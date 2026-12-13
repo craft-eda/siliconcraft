@@ -115,6 +115,11 @@ fn read_gate(
     let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
         return Err("it is a module instance".to_owned());
     };
+    // The mark decides, not the name: a cell the flow keeps (a boundary buffer of a pin that a
+    // constraint names, a kept register) is no gate of a region, whatever it is called.
+    if d.insts.keep_of(i) {
+        return Err("it is marked keep".to_owned());
+    }
     let name = d.name(*d.insts.name.get(i.raw()));
     let leaf = hier_name::split_leaf(name).1;
     if !is_gate_name(leaf) {

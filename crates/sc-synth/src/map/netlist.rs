@@ -29,6 +29,7 @@ use sc_bit::{
 };
 use sc_core::hier_name::HierPath;
 use sc_core::id::{DpRegionId, InstId, LibCellId, ModuleId, NetId, PortId};
+use sc_db::hierarchy::NewBuffer;
 use sc_db::library::{FnVar, Function, Master, PinDirection, PinUse};
 use sc_db::{BusKind, HIER, HierRecord, LibSet, MasterRef, PortDir, Txn};
 
@@ -424,6 +425,14 @@ pub fn write(
             .cloned()
             .unwrap_or_default()
             .with_scopes(&tree);
+        let mut rec = with_boundary_buffers(rec, ir);
+        if let Some(files) = txn
+            .design()
+            .ext::<crate::Tops>(&crate::TOPS)
+            .and_then(crate::Tops::pin_files)
+        {
+            rec = rec.with_pin_files(files);
+        }
         txn.set_extension(std::sync::Arc::new(rec))?;
     }
     let roots: Vec<ModuleId> = uninstantiated(ir).iter().map(|m| ids[&m.raw()]).collect();
@@ -446,6 +455,31 @@ pub fn write(
         }
     }
     Ok(stats)
+}
+
+/// `rec` with one row for each boundary buffer of `ir` (the table of the Bit IR, see
+/// [`BitIr::pin_cell_of`]): scope, port, bit, direction and the flat name of the cell, which the
+/// timer reads to give the pin `scope/port[bit]` as the output pin of the buffer. A scalar port
+/// has no bit (the flag of the table).
+fn with_boundary_buffers(rec: HierRecord, ir: &BitIr) -> HierRecord {
+    let rows: Vec<NewBuffer<'_>> = ir
+        .pin_cells()
+        .map(|(name, p)| {
+            let cell = ir.str(name);
+            let port = ir.pin_cell_port(p);
+            NewBuffer {
+                scope: p.scope,
+                port,
+                bit: (!p.scalar).then(|| i32::try_from(p.bit).ok()).flatten(),
+                output: p.output,
+                cell,
+            }
+        })
+        .collect();
+    if rows.is_empty() {
+        return rec;
+    }
+    rec.with_buffers(&rows)
 }
 
 /// The modules of `ir` that no module instantiates, in module order. The netlist top is the

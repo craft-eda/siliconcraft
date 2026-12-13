@@ -214,7 +214,7 @@ fn a_pin_cell_row_whose_cell_is_gone_or_whose_scope_is_not_the_cell_scope_is_bit
     let c = flat.cells_of(m)[0];
     // A scope the module does not have.
     let mut bad = flat.clone();
-    bad.add_pin_cell(c, 9, "y", 0, true);
+    bad.add_pin_cell(c, 9, "y", Some(0), true);
     let codes: Vec<_> = verify(&bad, &dp)
         .diags
         .iter()
@@ -223,7 +223,7 @@ fn a_pin_cell_row_whose_cell_is_gone_or_whose_scope_is_not_the_cell_scope_is_bit
     assert_eq!(codes, ["BIT0129"], "{codes:?}");
     // A scope the module has, but not the scope of the cell (it is in scope 1).
     let mut bad = flat.clone();
-    bad.add_pin_cell(c, 2, "y", 0, true);
+    bad.add_pin_cell(c, 2, "y", Some(0), true);
     let msgs: Vec<_> = verify(&bad, &dp)
         .diags
         .iter()
@@ -240,7 +240,7 @@ fn a_pin_cell_row_whose_cell_is_gone_or_whose_scope_is_not_the_cell_scope_is_bit
     let (ghost, _) = flat
         .fixed_cell(m, LibCellId::new(7), "ghost$pin", &[(0, x)], &[1], None)
         .unwrap();
-    flat.add_pin_cell(ghost, 0, "g", 0, true);
+    flat.add_pin_cell(ghost, 0, "g", Some(0), true);
     assert!(verify(&flat, &dp).is_ok());
     flat.kill_cell(ghost).unwrap();
     let diags = verify(&flat, &dp).diags;
@@ -285,7 +285,7 @@ fn the_digest_of_a_module_reads_the_table_of_its_pin_cells() {
             .fixed_cell(m, LibCellId::new(7), "u/p$pin", &[(0, x)], &[1], None)
             .unwrap();
         ir.add_output(m, "o", 0, o[0]).unwrap();
-        ir.add_pin_cell(c, 0, port, 0, output);
+        ir.add_pin_cell(c, 0, port, Some(0), output);
         ir
     };
     let dp = sc_db::DpRegionTable::default();

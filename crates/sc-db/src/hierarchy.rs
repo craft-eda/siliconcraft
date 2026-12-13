@@ -141,6 +141,23 @@ pub struct HBus {
     pub kind: u8,
 }
 
+/// A boundary buffer: the cell that keeps one port bit of a dissolved scope as an object, because a
+/// constraint named it. The record row is what the timer reads to give the pin of the scope
+/// `scope/port[bit]` as the output pin of the buffer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HBuf {
+    /// Row of the dissolved scope the port bit belongs to.
+    pub inst: u32,
+    /// String of the port name.
+    pub name: u32,
+    /// Bit of a vector port, `None` for a scalar port.
+    pub bit: Option<i32>,
+    /// Direction code: input 0, output 1 (an `inout` bit has no buffer).
+    pub dir: u8,
+    /// String of the flat name of the buffer cell.
+    pub cell: u32,
+}
+
 /// The markers: small, copied when one changes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Markers {
@@ -164,6 +181,11 @@ pub struct Tree {
     pins: Vec<HPin>,
     nets: Vec<HNet>,
     buses: Vec<HBus>,
+    buffers: Vec<HBuf>,
+    /// How many constraint files the stored constraints held when the stage `lower` looked for
+    /// the pins to keep, `None` when no such look is recorded. A file with a larger index was
+    /// stored after the pins were chosen (see [`HierRecord::pin_files`]).
+    pin_files: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -202,7 +224,7 @@ pub static HIER: ExtensionDef = ExtensionDef {
     sections: &[SectionDoc {
         name: "hier.record",
         kind: ElemKind::U8,
-        doc: "A format byte (1), then the postcard encoding of the markers (blocks, copy links, guarded modules) and of the instance tree (with the state of each scope: 0 dissolved, 1 kept) with the ports, pins, nets and buses that hang on it. The reader checks the format byte, that encoding the decoded value gives the same bytes (canonical form), that every string, instance row, representative net, direction and scope state is valid (the top is kept, a dissolved scope has no border row), and that the markers are sorted by name.",
+        doc: "A format byte (1), then the postcard encoding of the markers (blocks, copy links, guarded modules) and of the instance tree (with the state of each scope: 0 dissolved, 1 kept) with the ports, pins, nets and buses that hang on it the boundary buffers of the dissolved scopes (scope, port, bit, direction, flat cell name) and the number of constraint files that the stage `lower` saw when it chose the pins to keep (absent when no such look is recorded). The reader checks the format byte, that encoding the decoded value gives the same bytes (canonical form), that every string, instance row, representative net, direction and scope state is valid (the top is kept, a dissolved scope has no border row, only a dissolved scope has a boundary buffer row, the rows of one scope are sorted by cell name without repeats), and that the markers are sorted by name.",
     }],
     load,
 };
@@ -261,6 +283,10 @@ pub struct TreeBuilder {
     pub nets: Vec<HNet>,
     /// Buses.
     pub buses: Vec<HBus>,
+    /// Boundary buffers of dissolved scopes.
+    pub buffers: Vec<HBuf>,
+    /// The number of constraint files when the pins were chosen, see [`HierRecord::pin_files`].
+    pub pin_files: Option<u32>,
 }
 
 /// One scope for [`TreeBuilder::push_scope`].
@@ -282,6 +308,21 @@ pub struct NewScope<'a> {
     pub seq: u32,
     /// What the record holds of its border.
     pub state: ScopeState,
+}
+
+/// One boundary buffer for [`HierRecord::with_buffers`].
+#[derive(Clone, Copy, Debug)]
+pub struct NewBuffer<'a> {
+    /// The row of the dissolved scope.
+    pub scope: u32,
+    /// The port name.
+    pub port: &'a str,
+    /// The bit of a vector port, `None` for a scalar port.
+    pub bit: Option<i32>,
+    /// The port is an output of the scope; else an input.
+    pub output: bool,
+    /// The flat name of the buffer cell.
+    pub cell: &'a str,
 }
 
 impl TreeBuilder {
@@ -312,6 +353,8 @@ impl TreeBuilder {
             pins: t.pins.clone(),
             nets: t.nets.clone(),
             buses: t.buses.clone(),
+            buffers: t.buffers.clone(),
+            pin_files: t.pin_files,
         }
     }
 
@@ -325,6 +368,8 @@ impl TreeBuilder {
             pins: self.pins,
             nets: self.nets,
             buses: self.buses,
+            buffers: self.buffers,
+            pin_files: self.pin_files,
         }
     }
 }
@@ -471,6 +516,59 @@ impl HierRecord {
     #[must_use]
     pub fn pins_of(&self, scope: u32) -> &[HPin] {
         rows_of_inst(&self.tree.pins, |p| p.inst, scope)
+    }
+
+    /// The boundary buffers of scope `scope`: empty unless a constraint named a port bit of the
+    /// scope when it was dissolved.
+    #[must_use]
+    pub fn buffers_of(&self, scope: u32) -> &[HBuf] {
+        rows_of_inst(&self.tree.buffers, |b| b.inst, scope)
+    }
+
+    /// The boundary buffers of every scope, grouped by scope in cell order.
+    #[must_use]
+    pub fn buffers(&self) -> &[HBuf] {
+        &self.tree.buffers
+    }
+
+    /// How many constraint files the stored constraints held when the stage `lower` chose the
+    /// pins to keep: a constraint file with an index from this number on was stored after the
+    /// choice, so a pin of a dissolved scope that it names can only be found when a file before
+    /// it named it too. `None` when the record holds no such look (the scopes did not come from
+    /// the stage `lower`).
+    #[must_use]
+    pub fn pin_files(&self) -> Option<u32> {
+        self.tree.pin_files
+    }
+
+    /// The record with the number of constraint files that the stage `lower` saw, see
+    /// [`HierRecord::pin_files`].
+    #[must_use]
+    pub fn with_pin_files(&self, files: u32) -> HierRecord {
+        let mut b = TreeBuilder::from_tree(&self.tree);
+        b.pin_files = Some(files);
+        self.with_tree(b.finish())
+    }
+
+    /// The record with `rows` as its boundary buffers (the rows it had go) and the same scopes
+    /// and markers. The rows are sorted by scope and cell name, so the bytes do not depend on
+    /// the order they come in.
+    #[must_use]
+    pub fn with_buffers(&self, rows: &[NewBuffer<'_>]) -> HierRecord {
+        let mut b = TreeBuilder::from_tree(&self.tree);
+        let mut rows: Vec<&NewBuffer<'_>> = rows.iter().collect();
+        rows.sort_by(|x, y| (x.scope, x.cell).cmp(&(y.scope, y.cell)));
+        b.buffers = rows
+            .into_iter()
+            .map(|r| HBuf {
+                inst: r.scope,
+                name: b.pool.id(r.port),
+                bit: r.bit,
+                dir: u8::from(r.output),
+                cell: b.pool.id(r.cell),
+            })
+            .collect();
+        self.with_tree(b.finish())
     }
 
     /// The record with the scopes of `tree` in place of the tree and the same markers. The
@@ -756,34 +854,7 @@ impl HierRecord {
     /// # Errors
     /// What is wrong, in words.
     pub fn validate(&self) -> Result<(), String> {
-        let m = &self.markers;
-        let mk_ok = |s: u32| (s as usize) < m.strings.len();
-        if !m.blocks.iter().all(|&n| mk_ok(n)) {
-            return Err("a block has an unknown string".to_owned());
-        }
-        if !m.origins.iter().all(|&(c, o)| mk_ok(c) && mk_ok(o))
-            || !m.guarded.iter().all(|&(g, d)| mk_ok(g) && mk_ok(d))
-        {
-            return Err("a copy link or guarded module names a string outside the pool".to_owned());
-        }
-        let sorted = |it: &mut dyn Iterator<Item = &str>| {
-            let mut last: Option<&str> = None;
-            let mut ok = true;
-            for s in it {
-                ok &= last.is_none_or(|l| l < s);
-                last = Some(s);
-            }
-            ok
-        };
-        if !sorted(&mut m.blocks.iter().map(|&n| m.text(n))) {
-            return Err("the blocks are not sorted and unique".to_owned());
-        }
-        if !sorted(&mut m.origins.iter().map(|&(c, _)| m.text(c))) {
-            return Err("the copy links are not sorted and unique".to_owned());
-        }
-        if !sorted(&mut m.guarded.iter().map(|&(g, _)| m.text(g))) {
-            return Err("the guarded modules are not sorted and unique".to_owned());
-        }
+        self.check_markers()?;
         let b = &*self.tree;
         let n_str = b.strings.len();
         let s_ok = |s: u32| (s as usize) < n_str;
@@ -855,7 +926,77 @@ impl HierRecord {
                 "a bus is out of range or the buses are not grouped by instance".to_owned(),
             );
         }
+        self.check_buffers()?;
         self.check_dissolved_have_no_border()
+    }
+
+    /// The markers name strings of the pool and are sorted by name.
+    fn check_markers(&self) -> Result<(), String> {
+        let m = &self.markers;
+        let mk_ok = |s: u32| (s as usize) < m.strings.len();
+        if !m.blocks.iter().all(|&n| mk_ok(n)) {
+            return Err("a block has an unknown string".to_owned());
+        }
+        if !m.origins.iter().all(|&(c, o)| mk_ok(c) && mk_ok(o))
+            || !m.guarded.iter().all(|&(g, d)| mk_ok(g) && mk_ok(d))
+        {
+            return Err("a copy link or guarded module names a string outside the pool".to_owned());
+        }
+        let sorted = |it: &mut dyn Iterator<Item = &str>| {
+            let mut last: Option<&str> = None;
+            let mut ok = true;
+            for s in it {
+                ok &= last.is_none_or(|l| l < s);
+                last = Some(s);
+            }
+            ok
+        };
+        if !sorted(&mut m.blocks.iter().map(|&n| m.text(n))) {
+            return Err("the blocks are not sorted and unique".to_owned());
+        }
+        if !sorted(&mut m.origins.iter().map(|&(c, _)| m.text(c))) {
+            return Err("the copy links are not sorted and unique".to_owned());
+        }
+        if !sorted(&mut m.guarded.iter().map(|&(g, _)| m.text(g))) {
+            return Err("the guarded modules are not sorted and unique".to_owned());
+        }
+        Ok(())
+    }
+
+    /// The boundary buffer rows name a scope, strings and a direction of the record, are grouped
+    /// by scope, and belong to a dissolved scope.
+    fn check_buffers(&self) -> Result<(), String> {
+        let b = &*self.tree;
+        let n_str = b.strings.len();
+        let s_ok = |s: u32| (s as usize) < n_str;
+        let inst_ok = |i: u32| (i as usize) < b.insts.len();
+        if !b
+            .buffers
+            .iter()
+            .all(|x| inst_ok(x.inst) && s_ok(x.name) && s_ok(x.cell) && x.dir <= 1)
+            || !non_decreasing(b.buffers.iter().map(|x| x.inst))
+        {
+            return Err(
+                "a boundary buffer is out of range or the buffers are not grouped by scope"
+                    .to_owned(),
+            );
+        }
+        // Within a scope the rows are sorted by cell name, each cell once: one lookup is a search.
+        if b.buffers.windows(2).any(|w| {
+            w[0].inst == w[1].inst && b.strings[w[0].cell as usize] >= b.strings[w[1].cell as usize]
+        }) {
+            return Err(
+                "the boundary buffers of a scope are not sorted by cell name and unique"
+                    .to_owned(),
+            );
+        }
+        if b.buffers
+            .iter()
+            .any(|x| b.insts[x.inst as usize].state != ScopeState::Dissolved)
+        {
+            return Err("a kept scope has a boundary buffer row".to_owned());
+        }
+        Ok(())
     }
 
     /// A dissolved scope has no port, pin, net or bus row.

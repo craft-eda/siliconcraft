@@ -109,7 +109,7 @@ fn sample() -> BitIr {
     ir.set_node_origin(io[0].node(), 1).unwrap();
     // The fixed cell is the buffer of a boundary pin of scope 2.
     ir.set_cell_origin(u_cg, 2).unwrap();
-    ir.add_pin_cell(u_cg, 2, "pin", 3, true);
+    ir.add_pin_cell(u_cg, 2, "pin", Some(3), true);
     // Dead rows: a node, a cell with its outputs and an instance with its outputs.
     let dead = ir.and(top, a, b, region(0)).unwrap();
     ir.kill_node(dead.node()).unwrap();
@@ -704,7 +704,7 @@ fn bit_sections_match_def() {
     assert!(BIT.sections.windows(2).all(|w| w[0].name < w[1].name));
     assert!(BIT.sections.iter().all(|s| s.name.starts_with("bit.")));
     assert_eq!(BIT.name, "bit");
-    assert_eq!(BIT.sections.len(), 69);
+    assert_eq!(BIT.sections.len(), 70);
     // The definition registers.
     let mut r = SectionRegistry::core();
     r.register(&BIT).unwrap();

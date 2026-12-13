@@ -43,6 +43,11 @@ pub static TOPS: ExtensionDef = ExtensionDef {
             doc: "The kept port bits (boundary pins that the constraints name), each as `position * 2 + 1` for an output bit and `position * 2` for an input bit, the position counted among the input bits or among the output bits of the module (the port order of its instances); parallel to `tops.pin_module`, ascending by (module, code). The stage `lower` records them once; the port facts of `lower` and of the golden side of `synth.check` read this list and never derive it again from the constraints.",
         },
         SectionDoc {
+            name: "tops.pin_files",
+            kind: ElemKind::U32,
+            doc: "How many constraint files were stored when the stage `lower` looked for the pins to keep: one row, no row when it did not look. The stage `map` copies it into the record of the hierarchy, where the timer tells a constraint stored after `lower` from one that `lower` could not keep a pin for.",
+        },
+        SectionDoc {
             name: "tops.pin_module",
             kind: ElemKind::U32,
             doc: "The Word IR module of each kept port bit, parallel to `tops.pin_code`.",
@@ -60,6 +65,7 @@ pub struct Tops {
     csa: Column<u32>,
     pin_module: Column<u32>,
     pin_code: Column<u32>,
+    pin_files: Column<u32>,
 }
 
 /// What the stage `lower` did with the pass `csa_merge` (see [`Tops::csa`]).
@@ -143,6 +149,7 @@ impl Tops {
         s.applied = Column::default();
         s.pin_module = Column::default();
         s.pin_code = Column::default();
+        s.pin_files = Column::default();
         for m in sorted {
             s.applied.push(m);
         }
@@ -185,6 +192,22 @@ impl Tops {
             s.pin_code.push(c);
         }
         s
+    }
+
+    /// `self` with the number of constraint files that were stored when the stage `lower` looked
+    /// for the pins to keep, see the section `tops.pin_files`.
+    #[must_use]
+    pub fn with_pin_files(&self, files: u32) -> Tops {
+        let mut s = self.clone();
+        s.pin_files = Column::default();
+        s.pin_files.push(files);
+        s
+    }
+
+    /// The number of constraint files that `lower` saw, `None` when no look is recorded.
+    #[must_use]
+    pub fn pin_files(&self) -> Option<u32> {
+        self.pin_files.iter().next().copied()
     }
 
     /// The kept port bits as (Word IR module, code) rows, ascending.
@@ -234,7 +257,11 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         csa: r.column("tops.csa", Some::<u32>)?,
         pin_module: r.column("tops.pin_module", Some::<u32>)?,
         pin_code: r.column("tops.pin_code", Some::<u32>)?,
+        pin_files: r.column("tops.pin_files", Some::<u32>)?,
     };
+    if s.pin_files.len() > 1 {
+        return Err(r.malformed("tops.pin_files", "no row, or one row"));
+    }
     if s.pin_module.len() != s.pin_code.len() {
         return Err(r.malformed("tops.pin_code", "not as long as tops.pin_module"));
     }
@@ -270,6 +297,7 @@ impl Extension for Tops {
             RawSection::pod("tops.csa", ElemKind::U32, &self.csa),
             RawSection::pod("tops.module", ElemKind::U32, &self.module),
             RawSection::pod("tops.pin_code", ElemKind::U32, &self.pin_code),
+            RawSection::pod("tops.pin_files", ElemKind::U32, &self.pin_files),
             RawSection::pod("tops.pin_module", ElemKind::U32, &self.pin_module),
         ])
     }
@@ -287,6 +315,7 @@ impl Extension for Tops {
                 && self.pin_module.len() == o.pin_module.len()
                 && self.pin_module.iter().eq(o.pin_module.iter())
                 && self.pin_code.iter().eq(o.pin_code.iter())
+                && self.pin_files.iter().eq(o.pin_files.iter())
         })
     }
 

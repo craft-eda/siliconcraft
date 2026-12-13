@@ -1673,7 +1673,12 @@ impl<'a> FlatPlan<'a> {
                 crate::ir::PinCell {
                     scope: row.pick.occ,
                     port: port_id,
-                    bit: *src.ports.bit.get(port),
+                    bit: if row.pick.scalar {
+                        0
+                    } else {
+                        *src.ports.bit.get(port)
+                    },
+                    scalar: row.pick.scalar,
                     output: row.out,
                 },
             );

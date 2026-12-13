@@ -219,6 +219,11 @@ pub static BIT: ExtensionDef = ExtensionDef {
             "The name of the port of each boundary pin cell as a string ID.",
         ),
         sd(
+            "bit.pin_cells.scalar",
+            ElemKind::U32,
+            "1 when the port of the boundary pin cell is a scalar (its cell name has no bit), 0 for a bit of a vector port.",
+        ),
+        sd(
             "bit.pin_cells.scope",
             ElemKind::U32,
             "The scope whose port bit each boundary pin cell holds.",
@@ -919,21 +924,29 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     let p_name = words(r, "bit.pin_cells.name")?;
     let p_out = words(r, "bit.pin_cells.output")?;
     let p_port = words(r, "bit.pin_cells.port")?;
+    let p_scalar = words(r, "bit.pin_cells.scalar")?;
     let p_scope = words(r, "bit.pin_cells.scope")?;
     let n_pc = r.same_len(&[
         ("bit.pin_cells.bit", p_bit.len()),
         ("bit.pin_cells.name", p_name.len()),
         ("bit.pin_cells.output", p_out.len()),
         ("bit.pin_cells.port", p_port.len()),
+        ("bit.pin_cells.scalar", p_scalar.len()),
         ("bit.pin_cells.scope", p_scope.len()),
     ])?;
     let mut last_name: Option<u32> = None;
     for i in 0..n_pc {
         let (name, port) = (*p_name.get(i), *p_port.get(i));
-        if name >= n_str || port >= n_str || *p_out.get(i) > 1 {
+        if name >= n_str || port >= n_str || *p_out.get(i) > 1 || *p_scalar.get(i) > 1 {
             return Err(r.malformed(
                 "bit.pin_cells.name",
-                "a boundary pin cell names a string that does not exist or a direction that is not 0 or 1",
+                "a boundary pin cell names a string that does not exist, or a direction or scalar flag that is not 0 or 1",
+            ));
+        }
+        if *p_scalar.get(i) == 1 && *p_bit.get(i) != 0 {
+            return Err(r.malformed(
+                "bit.pin_cells.bit",
+                "a boundary pin cell of a scalar port has a bit that is not 0",
             ));
         }
         if last_name.is_some_and(|l| l >= name) {
@@ -946,6 +959,7 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
                 scope: *p_scope.get(i),
                 port,
                 bit: *p_bit.get(i),
+                scalar: *p_scalar.get(i) == 1,
                 output: *p_out.get(i) == 1,
             },
         );
@@ -1029,6 +1043,7 @@ impl Extension for BitIr {
             RawSection::words("bit.pin_cells.name", &pcol(&|x| x.0)),
             RawSection::words("bit.pin_cells.output", &pcol(&|x| u32::from(x.1.output))),
             RawSection::words("bit.pin_cells.port", &pcol(&|x| x.1.port)),
+            RawSection::words("bit.pin_cells.scalar", &pcol(&|x| u32::from(x.1.scalar))),
             RawSection::words("bit.pin_cells.scope", &pcol(&|x| x.1.scope)),
             u32s("bit.ports.bit", &ports.bit),
             RawSection::mapped("bit.ports.dir", ElemKind::U8, &ports.dir, |d| d.code()),

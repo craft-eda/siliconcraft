@@ -25,8 +25,10 @@ pub struct PinCell {
     pub scope: u32,
     /// The string of the port name in the pool.
     pub port: u32,
-    /// The bit of the port.
+    /// The bit of the port; 0 for a scalar port.
     pub bit: u32,
+    /// The port is a scalar: the name of its cell has no bit (`port$pin`, not `port[bit]$pin`).
+    pub scalar: bool,
     /// The port is an output of the scope; else it is an input.
     pub output: bool,
 }
@@ -35,8 +37,16 @@ pub struct PinCell {
 pub(crate) type PinCellMap = BTreeMap<u32, PinCell>;
 
 impl BitIr {
-    /// Records that the fixed cell `cell` is the buffer on the port bit `port[bit]` of `scope`.
-    pub fn add_pin_cell(&mut self, cell: CellId, scope: u32, port: &str, bit: u32, output: bool) {
+    /// Records that the fixed cell `cell` is the buffer on the port bit `port[bit]` of `scope`
+    /// (`bit` is 0 and `scalar` set for a scalar port).
+    pub fn add_pin_cell(
+        &mut self,
+        cell: CellId,
+        scope: u32,
+        port: &str,
+        bit: Option<u32>,
+        output: bool,
+    ) {
         let name = self.cell_name(cell).raw();
         let port = self.intern(port);
         Arc::make_mut(&mut self.pin_cells).insert(
@@ -44,7 +54,8 @@ impl BitIr {
             PinCell {
                 scope,
                 port,
-                bit,
+                bit: bit.unwrap_or(0),
+                scalar: bit.is_none(),
                 output,
             },
         );

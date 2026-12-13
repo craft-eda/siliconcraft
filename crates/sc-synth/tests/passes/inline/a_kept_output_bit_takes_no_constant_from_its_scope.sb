@@ -15,7 +15,7 @@ module "top" {
 # CHECK: sc.bit 1
 # CHECK-NEXT: module "top" scopes 2 {
 # CHECK-NEXT:   %1 = input "x" 0
-# CHECK-NEXT:   %2 = fixed lib 91 "u/y$pin" (0 ~%0) -> (5) pin "y" 0 out scope 1
+# CHECK-NEXT:   %2 = fixed lib 91 "u/y$pin" (0 ~%0) -> (5) pin "y" scalar out scope 1
 # CHECK-NEXT:   output "o1" 0 %2
 # CHECK-NEXT:   output "o2" 0 %1
 # CHECK-NEXT: }

@@ -73,9 +73,9 @@ enum Body<'a> {
         name: String,
         ins: Vec<(u16, LitRef<'a>)>,
         outs: Vec<u16>,
-        /// The row of the table of boundary pin cells: the port, its bit and whether the port is
-        /// an output of the scope of the cell.
-        pin: Option<(String, u32, bool)>,
+        /// The row of the table of boundary pin cells: the port, its bit (`None` for a scalar
+        /// port) and whether the port is an output of the scope of the cell.
+        pin: Option<(String, Option<u32>, bool)>,
     },
     Inst {
         callee: String,
@@ -484,7 +484,11 @@ impl<'a> P<'a> {
                 let n = outs.len();
                 let pin = if self.c.eat_ident("pin") {
                     let (port, _) = self.c.string("the port name")?;
-                    let (bit, _) = self.c.dec("a bit number")?;
+                    let bit = if self.c.eat_ident("scalar") {
+                        None
+                    } else {
+                        Some(self.c.dec("a bit number or `scalar`")?.0)
+                    };
                     let output = if self.c.eat_ident("out") {
                         true
                     } else if self.c.eat_ident("in") {

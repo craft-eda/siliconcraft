@@ -1066,25 +1066,25 @@ fn a_boundary_pin_cell_is_in_the_text_and_reads_back() {
         module \"top\" scopes 2 {\n  \
           %1 = input \"a\" 0\n  \
           %2 = fixed lib 3 \"u/y[1]$pin\" (0 %1) -> (1) pin \"y\" 1 out scope 1\n  \
-          %3 = fixed lib 3 \"u/a$pin\" (0 %2) -> (1) pin \"a\" 0 in scope 1\n  \
+          %3 = fixed lib 3 \"u/a$pin\" (0 %2) -> (1) pin \"a\" scalar in scope 1\n  \
           output \"o\" 0 %3\n}\n";
     assert_canonical(&[text], round);
     let (ir, _) = read(text).unwrap();
     assert_eq!(ir.pin_cell_count(), 2);
-    let rows: Vec<(String, u32, bool, u32)> = ir
+    let rows: Vec<(String, u32, bool, bool, u32)> = ir
         .pin_cells()
-        .map(|(n, p)| (ir.str(n).to_owned(), p.bit, p.output, p.scope))
+        .map(|(n, p)| (ir.str(n).to_owned(), p.bit, p.scalar, p.output, p.scope))
         .collect();
     assert!(
-        rows.contains(&("u/y[1]$pin".to_owned(), 1, true, 1)),
+        rows.contains(&("u/y[1]$pin".to_owned(), 1, false, true, 1)),
         "{rows:?}"
     );
     assert!(
-        rows.contains(&("u/a$pin".to_owned(), 0, false, 1)),
+        rows.contains(&("u/a$pin".to_owned(), 0, true, false, 1)),
         "{rows:?}"
     );
     // The direction is `in` or `out`.
-    let bad = text.replace("pin \"a\" 0 in", "pin \"a\" 0 up");
+    let bad = text.replace("pin \"a\" scalar in", "pin \"a\" scalar up");
     let Err(e) = read(&bad) else {
         panic!("a direction that is neither `in` nor `out` was read")
     };

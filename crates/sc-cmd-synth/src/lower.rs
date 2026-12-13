@@ -225,7 +225,8 @@ fn propagate_constants(
         .cloned()
         .unwrap_or_default()
         .with_applied(&ids)
-        .with_pins(&pin_rows(bit, word, pins)))
+        .with_pins(&pin_rows(bit, word, pins))
+        .with_pin_files(u32::try_from(design.constraints.files.len()).unwrap_or(u32::MAX)))
 }
 
 /// Commits the Bit IR, the record of the applied boundaries and the inlining in one transaction,

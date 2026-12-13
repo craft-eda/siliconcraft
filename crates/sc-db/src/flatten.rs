@@ -2647,9 +2647,10 @@ mod tests {
         assert_eq!(dissolved.state_of(2), None);
         let bytes = section_bytes(&dissolved);
         assert_eq!(&HierRecord::from_bytes(&bytes).unwrap(), &dissolved);
-        // The state of the last scope is the byte before the four empty row lists (ports,
-        // pins, nets, buses): 0 dissolved, 1 kept.
-        let at = bytes.len() - 5;
+        // The state of the last scope is the byte before the five empty row lists (ports,
+        // pins, nets, buses, boundary buffers) and the absent number of constraint files: 0
+        // dissolved, 1 kept.
+        let at = bytes.len() - 7;
         assert_eq!(bytes[at], 0);
         let mut other = bytes.clone();
         other[at] = 1;
@@ -2676,6 +2677,59 @@ mod tests {
         b.insts[0].state = ScopeState::Dissolved;
         let e = dissolved.with_tree(b.finish()).validate().unwrap_err();
         assert_eq!(e, "the top scope is not kept");
+    }
+
+    #[test]
+    fn boundary_buffers_are_rows_of_a_dissolved_scope_and_round_trip() {
+        use crate::hierarchy::NewBuffer;
+        let dissolved = scopes_record(ScopeState::Dissolved);
+        let row = |cell| NewBuffer {
+            scope: 1,
+            port: "y",
+            bit: Some(3),
+            output: true,
+            cell,
+        };
+        // The rows are sorted by cell name, whatever order they come in.
+        let rec = dissolved.with_buffers(&[row("m0/y[3]$pin"), row("m0/a[3]$pin")]);
+        let names: Vec<&str> = rec.buffers().iter().map(|b| rec.str(b.cell)).collect();
+        assert_eq!(names, ["m0/a[3]$pin", "m0/y[3]$pin"]);
+        assert_eq!(rec.buffers_of(1).len(), 2);
+        assert_eq!(rec.buffers_of(0), []);
+        let b = &rec.buffers_of(1)[1];
+        assert_eq!((rec.str(b.name), b.bit, b.dir), ("y", Some(3), 1));
+        assert_eq!(&HierRecord::from_bytes(&section_bytes(&rec)).unwrap(), &rec);
+        // A kept scope has no buffer row: its pins are real.
+        let kept = scopes_record(ScopeState::Kept).with_buffers(&[row("m0/y[3]$pin")]);
+        assert_eq!(
+            kept.validate().unwrap_err(),
+            "a kept scope has a boundary buffer row"
+        );
+        // A row of a scope the tree does not have, and a direction that is no direction.
+        let mut b = TreeBuilder::from_tree(rec.tree());
+        b.buffers[0].inst = 9;
+        assert!(rec.with_tree(b.finish()).validate().is_err());
+        let mut b = TreeBuilder::from_tree(rec.tree());
+        b.buffers[0].dir = 2;
+        assert!(rec.with_tree(b.finish()).validate().is_err());
+        // The rows of one scope are sorted by cell name and each cell has one row.
+        let mut b = TreeBuilder::from_tree(rec.tree());
+        b.buffers.swap(0, 1);
+        let e = rec.with_tree(b.finish()).validate().unwrap_err();
+        assert_eq!(
+            e,
+            "the boundary buffers of a scope are not sorted by cell name and unique"
+        );
+        let mut b = TreeBuilder::from_tree(rec.tree());
+        b.buffers[1] = b.buffers[0].clone();
+        assert!(rec.with_tree(b.finish()).validate().is_err());
+        // The number of constraint files that `lower` saw is part of the bytes.
+        assert_eq!(rec.pin_files(), None);
+        let seen = rec.with_pin_files(3);
+        assert_eq!(seen.pin_files(), Some(3));
+        assert_eq!(seen.buffers(), rec.buffers());
+        assert_eq!(&HierRecord::from_bytes(&section_bytes(&seen)).unwrap(), &seen);
+        assert_ne!(section_bytes(&seen), section_bytes(&rec));
     }
 
     #[test]
@@ -3517,7 +3571,7 @@ mod tests {
         }
         assert_eq!(
             hex,
-            "0100000000110003746f7002696e036f75740178026d30036d69640169016f0174056d302f6c30026c30046c65616601610179026d31056d312f6c30050000ffffffff0f010100000105050006060000010a0b010c0c0100010f0f000606000101100b030c0c0100010a0002000001020000030102010103010201070000010700010801020101080102020d0000010d00020e0001010e0003070000010700030801020101080102040d0000010d00040e0001010e000801070001020001080102010400020d00010700020e000109000307000104000308010201030102040d00010700040e000109000d0002000000000003010200010000040000020001070000000001080102000200010900000500020d00000000020e0000050003070000020003080102000100030900000a00040d00000200040e00000a000201080202000308020200"
+            "0100000000110003746f7002696e036f75740178026d30036d69640169016f0174056d302f6c30026c30046c65616601610179026d31056d312f6c30050000ffffffff0f010100000105050006060000010a0b010c0c0100010f0f000606000101100b030c0c0100010a0002000001020000030102010103010201070000010700010801020101080102020d0000010d00020e0001010e0003070000010700030801020101080102040d0000010d00040e0001010e000801070001020001080102010400020d00010700020e000109000307000104000308010201030102040d00010700040e000109000d0002000000000003010200010000040000020001070000000001080102000200010900000500020d00000000020e0000050003070000020003080102000100030900000a00040d00000200040e00000a0002010802020003080202000000"
         );
     }
 

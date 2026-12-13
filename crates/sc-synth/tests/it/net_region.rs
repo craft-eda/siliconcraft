@@ -225,6 +225,36 @@ fn a_buffer_and_a_cell_not_named_as_a_gate_are_not_region_gates() {
     );
 }
 
+/// The mark decides, not the name: a cell the mapper marks keep (the buffer of a pin that a
+/// constraint names) is no gate of a region, even when its name and function are those of one.
+#[test]
+fn a_cell_marked_keep_is_no_region_gate_whatever_it_is_called() {
+    let mut db = flat();
+    let snap = db.snapshot();
+    let g = driver_of_port(&snap.design, "o1");
+    let (_, _, g99) = add_non_gates(&mut db, g);
+    let gates = |db: &Db| -> BTreeSet<u32> {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        region_gates(d, top(d), &none())
+            .unwrap()
+            .iter()
+            .map(|x| x.inst.raw())
+            .collect()
+    };
+    assert!(
+        gates(&db).contains(&g99.raw()),
+        "a gate by name and function"
+    );
+    let mut t = db.begin();
+    t.set_inst_keep(g99, true).unwrap();
+    let _ = t.commit("keep");
+    assert!(
+        !gates(&db).contains(&g99.raw()),
+        "the keep mark takes it out of the regions"
+    );
+}
+
 /// The gates that drive the input nets of `g`, by an independent walk of the pins.
 fn fanin_gates(d: &Design, g: InstId) -> BTreeSet<u32> {
     let all = region_gates(d, top(d), &none()).unwrap();

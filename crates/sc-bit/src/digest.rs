@@ -510,10 +510,10 @@ impl<'a> Local<'a> {
                     s.word(u32::from(p));
                 }
             }
-            // The row of the table of boundary pin cells: the port, its bit and its direction.
+            // The row of the table of boundary pin cells: the port, its bit, its direction and whether it is a scalar.
             match ir.pin_cell_of(crate::ids::CellId::new(i)) {
                 Some(p) => {
-                    s.word(1 + u32::from(p.output));
+                    s.word(1 + u32::from(p.output) + 2 * u32::from(p.scalar));
                     s.word(p.scope);
                     s.word(p.bit);
                     self.string(s, p.port);

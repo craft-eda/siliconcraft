@@ -232,7 +232,12 @@ impl Printer<'_> {
             if let Some(p) = ir.pin_cell_of(CellId::new(row)) {
                 line.push_str(" pin ");
                 quote(ir.pin_cell_port(p), &mut line);
-                let _ = write!(line, " {} {}", p.bit, if p.output { "out" } else { "in" });
+                if p.scalar {
+                    line.push_str(" scalar");
+                } else {
+                    let _ = write!(line, " {}", p.bit);
+                }
+                line.push_str(if p.output { " out" } else { " in" });
             }
         } else {
             let _ = write!(line, "{} lib {lib} (", cell_kind_text(kind));
