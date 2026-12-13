@@ -31,6 +31,7 @@ use sc_core::geom::{Orient, Point};
 use sc_core::id::{InstId, PinId};
 use sc_db::{Db, LibSet, MasterRef, PlaceStatus};
 use sc_kernel::{Job, run_at};
+use sc_timing::delay::PackedLib;
 use sc_timing::{El, Estimator, Move, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
 use serde::Deserialize;
 
@@ -192,10 +193,13 @@ pub struct Metrics {
     pub topology: u64,
     /// Vertices computed forward and backward and endpoints checked, per step, in the lazy replay.
     pub work: [f64; 3],
-    /// Bytes per pin.
+    /// Bytes per pin of the timer state: `bytes` less `lib_bytes`, over the pins.
     pub bytes_per_pin: f64,
-    /// Bytes the timer holds.
+    /// Bytes the timer holds after the first full update, the packed library included.
     pub bytes: i64,
+    /// Bytes of the packed library of the library set (an allocator delta around one build).
+    /// It comes from the library set, not the design, so `bytes_per_pin` leaves it out.
+    pub lib_bytes: i64,
     /// The load average (1 minute) before and after.
     pub load: [f64; 2],
 }
@@ -650,9 +654,15 @@ pub fn measure(
     let (mut t, tp) = new(&est, db)?;
     upd(&mut t)?;
     let l1 = alloc.live();
+    // The packed library the timer built: the same allocator delta around one build.
+    let p0 = alloc.live();
+    let packed = PackedLib::build(libs).map_err(|d| anyhow::anyhow!("{name}: {}", d.message))?;
+    let p1 = alloc.live();
     alloc.stop();
+    drop(packed);
     m.bytes = i64::try_from(l1 - l0).unwrap_or(i64::MAX);
-    m.bytes_per_pin = m.bytes as f64 / pins as f64;
+    m.lib_bytes = i64::try_from(p1 - p0).unwrap_or(i64::MAX);
+    m.bytes_per_pin = (m.bytes - m.lib_bytes) as f64 / pins as f64;
     drop(t);
     drop(tp);
     // The full updates, best of `repeat`.
@@ -888,6 +898,7 @@ fn check_and_note(m: &Metrics, r: &Reference) -> Vec<String> {
 
 /// The text of `m`: the numbers against the targets.
 #[must_use]
+#[allow(clippy::cast_precision_loss, reason = "a printed byte count")]
 pub fn report(m: &Metrics, t: &Targets) -> String {
     let mut s = String::new();
     let mark = |v: f64, target: f64| if v <= target { "met" } else { "MISS" };
@@ -911,7 +922,13 @@ pub fn report(m: &Metrics, t: &Targets) -> String {
             t.resize_slack_us,
         ),
         ("evaluate (median)", m.evaluate_us, "us", t.evaluate_us),
-        ("bytes per pin", m.bytes_per_pin, "B", t.bytes_per_pin),
+        (
+            "bytes per pin (library excluded)",
+            m.bytes_per_pin,
+            "B",
+            t.bytes_per_pin,
+        ),
+        ("packed library bytes", m.lib_bytes as f64, "B", f64::NAN),
     ];
     for (n, v, unit, target) in rows {
         if target.is_nan() {
@@ -953,7 +970,12 @@ pub fn report(m: &Metrics, t: &Targets) -> String {
         "  work per step in the lazy replay: {:.0} vertices forward, {:.0} backward, {:.0} endpoints",
         m.work[0], m.work[1], m.work[2]
     );
-    let _ = writeln!(s, "  timer memory: {} bytes", m.bytes);
+    let _ = writeln!(
+        s,
+        "  timer memory: {} bytes (the packed library included); packed library: {} bytes (from the \
+         library set, not counted per pin); bytes per pin = (timer memory - packed library) / pins",
+        m.bytes, m.lib_bytes
+    );
     s
 }
 

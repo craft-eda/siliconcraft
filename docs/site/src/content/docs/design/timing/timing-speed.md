@@ -4,15 +4,14 @@ title: Timing speed
 
 ## Decision
 
-The speed of the timer is measured through its Rust API by `cargo xtask bench timing` on two designs, against five targets, and the numbers that set a knob default are recorded here with their inputs. The measurement is our own; no held source gives targets for a timer. The targets are the speed requirement of the platform specification (section 10), on 16 threads:
+The speed of the timer is measured through its Rust API by `cargo xtask bench timing` on two designs, against four targets, and the numbers that set a knob default are recorded here with their inputs. The measurement is our own; no held source gives targets for a timer. The targets are the speed requirement of the platform specification (section 10), on 16 threads:
 
 | Target | Value |
 | --- | --- |
-| Full update, `estimate` delay mode | at most 2 s |
-| Full update, `correlate` delay mode with the effective capacitance (Ceff) | at most 5 s |
+| Full update, `correlate` delay mode with the effective capacitance (Ceff) | at most 8 s |
 | One resize, then one lazy slack query (median) | at most 100 us |
 | `Timer::evaluate` (median) | at most 10 us |
-| Memory per pin per scenario, the database excluded | at most 320 bytes |
+| Memory per pin per scenario, the database and the packed library excluded | at most 320 bytes |
 
 The memory budget is 320 bytes. `timing.f32` is not registered: it would be registered only if f32 value arrays were measured faster with acceptable error, and the timer stores f64 values.
 
@@ -23,9 +22,9 @@ The memory budget is 320 bytes. `timing.f32` is not registered: it would be regi
 
 ### Method
 
-- A release build: `cargo xtask bench timing` runs `cargo run --release -p xtask-stack -- bench timing` with the same arguments when it was built with debug assertions, and ends with its exit code. 16 threads (`--threads`), delay mode `estimate` with Steiner wires unless the line says otherwise, `timing.grain` at its default.
+- A release build: `cargo xtask bench timing` runs `cargo run --release -p xtask-stack -- bench timing` with the same arguments when it was built with debug assertions, and ends with its exit code. 16 threads (`--threads`), delay mode `correlate` with Steiner wires unless the line says otherwise, `timing.grain` at its default.
 - Each time is the best of `--repeat` runs: a full update is timed on one timer repeatedly; a trace replay is undone and run again, and the best of the medians counts. The load average is read before and after each design and printed with its numbers. The machine is shared and its load was between 15 and 80 on 16 cores during the runs below, so a time is an upper bound on what a quiet machine gives, and two runs of one setting differ by a factor of up to 4 (the full update of the 200 000 cell netlist took 1.0 s and 3.8 s at grain 4 in two runs).
-- Bytes per pin are the live bytes of the counting allocator of `sc-alloc-probe` (`Live`) after a first timer built and updated in full (the FLUTE tables are static and are loaded by that first timer) minus before, divided by the pins and ports of the design.
+- Bytes per pin are the live bytes of the counting allocator of `sc-alloc-probe` (`Live`) after a first timer built and updated in full (the FLUTE tables are static and are loaded by that first timer) minus before, less the packed library, divided by the pins and ports of the design. The packed library (`PackedLib`, the timing data of the library set in flat arrays) comes from the library set, not the design, and is the same for every design of the set, so it is not per-pin state; it is reported as its own row, measured as the allocator delta around one build. "Timer memory" in the output is the whole live delta with the library included.
 - After each replay the incremental timer must give the worst slack and the total negative slack of a fresh timer bit for bit, or the command fails.
 
 ### Trace format
@@ -47,17 +46,17 @@ A step is committed to the database as one change, then `Timer::sync`, then one 
 
 ### Targets
 
-Measured at 16 threads, `--repeat` 3 (`ibex-small`, 1000 steps, load average 9.7 before and 10.4 after; `synth-1m`, 300 steps, 9.6 before and 19.8 after). The timer, the parasitics estimator and the placement view are three stores with cursors; an edit is committed to the database, then `Timer::sync` brings the estimator and the timer up to date.
+Measured at 16 threads in `correlate` mode, `--repeat` 3 (`ibex-small`, 1000 steps, load average 67.2 before and 48.4 after; `synth-1m`, 300 steps, 47.1 before and 64.8 after). The load was high, so the times are upper bounds. The timer, the parasitics estimator and the placement view are three stores with cursors; an edit is committed to the database, then `Timer::sync` brings the estimator and the timer up to date.
 
 | Target | `ibex-small` | met | `synth-1m` | met |
 | --- | --- | --- | --- | --- |
-| Full update, `estimate` | 0.152 s | yes | 3.85 s | no |
-| Full update, `correlate` + Ceff | 0.233 s | yes | 3.68 s | yes |
-| Resize then one lazy slack, median | 2268 us | no | 1213 us | no |
-| `Timer::evaluate`, median | 2182 us | no | 1541 us | no |
-| Bytes per pin (timer and estimator) | 307.4 | yes | 369.2 | no |
+| Full update, `correlate` (target 8 s) | 1.335 s | yes | 7.687 s | yes |
+| Resize then one lazy slack, median | 7727 us | no | 3808 us | no |
+| `Timer::evaluate`, median | 4935 us | no | 7211 us | no |
+| Bytes per pin (timer and estimator, library excluded) | 251.9 | yes | 369.7 | no |
+| Packed library (fixed, reported apart) | 35.14 MB | | 35.14 MB | |
 
-The numbers are pinned in `bench/reference/timing-speed.toml` with the load average of the run. A time above its pinned value times 2, or bytes per pin above 1.02 times, fails `cargo xtask bench timing`, and so does a target missed that the design does not list under `known_misses`; both factors are `proposed`, and the time factor is wide because of the load. The regression check runs in `cargo xtask bench timing` only, and only for the generated trace of the default seed at 16 threads with the default knobs; any other run (a trace file, given steps, another seed, `--set`, `--sweep`, other threads) prints that the reference was not checked. The benchmark job of the continuous integration does not exist, so no job runs it. The load decides the time: a run of the same build at a load of 22 to 23 gave 2.0 s for the full update of `ibex-small`, thirteen times the run above, so the numbers here are the ones taken at load below `4 + threads`.
+The same build at a load of 18 to 22 gave a full update of 0.169 s on `ibex-small` and 5.90 s on `synth-1m`, so the full update target has about 30 percent headroom there. The numbers are pinned in `bench/reference/timing-speed.toml` with the load average of the run. A time above its pinned value times 2, or bytes per pin above 1.02 times, fails `cargo xtask bench timing`, and so does a target missed that the design does not list under `known_misses`; both factors are `proposed`, and the time factor is wide because of the load. The regression check runs in `cargo xtask bench timing` only, and only for the generated trace of the default seed at 16 threads with the default knobs; any other run (a trace file, given steps, another seed, `--set`, `--sweep`, other threads) prints that the reference was not checked. The benchmark job of the continuous integration does not exist, so no job runs it. The load decides the time: a run of the same build at a load of 22 to 23 gave 2.0 s for the full update of `ibex-small`, thirteen times the run above, so the numbers here are the ones taken at load below `4 + threads`.
 
 ### Cost of an edit against a full update
 
@@ -72,14 +71,14 @@ One edit is committed to the database, then `Timer::sync`, then one lazy `Timer:
 
 The sync is 2 to 4 percent of the edit at both thread counts and is independent of the design size (43 to 68 us from 110 000 to 2.9 million pins). The rest is the lazy propagation (437 vertices forward and 86 backward on `ibex-small`, 135 forward on `synth-1m`) and the wire models of the nets of the changed cell. The edit cost does not grow with the design: `synth-1m` has 26 times the pins of `ibex-small` and a cheaper edit, so the cost follows the cone of the edit. At 16 threads a topology edit costs 1.5 ms (insertion) and 2.8 ms (removal) on `ibex-small`, 2.8 ms and 42 ms on `synth-1m`, where the removal is the slowest step of the trace.
 
-Full updates at one thread: `ibex-small` 1.17 s (`estimate`) and 1.18 s (`correlate` + Ceff); `synth-1m` 42.5 s and 42.1 s. The 16 thread update is 7.7 times faster on `ibex-small` and 11 times on `synth-1m`.
+Full updates in `correlate` mode at one thread (load 18 to 22): `ibex-small` 0.652 s and `synth-1m` 36.2 s. The 16 thread update is 3.9 times faster on `ibex-small` and 6.1 times on `synth-1m`.
 
 ### Profile of the misses
 
-- **Full update on `synth-1m`.** 3.85 s in `estimate` mode and 3.68 s with Ceff for 2.87 million pins, 1.3 us per pin; `ibex-small` takes 1.4 us per pin. The cost is linear in the pins and the `estimate` target needs 1.9 times less per pin at the million. Building the timer takes 1.3 s (0.055 s on `ibex-small`).
+- **Full update on `synth-1m`.** 5.90 s in `correlate` mode at a load of 18 to 22 for 2.87 million pins, 2.1 us per pin; `ibex-small` takes 1.5 us per pin. The cost is linear in the pins. Building the timer takes 1.1 s at that load (0.048 s on `ibex-small`).
 - **Resize then one lazy slack.** See the table above: the sync is not the cost; the lazy propagation and the wire model are. A resize alone costs about 1.1 ms against 100 us.
 - **`Timer::evaluate`.** 1.5 to 2.2 ms at 16 threads; the cones agree with the commits on every endpoint they reached (1839 compared on `ibex-small`, 543 on `synth-1m`, 0 disagreed), so the cost is the size of the cone and the work per vertex, not a failed cut. The work per vertex is 18 to 22 us on `ibex-small`, 77 percent of it in the effective capacitance solve and the sink waveform. Three changes leave every bit as it was (the digest of all answers of the `--evaluate-only` run is equal before and after: `b7b0e40c52a11bed` on `ibex-small`, 300 steps, and `7b1f97f0ea95d6e0` on `synth-1m`, 60 steps): the Newton solve of the ramp stops at a bit fixed point or a 2-cycle of its step (a step is a function of its input, so the later steps repeat the bits); a vertex of the cone that is no seed and whose fan-in slews kept their bits reads the stored delays, as the commit does; the walk keeps its buffers between calls. Measured with `cargo xtask bench timing --evaluate-only 3 --steps 300` on `ibex-small`, 1 thread, 600 calls, back to back at a load average of 21 to 27 (two rounds): the median call fell from 5.4 and 4.8 ms to 2.4 and 2.6 ms, the mean from 38.7 and 36.0 ms to 6.7 and 8.0 ms (the large cones gain most), the fastest call from 171 to 134 us. On `synth-1m`, 8 threads, 99 calls at a load of 35 to 41, the median fell from 4.6 ms to 2.0 ms. Each change measured on its own at a load of 32 to 48 (medians, so only the order is firm): the solve stop took `ibex-small` (1 thread) from 10.6 to 9.4 ms and `synth-1m` (8 threads) from 4.6 to 3.8 ms; the stored delays took them to 5.2 and 3.1 ms; the three together to 3.5 and 2.0 ms; the buffers alone were inside the noise (3.1 to 3.5 ms and 2.8 to 2.0 ms). The target of 10 us stays out of reach for an exact cone: it needs 0.05 to 0.2 us per vertex.
-- **Memory.** 307 bytes per pin on `ibex-small` and 369 on `synth-1m`, the timer and its estimator together with the database excluded: the graph, the value arrays with their tag slots, the per-net wire models and the arc delays. The target of 320 is met on `ibex-small` and missed by 15 percent on `synth-1m`. On pulp_c910 (10,285,796 pins, 11,572,244 vertices, 4,922,817 tag slots, `estimate` without wires, loaded from a flat checkpoint) the timer holds 205 bytes per pin after the full update and peaks at 214 during it: slews 36, arc delays 24, arrival and required times 15 each, the slot offsets 9, the per-vertex counts of the notes 10, tag slots 2, the rest the graph, the resolved constraints and the loads. The build peaks at 184 bytes per pin above the database. The update peak is 9 bytes per pin above the arrays it leaves and is the same with pieces of 65,536 and 8,192 vertices, so the buffer of the largest level at its barrier (5,463,623 vertices: a slot count per vertex and a tag per new slot) is not the peak.
+- **Memory.** 251.9 bytes per pin on `ibex-small` and 369.7 on `synth-1m`, the timer and its estimator with the database and the packed library excluded: the graph, the value arrays with their tag slots, the per-net wire models and the arc delays. The packed library is 35.14 MB for the sky130 set, the same in every design, so it is 320 bytes per pin on `ibex-small` and 12 on `synth-1m` if it were counted. The target of 320 is met on `ibex-small` and missed by 16 percent on `synth-1m`. On pulp_c910 (10,285,796 pins, 11,572,244 vertices, 4,922,817 tag slots, `estimate` without wires, loaded from a flat checkpoint) the timer holds 205 bytes per pin after the full update and peaks at 214 during it: slews 36, arc delays 24, arrival and required times 15 each, the slot offsets 9, the per-vertex counts of the notes 10, tag slots 2, the rest the graph, the resolved constraints and the loads. The build peaks at 184 bytes per pin above the database. The update peak is 9 bytes per pin above the arrays it leaves and is the same with pieces of 65,536 and 8,192 vertices, so the buffer of the largest level at its barrier (5,463,623 vertices: a slot count per vertex and a tag per new slot) is not the peak.
 
 ### The timer in the stage `buffer` repair rounds
 

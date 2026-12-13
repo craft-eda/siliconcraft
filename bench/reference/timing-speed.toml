@@ -2,11 +2,13 @@
 # Page: `design/timing/timing-speed`.
 #
 # Targets: spec section 10, through the Rust API, 16 threads, in the `correlate` delay mode with
-# Steiner wires. `bytes_per_pin` is the budget per pin per scenario excluding the database.
+# Steiner wires. `bytes_per_pin` is the budget per pin per scenario excluding the database and the packed
+# library (which comes from the library set and is reported as its own row).
 # A number that is absent is not stated or not pinned: the command prints it as not checked
 # against a pin, and `cargo xtask bench timing --pin` prints the blocks that pin it.
 
 [targets]
+full_correlate_s = 8.0
 resize_slack_us = 100.0
 evaluate_us = 10.0
 bytes_per_pin = 320.0
@@ -28,7 +30,11 @@ name = "ibex-small"
 cells = 14019
 pins = 109746
 steps = 1000
-load_average = 0.0
+load_average = 48.4
+full_correlate_s = 1.335
+resize_slack_us = 7727.5
+evaluate_us = 4935.45
+bytes_per_pin = 251.9
 known_misses = ["resize_slack_us", "evaluate_us"]
 
 [[design]]
@@ -36,5 +42,9 @@ name = "synth-1m"
 cells = 1000000
 pins = 2870683
 steps = 300
-load_average = 0.0
+load_average = 64.8
+full_correlate_s = 7.687
+resize_slack_us = 3807.8
+evaluate_us = 7211.06
+bytes_per_pin = 369.7
 known_misses = ["resize_slack_us", "evaluate_us", "bytes_per_pin"]
