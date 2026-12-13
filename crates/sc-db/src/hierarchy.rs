@@ -857,6 +857,12 @@ impl HierRecord {
                 "a bus is out of range or the buses are not grouped by instance".to_owned(),
             );
         }
+        self.check_dissolved_have_no_border()
+    }
+
+    /// A dissolved scope has no port, pin, net or bus row.
+    fn check_dissolved_have_no_border(&self) -> Result<(), String> {
+        let b = &*self.tree;
         let dissolved = |i: u32| b.insts[i as usize].state == ScopeState::Dissolved;
         if b.ports.iter().any(|p| dissolved(p.inst))
             || b.pins.iter().any(|p| dissolved(p.inst))
