@@ -111,6 +111,7 @@ fn net(
             })
             .collect(),
         alts: Vec::new(),
+        pin_metal: Vec::new(),
         wires,
         vias,
         class: crate::detailed::NetClass::default(),

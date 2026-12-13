@@ -1627,7 +1627,9 @@ fn point_pos(r: &Router<'_>, n: u32) -> (i64, i64, i64) {
 /// and vias form polygons, and one below the rule grows at a wire end, or a via pad grows a wire,
 /// on the side with room. A polygon that holds a point of `fixed_points` (a crossing, a cut at
 /// the window edge) or a planar terminal of the lowest layer (a cell pin) is not touched: its
-/// metal goes on beyond the window or into the pin. Returns the ends extended.
+/// metal goes on beyond the window or into the pin. The pin metal of the net on the layer (cell
+/// pins, macro pins and I/O pins alike) joins the polygons it touches and counts in their area,
+/// as the shapes of a net do in the reference checker. Returns the ends extended.
 #[allow(
     clippy::too_many_lines,
     reason = "the polygons of one piece and the choice of a side"
@@ -1675,11 +1677,9 @@ pub(super) fn fix_min_area(
             if usize::from(tm.layer) != l {
                 continue;
             }
-            // The pad of an access via is metal of the piece. A planar terminal on the lowest
-            // layer is a cell pin, whose shape holds the area; the shape of a planar terminal
-            // on another layer (an I/O pin) is not known to the router and may be small, so
-            // its polygon is settled like any other (the area of the pin is not counted), which
-            // grows a stub when a via leaves a small pin at once.
+            // The pad of an access via is metal of the piece; its pin shape joins below, on
+            // every layer. A planar terminal on the lowest layer is a cell pin: its polygon is
+            // left alone.
             if let Some(v) = tm.via {
                 if let Some(r) = via_pad(router.input, v, info.lib, tm.at) {
                     rects.push((r, None));
@@ -1698,6 +1698,15 @@ pub(super) fn fix_min_area(
         }
         if rects.is_empty() {
             continue;
+        }
+        // The pin metal of the net on this layer joins the polygon it touches and counts in its
+        // area, for macro and I/O pins as for cell pins; a polygon of pin metal alone is not
+        // touched. The rectangles from `own` on are pin metal.
+        let own = rects.len();
+        for &(pl, r) in &net.pin_metal {
+            if usize::from(pl) == l {
+                rects.push((r, None));
+            }
         }
         // Touching rectangles form a polygon.
         let n = rects.len();
@@ -1730,6 +1739,9 @@ pub(super) fn fix_min_area(
         seen.dedup();
         for root in seen {
             let members: Vec<usize> = (0..n).filter(|&i| roots[i] == root).collect();
+            if members.iter().all(|&m| m >= own) {
+                continue;
+            }
             if fixed
                 .iter()
                 .any(|f| members.iter().any(|&m| touches(rects[m].0, *f)))
@@ -1773,7 +1785,7 @@ pub(super) fn fix_min_area(
                     (w.a.y.min(w.b.y), w.a.y.max(w.b.y), w.a.x)
                 }
             } else {
-                let Some(&pad) = members.iter().find(|&&m| rects[m].1.is_none()) else {
+                let Some(&pad) = members.iter().find(|&&m| m < own && rects[m].1.is_none()) else {
                     continue;
                 };
                 let r = rects[pad].0;
@@ -3393,7 +3405,10 @@ mod tests {
         clippy::too_many_lines,
         reason = "a hand-made technology, input and route in one helper"
     )]
-    fn grow_min_area(prep: impl FnOnce(&Kit<'_>, &mut WindowGraph)) -> (u64, Vec<RoutedWire>) {
+    fn grow_min_area(
+        pin_metal: Vec<(u8, Rect)>,
+        prep: impl FnOnce(&Kit<'_>, &mut WindowGraph),
+    ) -> (u64, Vec<RoutedWire>) {
         use sc_db::library::Direction;
 
         use super::super::{DetailedInput, DetailedLayer, DetailedNet, Terminal};
@@ -3479,6 +3494,7 @@ mod tests {
             wires: Vec::new(),
             vias: Vec::new(),
             alts: Vec::new(),
+            pin_metal,
             class: crate::detailed::NetClass::default(),
         };
         let mut router = Router {
@@ -3518,7 +3534,7 @@ mod tests {
 
     #[test]
     fn the_minimum_area_of_a_pad_and_a_step_grows_a_wire_on_a_track() {
-        let (grown, wires) = grow_min_area(|_, _| {});
+        let (grown, wires) = grow_min_area(Vec::new(), |_, _| {});
         assert_eq!(grown, 1, "{wires:?}");
         assert_eq!(wires.len(), 2, "{wires:?}");
         let added = wires[1];
@@ -3528,12 +3544,57 @@ mod tests {
     }
 
     #[test]
+    fn a_via_on_a_pin_that_holds_the_minimum_area_gets_no_patch() {
+        // The pin on m1 is 400 x 500 = 200000 units, above the 120000 of the layer, and the
+        // step and its pad lie on it.
+        let pin = rect(700, 300, 1100, 800);
+        let (grown, wires) = grow_min_area(vec![(0, pin)], |_, _| {});
+        assert_eq!(grown, 0, "{wires:?}");
+        assert_eq!(
+            wires,
+            vec![RoutedWire {
+                layer: 0,
+                a: Point { x: 900, y: 500 },
+                b: Point { x: 900, y: 700 },
+            }]
+        );
+    }
+
+    #[test]
+    fn a_pin_below_the_minimum_area_counts_in_the_polygon_and_gets_a_patch() {
+        // A pin 600 x 100 = 60000 units beside the step: the polygon is 80000 units, so the
+        // patch still comes, and the merged polygon reaches the area.
+        let pin = rect(600, 450, 1200, 550);
+        let (grown, wires) = grow_min_area(vec![(0, pin)], |_, _| {});
+        assert_eq!(grown, 1, "{wires:?}");
+        assert_eq!(wires.len(), 2, "{wires:?}");
+        let mut list: Vec<(Rect, bool)> = vec![(pin, false), (rect(850, 650, 950, 750), false)];
+        for w in &wires {
+            list.push((
+                rect(
+                    w.a.x.min(w.b.x) - 50,
+                    w.a.y.min(w.b.y) - 50,
+                    w.a.x.max(w.b.x) + 50,
+                    w.a.y.max(w.b.y) + 50,
+                ),
+                false,
+            ));
+        }
+        let geom = sc_drc::poly::build(&list).unwrap();
+        assert!(geom.area >= 120_000, "{} {wires:?}", geom.area);
+        // The wire the bare step needs is longer: the pin supplied part of the area.
+        let (_, bare) = grow_min_area(Vec::new(), |_, _| {});
+        let len = |w: &RoutedWire| (w.a.x - w.b.x).abs() + (w.a.y - w.b.y).abs();
+        assert!(len(&wires[1]) < len(&bare[1]) + 1000, "{wires:?} {bare:?}");
+    }
+
+    #[test]
     fn the_stub_for_the_minimum_area_takes_the_side_with_the_lower_cost_when_both_have_metal() {
         // The step ends at (900, 700): the pad is there and the stub grows along y = 700. Metal
         // of another net lies on every step to the east and on one step to the west, so neither
         // side is free; the reference prices the patch box of each side by the shape costs it
         // meets (`routeNet_postAstarAddPathMetal_isClean`) and takes the cheaper, the west.
-        let (grown, wires) = grow_min_area(|kit, g| {
+        let (grown, wires) = grow_min_area(Vec::new(), |kit, g| {
             let row = |g: &WindowGraph, c: usize| {
                 let gr = &g.grids[0];
                 let i = gr.lines.binary_search(&700).unwrap();

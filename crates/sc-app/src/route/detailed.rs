@@ -441,6 +441,7 @@ fn input_of(
             id: row,
             terminals,
             alts,
+            pin_metal: Vec::new(),
             wires,
             vias,
             class: NetClass {
@@ -466,6 +467,26 @@ fn input_of(
         missing,
         unaccessed,
     ))
+}
+
+/// Fills the pin metal of each net: the fixed shapes of its pins on the routing layers.
+fn pin_metal_of(input: &mut DetailedInput, shapes: &[Shape]) {
+    let mut at: BTreeMap<u32, usize> = BTreeMap::new();
+    for (k, n) in input.nets.iter().enumerate() {
+        at.insert(n.id, k);
+    }
+    for s in shapes {
+        let Owner::Net(id) = s.owner else { continue };
+        if s.class != Class::Fixed {
+            continue;
+        }
+        let Some(&k) = at.get(&id) else { continue };
+        if let Some(l) = input.layers.iter().position(|l| l.lib == s.layer) {
+            input.nets[k]
+                .pin_metal
+                .push((u8::try_from(l).unwrap_or(u8::MAX), s.rect));
+        }
+    }
 }
 
 /// The access vias of the terminals as shapes of their nets.
@@ -957,7 +978,7 @@ route.detailed -label detailed
         for x in access.conflict_diagnostics(&built.input, &|i| inst_name(d, &built, i)) {
             ctx.env.emit(x);
         }
-        let (input, missing, unaccessed) = input_of(d, &libs, g, &built, &access)?;
+        let (mut input, missing, unaccessed) = input_of(d, &libs, g, &built, &access)?;
         let (tech, notes) = Tech::new(
             libs.layers(),
             libs.layer_rules(),
@@ -978,6 +999,7 @@ route.detailed -label detailed
         for x in diags {
             ctx.env.emit(x);
         }
+        pin_metal_of(&mut input, &shapes);
         access_shapes(&input, &mut shapes);
         ctx.env.job.charge(shapes.len() as u64)?;
         // The warnings of polygons too large to build (DRC0102) come out of the check of the

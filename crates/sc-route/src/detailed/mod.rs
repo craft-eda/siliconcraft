@@ -101,6 +101,10 @@ pub struct DetailedNet {
     /// end a pin at any of them (`DetailedOptions::access_points`). Empty, or shorter than
     /// `terminals`, for pins with one point.
     pub alts: Vec<Vec<Terminal>>,
+    /// The metal of its pins on the routing layers (the index of the layer, the placed shape):
+    /// cell pins, macro pins and I/O pins. It counts in the polygon of the net for the minimum
+    /// area, so a via on a pin that holds the area gets no patch.
+    pub pin_metal: Vec<(u8, Rect)>,
     /// The wires of its guide.
     pub wires: Vec<GWire>,
     /// The vias of its guide.

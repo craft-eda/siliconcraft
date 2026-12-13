@@ -105,6 +105,7 @@ fn net(
             })
             .collect(),
         alts: Vec::new(),
+        pin_metal: Vec::new(),
         wires,
         vias,
         class: sc_route::detailed::NetClass::default(),
