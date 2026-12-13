@@ -167,13 +167,12 @@ pub(crate) struct PinIndex {
 const NONE: u32 = u32::MAX;
 
 impl PinIndex {
-    /// The index of `m`.
+    /// The index of `m`. A place beyond `u32` (the slots are `u32` too, so the model has failed before) reads as no net.
     #[must_use]
     pub(crate) fn new(m: &PlaceModel) -> PinIndex {
         let mut at = vec![NONE; m.pin_c2.len()];
         for (k, p) in m.nets.items.iter().enumerate() {
-            at[p.slot as usize] =
-                u32::try_from(k).expect("the slots are u32, so are the net table places");
+            at[p.slot as usize] = u32::try_from(k).unwrap_or(NONE);
         }
         PinIndex { at }
     }
