@@ -172,6 +172,5 @@ endmodule
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a)
 # CHECK-NEXT: // diag TIM0210: 6 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: ya0, ya1, yc0, yc1, yc2, ...)
-# CHECK-NEXT: // diag TIM0431: 1 nets have an input slew or an effective capacitance outside the axes of the driver waveform and were timed with the effective capacitance model; first: u0/w
-# CHECK-NEXT: // diag TIM0435: 1 nets have a driver with no usable driving-point waveform and their sinks see the ramp behind the driver resistance; first: u0/w
+# CHECK-NEXT: // diag TIM0439: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: u0/w
 # CHECK-NEXT: // diag OPT0130: repaired 1 nets over 1 levels: 2 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 0 -> 0, fanout 1 -> 0

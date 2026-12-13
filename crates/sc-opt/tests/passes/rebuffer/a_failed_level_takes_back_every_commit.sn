@@ -264,7 +264,8 @@ endmodule
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 # CHECK-NEXT: // diag TIM0509: 16 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`, `f1/CLK`, `f2/CLK`, `f3/CLK`, `f4/CLK`, `f5/CLK`, `f6/CLK`, `f7/CLK`, `f8/CLK`, `f9/CLK`
-# CHECK-NEXT: // diag TIM0431: 16 nets have an input slew or an effective capacitance outside the axes of the driver waveform and were timed with the effective capacitance model; first: q0, q1, q2
+# CHECK-NEXT: // diag TIM0436: 16 nets have a driver waveform read below the first load point of the library and continued linearly; first: q0, q1, q2
+# CHECK-NEXT: // diag TIM0439: 16 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q0, q1, q2
 # CHECK-NEXT: // diag OPT0010: 1 nets driven from the clock network are not rebuffered
 # CHECK-NEXT: // diag OPT0098: 1 input ports have no driving cell, such as `a`; their nets are not rebuffered
-# CHECK-NEXT: // diag OPT0097: 2 roots rebuffered, 0 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 2 nets left out for other reasons; 0 buffers out, 2 in; largest gains in the slack frame: `w1` 23.7 ps, `w2` 19.8 ps
+# CHECK-NEXT: // diag OPT0097: 2 roots rebuffered, 0 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 2 nets left out for other reasons; 0 buffers out, 2 in; largest gains in the slack frame: `w1` 23.3 ps, `w2` 16.7 ps

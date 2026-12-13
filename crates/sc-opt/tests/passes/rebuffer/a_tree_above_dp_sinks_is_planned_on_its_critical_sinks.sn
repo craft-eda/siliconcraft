@@ -827,4 +827,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0210: 64 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y0, y1, y2, y3, y4, ...)
 # CHECK-NEXT: // diag OPT0098: 1 input ports have no driving cell, such as `a`; their nets are not rebuffered
 # CHECK-NEXT: // diag OPT0099: 64 nets drive an output port, such as `y0`; they are not rebuffered
-# CHECK-NEXT: // diag OPT0097: 1 roots rebuffered, 0 kept, 1 trees above `opt.buffer.dp_sinks` = 16 (1 of them rebuffered), 65 nets left out for other reasons; 0 buffers out, 7 in; largest gains in the slack frame: `w` 518.4 ps
+# CHECK-NEXT: // diag OPT0097: 1 roots rebuffered, 0 kept, 1 trees above `opt.buffer.dp_sinks` = 16 (1 of them rebuffered), 65 nets left out for other reasons; 0 buffers out, 7 in; largest gains in the slack frame: `w` 518.5 ps
