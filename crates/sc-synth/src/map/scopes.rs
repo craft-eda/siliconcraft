@@ -15,25 +15,8 @@ use sc_core::hier_name::{self, Form, HierPath};
 /// Empty when the module has no tree or a name of it is no path segment.
 #[must_use]
 pub(super) fn scope_paths(ir: &BitIr, m: BModuleId) -> Vec<HierPath> {
-    let Some((parents, names)) = ir.scope_tree(m) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<HierPath> = Vec::with_capacity(parents.len());
-    for (k, (&p, &n)) in parents.iter().zip(&names).enumerate() {
-        if k == 0 {
-            paths.push(HierPath::root());
-            continue;
-        }
-        let Ok(seg) = hier_name::seg(ir.str(n)) else {
-            return Vec::new();
-        };
-        let Some(parent) = paths.get(p as usize) else {
-            return Vec::new();
-        };
-        let path = parent.join(seg);
-        paths.push(path);
-    }
-    paths
+    ir.scope_table(m)
+        .map_or_else(Vec::new, |t| t.paths().to_vec())
 }
 
 /// The flat name of the instance `local` made in scope `scope` of `paths` (the bare name when

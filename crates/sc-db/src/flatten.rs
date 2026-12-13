@@ -52,10 +52,11 @@ use sc_core::work::Probe;
 use crate::db::Db;
 use crate::design::Design;
 use crate::error::{DB0033, DbError};
-use crate::hierarchy::{HBus, HInst, HNet, HPin, HPort, HierRecord, NONE, TreeBuilder, blocks};
+use crate::hierarchy::{HBus, HNet, HPin, HPort, HierRecord, NONE, NewScope, TreeBuilder, blocks};
 use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir};
 use crate::txn::Txn;
 use crate::uniquify::Index;
+use sc_core::scope::ScopeState;
 
 /// What [`flatten`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -415,7 +416,7 @@ pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError
     let d = txn.design().clone();
     let top = d.top.ok_or(DbError::NoTop)?;
     let old = record_of(&d).cloned().unwrap_or_default();
-    let reflat = old.is_flat();
+    let reflat = !old.scopes().is_empty();
     let old_index = old.path_index();
     let ix = Index::counted(&d, scan);
     let none: Vec<InstId> = Vec::new();
@@ -467,7 +468,7 @@ pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError
         // stays before it, one that came after stays after.
         for (parent, list) in &news {
             let mut items: Vec<(u32, u8, usize, u32)> = Vec::new();
-            for (j, h) in old.insts().iter().enumerate() {
+            for (j, h) in old.scopes().iter().enumerate() {
                 if h.parent == *parent {
                     items.push((h.before_cells, 0, h.seq as usize, idx(j)));
                 }
@@ -492,7 +493,7 @@ pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError
     let mut stack: Vec<(ModuleId, u32, Option<InstId>, u32, u32)> = vec![(top, NONE, None, 0, 0)];
     let mut next_base = 0_u32;
     let no_nets: Vec<NetId> = Vec::new();
-    let old_insts = idx(old.insts().len());
+    let old_insts = idx(old.scopes().len());
     while let Some((m, parent, inst, before, seq)) = stack.pop() {
         let at = idx(scopes.len());
         let (path, depth, rec_parent, rec_name, before, seq) = match inst {
@@ -829,7 +830,7 @@ pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError
                                 return Err(DbError::ScopeNetUnnamed {
                                     cell: d.name(*d.insts.name.get(inst.raw())).to_owned(),
                                     net: flat.0,
-                                    scope: old.str(old.insts()[row as usize].path).to_owned(),
+                                    scope: old.str(old.scopes()[row as usize].path).to_owned(),
                                 });
                             }
                             Some((local.to_owned(), flat.1))
@@ -1013,16 +1014,17 @@ pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError
             idx(s)
         };
         let mname = mod_name(sc.module);
-        let h = HInst {
-            path: b.pool.id(sc.path.as_flat()),
-            name: b.pool.id(&sc.rec_name),
+        let def = old.definition(&mname).to_owned();
+        b.push_scope(NewScope {
+            path: sc.path.as_flat(),
+            name: &sc.rec_name,
             parent: sc.rec_parent,
-            module: b.pool.id(&mname),
-            def: b.pool.id(old.definition(&mname)),
+            module: &mname,
+            def: &def,
             before_cells: sc.before_cells,
             seq: sc.seq,
-        };
-        b.insts.push(h);
+            state: ScopeState::Kept,
+        });
         let local = |b: &mut TreeBuilder, n: NetId| {
             (
                 b.pool.id(d.name(*d.nets.name.get(n.raw()))),
@@ -1231,8 +1233,8 @@ fn put_bit(h: &mut blake3::Hasher, b: Option<i32>) {
 /// [`DbError::NoTop`] without a top module. [`DbError::NoHierRecord`] when the design has no
 /// recorded tree. [`DbError::ScopeNetUnnamed`] when a cell is on a net its scope does not name.
 /// [`DbError::MissingModule`] when a cell is an instance of a module the design lacks.
-/// [`DbError::HierInvariant`] when the record fails its checks. [`DbError::ScopesOnly`] when it
-/// lists several scopes and no port, pin or net, and the top module has nets.
+/// [`DbError::HierInvariant`] when the record fails its checks. [`DbError::ScopeDissolved`] when a
+/// scope of the record is dissolved.
 pub fn unflatten(d: &Design) -> Result<Design, DbError> {
     Ok(unflatten_db(d)?.snapshot().design)
 }
@@ -1257,21 +1259,18 @@ pub fn unflatten_db(d: &Design) -> Result<Db, DbError> {
 )]
 pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
     let top = d.top.ok_or(DbError::NoTop)?;
-    let rec = record_of(d)
-        .filter(|r| r.is_flat())
-        .ok_or(DbError::NoHierRecord)?;
+    let rec = crate::hierarchy::scoped(d).ok_or(DbError::NoHierRecord)?;
     rec.validate().map_err(DbError::HierInvariant)?;
-    let insts = rec.insts();
+    let insts = rec.scopes();
     let n = insts.len();
     let index = rec.path_index();
     let ix = Index::counted(d, scan);
-    if n > 1
-        && rec.ports().is_empty()
-        && rec.pins().is_empty()
-        && rec.nets().is_empty()
-        && ix.nets.get(&top).is_some_and(|v| !v.is_empty())
-    {
-        return Err(DbError::ScopesOnly { scopes: n });
+    // A scope with no border cannot be written as a module.
+    if let Some(h) = insts.iter().find(|h| h.state == ScopeState::Dissolved) {
+        return Err(DbError::ScopeDissolved {
+            path: rec.str(h.path).to_owned(),
+            scopes: n,
+        });
     }
     let no_i: Vec<InstId> = Vec::new();
     let no_n: Vec<NetId> = Vec::new();
@@ -1751,7 +1750,7 @@ mod tests {
     use crate::checkpoint::{CheckpointHash, read_owned, write};
     use crate::error::{DB0022, DB0023, DB0024};
     use crate::ext::{Extension, SectionRegistry};
-    use crate::hierarchy::{HIER, HInst, HNet, HPort, HierRecord, TreeBuilder};
+    use crate::hierarchy::{HIER, HInst, HNet, HPort, HierRecord, ScopeState, TreeBuilder};
 
     const G: MasterRef = MasterRef::LibCell(LibCellId::new(0));
     const H: MasterRef = MasterRef::LibCell(LibCellId::new(1));
@@ -2167,7 +2166,7 @@ mod tests {
         let d = db.snapshot().design;
         let r = rec(&d);
         let rows: Vec<(String, String, u32, String, u32)> = r
-            .insts()
+            .scopes()
             .iter()
             .map(|h| {
                 (
@@ -2394,7 +2393,7 @@ mod tests {
         assert!(matches!(*d.insts.master.get(idx), MasterRef::Module(_)));
         // Only the expanded scopes are in the tree.
         let paths: Vec<_> = rec(&d)
-            .insts()
+            .scopes()
             .iter()
             .map(|h| rec(&d).str(h.path))
             .collect();
@@ -2498,7 +2497,7 @@ mod tests {
         let d = db.snapshot().design;
         let r = rec(&d);
         let defs: Vec<(&str, &str)> = r
-            .insts()
+            .scopes()
             .iter()
             .map(|h| (r.str(h.module), r.str(h.def)))
             .collect();
@@ -2591,6 +2590,116 @@ mod tests {
         assert_eq!(dump(&back), dump(&original));
     }
 
+    /// The record of the scopes `top`, `u1` (a child of the top) with the given state of `u1`.
+    fn scopes_record(u1: ScopeState) -> HierRecord {
+        use sc_core::scope::{NO_PARENT, ScopeRow, ScopeTree};
+        let row = |parent, name: &str, module: &str, state| ScopeRow {
+            parent,
+            name: name.to_owned(),
+            module: module.to_owned(),
+            state,
+        };
+        let tree = ScopeTree::new(vec![
+            row(NO_PARENT, "", "top", ScopeState::Kept),
+            row(0, "m0", "mid", u1),
+        ])
+        .unwrap();
+        HierRecord::default().from_scopes(&tree)
+    }
+
+    #[test]
+    fn flatten_keeps_every_scope_and_a_dissolved_scope_cannot_be_written_back() {
+        let mut db = build();
+        let original = db.snapshot().design;
+        flatten_db(&mut db).unwrap();
+        let flat = db.snapshot().design;
+        let states: Vec<ScopeState> = rec(&flat).scopes().iter().map(|h| h.state).collect();
+        assert!(states.len() > 1 && states.iter().all(|s| *s == ScopeState::Kept));
+        // Every scope of the flatten has its border, so it is written back.
+        assert_eq!(dump(&unflatten(&flat).unwrap()), dump(&original));
+        // The same design with the scopes of an inlined body: no border to write.
+        let mut t = db.begin();
+        t.set_extension(Arc::new(scopes_record(ScopeState::Dissolved)))
+            .unwrap();
+        let _ = t.commit("scopes");
+        let e = unflatten(&db.snapshot().design).unwrap_err();
+        assert_eq!(
+            e,
+            DbError::ScopeDissolved {
+                path: "m0".to_owned(),
+                scopes: 2
+            }
+        );
+        let dg = Diagnostic::from(e);
+        assert_eq!(dg.code().as_str(), "DB0046");
+        assert!(
+            dg.message.contains("scope `m0`") && dg.message.contains("2 scopes"),
+            "{}",
+            dg.message
+        );
+    }
+
+    #[test]
+    fn the_state_of_a_scope_is_read_back_and_an_unknown_state_is_refused() {
+        let dissolved = scopes_record(ScopeState::Dissolved);
+        assert_eq!(dissolved.state_of(0), Some(ScopeState::Kept));
+        assert_eq!(dissolved.state_of(1), Some(ScopeState::Dissolved));
+        assert_eq!(dissolved.state_of(2), None);
+        let bytes = section_bytes(&dissolved);
+        assert_eq!(&HierRecord::from_bytes(&bytes).unwrap(), &dissolved);
+        // The state of the last scope is the byte before the four empty row lists (ports,
+        // pins, nets, buses): 0 dissolved, 1 kept.
+        let at = bytes.len() - 5;
+        assert_eq!(bytes[at], 0);
+        let mut other = bytes.clone();
+        other[at] = 1;
+        assert_eq!(
+            HierRecord::from_bytes(&other).unwrap().state_of(1),
+            Some(ScopeState::Kept)
+        );
+        other[at] = 2;
+        let e = HierRecord::from_bytes(&other).unwrap_err();
+        assert!(e.starts_with("does not decode"), "{e}");
+        // A dissolved scope with a border row, and a dissolved top, are broken records.
+        let mut b = TreeBuilder::from_tree(dissolved.tree());
+        let s = b.pool.id("p");
+        b.ports.push(HPort {
+            inst: 1,
+            name: s,
+            bit: None,
+            dir: 0,
+            local: None,
+        });
+        let e = dissolved.with_tree(b.finish()).validate().unwrap_err();
+        assert_eq!(e, "a dissolved scope has a port, pin, net or bus row");
+        let mut b = TreeBuilder::from_tree(dissolved.tree());
+        b.insts[0].state = ScopeState::Dissolved;
+        let e = dissolved.with_tree(b.finish()).validate().unwrap_err();
+        assert_eq!(e, "the top scope is not kept");
+    }
+
+    #[test]
+    fn the_ports_and_pins_of_a_scope_are_its_own_rows() {
+        let mut db = build();
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let r = rec(&d);
+        let m0 = u32::try_from(
+            r.scopes()
+                .iter()
+                .position(|h| r.str(h.path) == "m0")
+                .unwrap(),
+        )
+        .unwrap();
+        let ports: Vec<&str> = r.ports_of(m0).iter().map(|p| r.str(p.name)).collect();
+        assert_eq!(ports, ["i", "o"]);
+        assert!(r.ports_of(m0).iter().all(|p| p.inst == m0));
+        assert!(!r.pins_of(m0).is_empty() && r.pins_of(m0).iter().all(|p| p.inst == m0));
+        // A scope with no row of its own, and a row that is not a scope.
+        assert!(scopes_record(ScopeState::Dissolved).pins_of(1).is_empty());
+        assert!(r.pins_of(999).is_empty());
+    }
+
     #[test]
     #[allow(
         clippy::too_many_lines,
@@ -2636,6 +2745,7 @@ mod tests {
             def: s,
             before_cells: 0,
             seq: 0,
+            state: ScopeState::Kept,
         };
         // A row that names a string outside the pool.
         let e = err(&record(&|b, s| {
@@ -2754,7 +2864,7 @@ mod tests {
         // The tree has the four levels, the new ones below the ones they were cells of.
         let r = rec(&d);
         let rows: Vec<(String, u32, u32)> = r
-            .insts()
+            .scopes()
             .iter()
             .map(|h| (r.str(h.path).to_owned(), h.parent, h.before_cells))
             .collect();
@@ -3304,6 +3414,7 @@ mod tests {
                 def: s,
                 before_cells: 0,
                 seq: 0,
+                state: ScopeState::Kept,
             });
         }
         let mut t = db.begin();
@@ -3406,7 +3517,7 @@ mod tests {
         }
         assert_eq!(
             hex,
-            "0100000000110003746f7002696e036f75740178026d30036d69640169016f0174056d302f6c30026c30046c65616601610179026d31056d312f6c30050000ffffffff0f01010000050500060600000a0b010c0c01000f0f0006060001100b030c0c01000a0002000001020000030102010103010201070000010700010801020101080102020d0000010d00020e0001010e0003070000010700030801020101080102040d0000010d00040e0001010e000801070001020001080102010400020d00010700020e000109000307000104000308010201030102040d00010700040e000109000d0002000000000003010200010000040000020001070000000001080102000200010900000500020d00000000020e0000050003070000020003080102000100030900000a00040d00000200040e00000a000201080202000308020200"
+            "0100000000110003746f7002696e036f75740178026d30036d69640169016f0174056d302f6c30026c30046c65616601610179026d31056d312f6c30050000ffffffff0f010100000105050006060000010a0b010c0c0100010f0f000606000101100b030c0c0100010a0002000001020000030102010103010201070000010700010801020101080102020d0000010d00020e0001010e0003070000010700030801020101080102040d0000010d00040e0001010e000801070001020001080102010400020d00010700020e000109000307000104000308010201030102040d00010700040e000109000d0002000000000003010200010000040000020001070000000001080102000200010900000500020d00000000020e0000050003070000020003080102000100030900000a00040d00000200040e00000a000201080202000308020200"
         );
     }
 
@@ -3887,7 +3998,7 @@ mod tests {
         let pins: Vec<(String, String)> = r
             .pins()
             .iter()
-            .filter(|p| r.str(r.insts()[p.inst as usize].path) == "u1/k")
+            .filter(|p| r.str(r.scopes()[p.inst as usize].path) == "u1/k")
             .map(|p| {
                 (
                     r.str(p.name).to_owned(),

@@ -105,7 +105,7 @@ pub const DB0044: Code = Code::error("DB0044");
 
 /// Code `DB0045`: the journal does not hold what a mark was opened on.
 pub const DB0045: Code = Code::error("DB0045");
-/// Code `DB0046`: the hierarchy record lists scopes and no ports, pins or nets.
+/// Code `DB0046`: the hierarchy record has a dissolved scope, which has no border to write.
 pub const DB0046: Code = Code::error("DB0046");
 
 /// Code `DB0201`: cell defined in two libraries.
@@ -204,9 +204,11 @@ pub enum DbError {
     /// The record lists scopes and no ports, pins or nets (the scopes of an inlined body), so
     /// there is no boundary to write a module for.
     #[error(
-        "the hierarchy record lists {scopes} scopes and no ports, pins or nets: a body that was inlined has no module boundary to write"
+        "scope `{path}` of the hierarchy record ({scopes} scopes) is dissolved: a body that was inlined has no module boundary to write"
     )]
-    ScopesOnly {
+    ScopeDissolved {
+        /// The path of the first dissolved scope.
+        path: String,
         /// The number of scopes of the record.
         scopes: usize,
     },
@@ -538,7 +540,7 @@ impl DbError {
             DbError::NothingToRedo => DB0005,
             DbError::StaleMark => DB0044,
             DbError::MarkMismatch => DB0045,
-            DbError::ScopesOnly { .. } => DB0046,
+            DbError::ScopeDissolved { .. } => DB0046,
             DbError::StaleId { .. } => DB0006,
             DbError::WrongModule { .. } => DB0007,
             DbError::BitRange => DB0008,
@@ -864,8 +866,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: DB0046,
-        summary: "hierarchy record has scopes and no boundaries",
-        explanation: "`unflatten`, and so `io.write_verilog` with `hierarchy = recorded`, was given a design whose `hier` record lists more than one scope and no port, pin or net, while the top module has nets. Flat synthesis (`hier.mode = flat`) inlines the hierarchy before the netlist is made and the stage `map` records only the scopes, so that cells keep their place for the macro placer and the views; the instance boundaries are gone and no module can be written for them. The call had no effect. Write the netlist with `hierarchy = stored`, or synthesise with `hier.mode = shared` to keep boundaries. Severity: error.",
+        summary: "hierarchy record has a dissolved scope",
+        explanation: "`unflatten`, and so `io.write_verilog` with `hierarchy = recorded`, was given a design whose `hier` record has a scope in the state dissolved, which lists no port, pin or net. Flat synthesis (`hier.mode = flat`) inlines the hierarchy before the netlist is made and the stage `map` records only the scopes, so that cells keep their place for the macro placer and the views; the instance boundaries are gone, the scopes are dissolved and no module can be written for them. The message names the first dissolved scope. The call had no effect. Write the netlist with `hierarchy = stored`, or synthesise with `hier.mode = shared` to keep boundaries. Severity: error.",
     },
     CodeInfo {
         code: DB0042,
@@ -1104,7 +1106,10 @@ mod tests {
             DbError::NothingToRedo,
             DbError::StaleMark,
             DbError::MarkMismatch,
-            DbError::ScopesOnly { scopes: 2 },
+            DbError::ScopeDissolved {
+                path: "u1".to_owned(),
+                scopes: 2,
+            },
             DbError::StaleId {
                 expected: 1,
                 got: 0,

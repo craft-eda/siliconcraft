@@ -199,3 +199,35 @@ fn the_tree_stored_with_the_module_is_set_once_and_refuses_a_parent_that_is_not_
         "BIT0115"
     );
 }
+
+#[test]
+fn the_scope_table_is_the_platform_scope_tree_with_dissolved_scopes() {
+    use sc_core::scope::ScopeState;
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    ir.set_module_scopes(m, 3).unwrap();
+    assert!(ir.scope_table(m).is_none(), "no tree, no table");
+    ir.set_scope_tree(m, &[u32::MAX, 0, 1], &["", "u1", "v"])
+        .unwrap();
+    ir.set_scope_modules(m, &[None, Some("mid"), None]).unwrap();
+    let t = ir.scope_table(m).unwrap();
+    let paths: Vec<&str> = t.paths().iter().map(|p| p.as_flat()).collect();
+    assert_eq!(paths, ["", "u1", "u1/v"]);
+    // The top is the module itself, a scope the tree did not name has no module.
+    let modules: Vec<&str> = t.rows().iter().map(|r| r.module.as_str()).collect();
+    assert_eq!(modules, ["top", "mid", ""]);
+    let states: Vec<ScopeState> = t.rows().iter().map(|r| r.state).collect();
+    assert_eq!(
+        states,
+        [
+            ScopeState::Kept,
+            ScopeState::Dissolved,
+            ScopeState::Dissolved
+        ]
+    );
+    // A name that is no segment gives no table.
+    let m2 = ir.add_module("bad");
+    ir.set_module_scopes(m2, 2).unwrap();
+    ir.set_scope_tree(m2, &[u32::MAX, 0], &["", "a/b"]).unwrap();
+    assert!(ir.scope_table(m2).is_none());
+}

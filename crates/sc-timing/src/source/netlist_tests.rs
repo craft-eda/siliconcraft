@@ -705,7 +705,7 @@ fn hierarchical_patterns_find_the_same_cells_before_and_after_flatten() {
     let index = rec.path_index();
     let (scope, local) = sc_db::HierRecord::scope_of(&index, "u1/g");
     assert_eq!(
-        (rec.str(rec.insts()[scope as usize].path), local),
+        (rec.str(rec.scopes()[scope as usize].path), local),
         ("u1", "g")
     );
 }

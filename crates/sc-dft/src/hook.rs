@@ -26,7 +26,7 @@ use sc_db::{Absorbed, CommitCx, HIER, HierRecord};
 use crate::record::{Chain, ChainCell, GONE, ScanEnd, ScanRecord};
 
 pub(crate) fn absorb(rec: &ScanRecord, cx: &CommitCx<'_>) -> Absorbed {
-    let Some(after_h) = cx.after.ext::<HierRecord>(&HIER).filter(|h| h.is_flat()) else {
+    let Some(after_h) = sc_db::hierarchy::scoped(cx.after) else {
         return Absorbed::Keep;
     };
     if cx
@@ -41,7 +41,7 @@ pub(crate) fn absorb(rec: &ScanRecord, cx: &CommitCx<'_>) -> Absorbed {
     let mut added: Option<HashMap<&str, InstId>> = None;
     // The scope of each module that has exactly one, by module name: one pass over the scopes.
     let mut scopes: HashMap<&str, Option<&str>> = HashMap::new();
-    for h in after_h.insts() {
+    for h in after_h.scopes() {
         scopes
             .entry(after_h.str(h.module))
             .and_modify(|e| *e = None)

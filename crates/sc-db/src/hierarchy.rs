@@ -18,6 +18,8 @@ use std::sync::Arc;
 
 use sc_core::hier_name;
 use sc_core::id::DpRegionId;
+pub use sc_core::scope::ScopeState;
+use sc_core::scope::ScopeTree;
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
@@ -30,6 +32,14 @@ use crate::tables::MasterRef;
 /// that needs the blocks reads them here.
 pub fn blocks(d: &HierRecord) -> impl Iterator<Item = &str> {
     d.markers.blocks.iter().map(|&n| d.markers.text(n))
+}
+
+/// The record of `d` when it holds scopes (the design was flattened, or the stage `map` wrote the
+/// scopes of an inlined body). The one test of "has a tree": a reader that takes scopes starts here.
+#[must_use]
+pub fn scoped(d: &crate::Design) -> Option<&HierRecord> {
+    d.ext::<HierRecord>(&HIER)
+        .filter(|r| !r.scopes().is_empty())
 }
 
 /// Marks "no parent" and "no representative" in the stored rows.
@@ -55,6 +65,9 @@ pub struct HInst {
     /// The place of the instance among the instances of its parent that have the same
     /// `before_cells`.
     pub seq: u32,
+    /// What the record holds of the border of the scope: a kept scope has its ports, pins and
+    /// nets in the rows below, a dissolved one has none. The top is kept.
+    pub state: ScopeState,
 }
 
 /// A net as a scope names it: a string and a bit.
@@ -189,7 +202,7 @@ pub static HIER: ExtensionDef = ExtensionDef {
     sections: &[SectionDoc {
         name: "hier.record",
         kind: ElemKind::U8,
-        doc: "A format byte (1), then the postcard encoding of the markers (blocks, copy links, guarded modules) and of the instance tree with the ports, pins, nets and buses that hang on it. The reader checks the format byte, that encoding the decoded value gives the same bytes (canonical form), that every string, instance row, representative net and direction is valid, and that the markers are sorted by name.",
+        doc: "A format byte (1), then the postcard encoding of the markers (blocks, copy links, guarded modules) and of the instance tree (with the state of each scope: 0 dissolved, 1 kept) with the ports, pins, nets and buses that hang on it. The reader checks the format byte, that encoding the decoded value gives the same bytes (canonical form), that every string, instance row, representative net, direction and scope state is valid (the top is kept, a dissolved scope has no border row), and that the markers are sorted by name.",
     }],
     load,
 };
@@ -250,7 +263,46 @@ pub struct TreeBuilder {
     pub buses: Vec<HBus>,
 }
 
+/// One scope for [`TreeBuilder::push_scope`].
+#[derive(Clone, Copy, Debug)]
+pub struct NewScope<'a> {
+    /// The flat text of the path, `""` for the top.
+    pub path: &'a str,
+    /// The instance name in the parent.
+    pub name: &'a str,
+    /// The row of the parent, [`NONE`] for the top.
+    pub parent: u32,
+    /// The module the scope is an instance of.
+    pub module: &'a str,
+    /// The definition that module is a copy of.
+    pub def: &'a str,
+    /// The cells of the parent that precede it.
+    pub before_cells: u32,
+    /// The place among the instances of the parent with the same `before_cells`.
+    pub seq: u32,
+    /// What the record holds of its border.
+    pub state: ScopeState,
+}
+
 impl TreeBuilder {
+    /// Adds a scope and returns its row. The one place that makes the rows of the instance
+    /// tree: the mapper ([`HierRecord::from_scopes`]) and `design.flatten` both come here.
+    pub fn push_scope(&mut self, s: NewScope<'_>) -> u32 {
+        let row = u32::try_from(self.insts.len()).unwrap_or(NONE);
+        let h = HInst {
+            path: self.pool.id(s.path),
+            name: self.pool.id(s.name),
+            parent: s.parent,
+            module: self.pool.id(s.module),
+            def: self.pool.id(s.def),
+            before_cells: s.before_cells,
+            seq: s.seq,
+            state: s.state,
+        };
+        self.insts.push(h);
+        row
+    }
+
     /// A builder that holds the rows of `t`; its new rows go after them.
     #[must_use]
     #[doc(hidden)]
@@ -398,16 +450,59 @@ impl HierRecord {
         self.tree.str(id)
     }
 
-    /// True when the record holds a tree, that is, the design was flattened.
+    /// The scopes of the tree in depth-first order. Row 0 is the top module. Empty when the
+    /// record holds markers only.
     #[must_use]
-    pub fn is_flat(&self) -> bool {
-        !self.tree.insts.is_empty()
+    pub fn scopes(&self) -> &[HInst] {
+        &self.tree.insts
     }
 
-    /// The logical instances in depth-first order. Row 0 is the top module.
+    /// The state of scope `scope` (a row of [`HierRecord::scopes`]).
     #[must_use]
-    pub fn insts(&self) -> &[HInst] {
-        &self.tree.insts
+    pub fn state_of(&self, scope: u32) -> Option<ScopeState> {
+        self.tree.insts.get(scope as usize).map(|h| h.state)
+    }
+
+    /// The ports of the module of scope `scope`: empty for a dissolved scope.
+    #[must_use]
+    pub fn ports_of(&self, scope: u32) -> &[HPort] {
+        rows_of_inst(&self.tree.ports, |p| p.inst, scope)
+    }
+
+    /// The pins of scope `scope` in its parent: empty for a dissolved scope.
+    #[must_use]
+    pub fn pins_of(&self, scope: u32) -> &[HPin] {
+        rows_of_inst(&self.tree.pins, |p| p.inst, scope)
+    }
+
+    /// The record with the scopes of `tree` in place of the tree and the same markers. The
+    /// scopes have no port, pin, net or bus rows; a kept scope other than the top gets its rows
+    /// from the caller, which extends the builder it takes from [`HierRecord::tree`].
+    #[must_use]
+    pub fn from_scopes(&self, tree: &ScopeTree) -> HierRecord {
+        let mut b = TreeBuilder::default();
+        let mut seen: HashMap<u32, u32> = HashMap::new();
+        for (k, (row, path)) in tree.rows().iter().zip(tree.paths()).enumerate() {
+            let seq = if k == 0 {
+                0
+            } else {
+                let n = seen.entry(row.parent).or_insert(0);
+                let seq = *n;
+                *n += 1;
+                seq
+            };
+            b.push_scope(NewScope {
+                path: path.as_flat(),
+                name: if k == 0 { "" } else { &row.name },
+                parent: if k == 0 { NONE } else { row.parent },
+                module: &row.module,
+                def: &row.module,
+                before_cells: 0,
+                seq,
+                state: row.state,
+            });
+        }
+        self.with_tree(b.finish())
     }
 
     /// The ports of the modules of the logical instances, grouped by instance in port order.
@@ -710,6 +805,9 @@ impl HierRecord {
             if ![h.path, h.name, h.module, h.def].into_iter().all(s_ok) {
                 return Err(format!("instance {i} names a string outside the pool"));
             }
+            if i == 0 && h.state != ScopeState::Kept {
+                return Err("the top scope is not kept".to_owned());
+            }
         }
         let inst_ok = |i: u32| (i as usize) < n;
         if !b
@@ -759,6 +857,14 @@ impl HierRecord {
                 "a bus is out of range or the buses are not grouped by instance".to_owned(),
             );
         }
+        let dissolved = |i: u32| b.insts[i as usize].state == ScopeState::Dissolved;
+        if b.ports.iter().any(|p| dissolved(p.inst))
+            || b.pins.iter().any(|p| dissolved(p.inst))
+            || b.nets.iter().any(|r| dissolved(r.inst))
+            || b.buses.iter().any(|x| dissolved(x.inst))
+        {
+            return Err("a dissolved scope has a port, pin, net or bus row".to_owned());
+        }
         Ok(())
     }
 
@@ -805,6 +911,13 @@ impl HierRecord {
         rec.validate()?;
         Ok(rec)
     }
+}
+
+/// The rows of `rows` (grouped by instance, in instance order) that belong to instance `inst`.
+fn rows_of_inst<T>(rows: &[T], inst: impl Fn(&T) -> u32, scope: u32) -> &[T] {
+    let lo = rows.partition_point(|r| inst(r) < scope);
+    let hi = rows.partition_point(|r| inst(r) <= scope);
+    &rows[lo..hi]
 }
 
 fn non_decreasing(mut it: impl Iterator<Item = u32>) -> bool {

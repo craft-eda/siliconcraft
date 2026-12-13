@@ -1017,6 +1017,7 @@ fn record_scopes(b: &mut Built, paths: &[&str]) {
             def: module,
             before_cells: 0,
             seq: 0,
+            state: sc_db::hierarchy::ScopeState::Kept,
         });
     }
     let rec = sc_db::HierRecord::default().with_tree(tb.finish());

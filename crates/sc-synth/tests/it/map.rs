@@ -2139,18 +2139,28 @@ fn a_body_with_a_scope_tree_names_its_gates_by_scope_and_records_the_scopes() {
         "{names:?}"
     );
     let rec = d.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
-    let paths: Vec<&str> = rec.insts().iter().map(|h| rec.str(h.path)).collect();
+    let paths: Vec<&str> = rec.scopes().iter().map(|h| rec.str(h.path)).collect();
     assert_eq!(paths, ["", "u1", "u1/v"]);
-    let parents: Vec<u32> = rec.insts().iter().map(|h| h.parent).collect();
+    let parents: Vec<u32> = rec.scopes().iter().map(|h| h.parent).collect();
     assert_eq!(parents, [u32::MAX, 0, 1]);
     // Each scope has the module it was an instance of, and the definition is that module.
     let modules: Vec<(&str, &str)> = rec
-        .insts()
+        .scopes()
         .iter()
         .map(|h| (rec.str(h.module), rec.str(h.def)))
         .collect();
     assert_eq!(modules, [("top", "top"), ("mid", "mid"), ("leaf", "leaf")]);
     assert!(rec.validate().is_ok());
+    // The top is kept; every scope the inline took out is dissolved.
+    let states: Vec<_> = rec.scopes().iter().map(|h| h.state).collect();
+    assert_eq!(
+        states,
+        [
+            sc_db::hierarchy::ScopeState::Kept,
+            sc_db::hierarchy::ScopeState::Dissolved,
+            sc_db::hierarchy::ScopeState::Dissolved
+        ]
+    );
     // The record lists no boundary, so the hierarchy cannot be written back from it.
     let err = sc_db::unflatten(d).unwrap_err();
     let diag = Diagnostic::from(err);
@@ -2213,7 +2223,7 @@ fn the_names_of_a_scoped_body_are_the_same_at_any_thread_count() {
             .collect();
         let rec = d.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
         let paths: Vec<String> = rec
-            .insts()
+            .scopes()
             .iter()
             .map(|h| rec.str(h.path).to_owned())
             .collect();
@@ -2302,4 +2312,73 @@ fn vector_register_clashes_add_underscore_after_reg_before_selectors() {
     assert!(!names.contains("state_reg[0]_"), "{names:?}");
     assert!(!names.contains("q_reg[0]_"), "{names:?}");
     assert!(!names.contains("u_reg[0]_"), "{names:?}");
+}
+
+/// The record of the stage `map` and the one of `design.flatten` are made by one constructor:
+/// for the same instance tree (`top`, `u1` of `mid`, `u1/v` of `leaf`) they have the same
+/// rows (paths, names, parents, modules, definitions, order). They differ in the state only
+/// where the producers differ: `design.flatten` keeps the border of every scope it expands,
+/// the inlined body has none.
+#[test]
+fn the_map_and_the_flatten_write_the_same_tree_through_one_constructor() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    ir.set_module_scopes(m, 3).unwrap();
+    ir.set_scope_tree(m, &[u32::MAX, 0, 1], &["", "u1", "v"])
+        .unwrap();
+    ir.set_scope_modules(m, &[Some("top"), Some("mid"), Some("leaf")])
+        .unwrap();
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let x = ir.and(m, a, b, None).unwrap();
+    ir.set_node_origin(x.node(), 2).unwrap();
+    ir.add_output(m, "x", 0, x).unwrap();
+    let (db, _) = mapped(&ir);
+    let mapped_snap = db.snapshot();
+    let from_map = mapped_snap
+        .design
+        .ext::<sc_db::HierRecord>(&sc_db::HIER)
+        .unwrap();
+
+    let mut hier = sc_db::Db::new();
+    let mut t = hier.begin();
+    let leaf = t.add_module("leaf");
+    let mid = t.add_module("mid");
+    let top = t.add_module("top");
+    t.add_inst("v", mid, sc_db::MasterRef::Module(leaf))
+        .unwrap();
+    t.add_inst("u1", top, sc_db::MasterRef::Module(mid))
+        .unwrap();
+    t.set_top(Some(top)).unwrap();
+    sc_db::flatten(&mut t).unwrap();
+    let _ = t.commit("design");
+    let flat_snap = hier.snapshot();
+    let from_flatten = flat_snap
+        .design
+        .ext::<sc_db::HierRecord>(&sc_db::HIER)
+        .unwrap();
+
+    let rows = |r: &sc_db::HierRecord| -> Vec<(String, String, u32, String, String, u32, u32)> {
+        r.scopes()
+            .iter()
+            .map(|h| {
+                (
+                    r.str(h.path).to_owned(),
+                    r.str(h.name).to_owned(),
+                    h.parent,
+                    r.str(h.module).to_owned(),
+                    r.str(h.def).to_owned(),
+                    h.before_cells,
+                    h.seq,
+                )
+            })
+            .collect()
+    };
+    assert_eq!(rows(from_map), rows(from_flatten));
+    let states = |r: &sc_db::HierRecord| -> Vec<sc_db::hierarchy::ScopeState> {
+        r.scopes().iter().map(|h| h.state).collect()
+    };
+    use sc_db::hierarchy::ScopeState::{Dissolved, Kept};
+    assert_eq!(states(from_map), [Kept, Dissolved, Dissolved]);
+    assert_eq!(states(from_flatten), [Kept, Kept, Kept]);
 }

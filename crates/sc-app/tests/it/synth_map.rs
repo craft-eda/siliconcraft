@@ -2165,12 +2165,9 @@ fn the_scopes_of_an_inlined_body_reach_the_flatten_and_the_macro_placer() {
     crate::synth_check::call(&reg, &mut c, "design.flatten", json!({}))
         .unwrap_or_else(|d| panic!("{d:?}"));
     let snap = c.db.snapshot();
-    let rec = snap
-        .design
-        .ext::<sc_db::HierRecord>(&sc_db::HIER)
-        .filter(|h| h.is_flat())
-        .expect("the macro placer finds a hierarchy record");
-    let paths: Vec<&str> = rec.insts().iter().map(|h| rec.str(h.path)).collect();
+    let rec =
+        sc_db::hierarchy::scoped(&snap.design).expect("the macro placer finds a hierarchy record");
+    let paths: Vec<&str> = rec.scopes().iter().map(|h| rec.str(h.path)).collect();
     assert_eq!(paths, ["", "u1", "u1/v"]);
     let names: Vec<String> = insts(&c).into_iter().map(|i| i.1).collect();
     assert!(
@@ -2208,6 +2205,6 @@ fn the_markers_of_design_block_survive_the_record_of_the_scopes() {
         .expect("the record");
     assert_eq!(sc_db::blocks(rec).collect::<Vec<_>>(), ["core"]);
     assert!(rec.is_block("core"));
-    let paths: Vec<&str> = rec.insts().iter().map(|h| rec.str(h.path)).collect();
+    let paths: Vec<&str> = rec.scopes().iter().map(|h| rec.str(h.path)).collect();
     assert_eq!(paths, ["", "u1"], "the scopes are there beside the marker");
 }

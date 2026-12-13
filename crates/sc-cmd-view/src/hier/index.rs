@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use sc_api::diag::Diagnostic;
 use sc_db::hierarchy::NONE;
 use sc_db::library::MasterClass;
-use sc_db::{Design, HIER, HierRecord, MasterRef, PlaceStatus};
+use sc_db::{Design, HierRecord, MasterRef, PlaceStatus};
 
 use super::cover::{Cover, Far};
 use crate::codes::{HIER_MALFORMED, HIER_NONE};
@@ -452,16 +452,13 @@ impl HierIndex {
     )]
     pub fn build_with(d: &Design, chunk: usize) -> Result<HierIndex, Diagnostic> {
         let chunk = chunk.max(1);
-        let rec = d
-            .ext::<HierRecord>(&HIER)
-            .filter(|r| r.is_flat())
-            .ok_or_else(|| {
-                Diagnostic::new(
-                    HIER_NONE,
-                    "the design has no recorded hierarchy; run design.flatten first",
-                )
-            })?;
-        let insts = rec.insts();
+        let rec = sc_db::hierarchy::scoped(d).ok_or_else(|| {
+            Diagnostic::new(
+                HIER_NONE,
+                "the design has no recorded hierarchy; run design.flatten first",
+            )
+        })?;
+        let insts = rec.scopes();
         let n = insts.len();
         let bad = || Diagnostic::new(HIER_MALFORMED, "the recorded hierarchy is not a tree");
         let mut parent = Vec::with_capacity(n);

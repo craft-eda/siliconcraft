@@ -889,7 +889,7 @@ impl NetlistSource {
         // One row for each pin of an instance below the top, as the hierarchical design had: a
         // port that the parent leaves unconnected has none.
         for p in rec.pins() {
-            let Some(inst) = rec.insts().get(p.inst as usize) else {
+            let Some(inst) = rec.scopes().get(p.inst as usize) else {
                 continue;
             };
             if p.inst == 0 || inst.parent == sc_db::hierarchy::NONE {
@@ -1275,10 +1275,7 @@ impl ObjectIndex for NetlistSource {
         // The pins of a flatten that removed them, from the record of the hierarchy. They are
         // as many as the pins of all the instances, so a name without a `/` that starts with a
         // wildcard does not scan them: a pin of an instance has a path.
-        if let Some(rec) = self
-            .d
-            .ext::<sc_db::HierRecord>(&sc_db::HIER)
-            .filter(|r| r.is_flat())
+        if let Some(rec) = sc_db::hierarchy::scoped(&self.d)
             && sc_core::hier_name::has_sep(pattern.as_str())
         {
             scan(self.hier_rec.get_or_init(|| {

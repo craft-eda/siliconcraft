@@ -33,7 +33,7 @@ use sc_core::hier_name::{self, HierPath};
 use sc_core::id::{LibCellId, ModuleId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::library::{Master, SpecialRole};
-use sc_db::{Design, HIER, HierRecord, LibSet, MasterRef, PortDir};
+use sc_db::{Design, HierRecord, LibSet, MasterRef, PortDir};
 use sc_upf::model::Direction;
 use sc_upf::{DesignView, LibAttr, Name, ObjectKind, ScopeId, SupplyPin};
 
@@ -285,9 +285,7 @@ impl DesignViewOf {
         })?;
         let src = Source { d: design, libs };
         let top_name = design.name(*design.modules.name.get(top.raw())).to_owned();
-        let flat = design
-            .ext::<HierRecord>(&HIER)
-            .filter(|h| h.is_flat() && !h.insts().is_empty());
+        let flat = sc_db::hierarchy::scoped(design);
         let (tables, roots) = match flat {
             Some(rec) => flat_tables(&src, rec, top)?,
             None => module_tables(&src, None)?,
@@ -320,7 +318,7 @@ impl DesignViewOf {
         };
         let mut frontier: Vec<u32> = Vec::new();
         if let (Some(rec), Some(rows)) = (flat, &roots.rows) {
-            for (r, h) in rec.insts().iter().enumerate() {
+            for (r, h) in rec.scopes().iter().enumerate() {
                 let (name, module) = if r == 0 {
                     (String::new(), top_name.to_owned())
                 } else {
@@ -537,7 +535,7 @@ fn flat_tables(
     // its scopes are the rows, so its own table is not used.
     let (mut tables, _) = module_tables(src, Some(top))?;
     let base = tables.len();
-    let n = rec.insts().len();
+    let n = rec.scopes().len();
     let index = rec.path_index();
     // The cells of the flat top module, by the scope their name names.
     let cells = live_rows(
@@ -570,7 +568,7 @@ fn flat_tables(
         .filter_map(|(row, r)| r.ok().map(|x| (row, x)))
         .collect();
     // The child instances of the tree are instances of their parent.
-    let mut child_insts: Vec<(u32, (Name, Name, Kid))> = rec.insts()[1..]
+    let mut child_insts: Vec<(u32, (Name, Name, Kid))> = rec.scopes()[1..]
         .par_iter()
         .enumerate()
         .map(|(k, h)| {

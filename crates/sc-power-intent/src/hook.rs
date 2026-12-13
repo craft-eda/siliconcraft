@@ -248,7 +248,8 @@ fn new_links(before: Option<&HierRecord>, after: &HierRecord) -> Vec<(String, St
 fn hierarchy_change(before: &Design, after: &Design) -> Option<Vec<(String, String)>> {
     let after_h = after.ext::<HierRecord>(&HIER)?;
     let before_h = before.ext::<HierRecord>(&HIER);
-    let tree = after_h.is_flat() && before_h.is_none_or(|b| !b.shares_tree_with(after_h));
+    let tree =
+        !after_h.scopes().is_empty() && before_h.is_none_or(|b| !b.shares_tree_with(after_h));
     let links = new_links(before_h, after_h);
     (tree || !links.is_empty()).then_some(links)
 }

@@ -672,6 +672,7 @@ fn a_split_tie_is_named_in_the_scope_of_its_load() {
                 def: module,
                 before_cells: 0,
                 seq: 0,
+                state: sc_db::hierarchy::ScopeState::Kept,
             });
         }
         let rec = sc_db::HierRecord::default().with_tree(b.finish());

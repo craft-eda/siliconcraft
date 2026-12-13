@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::{DpRegionId, LibCellId};
+use sc_core::scope::{ScopeRow, ScopeState, ScopeTree};
 use sc_core::work::Probe;
 use sc_db::Column;
 use sc_db::Role;
@@ -3233,6 +3234,43 @@ impl BitIr {
             }
         }
         (!parents.is_empty()).then_some((parents, names))
+    }
+
+    /// The scope tree of module `m` as the one [`ScopeTree`] of the platform: scope 0 is the
+    /// module itself (kept), every other scope is dissolved, because the inline left no border
+    /// of it. The module of a scope the tree did not name is empty. `None` when the module has
+    /// no tree or a name of it is no path segment.
+    #[must_use]
+    pub fn scope_table(&self, m: BModuleId) -> Option<ScopeTree> {
+        let (parents, names) = self.scope_tree(m)?;
+        let modules = self.scope_modules(m);
+        let rows = parents
+            .iter()
+            .zip(&names)
+            .enumerate()
+            .map(|(k, (&parent, &name))| {
+                let module = match modules.get(k).copied().flatten() {
+                    Some(s) => self.str(s).to_owned(),
+                    None if k == 0 => self.module_name(m).to_owned(),
+                    None => String::new(),
+                };
+                ScopeRow {
+                    parent,
+                    name: if k == 0 {
+                        String::new()
+                    } else {
+                        self.str(name).to_owned()
+                    },
+                    module,
+                    state: if k == 0 {
+                        ScopeState::Kept
+                    } else {
+                        ScopeState::Dissolved
+                    },
+                }
+            })
+            .collect();
+        ScopeTree::new(rows).ok()
     }
 
     /// Gives module `m` a scope tree: `parents[k]` is the parent of scope `k` (a smaller

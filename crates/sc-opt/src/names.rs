@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::ModuleId;
-use sc_db::{Design, HIER, HierRecord, ScopeLookup};
+use sc_db::{Design, ScopeLookup};
 
 use crate::codes::NOT_SCANNED;
 
@@ -43,10 +43,7 @@ impl Names {
     /// Scans `d` for the names of the modules in `touched` (any order, duplicates allowed).
     #[must_use]
     pub fn scan(d: &Design, touched: &[ModuleId]) -> Names {
-        let scopes = d
-            .ext::<HierRecord>(&HIER)
-            .filter(|r| r.is_flat())
-            .map(|r| Arc::new(r.scope_lookup()));
+        let scopes = sc_db::hierarchy::scoped(d).map(|r| Arc::new(r.scope_lookup()));
         Names {
             names: sc_db::Names::scan(d, touched),
             scopes,

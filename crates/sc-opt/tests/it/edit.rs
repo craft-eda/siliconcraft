@@ -553,6 +553,7 @@ fn scoped() -> (
             def: module,
             before_cells: 0,
             seq: 0,
+            state: sc_db::hierarchy::ScopeState::Kept,
         });
     }
     let rec = sc_db::HierRecord::default().with_tree(b.finish());
@@ -655,6 +656,7 @@ fn buffer_name_for(scopes: &[&str], sinks: &[&str], order: &[usize]) -> String {
             def: module,
             before_cells: 0,
             seq: 0,
+            state: sc_db::hierarchy::ScopeState::Kept,
         });
     }
     let rec = sc_db::HierRecord::default().with_tree(b.finish());

@@ -14,6 +14,7 @@ pub mod hier_name;
 pub mod id;
 pub mod names;
 pub mod reg_name;
+pub mod scope;
 pub mod sorted;
 pub mod units;
 pub mod work;

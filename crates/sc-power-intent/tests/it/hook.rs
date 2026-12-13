@@ -353,7 +353,7 @@ fn the_check_before_a_change_that_loses_nothing_passes() {
 /// bus, as the stage `map` writes it for a body with a scope tree.
 fn scopes_only(rec: &sc_db::HierRecord) -> sc_db::HierRecord {
     let mut b = sc_db::hierarchy::TreeBuilder::default();
-    for h in rec.insts() {
+    for h in rec.scopes() {
         let (path, name) = (b.pool.id(rec.str(h.path)), b.pool.id(rec.str(h.name)));
         let (module, def) = (b.pool.id(rec.str(h.module)), b.pool.id(rec.str(h.def)));
         b.insts.push(sc_db::hierarchy::HInst {
@@ -364,6 +364,7 @@ fn scopes_only(rec: &sc_db::HierRecord) -> sc_db::HierRecord {
             def,
             before_cells: h.before_cells,
             seq: h.seq,
+            state: h.state,
         });
     }
     rec.with_tree(b.finish())
@@ -406,7 +407,7 @@ fn a_record_of_scopes_only_keeps_the_names_under_a_scope() {
     // The scope `m0/l0` left out of the record: its cells are named by the scope `m0` then,
     // and the view fails.
     let mut b = sc_db::hierarchy::TreeBuilder::default();
-    for h in full.insts().iter().filter(|h| full.str(h.path) != "m0/l0") {
+    for h in full.scopes().iter().filter(|h| full.str(h.path) != "m0/l0") {
         let (path, name) = (b.pool.id(full.str(h.path)), b.pool.id(full.str(h.name)));
         let (module, def) = (b.pool.id(full.str(h.module)), b.pool.id(full.str(h.def)));
         let parent = if h.parent == u32::MAX { h.parent } else { 0 };
@@ -418,6 +419,7 @@ fn a_record_of_scopes_only_keeps_the_names_under_a_scope() {
             def,
             before_cells: 0,
             seq: 0,
+            state: sc_db::hierarchy::ScopeState::Kept,
         });
     }
     let mut t = db.begin();

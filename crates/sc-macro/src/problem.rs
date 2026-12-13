@@ -15,7 +15,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::{Orient, Point, Rect, place_rect, sideways};
 use sc_core::id::InstId;
 use sc_core::units::DbuPerMicron;
-use sc_db::hierarchy::{HIER, HierRecord};
+use sc_db::hierarchy::HierRecord;
 use sc_db::library::{MasterClass, PinUse};
 use sc_db::{MasterRef, PlaceStatus, Snapshot};
 use sc_kernel::{Env, Job};
@@ -273,10 +273,10 @@ impl Problem {
         let grid = libs.manufacturing_grid().max(1);
 
         // Scopes from the recorded hierarchy, or the top alone.
-        let (mut scopes, index) = match d.ext::<HierRecord>(&HIER).filter(|h| h.is_flat()) {
+        let (mut scopes, index) = match sc_db::hierarchy::scoped(d) {
             Some(h) => {
                 let scopes: Vec<Scope> = h
-                    .insts()
+                    .scopes()
                     .iter()
                     .map(|i| Scope {
                         path: h.str(i.path).to_owned(),

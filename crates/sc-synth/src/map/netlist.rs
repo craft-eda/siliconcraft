@@ -29,7 +29,6 @@ use sc_bit::{
 };
 use sc_core::hier_name::HierPath;
 use sc_core::id::{DpRegionId, InstId, LibCellId, ModuleId, NetId, PortId};
-use sc_db::hierarchy::{HInst, TreeBuilder};
 use sc_db::library::{FnVar, Function, Master, PinDirection, PinUse};
 use sc_db::{BusKind, HIER, HierRecord, LibSet, MasterRef, PortDir, Txn};
 
@@ -415,14 +414,14 @@ pub fn write(
     // A body that the inline made from a hierarchy keeps the scopes it came from: the
     // gates and elements are named by their scope path, and the record lists the scopes.
     if let [m] = modules.as_slice()
-        && let Some(tree) = scope_tree_record(ir, *m)
+        && let Some(tree) = ir.scope_table(*m)
     {
         let rec = txn
             .design()
             .ext::<HierRecord>(&HIER)
             .cloned()
             .unwrap_or_default()
-            .with_tree(tree);
+            .from_scopes(&tree);
         txn.set_extension(std::sync::Arc::new(rec))?;
     }
     let roots: Vec<ModuleId> = uninstantiated(ir).iter().map(|m| ids[&m.raw()]).collect();
@@ -445,50 +444,6 @@ pub fn write(
         }
     }
     Ok(stats)
-}
-
-/// The tree of the hierarchy record for the scopes of module `m`: one instance for each scope
-/// with the module it was an instance of (from the scope tree of the body; the top is the
-/// module `m` itself), and no ports, pins or nets, because the body was inlined and no
-/// boundary is left.
-fn scope_tree_record(ir: &BitIr, m: BModuleId) -> Option<sc_db::hierarchy::Tree> {
-    let paths = scope_paths(ir, m);
-    let (parents, names) = ir.scope_tree(m)?;
-    if paths.is_empty() || paths.len() != parents.len() {
-        return None;
-    }
-    let modules = ir.scope_modules(m);
-    let mut b = TreeBuilder::default();
-    let none = b.pool.id("");
-    let mut seen: BTreeMap<u32, u32> = BTreeMap::new();
-    for (k, path) in paths.iter().enumerate() {
-        let (parent, name, seq) = if k == 0 {
-            (sc_db::hierarchy::NONE, none, 0)
-        } else {
-            let n = seen.entry(parents[k]).or_insert(0);
-            let seq = *n;
-            *n += 1;
-            (parents[k], b.pool.id(ir.str(names[k])), seq)
-        };
-        // A scope the builder of the tree gave no module is the module `m` for the top and
-        // has no module name below it.
-        let module = match modules.get(k).copied().flatten() {
-            Some(s) => b.pool.id(ir.str(s)),
-            None if k == 0 => b.pool.id(ir.module_name(m)),
-            None => none,
-        };
-        let path = b.pool.id(path.as_flat());
-        b.insts.push(HInst {
-            path,
-            name,
-            parent,
-            module,
-            def: module,
-            before_cells: 0,
-            seq,
-        });
-    }
-    Some(b.finish())
 }
 
 /// The modules of `ir` that no module instantiates, in module order. The netlist top is the

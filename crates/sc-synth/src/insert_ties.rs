@@ -27,7 +27,7 @@ use sc_core::hier_name::HierPath;
 use sc_core::id::{LibCellId, ModuleId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
 use sc_db::library::Master;
-use sc_db::{Design, HIER, HierRecord, LibSet, MasterRef, PortDir};
+use sc_db::{Design, HierRecord, LibSet, MasterRef, PortDir};
 use sc_kernel::{Env, try_map_costed};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
@@ -763,10 +763,7 @@ fn apply(
     let mut used = used_names(d, &modules);
     let mut counters: BTreeMap<(u32, &str), u32> = BTreeMap::new();
     let mut emptied: BTreeSet<NetId> = BTreeSet::new();
-    let lookup = d
-        .ext::<HierRecord>(&HIER)
-        .filter(|r| r.is_flat())
-        .map(HierRecord::scope_lookup);
+    let lookup = sc_db::hierarchy::scoped(d).map(HierRecord::scope_lookup);
     for g in &plan.groups {
         let names = used.entry(g.module.raw()).or_default();
         let stem = match g.outs.as_slice() {
