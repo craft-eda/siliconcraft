@@ -88,7 +88,7 @@ place.global -init center -label global
 place.global -init current -label again -knobs {place.routability.enabled true}
 ```
 
-Both calls run at the density 0.6; only the second one runs the routability passes. `-knobs` takes knob names and values in pairs. A list knob takes a Tcl list and a map knob a Tcl dict, as in `knob set diag.policy {TIM0303 allow}`. `siliconcraft help knob <name>` lists what a knob takes and which commands read it.
+Both calls run at the density 0.6; only the second one runs the routability passes. `-knobs` takes knob names and values in pairs. A list knob takes a Tcl list and a map knob a Tcl dict, as in `knob set diag.policy {TIM0304 allow}`. `siliconcraft help knob <name>` lists what a knob takes and which commands read it.
 
 A `--set` on the command line wins over the script, so a run can try another value without a change of the script. `run.threads`, the number of threads, applies to the whole run and is only taken from `--set`. The knobs of each command are part of its record: `config.lock` lists them for every step, and a change of a knob changes the hash of every step that reads it.
 </GuideSection>

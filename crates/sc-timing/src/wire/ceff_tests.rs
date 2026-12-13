@@ -447,17 +447,14 @@ fn no_model_for_the_edge_is_none() {
     assert!(ceff(&p, a, &thr, Rf::Rise, 20.0, Pi::lumped(5.0), &NoModel, 8).is_none());
 }
 
-/// The correlate tables, except that every load other than `bad` gives NaN or no model, and
-/// that the `clamped` flag is as given.
+/// The correlate tables, except that every load other than `bad` gives NaN or no model.
 struct Faulty {
     bad: Option<f64>,
     nan: bool,
-    clamped: bool,
 }
 impl DelayCalc for Faulty {
     fn arc(&self, lib: &PackedLib, a: &ArcRec, s: f64, load: f64, out: Rf) -> Option<ArcOut> {
         let mut o = calc(DelayMode::Correlate).arc(lib, a, s, load, out)?;
-        o.clamped = self.clamped;
         let faulty = self.bad.is_some_and(|b| (load - b).abs() > 1e-9);
         if faulty && self.nan {
             o.delay = f64::NAN;
@@ -479,7 +476,6 @@ fn solve_that_cannot_run_falls_back_to_the_total_with_a_reason() {
     let f = Faulty {
         bad: Some(25.0),
         nan: true,
-        clamped: false,
     };
     let o = run_with(PI, 8, &f);
     assert_eq!(o.fallback, Some(Fallback::Ceff));
@@ -502,7 +498,6 @@ fn a_table_without_a_value_at_a_trial_load_is_a_fallback_not_a_quiet_substitutio
     let f = Faulty {
         bad: Some(25.0),
         nan: false,
-        clamped: false,
     };
     let o = run_with(PI, 8, &f);
     assert_eq!(o.fallback, Some(Fallback::CeffNoTable));
@@ -618,18 +613,6 @@ fn an_inner_solve_that_does_not_converge_is_reported_and_uses_the_total() {
     // With the default steps the same load converges.
     let o = ceff_with(&p, a, &thr, Rf::Rise, 20.0, PI, correlate, 8, INNER_STEPS).unwrap();
     assert_eq!(o.fallback, None, "{o:?}");
-}
-
-#[test]
-fn the_clamped_flag_of_the_table_is_carried() {
-    let f = Faulty {
-        bad: None,
-        nan: false,
-        clamped: true,
-    };
-    assert!(run_with(PI, 8, &f).clamped);
-    assert!(run_with(Pi::lumped(5.0), 8, &f).clamped);
-    assert!(!run(PI, 8).clamped);
 }
 
 /// The crossing search agrees with a long bisection of the same response, on the pi, the single

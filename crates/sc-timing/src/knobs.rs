@@ -7,15 +7,12 @@ sc_api::knobs! {
         /// never on the thread count. Measured on `ibex-small`, dev build, on the timing
         /// updates of timing-driven placement net weights, see the design page.
         grain: i64 = 4, range(1, i64::MAX), measured("ibex-small, dev build, placement weight updates, docs/design/placement/timing-driven-placement"), experimental, non_semantic;
-        /// How cell delays are computed: `estimate` uses the fitted planes of the delay and the output slew of each
-        /// arc, clamped to the fit range, for placement and optimisation loops; `correlate`
-        /// reads the NLDM tables, with linear extrapolation outside them, for correlation and
-        /// reports; `gain` uses the fitted plane at the actual gain without the clamp, and an
-        /// ideal tree of the smallest buffer on each net that sizing cannot bring to
+        /// How cell delays are computed: `correlate` reads the NLDM tables, with linear
+        /// extrapolation outside them; `gain` uses the fitted plane at the actual gain without a
+        /// clamp, and an ideal tree of the smallest buffer on each net that sizing cannot bring to
         /// `timing.gain_target`, for timing a netlist before buffering. Proposed; the design
-        /// page reports the error of `estimate` and `correlate` against the reference timer on
-        /// the pinned designs.
-        delay_calc: String = "correlate", one_of("estimate", "correlate", "gain"), proposed, experimental, semantic;
+        /// page reports the error of both against the reference timer on the pinned designs.
+        delay_calc: String = "correlate", one_of("correlate", "gain"), proposed, experimental, semantic;
         /// The target stage gain of `timing.delay_calc = gain`: a net whose load exceeds this
         /// many times the input capacitance of the largest cell of its driver's sizing family
         /// (the driver's own without a family) gets an ideal buffer tree; below that the net is
@@ -190,8 +187,8 @@ sc_api::knobs! {
 impl TimingKnobs {
     /// The knobs of a design-rule check or repair: the wire model only when positions exist
     /// (`steiner` for a `placed` design, else `none`), and the delays and slews from the Liberty
-    /// tables (`correlate`): estimate mode clamps the gain to the range of its fit and so the
-    /// slew of an overloaded driver, which a design-rule check must see. The stage calculation
+    /// tables (`correlate`): gain mode hides the overloaded nets behind an ideal tree, and a
+    /// design-rule check must see the slew of an overloaded driver. The stage calculation
     /// of the trees and the repair (`Timer::stage_calc`) takes the mode of the timer.
     #[must_use]
     pub fn for_drc(&self, placed: bool) -> TimingKnobs {
@@ -264,7 +261,7 @@ mod tests {
         assert_eq!(d.default, KnobValue::Str("correlate".into()));
         assert_eq!(d.class, KnobClass::Semantic);
         assert_eq!(TimingKnobs::default().delay_calc, "correlate");
-        for v in ["estimate", "correlate", "gain"] {
+        for v in ["correlate", "gain"] {
             assert!(crate::delay::DelayMode::from_knob(v).is_some(), "{v}");
         }
     }

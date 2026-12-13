@@ -1140,12 +1140,12 @@ note = "sc-timing `graph/`, `source/`"
 
 [[capability]]
 guide = "timing/timing-analysis#delays"
-name = "Cell delay: tables and fitted estimate"
-need = "Table lookup and fast predictive delay"
+name = "Cell delay: tables and gain fit"
+need = "Table lookup and gain-based delay of a netlist before buffering"
 reference = "OpenSTA (tables only)"
 status = "done"
 issues = []
-note = "sc-timing `delay/`; modes `estimate` and `correlate`"
+note = "sc-timing `delay/`; modes `correlate` and `gain`"
 
 [[capability]]
 guide = "timing/extraction#wire-trees"

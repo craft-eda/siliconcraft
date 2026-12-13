@@ -181,15 +181,11 @@ fn digest(bits: &[u64]) -> String {
 
 #[test]
 fn stage_estimates_keep_their_bits() {
-    // `estimate` and `correlate` are pinned on the commit before `StageCalc` was taken out of the
+    // `correlate` is pinned on the commit before `StageCalc` was taken out of the
     // timer: the extraction and `StageDetail` change no bit of an estimate. `gain` is pinned at
     // the tree threshold of the largest cell of the sizing family: a net is a tree only above
     // the target times that cell's gain unit (the one change of its bits).
     let want = [
-        (
-            "estimate",
-            "26d223e9dcf70660af8a49f1a20f31465d877535d077142cc761614f21761de3",
-        ),
         (
             "correlate",
             "16528d2d266ba79d61772dd941144162fdea19b8771348801e3915fbdad7315a",
@@ -235,16 +231,10 @@ fn sink_bits(t: &Timer) -> Vec<u64> {
 fn the_worst_sinks_on_each_wire_keep_their_bits() {
     // Pinned with the per-sink queries of the timer that `stage_detail` replaced (the
     // estimate and the larger edge of each sink, on the signal and the clock wire).
-    let want = [
-        (
-            "estimate",
-            "549fb5835e50cbdf6b6cb12ba38271a23f8836ee79762225437ae2f92774fd48",
-        ),
-        (
-            "correlate",
-            "dc6ace262f214c477e24950d1894d54656a320b202bd33811c5397221478ed20",
-        ),
-    ];
+    let want = [(
+        "correlate",
+        "dc6ace262f214c477e24950d1894d54656a320b202bd33811c5397221478ed20",
+    )];
     let got: Vec<(&str, String)> = want
         .iter()
         .map(|&(m, _)| (m, digest(&sink_bits(&timer(m)))))
@@ -266,33 +256,28 @@ fn ctx(clock_unit: Result<UnitRc, Diagnostic>) -> WireCtx {
         },
         clock_unit,
         dbu_per_um: f64::from(with_rc().dbu_per_micron()),
-        knobs: sc_timing::wire::steiner_knobs(&knobs("estimate")),
+        knobs: sc_timing::wire::steiner_knobs(&knobs("correlate")),
     }
 }
 
 #[test]
 fn a_stage_calc_without_a_design_gives_the_bits_of_the_timer() {
     let (lib, _) = PackedLib::build(with_rc()).unwrap();
-    let c = ctx(Ok(UnitRc { h: CLOCK, v: CLOCK }));
-    for (mode, m) in [
-        ("estimate", DelayMode::Estimate),
-        ("correlate", DelayMode::Correlate),
-    ] {
-        let t = timer(mode);
-        for wire in [StageWire::Lumped, StageWire::Signal, StageWire::Clock] {
-            let ours = StageCalc::new(&lib, Some(&c), wire, m)
-                .unwrap()
-                .with_timer_rules(m == DelayMode::Correlate, 8);
-            let theirs = t.stage_calc(sc_timing::Scenario(0), wire).unwrap();
-            let a: Vec<Vec<u64>> = details(&t, &ours).iter().map(detail_bits).collect();
-            let b: Vec<Vec<u64>> = details(&t, &theirs).iter().map(detail_bits).collect();
-            assert_eq!(a, b, "{mode} {wire:?}");
-            assert_eq!(
-                StageModel::wire_rc(&ours),
-                StageModel::wire_rc(&theirs),
-                "{wire:?}"
-            );
-        }
+    let ctx = ctx(Ok(UnitRc { h: CLOCK, v: CLOCK }));
+    let t = timer("correlate");
+    for wire in [StageWire::Lumped, StageWire::Signal, StageWire::Clock] {
+        let ours = StageCalc::new(&lib, Some(&ctx), wire, DelayMode::Correlate)
+            .unwrap()
+            .with_timer_rules(true, 8);
+        let theirs = t.stage_calc(sc_timing::Scenario(0), wire).unwrap();
+        let ours_bits: Vec<Vec<u64>> = details(&t, &ours).iter().map(detail_bits).collect();
+        let their_bits: Vec<Vec<u64>> = details(&t, &theirs).iter().map(detail_bits).collect();
+        assert_eq!(ours_bits, their_bits, "{wire:?}");
+        assert_eq!(
+            StageModel::wire_rc(&ours),
+            StageModel::wire_rc(&theirs),
+            "{wire:?}"
+        );
     }
 }
 
@@ -388,16 +373,16 @@ fn a_clock_wire_without_a_clock_unit_rc_is_its_error() {
     let (lib, _) = PackedLib::build(with_rc()).unwrap();
     let e = Diagnostic::new(sc_timing::codes::LAYER_NO_RC, "no RC".to_owned());
     let c = ctx(Err(e));
-    let err = StageCalc::new(&lib, Some(&c), StageWire::Clock, DelayMode::Estimate).unwrap_err();
+    let err = StageCalc::new(&lib, Some(&c), StageWire::Clock, DelayMode::Correlate).unwrap_err();
     assert_eq!(err.code().as_str(), "TIM0403");
     assert_eq!(err.message, "no RC");
     // The other wires do not need it.
-    assert!(StageCalc::new(&lib, Some(&c), StageWire::Signal, DelayMode::Estimate).is_ok());
+    assert!(StageCalc::new(&lib, Some(&c), StageWire::Signal, DelayMode::Correlate).is_ok());
 }
 
 #[test]
 fn a_stage_of_a_cell_that_is_not_a_buffer_is_tim0606() {
-    let t = timer("estimate");
+    let t = timer("correlate");
     let inv = with_rc().cell("INVx1_ASAP7_75t_R").unwrap();
     let err = t
         .stage_calc(sc_timing::Scenario(0), StageWire::Signal)

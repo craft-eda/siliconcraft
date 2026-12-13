@@ -91,7 +91,7 @@ fn chain(n: usize, scenarios: &[(&str, &str)]) -> Db {
 /// The bytes the timer of `db` keeps after every scenario has been read.
 fn kept(db: &Db) -> (usize, usize) {
     let knobs = TimingKnobs {
-        delay_calc: "estimate".to_owned(),
+        delay_calc: "correlate".to_owned(),
         wire: "none".to_owned(),
         ..TimingKnobs::default()
     };
@@ -125,6 +125,8 @@ fn kept(db: &Db) -> (usize, usize) {
 #[test]
 fn a_second_scenario_adds_its_values_only() {
     let n = 5_000;
+    // The first timer of the process loads the static tables the later ones share.
+    let _ = kept(&chain(n, &[]));
     let (one, values) = kept(&chain(n, &[]));
     let (same, _) = kept(&chain(n, &[("a", "tt"), ("b", "tt")]));
     let (two, _) = kept(&chain(n, &[("a", "tt"), ("b", "b")]));

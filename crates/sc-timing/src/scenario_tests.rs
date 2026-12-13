@@ -1644,8 +1644,6 @@ fn readers_name_their_scenario() {
         assert_eq!(c(t.values(bad).err().unwrap()), "TIM0001", "{bad:?}");
         assert_eq!(c(t.sinks_load_ff(bad, &[v.0]).unwrap_err()), "TIM0001");
         assert_eq!(c(t.driven_load(bad, v).unwrap_err()), "TIM0001");
-        assert_eq!(c(t.overloaded_at(bad, v).unwrap_err()), "TIM0001");
-        assert_eq!(c(t.overloaded_queries(bad).unwrap_err()), "TIM0001");
         assert_eq!(
             c(t.stage_calc(bad, StageWire::Lumped).err().unwrap()),
             "TIM0001"

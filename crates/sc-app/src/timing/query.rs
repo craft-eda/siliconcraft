@@ -464,7 +464,7 @@ impl Command<Ctx> for SlackCmd {
         .with_examples(const { &[
             Example::script(
                 "Ask for the slack at a register input",
-                r"knob set diag.policy {TIM0303 allow TIM0304 allow}
+                r"knob set diag.policy {TIM0304 allow}
 lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
@@ -719,7 +719,7 @@ The command builds the timer from the committed design and changes nothing.",
         .with_examples(const { &[
             Example::script(
                 "Get the worst setup path to a register input",
-                r"knob set diag.policy {TIM0303 allow TIM0304 allow}
+                r"knob set diag.policy {TIM0304 allow}
 lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints

@@ -1,12 +1,8 @@
-//! The cases the estimate mode of the delay calculation (`timing.delay_calc = estimate`) must
-//! pass (needs `SC_SKY130_HD`). Each test builds a small design on sky130 cells, or on a hand
-//! library of a macro and a non-unate cell built from Liberty and LEF text, and checks that the
-//! timer feeds the shared fit (`calc(DelayMode::Estimate)`) the inputs worked out here: the
-//! loads, input slews, arrivals and edges. `the_estimate_is_the_fitted_plane` checks the fit
-//! itself against its formula written out from the coefficients.
-//!
-//! Estimate mode clamps the gain to the fit range: a driver outside it is optimistic and the
-//! query counts in `TIM0303`. The tests of overloaded drivers check exactly that.
+//! The inputs the timer feeds the delay calculation (needs `SC_SKY130_HD`). Each test builds a
+//! small design on sky130 cells, or on a hand library of a macro and a non-unate cell built from
+//! Liberty and LEF text, and checks that the timer gives the shared calculator
+//! (`calc(DelayMode::Correlate)`) the inputs worked out here: the loads, input slews, arrivals
+//! and edges.
 #![allow(
     clippy::unwrap_used,
     clippy::float_cmp,
@@ -20,13 +16,12 @@
 use crate::Committed;
 use crate::common;
 
-use std::fmt::Write as _;
 use std::sync::{Arc, OnceLock};
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Orient, Point, Rect};
 use sc_core::id::InstId;
-use sc_db::library::{ArcKind, FittedDelay, Nldm, Sense, Table};
+use sc_db::library::{ArcKind, Sense};
 use sc_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir};
 use sc_kernel::Job;
 use sc_libbuild::{LibInputs, SourceFile, build};
@@ -170,39 +165,6 @@ fn late(t: &mut Timer, name: &str) -> [f64; 2] {
 fn slew(t: &mut Timer, name: &str) -> [f64; 2] {
     let v = vertex(t, name);
     t.slew(v, SC).unwrap()[El::Late.idx()]
-}
-
-/// The count of the note `code` of the timer, 0 when there is none; its message must start
-/// with `text` after the count, and the timer has at most one note of the code.
-fn note_count(t: &mut Timer, code: &str, text: &str) -> u64 {
-    let notes: Vec<Diagnostic> = t.notes().unwrap().to_vec();
-    let mut found = notes.iter().filter(|d| d.code().as_str() == code);
-    let Some(n) = found.next() else {
-        return 0;
-    };
-    assert!(found.next().is_none(), "{code} twice");
-    let (count, rest) = n.message.split_once(' ').unwrap();
-    assert!(rest.starts_with(text), "{}", n.message);
-    count.parse().unwrap()
-}
-
-/// The count of the `TIM0303` note of the timer, 0 when there is none.
-fn out_of_range(t: &mut Timer) -> u64 {
-    note_count(
-        t,
-        "TIM0303",
-        "delay queries lay outside the fit range of their arc",
-    )
-}
-
-/// The count of the `TIM0309` note of the timer (clock-to-output queries at the slew 0 of an
-/// ideal clock pin), 0 when there is none.
-fn ideal_clock(t: &mut Timer) -> u64 {
-    note_count(
-        t,
-        "TIM0309",
-        "clock-to-output delay queries read the slew 0 of an ideal clock pin",
-    )
 }
 
 /// The arcs of cell `cell` from pin `from` to pin `to`, in library order.
@@ -476,67 +438,6 @@ fn with_aux() -> &'static LibSet {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The fit formula
-// ---------------------------------------------------------------------------------------------
-
-/// The estimate of an arc is the fitted plane written out from its coefficients,
-/// `a + b*h + (c*s + e*ln(s))` with `h = C_load / C_in` clamped to the gain range and the slew
-/// clipped to the slew range,
-/// and the slew plane `f + g*h + k*s`, bit for bit, on every fitted sky130 arc edge (with and
-/// without the log term), inside and outside the slew range. The other tests feed the timer's inputs to the shared
-/// fit; this one checks the fit itself. On the hand library the non-unate arc, whose tables
-/// are linear (`d = 30 + 0.25 s + 4.5 c` in ps and fF, rising), has the coefficients of its
-/// tables: `a = 30`, `b = 4.5 * 3 fF`, `c = 0.25`, `e = 0`, within the rounding of the
-/// table values.
-#[test]
-fn the_estimate_is_the_fitted_plane() {
-    let libs = common::sky130();
-    let (p, _) = PackedLib::build(libs).unwrap();
-    let (mut with_log, mut without_log) = (0, 0);
-    for id in (0..libs.cell_count()).map(sc_core::id::LibCellId::new) {
-        let name = &p.cells[id.raw() as usize].name;
-        for a in p.arcs_of(id) {
-            let Some(f) = p.fit_of(a) else { continue };
-            for rf in Rf::ALL {
-                let (Some(fit), Some(sl)) = (
-                    [f.rise.as_ref(), f.fall.as_ref()][rf.idx()],
-                    [f.rise_slew.as_ref(), f.fall_slew.as_ref()][rf.idx()],
-                ) else {
-                    continue;
-                };
-                if fit.log_term {
-                    with_log += 1;
-                } else {
-                    without_log += 1;
-                }
-                for (h, s) in [(1.0, 40.0), (3.5, 250.0), (2.0, 5.0), (0.75, 900.0)] {
-                    let load = h * a.from_cap_ff;
-                    let r = calc(DelayMode::Estimate).arc(&p, a, s, load, rf).unwrap();
-                    let hh = (load / a.from_cap_ff).max(fit.gain_lo).min(fit.gain_hi);
-                    let sc = s.max(fit.slew_lo_ps).min(fit.slew_hi_ps);
-                    let ln = if fit.log_term { libm::log(sc) } else { 0.0 };
-                    let d = fit.a_ps + fit.b_ps * hh + (fit.c * sc + fit.e_ps * ln);
-                    assert_eq!(r.delay.to_bits(), d.to_bits(), "{name} {rf:?} {h} {s}");
-                    let so = sl.f_ps + sl.g_ps * hh + sl.k * sc;
-                    assert_eq!(r.slew.to_bits(), so.to_bits(), "{name} {rf:?} {h} {s}");
-                }
-            }
-        }
-    }
-    assert!(with_log > 0 && without_log > 0, "{with_log} {without_log}");
-
-    let libs = with_aux();
-    let (p, _) = PackedLib::build(libs).unwrap();
-    let nu = arcs(&p, libs, "nu_xor", "A", "Y");
-    let fit = p.fit_of(nu[0]).unwrap().rise.clone().unwrap();
-    let near = |got: f64, want: f64, tol: f64| assert!((got - want).abs() <= tol, "{got} {want}");
-    near(fit.a_ps, 30.0, 0.05);
-    near(fit.b_ps, 4.5 * 3.0, 0.01);
-    near(fit.c, 0.25, 0.001);
-    near(fit.e_ps, 0.0, 0.05);
-}
-
-// ---------------------------------------------------------------------------------------------
 // Resize sensitivity
 // ---------------------------------------------------------------------------------------------
 
@@ -545,54 +446,6 @@ const IO_SDC: &str = "set_units -time ps -capacitance fF\n\
                       set_input_delay 0 -clock clk [get_ports a]\n\
                       set_input_transition 40 [get_ports a]\n\
                       set_output_delay 0 -clock clk [get_ports y]\n";
-
-/// A buffer `u0` (`buf_4`) drives the input of `u1`, which drives the output port `y` with 8 fF. Resizing
-/// `u1` from `inv_1` to `inv_2` and `inv_4` in place: each size gives the delay the fit of its
-/// own arc gives at its own load, `u1` gets faster (the gain falls) and `u0` slower (its load,
-/// the input capacitance of `u1` for the edge, grows). Every query is in the fit range.
-/// A chain of inverters: the slew at the output of each gate follows the slew at the input of
-/// the chain (the plane `f + g*h + k*s` of the arc), so a slower input gives a slower slew at
-/// the first gate and the difference is the `k` of its arc times the difference of the clipped
-/// input slews. With the slew line (`k = 0`) the slews of the chain would not move.
-#[test]
-fn the_slew_of_a_chain_follows_the_slew_at_its_input() {
-    let libs = common::sky130();
-    let (p, _) = PackedLib::build(libs).unwrap();
-    let run = |tr: f64| {
-        let mut s = Spec::default();
-        s.port("a", PortDir::Input, "a", (0.0, 0.0));
-        s.port("y", PortDir::Output, "y", (30.0, 0.0));
-        s.inst("u0", &hd("inv_2"), &[("A", "a"), ("Y", "n1")], (5.0, 0.0));
-        s.inst("u1", &hd("inv_2"), &[("A", "n1"), ("Y", "n2")], (10.0, 0.0));
-        s.inst("u2", &hd("inv_2"), &[("A", "n2"), ("Y", "y")], (15.0, 0.0));
-        let sdc = IO_SDC.replace(
-            "set_input_transition 40",
-            &format!("set_input_transition {tr}"),
-        );
-        let sdc = format!("{sdc}set_load 4 [get_ports y]\n");
-        let db = s.db(libs, &sdc);
-        let mut t = timer(&db, &knobs("estimate", "none"));
-        (slew(&mut t, "u0/Y"), slew(&mut t, "u1/Y"))
-    };
-    let (fast, slow) = (run(30.0), run(300.0));
-    let a = arcs(&p, libs, &hd("inv_2"), "A", "Y");
-    let fit = p.fit_of(a[0]).unwrap();
-    for rf in Rf::ALL {
-        let i = rf.idx();
-        // The output edge of an inverter is the opposite of the input edge; the arc of the
-        // output edge `rf` has the plane of that edge.
-        let sl = [fit.rise_slew.as_ref(), fit.fall_slew.as_ref()][i].unwrap();
-        let d = [fit.rise.as_ref(), fit.fall.as_ref()][i].unwrap();
-        let want = sl.k * (d.clip_slew(300.0) - d.clip_slew(30.0));
-        assert!(want > 1.0, "{rf:?}: k {} gives {want} ps", sl.k);
-        let got = slow.0[i] - fast.0[i];
-        assert!(
-            (got - want).abs() < 1e-6,
-            "{rf:?}: first gate moves {got} ps, the plane {want} ps"
-        );
-        assert!(slow.1[i] > fast.1[i], "{rf:?}: {slow:?} {fast:?}");
-    }
-}
 
 /// A flop output with a load of 12 fF, above the 7 fF where the gain unit of its clock pin
 /// (1.8 fF) would make it the root of a tree with a constant delay: in gain mode the setup slack
@@ -632,6 +485,14 @@ fn gain_mode_times_a_flop_with_a_load_above_the_tree_threshold_by_its_table() {
     }
 }
 
+/// A buffer `u0` (`buf_4`) drives the input of `u1`, which drives the output port `y` with 8 fF. Resizing
+/// `u1` from `inv_1` to `inv_2` and `inv_4` in place: each size gives the delay its own arc
+/// gives at its own load, `u1` gets faster (the gain falls) and `u0` slower (its load,
+/// the input capacitance of `u1` for the edge, grows).
+/// A buffer `u0` (`buf_4`) drives the input of `u1`, which drives the output port `y` with 8 fF. Resizing
+/// `u1` from `inv_1` to `inv_2` and `inv_4` in place: each size gives the delay its own arc
+/// gives at its own load, `u1` gets faster (the gain falls) and `u0` slower (its load,
+/// the input capacitance of `u1` for the edge, grows).
 #[test]
 fn a_resize_changes_the_delay_of_the_cell_and_the_load_of_its_driver() {
     let libs = common::sky130();
@@ -643,7 +504,7 @@ fn a_resize_changes_the_delay_of_the_cell_and_the_load_of_its_driver() {
     s.inst("u1", &hd("inv_1"), &[("A", "n1"), ("Y", "y")], (10.0, 0.0));
     let sdc = format!("{IO_SDC}set_load 8 [get_ports y]\n");
     let (mut db, ids) = s.db_ids(libs, &sdc);
-    let k = knobs("estimate", "none");
+    let k = knobs("correlate", "none");
     let mut t = timer(&db, &k);
     let buf = arcs(&p, libs, &hd("buf_4"), "A", "X");
     let mut prev: Option<([f64; 2], [f64; 2])> = None;
@@ -659,11 +520,11 @@ fn a_resize_changes_the_delay_of_the_cell_and_the_load_of_its_driver() {
         // The input port: arrival 0 and the input transition on both edges.
         assert_bits(late(&mut t, "a"), [0.0, 0.0], "a");
         let load_n1 = Rf::ALL.map(|rf| cap(&p, libs, &cell, "A", rf));
-        let (x, xs) = by_hand(&p, &buf, [0.0; 2], [40.0; 2], load_n1, DelayMode::Estimate);
+        let (x, xs) = by_hand(&p, &buf, [0.0; 2], [40.0; 2], load_n1, DelayMode::Correlate);
         assert_bits(late(&mut t, "u0/X"), x, &format!("{size}: u0/X"));
         assert_bits(slew(&mut t, "u0/X"), xs, &format!("{size}: u0/X slew"));
         let inv = arcs(&p, libs, &cell, "A", "Y");
-        let (y, _) = by_hand(&p, &inv, x, xs, [8.0; 2], DelayMode::Estimate);
+        let (y, _) = by_hand(&p, &inv, x, xs, [8.0; 2], DelayMode::Correlate);
         assert_bits(late(&mut t, "u1/Y"), y, &format!("{size}: u1/Y"));
         let d_u0 = x;
         let d_u1 = [y[0] - x[1], y[1] - x[0]];
@@ -681,7 +542,6 @@ fn a_resize_changes_the_delay_of_the_cell_and_the_load_of_its_driver() {
             }
         }
         prev = Some((d_u0, d_u1));
-        assert_eq!(out_of_range(&mut t), 0, "{size}");
     }
 }
 
@@ -694,9 +554,7 @@ fn a_resize_changes_the_delay_of_the_cell_and_the_load_of_its_driver() {
 /// 1 mm on with the Ceff model, whose sink ramp keeps the driver slew while the Elmore delay is
 /// small against it: at 100 um it is the driver slew bit for bit). On a resistive layer the
 /// Ceff sink slew rises well above the driver slew at 300 um. Without wires the sink has the
-/// driver slew. The driver of a long
-/// net is beyond its fit range, so its own slew is the clamped estimate; the wire part comes on
-/// top of it.
+/// driver slew.
 #[test]
 fn the_slew_at_the_sink_of_a_long_net_degrades_with_the_wire() {
     let libs = common::sky130();
@@ -715,16 +573,16 @@ fn the_slew_at_the_sink_of_a_long_net_degrades_with_the_wire() {
         );
         let sdc = format!("{IO_SDC}set_load 2 [get_ports y]\n");
         let db = s.db(libs, &sdc);
-        let mut t = timer_layers(&db, &knobs("estimate", wire), layers);
+        let mut t = timer_layers(&db, &knobs("correlate", wire), layers);
         let drv = slew(&mut t, "u0/X");
         let sink = slew(&mut t, "u1/A");
-        (drv, sink, out_of_range(&mut t))
+        (drv, sink)
     };
     let run = |len: f64, wire: &str| run_on(len, wire, &[], false);
     {
         let (mut prev, mut prev_gap) = ([0.0; 2], [0.0; 2]);
         for len in [10.0, 100.0, 300.0, 1000.0, 3000.0] {
-            let (drv, sink, _) = run(len, "steiner");
+            let (drv, sink) = run(len, "steiner");
             for rf in Rf::ALL {
                 let i = rf.idx();
                 assert!(
@@ -749,16 +607,14 @@ fn the_slew_at_the_sink_of_a_long_net_degrades_with_the_wire() {
             }
             prev = sink;
         }
-        // A wire of 3 mm loads `buf_2` beyond its fit range: reported.
-        assert!(run(3000.0, "steiner").2 > 0, "3 mm");
     }
-    // On a short net the Ceff sink slew is the driver slew to a hundredth of a ps: the Elmore
+    // On a short net the Ceff sink slew is the driver slew to two hundredths of a ps: the Elmore
     // delay is small against it.
-    let (drv, sink, _) = run(100.0, "steiner");
+    let (drv, sink) = run(100.0, "steiner");
     for rf in Rf::ALL {
         let i = rf.idx();
         assert!(
-            sink[i] >= drv[i] && sink[i] - drv[i] < 0.01,
+            sink[i] >= drv[i] && sink[i] - drv[i] < 0.02,
             "ceff, 100 um: {sink:?} {drv:?}"
         );
     }
@@ -766,7 +622,7 @@ fn the_slew_at_the_sink_of_a_long_net_degrades_with_the_wire() {
     // from li1 to met1): its vertical layer is the local interconnect, far more resistive than the mean of all
     // layers, so the Elmore delay is a sizeable part of the driver ramp and the Ceff sink slew
     // is well above the driver slew.
-    let (drv, sink, _) = run_on(300.0, "steiner", &["li1", "met1"], true);
+    let (drv, sink) = run_on(300.0, "steiner", &["li1", "met1"], true);
     for rf in Rf::ALL {
         let i = rf.idx();
         assert!(
@@ -775,7 +631,7 @@ fn the_slew_at_the_sink_of_a_long_net_degrades_with_the_wire() {
         );
     }
     // Without wires the sink sees the driver slew.
-    let (drv, sink, _) = run(3000.0, "none");
+    let (drv, sink) = run(3000.0, "none");
     assert_bits(sink, drv, "no wire");
 }
 
@@ -821,59 +677,10 @@ fn all_finite(t: &mut Timer) {
     }
 }
 
-/// An output port with 2000 fF on a `buf_1`, and an input port with a driving cell into the
-/// same kind of load: finite and positive delays, at the end of the fit range and so below the
-/// table delay (optimistic, as the clamp makes them), and the queries reported.
-#[test]
-fn ports_with_large_loads_give_finite_optimistic_reported_delays() {
-    let libs = common::sky130();
-    let (p, _) = PackedLib::build(libs).unwrap();
-    let mut s = Spec::default();
-    s.port("a", PortDir::Input, "a", (0.0, 0.0));
-    s.port("b", PortDir::Input, "b", (0.0, 10.0));
-    s.port("y", PortDir::Output, "y", (20.0, 0.0));
-    s.port("z", PortDir::Output, "b", (20.0, 10.0));
-    s.inst("u0", &hd("buf_1"), &[("A", "a"), ("X", "y")], (5.0, 0.0));
-    let sdc = "set_units -time ps -capacitance fF\n\
-               create_clock -name clk -period 40000 -waveform {0 20000}\n\
-               set_input_delay 0 -clock clk [get_ports {a b}]\n\
-               set_input_transition 40 [get_ports a]\n\
-               set_driving_cell -lib_cell sky130_fd_sc_hd__buf_1 -input_transition_rise 40 \
-               -input_transition_fall 40 [get_ports b]\n\
-               set_output_delay 0 -clock clk [get_ports {y z}]\n\
-               set_load 2000 [get_ports {y z}]\n";
-    let db = s.db(libs, sdc);
-    let mut est = timer(&db, &knobs("estimate", "none"));
-    let mut cor = timer(&db, &knobs("correlate", "none"));
-    all_finite(&mut est);
-    let buf = arcs(&p, libs, &hd("buf_1"), "A", "X");
-    let fit = p.fit_of(buf[0]).unwrap();
-    for (pin, at_hi) in [("u0/X", true), ("b", false)] {
-        let e = late(&mut est, pin);
-        let c = late(&mut cor, pin);
-        for rf in Rf::ALL {
-            let i = rf.idx();
-            assert!(e[i].is_finite() && e[i] > 0.0, "{pin} {rf:?}: {e:?}");
-            assert!(e[i] < c[i], "{pin} {rf:?}: estimate {e:?} table {c:?}");
-            if at_hi {
-                // The delay is the fit at the top of its gain range.
-                let f = [fit.rise.as_ref(), fit.fall.as_ref()][i].unwrap();
-                let top = calc(DelayMode::Estimate)
-                    .arc(&p, buf[0], 40.0, f.gain_hi * buf[0].from_cap_ff, rf)
-                    .unwrap();
-                assert_eq!(e[i].to_bits(), top.delay.to_bits(), "{pin} {rf:?}");
-            }
-        }
-    }
-    assert!(out_of_range(&mut est) >= 8);
-    assert_eq!(out_of_range(&mut cor), 0);
-}
-
 /// A macro with a clock-to-output arc and setup and hold checks, built from Liberty and LEF:
 /// its arc has a fit of its own; the output arrival is the fit at the load of the next cell;
 /// its data pin, a large load for the `buf_1` that drives it, gets a finite arrival and a
-/// finite setup slack; on a placed design with wires as well. The out-of-range queries of the
-/// macro data pin and of the ideal clock are counted apart.
+/// finite setup slack; on a placed design with wires as well.
 #[test]
 fn macro_pins_give_finite_values() {
     let libs = with_aux();
@@ -911,7 +718,7 @@ fn macro_pins_give_finite_values() {
     };
     let db = design("buf_1");
     for wire in ["none", "steiner"] {
-        let mut t = timer(&db, &knobs("estimate", wire));
+        let mut t = timer(&db, &knobs("correlate", wire));
         all_finite(&mut t);
         let qa = late(&mut t, "ram/Q");
         let ya = late(&mut t, "u1/Y");
@@ -923,7 +730,14 @@ fn macro_pins_give_finite_values() {
             // The ideal clock reaches the macro with slew 0 at time 0; both output edges come
             // from the rising clock (a non-unate edge arc), each at the load of its edge.
             let load = Rf::ALL.map(|rf| cap(&p, libs, &hd("inv_1"), "A", rf));
-            let (want, _) = by_hand(&p, &q, [0.0, f64::NAN], [0.0; 2], load, DelayMode::Estimate);
+            let (want, _) = by_hand(
+                &p,
+                &q,
+                [0.0, f64::NAN],
+                [0.0; 2],
+                load,
+                DelayMode::Correlate,
+            );
             assert_bits(qa, want, "ram/Q");
         }
         let v = vertex(&t, "ram/D");
@@ -931,55 +745,12 @@ fn macro_pins_give_finite_values() {
         assert!(s.iter().all(|x| x.is_finite()), "{wire}: {s:?}");
         let s = t.slack(v, SC, El::Early).unwrap().unwrap();
         assert!(s.iter().all(|x| x.is_finite()), "{wire}: {s:?}");
-        if wire == "none" {
-            // Two sources, counted apart: the clock-to-output arc of the macro reads the slew
-            // 0 of the ideal clock, below its slew range (two analysis kinds, two output
-            // edges: 4 queries, `TIM0309`), and the data pin of the macro (15 fF) is beyond
-            // the gain range of `buf_1` (gain 7.1: two analysis kinds, two input edges, 4
-            // `TIM0303`). With `buf_8` (gain 2.1) no query is out of range.
-            assert_eq!(ideal_clock(&mut t), 4);
-            assert_eq!(out_of_range(&mut t), 4);
-            let mut t8 = timer(&design("buf_8"), &knobs("estimate", wire));
-            assert_eq!(ideal_clock(&mut t8), 4);
-            assert_eq!(out_of_range(&mut t8), 0);
-        } else {
-            assert_eq!(ideal_clock(&mut t), 4, "{wire}");
-            assert!(out_of_range(&mut t) >= 4, "{wire}");
-        }
-    }
-}
-
-/// The clock-to-output arc of the macro driving a port of 2000 fF: its load is beyond the gain
-/// range of the fit, a real overload, so its 4 queries stay in `TIM0303` and none is counted
-/// in `TIM0309`, also with wires.
-#[test]
-fn an_overloaded_clock_to_output_arc_counts_in_both_notes() {
-    let libs = with_aux();
-    let mut s = Spec::default();
-    s.port("clk", PortDir::Input, "clk", (0.0, 0.0));
-    s.port("q", PortDir::Output, "n_q", (200.0, 0.0));
-    s.inst(
-        "ram",
-        "ram_macro",
-        &[("CLK", "clk"), ("Q", "n_q")],
-        (50.0, 0.0),
-    );
-    let sdc = "set_units -time ps -capacitance fF\n\
-               create_clock -name clk -period 4000 -waveform {0 2000} [get_ports clk]\n\
-               set_output_delay 100 -clock clk [get_ports q]\n\
-               set_load 2000 [get_ports q]\n";
-    let db = s.db(libs, sdc);
-    for wire in ["none", "steiner"] {
-        let mut t = timer(&db, &knobs("estimate", wire));
-        assert_eq!(ideal_clock(&mut t), 0, "{wire}");
-        assert_eq!(out_of_range(&mut t), 4, "{wire}");
     }
 }
 
 /// A `buf_4` driving 1200 `inv_1` inputs on a grid of 40 by 30 at 5 um, and an input port with
 /// a driving cell driving 1000 more: every arrival and slew is finite, every sink slew is at
-/// least the driver slew, the driver delay is the clamped estimate (below the table) and the
-/// queries are reported. With wires and without.
+/// least the driver slew and the driver delay is positive. With wires and without.
 #[test]
 fn a_net_of_1200_sinks_gives_finite_values() {
     let libs = common::sky130();
@@ -1012,15 +783,13 @@ fn a_net_of_1200_sinks_gives_finite_values() {
                set_load 1 [get_ports y]\n";
     let db = s.db(libs, sdc);
     for wire in ["none", "steiner"] {
-        let mut t = timer(&db, &knobs("estimate", wire));
-        let mut c = timer(&db, &knobs("correlate", wire));
+        let mut t = timer(&db, &knobs("correlate", wire));
         all_finite(&mut t);
         let d = late(&mut t, "drv/X");
-        let dc = late(&mut c, "drv/X");
         let ds = slew(&mut t, "drv/X");
         for rf in Rf::ALL {
             let i = rf.idx();
-            assert!(d[i] > 0.0 && d[i] < dc[i], "{wire} {rf:?}: {d:?} {dc:?}");
+            assert!(d[i] > 0.0, "{wire} {rf:?}: {d:?}");
             assert!(ds[i] > 0.0, "{wire}: {ds:?}");
         }
         for i in 0..1200 {
@@ -1042,7 +811,6 @@ fn a_net_of_1200_sinks_gives_finite_values() {
                 assert!(sink[j].is_finite() && sink[j] >= rs[j], "{wire}: {sink:?}");
             }
         }
-        assert!(out_of_range(&mut t) > 0, "{wire}");
     }
 }
 
@@ -1106,11 +874,11 @@ fn the_load_includes_the_wire_capacitance_once_placed() {
     let mut placed = Vec::new();
     for dist in [5.0, 60.0] {
         let db = design(dist);
-        let mut t = timer(&db, &knobs("estimate", "none"));
+        let mut t = timer(&db, &knobs("correlate", "none"));
         let loads = Rf::ALL.map(|rf| path_cap(&mut t, rf));
         assert_bits(loads, pins, "no wire: the pins only");
         none.push(late(&mut t, "u0/X"));
-        let mut t = timer(&db, &knobs("estimate", "steiner"));
+        let mut t = timer(&db, &knobs("correlate", "steiner"));
         let loads = Rf::ALL.map(|rf| path_cap(&mut t, rf));
         for rf in Rf::ALL {
             assert!(
@@ -1120,8 +888,7 @@ fn the_load_includes_the_wire_capacitance_once_placed() {
         }
         placed.push((loads, late(&mut t, "u0/X")));
         // With the Ceff model the wire adds load too.
-        let mut c = timer(&db, &knobs("estimate", "steiner"));
-        let x = late(&mut c, "u0/X");
+        let x = late(&mut t, "u0/X");
         assert!(x[0] > none[0][0] && x[1] > none[0][1], "{dist}: {x:?}");
     }
     assert_bits(
@@ -1143,7 +910,7 @@ fn the_load_includes_the_wire_capacitance_once_placed() {
 /// A non-unate combinational arc (`nu_xor`, `A^B`) drives two `xor2_1` inputs, whose rise and
 /// fall capacitances differ. Each input edge gives both output edges; each output edge sees
 /// the capacitance of the sinks for its own edge; the gain divides by the plain capacitance of
-/// the `from` pin, the one the fit was sampled with, not its rise or fall capacitance. The
+/// the `from` pin, not its rise or fall capacitance. The
 /// clock-to-output arc of `dfxtp_1` (both output edges from the rising clock) follows the same
 /// rule.
 #[test]
@@ -1161,17 +928,6 @@ fn non_unate_arcs_and_the_edge_capacitance_of_the_sinks() {
     let sink = Rf::ALL.map(|rf| cap(&p, libs, &x2, "A", rf));
     assert_ne!(sink[0], sink[1], "the sinks have edge capacitances");
     let load = sink.map(|c| 2.0 * c);
-    // The estimate is the fit at the gain `load / 3 fF`.
-    let f = p.fit_of(nu[0]).unwrap();
-    for rf in Rf::ALL {
-        let fit = [f.rise.as_ref(), f.fall.as_ref()][rf.idx()].unwrap();
-        let h = load[rf.idx()] / 3.0;
-        assert!(fit.in_range(h, 40.0), "{rf:?}: {h}");
-        let r = calc(DelayMode::Estimate)
-            .arc(&p, nu[0], 40.0, load[rf.idx()], rf)
-            .unwrap();
-        assert_eq!(r.delay.to_bits(), fit.delay_ps(h, 40.0).to_bits(), "{rf:?}");
-    }
 
     let mut s = Spec::default();
     for port in ["a", "b", "clk"] {
@@ -1214,10 +970,10 @@ fn non_unate_arcs_and_the_edge_capacitance_of_the_sinks() {
                set_input_transition -fall 90 [get_ports {a b}]\n\
                set_output_delay 0 -clock clk [get_ports o*]\n";
     let db = s.db(libs, sdc);
-    let mut t = timer(&db, &knobs("estimate", "none"));
+    let mut t = timer(&db, &knobs("correlate", "none"));
     let a = late(&mut t, "a");
     assert_bits(a, [100.0, 400.0], "a");
-    let (want, want_s) = by_hand(&p, &nu, a, [30.0, 90.0], load, DelayMode::Estimate);
+    let (want, want_s) = by_hand(&p, &nu, a, [30.0, 90.0], load, DelayMode::Correlate);
     // Both output edges come from the later input edge (the fall at 400 ps).
     let fall_only = by_hand(
         &p,
@@ -1225,7 +981,7 @@ fn non_unate_arcs_and_the_edge_capacitance_of_the_sinks() {
         [f64::NAN, 400.0],
         [30.0, 90.0],
         load,
-        DelayMode::Estimate,
+        DelayMode::Correlate,
     );
     assert_bits(want, fall_only.0, "the fall of `a` sets both edges");
     assert_bits(late(&mut t, "u0/Y"), want, "u0/Y");
@@ -1237,7 +993,7 @@ fn non_unate_arcs_and_the_edge_capacitance_of_the_sinks() {
         a,
         [30.0, 90.0],
         [load[1], load[0]],
-        DelayMode::Estimate,
+        DelayMode::Correlate,
     );
     assert!(swapped.0 != want, "{swapped:?} {want:?}");
 
@@ -1255,7 +1011,7 @@ fn non_unate_arcs_and_the_edge_capacitance_of_the_sinks() {
         [0.0, f64::NAN],
         [0.0; 2],
         qload,
-        DelayMode::Estimate,
+        DelayMode::Correlate,
     );
     assert!(
         q.iter().all(|x| x.is_finite()),
@@ -1310,7 +1066,7 @@ fn rise_and_fall_paths_stay_separate() {
                set_output_delay 0 -clock clk [get_ports y]\n\
                set_load 3 [get_ports y]\n";
     let db = s.db(libs, sdc);
-    let mut t = timer(&db, &knobs("estimate", "none"));
+    let mut t = timer(&db, &knobs("correlate", "none"));
     let (mut at, mut sl) = ([100.0, 400.0], [20.0, 200.0]);
     assert_bits(late(&mut t, "a"), at, "a");
     assert_bits(slew(&mut t, "a"), sl, "a slew");
@@ -1322,7 +1078,7 @@ fn rise_and_fall_paths_stay_separate() {
             Rf::ALL.map(|rf| cap(&p, libs, &hd(chain[i + 1]), "A", rf))
         };
         let a = arcs(&p, libs, &hd(c), "A", out);
-        (at, sl) = by_hand(&p, &a, at, sl, load, DelayMode::Estimate);
+        (at, sl) = by_hand(&p, &a, at, sl, load, DelayMode::Correlate);
         let pin = format!("u{i}/{out}");
         assert_bits(late(&mut t, &pin), at, &pin);
         assert_bits(slew(&mut t, &pin), sl, &format!("{pin} slew"));
@@ -1334,675 +1090,13 @@ fn rise_and_fall_paths_stay_separate() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Mixed threshold-voltage libraries
+// Notes of the clock network timer
 // ---------------------------------------------------------------------------------------------
-
-/// `table` with every value times `k`.
-fn scaled(table: Option<&Table>, k: f64) -> Option<Table> {
-    table.map(|t| Table {
-        values: t.values.iter().map(|v| v * k).collect(),
-        ..t.clone()
-    })
-}
-
-/// A second library made from the sky130 one as a slower threshold-voltage flavour: every cell
-/// renamed with the prefix `hvt_`, every delay and transition table times `k`, and every fit
-/// the fit of those tables (a least-squares fit is linear in the values, so the fitted
-/// coefficients are times `k` too). With `borrow` the fits are left those of the first
-/// library, as a set that borrowed the fits of another threshold voltage would have them.
-fn hvt(k: f64, borrow: bool) -> LibSet {
-    let base = common::sky130().libs[0].clone();
-    let mut lib = (*base.library).clone();
-    lib.name = format!("{}_hvt", lib.name);
-    for m in &mut lib.masters {
-        m.name = format!("hvt_{}", m.name);
-        for arc in &mut m.arcs {
-            let t = &arc.tables;
-            arc.tables = Arc::new(Nldm {
-                cell_rise: scaled(t.cell_rise.as_ref(), k),
-                cell_fall: scaled(t.cell_fall.as_ref(), k),
-                rise_transition: scaled(t.rise_transition.as_ref(), k),
-                fall_transition: scaled(t.fall_transition.as_ref(), k),
-                ..(**t).clone()
-            });
-            if borrow {
-                continue;
-            }
-            arc.fit = arc.fit.as_ref().map(|f| {
-                let mut f: FittedDelay = (**f).clone();
-                for e in [&mut f.rise, &mut f.fall].into_iter().flatten() {
-                    e.a_ps *= k;
-                    e.b_ps *= k;
-                    e.c *= k;
-                    e.e_ps *= k;
-                }
-                for e in [&mut f.rise_slew, &mut f.fall_slew].into_iter().flatten() {
-                    e.f_ps *= k;
-                    e.g_ps *= k;
-                    e.k *= k;
-                }
-                Arc::new(f)
-            });
-        }
-    }
-    let hvt = LoadedLib {
-        path: "sky130_hvt".to_owned(),
-        digest: [2; 32],
-        library: Arc::new(lib),
-    };
-    LibSet::from_libraries("tt", vec![base, hvt]).unwrap()
-}
-
-/// The checks of the mixed set: each library's arcs read their own fits, and a design with an
-/// inverter of each flavour on the same input and load times each with its own.
-fn check_mixed(libs: &LibSet, k: f64) {
-    let (p, _) = PackedLib::build(libs).unwrap();
-    for name in ["inv_1", "nand2_1", "buf_2"] {
-        let (from, to) = if name.starts_with("buf") {
-            ("A", "X")
-        } else {
-            ("A", "Y")
-        };
-        let rvt = arcs(&p, libs, &hd(name), from, to);
-        let hv = arcs(&p, libs, &format!("hvt_{}", hd(name)), from, to);
-        for (r, h) in rvt.iter().zip(&hv) {
-            for rf in Rf::ALL {
-                let er = calc(DelayMode::Estimate).arc(&p, r, 60.0, 5.0, rf);
-                let eh = calc(DelayMode::Estimate).arc(&p, h, 60.0, 5.0, rf);
-                let (Some(er), Some(eh)) = (er, eh) else {
-                    continue;
-                };
-                let ratio = eh.delay / er.delay;
-                assert!((ratio - k).abs() < 1e-9, "{name} {rf:?}: ratio {ratio}");
-                // And the fit of the slow library is close to the slow tables.
-                let ch = calc(DelayMode::Correlate)
-                    .arc(&p, h, 60.0, 5.0, rf)
-                    .unwrap();
-                assert!(
-                    (eh.delay - ch.delay).abs() < 0.05 * ch.delay + 2.0,
-                    "{name} {rf:?}: estimate {} table {}",
-                    eh.delay,
-                    ch.delay
-                );
-            }
-            assert_ne!(r.fit, h.fit, "{name}: one packed fit for both libraries");
-        }
-    }
-    let mut s = Spec::default();
-    s.port("a", PortDir::Input, "a", (0.0, 0.0));
-    for (i, cell) in [hd("inv_1"), format!("hvt_{}", hd("inv_1"))]
-        .iter()
-        .enumerate()
-    {
-        let y = format!("y{i}");
-        s.port(&y, PortDir::Output, &y, (20.0, 0.0));
-        s.inst(&format!("u{i}"), cell, &[("A", "a"), ("Y", &y)], (5.0, 0.0));
-    }
-    let sdc = "set_units -time ps -capacitance fF\n\
-               create_clock -name clk -period 4000 -waveform {0 2000}\n\
-               set_input_delay 0 -clock clk [get_ports a]\n\
-               set_input_transition 60 [get_ports a]\n\
-               set_output_delay 0 -clock clk [get_ports y*]\n\
-               set_load 5 [get_ports y*]\n";
-    let db = s.db(libs, sdc);
-    let mut t = timer(&db, &knobs("estimate", "none"));
-    let r = late(&mut t, "u0/Y");
-    let h = late(&mut t, "u1/Y");
-    for rf in Rf::ALL {
-        let ratio = h[rf.idx()] / r[rf.idx()];
-        assert!((ratio - k).abs() < 1e-9, "{rf:?}: {r:?} {h:?}");
-    }
-}
-
-/// A set with a library and a slower flavour of it (tables and fits 1.5 times): each arc reads
-/// the fit of its own library, so the slow cells are 1.5 times slower in estimate mode and
-/// their fits match their own tables.
-#[test]
-fn mixed_threshold_voltage_libraries_use_their_own_fits() {
-    check_mixed(&hvt(1.5, false), 1.5);
-}
-
-/// The test above fails on a set whose slow library borrowed the fits of the fast one.
-#[test]
-#[should_panic(expected = "ratio")]
-fn mixed_threshold_voltage_check_sees_a_borrowed_fit() {
-    check_mixed(&hvt(1.5, true), 1.5);
-}
-
-// ---------------------------------------------------------------------------------------------
-// Queries out of the fit range
-// ---------------------------------------------------------------------------------------------
-
-/// An inverter on an output port with a load inside its gain range and an input slew inside
-/// its slew range has no `TIM0303`. A load beyond the range, or an input slew beyond it, is
-/// counted: four queries each (two analysis kinds, two input edges), in the note. Correlate
-/// mode reports none. A resize that brings the gain back into range clears it.
-#[test]
-fn queries_out_of_the_fit_range_are_reported() {
-    let libs = common::sky130();
-    let (p, _) = PackedLib::build(libs).unwrap();
-    let inv = arcs(&p, libs, &hd("inv_1"), "A", "Y");
-    let fit = p.fit_of(inv[0]).unwrap().rise.clone().unwrap();
-    let c_in = inv[0].from_cap_ff;
-    let design = |cell: &str, load: f64, slew: f64| {
-        let mut s = Spec::default();
-        s.port("a", PortDir::Input, "a", (0.0, 0.0));
-        s.port("y", PortDir::Output, "y", (20.0, 0.0));
-        s.inst("u0", &hd(cell), &[("A", "a"), ("Y", "y")], (5.0, 0.0));
-        let sdc = format!(
-            "{}set_load {load:?} [get_ports y]\n",
-            IO_SDC.replace("transition 40", &format!("transition {slew:?}"))
-        );
-        s.db_ids(libs, &sdc)
-    };
-    let run = |cell: &str, load: f64, slew: f64, mode: &str| {
-        let (db, _) = design(cell, load, slew);
-        let mut t = timer(&db, &knobs(mode, "none"));
-        out_of_range(&mut t)
-    };
-    let mid_load = f64::midpoint(fit.gain_lo, fit.gain_hi) * c_in;
-    let mid_slew = f64::midpoint(fit.slew_lo_ps, fit.slew_hi_ps);
-    assert_eq!(run("inv_1", mid_load, mid_slew, "estimate"), 0);
-    assert_eq!(
-        run("inv_1", 3.0 * fit.gain_hi * c_in, mid_slew, "estimate"),
-        4
-    );
-    assert_eq!(run("inv_1", mid_load, 2.0 * fit.slew_hi_ps, "estimate"), 4);
-    assert_eq!(
-        run("inv_1", 0.2 * fit.gain_lo * c_in, mid_slew, "estimate"),
-        4
-    );
-    assert_eq!(
-        run(
-            "inv_1",
-            3.0 * fit.gain_hi * c_in,
-            2.0 * fit.slew_hi_ps,
-            "correlate"
-        ),
-        0
-    );
-    // `inv_4` has about four times the input capacitance: the same load is in its range. The
-    // resize in place and the incremental update clear the count.
-    let big = 1.2 * fit.gain_hi * c_in;
-    let (mut db, ids) = design("inv_1", big, mid_slew);
-    let mut t = timer(&db, &knobs("estimate", "none"));
-    assert_eq!(out_of_range(&mut t), 4);
-    let mut txn = db.begin();
-    txn.set_master(ids[0], MasterRef::LibCell(libs.cell(&hd("inv_4")).unwrap()))
-        .unwrap();
-    let _ = txn.commit("resize");
-    t.sync_db(&db, &Job::new(None)).unwrap();
-    assert_eq!(out_of_range(&mut t), 0);
-    // And back.
-    let mut txn = db.begin();
-    txn.set_master(ids[0], MasterRef::LibCell(libs.cell(&hd("inv_1")).unwrap()))
-        .unwrap();
-    let _ = txn.commit("resize back");
-    t.sync_db(&db, &Job::new(None)).unwrap();
-    assert_eq!(out_of_range(&mut t), 4);
-}
-
-/// A path through the overloaded inverter names its output as a clamped pin (`Path::clamped`),
-/// with and without points; in range, below the range, with an input slew above the range, or
-/// in correlate mode, a path names none and no query counts as an overload, though `TIM0303`
-/// counts the queries below the range and of the slew.
-#[test]
-fn a_path_through_a_clamped_query_names_the_pin() {
-    let libs = common::sky130();
-    let (p, _) = PackedLib::build(libs).unwrap();
-    let inv = arcs(&p, libs, &hd("inv_1"), "A", "Y");
-    let fit = p.fit_of(inv[0]).unwrap().rise.clone().unwrap();
-    let c_in = inv[0].from_cap_ff;
-    let mid_slew = f64::midpoint(fit.slew_lo_ps, fit.slew_hi_ps);
-    let run_slew = |load: f64, slew: f64, mode: &str, points: bool| {
-        let mut s = Spec::default();
-        s.port("a", PortDir::Input, "a", (0.0, 0.0));
-        s.port("y", PortDir::Output, "y", (20.0, 0.0));
-        s.inst("u0", &hd("inv_1"), &[("A", "a"), ("Y", "y")], (5.0, 0.0));
-        let sdc = format!(
-            "{}set_load {load:?} [get_ports y]\n",
-            IO_SDC.replace("transition 40", &format!("transition {slew:?}"))
-        );
-        let (db, _) = s.db_ids(libs, &sdc);
-        let mut t = timer(&db, &knobs(mode, "none"));
-        if mode == "estimate" {
-            let outside =
-                load > fit.gain_hi * c_in || load < fit.gain_lo * c_in || slew > fit.slew_hi_ps;
-            assert_eq!(out_of_range(&mut t) > 0, outside, "{load} {slew}");
-        }
-        t.set_path_points(points);
-        let filter = PathFilter {
-            clock: None,
-            endpoint: None,
-            through: None,
-            tag: None,
-            el: El::Late,
-        };
-        let paths = t
-            .critical_paths(sc_timing::Scenario(0), 4, &filter)
-            .unwrap();
-        assert_ne!(paths.len(), 0);
-        let y = vertex(&t, "u0/Y");
-        (
-            paths.iter().map(|p| p.clamped.clone()).collect::<Vec<_>>(),
-            y,
-            t.overloaded_queries(sc_timing::Scenario(0)).unwrap(),
-        )
-    };
-    let run = |load: f64, mode: &str, points: bool| run_slew(load, mid_slew, mode, points);
-    let over = 3.0 * fit.gain_hi * c_in;
-    for points in [true, false] {
-        let (c, y, n) = run(over, "estimate", points);
-        assert_eq!(n, 4);
-        assert!(c.iter().all(|c| c == &vec![y]), "{c:?}");
-    }
-    let mid = f64::midpoint(fit.gain_lo, fit.gain_hi) * c_in;
-    let (c, _, n) = run(mid, "estimate", true);
-    assert_eq!(n, 0);
-    assert!(c.iter().all(Vec::is_empty), "{c:?}");
-    for (load, slew) in [
-        (0.2 * fit.gain_lo * c_in, mid_slew),
-        (mid, 2.0 * fit.slew_hi_ps),
-    ] {
-        let (c, _, n) = run_slew(load, slew, "estimate", true);
-        assert_eq!(n, 0, "{load} {slew}");
-        assert!(c.iter().all(Vec::is_empty), "{c:?}");
-    }
-    let (c, _, _) = run(over, "correlate", true);
-    assert!(c.iter().all(Vec::is_empty), "{c:?}");
-}
-
-// ---------------------------------------------------------------------------------------------
-// Correlation with the tables
-// ---------------------------------------------------------------------------------------------
-
-/// The tolerance of an estimate against the table lookup: 5 ps or 5 percent of the table
-/// value, whichever is larger (`proposed`).
-fn within(est: f64, table: f64) -> bool {
-    (est - table).abs() <= 5.0_f64.max(0.05 * table.abs())
-}
-
-/// The arc edges whose estimate is within tolerance of the table lookup at every point of a grid
-/// inside the fit range (31 gains from `gain_lo` to `gain_hi`, 13 slews log-spaced from
-/// `slew_lo_ps` to `slew_hi_ps`), and the grid points within tolerance, each as (within, all).
-fn arc_correlation(libs: &LibSet) -> ((usize, usize), (usize, usize)) {
-    let (p, _) = PackedLib::build(libs).unwrap();
-    let (mut edges, mut good_edges, mut points, mut good_points) = (0_usize, 0, 0_usize, 0);
-    for a in &p.arcs {
-        let Some(f) = p.fit_of(a) else { continue };
-        for rf in Rf::ALL {
-            let Some(fit) = [f.rise.as_ref(), f.fall.as_ref()][rf.idx()] else {
-                continue;
-            };
-            if fit.samples == 0 || a.from_cap_ff <= 0.0 {
-                continue;
-            }
-            edges += 1;
-            let mut all = true;
-            for i in 0..31 {
-                let h = fit.gain_lo + (fit.gain_hi - fit.gain_lo) * f64::from(i) / 30.0;
-                for j in 0..13 {
-                    let s = if fit.has_slew_axis() {
-                        fit.slew_lo_ps * (fit.slew_hi_ps / fit.slew_lo_ps).powf(f64::from(j) / 12.0)
-                    } else {
-                        0.0
-                    };
-                    let load = h * a.from_cap_ff;
-                    let e = calc(DelayMode::Estimate).arc(&p, a, s, load, rf).unwrap();
-                    let c = calc(DelayMode::Correlate).arc(&p, a, s, load, rf).unwrap();
-                    points += 1;
-                    if within(e.delay, c.delay) {
-                        good_points += 1;
-                    } else {
-                        all = false;
-                    }
-                }
-            }
-            good_edges += usize::from(all);
-        }
-    }
-    ((good_edges, edges), (good_points, points))
-}
-
-/// A netlist of `cells` cells from the sky130 inverters, buffers and two-input gates of drive
-/// 1 to 4, one cell in ten a flop. With `in_range` every driver gets a load within the gain
-/// range of its fit (the sinks are chosen so the pin capacitance stays below `gain_hi` times
-/// the smallest input capacitance of its arcs, and an output port tops a light net up to
-/// `gain_lo` times the largest), as a sized netlist has; else each output is read by at most
-/// three cells, whatever their capacitance. Placed in a square of `side` um: with `local` each
-/// cell within 15 um of the driver of its first input and the drivers of its other inputs
-/// within 30 um of that one (short nets, as a placer makes them), else at random.
-fn sized_netlist(
-    libs: &LibSet,
-    cells: usize,
-    side: f64,
-    in_range: bool,
-    local: bool,
-    seed: u64,
-) -> Db {
-    use std::collections::BTreeMap;
-    struct Rng(u64);
-    impl Rng {
-        fn next(&mut self) -> u64 {
-            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = self.0;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
-        }
-        fn below(&mut self, n: usize) -> usize {
-            usize::try_from(self.next() % u64::try_from(n).unwrap()).unwrap()
-        }
-        fn um(&mut self, side: f64) -> f64 {
-            (self.next() % 1_000_000) as f64 / 1_000_000.0 * side
-        }
-    }
-    /// A net that may still be read: its name, its readers, the pin capacitance on it, and the
-    /// lowest and highest load in the gain range of its driver.
-    struct Open {
-        name: String,
-        readers: u32,
-        load: f64,
-        lo: f64,
-        hi: f64,
-    }
-    /// Gives a net that leaves the open list its output port: one for a net no cell reads,
-    /// and with `in_range` one for a net whose load is below the gain range of its driver,
-    /// with the load that brings it into the range.
-    fn close(
-        s: &mut Spec,
-        sdc: &mut String,
-        pos: &BTreeMap<String, (f64, f64)>,
-        x: &Open,
-        in_range: bool,
-    ) {
-        let load = if in_range && x.load < x.lo + 0.5 {
-            Some(x.lo + 0.5 - x.load)
-        } else if x.readers == 0 {
-            Some(4.0)
-        } else {
-            None
-        };
-        if let Some(load) = load {
-            let name = format!("out{}", s.ports.len());
-            s.port(&name, PortDir::Output, &x.name, pos[&x.name]);
-            writeln!(sdc, "set_load {load:?} [get_ports {name}]").unwrap();
-        }
-    }
-    const GATES: [(&str, &[&str], &str); 13] = [
-        ("inv_1", &["A"], "Y"),
-        ("inv_2", &["A"], "Y"),
-        ("inv_4", &["A"], "Y"),
-        ("buf_1", &["A"], "X"),
-        ("buf_2", &["A"], "X"),
-        ("nand2_1", &["A", "B"], "Y"),
-        ("nand2_2", &["A", "B"], "Y"),
-        ("nor2_1", &["A", "B"], "Y"),
-        ("nor2_2", &["A", "B"], "Y"),
-        ("and2_1", &["A", "B"], "X"),
-        ("xor2_1", &["A", "B"], "X"),
-        ("a21oi_1", &["A1", "A2", "B1"], "Y"),
-        ("dfxtp_1", &["D"], "Q"),
-    ];
-    let (p, _) = PackedLib::build(libs).unwrap();
-    // The largest edge capacitance of a pin, and the load range of a cell's output.
-    let pin_cap = |cell: &str, pin: &str| {
-        let c = Rf::ALL.map(|rf| cap(&p, libs, &hd(cell), pin, rf));
-        c[0].max(c[1])
-    };
-    let range = |cell: &str, out: &str| {
-        let id = libs.cell(&hd(cell)).unwrap();
-        let pins = p.pins_of(id);
-        let o = pins.iter().position(|x| x.name == out).unwrap();
-        let cins: Vec<f64> = p
-            .arcs_of(id)
-            .iter()
-            .filter(|a| usize::from(a.to_pin) == o && a.fit.is_some())
-            .map(|a| a.from_cap_ff)
-            .collect();
-        let lo = cins.iter().copied().fold(0.0, f64::max) * 0.5;
-        let hi = cins.iter().copied().fold(f64::INFINITY, f64::min) * 4.25;
-        // The smaller edge capacitance can be up to 10 percent below the larger one.
-        (lo * 1.1, hi)
-    };
-    let mut rng = Rng(seed);
-    let mut s = Spec::default();
-    let mut sdc = String::from(
-        "set_units -time ps -capacitance fF\n\
-         create_clock -name clk -period 4000 -waveform {0 2000} [get_ports clk]\n\
-         set_input_delay 100 -clock clk [get_ports in*]\n\
-         set_input_transition 60 [get_ports in*]\n\
-         set_output_delay 100 -clock clk [get_ports out*]\n",
-    );
-    s.port("clk", PortDir::Input, "clk", (0.0, 0.0));
-    let mut open: Vec<Open> = Vec::new();
-    // The location of the driver of each net.
-    let mut pos: BTreeMap<String, (f64, f64)> = BTreeMap::new();
-    let mut ports = Vec::new();
-    for i in 0..64 {
-        let n = format!("in{i}");
-        let at = (0.0, side * f64::from(i) / 64.0);
-        s.port(&n, PortDir::Input, &n, at);
-        pos.insert(n.clone(), at);
-        ports.push(n);
-    }
-    for i in 0..cells {
-        let out = format!("n{i}");
-        let random = (rng.um(side), rng.um(side));
-        let near = (rng.um(30.0) - 15.0, rng.um(30.0) - 15.0);
-        let k = if i % 10 == 9 {
-            GATES.len() - 1
-        } else {
-            rng.below(GATES.len() - 1)
-        };
-        let (cell, ins, o) = GATES[k];
-        let mut pins: Vec<(String, String)> = Vec::new();
-        // With `local`, the drivers of the other inputs lie within 30 um of the driver of the
-        // first, and a wire of up to 3 fF is left room for in the gain range.
-        let mut anchor: Option<(f64, f64)> = None;
-        let wire = if local { 3.0 } else { 0.0 };
-        for pin in ins {
-            let c = pin_cap(cell, pin);
-            // Prefer recent nets, so paths are deep; an input port when none can take the pin.
-            let lo = open.len().saturating_sub(48);
-            let fits: Vec<usize> = (lo..open.len())
-                .filter(|&j| !in_range || open[j].load + c + wire <= open[j].hi)
-                .filter(|&j| {
-                    anchor.is_none_or(|(ax, ay)| {
-                        let (x, y) = pos[&open[j].name];
-                        (x - ax).abs() + (y - ay).abs() <= 30.0
-                    })
-                })
-                .collect();
-            let net = if fits.is_empty() {
-                ports[rng.below(ports.len())].clone()
-            } else {
-                let j = fits[rng.below(fits.len())];
-                let x = &mut open[j];
-                x.readers += 1;
-                x.load += c;
-                let name = x.name.clone();
-                if (in_range && x.load + 2.5 + wire > x.hi) || (!in_range && x.readers == 3) {
-                    let x = open.remove(j);
-                    close(&mut s, &mut sdc, &pos, &x, in_range);
-                }
-                name
-            };
-            if local && anchor.is_none() {
-                anchor = Some(pos[&net]);
-            }
-            pins.push(((*pin).to_owned(), net));
-        }
-        if cell == "dfxtp_1" {
-            pins.push(("CLK".to_owned(), "clk".to_owned()));
-        }
-        let at = if local {
-            let (x, y) = pos[&pins[0].1];
-            ((x + near.0).clamp(0.0, side), (y + near.1).clamp(0.0, side))
-        } else {
-            random
-        };
-        pins.push((o.to_owned(), out.clone()));
-        let refs: Vec<(&str, &str)> = pins.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-        s.inst(&format!("g{i}"), &hd(cell), &refs, at);
-        pos.insert(out.clone(), at);
-        let (lo, hi) = range(cell, o);
-        open.push(Open {
-            name: out,
-            readers: 0,
-            load: 0.0,
-            lo,
-            hi,
-        });
-    }
-    for x in &open {
-        close(&mut s, &mut sdc, &pos, x, in_range);
-    }
-    s.db(libs, &sdc)
-}
-
-/// The endpoint arrivals (late, both edges) whose estimate is within tolerance of the correlate
-/// value and all of them, the `TIM0303` count of the estimate run, and the median of the error
-/// (estimate minus table), of its size and of the table arrival, in ps.
-fn path_correlation(db: &Db, wire: &str) -> ((usize, usize), u64, f64, f64, f64) {
-    let mut e = timer(db, &knobs("estimate", wire));
-    let mut c = timer(db, &knobs("correlate", wire));
-    let eps: Vec<VertexId> = c.endpoints().iter().map(|x| x.vertex).collect();
-    let (mut n, mut good) = (0_usize, 0_usize);
-    let (mut errs, mut arrs) = (Vec::new(), Vec::new());
-    for v in &eps {
-        let worst = |t: &mut Timer| {
-            let mut w = [f64::NEG_INFINITY; 2];
-            for (_, a) in t.arrival(*v, SC).unwrap() {
-                for rf in Rf::ALL {
-                    w[rf.idx()] = w[rf.idx()].max(a[El::Late.idx()][rf.idx()]);
-                }
-            }
-            w
-        };
-        let (we, wc) = (worst(&mut e), worst(&mut c));
-        for rf in Rf::ALL {
-            if wc[rf.idx()].is_finite() {
-                n += 1;
-                good += usize::from(within(we[rf.idx()], wc[rf.idx()]));
-                errs.push(we[rf.idx()] - wc[rf.idx()]);
-                arrs.push(wc[rf.idx()]);
-            }
-        }
-    }
-    let median = |mut v: Vec<f64>| {
-        v.sort_by(f64::total_cmp);
-        v[v.len() / 2]
-    };
-    let abs = errs.iter().map(|x| x.abs()).collect();
-    let oor = out_of_range(&mut e);
-    ((good, n), oor, median(errs), median(abs), median(arrs))
-}
-
-/// The correlation of estimate mode with the table lookup on sky130 at its one corner,
-/// `tt_025C_1v80`: arcs over their fit range, and endpoint arrivals of netlists of 3000 cells:
-/// one whose drivers all have a pin load in their gain range, before placement, placed locally
-/// and placed at random in a square of 400 um (where the wire load takes many drivers beyond
-/// their range), and one with up to three readers per net whatever their load, before
-/// placement. Each row: name, (within tolerance, all), and the count measured within
-/// tolerance that `estimate_correlation_holds` holds, if it holds the row.
-fn correlation() -> Vec<(&'static str, (usize, usize), Option<usize>)> {
-    let libs = common::sky130();
-    let (edges, points) = arc_correlation(libs);
-    let local = sized_netlist(libs, 3000, 400.0, true, true, 20_261_028);
-    let random = sized_netlist(libs, 3000, 400.0, true, false, 20_261_028);
-    let any = sized_netlist(libs, 3000, 400.0, false, true, 20_261_028);
-    let share = |(g, n): (usize, usize)| g as f64 / n as f64;
-    println!("corner tt_025C_1v80, tolerance 5 ps or 5 percent (proposed)");
-    println!(
-        "arc edges within tolerance at every grid point: {} of {} ({:.4})",
-        edges.0,
-        edges.1,
-        share(edges)
-    );
-    println!(
-        "grid points within tolerance: {} of {} ({:.4})",
-        points.0,
-        points.1,
-        share(points)
-    );
-    let mut rows = vec![
-        ("arc edges", edges, Some(MEASURED[0])),
-        ("grid points", points, Some(MEASURED[1])),
-    ];
-    for (what, db, wire, held) in [
-        (
-            "pin load in range, before placement",
-            &local,
-            "none",
-            Some(MEASURED[2]),
-        ),
-        (
-            "pin load in range, placed locally",
-            &local,
-            "steiner",
-            Some(MEASURED[3]),
-        ),
-        (
-            "pin load in range, placed at random",
-            &random,
-            "steiner",
-            None,
-        ),
-        (
-            "any load, before placement",
-            &any,
-            "none",
-            Some(MEASURED[4]),
-        ),
-    ] {
-        let (gn, oor, med, med_abs, arr) = path_correlation(db, wire);
-        println!(
-            "endpoint arrivals, {what}: {} of {} ({:.4}), median error {med:.2} ps, median \
-             absolute error {med_abs:.2} ps, median table arrival {arr:.2} ps, TIM0303 {oor}",
-            gn.0,
-            gn.1,
-            share(gn)
-        );
-        rows.push((what, gn, held));
-    }
-    rows
-}
-
-/// The counts within tolerance measured when the test was written: arc edges, grid points,
-/// and the endpoint arrivals of the three netlists the test holds.
-const MEASURED: [usize; 5] = [1960, 1_037_872, 1877, 1868, 1450];
-
-/// The margin of [`estimate_correlation_holds`]: a few arc edges, grid points or endpoint
-/// arrivals, so a change that moves a handful of them does not fail it. The floors are the
-/// measured counts minus this margin, not a requirement on the model.
-const MARGIN: usize = 5;
-
-/// The correlation report, printed (`--nocapture`).
-#[test]
-#[ignore = "report; run with --run-ignored only and --nocapture"]
-fn report_estimate_correlation() {
-    let _ = correlation();
-}
-
-/// The counts within tolerance stay at the measured counts less [`MARGIN`], and the totals
-/// they are counted over are the same. The random placement is reported, not held.
-#[test]
-fn estimate_correlation_holds() {
-    for (what, (good, _), held) in correlation() {
-        if let Some(m) = held {
-            assert!(
-                good + MARGIN >= m,
-                "{what}: {good} within tolerance, measured {m}"
-            );
-        }
-    }
-}
 
 /// The codes the update of a full timer shares with the timer of the clock network.
 const CLOCK_NOTES: &[&str] = &[
-    "TIM0286", "TIM0287", "TIM0303", "TIM0405", "TIM0406", "TIM0407", "TIM0409", "TIM0410",
-    "TIM0419", "TIM0420",
+    "TIM0286", "TIM0287", "TIM0405", "TIM0406", "TIM0407", "TIM0409", "TIM0410", "TIM0419",
+    "TIM0420", "TIM0435", "TIM0437", "TIM0440",
 ];
 
 /// Notes as code and message.
@@ -2074,20 +1168,18 @@ fn overloaded_dividers(load: u32) -> Db {
 /// The notes of the update of the timer of the clock network are those of a full timer, code and
 /// message, on designs whose data pass has no finding of its own. The findings come from the
 /// clock-to-output arcs of the source pins of the generated clocks, which the clock pre-pass
-/// evaluates for their source latency: an overloaded arc in estimate mode (`TIM0303`).
+/// evaluates for their source latency, and from the wire model.
 #[test]
 fn the_clock_network_notes_are_those_of_the_full_timer() {
-    let cases: [(&str, &str, u32, &str); 2] = [
-        ("estimate", "none", 2000, "TIM0303"),
-        ("estimate", "steiner", 2000, "TIM0303"),
-    ];
-    for (mode, wire, load, code) in cases {
+    let cases: [(&str, &str, u32); 2] =
+        [("correlate", "none", 2000), ("correlate", "steiner", 2000)];
+    for (mode, wire, load) in cases {
         let k = TimingKnobs {
             clocks: "propagated".to_owned(),
             ..knobs(mode, wire)
         };
         let (full, only) = both_notes(&overloaded_dividers(load), &k);
-        for want in ["TIM0286", "TIM0287", code] {
+        for want in ["TIM0286", "TIM0287"] {
             assert!(full.iter().any(|n| n.0 == want), "{mode}: {want} {full:?}");
         }
         assert_eq!(only, full, "{mode} {wire}");

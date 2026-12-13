@@ -131,7 +131,7 @@ fn sky130_packs_with_the_fit_of_each_arc() {
 }
 
 /// The 42 arcs with a delay table for one output edge only (asynchronous clear and preset to
-/// output) have a fit for that edge. Estimate mode follows the fit there and has no delay for the
+/// output) have a fit for that edge. Gain mode follows the fit there and has no delay for the
 /// other edge, as the tables have none. No arc with a delay table is left without a fit, so
 /// there is no `TIM0302` note.
 #[test]
@@ -145,7 +145,7 @@ fn sky130_one_edge_arcs_have_a_fit_for_their_edge() {
             .all(|a| a.fit.is_some() || (a.delay[0].is_none() && a.delay[1].is_none())),
         "an arc with a delay table has no fit"
     );
-    assert!(packed.estimate_fallback_note().is_none());
+    assert!(packed.fit_fallback_note().is_none());
     let one_edge: Vec<_> = packed
         .arcs
         .iter()
@@ -168,7 +168,7 @@ fn sky130_one_edge_arcs_have_a_fit_for_their_edge() {
         assert_eq!(f.fall.is_some(), out == Rf::Fall);
         assert!(packed.line_at_slew(a, out, 80.0).is_some());
         assert!(packed.line_at_slew(a, other, 80.0).is_none());
-        let e = calc(DelayMode::Estimate)
+        let e = calc(DelayMode::Gain)
             .arc(&packed, a, 80.0, 6.0, out)
             .unwrap();
         let c = calc(DelayMode::Correlate)
@@ -181,7 +181,7 @@ fn sky130_one_edge_arcs_have_a_fit_for_their_edge() {
             "{e:?} {c:?}"
         );
         assert!(
-            calc(DelayMode::Estimate)
+            calc(DelayMode::Gain)
                 .arc(&packed, a, 80.0, 6.0, other)
                 .is_none()
         );
@@ -201,7 +201,7 @@ fn sky130_buffer_stage_delay_does_not_fall_with_the_load() {
 
     let set = set();
     let (packed, _) = PackedLib::build(set).unwrap();
-    for mode in [DelayMode::Estimate, DelayMode::Correlate] {
+    for mode in [DelayMode::Gain, DelayMode::Correlate] {
         let calc = StageCalc::new(&packed, None, StageWire::Lumped, mode).unwrap();
         let mut checked = 0;
         for size in [1, 2, 4, 6, 8, 12, 16] {

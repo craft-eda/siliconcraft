@@ -87,7 +87,7 @@ When the constraints have more than one mode (`mode` of `io.read_sdc`), the comm
             Example::script(
                 "Set the latency at the ports to the median of the register pins",
                 r"knob set timing.clocks propagated
-knob set diag.policy {TIM0303 allow TIM0304 allow}
+knob set diag.policy {TIM0304 allow}
 lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-app/help/data/clock_tree.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/clock_tree.sdc -label constraints

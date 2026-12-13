@@ -85,14 +85,14 @@ fn knob_values_are_read_by_the_type_of_the_knob() {
         dir.path(),
         "r",
         "\
-knob set diag.policy {TIM0303 allow TIM0304 allow}
+knob set diag.policy {TIM0304 allow}
 print [knob diag.policy]
 knob set diag.deny_warnings true
 print [knob diag.deny_warnings]
 ",
     );
     assert_eq!(r.report.error, None);
-    assert_eq!(r.printed(), ["TIM0303 allow TIM0304 allow", "1"]);
+    assert_eq!(r.printed(), ["TIM0304 allow", "1"]);
 }
 
 #[test]

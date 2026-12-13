@@ -267,28 +267,6 @@ pub fn path_text(p: &Path, o: &ReportOpts) -> String {
             p.estimated.join(", ")
         );
     }
-    if !p.clamped.is_empty() {
-        // The names come from the points; a path without points gives the count.
-        let names: Vec<&str> = p
-            .clamped
-            .iter()
-            .filter_map(|v| {
-                p.points
-                    .iter()
-                    .find(|x| x.vertex == *v && x.kind == crate::path::PointKind::Pin)
-                    .map(|x| x.name.as_str())
-            })
-            .collect();
-        let what = if names.len() == p.clamped.len() {
-            names.join(", ")
-        } else {
-            format!("{} pins", p.clamped.len())
-        };
-        let _ = writeln!(
-            out,
-            "Clamped estimate: {what} (gain above the fit range; the slack is not a bound)"
-        );
-    }
     out.push('\n');
     let mut head = format!("{:<width$}", "Point");
     for c in &cols {

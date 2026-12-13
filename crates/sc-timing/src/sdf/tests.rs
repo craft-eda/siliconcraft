@@ -615,7 +615,7 @@ fn interconnect_source_is_reported() {
     let db = make(libs(), insts, &[("clk", PortDir::Input, "n_clk")], HEAD);
     let k = TimingKnobs {
         wire: "steiner".to_owned(),
-        delay_calc: "estimate".to_owned(),
+        delay_calc: "correlate".to_owned(),
         ..knobs()
     };
     let mut t = timer_of(&db, &k);
@@ -636,7 +636,7 @@ fn interconnect_source_is_reported() {
             .iter()
             .find(|a| usize::from(a.to_pin) == q)
             .unwrap();
-        let calc = crate::delay::calc(crate::delay::DelayMode::Estimate);
+        let calc = crate::delay::calc(crate::delay::DelayMode::Correlate);
         let v = t.vertex("u_ff1/Q").unwrap();
         let net = t.drives[v.0 as usize] as usize;
         let slew = t.slew(v, crate::types::Scenario(0)).unwrap()[crate::types::El::Late.idx()];

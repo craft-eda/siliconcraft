@@ -28,7 +28,7 @@ use sc_kernel::Job;
 use crate::codes::{
     DRC_ASSUMED_FANOUT_LOAD, DRC_BUFFERED, DRC_CAPACITANCE, DRC_CLOCK_SKIPPED,
     DRC_CONSTANT_SKIPPED, DRC_FANOUT, DRC_IDEAL_SKIPPED, DRC_NO_FANOUT_LIMIT, DRC_NO_SLEW,
-    DRC_TRANSITION, DRC_UNSETTLED, DRC_UNTIMED_SLEW, OUT_OF_FIT_RANGE,
+    DRC_TRANSITION, DRC_UNSETTLED, DRC_UNTIMED_SLEW,
 };
 use crate::cons::{DrcClass, DrcLimit, DrcScope};
 use crate::graph::NONE;
@@ -195,31 +195,6 @@ impl NetLimits {
     }
 }
 
-/// A driver whose load lies above the gain range of the fit of one of its arcs: estimate mode
-/// clamps the gain of that arc (`TIM0303`), so its delay and slew are below what the tables
-/// give (see [`DrcReady::gain_overloads`]).
-#[derive(Clone, Debug, PartialEq)]
-pub struct GainOverload {
-    /// The net.
-    pub net: u32,
-    /// The driver pin.
-    pub driver: VertexId,
-    /// The library cell of the driver.
-    pub cell: LibCellId,
-    /// The `from` pin of the arc with the largest share of its range, by its index in the cell.
-    pub from_pin: u16,
-    /// The total load of the driver in fF, the larger edge (as the design-rule check reads it:
-    /// pins and wire, on a net with the strip bound that upper bound). With
-    /// gain mode the fit is queried at the effective capacitance, at most this.
-    pub load_ff: f64,
-    /// The gain unit of that arc (`ArcRec::from_cap_ff`) in fF.
-    pub c_in_ff: f64,
-    /// The gain `load_ff / c_in_ff`.
-    pub gain: f64,
-    /// The largest sampled gain of the fit of that arc and edge.
-    pub gain_hi: f64,
-}
-
 /// One violation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrcRecord {
@@ -271,8 +246,6 @@ pub struct DrcReport {
     /// The fallbacks of the wire model found by the slews of `untimed_slew` and not by the
     /// timer, one per reason and net, in net order.
     pub untimed_fallbacks: Vec<(Fallback, u32, Option<f64>)>,
-    /// The estimate queries outside the fit range found by those slews (`TIM0303`).
-    pub untimed_clamped: u64,
     /// The pins whose untimed slew was still changing when its sweeps stopped at their limit.
     pub untimed_unsettled: u64,
     /// The sink terminals of checked fanouts that had no `fanout_load` and counted 1.
@@ -665,77 +638,6 @@ impl Timer {
         ix
     }
 
-    /// The drivers of the data nets (the nets the design-rule check checks in
-    /// [`DrcNets::All`], without the clock nets) whose total load (`real_load`: what the design
-    /// rules read, not the effective capacitance a `ceff` query uses) lies above the gain range
-    /// of the fit of a cell arc into the driver, in net order: one entry per driver, the arc and
-    /// edge with the largest gain over `gain_hi` (the first on a tie, in fan-in and edge
-    /// order). A fit without samples (synthetic) has no range and an arc without a fit reads
-    /// its tables; neither is counted. The fit range does not depend on the delay mode, so this
-    /// holds in every mode; estimate mode clamps these arcs. One pass over the nets and the
-    /// fan-in of their drivers.
-    #[must_use]
-    #[allow(
-        clippy::many_single_char_names,
-        reason = "g the graph, n a net, d its driver, a an arc, f a fit"
-    )]
-    pub(crate) fn gain_overloads(&self) -> Vec<GainOverload> {
-        let g = &self.graph;
-        let mut out = Vec::new();
-        for n in 0..g.nets.driver.len() {
-            let net = u32::try_from(n).unwrap_or(NONE);
-            if self.net_kind(net) != NetKind::Data || g.nets.sinks.row(n).is_empty() {
-                continue;
-            }
-            let d = g.nets.driver[n];
-            let Some(cell) = self.info[d as usize].cell else {
-                continue;
-            };
-            let load = self.real_load(n);
-            let mut worst: Option<GainOverload> = None;
-            for a in g.fanin.row(d as usize) {
-                let ai = a.0 as usize;
-                let crate::graph::ArcKind::Cell(m) = g.arcs.kind[ai] else {
-                    continue;
-                };
-                if g.arcs.disabled[ai] {
-                    continue;
-                }
-                let crate::delay::ArcModel::Lib(k) = g.models[m as usize] else {
-                    continue;
-                };
-                let rec = &self.sv[self.cur].lib.arcs[k as usize];
-                let Some(f) = self.sv[self.cur].lib.fit_of(rec) else {
-                    continue;
-                };
-                if rec.unit_ps.is_some() || rec.from_cap_ff <= 0.0 {
-                    continue;
-                }
-                let gain = load / rec.from_cap_ff;
-                for fit in [f.rise.as_ref(), f.fall.as_ref()].into_iter().flatten() {
-                    if fit.samples == 0 || gain <= fit.gain_hi {
-                        continue;
-                    }
-                    let share = gain / fit.gain_hi;
-                    if worst.as_ref().is_none_or(|w| share > w.gain / w.gain_hi) {
-                        worst = Some(GainOverload {
-                            net,
-                            driver: VertexId(d),
-                            cell,
-                            from_pin: rec.from_pin,
-                            load_ff: load,
-                            c_in_ff: rec.from_cap_ff,
-                            gain,
-                            gain_hi: fit.gain_hi,
-                        });
-                    }
-                }
-            }
-            out.extend(worst);
-        }
-        out
-    }
-
     /// The name of pin `pin` of library cell `cell`.
     #[must_use]
     pub fn lib_pin_name(&self, cell: LibCellId, pin: u16) -> &str {
@@ -1085,7 +987,6 @@ impl Timer {
         let ix = self.drc_index();
         let mut rep = DrcReport {
             untimed_fallbacks: self.new_fallbacks(&slews),
-            untimed_clamped: slews.clamped,
             untimed_unsettled: slews.unsettled,
             ..DrcReport::default()
         };
@@ -1243,16 +1144,6 @@ impl Timer {
             log.record_with(f, &name, detail.as_deref());
         }
         out.extend(log.notes());
-        if rep.untimed_clamped > 0 {
-            out.push(Diagnostic::new(
-                OUT_OF_FIT_RANGE,
-                format!(
-                    "{} delay queries of the design-rule slews (`TIM0719`) lay outside the fit \
-                     range of their arc: the gain was clamped and the slew clipped to the range",
-                    rep.untimed_clamped
-                ),
-            ));
-        }
         if rep.untimed_unsettled > 0 {
             out.push(Diagnostic::new(
                 DRC_UNSETTLED,
@@ -1487,12 +1378,6 @@ impl<'a> DrcReady<'a> {
         self.t.stage()
     }
 
-    /// The drivers of data nets whose real load lies above the gain range of the fit of an arc, in net order.
-    #[must_use]
-    pub fn gain_overloads(&self) -> Vec<GainOverload> {
-        self.t.gain_overloads()
-    }
-
     /// The input slews of the driver stages, for `StageCalc::with_inputs`.
     #[must_use]
     pub fn driver_inputs(&self) -> crate::stage::DriverInputs<'a> {
@@ -1577,12 +1462,6 @@ impl DrcGuard<'_> {
     /// What [`DrcReady::stage`] reports.
     pub fn stage(&self) -> Result<crate::stage::StageCalc<'_>, Diagnostic> {
         self.timer().stage()
-    }
-
-    /// As [`DrcReady::gain_overloads`].
-    #[must_use]
-    pub fn gain_overloads(&self) -> Vec<GainOverload> {
-        self.ready().gain_overloads()
     }
 
     /// As [`DrcReady::driver_inputs`].

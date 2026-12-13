@@ -184,7 +184,8 @@ fn everything(snap: &Snapshot, knobs: &TimingKnobs) -> Vec<u64> {
 #[test]
 fn latch_borrowing_bit_identical_1_8_16() {
     let snap = netlist_with(8_000, 23, SDC, true);
-    for (mode, grain) in [("estimate", 1024), ("correlate", 3)] {
+    {
+        let (mode, grain) = ("correlate", 3);
         let knobs = TimingKnobs {
             delay_calc: mode.to_owned(),
             grain,
@@ -235,11 +236,12 @@ fn timer_build_bit_identical_1_8_16() {
     }
 }
 
-/// 20 000 cells, 1, 8 and 16 threads, estimate and correlate mode.
+/// 20 000 cells, 1, 8 and 16 threads, correlate mode.
 #[test]
 fn full_update_bit_identical_1_8_16() {
     let snap = netlist(20_000, 20_261_027);
-    for mode in ["estimate", "correlate"] {
+    {
+        let mode = "correlate";
         let knobs = TimingKnobs {
             delay_calc: mode.to_owned(),
             ..TimingKnobs::default()
@@ -377,16 +379,14 @@ fn endpoint_slack_hash(t: &mut Timer) -> u64 {
 #[test]
 fn the_origin_of_a_tag_leaves_every_endpoint_slack_as_it_was() {
     let snap = netlist(20_000, 20_261_027);
-    for mode in ["estimate", "correlate"] {
+    {
+        let mode = "correlate";
         let knobs = TimingKnobs {
             delay_calc: mode.to_owned(),
             ..TimingKnobs::default()
         };
         let (mut t, _) = Timer::new(&snap, &knobs, &WireKnobs::default(), &Job::new(None)).unwrap();
-        let want = match mode {
-            "estimate" => 13_984_220_620_866_963_160,
-            _ => 17_681_354_113_277_899_773,
-        };
+        let want = 17_681_354_113_277_899_773;
         assert_eq!(endpoint_slack_hash(&mut t), want, "{mode}");
     }
 }

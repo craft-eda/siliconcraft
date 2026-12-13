@@ -1179,11 +1179,11 @@ impl PackedLib {
         .map(|e| e.at_slew(in_slew))
     }
 
-    /// The `TIM0302` note for estimate mode: the arcs that have a delay table but no usable fit
+    /// The `TIM0302` note for gain mode: the arcs that have a delay table but no usable fit
     /// read their tables instead. `None` when every such arc has a fit. The note gives the
     /// count and names the first three arcs.
     #[must_use]
-    pub fn estimate_fallback_note(&self) -> Option<Diagnostic> {
+    pub fn fit_fallback_note(&self) -> Option<Diagnostic> {
         let mut count = 0u64;
         let mut first = Vec::new();
         for cell in &self.cells {
@@ -1209,7 +1209,7 @@ impl PackedLib {
             Diagnostic::new(
                 NO_FIT,
                 format!(
-                    "{count} arcs have a delay table but no delay fit, so estimate mode reads \
+                    "{count} arcs have a delay table but no delay fit, so gain mode reads \
                      their tables (first: {})",
                     first.join(", ")
                 ),

@@ -166,7 +166,7 @@ place.global -init center -label global
                 "Weight the nets by timing criticality",
                 r"knob set place.timing.enabled true
 knob set place.timing.interval 10
-knob set diag.policy {TIM0303 allow TIM0304 allow}
+knob set diag.policy {TIM0304 allow}
 lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/flat_tight.sdc -label constraints

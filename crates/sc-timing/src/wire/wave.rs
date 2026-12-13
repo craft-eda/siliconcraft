@@ -736,8 +736,6 @@ impl Solved {
             slew_fallback: None,
             steps: self.steps,
             residual: self.residual,
-            clamped: false,
-            gain_clamped: false,
         }
     }
 

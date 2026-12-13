@@ -263,7 +263,6 @@ fn modes() -> Vec<(&'static str, TimingKnobs)> {
     vec![
         ("none correlate", with("none", "correlate", "ideal")),
         ("none gain", with("none", "gain", "ideal")),
-        ("none estimate", with("none", "estimate", "ideal")),
         ("steiner correlate", with("steiner", "correlate", "ideal")),
         ("steiner gain", with("steiner", "gain", "ideal")),
         (

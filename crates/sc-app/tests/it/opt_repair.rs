@@ -420,10 +420,9 @@ fn slew_at_d(v: &str, sdc: &str, mode: &str) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// The slew of `d` above the fit range: estimate mode clamps the gain and so the slew (111 ps
-/// at any load), the Liberty tables give about 470 ps. The check of the stage `buffer` reads the
-/// tables, as sign-off does, whatever `timing.delay_calc` says, and the repair removes the
-/// violation.
+/// The slew of `d` above the fit range: the Liberty tables give about 470 ps. The check of the
+/// stage `buffer` reads the tables, as sign-off does, whatever `timing.delay_calc` says, and the
+/// repair removes the violation.
 #[test]
 fn a_slew_above_the_fit_range_is_seen_and_repaired() {
     let v = format!(
@@ -432,14 +431,8 @@ fn a_slew_above_the_fit_range_is_seen_and_repaired() {
     );
     // The premise, with a limit of 1 ps so every slew is listed.
     let all = "set_max_transition 0.001 [current_design]\n";
-    let (est, tab) = (
-        slew_at_d(&v, all, "estimate"),
-        slew_at_d(&v, all, "correlate"),
-    );
-    assert!(
-        est < 300.0 && tab > 400.0,
-        "estimate {est} ps, tables {tab} ps"
-    );
+    let tab = slew_at_d(&v, all, "correlate");
+    assert!(tab > 400.0, "tables {tab} ps");
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(
         dir.path(),
@@ -447,11 +440,7 @@ fn a_slew_above_the_fit_range_is_seen_and_repaired() {
         1000,
         "set_max_transition 0.3 [get_pins d/Y]\n",
     );
-    knob(
-        &mut c,
-        "timing.delay_calc",
-        KnobValue::Str("estimate".into()),
-    );
+    knob(&mut c, "timing.delay_calc", KnobValue::Str("gain".into()));
     let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert!(
         out["drc_trees"]["transition"].as_u64().unwrap() >= 1,

@@ -52,7 +52,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Database unit (DBU) | The integer unit of length in the database. All stored coordinates are integer DBU. | `core::Dbu` |
 | Datapath region | A group of Word IR ops, and the Bit IR nodes and netlist instances made from them, kept identifiable so it can be re-lowered. | `db::DpRegionTable` |
 | Datapath region tag | The region ID on a Word IR op, Bit IR node or netlist instance. Only a dissolve or a merge of the region removes or changes it, and each gives a note. | `db::InstTable::dp_region` |
-| Delay mode | How cell delays are computed: `estimate` (the fitted plane, clamped to the fit range), `correlate` (the NLDM tables, extrapolated linearly) or `gain` (the fitted plane at the actual gain, with an ideal buffer tree above the target gain). Knob `timing.delay_calc`. | `sc_timing::delay::DelayMode` |
+| Delay mode | How cell delays are computed: `correlate` (the NLDM tables, extrapolated linearly) or `gain` (the fitted plane at the actual gain, with an ideal buffer tree above the target gain). Knob `timing.delay_calc`. | `sc_timing::delay::DelayMode` |
 | Design fact | A named property of a design that a step can rely on, such as `netlist`, `word`, `placed` or `legal`. Recorded in each checkpoint. | `api::Fact` |
 | Determinism opt-out | A semantic knob that lets one kernel give up the determinism guarantee. `--hermetic` rejects it. | `api::knob::KnobClass` |
 | Deterministic sink | An output with no wall-clock time, progress or host data: `events.jsonl`, `metrics.parquet` and `report/`. | |

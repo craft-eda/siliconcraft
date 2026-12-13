@@ -65,14 +65,6 @@ pub type VFallbacks = Vec<(Fallback, u32, Option<f64>)>;
 pub struct FwdOut {
     /// The delays of every arc by `[el][input edge][output edge]`, indexed by arc ID.
     pub arc_delay: ArcDelays,
-    /// The number of estimate queries outside the fit range (`TIM0303`), by vertex.
-    pub clamped: Vec<u32>,
-    /// The number of clock-to-output queries at an ideal clock pin outside the fit range
-    /// (`TIM0309`), by vertex.
-    pub clamped_ideal: Vec<u32>,
-    /// The number of estimate queries whose gain lay above the fit range (`TIM0718`), by
-    /// vertex.
-    pub overload: Vec<u32>,
     /// Whether an input port has an input delay dropped, by vertex.
     pub dropped: Vec<bool>,
     /// The fallbacks of the wire model, by the vertex that found them, in vertex order.
@@ -250,8 +242,6 @@ pub(crate) fn cell_hop_with(
                     Some(ArcOut {
                         delay: o.drv_delay,
                         slew: o.drv_slew,
-                        clamped: false,
-                        gain_clamped: false,
                     }),
                     [None, None, used, slew_used],
                 );
@@ -283,8 +273,6 @@ pub(crate) fn cell_hop_with(
             Some(ArcOut {
                 delay: co.drv_delay,
                 slew: co.drv_slew,
-                clamped: co.clamped,
-                gain_clamped: co.gain_clamped,
             }),
             [fb, co.slew_fallback.map(|f| (f, None)), wave_fb, None],
         );
@@ -745,13 +733,8 @@ where
 /// The delay is the incremental delay of the driving cell due to the load of the port
 /// (Bhasker and Chadha, *Static Timing Analysis for Nanometer Designs*, Springer 2009,
 /// section 7.7.1, p. 213). Reading it as the cell's delay at the load of the port minus its
-/// delay at load 0 is our own. In estimate mode load 0 lies below the fit range, so the
-/// second delay is the fit at the lowest sampled gain (the clamp of `delay::fit`). The slew is
-/// the slew of the cell at the load. The third value counts the queries of the driving cell
-/// that lay outside the fit range (both the one at the load and the one at load 0), for
-/// `TIM0303`; the fourth the queries at the load whose gain lay above the range, for
-/// `TIM0718` (the query at load 0 lies below the range by construction and never counts).
-pub(crate) fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64, f64, u32, u32)> {
+/// delay at load 0 is our own. The slew is the slew of the cell at the load.
+pub(crate) fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64, f64)> {
     let n = env.drives[v];
     let buffered = n != NONE && matches!(env.net_hop(n as usize), NetHop::Buffered(_));
     port_start_at(env, v, el, rf, buffered, || total_load(env, v, el, rf))
@@ -768,7 +751,7 @@ pub(crate) fn port_start_at(
     rf: Rf,
     buffered: bool,
     load: impl FnOnce() -> f64,
-) -> Option<(f64, f64, u32, u32)> {
+) -> Option<(f64, f64)> {
     let key = (VertexId(u32::try_from(v).unwrap_or(NONE)), rf, el);
     if let Ok(i) = env
         .res
@@ -777,7 +760,7 @@ pub(crate) fn port_start_at(
     {
         let pd = &env.res.port_drive[i];
         let load = load();
-        let (mut delay, mut slew, mut clamped, mut over) = (f64::NAN, f64::NAN, 0_u32, 0_u32);
+        let (mut delay, mut slew) = (f64::NAN, f64::NAN);
         for rec in env.lib.arcs_of(pd.cell) {
             if rec.from_pin != pd.from_pin || rec.to_pin != pd.to_pin {
                 continue;
@@ -795,19 +778,17 @@ pub(crate) fn port_start_at(
                 if let (Some(r), Some(r0)) = (at_load, env.calc.arc(env.lib, rec, s, 0.0, rf)) {
                     merge_into(el, &mut delay, r.delay - r0.delay);
                     merge_into(el, &mut slew, r.slew);
-                    clamped += u32::from(r.clamped) + u32::from(r0.clamped);
-                    over += u32::from(r.gain_clamped);
                 }
             }
         }
-        return (delay.is_finite() && slew.is_finite()).then_some((delay, slew, clamped, over));
+        return (delay.is_finite() && slew.is_finite()).then_some((delay, slew));
     }
     let i = env
         .res
         .port_slew
         .binary_search_by(|p| (p.port, p.rf, p.el).cmp(&key))
         .ok()?;
-    Some((0.0, env.res.port_slew[i].value, 0, 0))
+    Some((0.0, env.res.port_slew[i].value))
 }
 
 fn entry(out: &mut VOut, tag: Tag) -> &mut Arr {
@@ -852,8 +833,6 @@ fn compute_vertex(
         if let Some(s) = cv.member_slew(vid) {
             out.slew = s;
             if let Some(f) = env.ct.found.get(&v) {
-                out.clamped = f.clamped;
-                out.overload = f.overload;
                 out.fallbacks.clone_from(&f.fallbacks);
             }
         } else if !env.clk.pins_at(vid).is_empty() {
@@ -884,12 +863,10 @@ fn compute_vertex(
     if let Some(range) = env.in_delays.get(&vid) {
         for d in &env.res.io_delays[range.clone()] {
             let edge = if d.clock_fall { Rf::Fall } else { Rf::Rise };
-            let Some((drive, slew, clamped, over)) = port_start(env, vi, d.el, d.rf) else {
+            let Some((drive, slew)) = port_start(env, vi, d.el, d.rf) else {
                 out.dropped_input = true;
                 continue;
             };
-            out.clamped += clamped;
-            out.overload += over;
             let (source, network) = cv.io_latency_parts(d, edge, d.el);
             let base = first_edge(&env.res.clocks[d.clock.0 as usize], edge) + source + network;
             let tag = Tag {
@@ -913,11 +890,9 @@ fn compute_vertex(
         let base = 0.0;
         for el in El::ALL {
             for rf in Rf::ALL {
-                let Some((drive, slew, clamped, over)) = port_start(env, vi, el, rf) else {
+                let Some((drive, slew)) = port_start(env, vi, el, rf) else {
                     continue;
                 };
-                out.clamped += clamped;
-                out.overload += over;
                 let tag = Tag {
                     clock: u,
                     edge: Rf::Rise,
@@ -1079,22 +1054,11 @@ fn launch(
                 exc,
             };
             // The slew of a propagated clock at the pin, or 0 at an ideal clock pin.
-            let (s_in, propagated) = cv.clock_slew(uid, el, pin_edge);
+            let (s_in, _) = cv.clock_slew(uid, el, pin_edge);
             for &out_rf in out_edges(rec.sense, pin_edge) {
                 let Some(r) = eval_cell(env, rec, v, s_in, el, out_rf, out) else {
                     continue;
                 };
-                if propagated {
-                    out.clamped += u32::from(r.clamped);
-                    out.overload += u32::from(r.gain_clamped);
-                } else if r.gain_clamped {
-                    // Slew 0 is below the slew range of the fit, not a real overload; a load
-                    // beyond the gain range stays a `TIM0303` query.
-                    out.clamped += 1;
-                    out.overload += 1;
-                } else {
-                    out.clamped_ideal += u32::from(r.clamped);
-                }
                 ad[el.idx()][pin_edge.idx()][out_rf.idx()] = r.delay;
                 merge_into(
                     el,
@@ -1114,7 +1078,7 @@ fn launch(
 /// axis (Liberty Reference Manual R-2020.09, `lu_table_template` group, p. 65, and `cell_rise`
 /// group, p. 349), and the lookup is linear between them and beyond them (`delay::nldm`), so at
 /// a fixed load the delay is piecewise linear in the slew with its corners at the axis points.
-/// The fitted delay of estimate mode is `c*s + e*ln(s)` in the slew, clipped to its sampled
+/// The fitted delay of gain mode is `c*s + e*ln(s)` in the slew, clipped to its sampled
 /// slew range, so its corners are the ends of that range and the turning point `-e/c`. The
 /// smallest delay over the range is at one of these slews.
 fn slew_corners(env: &Env<'_>, rec: &ArcRec, out_rf: Rf, top: f64) -> Vec<f64> {
@@ -1213,16 +1177,6 @@ fn borrow(
                                 Some(b) => ArcOut {
                                     delay: b.delay.min(r.delay),
                                     slew: b.slew.min(r.slew),
-                                    clamped: if r.delay < b.delay {
-                                        r.clamped
-                                    } else {
-                                        b.clamped
-                                    },
-                                    gain_clamped: if r.delay < b.delay {
-                                        r.gain_clamped
-                                    } else {
-                                        b.gain_clamped
-                                    },
                                 },
                             });
                         }
@@ -1231,8 +1185,6 @@ fn borrow(
                     let Some(r) = r else {
                         continue;
                     };
-                    out.clamped += u32::from(r.clamped);
-                    out.overload += u32::from(r.gain_clamped);
                     ad[el.idx()][in_rf.idx()][out_rf.idx()] = r.delay;
                     merge_into(el, &mut out.slew[el.idx()][out_rf.idx()], r.slew);
                     for (l, &exc) in seed.tags.iter().zip(&excs) {
@@ -1285,8 +1237,6 @@ fn comb(
                     Some(ArcOut {
                         delay: 0.0,
                         slew: 0.0,
-                        clamped: false,
-                        gain_clamped: false,
                     })
                 } else {
                     eval_cell(env, rec, v, s_in, el, out_rf, out)
@@ -1294,8 +1244,6 @@ fn comb(
                 let Some(r) = r else {
                     continue;
                 };
-                out.clamped += u32::from(r.clamped);
-                out.overload += u32::from(r.gain_clamped);
                 ad[el.idx()][in_rf.idx()][out_rf.idx()] = r.delay;
                 merge_into(el, &mut out.slew[el.idx()][out_rf.idx()], r.slew);
             }
@@ -1511,9 +1459,6 @@ fn start_job(j: &mut FwdJob<'_, '_>, g: &crate::graph::Graph, nv: usize) -> FwdO
     j.tags.intern_level(clock_tags);
     FwdOut {
         arc_delay: ArcDelays::new(g.arcs.len()),
-        clamped: vec![0; nv],
-        clamped_ideal: vec![0; nv],
-        overload: vec![0; nv],
         dropped: vec![false; nv],
         fallbacks: BTreeMap::new(),
     }
@@ -1646,9 +1591,6 @@ fn place_piece(s: &mut Slot<'_>, part: &[u32]) -> Result<(), Diagnostic> {
         for &(a, d) in &o.arcs {
             s.res.arc_delay.set(a as usize, d);
         }
-        s.res.clamped[v] = o.clamped;
-        s.res.clamped_ideal[v] = o.clamped_ideal;
-        s.res.overload[v] = o.overload;
         s.res.dropped[v] = o.dropped_input;
         if !o.fallbacks.is_empty() {
             s.res.fallbacks.insert(

@@ -124,7 +124,6 @@ fn report_text_golden() {
     let text = summary_text(
         &SummaryView {
             estimated: &[],
-            clamped: &[],
             rows: &rows,
             clock_names: &names,
             endpoints: t.endpoints().len(),

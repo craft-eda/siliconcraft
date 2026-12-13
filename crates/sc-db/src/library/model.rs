@@ -1637,8 +1637,7 @@ impl Fit {
     ///
     /// The slew is clipped to `[slew_lo_ps, slew_hi_ps]`, the same clipping the fit samples
     /// use, so the result is always finite for finite `h`, whatever `s_ps` is. The gain is
-    /// not clipped. A caller that must report out-of-range queries calls [`Fit::in_range`]
-    /// first. The logarithm is `libm::log`, the same function the fit uses.
+    /// not clipped. The logarithm is `libm::log`, the same function the fit uses.
     #[must_use]
     pub fn delay_ps(&self, h: f64, s_ps: f64) -> f64 {
         self.a_ps + self.b_ps * h + self.plane_in_slew(s_ps)
@@ -1674,23 +1673,6 @@ impl Fit {
             0.0
         };
         self.c * s + self.e_ps * ln
-    }
-
-    /// Whether the fit has a slew axis: the arc's delay table had one, so `[slew_lo_ps,
-    /// slew_hi_ps]` is not the stored `[0, 0]`.
-    #[must_use]
-    pub fn has_slew_axis(&self) -> bool {
-        self.slew_hi_ps > 0.0
-    }
-
-    /// Whether `(h, s_ps)` lies in the sampled range. The slew is checked whenever the fit
-    /// has a slew axis, even if all samples clipped to one slew or the fitted slew terms are
-    /// zero. Always false for a synthetic fit (`samples == 0`), which has no sampled range.
-    #[must_use]
-    pub fn in_range(&self, h: f64, s_ps: f64) -> bool {
-        self.samples > 0
-            && (self.gain_lo..=self.gain_hi).contains(&h)
-            && (!self.has_slew_axis() || (self.slew_lo_ps..=self.slew_hi_ps).contains(&s_ps))
     }
 }
 
@@ -1772,11 +1754,7 @@ mod tests {
     }
 
     #[test]
-    fn in_range_and_synthetic() {
-        let f = fit();
-        assert!(f.in_range(1.0, 100.0));
-        assert!(!f.in_range(0.4, 100.0) && !f.in_range(4.3, 100.0));
-        assert!(!f.in_range(1.0, 19.0) && !f.in_range(1.0, 501.0));
+    fn a_synthetic_fit_without_a_log_term_takes_slew_zero() {
         let synthetic = Fit {
             samples: 0,
             slew_lo_ps: 0.0,
@@ -1786,32 +1764,7 @@ mod tests {
             log_term: false,
             ..fit()
         };
-        assert!(!synthetic.in_range(1.0, 0.0));
-        // No slew axis (stored range [0, 0]): the gain is checked, the slew is not.
-        let flat = Fit {
-            samples: 16,
-            ..synthetic.clone()
-        };
-        assert!(!flat.has_slew_axis());
-        assert!(flat.in_range(1.0, 12345.0) && !flat.in_range(5.0, 1.0));
-        // No log term: slew 0 is fine.
         assert!((synthetic.delay_ps(2.0, 0.0) - 16.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn in_range_checks_the_slew_when_all_samples_clip_to_one_slew() {
-        // Every sample clipped to 50 ps, so the slew terms are zero but the axis exists.
-        let one = Fit {
-            c: 0.0,
-            e_ps: 0.0,
-            log_term: false,
-            slew_lo_ps: 50.0,
-            slew_hi_ps: 50.0,
-            ..fit()
-        };
-        assert!(one.has_slew_axis());
-        assert!(one.in_range(1.0, 50.0));
-        assert!(!one.in_range(1.0, 49.0) && !one.in_range(1.0, 51.0));
     }
 
     #[test]

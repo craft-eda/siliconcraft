@@ -57,7 +57,7 @@ A phase that never reaches `start_iter` is `PLC0803`; one that reaches it but ne
 
 ## Evidence
 
-**What was measured.** Two sets of runs: the pinned designs `ibex-small` and `cdc-fifo-gray` ([pinned designs](/design/frontend-and-synthesis/pinned-designs/)), and a generated sky130 design for the sweeps that need many runs. Both come from `nix develop -c cargo nextest run --cargo-profile release -p sc-app --run-ignored only measure_timing_driven --no-capture` (`crates/sc-app/tests/it/timing_driven.rs`). The variables `SC_TD_CELLS`, `SC_TD_PERIOD` and `SC_TD_CONFIGS` set the generated design and the knobs (`start_iter:start_overflow:interval:weight_max:alpha`); `SC_TD_NETLIST` and `SC_TD_SDC` replace the generated design by a netlist and a constraint file; `SC_TD_DELAY_CALC` sets `timing.delay_calc`; `SC_GP_KNOBS` (`knob=value` pairs, `,` between them) sets `place.global` knobs (not set in these runs). The overflow per iteration comes from `measure_convergence` in the same file (`SC_GP_EVERY=10`). All runs: release build of `6971f508` plus this change, `place.global` knobs at their defaults, one host; logs in `.scratch/experiments/td-start/`.
+**What was measured.** Runs of the pinned designs `ibex-small` and `cdc-fifo-gray` ([pinned designs](/design/frontend-and-synthesis/pinned-designs/)). They come from `nix develop -c cargo nextest run --cargo-profile release -p sc-app --run-ignored only measure_timing_driven --no-capture` (`crates/sc-app/tests/it/timing_driven.rs`). The variable `SC_TD_CONFIGS` sets the knobs (`start_iter:start_overflow:interval:weight_max:alpha`); `SC_TD_NETLIST` and `SC_TD_SDC` give a netlist and a constraint file; `SC_TD_DELAY_CALC` sets `timing.delay_calc`; `SC_GP_KNOBS` (`knob=value` pairs, `,` between them) sets `place.global` knobs (not set in these runs). The overflow per iteration comes from `measure_convergence` in the same file (`SC_GP_EVERY=10`). All runs: release build of `6971f508` plus this change, `place.global` knobs at their defaults, one host; logs in `.scratch/experiments/td-start/`.
 
 ### Pinned designs
 
@@ -121,7 +121,7 @@ The time of `place.global` with the weights is in "Runtime" below. The slacks st
 
 *The choice of `start_overflow`.* On both designs the slack gain is about flat from a start at iteration 1 down to 0.5 (`weight_max` 3: `ibex-small` WNS +26.4 % to +30.6 %, TNS +42.9 % to +46.6 %; `cdc-fifo-gray` WNS +22.5 % to +24.4 %, TNS +24.1 % to +27.2 %); the best WNS of the `weight_max` 3 rows is `ibex-small` at iteration 1 (+30.6 %). 0.45 is not distinguishable from 0.5 (`ibex-small` +22.7 % WNS, `cdc-fifo-gray` +23.6 %), and the gain drops from 0.4 down (`weight_max` 3: `ibex-small` WNS +17.6 % to +23.8 %, `cdc-fifo-gray` +10.2 % to +17.6 %). An earlier start costs time (18 updates at iteration 1 against 10 at 0.5 on `ibex-small`) and does not change the wirelength cost. 0.5 is a late start that keeps the gain of the earliest on both designs, so it is the default. Two designs and one seed each: neighbouring rows are within the spread, so the measurement places the start between 0.6 and 0.45, not at 0.5 exactly. This agrees with the reason of the papers: the start waits until the cells are spread, and the overflow says when that is, whatever the length of the run. `interval` 5 in place of 15 gives about the same slack on `ibex-small` (+27.0 % WNS, +47.4 % TNS) and less on `cdc-fifo-gray` (+18.1 %, +19.1 %) for three times the updates, so the papers' 15 stays.
 
-*The choice of `weight_max`.* At 0.5, 5 in place of 3 gives `ibex-small` +5.3 points WNS and +6.5 points TNS for +2.6 points HPWL (+5.46 % against +2.87 %), and `cdc-fifo-gray` +8.1 and +10.9 points for +7.7 points HPWL (+11.00 % against +3.29 %); 10 costs +9.9 % and +14.0 % HPWL. 3 gives the most slack per percent of wirelength on both designs at every start from 0.6 to 0.2, so it is the default. Two designs and one seed each: neighbouring rows are within the spread of the starts. The generated design below gains more from a higher bound at a low wirelength cost; it is a random netlist, and the default follows the pinned designs.
+*The choice of `weight_max`.* At 0.5, 5 in place of 3 gives `ibex-small` +5.3 points WNS and +6.5 points TNS for +2.6 points HPWL (+5.46 % against +2.87 %), and `cdc-fifo-gray` +8.1 and +10.9 points for +7.7 points HPWL (+11.00 % against +3.29 %); 10 costs +9.9 % and +14.0 % HPWL. 3 gives the most slack per percent of wirelength on both designs at every start from 0.6 to 0.2, so it is the default. Two designs and one seed each: neighbouring rows are within the spread of the starts.
 
 ### Runtime
 
@@ -163,53 +163,6 @@ In the grain table, the rows at 1024 and 256 are one run each (3.0 s at grain 1 
 | `cdc-fifo-gray` | 10 | 0.07 s | 0.36 s (5.1 times off) | 0.14 s (2.0 times off) | 29 ms | 7 ms |
 
 All 60 runs with the weights on gave the same WNS, TNS, HPWL and iterations per design before and after. DREAMPlace 4.0 reports about 5 times the runtime of placement without timing ("we roughly take 5 times runtime", [@dp4-23, p. 3384]); here it is 2.7 times on `ibex-small` and 2.0 times on `cdc-fifo-gray`. At about 0.17 s per update on `ibex-small`, an earlier start (18 updates at iteration 1) or `interval` 5 (29 updates) now costs a few seconds, not tens.
-
-### Generated design
-
-*Design.* `sky130_fd_sc_hd`, corner `tt_025C_1v80` (`SC_SKY130_HD`). A generated netlist (seed 20261027) of N cells: one in ten `dfxtp_1`, the rest `inv_1`, `buf_1`, `nand2_1`, `nor2_1`, `and2_1`, `xor2_1` and `a21oi_1` in 20 levels between the flops. A gate reads a net of the level before, 70 % of the time near its own relative place (give or take 8) and otherwise any; 200 input ports, 50 output ports, one clock. Constraints: clock period P with 50 % duty, input delay 100 ps, input transition 30 ps, output delay 150 ps, output load 10 fF. Floorplan and flow as for the pinned designs. WNS and TNS are those of the setup check on the final placement, from a `Timer` with `timing.wire = steiner` and `timing.delay_calc = estimate` (the default); HPWL is the one `place.detailed` reports. The netlist is random, so it is a stress for the code and not a statement about real designs. Where it is not said, the knobs are the defaults (`start_iter` 1, `start_overflow` 0.5, `interval` 15, `alpha` 0.5, `weight_max` 3).
-
-*Few violating paths (P = 4800 ps).* 6000 cells; off: WNS -431.7 ps, TNS -25 615.9 ps, HPWL 145 457 988 DBU, 225 iterations. The first update is at iteration 106 at `start_overflow` 0.5 (53 at 0.7, 144 at 0.3, 172 at 0.2).
-
-| Setting | Updates | Iterations | WNS | TNS | HPWL |
-|---|---|---|---|---|---|
-| `weight_max` 2 | 9 | 226 | +22.1 % | +77.4 % | +1.33 % |
-| `weight_max` 3 (default) | 9 | 229 | +47.5 % | +88.1 % | +2.08 % |
-| `weight_max` 5 | 9 | 229 | +42.9 % | +86.6 % | +3.22 % |
-| `weight_max` 10 | 9 | 231 | +60.5 % | +95.2 % | +4.17 % |
-| `weight_max` 30 | 9 | 234 | +64.3 % | +95.1 % | +4.97 % |
-| `weight_max` 100, 1000 and no bound | 9 | 236 | +84.4 % | +98.9 % | +5.18 % |
-| `alpha` 0.2 | 9 | 229 | +47.5 % | +87.5 % | +1.93 % |
-| `alpha` 0.8 | 9 | 229 | +48.6 % | +87.9 % | +2.63 % |
-| `interval` 5 | 25 | 228 | +45.0 % | +88.1 % | +2.57 % |
-| `start_overflow` 1 (iteration 1) | 16 | 228 | +50.0 % | +85.8 % | +1.45 % |
-| `start_overflow` 0.7 | 12 | 227 | +37.7 % | +76.1 % | +1.54 % |
-| `start_overflow` 0.3 | 6 | 229 | +11.8 % | +69.4 % | +2.02 % |
-| `start_overflow` 0.2 | 5 | 233 | +14.5 % | +63.8 % | +1.56 % |
-
-Other sizes with the defaults, P chosen so that a few paths violate:
-
-| Cells | P (ps) | Off: WNS, TNS, HPWL, iterations | On: WNS, TNS, HPWL, iterations | WNS | TNS | HPWL |
-|---|---|---|---|---|---|---|
-| 3000 | 4800 | -411.2 ps, -7856 ps, 53 756 345, 207 | -319.8 ps, -2044 ps, 54 758 190, 213 | +22.2 % | +74.0 % | +1.86 % |
-| 6000 | 4800 | -431.7 ps, -25 616 ps, 145 457 988, 225 | -226.8 ps, -3053 ps, 148 485 642, 229 | +47.5 % | +88.1 % | +2.08 % |
-| 12 000 | 5600 | -264.1 ps, -3741 ps, 377 900 140, 258 | +51.1 ps, 0 ps, 378 207 802, 260 | meets | meets | +0.08 % |
-
-With P = 6000 ps the 12 000-cell design meets timing (WNS +135.9 ps) and the run with the knob on gives the same HPWL and the same slacks as off, through 9 updates in which no weight changes.
-
-*Most paths violate.* Where the clock is so tight that most endpoints fail, the weights say that everything is critical. 6000 cells at P = 4000 ps, off: WNS -1231.7 ps, TNS -472 080 ps, 225 iterations; on: WNS -5.0 %, TNS +1.1 %, HPWL +2.18 %, 249 iterations. 12 000 cells at P = 4800 ps, off: WNS -1064.1 ps, TNS -434 983 ps, 258 iterations; on: WNS +21.0 %, TNS +35.3 %, HPWL +4.86 %, 274 iterations. 3000 cells at P = 4000 ps, off: WNS -1211.2 ps, TNS -226 539 ps, HPWL 53 756 345, 207 iterations:
-
-| `weight_max` | Updates | Iterations | WNS | TNS | HPWL |
-|---|---|---|---|---|---|
-| 3 (default) | 10 | 231 | -1.5 % | +1.9 % | +2.08 % |
-| 5 | 11 | 245 | +1.8 % | +3.2 % | +4.08 % |
-| 10 | 12 | 264 | +4.1 % | +5.0 % | +6.60 % |
-| 100 | 16 | 329 | +7.0 % | +6.3 % | +11.64 % |
-| 1000 | 19 | 373 | +11.0 % | +9.9 % | +17.67 % |
-| no bound | 34 | 586 | -3.8 % | -26.0 % | +81.09 % |
-
-*Preconditioner.* The 6000-cell design at P = 4800 ps with the number of nets in place of the sum of their weights in the preconditioner (a build with `Solver::weights` passing no weights to `incident_weight`, log `gen6000-4800-netcount-precond.log`): at `weight_max` 3, WNS +48.0 %, TNS +85.7 %, HPWL +2.25 %, 232 iterations (the weighted one: +47.5 %, +88.1 %, +2.08 %, 229); at `weight_max` 1000, WNS +69.2 %, TNS +95.5 %, HPWL +6.16 %, 251 iterations (the weighted one: +84.4 %, +98.9 %, +5.18 %, 236). The weighted sum is neutral for small weights and keeps the large ones from costing slack and wirelength, which is the reason the paper gives for it (section III-D, [@dp4-22, p. 942]).
-
-What this shows: with few violating paths the scheme closes most of the violation for 0.1 % to 2.1 % more wirelength at the defaults (and meets timing where the violation is small); a higher bound closes more on this random netlist (+84.4 % WNS from 100 up, +5.18 % HPWL), which the pinned designs do not show at the same cost. The papers' `alpha` and `interval` are within the spread of the other values tried. A start at 0.3 or later gives less on this design too (TNS +69.4 % and +63.8 % against +88.1 %), and a start at 0.7 or at iteration 1 gives no more. With most of the design violating the gain shrinks or turns into a loss; the bound keeps the unbounded case (-26.0 % TNS, +81 % HPWL, 586 iterations) from getting worse. One design family and one seed: differences of a few percent between rows are not distinguishable. The paper reports 46.83 % TNS and 30.27 % WNS improvement on ICCAD 2015 designs against DREAMPlace (section IV-B and Table II, [@dp4-22, pp. 943 and 944]), for about 5 times the run time ([@dp4-23, p. 3384]); this is not a reproduction of that.
 
 ### Corpus flow
 

@@ -147,9 +147,8 @@ impl ClockNetworkTimer {
         })
     }
 
-    /// The notes of the update, in the order of a full update: `TIM0303` over the queries of the
-    /// pre-pass, the wire fallbacks of the nets of the clock network and of those queries, then
-    /// `TIM0286` and `TIM0287`. A full timer adds the queries and nets of its data pass. Empty
+    /// The notes of the update, in the order of a full update: the wire fallbacks of the nets of the clock network and of the
+    /// queries of the pre-pass, then `TIM0286` and `TIM0287`. A full timer adds the queries and nets of its data pass. Empty
     /// before [`ClockNetworkTimer::latency`] of the same scenario `sc`.
     ///
     /// # Errors
@@ -168,7 +167,6 @@ impl ClockNetworkTimer {
             }
         }
         let mut seen = std::collections::BTreeSet::new();
-        let mut clamped = 0_u64;
         // In vertex order, as the data pass of a full update gives them.
         let mut by_vertex: Vec<(u32, &crate::prop::clock::Found)> = t.sv[s]
             .ct
@@ -179,7 +177,6 @@ impl ClockNetworkTimer {
             .collect();
         by_vertex.sort_by_key(|x| x.0);
         for (_, f) in by_vertex {
-            clamped += u64::from(f.clamped);
             for &(k, net, resid) in &f.fallbacks {
                 if seen.insert((k as usize, net)) {
                     let name = names.net(t.graph.nets.name_id[net as usize]);
@@ -189,7 +186,6 @@ impl ClockNetworkTimer {
             }
         }
         let mut notes = Vec::new();
-        notes.extend(crate::delay::out_of_range_note(clamped));
         notes.extend(log.notes());
         notes.extend(crate::prop::clock::value_notes(
             &t.res,

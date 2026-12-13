@@ -1210,9 +1210,6 @@ impl Timer {
         let nv = self.graph.vertices();
         grow(&mut self.ep_of, nv, NONE);
         for st in &mut self.sv {
-            grow(&mut st.v_clamped, nv, 0);
-            grow(&mut st.v_clamped_ideal, nv, 0);
-            grow(&mut st.v_overload, nv, 0);
             grow(&mut st.v_dropped, nv, false);
             grow(&mut st.vals.tag_lo, nv, 0);
             grow(&mut st.vals.tag_hi, nv, 0);
@@ -1231,9 +1228,6 @@ impl Timer {
                 st.vals.tag_lo[vi] = 0;
                 st.vals.tag_hi[vi] = 0;
                 st.vals.slew[vi * 4..vi * 4 + 4].fill(f64::NAN);
-                st.v_clamped[vi] = 0;
-                st.v_clamped_ideal[vi] = 0;
-                st.v_overload[vi] = 0;
                 st.v_dropped[vi] = false;
                 st.v_fallbacks.remove(&v);
             }

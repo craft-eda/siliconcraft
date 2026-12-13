@@ -131,7 +131,7 @@ struct Shared {
 
 impl Shared {
     fn new(knobs: &SyntheticKnobs) -> Self {
-        // No sampled range: `Fit::in_range` is false for a synthetic arc.
+        // No sampled range: `samples` is 0 for a synthetic arc.
         let fit = Fit {
             a_ps: knobs.unit_delay_ps,
             b_ps: 0.0,
@@ -638,8 +638,6 @@ mod tests {
             assert!(!e.log_term);
             assert_eq!(e.samples, 0);
             assert_eq!((e.slew_lo_ps.to_bits(), e.slew_hi_ps.to_bits()), (0, 0));
-            // A synthetic fit has no sampled range.
-            assert!(!e.in_range(1.0, 0.0));
         }
         let slew = fit.rise_slew.as_ref().unwrap();
         assert_eq!(

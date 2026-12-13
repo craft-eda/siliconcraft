@@ -25,8 +25,8 @@
 //! cut arc input changed, or after the number of cut arcs plus two sweeps; the pins then still
 //! to recompute are counted ([`Untimed::unsettled`]).
 //!
-//! Memory: the check slews (16 bytes per vertex), an index of the extras (wire fallbacks, clamped
-//! queries) of each vertex (4 bytes per vertex, the extras themselves only for the pins that have
+//! Memory: the check slews (16 bytes per vertex), an index of the extras (wire fallbacks) of each
+//! vertex (4 bytes per vertex, the extras themselves only for the pins that have
 //! some), the work list of a sweep (4 bytes per pin on it, with repeats) and the
 //! timer's slews, read in place.
 //! The pins of one level of a work list run in parallel (`for_chunks_mut`, each reading lower
@@ -65,8 +65,6 @@ pub struct Untimed {
     /// slew that is not the timer's, or an output the timer has no slew at), by pin in vertex
     /// order.
     pub fallbacks: Vec<(Fallback, u32, Option<f64>)>,
-    /// The estimate queries outside the fit range among those evaluations (`TIM0303`).
-    pub clamped: u64,
     /// The pins still to recompute when the sweeps stopped at their limit: their slews may be
     /// below the settled ones. 0 when the sweeps settled.
     pub unsettled: u64,
@@ -95,7 +93,6 @@ fn timed(vals: &Values, v: usize) -> [f64; 2] {
 struct VRes {
     slew: [f64; 2],
     fallbacks: Fallbacks,
-    clamped: u32,
 }
 
 /// What one level of a sweep reads.
@@ -130,14 +127,10 @@ impl<C: Fn(usize) -> [f64; 2]> Sweep<'_, C> {
         let mut s = (self.check)(v);
         let mut scratch = VOut::new();
         let mut fallbacks = Vec::new();
-        let mut clamped = 0_u32;
         // An input port: its driving cell or its input transition.
         for rf in Rf::ALL {
-            if let Some((_, slew, c, _)) = port_start(env, v, El::Late, rf) {
+            if let Some((_, slew)) = port_start(env, v, El::Late, rf) {
                 merge_into(El::Late, &mut s[rf.idx()], slew);
-                if t[rf.idx()].is_nan() {
-                    clamped += c;
-                }
             }
         }
         for &a in g.fanin.row(v) {
@@ -216,7 +209,6 @@ impl<C: Fn(usize) -> [f64; 2]> Sweep<'_, C> {
                             };
                             merge_into(El::Late, &mut s[out_rf.idx()], r.slew);
                             if fresh {
-                                clamped += u32::from(r.clamped);
                                 fallbacks.extend(scratch.fallbacks.drain(before..));
                             } else {
                                 scratch.fallbacks.truncate(before);
@@ -226,11 +218,7 @@ impl<C: Fn(usize) -> [f64; 2]> Sweep<'_, C> {
                 }
             }
         }
-        Some(VRes {
-            slew: s,
-            fallbacks,
-            clamped,
-        })
+        Some(VRes { slew: s, fallbacks })
     }
 }
 
@@ -353,10 +341,10 @@ pub(crate) fn untimed_slews_within(
             && g.is_live(u32::try_from(v).unwrap_or(NONE))
             && fed(env, &sourced, v)
     });
-    // The extras of each pin computed: its wire fallbacks and clamped queries, the last
+    // The extras of each pin computed: its wire fallbacks, the last
     // computation's, by vertex, and the vertices that had some, in the order they got them.
     let mut slot: Vec<u32> = map_range(nv, |_| NONE);
-    let mut store: Vec<(u32, Fallbacks, u32)> = Vec::new();
+    let mut store: Vec<(u32, Fallbacks)> = Vec::new();
     // The work list: the pins to recompute by level, with repeats until the level is taken, and
     // the levels that have some. An arc that is not cut goes to a higher level, so a level is
     // done when it is taken.
@@ -397,8 +385,7 @@ pub(crate) fn untimed_slews_within(
                     // A pin that stays as it is and has no extras, before or after, is dropped
                     // here, so the serial placement below touches the changed pins only.
                     sw.vertex(v as usize).filter(|r| {
-                        r.clamped != 0
-                            || !r.fallbacks.is_empty()
+                        !r.fallbacks.is_empty()
                             || r.slew.map(f64::to_bits) != (sw.check)(v as usize).map(f64::to_bits)
                             || slot[v as usize] != NONE
                     })
@@ -410,16 +397,16 @@ pub(crate) fn untimed_slews_within(
                 let Some(r) = r else { continue };
                 let vi = v as usize;
                 let had = slot[vi];
-                if r.fallbacks.is_empty() && r.clamped == 0 {
+                if r.fallbacks.is_empty() {
                     if had != NONE {
-                        store[had as usize] = (v, Vec::new(), 0);
+                        store[had as usize] = (v, Vec::new());
                         slot[vi] = NONE;
                     }
                 } else if had != NONE {
-                    store[had as usize] = (v, r.fallbacks, r.clamped);
+                    store[had as usize] = (v, r.fallbacks);
                 } else {
                     slot[vi] = u32::try_from(store.len()).unwrap_or(NONE);
-                    store.push((v, r.fallbacks, r.clamped));
+                    store.push((v, r.fallbacks));
                 }
                 if r.slew.map(f64::to_bits) == check[vi].map(f64::to_bits) {
                     continue;
@@ -444,16 +431,15 @@ pub(crate) fn untimed_slews_within(
 
 /// The result of the sweeps: the check slews, the pins still to recompute and the extras of the
 /// pins in vertex order (an entry left empty by a later computation adds nothing).
-fn finish(check: Vec<[f64; 2]>, unsettled: u64, mut store: Vec<(u32, Fallbacks, u32)>) -> Untimed {
+fn finish(check: Vec<[f64; 2]>, unsettled: u64, mut store: Vec<(u32, Fallbacks)>) -> Untimed {
     let mut out = Untimed {
         slew: check,
         unsettled,
         ..Untimed::default()
     };
     sort_by_key(&mut store, |e| e.0);
-    for (_, fbs, c) in store {
+    for (_, fbs) in store {
         out.fallbacks.extend(fbs);
-        out.clamped += u64::from(c);
     }
     out
 }

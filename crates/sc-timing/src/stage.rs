@@ -587,7 +587,6 @@ impl Timer {
         let env = self.env_of(s);
         let drive = |rf: Rf, load: f64, _pi: Option<Pi>| -> Vec<(f64, f64)> {
             crate::prop::fwd::port_start_at(&env, v as usize, el, rf, false, || load)
-                .map(|(d, s, _, _)| (d, s))
                 .into_iter()
                 .collect()
         };

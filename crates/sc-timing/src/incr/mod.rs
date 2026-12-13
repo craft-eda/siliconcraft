@@ -1215,9 +1215,6 @@ impl Timer {
             if r {
                 let vi = v as usize;
                 let st = &self.sv[self.cur];
-                o.clamped = st.v_clamped[vi];
-                o.clamped_ideal = st.v_clamped_ideal[vi];
-                o.overload = st.v_overload[vi];
                 o.dropped_input = st.v_dropped[vi];
                 o.fallbacks = st.v_fallbacks.get(&v).cloned().unwrap_or_default();
             }
@@ -1311,9 +1308,6 @@ impl Timer {
                 }
             }
         }
-        self.sv[self.cur].v_clamped[vi] = o.clamped;
-        self.sv[self.cur].v_clamped_ideal[vi] = o.clamped_ideal;
-        self.sv[self.cur].v_overload[vi] = o.overload;
         self.sv[self.cur].v_dropped[vi] = o.dropped_input;
         if o.fallbacks.is_empty() {
             self.sv[self.cur].v_fallbacks.remove(&v);

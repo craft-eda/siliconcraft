@@ -69,8 +69,7 @@ The notes in `out/graph-run.log` say what the graph leaves out. The arcs of chec
 The delay of a cell arc comes from the library tables or from a fit of them. The knob `timing.delay_calc` chooses:
 
 - `correlate` (the default) reads the library tables and extrapolates linearly outside them, and reads the driver through its current waveform. Use it for the reports that you compare with another timer.
-- `estimate` reads a fitted plane of the delay and of the output slew of each arc and clamps it to the range of the fit.
-- `gain` times a netlist before buffering, with an ideal buffer tree on each net.
+- `gain` reads a fitted plane of the delay and of the output slew of each arc at its actual gain, and times a netlist before buffering with an ideal buffer tree on each net that is too loaded.
 
 This script reads the setup and hold slack of one pin:
 
@@ -79,7 +78,7 @@ checkpoint.load out/counter-run/checkpoints/counter.sckpt
 timing.slack -pin {count_reg[7]/D}
 ```
 
-The knob is set in front of the command. With the default, the tables:
+The knob is set in front of the command, for example `siliconcraft --set timing.delay_calc=gain run ...`. With the default, the tables:
 
 ```sh run
 siliconcraft run out/flows/slack.tcl --run-dir out/slack-correlate --print-output 2>out/slack-correlate.log
@@ -99,27 +98,7 @@ siliconcraft run out/flows/slack.tcl --run-dir out/slack-correlate --print-outpu
 }
 ```
 
-and with the fitted planes:
-
-```sh run
-siliconcraft --set timing.delay_calc=estimate run out/flows/slack.tcl --run-dir out/slack-estimate --print-output 2>out/slack-estimate.log
-```
-
-```json out
-{
-  "pin": "count_reg[7]/D",
-  "setup": {
-    "rise": 8720.7522503189,
-    "fall": 8734.935146252014
-  },
-  "hold": {
-    "rise": 463.25972374894894,
-    "fall": 426.79836324145606
-  }
-}
-```
-
-The two differ by under 10 ps on this short path. A query of `estimate` that lies outside the fit range counts as `TIM0303`, and a path that passes such a pin gets `TIM0718`: its slack is not a bound. The default `correlate` has no such clamp. The error of both modes against a reference timer is on the [timing engine](/design/timing/timing-engine/) page.
+The error of both modes against a reference timer is on the [timing engine](/design/timing/timing-engine/) page.
 </GuideSection>
 
 ### Wire delay and driver model
@@ -190,7 +169,7 @@ The choices:
 
 - Without `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um` the unit values come from the technology, as the mean over the routing layers of signal nets. `wire.signal_layer_range` limits the layers, as two layer names, for example `["met2","met4"]`. Set both values or neither (`TIM0413`). `wire.clock_*` are the same for the nets of the clock.
 - `timing.pd_degree` and `timing.pd_alpha` choose the tree: nets with more pins than the degree get a Prim-Dijkstra tree, smaller ones a FLUTE tree. Keep the defaults unless you compare trees.
-- In `timing.delay_calc = correlate` the driver is read through its current waveform (see [Current-source models](#current-source-models)): the design-rule repair, the clock tree checks, correlate reports and the flows that set `correlate`, as the kits of the benchmarks do. `estimate` and `gain` time with their fitted planes, which carry no waveform data, and read the driver at the effective capacitance of the tables.
+- In `timing.delay_calc = correlate` the driver is read through its current waveform (see [Current-source models](#current-source-models)): the design-rule repair, the clock tree checks, correlate reports and the flows that set `correlate`, as the kits of the benchmarks do. `gain` times with its fitted planes, which carry no waveform data, and reads the driver at the effective capacitance of the tables.
 
 The wires of a routed design come from `route.extract` or from a SPEF file instead; see [Extraction](/guide/timing/extraction/). The models and their error are on the [timing engine](/design/timing/timing-engine/) page.
 </GuideSection>
@@ -664,7 +643,7 @@ clk      reg_to_out      7224.5         0.0           0
 
 A row counts an endpoint once, with its worst slack in that class: `reg_to_reg`, `in_to_reg`, `reg_to_out` and `in_to_out`. The histogram below the table counts the endpoints in each bin of `-slack_bins`: a bar left of 0 is a violation, and a design with many endpoints close to 0 has little room for the next change. `paths.txt` has each path as a table of its points, with the cell, the slew and the delay of each step and the slack at the end; `paths.json` has the same with exact values, and `timing.paths` returns them as data in a flow. For the slack of every endpoint, for example to plot it, select `endpoint_slacks`.
 
-With `points false` no pin of a path is built, which is much faster on a large design. The estimate warning `TIM0718` is raised for the paths that were walked.
+With `points false` no pin of a path is built, which is much faster on a large design.
 </GuideSection>
 
 ### Path-based analysis

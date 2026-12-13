@@ -199,9 +199,6 @@ impl Timer {
             set.iter().map(|&(l, v)| (l, to(new_of, v))).collect()
         };
         for st in &mut self.sv {
-            st.v_clamped = permute(&st.v_clamped, old_of, 1, 0);
-            st.v_clamped_ideal = permute(&st.v_clamped_ideal, old_of, 1, 0);
-            st.v_overload = permute(&st.v_overload, old_of, 1, 0);
             st.v_dropped = permute(&st.v_dropped, old_of, 1, false);
             st.vals.tag_lo = permute(&st.vals.tag_lo, old_of, 1, 0);
             st.vals.tag_hi = permute(&st.vals.tag_hi, old_of, 1, 0);

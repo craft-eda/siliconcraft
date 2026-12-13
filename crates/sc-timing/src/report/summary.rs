@@ -135,10 +135,6 @@ pub struct SummaryView<'a> {
     /// The abstract estimated macro views the design instantiates with their instance counts
     /// (`crate::timer::estimated_instances`). Their timing is a model estimate.
     pub estimated: &'a [(String, usize)],
-    /// One line per check whose worst path passes a pin that estimate mode computed with a gain
-    /// above the fit range (`TIM0718`): the check, the endpoint, the slack and the first clamped
-    /// pin, as the caller wrote it.
-    pub clamped: &'a [String],
 }
 
 /// The text of the summary: the endpoint counts, then per check a table with a row for each
@@ -169,9 +165,6 @@ pub fn summary_text(v: &SummaryView<'_>, o: &ReportOpts) -> String {
             "Estimated macro views: {} (timing through them is a model estimate)",
             list.join(", ")
         );
-    }
-    for c in v.clamped {
-        let _ = writeln!(out, "Clamped worst path: {c}");
     }
     let _ = writeln!(
         out,

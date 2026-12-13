@@ -1,8 +1,7 @@
-//! Delay calculation: the packed library and the three delay modes.
+//! Delay calculation: the packed library and the delay modes.
 //!
 //! - `packed`: [`PackedLib`], the timing data of a library set in flat arrays.
 //! - `nldm`: table lookup and [`Correlate`](nldm::Correlate) mode.
-//! - `fit`: [`Estimate`](fit::Estimate) mode. An arc without a fit reads its tables.
 //! - `gain`: [`Gain`](gain::Gain) mode: the fit at the actual gain, unclamped, with an ideal
 //!   buffer tree above the target gain.
 //! - `load`: the pin load a driver sees.
@@ -11,7 +10,6 @@
 //! and conditional arcs) are in [`out_edges`] and [`merge`]. The design page "Delay
 //! calculation" gives the decisions and their evidence.
 
-pub mod fit;
 pub mod gain;
 pub mod load;
 pub mod nldm;
@@ -21,7 +19,6 @@ pub mod wave;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use sc_api::diag::Diagnostic;
 use sc_db::library::Sense;
 
 pub use packed::{
@@ -37,7 +34,6 @@ pub(crate) fn inject_packed_reserve_failure(at: Option<usize>) {
     packed_build::inject_reserve_failure(at);
 }
 
-use crate::codes::{IDEAL_CLOCK_SLEW, OUT_OF_FIT_RANGE};
 use crate::types::{El, Rf};
 
 /// The delay and output slew of one arc evaluation, in ps.
@@ -48,13 +44,6 @@ pub struct ArcOut {
     /// The slew of the output edge. 0 when the arc has no slew model (or a fixed-delay
     /// library).
     pub slew: f64,
-    /// Estimate mode only: the query lay outside the range the fit was sampled on, so the gain
-    /// was clamped or the slew clipped. Count these and report them with
-    /// [`out_of_range_note`].
-    pub clamped: bool,
-    /// Part of `clamped`: the gain lay above the range (an overloaded driver), so the query is
-    /// a real overload and not only a slew or a small gain clamped to the sampled range.
-    pub gain_clamped: bool,
 }
 
 static NEGATIVE: AtomicU64 = AtomicU64::new(0);
@@ -139,8 +128,6 @@ pub trait DelayCalc: Sync {
 /// How delays are computed (knob `timing.delay_calc`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DelayMode {
-    /// The fitted planes of the delay and the output slew, clamped to the fit range.
-    Estimate,
     /// The tables: bilinear inside, linear extrapolation outside.
     Correlate,
     /// The fitted plane at the actual gain, unclamped, with an ideal buffer tree above the
@@ -149,11 +136,10 @@ pub enum DelayMode {
 }
 
 impl DelayMode {
-    /// The mode named by the knob value `estimate`, `correlate` or `gain`.
+    /// The mode named by the knob value `correlate` or `gain`.
     #[must_use]
     pub fn from_knob(s: &str) -> Option<DelayMode> {
         match s {
-            "estimate" => Some(DelayMode::Estimate),
             "correlate" => Some(DelayMode::Correlate),
             "gain" => Some(DelayMode::Gain),
             _ => None,
@@ -165,7 +151,6 @@ impl DelayMode {
 #[must_use]
 pub fn calc(mode: DelayMode) -> &'static dyn DelayCalc {
     match mode {
-        DelayMode::Estimate => &fit::Estimate,
         DelayMode::Correlate => &nldm::Correlate,
         DelayMode::Gain => &gain::Gain,
     }
@@ -217,39 +202,7 @@ pub fn merge(el: El, a: ArcOut, b: ArcOut) -> ArcOut {
     ArcOut {
         delay: pick(a.delay, b.delay),
         slew: pick(a.slew, b.slew),
-        clamped: a.clamped || b.clamped,
-        gain_clamped: a.gain_clamped || b.gain_clamped,
     }
-}
-
-/// The `TIM0303` note for `count` estimate-mode queries that lay outside the fit range, or
-/// `None` for 0. The count is the number of [`ArcOut::clamped`] results.
-#[must_use]
-pub fn out_of_range_note(count: u64) -> Option<Diagnostic> {
-    (count > 0).then(|| {
-        Diagnostic::new(
-            OUT_OF_FIT_RANGE,
-            format!(
-                "{count} delay queries lay outside the fit range of their arc: the gain was \
-                 clamped and the slew clipped to the range"
-            ),
-        )
-    })
-}
-
-/// The `TIM0309` note for `count` clock-to-output estimate queries at the slew 0 of an ideal
-/// clock pin that lay below the slew range of their arc, or `None` for 0.
-#[must_use]
-pub fn ideal_clock_note(count: u64) -> Option<Diagnostic> {
-    (count > 0).then(|| {
-        Diagnostic::new(
-            IDEAL_CLOCK_SLEW,
-            format!(
-                "{count} clock-to-output delay queries read the slew 0 of an ideal clock pin, \
-                 below the fit range of their arc: the slew was clipped to the range"
-            ),
-        )
-    })
 }
 
 #[cfg(test)]
@@ -777,75 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn estimate_clamps_gain_and_slew_to_fit_range() {
-        let set = inv_set();
-        let (p, _) = PackedLib::build(&set).unwrap();
-        let a = &p.arcs_of(id(&set, "INV"))[0];
-        let e = calc(DelayMode::Estimate);
-        // In range: load 4 fF over 2 fF is gain 2. d = 10 + 6 + 20 = 36, slew = 7 + 4 = 11.
-        let r = e.arc(&p, a, 100.0, 4.0, Rf::Rise).unwrap();
-        assert!(
-            near(r.delay, 36.0) && near(r.slew, 11.0) && !r.clamped,
-            "{r:?}"
-        );
-        // Gain 50 is clamped to 4.25: d = 10 + 12.75 + 20 = 42.75, slew = 7 + 8.5 = 15.5.
-        let r = e.arc(&p, a, 100.0, 100.0, Rf::Fall).unwrap();
-        assert!(
-            near(r.delay, 42.75) && near(r.slew, 15.5) && r.clamped,
-            "{r:?}"
-        );
-        // Gain below the range is clamped to 0.5: d = 10 + 1.5 + 20 = 31.5, slew = 8.
-        let r = e.arc(&p, a, 100.0, 0.0, Rf::Rise).unwrap();
-        assert!(
-            near(r.delay, 31.5) && near(r.slew, 8.0) && r.clamped,
-            "{r:?}"
-        );
-        // The slew is clipped to 500: d = 10 + 6 + 100 = 116.
-        let r = e.arc(&p, a, 1e6, 4.0, Rf::Rise).unwrap();
-        assert!(near(r.delay, 116.0) && r.clamped, "{r:?}");
-    }
-
-    #[test]
-    fn estimate_uses_fit_and_counts_out_of_range_tim0303() {
-        let set = inv_set();
-        let (p, _) = PackedLib::build(&set).unwrap();
-        let a = &p.arcs_of(id(&set, "INV"))[0];
-        let e = calc(DelayMode::Estimate);
-        // Five queries: gain too high, slew too low, slew too high, and two in range.
-        let queries = [
-            (100.0, 100.0),
-            (5.0, 4.0),
-            (900.0, 4.0),
-            (50.0, 2.0),
-            (500.0, 8.5),
-        ];
-        let n: u64 = queries
-            .iter()
-            .map(|(s, l)| u64::from(e.arc(&p, a, *s, *l, Rf::Rise).unwrap().clamped))
-            .sum();
-        assert_eq!(n, 3);
-        let note = out_of_range_note(n).unwrap();
-        assert_eq!(note.code().as_str(), "TIM0303");
-        assert!(
-            note.message.starts_with("3 delay queries"),
-            "{}",
-            note.message
-        );
-        assert!(out_of_range_note(0).is_none());
-        // The estimate follows the fit, not the (constant) table of the arc.
-        let r = e.arc(&p, a, 50.0, 2.0, Rf::Rise).unwrap();
-        assert!(near(r.delay, 10.0 + 3.0 + 10.0), "{r:?}");
-        assert!(near(
-            calc(DelayMode::Correlate)
-                .arc(&p, a, 50.0, 2.0, Rf::Rise)
-                .unwrap()
-                .delay,
-            1.0
-        ));
-    }
-
-    #[test]
-    fn synthetic_fit_is_not_clamped() {
+    fn a_synthetic_fit_gives_its_constant_in_gain_mode() {
         let mut f = fit(7.0, 0.0, 0.0, 0.0, 0.0);
         f.samples = 0;
         f.slew_lo_ps = 0.0;
@@ -863,11 +748,11 @@ mod tests {
         let set = one(vec![m]);
         let (p, _) = PackedLib::build(&set).unwrap();
         let a = &p.arcs_of(id(&set, "SYN"))[0];
-        let r = calc(DelayMode::Estimate)
+        let r = calc(DelayMode::Gain)
             .arc(&p, a, 1e6, 1e6, Rf::Rise)
             .unwrap();
-        assert_eq!((r.delay, r.slew, r.clamped), (7.0, 0.0, false));
-        assert!(p.estimate_fallback_note().is_none());
+        assert_eq!((r.delay, r.slew), (7.0, 0.0));
+        assert!(p.fit_fallback_note().is_none());
     }
 
     /// The plane 5 + s + 2l on slews [10, 30] and loads [1, 4], with a constant transition.
@@ -906,26 +791,26 @@ mod tests {
         );
         let set = one(vec![good, nofit, nocap]);
         let (p, _) = PackedLib::build(&set).unwrap();
-        let note = p.estimate_fallback_note().unwrap();
+        let note = p.fit_fallback_note().unwrap();
         assert_eq!(note.code(), &NO_FIT);
         assert_eq!(
             note.message,
-            "2 arcs have a delay table but no delay fit, so estimate mode reads their tables \
+            "2 arcs have a delay table but no delay fit, so gain mode reads their tables \
              (first: NOFIT: A -> Y, ZEROCAP: A -> Y)"
         );
-        let est = calc(DelayMode::Estimate);
+        let est = calc(DelayMode::Gain);
         let cor = calc(DelayMode::Correlate);
         for name in ["NOFIT", "ZEROCAP"] {
             let a = &p.arcs_of(id(&set, name))[0];
             assert!(a.fit.is_none(), "{name}");
             let e = est.arc(&p, a, 20.0, 2.0, Rf::Rise).unwrap();
             let c = cor.arc(&p, a, 20.0, 2.0, Rf::Rise).unwrap();
-            // 5 + 20 + 4, not clamped, equal to the correlate mode.
-            assert_eq!((e.delay.to_bits(), e.clamped), (c.delay.to_bits(), false));
+            // 5 + 20 + 4, equal to the correlate mode.
+            assert_eq!(e.delay.to_bits(), c.delay.to_bits());
             assert!(near(e.delay, 29.0) && near(e.slew, 9.0), "{e:?}");
-            // Outside the table it extrapolates and does not clamp.
+            // Outside the table it extrapolates.
             let far = est.arc(&p, a, 100.0, 10.0, Rf::Fall).unwrap();
-            assert!(near(far.delay, 125.0) && !far.clamped, "{far:?}");
+            assert!(near(far.delay, 125.0), "{far:?}");
             assert!(p.line_at_slew(a, Rf::Rise, 20.0).is_none());
         }
         // The arc with a fit follows the fit.
@@ -952,13 +837,13 @@ mod tests {
         let set = one(vec![m]);
         let (p, _) = PackedLib::build(&set).unwrap();
         let a = &p.arcs_of(id(&set, "NS"))[0];
-        let e = calc(DelayMode::Estimate);
+        let e = calc(DelayMode::Gain);
         // Slew 0.1 * s + l at slew 20 and load 2: 4. The delay still follows the fit.
         let r = e.arc(&p, a, 20.0, 2.0, Rf::Rise).unwrap();
         assert!(near(r.slew, 4.0) && near(r.delay, 10.0 + 3.0), "{r:?}");
-        // The table is read at the evaluated load, not at the clamped gain: load 100.
+        // The table is read at the evaluated load: load 100.
         let r = e.arc(&p, a, 20.0, 100.0, Rf::Rise).unwrap();
-        assert!(near(r.slew, 102.0) && r.clamped, "{r:?}");
+        assert!(near(r.slew, 102.0), "{r:?}");
         // The falling edge keeps its slew plane (0 + 0 * h).
         let r = e.arc(&p, a, 20.0, 2.0, Rf::Fall).unwrap();
         assert!(near(r.slew, 0.0), "{r:?}");
@@ -982,10 +867,10 @@ mod tests {
         let set = one(vec![m]);
         let (p, notes) = PackedLib::build(&set).unwrap();
         assert!(notes.is_empty(), "{notes:?}");
-        assert!(p.estimate_fallback_note().is_none());
+        assert!(p.fit_fallback_note().is_none());
         let a = &p.arcs_of(id(&set, "ONE"))[0];
         assert!(p.fit_of(a).is_some());
-        for mode in [DelayMode::Estimate, DelayMode::Correlate] {
+        for mode in [DelayMode::Gain, DelayMode::Correlate] {
             assert!(
                 calc(mode).arc(&p, a, 20.0, 2.0, Rf::Rise).is_none(),
                 "{mode:?}"
@@ -1019,13 +904,13 @@ mod tests {
         let (p, notes) = PackedLib::build(&set).unwrap();
         assert_eq!(notes.len(), 0, "{notes:?}");
         let a = &p.arcs_of(id(&set, "U"))[0];
-        for mode in [DelayMode::Estimate, DelayMode::Correlate] {
+        for mode in [DelayMode::Gain, DelayMode::Correlate] {
             for (s, l) in [(0.0, 0.0), (80.0, 12.0), (1e5, 1e5)] {
                 let r = calc(mode).arc(&p, a, s, l, Rf::Fall).unwrap();
-                assert_eq!((r.delay, r.slew, r.clamped), (7.5, 0.0, false), "{mode:?}");
+                assert_eq!((r.delay, r.slew), (7.5, 0.0), "{mode:?}");
             }
         }
-        assert!(p.estimate_fallback_note().is_none());
+        assert!(p.fit_fallback_note().is_none());
     }
 
     #[test]
@@ -1051,7 +936,7 @@ mod tests {
         let a = &p.arcs_of(id(&set, "HALF"))[0];
         assert!(!a.has_delay(Rf::Rise) && a.has_delay(Rf::Fall));
         // A non-unate arc reaches both output edges; only the falling one has a model.
-        for mode in [DelayMode::Estimate, DelayMode::Correlate] {
+        for mode in [DelayMode::Gain, DelayMode::Correlate] {
             let c = calc(mode);
             let got: Vec<Option<f64>> = out_edges(a.sense, Rf::Rise)
                 .iter()
@@ -1312,8 +1197,8 @@ mod tests {
             .arc(&p, a, 15.0, 1.5, Rf::Rise)
             .unwrap();
         assert!(near(r.slew, 15.0), "{r:?}");
-        // Estimate mode reads the same tables where the arc has no fit.
-        let r = calc(DelayMode::Estimate)
+        // Gain mode reads the same tables where the arc has no fit.
+        let r = calc(DelayMode::Gain)
             .arc(&p, a, -100.0, 1.5, Rf::Rise)
             .unwrap();
         assert_eq!(r.slew.to_bits(), 0.0f64.to_bits(), "{r:?}");
@@ -1327,14 +1212,10 @@ mod tests {
         let bad = ArcOut {
             delay: f64::NAN,
             slew: 1.0,
-            clamped: false,
-            gain_clamped: false,
         };
         let ok = ArcOut {
             delay: 1.0,
             slew: 1.0,
-            clamped: false,
-            gain_clamped: false,
         };
         let r = std::panic::catch_unwind(|| merge(El::Late, bad, ok));
         assert!(r.is_err());
@@ -1391,7 +1272,7 @@ mod tests {
         let set = one(vec![mk("INV_1", 1.0), mk("INV_4", 4.0)]);
         let (p, _) = PackedLib::build(&set).unwrap();
         let (i1, i4) = (id(&set, "INV_1"), id(&set, "INV_4"));
-        let e = calc(DelayMode::Estimate);
+        let e = calc(DelayMode::Gain);
         // Both drive 8 fF: gain 8 for INV_1 (d = 58), gain 2 for INV_4 (d = 22).
         let d1 = e.arc(&p, &p.arcs_of(i1)[0], 50.0, 8.0, Rf::Rise).unwrap();
         let d4 = e.arc(&p, &p.arcs_of(i4)[0], 50.0, 8.0, Rf::Rise).unwrap();
@@ -1452,7 +1333,7 @@ mod tests {
         let (p, _) = PackedLib::build(&set).unwrap();
         let (s, h) = (id(&set, "INV_SVT"), id(&set, "INV_HVT"));
         assert_eq!((s.raw(), h.raw()), (0, 1));
-        let e = calc(DelayMode::Estimate);
+        let e = calc(DelayMode::Gain);
         let ds = e
             .arc(&p, &p.arcs_of(s)[0], 50.0, 2.0, Rf::Rise)
             .unwrap()
@@ -1600,7 +1481,7 @@ mod tests {
         let (p, _) = PackedLib::build(&set).unwrap();
         let a = &p.arcs_of(id(&set, "FF"))[0];
         assert!(a.has_constraint(Rf::Rise) && a.has_constraint(Rf::Fall));
-        for mode in [DelayMode::Estimate, DelayMode::Correlate] {
+        for mode in [DelayMode::Gain, DelayMode::Correlate] {
             let c = calc(mode);
             assert!(near(
                 c.check(&p, a, 30.0, 60.0, Rf::Rise).unwrap(),
@@ -1617,7 +1498,8 @@ mod tests {
 
     #[test]
     fn delay_mode_names() {
-        assert_eq!(DelayMode::from_knob("estimate"), Some(DelayMode::Estimate));
+        assert_eq!(DelayMode::from_knob("gain"), Some(DelayMode::Gain));
+        assert_eq!(DelayMode::from_knob("estimate"), None);
         assert_eq!(
             DelayMode::from_knob("correlate"),
             Some(DelayMode::Correlate)

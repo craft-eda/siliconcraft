@@ -413,7 +413,7 @@ impl<'a> Drv<'a> {
             "the passer of the legaliser reads the committed placement"
         );
         // The delays from the Liberty tables and a Steiner wire, whatever the knobs say: the
-        // estimate mode clamps the slew of an overloaded driver, and with no wire a tree repair
+        // gain mode hides an overloaded driver behind an ideal tree, and with no wire a tree repair
         // has nothing to repair. No strip bound (`timing.hfn.threshold` is not read; a bound of
         // 0 would give every net the strip bound): every net has its Steiner tree.
         let mut key = TimingKey::of(env)?;

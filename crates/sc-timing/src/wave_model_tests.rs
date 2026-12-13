@@ -12,7 +12,6 @@ use sc_api::diag::Severity;
 use sc_db::library::{DriverWaves, WaveSource};
 use sc_db::{LibSet, PortDir, Snapshot};
 
-use crate::delay::DelayMode::{Correlate, Estimate};
 use crate::knobs::TimingKnobs;
 use crate::timer::tests::{HEAD, SC, at, design_db_in, knobs, libs_edit, timer_with};
 use crate::types::El;
@@ -326,22 +325,6 @@ fn the_build_gives_the_source_notes_in_the_waveform_model_only() {
         ),
         "{}",
         n[0].message
-    );
-}
-
-/// With estimate mode the fitted planes carry no waveform data: the timer gives no note of the
-/// waves of the arcs.
-#[test]
-fn estimate_mode_reads_no_waveform_and_says_nothing() {
-    let snap = wave_loop(1.0);
-    let k = TimingKnobs {
-        delay_calc: "estimate".to_owned(),
-        ..knobs()
-    };
-    let (_, diags) = timer_with(&snap, HEAD, &k).unwrap();
-    assert!(
-        diags.iter().all(|d| d.code().as_str() != "TIM0425"),
-        "{diags:?}"
     );
 }
 
@@ -1209,55 +1192,17 @@ fn the_shape_behind_a_flop_does_not_depend_on_the_piece_size() {
     assert_eq!(run(2), whole);
 }
 
-/// A stage calculation reads the waveforms only in correlate mode, whatever the mode of the
-/// timer it comes from: `cts.build` makes its timer in correlate mode and takes the stage
-/// calculation of the delay mode of the flow, so a flow in estimate mode must get the rule of
-/// an estimate-mode timer.
-#[test]
-fn a_stage_calculation_reads_the_waveform_only_in_correlate_mode() {
-    let snap = wave_loop(1.0);
-    let libs = snap.design.libs.as_deref().unwrap();
-    let built_in = |mode: &str| {
-        let k = TimingKnobs {
-            delay_calc: mode.to_owned(),
-            ..knobs()
-        };
-        let (t, _) = timer_with(&snap, HEAD, &k).unwrap();
-        (t, k)
-    };
-    let (correlate, ck) = built_in("correlate");
-    let (estimate, ek) = built_in("estimate");
-    let wk = crate::knobs::WireKnobs::default();
-    let cctx = crate::para::wire_ctx(libs, &ck, &wk).unwrap();
-    let ectx = crate::para::wire_ctx(libs, &ek, &wk).unwrap();
-    let wire = crate::stage::StageWire::Lumped;
-    let reads = |t: &crate::timer::Timer, ctx, mode| {
-        t.stage_calc_on(SC, wire, ctx, mode)
-            .unwrap()
-            .reads_waveform()
-    };
-    assert!(reads(&correlate, &cctx, Correlate));
-    // The timer of the check, the mode of the flow.
-    assert!(!reads(&correlate, &ectx, Estimate));
-    assert!(!reads(&estimate, &ectx, Estimate));
-    // And a timer of the flow's mode asked for correlate stages.
-    assert!(reads(&estimate, &cctx, Correlate));
-}
-
-/// The rule of the drivers follows the delay mode and no knob: correlate reads the waveforms,
-/// estimate reads the effective capacitance of the pi.
+/// The rule of the drivers follows the delay mode and no knob: correlate reads the waveforms.
 #[test]
 fn the_delay_mode_alone_selects_the_waveform() {
     let snap = wave_loop(1.0);
-    for (mode, wave) in [("correlate", true), ("estimate", false)] {
-        let k = TimingKnobs {
-            delay_calc: mode.to_owned(),
-            wire: "steiner".to_owned(),
-            ..knobs()
-        };
-        let (t, _) = timer_with(&snap, HEAD, &k).unwrap();
-        assert_eq!(t.wave, wave, "{mode}");
-        assert_eq!(t.env().rules().wave, wave, "{mode}");
-        assert!(t.env().rules().ceff, "{mode}");
-    }
+    let k = TimingKnobs {
+        delay_calc: "correlate".to_owned(),
+        wire: "steiner".to_owned(),
+        ..knobs()
+    };
+    let (t, _) = timer_with(&snap, HEAD, &k).unwrap();
+    assert!(t.wave);
+    assert!(t.env().rules().wave);
+    assert!(t.env().rules().ceff);
 }

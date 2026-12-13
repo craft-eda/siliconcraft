@@ -219,13 +219,10 @@ fn an_endpoint_slack_by_hand_from_table_values() {
     assert_eq!(got[1].to_bits(), want_fall.to_bits(), "{got:?} {want_fall}");
 }
 
-/// The arrival at an input port with `set_driving_cell` in estimate mode, as the timer computes
-/// it now: the driving cell's estimate at the port load minus its estimate at load 0, and the
-/// estimate at load 0 is the fit at the lowest sampled gain `gain_lo` (the gain is clamped to
-/// the fit range, so a zero load is not evaluated at zero), and both queries count in
-/// `TIM0303`.
+/// The arrival at an input port with `set_driving_cell`, as the timer computes it: the
+/// driving cell's delay at the port load minus its delay at load 0.
 #[test]
-fn estimate_drive_cell_zero_load_is_the_lowest_sampled_gain() {
+fn the_drive_cell_adds_its_delay_at_the_load_over_its_delay_at_zero_load() {
     use sc_timing::Rf;
     use sc_timing::delay::{DelayMode, PackedLib, calc};
     let libs = common::sky130();
@@ -236,15 +233,10 @@ fn estimate_drive_cell_zero_load_is_the_lowest_sampled_gain() {
         .iter()
         .find(|a| a.kind == sc_db::library::ArcKind::Combinational)
         .unwrap();
-    let fit = packed.fit_of(rec).unwrap().rise.as_ref().unwrap();
-    let est = calc(DelayMode::Estimate);
+    let est = calc(DelayMode::Correlate);
     let (slew, load) = (50.0, 5.0);
     let at = |c: f64| est.arc(&packed, rec, slew, c, Rf::Rise).unwrap();
     let zero = at(0.0);
-    let lowest = at(fit.gain_lo * rec.from_cap_ff);
-    assert!(fit.gain_lo > 0.0);
-    assert!(zero.clamped, "a zero load lies below the fit range");
-    assert_eq!(zero.delay.to_bits(), lowest.delay.to_bits());
     let want = 100.0 + (at(load).delay - zero.delay);
 
     // A feedthrough: input `a` to output `y` on one net, whose only load is `set_load` on `y`.
@@ -271,7 +263,7 @@ fn estimate_drive_cell_zero_load_is_the_lowest_sampled_gain() {
         .unwrap();
     let _ = t.commit("drive");
     let knobs = TimingKnobs {
-        delay_calc: "estimate".to_owned(),
+        delay_calc: "correlate".to_owned(),
         ..TimingKnobs::default()
     };
     let (mut timer, _) = Timer::new(
@@ -285,27 +277,4 @@ fn estimate_drive_cell_zero_load_is_the_lowest_sampled_gain() {
     let arr = timer.arrival(a, SC).unwrap();
     let got = arr[0].1[El::Late.idx()][Rf::Rise.idx()];
     assert_eq!(got.to_bits(), want.to_bits(), "{got} {want}");
-    // Both queries of the driving cell count in `TIM0303`: per output edge the one at the load
-    // and the one at load 0, once for late and once for early.
-    let per_edge: u32 = Rf::ALL
-        .iter()
-        .map(|&rf| {
-            let q = |c: f64| u32::from(est.arc(&packed, rec, slew, c, rf).unwrap().clamped);
-            q(load) + q(0.0)
-        })
-        .sum();
-    assert!(per_edge >= 2, "both zero-load queries are clamped");
-    let notes = timer.notes().unwrap();
-    let n = notes
-        .iter()
-        .find(|d| d.code().as_str() == "TIM0303")
-        .expect("TIM0303");
-    assert!(
-        n.message.starts_with(&format!(
-            "{} delay queries lay outside the fit range",
-            2 * per_edge
-        )),
-        "{}",
-        n.message
-    );
 }

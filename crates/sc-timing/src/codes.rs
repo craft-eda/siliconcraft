@@ -220,12 +220,8 @@ pub const EXC_EDGE_CLOCK: Code = Code::error("TIM0257");
 /// An exception has a different number of `-through` points and `-through` edges.
 pub const EXC_THROUGH_EDGES: Code = Code::error("TIM0258");
 
-/// Arcs with a delay table but no delay fit read their tables in estimate mode.
+/// Arcs with a delay table but no delay fit read their tables in gain mode.
 pub const NO_FIT: Code = Code::note("TIM0302");
-/// Delay queries lay outside the fit range of their arc.
-pub const OUT_OF_FIT_RANGE: Code = Code::note("TIM0303");
-/// Clock-to-output queries read the slew 0 of an ideal clock pin, below the fit range.
-pub const IDEAL_CLOCK_SLEW: Code = Code::note("TIM0309");
 /// An arc kind that the timer does not time.
 pub const ARC_KIND_NOT_TIMED: Code = Code::note("TIM0304");
 
@@ -374,8 +370,6 @@ pub const DRC_ASSUMED_FANOUT_LOAD: Code = Code::note("TIM0715");
 pub const DRC_NO_SLEW: Code = Code::note("TIM0716");
 /// The design-rule check needs a timer without the buffered-net model.
 pub const DRC_BUFFERED: Code = Code::error("TIM0721");
-/// Reported paths pass pins that estimate mode computed with a clamped query.
-pub const CLAMPED_PATHS: Code = Code::warning("TIM0718");
 /// Pins checked for transition with a slew that a source no launch reaches gives.
 pub const DRC_UNTIMED_SLEW: Code = Code::note("TIM0719");
 /// The untimed slews of the design-rule check did not settle within their sweep limit.
@@ -962,27 +956,10 @@ pub const CODES: &[CodeInfo] = &[
         code: NO_FIT,
         summary: "arcs without a delay fit read their tables",
         explanation: "Some arcs have a delay table but no delay fit, for example an arc with a \
-                      table for one output edge only, which the fit needs for both. In estimate \
+                      table for one output edge only, which the fit needs for both. In gain \
                       mode these arcs read their tables, with linear extrapolation and no \
                       clamping. The message gives the count and names the first arcs. \
                       Severity: note.",
-    },
-    CodeInfo {
-        code: OUT_OF_FIT_RANGE,
-        summary: "delay queries outside the fit range",
-        explanation: "Some delay queries in estimate mode had a gain or an input slew outside \
-                      the range the fit of their arc was sampled on. The gain is clamped to the \
-                      range and the slew is clipped to it. The message gives the count. \
-                      Severity: note.",
-    },
-    CodeInfo {
-        code: IDEAL_CLOCK_SLEW,
-        summary: "clock-to-output queries at an ideal clock pin",
-        explanation: "Some clock-to-output delay queries in estimate mode read the slew 0 of \
-                      an ideal clock pin, which lies below the slew range the fit of their arc \
-                      was sampled on. The slew is clipped to the range. The message gives the \
-                      count. These queries are not counted in the note for delay queries \
-                      outside the fit range. Severity: note.",
     },
     CodeInfo {
         code: ARC_KIND_NOT_TIMED,
@@ -1788,11 +1765,6 @@ pub const CODES: &[CodeInfo] = &[
                       Severity: warning.",
     },
     CodeInfo {
-        code: CLAMPED_PATHS,
-        summary: "reported paths pass an overloaded stage that estimate mode clamps",
-        explanation: "In `timing.delay_calc = estimate` a query whose gain (the load over the input capacitance of the arc) lies above the largest gain its fit was sampled at is clamped to that gain, so the delay and slew of an overloaded driver can be far below what its tables give. These reported paths pass at least one pin computed with such a query. Gains below the range, input slews clipped to it and the zero-load query of a driving cell are clamped too (`TIM0303` counts them) but do not count here. The message gives the count per check, the worst of these paths (endpoint, slack) and its first overloaded stage (pin, cell, load); the summary of `timing.report` says so when the worst path of a check is one of them. Their slack is not a bound: time the design with `timing.delay_calc = correlate`, or repair the drivers. Severity: warning.",
-    },
-    CodeInfo {
         code: ESTIMATED_TIMING,
         summary: "timing through estimated macro views",
         explanation: "Some instances of the design have a master that is an abstract estimated \
@@ -2149,24 +2121,24 @@ mod tests {
                 "TIM0257", "TIM0258", "TIM0270", "TIM0271", "TIM0272", "TIM0273", "TIM0274",
                 "TIM0275", "TIM0276", "TIM0277", "TIM0278", "TIM0279", "TIM0280", "TIM0281",
                 "TIM0282", "TIM0283", "TIM0284", "TIM0285", "TIM0286", "TIM0287", "TIM0288",
-                "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306", "TIM0307", "TIM0308",
-                "TIM0309", "TIM0401", "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407",
-                "TIM0408", "TIM0409", "TIM0410", "TIM0411", "TIM0413", "TIM0414", "TIM0415",
-                "TIM0416", "TIM0417", "TIM0418", "TIM0419", "TIM0420", "TIM0421", "TIM0422",
-                "TIM0423", "TIM0424", "TIM0425", "TIM0426", "TIM0427", "TIM0428", "TIM0429",
-                "TIM0430", "TIM0431", "TIM0432", "TIM0434", "TIM0435", "TIM0436", "TIM0437",
-                "TIM0438", "TIM0439", "TIM0440", "TIM0441", "TIM0501", "TIM0503", "TIM0504",
-                "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511",
-                "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602",
-                "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610",
-                "TIM0611", "TIM0612", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705",
-                "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712",
-                "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720",
-                "TIM0721", "TIM0722", "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727",
-                "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803", "TIM0804", "TIM0805",
-                "TIM0806", "TIM0807", "TIM0808", "TIM0809", "TIM0810", "TIM0811", "TIM0812",
-                "TIM0813", "TIM0814", "TIM0815", "TIM0816", "TIM0817", "TIM0818", "TIM0819",
-                "TIM0820", "TIM0821", "TIM0822", "TIM0823", "TIM0824"
+                "TIM0302", "TIM0304", "TIM0305", "TIM0306", "TIM0307", "TIM0308", "TIM0401",
+                "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407", "TIM0408", "TIM0409",
+                "TIM0410", "TIM0411", "TIM0413", "TIM0414", "TIM0415", "TIM0416", "TIM0417",
+                "TIM0418", "TIM0419", "TIM0420", "TIM0421", "TIM0422", "TIM0423", "TIM0424",
+                "TIM0425", "TIM0426", "TIM0427", "TIM0428", "TIM0429", "TIM0430", "TIM0431",
+                "TIM0432", "TIM0434", "TIM0435", "TIM0436", "TIM0437", "TIM0438", "TIM0439",
+                "TIM0440", "TIM0441", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506",
+                "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513",
+                "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604",
+                "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612",
+                "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707",
+                "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714",
+                "TIM0715", "TIM0716", "TIM0719", "TIM0720", "TIM0721", "TIM0722", "TIM0723",
+                "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729", "TIM0801",
+                "TIM0802", "TIM0803", "TIM0804", "TIM0805", "TIM0806", "TIM0807", "TIM0808",
+                "TIM0809", "TIM0810", "TIM0811", "TIM0812", "TIM0813", "TIM0814", "TIM0815",
+                "TIM0816", "TIM0817", "TIM0818", "TIM0819", "TIM0820", "TIM0821", "TIM0822",
+                "TIM0823", "TIM0824"
             ]
         );
     }

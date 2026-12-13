@@ -47,9 +47,9 @@ fn con_to_sn_arcs_are_fitted_and_not_an_estimate_fallback() {
     let set = set();
     let (packed, _) = PackedLib::build(&set).unwrap();
     assert!(
-        packed.estimate_fallback_note().is_none(),
+        packed.fit_fallback_note().is_none(),
         "{:?}",
-        packed.estimate_fallback_note()
+        packed.fit_fallback_note()
     );
     let mut seen = 0;
     for raw in 0..set.cell_count() {
@@ -72,7 +72,7 @@ fn con_to_sn_arcs_are_fitted_and_not_an_estimate_fallback() {
                 if rec.delay[out.idx()].is_none() {
                     continue;
                 }
-                let e = calc(DelayMode::Estimate)
+                let e = calc(DelayMode::Gain)
                     .arc(&packed, rec, 40.0, load, out)
                     .unwrap();
                 let c = calc(DelayMode::Correlate)

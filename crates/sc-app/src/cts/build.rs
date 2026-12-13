@@ -539,7 +539,7 @@ pub(super) fn setup(ctx: &mut Ctx) -> Result<Setup, Diagnostic> {
     let mut tk = TimingKnobs::from_values(&ctx.env.knobs)?;
     // The checks and the characterisation need no wires (stage estimates are lumped), and the
     // characterisation reads the Liberty tables, whatever delay mode the flow times in: the
-    // fitted estimate clamps loads above its fit range.
+    // gain mode puts an ideal tree on a net above its gain target.
     "none".clone_into(&mut tk.wire);
     "correlate".clone_into(&mut tk.delay_calc);
     let wire = WireKnobs::from_values(&ctx.env.knobs)?;

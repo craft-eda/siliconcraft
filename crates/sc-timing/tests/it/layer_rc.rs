@@ -193,7 +193,7 @@ fn toggle(libs: &LibSet, generated: bool) -> Toggle {
 
 fn knobs() -> TimingKnobs {
     TimingKnobs {
-        delay_calc: "estimate".to_owned(),
+        delay_calc: "correlate".to_owned(),
         wire: "steiner".to_owned(),
         ..TimingKnobs::default()
     }

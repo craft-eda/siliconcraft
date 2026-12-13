@@ -372,16 +372,11 @@ Queries on `Fit`:
   negative-unate arc, `rise` is indexed by the input fall slew.
 - `at_slew(s)` is the line `p + g*h` with `p = a + c*s + e*ln(s)` and `g = b`, for sizing
   loops. It clips `s` the same way.
-- `in_range(h, s)` tells whether the point is inside the sampled gains and slews. Callers use
-  it to report queries that the fit extrapolates (clipped slew or gain outside the samples).
-  The slew is checked whenever the fit has a slew axis (`slew_hi_ps > 0`), even when all
-  samples clipped to one slew. It is false for a synthetic arc, which has `samples = 0`.
 - `SlewFit::slew_ps(h, s)` is the output slew plane. It does not clip `s`; `Fit::clip_slew(s)` clips to
   `[slew_lo_ps, slew_hi_ps]` as `delay_ps` does, and the timer reads the plane at the clipped slew.
 
 A library whose delay tables all lack a slew axis has no reference slew (`ref_slew` is
-`None`). Its arcs get `a + b*h`, the slew range `[0, 0]` and note `LB0036`. `in_range` then
-checks the gain only.
+`None`). Its arcs get `a + b*h`, the slew range `[0, 0]` and note `LB0036`.
 
 A synthetic library has unit-delay arcs with `c = 0`, `e = 0`, no log term, `samples = 0`, the
 slew range `[0, 0]` and the output slew `f = g = 0`. Its `ref_slew` is `None`.

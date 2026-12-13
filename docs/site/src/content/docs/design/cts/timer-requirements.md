@@ -90,9 +90,9 @@ The reference timer reads the two commands in order instead: a `set_clock_latenc
 
 ### C0-D4 Clock slew
 
-**Decision.** The propagated slew at a clock pin feeds the clock-to-output arcs and the setup and hold tables. Ideal clocks take `set_clock_transition`, else 0. A slew-0 query at an ideal clock pin is counted under a note code of its own, not `TIM0303`.
+**Decision.** The propagated slew at a clock pin feeds the clock-to-output arcs and the setup and hold tables. Ideal clocks take `set_clock_transition`, else 0.
 
-**Evidence.** On a generated netlist of 300 flops all 1200 `TIM0303` counts come from ideal clock pins, so the note says nothing about real out-of-range loads. A library default ideal slew has no source in SDC.
+**Evidence.** A library default ideal slew has no source in SDC.
 
 **What would change it.** The ideal clock slew default of OpenSTA at the pinned commit is not 0.
 

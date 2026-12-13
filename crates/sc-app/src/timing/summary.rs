@@ -271,7 +271,7 @@ impl Command<Ctx> for SummaryCmd {
         .with_examples(const { &[
             Example::script(
                 "Give the summary of a small design",
-                r"knob set diag.policy {TIM0303 allow TIM0304 allow}
+                r"knob set diag.policy {TIM0304 allow}
 lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints

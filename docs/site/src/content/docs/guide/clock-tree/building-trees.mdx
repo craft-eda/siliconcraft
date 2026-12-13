@@ -13,7 +13,7 @@ A clock tree is built from the clock root to the sinks under limits on slew and 
 ```tcl write title="out/cts/build-placed.tcl"
 knob set diag.policy {
     TIM0110 allow TIM0207 allow TIM0209 allow TIM0210 allow TIM0215 allow
-    TIM0303 allow TIM0304 allow TIM0309 allow TIM0509 allow
+    TIM0304 allow TIM0509 allow
 }
 lib.load -corner tt -sclib out/tt.sclib
 read -sources designs/counter/counter.sv -compilation_unit single
@@ -129,7 +129,7 @@ knob set cts.cells {sky130_fd_sc_hd__clkbuf_4 sky130_fd_sc_hd__clkbuf_8}
 ```tcl write title="out/cts/check-fail.tcl"
 knob set diag.policy {
     TIM0110 allow TIM0207 allow TIM0209 allow TIM0210 allow TIM0215 allow
-    TIM0303 allow TIM0304 allow TIM0309 allow TIM0509 allow
+    TIM0304 allow TIM0509 allow
 }
 checkpoint.load out/cts-build-placed/checkpoints/placed.sckpt
 cts.check

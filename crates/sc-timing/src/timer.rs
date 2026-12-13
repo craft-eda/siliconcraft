@@ -32,9 +32,7 @@ use crate::codes::{
 use crate::cons::clocks::{ClockNet, check_waveforms, trace};
 use crate::cons::{ClockCx, Resolved};
 use crate::delay::gain::{gain_model, reference_buffer};
-use crate::delay::{
-    ArcModel, DelayCalc, DelayMode, PackedLib, calc, ideal_clock_note, out_of_range_note,
-};
+use crate::delay::{ArcModel, DelayCalc, DelayMode, PackedLib, calc};
 use crate::graph::{ArcKind, Graph, NO_PIN, NONE, Values};
 use crate::incr::{IncrStats, Pending};
 use crate::knobs::{TimingKnobs, WireKnobs};
@@ -641,8 +639,8 @@ impl Timer {
         } else {
             PackedLib::build_corner(libs, &views.corners[corner0], job)?
         };
-        if matches!(mode, DelayMode::Estimate | DelayMode::Gain) {
-            diags.extend(lib.estimate_fallback_note());
+        if mode == DelayMode::Gain {
+            diags.extend(lib.fit_fallback_note());
         }
         // Correlate mode reads the waves of the arcs: one note for each reason an arc has
         // none (`TIM0425` to `TIM0428`).
@@ -1150,7 +1148,7 @@ impl Timer {
     /// A graph that topology edits left with vertices in overflow lists is renumbered in
     /// place first (`incr::renumber`), so the vertex IDs a caller held before may name other
     /// pins after it. One charge of `job` per level and pass, and one per slot of a
-    /// renumbering. The notes of the run (`TIM0303`, the wire fallbacks, `TIM0505`,
+    /// renumbering. The notes of the run (the wire fallbacks, `TIM0505`,
     /// `TIM0507`) are in [`Timer::notes`] afterwards.
     ///
     /// # Errors
@@ -1376,9 +1374,6 @@ impl Timer {
                 st.tags.len(),
             );
             st.arc_delay = f.arc_delay;
-            st.v_clamped = f.clamped;
-            st.v_clamped_ideal = f.clamped_ideal;
-            st.v_overload = f.overload;
             st.v_dropped = f.dropped;
             st.v_fallbacks = f.fallbacks;
             st.init = init;
@@ -1485,7 +1480,7 @@ impl Timer {
         }
     }
 
-    /// The notes of the values as they are: `TIM0303`, the wire fallbacks, `TIM0503`,
+    /// The notes of the values as they are: the wire fallbacks, `TIM0503`,
     /// `TIM0504`, `TIM0505`, `TIM0507`, `TIM0508`, `TIM0510`, `TIM0511` and `TIM0513`. Built
     /// from what each vertex found, in the order of `Graph::key` (the vertex order of a graph
     /// as built), so an incremental update gives the notes of a full one.
@@ -1530,11 +1525,6 @@ impl Timer {
                 }
             }
         }
-        let clamped: u64 = self.sv[self.cur]
-            .v_clamped
-            .iter()
-            .map(|&c| u64::from(c))
-            .sum();
         let mut notes = Vec::new();
         if self.sv[self.cur].tags.states().len() > 1 {
             notes.push(Diagnostic::new(
@@ -1548,13 +1538,6 @@ impl Timer {
                 ),
             ));
         }
-        let ideal: u64 = self.sv[self.cur]
-            .v_clamped_ideal
-            .iter()
-            .map(|&c| u64::from(c))
-            .sum();
-        notes.extend(out_of_range_note(clamped));
-        notes.extend(ideal_clock_note(ideal));
         notes.extend(log.notes());
         let timed = |i: usize| {
             self.constrained[i]
@@ -1870,7 +1853,7 @@ impl Timer {
 
     /// The notes of the values of every scenario, once every value is up to date (with more
     /// than one scenario each message starts with the name of its scenario, and the notes come
-    /// in scenario order): `TIM0303`, the wire
+    /// in scenario order): the wire
     /// fallbacks, `TIM0503`, `TIM0504`, `TIM0505`, `TIM0507`, `TIM0508`, `TIM0510` and `TIM0511`.
     ///
     /// # Errors

@@ -696,7 +696,7 @@ struct Setup {
     wires: bool,
 }
 
-/// [`run_edits`] under the rules of the delay mode (correlate reads the waveforms, estimate
+/// [`run_edits`] under the rules of the delay mode (correlate reads the waveforms, gain
 /// the fitted planes).
 fn run_models(
     cells: usize,
@@ -718,11 +718,7 @@ fn run_edits(cells: usize, edits: &[Edit], seed: u64, setup: Setup, every: usize
     // Without wires the loads of the nets set the delays; with them the wire model does.
     let k = TimingKnobs {
         wire: if setup.wires { "steiner" } else { "none" }.to_owned(),
-        ..knobs(if setup.correlate {
-            "correlate"
-        } else {
-            "estimate"
-        })
+        ..knobs(if setup.correlate { "correlate" } else { "gain" })
     };
     let mut d = design_with(cells, seed, libs(), extra);
     let (mut t, notes) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
@@ -1273,7 +1269,7 @@ fn the_figures_cost_the_same_edit_on_a_ten_times_larger_design() {
 #[test]
 fn the_kept_figures_equal_a_full_read_over_every_kind_of_edit() {
     for extra in [Extra::None, Extra::Latches, Extra::Clocks] {
-        let k = knobs("estimate");
+        let k = knobs("correlate");
         let mut d = design_with(1_000, 20_261_110, libs(), extra);
         tighten(&mut d, 1_900);
         let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
@@ -1311,7 +1307,7 @@ fn the_kept_figures_equal_a_full_read_over_every_kind_of_edit() {
 /// timer reads.
 #[test]
 fn undo_redo_equals_full() {
-    let k = knobs("estimate");
+    let k = knobs("correlate");
     let mut d = design(2_000, 3, libs());
     let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     for e in local_edits(5, 12) {
@@ -1344,7 +1340,7 @@ fn undo_redo_equals_full() {
 fn measure_latch_rounds() {
     for cells in [2_000, 20_000] {
         for seed in 0..8 {
-            for (mode, wire) in [("estimate", "none"), ("correlate", "steiner")] {
+            for (mode, wire) in [("correlate", "none"), ("correlate", "steiner")] {
                 let k = TimingKnobs {
                     wire: wire.to_owned(),
                     latch_iterations: 64,
@@ -1365,7 +1361,7 @@ fn measure_latch_rounds() {
 /// timer again; the result is that of a fresh timer.
 #[test]
 fn compaction_forces_rebuild() {
-    let k = knobs("estimate");
+    let k = knobs("correlate");
     let mut d = design(2_000, 4, libs());
     let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
@@ -1397,7 +1393,7 @@ fn compaction_forces_rebuild() {
 /// the arrival of its port.
 #[test]
 fn constraint_change_rebuilds_resolution() {
-    let k = knobs("estimate");
+    let k = knobs("correlate");
     let mut d = design(2_000, 6, libs());
     let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     let late_rise = |t: &mut Timer| {
@@ -1433,7 +1429,7 @@ fn file_design(dir: &std::path::Path, seed: u64) -> Design {
 #[test]
 fn resume_equals_continuous() {
     let dir = tempfile::tempdir().unwrap();
-    let k = knobs("estimate");
+    let k = knobs("correlate");
     let all = edits(21, 30);
     let (a, b) = all.split_at(15);
     // In one session.
@@ -1507,7 +1503,7 @@ fn check_full_agrees_over_random_edits() {
 fn early_stop_limits_work() {
     let k = TimingKnobs {
         wire: "none".to_owned(),
-        ..knobs("estimate")
+        ..knobs("correlate")
     };
     let mut d = design(5_000, 12, libs());
     let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
@@ -1582,7 +1578,7 @@ fn early_stop_limits_work() {
 fn arrivals_alone_reuse_the_stored_delays() {
     let k = TimingKnobs {
         wire: "none".to_owned(),
-        ..knobs("estimate")
+        ..knobs("correlate")
     };
     let mut d = design(5_000, 13, libs());
     let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
@@ -1631,7 +1627,7 @@ fn arrivals_alone_reuse_the_stored_delays() {
 fn a_change_that_changes_nothing_stops_at_once() {
     let k = TimingKnobs {
         wire: "none".to_owned(),
-        ..knobs("estimate")
+        ..knobs("correlate")
     };
     let mut d = design(5_000, 13, libs());
     let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
@@ -1675,7 +1671,7 @@ fn a_change_that_changes_nothing_stops_at_once() {
 /// frontier and the backward one down to that pin, and the rest waits for a full read.
 #[test]
 fn queries_propagate_only_as_far_as_they_need() {
-    let k = knobs("estimate");
+    let k = knobs("correlate");
     let mut d = design(5_000, 14, libs());
     let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
@@ -1770,12 +1766,12 @@ fn incremental_bit_identical_1_8_16_on_20k() {
     }
 }
 
-/// Estimate mode, whatever the property tests above draw: after 40 edits of a fixed seed
+/// Gain mode, whatever the property tests above draw: after 40 edits of a fixed seed
 /// (resizes, moves, connections, I/O pin moves and constraints) the timer reads what a fresh
 /// timer reads, compared every fourth edit, without wires and with Steiner wires and the Ceff
 /// model (whose solve calls the fit).
 #[test]
-fn estimate_incremental_equals_full_after_edits() {
+fn gain_incremental_equals_full_after_edits() {
     for wires in [false, true] {
         run_edits(
             2_000,
@@ -1791,11 +1787,11 @@ fn estimate_incremental_equals_full_after_edits() {
     }
 }
 
-/// Estimate mode with Steiner wires : 30 local edits on 5000 cells give the
+/// Correlate mode with Steiner wires: 30 local edits on 5000 cells give the
 /// same bits at 1, 8 and 16 threads, and those of a fresh timer.
 #[test]
-fn estimate_incremental_bit_identical_1_8_16() {
-    let k = knobs("estimate");
+fn correlate_incremental_bit_identical_1_8_16() {
+    let k = knobs("correlate");
     assert_eq!(k.wire, "steiner");
     let run = |threads: usize| {
         run_at(threads, || {
@@ -1827,7 +1823,7 @@ fn estimate_incremental_bit_identical_1_8_16() {
 /// finishes it, and the values are those of a fresh timer.
 #[test]
 fn a_spent_budget_loses_no_pending_work() {
-    let k = knobs("estimate");
+    let k = knobs("correlate");
     let mut d = design(2_000, 17, libs());
     let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
@@ -1850,7 +1846,7 @@ fn a_spent_budget_loses_no_pending_work() {
 /// The stored values, read after a sync and a lazy query, are all of the new epoch.
 #[test]
 fn stored_values_after_a_lazy_read_are_of_the_new_epoch() {
-    let k = knobs("estimate");
+    let k = knobs("correlate");
     let mut d = design(2_000, 19, libs());
     let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
@@ -2161,7 +2157,7 @@ fn run_topology(
         wire: if wires { "steiner" } else { "none" }.to_owned(),
         overflow_rebuild: rebuild,
         check_full: check,
-        ..knobs(if correlate { "correlate" } else { "estimate" })
+        ..knobs(if correlate { "correlate" } else { "gain" })
     };
     let mut d = design_with(cells, seed, libs(), Extra::All);
     let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
@@ -2412,7 +2408,7 @@ fn commit_resize(d: &mut Design, mv: &sc_timing::Move) {
 /// states, and the checks apply the exceptions and the clock relations as the update does.
 #[test]
 fn evaluate_matches_commit_with_exceptions_and_generated_clocks() {
-    let k = knobs("estimate");
+    let k = knobs("correlate");
     let libs = libs();
     let mut d = design_with(1500, 61, libs.clone(), Extra::Mixed);
     let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
@@ -2478,7 +2474,7 @@ fn evaluate_matches_commit_with_exceptions_and_generated_clocks() {
 /// changes. The values around it stay as they were.
 #[test]
 fn evaluate_in_a_design_with_latches_leaves_the_state() {
-    let k = knobs("estimate");
+    let k = knobs("correlate");
     let libs = libs();
     let d = design_with(1500, 63, libs.clone(), Extra::Latches);
     let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
@@ -3014,7 +3010,7 @@ fn run_hier(
         check_full: check,
         // No renumbering by the overflow, so every rebuild would be one of the edit.
         overflow_rebuild: 1.0,
-        ..knobs("estimate")
+        ..knobs("correlate")
     };
     let mut db = hier_design(seed, child_first, case);
     let (mut t, _) = crate::from_db(&db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
@@ -3204,7 +3200,7 @@ mod timing {
     impl Cfg {
         fn new() -> Cfg {
             Cfg {
-                tk: knobs("estimate"),
+                tk: knobs("correlate"),
                 wk: WireKnobs::default(),
             }
         }

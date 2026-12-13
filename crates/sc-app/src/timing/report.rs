@@ -9,13 +9,12 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_kernel::Ctx;
-use sc_timing::codes::{CLAMPED_PATHS, INVARIANT, REPORT_DIR, REPORT_PARAM};
-use sc_timing::path::Path;
+use sc_timing::codes::{INVARIANT, REPORT_DIR, REPORT_PARAM};
 use sc_timing::path::{Check, PathClass, PathGroup};
 use sc_timing::report::ReportOpts;
 use sc_timing::report::summary::{Histogram, SummaryView, histogram, summary_text};
 use sc_timing::report::text::path_text;
-use sc_timing::{El, PathFilter, Scenario, Timer};
+use sc_timing::{El, PathFilter, Scenario};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -110,8 +109,7 @@ pub struct Reported {
     /// The number of points made for paths: 0 without `points` or without a path file.
     pub points: u64,
     /// The number of path walks the report made: with neither `paths.txt` nor `paths.json`
-    /// selected, 0, or 2 (the worst path of each check) when estimate mode found a gain above
-    /// the fit range.
+    /// selected, 0.
     pub walks: u64,
     /// The worst setup slack of the design in ps, `null` without a timed endpoint (the metric
     /// `timing.wns.setup`).
@@ -197,69 +195,6 @@ fn cannot_write(name: &str, shown: &str, e: &std::io::Error) -> Diagnostic {
     Diagnostic::new(REPORT_DIR, format!("cannot write {name} in {shown}: {e}"))
 }
 
-/// The walked paths of one check that pass a pin estimate mode computed with a gain above the
-/// fit range (an overloaded stage, `TIM0718`): how many of how many, the worst of them, and whether it is the worst path of the
-/// check.
-#[derive(Default)]
-struct Clamped {
-    walked: usize,
-    count: usize,
-    worst: Option<String>,
-    worst_is_first: bool,
-}
-
-impl Clamped {
-    /// Counts `path`, the next path of the check in slack order.
-    ///
-    /// # Errors
-    /// The error of the load of the pin in scenario `sc`.
-    fn see(&mut self, t: &Timer, sc: Scenario, path: &Path) -> Result<(), Diagnostic> {
-        self.walked += 1;
-        let Some(&v) = path.clamped.first() else {
-            return Ok(());
-        };
-        self.count += 1;
-        if self.worst.is_none() {
-            self.worst_is_first = self.walked == 1;
-            let load = t
-                .driven_load(sc, v)?
-                .map(|l| format!(", load {l} fF"))
-                .unwrap_or_default();
-            self.worst = Some(format!(
-                "endpoint `{}`, slack {:.1} ps, first overloaded stage: pin `{}` (cell {}{load})",
-                path.endpoint_name,
-                path.slack,
-                t.name(v),
-                t.cell_name(v).unwrap_or_else(|| "none".to_owned()),
-            ));
-        }
-        Ok(())
-    }
-
-    /// The warning of the check, if a walked path passes a clamped pin.
-    fn note(&self, check: &str) -> Option<Diagnostic> {
-        let worst = self.worst.as_ref()?;
-        Some(Diagnostic::new(
-            CLAMPED_PATHS,
-            format!(
-                "{} of the {} {check} paths walked pass a stage whose gain lies above the fit \
-                 range, where estimate mode clamps; their slack is not a bound; worst: {worst}",
-                self.count, self.walked
-            ),
-        ))
-    }
-
-    /// The line of the summary when the worst path of the check is one of them.
-    fn summary(&self, check: &str) -> Option<String> {
-        if !self.worst_is_first {
-            return None;
-        }
-        self.worst.as_ref().map(|w| {
-            format!("{check}: {w}; the gain lies above the fit range, the slack is not a bound")
-        })
-    }
-}
-
 /// The files of one report. Only the selected ones exist: nothing is opened, built or kept for
 /// the others.
 ///
@@ -343,11 +278,10 @@ impl Files {
 
     /// The paths of one check, and the number written. Peak memory: one `Path` with its text
     /// and its JSON, whatever `n` is; the walk is serial. The text of a path is made only for
-    /// `paths.txt` and its JSON only for `paths.json`. `clamped` counts the paths through pins
-    /// computed with a clamped estimate query.
+    /// `paths.txt` and its JSON only for `paths.json`.
     #[allow(
         clippy::too_many_arguments,
-        reason = "the timer, the query, the formats and the clamp count of one section"
+        reason = "the timer, the query, the formats of one section"
     )]
     fn section(
         &mut self,
@@ -358,12 +292,10 @@ impl Files {
         opts: ReportOpts,
         key: &str,
         sc: Scenario,
-        clamped: &mut Clamped,
     ) -> Result<usize, Diagnostic> {
         self.json_put(&format!("  \"{key}\": ["))?;
         let mut first = true;
         let count = t.critical_paths_each(sc, n, f, &mut |t, path| {
-            clamped.see(t, sc, &path)?;
             if self.txt.is_some() {
                 if !first {
                     self.txt_put("\n")?;
@@ -503,8 +435,7 @@ impl Command<Ctx> for ReportCmd {
         .with_description(
             "Runs the timer on the committed design and writes the selected files into `out_dir`: `summary.txt`, `paths.txt`, `paths.json` and `endpoint_slacks.tsv`.\n\n\
             `summary.txt` has the endpoint counts, then for setup and hold a table per capture clock with the worst slack (WNS), the total negative slack (TNS, summed in fixed point at 2^-20 ps) and the number of violating endpoints, for all paths and split into `reg_to_reg`, `in_to_reg`, `reg_to_out` and `in_to_out`, and a slack histogram with the bins `slack_bins`. The tag of a path says whether it started at an input port, so every launch clock, launch edge and start kind at an endpoint is a path of its own with its own class and capture clock. An endpoint is counted once in each class row it has a path in, with its worst slack there, and once in the row for all classes with its worst slack. `paths.txt` has the worst `paths` setup paths and hold paths, rounded to `digits` decimals. `fanout`, `cap` and `nets` switch columns and rows. `paths.json` has the same paths with exact values.\n\n\
-            Each file is written only when it is selected, and nothing for an unselected file is built: `summary` selects `summary.txt`, `paths_txt` selects `paths.txt`, `paths_json` selects `paths.json`. With neither path file no path is walked, so no point, name or cell string is made, and `paths` has no effect, except that the worst path of each check is walked when estimate mode found an overloaded stage (below); the path notes `TIM0705` and `TIM0706` are raised only when paths are walked. The text of a path is made only for `paths.txt` and its JSON only for `paths.json`. With `points` false a path has no points: no point, name or cell string is made (`paths.json` has an empty `points` list and `paths.txt` has no pin rows), while the launch, capture, times, slack and the estimated cell views stay. The metrics are recorded whatever is selected.\n\n\
-            In `timing.delay_calc = estimate` a query whose gain lies above the fit range (an overloaded stage) is clamped to the top of the range, so the slack of a path that passes such a pin is not a bound. Each check whose walked paths (the reported ones, or the worst one when no path of the check is walked: no path file, or `paths` 0) pass such a pin gets one `TIM0718` warning with the count, the worst of those paths and its first overloaded stage (pin, cell and load), a path in `paths.txt` lists its overloaded pins, and when the worst path of a check is one of them `summary.txt` says so on a `Clamped worst path` line. Gains below the range, slews clipped to it and the zero-load query of a driving cell (`TIM0303` counts them all) do not count.\n\n\
+            Each file is written only when it is selected, and nothing for an unselected file is built: `summary` selects `summary.txt`, `paths_txt` selects `paths.txt`, `paths_json` selects `paths.json`. With neither path file no path is walked, so no point, name or cell string is made, and `paths` has no effect; the path notes `TIM0705` and `TIM0706` are raised only when paths are walked. The text of a path is made only for `paths.txt` and its JSON only for `paths.json`. With `points` false a path has no points: no point, name or cell string is made (`paths.json` has an empty `points` list and `paths.txt` has no pin rows), while the launch, capture, times, slack and the estimated cell views stay. The metrics are recorded whatever is selected.\n\n\
             `endpoint_slacks` selects `endpoint_slacks.tsv`: `none` writes no file, `setup` the worst setup slack of every endpoint that has one, `setup_hold` also the worst hold slack. It is read from the timed graph without a path walk and does not depend on `paths`. The first line is `endpoint<TAB>setup_slack_ps` (`endpoint<TAB>setup_slack_ps<TAB>hold_slack_ps` for `setup_hold`); each further line is the endpoint pin or port name and the slacks in ps, separated by tabs, in the order of the timer's endpoints (the order of the design, the same in every run). An endpoint with a slack in one check only has an empty field for the other; an endpoint with none has no line. A slack is the shortest decimal text that reads back to the same bits, `-0.0` is written `0`. The setup slack is that of the first setup path of the endpoint. The file is written line by line from the lists the histograms need, so it adds one line of memory.\n\n\
             Endpoints with no slack for a check are not timed for it: no capture clock (`TIM0501`), no launch (`TIM0505`), only the other check (`TIM0503`) or behind a latch whose time borrowing did not settle (`TIM0507`). They are counted in `summary.txt` and raised as notes, and they never enter WNS or TNS. Fewer paths than `paths` is a note (`TIM0706`), and a path whose endpoint has no check of its own for its required time has no capture (`TIM0705`). At most `paths_per_endpoint` paths come from one endpoint; the param replaces the knob `timing.paths_per_endpoint`, which this command does not read.\n\n\
             The metrics are `timing.wns.<check>.<clock>`, `timing.tns.<check>.<clock>` and `timing.violators.<check>.<clock>` for `setup` and `hold` and each capture clock that has a timed endpoint, and `timing.wns.<check>`, `timing.tns.<check>` and `timing.violators.<check>` for the whole design, where every endpoint counts once with its worst slack across the capture clocks. The checks with no capture clock (maximum delays at output ports without an output delay) are the group `timing.wns_unclocked.<check>`, `timing.tns_unclocked.<check>` and `timing.violators_unclocked.<check>`, named `(unclocked)` in `summary.txt`; no clock name gives these metric names. Also `timing.not_timed.<check>` and `timing.slack_hist.<check>.<bin>` (the bins of `slack_bins` from the lowest). A clock name in a metric name has each backslash written as two and each dot as a backslash and a dot, so that the name reads back unambiguously.\n\n\
@@ -514,7 +445,7 @@ The command reads the knobs `timing.*` and `wire.*` and changes no design state.
         .with_examples(const { &[
             Example::script(
                 "Report timing of a small design",
-                r"knob set diag.policy {TIM0303 allow TIM0304 allow}
+                r"knob set diag.policy {TIM0304 allow}
 lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
@@ -536,7 +467,7 @@ timing.report -out_dir out/help/timing \
             ),
         ]})
         .with_see_also(&["timing.paths", "timing.slack", "io.read_sdc"])
-        .with_diagnostics(&["APP1425", "TIM0404", "TIM0501", "TIM0503", "TIM0505", "TIM0507", "TIM0701", "TIM0704", "TIM0705", "TIM0706", "TIM0509", "TIM0510", "TIM0718"])
+        .with_diagnostics(&["APP1425", "TIM0404", "TIM0501", "TIM0503", "TIM0505", "TIM0507", "TIM0701", "TIM0704", "TIM0705", "TIM0706", "TIM0509", "TIM0510"])
         .with_outputs(&["out_dir"])
         .with_plain_strings(&["scenario"])
         .with_phases(&["build", "update"])
@@ -580,7 +511,6 @@ timing.report -out_dir out/help/timing \
         let walk = p.paths_txt || p.paths_json;
         let mut out = Files::create(dir, &p.out_dir, p.paths_txt, p.paths_json)?;
         let (mut setup, mut hold) = (0, 0);
-        let mut clamped = [Clamped::default(), Clamped::default()];
         if walk {
             setup = out.section(
                 &mut t,
@@ -590,7 +520,6 @@ timing.report -out_dir out/help/timing \
                 opts,
                 "setup",
                 setup_sc,
-                &mut clamped[0],
             )?;
             for note in t.path_notes() {
                 ctx.env.emit(note.clone());
@@ -604,38 +533,12 @@ timing.report -out_dir out/help/timing \
                 opts,
                 "hold",
                 hold_sc,
-                &mut clamped[1],
             )?;
             for note in t.path_notes() {
                 ctx.env.emit(note.clone());
             }
             out.finish()?;
         }
-        if t.overloaded_queries(setup_sc)? + t.overloaded_queries(hold_sc)? > 0 {
-            // A check whose paths were not walked (no path file, or `paths` 0): its worst path
-            // is walked for the overload only.
-            for ((el, one), c) in [(El::Late, setup_sc), (El::Early, hold_sc)]
-                .into_iter()
-                .zip(clamped.iter_mut())
-            {
-                if c.walked > 0 {
-                    continue;
-                }
-                for path in t.critical_paths(one, 1, &filter(el))? {
-                    c.see(&t, one, &path)?;
-                }
-            }
-        }
-        for (check, c) in ["setup", "hold"].into_iter().zip(&clamped) {
-            if let Some(d) = c.note(check) {
-                ctx.env.emit(d);
-            }
-        }
-        let clamped_lines: Vec<String> = ["setup", "hold"]
-            .into_iter()
-            .zip(&clamped)
-            .filter_map(|(check, c)| c.summary(check))
-            .collect();
         let rows = t.summary(sc)?;
         let estimated = {
             let snap = ctx.db.snapshot();
@@ -708,7 +611,6 @@ timing.report -out_dir out/help/timing \
             summary_text(
                 &SummaryView {
                     estimated: &estimated,
-                    clamped: &clamped_lines,
                     rows: &rows,
                     clock_names: &names,
                     endpoints,

@@ -6,7 +6,7 @@
 //! Performance", DAC 1998; B. Hu, Y. Watanabe, A. Kondratyev, M. Marek-Sadowska, "Gain-Based
 //! Technology Mapping for Discrete-Size Cell Libraries", DAC 2003). An arc whose gain
 //! `H = C_load / C_in` is at most the target `h` has the delay of its fitted plane at `H`,
-//! without the clamp of estimate mode: `p + g*H` at the input slew. A net that sizing can still
+//! without a clamp: `p + g*H` at the input slew. A net that sizing can still
 //! bring to the target is timed so, unbuffered, at its real gain, also above the target: a net
 //! is an ideal tree only when its load is above `h` times the gain unit `C_max` of the largest
 //! cell of the sizing family of its driver (`ArcRec::family_cap_ff`; the cell's own `C_in`
@@ -21,7 +21,7 @@
 //! load, `fit(h * C_max / C_in)`, and its slew is at least the slew of that driver, so no local
 //! move gains from the step between the two regimes and a path through the net never speeds up
 //! as its load grows. The price is a pessimistic slew for a large tree. An arc without a fit
-//! reads its tables, as in estimate mode, and a fixed-delay library gives its delay. The output
+//! reads its tables, and a fixed-delay library gives its delay. The output
 //! slew is the plane `f + g*H + k*s` at the input slew clipped to the sampled range of the fit.
 //!
 //! A flop arc (clock edge, clear, preset) has the clock pin as its gain unit, which says
@@ -195,7 +195,7 @@ pub fn gain_model(libs: &LibSet, packed: &PackedLib, target: f64, buffer: LibCel
 }
 
 /// The delay calculator of gain mode. It reads [`PackedLib::gain`]; without one it is
-/// estimate mode without the clamp and without trees.
+/// the fit at the actual gain, without a clamp and without trees.
 #[derive(Clone, Copy, Debug)]
 pub struct Gain;
 
@@ -274,8 +274,6 @@ impl Gain {
                 let r = super::finish(ArcOut {
                     delay: tree.max(at_threshold),
                     slew: stage.slew_ps.max(slew_at_threshold),
-                    clamped: false,
-                    gain_clamped: false,
                 });
                 return Some(r);
             }
@@ -291,8 +289,6 @@ impl Gain {
         let r = super::finish(ArcOut {
             delay: fit.delay_ps(h_raw, in_slew),
             slew: slew_ps,
-            clamped: false,
-            gain_clamped: false,
         });
         Some(r)
     }
@@ -349,8 +345,6 @@ fn flop_arc(
             r = ArcOut {
                 delay: tree,
                 slew: stage.slew_ps.max(root.slew).max(at.slew),
-                clamped: false,
-                gain_clamped: false,
             };
         }
     }
@@ -449,12 +443,9 @@ mod tests {
         p.gain = Some(model(4.0));
         let g = calc(DelayMode::Gain);
         let r = g.arc_no_tree(&p, &a, 100.0, 100.0, Rf::Rise).unwrap();
-        assert!(
-            near(r.delay, 180.0) && near(r.slew, 107.0) && !r.clamped,
-            "{r:?}"
-        );
-        // The other modes have no tree to skip: the same as their plain query.
-        let e = calc(DelayMode::Estimate);
+        assert!(near(r.delay, 180.0) && near(r.slew, 107.0), "{r:?}");
+        // The other mode has no tree to skip: the same as its plain query.
+        let e = calc(DelayMode::Correlate);
         let (x, y) = (
             e.arc(&p, &a, 100.0, 100.0, Rf::Rise).unwrap(),
             e.arc_no_tree(&p, &a, 100.0, 100.0, Rf::Rise).unwrap(),
@@ -486,18 +477,15 @@ mod tests {
         let id = set.cell("INV").unwrap();
         let a = p.arcs_of(id)[0].clone();
         let g = calc(DelayMode::Gain);
-        // Without a model: the fit at the actual gain, never clamped. Load 100 fF over 2 fF is
+        // Without a model: the fit at the actual gain, no clamp. Load 100 fF over 2 fF is
         // gain 50: d = 10 + 150 + 20 = 180, slew = 7 + 100 = 107.
         let r = g.arc(&p, &a, 100.0, 100.0, Rf::Rise).unwrap();
-        assert!(
-            near(r.delay, 180.0) && near(r.slew, 107.0) && !r.clamped,
-            "{r:?}"
-        );
+        assert!(near(r.delay, 180.0) && near(r.slew, 107.0), "{r:?}");
         p.gain = Some(model(4.0));
         // (load, delay, slew) by hand at input slew 100 (0.2 * 100 = 20):
         // gain 2: 10 + 6 + 20 = 36, slew 11;
         // gain 4, the target, no tree: 10 + 12 + 20 = 42, slew 15;
-        // gain 0, below the fit range, not clamped: 10 + 0 + 20 = 30, slew 7;
+        // gain 0, below the fit range: 10 + 0 + 20 = 30, slew 7;
         // gain 8: driver at 4 (42) and one stage (30) = 72, slew the larger of the stage (9) and
         // the driver at the target (15);
         // gain 50: 4^3 >= 50, driver and two stages: 42 + 60 = 102, slew 15 the same way.
@@ -510,17 +498,9 @@ mod tests {
         ] {
             for out in Rf::ALL {
                 let r = g.arc(&p, &a, 100.0, load, out).unwrap();
-                assert!(
-                    near(r.delay, d) && near(r.slew, s) && !r.clamped,
-                    "load {load}: {r:?}"
-                );
+                assert!(near(r.delay, d) && near(r.slew, s), "load {load}: {r:?}");
             }
         }
-        // Estimate mode clamps the same query: 10 + 12.75 + 20.
-        let r = calc(DelayMode::Estimate)
-            .arc(&p, &a, 100.0, 100.0, Rf::Rise)
-            .unwrap();
-        assert!(near(r.delay, 42.75) && r.clamped, "{r:?}");
     }
 
     /// A driver whose family has a larger cell: the delay does not fall as the load rises

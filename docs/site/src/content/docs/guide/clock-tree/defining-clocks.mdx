@@ -26,7 +26,7 @@ The net of this clock only feeds the logic of the counter, so the clock is not u
 ```tcl write title="out/cts/placed.tcl"
 knob set diag.policy {
     TIM0110 allow TIM0207 allow TIM0209 allow TIM0210 allow TIM0215 allow
-    TIM0303 allow TIM0304 allow TIM0309 allow TIM0509 allow
+    TIM0304 allow TIM0509 allow
 }
 lib.load -corner tt -sclib out/tt.sclib
 read -sources designs/counter/counter.sv -compilation_unit single
@@ -146,7 +146,7 @@ set_clock_uncertainty 0.1 [get_clocks clk]
 ```tcl write title="out/cts/latency.tcl"
 knob set diag.policy {
     TIM0110 allow TIM0207 allow TIM0209 allow TIM0210 allow TIM0215 allow
-    TIM0303 allow TIM0304 allow TIM0309 allow TIM0509 allow
+    TIM0304 allow TIM0509 allow
 }
 lib.load -corner tt -sclib out/tt.sclib
 read -sources designs/counter/counter.sv -compilation_unit single

@@ -190,7 +190,7 @@ impl Command<Ctx> for DrcCmd {
         .with_examples(const { &[
             Example::script(
                 "Check the design rules of a netlist",
-                r"knob set diag.policy {TIM0303 allow TIM0304 allow TIM0711 allow}
+                r"knob set diag.policy {TIM0304 allow TIM0711 allow}
 lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
@@ -200,7 +200,7 @@ timing.drc -label drc
         ]})
         .with_see_also(&["timing.report", "timing.slack"])
         .with_diagnostics(&[
-            "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0719", "TIM0720", "TIM0303", "TIM0405", "TIM0406", "TIM0407", "TIM0409", "TIM0410", "TIM0419", "TIM0404", "APP1425", "APP1426",
+            "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0719", "TIM0720", "TIM0405", "TIM0406", "TIM0407", "TIM0409", "TIM0410", "TIM0419", "TIM0404", "APP1425", "APP1426",
         ])
         .with_plain_strings(&["scenario"])
         .with_phases(&["build", "update"])

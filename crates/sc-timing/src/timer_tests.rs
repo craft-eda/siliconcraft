@@ -1702,12 +1702,12 @@ fn bookshelf_snapshot() -> Snapshot {
     db.snapshot()
 }
 
-/// A chain through the synthetic Bookshelf library: unit delay, slew 0, estimate mode.
+/// A chain through the synthetic Bookshelf library: unit delay, slew 0.
 #[test]
-fn estimate_mode_runs_on_synthetic_bookshelf_library() {
+fn correlate_mode_runs_on_synthetic_bookshelf_library() {
     let snap = bookshelf_snapshot();
     let k = TimingKnobs {
-        delay_calc: "estimate".to_owned(),
+        delay_calc: "correlate".to_owned(),
         ..TimingKnobs::default()
     };
     let sdc = "set_units -time ps -capacitance fF\n\
@@ -1729,15 +1729,6 @@ fn estimate_mode_runs_on_synthetic_bookshelf_library() {
     // The slew of a unit-delay library is 0 behind the first gate.
     let y1 = at(&mut tm, "g1/Y");
     assert_eq!(tm.slew(y1, SC).unwrap(), [[0.0; 2]; 2]);
-    // The fit of a synthetic library has no sampled range, so nothing is clamped.
-    assert!(
-        tm.notes()
-            .unwrap()
-            .iter()
-            .all(|d| d.code().as_str() != "TIM0303"),
-        "{:?}",
-        tm.notes().unwrap()
-    );
     assert!(
         diags.iter().all(|d| d.severity() != Severity::Error),
         "{diags:?}"

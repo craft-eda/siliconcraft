@@ -2006,7 +2006,6 @@ mod tests {
         );
         let g = f.rise_slew.as_ref().unwrap();
         assert!(g.g_ps > 0.0);
-        assert!(f.rise.as_ref().unwrap().in_range(1.0, 1e6));
     }
 
     #[test]

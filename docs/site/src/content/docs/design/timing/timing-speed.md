@@ -171,7 +171,6 @@ The value arrays are `f64`. Storing them as `f32` was measured by rounding every
 |---|---|---:|---:|---:|---:|---|---|
 | ibex.minimal | `correlate`, period 10 000 ns | 6.71 | 0.51 / 3.59 | 0.0007 | 333 | same | 4.895 / 4.969 |
 | cva6 | `correlate`, period 10 000 ns | 10.51 | 0.60 / 7.11 | 0.0052 | 12 | same | 205.546 / 205.579 |
-| pulp_c910 | `estimate`, period 1 000 000 ns | 935.9 | 27.3 / 179.3 | 0.0025 | 83 | same | not run |
 
 The setup error follows the size of the required times: these constraints use clock periods of 10^7 to 10^9 ps, where one unit in the last place of an `f32` is 1 to 64 ps. Hold slacks, which compare arrivals of a few ns, differ by less than 0.006 ps.
 

@@ -127,22 +127,12 @@ pub fn table_arc(
     out: Rf,
 ) -> Option<ArcOut> {
     if let Some(delay) = a.unit_ps {
-        return Some(ArcOut {
-            delay,
-            slew: 0.0,
-            clamped: false,
-            gain_clamped: false,
-        });
+        return Some(ArcOut { delay, slew: 0.0 });
     }
     let args = delay_args(in_slew, load_ff);
     let delay = lookup_vars(a.delay[out.idx()].as_ref()?, &lib.data, &args);
     let slew = lookup_vars(a.slew[out.idx()].as_ref()?, &lib.data, &args);
-    let r = super::finish(ArcOut {
-        delay,
-        slew,
-        clamped: false,
-        gain_clamped: false,
-    });
+    let r = super::finish(ArcOut { delay, slew });
     Some(r)
 }
 

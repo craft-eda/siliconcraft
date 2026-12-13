@@ -1563,9 +1563,7 @@ mod standard {
             "out_dir": p("timing"), "paths": 2, "digits": 3, "fanout": true, "cap": true,
             "nets": false, "summary": true, "paths_txt": true, "paths_json": true, "points": true, "paths_per_endpoint": 1, "endpoint_slacks": "none", "slack_bins": [0.0, 1000.0],
         });
-        let allow = format!(
-            "[knobs]\n{knobs}\n[knobs.diag.policy]\nTIM0303 = \"allow\"\nTIM0304 = \"allow\"\n\n"
-        );
+        let allow = format!("[knobs]\n{knobs}\n[knobs.diag.policy]\nTIM0304 = \"allow\"\n\n");
         [
             allow,
             step("build", "lib.build", &lib_params(&sclib)),

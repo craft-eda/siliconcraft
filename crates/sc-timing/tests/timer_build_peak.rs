@@ -72,7 +72,7 @@ fn the_build_of_a_timer_holds_no_input_beyond_the_build() {
     let n = 20_000;
     let db = chain(n);
     let knobs = TimingKnobs {
-        delay_calc: "estimate".to_owned(),
+        delay_calc: "correlate".to_owned(),
         wire: "none".to_owned(),
         ..TimingKnobs::default()
     };

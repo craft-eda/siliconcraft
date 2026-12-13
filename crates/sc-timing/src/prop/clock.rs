@@ -154,14 +154,10 @@ impl ClockModes {
     }
 }
 
-/// What the pre-pass found at one member: the estimate queries outside the fit range, those
-/// above it, and the fallbacks of the wire model, as the data pass counts them at a vertex.
+/// What the pre-pass found at one member: the fallbacks of the wire model, as the data pass
+/// counts them at a vertex.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Found {
-    /// Estimate queries outside the fit range (`TIM0303`).
-    pub clamped: u32,
-    /// Estimate queries above the gain range (`TIM0718`).
-    pub overload: u32,
     /// The fallbacks of the wire model: kind, net and residual.
     pub fallbacks: VFallbacks,
 }
@@ -209,8 +205,6 @@ impl ClockTimes {
     fn count_by_data(&mut self, v: u32, f: Found) {
         if f != Found::default() {
             let e = self.counted_by_data.entry(v).or_default();
-            e.clamped += f.clamped;
-            e.overload += f.overload;
             e.fallbacks.extend(f.fallbacks);
         }
     }
@@ -547,7 +541,7 @@ impl Pass<'_> {
             let mut s = NAN_ARR;
             for el in El::ALL {
                 for rf in Rf::ALL {
-                    if let Some((_, slew, _, _)) = port_start(env, v as usize, el, rf) {
+                    if let Some((_, slew)) = port_start(env, v as usize, el, rf) {
                         s[el.idx()][rf.idx()] = slew;
                     }
                 }
@@ -641,8 +635,6 @@ impl Pass<'_> {
                                 else {
                                     continue;
                                 };
-                                out.found.clamped += u32::from(r.clamped);
-                                out.found.overload += u32::from(r.gain_clamped);
                                 ad[el.idx()][in_rf.idx()][out_rf.idx()] = r.delay;
                                 merge_into(el, &mut slew[el.idx()][out_rf.idx()], r.slew);
                             }
@@ -817,8 +809,6 @@ fn seed_generated(
                             else {
                                 continue;
                             };
-                            arcs.clamped += u32::from(r.clamped);
-                            arcs.overload += u32::from(r.gain_clamped);
                             merge_into(el, &mut ins[el.idx()][out_rf.idx()], at + r.delay);
                             merge_into(el, &mut slew[el.idx()][out_rf.idx()], r.slew);
                         }
@@ -934,8 +924,6 @@ pub fn pre_pass(
             }
             if o.found != Found::default() {
                 let f = ct.found.entry(verts[k]).or_default();
-                f.clamped += o.found.clamped;
-                f.overload += o.found.overload;
                 f.fallbacks.extend(o.found.fallbacks);
             }
         }

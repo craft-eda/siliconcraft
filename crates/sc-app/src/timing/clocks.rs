@@ -296,7 +296,7 @@ impl Command<Ctx> for LatencyCmd {
             Example::script(
                 "Get the latency of the clock at one register",
                 r"knob set timing.clocks propagated
-knob set diag.policy {TIM0303 allow TIM0304 allow}
+knob set diag.policy {TIM0304 allow}
 lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-app/help/data/clock_tree.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/clock_tree.sdc -label constraints
@@ -530,7 +530,7 @@ impl Command<Ctx> for SkewCmd {
             Example::script(
                 "Get the skew of the clock",
                 r"knob set timing.clocks propagated
-knob set diag.policy {TIM0303 allow TIM0304 allow}
+knob set diag.policy {TIM0304 allow}
 lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-app/help/data/clock_tree.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/clock_tree.sdc -label constraints

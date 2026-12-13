@@ -47,7 +47,7 @@ Output is identical at any thread count. The memory bound: scenarios run inside 
 
 ## Evidence
 
-Inputs: the timer alone, estimate delay mode, no wire; the corners are sky130 `sky130_fd_sc_hd` libraries.
+Inputs: the timer alone, no wire; the corners are sky130 `sky130_fd_sc_hd` libraries.
 
 **Memory** (inverter chain of 5000 cells, all scenarios read, live bytes of a counting allocator; the second corner is the same library under another name):
 
