@@ -13,7 +13,7 @@
 //! 1. The clips are the squares of `size` `GCell`s of a grid that starts `offset` `GCell`s from
 //!    the die edge (`strategy::clips`). A clip runs when a violation lies within the distance
 //!    `strategy::DRC_SAFE_DIST` of it; in row 0 every clip runs. The violations that
-//!    meet a clip are its markers.
+//!    meet a clip are its markers (`clip_violations`: the box meets the area of the clip).
 //! 2. The clips are coloured by the parity of their column and of their row (the batches of the
 //!    reference: two clips of one colour have a clip between them). Per colour: the plans in parallel (what each ripped net
 //!    loses inside the clip and where its kept metal meets what it loses), one edit of the shapes
@@ -1987,6 +1987,34 @@ fn check_in(e: &Engine, parts: &[Part]) -> Vec<Violation> {
     out
 }
 
+/// The violations of a local engine that count for a clip: those whose box meets `area`, as the
+/// reference takes the markers whose box meets the box of the worker (`queryMarker`). A violation
+/// is owned by one point, which lies out of `area` when a wire along its edge shorts a shape: the
+/// engine is checked over everything it holds, so the owning point of a violation that meets the
+/// area is in.
+fn clip_violations(local: &Engine, area: Rect) -> Vec<Violation> {
+    let hull = local
+        .shapes
+        .iter()
+        .zip(&local.shape_alive)
+        .filter(|(_, alive)| **alive)
+        .fold(area, |h, (s, _)| Rect {
+            lo: Point {
+                x: h.lo.x.min(s.rect.lo.x),
+                y: h.lo.y.min(s.rect.lo.y),
+            },
+            hi: Point {
+                x: h.hi.x.max(s.rect.hi.x),
+                y: h.hi.y.max(s.rect.hi.y),
+            },
+        });
+    local
+        .check_local(grown(hull, 1))
+        .into_iter()
+        .filter(|v| touches(area, v.rect))
+        .collect()
+}
+
 /// The layer and box of the polygon of each live shape of `ids`.
 fn polys_of(e: &Engine, ids: &[u32]) -> Vec<(u16, Rect)> {
     ids.iter()
@@ -2906,7 +2934,7 @@ pub(super) fn run_queue(
         return (none, 0, false, 0, 0, ClipStat::default());
     };
     let t0 = lap();
-    let before = local.check_local(area);
+    let before = clip_violations(&local, area);
     search.ctr.check_ns += ns_since(t0);
     // A marker is in the queue of the clip when its rectangle meets the route box, or a shape of
     // one of its owners that meets the marker does (`route_queue_update_from_marker` of the
@@ -3005,7 +3033,7 @@ pub(super) fn run_queue(
             return (none, 0, false, 0, 0, ClipStat::default());
         }
         let t0 = lap();
-        viol = local.check_local(area);
+        viol = clip_violations(&local, area);
         search.ctr.check_ns += ns_since(t0);
     }
     let mut tries = vec![0u32; members.len()];
@@ -3195,7 +3223,7 @@ pub(super) fn run_queue(
                         );
                     }
                     let t0 = lap();
-                    viol = local.check_local(area);
+                    viol = clip_violations(&local, area);
                     search.ctr.check_ns += ns_since(t0);
                     let marks: Vec<Violation> = viol
                         .iter()
@@ -3398,7 +3426,7 @@ pub(super) fn run_queue(
         }
     }
     let t0 = lap();
-    let after = local.check_local(area).len();
+    let after = clip_violations(&local, area).len();
     search.ctr.check_ns += ns_since(t0);
     for &t in tries.iter().filter(|&&t| t > 0) {
         search.ctr.tries.add(u64::from(t));
@@ -7939,6 +7967,38 @@ mod queue_tests {
         clip_priced(&[a], &[z], &row_of(RipUp::All), &[true], (0, 1))
     }
 
+    #[test]
+    fn a_marker_that_straddles_the_edge_of_the_clip_area_starts_the_clip_and_its_net_is_ripped() {
+        // The wire of `A` runs across a blockage at x 1050 to 1150. The area of the clip starts at
+        // x 1100: the short lies half in it and its first corner (1050, 500) outside.
+        let a = Spec {
+            net: 1,
+            terms: vec![t(1100, 100, 0), t(1100, 1100, 0)],
+            wires: vec![v(0, 1100, 100, 1100)],
+            vias: Vec::new(),
+            blind: false,
+        };
+        let wall = Shape {
+            layer: 0,
+            owner: Owner::Blockage(0),
+            rect: rect(0, 500, 4000, 700),
+            class: Class::Fixed,
+        };
+        let c = clip_in(
+            &[a],
+            &[wall],
+            &row_of(RipUp::Drc),
+            rect(1100, 0, 4000, 1200),
+            rect(0, 0, 4000, 1200),
+            &[false],
+            (1024, 1),
+        );
+        assert_eq!(c.before, 1, "the short is there to start with");
+        assert!(c.out.0[0].is_some(), "the net was ripped and routed again");
+        assert!(!crosses_block(&c), "{:?}", c.after[0]);
+        assert_eq!(c.now, 0);
+    }
+
     fn crosses_block(c: &Clip) -> bool {
         c.after[0]
             .0
@@ -8485,8 +8545,7 @@ mod queue_tests {
     #[test]
     fn a_violation_left_of_the_clip_is_the_clips_when_it_counts_over_its_area() {
         // A stub of the net reaches left over the clip's edge and shorts a fixed shape there: the
-        // short starts left of the clip. Counted over the grown area the clip clears it; counted
-        // over the clip alone there is nothing to do.
+        // short starts left of the clip and meets its area.
         let a = Spec {
             net: 1,
             terms: vec![t(500, 500, 0), t(3500, 500, 0)],
@@ -8513,7 +8572,20 @@ mod queue_tests {
             vias: Vec::new(),
             blind: false,
         };
+        // The short meets the area of the clip at its edge, so it is the clip's whatever its
+        // owning point.
         let c = clip_in(&[a], &[z], &phase, win, win, &[], (1024, 1));
+        assert!(c.out.1 > 0, "a violation that meets the area is the clip's");
+        let a = Spec {
+            net: 1,
+            terms: vec![t(500, 500, 0), t(3500, 500, 0)],
+            wires: vec![h(0, 100, 3500, 500)],
+            vias: Vec::new(),
+            blind: false,
+        };
+        // A clip that starts right of the short has none of its own.
+        let right = rect(200, 0, 4000, 1200);
+        let c = clip_in(&[a], &[z], &phase, right, right, &[], (1024, 1));
         assert_eq!(c.out.1, 0, "a clip with no violation of its own searched");
     }
 }
