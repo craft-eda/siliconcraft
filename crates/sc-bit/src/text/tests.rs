@@ -1085,7 +1085,9 @@ fn a_boundary_pin_cell_is_in_the_text_and_reads_back() {
     );
     // The direction is `in` or `out`.
     let bad = text.replace("pin \"a\" 0 in", "pin \"a\" 0 up");
-    let e = read(&bad).err().expect("a direction that is neither");
+    let Err(e) = read(&bad) else {
+        panic!("a direction that is neither `in` nor `out` was read")
+    };
     assert!(
         e.iter()
             .any(|d| d.message.contains("expected `in` or `out`")),

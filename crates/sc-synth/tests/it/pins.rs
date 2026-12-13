@@ -58,9 +58,7 @@ fn matching_over_the_budget_is_syn1019_and_within_it_is_not() {
     let (ir, top) = design();
     let plan = plan_flat(&ir, top, &[], &[], None).unwrap();
     let pats = patterns(&["u/*", "w/*"]);
-    let e = find_pins(&plan, &pats, 1)
-        .err()
-        .expect("one step is too few");
+    let e = find_pins(&plan, &pats, 1).expect_err("one step is too few");
     assert_eq!(e.code().as_str(), "SYN1019");
     assert_eq!(
         e.message,
