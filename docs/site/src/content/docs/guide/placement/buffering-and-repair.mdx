@@ -75,28 +75,30 @@ note[TIM0715]: 28 sink terminals of checked drivers have no `fanout_load` (an ou
 note[TIM0714]: 2 nets of the ideal clock network are not checked for design rules; `nets = clock` checks them
 note[APP1316]: before: 54 slew and 30 fanout violations
 ✓ design_rules
+note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__a2111o_1: A1 -> X rise, sky130_fd_sc_hd__a2111o_1: A1 -> X fall, sky130_fd_sc_hd__a2111o_1: A2 -> X rise)
+note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
+note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[PLC0605]: 1 changed cells needed a window of twice the width
 note[PLC0605]: 2 changed cells needed a window of twice the width
 note[PLC0608]: 2 changed cells were still over the limit or without room on the grown window and went to the nearest free site
 note[PLC0605]: 1 changed cells needed a window of twice the width
 note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
 note[PLC0608]: 3 changed cells were still over the limit or without room on the grown window and went to the nearest free site
-note[OPT0056]: window result not legal, placed with only the changed cells: PLC0601: cell `g284` of width 1840 fits in no row segment of its window: the cells that are not named must be legal
 note[OPT0056]: window result not legal, placed with only the changed cells: PLC0601: cell `g243` of width 7360 fits in no row segment of its window: the cells that are not named must be legal
-note[OPT0044]: 86 of 112 cells the repair inserted or resized moved to the nearest free sites: median 6.0 um, largest 26.4 um (`g508`)
-note[OPT0130]: repaired 63 nets over 10 levels: 78 buffers, 34 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 442 -> 4, capacitance 0 -> 0, fanout 30 -> 1
+note[OPT0044]: 84 of 110 cells the repair inserted or resized moved to the nearest free sites: median 5.9 um, largest 26.4 um (`g508`)
+note[OPT0130]: repaired 62 nets over 10 levels: 76 buffers, 34 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 442 -> 4, capacitance 0 -> 0, fanout 30 -> 1
 note: 7 more PLC0605 in the run record
 note: 3 more PLC0608 in the run record
 ✓ drc.after
 warning[TIM0710]: 1 nets above their fanout limit; worst: `q_reg[24]/Q` value 7, limit 6 (sdc_design)
 note[APP1316]: after: 0 slew and 1 fanout violations
-✓ legal  place.hpwl.dbu 16 529 722.50  place.violations.truncated 0
-note[PLC0113]: HPWL 0.016530 m, 1.3995 m/mm2 of core, mean net 20.28 um, utilisation with taps 0.5846
+✓ legal  place.hpwl.dbu 16 482 582.50  place.violations.truncated 0
+note[PLC0113]: HPWL 0.016483 m, 1.3955 m/mm2 of core, mean net 20.27 um, utilisation with taps 0.5832
 note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
 16 repeated diagnostics not shown; all are in the run record
 ```
 
-Before the repair the unit has 54 slew and 30 fanout violations. The repair works on 63 nets over 10 levels, puts in 78 buffers and resizes 34 cells, and the check after it finds no slew violation and one fanout violation. The wire grows: the legal result has an HPWL of 16.5 mm against 11.5 mm before, because the limits asked for here are tight and every buffer tree adds wire.
+Before the repair the unit has 54 slew and 30 fanout violations. The repair works on 62 nets over 10 levels, puts in 76 buffers and resizes 34 cells, and the check after it finds no slew violation and one fanout violation. The wire grows: the legal result has an HPWL of 16.5 mm against 11.5 mm before, because the limits asked for here are tight and every buffer tree adds wire.
 
 The note `OPT0130` of the repair says what it did and what is left. The cells that the repair adds are not on a site; `-legalize_changed true` moves them to the nearest free sites, and the notes `OPT0044` and `PLC0605` say how far. `optimize -phases design_rules` also takes the limits of the library into account when it runs without such a file.
 
@@ -149,9 +151,15 @@ note[SYN1604]: pass insert_ties was not compared with its input
 note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
 note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
 note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
+note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__a2111o_1: A1 -> X rise, sky130_fd_sc_hd__a2111o_1: A1 -> X fall, sky130_fd_sc_hd__a2111o_1: A2 -> X rise)
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
+note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
+note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
+note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__a2111o_1: A1 -> X rise, sky130_fd_sc_hd__a2111o_1: A1 -> X fall, sky130_fd_sc_hd__a2111o_1: A2 -> X rise)
+note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
+note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[OPT0130]: repaired 2 nets over 1 levels: 1 buffers, 1 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 0 -> 0, fanout 1 -> 0
 note: 20 more SYN0005 in the run record
 note: 9 more TIM0304 in the run record
@@ -200,13 +208,16 @@ note[TIM0303]: 890 delay queries lay outside the fit range of their arc: the gai
 note[TIM0309]: 96 clock-to-output delay queries read the slew 0 of an ideal clock pin, below the fit range of their arc: the slew was clipped to the range
 note[APP1316]: before: WNS -102 ps, TNS -440 ps
 ✓ rebuffer
+note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__a2111o_1: A1 -> X rise, sky130_fd_sc_hd__a2111o_1: A1 -> X fall, sky130_fd_sc_hd__a2111o_1: A2 -> X rise)
+note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
+note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[OPT0010]: 2 nets driven from the clock network are not rebuffered
 note[OPT0098]: 26 input ports have no driving cell, such as `rst_n`; their nets are not rebuffered
 note[OPT0099]: 28 nets drive an output port, such as `q`; they are not rebuffered
-note[OPT0097]: 36 roots rebuffered, 641 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 56 nets left out for other reasons; 0 buffers out, 45 in; largest gains in the slack frame: `n287` 189.4 ps, `qn6` 110.4 ps, `qn9` 107.0 ps, `qn10` 92.9 ps, `qn15` 78.9 ps, `qn14` 78.4 ps, `qn18` 74.0 ps, `qn17` 73.8 ps, `n314` 60.0 ps, `qn20` 58.9 ps
-✓ legalize  place.lg.disp.max 15 047.71  place.hpwl.dbu 12 613 407.50
+note[OPT0097]: 36 roots rebuffered, 641 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 56 nets left out for other reasons; 0 buffers out, 44 in; largest gains in the slack frame: `n287` 189.6 ps, `qn6` 111.2 ps, `qn9` 106.8 ps, `qn10` 93.1 ps, `qn14` 79.1 ps, `qn15` 78.6 ps, `qn18` 74.4 ps, `qn17` 73.5 ps, `n314` 60.2 ps, `qn20` 58.6 ps
+✓ legalize  place.lg.disp.max 15 047.71  place.hpwl.dbu 12 611 067.50
 ✓ wns.after
-note[APP1316]: after: WNS -173 ps, TNS -1515 ps
+note[APP1316]: after: WNS -173 ps, TNS -1499 ps
 20 repeated diagnostics not shown; all are in the run record
 ```
 
@@ -532,9 +543,12 @@ note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does no
 note[OPT0081]: the worst setup slack under the step model is 1087.762 ps: nothing is remapped
 note[SYN1604]: pass insert_ties was not compared with its input
 note[OPT0015]: `logical_trees`: every sink is taken at its driver and loads are the sum of the pin capacitances
+note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__a2111o_1: A1 -> X rise, sky130_fd_sc_hd__a2111o_1: A1 -> X fall, sky130_fd_sc_hd__a2111o_1: A2 -> X rise)
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
+note[TIM0436]: 20 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[3], ra[4]
+note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[OPT0088]: 1 nets need more than one stage of `sky130_fd_sc_hd__buf_16`; the 1 of the largest load: `rst_n`: 52 sinks, 188.552 fF, the pin load 188.55200000000005 fF is above the limit 57.232 fF
 note[OPT0005]: net `rst_n`: 4 buffers in 1 levels, 8.764 fF left on the driver
 note: 20 more SYN0005 in the run record
@@ -680,9 +694,12 @@ note[SYN0465]: no measured timer error for the model `m1`: the epsilon of `map.c
 note[OPT0080]: round 1 of the remap was undone: worst slack -579.135 -> -627.288 ps
 note[SYN1604]: pass insert_ties was not compared with its input
 note[OPT0015]: `logical_trees`: every sink is taken at its driver and loads are the sum of the pin capacitances
+note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__a2111o_1: A1 -> X rise, sky130_fd_sc_hd__a2111o_1: A1 -> X fall, sky130_fd_sc_hd__a2111o_1: A2 -> X rise)
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
+note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
+note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[OPT0088]: 1 nets need more than one stage of `sky130_fd_sc_hd__buf_16`; the 1 of the largest load: `rst_n`: 52 sinks, 188.552 fF, the pin load 188.55200000000005 fF is above the limit 57.232 fF
 note[OPT0005]: net `rst_n`: 4 buffers in 1 levels, 8.764 fF left on the driver
 note: 20 more SYN0005 in the run record
