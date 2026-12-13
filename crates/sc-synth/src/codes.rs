@@ -1521,12 +1521,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1018,
         summary: "a constraint names a pin of a hierarchy and `hier.mode` is `shared`",
-        explanation: "A hierarchy pin that a constraint names keeps its port bit as a buffer only in the flat copy (`hier.mode = flat`). The shared copy keeps no pin, so the constraint would find no object where it names the pin. A pin pattern of the stored constraints matched a port bit of a scope. The message names the first pin and the number of pins. Use `hier.mode = flat`, or remove the constraint on the pin. The design is as it was. Severity: error.",
+        explanation: "A hierarchy pin that a constraint names keeps its port bit as a buffer only in the flat copy (`hier.mode = flat`). The shared copy keeps no pin, so the constraint would find no object where it names the pin. A pin pattern of the stored constraints matched a port bit of a scope that the shared copy dissolves. The message names the first pin and the number of pins. Use `hier.mode = flat`, or remove the constraint on the pin. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1019,
         summary: "matching the pin patterns of the constraints ran over its budget",
-        explanation: "The patterns of the pin queries of the stored constraints are matched against the flat text of the port bits of the scopes (`path/port`). Each step of a match takes one step from a budget of 2^30 steps, the budget of one lookup of the timer. The matching spent more than that, so a pattern may have found fewer pins than it names, and the copy stops instead of keeping a part of them. Narrow the patterns of the pin queries, for example with the name of the scope first. The message names the number of steps. The design is as it was. Severity: error.",
+        explanation: "The patterns of the pin queries of the stored constraints are matched against the flat text of the port bits of the scopes (`path/port`). Each step of a match takes one step from one budget, the budget of a lookup of the timer (2^30 steps and 2048 more for each node of the Bit IR). A pattern of the form `*/name` with no other wildcard takes no step. The matching spent more than the budget, so a pattern may have found fewer pins than it names, and the copy stops instead of keeping a part of them. Narrow the patterns of the pin queries, for example with the name of the scope first. The message names the number of steps. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1101,

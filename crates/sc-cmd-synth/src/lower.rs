@@ -765,8 +765,8 @@ impl Command<Ctx> for LowerCmd {
             ("regions", f64::from(out.inline.regions)),
             ("nodes_before", f64::from(out.inline.nodes_before)),
             ("nodes_after", f64::from(out.inline.nodes_after)),
-            ("pins_kept", f64::from(out.inline.held_pins)),
-            ("pins_area_um2", out.inline.held_pin_area_um2),
+            ("pins_kept", f64::from(out.inline.pins_kept)),
+            ("pins_area_um2", out.inline.pins_area_um2),
         ] {
             ctx.env
                 .events

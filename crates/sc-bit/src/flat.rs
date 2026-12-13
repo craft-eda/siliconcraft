@@ -2612,6 +2612,7 @@ impl Walk<'_, '_> {
                 | NodeKind::Latch
                 | NodeKind::ClockGate => {
                     if !self.bypass
+                        && !p.pins.inner.is_empty()
                         && let Some(&(j, driver_compl)) = p.pins.inner.get(&(o, n.raw()))
                     {
                         // The test fault of the wrong side: a reader inside the scope reads

@@ -261,9 +261,10 @@ pub fn arc_notes(ir: &BitIr, top: BModuleId, libs: Option<&LibSet>) -> Vec<Diagn
 // find the matched port bits of a plan, pick the buffer, say which port bits take no fact and
 // put the buffers into the plan. A pass calls them in this order.
 
-/// The steps that the matching of the pin patterns may spend in all: the glob steps that one
-/// lookup of the timer may spend (`2^30`). Over it the matching fails with `SYN1019`; it is a
-/// limit on hostile patterns, not a default of the model.
+/// The steps that the matching of the pin patterns may spend in all, for a caller that has no
+/// design to size it by: the glob steps that one lookup of the timer may spend before it adds the
+/// allowance per vertex (`sc_timing::cons::LOOKUP_STEPS`, `2^30`). Over the budget the matching
+/// fails with `SYN1019`; it is a limit on hostile patterns, not a default of the model.
 pub const PIN_MATCH_STEPS: u64 = 1 << 30;
 
 /// The patterns of the pin queries as one index: the patterns by their literal prefix.
@@ -273,6 +274,9 @@ struct PinIndex {
     by_lit: std::collections::BTreeMap<String, Vec<usize>>,
     /// The distinct lengths (in bytes) of those prefixes.
     lens: BTreeSet<usize>,
+    /// The last levels `name` of the patterns `*/name` with no other wildcard: a pin matches
+    /// when its text ends with `/name`, which is one lookup in the sorted set, no glob step.
+    last_levels: BTreeSet<String>,
     /// The glob steps spent so far, over all threads. The sum of the steps of every match does
     /// not depend on the order of the matches, so whether it passes `budget` does not either.
     spent: std::sync::atomic::AtomicU64,
@@ -285,10 +289,19 @@ impl PinIndex {
             pats: Vec::with_capacity(patterns.len()),
             by_lit: std::collections::BTreeMap::new(),
             lens: BTreeSet::new(),
+            last_levels: BTreeSet::new(),
             spent: std::sync::atomic::AtomicU64::new(0),
             budget,
         };
         for (i, t) in patterns.iter().enumerate() {
+            if let Some(last) = t.strip_prefix("*/")
+                && !last.is_empty()
+                && !last.contains(['*', '?', '\\', '/'])
+            {
+                ix.last_levels.insert(last.to_owned());
+                ix.pats.push(sc_text::glob::Pattern::parse(t));
+                continue;
+            }
             let p = sc_text::glob::Pattern::parse(t);
             let lit = p.literal_prefix();
             ix.lens.insert(lit.len());
@@ -324,7 +337,9 @@ impl PinIndex {
         if self.over() {
             return false;
         }
-        let mut found = false;
+        let mut found = pin
+            .rsplit_once('/')
+            .is_some_and(|(_, last)| self.last_levels.contains(last));
         for &l in &self.lens {
             if l > pin.len() || !pin.is_char_boundary(l) {
                 continue;

@@ -147,7 +147,8 @@ pub struct PinPatterns {
 
 /// The pin patterns of the commands of `cons`: every pin query (`get_pins`) and every bare name
 /// that has a `/`, in any command. A pattern of a `-hierarchical` query without a `/` is matched
-/// against the last level of a name, so it also gives `*/pattern`. The list is what a lookup of
+/// against the last level of a name, so it also gives `*/pattern` (the lookup of hierarchy pins
+/// matches the plain text only, so this is a wider list than it finds). The list is what a lookup of
 /// a hierarchy pin ([`crate::source::ObjectIndex::hier_pins`]) can find, taken from the text of
 /// the commands before any netlist exists.
 #[must_use]
@@ -176,7 +177,15 @@ pub fn pin_patterns(cons: &sc_db::constraints::Constraints) -> PinPatterns {
         });
         c.cmd.for_each_name(&mut |n| {
             if sc_core::hier_name::has_sep(n) {
-                add(&escape(n), false);
+                // A name with `*` or `?` is a pattern, as `Cx::bare` reads it.
+                add(
+                    &if n.contains(['*', '?']) {
+                        n.to_owned()
+                    } else {
+                        escape(n)
+                    },
+                    false,
+                );
             }
         });
     }

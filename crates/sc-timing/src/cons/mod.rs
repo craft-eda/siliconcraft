@@ -65,12 +65,12 @@ pub use touch::{Touch, TouchRec};
 /// Glob steps one resolution may spend in all, besides the allowance per vertex. A step is a few
 /// nanoseconds, so this bounds a resolution to a few seconds; it is a limit on hostile
 /// patterns, not a default of the model.
-const LOOKUP_STEPS: u64 = 1 << 30;
+pub const LOOKUP_STEPS: u64 = 1 << 30;
 
 /// The glob steps a resolution may spend more for each vertex of the graph: a pattern that
 /// starts with a wildcard is matched against every name of the design, so what a pattern costs
 /// grows with the design. About 40 such patterns per walk over the design, which has 3 walks.
-const LOOKUP_STEPS_PER_VERTEX: u64 = 2048;
+pub const LOOKUP_STEPS_PER_VERTEX: u64 = 2048;
 
 /// How a generated clock derives from its master (BC09 section 7.3, pp. 190 to 200).
 ///

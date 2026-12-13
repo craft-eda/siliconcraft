@@ -1004,9 +1004,9 @@ fn a_pin_that_a_constraint_names_stays_a_kept_buffer() {
     .unwrap();
     call(&reg, &mut c, "io.read_sdc", json!({"files": [file]})).unwrap();
     let out = lower(&reg, &mut c).unwrap();
-    assert_eq!(out["inline"]["held_pins"], 1, "{out}");
+    assert_eq!(out["inline"]["pins_kept"], 1, "{out}");
     assert!(
-        out["inline"]["held_pin_area_um2"].as_f64().unwrap() > 0.0,
+        out["inline"]["pins_area_um2"].as_f64().unwrap() > 0.0,
         "{out}"
     );
     // The record holds the kept bit: the output bit 0 of the module of `u0`.
@@ -2102,7 +2102,7 @@ fn pin_queries_that_cannot_be_bounded_are_counted_in_a_note() {
          set_false_path -through [get_pins -hierarchical -filter {name == y}]\n",
     );
     let out = lower(&reg, &mut c).unwrap();
-    assert_eq!(out["inline"]["held_pins"], 0, "{out}");
+    assert_eq!(out["inline"]["pins_kept"], 0, "{out}");
     assert_eq!(
         notes(&mut c, "SYN1017"),
         [
@@ -2116,14 +2116,19 @@ fn pin_queries_that_cannot_be_bounded_are_counted_in_a_note() {
 #[test]
 fn a_named_pin_with_the_shared_mode_is_an_error() {
     let reg = registry();
-    let mut c = ctx_of(&reg, &shared(0), reg_design());
+    // Nothing is shared at this threshold, so the scope of `u0` is dissolved.
+    let mut c = ctx_of(&reg, &shared(1_000_000), reg_design());
     read_sdc(&reg, &mut c, KEPT_PIN_SDC);
     let e = lower(&reg, &mut c).unwrap_err();
     assert_eq!(e.code().as_str(), "SYN1018", "{}", e.message);
     assert_eq!(
         e.message,
-        "hier.mode = shared keeps no hierarchy pin, and the constraints name 1 pins, the first is u0/y"
+        "hier.mode = shared keeps no hierarchy pin, and the constraints name 1 pin, the first is u0/y"
     );
+    // A boundary stays an instance in the shared copy, so its pin is in the netlist: no error.
+    let mut c = ctx_of(&reg, &shared(0), reg_design());
+    read_sdc(&reg, &mut c, KEPT_PIN_SDC);
+    lower(&reg, &mut c).unwrap();
 }
 
 /// `synth.check` reads the buffer of a kept pin as a buffer: the golden side has no such cell,
@@ -2139,7 +2144,7 @@ fn the_check_reads_the_buffer_of_a_kept_pin_as_a_buffer() {
     assert!(cell_names(&c).iter().any(|n| n == "u0/y$pin"));
     let out = call(&reg, &mut c, "synth.check", json!({})).unwrap();
     assert_eq!(out["outputs_different"], 0, "{out}");
-    // The buffer becomes an inverter on the same nets.
+    // The buffer becomes an inverter of the same name on the same nets.
     let mut t = c.db.begin();
     let d = t.design();
     let inv = (0..d.libs.as_deref().unwrap().cell_count())
@@ -2151,23 +2156,17 @@ fn the_check_reads_the_buffer_of_a_kept_pin_as_a_buffer() {
         .find(|&i| d.name(*d.insts.name.get(i)) == "u0/y$pin")
         .unwrap();
     let parent = *d.insts.parent.get(buf);
-    let pins: Vec<(sc_core::id::PinId, String, sc_core::id::NetId)> = d
-        .pins_of(InstId::new(buf))
-        .into_iter()
-        .map(|p| {
-            (
-                p,
-                d.name(*d.pins.port.get(p.raw())).to_owned(),
-                d.pins.net.get(p.raw()).unwrap(),
-            )
-        })
-        .collect();
-    let net_of = |port: &str| pins.iter().find(|p| p.1 == port).unwrap().2;
+    let net_of = |port: &str| {
+        d.pins_of(InstId::new(buf))
+            .into_iter()
+            .find(|p| d.name(*d.pins.port.get(p.raw())) == port)
+            .map(|p| d.pins.net.get(p.raw()).unwrap())
+            .unwrap()
+    };
     let (input, output) = (net_of("A"), net_of("X"));
-    let out_pin = pins.iter().find(|p| p.1 == "X").unwrap().0;
-    t.connect(out_pin, None).unwrap();
+    t.delete_inst(InstId::new(buf)).unwrap();
     let g = t
-        .add_inst("g9999", parent, sc_db::MasterRef::LibCell(inv))
+        .add_inst("u0/y$pin", parent, sc_db::MasterRef::LibCell(inv))
         .unwrap();
     let a = t.add_pin(g, "A").unwrap();
     let y = t.add_pin(g, "Y").unwrap();

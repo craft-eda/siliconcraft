@@ -675,6 +675,22 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "lower.inline.pins_kept"
+stage = "synth"
+label = "lower: inline, hierarchy pins kept as buffers"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.inline.pins_area_um2"
+stage = "synth"
+label = "lower: inline, area of the pin buffers"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
 key = "clock_gate.gates"
 stage = "synth"
 label = "clock_gate: clock gates made"

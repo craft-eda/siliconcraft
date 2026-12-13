@@ -14,10 +14,11 @@ use sc_core::id::DpRegionId;
 use sc_kernel::Env;
 use sc_synth::codes::{SYN0001, SYN1017, SYN1018};
 use sc_synth::inline::{
-    Copied, PIN_MATCH_STEPS, arc_notes, build_flat, copy_shared, find_pins, hold_pins,
-    inout_warnings, pin_buffer, pin_keep, plan_flat, reaches_boundary, single_top,
+    Copied, arc_notes, build_flat, copy_shared, find_pins, hold_pins, inout_warnings, pin_buffer,
+    pin_keep, plan_flat, reaches_boundary, single_top,
 };
 use sc_synth::{CopyMode, HierKnobs, MatchLib, PinKeep, Tops, applied_in, tops_in};
+use sc_timing::cons::{LOOKUP_STEPS, LOOKUP_STEPS_PER_VERTEX};
 use sc_word::WordIr;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -34,9 +35,9 @@ pub(crate) struct Inlining {
     /// The datapath regions the copy created: one for each region tag of each occurrence.
     pub regions: u32,
     /// The port bits of scopes that a constraint names and the copy keeps as buffers.
-    pub held_pins: u32,
+    pub pins_kept: u32,
     /// The area of those buffers, in square microns.
-    pub held_pin_area_um2: f64,
+    pub pins_area_um2: f64,
     /// The modules of the Bit IR before the copy.
     pub modules_before: u32,
     /// The modules of the Bit IR after the copy.
@@ -178,16 +179,18 @@ pub(super) fn find_boundary_pins(
     let _phase = env.live.phase("pins");
     let tops_rec = design.ext::<Tops>(&sc_synth::TOPS);
     let top = single_top(&tops_in(bit, word, tops_rec))?;
-    // The shared copy has boundaries that stay instances: the pins are looked for in the whole
-    // tree, as if every instance were copied, to say that it keeps none.
-    let plan = plan_flat(
-        bit,
-        top,
-        if flat { kept } else { &[] },
-        &[],
-        design.libs.as_deref(),
-    )?;
-    let found = find_pins(&plan, &wanted.patterns, PIN_MATCH_STEPS)?;
+    // The shared copy keeps the instances of its boundaries: they are the stops of the plan, so
+    // only the pins of the scopes that the copy dissolves are looked at.
+    let (kept, stop) = if flat {
+        (kept, &[][..])
+    } else {
+        (&[][..], kept)
+    };
+    let plan = plan_flat(bit, top, kept, stop, design.libs.as_deref())?;
+    // The budget of one lookup of the timer, sized by the design the same way: a base and an
+    // allowance for each node.
+    let budget = LOOKUP_STEPS + LOOKUP_STEPS_PER_VERTEX * u64::from(bit.node_count());
+    let found = find_pins(&plan, &wanted.patterns, budget)?;
     for w in inout_warnings(&plan, &found) {
         env.emit(w);
     }
@@ -198,8 +201,9 @@ pub(super) fn find_boundary_pins(
         return Err(Diagnostic::new(
             SYN1018,
             format!(
-                "hier.mode = shared keeps no hierarchy pin, and the constraints name {} pins, the first is {}",
+                "hier.mode = shared keeps no hierarchy pin, and the constraints name {} pin{}, the first is {}",
                 found.picks.len(),
+                if found.picks.len() == 1 { "" } else { "s" },
                 plan.pin_label(&found.picks[0])
             ),
         ));
@@ -341,8 +345,8 @@ pub(super) fn inline_in(
         inlined: true,
         occurrences: copied.iter().map(|c| c.occurrences).sum(),
         regions: regions_made,
-        held_pins: pins.map_or(0, |p| n32(p.picks.len())),
-        held_pin_area_um2: pins.map_or(0.0, |p| p.area_um2 * f64::from(n32(p.picks.len()))),
+        pins_kept: pins.map_or(0, |p| n32(p.picks.len())),
+        pins_area_um2: pins.map_or(0.0, |p| p.area_um2 * f64::from(n32(p.picks.len()))),
         modules_before: before.0,
         modules_after: n32(flat.modules().len()),
         nodes_before: before.1,

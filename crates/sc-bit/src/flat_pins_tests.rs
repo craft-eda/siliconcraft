@@ -295,3 +295,23 @@ fn the_digest_of_a_module_reads_the_table_of_its_pin_cells() {
     assert_ne!(digest(&a), digest(&build("z", true)));
     assert_ne!(digest(&a), digest(&build("y", false)));
 }
+
+/// An input bit of the module that its instance has no pin for cannot be bound: the plan refuses
+/// the copy before a buffer is made (the refusal of the buffer itself is the second line of
+/// defence for a pick that was made on another plan).
+#[test]
+fn an_instance_with_fewer_pins_than_inputs_is_refused_before_a_buffer_is_made() {
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let a = ir.add_input(leaf, "a", 0).unwrap();
+    let b = ir.add_input(leaf, "b", 0).unwrap();
+    let y = ir.and(leaf, a, b, None).unwrap();
+    ir.add_output(leaf, "y", 0, y).unwrap();
+    let top = ir.add_module("top");
+    let x = ir.add_input(top, "x", 0).unwrap();
+    ir.raw_inst(top, leaf, "u", &[x], 1);
+    let Err(e) = FlatPlan::new(&ir, top, &Serial) else {
+        panic!("the plan was made")
+    };
+    assert!(matches!(e, FlatError::Refused(..)), "{e:?}");
+}
