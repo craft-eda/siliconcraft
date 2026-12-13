@@ -357,7 +357,7 @@ fn steps(reg: &Registry, c: &mut Ctx, ids: &[&str]) {
 /// Runs the stage `id` of `synthesize` when it is one (`lower`, `dce`, `map`, `uniquify`), else
 /// the registered command of that id.
 fn call(reg: &Registry, c: &mut Ctx, id: &str, p: Value) -> Result<Value, Diagnostic> {
-    if matches!(id, "lower" | "dce" | "logic_opt" | "map" | "uniquify") {
+    if matches!(id, "lower" | "datapath" | "dce" | "logic_opt" | "map" | "uniquify") {
         crate::synth_check::stage(reg, c, id, p)
     } else {
         crate::synth_check::call(reg, c, id, p)
@@ -907,10 +907,12 @@ fn a_shared_netlist_runs_through_the_flow() {
     assert!(text.contains("u0/q") && text.contains("u1/q"), "{text}");
 }
 
-/// Flat synthesis dissolves the scope `u0`, and an SDC that names its output pin `u0/y` gets the
-/// error that says the pin was not kept (`TIM0241`), not the error for a name that matches
-/// nothing (`TIM0201`). The same pin of the design flattened from hierarchy, which keeps its
-/// border in the record, resolves.
+/// Flat synthesis dissolves the scope `u0`, and an SDC that is read after `lower` and names its
+/// output pin `u0/y` gets the error of its own (`TIM0243`), not the error for a name that matches
+/// nothing (`TIM0201`); a pin that no buffer holds for another reason (a query of a shape that
+/// names no pin of a dissolved scope, stored before `lower`) is `TIM0241` and does not say
+/// "after". The same pin of the design flattened from hierarchy, which keeps its border in the
+/// record, resolves.
 #[test]
 fn a_pin_of_a_dissolved_scope_is_told_apart_from_a_name_that_matches_nothing() {
     let reg = registry();
@@ -953,12 +955,32 @@ fn a_pin_of_a_dissolved_scope_is_told_apart_from_a_name_that_matches_nothing() {
     let e = report(&mut c, &sdc("u0/y")).unwrap_err();
     assert_eq!(
         e.code().as_str(),
-        "TIM0241",
+        "TIM0243",
         "{} {}",
         e.code().as_str(),
         e.message
     );
     assert!(e.message.contains("scope `u0`"), "{}", e.message);
+    // The message says what to do: read the constraints before `lower`.
+    assert!(
+        e.message.contains("read the file before `lower`"),
+        "{}",
+        e.message
+    );
+    // The same pattern in a file read before `lower`, with a shape that names no pin of a
+    // dissolved scope: `lower` kept nothing for it (`SYN1017`), and the error does not blame
+    // the order.
+    let mut c = ctx_of(&reg, &[], reg_design());
+    read_sdc(
+        &reg,
+        &mut c,
+        "create_clock -name clk -period 10 [get_ports clk]\n\
+         set_false_path -through [get_pins -filter {direction == out} u0/y]\n",
+    );
+    steps(&reg, &mut c, &["lower", "map"]);
+    let e = report_summary(&reg, &mut c).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0241", "{} {}", e.code().as_str(), e.message);
+    assert!(!e.message.contains("after"), "{}", e.message);
     // A generated clock on the pin: the target is a pin pattern too.
     let mut c = ctx_of(&reg, &[], reg_design());
     steps(&reg, &mut c, &["lower", "map"]);
@@ -968,7 +990,7 @@ fn a_pin_of_a_dissolved_scope_is_told_apart_from_a_name_that_matches_nothing() {
     let e = report(&mut c, gen_sdc).unwrap_err();
     assert_eq!(
         e.code().as_str(),
-        "TIM0241",
+        "TIM0243",
         "{} {}",
         e.code().as_str(),
         e.message
@@ -1030,6 +1052,48 @@ fn a_pin_that_a_constraint_names_stays_a_kept_buffer() {
         .filter(|n| n.contains("$pin"))
         .collect();
     assert_eq!(kept, ["u0/y$pin"]);
+    // The stage `map` wrote one row of the record for the buffer: scope `u0` (a dissolved scope
+    // of the record), the scalar output `y`, and the flat name of the cell.
+    let snap = c.db.snapshot();
+    let rec = snap.design.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+    assert_eq!(rec.buffers().len(), 1, "{:?}", rec.buffers());
+    let b = &rec.buffers()[0];
+    assert_eq!(rec.str(rec.scopes()[b.inst as usize].path), "u0");
+    assert_eq!(
+        (rec.str(b.name), b.bit, b.dir, rec.str(b.cell)),
+        ("y", None, 1, "u0/y$pin")
+    );
+}
+
+/// One bit of a vector port: the row of the record has its bit, the cell is named by it, the
+/// other bit has no buffer, and the SDC name `u0/y[1]` resolves to the buffer.
+#[test]
+fn a_named_bit_of_a_vector_port_has_its_bit_in_the_row() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &[], design());
+    read_sdc(
+        &reg,
+        &mut c,
+        "create_clock -name v -period 10\n\
+         set_input_delay 1 -clock v [get_ports {a* b*}]\n\
+         set_output_delay 1 -clock v [get_ports {y0* y1*}]\n\
+         set_false_path -through [get_pins {u0/y[1]}]\n",
+    );
+    steps(&reg, &mut c, &["lower", "map"]);
+    let names = cell_names(&c);
+    assert!(names.iter().any(|n| n == "u0/y[1]$pin"), "{names:?}");
+    assert!(!names.iter().any(|n| n.starts_with("u0/y[0]")), "{names:?}");
+    let snap = c.db.snapshot();
+    let rec = snap.design.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+    let rows: Vec<_> = rec
+        .buffers()
+        .iter()
+        .map(|b| (rec.str(b.name), b.bit, b.dir, rec.str(b.cell)))
+        .collect();
+    assert_eq!(rows, [("y", Some(1), 1, "u0/y[1]$pin")]);
+    drop(snap);
+    // The pin resolves: the timer finds `u0/y[1]` and the report is made.
+    report_summary(&reg, &mut c).unwrap();
 }
 
 /// `small(a, b) = a + b` (two bits); `mid(a, b)` holds one `small` and a few gates of its own;
@@ -2175,4 +2239,543 @@ fn the_check_reads_the_buffer_of_a_kept_pin_as_a_buffer() {
     let _ = t.commit("swap the buffer for an inverter");
     let e = call(&reg, &mut c, "synth.check", json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "CHK0001", "{}", e.message);
+}
+
+// ---- the pin rows of the record and the resolver (#1840) ----
+
+/// The constraints of the three-state case: a false path through the output pin of `u0`.
+const PIN_STATES_SDC: &str = "create_clock -name clk -period 10 [get_ports clk]\n\
+     set_input_delay 1 -clock clk [get_ports a]\n\
+     set_output_delay 1 -clock clk [get_ports {y0 y1}]\n\
+     set_load 1 [get_ports {y0 y1}]\n\
+     set_false_path -through [get_pins u0/y]\n";
+
+/// `timing.report` with the summary, and its result.
+fn report_summary(reg: &Registry, c: &mut Ctx) -> Result<Value, Diagnostic> {
+    let dir = tempfile::tempdir().unwrap();
+    call(
+        reg,
+        c,
+        "timing.report",
+        json!({
+            "out_dir": dir.path().display().to_string(),
+            "paths": 0, "paths_per_endpoint": 1, "digits": 3, "fanout": false, "cap": false,
+            "nets": false, "summary": true, "paths_txt": false, "paths_json": false,
+            "points": false, "endpoint_slacks": "none", "slack_bins": [0.0],
+        }),
+    )
+}
+
+/// The counts of the timed endpoints of a report: what a false path through a pin changes.
+fn timed(v: &Value) -> [u64; 3] {
+    ["endpoints", "timed_setup", "timed_hold"].map(|k| v[k].as_u64().unwrap())
+}
+
+/// One SDC file, a false path through the output pin of `u0`, gives the same timed endpoints in
+/// the three states of the hierarchy: a hierarchy that stays (the pin is a pin of an instance), a
+/// flattened one with its record, and a dissolved one that keeps the pin as a boundary buffer.
+/// The endpoint behind the pin is untimed in each, and the other two stay timed.
+#[test]
+fn one_sdc_file_gives_the_same_timed_endpoints_in_the_three_states() {
+    let reg = registry();
+    // The constraints are read before `lower`, so the dissolved state can keep its pin.
+    let state = |set: &[(&str, KnobValue)], more: &[&str], pin_sdc: &str| {
+        let mut c = ctx_of(&reg, set, reg_design());
+        read_sdc(&reg, &mut c, pin_sdc);
+        steps(&reg, &mut c, &["lower", "map"]);
+        steps(&reg, &mut c, more);
+        timed(&report_summary(&reg, &mut c).unwrap())
+    };
+    let dissolved = state(&[], &[], PIN_STATES_SDC);
+    let flattened = state(&shared(0), &["uniquify", "design.flatten"], PIN_STATES_SDC);
+    let hierarchical = state(&shared(0), &["uniquify"], PIN_STATES_SDC);
+    assert_eq!(dissolved, hierarchical, "dissolved against hierarchical");
+    assert_eq!(flattened, hierarchical, "flattened against hierarchical");
+    // The false path changes the result: without it the endpoint is timed.
+    let free = state(
+        &[],
+        &[],
+        &PIN_STATES_SDC.replace("set_false_path", "# set_false_path"),
+    );
+    assert_eq!(free[0], dissolved[0]);
+    assert_eq!(free[1], dissolved[1] + 1, "{free:?} {dissolved:?}");
+}
+
+/// `dadd` adds its two inputs (`y = a + b`, four bits); `top` feeds `u0` its inputs `a` and `b` and
+/// outputs the sum: the boundary pin `u0/y[0]` is on the output of an adder region.
+fn adder_pass_design() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("dadd").unwrap();
+    let a = input(&mut ir, m, "a", 4);
+    let b = input(&mut ir, m, "b", 4);
+    let y = nary(&mut ir, m, OpKind::Add, &[a, b]);
+    ir.add_op(m, OpSpec::Output { name: "y", value: y }, None, None)
+        .unwrap();
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 4);
+    let b = input(&mut ir, top, "b", 4);
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: m,
+                name: "u0",
+                args: &[a, b],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let y = ValueId::new(ir.op_results(u).start);
+    ir.add_op(top, OpSpec::Output { name: "s", value: y }, None, None)
+        .unwrap();
+    (ir, top)
+}
+
+/// The trial map of the stage `datapath` writes the rows of the boundary buffers as the stage
+/// `map` does: the timer that times the trial resolves a constraint on the pin `u0/y[0]` of the
+/// dissolved scope (without the row it is `TIM0241` and the step fails), and the netlist that
+/// the stage `map` writes afterwards has the row.
+#[test]
+fn the_datapath_trial_map_has_the_rows_of_the_boundary_buffers() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &[], adder_pass_design());
+    read_sdc(
+        &reg,
+        &mut c,
+        "create_clock -name v -period 4000\n\
+         set_input_delay 0 -clock v [get_ports {a* b*}]\n\
+         set_output_delay 0 -clock v [get_ports s*]\n\
+         set_max_delay 3500 -through [get_pins {u0/y[0]}]\n",
+    );
+    let out = lower(&reg, &mut c).unwrap();
+    assert_eq!(out["inline"]["pins_kept"], 1, "{out}");
+    let dp = call(&reg, &mut c, "datapath", json!({}))
+        .unwrap_or_else(|e| panic!("datapath: {} {}", e.code().as_str(), e.message));
+    assert!(
+        dp["regions"].as_u64().unwrap_or(0) > 0 || dp["adders"].as_u64().unwrap_or(0) > 0,
+        "the step has an adder to try: {dp}"
+    );
+    steps(&reg, &mut c, &["map"]);
+    let snap = c.db.snapshot();
+    let rec = snap.design.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+    assert_eq!(rec.buffers().len(), 1, "{:?}", rec.buffers());
+    assert_eq!(rec.buffers()[0].bit, Some(0));
+}
+
+/// `rconst` has the flop `q` on `a` and the output `y`, tied to 1; `top` has one instance `u0`
+/// and drives `y0` from it. `u0/y` is a pin that a constant drives.
+fn const_design() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("rconst").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let a = input(&mut ir, m, "a", 1);
+    let q = reg_of(&mut ir, m, clk, a);
+    ir.add_op(
+        m,
+        OpSpec::Output {
+            name: "q",
+            value: q,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let one = constant(&mut ir, m, 1, 1);
+    ir.add_op(
+        m,
+        OpSpec::Output {
+            name: "y",
+            value: one,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let top = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, top, "clk", 1);
+    let a = input(&mut ir, top, "a", 1);
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: m,
+                name: "u0",
+                args: &[clk, a],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    for (k, name) in ["q0", "y0"].into_iter().enumerate() {
+        let v = ValueId::new(ir.op_results(u).start + u32::try_from(k).unwrap());
+        ir.add_op(top, OpSpec::Output { name, value: v }, None, None)
+            .unwrap();
+    }
+    (ir, top)
+}
+
+/// A kept pin that a constant drives: the constraint on it is dropped with its own warning and
+/// the report goes on; the pin of the same instance that a signal drives is not dropped.
+#[test]
+fn a_kept_pin_driven_by_a_constant_is_a_warning_and_its_constraint_is_dropped() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &[], const_design());
+    read_sdc(
+        &reg,
+        &mut c,
+        "create_clock -name clk -period 10 [get_ports clk]\n\
+         set_input_delay 1 -clock clk [get_ports a]\n\
+         set_output_delay 1 -clock clk [get_ports {q0 y0}]\n\
+         set_false_path -through [get_pins u0/y]\n\
+         set_false_path -through [get_pins u0/q]\n",
+    );
+    steps(&reg, &mut c, &["lower", "map"]);
+    let snap = c.db.snapshot();
+    let rec = snap.design.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+    assert_eq!(rec.buffers().len(), 2, "both pins are kept");
+    drop(snap);
+    let _ = notes(&mut c, "TIM0242");
+    report_summary(&reg, &mut c).unwrap();
+    let w = notes(&mut c, "TIM0242");
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(
+        w[0].contains("u0/y$pin") && w[0].contains("driven by a constant"),
+        "{}",
+        w[0]
+    );
+}
+
+/// `cpass` passes its clock through (`y` is `clk`); `top` feeds `u0` the clock and clocks four
+/// registers from its output: the boundary pin `u0/y` is on the clock path.
+fn clock_pass_design() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("cpass").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    ir.add_op(
+        m,
+        OpSpec::Output {
+            name: "y",
+            value: clk,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let top = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, top, "clk", 1);
+    let a = input(&mut ir, top, "a", 1);
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: m,
+                name: "u0",
+                args: &[clk],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let gclk = ValueId::new(ir.op_results(u).start);
+    for k in 0..4 {
+        let q = ir
+            .add_op(
+                top,
+                OpSpec::Reg {
+                    name: &format!("q{k}"),
+                    clk: gclk,
+                    d: a,
+                    en: None,
+                    reset: None,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let q = ValueId::new(ir.op_results(q).start);
+        ir.add_op(
+            top,
+            OpSpec::Output {
+                name: &format!("o{k}"),
+                value: q,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    (ir, top)
+}
+
+const CLOCK_PASS_SDC: &str = "create_clock -name clk -period 10 [get_ports clk]\n\
+     set_input_delay 1 -clock clk [get_ports a]\n\
+     set_output_delay 1 -clock clk [get_ports {o0 o1 o2 o3}]\n\
+     set_load 1 [get_ports {o0 o1 o2 o3}]\n\
+     set_max_delay 9 -through [get_pins u0/y]\n";
+
+/// The mapped design `design` with the constraints `sdc`, placed and legal, with the pin `u0/y`
+/// kept.
+fn placed_with(reg: &Registry, design: (WordIr, WModuleId), sdc: &str) -> Ctx {
+    let mut c = ctx_of(reg, &[], design);
+    read_sdc(reg, &mut c, sdc);
+    steps(reg, &mut c, &["lower", "map"]);
+    assert!(cell_names(&c).iter().any(|n| n == "u0/y$pin"));
+    let run = |c: &mut Ctx, id: &str, p: Value| {
+        call(reg, c, id, p).unwrap_or_else(|e| panic!("{id}: {} {}", e.code().as_str(), e.message))
+    };
+    run(
+        &mut c,
+        "floorplan.init",
+        json!({
+            "utilisation": 0.3, "aspect_ratio": 1.0, "core_margin_um": 2.0,
+            "site": "unithd", "io_layers_horizontal": ["met3"], "io_layers_vertical": ["met2"],
+        }),
+    );
+    run(&mut c, "place.global", json!({"init": "center"}));
+    run(&mut c, "place.legalize", json!({"scope": "all"}));
+    c
+}
+
+/// The mapped design of [`clock_pass_design`], placed and legal, with the pin `u0/y` kept.
+fn placed_clock_pass(reg: &Registry) -> Ctx {
+    placed_with(reg, clock_pass_design(), CLOCK_PASS_SDC)
+}
+
+/// `dinv` inverts its input (`y = ~a`); `top` feeds `u0` the input `a` and four registers read its
+/// output: the boundary pin `u0/y` is on a data path, behind an inverter.
+fn data_pass_design() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("dinv").unwrap();
+    let a = input(&mut ir, m, "a", 1);
+    let n = nary(&mut ir, m, OpKind::Not, &[a]);
+    ir.add_op(m, OpSpec::Output { name: "y", value: n }, None, None)
+        .unwrap();
+    let top = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, top, "clk", 1);
+    let a = input(&mut ir, top, "a", 1);
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: m,
+                name: "u0",
+                args: &[a],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let y = ValueId::new(ir.op_results(u).start);
+    for k in 0..4 {
+        let q = ir
+            .add_op(
+                top,
+                OpSpec::Reg {
+                    name: &format!("q{k}"),
+                    clk,
+                    d: y,
+                    en: None,
+                    reset: None,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let q = ValueId::new(ir.op_results(q).start);
+        ir.add_op(
+            top,
+            OpSpec::Output {
+                name: &format!("o{k}"),
+                value: q,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    (ir, top)
+}
+
+/// The path `a`, the inverter, the boundary buffer of `u0/y` and the registers breaks its setup
+/// time and the slew limit, so every phase of `optimize` has work on it.
+const DATA_PASS_SDC: &str = "create_clock -name clk -period 2 [get_ports clk]\n\
+     set_input_delay 1.9 -clock clk [get_ports a]\n\
+     set_output_delay 0.5 -clock clk [get_ports {o0 o1 o2 o3}]\n\
+     set_load 0.5 [get_ports {o0 o1 o2 o3}]\n\
+     set_max_delay 1.5 -through [get_pins u0/y]\n\
+     set_max_transition 0.05 [current_design]\n";
+
+/// Every live instance of the design with its master, by name.
+fn all_shapes(c: &Ctx) -> Vec<(String, String)> {
+    use sc_core::names::NameLookup;
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let mut v: Vec<(String, String)> = (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i))
+        .filter_map(|i| match *d.insts.master.get(i) {
+            sc_db::MasterRef::LibCell(l) => Some((
+                d.name(*d.insts.name.get(i)).to_owned(),
+                d.libs.as_deref().unwrap().master(l).name.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// The master of the instance `name` and the nets on its pins, `None` when it is gone.
+/// A master name and its pins with their nets.
+type Shape = (String, Vec<(String, Option<u32>)>);
+
+fn inst_shape(c: &Ctx, name: &str) -> Option<Shape> {
+    use sc_core::names::NameLookup;
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let i = (0..d.insts.len())
+        .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == name)?;
+    let sc_db::MasterRef::LibCell(l) = *d.insts.master.get(i) else {
+        return None;
+    };
+    let mut pins: Vec<(String, Option<u32>)> = d
+        .pins_of(sc_core::id::InstId::new(i))
+        .into_iter()
+        .map(|p| {
+            (
+                d.name(*d.pins.port.get(p.raw())).to_owned(),
+                d.pins.net.get(p.raw()).map(sc_core::id::NetId::raw),
+            )
+        })
+        .collect();
+    pins.sort();
+    Some((d.libs.as_deref().unwrap().master(l).name.clone(), pins))
+}
+
+/// The boundary buffer of a kept pin is left as it is by the removal of buffers and by every
+/// phase of `optimize` (design rules, setup, hold, recovery), and the remap of the netlist reads
+/// the keep mark, not the name. The path through it breaks its setup time and the slew limit, so
+/// the phases have work: they change other cells of the design, never the buffer.
+#[test]
+fn the_buffer_of_a_kept_pin_is_left_alone_by_removal_remap_and_repair() {
+    let reg = registry();
+    let mut c = placed_with(&reg, data_pass_design(), DATA_PASS_SDC);
+    let before = inst_shape(&c, "u0/y$pin").unwrap();
+    let run = |c: &mut Ctx, id: &str, p: Value| {
+        call(&reg, c, id, p).unwrap_or_else(|e| panic!("{id}: {} {}", e.code().as_str(), e.message))
+    };
+    {
+        // The instance is marked keep, which every pass reads as `dont_touch`.
+        let snap = c.db.snapshot();
+        let d = &snap.design;
+        let i = (0..d.insts.len())
+            .find(|&i| sc_core::names::NameLookup::name(d, *d.insts.name.get(i)) == "u0/y$pin")
+            .unwrap();
+        assert!(d.insts.keep_of(sc_core::id::InstId::new(i)));
+    }
+    run(&mut c, "remove_buffers", json!({}));
+    assert_eq!(
+        inst_shape(&c, "u0/y$pin"),
+        Some(before.clone()),
+        "remove_buffers"
+    );
+    // Every plain buffer, not only the ones a repair step put in.
+    run(
+        &mut c,
+        "optimize",
+        json!({"phases": ["unbuffer"], "unbuffer_scope": "all"}),
+    );
+    assert_eq!(
+        inst_shape(&c, "u0/y$pin"),
+        Some(before.clone()),
+        "unbuffer all"
+    );
+    crate::synth_check::stage(&reg, &mut c, "remap", json!({})).unwrap();
+    assert_eq!(inst_shape(&c, "u0/y$pin"), Some(before.clone()), "remap");
+    let mapped = all_shapes(&c);
+    for phase in [
+        "unbuffer",
+        "trees",
+        "design_rules",
+        "rebuffer",
+        "setup",
+        "hold",
+        "recovery",
+    ] {
+        run(&mut c, "optimize", json!({"phases": [phase]}));
+        assert_eq!(
+            inst_shape(&c, "u0/y$pin"),
+            Some(before.clone()),
+            "optimize {phase}"
+        );
+    }
+    // The phases had work: another cell of the path changed (the mark is what spared the buffer).
+    assert_ne!(
+        all_shapes(&c),
+        mapped,
+        "optimize changed nothing, the case does not test the mark"
+    );
+}
+
+/// A boundary buffer on a clock: the clock tree build takes it as a gate of the tree. It ends the
+/// tree of the port, its output roots a tree of its own with the four registers, it keeps its
+/// cell and its name, and the build does not stop on the mark (`OPT0092`).
+#[test]
+fn a_boundary_buffer_on_a_clock_is_a_gate_of_the_clock_tree() {
+    use sc_ctree::{ClockTreeRecord, Obj, Role};
+    let reg = registry();
+    let mut c = placed_clock_pass(&reg);
+    c.env.knobs.insert(
+        "cts.cells".into(),
+        KnobValue::List(vec![
+            "sky130_fd_sc_hd__clkbuf_4".into(),
+            "sky130_fd_sc_hd__clkbuf_8".into(),
+        ]),
+    );
+    c.env
+        .knobs
+        .insert("cts.max_slew_ps".into(), KnobValue::Float(400.0));
+    let before = inst_shape(&c, "u0/y$pin").unwrap();
+    let _ = c.env.events.take_sorted();
+    call(&reg, &mut c, "cts.build", json!({}))
+        .unwrap_or_else(|e| panic!("cts.build: {} {}", e.code().as_str(), e.message));
+    let notes: Vec<String> = c
+        .env
+        .events
+        .take_sorted()
+        .0
+        .into_iter()
+        .map(|(_, _, d)| d)
+        .filter(|d| d.code().as_str() == "CTS0032")
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].starts_with("1 buffer marked keep stays on the clock trees as gates")
+            && notes[0].contains("u0/y$pin/X"),
+        "{}",
+        notes[0]
+    );
+    // The buffer is the same cell driving the same net; the tree above drives its input through
+    // a buffer of its own.
+    let after = inst_shape(&c, "u0/y$pin").unwrap();
+    assert_eq!(after.0, before.0);
+    assert_eq!(after.1[1], before.1[1], "{after:?} {before:?}");
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let rec = ClockTreeRecord::of(d).unwrap();
+    let name = |o: Obj| sc_ctree::netlist::obj_name(d, o);
+    let roots: Vec<String> = rec.trees().iter().map(|t| name(t.root())).collect();
+    assert_eq!(roots, ["u0/y$pin/X", "clk"], "{roots:?}");
+    let below = &rec.trees()[0];
+    let sinks = (0..below.len())
+        .filter(|&i| below.role(i) == Role::Sink)
+        .count();
+    assert_eq!(sinks, 4);
+    let top = &rec.trees()[1];
+    let gates: Vec<String> = (0..top.len())
+        .filter(|&i| top.role(i) == Role::Gate)
+        .map(|i| name(top.obj(i)))
+        .collect();
+    assert_eq!(gates, ["u0/y$pin/A"]);
 }

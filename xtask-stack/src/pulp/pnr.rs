@@ -6817,11 +6817,11 @@ mod tests {
                 "load",
                 "read",
                 "elaborate",
+                "constraints",
                 "lower",
                 "sweep",
                 "opt",
                 "clock_gate",
-                "constraints",
                 "datapath",
                 "map",
                 "uniquify",
@@ -8878,11 +8878,11 @@ mod tests {
     fn the_synthesis_order_is_the_step_list_of_main() {
         // The paths and commands of the synthesis steps of the flow, pinned.
         let pinned: [(&str, &str); 15] = [
+            ("constraints", "io.read_sdc"),
             ("lower", "synthesize:lower"),
             ("sweep", "synthesize:dce"),
             ("opt", "synthesize:logic_opt"),
             ("clock_gate", "synthesize:clock_gating"),
-            ("constraints", "io.read_sdc"),
             ("datapath", "synthesize:datapath"),
             ("map", "synthesize:map"),
             ("uniquify", "synthesize:uniquify"),

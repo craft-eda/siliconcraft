@@ -1,8 +1,8 @@
 //! `bench corpus synth`: the synthesis flow of our platform over the PULP variants.
 //!
-//! The flow: `lib.load` (sky130 HD), `read`, `elaborate`, `lower`,
-//! `dce`, `logic_opt`, `clock_gating`, `io.read_sdc` (the SDC of the variant, which
-//! the stage `map` requires), the stage `map` (for area), the stage `uniquify`,
+//! The flow: `lib.load` (sky130 HD), `read`, `elaborate`, `io.read_sdc` (the SDC of the variant,
+//! read before the stage `lower` so that the pins it names are kept, and which the stage `map`
+//! requires), `lower`, `dce`, `logic_opt`, `clock_gating`, the stage `map` (for area), the stage `uniquify`,
 //! the stage `ties`, the design-rule steps of buffering (`BACK_STEPS`), `synth.check` and
 //! `io.write_verilog`. Each step is one
 //! `siliconcraft run --from S --to S` that resumes from the run of the step before, and runs under
@@ -186,11 +186,11 @@ pub(crate) const TREES_LOGICAL: &str = "trees_logical";
 /// [`DRC_KNOBS`]); the count on the trial placement is in the output of the stage `buffer`.
 /// `trees_logical` builds the trees of the mode `Logical` with the same timer knobs.
 const BACK_STEPS: [(&str, &str, &[Buffering]); 16] = [
+    ("constraints", "io.read_sdc", ALL),
     ("lower", "synthesize:lower", ALL),
     ("sweep", "synthesize:dce", ALL),
     ("opt", "synthesize:logic_opt", ALL),
     ("clock_gate", "synthesize:clock_gating", ALL),
-    ("constraints", "io.read_sdc", ALL),
     ("datapath", "synthesize:datapath", ALL),
     ("map", "synthesize:map", ALL),
     ("uniquify", "synthesize:uniquify", BUFFERED),
@@ -231,11 +231,11 @@ pub(crate) const STEPS: [&str; 19] = [
     "load",
     "read",
     "elaborate",
+    "constraints",
     "lower",
     "sweep",
     "opt",
     "clock_gate",
-    "constraints",
     "datapath",
     "map",
     "uniquify",
@@ -255,11 +255,11 @@ const LEGACY_STEPS: [&str; 13] = [
     "load",
     "read",
     "elaborate",
+    "constraints",
     "lower",
     "sweep",
     "opt",
     "clock_gate",
-    "constraints",
     "datapath",
     "map",
     "ties",
@@ -4092,11 +4092,11 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         for mode in [Buffering::Off, Buffering::Full] {
             let v = steps_of(mode);
             let at = |k: &str| v.iter().position(|s| *s == k).unwrap();
+            assert_eq!(at("lower"), at("constraints") + 1, "{mode:?}");
             assert_eq!(at("sweep"), at("lower") + 1, "{mode:?}");
             assert_eq!(at("opt"), at("sweep") + 1, "{mode:?}");
             assert_eq!(at("clock_gate"), at("opt") + 1, "{mode:?}");
-            assert_eq!(at("constraints"), at("clock_gate") + 1, "{mode:?}");
-            assert_eq!(at("datapath"), at("constraints") + 1, "{mode:?}");
+            assert_eq!(at("datapath"), at("clock_gate") + 1, "{mode:?}");
             assert_eq!(at("map"), at("datapath") + 1, "{mode:?}");
             let text = back_steps(Path::new("/c.sdc"), None, mode, false).unwrap();
             let sweep = text.find("from = \"dce\"").expect("the step is written");
