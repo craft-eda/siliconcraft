@@ -1,11 +1,10 @@
 //! `cargo xtask bench timing`: the speed of the timer through its Rust API.
 //!
 //! For each design (`ibex-small`, the largest pinned design, and a generated layered netlist
-//! of up to a million cells, see `design.rs`) it measures, at 16 threads in the estimate delay
-//! mode unless the line says otherwise:
+//! of up to a million cells, see `design.rs`) it measures, at 16 threads in the `correlate`
+//! delay mode with Steiner wires unless `--set` says otherwise:
 //!
-//! - the full update (`Timer::update_full`) in `estimate` mode and in `correlate` mode with
-//!   the `ceff` net model, both with Steiner wires; best of `--repeat`;
+//! - the full update (`Timer::update_full`); best of `--repeat`;
 //! - an edit trace (`trace.rs`, generated from `--seed` or read from a file) replayed through
 //!   the database and the incremental update: per step the commit, the sync and one lazy
 //!   slack query; the median of the steps that resize is "resize then one lazy slack"; a
@@ -69,10 +68,9 @@ pub struct Reference {
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields)]
 pub struct Targets {
-    /// The full update in `estimate` mode, in seconds.
-    pub full_estimate_s: f64,
-    /// The full update in `correlate` mode with Ceff, in seconds.
-    pub correlate_ceff_s: f64,
+    /// The full update in `correlate` mode, in seconds; absent until it is pinned.
+    #[serde(default)]
+    pub full_correlate_s: Option<f64>,
     /// A resize and one lazy slack, median, in microseconds.
     pub resize_slack_us: f64,
     /// `Timer::evaluate`, median, in microseconds.
@@ -105,16 +103,18 @@ pub struct Pinned {
     pub steps: usize,
     /// The load average (1 minute) at the end of the measurement.
     pub load_average: f64,
-    /// Seconds.
-    pub full_estimate_s: f64,
-    /// Seconds.
-    pub correlate_ceff_s: f64,
+    /// Seconds; a number that is absent is not pinned and not checked against a pin.
+    #[serde(default)]
+    pub full_correlate_s: Option<f64>,
     /// Microseconds.
-    pub resize_slack_us: f64,
+    #[serde(default)]
+    pub resize_slack_us: Option<f64>,
     /// Microseconds.
-    pub evaluate_us: f64,
+    #[serde(default)]
+    pub evaluate_us: Option<f64>,
     /// Bytes.
-    pub bytes_per_pin: f64,
+    #[serde(default)]
+    pub bytes_per_pin: Option<f64>,
     /// Targets this design misses, each recorded with its profile on the design page.
     #[serde(default)]
     pub known_misses: Vec<String>,
@@ -144,9 +144,8 @@ fn parse_reference(text: &str) -> Result<Reference> {
 }
 
 /// The names of the targets, as the reference spells them.
-const METRICS: [&str; 5] = [
-    "full_estimate_s",
-    "correlate_ceff_s",
+const METRICS: [&str; 4] = [
+    "full_correlate_s",
     "resize_slack_us",
     "evaluate_us",
     "bytes_per_pin",
@@ -166,9 +165,7 @@ pub struct Metrics {
     /// Seconds to build the timer.
     pub build_s: f64,
     /// Seconds.
-    pub full_estimate_s: f64,
-    /// Seconds.
-    pub correlate_ceff_s: f64,
+    pub full_correlate_s: f64,
     /// Microseconds, median over the steps that resize.
     pub resize_slack_us: f64,
     /// Microseconds, median over all steps.
@@ -535,7 +532,8 @@ fn med(v: impl Iterator<Item = f64>) -> f64 {
     median(&v.collect::<Vec<_>>()).unwrap_or(f64::NAN)
 }
 
-/// The knobs of a measurement: the defaults with `set` applied; Steiner wires unless `set` names `timing.wire`.
+/// The knobs of a measurement: the defaults with `set` applied; the `correlate` delay mode and
+/// Steiner wires unless `set` names `timing.delay_calc` or `timing.wire`.
 ///
 /// # Errors
 /// An unknown knob, or a value that does not parse or is out of range.
@@ -569,6 +567,9 @@ pub fn knobs(set: &[String]) -> Result<TimingKnobs> {
         kv.insert(name.to_owned(), v);
     }
     let mut k = TimingKnobs::from_values(&kv).map_err(|d| anyhow::anyhow!("{}", d.message))?;
+    if !set.iter().any(|s| s.starts_with("timing.delay_calc=")) {
+        "correlate".clone_into(&mut k.delay_calc);
+    }
     if !set.iter().any(|s| s.starts_with("timing.wire=")) {
         "steiner".clone_into(&mut k.wire);
     }
@@ -612,11 +613,6 @@ pub fn measure(
     let job = Job::new(None);
     let wk = wire_knobs(set)?;
     let est = knobs(set)?;
-    let cor = TimingKnobs {
-        delay_calc: "correlate".to_owned(),
-        net_model: "ceff".to_owned(),
-        ..est.clone()
-    };
     let snap = db.snapshot();
     let pins = (0..snap.design.pins.len())
         .filter(|&p| *snap.design.pins.alive.get(p))
@@ -677,17 +673,7 @@ pub fn measure(
         t = Some((x, xp));
     }
     m.build_s = best(builds);
-    m.full_estimate_s = best(fulls);
-    let mut cs = Vec::new();
-    {
-        let (mut x, _xp) = new(&cor, db)?;
-        for _ in 0..repeat {
-            let u0 = now();
-            upd(&mut x)?;
-            cs.push(secs(u0));
-        }
-    }
-    m.correlate_ceff_s = best(cs);
+    m.full_correlate_s = best(fulls);
     let (mut t, mut para) = t.context("repeat must be at least 1")?;
     // The lazy replay, undone and run again `repeat` times.
     let res = resolve_design(db, trace)?;
@@ -792,63 +778,112 @@ pub fn measure(
     Ok(m)
 }
 
+/// One measured number with its target (`None`: the reference states none) and its pinned value
+/// (`None`: not pinned).
+type Row = (&'static str, f64, Option<f64>, Option<f64>);
+
+/// The checked numbers of `m`, with the targets and the pins of `p`, the entry of its design.
+fn rows_of(m: &Metrics, t: &Targets, p: Option<&Pinned>) -> [Row; 4] {
+    [
+        (
+            "full_correlate_s",
+            m.full_correlate_s,
+            t.full_correlate_s,
+            p.and_then(|p| p.full_correlate_s),
+        ),
+        (
+            "resize_slack_us",
+            m.resize_slack_us,
+            Some(t.resize_slack_us),
+            p.and_then(|p| p.resize_slack_us),
+        ),
+        (
+            "evaluate_us",
+            m.evaluate_us,
+            Some(t.evaluate_us),
+            p.and_then(|p| p.evaluate_us),
+        ),
+        (
+            "bytes_per_pin",
+            m.bytes_per_pin,
+            Some(t.bytes_per_pin),
+            p.and_then(|p| p.bytes_per_pin),
+        ),
+    ]
+}
+
+/// The numbers of the design of `m` that its entry in the reference does not pin, so `check`
+/// compares them with no pin. A design with no entry names none.
+#[must_use]
+pub fn unpinned(m: &Metrics, r: &Reference) -> Vec<&'static str> {
+    let Some(p) = r.design.iter().find(|p| p.name == m.name) else {
+        return Vec::new();
+    };
+    rows_of(m, &r.targets, Some(p))
+        .into_iter()
+        .filter(|(.., pin)| pin.is_none())
+        .map(|(n, ..)| n)
+        .collect()
+}
+
 /// The failures of `m` against the reference: a number above its pinned value times the
-/// factor, and a target missed that the pinned entry does not list as a known miss.
+/// factor, and a target missed that the pinned entry does not list as a known miss. A number
+/// that is not pinned is compared with no pin (see [`unpinned`]); a target that the reference
+/// states is still checked.
 #[must_use]
 pub fn check(m: &Metrics, r: &Reference) -> Vec<String> {
     let mut bad = Vec::new();
-    let t = &r.targets;
-    let values = [
-        ("full_estimate_s", m.full_estimate_s, t.full_estimate_s),
-        ("correlate_ceff_s", m.correlate_ceff_s, t.correlate_ceff_s),
-        ("resize_slack_us", m.resize_slack_us, t.resize_slack_us),
-        ("evaluate_us", m.evaluate_us, t.evaluate_us),
-        ("bytes_per_pin", m.bytes_per_pin, t.bytes_per_pin),
-    ];
+    let missed = |v: f64, target: Option<f64>| target.filter(|t| v.is_nan() || v > *t);
     let Some(p) = r.design.iter().find(|p| p.name == m.name) else {
-        for (n, v, target) in values {
-            if v.is_nan() || v > target {
-                bad.push(format!(
-                    "{}: {n} = {v:.3} misses the target {target}",
-                    m.name
-                ));
+        for (n, v, target, _) in rows_of(m, &r.targets, None) {
+            if let Some(t) = missed(v, target) {
+                bad.push(format!("{}: {n} = {v:.3} misses the target {t}", m.name));
             }
         }
         return bad;
     };
-    let pinned = [
-        p.full_estimate_s,
-        p.correlate_ceff_s,
-        p.resize_slack_us,
-        p.evaluate_us,
-        p.bytes_per_pin,
-    ];
     if (m.cells, m.pins, m.steps) != (p.cells, p.pins, p.steps) {
         bad.push(format!(
             "{}: {} cells, {} pins, {} steps against the pinned {}, {}, {}; pin the numbers again",
             m.name, m.cells, m.pins, m.steps, p.cells, p.pins, p.steps
         ));
     }
-    for ((n, v, target), pin) in values.into_iter().zip(pinned) {
+    for (n, v, target, pin) in rows_of(m, &r.targets, Some(p)) {
         let factor = if n == "bytes_per_pin" {
             r.regression.bytes_factor
         } else {
             r.regression.time_factor
         };
-        if v.is_nan() || v > pin * factor {
+        if let Some(pin) = pin
+            && (v.is_nan() || v > pin * factor)
+        {
             bad.push(format!(
                 "{}: {n} = {v:.3} is above the pinned {pin} (load average {}) times {factor}",
                 m.name, p.load_average
             ));
         }
-        if (v.is_nan() || v > target) && !p.known_misses.iter().any(|k| k == n) {
+        if let Some(t) = missed(v, target)
+            && !p.known_misses.iter().any(|k| k == n)
+        {
             bad.push(format!(
-                "{}: {n} = {v:.3} misses the target {target} and is not a known miss",
+                "{}: {n} = {v:.3} misses the target {t} and is not a known miss",
                 m.name
             ));
         }
     }
     bad
+}
+
+/// [`check`], after printing the numbers of the design that the reference does not pin.
+fn check_and_note(m: &Metrics, r: &Reference) -> Vec<String> {
+    let open = unpinned(m, r);
+    if !open.is_empty() {
+        println!(
+            "  not pinned, not checked against a pin: {}",
+            open.join(", ")
+        );
+    }
+    check(m, r)
 }
 
 /// The text of `m`: the numbers against the targets.
@@ -864,16 +899,10 @@ pub fn report(m: &Metrics, t: &Targets) -> String {
     let rows = [
         ("build timer", m.build_s, "s", f64::NAN),
         (
-            "full update, estimate",
-            m.full_estimate_s,
+            "full update, correlate",
+            m.full_correlate_s,
             "s",
-            t.full_estimate_s,
-        ),
-        (
-            "full update, correlate + ceff",
-            m.correlate_ceff_s,
-            "s",
-            t.correlate_ceff_s,
+            t.full_correlate_s.unwrap_or(f64::NAN),
         ),
         (
             "resize then one lazy slack (median)",
@@ -933,15 +962,14 @@ pub fn report(m: &Metrics, t: &Targets) -> String {
 pub fn pin_block(m: &Metrics) -> String {
     format!(
         "[[design]]\nname = \"{}\"\ncells = {}\npins = {}\nsteps = {}\nload_average = {:.1}\n\
-         full_estimate_s = {:.3}\ncorrelate_ceff_s = {:.3}\nresize_slack_us = {:.1}\n\
+         full_correlate_s = {:.3}\nresize_slack_us = {:.1}\n\
          evaluate_us = {:.2}\nbytes_per_pin = {:.1}\n",
         m.name,
         m.cells,
         m.pins,
         m.steps,
         m.load[1],
-        m.full_estimate_s,
-        m.correlate_ceff_s,
+        m.full_correlate_s,
         m.resize_slack_us,
         m.evaluate_us,
         m.bytes_per_pin
@@ -1119,7 +1147,7 @@ pub fn run(root: &Path, o: &Opts, alloc: &'static sc_alloc_probe::Live) -> Resul
                 pins.push('\n');
             }
             match reference_skipped(o) {
-                None => bad.extend(check(&m, &reference)),
+                None => bad.extend(check_and_note(&m, &reference)),
                 Some(why) => println!("  reference not checked: {why}"),
             }
         }
@@ -1295,14 +1323,16 @@ mod tests {
     fn bench_reference_parses() {
         let r = load_reference(&root()).unwrap();
         assert!((r.targets.bytes_per_pin - 320.0).abs() < f64::EPSILON);
-        assert!((r.targets.full_estimate_s - 2.0).abs() < f64::EPSILON);
-        assert!((r.targets.correlate_ceff_s - 5.0).abs() < f64::EPSILON);
+        assert!(r.targets.full_correlate_s.is_none_or(|t| t > 0.0));
         assert!((r.targets.resize_slack_us - 100.0).abs() < f64::EPSILON);
         assert!((r.targets.evaluate_us - 10.0).abs() < f64::EPSILON);
         assert!(r.regression.time_factor > 1.0 && r.regression.bytes_factor >= 1.0);
         for p in &r.design {
             assert!(p.cells > 0 && p.pins > p.cells && p.steps > 0, "{p:?}");
-            assert!(p.bytes_per_pin > 0.0 && p.load_average >= 0.0, "{p:?}");
+            assert!(
+                p.bytes_per_pin.is_none_or(|b| b > 0.0) && p.load_average >= 0.0,
+                "{p:?}"
+            );
         }
         // The designs of the reference are designs the command builds.
         for p in &r.design {
@@ -1316,18 +1346,18 @@ mod tests {
         let text = std::fs::read_to_string(root().join(REFERENCE)).unwrap();
         assert!(parse_reference(&text.replace("evaluate_us", "evaluate_ms")).is_err());
         let bad = format!(
-            "{text}\n[[design]]\nname = \"x\"\ncells = 1\npins = 2\nsteps = 1\nload_average = 1.0\nfull_estimate_s = 1.0\ncorrelate_ceff_s = 1.0\nresize_slack_us = 1.0\nevaluate_us = 1.0\nbytes_per_pin = 1.0\nknown_misses = [\"speed\"]\n"
+            "{text}\n[[design]]\nname = \"x\"\ncells = 1\npins = 2\nsteps = 1\nload_average = 1.0\nfull_correlate_s = 1.0\nresize_slack_us = 1.0\nevaluate_us = 1.0\nbytes_per_pin = 1.0\nknown_misses = [\"speed\"]\n"
         );
         assert!(parse_reference(&bad).is_err());
     }
 
     fn reference() -> Reference {
         parse_reference(
-            "[targets]\nfull_estimate_s = 2.0\ncorrelate_ceff_s = 5.0\nresize_slack_us = 100.0\n\
+            "[targets]\nfull_correlate_s = 2.0\nresize_slack_us = 100.0\n\
              evaluate_us = 10.0\nbytes_per_pin = 320.0\n\
              [regression]\ntime_factor = 1.5\nbytes_factor = 1.02\n\
              [[design]]\nname = \"d\"\ncells = 10\npins = 40\nsteps = 5\nload_average = 1.0\n\
-             full_estimate_s = 1.0\ncorrelate_ceff_s = 4.0\nresize_slack_us = 200.0\n\
+             full_correlate_s = 1.0\nresize_slack_us = 200.0\n\
              evaluate_us = 8.0\nbytes_per_pin = 300.0\nknown_misses = [\"resize_slack_us\"]\n",
         )
         .unwrap()
@@ -1339,8 +1369,7 @@ mod tests {
             cells: 10,
             pins: 40,
             steps: 5,
-            full_estimate_s: 1.0,
-            correlate_ceff_s: 4.0,
+            full_correlate_s: 1.0,
             resize_slack_us: 200.0,
             evaluate_us: 8.0,
             bytes_per_pin: 300.0,
@@ -1354,18 +1383,18 @@ mod tests {
         assert_eq!(check(&at_pins(), &r), Vec::<String>::new());
         // 50 percent over the pinned time fails, below it does not.
         let m = Metrics {
-            full_estimate_s: 1.49,
+            full_correlate_s: 1.49,
             ..at_pins()
         };
         assert_eq!(check(&m, &r), Vec::<String>::new());
         let m = Metrics {
-            full_estimate_s: 1.51,
+            full_correlate_s: 1.51,
             ..at_pins()
         };
         let bad = check(&m, &r);
         assert_eq!(bad.len(), 1, "{bad:?}");
         assert!(
-            bad[0].contains("full_estimate_s") && bad[0].contains("pinned"),
+            bad[0].contains("full_correlate_s") && bad[0].contains("pinned"),
             "{bad:?}"
         );
         // Bytes have their own factor.
@@ -1394,6 +1423,45 @@ mod tests {
             ..at_pins()
         };
         assert_ne!(check(&m, &r), Vec::<String>::new());
+    }
+
+    /// A number the reference does not pin (not measured in `correlate` mode yet) is not
+    /// checked against a pin, and the report says so; a target it misses still fails.
+    #[test]
+    fn an_unpinned_number_is_skipped_and_named_and_its_target_still_holds() {
+        let r = parse_reference(
+            "[targets]\nresize_slack_us = 100.0\nevaluate_us = 10.0\nbytes_per_pin = 320.0\n\
+             [regression]\ntime_factor = 1.5\nbytes_factor = 1.02\n\
+             [[design]]\nname = \"d\"\ncells = 10\npins = 40\nsteps = 5\nload_average = 1.0\n\
+             known_misses = [\"resize_slack_us\"]\n",
+        )
+        .unwrap();
+        // Far above any pin it could have had: nothing is pinned, nothing regresses.
+        let slow = Metrics {
+            full_correlate_s: 1e6,
+            resize_slack_us: 1e6,
+            ..at_pins()
+        };
+        assert_eq!(check(&slow, &r), Vec::<String>::new());
+        assert_eq!(
+            unpinned(&slow, &r),
+            [
+                "full_correlate_s",
+                "resize_slack_us",
+                "evaluate_us",
+                "bytes_per_pin"
+            ]
+        );
+        // The targets that exist still hold: evaluate_us is not a known miss.
+        let m = Metrics {
+            evaluate_us: 11.0,
+            ..at_pins()
+        };
+        let bad = check(&m, &r);
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert!(bad[0].contains("evaluate_us") && bad[0].contains("not a known miss"));
+        // A fully pinned design names nothing.
+        assert_eq!(unpinned(&at_pins(), &reference()), Vec::<&str>::new());
     }
 
     #[test]

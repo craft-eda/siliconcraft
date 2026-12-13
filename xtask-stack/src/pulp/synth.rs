@@ -1509,11 +1509,7 @@ fn read_timing(
         TimingJob::Mode(kind) => {
             let dir = format!("timing-{kind}");
             let m = timing::parse_mode(&read(&dir, "summary.txt")?, &read(&dir, "paths.json")?)?;
-            if kind == "estimate" {
-                result.estimate = Some(m);
-            } else {
-                result.correlate = Some(m);
-            }
+            result.correlate = Some(m);
         }
         TimingJob::Design(kind) => {
             let p = design_period_ns.context("the variant has no period")?;
@@ -1521,12 +1517,10 @@ fn read_timing(
                 &read(&format!("timing-{kind}-design"), "summary.txt")?,
                 p,
             )?;
-            let slot = if kind == "estimate" {
-                result.estimate.as_mut()
-            } else {
-                result.correlate.as_mut()
-            };
-            slot.context("the timer has no setup column to put the design period in")?
+            result
+                .correlate
+                .as_mut()
+                .context("the timer has no setup column to put the design period in")?
                 .at_design_period = Some(d);
         }
         TimingJob::Cross => {
@@ -1685,11 +1679,9 @@ fn run_timing(
     let (mut cpu_spent, mut wall_spent) = spent;
     let wall_limit = env.cpu_limit_s * WALL_FACTOR;
     let mut jobs: Vec<TimingJob> = Vec::new();
-    for mode in ["estimate", "correlate"] {
-        jobs.push(TimingJob::Mode(mode));
-        if design_period_ns.is_some() {
-            jobs.push(TimingJob::Design(mode));
-        }
+    jobs.push(TimingJob::Mode(CROSS_MODE));
+    if design_period_ns.is_some() {
+        jobs.push(TimingJob::Design(CROSS_MODE));
     }
     if env.opensta.is_some() {
         jobs.push(TimingJob::Opensta);
@@ -3129,7 +3121,7 @@ mod tests {
         old.target_id = "t".into();
         old.issues = BTreeMap::from([
             ("map/MAP0001".to_owned(), 7),
-            ("timing/estimate/TIM0001".to_owned(), 5),
+            ("timing/correlate/TIM0001".to_owned(), 5),
             ("opt/timeout".to_owned(), 9),
         ]);
         write_new(tmp.path(), "t", &old.id, &old.text().unwrap()).unwrap();
@@ -3138,7 +3130,7 @@ mod tests {
         new.target_id = "t".into();
         new.rows[0].timing = Some(TimingRow {
             steps: BTreeMap::from([(
-                "timing_estimate".to_owned(),
+                "timing_correlate".to_owned(),
                 timing::TimingOutcome {
                     status: Status::Error,
                     first_error: None,
@@ -3152,7 +3144,7 @@ mod tests {
             new.failure_classes(),
             std::collections::BTreeSet::from([
                 "map/MAP0001".to_owned(),
-                "timing/estimate/TIM0001".to_owned()
+                "timing/correlate/TIM0001".to_owned()
             ])
         );
         new.carry_issues(tmp.path());
@@ -3160,7 +3152,7 @@ mod tests {
             new.issues,
             BTreeMap::from([
                 ("map/MAP0001".to_owned(), 7),
-                ("timing/estimate/TIM0001".to_owned(), 5)
+                ("timing/correlate/TIM0001".to_owned(), 5)
             ])
         );
     }
@@ -3698,7 +3690,7 @@ log="$2"; out="$4"
 killed=null; code=0
 : > "$log"
 case "$log" in
-*timing_estimate.log) echo 'error: SYN0042 stub failure' > "$log"; killed='"memory_cap"'; code=null;;
+*timing_correlate.log) echo 'error: SYN0042 stub failure' > "$log"; killed='"memory_cap"'; code=null;;
 *verilog.log) mkdir -p out; printf 'module t (a);\nendmodule\n' > out/netlist.v;;
 esac
 echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"cpu_s\":1.0,\"max_rss_kib\":2048,\"sampled_peak_kib\":2048,\"leftover\":0}" > "$out"
@@ -3767,17 +3759,14 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert!(r.cells.is_some());
         let t = r.timing.as_ref().unwrap();
         let (step, out) = t.first_failure().unwrap();
-        assert_eq!(step, "timing_estimate");
+        assert_eq!(step, "timing_correlate");
         assert_eq!(out.status, Status::MemoryCap);
         assert_eq!(out.error_code.as_deref(), Some("SYN0042"));
         assert!(out.first_error.as_deref().unwrap().contains("memory cap"));
         // The columns of the failed step are absent; the steps still ran in order.
-        assert!(t.estimate.is_none());
+        assert!(t.correlate.is_none());
         let names: Vec<&str> = r.steps.iter().map(|x| x.step.as_str()).collect();
-        assert_eq!(
-            &names[names.len() - 2..],
-            ["timing_estimate", "timing_correlate"]
-        );
+        assert_eq!(&names[names.len() - 1..], ["timing_correlate"]);
         // The outcome round trips.
         let text = serde_json::to_string(&r).unwrap();
         assert_eq!(serde_json::from_str::<Row>(&text).unwrap(), r);
@@ -4694,21 +4683,48 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         r.timing = Some(TimingRow {
             clock_period_ns: 1e6,
             constraints: "c".into(),
-            estimate: Some(mode()),
+            correlate: Some(mode()),
             ..TimingRow::default()
         });
         let text = serde_json::to_string(&r).unwrap();
         assert!(
-            text.contains("\"estimate\"") && !text.contains("opensta"),
+            text.contains("\"correlate\"") && !text.contains("opensta"),
             "{text}"
         );
         assert_eq!(serde_json::from_str::<Row>(&text).unwrap(), r);
     }
 
+    /// A file written when the harness also timed the estimate mode still reads: the column and
+    /// the outcomes of its steps are kept as data and no step writes them any more.
+    #[test]
+    fn a_file_with_the_estimate_column_and_its_steps_still_reads() {
+        let old = serde_json::json!({
+            "clock_period_ns": 1e6,
+            "constraints": "c",
+            "estimate": serde_json::to_value(mode()).unwrap(),
+            "correlate": serde_json::to_value(mode()).unwrap(),
+            "steps": {
+                "timing_estimate": {"status": "ok"},
+                "timing_correlate": {"status": "ok"},
+            },
+        });
+        let t: TimingRow = serde_json::from_value(old).unwrap();
+        assert!(t.estimate.is_some() && t.correlate.is_some());
+        assert_eq!(t.steps.len(), 2);
+        assert!(t.first_failure().is_none());
+        // A row written now has no estimate column.
+        let now = serde_json::to_string(&TimingRow {
+            correlate: Some(mode()),
+            ..TimingRow::default()
+        })
+        .unwrap();
+        assert!(!now.contains("estimate"), "{now}");
+    }
+
     #[test]
     fn a_finished_timing_step_fills_its_column_and_a_missing_file_is_an_error() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("timing-estimate");
+        let dir = tmp.path().join("timing-correlate");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("summary.txt"),
@@ -4719,7 +4735,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert!(
             read_timing(
                 tmp.path(),
-                TimingJob::Mode("estimate"),
+                TimingJob::Mode("correlate"),
                 "",
                 1.0,
                 None,
@@ -4734,26 +4750,21 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         .unwrap();
         read_timing(
             tmp.path(),
-            TimingJob::Mode("estimate"),
+            TimingJob::Mode("correlate"),
             "",
             1.0,
             None,
             &mut t,
         )
         .unwrap();
-        let m = t.estimate.unwrap();
+        let m = t.correlate.unwrap();
         assert_eq!((m.setup_worst.path_delay_ns, m.setup_endpoints), (2.0, 7));
-        assert!(t.correlate.is_none() && t.opensta.is_none());
+        assert!(t.opensta.is_none());
     }
 
     /// Every timing flow reads the view libraries, as the synthesis flow does.
     fn assert_flows_read_the_view(work: &Path) {
-        for f in [
-            "timing-estimate.toml",
-            "timing-correlate.toml",
-            "timing-estimate-design.toml",
-            "timing-correlate-design.toml",
-        ] {
+        for f in ["timing-correlate.toml", "timing-correlate-design.toml"] {
             let text = std::fs::read_to_string(work.join(f)).unwrap();
             assert!(text.contains("/v/view.sclib"), "{f}: {text}");
         }
@@ -4836,11 +4847,11 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         };
         let (rows, t) = run_timing(&env, &broken_variant("a.x"), &libs, &work, (0.0, 0.0), None);
         let steps: Vec<&str> = rows.iter().map(|r| r.step.as_str()).collect();
-        assert_eq!(steps, ["timing_estimate", "timing_correlate"]);
+        assert_eq!(steps, ["timing_correlate"]);
         assert!(rows.iter().all(|r| r.status == Status::Error));
-        assert_eq!(t.first_failure().unwrap().0, "timing_estimate");
-        assert_eq!(t.steps.len(), 2);
-        assert!(t.estimate.is_none() && t.correlate.is_none() && t.opensta.is_none());
+        assert_eq!(t.first_failure().unwrap().0, "timing_correlate");
+        assert_eq!(t.steps.len(), 1);
+        assert!(t.correlate.is_none() && t.opensta.is_none());
         let written = std::fs::read_to_string(work.join("timing.sdc")).unwrap();
         assert!(written.contains("set clk_period 10000\n"), "{written}");
         // No period: no run at the design period.

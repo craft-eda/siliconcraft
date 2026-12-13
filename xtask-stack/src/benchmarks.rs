@@ -429,14 +429,11 @@ pub(crate) struct Run {
     rows: Vec<Row>,
 }
 
-/// The timing columns of a synthesis row, by timer (`estimate` and `correlate` are our timer in
-/// its two delay modes). The delays are those of the netlist with no wires at the harness
-/// period; `_at_design_period` columns are those at the period of the variant. Rows from before
+/// The timing columns of a synthesis row, by timer (`correlate` is our timer). The delays are those of the netlist with no wires at
+/// the harness period; `_at_design_period` columns are those at the period of the variant. Rows from before
 /// `setup_worst` have the delay of the worst check of any kind in `setup_path_delay_opensta_ns`.
 #[derive(Debug, Serialize, Clone, PartialEq, Default)]
 pub(crate) struct TimingColumns {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    setup_path_delay_estimate_ns: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     setup_path_delay_correlate_ns: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -456,25 +453,17 @@ pub(crate) struct TimingColumns {
     /// The achieved period: the period of the run minus the WNS of the timer at it, so the
     /// period minus WNS (no wires; depends on the period of the run for half-cycle paths). Absent with the WNS.
     #[serde(skip_serializing_if = "Option::is_none")]
-    achieved_period_estimate_ns: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     achieved_period_correlate_ns: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     achieved_period_opensta_ns: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tns_at_design_period_estimate_ns: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tns_at_design_period_correlate_ns: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tns_at_design_period_opensta_ns: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    wns_at_design_period_estimate_ns: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     wns_at_design_period_correlate_ns: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     wns_at_design_period_opensta_ns: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    violating_endpoints_at_design_period_estimate: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     violating_endpoints_at_design_period_correlate: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -508,7 +497,6 @@ fn timing_columns(t: Option<&timing::TimingRow>, design_period: bool) -> TimingC
     let mut c = timing_columns_all(t);
     if !design_period {
         c = TimingColumns {
-            setup_path_delay_estimate_ns: c.setup_path_delay_estimate_ns,
             setup_path_delay_correlate_ns: c.setup_path_delay_correlate_ns,
             setup_path_delay_opensta_ns: c.setup_path_delay_opensta_ns,
             async_path_delay_opensta_ns: c.async_path_delay_opensta_ns,
@@ -529,10 +517,8 @@ fn timing_columns_all(t: &timing::TimingRow) -> TimingColumns {
     let ours = cross.and_then(|c| c.ours_worst_endpoint_in_opensta.as_ref());
     let theirs = cross.and_then(|c| c.opensta_worst_endpoint_in_ours.as_ref());
     TimingColumns {
-        achieved_period_estimate_ns: achieved(t.estimate.as_ref()),
         achieved_period_correlate_ns: achieved(t.correlate.as_ref()),
         achieved_period_opensta_ns: achieved(t.opensta.as_ref()),
-        setup_path_delay_estimate_ns: delay(&t.estimate),
         setup_path_delay_correlate_ns: delay(&t.correlate),
         // A file from before `setup_worst` has the delay of the least slack of any check,
         // which is a recovery check on some variants: not the same metric.
@@ -550,20 +536,14 @@ fn timing_columns_all(t: &timing::TimingRow) -> TimingColumns {
         cross_ours_in_opensta_agrees: ours.map(|c| c.agrees),
         cross_opensta_in_ours_delta_relative: theirs.map(|c| norm(c.delta_relative)),
         cross_opensta_in_ours_agrees: theirs.map(|c| c.agrees),
-        tns_at_design_period_estimate_ns: at_design_period(t.estimate.as_ref())
-            .map(|d| norm(d.tns_ns)),
         tns_at_design_period_correlate_ns: at_design_period(t.correlate.as_ref())
             .map(|d| norm(d.tns_ns)),
         tns_at_design_period_opensta_ns: at_design_period(t.opensta.as_ref())
             .map(|d| norm(d.tns_ns)),
-        wns_at_design_period_estimate_ns: at_design_period(t.estimate.as_ref())
-            .map(|d| norm(d.wns_ns)),
         wns_at_design_period_correlate_ns: at_design_period(t.correlate.as_ref())
             .map(|d| norm(d.wns_ns)),
         wns_at_design_period_opensta_ns: at_design_period(t.opensta.as_ref())
             .map(|d| norm(d.wns_ns)),
-        violating_endpoints_at_design_period_estimate: at_design_period(t.estimate.as_ref())
-            .map(|d| d.violating_endpoints),
         violating_endpoints_at_design_period_correlate: at_design_period(t.correlate.as_ref())
             .map(|d| d.violating_endpoints),
         violating_endpoints_at_design_period_opensta: at_design_period(t.opensta.as_ref())
@@ -2259,9 +2239,9 @@ stages = ["routing"]
     fn a_timing_failure_is_a_mark_and_not_a_failing_row() {
         let mut bad = synth_row_json("pulp/a", "ok", Some(1.0), 1.0, "0.5 0 0");
         bad["timing"] = json!({"clock_period_ns": 1e6, "constraints": "c", "steps": {
-            "timing_estimate": {"status": "memory_cap", "first_error": "memory cap",
+            "timing_correlate": {"status": "memory_cap", "first_error": "memory cap",
                                 "error_code": "TIM0001"}}});
-        // A file from before the field: the timing step is the failed step.
+        // A file from before the field (and from the estimate mode): the timing step is the failed step.
         let mut old = synth_row_json("pulp/b", "memory_cap", Some(1.0), 1.0, "0.5 0 0");
         old["failed_step"] = json!("timing_estimate");
         let before = synth_row_json("pulp/a", "ok", Some(1.0), 1.0, "0.5 0 0");
@@ -2513,13 +2493,13 @@ stages = ["routing"]
         );
         let v = render(&[f]);
         let rows = &v["suites"]["corpus/pulp"]["targets"]["sc-synth-sky130"]["runs"][0]["rows"];
-        assert_eq!(rows[0]["setup_path_delay_estimate_ns"], 2.5);
+        // The estimate column of an old file reads and is no column of the page.
+        assert!(rows[0].get("setup_path_delay_estimate_ns").is_none());
         assert_eq!(rows[0]["setup_path_delay_opensta_ns"], 2.0);
         assert_eq!(rows[0]["async_path_delay_opensta_ns"], 9.0);
         assert_eq!(rows[0]["clock_period_ns"], 1.0);
         // The achieved period is the period minus the WNS of the timer.
         assert_eq!(rows[0]["achieved_period_opensta_ns"], 2.5);
-        assert!(rows[0].get("achieved_period_estimate_ns").is_none());
         // A sky130 row without a recorded period keeps its setup delay and loses the columns
         // at the period it ran at.
         assert_eq!(rows[3]["setup_path_delay_opensta_ns"], 2.0);
@@ -2549,11 +2529,9 @@ stages = ["routing"]
         for k in [
             "setup_path_delay_correlate_ns",
             "cross_opensta_in_ours_agrees",
-            "tns_at_design_period_estimate_ns",
         ] {
             assert!(rows[0].get(k).is_none(), "{k}");
         }
-        assert!(rows[1].get("setup_path_delay_estimate_ns").is_none());
         // The old name of the delay is read as the setup path of our timer; the OpenSTA delay of
         // such a file is the least slack of any check and is left out.
         assert_eq!(rows[2]["setup_path_delay_correlate_ns"], 3.5);

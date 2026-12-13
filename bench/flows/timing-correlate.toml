@@ -2,9 +2,8 @@
 # where `in/design.sclib` is the sky130 library, `in/netlist.v` the netlist and `in/design.sdc`
 # the constraints, and writes into `out/`.
 #
-# The netlist is timed before placement (`pre`: correlate mode, lumped load, no wires;
-# `pre_estimate`: estimate mode, no wires), placed and timed after placement with the Steiner
-# wire model in both delay modes, and in correlate mode with the lumped net model. `io.write_spef`
+# The netlist is timed before placement (`pre`: correlate mode, no wires), placed and timed
+# after placement with the Steiner wire model. `io.write_spef`
 # writes the wires the timer uses, and `io.write_verilog` and `io.write_def` the netlist and the
 # placement, so that OpenSTA and OpenROAD read the same design and names.
 
@@ -33,14 +32,7 @@ path = "pre"
 command = "timing.report"
 params = { out_dir = "out/pre", paths = 100000, digits = 4, fanout = false, cap = false, nets = false, summary = true, paths_txt = true, paths_json = true, points = true, paths_per_endpoint = 1, endpoint_slacks = "none", slack_bins = [
 ] }
-knobs = { "timing.delay_calc" = "correlate", "timing.net_model" = "lumped", "timing.wire" = "none" }
-
-[[step]]
-path = "pre_estimate"
-command = "timing.report"
-params = { out_dir = "out/pre_estimate", paths = 100000, digits = 4, fanout = false, cap = false, nets = false, summary = true, paths_txt = true, paths_json = true, points = true, paths_per_endpoint = 1, endpoint_slacks = "none", slack_bins = [
-] }
-knobs = { "timing.delay_calc" = "estimate", "timing.wire" = "none" }
+knobs = { "timing.delay_calc" = "correlate", "timing.wire" = "none" }
 
 # Utilisation, aspect ratio and margin are our choice for the benchmark; no published value
 # exists. The I/O pins go on met2.
@@ -91,18 +83,3 @@ command = "timing.report"
 params = { out_dir = "out/correlate", paths = 100000, digits = 4, fanout = false, cap = false, nets = false, summary = true, paths_txt = true, paths_json = true, points = true, paths_per_endpoint = 1, endpoint_slacks = "none", slack_bins = [
 ] }
 knobs = { "timing.delay_calc" = "correlate", "timing.wire" = "steiner" }
-
-# The same with the lumped net model, for the stage delays by net length.
-[[step]]
-path = "correlate_lumped"
-command = "timing.report"
-params = { out_dir = "out/correlate_lumped", paths = 100000, digits = 4, fanout = false, cap = false, nets = false, summary = true, paths_txt = true, paths_json = true, points = true, paths_per_endpoint = 1, endpoint_slacks = "none", slack_bins = [
-] }
-knobs = { "timing.delay_calc" = "correlate", "timing.wire" = "steiner", "timing.net_model" = "lumped" }
-
-[[step]]
-path = "estimate"
-command = "timing.report"
-params = { out_dir = "out/estimate", paths = 100000, digits = 4, fanout = false, cap = false, nets = false, summary = true, paths_txt = true, paths_json = true, points = true, paths_per_endpoint = 1, endpoint_slacks = "none", slack_bins = [
-] }
-knobs = { "timing.delay_calc" = "estimate", "timing.wire" = "steiner" }

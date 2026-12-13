@@ -49,7 +49,6 @@ export interface Row {
   route_max_rss_mib?: number;
   // The delay of the worst setup path (no wires, harness period) by timer; `async` is the worst
   // recovery or removal path of OpenSTA.
-  setup_path_delay_estimate_ns?: number;
   setup_path_delay_correlate_ns?: number;
   setup_path_delay_opensta_ns?: number;
   async_path_delay_opensta_ns?: number;
@@ -61,17 +60,13 @@ export interface Row {
   // The clock period the run used, and the achieved period (that period minus the WNS of the
   // timer at it: no wires; period dependent for half-cycle paths).
   clock_period_ns?: number;
-  achieved_period_estimate_ns?: number;
   achieved_period_correlate_ns?: number;
   achieved_period_opensta_ns?: number;
   // The setup checks at the clock period of the variant.
-  tns_at_design_period_estimate_ns?: number;
   tns_at_design_period_correlate_ns?: number;
   tns_at_design_period_opensta_ns?: number;
-  wns_at_design_period_estimate_ns?: number;
   wns_at_design_period_correlate_ns?: number;
   wns_at_design_period_opensta_ns?: number;
-  violating_endpoints_at_design_period_estimate?: number;
   violating_endpoints_at_design_period_correlate?: number;
   violating_endpoints_at_design_period_opensta?: number;
   ops?: number;
@@ -259,10 +254,8 @@ const M = {
   flops: { key: "flops", label: "Flip-flops", unit: "", digits: 0, better: "none" },
   area: { key: "area_um2", label: "Area", unit: "um^2", digits: 1, better: "lower" },
   period: { key: "clock_period_ns", label: "Clock period of the run", unit: "ns", digits: 3, better: "none" },
-  achievedEstimate: { key: "achieved_period_estimate_ns", label: "Achieved period, estimate", unit: "ns", digits: 3, better: "lower" },
   achievedCorrelate: { key: "achieved_period_correlate_ns", label: "Achieved period, correlate", unit: "ns", digits: 3, better: "lower" },
   achievedOpensta: { key: "achieved_period_opensta_ns", label: "Achieved period, OpenSTA", unit: "ns", digits: 3, better: "lower" },
-  setupEstimate: { key: "setup_path_delay_estimate_ns", label: "Setup path, estimate", unit: "ns", digits: 3, better: "lower" },
   setupCorrelate: { key: "setup_path_delay_correlate_ns", label: "Setup path, correlate", unit: "ns", digits: 3, better: "lower" },
   setupOpensta: { key: "setup_path_delay_opensta_ns", label: "Setup path, OpenSTA", unit: "ns", digits: 3, better: "lower" },
   asyncOpensta: { key: "async_path_delay_opensta_ns", label: "Recovery path, OpenSTA", unit: "ns", digits: 3, better: "lower" },
@@ -333,8 +326,8 @@ export const STAGES: Stage[] = [
     title: "Synthesis",
     href: "/benchmarks/corpus-synth/",
     target: "sc-synth",
-    charts: [M.area, M.achievedCorrelate, M.achievedOpensta, M.achievedEstimate, M.cells, M.setupEstimate, M.setupCorrelate, M.setupOpensta, M.asyncOpensta],
-    columns: [M.cells, M.flops, M.area, M.period, M.achievedCorrelate, M.achievedOpensta, M.achievedEstimate, M.setupEstimate, M.setupCorrelate, M.setupOpensta, M.asyncOpensta, M.wall, M.cpu, M.rss],
+    charts: [M.area, M.achievedCorrelate, M.achievedOpensta, M.cells, M.setupCorrelate, M.setupOpensta, M.asyncOpensta],
+    columns: [M.cells, M.flops, M.area, M.period, M.achievedCorrelate, M.achievedOpensta, M.setupCorrelate, M.setupOpensta, M.asyncOpensta, M.wall, M.cpu, M.rss],
     overview: [sum(M.cells), sum(M.area), sum(M.wall), max(M.rss)],
   },
   {

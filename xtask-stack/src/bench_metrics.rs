@@ -1082,7 +1082,7 @@ better = "none"
         }
         steps.extend([
             "setup",
-            "timing_estimate",
+            "timing_correlate",
             "timing_correlate_design",
             "timing_opensta",
         ]);

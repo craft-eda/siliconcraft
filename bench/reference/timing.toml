@@ -3,13 +3,9 @@
 #
 # `endpoints` is the number of correlation endpoints of `siliconcraft`, and `reference_only` the endpoints
 # that a reference times and `siliconcraft` does not correlate, each with the kind `siliconcraft` gives it; both
-# must match exactly, so `siliconcraft` cannot stop timing an endpoint unseen. The rank correlations of
-# `correlate` mode are not stored: Spearman's rho must be at least 0.9 (the timing engine
-# design, section 11) with our SPEF and with the trees of OpenROAD. The rank correlations of
-# `estimate` mode (`*_rho`), far from the references because estimate mode clamps the gain to
-# the fit range, are held against regression: `proposed`, 0.02 below the value a run measured,
-# which is next to it. `pre_max_abs_ps`
-# is the 1 ps of the timing engine design (proposed there). Every other limit is `proposed`:
+# must match exactly, so `siliconcraft` cannot stop timing an endpoint unseen.
+# Spearman's rho is not stored: it must be at least 0.9 (the timing engine design,
+# section 11) with our SPEF and with the trees of OpenROAD. `pre_max_abs_ps` is the 1 ps of the timing engine design (proposed there). Every other limit is `proposed`:
 # 10 percent above the value a run measured, which is next to it. Errors are in ps; `net_*` and
 # `elmore_*` are relative errors of our wires against the trees of OpenROAD, per net.
 #
@@ -20,17 +16,13 @@
 [[design]]
 name = "ibex-small"
 endpoints = 2481
-pre_estimate_rho = 0.9763           # proposed; measured 0.9963
-estimate_rho = 0.9680               # proposed; measured 0.9880
-pre_max_abs_ps = 1.0                # proposed; measured 0.0042
-pre_estimate_median_abs_ps = 741.86 # proposed; measured 674.42
-spef_median_abs_ps = 161.08         # proposed; measured 146.44
-estimate_median_abs_ps = 3594.95    # proposed; measured 3268.14
-openroad_median_abs_ps = 269.60     # proposed; measured 245.09
-net_c_median_rel = 0.0063           # proposed; measured 0.0057
-net_c_p99_rel = 0.1418              # proposed; measured 0.1289
-elmore_median_rel = 0.0205          # proposed; measured 0.0186
-elmore_p99_rel = 2.2783             # proposed; measured 2.0712
+pre_max_abs_ps = 1.0            # proposed; measured 0.0042
+spef_median_abs_ps = 161.08     # proposed; measured 146.44
+openroad_median_abs_ps = 269.60 # proposed; measured 245.09
+net_c_median_rel = 0.0063       # proposed; measured 0.0057
+net_c_p99_rel = 0.1418          # proposed; measured 0.1289
+elmore_median_rel = 0.0205      # proposed; measured 0.0186
+elmore_p99_rel = 2.2783         # proposed; measured 2.0712
 
 [[design.reference_only]]
 endpoint = "core_clock_gate_i.u_clock_gate/GATE"
@@ -47,17 +39,13 @@ hold_max_abs_ps = 1.0
 [[design]]
 name = "cdc-fifo-gray"
 endpoints = 108
-pre_estimate_rho = 0.9766           # proposed; measured 0.9966
-estimate_rho = 0.9279               # proposed; measured 0.9479
-pre_max_abs_ps = 1.0                # proposed; measured 0.0008
-pre_estimate_median_abs_ps = 458.51 # proposed; measured 416.83
-spef_median_abs_ps = 1.02           # proposed; measured 0.93
-estimate_median_abs_ps = 654.15     # proposed; measured 594.68
-openroad_median_abs_ps = 5.59       # proposed; measured 5.08
-net_c_median_rel = 0.0120           # proposed; measured 0.0109
-net_c_p99_rel = 0.1220              # proposed; measured 0.1109
-elmore_median_rel = 0.0321          # proposed; measured 0.0292
-elmore_p99_rel = 0.7477             # proposed; measured 0.6797
+pre_max_abs_ps = 1.0          # proposed; measured 0.0008
+spef_median_abs_ps = 1.02     # proposed; measured 0.93
+openroad_median_abs_ps = 5.59 # proposed; measured 5.08
+net_c_median_rel = 0.0120     # proposed; measured 0.0109
+net_c_p99_rel = 0.1220        # proposed; measured 0.1109
+elmore_median_rel = 0.0321    # proposed; measured 0.0292
+elmore_p99_rel = 0.7477       # proposed; measured 0.6797
 
 [design.corners.ss]
 setup_max_abs_ps = 1.0

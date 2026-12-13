@@ -5,7 +5,7 @@
 //! reference script (the netlists must be byte-identical) into `out/designs/<name>/netlist.v`.
 //! The golden form of the RTL is checked against the netlist with kepler-formal (`-v sec`,
 //! within a time limit; a timeout is a result, not an error). `OpenSTA` times the netlist with the
-//! SDC of `bench/designs/<name>/`, and the release `siliconcraft` binary times it in the `estimate` and the
+//! SDC of `bench/designs/<name>/`, and the release `siliconcraft` binary times it in the
 //! `correlate` delay mode with `timing.report`, without wires. Nothing is tuned: the numbers are
 //! printed side by side. Every tool runs as a separate process. Netlists and logs stay under
 //! `out/`, which is not tracked.
@@ -740,11 +740,9 @@ fn timing(t: &Tools, design: &Design, name: &str, sdc: (&str, &Path), dir: &Path
         .with_context(|| format!("no slack in the OpenSTA output:\n{sta_text}"))?;
     println!("  SDC: {sdc_rel}");
     println!("{}", row(name, "OpenSTA", &sta));
-    for (who, mode) in [("sc correlate", "correlate"), ("sc estimate", "estimate")] {
-        let r = ours(&t.sc, &t.sclib, dir, &netlist, sdc, mode)?;
-        println!("{}", row(name, who, &r));
-        print_notes(&r);
-    }
+    let r = ours(&t.sc, &t.sclib, dir, &netlist, sdc, "correlate")?;
+    println!("{}", row(name, "sc correlate", &r));
+    print_notes(&r);
     Ok(())
 }
 

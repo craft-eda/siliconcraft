@@ -168,13 +168,10 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
                 <th scope="col">Ours in OpenSTA</th>
                 <th scope="col" class="num">OpenSTA in ours, relative delta</th>
                 <th scope="col">OpenSTA in ours</th>
-                <th scope="col" class="num">TNS, estimate (ns)</th>
                 <th scope="col" class="num">TNS, correlate (ns)</th>
                 <th scope="col" class="num">TNS, OpenSTA (ns)</th>
-                <th scope="col" class="num">WNS, estimate (ns)</th>
                 <th scope="col" class="num">WNS, correlate (ns)</th>
                 <th scope="col" class="num">WNS, OpenSTA (ns)</th>
-                <th scope="col" class="num">Violating endpoints, estimate</th>
                 <th scope="col" class="num">Violating endpoints, correlate</th>
                 <th scope="col" class="num">Violating endpoints, OpenSTA</th>
               </tr>
@@ -187,13 +184,10 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
                   <td>{agree(r.cross_ours_in_opensta_agrees)}</td>
                   <td class="num">{rel(r.cross_opensta_in_ours_delta_relative)}</td>
                   <td>{agree(r.cross_opensta_in_ours_agrees)}</td>
-                  <td class="num">{num(r.tns_at_design_period_estimate_ns, 3)}</td>
                   <td class="num">{num(r.tns_at_design_period_correlate_ns, 3)}</td>
                   <td class="num">{num(r.tns_at_design_period_opensta_ns, 3)}</td>
-                  <td class="num">{num(r.wns_at_design_period_estimate_ns, 3)}</td>
                   <td class="num">{num(r.wns_at_design_period_correlate_ns, 3)}</td>
                   <td class="num">{num(r.wns_at_design_period_opensta_ns, 3)}</td>
-                  <td class="num">{num(r.violating_endpoints_at_design_period_estimate)}</td>
                   <td class="num">{num(r.violating_endpoints_at_design_period_correlate)}</td>
                   <td class="num">{num(r.violating_endpoints_at_design_period_opensta)}</td>
                 </tr>

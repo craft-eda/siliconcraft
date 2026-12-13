@@ -1,12 +1,12 @@
 # The speed targets of the timer and the numbers pinned by `cargo xtask bench timing`.
 # Page: `design/timing/timing-speed`.
 #
-# Targets: spec section 10, through the Rust API, 16 threads. `bytes_per_pin` is the budget per
-# pin per scenario excluding the database.
+# Targets: spec section 10, through the Rust API, 16 threads, in the `correlate` delay mode with
+# Steiner wires. `bytes_per_pin` is the budget per pin per scenario excluding the database.
+# A number that is absent is not stated or not pinned: the command prints it as not checked
+# against a pin, and `cargo xtask bench timing --pin` prints the blocks that pin it.
 
 [targets]
-full_estimate_s = 2.0
-correlate_ceff_s = 5.0
 resize_slack_us = 100.0
 evaluate_us = 10.0
 bytes_per_pin = 320.0
@@ -19,20 +19,16 @@ bytes_per_pin = 320.0
 time_factor = 2.0
 bytes_factor = 1.02
 
-# Measured by `cargo xtask bench timing --pin` in a release build at 16 threads. The load
-# average is that of the end of the run: the machine is shared.
+# The size of each design. The timings are pinned by `cargo xtask bench timing --pin` in a
+# release build at 16 threads; the load average is that of the end of the run: the machine is
+# shared.
 
 [[design]]
 name = "ibex-small"
 cells = 14019
 pins = 109746
 steps = 1000
-load_average = 10.4
-full_estimate_s = 0.152
-correlate_ceff_s = 0.233
-resize_slack_us = 2267.9
-evaluate_us = 2182.38
-bytes_per_pin = 307.4
+load_average = 0.0
 known_misses = ["resize_slack_us", "evaluate_us"]
 
 [[design]]
@@ -40,10 +36,5 @@ name = "synth-1m"
 cells = 1000000
 pins = 2870683
 steps = 300
-load_average = 19.8
-full_estimate_s = 3.852
-correlate_ceff_s = 3.677
-resize_slack_us = 1213.4
-evaluate_us = 1541.16
-bytes_per_pin = 369.2
-known_misses = ["full_estimate_s", "resize_slack_us", "evaluate_us", "bytes_per_pin"]
+load_average = 0.0
+known_misses = ["resize_slack_us", "evaluate_us", "bytes_per_pin"]

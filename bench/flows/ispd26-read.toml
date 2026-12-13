@@ -75,17 +75,9 @@ path = "constraints"
 command = "io.read_sdc"
 params = { files = ["in/contest.sdc"] }
 
-# The unoptimised design with ideal clocks (the SDC has no `set_propagated_clock`), in both delay
-# modes, without wires and with the Steiner wire model of the placement in the DEF. The contest
+# The unoptimised design with ideal clocks (the SDC has no `set_propagated_clock`), with our timer, without wires and with the Steiner wire model of the placement in the DEF. The contest
 # routes on M2 to M9 but its `setRC.tcl` gives RC for M2 to M7 only, so the wire model takes the
 # mean over M2 to M7.
-
-[[step]]
-path = "estimate_none"
-command = "timing.report"
-params = { out_dir = "out/estimate_none", paths = 20, digits = 3, fanout = false, cap = false, nets = false, summary = true, paths_txt = true, paths_json = false, points = false, paths_per_endpoint = 1, endpoint_slacks = "none", slack_bins = [
-] }
-knobs = { "timing.delay_calc" = "estimate", "timing.wire" = "none" }
 
 [[step]]
 path = "correlate_none"
@@ -93,19 +85,6 @@ command = "timing.report"
 params = { out_dir = "out/correlate_none", paths = 20, digits = 3, fanout = false, cap = false, nets = false, summary = true, paths_txt = true, paths_json = false, points = false, paths_per_endpoint = 1, endpoint_slacks = "none", slack_bins = [
 ] }
 knobs = { "timing.delay_calc" = "correlate", "timing.wire" = "none" }
-
-[[step]]
-path = "estimate_steiner"
-command = "timing.report"
-params = { out_dir = "out/estimate_steiner", paths = 20, digits = 3, fanout = false, cap = false, nets = false, summary = true, paths_txt = true, paths_json = false, points = false, paths_per_endpoint = 1, endpoint_slacks = "none", slack_bins = [
-] }
-knobs = { "timing.delay_calc" = "estimate", "timing.wire" = "steiner", "wire.signal_layer_range" = [
-  "M2",
-  "M7",
-], "wire.clock_layer_range" = [
-  "M2",
-  "M7",
-] }
 
 [[step]]
 path = "correlate_steiner"

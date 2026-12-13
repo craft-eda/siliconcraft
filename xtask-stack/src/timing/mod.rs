@@ -4,16 +4,15 @@
 //! For each design of `bench/designs.toml` (the netlist from `bench ref-synth --design`), the
 //! release `siliconcraft` runs `bench/flows/timing-correlate.toml` in `out/timing/<name>/`: it times the
 //! netlist before placement, places it, writes the Verilog, the DEF and the SPEF of its wire
-//! model, and times it after placement in the `correlate` and the `estimate` delay mode. Then:
+//! model, and times it after placement in the `correlate` delay mode. Then:
 //!
 //! 1. Before placement: `OpenSTA` with our Verilog and the SDC, no parasitics, against `siliconcraft` in
-//!    `correlate` mode with lumped loads and no wires. Every correlation endpoint must agree
+//!    `correlate` mode with no wires. Every correlation endpoint must agree
 //!    within the stored limit.
 //! 2. SPEF: `OpenSTA` with our Verilog, our SPEF and the SDC, against `siliconcraft` after placement.
 //!    Spearman's rho of the endpoint slacks must be at least 0.9 in `correlate` mode (the timing
-//!    engine design, section 11); the median absolute error is reported, and the same numbers
-//!    for `estimate` mode. The stage delays of the worst paths are compared by the wire length
-//!    of their net, for the `ceff` and the `lumped` net model (`stages`).
+//!    engine design, section 11); the median absolute error is reported. The stage delays of
+//!    the worst paths are compared by the wire length of their net (`stages`).
 //! 3. Independent extraction: `OpenROAD` reads the placed DEF, the LEF, the Liberty file and
 //!    the SDC, estimates its own trees and RC from the same unit RC (`set_wire_rc`,
 //!    `estimate_parasitics -placement`) and times them. Its endpoint slacks are compared like
@@ -27,7 +26,7 @@
 //! so a change that makes `siliconcraft` stop timing an endpoint fails.
 //!
 //! The limits are in `bench/reference/timing.toml`: the rank correlations of `correlate` mode
-//! are the gate's 0.9, those of `estimate` mode and the error limits are `proposed` values
+//! are the gate's 0.9 and the error limits are `proposed` values
 //! next to a measured run; a result beyond a limit fails. `--set NAME=VALUE` passes a knob to
 //! every step of `siliconcraft` for a measurement; the limits are then not checked. Every tool runs as a
 //! separate process. Not part of CI.
@@ -126,9 +125,8 @@ const RHO_MIN: f64 = 0.9;
 /// How many nets the extraction report lists.
 const WORST_NETS: usize = 20;
 
-/// The limits of one design: the endpoints, the rank correlations of `estimate` mode (at
-/// least), then values that must not be exceeded. The rank correlations of `correlate` mode are
-/// not stored: they are [`RHO_MIN`].
+/// The limits of one design: the endpoints, then values that must not be exceeded. The rank
+/// correlations are not stored: they are [`RHO_MIN`].
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
@@ -139,12 +137,8 @@ pub struct Limits {
     /// gives them.
     #[serde(default)]
     pub reference_only: Vec<RefOnly>,
-    pub pre_estimate_rho: f64,
-    pub estimate_rho: f64,
     pub pre_max_abs_ps: f64,
-    pub pre_estimate_median_abs_ps: f64,
     pub spef_median_abs_ps: f64,
-    pub estimate_median_abs_ps: f64,
     pub openroad_median_abs_ps: f64,
     pub net_c_median_rel: f64,
     pub net_c_p99_rel: f64,
@@ -344,15 +338,7 @@ fn corner_flow(text: &str, corners: &[CornerLib]) -> Result<(String, Vec<String>
     }
     // The steps before placement only.
     let keep = |p: &str| {
-        [
-            "load",
-            "netlist",
-            "constraints",
-            "scenarios",
-            "verilog",
-            "pre_estimate",
-        ]
-        .contains(&p)
+        ["load", "netlist", "constraints", "scenarios", "verilog"].contains(&p)
             || corners.iter().any(|c| p == format!("pre_{}", c.name))
     };
     let mut skipped = Vec::new();
@@ -440,12 +426,8 @@ pub struct Results {
     pub pre_median_abs_ps: f64,
     /// With corners: the pre-placement comparison of each corner, in the order of `--corner`.
     pub corners: Vec<CornerResult>,
-    pub pre_estimate_rho: f64,
-    pub pre_estimate_median_abs_ps: f64,
     pub spef_rho: f64,
     pub spef_median_abs_ps: f64,
-    pub estimate_rho: f64,
-    pub estimate_median_abs_ps: f64,
     pub openroad_rho: f64,
     pub openroad_median_abs_ps: f64,
     pub net_c_median_rel: f64,
@@ -531,14 +513,6 @@ pub fn check(r: &Results, l: &Limits) -> Vec<String> {
     };
     at_least("rho (SPEF, correlate)", r.spef_rho, RHO_MIN);
     at_least("rho (OpenROAD)", r.openroad_rho, RHO_MIN);
-    // `estimate` mode clamps the gain to the fit range and is far from the references; its
-    // rank correlation is held against regression only.
-    at_least(
-        "rho (pre-placement, estimate)",
-        r.pre_estimate_rho,
-        l.pre_estimate_rho,
-    );
-    at_least("rho (SPEF, estimate)", r.estimate_rho, l.estimate_rho);
     let mut at_most = |what: &str, v: f64, max: f64| {
         if v.is_nan() || v > max {
             bad.push(format!("{what} is {v:.4}, above {max}"));
@@ -550,19 +524,9 @@ pub fn check(r: &Results, l: &Limits) -> Vec<String> {
         l.pre_max_abs_ps,
     );
     at_most(
-        "median |error| (pre-placement, estimate, ps)",
-        r.pre_estimate_median_abs_ps,
-        l.pre_estimate_median_abs_ps,
-    );
-    at_most(
         "median |error| (SPEF, correlate, ps)",
         r.spef_median_abs_ps,
         l.spef_median_abs_ps,
-    );
-    at_most(
-        "median |error| (SPEF, estimate, ps)",
-        r.estimate_median_abs_ps,
-        l.estimate_median_abs_ps,
     );
     at_most(
         "median |error| (OpenROAD, ps)",
@@ -897,7 +861,6 @@ fn side_of(sc: &BTreeMap<String, f64>, sta: &BTreeMap<String, f64>) -> (Side, Ma
 fn design_corners(t: &Tools, d: &Pinned) -> Result<Results> {
     let (work, _) = prepare(t, d)?;
     let out = work.join("out");
-    let pre_est = sc_endpoints(&out.join("pre_estimate/paths.json"))?;
     let ours_v = out.join("netlist.v");
     let libs: Vec<(&str, &Path)> = t
         .corners
@@ -965,7 +928,7 @@ fn design_corners(t: &Tools, d: &Pinned) -> Result<Results> {
             m.only_b.clone(),
         ));
         println!(
-            "  corner {name}: setup, pre-placement (lumped, no wires): max |delta| {:.4} ps, \
+            "  corner {name}: setup, pre-placement (no wires): max |delta| {:.4} ps, \
              median {:.4} ps over {} endpoints; {} only in sc, {} only in OpenSTA",
             setup.max_abs_ps, setup.median_abs_ps, setup.endpoints, setup.only_sc, setup.only_sta
         );
@@ -983,11 +946,6 @@ fn design_corners(t: &Tools, d: &Pinned) -> Result<Results> {
             hold,
         });
     }
-    let m = match_by_name(&pre_est.slack, &sta.slack);
-    let _ = compare(
-        "pre-placement, sc estimate vs OpenSTA (worst over the corners)",
-        &m,
-    );
     Ok(r)
 }
 
@@ -1001,10 +959,7 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
     let (work, sdc) = prepare(t, d)?;
     let out = work.join("out");
     let pre = sc_endpoints(&out.join("pre/paths.json"))?;
-    let pre_est = sc_endpoints(&out.join("pre_estimate/paths.json"))?;
     let corr = sc_endpoints(&out.join("correlate/paths.json"))?;
-    let lumped = sc_endpoints(&out.join("correlate_lumped/paths.json"))?;
-    let est = sc_endpoints(&out.join("estimate/paths.json"))?;
     let liberty = t.hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib");
     let ours_v = out.join("netlist.v");
     let base = Script {
@@ -1155,7 +1110,7 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
         .filter(|(_, a, b)| (a - b).abs() > 1.0)
         .collect();
     println!(
-        "  pre-placement (lumped, no wires): max |delta| {:.4} ps, median {:.4} ps, {} of {} \
+        "  pre-placement (no wires): max |delta| {:.4} ps, median {:.4} ps, {} of {} \
          endpoints beyond 1 ps",
         r.pre_max_abs_ps,
         r.pre_median_abs_ps,
@@ -1165,10 +1120,6 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
     for (n, a, b) in over.iter().take(5) {
         println!("    {n}: sc {a:.4}, OpenSTA {b:.4}");
     }
-    let m = match_by_name(&pre_est.slack, &sta_pre.slack);
-    (r.pre_estimate_rho, r.pre_estimate_median_abs_ps) =
-        compare("pre-placement, sc estimate vs OpenSTA", &m);
-    estimate_paths("pre-placement", &pre, &pre_est, &sta_pre);
 
     // 2. With our SPEF.
     let m = match_by_name(&corr.slack, &sta_spef.slack);
@@ -1176,10 +1127,6 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
     r.reference_only
         .push(("OpenSTA with our SPEF".to_owned(), m.only_b.clone()));
     (r.spef_rho, r.spef_median_abs_ps) = compare("SPEF, sc correlate vs OpenSTA", &m);
-    let m = match_by_name(&lumped.slack, &sta_spef.slack);
-    let _ = compare("SPEF, sc correlate lumped vs OpenSTA", &m);
-    let m = match_by_name(&est.slack, &sta_spef.slack);
-    (r.estimate_rho, r.estimate_median_abs_ps) = compare("SPEF, sc estimate vs OpenSTA", &m);
     let ours = nets_of(&read_spef(&std::fs::read_to_string(&spef)?, "our SPEF")?)?;
     let unit_c = f64::midpoint(unit[1], unit[3]);
     let len_um: BTreeMap<String, f64> = ours
@@ -1187,10 +1134,7 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
         .map(|n| (n.name.clone(), n.total_c() / unit_c))
         .collect();
     let sta_st = stages::sta_stages(&std::fs::read_to_string(&sta_paths)?)?;
-    let (ceff_st, lumped_st) = (
-        stages::sc_stages(&corr.path),
-        stages::sc_stages(&lumped.path),
-    );
+    let ours_st = stages::sc_stages(&corr.path);
     println!(
         "  stage delay (cell arc and wire to the next pin of the worst path), sc - OpenSTA on our \
          SPEF, ps, by net length:"
@@ -1198,8 +1142,8 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
     print!(
         "{}",
         stages::render(
-            &stages::table(&sta_st, &[&ceff_st, &lumped_st], &len_um),
-            &["ceff", "lumped"]
+            &stages::table(&sta_st, &[&ours_st], &len_um),
+            &["correlate"]
         )
     );
 
@@ -1219,79 +1163,20 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
     nets(&ours, &theirs, &sta_pre.pin_cap, &mut r);
 
     // Per endpoint, for the design pages and the issues.
-    let mut tsv = String::from(
-        "endpoint\tsc_pre\tsc_pre_estimate\tsta_pre\tsc_correlate\tsc_estimate\tsta_spef\topenroad\n",
-    );
+    let mut tsv = String::from("endpoint\tsc_pre\tsta_pre\tsc_correlate\tsta_spef\topenroad\n");
     for (n, v) in &corr.slack {
         let g = |m: &BTreeMap<String, f64>| m.get(n).map_or_else(String::new, |x| format!("{x}"));
         let _ = writeln!(
             tsv,
-            "{n}\t{}\t{}\t{}\t{v}\t{}\t{}\t{}",
+            "{n}\t{}\t{}\t{v}\t{}\t{}",
             g(&pre.slack),
-            g(&pre_est.slack),
             g(&sta_pre.slack),
-            g(&est.slack),
             g(&sta_spef.slack),
             g(&or.slack)
         );
     }
     std::fs::write(work.join("endpoints.tsv"), tsv)?;
-    estimate_paths("SPEF", &corr, &est, &sta_spef);
     Ok(r)
-}
-
-/// For the endpoint where `estimate` is most optimistic against `OpenSTA`, the cell arcs of its
-/// `correlate` path whose delay differs most between the two modes.
-fn estimate_paths(
-    label: &str,
-    corr: &correlate::ScEndpoints,
-    est: &correlate::ScEndpoints,
-    sta: &ToolOut,
-) {
-    let Some((name, _)) = est
-        .slack
-        .iter()
-        .filter_map(|(n, e)| sta.slack.get(n).map(|s| (n, e - s)))
-        .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.cmp(a.0)))
-    else {
-        return;
-    };
-    let (Some(cp), Some(ep)) = (corr.path.get(name), est.path.get(name)) else {
-        return;
-    };
-    let by_pin: BTreeMap<&str, &correlate::Point> = ep
-        .iter()
-        .filter(|p| p.kind == "pin")
-        .map(|p| (p.name.as_str(), p))
-        .collect();
-    let mut rows: Vec<(f64, String)> = cp
-        .iter()
-        .filter(|p| p.kind == "pin")
-        .filter_map(|p| {
-            by_pin.get(p.name.as_str()).map(|q| {
-                (
-                    p.incr - q.incr,
-                    format!(
-                        "{} ({}): delay {:.2} / {:.2} ps, slew {:.2} / {:.2} ps",
-                        p.name,
-                        p.cell.as_deref().unwrap_or("port"),
-                        p.incr,
-                        q.incr,
-                        p.slew.unwrap_or(f64::NAN),
-                        q.slew.unwrap_or(f64::NAN)
-                    ),
-                )
-            })
-        })
-        .collect();
-    rows.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
-    println!(
-        "  {label}: estimate is most optimistic at {name}: arcs of its correlate path that \
-         differ most (correlate / estimate):"
-    );
-    for (_, row) in rows.iter().take(5) {
-        println!("    {row}");
-    }
 }
 
 /// The corners `names` ask for, each with its Liberty file and the library `siliconcraft` reads for it.
@@ -1478,12 +1363,8 @@ mod tests {
                 endpoint: "g/GATE".to_owned(),
                 kind: "clock_gate".to_owned(),
             }],
-            pre_estimate_rho: 0.8,
-            estimate_rho: 0.8,
             pre_max_abs_ps: 1.0,
-            pre_estimate_median_abs_ps: 40.0,
             spef_median_abs_ps: 2.0,
-            estimate_median_abs_ps: 50.0,
             openroad_median_abs_ps: 10.0,
             net_c_median_rel: 0.1,
             net_c_p99_rel: 0.5,
@@ -1503,12 +1384,8 @@ mod tests {
             pre_max_abs_ps: 0.5,
             pre_median_abs_ps: 0.1,
             corners: Vec::new(),
-            pre_estimate_rho: 0.9,
-            pre_estimate_median_abs_ps: 30.0,
             spef_rho: 0.99,
             spef_median_abs_ps: 1.0,
-            estimate_rho: 0.9,
-            estimate_median_abs_ps: 20.0,
             openroad_rho: 0.95,
             openroad_median_abs_ps: 5.0,
             net_c_median_rel: 0.05,
@@ -1533,19 +1410,6 @@ mod tests {
             [
                 "rho (SPEF, correlate) is 0.8500, below 0.9",
                 "rho (OpenROAD) is 0.8900, below 0.9"
-            ]
-        );
-        // The estimate rank correlations are held at their stored limits.
-        let r = Results {
-            pre_estimate_rho: 0.79,
-            estimate_rho: 0.75,
-            ..good()
-        };
-        assert_eq!(
-            check(&r, &l),
-            [
-                "rho (pre-placement, estimate) is 0.7900, below 0.8",
-                "rho (SPEF, estimate) is 0.7500, below 0.8"
             ]
         );
         let r = Results {
@@ -1733,8 +1597,7 @@ mod tests {
                 "scenarios",
                 "verilog",
                 "pre_ss",
-                "pre_ff",
-                "pre_estimate"
+                "pre_ff"
             ]
         );
         // The steps it leaves out are named.

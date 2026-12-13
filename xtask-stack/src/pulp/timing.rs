@@ -226,6 +226,7 @@ pub(crate) struct TimingRow {
     pub clock_period_ns: f64,
     pub constraints: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The column of files from before the estimate mode was removed; nothing writes it.
     pub estimate: Option<ModeTiming>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correlate: Option<ModeTiming>,
@@ -240,7 +241,7 @@ pub(crate) struct TimingRow {
     /// The setup slack of each endpoint in the two timers at the period of the variant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint_compare: Option<super::endpoints::EndpointCompare>,
-    /// The outcome of each timing step that ran, by step name (`timing_estimate`, ...). Absent:
+    /// The outcome of each timing step that ran, by step name (`timing_correlate`, ...). Absent:
     /// not measured (files before the field have none). The status of the row is that of the
     /// synthesis flow, never of these.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -260,7 +261,8 @@ pub(crate) struct TimingOutcome {
     pub error_code: Option<String>,
 }
 
-/// The timing steps of a synthesis row, in the order the first failure is looked for.
+/// The timing steps of a synthesis row, in the order the first failure is looked for. The two
+/// `timing_estimate` steps are no longer run; recorded files still have them.
 pub(crate) const SYNTH_TIMING_STEPS: [&str; 7] = [
     "timing",
     "timing_estimate",

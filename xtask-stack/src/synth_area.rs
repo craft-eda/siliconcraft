@@ -418,7 +418,6 @@ struct Run {
     netlist: Vec<u8>,
     log: String,
     correlate: Timing,
-    estimate: Timing,
     seconds: f64,
     /// The placement leg: whether `place.check` passed, the time and the output.
     place: Option<(bool, f64, String)>,
@@ -532,7 +531,7 @@ pub(crate) fn tail(log: &str) -> String {
 }
 
 /// Runs the flow in the empty folder `work` and reads its results: first the synthesis and
-/// the timing (up to the step `estimate`), then, when `place` is set, the placement from
+/// the timing (up to the step `correlate`), then, when `place` is set, the placement from
 /// `floorplan` on, whose failure is a result of its own (`Run::place`) and does not stop the
 /// sign-off.
 fn run_flow(
@@ -561,7 +560,7 @@ fn run_flow(
         dont_use,
         sets,
         work,
-        &["--run-dir", "run", "--to", "estimate"],
+        &["--run-dir", "run", "--to", "correlate"],
     )?;
     let seconds = start.elapsed().as_secs_f64();
     std::fs::write(work.join("sc.log"), &log)?;
@@ -608,7 +607,6 @@ fn run_flow(
     Ok(Run {
         netlist: std::fs::read(work.join("out/netlist.v")).context("no netlist written")?,
         correlate: timing("correlate")?,
-        estimate: timing("estimate")?,
         log,
         seconds,
         place,
@@ -725,7 +723,6 @@ fn design(root: &Path, sc: &Path, sclib: &Path, areas: &LibCells, name: &str) ->
         "sc correlate", reference.endpoints, reference.timed_setup, reference.timed_hold
     );
     println!("{}", timing_line("sc correlate", &first.correlate));
-    println!("{}", timing_line("sc estimate", &first.estimate));
     for n in flow_notes(&first.log).iter().take(60) {
         let short: String = n.chars().take(240).collect();
         println!("    {short}");
