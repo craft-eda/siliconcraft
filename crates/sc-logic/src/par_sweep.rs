@@ -85,10 +85,12 @@
 //!
 //! Memory: the shards in flight hold one solver each, with the cones of at most `shard_cost`
 //! estimated nodes of pairs (dropped when over `sat_vars`, as in `fraig`), so threads times
-//! the largest shard. The round holds the counter-examples until its end, at most `cex_cap`
-//! per shard, each as the cone inputs (4 bytes) and their values (1 bit). Per node: the value
-//! (4), the merge (4), the merged list (8), the last representative (4), the readers (12), the
-//! row stamp (4) and a few flags.
+//! the largest shard, and one table of variables each (4 bytes a node). The tables come from a
+//! pool and go back clear (`Cnf::with_table`), so the pool holds at most one for each thread and
+//! a shard clears only the nodes of its cones, never the table. The round holds the
+//! counter-examples until its end, at most `cex_cap` per shard, each as the cone inputs
+//! (4 bytes) and their values (1 bit). Per node: the value (4), the merge (4), the merged list
+//! (8), the last representative (4), the readers (12), the row stamp (4) and a few flags.
 //!
 //! The result is the same at any thread count: the shards, the order of the results, the
 //! order of the drain and the solver runs are functions of the network, the parameters and the
@@ -96,6 +98,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::sync::{Mutex, PoisonError};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::hash::HashTable;
@@ -259,6 +262,10 @@ struct ShardCtx<'a> {
     /// is open). A flag is of the gate, so a node with the key of an open node has it.
     val: &'a [LocalLit],
     failed: &'a [bool],
+    /// The tables of variables of the finished shards (see `Cnf::with_table`): a shard takes one
+    /// and gives it back clear, so the table of the network, 4 bytes a node, is made once for
+    /// each thread and not once for each shard.
+    tables: &'a Mutex<Vec<Vec<u32>>>,
 }
 
 /// Whether `n` is open or built over an open node: `global` is what the earlier rounds know (by
@@ -318,11 +325,17 @@ fn run_shard(c: &ShardCtx<'_>, pairs: &[Pair], unbudgeted: bool) -> ShardOut {
         faults,
         val,
         failed,
+        tables,
     } = *c;
     let mut out = ShardOut::default();
     let mut opened: BTreeSet<u32> = BTreeSet::new();
     let mut memo: BTreeMap<u32, bool> = BTreeMap::new();
-    let mut cnf = Cnf::with_fault(faults.sweep_encoder_shortens_clause);
+    let table = tables
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .pop()
+        .unwrap_or_default();
+    let mut cnf = Cnf::with_table(faults.sweep_encoder_shortens_clause, table);
     let mut calls_since = 0u32;
     let mut cexes = 0usize;
     let through = std::cell::Cell::new(0u32);
@@ -396,6 +409,10 @@ fn run_shard(c: &ShardCtx<'_>, pairs: &[Pair], unbudgeted: bool) -> ShardOut {
         }
     }
     out.through_merges = through.get();
+    tables
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(cnf.into_table());
     out
 }
 
@@ -502,6 +519,9 @@ struct Round<'a> {
     queued: Vec<bool>,
     /// The classes were split by a whole simulation since the nodes were last settled.
     reclassed: bool,
+    /// The clear tables of variables of the shards (`ShardCtx::tables`): at most one for each
+    /// thread, 4 bytes a node each.
+    tables: Mutex<Vec<Vec<u32>>>,
     /// The faults of the tests.
     faults: Faults,
     stats: ParStats,
@@ -789,6 +809,7 @@ impl Round<'_> {
                 } else {
                     &[]
                 },
+                tables: &self.tables,
             };
             try_map_costed(
                 &shards,
@@ -1041,6 +1062,7 @@ fn par_classes(
         heap: BinaryHeap::new(),
         queued: vec![false; n as usize],
         reclassed: false,
+        tables: Mutex::new(Vec::new()),
         faults,
         stats: ParStats::default(),
     };

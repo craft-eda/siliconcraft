@@ -293,6 +293,26 @@ impl Cnf {
         }
     }
 
+    /// An encoder that takes the table of variables of an earlier one ([`Cnf::into_table`]: every
+    /// entry is `NO_VAR`), so a run of many short solvers allocates the table of the network
+    /// once for each thread and not once for each solver.
+    pub(crate) fn with_table(shorten: bool, var: Vec<u32>) -> Cnf {
+        Cnf {
+            var,
+            shorten,
+            ..Cnf::new()
+        }
+    }
+
+    /// The table of variables with every entry of the nodes made cleared, for [`Cnf::with_table`].
+    /// The cost follows the nodes made, not the size of the table.
+    pub(crate) fn into_table(mut self) -> Vec<u32> {
+        for &n in &self.used {
+            self.var[n as usize] = NO_VAR;
+        }
+        self.var
+    }
+
     pub(crate) fn new() -> Cnf {
         Cnf {
             solver: BatSolver::new(),
@@ -647,5 +667,39 @@ impl<S: Storage> Target for InPlace<'_, S> {
     }
     fn input_index(&self, n: u32) -> u32 {
         self.snap.input_of[n as usize]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The gates `3 = a & b` and `4 = a ^ b` over the inputs 1 and 2.
+    fn gate(n: u32) -> Option<(Kind, [LocalLit; 2])> {
+        let (a, b) = (LocalLit::new(1, false), LocalLit::new(2, false));
+        match n {
+            3 => Some((Kind::And, [a, b])),
+            4 => Some((Kind::Xor, [a, b])),
+            _ => None,
+        }
+    }
+
+    /// A table that went through a solver comes back clear, and a solver on it makes the variables
+    /// of a fresh one: reusing it changes no answer, only the allocation.
+    #[test]
+    fn a_returned_table_is_clear_and_gives_the_variables_of_a_fresh_encoder() {
+        let mut first = Cnf::new();
+        let fresh = (first.var_of(3, &gate), first.var_of(4, &gate));
+        let table = first.into_table();
+        assert!(
+            table.iter().all(|&v| v == NO_VAR),
+            "every entry of the returned table is cleared: {table:?}"
+        );
+        let mut second = Cnf::with_table(false, table);
+        assert!(second.known(3).is_none() && second.known(4).is_none());
+        let reused = (second.var_of(3, &gate), second.var_of(4, &gate));
+        assert_eq!(fresh.0 .0, reused.0 .0);
+        assert_eq!(fresh.1 .0, reused.1 .0);
+        assert_eq!(second.num_used(), 4, "the nodes 1 to 4 have a variable");
     }
 }
