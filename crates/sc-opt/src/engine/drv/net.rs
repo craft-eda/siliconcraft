@@ -22,7 +22,7 @@ use sc_db::library::PinDirection;
 use sc_db::{Design, LibSet, PlaceStatus};
 use sc_timing::Scenario;
 use sc_timing::drc::{GenericLimits, NetKind, NetLimits};
-use sc_timing::stage::{NetStage, StageCalc};
+use sc_timing::stage::{NetStage, StageCalc, StageTree};
 use sc_timing::types::{El, VertexId};
 
 use super::clamp::ClampState;
@@ -532,12 +532,13 @@ fn in_slew_of(n: &Net, name: &str) -> [f64; 2] {
 fn stage_slews(
     cx: &Cx<'_>,
     n: &Net,
+    tree: &StageTree,
     cell: LibCellId,
     out_pin: u16,
 ) -> Result<Vec<f64>, Diagnostic> {
-    let d = cx
-        .calc
-        .driver_stage_detail(cell, out_pin, n.nl.driver.0, n.at, &n.ns.sinks)?;
+    let d =
+        cx.calc
+            .driver_stage_detail_on(tree, cell, out_pin, n.nl.driver.0, n.at, &n.ns.sinks)?;
     Ok(d.out_slew_ps.into_iter().filter(|s| !s.is_nan()).collect())
 }
 
@@ -561,6 +562,13 @@ pub fn plan_resize(cx: &Cx<'_>, n: &Net, f: &Facts) -> Result<Planned, Diagnosti
         return Ok(out);
     }
     let out_name = &cx.libs.master(n.cell).pins[usize::from(n.out_pin)].name;
+    // The stage of the net is the same for every candidate: its tree is built once.
+    let by_stage = !n.inputs.iter().any(|i| i.over && i.has_arc) && !cx.p.faults.resize_table_only;
+    let tree = if by_stage {
+        Some(cx.calc.stage_tree(n.at, &n.ns.sinks)?)
+    } else {
+        None
+    };
     let cands: Vec<Cand> = list
         .iter()
         .map(|&c| -> Result<Cand, Diagnostic> {
@@ -583,12 +591,8 @@ pub fn plan_resize(cx: &Cx<'_>, n: &Net, f: &Facts) -> Result<Planned, Diagnosti
                 },
                 f.load_ff,
             );
-            if let (Some(p), false, false) = (
-                out_pin,
-                n.inputs.iter().any(|i| i.over && i.has_arc),
-                cx.p.faults.resize_table_only,
-            ) {
-                arc_slews.extend(stage_slews(cx, n, c, p)?);
+            if let (Some(p), Some(tree)) = (out_pin, tree.as_ref()) {
+                arc_slews.extend(stage_slews(cx, n, tree, c, p)?);
             }
             Ok(Cand {
                 area: m.area_um2.unwrap_or(0.0),
