@@ -49,16 +49,16 @@ siliconcraft run out/mac/legalize.tcl --run-dir out/mac/legalize 2>&1
 ```
 
 ```text out
-✓ all  place.lg.disp.max 7 873.24  place.hpwl.dbu 11 696 542.50
-note[APP1316]: scope all: 554 cells moved, mean 2587 dbu, max 7873 dbu, HPWL 11696543 dbu
-✓ legal  place.hpwl.dbu 11 696 542.50  place.violations.truncated 0
-note[PLC0113]: HPWL 0.011697 m, 0.9903 m/mm2 of core, mean net 15.87 um, utilisation with taps 0.5136
+✓ all  place.lg.disp.max 10 593.49  place.hpwl.dbu 11 665 875
+note[APP1316]: scope all: 554 cells moved, mean 2708 dbu, max 10593 dbu, HPWL 11665875 dbu
+✓ legal  place.hpwl.dbu 11 665 875  place.violations.truncated 0
+note[PLC0113]: HPWL 0.011666 m, 0.9877 m/mm2 of core, mean net 15.83 um, utilisation with taps 0.5136
 note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
-✓ illegal  place.lg.disp.max 0  place.hpwl.dbu 11 696 542.50
-note[APP1316]: scope illegal: 0 cells moved, mean 0 dbu, max 0 dbu, HPWL 11696543 dbu
+✓ illegal  place.lg.disp.max 0  place.hpwl.dbu 11 665 875
+note[APP1316]: scope illegal: 0 cells moved, mean 0 dbu, max 0 dbu, HPWL 11665875 dbu
 ```
 
-All 554 cells moved: 2.6 micrometres on average, 7.9 at most (the step line `place.lg.disp.max` and the note say it in database units). The wire grew from 10.2 mm after global placement to 11.7 mm. The second call, with the scope `illegal`, moved nothing, since nothing was illegal. `✓ legal` in the middle is the check `-require legal`.
+All 554 cells moved: 2.7 micrometres on average, 10.6 at most (the step line `place.lg.disp.max` and the note say it in database units). The wire grew from 10.2 mm after global placement to 11.7 mm. The second call, with the scope `illegal`, moved nothing, since nothing was illegal. `✓ legal` in the middle is the check `-require legal`.
 
 The displacement is in database units, 1000 to the micrometre for this library. The mean tells how far the cells moved in general, and the max how far the worst one went. A cell that moves far has no room near its global position: look at the density there, and consider a lower `place.global.target_density`. The wirelength grows, because legal positions are a little worse than the free ones. `-require legal` makes the check fail if any cell is still off a site or overlapped.
 
@@ -84,24 +84,25 @@ siliconcraft run out/mac/lgtiming.tcl --run-dir out/mac/lgtiming 2>&1
 ```
 
 ```text out
-✓ lg1  place.lg.disp.max 7 873.24  place.hpwl.dbu 11 696 542.50
+✓ lg1  place.lg.disp.max 10 593.49  place.hpwl.dbu 11 665 875
 ✓ sum1
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
 note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
 note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
+note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__a2111o_1: A1 -> X rise, sky130_fd_sc_hd__a2111o_1: A1 -> X fall, sky130_fd_sc_hd__a2111o_1: A2 -> X rise)
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
-note[TIM0303]: 880 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
-note[TIM0309]: 96 clock-to-output delay queries read the slew 0 of an ideal clock pin, below the fit range of their arc: the slew was clipped to the range
-note[APP1316]: place.lg.timing false: 0 cells weighted, HPWL 11696543 dbu, WNS -108 ps, TNS -544 ps
-✓ lg2  place.lg.disp.max 7 873.24  place.hpwl.dbu 11 696 542.50
+note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
+note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
+note[APP1316]: place.lg.timing false: 0 cells weighted, HPWL 11665875 dbu, WNS -373 ps, TNS -4382 ps
+✓ lg2  place.lg.disp.max 10 593.49  place.hpwl.dbu 11 658 535
 ✓ sum2
-note[APP1316]: place.lg.timing true: 142 cells weighted, HPWL 11696543 dbu, WNS -108 ps, TNS -544 ps
-16 repeated diagnostics not shown; all are in the run record
+note[APP1316]: place.lg.timing true: 281 cells weighted, HPWL 11658535 dbu, WNS -374 ps, TNS -4378 ps
+18 repeated diagnostics not shown; all are in the run record
 ```
 
-142 cells carry a weight above 1, and the result is the same to the last unit: no cell moves differently. The weights act only where cells compete for the same space in a row, and the placement of this unit leaves little of that to decide. Read the notes of such a run before you trust a knob: constraints without placed pins, or a timer that sees no negative slack, leave every weight at 1.
+281 cells carry a weight above 1, and the result is almost the same: the wire is 0.06 percent shorter (11.659 against 11.666 mm) and the worst slack differs by 1 ps. The weights act only where cells compete for the same space in a row, and the placement of this unit leaves little of that to decide. Read the notes of such a run before you trust a knob: constraints without placed pins, or a timer that sees no negative slack, leave every weight at 1.
 
 The weights are off by default because on the designs that were measured they did not win; the design page below has the numbers.
 
@@ -165,27 +166,28 @@ siliconcraft run out/mac/detailed.tcl --run-dir out/mac/detailed 2>&1
 ```
 
 ```text out
-✓ dp1  place.dp.gain.dbu 186 842.50  place.hpwl.dbu 11 509 700
+✓ dp1  place.dp.gain.dbu 337 925  place.hpwl.dbu 11 327 950
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
 note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
 note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
+note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__a2111o_1: A1 -> X rise, sky130_fd_sc_hd__a2111o_1: A1 -> X fall, sky130_fd_sc_hd__a2111o_1: A2 -> X rise)
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
-note[TIM0303]: 880 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
-note[TIM0309]: 96 clock-to-output delay queries read the slew 0 of an ideal clock pin, below the fit range of their arc: the slew was clipped to the range
+note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
+note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 ✓ sum1
-note[APP1316]: place.dp.timing true: 4 passes, 192 moves, gain 186843 dbu, HPWL 11509700 dbu, WNS -102 ps
-✓ dp2  place.dp.gain.dbu 269 395  place.hpwl.dbu 11 427 147.50
+note[APP1316]: place.dp.timing true: 6 passes, 288 moves, gain 337925 dbu, HPWL 11327950 dbu, WNS -365 ps
+✓ dp2  place.dp.gain.dbu 413 552.50  place.hpwl.dbu 11 252 322.50
 ✓ sum2
-note[APP1316]: place.dp.timing false: 6 passes, 243 moves, gain 269395 dbu, HPWL 11427148 dbu, WNS -107 ps
-✓ legal  place.hpwl.dbu 11 427 147.50  place.violations.truncated 0
-note[PLC0113]: HPWL 0.011427 m, 0.9675 m/mm2 of core, mean net 15.50 um, utilisation with taps 0.5136
+note[APP1316]: place.dp.timing false: 6 passes, 290 moves, gain 413553 dbu, HPWL 11252323 dbu, WNS -371 ps
+✓ legal  place.hpwl.dbu 11 252 322.50  place.violations.truncated 0
+note[PLC0113]: HPWL 0.011252 m, 0.9527 m/mm2 of core, mean net 15.27 um, utilisation with taps 0.5136
 note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
-16 repeated diagnostics not shown; all are in the run record
+18 repeated diagnostics not shown; all are in the run record
 ```
 
-With the weights, the step makes 4 passes and 192 moves, and takes 0.19 mm off the wire (1.6 percent); the worst slack is -102 ps. Without them it makes 6 passes and 243 moves, takes 0.27 mm off (2.3 percent) and ends at 11.43 mm, with -107 ps. The weights cost 0.7 percent of wire and buy 5 ps on the worst path.
+With the weights, the step makes 6 passes and 288 moves, and takes 0.34 mm off the wire (2.9 percent); the worst slack is -365 ps. Without them it makes 6 passes and 290 moves, takes 0.41 mm off (3.5 percent) and ends at 11.25 mm, with -371 ps. The weights cost 0.7 percent of wire and buy 6 ps on the worst path.
 
 The gain is the wirelength that the step took off; `place.check -require legal` at the end shows that the placement is still legal. The run stops after `place.dp.rounds` passes (10), or when a pass gains less than `place.dp.min_gain` (0.001) of the wirelength. `place.dp.swap`, `place.dp.reorder` and `place.dp.ism` switch each move on and off, `place.dp.window` is the number of neighbouring cells whose every order a re-ordering tries, and `place.dp.ism_size` bounds an independent set. The defaults come from measurements on the ISPD 2005 designs, on the design page.
 

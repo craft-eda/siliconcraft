@@ -597,7 +597,8 @@ fn the_summary_has_wns_tns_failing_per_clock_and_a_histogram() {
     let clk = &v["clocks"][0];
     assert_eq!(clk["name"], "clk");
     assert_eq!(clk["period"], 1000.0);
-    // Only u_f2/D fails setup; the worst path is the WNS.
+    // The tables with the Steiner wires put two endpoints below zero (u_f2/D and one at about
+    // -70 ps); the worst path is the WNS.
     let worst = run(
         &reg,
         "timing.paths",
@@ -609,9 +610,9 @@ fn the_summary_has_wns_tns_failing_per_clock_and_a_histogram() {
         clk["setup"]["wns"].as_f64().unwrap().to_bits(),
         wns.to_bits()
     );
-    assert_eq!(clk["setup"]["failing"], 1);
+    assert_eq!(clk["setup"]["failing"], 2);
     let tns = clk["setup"]["tns"].as_f64().unwrap();
-    assert!((tns - wns).abs() < 1e-6, "{tns} {wns}");
+    assert!(tns < wns && tns > 2.0 * wns, "{tns} {wns}");
     assert_eq!(clk["hold"]["failing"], 0);
     assert_eq!(clk["hold"]["tns"], 0.0);
     let setup = &v["checks"][0];
@@ -640,7 +641,7 @@ fn the_summary_has_wns_tns_failing_per_clock_and_a_histogram() {
         .filter(|(i, _)| first + (*i as f64 + 1.0) * width <= 0.0)
         .map(|(_, c)| *c)
         .sum::<u64>();
-    assert_eq!(n_neg, 1);
+    assert_eq!(n_neg, 2);
     // The corner and the wire model of the timer.
     assert_eq!(v["corner"], "tt");
     assert_eq!(v["wire_model"], "steiner");

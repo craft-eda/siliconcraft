@@ -1706,9 +1706,10 @@ fn bookshelf_snapshot() -> Snapshot {
 #[test]
 fn estimate_mode_runs_on_synthetic_bookshelf_library() {
     let snap = bookshelf_snapshot();
-    // The default delay mode is `estimate`.
-    let k = TimingKnobs::default();
-    assert_eq!(k.delay_calc, "estimate");
+    let k = TimingKnobs {
+        delay_calc: "estimate".to_owned(),
+        ..TimingKnobs::default()
+    };
     let sdc = "set_units -time ps -capacitance fF\n\
                create_clock -name clk -period 100 -waveform {0 50} [get_ports clk]\n\
                set_input_delay 10 -clock clk [get_ports din]\n\

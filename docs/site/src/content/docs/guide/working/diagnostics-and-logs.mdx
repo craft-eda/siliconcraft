@@ -34,12 +34,13 @@ siliconcraft run out/flows/diag.tcl --run-dir out/diag --sarif out/diag.sarif >o
 
 ```text out
 ✓ timing
+note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__a2111o_1: A1 -> X rise, sky130_fd_sc_hd__a2111o_1: A1 -> X fall, sky130_fd_sc_hd__a2111o_1: A2 -> X rise)
 note[TIM0207]: `designs/counter/counter.sdc` has no `set_units` for time; using the library unit of 1000 ps
  --> designs/counter/counter.sdc:3:1
   |
 3 | create_clock -name clk -period 10 [get_ports clk]
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note[TIM0309]: 28 clock-to-output delay queries read the slew 0 of an ideal clock pin, below the fit range of their arc: the slew was clipped to the range
+note[TIM0439]: 9 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: count[0], qn0, count[1]
 ```
 
 `TIM0207` points at line 3 of the constraints: the file gives the period as `10` with no `set_units`, so the timer takes the time unit of the library, ns. That is what the counter means, so the note needs no action. `siliconcraft explain` says what a code means and what to do about it:

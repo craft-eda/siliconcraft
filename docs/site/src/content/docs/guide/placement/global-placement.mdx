@@ -447,24 +447,25 @@ siliconcraft run out/mac/timing.tcl --run-dir out/mac/timing 2>&1
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
 note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
 note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
+note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__a2111o_1: A1 -> X rise, sky130_fd_sc_hd__a2111o_1: A1 -> X fall, sky130_fd_sc_hd__a2111o_1: A2 -> X rise)
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
-note[TIM0303]: 802 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
-note[TIM0309]: 96 clock-to-output delay queries read the slew 0 of an ideal clock pin, below the fit range of their arc: the slew was clipped to the range
-note[APP1316]: place.timing.enabled false: HPWL 9413611 dbu, WNS -126 ps, TNS -805 ps
-✓ td2  place.global   overflow 0.992 → 0.100   HPWL 5.85 → 10.24 mm   189 iterations · stopped: overflow at its target
+note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
+note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
+note[APP1316]: place.timing.enabled false: HPWL 9413611 dbu, WNS -383 ps, TNS -4564 ps
+✓ td2  place.global   overflow 0.992 → 0.100   HPWL 5.85 → 10.23 mm   193 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
        0      0.992      5.85        1.4e−13
-     100      0.324      9.23        1.6e−11
-     189      0.100     10.24         1.3e−9
-    3 of 190 rows; all of them are in the run record
+     100      0.341      9.28        1.6e−11
+     193      0.100     10.23         1.4e−9
+    3 of 194 rows; all of them are in the run record
 ✓ sum2
-note[APP1316]: place.timing.enabled true: HPWL 10241633 dbu, WNS -74 ps, TNS -254 ps
-16 repeated diagnostics not shown; all are in the run record
+note[APP1316]: place.timing.enabled true: HPWL 10227680 dbu, WNS -343 ps, TNS -3898 ps
+18 repeated diagnostics not shown; all are in the run record
 ```
 
-With the weights off the unit has a worst setup slack of -126 ps and a TNS of -805 ps at an HPWL of 9.41 mm. With them on, it has -74 ps and -254 ps at 10.24 mm: the wire is 8.8 percent longer in total, and the worst slack is 52 ps better.
+With the weights off the unit has a worst setup slack of -383 ps and a TNS of -4564 ps at an HPWL of 9.41 mm. With them on, it has -343 ps and -3898 ps at 10.23 mm: the wire is 8.6 percent longer in total, and the worst slack is 40 ps better.
 
 Read the result as a trade. The weights lengthen the wire in total and shorten the wire on the paths that fail. If the worst slack is already positive at the placement, no weight changes: the run warns that no net was weighted. If the placement ends with no iteration at the start overflow of the timer, it warns too. The kit flow does this for the Ibex core: its second global placement starts below the stop overflow and runs no iteration. To weight the nets, run `place.global -init center` again after the pins, as the script above does.
 
@@ -511,33 +512,35 @@ siliconcraft run out/mac/weights.tcl --run-dir out/mac/weights 2>&1
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
 note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
 note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
+note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__a2111o_1: A1 -> X rise, sky130_fd_sc_hd__a2111o_1: A1 -> X fall, sky130_fd_sc_hd__a2111o_1: A2 -> X rise)
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
-note[TIM0303]: 640 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
-note[TIM0309]: 96 clock-to-output delay queries read the slew 0 of an ideal clock pin, below the fit range of their arc: the slew was clipped to the range
+note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
+note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 ✓ sum1
-note[APP1316]: weight_max 1: HPWL 9399072 dbu, WNS -133 ps, TNS -862 ps
-✓ w2  place.global   overflow 0.992 → 0.099   HPWL 5.84 → 10.23 mm   186 iterations · stopped: overflow at its target
+note[APP1316]: weight_max 1: HPWL 9399072 dbu, WNS -391 ps, TNS -4636 ps
+✓ w2  place.global   overflow 0.992 → 0.099   HPWL 5.84 → 10.22 mm   190 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
        0      0.992      5.84        1.5e−13
-     100      0.314      9.26        1.8e−11
-     186      0.099     10.23         1.2e−9
-    3 of 187 rows; all of them are in the run record
+     100      0.331      9.33        1.8e−11
+     190      0.099     10.22         1.4e−9
+    3 of 191 rows; all of them are in the run record
 ✓ sum2
-note[APP1316]: weight_max 3: HPWL 10231792 dbu, WNS -73 ps, TNS -237 ps
-✓ w3  place.global   overflow 0.992 → 0.099   HPWL 5.84 → 11.98 mm   198 iterations · stopped: overflow at its target
+note[APP1316]: weight_max 3: HPWL 10221247 dbu, WNS -343 ps, TNS -3894 ps
+✓ w3  place.global   overflow 0.992 → 0.100   HPWL 5.84 → 11.93 mm   213 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
        0      0.992      5.84        1.4e−13
-     100      0.330      9.90        1.6e−11
-     198      0.099     11.98         1.9e−9
-    3 of 199 rows; all of them are in the run record
+     100      0.358     10.58        1.6e−11
+     200      0.115     11.88         1.7e−9
+     213      0.100     11.93         2.8e−9
+    4 of 214 rows; all of them are in the run record
 ✓ sum3
-note[APP1316]: weight_max 8: HPWL 11983656 dbu, WNS -74 ps, TNS -207 ps
-40 repeated diagnostics not shown; all are in the run record
+note[APP1316]: weight_max 8: HPWL 11933112 dbu, WNS -317 ps, TNS -3387 ps
+45 repeated diagnostics not shown; all are in the run record
 ```
 
-A bound of 1 is the run without weights: -133 ps and -862 ps. A bound of 3 gives -73 ps and -237 ps for 10.23 mm of wire. A bound of 8 gives the same worst slack (-74 ps) and a TNS of -207 ps, for 11.98 mm: 17 percent more wire than at 3 for a little less TNS. The default 3 is the knee of this curve.
+A bound of 1 is the run without weights: -391 ps and -4636 ps. A bound of 3 gives -343 ps and -3894 ps for 10.22 mm of wire. A bound of 8 gives -317 ps and a TNS of -3387 ps, for 11.93 mm: 17 percent more wire than at 3 for 26 ps on the worst slack. The default 3 is the knee of this curve.
 
 The weights come from the timer; they do not model the clock tree or its gates, and no term in the wirelength tells the placer to keep the registers of a clock together. A value of 3 is the default because it gave the most slack for the wire on the designs measured; the design page has the numbers.
 </GuideSection>

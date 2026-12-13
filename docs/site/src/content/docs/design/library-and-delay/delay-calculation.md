@@ -4,7 +4,7 @@ title: Delay calculation
 
 ## Decision
 
-The timer reads cell delays from a packed library through one trait, `DelayCalc`, in one of three modes. The knob `timing.delay_calc` chooses the mode; the default is `estimate`. The stage `buffer` reads the tables whatever the knob says, and the design-rule columns of the corpus set `correlate` for `timing.drc`: estimate mode caps the slew of a driver above the gain range of its fit, so a check in it cannot see a transition violation there (see "Design rules read the tables"). `timing.drc` itself follows the knob.
+The timer reads cell delays from a packed library through one trait, `DelayCalc`, in one of three modes. The knob `timing.delay_calc` chooses the mode; the default is `correlate`. The stage `buffer` reads the tables whatever the knob says, and the design-rule columns of the corpus set `correlate` for `timing.drc`: estimate mode caps the slew of a driver above the gain range of its fit, so a check in it cannot see a transition violation there (see "Design rules read the tables"). `timing.drc` itself follows the knob.
 
 | Mode | Cell delay and slew | Use |
 |---|---|---|
@@ -185,7 +185,7 @@ Measured on sky130 `sky130_fd_sc_hd`, corner `tt_025C_1v80` (437 cells, 1363 arc
 - Every arc with a delay table has a fit, so `TIM0302` is not reported (count 0). The 42 asynchronous clear and preset arcs have a table for one output edge only and a fit for that edge only.
 - The library has 12 + 12 non-sequential arcs and 113 minimum pulse width arcs, which give three `TIM0304` notes; its 29 + 15 recovery arcs and 29 + 15 removal arcs are timed.
 
-The `timing.delay_calc` knob is `proposed`. The default `estimate` is the mode the spec names for placement and the delay loops of synthesis; its error on the pinned designs is measured below and is large, from the gain clamp. The spec also named it for the optimisation loops; for every loop that checks or repairs design rules the measurement in "Design rules read the tables" reverses that. A delay-only loop keeps estimate mode only where its own page argues for it.
+The `timing.delay_calc` knob is `proposed`. The default is `correlate`, which reads the tables the way sign-off does. `estimate` is the mode the spec names for placement and the delay loops of synthesis; its error on the pinned designs is measured below and is large, from the gain clamp. The spec also named it for the optimisation loops; for every loop that checks or repairs design rules the measurement in "Design rules read the tables" reverses that. A delay-only loop keeps estimate mode only where its own page argues for it.
 
 ### Measurement: the pinned designs
 

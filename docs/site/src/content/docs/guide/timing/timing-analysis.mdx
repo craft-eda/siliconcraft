@@ -48,11 +48,11 @@ siliconcraft run out/flows/graph.tcl --run-dir out/graph-run --print-output 2>ou
   "setup_paths": 0,
   "hold_paths": 0,
   "points": 0,
-  "walks": 2,
-  "setup_wns_ps": 7613.547895997025,
+  "walks": 0,
+  "setup_wns_ps": 7614.941537148321,
   "setup_tns_ps": 0.0,
   "violating": 0,
-  "hold_wns_ps": 420.5378983446076,
+  "hold_wns_ps": 417.93621800465957,
   "hold_tns_ps": 0.0,
   "hold_violating": 0
 }
@@ -68,8 +68,8 @@ The notes in `out/graph-run.log` say what the graph leaves out. The arcs of chec
 <GuideSection id="delays" written>
 The delay of a cell arc comes from the library tables or from a fit of them. The knob `timing.delay_calc` chooses:
 
-- `estimate` (the default) reads a fitted plane of the delay and of the output slew of each arc and clamps it to the range of the fit. It is fast, so the optimisation steps use it.
-- `correlate` reads the library tables and extrapolates linearly outside them. Use it for the reports that you compare with another timer.
+- `correlate` (the default) reads the library tables and extrapolates linearly outside them, and reads the driver through its current waveform. Use it for the reports that you compare with another timer.
+- `estimate` reads a fitted plane of the delay and of the output slew of each arc and clamps it to the range of the fit.
 - `gain` times a netlist before buffering, with an ideal buffer tree on each net.
 
 This script reads the setup and hold slack of one pin:
@@ -79,30 +79,10 @@ checkpoint.load out/counter-run/checkpoints/counter.sckpt
 timing.slack -pin {count_reg[7]/D}
 ```
 
-The knob is set in front of the command. With the default:
+The knob is set in front of the command. With the default, the tables:
 
 ```sh run
-siliconcraft run out/flows/slack.tcl --run-dir out/slack-estimate --print-output 2>out/slack-estimate.log
-```
-
-```json out
-{
-  "pin": "count_reg[7]/D",
-  "setup": {
-    "rise": 8720.7522503189,
-    "fall": 8734.935146252014
-  },
-  "hold": {
-    "rise": 463.25972374894894,
-    "fall": 426.79836324145606
-  }
-}
-```
-
-and with the tables:
-
-```sh run
-siliconcraft --set timing.delay_calc=correlate run out/flows/slack.tcl --run-dir out/slack-correlate --print-output 2>out/slack-correlate.log
+siliconcraft run out/flows/slack.tcl --run-dir out/slack-correlate --print-output 2>out/slack-correlate.log
 ```
 
 ```json out
@@ -119,7 +99,27 @@ siliconcraft --set timing.delay_calc=correlate run out/flows/slack.tcl --run-dir
 }
 ```
 
-The two differ by under 10 ps on this short path. A query of `estimate` that lies outside the fit range counts as `TIM0303`, and a path that passes such a pin gets `TIM0718`: its slack is not a bound. Time such a design with `correlate` before you trust a small positive slack. The error of both modes against a reference timer is on the [timing engine](/design/timing/timing-engine/) page.
+and with the fitted planes:
+
+```sh run
+siliconcraft --set timing.delay_calc=estimate run out/flows/slack.tcl --run-dir out/slack-estimate --print-output 2>out/slack-estimate.log
+```
+
+```json out
+{
+  "pin": "count_reg[7]/D",
+  "setup": {
+    "rise": 8720.7522503189,
+    "fall": 8734.935146252014
+  },
+  "hold": {
+    "rise": 463.25972374894894,
+    "fall": 426.79836324145606
+  }
+}
+```
+
+The two differ by under 10 ps on this short path. A query of `estimate` that lies outside the fit range counts as `TIM0303`, and a path that passes such a pin gets `TIM0718`: its slack is not a bound. The default `correlate` has no such clamp. The error of both modes against a reference timer is on the [timing engine](/design/timing/timing-engine/) page.
 </GuideSection>
 
 ### Wire delay and driver model
@@ -137,12 +137,12 @@ siliconcraft --set timing.wire=none run out/flows/slack.tcl --run-dir out/slack-
 {
   "pin": "count_reg[7]/D",
   "setup": {
-    "rise": 8720.7522503189,
-    "fall": 8734.935146252014
+    "rise": 8727.902515150747,
+    "fall": 8732.975336040443
   },
   "hold": {
-    "rise": 463.25972374894894,
-    "fall": 426.79836324145606
+    "rise": 455.61394911321463,
+    "fall": 423.75339529609994
   }
 }
 ```
@@ -155,12 +155,12 @@ siliconcraft --set timing.wire=steiner run out/flows/slack.tcl --run-dir out/sla
 {
   "pin": "count_reg[7]/D",
   "setup": {
-    "rise": 8688.557927966076,
-    "fall": 8704.541721868145
+    "rise": 8687.146650813249,
+    "fall": 8695.108540313438
   },
   "hold": {
-    "rise": 480.15283135582536,
-    "fall": 443.1716836707085
+    "rise": 474.7969682357943,
+    "fall": 441.93681217641006
   }
 }
 ```
@@ -174,12 +174,12 @@ siliconcraft --set timing.wire=steiner --set wire.signal_r_kohm_per_um=0.01 \
 {
   "pin": "count_reg[7]/D",
   "setup": {
-    "rise": 8603.782712192184,
-    "fall": 8627.124144394507
+    "rise": 8551.259996454979,
+    "fall": 8569.659741474696
   },
   "hold": {
-    "rise": 522.2774413244609,
-    "fall": 483.52191811009754
+    "rise": 543.1872649350321,
+    "fall": 507.6658841674448
   }
 }
 ```
@@ -260,12 +260,12 @@ siliconcraft run out/flows/slack-q.tcl --run-dir out/slack-pin --print-output 2>
 {
   "pin": "count_reg[7]/Q",
   "setup": {
-    "rise": 7686.637860635629,
-    "fall": 7652.793551676179
+    "rise": 7688.3490418556485,
+    "fall": 7654.275236534829
   },
   "hold": {
-    "rise": 426.79836324145606,
-    "fall": 518.6714350754137
+    "rise": 423.7533952961,
+    "fall": 509.62703161999156
   }
 }
 ```
@@ -290,8 +290,8 @@ siliconcraft run out/flows/worst.tcl --run-dir out/worst-run --print-output 2>ou
       "endpoint": "count[0]",
       "edge": "fall",
       "tag": 0,
-      "slack": 7613.547895997025,
-      "arrival": 386.4521040029745,
+      "slack": 7614.941537148321,
+      "arrival": 385.0584628516793,
       "required": 8000.0,
       "launch": {
         "clock": "clk",
@@ -320,7 +320,7 @@ siliconcraft run out/flows/worst.tcl --run-dir out/worst-run --print-output 2>ou
       "points": [],
       "estimated_macros": [],
       "depth": 1,
-      "delay": 386.4521040029745
+      "delay": 385.0584628516793
     }
   ]
 }
@@ -435,38 +435,38 @@ siliconcraft run out/flows/skew.tcl --run-dir out/skew-run --print-output 2>out/
     {
       "clock": "clk",
       "rise": {
-        "min_latency": 342.2550549873671,
+        "min_latency": 358.8059669194451,
         "min_pin": "count_reg[7]/CLK",
-        "max_latency": 342.9813990544485,
+        "max_latency": 359.55165501799524,
         "max_pin": "count_reg[4]/CLK",
-        "skew": 0.7263440670814134
+        "skew": 0.7456880985501471
       },
       "fall": {
-        "min_latency": 355.9011731875685,
+        "min_latency": 364.97582209872536,
         "min_pin": "count_reg[7]/CLK",
-        "max_latency": 356.5709794039054,
+        "max_latency": 365.6636642248924,
         "max_pin": "count_reg[4]/CLK",
-        "skew": 0.6698062163369514
+        "skew": 0.6878421261670269
       },
       "setup": {
         "launch": "count_reg[4]/CLK",
         "launch_edge": "rise",
         "capture": "count_reg[7]/CLK",
         "capture_edge": "rise",
-        "launch_latency": 342.9813990544485,
-        "capture_latency": 342.2550549873671,
+        "launch_latency": 359.55165501799524,
+        "capture_latency": 358.8059669194451,
         "uncertainty": 0.0,
-        "skew": 0.7263440670814134
+        "skew": 0.7456880985501471
       },
       "hold": {
         "launch": "count_reg[4]/CLK",
         "launch_edge": "rise",
         "capture": "count_reg[7]/CLK",
         "capture_edge": "rise",
-        "launch_latency": 342.9813990544485,
-        "capture_latency": 342.2550549873671,
+        "launch_latency": 359.55165501799524,
+        "capture_latency": 358.8059669194451,
         "uncertainty": 0.0,
-        "skew": 0.7263440670814134
+        "skew": 0.7456880985501471
       }
     }
   ]
@@ -539,12 +539,12 @@ siliconcraft run out/flows/before.tcl --run-dir out/before-run --print-output 2>
 {
   "pin": "count_reg[7]/D",
   "setup": {
-    "rise": -10.83302539094825,
-    "fall": 5.201977303336889
+    "rise": -14.796952536389881,
+    "fall": -6.752983565379736
   },
   "hold": {
-    "rise": 481.0868672760409,
-    "fall": 444.1251079559575
+    "rise": 475.7099599230194,
+    "fall": 442.8424343907254
   }
 }
 ```
@@ -567,12 +567,12 @@ siliconcraft run out/flows/after.tcl --run-dir out/after-run --print-output 2>ou
 {
   "pin": "count_reg[7]/D",
   "setup": {
-    "rise": 2.296167913899126,
-    "fall": 18.33185539579813
+    "rise": 21.546780493562437,
+    "fall": 29.590749460912775
   },
   "hold": {
-    "rise": 481.0868672760409,
-    "fall": 444.1251079559575
+    "rise": 475.7099599230194,
+    "fall": 442.8424343907254
   }
 }
 ```
@@ -631,10 +631,10 @@ siliconcraft run out/flows/report-full.tcl --run-dir out/report-run --print-outp
   "hold_paths": 2,
   "points": 19,
   "walks": 4,
-  "setup_wns_ps": 7241.449099321823,
+  "setup_wns_ps": 7224.483947293989,
   "setup_tns_ps": 0.0,
   "violating": 0,
-  "hold_wns_ps": 431.5960706568434,
+  "hold_wns_ps": 430.18168676026556,
   "hold_tns_ps": 0.0,
   "hold_violating": 0
 }
@@ -655,11 +655,11 @@ The command prints the counts and the worst slack; the files hold the detail. `s
 ```text
 Setup
 Group    Class         WNS (ps)    TNS (ps)   Violators
-clk      all             7241.4         0.0           0
-clk      reg_to_reg      8678.4         0.0           0
-clk      in_to_reg       7974.7         0.0           0
-clk      reg_to_out      7241.4         0.0           0
-(total)  all             7241.4         0.0           0
+clk      all             7224.5         0.0           0
+clk      reg_to_reg      8675.9         0.0           0
+clk      in_to_reg       7973.2         0.0           0
+clk      reg_to_out      7224.5         0.0           0
+(total)  all             7224.5         0.0           0
 ```
 
 A row counts an endpoint once, with its worst slack in that class: `reg_to_reg`, `in_to_reg`, `reg_to_out` and `in_to_out`. The histogram below the table counts the endpoints in each bin of `-slack_bins`: a bar left of 0 is a violation, and a design with many endpoints close to 0 has little room for the next change. `paths.txt` has each path as a table of its points, with the cell, the slew and the delay of each step and the slack at the end; `paths.json` has the same with exact values, and `timing.paths` returns them as data in a flow. For the slack of every endpoint, for example to plot it, select `endpoint_slacks`.

@@ -103,16 +103,16 @@ siliconcraft run out/cts/report.tcl --run-dir out/cts-report --print-output 2>ou
           "propagated": true,
           "sinks": 8,
           "rise": {
-            "min_latency": 352.20178873512,
+            "min_latency": 346.7291151779322,
             "min_pin": "count_reg[0]/CLK",
-            "max_latency": 352.20178873512,
+            "max_latency": 346.7291151779322,
             "max_pin": "count_reg[0]/CLK",
             "skew": 0.0
           },
           "fall": {
-            "min_latency": 360.1563978731101,
+            "min_latency": 356.1126429843097,
             "min_pin": "count_reg[0]/CLK",
-            "max_latency": 360.1563978731101,
+            "max_latency": 356.1126429843097,
             "max_pin": "count_reg[0]/CLK",
             "skew": 0.0
           }
@@ -152,12 +152,12 @@ siliconcraft run out/cts/report.tcl --run-dir out/cts-report --print-output 2>ou
     }
   ],
   "buffer_levels": 2,
-  "insertion_delay_max_ps": 360.1563978731101,
+  "insertion_delay_max_ps": 356.1126429843097,
   "attribution": [
     {
       "clock": "clk",
       "latest_pin": "count_reg[0]/CLK",
-      "latency_ps": 352.20178873512,
+      "latency_ps": 346.7291151779322,
       "start_ps": 0.0,
       "roles": [
         {
@@ -172,7 +172,7 @@ siliconcraft run out/cts/report.tcl --run-dir out/cts-report --print-output 2>ou
           "cells": 1,
           "area_um2": 13.7632,
           "stages": 1,
-          "latency_ps": 133.75883463556355
+          "latency_ps": 129.60055066162397
         },
         {
           "role": "line",
@@ -200,14 +200,14 @@ siliconcraft run out/cts/report.tcl --run-dir out/cts-report --print-output 2>ou
           "cells": 1,
           "area_um2": 13.7632,
           "stages": 1,
-          "latency_ps": 93.50517042010591
+          "latency_ps": 91.68058217650803
         },
         {
           "role": "gate",
           "cells": 1,
           "area_um2": 17.5168,
           "stages": 2,
-          "latency_ps": 124.93778367945052
+          "latency_ps": 125.44798233980022
         },
         {
           "role": "unknown",
@@ -247,16 +247,16 @@ siliconcraft run out/cts/skew.tcl --run-dir out/cts-skew --print-output 2>out/ct
     {
       "clock": "clk",
       "rise": {
-        "min_latency": 352.20178873512,
+        "min_latency": 346.7291151779322,
         "min_pin": "count_reg[0]/CLK",
-        "max_latency": 352.20178873512,
+        "max_latency": 346.7291151779322,
         "max_pin": "count_reg[0]/CLK",
         "skew": 0.0
       },
       "fall": {
-        "min_latency": 360.1563978731101,
+        "min_latency": 356.1126429843097,
         "min_pin": "count_reg[0]/CLK",
-        "max_latency": 360.1563978731101,
+        "max_latency": 356.1126429843097,
         "max_pin": "count_reg[0]/CLK",
         "skew": 0.0
       },
@@ -265,8 +265,8 @@ siliconcraft run out/cts/skew.tcl --run-dir out/cts-skew --print-output 2>out/ct
         "launch_edge": "rise",
         "capture": "count_reg[0]/CLK",
         "capture_edge": "rise",
-        "launch_latency": 352.20178873512,
-        "capture_latency": 352.20178873512,
+        "launch_latency": 346.7291151779322,
+        "capture_latency": 346.7291151779322,
         "uncertainty": 0.0,
         "skew": 0.0
       },
@@ -275,8 +275,8 @@ siliconcraft run out/cts/skew.tcl --run-dir out/cts-skew --print-output 2>out/ct
         "launch_edge": "rise",
         "capture": "count_reg[0]/CLK",
         "capture_edge": "rise",
-        "launch_latency": 352.20178873512,
-        "capture_latency": 352.20178873512,
+        "launch_latency": 346.7291151779322,
+        "capture_latency": 346.7291151779322,
         "uncertainty": 0.0,
         "skew": 0.0
       }
@@ -319,32 +319,32 @@ siliconcraft run out/cts/latency-pins.tcl --run-dir out/cts-latency-pins --print
       },
       "network": {
         "rise": {
-          "early": 93.50517042010591,
-          "late": 93.50517042010591
+          "early": 91.68058217650803,
+          "late": 91.68058217650803
         },
         "fall": {
-          "early": 109.69024338272285,
-          "late": 109.69024338272285
+          "early": 105.33641699555743,
+          "late": 105.33641699555743
         }
       },
       "latency": {
         "rise": {
-          "early": 93.50517042010591,
-          "late": 93.50517042010591
+          "early": 91.68058217650803,
+          "late": 91.68058217650803
         },
         "fall": {
-          "early": 109.69024338272285,
-          "late": 109.69024338272285
+          "early": 105.33641699555743,
+          "late": 105.33641699555743
         }
       },
       "slew": {
         "rise": {
-          "early": 27.644803618038626,
-          "late": 27.644803618038626
+          "early": 28.416167275254235,
+          "late": 28.416167275254235
         },
         "fall": {
-          "early": 24.223430412934327,
-          "late": 24.223430412934327
+          "early": 25.128586475931506,
+          "late": 25.128586475931506
         }
       }
     }
@@ -352,5 +352,5 @@ siliconcraft run out/cts/latency-pins.tcl --run-dir out/cts-latency-pins --print
 }
 ```
 
-The clock gate input has 93.5 ps of latency, the buffer from the port; the registers below it have 352 ps. `kind` says whether the pin is a register, a latch or a gate. `timing.clock_latency -network` adds the pins of the buffers and wires of the network. Both commands take `-clock` for one clock and `-scenario` for one scenario. How to use the latency in the timing flow is on [Timing analysis](/guide/timing/timing-analysis/#clocks-in-the-analysis).
+The clock gate input has 91.7 ps of latency, the buffer from the port; the registers below it have 347 ps. `kind` says whether the pin is a register, a latch or a gate. `timing.clock_latency -network` adds the pins of the buffers and wires of the network. Both commands take `-clock` for one clock and `-scenario` for one scenario. How to use the latency in the timing flow is on [Timing analysis](/guide/timing/timing-analysis/#clocks-in-the-analysis).
 </GuideSection>

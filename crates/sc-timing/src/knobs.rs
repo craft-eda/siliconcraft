@@ -15,7 +15,7 @@ sc_api::knobs! {
         /// `timing.gain_target`, for timing a netlist before buffering. Proposed; the design
         /// page reports the error of `estimate` and `correlate` against the reference timer on
         /// the pinned designs.
-        delay_calc: String = "estimate", one_of("estimate", "correlate", "gain"), proposed, experimental, semantic;
+        delay_calc: String = "correlate", one_of("estimate", "correlate", "gain"), proposed, experimental, semantic;
         /// The target stage gain of `timing.delay_calc = gain`: a net whose load exceeds this
         /// many times the input capacitance of the largest cell of its driver's sizing family
         /// (the driver's own without a family) gets an ideal buffer tree; below that the net is
@@ -261,9 +261,9 @@ mod tests {
     fn delay_calc_default_and_choices() {
         let defs = TimingKnobs::defs();
         let d = defs.iter().find(|d| d.name == "timing.delay_calc").unwrap();
-        assert_eq!(d.default, KnobValue::Str("estimate".into()));
+        assert_eq!(d.default, KnobValue::Str("correlate".into()));
         assert_eq!(d.class, KnobClass::Semantic);
-        assert_eq!(TimingKnobs::default().delay_calc, "estimate");
+        assert_eq!(TimingKnobs::default().delay_calc, "correlate");
         for v in ["estimate", "correlate", "gain"] {
             assert!(crate::delay::DelayMode::from_knob(v).is_some(), "{v}");
         }

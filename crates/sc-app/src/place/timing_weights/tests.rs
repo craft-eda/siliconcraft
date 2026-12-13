@@ -489,7 +489,7 @@ fn close(a: f64, b: f64) -> bool {
 #[test]
 fn critical_net_weight_above_one() {
     // `small.sdc` as it is: one path violates, from input c through x1 and x2 to the flop f2
-    // (setup slack -132.7712 ps in the timer; the same value is the worst slack of the design).
+    // (setup slack -134.5081 ps in the timer; the same value is the worst slack of the design).
     // The criticality of every net on it is slack / wns = 1, so after one update its weight is
     // exp(ln(1 + 1)) = 2; every other net has a positive slack, criticality 0, weight 1.
     let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
@@ -497,7 +497,7 @@ fn critical_net_weight_above_one() {
     assert_eq!(stats.len(), 1);
     assert_eq!((stats[0].iter, stats[0].weighted), (1, 3));
     assert!(
-        close(stats[0].wns, -132.771_222_697_049_1),
+        close(stats[0].wns, -134.508_057_018_591_1),
         "{}",
         stats[0].wns
     );
@@ -520,17 +520,17 @@ fn critical_net_weight_above_one() {
 
 #[test]
 fn weights_follow_the_slack_ratio() {
-    // Output delay 600 ps on y adds a second violating path, now the worst (-164.3797 ps).
-    // The path of c has the ratio 132.7712 / 164.3797 = 0.8077 to the worst, so the weight
-    // 1.8077; the nets on the worst path have the weight 2; q3, m2 and the others stay 1.
+    // Output delay 600 ps on y adds a second violating path, now the worst (-159.4308 ps).
+    // The path of c has the ratio 134.5081 / 159.4308 = 0.8437 to the worst, so the weight
+    // 1.8437; the nets on the worst path have the weight 2; q3, m2 and the others stay 1.
     let (named, stats) = one_update(&sdc(600), 1000.0);
     assert!(
-        close(stats[0].wns, -164.379_728_305_888_53),
+        close(stats[0].wns, -159.430_804_025_906_7),
         "{}",
         stats[0].wns
     );
     let w = |n: &str| named.iter().find(|(m, _)| m == n).unwrap().1;
-    let ratio = 132.771_222_697_049_1 / 164.379_728_305_888_53;
+    let ratio = 134.508_057_018_591_1 / 159.430_804_025_906_7;
     for n in ["c", "x1", "x2"] {
         assert!(close(w(n), 1.0 + ratio), "{n} {}", w(n));
     }
@@ -1307,9 +1307,9 @@ fn net_names(ctx: &Ctx) -> Vec<String> {
 
 #[test]
 fn step_weights_are_one_plus_the_slack_ratio() {
-    // `small.sdc` with 600 ps on y: the worst path (-164.3797 ps) through y, m1 and q1 gives
-    // those nets 2; the path of c at -132.7712 ps gives c, x1 and x2 1 + 0.8077, in units of
-    // 1024 rounded: 1851. Every other net is 1 (1024). The same numbers as the first update of
+    // `small.sdc` with 600 ps on y: the worst path (-159.4308 ps) through y, m1 and q1 gives
+    // those nets 2; the path of c at -134.5081 ps gives c, x1 and x2 1 + 0.8437, in units of
+    // 1024 rounded: 1888. Every other net is 1 (1024). The same numbers as the first update of
     // global placement (`weights_follow_the_slack_ratio`).
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
@@ -1321,14 +1321,14 @@ fn step_weights_are_one_plus_the_slack_ratio() {
         notes.iter().all(|n| n.code().as_str() != "PLC0804"),
         "{notes:?}"
     );
-    assert!(close(w.wns_ps, -164.379_728_305_888_53), "{}", w.wns_ps);
+    assert!(close(w.wns_ps, -159.430_804_025_906_7), "{}", w.wns_ps);
     let names = net_names(&ctx);
     let of = |n: &str| w.net[names.iter().position(|m| m == n).unwrap()];
-    let ratio = 132.771_222_697_049_1 / 164.379_728_305_888_53;
+    let ratio = 134.508_057_018_591_1 / 159.430_804_025_906_7;
     assert_eq!(f64::from(of("c")), (1024.0_f64 * (1.0 + ratio)).round());
-    assert_eq!(of("c"), 1851);
+    assert_eq!(of("c"), 1888);
     for n in ["x1", "x2"] {
-        assert_eq!(of(n), 1851, "{n}");
+        assert_eq!(of(n), 1888, "{n}");
     }
     for n in ["y", "m1", "q1"] {
         assert_eq!(of(n), 2048, "{n}");

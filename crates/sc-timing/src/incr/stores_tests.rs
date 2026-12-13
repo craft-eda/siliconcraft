@@ -793,7 +793,7 @@ fn a_stored_network_is_timed_with_wire_none() {
     assert_eq!(readout(&mut t), readout(&mut fresh_with(&db, &o, &k)));
 }
 
-/// The ceff model does not read the driver waveforms, so the timer build gives none of the notes of the
+/// The estimate mode does not read the driver waveforms, so the timer build gives none of the notes of the
 /// arcs without a CCS waveform (`PackedLib::wave_notes`), also for a library without CCS data.
 #[test]
 fn the_build_gives_no_wave_notes_unless_the_waveform_model_is_selected() {
@@ -803,7 +803,10 @@ fn the_build_gives_no_wave_notes_unless_the_waveform_model_is_selected() {
         &db,
         &o,
         &mut Estimator::new(),
-        &knobs(0.125, 1.0),
+        &TimingKnobs {
+            delay_calc: "estimate".to_owned(),
+            ..knobs(0.125, 1.0)
+        },
         &wire(),
         &Job::new(None),
     )

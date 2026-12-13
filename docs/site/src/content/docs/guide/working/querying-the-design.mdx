@@ -190,7 +190,7 @@ siliconcraft run out/query/stats.tcl --run-dir out/query-stats --print-output 2>
 {
   "epoch": 0,
   "modules": 1,
-  "insts": 137,
+  "insts": 138,
   "nets": 30,
   "pins": 79
 }
@@ -606,7 +606,7 @@ siliconcraft run out/query/nodes.tcl --run-dir out/query-nodes --print-output 2>
         },
         {
           "name": "children",
-          "value": "8"
+          "value": "2"
         }
       ]
     },
@@ -619,11 +619,7 @@ siliconcraft run out/query/nodes.tcl --run-dir out/query-nodes --print-output 2>
       "fields": [
         {
           "name": "role",
-          "value": "sink"
-        },
-        {
-          "name": "pin",
-          "value": "count_reg[0]/CLK"
+          "value": "steiner"
         },
         {
           "name": "level",
@@ -631,7 +627,7 @@ siliconcraft run out/query/nodes.tcl --run-dir out/query-nodes --print-output 2>
         },
         {
           "name": "children",
-          "value": "0"
+          "value": "2"
         }
       ]
     }
@@ -672,9 +668,9 @@ siliconcraft run out/query/tree.tcl --run-dir out/query-tree --print-output 2>ou
       "inverters": 0,
       "owned": 1,
       "nets": 2,
-      "wire_dbu": 102470,
-      "max_path_dbu": 19095,
-      "min_path_dbu": 13035,
+      "wire_dbu": 61578,
+      "max_path_dbu": 21611,
+      "min_path_dbu": 18931,
       "latency": []
     }
   ],
