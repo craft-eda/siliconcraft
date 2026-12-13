@@ -142,14 +142,14 @@ pub(super) fn eval_cell(
 /// The fourth is the continuation of the slew axis of a waveform solve.
 pub(crate) type HopFallbacks = [Option<(Fallback, Option<f64>)>; 4];
 
-/// What the driver and sink rules of a timer read besides the library: `timing.net_model = ceff`
-/// and `timing.ceff_iterations`. A stage calculation without a design takes them from the timer
-/// it models (`StageCalc::with_net_model`), so a stage and the timed net use the same rule.
+/// What the driver and sink rules of a timer read besides the library: the effective capacitance
+/// of the net, the waveform of the driver (correlate mode) and `timing.ceff_iterations`. A stage
+/// calculation without a design takes them from the timer it models
+/// (`StageCalc::with_timer_rules`), so a stage and the timed net use the same rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Rules {
     pub ceff: bool,
-    /// `timing.net_model = waveform`: the driver is read through its waveform where the arc has
-    /// one.
+    /// The driver is read through its waveform where the arc has one (correlate mode).
     pub wave: bool,
     pub iters: u32,
 }
@@ -168,7 +168,7 @@ impl Env<'_> {
     /// The rules of this timer's driver and sink models.
     pub(crate) fn rules(&self) -> Rules {
         Rules {
-            ceff: self.ceff,
+            ceff: true,
             wave: self.wave,
             iters: self.iters,
         }
@@ -176,7 +176,7 @@ impl Env<'_> {
 }
 
 /// The evaluation of a cell arc `rec` driving a net, for output edge `out_rf` and input slew
-/// `in_slew`: with `timing.net_model = ceff`, the pi model `pi` of the net and the output
+/// `in_slew`: with the timer rules, the pi model `pi` of the net and the output
 /// thresholds `thr` of the driver pin, the effective capacitance solve; otherwise the table
 /// at the total load `load` in fF. The second value holds the fallback of the solve, with its
 /// residual when it did not converge, and the fallback of the driver slew.
@@ -321,7 +321,7 @@ pub(super) fn net_eval(
         NetHop::Lumped => None,
     };
     sink_hop_with(
-        env.ceff,
+        true,
         nw,
         sink,
         (env.thresholds(u), env.thresholds(v)),

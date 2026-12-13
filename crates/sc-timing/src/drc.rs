@@ -210,7 +210,7 @@ pub struct GainOverload {
     pub from_pin: u16,
     /// The total load of the driver in fF, the larger edge (as the design-rule check reads it:
     /// pins and wire, on a net with the strip bound that upper bound). With
-    /// `timing.net_model = ceff` the fit is queried at the effective capacitance, at most this.
+    /// gain mode the fit is queried at the effective capacitance, at most this.
     pub load_ff: f64,
     /// The gain unit of that arc (`ArcRec::from_cap_ff`) in fF.
     pub c_in_ff: f64,

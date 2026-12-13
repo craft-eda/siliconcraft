@@ -42,7 +42,8 @@ pub enum Mode {
     SelfChar,
 }
 
-/// The driver model of the timer side (`timing.net_model`).
+/// The driver model scored against SPICE. The harness calls `wire::ceff` and `wire::wave` directly (the
+/// evidence arms), so the choice is no timer knob.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, Serialize)]
 pub enum NetModel {
     /// The effective capacitance of the tables.

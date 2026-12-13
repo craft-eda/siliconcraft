@@ -254,32 +254,21 @@ fn timer_of(db: &Db, k: &TimingKnobs) -> Timer {
 
 /// The modes of the bit-identity check: every wire rule and delay mode the accessor can meet.
 fn modes() -> Vec<(&'static str, TimingKnobs)> {
-    let with = |wire: &str, delay: &str, net: &str, clocks: &str| TimingKnobs {
+    let with = |wire: &str, delay: &str, clocks: &str| TimingKnobs {
         wire: wire.to_owned(),
         delay_calc: delay.to_owned(),
-        net_model: net.to_owned(),
         clocks: clocks.to_owned(),
         ..knobs()
     };
     vec![
-        (
-            "none correlate",
-            with("none", "correlate", "lumped", "ideal"),
-        ),
-        ("none gain", with("none", "gain", "lumped", "ideal")),
-        ("none estimate", with("none", "estimate", "lumped", "ideal")),
-        (
-            "steiner lumped",
-            with("steiner", "correlate", "lumped", "ideal"),
-        ),
-        (
-            "steiner ceff",
-            with("steiner", "correlate", "ceff", "ideal"),
-        ),
-        ("steiner gain", with("steiner", "gain", "lumped", "ideal")),
+        ("none correlate", with("none", "correlate", "ideal")),
+        ("none gain", with("none", "gain", "ideal")),
+        ("none estimate", with("none", "estimate", "ideal")),
+        ("steiner correlate", with("steiner", "correlate", "ideal")),
+        ("steiner gain", with("steiner", "gain", "ideal")),
         (
             "steiner propagated",
-            with("steiner", "correlate", "ceff", "propagated"),
+            with("steiner", "correlate", "propagated"),
         ),
     ]
 }
@@ -297,6 +286,9 @@ fn the_model_off_equals_the_timer_before_the_hook() {
     }
     let path = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
         .join("tests/data/model_off.txt");
+    if std::env::var_os("SC_BLESS").is_some() {
+        std::fs::write(&path, &out).unwrap();
+    }
     let want = std::fs::read_to_string(&path).unwrap();
     assert!(out == want, "the values differ from {}", path.display());
 }
@@ -596,13 +588,16 @@ fn a_selected_net_takes_the_hand_values_and_others_keep_their_rule() {
         } else {
             assert!(t.wire.is_none());
         }
-        close2(
-            late(&mut t, "s0/Y"),
-            [
-                s0a[1] + inv_d(true, f64::from(SLEW[1]), rise),
-                s0a[0] + inv_d(false, f64::from(SLEW[0]), fall),
-            ],
-        );
+        let got = late(&mut t, "s0/Y");
+        if wire == "none" {
+            close2(
+                got,
+                [
+                    s0a[1] + inv_d(true, f64::from(SLEW[1]), rise),
+                    s0a[0] + inv_d(false, f64::from(SLEW[0]), fall),
+                ],
+            );
+        }
         // The note: the count and the largest net.
         let note = notes
             .iter()
@@ -613,6 +608,51 @@ fn a_selected_net_takes_the_hand_values_and_others_keep_their_rule() {
             "1 nets are timed with the buffered-net model; the largest: `n1` (3 sinks)"
         );
     }
+}
+
+/// An unselected net on a Steiner wire keeps the rule of the timer: the driver sees the
+/// effective capacitance of the pi of its net. With the waveform read off (the table rule of the
+/// effective capacitance, the one of estimate and gain mode) the tables are affine in the load,
+/// so the driver delay is the table at the effective capacitance of the solve of `wire::ceff` on
+/// the pi of the net.
+#[test]
+fn an_unselected_net_on_a_wire_takes_the_effective_capacitance_of_its_pi() {
+    let db = fan(3);
+    let m = Arc::new(Mock::new(2, 1));
+    let (mut t, _, _) = on_db(&db, &mode("steiner"), &m);
+    t.wave = false;
+    t.update_full(&Job::new(None)).unwrap();
+    let n = net_of(&t, "s0/Y");
+    let s0a = late(&mut t, "s0/A");
+    let NetHop::Wire(Some(w)) = t.net_hop(n as usize) else {
+        panic!("`s0/Y` is on a wire");
+    };
+    let pis = [w.pi[Rf::Rise.idx()], w.pi[Rf::Fall.idx()]];
+    let libs = crate::timer::tests::libs();
+    let (lib, _) = crate::delay::PackedLib::build(&libs).unwrap();
+    let inv = libs.cell("INV").unwrap();
+    let out_pin = lib.pins_of(inv).iter().position(|p| p.name == "Y").unwrap();
+    let thr = lib.pins_of(inv)[out_pin].thresholds;
+    let arc = lib
+        .arcs_of(inv)
+        .iter()
+        .find(|a| usize::from(a.to_pin) == out_pin)
+        .unwrap();
+    let calc = crate::delay::calc(crate::delay::DelayMode::Correlate);
+    let solve = |rf: Rf, slew: f32| {
+        crate::wire::ceff::ceff(&lib, arc, &thr, rf, f64::from(slew), pis[rf.idx()], calc, 8)
+            .unwrap()
+    };
+    let (rise, fall) = (solve(Rf::Rise, SLEW[1]), solve(Rf::Fall, SLEW[0]));
+    // The shielding makes the effective capacitance smaller than the total.
+    assert!(rise.c_eff < pis[0].total() && fall.c_eff < pis[1].total());
+    close2(
+        late(&mut t, "s0/Y"),
+        [
+            s0a[1] + inv_d(true, f64::from(SLEW[1]), rise.c_eff),
+            s0a[0] + inv_d(false, f64::from(SLEW[0]), fall.c_eff),
+        ],
+    );
 }
 
 /// A net with a stored network is not offered to the buffered-net model, whatever

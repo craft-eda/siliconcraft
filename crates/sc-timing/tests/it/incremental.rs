@@ -689,25 +689,15 @@ fn libs() -> LibSet {
     common::sky130().clone()
 }
 
-/// The knobs of a drawn case: the delay mode, the wires and the net model.
+/// The knobs of a drawn case: the delay mode and the wires.
 #[derive(Clone, Copy)]
 struct Setup {
     correlate: bool,
     wires: bool,
-    net_model: &'static str,
 }
 
-/// A setup with the waveform model or the default one (`ceff`).
-fn setup(correlate: bool, wires: bool, waveform: bool) -> Setup {
-    Setup {
-        correlate,
-        wires,
-        net_model: if waveform { "waveform" } else { "ceff" },
-    }
-}
-
-/// [`run_edits`] under the `ceff` net model and, with the delay mode `correlate`, the `waveform`
-/// model (estimate mode does not read it).
+/// [`run_edits`] under the rules of the delay mode (correlate reads the waveforms, estimate
+/// the fitted planes).
 fn run_models(
     cells: usize,
     edits: &[Edit],
@@ -717,24 +707,7 @@ fn run_models(
     every: usize,
     extra: Extra,
 ) {
-    run_edits(
-        cells,
-        edits,
-        seed,
-        setup(correlate, wires, false),
-        every,
-        extra,
-    );
-    if correlate {
-        run_edits(
-            cells,
-            edits,
-            seed,
-            setup(correlate, wires, true),
-            every,
-            extra,
-        );
-    }
+    run_edits(cells, edits, seed, Setup { correlate, wires }, every, extra);
 }
 
 /// Runs `edits` on a design of `cells` cells from `seed`. After each edit the timer syncs and
@@ -745,7 +718,6 @@ fn run_edits(cells: usize, edits: &[Edit], seed: u64, setup: Setup, every: usize
     // Without wires the loads of the nets set the delays; with them the wire model does.
     let k = TimingKnobs {
         wire: if setup.wires { "steiner" } else { "none" }.to_owned(),
-        net_model: setup.net_model.to_owned(),
         ..knobs(if setup.correlate {
             "correlate"
         } else {
@@ -1809,22 +1781,22 @@ fn estimate_incremental_equals_full_after_edits() {
             2_000,
             &edits(59, 40),
             59,
-            setup(false, wires, false),
+            Setup {
+                correlate: false,
+                wires,
+            },
             4,
             Extra::None,
         );
     }
 }
 
-/// Estimate mode with Steiner wires (the default net model, `waveform`, is inert there): 30 local edits on 5000 cells give the
+/// Estimate mode with Steiner wires : 30 local edits on 5000 cells give the
 /// same bits at 1, 8 and 16 threads, and those of a fresh timer.
 #[test]
 fn estimate_incremental_bit_identical_1_8_16() {
     let k = knobs("estimate");
-    assert_eq!(
-        (k.wire.as_str(), k.net_model.as_str()),
-        ("steiner", "waveform")
-    );
+    assert_eq!(k.wire, "steiner");
     let run = |threads: usize| {
         run_at(threads, || {
             let mut d = design(5_000, 59, libs());

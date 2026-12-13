@@ -7,7 +7,7 @@
 //! - `ceff`: the effective capacitance a driver sees.
 //! - `sink`: the delay and slew at a sink.
 //! - `shape`: the driving-point waveform of the waveform model through the pole of a sink.
-//! - `wave`: the driver waveform on a pi model (`timing.net_model = waveform`).
+//! - `wave`: the driver waveform on a pi model (correlate mode).
 //! - `cache`: the per-net results.
 //!
 //! The design page "Delay calculation" gives the decisions and their evidence.

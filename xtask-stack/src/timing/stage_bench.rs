@@ -213,16 +213,13 @@ fn build_db(libs: &LibSet, def: &str, sdc: &str) -> Result<Db> {
     Ok(db)
 }
 
-/// The timer of the corpus flow on `db`; `lumped` takes the lumped net model.
-fn timer_of(db: &Db, wire: &crate::place_eval::WireRc, lumped: bool) -> Result<Timer> {
-    let mut k = TimingKnobs {
+/// The timer of the corpus flow on `db`.
+fn timer_of(db: &Db, wire: &crate::place_eval::WireRc) -> Result<Timer> {
+    let k = TimingKnobs {
         delay_calc: "correlate".to_owned(),
         wire: "steiner".to_owned(),
         ..TimingKnobs::default()
     };
-    if lumped {
-        "lumped".clone_into(&mut k.net_model);
-    }
     let w = WireKnobs {
         signal_r_kohm_per_um: wire.signal.resistance_kohm_per_um,
         signal_c_ff_per_um: wire.signal.capacitance_ff_per_um,
@@ -355,7 +352,7 @@ fn our_side(
     wire: &crate::place_eval::WireRc,
 ) -> Result<Vec<Ours>> {
     let db = build_db(libs, def, sdc)?;
-    let mut t = timer_of(&db, wire, false)?;
+    let mut t = timer_of(&db, wire)?;
     let mut out = Vec::with_capacity(nets.len());
     for n in nets {
         let pins = timer_pins(&mut t, n)?;
@@ -789,11 +786,9 @@ pub(crate) struct Cost {
     pub nets: usize,
     /// `StageCalc::driver_stage_detail` or `port_stage_detail` (the caller's rule).
     pub stage_calc_us: f64,
-    /// The timer's own rule on the net (`ceff` net model): the update of the timer over the
-    /// nets of the bucket, per net.
-    pub timer_ceff_us: f64,
-    /// The same with the lumped net model.
-    pub timer_lumped_us: f64,
+    /// The timer's own rule on the net: the update of the timer over the nets of the bucket,
+    /// per net.
+    pub timer_us: f64,
 }
 
 #[allow(
@@ -813,18 +808,13 @@ fn costs(libs: &LibSet, nets: &[StageNet], wire: &crate::place_eval::WireRc) -> 
         let def = stage_nets::def(&sel);
         let sdc = stage_nets::sdc(&sel);
         let db = build_db(libs, &def, &sdc)?;
-        let best = |lumped: bool| -> Result<f64> {
-            let mut b = f64::MAX;
-            for _ in 0..3 {
-                let t0 = Instant::now();
-                let _t = timer_of(&db, wire, lumped)?;
-                b = b.min(t0.elapsed().as_secs_f64());
-            }
-            Ok(b)
-        };
-        let ceff = best(false)?;
-        let lumped = best(true)?;
-        let mut t = timer_of(&db, wire, false)?;
+        let mut best = f64::MAX;
+        for _ in 0..3 {
+            let t0 = Instant::now();
+            let _t = timer_of(&db, wire)?;
+            best = best.min(t0.elapsed().as_secs_f64());
+        }
+        let mut t = timer_of(&db, wire)?;
         let t0 = Instant::now();
         let reps = 5;
         for _ in 0..reps {
@@ -838,8 +828,7 @@ fn costs(libs: &LibSet, nets: &[StageNet], wire: &crate::place_eval::WireRc) -> 
             sinks: (lo, hi),
             nets: sel.len(),
             stage_calc_us: per(calc),
-            timer_ceff_us: per(ceff),
-            timer_lumped_us: per(lumped),
+            timer_us: per(best),
         });
     }
     Ok(out)
@@ -1066,8 +1055,8 @@ pub(crate) fn run(root: &Path, mode: &Mode) -> Result<()> {
     println!("cost per net (us), by sinks:");
     for c in &cost {
         println!(
-            "  {:>2}..{:<2} nets {:>3}: StageCalc {:>8.1}  timer ceff {:>8.1}  timer lumped {:>8.1}",
-            c.sinks.0, c.sinks.1, c.nets, c.stage_calc_us, c.timer_ceff_us, c.timer_lumped_us
+            "  {:>2}..{:<2} nets {:>3}: StageCalc {:>8.1}  timer {:>8.1}",
+            c.sinks.0, c.sinks.1, c.nets, c.stage_calc_us, c.timer_us
         );
     }
 

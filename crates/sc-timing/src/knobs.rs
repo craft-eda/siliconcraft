@@ -27,11 +27,6 @@ sc_api::knobs! {
         /// The Prim-Dijkstra weight of the path length from the driver, 0 for a minimum spanning tree and 1 for a shortest-path tree.
         /// Proposed: the references put the best value between 0 and 0.45; 0.70 and above cost wirelength and mean error, see the design page.
         pd_alpha: f64 = 0.45, range(0.0, 1.0), proposed, experimental, semantic;
-        /// What the driver of a net sees: `lumped` the total capacitance, `ceff` the effective
-        /// capacitance of the pi model of the net, `waveform` the current waveform of the driver
-        /// on the pi model (the default; an arc without a library waveform takes a fitted driver and
-        /// then the `ceff` model, each with a note).
-        net_model: String = "waveform", one_of("lumped", "ceff", "waveform"), literature("Dartu, Menezes, Pileggi, IEEE TCAD 15(5), 1996; OpenSTA default delay calculator; Garyfallou et al., IEEE TVLSI 29(5), 2021"), experimental, semantic;
         /// The steps of the effective-capacitance solve. Every solve runs exactly this
         /// many, with no early exit. Proposed; measured against a converged solve, see the
         /// design page.

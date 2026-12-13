@@ -26,7 +26,6 @@ fn knobs(mode: &str) -> TimingKnobs {
     TimingKnobs {
         delay_calc: mode.to_owned(),
         wire: "steiner".to_owned(),
-        net_model: "lumped".to_owned(),
         ..TimingKnobs::default()
     }
 }
@@ -189,15 +188,15 @@ fn stage_estimates_keep_their_bits() {
     let want = [
         (
             "estimate",
-            "7b860672d0d83e6dac0c17797f81ac5d45110e13e0422fec710af5a14a1a92e7",
+            "26d223e9dcf70660af8a49f1a20f31465d877535d077142cc761614f21761de3",
         ),
         (
             "correlate",
-            "2364a27f905e6a530a013a6dc93f9cf5c4cac650c7d4fde6e11f8a15be773f6a",
+            "16528d2d266ba79d61772dd941144162fdea19b8771348801e3915fbdad7315a",
         ),
         (
             "gain",
-            "a4e054ba18613d074f50c2ea74efe311ba1c12b81a73a3a0f0e8d93242e6dc2f",
+            "ee7a47141cbbf645a3edbeef419ead49b0011cf22f027702fc33767b359ec3af",
         ),
     ];
     let mut got = Vec::new();
@@ -239,11 +238,11 @@ fn the_worst_sinks_on_each_wire_keep_their_bits() {
     let want = [
         (
             "estimate",
-            "9d3ce4811092bcab4e558d4dd108e3c77432ef2d6dbe7461b974b4d18b68829a",
+            "549fb5835e50cbdf6b6cb12ba38271a23f8836ee79762225437ae2f92774fd48",
         ),
         (
             "correlate",
-            "85a6775a60f0ef15f96a5adf6b2574d18a6c8cb05d6d69024a47a3768a8349b4",
+            "dc6ace262f214c477e24950d1894d54656a320b202bd33811c5397221478ed20",
         ),
     ];
     let got: Vec<(&str, String)> = want
@@ -281,7 +280,9 @@ fn a_stage_calc_without_a_design_gives_the_bits_of_the_timer() {
     ] {
         let t = timer(mode);
         for wire in [StageWire::Lumped, StageWire::Signal, StageWire::Clock] {
-            let ours = StageCalc::new(&lib, Some(&c), wire, m).unwrap();
+            let ours = StageCalc::new(&lib, Some(&c), wire, m)
+                .unwrap()
+                .with_timer_rules(m == DelayMode::Correlate, 8);
             let theirs = t.stage_calc(sc_timing::Scenario(0), wire).unwrap();
             let a: Vec<Vec<u64>> = details(&t, &ours).iter().map(detail_bits).collect();
             let b: Vec<Vec<u64>> = details(&t, &theirs).iter().map(detail_bits).collect();
@@ -431,23 +432,21 @@ fn signal_calc(t: &Timer) -> StageCalc<'_> {
         .unwrap()
 }
 
-/// The ranking rule of a stage on a shared wire is the closed-form rule (the timer with the
-/// lumped net model gives the same bits), which on a resistive wire differs from the timer's
+/// The ranking rule of a stage on a shared wire is the closed-form rule (a calculation with no
+/// timer gives the same bits), which on a resistive wire differs from the timer's
 /// rule; a stage that is not on a shared wire is the timer's rule, ranking or not.
 #[test]
 fn the_ranking_rule_is_the_closed_form_and_leaves_the_other_stages_alone() {
-    let ceff_knobs = TimingKnobs {
-        net_model: "ceff".to_owned(),
-        ..knobs("correlate")
-    };
-    let (ceff, _) = timer_knobs(with_rc(), false, &ceff_knobs, &explicit()).unwrap();
-    let lumped = timer("correlate");
+    let ceff = timer("correlate");
+    let (lib, _) = PackedLib::build(with_rc()).unwrap();
+    let wctx = ctx(Ok(UnitRc { h: CLOCK, v: CLOCK }));
     let origin = Point { x: 0, y: 0 };
     let cell = buffers(&ceff)[0];
     let sinks = [sink(150.0, 0.0, 1.0), sink(260.0, 30.0, 2.0)];
     let plain = signal_calc(&ceff);
     let ranked = signal_calc(&ceff).with_ranking();
-    let closed = signal_calc(&lumped);
+    let closed =
+        StageCalc::new(&lib, Some(&wctx), StageWire::Signal, DelayMode::Correlate).unwrap();
     // Without the ranking no wire is shared.
     assert!(
         StageModel::stage_wire(&plain, origin, &sinks)
@@ -487,6 +486,11 @@ fn a_stage_on_a_shared_wire_is_the_fresh_stage_and_ranks_an_offset_pin_close_to_
             .is_none()
     );
     let calc = calc.with_ranking();
+    // The fresh stage of the ranking rule: the closed form of a calculation with no timer.
+    let (lib, _) = PackedLib::build(with_rc()).unwrap();
+    let wctx = ctx(Ok(UnitRc { h: CLOCK, v: CLOCK }));
+    let closed =
+        StageCalc::new(&lib, Some(&wctx), StageWire::Signal, DelayMode::Correlate).unwrap();
     let origin = Point { x: 0, y: 0 };
     // The driver pin 3 um off, away from the sinks (which lie at x > 0): the wire grows by
     // the offset, which the series segment adds.
@@ -501,12 +505,12 @@ fn a_stage_on_a_shared_wire_is_the_fresh_stage_and_ranks_an_offset_pin_close_to_
         .unwrap()
         .expect("a wired stage has a wire");
     for slew in [0.0, 20.0, 80.0] {
-        let fresh = calc.stage_detail(cell, origin, &sinks, slew).unwrap();
+        let fresh = closed.stage_detail(cell, origin, &sinks, slew).unwrap();
         let on =
             StageModel::stage_detail_on(&calc, Some(&wire), origin, cell, origin, &sinks, slew)
                 .unwrap();
         assert_eq!(detail_bits(&fresh), detail_bits(&on));
-        let fresh_moved = calc.stage_detail(cell, moved, &sinks, slew).unwrap();
+        let fresh_moved = closed.stage_detail(cell, moved, &sinks, slew).unwrap();
         let ranked =
             StageModel::stage_detail_on(&calc, Some(&wire), origin, cell, moved, &sinks, slew)
                 .unwrap();

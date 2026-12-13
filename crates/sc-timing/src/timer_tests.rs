@@ -625,7 +625,6 @@ pub(crate) fn parse(text: &str) -> Constraints {
 pub(crate) fn knobs() -> TimingKnobs {
     TimingKnobs {
         delay_calc: "correlate".to_owned(),
-        net_model: "lumped".to_owned(),
         ..TimingKnobs::default()
     }
 }
@@ -1744,6 +1743,62 @@ fn estimate_mode_runs_on_synthetic_bookshelf_library() {
     );
 }
 
+/// The lumped rule of a stage calculation with no timer, against the hand values of
+/// `steiner_wire_adds_delay_and_an_unplaced_design_is_refused`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "10 um in database units is a small whole number"
+)]
+fn lumped_stage_by_hand(t: &Timer) {
+    // The lumped rule of a stage calculation with no timer, by hand. `n_a` joins ff1/Q and
+    // inv1/A, 10 um apart on the horizontal layer (0.01 kOhm and 0.1 fF per um): R = 0.1
+    // kOhm, wire C = 1 fF split over the two ends, so the pin of the inverter (2 fF) sees
+    // 2.5 fF behind the resistor: Elmore delay 0.25 ps. The driver sees 3 fF in all. The
+    // sink waveform of a lumped net is a one-pole response (50 percent input threshold; 20
+    // and 80 percent slew thresholds).
+    let libs = libs();
+    let (lib, _) = crate::delay::PackedLib::build(&libs).unwrap();
+    let calc = crate::stage::StageCalc::new(
+        &lib,
+        t.wire_ctx.as_ref(),
+        crate::stage::StageWire::Signal,
+        crate::delay::DelayMode::Correlate,
+    )
+    .unwrap();
+    let ff = libs.cell("DFF").unwrap();
+    let pin =
+        |n: &str| u16::try_from(lib.pins_of(ff).iter().position(|p| p.name == n).unwrap()).unwrap();
+    let dbu = t.wire_ctx.as_ref().unwrap().dbu_per_um;
+    let sinks = [sc_buffer::StageSink {
+        at: sc_core::geom::Point {
+            x: (10.0 * dbu).round() as i32,
+            y: 0,
+        },
+        cap_ff: 2.0,
+        pin: None,
+    }];
+    let d = calc
+        .driver_arc_detail(
+            ff,
+            pin("Q"),
+            sc_buffer::NO_DRIVER,
+            sc_core::geom::Point { x: 0, y: 0 },
+            &sinks,
+            pin("CK"),
+            [0.0; 2],
+        )
+        .unwrap();
+    let elmore = 0.25;
+    let wire_delay = elmore * 2.0_f64.ln();
+    let wire_slew = elmore * 4.0_f64.ln();
+    for (i, rise) in [true, false].into_iter().enumerate() {
+        close(d.load_ff[i], 3.0);
+        close(d.delay_ps[i], ckq_d(rise, 0.0, 3.0));
+        close(d.sink[i][0].delay_ps, wire_delay);
+        close(d.sink[i][0].slew_ps, ckq_s(rise, 3.0) + wire_slew);
+    }
+}
+
 /// With `timing.wire = steiner` the wire adds delay and load; a design that is not placed is
 /// `TIM0404`.
 #[test]
@@ -1772,10 +1827,9 @@ fn steiner_wire_adds_delay_and_an_unplaced_design_is_refused() {
         let v = at(&mut t, "u_ff2/D");
         t.slack(v, SC, El::Late).unwrap().unwrap()
     };
-    for model in ["lumped", "ceff"] {
+    {
         let k = TimingKnobs {
             wire: "steiner".to_owned(),
-            net_model: model.to_owned(),
             ..knobs()
         };
         let (mut t, _) = timer_with(&snap, &sdc, &k).unwrap();
@@ -1783,32 +1837,9 @@ fn steiner_wire_adds_delay_and_an_unplaced_design_is_refused() {
         let s = t.slack(v, SC, El::Late).unwrap().unwrap();
         assert!(
             s[0] < none[0] && s[1] < none[1],
-            "{model}: wire made it faster: {s:?} against {none:?}"
+            "wire made it faster: {s:?} against {none:?}"
         );
-        if model == "lumped" {
-            // `n_a` joins ff1/Q and inv1/A, 10 um apart on the horizontal layer (0.01 kOhm and
-            // 0.1 fF per um): R = 0.1 kOhm, wire C = 1 fF split over the two ends, so the pin
-            // of the inverter (2 fF) sees 2.5 fF behind the resistor: Elmore delay 0.25 ps. The
-            // driver sees 3 fF in all. The sink waveform of a lumped net is a one-pole response
-            // (50 percent input threshold; 20 and 80 percent slew thresholds).
-            let elmore = 0.25;
-            let wire_delay = elmore * 2.0_f64.ln();
-            let wire_slew = elmore * 4.0_f64.ln();
-            let a = late(&mut t, "u_inv1/A");
-            close2(
-                a,
-                [
-                    ckq_d(true, 0.0, 3.0) + wire_delay,
-                    ckq_d(false, 0.0, 3.0) + wire_delay,
-                ],
-            );
-            let v = at(&mut t, "u_inv1/A");
-            let s = t.slew(v, SC).unwrap();
-            close2(
-                s[El::Late.idx()],
-                [ckq_s(true, 3.0) + wire_slew, ckq_s(false, 3.0) + wire_slew],
-            );
-        }
+        lumped_stage_by_hand(&t);
     }
     // The same slacks at 1, 8 and 16 threads.
     let bits = |threads| {

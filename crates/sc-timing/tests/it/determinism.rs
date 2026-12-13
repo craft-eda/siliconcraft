@@ -560,18 +560,17 @@ fn big_fanout(sinks: usize) -> Snapshot {
     db.snapshot()
 }
 
-/// A net of 2000 sinks through the Steiner wire model, with the Elmore sink delay (`lumped`)
-/// and with the effective capacitance (`ceff`): every sink has finite arrivals and a finite
+/// A net of 2000 sinks through the Steiner wire model, in correlate mode (the driver waveform)
+/// and in gain mode (the effective capacitance of the pi): every sink has finite arrivals and a finite
 /// slack, the wire adds a delay to every sink, the two models give other values, and all values
 /// are the same bits at 1, 8 and 16 threads.
 #[test]
 fn a_net_of_2000_sinks_is_timed_with_finite_values_at_1_8_16() {
     let snap = big_fanout(2000);
     let mut by_model = Vec::new();
-    for net_model in ["lumped", "ceff"] {
+    for net_model in ["correlate", "gain"] {
         let knobs = TimingKnobs {
-            delay_calc: "correlate".to_owned(),
-            net_model: net_model.to_owned(),
+            delay_calc: net_model.to_owned(),
             wire: "steiner".to_owned(),
             ..TimingKnobs::default()
         };
@@ -621,6 +620,6 @@ fn a_net_of_2000_sinks_is_timed_with_finite_values_at_1_8_16() {
     }
     assert!(
         by_model[0] != by_model[1],
-        "lumped and ceff give one answer"
+        "correlate and gain give one answer"
     );
 }

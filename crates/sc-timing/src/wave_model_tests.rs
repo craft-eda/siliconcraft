@@ -1,4 +1,4 @@
-//! Tests of `timing.net_model = waveform` through the timer, on the hand library of
+//! Tests of the waveform model of correlate mode through the timer, on the hand library of
 //! `timer_tests`: the inverter has a waveform `t = 7 + 0.1 s + 4 c v` (ps, fF) for both edges
 //! on the slew axis of the tables and a load axis that starts at `load_lo`; the flops have none.
 
@@ -92,25 +92,29 @@ fn wave_loop_in(libs: LibSet) -> Snapshot {
     .snapshot()
 }
 
-fn model(m: &str) -> TimingKnobs {
-    TimingKnobs {
-        net_model: m.to_owned(),
-        ..knobs()
-    }
+/// The timer of correlate mode with the waveform read off: the table rule at the effective
+/// capacitance, the reference the waveform model is compared with.
+fn table_rule(
+    snap: &Snapshot,
+    sdc: &str,
+) -> Result<(crate::timer::Timer, Vec<sc_api::diag::Diagnostic>), sc_api::diag::Diagnostic> {
+    let (mut t, d) = timer_with(snap, sdc, &knobs())?;
+    t.wave = false;
+    Ok((t, d))
 }
 
 /// An arc with a waveform is read through it (the output slew of the inverter is the time
 /// between its 20 and 80 percent points), and the arcs with none (the flops) are timed as with
-/// `ceff` and counted in one note with their nets.
+/// the table rule and counted in one note with their nets.
 #[test]
 fn the_waveform_model_reads_the_waveform_and_counts_the_arcs_without_one() {
     let snap = wave_loop(1.0);
-    let (mut t, diags) = timer_with(&snap, HEAD, &model("waveform")).unwrap();
+    let (mut t, diags) = timer_with(&snap, HEAD, &knobs()).unwrap();
     // The inverter drives the 1.5 fF of a flop input.
     let v = at(&mut t, "u_inv1/Y");
     let s = t.slew(v, SC).unwrap()[El::Late.idx()];
     // A capacitor takes the slew of the tables, anchored; the delay is anchored the same way.
-    let (mut c, _) = timer_with(&snap, HEAD, &model("ceff")).unwrap();
+    let (mut c, _) = table_rule(&snap, HEAD).unwrap();
     let vc = at(&mut c, "u_inv1/Y");
     let table = c.slew(vc, SC).unwrap()[El::Late.idx()];
     assert_eq!(
@@ -131,14 +135,14 @@ fn the_waveform_model_reads_the_waveform_and_counts_the_arcs_without_one() {
     );
     assert!(notes.iter().all(|d| d.code().as_str() != "TIM0431"));
     assert!(diags.iter().all(|d| d.severity() != Severity::Error));
-    // The same design with `ceff` has the table slew at the inverter and none of the notes.
-    let (_, diags) = timer_with(&snap, HEAD, &model("ceff")).unwrap();
+    // The same design with the waveform read off has the table slew at the inverter and none of the notes.
+    let (_, diags) = table_rule(&snap, HEAD).unwrap();
     assert!(
         c.notes()
             .unwrap()
             .iter()
             .chain(&diags)
-            .all(|d| !["TIM0430", "TIM0431", "TIM0432", "TIM0433"].contains(&d.code().as_str()))
+            .all(|d| !["TIM0430", "TIM0431", "TIM0432"].contains(&d.code().as_str()))
     );
 }
 
@@ -148,7 +152,7 @@ fn the_waveform_model_reads_the_waveform_and_counts_the_arcs_without_one() {
 #[test]
 fn a_load_below_the_waveform_axis_is_continued_and_counted() {
     let snap = wave_loop(2.0);
-    let (mut t, _) = timer_with(&snap, HEAD, &model("waveform")).unwrap();
+    let (mut t, _) = timer_with(&snap, HEAD, &knobs()).unwrap();
     let notes = t.notes().unwrap().to_vec();
     let off: Vec<_> = notes
         .iter()
@@ -169,7 +173,7 @@ fn a_load_below_the_waveform_axis_is_continued_and_counted() {
     // A capacitor takes the slew of the tables whatever the continuation of the waveform.
     let v = at(&mut t, "u_inv1/Y");
     let s = t.slew(v, SC).unwrap()[El::Late.idx()];
-    let (mut c, _) = timer_with(&snap, HEAD, &model("ceff")).unwrap();
+    let (mut c, _) = table_rule(&snap, HEAD).unwrap();
     let vc = at(&mut c, "u_inv1/Y");
     let table = c.slew(vc, SC).unwrap()[El::Late.idx()];
     assert_eq!(
@@ -182,7 +186,7 @@ fn a_load_below_the_waveform_axis_is_continued_and_counted() {
 /// of the waveform of the flop. The clock-to-output stage is timed with the waveform continued
 /// linearly below the axis and counted (`TIM0439`), not with the effective capacitance model
 /// (`TIM0431`); the hand waveform is affine in the slew, so the figures are the tables' own
-/// (a capacitor is anchored to them) and equal those of `ceff`.
+/// (a capacitor is anchored to them) and equal those of the table rule.
 #[test]
 fn a_clock_to_output_stage_at_the_ideal_clock_slew_is_timed_with_the_waveform() {
     let libs = wave_libs_slews(
@@ -192,7 +196,7 @@ fn a_clock_to_output_stage_at_the_ideal_clock_slew_is_timed_with_the_waveform() 
         [10.0, 50.0, 200.0],
     );
     let snap = wave_loop_in(libs);
-    let (mut t, diags) = timer_with(&snap, HEAD, &model("waveform")).unwrap();
+    let (mut t, diags) = timer_with(&snap, HEAD, &knobs()).unwrap();
     let notes = t.notes().unwrap().to_vec();
     assert!(diags.iter().all(|d| d.severity() != Severity::Error));
     assert!(
@@ -212,7 +216,7 @@ fn a_clock_to_output_stage_at_the_ideal_clock_slew_is_timed_with_the_waveform() 
         "2 nets have a driver waveform read below the first input slew point of the library \
          and continued linearly; first: n_a, n_d"
     );
-    let (mut c, _) = timer_with(&snap, HEAD, &model("ceff")).unwrap();
+    let (mut c, _) = table_rule(&snap, HEAD).unwrap();
     for pin in ["u_ff1/Q", "u_inv1/Y", "u_ff2/Q"] {
         let (v, vc) = (at(&mut t, pin), at(&mut c, pin));
         let (s, sc) = (
@@ -243,7 +247,7 @@ fn a_slew_above_the_waveform_axis_is_continued_and_counted() {
         [0.0, 5.0, 10.0],
     ));
     let sdc = HEAD;
-    let (mut t, _) = timer_with(&snap, sdc, &model("waveform")).unwrap();
+    let (mut t, _) = timer_with(&snap, sdc, &knobs()).unwrap();
     let notes = t.notes().unwrap().to_vec();
     let above: Vec<_> = notes
         .iter()
@@ -274,7 +278,7 @@ fn a_slew_continuation_that_is_no_waveform_falls_back_and_is_counted() {
         [0.0, 5.0, 10.0],
     ));
     let sdc = HEAD;
-    let (mut t, _) = timer_with(&snap, sdc, &model("waveform")).unwrap();
+    let (mut t, _) = timer_with(&snap, sdc, &knobs()).unwrap();
     let notes = t.notes().unwrap().to_vec();
     let bad: Vec<_> = notes
         .iter()
@@ -310,7 +314,7 @@ fn the_build_gives_the_source_notes_in_the_waveform_model_only() {
         &[("clk", PortDir::Input, "n_a")],
     )
     .snapshot();
-    let (_, diags) = timer_with(&snap, HEAD, &model("waveform")).unwrap();
+    let (_, diags) = timer_with(&snap, HEAD, &knobs()).unwrap();
     let n: Vec<_> = diags
         .iter()
         .filter(|d| d.code().as_str() == "TIM0425")
@@ -323,40 +327,25 @@ fn the_build_gives_the_source_notes_in_the_waveform_model_only() {
         "{}",
         n[0].message
     );
-    let (_, diags) = timer_with(&snap, HEAD, &model("ceff")).unwrap();
-    assert!(diags.iter().all(|d| d.code().as_str() != "TIM0425"));
 }
 
-/// The waveform model reads the tables of correlate mode; with another delay mode the drivers
-/// are timed as with `ceff`. The note of it (`TIM0433`) is the runner's, once for a run, so the
-/// timer says nothing.
+/// With estimate mode the fitted planes carry no waveform data: the timer gives no note of the
+/// waves of the arcs.
 #[test]
-fn the_waveform_model_with_estimate_mode_is_timed_as_ceff_and_says_nothing() {
+fn estimate_mode_reads_no_waveform_and_says_nothing() {
     let snap = wave_loop(1.0);
     let k = TimingKnobs {
         delay_calc: "estimate".to_owned(),
-        ..model("waveform")
+        ..knobs()
     };
-    let (mut t, diags) = timer_with(&snap, HEAD, &k).unwrap();
+    let (_, diags) = timer_with(&snap, HEAD, &k).unwrap();
     assert!(
-        diags
-            .iter()
-            .all(|d| !["TIM0425", "TIM0433"].contains(&d.code().as_str())),
+        diags.iter().all(|d| d.code().as_str() != "TIM0425"),
         "{diags:?}"
-    );
-    let c = TimingKnobs {
-        delay_calc: "estimate".to_owned(),
-        ..model("ceff")
-    };
-    let (mut e, _) = timer_with(&snap, HEAD, &c).unwrap();
-    let (v, w) = (at(&mut t, "u_inv1/Y"), at(&mut e, "u_inv1/Y"));
-    assert_eq!(
-        t.slew(v, SC).unwrap()[El::Late.idx()].map(f64::to_bits),
-        e.slew(w, SC).unwrap()[El::Late.idx()].map(f64::to_bits)
     );
 }
 
-/// A stage calculation with `timing.net_model = waveform` gives the sinks of a stage what the
+/// A stage calculation in correlate mode gives the sinks of a stage what the
 /// timer gives them: the driving-point waveform of the driver arc through the pole of the sink,
 /// not the ramp behind the driver resistance.
 #[test]
@@ -377,7 +366,7 @@ fn a_stage_calc_in_the_waveform_model_reads_the_shape_at_the_sinks() {
     let snap = wave_loop(1.0);
     let k = TimingKnobs {
         wire: "steiner".to_owned(),
-        ..model("waveform")
+        ..knobs()
     };
     let (t, _) = timer_with(&snap, HEAD, &k).unwrap();
     let libs = wave_libs(1.0);
@@ -389,7 +378,7 @@ fn a_stage_calc_in_the_waveform_model_reads_the_shape_at_the_sinks() {
         DelayMode::Correlate,
     )
     .unwrap()
-    .with_net_model(true, true, 8);
+    .with_timer_rules(true, 8);
     let id = libs.cell("INV").unwrap();
     let out_pin =
         u16::try_from(lib.pins_of(id).iter().position(|p| p.name == "Y").unwrap()).unwrap();
@@ -514,7 +503,7 @@ fn a_move_with_the_waveform_model_equals_a_fresh_timer() {
     let k = TimingKnobs {
         wire: "steiner".to_owned(),
         check_full: true,
-        ..model("waveform")
+        ..knobs()
     };
     let mut cons = db.begin();
     cons.add_constraints("t.sdc", "default", crate::timer::tests::parse(HEAD).cmds)
@@ -565,7 +554,7 @@ fn the_timer_reads_the_shape_at_the_input_slew_of_the_arc() {
     let snap = wave_loop(1.0);
     let k = TimingKnobs {
         wire: "steiner".to_owned(),
-        ..model("waveform")
+        ..knobs()
     };
     let (mut t, _) = timer_with(&snap, HEAD, &k).unwrap();
     let u = at(&mut t, "u_inv1/Y").0 as usize;
@@ -692,7 +681,7 @@ fn an_input_slew_that_leaves_the_merged_slew_still_moves_the_shape() {
     let k = TimingKnobs {
         wire: "steiner".to_owned(),
         check_full: true,
-        ..model("waveform")
+        ..knobs()
     };
     // The second input has the largest late slew and the smallest early slew of the three
     // sources: the arc with no waveform sets the slew of the output on both sides.
@@ -779,7 +768,7 @@ fn marking_knobs() -> (TimingKnobs, crate::knobs::WireKnobs) {
         TimingKnobs {
             wire: "steiner".to_owned(),
             check_full: false,
-            ..model("waveform")
+            ..knobs()
         },
         crate::knobs::WireKnobs {
             signal_r_kohm_per_um: 0.005,
@@ -1016,7 +1005,7 @@ fn the_shape_behind_a_flop_reads_the_slew_of_the_propagated_clock() {
     let k = TimingKnobs {
         wire: "steiner".to_owned(),
         check_full: true,
-        ..model("waveform")
+        ..knobs()
     };
     let mut cons = db.begin();
     cons.add_constraints(
@@ -1096,7 +1085,7 @@ fn latch_shape_check(data: bool) {
     let k = TimingKnobs {
         wire: "steiner".to_owned(),
         check_full: true,
-        ..model("waveform")
+        ..knobs()
     };
     let mut cons = db.begin();
     cons.add_constraints("t.sdc", "default", crate::timer::tests::parse(&sdc).cmds)
@@ -1181,7 +1170,7 @@ fn the_shape_behind_a_flop_does_not_depend_on_the_piece_size() {
     place_pin(&mut db, "clk");
     let k = TimingKnobs {
         wire: "steiner".to_owned(),
-        ..model("waveform")
+        ..knobs()
     };
     let mut cons = db.begin();
     cons.add_constraints(
@@ -1231,7 +1220,7 @@ fn a_stage_calculation_reads_the_waveform_only_in_correlate_mode() {
     let built_in = |mode: &str| {
         let k = TimingKnobs {
             delay_calc: mode.to_owned(),
-            ..model("waveform")
+            ..knobs()
         };
         let (t, _) = timer_with(&snap, HEAD, &k).unwrap();
         (t, k)
@@ -1253,4 +1242,22 @@ fn a_stage_calculation_reads_the_waveform_only_in_correlate_mode() {
     assert!(!reads(&estimate, &ectx, Estimate));
     // And a timer of the flow's mode asked for correlate stages.
     assert!(reads(&estimate, &cctx, Correlate));
+}
+
+/// The rule of the drivers follows the delay mode and no knob: correlate reads the waveforms,
+/// estimate reads the effective capacitance of the pi.
+#[test]
+fn the_delay_mode_alone_selects_the_waveform() {
+    let snap = wave_loop(1.0);
+    for (mode, wave) in [("correlate", true), ("estimate", false)] {
+        let k = TimingKnobs {
+            delay_calc: mode.to_owned(),
+            wire: "steiner".to_owned(),
+            ..knobs()
+        };
+        let (t, _) = timer_with(&snap, HEAD, &k).unwrap();
+        assert_eq!(t.wave, wave, "{mode}");
+        assert_eq!(t.env().rules().wave, wave, "{mode}");
+        assert!(t.env().rules().ceff, "{mode}");
+    }
 }

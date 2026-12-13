@@ -177,7 +177,6 @@ fn timer(db: &Db) -> (Timer, Vec<sc_api::diag::Diagnostic>) {
     let k = TimingKnobs {
         delay_calc: "correlate".to_owned(),
         wire: "none".to_owned(),
-        net_model: "lumped".to_owned(),
         ..TimingKnobs::default()
     };
     let (mut t, diags) = crate::from_db(db, &k, &WireKnobs::default(), &Job::new(None))

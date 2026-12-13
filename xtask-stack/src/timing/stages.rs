@@ -1,5 +1,5 @@
 //! The stage delays of the worst path of every endpoint, `siliconcraft` against `OpenSTA`, bucketed by
-//! the wire length of the stage's net: how the driver model (`timing.net_model`) errs as nets
+//! the wire length of the stage's net: how the driver model of the timer errs as nets
 //! get longer.
 //!
 //! A stage is a cell input pin `I`, the output pin `O` of the same instance and the next pin

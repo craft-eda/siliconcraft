@@ -148,12 +148,10 @@ pub struct Timer {
     pub(crate) port_nets: crate::incr::dirty::PortIndex,
     pub(crate) wire: Option<WireModel>,
     pub(crate) mode: DelayMode,
-    pub(crate) ceff: bool,
-    /// `timing.net_model = waveform` in correlate mode.
+    /// Correlate mode: the drivers are read through their waveforms. A stage calculation in
+    /// correlate mode does the same whatever the mode of the timer (`Timer::stage_calc_on` takes
+    /// the mode of its caller).
     pub(crate) wave: bool,
-    /// `timing.net_model = waveform`, whatever the mode: a stage calculation in correlate mode
-    /// reads the waveforms (`Timer::stage_calc_on` takes the mode of its caller).
-    pub(crate) wave_model: bool,
     pub(crate) iters: u32,
     pub(crate) grain: usize,
     pub(crate) paths_per_endpoint: usize,
@@ -646,10 +644,9 @@ impl Timer {
         if matches!(mode, DelayMode::Estimate | DelayMode::Gain) {
             diags.extend(lib.estimate_fallback_note());
         }
-        // The waveform model reads the waves of the arcs: one note for each reason an arc has
-        // none (`TIM0425` to `TIM0428`). It needs the tables of correlate mode.
-        // The note of the other modes (`TIM0433`) is the runner's, once for a run.
-        if knobs.net_model == "waveform" && mode == DelayMode::Correlate {
+        // Correlate mode reads the waves of the arcs: one note for each reason an arc has
+        // none (`TIM0425` to `TIM0428`).
+        if mode == DelayMode::Correlate {
             diags.extend(lib.wave_notes());
         }
         if mode == DelayMode::Gain {
@@ -1110,9 +1107,7 @@ impl Timer {
             port_nets,
             wire: wire_model,
             mode,
-            ceff: knobs.net_model != "lumped",
-            wave: knobs.net_model == "waveform" && mode == DelayMode::Correlate,
-            wave_model: knobs.net_model == "waveform",
+            wave: mode == DelayMode::Correlate,
             iters: u32::try_from(knobs.ceff_iterations).unwrap_or(1),
             grain: usize::try_from(knobs.grain).unwrap_or(1),
             paths_per_endpoint: usize::try_from(knobs.paths_per_endpoint).unwrap_or(1),
@@ -1464,7 +1459,6 @@ impl Timer {
             drives: &self.drives,
             wire: self.wire.as_ref(),
             bufnets: &self.bufnets,
-            ceff: self.ceff,
             wave: self.wave,
             iters: self.iters,
             names: self.src.names(),

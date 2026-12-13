@@ -255,7 +255,7 @@ fn evaluate_does_not_change_state() {
 #[test]
 fn evaluate_resize_matches_commit_on_small_cone() {
     for wire in ["none", "steiner"] {
-        for model in ["ceff", "lumped"] {
+        for model in ["correlate", "estimate"] {
             for (i, to) in [
                 ("g1", "inv_2"),
                 ("g3", "inv_4"),
@@ -269,7 +269,7 @@ fn evaluate_resize_matches_commit_on_small_cone() {
                 };
                 let k = TimingKnobs {
                     wire: wire.to_owned(),
-                    net_model: model.to_owned(),
+                    delay_calc: model.to_owned(),
                     ..TimingKnobs::default()
                 };
                 let mut t = timer(&db, &k);
@@ -647,12 +647,12 @@ fn evaluate_after_a_topology_edit_orders_by_level() {
 /// commit bit for bit here (a tie between equal trees could differ with the pin IDs).
 #[test]
 fn evaluate_buffer_matches_commit_with_wires() {
-    for model in ["ceff", "lumped"] {
+    for model in ["correlate", "estimate"] {
         for sinks in [&[("g3", "A")][..], &[("g3", "A"), ("g2", "A")][..]] {
             let mut db = placed_chain();
             let k = TimingKnobs {
                 wire: "steiner".to_owned(),
-                net_model: model.to_owned(),
+                delay_calc: model.to_owned(),
                 ..TimingKnobs::default()
             };
             let mut t = timer(&db, &k);
@@ -913,11 +913,11 @@ fn a_panic_in_a_cone_restores_the_timer() {
 /// bit, so this test pins the equality, not the order.
 #[test]
 fn evaluate_buffer_matches_commit_with_a_retained_port() {
-    for model in ["ceff", "lumped"] {
+    for model in ["correlate", "estimate"] {
         let mut db = placed_chain_with(true);
         let k = TimingKnobs {
             wire: "steiner".to_owned(),
-            net_model: model.to_owned(),
+            delay_calc: model.to_owned(),
             ..TimingKnobs::default()
         };
         let mut t = timer(&db, &k);

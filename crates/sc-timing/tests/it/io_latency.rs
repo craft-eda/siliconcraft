@@ -227,7 +227,6 @@ fn timer(db: &Db) -> Timer {
     let k = TimingKnobs {
         delay_calc: "correlate".to_owned(),
         wire: "none".to_owned(),
-        net_model: "lumped".to_owned(),
         ..TimingKnobs::default()
     };
     let (mut t, _) = crate::from_db(db, &k, &WireKnobs::default(), &Job::new(None))

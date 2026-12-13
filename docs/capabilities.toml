@@ -1337,7 +1337,7 @@ need = "CCS/ECSM driver models"
 reference = "OpenSTA"
 status = "done"
 issues = [1028]
-note = "`timing.net_model = waveform`, the default of the correlate calculation (estimate and gain time with their fitted planes), times a driver with the CCS current waveform of its library on the pi model of its net (arcs without one take a fitted driver, then the effective capacitance model; an input slew or a load outside the axes of the waveform is continued linearly; each with a counted note) and gives its sinks the driving-point waveform through the pole of each sink, in the timer, the reports and the stage calculation of the optimisation alike; the ASAP7 kit lists the library files with current waveforms; `ceff` and `lumped` stay selectable; `bench timing-spice` scores it against SPICE"
+note = "The correlate calculation (estimate and gain time with their fitted planes) times a driver with the CCS current waveform of its library on the pi model of its net (arcs without one take a fitted driver, then the effective capacitance model; an input slew or a load outside the axes of the waveform is continued linearly; each with a counted note) and gives its sinks the driving-point waveform through the pole of each sink, in the timer, the reports and the stage calculation of the optimisation alike; the ASAP7 kit lists the library files with current waveforms; `bench timing-spice` scores it against SPICE"
 
 [[capability]]
 guide = "timing/correlation#calibrating-delay-estimates"

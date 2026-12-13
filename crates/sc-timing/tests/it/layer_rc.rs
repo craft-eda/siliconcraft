@@ -195,7 +195,6 @@ fn knobs() -> TimingKnobs {
     TimingKnobs {
         delay_calc: "estimate".to_owned(),
         wire: "steiner".to_owned(),
-        net_model: "lumped".to_owned(),
         ..TimingKnobs::default()
     }
 }

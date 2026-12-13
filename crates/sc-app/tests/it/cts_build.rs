@@ -1531,26 +1531,3 @@ fn written_def_marks_the_clock_nets_and_no_signal_net() {
     assert_eq!(got, want);
     assert!(signals > 100, "{signals}");
 }
-
-/// `timing.net_model = waveform` with a delay mode that reads no waveform is one note for the
-/// run (`TIM0433`), however many steps read the timer, and only when the flow gives the knob.
-#[test]
-fn the_waveform_note_of_another_delay_mode_is_given_once_and_only_when_asked() {
-    let tail = [
-        step("first", "timing.drc", &serde_json::json!({"nets": "all"})),
-        step("second", "timing.drc", &serde_json::json!({"nets": "all"})),
-    ]
-    .concat();
-    let count = |knobs: &str| {
-        let dir = tempfile::tempdir().unwrap();
-        let (_, ok, sink) = run(&flow_text(dir.path(), knobs, &tail));
-        assert!(ok, "{:?}", codes(&sink));
-        codes(&sink).iter().filter(|c| *c == "TIM0433").count()
-    };
-    assert_eq!(count(""), 0);
-    assert_eq!(count("\"timing.net_model\" = \"waveform\"\n"), 1);
-    assert_eq!(
-        count("\"timing.net_model\" = \"waveform\"\n\"timing.delay_calc\" = \"correlate\"\n"),
-        0
-    );
-}

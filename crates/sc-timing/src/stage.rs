@@ -499,11 +499,7 @@ impl Timer {
         mode: DelayMode,
     ) -> Result<StageCalc<'a>, Diagnostic> {
         Ok(StageCalc::new(&self.sv[s].lib, ctx, wire, mode)?
-            .with_net_model(
-                self.ceff,
-                self.wave_model && mode == DelayMode::Correlate,
-                self.iters,
-            )
+            .with_timer_rules(mode == DelayMode::Correlate, self.iters)
             .with_strip_bound(self.para_bound))
     }
 
@@ -707,8 +703,8 @@ pub struct StageCalc<'a> {
     /// The input slews of a driver stage ([`StageCalc::with_inputs`]); `None`: the transition
     /// limit of each input pin of the cell.
     inputs: Option<&'a DriverInputs<'a>>,
-    /// `timing.net_model` and `timing.ceff_iterations` of the timer the stages are timed for
-    /// ([`StageCalc::with_net_model`]); without a timer the lumped sink rule.
+    /// The rules of the timer the stages are timed for ([`StageCalc::with_timer_rules`]); without
+    /// a timer the lumped sink rule.
     rules: Rules,
     /// The terminal bound of the estimator the timer judges with ([`StageCalc::with_strip_bound`]):
     /// a stage of that many sinks or more takes the strip bound of its wire, as the timed net.
@@ -845,23 +841,25 @@ impl<'a> StageCalc<'a> {
         }
     }
 
-    /// Whether the driver is read through its waveform (`timing.net_model = waveform` in
-    /// correlate mode).
+    /// Whether the driver is read through its waveform (correlate mode).
     #[must_use]
     pub fn reads_waveform(&self) -> bool {
         self.rules.wave
     }
 
-    /// This calculation with the net model of a timer: `wave` for `timing.net_model = waveform`
-    /// (the driver read through its waveform, `ceff` is then set too); `ceff` for
-    /// `timing.net_model = ceff` (the
-    /// sink waveform of the driver through the Elmore pole of the sink) and the iterations of
-    /// the effective capacitance solve. [`Timer::stage_calc`] sets them from the timer; without
-    /// them a stage has the lumped one-pole sink rule.
+    /// This calculation with the rules of a timer: the effective capacitance of the pi model of
+    /// the net, the sink waveform of the driver through the Elmore pole of the sink, the driver
+    /// read through its waveform with `wave` (correlate mode) and `iters` iterations of the
+    /// effective capacitance solve. [`Timer::stage_calc`] sets them from the timer; without them
+    /// a stage has the lumped one-pole sink rule.
     #[must_use]
-    pub fn with_net_model(self, ceff: bool, wave: bool, iters: u32) -> Self {
+    pub fn with_timer_rules(self, wave: bool, iters: u32) -> Self {
         StageCalc {
-            rules: Rules { ceff, wave, iters },
+            rules: Rules {
+                ceff: true,
+                wave,
+                iters,
+            },
             ..self
         }
     }
@@ -1330,7 +1328,7 @@ impl<'a> StageCalc<'a> {
     }
 
     /// One arc of a driver at input slew `in_slew` driving edge `rf` of a stage: the timer's
-    /// `cell_hop` (the effective capacitance of the pi `pi` with `timing.net_model = ceff`, else
+    /// `cell_hop` (the effective capacitance of the pi `pi` with the timer rules, else
     /// the table at `load`); in gain mode an explicit wire reads the table with no ideal tree, since
     /// the stage is the tree. `None` for an edge without a table.
     fn hop(
@@ -1402,8 +1400,8 @@ impl<'a> StageCalc<'a> {
     /// `drive(edge, load)`: the delay and the output slew of each of its arcs (each value the
     /// worst over them, NaN where none gives one). `thr` are the thresholds of the driver for
     /// the slews at the sinks; `rules` are `rd(edge, slew, load)`, the driver resistance the sink
-    /// waveform reads (`timing.net_model = ceff`), and `shape(edge, slew, pi)`, the driving-point
-    /// waveform it reads with `timing.net_model = waveform`.
+    /// waveform reads (the effective capacitance rule), and `shape(edge, slew, pi)`, the driving-point
+    /// waveform it reads in correlate mode.
     pub(crate) fn detail_with(
         &self,
         thr: Option<&PinThr>,

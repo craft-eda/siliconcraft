@@ -129,12 +129,11 @@ impl Spec {
     }
 }
 
-/// The knobs of estimate mode with the wire model `wire` and the net model `net_model`.
-fn knobs(mode: &str, wire: &str, net_model: &str) -> TimingKnobs {
+/// The knobs of mode `mode` with the wire model `wire`.
+fn knobs(mode: &str, wire: &str) -> TimingKnobs {
     TimingKnobs {
         delay_calc: mode.to_owned(),
         wire: wire.to_owned(),
-        net_model: net_model.to_owned(),
         paths_per_endpoint: 2,
         ..TimingKnobs::default()
     }
@@ -572,7 +571,7 @@ fn the_slew_of_a_chain_follows_the_slew_at_its_input() {
         );
         let sdc = format!("{sdc}set_load 4 [get_ports y]\n");
         let db = s.db(libs, &sdc);
-        let mut t = timer(&db, &knobs("estimate", "none", "lumped"));
+        let mut t = timer(&db, &knobs("estimate", "none"));
         (slew(&mut t, "u0/Y"), slew(&mut t, "u1/Y"))
     };
     let (fast, slow) = (run(30.0), run(300.0));
@@ -619,7 +618,7 @@ fn gain_mode_times_a_flop_with_a_load_above_the_tree_threshold_by_its_table() {
                set_load 12 [get_ports y]\n";
     let db = s.db(libs, sdc);
     let slack_at_y = |mode: &str| {
-        let mut t = timer(&db, &knobs(mode, "none", "lumped"));
+        let mut t = timer(&db, &knobs(mode, "none"));
         let v = vertex(&t, "y");
         t.slack(v, SC, El::Late).unwrap().unwrap()
     };
@@ -644,7 +643,7 @@ fn a_resize_changes_the_delay_of_the_cell_and_the_load_of_its_driver() {
     s.inst("u1", &hd("inv_1"), &[("A", "n1"), ("Y", "y")], (10.0, 0.0));
     let sdc = format!("{IO_SDC}set_load 8 [get_ports y]\n");
     let (mut db, ids) = s.db_ids(libs, &sdc);
-    let k = knobs("estimate", "none", "lumped");
+    let k = knobs("estimate", "none");
     let mut t = timer(&db, &k);
     let buf = arcs(&p, libs, &hd("buf_4"), "A", "X");
     let mut prev: Option<([f64; 2], [f64; 2])> = None;
@@ -702,7 +701,7 @@ fn a_resize_changes_the_delay_of_the_cell_and_the_load_of_its_driver() {
 fn the_slew_at_the_sink_of_a_long_net_degrades_with_the_wire() {
     let libs = common::sky130();
     // With `vertical` the net runs along y, on the vertical layers.
-    let run_on = |len: f64, wire: &str, model: &str, layers: &[&str], vertical: bool| {
+    let run_on = |len: f64, wire: &str, layers: &[&str], vertical: bool| {
         let at = |d: f64| if vertical { (5.0, d) } else { (d, 0.0) };
         let mut s = Spec::default();
         s.port("a", PortDir::Input, "a", (0.0, 0.0));
@@ -716,53 +715,46 @@ fn the_slew_at_the_sink_of_a_long_net_degrades_with_the_wire() {
         );
         let sdc = format!("{IO_SDC}set_load 2 [get_ports y]\n");
         let db = s.db(libs, &sdc);
-        let mut t = timer_layers(&db, &knobs("estimate", wire, model), layers);
+        let mut t = timer_layers(&db, &knobs("estimate", wire), layers);
         let drv = slew(&mut t, "u0/X");
         let sink = slew(&mut t, "u1/A");
         (drv, sink, out_of_range(&mut t))
     };
-    let run = |len: f64, wire: &str, model: &str| run_on(len, wire, model, &[], false);
-    for model in ["ceff", "lumped"] {
+    let run = |len: f64, wire: &str| run_on(len, wire, &[], false);
+    {
         let (mut prev, mut prev_gap) = ([0.0; 2], [0.0; 2]);
         for len in [10.0, 100.0, 300.0, 1000.0, 3000.0] {
-            let (drv, sink, _) = run(len, "steiner", model);
+            let (drv, sink, _) = run(len, "steiner");
             for rf in Rf::ALL {
                 let i = rf.idx();
                 assert!(
                     sink[i].is_finite() && sink[i] >= drv[i],
-                    "{model} {len} um {rf:?}: sink {sink:?} driver {drv:?}"
+                    "{len} um {rf:?}: sink {sink:?} driver {drv:?}"
                 );
                 assert!(
                     sink[i] > prev[i],
-                    "{model} {len} um {rf:?}: sink slew {} not above {}",
+                    "{len} um {rf:?}: sink slew {} not above {}",
                     sink[i],
                     prev[i]
                 );
                 // The part the wire adds to the driver slew never shrinks with the length; on
-                // nets of 1 mm and more it is there and grows (a lumped net adds the
-                // one-pole slew at any length, the Ceff sink model once the Elmore delay is
-                // a sizeable part of the driver ramp).
+                // nets of 1 mm and more it is there and grows (the Ceff sink model adds it once
+                // the Elmore delay is a sizeable part of the driver ramp).
                 let gap = sink[i] - drv[i];
-                assert!(
-                    gap >= prev_gap[i],
-                    "{model} {len} um {rf:?}: {sink:?} {drv:?}"
-                );
-                if len >= 1000.0 || (model == "lumped" && len >= 100.0) {
-                    assert!(
-                        gap > prev_gap[i],
-                        "{model} {len} um {rf:?}: {sink:?} {drv:?}"
-                    );
+                assert!(gap >= prev_gap[i], "{len} um {rf:?}: {sink:?} {drv:?}");
+                if len >= 1000.0 {
+                    assert!(gap > prev_gap[i], "{len} um {rf:?}: {sink:?} {drv:?}");
                 }
                 prev_gap[i] = gap;
             }
             prev = sink;
         }
         // A wire of 3 mm loads `buf_2` beyond its fit range: reported.
-        assert!(run(3000.0, "steiner", model).2 > 0, "{model}");
+        assert!(run(3000.0, "steiner").2 > 0, "3 mm");
     }
     // On a short net the Ceff sink slew is the driver slew to a hundredth of a ps: the Elmore
     // delay is small against it.
-    let (drv, sink, _) = run(100.0, "steiner", "ceff");
+    let (drv, sink, _) = run(100.0, "steiner");
     for rf in Rf::ALL {
         let i = rf.idx();
         assert!(
@@ -774,7 +766,7 @@ fn the_slew_at_the_sink_of_a_long_net_degrades_with_the_wire() {
     // from li1 to met1): its vertical layer is the local interconnect, far more resistive than the mean of all
     // layers, so the Elmore delay is a sizeable part of the driver ramp and the Ceff sink slew
     // is well above the driver slew.
-    let (drv, sink, _) = run_on(300.0, "steiner", "ceff", &["li1", "met1"], true);
+    let (drv, sink, _) = run_on(300.0, "steiner", &["li1", "met1"], true);
     for rf in Rf::ALL {
         let i = rf.idx();
         assert!(
@@ -783,7 +775,7 @@ fn the_slew_at_the_sink_of_a_long_net_degrades_with_the_wire() {
         );
     }
     // Without wires the sink sees the driver slew.
-    let (drv, sink, _) = run(3000.0, "none", "ceff");
+    let (drv, sink, _) = run(3000.0, "none");
     assert_bits(sink, drv, "no wire");
 }
 
@@ -851,8 +843,8 @@ fn ports_with_large_loads_give_finite_optimistic_reported_delays() {
                set_output_delay 0 -clock clk [get_ports {y z}]\n\
                set_load 2000 [get_ports {y z}]\n";
     let db = s.db(libs, sdc);
-    let mut est = timer(&db, &knobs("estimate", "none", "lumped"));
-    let mut cor = timer(&db, &knobs("correlate", "none", "lumped"));
+    let mut est = timer(&db, &knobs("estimate", "none"));
+    let mut cor = timer(&db, &knobs("correlate", "none"));
     all_finite(&mut est);
     let buf = arcs(&p, libs, &hd("buf_1"), "A", "X");
     let fit = p.fit_of(buf[0]).unwrap();
@@ -918,8 +910,8 @@ fn macro_pins_give_finite_values() {
         s.db(libs, sdc)
     };
     let db = design("buf_1");
-    for (wire, model) in [("none", "lumped"), ("steiner", "ceff")] {
-        let mut t = timer(&db, &knobs("estimate", wire, model));
+    for wire in ["none", "steiner"] {
+        let mut t = timer(&db, &knobs("estimate", wire));
         all_finite(&mut t);
         let qa = late(&mut t, "ram/Q");
         let ya = late(&mut t, "u1/Y");
@@ -947,7 +939,7 @@ fn macro_pins_give_finite_values() {
             // `TIM0303`). With `buf_8` (gain 2.1) no query is out of range.
             assert_eq!(ideal_clock(&mut t), 4);
             assert_eq!(out_of_range(&mut t), 4);
-            let mut t8 = timer(&design("buf_8"), &knobs("estimate", wire, model));
+            let mut t8 = timer(&design("buf_8"), &knobs("estimate", wire));
             assert_eq!(ideal_clock(&mut t8), 4);
             assert_eq!(out_of_range(&mut t8), 0);
         } else {
@@ -977,8 +969,8 @@ fn an_overloaded_clock_to_output_arc_counts_in_both_notes() {
                set_output_delay 100 -clock clk [get_ports q]\n\
                set_load 2000 [get_ports q]\n";
     let db = s.db(libs, sdc);
-    for (wire, model) in [("none", "lumped"), ("steiner", "ceff")] {
-        let mut t = timer(&db, &knobs("estimate", wire, model));
+    for wire in ["none", "steiner"] {
+        let mut t = timer(&db, &knobs("estimate", wire));
         assert_eq!(ideal_clock(&mut t), 0, "{wire}");
         assert_eq!(out_of_range(&mut t), 4, "{wire}");
     }
@@ -1019,35 +1011,25 @@ fn a_net_of_1200_sinks_gives_finite_values() {
                set_output_delay 0 -clock clk [get_ports y]\n\
                set_load 1 [get_ports y]\n";
     let db = s.db(libs, sdc);
-    for (wire, model) in [
-        ("none", "lumped"),
-        ("steiner", "ceff"),
-        ("steiner", "lumped"),
-    ] {
-        let mut t = timer(&db, &knobs("estimate", wire, model));
-        let mut c = timer(&db, &knobs("correlate", wire, model));
+    for wire in ["none", "steiner"] {
+        let mut t = timer(&db, &knobs("estimate", wire));
+        let mut c = timer(&db, &knobs("correlate", wire));
         all_finite(&mut t);
         let d = late(&mut t, "drv/X");
         let dc = late(&mut c, "drv/X");
         let ds = slew(&mut t, "drv/X");
         for rf in Rf::ALL {
             let i = rf.idx();
-            assert!(
-                d[i] > 0.0 && d[i] < dc[i],
-                "{wire} {model} {rf:?}: {d:?} {dc:?}"
-            );
-            assert!(ds[i] > 0.0, "{wire} {model}: {ds:?}");
+            assert!(d[i] > 0.0 && d[i] < dc[i], "{wire} {rf:?}: {d:?} {dc:?}");
+            assert!(ds[i] > 0.0, "{wire}: {ds:?}");
         }
         for i in 0..1200 {
             let sink = slew(&mut t, &format!("s{i}/A"));
             let at = late(&mut t, &format!("s{i}/A"));
             for rf in Rf::ALL {
                 let j = rf.idx();
-                assert!(
-                    sink[j].is_finite() && sink[j] >= ds[j],
-                    "{wire} {model}: {sink:?}"
-                );
-                assert!(at[j].is_finite() && at[j] >= d[j], "{wire} {model}: {at:?}");
+                assert!(sink[j].is_finite() && sink[j] >= ds[j], "{wire}: {sink:?}");
+                assert!(at[j].is_finite() && at[j] >= d[j], "{wire}: {at:?}");
             }
         }
         let rs = slew(&mut t, "b");
@@ -1057,13 +1039,10 @@ fn a_net_of_1200_sinks_gives_finite_values() {
             let sink = slew(&mut t, &format!("r{i}/A"));
             for rf in Rf::ALL {
                 let j = rf.idx();
-                assert!(
-                    sink[j].is_finite() && sink[j] >= rs[j],
-                    "{wire} {model}: {sink:?}"
-                );
+                assert!(sink[j].is_finite() && sink[j] >= rs[j], "{wire}: {sink:?}");
             }
         }
-        assert!(out_of_range(&mut t) > 0, "{wire} {model}");
+        assert!(out_of_range(&mut t) > 0, "{wire}");
     }
 }
 
@@ -1079,7 +1058,6 @@ fn a_net_of_1200_sinks_gives_finite_values() {
 fn the_load_includes_the_wire_capacitance_once_placed() {
     let libs = common::sky130();
     let (p, _) = PackedLib::build(libs).unwrap();
-    let buf = arcs(&p, libs, &hd("buf_1"), "A", "X");
     let design = |dist: f64| {
         let mut s = Spec::default();
         s.port("a", PortDir::Input, "a", (0.0, 0.0));
@@ -1128,11 +1106,11 @@ fn the_load_includes_the_wire_capacitance_once_placed() {
     let mut placed = Vec::new();
     for dist in [5.0, 60.0] {
         let db = design(dist);
-        let mut t = timer(&db, &knobs("estimate", "none", "lumped"));
+        let mut t = timer(&db, &knobs("estimate", "none"));
         let loads = Rf::ALL.map(|rf| path_cap(&mut t, rf));
         assert_bits(loads, pins, "no wire: the pins only");
         none.push(late(&mut t, "u0/X"));
-        let mut t = timer(&db, &knobs("estimate", "steiner", "lumped"));
+        let mut t = timer(&db, &knobs("estimate", "steiner"));
         let loads = Rf::ALL.map(|rf| path_cap(&mut t, rf));
         for rf in Rf::ALL {
             assert!(
@@ -1140,13 +1118,9 @@ fn the_load_includes_the_wire_capacitance_once_placed() {
                 "{dist}: {loads:?} {pins:?}"
             );
         }
-        // The input of `u0` is behind the wire from the port.
-        let (a, sa) = (late(&mut t, "u0/A"), slew(&mut t, "u0/A"));
-        let (want, _) = by_hand(&p, &buf, a, sa, loads, DelayMode::Estimate);
-        assert_bits(late(&mut t, "u0/X"), want, &format!("{dist} um"));
         placed.push((loads, late(&mut t, "u0/X")));
         // With the Ceff model the wire adds load too.
-        let mut c = timer(&db, &knobs("estimate", "steiner", "ceff"));
+        let mut c = timer(&db, &knobs("estimate", "steiner"));
         let x = late(&mut c, "u0/X");
         assert!(x[0] > none[0][0] && x[1] > none[0][1], "{dist}: {x:?}");
     }
@@ -1240,7 +1214,7 @@ fn non_unate_arcs_and_the_edge_capacitance_of_the_sinks() {
                set_input_transition -fall 90 [get_ports {a b}]\n\
                set_output_delay 0 -clock clk [get_ports o*]\n";
     let db = s.db(libs, sdc);
-    let mut t = timer(&db, &knobs("estimate", "none", "lumped"));
+    let mut t = timer(&db, &knobs("estimate", "none"));
     let a = late(&mut t, "a");
     assert_bits(a, [100.0, 400.0], "a");
     let (want, want_s) = by_hand(&p, &nu, a, [30.0, 90.0], load, DelayMode::Estimate);
@@ -1336,7 +1310,7 @@ fn rise_and_fall_paths_stay_separate() {
                set_output_delay 0 -clock clk [get_ports y]\n\
                set_load 3 [get_ports y]\n";
     let db = s.db(libs, sdc);
-    let mut t = timer(&db, &knobs("estimate", "none", "lumped"));
+    let mut t = timer(&db, &knobs("estimate", "none"));
     let (mut at, mut sl) = ([100.0, 400.0], [20.0, 200.0]);
     assert_bits(late(&mut t, "a"), at, "a");
     assert_bits(slew(&mut t, "a"), sl, "a slew");
@@ -1471,7 +1445,7 @@ fn check_mixed(libs: &LibSet, k: f64) {
                set_output_delay 0 -clock clk [get_ports y*]\n\
                set_load 5 [get_ports y*]\n";
     let db = s.db(libs, sdc);
-    let mut t = timer(&db, &knobs("estimate", "none", "lumped"));
+    let mut t = timer(&db, &knobs("estimate", "none"));
     let r = late(&mut t, "u0/Y");
     let h = late(&mut t, "u1/Y");
     for rf in Rf::ALL {
@@ -1523,7 +1497,7 @@ fn queries_out_of_the_fit_range_are_reported() {
     };
     let run = |cell: &str, load: f64, slew: f64, mode: &str| {
         let (db, _) = design(cell, load, slew);
-        let mut t = timer(&db, &knobs(mode, "none", "lumped"));
+        let mut t = timer(&db, &knobs(mode, "none"));
         out_of_range(&mut t)
     };
     let mid_load = f64::midpoint(fit.gain_lo, fit.gain_hi) * c_in;
@@ -1551,7 +1525,7 @@ fn queries_out_of_the_fit_range_are_reported() {
     // resize in place and the incremental update clear the count.
     let big = 1.2 * fit.gain_hi * c_in;
     let (mut db, ids) = design("inv_1", big, mid_slew);
-    let mut t = timer(&db, &knobs("estimate", "none", "lumped"));
+    let mut t = timer(&db, &knobs("estimate", "none"));
     assert_eq!(out_of_range(&mut t), 4);
     let mut txn = db.begin();
     txn.set_master(ids[0], MasterRef::LibCell(libs.cell(&hd("inv_4")).unwrap()))
@@ -1590,7 +1564,7 @@ fn a_path_through_a_clamped_query_names_the_pin() {
             IO_SDC.replace("transition 40", &format!("transition {slew:?}"))
         );
         let (db, _) = s.db_ids(libs, &sdc);
-        let mut t = timer(&db, &knobs(mode, "none", "lumped"));
+        let mut t = timer(&db, &knobs(mode, "none"));
         if mode == "estimate" {
             let outside =
                 load > fit.gain_hi * c_in || load < fit.gain_lo * c_in || slew > fit.slew_hi_ps;
@@ -1891,8 +1865,8 @@ fn sized_netlist(
 /// value and all of them, the `TIM0303` count of the estimate run, and the median of the error
 /// (estimate minus table), of its size and of the table arrival, in ps.
 fn path_correlation(db: &Db, wire: &str) -> ((usize, usize), u64, f64, f64, f64) {
-    let mut e = timer(db, &knobs("estimate", wire, "ceff"));
-    let mut c = timer(db, &knobs("correlate", wire, "ceff"));
+    let mut e = timer(db, &knobs("estimate", wire));
+    let mut c = timer(db, &knobs("correlate", wire));
     let eps: Vec<VertexId> = c.endpoints().iter().map(|x| x.vertex).collect();
     let (mut n, mut good) = (0_usize, 0_usize);
     let (mut errs, mut arrs) = (Vec::new(), Vec::new());
@@ -2100,19 +2074,17 @@ fn overloaded_dividers(load: u32) -> Db {
 /// The notes of the update of the timer of the clock network are those of a full timer, code and
 /// message, on designs whose data pass has no finding of its own. The findings come from the
 /// clock-to-output arcs of the source pins of the generated clocks, which the clock pre-pass
-/// evaluates for their source latency: an overloaded arc in estimate mode (`TIM0303`), and an
-/// effective capacitance that fails on the slow clock of `u_ff` (`TIM0406`).
+/// evaluates for their source latency: an overloaded arc in estimate mode (`TIM0303`).
 #[test]
 fn the_clock_network_notes_are_those_of_the_full_timer() {
-    let cases: [(&str, &str, &str, u32, &str); 3] = [
-        ("estimate", "none", "lumped", 2000, "TIM0303"),
-        ("estimate", "steiner", "ceff", 2000, "TIM0303"),
-        ("correlate", "steiner", "ceff", 20000, "TIM0406"),
+    let cases: [(&str, &str, u32, &str); 2] = [
+        ("estimate", "none", 2000, "TIM0303"),
+        ("estimate", "steiner", 2000, "TIM0303"),
     ];
-    for (mode, wire, model, load, code) in cases {
+    for (mode, wire, load, code) in cases {
         let k = TimingKnobs {
             clocks: "propagated".to_owned(),
-            ..knobs(mode, wire, model)
+            ..knobs(mode, wire)
         };
         let (full, only) = both_notes(&overloaded_dividers(load), &k);
         for want in ["TIM0286", "TIM0287", code] {

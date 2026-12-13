@@ -216,9 +216,6 @@ pub struct Session {
     failed_checkpoint: Option<sc_db::CommandCheckpoint>,
     /// `APP0423` was raised: the stream did not see a step of this session.
     stream_unseen: bool,
-    /// `TIM0433` was raised: a step gave `timing.net_model = waveform` with a delay mode that
-    /// reads no waveform.
-    wave_noted: bool,
     /// Which analyses stay at the end of the step that runs.
     keep: Keep,
     /// What the analyses of the coming step were charged before it started (the sync of a kept
@@ -699,7 +696,6 @@ impl Session {
             recovery: interactive::RecoveryState::default(),
             failed_checkpoint: None,
             stream_unseen: false,
-            wave_noted: false,
             keep: Keep::All,
             pre_work: Vec::new(),
             pre_notes: Vec::new(),
@@ -737,7 +733,6 @@ impl Session {
             recovery: interactive::RecoveryState::default(),
             failed_checkpoint: None,
             stream_unseen: false,
-            wave_noted: false,
             keep: Keep::All,
             pre_work: Vec::new(),
             pre_notes: Vec::new(),
@@ -1512,22 +1507,6 @@ impl Session {
         }
         for n in notes {
             self.ctx.env.emit(n);
-        }
-        if !self.wave_noted
-            && self.ctx.env.knobs.is_given("timing.net_model")
-            && let Ok(tk) =
-                <sc_timing::TimingKnobs as sc_api::knob::Knobs>::from_values(&self.ctx.env.knobs)
-            && tk.net_model == "waveform"
-            && tk.delay_calc != "correlate"
-        {
-            self.wave_noted = true;
-            self.ctx.env.emit(Diagnostic::new(
-                sc_timing::codes::WAVE_NEEDS_CORRELATE,
-                format!(
-                    "timing.net_model = waveform needs timing.delay_calc = correlate, not {}: the fitted planes carry no waveform data, so the drivers are timed with the effective capacitance model",
-                    tk.delay_calc
-                ),
-            ));
         }
         for n in std::mem::take(&mut self.pre_notes) {
             self.ctx.env.emit(n);

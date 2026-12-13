@@ -1197,7 +1197,7 @@ impl Timer {
                     continue;
                 }
                 let (a, s1, _) = sink_hop_with(
-                    env.ceff,
+                    true,
                     hop.front.as_ref(),
                     hop.buf_ix,
                     (env.thresholds(d), Some(&hop.in_thr)),
@@ -1243,7 +1243,7 @@ impl Timer {
                             .ok_or(Fallback::WaveShape)
                     };
                     let (b, s2, _) = sink_hop_with(
-                        env.ceff,
+                        true,
                         hop.back.as_ref(),
                         ix,
                         (Some(&hop.out_thr), env.thresholds(mi)),

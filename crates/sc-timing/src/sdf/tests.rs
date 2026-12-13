@@ -597,7 +597,7 @@ fn interconnect_source_is_reported() {
         .unwrap();
     assert!(n.message.contains("no wire model"), "{}", n.message);
     // The estimate: a loop of two flops through an inverter each, placed 10 um apart. The net
-    // `n_a` has the Elmore delay 0.25 ps and a one-pole sink waveform.
+    // `n_a` has the Elmore delay 0.25 ps.
     let insts: Insts<'_> = &[
         (
             "u_ff1",
@@ -615,13 +615,62 @@ fn interconnect_source_is_reported() {
     let db = make(libs(), insts, &[("clk", PortDir::Input, "n_clk")], HEAD);
     let k = TimingKnobs {
         wire: "steiner".to_owned(),
+        delay_calc: "estimate".to_owned(),
         ..knobs()
     };
     let mut t = timer_of(&db, &k);
     let (s2, r2) = run(&db, &mut t, &SdfOpts::default(), 1);
     assert_eq!(r2.net_source, NetSource::Estimated);
     assert_eq!(r2.nets_by_origin, [0, 4, 0]);
-    let wire_delay = 0.25 * 2.0_f64.ln();
+    // The wire delay by hand from the pi of the net and its Elmore delay: the solve of the sink
+    // of `wire::sink` with the driver resistance of the arc, on the driver slew of the timer.
+    let wire_delay = {
+        use crate::types::Rf;
+        let lib_set = libs();
+        let (lib, _) = crate::delay::PackedLib::build(&lib_set).unwrap();
+        let ff = lib_set.cell("DFF").unwrap();
+        let q = lib.pins_of(ff).iter().position(|p| p.name == "Q").unwrap();
+        let thr = lib.pins_of(ff)[q].thresholds;
+        let arc = lib
+            .arcs_of(ff)
+            .iter()
+            .find(|a| usize::from(a.to_pin) == q)
+            .unwrap();
+        let calc = crate::delay::calc(crate::delay::DelayMode::Estimate);
+        let v = t.vertex("u_ff1/Q").unwrap();
+        let net = t.drives[v.0 as usize] as usize;
+        let slew = t.slew(v, crate::types::Scenario(0)).unwrap()[crate::types::El::Late.idx()];
+        let nw = t.wire.as_ref().unwrap().nets[net].as_ref().unwrap();
+        let one = |rf: Rf| {
+            let pi = nw.pi[rf.idx()];
+            let rd = crate::wire::ceff::arc_resistance(
+                &lib,
+                arc,
+                &thr,
+                rf,
+                slew[rf.idx()],
+                pi.total(),
+                calc,
+            )
+            .unwrap();
+            crate::wire::sink::sink_ceff(
+                nw.elmore(rf)[0],
+                slew[rf.idx()],
+                || {
+                    Ok(crate::wire::sink::Drive {
+                        rd,
+                        pi,
+                        shape: None,
+                    })
+                },
+                &thr,
+                &thr,
+                rf,
+            )
+            .delay
+        };
+        [one(Rf::Rise), one(Rf::Fall)]
+    };
     let top = s2
         .cells
         .iter()
@@ -637,9 +686,10 @@ fn interconnect_source_is_reported() {
             _ => None,
         })
         .unwrap();
-    for v in got {
+    assert_eq!(got.len(), 2);
+    for (e, v) in got.into_iter().enumerate() {
         match v {
-            RValue::Single(x) => near(x, wire_delay),
+            RValue::Single(x) => near(x, wire_delay[e]),
             other => panic!("{other:?}"),
         }
     }
