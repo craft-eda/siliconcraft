@@ -207,7 +207,7 @@ note[SYN0005]: pass csa_merge was not compared with its input
 note[SYN0005]: pass lower was not compared with its input
 note[SYN0903]: `equiv.resets` is empty: no register is claimed to hold its reset value
 note[SYN0601]: module debug_reg: removed 4 register bits that nothing reads, and 0 gates that fed only unread nodes
-note: 4 more SYN0005 in the run record
+note: 6 more SYN0005 in the run record
 ```
 
 `SYN0601` counts the register bits it removed: the four bits of `last`. The four bits of `last_kept` stay, because `(* keep *)` marks them, and so does the logic they read. `keep = 1` and `keep = "true"` work the same. A kept register is also a don't-touch mark for every later step that edits the netlist.
@@ -276,11 +276,11 @@ note: 1 more SYN0005 in the run record
 ✓ synthesize  flops 9  and_nodes 1  registers_removed 5  gates_removed 1
 note[SYN0005]: pass retype_array_reg was not compared with its input
 note[SYN0005]: pass lower was not compared with its input
-note[SYN0005]: pass legalize_dff was not compared with its input
+note[SYN0005]: pass port_constants was not compared with its input
 note[SYN0901]: module dup_reg: 1 register bits replaced by their reset constant, 1 gates folded
 note[SYN1101]: module dup_reg: 0 register bits replaced by a constant and 4 merged into another, of 4 candidates, in 1 rounds
 note[SYN0601]: module dup_reg: removed 5 register bits that nothing reads, and 1 gates that fed only unread nodes
-note: 3 more SYN0005 in the run record
+note: 5 more SYN0005 in the run record
 ```
 
 `SYN0901` is the mode bit, replaced by its reset constant. `SYN1101` counts the four bits of `y1` merged into `y0`, and `SYN0601` the five register bits that are then gone. Set `equiv.resets` to the reset ports of your design and their active levels; `synth.check` proves the registers that `synth.seq_constprop` replaced with the same knob.

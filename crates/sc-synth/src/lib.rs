@@ -40,6 +40,8 @@ pub mod golden_check;
 pub mod golden_word;
 pub mod host;
 pub mod inline;
+pub mod inline_check;
+pub mod inline_pass;
 pub mod insert_ties;
 pub mod keep_mark;
 pub mod knobs;
@@ -49,6 +51,7 @@ pub mod lower_pass;
 pub mod map;
 pub mod matchlib;
 pub mod memory_map;
+pub mod merge_modules;
 pub mod multipliers;
 pub mod netlist;
 mod passes;
@@ -61,6 +64,7 @@ pub mod dce;
 pub mod expand_xor;
 pub mod gvn;
 pub mod legalize_dff;
+pub mod port_constants;
 pub mod prefix;
 pub mod prefix_enum;
 pub mod prefix_min;
@@ -112,6 +116,9 @@ pub use ff_extract::{
     take_controls_among, take_controls_faulted, take_controls_with, verify_controls,
 };
 pub use gvn::{Gvn, NumberingCounts, gvn};
+pub use inline::PinFault;
+pub use inline_check::InlineRefinement;
+pub use inline_pass::{BoundaryPins, Inline, InlineOut, PlanRegions, boundary_pins};
 pub use insert_ties::{InsertTies, TieFault, TieKnobs, TiesReport};
 pub use knobs::{
     ClockGateKnobs, CsaMergeKnobs, DatapathKnobs, DftKnobs, EquivPortKnobs, ExpandArrayGetKnobs,
@@ -150,7 +157,9 @@ pub use matchlib::{
     RegionBuffer, ScanMux, best_tie, tie_cell, tie_output, usable,
 };
 pub use memory_map::{MemoryMap, MemoryMapCfg, MemoryMapCounts, MemoryMapEvidence, MemoryMapFault};
+pub use merge_modules::{MergeFault, MergeModules, MergeOut};
 pub use netlist::{NetlistRefinement, NetlistSubject, netlist_codes, with_subject};
+pub use port_constants::{FactFault, PortConstants, PropagationRefinement};
 pub use progress::{CheckProgress, LiveProgress};
 pub use resource_share::{ExclusiveCounts, ResourceShare, ShareFault, ShareOpts, resource_share};
 pub use retype_array_reg::{RetypeArrayReg, RetypeCounts, RetypeFault, RetypeRefinement};

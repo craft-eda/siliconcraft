@@ -1,4 +1,4 @@
-# RUN: bit(inline{pins=["w/y"]})
+# RUN: bit(port_constants{pins=["w/y"]},inline{pins=["w/y"]})
 sc.bit 1
 module "leaf" {
   %1 = input "a" 0

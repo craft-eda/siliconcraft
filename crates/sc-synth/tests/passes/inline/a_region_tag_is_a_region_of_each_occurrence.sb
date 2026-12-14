@@ -1,0 +1,29 @@
+# RUN: bit(inline)
+# MUTATE: inline.tag_dropped
+sc.bit 1
+dp_region #0 "r0"
+module "leaf" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = and %1, %2 #0
+  output "y" 0 %3
+}
+module "top" {
+  %1 = input "x1" 0
+  %2 = input "x2" 0
+  %3 = inst "leaf" "u" (%1, %2)
+  %4 = inst "leaf" "v" (%2, %1)
+  output "o1" 0 %3
+  output "o2" 0 %4
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: dp_region #0 ""
+# CHECK-NEXT: dp_region #1 ""
+# CHECK-NEXT: module "top" scopes 3 {
+# CHECK-NEXT:   %1 = input "x1" 0
+# CHECK-NEXT:   %2 = input "x2" 0
+# CHECK-NEXT:   %3 = and %1, %2 scope 1 #0
+# CHECK-NEXT:   %4 = and %1, %2 scope 2 #1
+# CHECK-NEXT:   output "o1" 0 %3
+# CHECK-NEXT:   output "o2" 0 %4
+# CHECK-NEXT: }

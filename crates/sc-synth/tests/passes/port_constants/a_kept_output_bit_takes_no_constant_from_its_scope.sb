@@ -1,5 +1,5 @@
-# RUN: bit(inline{pins=["u/y"]})
-# MUTATE: inline.kept_bit_takes_fact
+# RUN: bit(port_constants{pins=["u/y"]},inline{pins=["u/y"]})
+# MUTATE: port_constants.kept_bit_takes_fact
 sc.bit 1
 module "leaf" {
   %1 = input "a" 0

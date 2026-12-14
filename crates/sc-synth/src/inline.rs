@@ -469,29 +469,9 @@ pub fn hold_pins<'a>(
     plan.hold_pins(picks, buffer, libs).map_err(diag)
 }
 
-/// The step of the flat inline as a pass description: the facts of the ports of the instances,
-/// the plan and the copy with a buffer on each hierarchy pin that a constraint names. The stage
-/// `lower` runs the same functions in its transaction; the text cases run them through the
-/// host (`inline{pins=[..]}`).
-pub struct Inline;
+pub use crate::inline_pass::{BoundaryPins, Inline, InlineOut, PlanRegions, boundary_pins};
 
-impl Inline {
-    /// The description of the pass.
-    pub const META: sc_pass::PassMeta = sc_pass::PassMeta::new(
-        "inline",
-        "Copy every instance into the top, keeping a buffer on each hierarchy pin that a constraint names",
-        sc_pass::IrKind::Bit,
-    )
-    .with_codes(&[
-        "SYN1002", "SYN1003", "SYN1004", "SYN1005", "SYN1006", "SYN1007", "SYN1008", "SYN1009",
-        "SYN1011", "SYN1012", "SYN1013", "SYN1014", "SYN1015", "SYN1016", "SYN1019",
-    ])
-    .with_check(sc_pass::CheckKind::Exempt {
-        reason: "the result goes through the verifier, and the text cases compare it with the plain copy",
-    });
-}
-
-/// A test-only fault of the boundary pins, by rule (a `MUTATE:` line of a pass case).
+/// A test-only fault of the inline, by rule (a `MUTATE:` line of a pass case).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PinFault {
     /// A matched port bit gets no buffer.
@@ -499,16 +479,23 @@ pub enum PinFault {
     /// The buffer of an output stands on the wrong side of the binding: the readers inside the
     /// scope read it, not only the readers outside.
     BufferOnTheWrongSide,
-    /// A kept port bit takes the facts of the ports like any other bit.
-    KeptBitTakesFact,
+    /// The first instance with two different inputs gets them the other way round: a port is
+    /// bound to the wrong literal.
+    PortBoundWrong,
+    /// The copy gives every row the origin 0.
+    OriginNotCarried,
+    /// The copy drops the region tag of every row.
+    TagDropped,
 }
 
 impl PinFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [PinFault; 3] = [
+    pub const ALL: [PinFault; 5] = [
         PinFault::BufferNotMade,
         PinFault::BufferOnTheWrongSide,
-        PinFault::KeptBitTakesFact,
+        PinFault::PortBoundWrong,
+        PinFault::OriginNotCarried,
+        PinFault::TagDropped,
     ];
 
     /// The name of the fault, as a `MUTATE:` line writes it after `inline.`.
@@ -517,7 +504,9 @@ impl PinFault {
         match self {
             PinFault::BufferNotMade => "buffer_not_made",
             PinFault::BufferOnTheWrongSide => "buffer_on_the_wrong_side",
-            PinFault::KeptBitTakesFact => "kept_bit_takes_fact",
+            PinFault::PortBoundWrong => "port_bound_wrong",
+            PinFault::OriginNotCarried => "origin_not_carried",
+            PinFault::TagDropped => "tag_dropped",
         }
     }
 

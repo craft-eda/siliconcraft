@@ -379,6 +379,18 @@ pub fn inline_same_function(before: &BitIr, after: &BitIr) -> Res<()> {
     bit_same_function(&plain, &stripped, false)
 }
 
+/// The function of a pass on a hierarchy that keeps it: both sides copied into one module
+/// (the plain copy, no pins) and compared at the cut points they have.
+pub fn hier_same_function(before: &BitIr, after: &BitIr) -> Res<()> {
+    let flat = |ir: &BitIr| -> Res<BitIr> {
+        let top = *ir.roots().first().ok_or("the IR has no root module")?;
+        sc_synth::inline::inline_flat(ir, top, &[])
+            .map(|(f, _)| f)
+            .map_err(|d| show(&d))
+    };
+    bit_same_function(&flat(before)?, &flat(after)?, false)
+}
+
 /// The cut points that both sides have (a register that the pass removed is in the cut of the
 /// input only), paired by name and proved equal one output at a time (`check_comb`). Every
 /// output port bit of the input must be in both.

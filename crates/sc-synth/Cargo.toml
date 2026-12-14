@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # The faults of `rewrite::Hooks` that a test sets (off in every other build).
-testing = ["sc-logic/testing"]
+testing = ["sc-logic/testing", "sc-bit/testing"]
 
 [dependencies]
 sc-api = { path = "../sc-api" }

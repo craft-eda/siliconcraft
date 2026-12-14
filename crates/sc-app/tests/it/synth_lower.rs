@@ -288,10 +288,10 @@ fn self_check_off_is_syn0005() {
         .iter()
         .filter(|d| d.code().as_str() == "SYN0005")
         .collect();
-    // One note for each pass that ran: `retype_array_reg` (the design has a register) and
-    // `lower`. The second `ff_extract` takes only the registers that `sroa` made, and the design
-    // has none.
-    assert_eq!(off.len(), 2, "{notes:?}");
+    // One note for each pass that ran: `retype_array_reg` (the design has a register), `lower`,
+    // `port_constants` and `inline`. The second `ff_extract` takes only the registers that
+    // `sroa` made, and the design has none; `merge_modules` runs only with `hier.mode = shared`.
+    assert_eq!(off.len(), 4, "{notes:?}");
     assert!(
         off[0].message.contains("pass retype_array_reg "),
         "{}",
@@ -363,13 +363,11 @@ fn the_step_reports_its_phases_and_progress() {
             "-lower",
             "+self_check",
             "-self_check",
+            "+inline_plan",
+            "-inline_plan",
+            "+inline_build",
+            "-inline_build",
             "+commit",
-            "+commit/inline_plan",
-            "-commit/inline_plan",
-            "+commit/inline_build",
-            "-commit/inline_build",
-            "+commit/inline_verify",
-            "-commit/inline_verify",
             "-commit",
         ]
     );
@@ -411,13 +409,11 @@ fn without_the_self_check_the_phase_does_not_open() {
         [
             "+lower",
             "-lower",
+            "+inline_plan",
+            "-inline_plan",
+            "+inline_build",
+            "-inline_build",
             "+commit",
-            "+commit/inline_plan",
-            "-commit/inline_plan",
-            "+commit/inline_build",
-            "-commit/inline_build",
-            "+commit/inline_verify",
-            "-commit/inline_verify",
             "-commit",
         ]
     );
@@ -916,4 +912,37 @@ fn a_cycle_through_an_un_arced_black_box_emits_bit0128_even_with_self_check_off(
         "{}",
         bit0128[0].message
     );
+}
+
+/// What the stage recorded as copied after a run with the pipeline `names` (`None`: the default).
+fn copied_after(names: Option<&[&str]>) -> Option<sc_synth::CopyMode> {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(word_design(false)));
+    if let Some(names) = names {
+        c.env.pipeline = Some(Arc::new(sc_api::pipeline::PipelinePlan {
+            passes: names
+                .iter()
+                .map(|n| sc_api::pipeline::PassPlan {
+                    name: (*n).to_owned(),
+                    options: Vec::new(),
+                    defaults: Vec::new(),
+                })
+                .collect(),
+        }));
+    }
+    call(&reg, &mut c, json!({})).unwrap();
+    c.db.snapshot()
+        .design
+        .ext::<sc_synth::Tops>(&sc_synth::TOPS)
+        .and_then(sc_synth::Tops::copied)
+}
+
+#[test]
+fn a_pipeline_without_inline_records_no_copy() {
+    // The default plan runs the copy and records it.
+    assert!(copied_after(None).is_some());
+    // The choice is a pass: leaving `inline` out copies nothing, so nothing is recorded as
+    // copied (the golden side of `synth.check` then makes no copy either).
+    assert_eq!(copied_after(Some(&["lower", "port_constants"])), None);
+    assert!(copied_after(Some(&["lower", "inline"])).is_some());
 }

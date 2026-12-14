@@ -61,7 +61,9 @@ use crate::codes::{
 use crate::dce::{BitRefinement, BitSubject, Dce, DceFault};
 use crate::expand_xor::{ExpandXor, ExpandXorFault};
 use crate::ff_extract::{Carriers, ControlFault, FfExtract, FlopKind};
-use crate::inline::{Inline, PinFault};
+use crate::inline::{Inline, PIN_MATCH_STEPS, PinFault};
+use crate::inline_check::InlineRefinement;
+use crate::inline_pass::{BoundaryPins, boundary_pins};
 use crate::insert_ties::{InsertTies, TieFault, TieKnobs};
 use crate::knobs::{ClockGateKnobs, DatapathKnobs, DftKnobs, LogicOptKnobs};
 use crate::legalize_dff::{DffFault, LegalizeDff, LegalizeRefinement, carriers_of};
@@ -71,7 +73,9 @@ use crate::lower::casts::CastFault;
 use crate::lower_pass::{Lower, LowerRefinement};
 use crate::map::{MapOpts, NoScanTwin, ScanMap};
 use crate::matchlib::{DontUse, MatchLib};
+use crate::merge_modules::{MergeFault, MergeModules};
 use crate::netlist::{NetlistRefinement, with_subject};
+use crate::port_constants::{FactFault, PortConstants, PropagationRefinement};
 use crate::rewrite::RewriteRefinement;
 use crate::scan_pass::{Scan, ScanPorts};
 use crate::strash::{Strash, StrashFault};
@@ -126,8 +130,12 @@ pub enum Mutation {
     MemoryMap(MemoryMapFault),
     /// A fault of `legalize_dff`.
     LegalizeDff(DffFault),
-    /// A fault of the boundary pins of the inline.
+    /// A fault of the inline.
     Pins(PinFault),
+    /// A fault of `port_constants`.
+    PortFacts(FactFault),
+    /// A fault of `merge_modules`.
+    Merge(MergeFault),
 }
 
 /// The names of the faults of `canonicalize`, as the `MUTATE:` line of a case writes them after
@@ -236,6 +244,8 @@ impl Mutation {
             "memory_map" => MemoryMapFault::parse(rest).map(Mutation::MemoryMap),
             "legalize_dff" => DffFault::parse(rest).map(Mutation::LegalizeDff),
             "inline" => PinFault::parse(rest).map(Mutation::Pins),
+            "port_constants" => FactFault::parse(rest).map(Mutation::PortFacts),
+            "merge_modules" => MergeFault::parse(rest).map(Mutation::Merge),
             "insert_ties" => match rest {
                 "wrong_value" => Some(Mutation::Ties(TieFault::WrongValue)),
                 "skip_load" => Some(Mutation::Ties(TieFault::SkipLoad)),
@@ -247,7 +257,7 @@ impl Mutation {
             Diagnostic::new(
                 SYN1506,
                 format!(
-                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `csa_merge.<fault>`, `sroa.<fault>`, `memory_map.<fault>`, `legalize_dff.<fault>`, `inline.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held`, `ff_extract.onehot_join_cond`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits`, `lower.freeze_keeps_open_bits`, `lower.macc_sign_dropped`, `lower.macc_baugh_wooley_sign_positive`, `lower.macc_sub_pow_noop`, `lower.macc_shift_ignored`, `lower.macc_constant_dropped` or `lower.macc_csd_sign_flipped`"
+                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `csa_merge.<fault>`, `sroa.<fault>`, `memory_map.<fault>`, `legalize_dff.<fault>`, `inline.<fault>`, `port_constants.<fault>`, `merge_modules.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held`, `ff_extract.onehot_join_cond`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits`, `lower.freeze_keeps_open_bits`, `lower.macc_sign_dropped`, `lower.macc_baugh_wooley_sign_positive`, `lower.macc_sub_pow_noop`, `lower.macc_shift_ignored`, `lower.macc_constant_dropped` or `lower.macc_csd_sign_flipped`"
                 ),
             )
         })
@@ -310,6 +320,8 @@ impl Mutation {
             Mutation::MemoryMap(f) => format!("memory_map.{}", f.name()),
             Mutation::LegalizeDff(f) => format!("legalize_dff.{}", f.name()),
             Mutation::Pins(f) => format!("inline.{}", f.name()),
+            Mutation::PortFacts(f) => format!("port_constants.{}", f.name()),
+            Mutation::Merge(f) => format!("merge_modules.{}", f.name()),
         }
     }
 
@@ -347,6 +359,8 @@ impl Mutation {
         v.extend(MemoryMapFault::ALL.iter().map(|f| Mutation::MemoryMap(*f)));
         v.extend(DffFault::ALL.iter().map(|f| Mutation::LegalizeDff(*f)));
         v.extend(PinFault::ALL.iter().map(|f| Mutation::Pins(*f)));
+        v.extend(FactFault::ALL.iter().map(|f| Mutation::PortFacts(*f)));
+        v.extend(MergeFault::ALL.iter().map(|f| Mutation::Merge(*f)));
         v.push(Mutation::Dce(DceFault::ReadRegister));
         v.push(Mutation::Dce(DceFault::IgnoreKeep));
         v.push(Mutation::Ties(TieFault::WrongValue));
@@ -992,6 +1006,8 @@ pub fn run_word(
 
 /// The passes that run on a Bit IR text.
 pub const BIT_PASSES: &[PassMeta] = &[
+    MergeModules::META,
+    PortConstants::META,
     Inline::META,
     Dce::META,
     LegalizeDff::META,
@@ -1260,11 +1276,72 @@ fn command_pass(
     Ok(())
 }
 
-/// The name of the step of the flat inline that the text cases run: the pins of the constraints
-/// named by the option `pins` (a list of patterns of the pins of the scopes), the facts of the
-/// ports and the copy of every instance into the one root, with a buffer on each pin that a
-/// pattern matches. The inline of the stage `lower` calls the same functions.
+/// The name of the pass `inline`: the copy of every instance into the one root, with a buffer
+/// on each pin of the option `pins` (a list of patterns of the pins of the scopes) that a
+/// pattern matches.
 const INLINE: &str = Inline::META.name;
+/// The name of the pass `port_constants`: the facts of the ports of the instances; the option
+/// `pins` names the port bits that take none.
+const PORT_CONSTANTS: &str = PortConstants::META.name;
+/// The name of the pass `merge_modules`: the option `min_gates` is `hier.share_min_gates`.
+const MERGE_MODULES: &str = MergeModules::META.name;
+
+/// The patterns of the option `pins` of `spec`; any other option is `SYN1504`.
+fn pin_patterns(spec: &PassSpec) -> Result<Vec<String>, Diagnostic> {
+    let mut patterns: Vec<String> = Vec::new();
+    for (k, v) in &spec.options {
+        match (k.as_str(), v) {
+            ("pins", KnobValue::List(l)) => patterns.clone_from(l),
+            _ => {
+                return Err(err(
+                    SYN1504,
+                    format!(
+                        "column {}: `{}` has no option `{k}` of this type; the option is `pins`, a list of patterns",
+                        spec.column, spec.name
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(patterns)
+}
+
+/// The boundary pins that the option `pins` of `spec` names on the Bit IR of `subject`, whose
+/// one root is the top.
+fn host_pins(
+    subject: &BitSubject,
+    spec: &PassSpec,
+    env: &mut Env,
+    libs: Option<&Arc<LibSet>>,
+) -> Result<Option<Arc<BoundaryPins>>, Diagnostic> {
+    let patterns = pin_patterns(spec)?;
+    if patterns.is_empty() {
+        return Ok(None);
+    }
+    let Some(libs) = libs else {
+        return Err(err(
+            SYN0110,
+            "the design holds no library set: run `lib.load` first".to_owned(),
+        ));
+    };
+    let dont_use =
+        DontUse::from_knobs(&env.knobs).map_err(|d| fail_in(env, d, "reading synth.dont_use"))?;
+    let lib = MatchLib::new(libs, &dont_use)
+        .map_err(|d| fail_in(env, d, "reading the usable library"))?;
+    let top = crate::inline::single_top(&subject.ir.roots())?;
+    Ok(boundary_pins(
+        env,
+        &subject.ir,
+        top,
+        Some(libs),
+        &patterns,
+        true,
+        &[],
+        &lib,
+        PIN_MATCH_STEPS,
+    )?
+    .map(Arc::new))
+}
 
 /// Runs the inline of the stage `lower` on the Bit IR of `subject`, whose one root is the top.
 fn inline_pass(
@@ -1274,62 +1351,75 @@ fn inline_pass(
     env: &mut Env,
     libs: Option<&Arc<LibSet>>,
 ) -> Result<(), Diagnostic> {
-    use crate::inline::{
-        find_pins, hold_pins, inout_warnings, pin_buffer, pin_keep, plan_flat, single_top,
+    let pins = host_pins(subject, spec, env, libs)?;
+    subject.tops = subject.ir.roots();
+    let mut pass = Inline {
+        pins,
+        fault: match mutation {
+            Some(Mutation::Pins(f)) => Some(f),
+            _ => None,
+        },
+        ..Inline::default()
     };
-    let mut patterns: Vec<String> = Vec::new();
+    run_pass(env, &mut pass, subject, &InlineRefinement)?;
+    Ok(())
+}
+
+/// Runs the facts of the ports on the Bit IR of `subject`.
+fn port_constants_pass(
+    subject: &mut BitSubject,
+    spec: &PassSpec,
+    mutation: Option<Mutation>,
+    env: &mut Env,
+    libs: Option<&Arc<LibSet>>,
+) -> Result<(), Diagnostic> {
+    let pins = host_pins(subject, spec, env, libs)?;
+    subject.tops = subject.ir.roots();
+    let mut pass = PortConstants {
+        keep: pins.map(|p| p.keep.clone()).unwrap_or_default(),
+        fault: match mutation {
+            Some(Mutation::PortFacts(f)) => Some(f),
+            _ => None,
+        },
+        ..PortConstants::default()
+    };
+    let check = PropagationRefinement::default();
+    let ran = run_pass(env, &mut pass, subject, &check);
+    for d in check.take_rest() {
+        env.emit(d);
+    }
+    ran.map(|_| ())
+}
+
+/// Merges the modules of equal content of the Bit IR of `subject`.
+fn merge_modules_pass(
+    subject: &mut BitSubject,
+    spec: &PassSpec,
+    mutation: Option<Mutation>,
+    env: &mut Env,
+) -> Result<(), Diagnostic> {
+    let mut min_gates = 0u32;
     for (k, v) in &spec.options {
         match (k.as_str(), v) {
-            ("pins", KnobValue::List(l)) => patterns.clone_from(l),
+            ("min_gates", KnobValue::Int(n)) => min_gates = u32::try_from(*n).unwrap_or(u32::MAX),
             _ => {
                 return Err(err(
                     SYN1504,
                     format!(
-                        "column {}: `inline` has no option `{k}` of this type; the option is `pins`, a list of patterns",
+                        "column {}: `merge_modules` has no option `{k}` of this type; the option is `min_gates`, an integer",
                         spec.column
                     ),
                 ));
             }
         }
     }
-    let Some(libs) = libs else {
-        return Err(err(
-            SYN0110,
-            "the design holds no library set: run `lib.load` first".to_owned(),
-        ));
-    };
-    let fault = match mutation {
-        Some(Mutation::Pins(f)) => Some(f),
-        _ => None,
-    };
-    let dont_use =
-        DontUse::from_knobs(&env.knobs).map_err(|d| fail_in(env, d, "reading synth.dont_use"))?;
-    let lib = MatchLib::new(libs, &dont_use)
-        .map_err(|d| fail_in(env, d, "reading the usable library"))?;
-    let top = single_top(&subject.ir.roots())?;
-    let (picks, keep) = {
-        let plan = plan_flat(&subject.ir, top, &[], &[], Some(libs))?;
-        let found = find_pins(&plan, &patterns, crate::inline::PIN_MATCH_STEPS)?;
-        for w in inout_warnings(&plan, &found) {
-            env.emit(w);
-        }
-        let keep = pin_keep(&plan, &found.picks);
-        (found.picks, keep)
-    };
-    let keep = if fault == Some(PinFault::KeptBitTakesFact) {
-        crate::specialise::PinKeep::new()
-    } else {
-        keep
-    };
-    crate::specialise::propagate_port_constants_keeping(&mut subject.ir, &[top], &[], &[], &keep)?;
-    let mut plan = plan_flat(&subject.ir, top, &[], &[], Some(libs))?;
-    if !picks.is_empty() && fault != Some(PinFault::BufferNotMade) {
-        plan = hold_pins(plan, &picks, pin_buffer(&lib)?.0, Some(libs))?;
-        if fault == Some(PinFault::BufferOnTheWrongSide) {
-            plan = plan.buffers_on_the_wrong_side();
-        }
+    subject.tops = subject.ir.roots();
+    let design = sc_db::Design::new();
+    let mut pass = MergeModules::new(&design, min_gates);
+    if let Some(Mutation::Merge(f)) = mutation {
+        pass.fault = Some(f);
     }
-    subject.ir = crate::inline::build_flat(&plan, None)?;
+    run_pass(env, &mut pass, subject, &sc_pass::NoCheck)?;
     Ok(())
 }
 
@@ -1349,6 +1439,8 @@ fn bit_segment(
             && s.name != Strash::META.name
             && s.name != ExpandXor::META.name
             && s.name != INLINE
+            && s.name != PORT_CONSTANTS
+            && s.name != MERGE_MODULES
             && !LogicCommand::METAS.iter().any(|m| m.name == s.name)
         {
             return Err(unknown_pass(s, BIT_PASSES));
@@ -1357,6 +1449,10 @@ fn bit_segment(
     for s in specs {
         if s.name == INLINE {
             inline_pass(subject, s, mutation, env, libs)?;
+        } else if s.name == PORT_CONSTANTS {
+            port_constants_pass(subject, s, mutation, env, libs)?;
+        } else if s.name == MERGE_MODULES {
+            merge_modules_pass(subject, s, mutation, env)?;
         } else if s.name == ClockGating::META.name {
             clock_gating_pass(subject, s, env, libs)?;
         } else if s.name == LegalizeDff::META.name {

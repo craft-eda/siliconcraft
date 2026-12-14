@@ -1,4 +1,4 @@
-# RUN: bit(inline{pins=["u/y"]})
+# RUN: bit(port_constants{pins=["u/y"]},inline{pins=["u/y"]})
 # MUTATE: inline.buffer_on_the_wrong_side
 sc.bit 1
 module "leaf" {

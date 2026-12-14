@@ -42,8 +42,8 @@
 mod case_checks;
 
 use case_checks::{
-    bit_same_function, failure, has_pass, inline_same_function, lib_set, lower_same_function,
-    netlist_same_function, read_failure, word_same_function,
+    bit_same_function, failure, has_pass, hier_same_function, inline_same_function, lib_set,
+    lower_same_function, netlist_same_function, read_failure, word_same_function,
 };
 use std::fmt::Write as _;
 
@@ -152,6 +152,10 @@ fn bit_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
         function: if inline {
             // The inline makes one module of the tree: it is compared with the plain copy.
             inline_same_function(&before.ir, &text.ir)
+        } else if has_pass(&case.run, "port_constants") || has_pass(&case.run, "merge_modules") {
+            // The pass changes the modules of the tree, not what the tree computes: both sides
+            // are compared as one module each.
+            hier_same_function(&before.ir, &text.ir)
         } else if legalize {
             // The pass moves controls between the pins of a flop and its data: the next state of
             // each flop is what is compared.

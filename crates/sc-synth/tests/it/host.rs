@@ -58,6 +58,8 @@ fn the_list_of_mutations_is_every_name_once() {
             + sc_synth::RetypeFault::ALL.len()
             + sc_synth::DffFault::ALL.len()
             + sc_synth::inline::PinFault::ALL.len()
+            + sc_synth::FactFault::ALL.len()
+            + sc_synth::MergeFault::ALL.len()
     );
     for (i, m) in all.iter().enumerate() {
         assert!(!all[..i].contains(m), "{m:?} twice");

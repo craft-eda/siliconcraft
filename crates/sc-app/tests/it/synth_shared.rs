@@ -2067,7 +2067,7 @@ fn and_pair() -> (WordIr, WModuleId) {
 /// A copy of a region that has a record and no boundary signal in the flat module (here a sum
 /// region that tags plain logic) is dissolved with its note, never kept half: the two copies of
 /// the region 0 end, the original stays, and each note names its copy.
-/// Mutation: the dissolve loop at the end of `inline_in` removed leaves both copies alive.
+/// Mutation: the dissolve loop at the end of `finish_inline` removed leaves both copies alive.
 #[test]
 fn a_sum_region_copy_that_lost_its_ports_is_dissolved_with_its_note() {
     use sc_core::id::DpRegionId;
@@ -2109,6 +2109,16 @@ fn a_sum_region_copy_that_lost_its_ports_is_dissolved_with_its_note() {
     assert_eq!(note.len(), 2, "{note:?}");
     assert!(note[0].contains("u0/mul"), "{}", note[0]);
     assert!(note[1].contains("u1/mul"), "{}", note[1]);
+    // The stored Bit IR has no row tagged with a dissolved region: the dissolve ran after it was set.
+    let bit = d.ext::<BitIr>(&BIT).unwrap();
+    let report = sc_bit::verify_with(bit, &d.dp_regions, d.libs.as_deref());
+    let errors: Vec<_> = report
+        .diags
+        .iter()
+        .filter(|x| x.severity() == sc_api::diag::Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(note[0].contains("bit"), "{}", note[0]);
 }
 
 /// A refusal found after the regions of the copy were made (two registers with one flat name)
