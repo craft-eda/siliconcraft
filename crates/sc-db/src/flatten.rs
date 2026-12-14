@@ -1063,13 +1063,23 @@ pub fn flatten_with(
     let sink_rows = |b: &mut TreeBuilder, pin_row: u32, sinks: Vec<Sink>| {
         for k in sinks {
             let h = match k {
-                Sink::Leaf(l) => HSink {
-                    pin: pin_row,
-                    scope: row_of_scope(l.scope),
-                    cell: b.pool.id(d.name(*d.insts.name.get(l.inst))),
-                    name: b.pool.id(d.name(*d.pins.port.get(l.pin))),
-                    bit: d.pins.bit_of(PinId::new(l.pin)),
-                },
+                Sink::Leaf(l) => {
+                    let name = d.name(*d.insts.name.get(l.inst));
+                    // A cell of the top module that an earlier flatten made has a flat name:
+                    // it is in the scope that name names, as the record names every cell.
+                    let (scope, local) = if l.scope == 0 && reflat {
+                        HierRecord::scope_of(&old_index, name)
+                    } else {
+                        (row_of_scope(l.scope), name)
+                    };
+                    HSink {
+                        pin: pin_row,
+                        scope,
+                        cell: b.pool.id(local),
+                        name: b.pool.id(d.name(*d.pins.port.get(l.pin))),
+                        bit: d.pins.bit_of(PinId::new(l.pin)),
+                    }
+                }
                 Sink::Port(p) => HSink {
                     pin: pin_row,
                     scope: 0,
@@ -4624,6 +4634,25 @@ mod tests {
         assert_eq!(m["m0/i"], texts(&["m0/l0/g/A"]));
         assert_eq!(m["m0/o[1]"], texts(&["m1/l0/g/A", "top_g/A"]));
         assert_eq!(m["m1/i"], texts(&["m1/l0/g/A"]));
+        // A cell that the first flatten made is named by its scope and local name in the
+        // second, never by its flat name.
+        assert_eq!(m["m0/l0/y"], texts(&["m0/c/A"]));
+        let d = db.snapshot().design;
+        let r = rec(&d);
+        assert!(
+            r.sinks()
+                .iter()
+                .all(|k| k.cell == NONE || !r.str(k.cell).contains('/'))
+        );
+        let c = r
+            .sinks()
+            .iter()
+            .find(|k| r.sink_cell(k).as_deref() == Some("m0/c"))
+            .unwrap();
+        assert_eq!(
+            (r.str(r.scopes()[c.scope as usize].path), r.str(c.cell)),
+            ("m0", "c")
+        );
     }
 
     #[test]

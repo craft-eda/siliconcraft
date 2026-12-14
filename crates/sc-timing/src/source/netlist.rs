@@ -102,6 +102,14 @@ struct HierAdj {
     walk: Graph,
 }
 
+/// What the climb from the sinks of a recorded pin has learned about the nets it passed: the
+/// input of the repeater that drives a net, and whether the cone behind a net is listed.
+#[derive(Default)]
+struct Climb {
+    up: std::collections::HashMap<u32, Option<SrcPin>>,
+    cone: std::collections::HashMap<u32, bool>,
+}
+
 /// The pin of a port or a cell pin.
 fn src_pin(o: ObjRef) -> Option<SrcPin> {
     match o {
@@ -1146,14 +1154,17 @@ impl NetlistSource {
         }
         let listed: std::collections::HashSet<u32> = found.iter().map(|p| p.0).collect();
         let mut nets: Vec<u32> = Vec::new();
+        let mut climb = Climb::default();
         for p in found {
-            let at = self.reached(p, h.net, &listed, &mut nets).ok_or_else(|| {
-                format!(
-                    "the sink `{}` is no longer on the net of the pin, or a repeater in \
+            let at = self
+                .reached(p, h.net, &listed, &mut climb, &mut nets)
+                .ok_or_else(|| {
+                    format!(
+                        "the sink `{}` is no longer on the net of the pin, or a repeater in \
                      front of it also serves a sink that was not behind the pin",
-                    self.pin_name(p)
-                )
-            })?;
+                        self.pin_name(p)
+                    )
+                })?;
             out.push(at);
         }
         out.sort_unstable();
@@ -1168,23 +1179,49 @@ impl NetlistSource {
     /// that drives its net, and so on until the net is reached. A repeater is taken only when
     /// every sink in its fanout is in `listed`; else the far side would hold sinks that were
     /// not behind the pin. `None` when a driver is not a repeater, the cone is not listed or the
-    /// chain does not reach the net. The nets that were read go to `nets`.
+    /// chain does not reach the net. The nets that were read go to `nets`, once each. What is
+    /// learned about a net (its repeater input, whether its cone is listed) is kept in `climb`,
+    /// so a tree of repeaters is read once and not once for each sink behind it.
     fn reached(
         &self,
         sink: SrcPin,
         net: u32,
         listed: &std::collections::HashSet<u32>,
+        climb: &mut Climb,
         nets: &mut Vec<u32>,
     ) -> Option<SrcPin> {
-        let adj = self.adj();
         let mut at = sink;
         // A chain is at most as long as the number of cells; a longer one is a loop.
         for _ in 0..=self.flat.cell_inst.len() {
             let n = self.net_of(at)?;
-            nets.push(n);
             if n == net {
                 return Some(at);
             }
+            let up = match climb.up.get(&n) {
+                Some(&up) => up,
+                None => {
+                    nets.push(n);
+                    let up = self.repeater_input(n, listed, climb, nets);
+                    climb.up.insert(n, up);
+                    up
+                }
+            };
+            at = up?;
+        }
+        None
+    }
+
+    /// The input of the repeater that drives net `n`, when it is the only driver and every sink
+    /// behind it is listed.
+    fn repeater_input(
+        &self,
+        n: u32,
+        listed: &std::collections::HashSet<u32>,
+        climb: &mut Climb,
+        nets: &mut Vec<u32>,
+    ) -> Option<SrcPin> {
+        let adj = self.adj();
+        {
             let mut driver: Option<u32> = None;
             for &member in self.members_of(n) {
                 for q in adj.pins.row(member as usize) {
@@ -1200,15 +1237,14 @@ impl NetlistSource {
             let inst = *self.d.pins.inst.get(driver?);
             let (_, master) = self.master_of(inst.raw())?;
             let rep = master.repeater()?;
-            if !self.cone_listed(n, listed, &mut std::collections::HashSet::new(), nets) {
+            if !self.cone_listed(n, listed, climb, nets) {
                 return None;
             }
             let input = self.d.pins_of(inst).into_iter().find(
                 |p| matches!(self.pin_rec(p.raw()), Ok(Some(r)) if r.lib_pin == Some(rep.input)),
             )?;
-            at = SrcPin(input.raw());
+            Some(SrcPin(input.raw()))
         }
-        None
     }
 
     /// Whether every sink on flat net `n`, and behind the repeaters on it, is in `listed`.
@@ -1216,13 +1252,27 @@ impl NetlistSource {
         &self,
         n: u32,
         listed: &std::collections::HashSet<u32>,
-        seen: &mut std::collections::HashSet<u32>,
+        climb: &mut Climb,
         nets: &mut Vec<u32>,
     ) -> bool {
-        if !seen.insert(n) {
-            return true;
+        if let Some(&done) = climb.cone.get(&n) {
+            return done;
         }
+        // A net on its own path is taken as listed: a loop adds no sink.
+        climb.cone.insert(n, true);
         nets.push(n);
+        let all = self.cone_sinks_listed(n, listed, climb, nets);
+        climb.cone.insert(n, all);
+        all
+    }
+
+    fn cone_sinks_listed(
+        &self,
+        n: u32,
+        listed: &std::collections::HashSet<u32>,
+        climb: &mut Climb,
+        nets: &mut Vec<u32>,
+    ) -> bool {
         let adj = self.adj();
         for &member in self.members_of(n) {
             for q in adj.pins.row(member as usize) {
@@ -1249,7 +1299,7 @@ impl NetlistSource {
                         matches!(self.pin_rec(p.raw()), Ok(Some(o)) if o.lib_pin == Some(rep.output))
                     });
                     match out.and_then(|o| self.net_of(SrcPin(o.raw()))) {
-                        Some(next) if self.cone_listed(next, listed, seen, nets) => {}
+                        Some(next) if self.cone_listed(next, listed, climb, nets) => {}
                         _ => return false,
                     }
                 } else {
