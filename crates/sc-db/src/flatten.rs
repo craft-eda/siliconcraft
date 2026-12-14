@@ -52,7 +52,7 @@ use sc_core::work::Probe;
 use crate::db::Db;
 use crate::design::Design;
 use crate::error::{DB0033, DbError};
-use crate::hier_walk::{Edge, Graph, Leaf, Sink};
+use crate::hier_walk::{self, Edge, Graph, Leaf, Sink};
 use crate::hierarchy::{
     HBus, HNet, HPin, HPort, HSink, HierRecord, NONE, NewScope, TreeBuilder, blocks,
 };
@@ -412,12 +412,27 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
 ///
 /// # Errors
 /// As [`flatten`].
+pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError> {
+    flatten_with(txn, scan, &hier_walk::serial)
+}
+
+/// As [`flatten_counted`], with the walks to the sinks behind the pins of the kept scopes run by
+/// `walk`: the one walk of each pin is independent of the others, so a caller that has threads
+/// (`sc_kernel::map_range`) gives a runner that uses them; this layer has none of its own. The
+/// result does not depend on the runner as long as it returns the results in index order.
+///
+/// # Errors
+/// As [`flatten`].
 #[allow(
     clippy::too_many_lines,
     clippy::many_single_char_names,
     reason = "one pass per table, kept in order"
 )]
-pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError> {
+pub fn flatten_with(
+    txn: &mut Txn,
+    scan: &Probe,
+    walk: hier_walk::MapRange<'_>,
+) -> Result<Flattened, DbError> {
     txn.bulk();
     let d = txn.design().clone();
     let top = d.top.ok_or(DbError::NoTop)?;
@@ -1036,28 +1051,37 @@ pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError
         }
         Graph::new(total as usize, &leaves, &edges, &top_ports)
     };
+    // The row of a scope of this flatten in the record.
+    let row_of_scope = |s: u32| match (s, reflat) {
+        (0, _) => 0,
+        (s, true) => old_insts + s - 1,
+        (s, false) => s,
+    };
     let sink_rows = |b: &mut TreeBuilder, pin_row: u32, sinks: Vec<Sink>| {
         for k in sinks {
             let h = match k {
                 Sink::Leaf(l) => HSink {
                     pin: pin_row,
-                    cell: b.pool.id(&scopes[l.scope as usize]
-                        .path
-                        .object(d.name(*d.insts.name.get(l.inst)))),
+                    scope: row_of_scope(l.scope),
+                    cell: b.pool.id(d.name(*d.insts.name.get(l.inst))),
                     name: b.pool.id(d.name(*d.pins.port.get(l.pin))),
                     bit: d.pins.bit_of(PinId::new(l.pin)),
                 },
                 Sink::Port(p) => HSink {
                     pin: pin_row,
+                    scope: 0,
                     cell: NONE,
-                    // The name of a port bit as a constraint writes it.
-                    name: b.pool.id(&d.port_names(p).0),
-                    bit: None,
+                    // The port and its bit, as the port table has them.
+                    name: b.pool.id(d.name(*d.ports.name.get(p))),
+                    bit: d.ports.bit_of(PortId::new(p)),
                 },
             };
             b.sinks.push(h);
         }
     };
+    // The walks, each for the sinks behind or below one pin: (record pin row, scope, pin row,
+    // behind). Run together after the rows are made.
+    let mut walks: Vec<(u32, u32, u32, bool)> = Vec::new();
 
     // The record.
     let mut b = if reflat {
@@ -1131,7 +1155,7 @@ pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError
                 };
                 let pin_row = idx(b.pins.len());
                 b.pins.push(h);
-                sink_rows(&mut b, pin_row, graph.behind(idx(s), pin.raw()));
+                walks.push((pin_row, idx(s), pin.raw(), true));
             }
         }
         for (k, &n) in ix
@@ -1188,7 +1212,8 @@ pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError
     }
     if reflat && !again.is_empty() {
         // A sink that was a cell this flatten expands is what is below the same pin of it now.
-        let mut pins_of: HashMap<(&str, &str, Option<i32>), (u32, u32)> = HashMap::new();
+        // The cell is named by its parent scope and its local name, the pin by name and bit.
+        let mut pins_of: HashMap<(u32, &str, &str, Option<i32>), (u32, u32)> = HashMap::new();
         for (k, sc) in scopes.iter().enumerate().skip(1) {
             let Some(i) = sc.inst.filter(|i| again.contains_key(i)) else {
                 continue;
@@ -1196,7 +1221,8 @@ pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError
             for pin in d.pins_of(i) {
                 pins_of.insert(
                     (
-                        d.name(*d.insts.name.get(i.raw())),
+                        sc.rec_parent,
+                        sc.rec_name.as_str(),
                         d.name(*d.pins.port.get(pin.raw())),
                         d.pins.bit_of(pin),
                     ),
@@ -1205,18 +1231,28 @@ pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError
             }
         }
         let rows = std::mem::take(&mut b.sinks);
+        let mut kept: Vec<HSink> = Vec::new();
         for h in rows {
             let at = (h.cell != NONE)
-                .then(|| (b.pool.text(h.cell), b.pool.text(h.name), h.bit))
+                .then(|| (h.scope, b.pool.text(h.cell), b.pool.text(h.name), h.bit))
                 .and_then(|k| pins_of.get(&k).copied());
             match at {
-                Some((scope, pin)) => {
-                    let below = graph.below(scope, pin);
-                    sink_rows(&mut b, h.pin, below);
-                }
-                None => b.sinks.push(h),
+                Some((scope, pin)) => walks.push((h.pin, scope, pin, false)),
+                None => kept.push(h),
             }
         }
+        b.sinks = kept;
+    }
+    let found = walk(walks.len(), &|k| {
+        let (_, scope, pin, behind) = walks[k];
+        if behind {
+            graph.behind(scope, pin)
+        } else {
+            graph.below(scope, pin)
+        }
+    });
+    for (&(pin_row, ..), sinks) in walks.iter().zip(found) {
+        sink_rows(&mut b, pin_row, sinks);
     }
     b.sinks.sort_unstable();
     b.sinks.dedup();
@@ -3685,7 +3721,7 @@ mod tests {
         }
         assert_eq!(
             hex,
-            "0100000000180003746f7002696e036f75740178026d30036d69640169016f076d302f6c302f67014105746f705f67076d312f6c302f670174056d302f6c30026c30046c65616601610179046d302f63026d31066f75745b315d056d312f6c30046d312f63050000ffffffff0f010100000105050006060000010e0f0110100100011414000606000101160f0310100100010a000200000102000003010201010301020107000001070001080102010108010202110000011100021200010112000307000001070003080102010108010204110000011100041200010112000801070001020001080102010400021100010700021200010d000307000104000308010201030102041100010700041200010d000d0002000000000003010200010000040000020001070000000001080102000200010d0000050002110000000002120000050003070000020003080102000100030d00000a00041100000200041200000a000201080202000308020200000900090a00010b0a00010c0a0002090a0003130a00040c0a0005ffffffff0f1500060c0a0007170a0000"
+            "0100000000150003746f7002696e036f75740178026d30036d69640169016f0174056d302f6c30026c30046c65616601610179026d31056d312f6c300167014105746f705f670163050000ffffffff0f010100000105050006060000010a0b010c0c0100010f0f000606000101100b030c0c0100010a0002000001020000030102010103010201070000010700010801020101080102020d0000010d00020e0001010e0003070000010700030801020101080102040d0000010d00040e0001010e000801070001020001080102010400020d00010700020e000109000307000104000308010201030102040d00010700040e000109000d0002000000000003010200010000040000020001070000000001080102000200010900000500020d00000000020e0000050003070000020003080102000100030900000a00040d00000200040e00000a00020108020200030802020000090002111200010013120001041112000202111200030114120004041112000500ffffffff0f0301020604111200070314120000"
         );
     }
 
@@ -3951,11 +3987,64 @@ mod tests {
             })
             .collect();
         // Linear: the bytes per instance are the same at 1000 and 2000 instances to a few
-        // bytes (the longer names of the larger design); the sink of the one cell of a scope is
-        // a row and the flat name of the cell.
+        // bytes (the longer names of the larger design); the two pins of a scope have a sink row each,
+        // which names the scope, the local cell and the pin, not the flat name of the cell.
         let (per1, per2) = (sizes[0] / 1000, sizes[1] / 2000);
         assert!(per1.abs_diff(per2) <= 4, "{sizes:?}");
-        assert!(per2 <= 125, "{per2} bytes per instance");
+        assert!(per2 <= 112, "{per2} bytes per instance");
+    }
+
+    /// A runner on four threads that take the indices in turns, the last first: the schedule
+    /// differs from the serial one, the result must not.
+    fn threaded(n: usize, f: &(dyn Fn(usize) -> Vec<Sink> + Sync)) -> Vec<Vec<Sink>> {
+        let mut parts: Vec<Vec<(usize, Vec<Sink>)>> = Vec::new();
+        #[allow(clippy::disallowed_methods, reason = "a test of the schedule")]
+        std::thread::scope(|sc| {
+            let hands: Vec<_> = (0..4)
+                .map(|w| {
+                    sc.spawn(move || {
+                        (0..n)
+                            .rev()
+                            .filter(|i| i % 4 == w)
+                            .map(|i| (i, f(i)))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            parts.extend(hands.into_iter().map(|h| h.join().unwrap()));
+        });
+        let mut all: Vec<_> = parts.into_iter().flatten().collect();
+        all.sort_by_key(|x| x.0);
+        all.into_iter().map(|x| x.1).collect()
+    }
+
+    /// The record is the same bytes whether the walks run on one thread or on several, in a
+    /// first flatten and in a second one that expands a kept block.
+    #[test]
+    fn the_sinks_are_the_same_at_any_thread_count() {
+        let run = |walk: hier_walk::MapRange<'_>| {
+            let mut out = Vec::new();
+            let flat = |db: &mut Db| {
+                let mut t = db.begin();
+                flatten_with(&mut t, &Probe::off(), walk).unwrap();
+                let _ = t.commit("flatten");
+                let r = rec(&db.snapshot().design).clone();
+                assert!(!r.sinks().is_empty());
+                section_bytes(&r)
+            };
+            // Many scopes in one flatten.
+            let mut db = many_instances(600);
+            out.push(flat(&mut db));
+            assert!(rec(&db.snapshot().design).sinks().len() >= 600);
+            // A kept block that a second flatten expands.
+            let mut db = build();
+            block(&mut db, "leaf").unwrap();
+            out.push(flat(&mut db));
+            clear(&mut db);
+            out.push(flat(&mut db));
+            out
+        };
+        assert_eq!(run(&hier_walk::serial), run(&threaded));
     }
 
     fn table_rows(d: &Design) -> u64 {
@@ -4422,12 +4511,12 @@ mod tests {
             let mut sinks: Vec<String> = r
                 .sinks_of(row)
                 .iter()
-                .map(|k| {
-                    if k.cell == NONE {
-                        format!("port {}", r.str(k.name))
-                    } else {
-                        format!("{}/{}", r.str(k.cell), r.str(k.name))
+                .map(|k| match r.sink_cell(k) {
+                    None => {
+                        let bit = k.bit.map_or(String::new(), |b| format!("[{b}]"));
+                        format!("port {}{bit}", r.str(k.name))
                     }
+                    Some(cell) => format!("{cell}/{}", r.str(k.name)),
                 })
                 .collect();
             sinks.sort();
@@ -4452,6 +4541,20 @@ mod tests {
         assert_eq!(m["m0/o[1]"], texts(&["m1/l0/g/A", "top_g/A"]));
         assert_eq!(m["m1/i"], texts(&["m1/l0/g/A"]));
         assert_eq!(m["m1/o[1]"], texts(&["port out[1]"]));
+        // The bit of a port is a field of the row and not part of its name, and a cell is its
+        // scope and its local name.
+        let d = db.snapshot().design;
+        let r = rec(&d);
+        let port: Vec<_> = r.sinks().iter().filter(|k| k.cell == NONE).collect();
+        assert_eq!(port.len(), 1);
+        assert_eq!((r.str(port[0].name), port[0].bit), ("out", Some(1)));
+        let cell = r.sinks().iter().find(|k| k.cell != NONE).unwrap();
+        let scope = &r.scopes()[cell.scope as usize];
+        assert_eq!(
+            r.sink_cell(cell).unwrap(),
+            format!("{}/{}", r.str(scope.path), r.str(cell.cell)).trim_start_matches('/')
+        );
+        assert!(!r.str(cell.cell).contains('/'));
         assert_eq!(m["m0/l0/a"], texts(&["m0/l0/g/A"]));
         assert_eq!(m["m0/l0/y"], texts(&["m0/c/A"]));
         assert_eq!(m["m1/l0/y"], texts(&["m1/c/A"]));

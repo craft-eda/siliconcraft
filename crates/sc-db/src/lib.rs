@@ -60,7 +60,7 @@ pub use ext::{
     Absorbed, CommitCx, DpRegionLookup, ExtReader, Extension, ExtensionDef, SectionRegistry,
 };
 pub use flatten::{
-    Flattened, clear_blocks, flatten, merged_note, set_block, unflatten, unflatten_db,
+    Flattened, clear_blocks, flatten, flatten_with, merged_note, set_block, unflatten, unflatten_db,
 };
 pub use hierarchy::{HIER, HierRecord, ScopeLookup, blocks};
 pub use journal::{Dirty, Group, Op};

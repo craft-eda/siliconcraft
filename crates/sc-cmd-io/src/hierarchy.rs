@@ -84,7 +84,11 @@ design.flatten -label flatten
     fn run(&self, ctx: &mut Ctx, _: DesignFlattenParams) -> Result<DesignFlattened, Diagnostic> {
         let before = ctx.db.snapshot();
         let mut t = ctx.db.begin();
-        let f = sc_db::flatten(&mut t).map_err(Diagnostic::from)?;
+        // The walks to the sinks behind the pins of the kept scopes run on all threads.
+        let f = sc_db::flatten_with(&mut t, &sc_core::work::Probe::off(), &|n, walk| {
+            sc_kernel::map_range(n, walk)
+        })
+        .map_err(Diagnostic::from)?;
         if f.scopes > 0 {
             // A power intent record whose names would not resolve refuses the step; the
             // design stays as it was.

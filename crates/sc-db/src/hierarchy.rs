@@ -163,15 +163,20 @@ pub struct HBuf {
 /// the top module. The rows of one pin are its far side; the timer reads them instead of the
 /// joined flat net, on which a sink that was never behind the pin can sit (two ports of a scope
 /// on one net, or a sweep that merged two equal nodes).
+///
+/// A cell is named as the rest of the record names objects, by the scope it is in and its local
+/// name there, so no flat name is stored again ([`HierRecord::sink_cell`] joins them).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct HSink {
     /// Row of the pin in [`HierRecord::pins`].
     pub pin: u32,
-    /// String of the flat name of the cell, [`NONE`] for a port of the top module.
+    /// Row of the scope the cell is in, in [`HierRecord::scopes`]; 0 for a port of the top module.
+    pub scope: u32,
+    /// String of the local name of the cell in its scope, [`NONE`] for a port of the top module.
     pub cell: u32,
     /// String of the name of the pin of the cell, or of the port of the top module.
     pub name: u32,
-    /// Bit of a vector pin or port.
+    /// Bit of a vector pin or port, apart from the name.
     pub bit: Option<i32>,
 }
 
@@ -242,7 +247,7 @@ pub static HIER: ExtensionDef = ExtensionDef {
     sections: &[SectionDoc {
         name: "hier.record",
         kind: ElemKind::U8,
-        doc: "A format byte (1), then the postcard encoding of the markers (blocks, copy links, guarded modules) and of the instance tree (with the state of each scope: 0 dissolved, 1 kept) with the ports, pins, nets and buses that hang on it, the boundary buffers of the dissolved scopes (scope, port, bit, direction, flat cell name), the sinks that were behind each pin (pin row, flat cell name or none for a port of the top module, pin or port name, bit) and the number of constraint files that the stage `lower` saw when it chose the pins to keep (absent when no such look is recorded). The reader checks the format byte, that encoding the decoded value gives the same bytes (canonical form), that every string, instance row, representative net, direction and scope state is valid (the top is kept, a dissolved scope has no border row, only a dissolved scope has a boundary buffer row, the rows of one scope are sorted by cell name without repeats, a sink names a pin row and strings of the record and the sinks are sorted without repeats), and that the markers are sorted by name.",
+        doc: "A format byte (1), then the postcard encoding of the markers (blocks, copy links, guarded modules) and of the instance tree (with the state of each scope: 0 dissolved, 1 kept) with the ports, pins, nets and buses that hang on it, the boundary buffers of the dissolved scopes (scope, port, bit, direction, flat cell name), the sinks that were behind each pin (pin row, flat cell name or none for a port of the top module, pin or port name, bit) and the number of constraint files that the stage `lower` saw when it chose the pins to keep (absent when no such look is recorded). The reader checks the format byte, that encoding the decoded value gives the same bytes (canonical form), that every string, instance row, representative net, direction and scope state is valid (the top is kept, a dissolved scope has no border row, only a dissolved scope has a boundary buffer row, the rows of one scope are sorted by cell name without repeats, a sink names a pin row, a scope and strings of the record and the sinks are sorted without repeats), and that the markers are sorted by name.",
     }],
     load,
 };
@@ -641,6 +646,17 @@ impl HierRecord {
     #[must_use]
     pub fn sinks(&self) -> &[HSink] {
         &self.tree.sinks
+    }
+
+    /// The flat name of the cell of a sink, `None` for a port of the top module: the path of its
+    /// scope and the local name, joined by the one rule of [`sc_core::hier_name`].
+    #[must_use]
+    pub fn sink_cell(&self, s: &HSink) -> Option<String> {
+        if s.cell == NONE {
+            return None;
+        }
+        let path = self.str(self.tree.insts.get(s.scope as usize)?.path);
+        Some(sc_core::hier_name::object_parts(path, self.str(s.cell)).concat())
     }
 
     /// The sinks that were behind the pin of row `pin` of [`HierRecord::pins`] when the border
@@ -1045,7 +1061,13 @@ impl HierRecord {
         let n_str = b.strings.len();
         let s_ok = |s: u32| (s as usize) < n_str;
         if !b.sinks.iter().all(|x| {
-            (x.pin as usize) < b.pins.len() && (x.cell == NONE || s_ok(x.cell)) && s_ok(x.name)
+            (x.pin as usize) < b.pins.len()
+                && s_ok(x.name)
+                && if x.cell == NONE {
+                    x.scope == 0
+                } else {
+                    s_ok(x.cell) && (x.scope as usize) < b.insts.len()
+                }
         }) {
             return Err("a sink is out of range".to_owned());
         }

@@ -1104,16 +1104,20 @@ impl NetlistSource {
         let mut out: Vec<SrcPin> = Vec::new();
         for s in rec.sinks_of(h.record) {
             let name = rec.str(s.name);
-            if s.cell == NONE {
+            let Some(cell) = rec.sink_cell(s) else {
+                // A port of the top module, named with its bit as a constraint writes it.
+                let text = s
+                    .bit
+                    .map_or_else(|| name.to_owned(), |b| format!("{name}[{b}]"));
                 let ports = self.literal_names(QueryKind::Port);
                 let p = ports
-                    .get(name)
+                    .get(&text)
                     .and_then(|v| v.iter().copied().find_map(src_pin))
-                    .ok_or_else(|| format!("the sink port `{name}` is gone"))?;
+                    .ok_or_else(|| format!("the sink port `{text}` is gone"))?;
                 found.push(p);
                 continue;
-            }
-            let text = super::join_pin(rec.str(s.cell), name);
+            };
+            let text = super::join_pin(&cell, name);
             let pins = self.literal_names(QueryKind::Pin);
             let leaf = pins.get(&text).and_then(|v| {
                 v.iter().copied().filter_map(src_pin).find(|p| {

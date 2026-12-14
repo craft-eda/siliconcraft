@@ -1110,3 +1110,146 @@ fn a_boundary_buffer_keeps_its_pin_name_through_patches() {
     assert_eq!((s.rebuilds, s.topology), (0, 3), "{s:?}");
     assert_fresh(&mut t, &db);
 }
+
+/// `chain` with its first inverter inside a module: `u` of `sub` holds `c`, between the input
+/// `in0` and the net `n1`. The database is flattened, so the pin `u/o` is a row of the record
+/// with the sinks `g2/A` and `g3/A`, and a constraint reads it.
+fn chain_flattened() -> Db {
+    let libs = common::sky130().clone();
+    let cell = |n: &str| MasterRef::LibCell(libs.cell(n).unwrap());
+    let (inv, buf, dff) = (
+        cell("sky130_fd_sc_hd__inv_1"),
+        cell("sky130_fd_sc_hd__buf_1"),
+        cell("sky130_fd_sc_hd__dfxtp_1"),
+    );
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libs).unwrap();
+    let sub = t.add_module("sub");
+    let (si, so) = (t.add_net("si", sub).unwrap(), t.add_net("so", sub).unwrap());
+    for (name, dir, n) in [
+        ("i", sc_db::PortDir::Input, si),
+        ("o", sc_db::PortDir::Output, so),
+    ] {
+        let p = t.add_port(sub, name, None, dir).unwrap();
+        t.connect_port(p, Some(n)).unwrap();
+    }
+    let c = t.add_inst("c", sub, inv).unwrap();
+    for (p, n) in [("A", si), ("Y", so)] {
+        let pin = t.add_pin(c, p).unwrap();
+        t.connect(pin, Some(n)).unwrap();
+    }
+    t.place(c, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
+        .unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let nets: Vec<_> = ["n_clk", "n_in0", "n1", "n3", "n4", "n5"]
+        .iter()
+        .map(|n| t.add_net(n, top).unwrap())
+        .collect();
+    for (name, dir, n) in [
+        ("clk", sc_db::PortDir::Input, 0),
+        ("in0", sc_db::PortDir::Input, 1),
+        ("out0", sc_db::PortDir::Output, 4),
+        ("out1", sc_db::PortDir::Output, 5),
+    ] {
+        let p = t.add_port(top, name, None, dir).unwrap();
+        t.connect_port(p, Some(nets[n])).unwrap();
+    }
+    let u = t.add_inst("u", top, MasterRef::Module(sub)).unwrap();
+    for (p, n) in [("i", 1), ("o", 2)] {
+        let pin = t.add_pin(u, p).unwrap();
+        t.connect(pin, Some(nets[n])).unwrap();
+    }
+    for (name, master, pins) in [
+        ("g2", buf, &[("A", 2), ("X", 3)][..]),
+        ("g3", inv, &[("A", 2), ("Y", 4)][..]),
+        ("f1", dff, &[("CLK", 0), ("D", 3), ("Q", 5)][..]),
+    ] {
+        let i = t.add_inst(name, top, master).unwrap();
+        for &(p, n) in pins {
+            let pin = t.add_pin(i, p).unwrap();
+            t.connect(pin, Some(nets[n])).unwrap();
+        }
+        t.place(i, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
+            .unwrap();
+    }
+    let sdc = "set_units -time ps -capacitance fF\n\
+               create_clock -name clk -period 2000 -waveform {0 1000} [get_ports clk]\n\
+               set_input_delay 100 -clock clk [get_ports in0]\n\
+               set_input_transition 30 [get_ports in0]\n\
+               set_output_delay 150 -clock clk [get_ports out*]\n\
+               set_load 10 [get_ports out*]\n\
+               set_false_path -through [get_pins u/o]\n";
+    t.add_constraints("t.sdc", "default", common::sdc(sdc, "t.sdc"))
+        .unwrap();
+    let _ = t.commit("hierarchical chain");
+    let mut t = db.begin();
+    sc_db::flatten(&mut t).unwrap();
+    let _ = t.commit("flatten");
+    db
+}
+
+/// A sink that a pass moves behind a buffer: the far side of the recorded pin `u/o` is then the
+/// input of the buffer, which a fresh timer reads too. The net the buffer drives is a net the
+/// resolution read, so the incremental sync builds the resolution again, and the removal of
+/// the buffer (an undo) takes the sink back.
+#[test]
+fn a_sink_that_moves_behind_a_buffer_is_followed_by_the_incremental_sync() {
+    let mut db = chain_flattened();
+    let mut t = timer(&db, &knobs(0.125, 1.0));
+    assert_fresh(&mut t, &db);
+    insert_buffer(&mut db, "b1", &[("g3", "A")]);
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.rebuilds_resolution), (1, 1), "{s:?}");
+    assert_fresh(&mut t, &db);
+    db.undo().unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    assert_fresh(&mut t, &db);
+    // The sink gone: the pin is stale, an error of the resolution that the sync reports.
+    let g3 = inst(&db, "g3");
+    let mut x = db.begin();
+    x.delete_inst(g3).unwrap();
+    let _ = x.commit("remove a sink");
+    let err = t.sync_db(&db, &Job::new(None)).err();
+    assert!(
+        err.is_some_and(|e| format!("{e:?}").contains("TIM0245")),
+        "a stale pin is TIM0245"
+    );
+}
+
+/// A cell added on the net a listed sink moved to touches only that net, not the net of the
+/// pin: the buffer now serves a sink that was not behind the pin, so the pin is stale. The
+/// sync must build the resolution again for it, which it does for the nets the far side read
+/// (the log of the resolution holds them).
+#[test]
+fn a_cell_added_behind_a_buffer_of_a_recorded_pin_makes_it_stale_in_the_sync() {
+    let mut db = chain_flattened();
+    let mut t = timer(&db, &knobs(0.125, 1.0));
+    insert_buffer(&mut db, "b1", &[("g3", "A")]);
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    assert_fresh(&mut t, &db);
+    let inv = common::sky130().cell("sky130_fd_sc_hd__inv_1").unwrap();
+    let w = {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        (0..d.nets.len())
+            .map(NetId::new)
+            .find(|&n| db.name(*d.nets.name.get(n.raw())) == "b1_x")
+            .unwrap()
+    };
+    let mut x = db.begin();
+    let top = x.design().top.unwrap();
+    let gz = x.add_inst("gz", top, MasterRef::LibCell(inv)).unwrap();
+    let a = x.add_pin(gz, "A").unwrap();
+    x.connect(a, Some(w)).unwrap();
+    x.place(gz, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
+        .unwrap();
+    let _ = x.commit("a cell behind the buffer");
+    let err = t.sync_db(&db, &Job::new(None)).err();
+    assert!(
+        err.is_some_and(|e| format!("{e:?}").contains("TIM0245")),
+        "the pin is stale"
+    );
+}

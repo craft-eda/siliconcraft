@@ -32,6 +32,17 @@ pub enum Sink {
     Port(u32),
 }
 
+/// A runner of the walks of many pins: `f(i)` for each `i` in `0..n`, the results in index order,
+/// on as many threads as the caller has. The result must not depend on the schedule.
+pub type MapRange<'a> =
+    &'a (dyn Fn(usize, &(dyn Fn(usize) -> Vec<Sink> + Sync)) -> Vec<Vec<Sink>> + Sync);
+
+/// The runner of one thread, for a caller without threads and for the tests.
+#[must_use]
+pub fn serial(n: usize, f: &(dyn Fn(usize) -> Vec<Sink> + Sync)) -> Vec<Vec<Sink>> {
+    (0..n).map(f).collect()
+}
+
 /// What an instance pin joins: the net of the parent, the net of the module and the direction
 /// of the port.
 #[derive(Clone, Copy, Debug)]
@@ -167,11 +178,7 @@ impl Graph {
         if let Some(k) = self.edge(scope, pin)
             && self.edges[k as usize].input
         {
-            self.down(
-                self.edges[k as usize].inner,
-                &mut HashSet::new(),
-                &mut out,
-            );
+            self.down(self.edges[k as usize].inner, &mut HashSet::new(), &mut out);
         }
         out
     }
