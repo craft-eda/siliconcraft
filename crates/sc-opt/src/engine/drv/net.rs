@@ -712,6 +712,28 @@ fn limits_below(cx: &Cx<'_>, n: &Net, loads: &[LoadIn]) -> Vec<(f64, f64)> {
     below
 }
 
+/// The least capacitance limit of the output pins of the buffers a repeater may be, in fF; 0 when
+/// there are none. Whatever cell the walk makes drives its segment within it.
+fn repeater_cap_limit(cx: &Cx<'_>) -> f64 {
+    let none = GenericLimits {
+        cap: None,
+        fanout: None,
+        transition: None,
+    };
+    let least = cx
+        .bufs
+        .iter()
+        .map(|b| {
+            cx.rd
+                .drc
+                .pin_limits(&none, b.cell, b.timing.out_pin)
+                .max_cap
+                .unwrap_or(f64::INFINITY)
+        })
+        .fold(f64::INFINITY, f64::min);
+    if cx.bufs.is_empty() { 0.0 } else { least }
+}
+
 /// The inputs of the walk of the net `n`: the drive resistance of the driver (an input port has
 /// its driving cell's, none without one, and the walk floors it at the strongest buffer's) and
 /// the capacitance limit less the capacitance of the loads that are ports, which stay on the
@@ -742,6 +764,7 @@ fn walk_env(cx: &Cx<'_>, n: &Net, wire: (f64, f64), max_cap: f64, idx: &[usize])
         shape: p.shape,
         wire,
         max_cap: (max_cap - port_cap).max(0.0),
+        rep_max_cap: repeater_cap_limit(cx),
         max_length: p.max_length,
         slew_margin_pct: 0.0,
         faults: p.faults.walk,

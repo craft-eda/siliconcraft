@@ -18,6 +18,10 @@
 //!   it, where the published code reads the horizontal and the vertical layer of the wire;
 //! - double precision where the published code has single precision, so a split that falls
 //!   exactly on an integer can differ by one unit;
+//! - the cut for the capacitance limit is made at the larger of the driver's limit and the limit
+//!   of the repeaters (`Env::rep_max_cap`), where the published code keeps the limit of the driver
+//!   for every repeater of the net, so a weak driver (a macro output) gets a repeater at the short
+//!   spacing that its own limit allows;
 //! - the bisection of the load at a slew (`elmore::load_at_slew`) stops after 200 steps.
 
 #![allow(
@@ -54,6 +58,12 @@ pub struct Env {
     /// violates its capacitance, the library limit less the capacitance margin replaces it; it
     /// is infinite when only a load slew or the length is violated.
     pub max_cap: f64,
+    /// The capacitance limit of the repeaters in fF: the least of the limits of the buffer
+    /// cells, 0 for none known. A repeater drives its own segment, so the cut for the
+    /// capacitance limit is made at the larger of this and `max_cap`: the driver's limit alone
+    /// would cut a wire from a weak driver (a macro output) into segments that a repeater
+    /// drives at a fraction of its own limit.
+    pub rep_max_cap: f64,
     /// The longest wire from a driver or repeater to a load, in database units; 0 is off.
     pub max_length: i64,
     /// The margin of the slew limits in percent.
@@ -318,7 +328,7 @@ impl Walk<'_> {
                 cut = true;
             }
             if cw > 0.0 && load_cap > env.max_cap {
-                split = split.min(to_len((env.max_cap - ref_cap) / cw).max(0));
+                split = split.min(to_len((env.max_cap.max(env.rep_max_cap) - ref_cap) / cw).max(0));
                 cut = true;
             }
             if load_slew > limit {
@@ -527,6 +537,7 @@ mod tests {
             shape: 1.0,
             wire: (0.01, 0.1),
             max_cap: f64::INFINITY,
+            rep_max_cap: 0.0,
             max_length: 0,
             slew_margin_pct: 0.0,
             faults: Faults::default(),
@@ -593,6 +604,36 @@ mod tests {
         let w = run(&e, &t);
         assert_eq!(w.reps[0].at, pt(48, 0));
         assert!((w.reps[0].hint - 29.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_cap_split_of_a_weak_driver_keeps_the_limit_of_the_repeaters() {
+        // A driver with a limit of 30 fF and repeaters with a limit of 100 fF, 0.125 fF per unit,
+        // a 10 fF load 4000 units away. The first repeater drives (100 - 10) / 0.125 = 720 units
+        // cut to 95 %, 684, so it sits at 3316; each next one drives (100 - 1) / 0.125 = 792,
+        // cut to 752.4. The driver sees 304 units and one pin, 39 fF, over its 30: the last
+        // repeater goes to the driver. With the limit of the driver for the repeaters as well
+        // the first cut is 20 / 0.125 = 160 units and the wire gets 18 repeaters.
+        let mut e = env();
+        e.max_cap = 30.0;
+        e.rep_max_cap = 100.0;
+        e.r_drvr = 0.0;
+        e.wire = (0.01, 0.125);
+        let t = wire(pt(0, 0), load(0, pt(4000, 0), 10.0, 1e6));
+        let pin = Rpt {
+            cap: 1.0,
+            fanout: 1.0,
+            max_slew: 1e6,
+        };
+        let w = repair(&e, &t, &mut Fixed(pin)).unwrap();
+        let xs: Vec<i32> = w.reps.iter().map(|r| r.at.x).collect();
+        assert_eq!(xs, vec![3316, 2563, 1810, 1057, 304, 0]);
+        assert!(w.reps.iter().all(|r| r.reason == Reason::Wire));
+        assert_eq!(w.top, vec![Item::Buffer(5)]);
+        // A repeater limit below the driver's changes nothing.
+        e.rep_max_cap = 10.0;
+        let w = repair(&e, &t, &mut Fixed(pin)).unwrap();
+        assert_eq!(w.reps.len(), 18);
     }
 
     #[test]
