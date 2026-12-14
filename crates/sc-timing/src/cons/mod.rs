@@ -18,6 +18,7 @@
 //! `constraint-resolution`.
 
 use sc_api::diag::{Diagnostic, Severity};
+use sc_api::live::Live;
 use sc_core::id::LibCellId;
 use sc_db::LibSet;
 use sc_db::constraints::{
@@ -654,7 +655,30 @@ pub fn resolve_logged(
     libs: Option<&LibSet>,
     clk: ClockCx<'_>,
 ) -> Result<(Resolved, Vec<Diagnostic>, QueryLog), Vec<Diagnostic>> {
+    resolve_logged_in(cons, src, g, lib, libs, clk, &Live::none())
+}
+
+/// [`resolve_logged`] with the phases of the resolution on `live` (`Live::phase`): `topo` (the
+/// connectivity of the recording), `walk` (the commands: a pass for the case analysis and the
+/// full walk, and for a clock filter the walk of the clocks alone and a second full one),
+/// `specs` inside it (one call for each object specification of a command, so its call count
+/// is the number of specifications), `clock_trace` (the network a clock filter reads),
+/// `assemble` (the rest of the result) and `exceptions` (the index).
+///
+/// # Errors
+/// As [`resolve`].
+pub fn resolve_logged_in(
+    cons: &Constraints,
+    src: &dyn ObjectIndex,
+    g: &Graph,
+    lib: &PackedLib,
+    libs: Option<&LibSet>,
+    clk: ClockCx<'_>,
+    live: &Live,
+) -> Result<(Resolved, Vec<Diagnostic>, QueryLog), Vec<Diagnostic>> {
+    let topo = live.phase("topo");
     let rec = log::Recording::new(src, clk.topo);
+    drop(topo);
     let env = Env {
         cons,
         src: &rec,
@@ -665,23 +689,35 @@ pub fn resolve_logged(
     // The lookups of `set_case_analysis` go into the log too: a new pin a pattern of it
     // matches, or a removed one it named, changes the constants. Its values and diagnostics
     // come from `case_analysis`.
+    let walking = live.phase("walk");
     let _ = walk(env, None, false, true);
     let (mut cx, mut r) = walk(env, None, false, false);
+    drop(walking);
     let net;
     if cx.restart {
         // The clocks alone give the network; their diagnostics come again in the full walk.
+        let walking = live.phase("walk");
         let (mut only, mut rc) = walk(env, None, true, false);
         only.finish_clocks(&mut rc);
+        drop(walking);
+        let tracing = live.phase("clock_trace");
         net = clocks::trace(g, lib, &mut rc, clk.names, clk.kinds).0;
+        drop(tracing);
+        let walking = live.phase("walk");
         (cx, r) = walk(env, Some(&net), false, false);
+        drop(walking);
     }
+    let assemble = live.phase("assemble");
     cx.port_defaults();
     cx.take_io(&mut r);
     cx.finish_clocks(&mut r);
     cx.diags.extend(paths::from_clock_ports(&r, src, g));
     let from = paths::unclocked_ports(&r, src, g);
+    drop(assemble);
+    let exceptions = live.phase("exceptions");
     r.exc_index = ExcIndex::build(&r.exceptions, g.vertices(), r.clocks.len());
     r.exc_index.set_unclocked(from);
+    drop(exceptions);
     let failed = cx.diags.iter().any(|d| d.severity() == Severity::Error);
     let diags = cx.diags;
     if failed {

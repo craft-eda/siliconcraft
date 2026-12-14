@@ -72,6 +72,8 @@ pub(crate) mod latch_fast;
 pub(crate) mod latch_reach;
 #[cfg(test)]
 mod local_tests;
+#[cfg(test)]
+mod phase_tests;
 pub(crate) mod renumber;
 #[cfg(test)]
 mod resolution_tests;
@@ -1572,6 +1574,7 @@ impl Timer {
         para: &mut Estimator,
         job: &Job,
     ) -> Result<(), Diagnostic> {
+        let _phase = job.live().phase("rebuild");
         let t = self.fresh(snap, placement, para, job)?;
         let stats = self.stats;
         *self = t;

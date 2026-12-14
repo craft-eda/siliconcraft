@@ -1709,18 +1709,38 @@ fn opened(events: &[StreamEvent], step: &str) -> Vec<String> {
         .collect()
 }
 
+/// The phases of the command: the top-level paths. The timer opens its own phases below them.
+fn command_phases(events: &[StreamEvent], step: &str) -> Vec<String> {
+    opened(events, step)
+        .into_iter()
+        .filter(|p| !p.contains('/'))
+        .collect()
+}
+
 #[test]
 fn the_timer_phase_opens_only_with_timing_driven_placement() {
     let (_, plain, _) = standard::run_with("\"place.timing.enabled\" = false\n");
     assert_eq!(
-        opened(&plain, "global"),
+        command_phases(&plain, "global"),
         ["model", "density", "global", "commit"]
     );
     let (_, timed, _) = standard::run_with("\"place.timing.enabled\" = true\n");
     assert_eq!(
-        opened(&timed, "global"),
+        command_phases(&timed, "global"),
         ["model", "timer", "density", "global", "commit"]
     );
+    // The build of the timer is under the phase of the command, and the delay runs of the
+    // placement are under `global`.
+    let all = opened(&timed, "global");
+    for p in [
+        "timer/pack",
+        "timer/graph",
+        "timer/resolve/walk",
+        "global/delay",
+    ] {
+        assert!(all.iter().any(|x| x == p), "no {p} in {all:?}");
+    }
+    assert!(!all.iter().any(|x| x.contains("specs")), "{all:?}");
 }
 
 #[test]

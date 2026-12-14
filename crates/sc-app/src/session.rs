@@ -1082,6 +1082,7 @@ impl Session {
             return;
         }
         let job = Job::new(None);
+        job.set_live(live);
         if let Some(c) = &self.cancel {
             c.attach(&job, path);
         }
@@ -1467,6 +1468,7 @@ impl Session {
         let before = (step.enabled && contract::is_query(&self.reg, step)).then(|| self.marker());
         let readonly_before = (access == ExecutionAccess::DesignReadOnly).then(|| self.marker());
         let job = Job::new(scx.budget);
+        job.set_live(live);
         if let Some(c) = &self.cancel {
             c.attach(&job, path);
         }

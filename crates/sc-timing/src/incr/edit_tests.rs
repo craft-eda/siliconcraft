@@ -85,7 +85,7 @@ pub(crate) fn insert_buffer(db: &mut Db, name: &str, sinks: &[(&str, &str)]) {
 }
 
 /// `insert_buffer`, in a bulk transaction when `bulk` is true.
-fn insert_buffer_in(db: &mut Db, name: &str, sinks: &[(&str, &str)], bulk: bool) {
+pub(crate) fn insert_buffer_in(db: &mut Db, name: &str, sinks: &[(&str, &str)], bulk: bool) {
     let buf = common::sky130().cell("sky130_fd_sc_hd__buf_1").unwrap();
     let pins: Vec<PinId> = sinks.iter().map(|&(i, p)| pin(db, i, p)).collect();
     let n = net(db, pins[0]);

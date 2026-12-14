@@ -65,6 +65,30 @@ pub struct Live {
     inner: Option<Arc<Inner>>,
 }
 
+/// A handle that does not keep the step open: it upgrades to the [`Live`] of its step while a
+/// strong handle exists, and to [`Live::none`] after the step ended. A job holds this one, so a
+/// clone of the job that outlives its step cannot hold the `step` span open.
+#[derive(Clone, Default)]
+pub struct LiveWeak {
+    inner: Option<std::sync::Weak<Inner>>,
+}
+
+impl LiveWeak {
+    /// The live handle of the step while it is open, else a handle that emits nothing.
+    #[must_use]
+    pub fn upgrade(&self) -> Live {
+        Live {
+            inner: self.inner.as_ref().and_then(std::sync::Weak::upgrade),
+        }
+    }
+}
+
+impl std::fmt::Debug for LiveWeak {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveWeak").finish_non_exhaustive()
+    }
+}
+
 impl std::fmt::Debug for Live {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Live")
@@ -110,6 +134,27 @@ macro_rules! values_event {
 /// command lists them): `analyses`, the sync of the kept analysis values before the step.
 pub const SESSION_PHASES: &[&str] = &["analyses"];
 
+/// Phases of the timer (`sc-timing`), opened on the live handle of the job (`Job::live`) inside
+/// whatever phase of the command is open, so no command lists them. Each is one entry of
+/// `phases.json` under the phase it nests in.
+pub const TIMER_PHASES: &[&str] = &[
+    "pack",
+    "graph",
+    "constants",
+    "resolve",
+    "topo",
+    "walk",
+    "clock_trace",
+    "exceptions",
+    "assemble",
+    "rebuild",
+    "clocks",
+    "tables",
+    "wires",
+    "scenarios",
+    "delay",
+];
+
 impl Live {
     /// The handle of the step `step` of run `run_id`, running `command`. It makes the `step`
     /// span (the session calls this once per step). `phases` are the phase names the command
@@ -151,6 +196,20 @@ impl Live {
         self.inner
             .as_ref()
             .map_or_else(Span::none, |i| i.span.clone())
+    }
+
+    /// A handle that does not keep the step span open ([`LiveWeak`]).
+    #[must_use]
+    pub fn downgrade(&self) -> LiveWeak {
+        LiveWeak {
+            inner: self.inner.as_ref().map(Arc::downgrade),
+        }
+    }
+
+    /// Whether the handle emits (it is not [`Live::none`]).
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.inner.is_some()
     }
 
     /// A handle that emits nothing: no span is made, every call is a branch.
@@ -275,7 +334,8 @@ impl Live {
         debug_assert!(
             inner.phases.contains(&declared)
                 || inner.optional.contains(&declared)
-                || SESSION_PHASES.contains(&declared),
+                || SESSION_PHASES.contains(&declared)
+                || TIMER_PHASES.contains(&declared),
             "phase `{declared}` is not listed in the meta of the command of step `{}`",
             inner.step
         );
@@ -1036,6 +1096,24 @@ mod tests {
         assert_eq!(m[0].get("task"), Some(&Val::I(7)));
         assert_eq!(m[0].get("iter"), Some(&Val::I(-1)));
         assert_eq!(m[0].get("value"), Some(&Val::F(2.0)));
+    }
+
+    #[test]
+    fn a_weak_handle_does_not_keep_the_step_open() {
+        let r = record(|| {
+            let l = handle();
+            let weak = l.downgrade();
+            assert!(weak.upgrade().is_active());
+            {
+                let _g = weak.upgrade().phase("a");
+            }
+            drop(l);
+            let dead = weak.upgrade();
+            assert!(!dead.is_active(), "the last strong handle is gone");
+            let _g = dead.phase("a");
+            assert!(!LiveWeak::default().upgrade().is_active());
+        });
+        assert_eq!(spans(&r, "phase").len(), 1, "a dead step opens no phase");
     }
 
     #[test]

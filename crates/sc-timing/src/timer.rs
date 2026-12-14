@@ -707,6 +707,8 @@ impl Timer {
                 ));
             }
         }
+        let live = job.live();
+        let phase = live.phase("pack");
         let (mut lib, mut diags) = if corner0 == 0 {
             PackedLib::build_with_job(libs, job)?
         } else {
@@ -727,6 +729,8 @@ impl Timer {
             lib.gain = Some(gain_model(libs, &lib, knobs.gain_target, buffer));
         }
         let lib = std::sync::Arc::new(lib);
+        drop(phase);
+        let phase = live.phase("graph");
         let input = src.input(&lib, job)?;
         let (mut graph, gd) = Graph::build_with(
             &input,
@@ -799,8 +803,10 @@ impl Timer {
                 ));
             }
         }
+        drop(phase);
         // Constants: case analysis, then the values through the logic. Before the resolution,
         // which reads the disabled arcs.
+        let phase = live.phase("constants");
         let case =
             crate::cons::case_analysis(cons, src.objects(), &graph, &lib, Some(libs), Some(&input));
         let (seeds, sd) = match case {
@@ -836,14 +842,24 @@ impl Timer {
             &graph,
             src.names(),
         ));
+        drop(phase);
         let clk_cx = ClockCx {
             names: src.names(),
             kinds: &kinds,
             topo: Some(&input),
         };
-        let (mut res, rd, qlog) =
-            crate::cons::resolve_logged(cons, src.objects(), &graph, &lib, Some(libs), clk_cx)
-                .map_err(|ds| problems_error(cons, ds))?;
+        let phase = live.phase("resolve");
+        let (mut res, rd, qlog) = crate::cons::resolve_logged_in(
+            cons,
+            src.objects(),
+            &graph,
+            &lib,
+            Some(libs),
+            clk_cx,
+            &live,
+        )
+        .map_err(|ds| problems_error(cons, ds))?;
+        drop(phase);
         let res_notes = notes_of(&rd);
         diags.extend(rd);
         drop(input);
@@ -851,6 +867,7 @@ impl Timer {
         // The clock network, which also makes the waveforms of the generated clocks. Serial: one
         // clock at a time in clock order, a generated clock needs its master; the work is the
         // clock network.
+        let phase = live.phase("clocks");
         let (mut clk, cd) = trace(&graph, &lib, &mut res, src.names(), &kinds);
         if cd
             .iter()
@@ -884,7 +901,9 @@ impl Timer {
             &graph,
         ));
 
+        drop(phase);
         // Loads and drivers of the nets.
+        let phase = live.phase("tables");
         let nn = graph.nets.driver.len();
         // A source may give a pin as the driver of two nets: the last net holds it, whatever
         // the order of the writes (the minimum of the mirrored net numbers).
@@ -993,7 +1012,9 @@ impl Timer {
             Some(_) => BufTable::on(nn),
             None => BufTable::default(),
         };
+        drop(phase);
         // The wire model.
+        let phase = live.phase("wires");
         let mut wire_ctx = None;
         let mut para_at = None;
         let mut para_bound = None;
@@ -1128,8 +1149,10 @@ impl Timer {
             diags.push(buffered_note(&bufnets, &graph, src.names()));
         }
 
+        drop(phase);
         // The scenarios after the first: the library of their corner (one per corner) and the
         // loads it gives. Everything else of them is values, made by the first update.
+        let phase = live.phase("scenarios");
         let mut packs: Vec<(usize, std::sync::Arc<PackedLib>)> = vec![(corner0, lib.clone())];
         let mut sv: Vec<ScenarioState> = vec![ScenarioState::new(lib.clone(), loads, &graph)];
         for s in views.scenarios.iter().skip(1) {
@@ -1153,6 +1176,7 @@ impl Timer {
             };
             sv.push(ScenarioState::new(lib_k, loads_k, &graph));
         }
+        drop(phase);
         let timer = Timer {
             src,
             scenarios: views.scenarios.clone(),
@@ -1284,6 +1308,7 @@ impl Timer {
     /// The latch iteration runs the rounds of all scenarios together; a scenario that
     /// settled leaves the rounds, so its values are those of its own last round.
     pub(crate) fn update_values_of(&mut self, list: &[usize], job: &Job) -> Result<(), Diagnostic> {
+        let _phase = job.live().phase("delay");
         let mut g = crate::scenario::CurGuard::set(self, self.cur);
         g.update_values_in(list, job)
     }

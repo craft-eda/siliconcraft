@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use sc_api::diag::Diagnostic;
+use sc_api::live::{Live, LiveWeak};
 
 use crate::codes;
 
@@ -28,6 +29,11 @@ struct Inner {
     meter: Mutex<BTreeMap<&'static str, u64>>,
     /// Set on a meter view: where its charges go.
     sink: Option<Sink>,
+    /// The live handle of the step the job belongs to, for the phases of the engines that only
+    /// hold the job (the timer). Set once by the session; a child or a meter view takes the
+    /// handle its parent has when it is made. Weak: a clone of the job that outlives its step
+    /// must not hold the `step` span open.
+    live: OnceLock<LiveWeak>,
 }
 
 /// The job and the analysis a meter view charges.
@@ -46,6 +52,7 @@ impl Inner {
             total: AtomicU64::new(0),
             meter: Mutex::new(BTreeMap::new()),
             sink,
+            live: OnceLock::new(),
         })
     }
 
@@ -104,7 +111,28 @@ impl Job {
             root: Arc::clone(&k.root),
             name: k.name,
         });
-        Self(Inner::new(Arc::clone(&self.0.cancelled), budget, sink))
+        let child = Self(Inner::new(Arc::clone(&self.0.cancelled), budget, sink));
+        child.inherit_live(self);
+        child
+    }
+
+    /// Gives the job the live handle of its step (once; a second call keeps the first). The
+    /// session calls it when it makes the job of a step.
+    pub fn set_live(&self, live: &Live) {
+        let _ = self.0.live.set(live.downgrade());
+    }
+
+    /// The live handle of the step of this job while the step is open, else [`Live::none`]: a
+    /// handle that opens no phase. Engines that hold the job open their phases on it (`Live::phase`).
+    #[must_use]
+    pub fn live(&self) -> Live {
+        self.0.live.get().map(LiveWeak::upgrade).unwrap_or_default()
+    }
+
+    fn inherit_live(&self, parent: &Job) {
+        if let Some(l) = parent.0.live.get() {
+            let _ = self.0.live.set(l.clone());
+        }
     }
 
     /// A view of this job for the analysis `name`: it shares the cancellation, has no budget,
@@ -117,11 +145,13 @@ impl Job {
             Some(s) => Arc::clone(&s.root),
             None => Arc::clone(&self.0),
         };
-        Self(Inner::new(
+        let view = Self(Inner::new(
             Arc::clone(&self.0.cancelled),
             None,
             Some(Sink { root, name }),
-        ))
+        ));
+        view.inherit_live(self);
+        view
     }
 
     /// Adds work units of the analysis `name` to the meter. The meter has no budget and no
@@ -284,6 +314,31 @@ pub fn guard<T>(f: impl FnOnce() -> Result<T, Diagnostic>) -> Result<T, Diagnost
 mod tests {
     use super::*;
     use sc_api::diag::Diagnostic;
+
+    #[test]
+    fn a_child_and_a_meter_view_take_the_live_handle_of_the_job() {
+        let job = Job::default();
+        let child = job.child(None);
+        assert!(!job.live().is_active());
+        let live = Live::for_step(1, "s".into(), "c", &["p"], &[], &[]);
+        job.set_live(&live);
+        assert!(job.live().is_active());
+        assert!(!child.live().is_active(), "made before the handle was set");
+        assert!(job.child(None).live().is_active());
+        assert!(job.meter("a").live().is_active());
+    }
+
+    #[test]
+    fn a_job_does_not_keep_its_step_open() {
+        let job = Job::default();
+        let live = Live::for_step(1, "s".into(), "c", &["p"], &[], &[]);
+        job.set_live(&live);
+        let clone = job.child(None);
+        drop(live);
+        assert!(!job.live().is_active(), "the step ended");
+        assert!(!clone.live().is_active());
+        assert!(!job.meter("a").live().is_active());
+    }
 
     #[test]
     fn a_child_shares_the_cancellation_of_its_parent() {
