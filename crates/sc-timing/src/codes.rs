@@ -587,9 +587,11 @@ pub const CODES: &[CodeInfo] = &[
         summary: "hierarchy pin of a flattened scope lists a sink that is gone",
         explanation: "A constraint names a pin of a scope that `design.flatten` removed, and \
                       the record of the hierarchy lists the sinks that were behind that pin. \
-                      One of them is no longer in the netlist, or is no longer reached from \
-                      the net of the pin by a chain of buffers and inverters, because a pass \
-                      removed it, merged it or put logic in front of it. The far side of the \
+                      One of them is no longer in the netlist and no sink took its place \
+                      (a removed buffer is replaced by the sinks that moved to the net of its \
+                      input), or is no longer reached from the net of the pin by a chain of \
+                      buffers and inverters, because a pass merged it or put logic in front \
+                      of it. The far side of the \
                       pin is then not known, and the timer does not read it off the net, \
                       which can hold sinks that were never behind the pin. The message names \
                       the pin and the sink. Constrain a pin of a cell inside the scope, or the \

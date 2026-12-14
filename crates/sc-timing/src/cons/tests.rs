@@ -2457,6 +2457,107 @@ fn a_repeater_that_serves_a_sink_of_another_pin_makes_the_pin_stale() {
     }
 }
 
+/// [`two_ports_flat`] with the cell `gb` in front of `gp`: `np` to `gb/A`, `gb/Y` on `w`, which
+/// `gp/A` is on. The record of the flatten lists `gb/A` behind `u_x/p`.
+fn buffered_port_flat() -> Fixture {
+    let mut fx = Fixture::new();
+    let inv = fx.cell("INV");
+    let top = fx.top;
+    fx.edit(|t| {
+        let sub = t.add_module("sub");
+        let m = t.add_net("m", sub).unwrap();
+        let y = t.add_net("y", sub).unwrap();
+        let pin = t.add_port(sub, "in", None, PortDir::Input).unwrap();
+        t.connect_port(pin, Some(m)).unwrap();
+        for name in ["p", "q"] {
+            let port = t.add_port(sub, name, None, PortDir::Output).unwrap();
+            t.connect_port(port, Some(y)).unwrap();
+        }
+        leaf(t, sub, "c", inv, &[("A", m), ("Y", y)]);
+        let nets: Vec<_> = ["a", "np", "nq", "bp", "bq", "w"]
+            .iter()
+            .map(|n| t.add_net(n, top).unwrap())
+            .collect();
+        let (a, np, nq, bp, bq, w) = (nets[0], nets[1], nets[2], nets[3], nets[4], nets[5]);
+        for (name, dir, net) in [
+            ("i", PortDir::Input, a),
+            ("op", PortDir::Output, bp),
+            ("oq", PortDir::Output, bq),
+        ] {
+            let p = t.add_port(top, name, None, dir).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        leaf(t, top, "gb", inv, &[("A", np), ("Y", w)]);
+        leaf(t, top, "gp", inv, &[("A", w), ("Y", bp)]);
+        leaf(t, top, "gq", inv, &[("A", nq), ("Y", bq)]);
+        let ux = t.add_inst("u_x", top, MasterRef::Module(sub)).unwrap();
+        for (port, net) in [("in", a), ("p", np), ("q", nq)] {
+            let pin = t.add_pin(ux, port).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+    });
+    fx.edit(|t| {
+        sc_db::flatten::flatten(t).unwrap();
+    });
+    fx
+}
+
+/// A listed sink that a pass removes (`remove_buffers`: the sinks of the cell move to the net
+/// of its input) is no stale pin: the sinks that took its place are the far side. The pin of
+/// the other port is as before.
+#[test]
+fn a_listed_sink_that_a_removal_takes_out_is_replaced_by_the_sinks_that_took_its_place() {
+    let mut fx = buffered_port_flat();
+    let through = |fx: &Fixture, pin: &str| {
+        let (r, _) = ok(run(
+            fx,
+            &format!("{U}set_false_path -through [get_pins {pin}]\n"),
+        ));
+        r.exceptions[0].through[0].pins.clone()
+    };
+    assert_eq!(through(&fx, "u_x/p"), [vertex(&fx, "gb/A")]);
+    fx.edit(|t| {
+        let d = t.design().clone();
+        let gb = inst_named(&d, "gb");
+        let gp = inst_named(&d, "gp");
+        let np = (0..d.nets.len())
+            .map(sc_core::id::NetId::new)
+            .find(|&n| d.name(*d.nets.name.get(n.raw())) == "np")
+            .unwrap();
+        let a = d
+            .pins_of(gp)
+            .into_iter()
+            .find(|&p| d.name(*d.pins.port.get(p.raw())) == "A")
+            .unwrap();
+        t.connect(a, Some(np)).unwrap();
+        t.delete_inst(gb).unwrap();
+    });
+    assert_eq!(through(&fx, "u_x/p"), [vertex(&fx, "gp/A")]);
+    assert_eq!(through(&fx, "u_x/q"), [vertex(&fx, "gq/A")]);
+}
+
+/// A listed sink that is gone with nothing in its place stays stale: the removal left no
+/// sink on its net that no pin lists.
+#[test]
+fn a_listed_sink_that_is_gone_with_no_sink_in_its_place_is_stale() {
+    let mut fx = buffered_port_flat();
+    fx.edit(|t| {
+        let gb = inst_named(t.design(), "gb");
+        t.delete_inst(gb).unwrap();
+    });
+    let d = err(run(
+        &fx,
+        &format!("{U}set_false_path -through [get_pins u_x/p]\n"),
+    ));
+    let stale = d.iter().find(|d| d.code().as_str() == "TIM0245").unwrap();
+    assert!(
+        stale.message.contains("hierarchy pin `u_x/p` is stale")
+            && stale.message.contains("the sink pin `gb/A` is gone"),
+        "{}",
+        stale.message
+    );
+}
+
 /// A sink that is a pin of a block that stays a module is what is below that pin.
 #[test]
 fn a_sink_that_is_a_pin_of_a_kept_block_reads_the_pins_below_it() {

@@ -76,6 +76,9 @@ pub struct NetlistSource {
     /// The output pins of the boundary buffers with that name, ascending by pin, built on the
     /// first lookup and dropped by every topology edit.
     buffer_outs: OnceLock<Vec<(u32, String)>>,
+    /// The cells that a pass removed, by flat name, built on the first sink that is gone and
+    /// dropped by every topology edit: the row of a removed cell keeps its pins and their nets.
+    removed: OnceLock<std::collections::HashMap<String, u32>>,
     /// The joins across module boundaries, made on the first topology edit that touches them.
     boundary: Option<Boundary>,
 }
@@ -201,6 +204,7 @@ impl NetlistSource {
             hier_adj: OnceLock::new(),
             aliases: OnceLock::new(),
             buffer_outs: OnceLock::new(),
+            removed: OnceLock::new(),
             boundary: None,
         })
     }
@@ -224,6 +228,7 @@ impl NetlistSource {
             hier_adj: OnceLock::new(),
             aliases: OnceLock::new(),
             buffer_outs: OnceLock::new(),
+            removed: OnceLock::new(),
             boundary: None,
         })
     }
@@ -383,6 +388,7 @@ impl NetlistSource {
         self.hier_adj = OnceLock::new();
         self.aliases = OnceLock::new();
         self.buffer_outs = OnceLock::new();
+        self.removed = OnceLock::new();
         // The names that go, read before the rows go.
         let mut gone: Vec<(QueryKind, ObjRef, String)> =
             removed.iter().flat_map(|&i| self.edit_objects(i)).collect();
@@ -1063,6 +1069,15 @@ impl NetlistSource {
         }
     }
 
+    /// The boundary pins of the record by name, built on the first use.
+    fn recorded_rows(&self, rec: &sc_db::HierRecord) -> &BTreeMap<String, Vec<HierRow>> {
+        self.hier_rec.get_or_init(|| {
+            let mut m = BTreeMap::new();
+            self.recorded_pins(rec, &mut m);
+            m
+        })
+    }
+
     /// The pins of module instances by name, built on the first use.
     fn hier_rows(&self) -> &BTreeMap<String, Vec<HierRow>> {
         self.hier.get_or_init(|| {
@@ -1110,6 +1125,7 @@ impl NetlistSource {
         };
         let mut found: Vec<SrcPin> = Vec::new();
         let mut out: Vec<SrcPin> = Vec::new();
+        let mut gone: Vec<(String, Option<i32>)> = Vec::new();
         for s in rec.sinks_of(h.record) {
             let name = rec.str(s.name);
             let Some(cell) = rec.sink_cell(s) else {
@@ -1126,23 +1142,17 @@ impl NetlistSource {
                 continue;
             };
             let text = super::join_pin(&cell, name);
-            let pins = self.literal_names(QueryKind::Pin);
-            let leaf = pins.get(&text).and_then(|v| {
-                v.iter().copied().filter_map(src_pin).find(|p| {
-                    s.bit.is_none() || self.d.pins.bit_of(sc_core::id::PinId::new(p.0)) == s.bit
-                })
-            });
-            if let Some(p) = leaf {
+            if let Some(p) = self.sink_leaf(&text, s.bit) {
                 found.push(p);
                 continue;
             }
             // A pin of a block that stays a module: what is below it.
             let key = s.bit.map_or(text.clone(), |b| format!("{text}[{b}]"));
-            let row = self
-                .hier_rows()
-                .get(&key)
-                .and_then(|v| v.first())
-                .ok_or_else(|| format!("the sink pin `{text}` is gone"))?;
+            let Some(row) = self.hier_rows().get(&key).and_then(|v| v.first()) else {
+                // No pin of the netlist: a pass may have removed the cell.
+                gone.push((text, s.bit));
+                continue;
+            };
             let below = HierPin {
                 name: key,
                 net: row.flat,
@@ -1151,6 +1161,15 @@ impl NetlistSource {
                 dir: row.dir,
             };
             out.extend(self.hier_far(&below)?.pins);
+        }
+        let listed: std::collections::HashSet<u32> = found.iter().map(|p| p.0).collect();
+        if !gone.is_empty() {
+            // All against the sinks the record lists, before any of them is added.
+            let mut took: Vec<SrcPin> = Vec::new();
+            for (text, bit) in &gone {
+                took.extend(self.took_place(text, *bit, h, &listed)?);
+            }
+            found.extend(took);
         }
         let listed: std::collections::HashSet<u32> = found.iter().map(|p| p.0).collect();
         let mut nets: Vec<u32> = Vec::new();
@@ -1172,6 +1191,104 @@ impl NetlistSource {
         nets.sort_unstable();
         nets.dedup();
         Ok(Far { pins: out, nets })
+    }
+
+    /// The pin of the netlist that the listed sink `text` (a cell pin, with its bit) is.
+    fn sink_leaf(&self, text: &str, bit: Option<i32>) -> Option<SrcPin> {
+        self.literal_names(QueryKind::Pin).get(text).and_then(|v| {
+            v.iter()
+                .copied()
+                .filter_map(src_pin)
+                .find(|p| bit.is_none() || self.d.pins.bit_of(sc_core::id::PinId::new(p.0)) == bit)
+        })
+    }
+
+    /// The net of a pin of a cell that a pass removed: the row of a removed cell keeps its pins
+    /// and their nets (`Txn::delete_inst`).
+    fn removed_pin_net(&self, cell: &str, pin: &str, bit: Option<i32>) -> Option<u32> {
+        let removed = self.removed.get_or_init(|| {
+            (0..self.d.insts.len())
+                .filter(|&i| !*self.d.insts.alive.get(i))
+                .map(|i| (self.inst_name(i), i))
+                .collect()
+        });
+        let inst = *removed.get(cell)?;
+        // The pins of the cell, the live and the removed, from the last.
+        let mut p = *self.d.insts.last_pin.get(inst);
+        while p != u32::MAX {
+            if &**self.d.names.get(self.d.pins.port.get(p).raw()) == pin
+                && self.d.pins.bit_of(sc_core::id::PinId::new(p)) == bit
+            {
+                return self.flat_net_of((*self.d.pins.net.get(p))?);
+            }
+            p = *self.d.pins.prev_in_inst.get(p);
+        }
+        None
+    }
+
+    /// The pins that took the place of the listed sink `text`, a pin of a cell that a pass
+    /// removed (`remove_buffers`: the sinks of the cell move to the net of its input): the sinks
+    /// of the net the removed pin was on that nobody lists. A sink that a pin of the record on
+    /// the same net lists does not count, it is behind that pin. Further sinks of the net that
+    /// the record lists in none of its pins are taken as the sinks of the removed cell: the
+    /// record cannot tell them apart.
+    ///
+    /// # Errors
+    /// The reason when the cell is not known as removed, its pin was on no net, or no sink took
+    /// its place.
+    fn took_place(
+        &self,
+        text: &str,
+        bit: Option<i32>,
+        h: &HierPin,
+        listed: &std::collections::HashSet<u32>,
+    ) -> Result<Vec<SrcPin>, String> {
+        let gone = || format!("the sink pin `{text}` is gone");
+        let (cell, pin) = text.rsplit_once('/').ok_or_else(gone)?;
+        let net = self.removed_pin_net(cell, pin, bit).ok_or_else(gone)?;
+        let rec = sc_db::hierarchy::scoped(&self.d).ok_or_else(gone)?;
+        // What the other pins on this net list.
+        let mut others: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        for row in self.recorded_rows(rec).values().flatten() {
+            if row.record == NONE || row.record == h.record || row.flat != h.net {
+                continue;
+            }
+            for s in rec.sinks_of(row.record) {
+                if let Some(c) = rec.sink_cell(s) {
+                    let t = super::join_pin(&c, rec.str(s.name));
+                    others.extend(self.sink_leaf(&t, s.bit).map(|p| p.0));
+                }
+            }
+        }
+        let adj = self.adj();
+        let mut out: Vec<SrcPin> = Vec::new();
+        for &member in self.members_of(net) {
+            for q in adj.pins.row(member as usize) {
+                let q = q.raw();
+                if self.leaf_pin(q).is_some()
+                    && matches!(self.pin_rec(q), Ok(Some(r)) if r.kind != PinKind::CellOut)
+                    && !listed.contains(&q)
+                    && !others.contains(&q)
+                {
+                    out.push(SrcPin(q));
+                }
+            }
+            for &port in adj.ports_of_net.get(&member).into_iter().flatten() {
+                let q = self.flat.pin_base + port;
+                if *self.d.ports.dir.get(port) != PortDir::Input
+                    && !listed.contains(&q)
+                    && !others.contains(&q)
+                {
+                    out.push(SrcPin(q));
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        if out.is_empty() {
+            return Err(gone());
+        }
+        Ok(out)
     }
 
     /// The pin to use for sink `sink` of a pin on flat net `net`: the sink if it is on the net,
@@ -1530,11 +1647,7 @@ impl ObjectIndex for NetlistSource {
         if let Some(rec) = sc_db::hierarchy::scoped(&self.d)
             && sc_core::hier_name::has_sep(pattern.as_str())
         {
-            scan(self.hier_rec.get_or_init(|| {
-                let mut m = BTreeMap::new();
-                self.recorded_pins(rec, &mut m);
-                m
-            }))?;
+            scan(self.recorded_rows(rec))?;
         }
         hits.sort_unstable();
         hits.dedup();
