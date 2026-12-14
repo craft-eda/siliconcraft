@@ -654,9 +654,28 @@ impl Timer {
                 }
             }
         }
-        // The flat nets that stay, numbered again when they moved.
-        if let Some(map) = &edit.map {
+        // The flat nets that stay, numbered again when they moved. The nets that a split added
+        // follow the flat nets, so they move when the count of the flat nets changes.
+        let pads = g.pad_nets.len();
+        let flat_old = old_len - pads;
+        if pads > 0 && (edit.map.is_some() || count != flat_old) {
+            let mut full: Vec<u32> = match &edit.map {
+                Some(m) => m.clone(),
+                None => (0..flat_old)
+                    .map(|i| if i < count { id32(i) } else { NONE })
+                    .collect(),
+            };
+            full.extend((0..pads).map(|j| id32(count + j)));
+            self.renumber_nets(&full, count + pads);
+            let g = &mut self.graph;
+            for (j, e) in g.pad_nets.iter_mut().enumerate() {
+                e.0 = full.get(e.0 as usize).copied().unwrap_or(NONE);
+                e.1 = id32(count + j);
+            }
+        } else if let Some(map) = &edit.map {
             self.renumber_nets(map, count);
+        } else if pads > 0 {
+            // The flat nets keep their numbers: nothing moves.
         } else {
             let g = &mut self.graph;
             g.nets.name_id.resize(count, NONE);
@@ -802,6 +821,18 @@ impl Timer {
         // A dissolved net that a lookup returned, or that is a constant, in the old numbering.
         if self.listed_net(&net_edit.dissolved) {
             return Ok(Patched::Rebuild(Rebuild::Resolution));
+        }
+        // A net with a bidirectional pin has a net of the split that copies its sinks: an edit
+        // of such a net builds again.
+        if !self.graph.pad_nets.is_empty()
+            && net_edit
+                .dissolved
+                .iter()
+                .chain(&nets_old)
+                .chain(&changed_old)
+                .any(|&n| self.graph.split_nets_of(n).next().is_some())
+        {
+            return Ok(Patched::Rebuild(Rebuild::Topology));
         }
         if net_edit.dissolved.iter().chain(&changed_old).any(|&n| {
             self.graph
@@ -969,6 +1000,24 @@ impl Timer {
                     g.vertex_src[v as usize] = SrcPin(id32(i));
                 }
             }
+            // A split pin of a port is split on: its vertices follow the port.
+            if !g.shadows.is_empty() {
+                let shift = |p: SrcPin| {
+                    if p.0 >= old_base {
+                        SrcPin(p.0 - old_base + new_base)
+                    } else {
+                        p
+                    }
+                };
+                for s in &mut g.shadows {
+                    s.real = shift(s.real);
+                    g.vertex_src[s.vertex as usize] = s.real;
+                }
+                for e in &mut g.shadow_pins {
+                    e.0 = shift(SrcPin(e.0)).0;
+                }
+                g.shadow_pins.sort_unstable();
+            }
         }
 
         // The new pins become vertices at the end, at level 0 for now.
@@ -1085,6 +1134,12 @@ impl Timer {
                     continue;
                 };
                 let kind = self.info[v as usize].kind;
+                if !self.graph.shadows.is_empty()
+                    && matches!(kind, PinKind::CellInOut | PinKind::InOutPort)
+                {
+                    // The net is or becomes one of a pad: the split of a fresh build differs.
+                    return Ok(Patched::Rebuild(Rebuild::Topology));
+                }
                 if kind.drives_if_alone() {
                     weak.push(v);
                 } else if kind.drives() {
@@ -1195,6 +1250,12 @@ impl Timer {
                 sort.insert(m);
             }
         }
+        // The nets that a split added have the sinks of the net they split, in the same order.
+        let added: Vec<u32> = sort
+            .iter()
+            .flat_map(|&m| self.graph.split_nets_of(m))
+            .collect();
+        sort.extend(added);
         for m in sort {
             let g = &mut self.graph;
             let old = g.nets.sinks.row(m as usize).to_vec();

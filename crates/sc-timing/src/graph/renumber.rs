@@ -54,7 +54,14 @@ impl Graph {
             .map_or(0, |l| l + 1);
         for l in 0..levels {
             let mut verts = self.level_verts(l);
-            verts.sort_unstable_by_key(|&v| self.vertex_src[v as usize]);
+            // A vertex that stands for a split pin comes after the vertex of the pin, as in
+            // a build (the pins that a split added have the last IDs).
+            verts.sort_unstable_by_key(|&v| {
+                (
+                    self.vertex_src[v as usize],
+                    self.shadows.binary_search_by_key(&v, |s| s.vertex).is_ok(),
+                )
+            });
             let start = u32::try_from(old_of.len()).ok()?;
             level_start.push(start);
             for &v in &verts {
@@ -96,6 +103,14 @@ impl Graph {
         for v in &mut self.src_vertex {
             *v = renamed(&new_of, *v);
         }
+        for s in &mut self.shadows {
+            s.vertex = renamed(&new_of, s.vertex);
+        }
+        self.shadows.sort_unstable_by_key(|s| s.vertex);
+        for e in &mut self.shadow_pins {
+            e.1 = renamed(&new_of, e.1);
+        }
+        self.shadow_pins.sort_unstable();
         self.fanin = self.fanin.permuted(&old_of);
         self.fanout = self.fanout.permuted(&old_of);
         for v in self.arcs.from.iter_mut().chain(self.arcs.to.iter_mut()) {

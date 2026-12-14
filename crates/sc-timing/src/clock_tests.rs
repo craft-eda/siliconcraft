@@ -2160,10 +2160,20 @@ fn pad_db() -> sc_db::Db {
 }
 
 fn pad_timer(db: &sc_db::Db, bidirect_inst_paths: bool, wire: &str) -> Timer {
+    pad_timer_with(db, bidirect_inst_paths, wire, knobs().overflow_rebuild)
+}
+
+fn pad_timer_with(
+    db: &sc_db::Db,
+    bidirect_inst_paths: bool,
+    wire: &str,
+    overflow_rebuild: f64,
+) -> Timer {
     let k = TimingKnobs {
         check_full: true,
         bidirect_inst_paths,
         wire: wire.to_owned(),
+        overflow_rebuild,
         ..knobs()
     };
     let (mut t, _) = Timer::from_db_committed(
@@ -2275,12 +2285,13 @@ fn net_named(db: &sc_db::Db, name: &str) -> sc_core::id::NetId {
         .unwrap()
 }
 
-/// A topology edit of a design with a pad builds the timer again: the patch keeps the tables of
-/// the nets as long as the nets of the source, and the nets that a split added come after them.
-/// The timer equals a fresh one, with the knob on or off.
+/// A reconnect away from the nets of a pad is patched: the nets that a split added follow the
+/// source nets in the numbering of the graph, and the timer equals a fresh one
+/// (`timing.check_full` compares the graphs, `Graph::pad_nets` with them). With
+/// `bidirect_inst_paths` the graph has a loop at the pad, and a topology edit builds again.
 #[test]
-fn a_reconnect_in_a_design_with_a_pad_builds_again_and_equals_a_fresh_timer() {
-    for (knob, rebuilds) in [(false, 1), (true, 1)] {
+fn a_reconnect_in_a_design_with_a_pad_is_patched_and_equals_a_fresh_timer() {
+    for (knob, rebuilds) in [(false, 0), (true, 1)] {
         let mut db = pad_db();
         let mut t = pad_timer(&db, knob, "none");
         // `u_q1/D` moves to the net of `u_q1/Q`.
@@ -2293,4 +2304,109 @@ fn a_reconnect_in_a_design_with_a_pad_builds_again_and_equals_a_fresh_timer() {
         let mut f = pad_timer(&db, knob, "none");
         assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f), "{knob}");
     }
+}
+
+/// An inverter on `net` that drives the new net `out` and takes over the sink `sink`.
+fn insert_inverter(db: &mut sc_db::Db, name: &str, net: &str, sink: (&str, &str), out: &str) {
+    let inv = db
+        .snapshot()
+        .design
+        .libs
+        .clone()
+        .unwrap()
+        .cell("INV")
+        .unwrap();
+    let (sink, n) = (pin_of(db, sink.0, sink.1), net_named(db, net));
+    let top = db.snapshot().design.top.unwrap();
+    let mut x = db.begin();
+    let b = x
+        .add_inst(name, top, sc_db::MasterRef::LibCell(inv))
+        .unwrap();
+    let o = x.add_net(out, top).unwrap();
+    let a = x.add_pin(b, "A").unwrap();
+    x.connect(a, Some(n)).unwrap();
+    let y = x.add_pin(b, "Y").unwrap();
+    x.connect(y, Some(o)).unwrap();
+    x.connect(sink, Some(o)).unwrap();
+    x.place(
+        b,
+        sc_core::geom::Point {
+            x: 55_000,
+            y: 3_000,
+        },
+        sc_core::geom::Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = x.commit("insert");
+}
+
+/// An inverter inserted away from the nets of a pad is patched, a second one too, and the
+/// timer equals a fresh one each time: the new nets come before the nets that the split added
+/// (`Graph::pad_nets`), with and without wires.
+#[test]
+fn an_insertion_away_from_a_pad_is_patched_and_equals_a_fresh_timer() {
+    let knob = false;
+    for wire in ["none", "steiner"] {
+        let mut db = pad_db();
+        let mut t = pad_timer(&db, knob, wire);
+        let before = t.graph().pad_nets.clone();
+        insert_inverter(&mut db, "u_i1", "n_q1", ("u_and", "B"), "n_i1");
+        t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+        assert_eq!(t.incr_stats().rebuilds, 0, "{knob} {wire}");
+        assert_eq!(t.incr_stats().topology, 1, "{knob} {wire}");
+        // One net was added: the nets of the split moved up by one.
+        let up: Vec<(u32, u32)> = before.iter().map(|&(n, a)| (n, a + 1)).collect();
+        assert_eq!(t.graph().pad_nets, up);
+        let mut f = pad_timer(&db, knob, wire);
+        assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f), "{knob} {wire}");
+        // The net of the pad drives two sinks: one of them behind the second inverter.
+        insert_inverter(&mut db, "u_i2", "n_y", ("u_cap", "D"), "n_i2");
+        t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+        assert_eq!(t.incr_stats().rebuilds, 0, "{knob} {wire}");
+        assert_eq!(t.incr_stats().topology, 2, "{knob} {wire}");
+        let mut f = pad_timer(&db, knob, wire);
+        assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f), "{knob} {wire}");
+        // A move after the patches is patched as well.
+        move_inst(&mut db, "u_and", 92_000);
+        t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+        assert_eq!(t.incr_stats().rebuilds, 0, "{knob} {wire}");
+        let mut f = pad_timer(&db, knob, wire);
+        assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f), "{knob} {wire}");
+    }
+}
+
+/// With every new vertex in the overflow lists renumbered at once (`timing.overflow_rebuild` 0), the
+/// split vertices follow the renumbering: the timer equals a fresh one after each patch.
+#[test]
+fn a_renumbering_after_an_insertion_keeps_the_split_vertices() {
+    let mut db = pad_db();
+    let mut t = pad_timer_with(&db, false, "none", 0.0);
+    insert_inverter(&mut db, "u_i1", "n_q1", ("u_and", "B"), "n_i1");
+    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    insert_inverter(&mut db, "u_i2", "n_y", ("u_cap", "D"), "n_i2");
+    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology), (0, 2), "{s:?}");
+    assert!(s.renumbers > 0, "{s:?}");
+    let mut f = pad_timer(&db, false, "none");
+    assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
+    move_inst(&mut db, "u_pad", 184_000);
+    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    let mut f = pad_timer(&db, false, "none");
+    assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
+}
+
+/// An edit on the net of a pad builds the timer again: the net that the split added for the pad
+/// has the sinks of the net. The timer equals a fresh one.
+#[test]
+fn an_insertion_on_the_net_of_a_pad_builds_again_and_equals_a_fresh_timer() {
+    let mut db = pad_db();
+    let mut t = pad_timer(&db, false, "none");
+    // A second reader of the net of the pad: `u_cap/D` reads the port side of it.
+    insert_inverter(&mut db, "u_i1", "n_io", ("u_cap", "D"), "n_i1");
+    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    assert_eq!(t.incr_stats().rebuilds, 1);
+    let mut f = pad_timer(&db, false, "none");
+    assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
 }

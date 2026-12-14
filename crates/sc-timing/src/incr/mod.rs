@@ -1625,14 +1625,10 @@ impl Timer {
 
     /// The reason to build again for an edit of a graph that split pins of pads, or `None` when
     /// the patch keeps it. A move is patched: it marks the vertices and the nets that the split
-    /// added for the pins and the nets it marks. A topology edit builds again, and so does a
-    /// change of the cell of a pad: the patch of a topology edit keeps the tables of the nets
-    /// (the loads, the drivers, the wire models) as long as the nets of the source, and the nets
-    /// that a split added come after them.
+    /// added for the pins and the nets it marks. A topology edit is patched as well (it builds
+    /// again when it touches a net that has a bidirectional pin, see `apply_topology`), and a
+    /// change of the cell of a pad builds again: its arcs into the driver side change with it.
     fn pad_edit(&self, snap: &Snapshot, local: &Local) -> Option<Rebuild> {
-        if local.topo.is_some() {
-            return Some(Rebuild::Topology);
-        }
         // A pad whose cell changes: its arcs into the driver side change with it.
         let pad_pin = |v: u32| {
             self.graph
