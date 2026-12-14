@@ -174,7 +174,9 @@ pin_method = "nearest"
 # the corpus flow on sky130, 2026-12). The two at the right top lower SRAM corner (3432.52,
 # 3620.32) are 60 um deep and 120 um long. Detailed route violations, same flow and build: 40 by
 # 80 at every corner 22 violations and 16 open nets before the router fixes of pin metal and
-# block access; 60 by 120 at that corner 8, and with the block access fix 7 and 0 open nets.
+# block access; 60 by 120 at that corner 8, and with the block access fix 7 and 0 open nets. The two
+# upper data SRAMs keep their top edge (4449.92 um) below the core met5 VPWR strap (4451.84 to
+# 4453.44 um), so nets over them can via down; with that, 1 violation and 0 open nets.
 [[variant.floorplan.blockage]]
 rect_um = [1041.02, 2258.4, 1161.02, 2298.4]
 [[variant.floorplan.blockage]]
@@ -188,9 +190,9 @@ rect_um = [3372.52, 3620.32, 3552.52, 3680.32]
 [[variant.floorplan.blockage]]
 rect_um = [3372.52, 3500.32, 3432.52, 3620.32]
 [[variant.floorplan.blockage]]
-rect_um = [3392.52, 3754.4, 3512.52, 3794.4]
+rect_um = [3392.52, 3748.96, 3512.52, 3788.96]
 [[variant.floorplan.blockage]]
-rect_um = [3392.52, 3794.4, 3432.52, 3874.4]
+rect_um = [3392.52, 3788.96, 3432.52, 3868.96]
 
 # Step knobs of the global placements, the values of the hand layout run, on top of the knobs of
 # the harness (its other knobs for these steps are the same as that run's): a target density of
