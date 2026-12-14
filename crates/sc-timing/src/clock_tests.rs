@@ -2096,6 +2096,18 @@ fn a_through_inout_hierarchy_pin_covers_the_path_into_the_port_of_a_split_pad() 
 }
 
 fn pad_db() -> sc_db::Db {
+    pad_db_with(&[], "n_io")
+}
+
+/// The design of `pad_db` with more ports and the pad on the net `pad_net`.
+fn pad_db_with(extra: &[(&str, PortDir, &str)], pad_net: &str) -> sc_db::Db {
+    let mut ports = vec![
+        ("clk", PortDir::Input, "n_clk"),
+        ("d", PortDir::Input, "n_d"),
+        ("io", PortDir::Inout, "n_io"),
+        ("out", PortDir::Output, "n_o"),
+    ];
+    ports.extend_from_slice(extra);
     let mut db = crate::timer::tests::design_db(
         &[
             (
@@ -2111,7 +2123,7 @@ fn pad_db() -> sc_db::Db {
             (
                 "u_pad",
                 "BIO",
-                &[("A", "n_a"), ("IO", "n_io"), ("Y", "n_y")],
+                &[("A", "n_a"), ("IO", pad_net), ("Y", "n_y")],
             ),
             (
                 "u_cap",
@@ -2119,16 +2131,11 @@ fn pad_db() -> sc_db::Db {
                 &[("CK", "n_clk"), ("D", "n_y"), ("Q", "n_o")],
             ),
         ],
-        &[
-            ("clk", PortDir::Input, "n_clk"),
-            ("d", PortDir::Input, "n_d"),
-            ("io", PortDir::Inout, "n_io"),
-            ("out", PortDir::Output, "n_o"),
-        ],
+        &ports,
     );
     let mut cons = db.begin();
     // The ports at the left edge, for Steiner wires.
-    for k in 0..4_i32 {
+    for k in 0..i32::try_from(ports.len()).unwrap() {
         let pin = cons
             .add_io_pin(sc_core::id::PortId::new(k.unsigned_abs()))
             .unwrap();
@@ -2408,5 +2415,93 @@ fn an_insertion_on_the_net_of_a_pad_builds_again_and_equals_a_fresh_timer() {
     t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
     assert_eq!(t.incr_stats().rebuilds, 1);
     let mut f = pad_timer(&db, false, "none");
+    assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
+}
+
+/// The vertices of a graph in the order of a pass, each as its source pin, whether it stands for
+/// a split pin, and its level; and the sinks of every net the same way.
+fn graph_order(g: &crate::graph::Graph) -> (Vec<(u32, u32, bool)>, Vec<Vec<(u32, u32, bool)>>) {
+    let name = |v: u32| (g.vlevel[v as usize], g.vertex_src[v as usize].0, g.is_shadow(v));
+    let verts = g.canonical().into_iter().map(name).collect();
+    let sinks = (0..g.nets.driver.len())
+        .map(|n| g.nets.sinks.row(n).iter().map(|&v| name(v)).collect())
+        .collect();
+    (verts, sinks)
+}
+
+/// A load of the net of a pad that shares a level with the end of the port, with a pin number
+/// above the port: the vertices and the sinks of the nets are in the order of a fresh build
+/// after a patch and after a renumbering, and the timer has no `TIM0603`.
+#[test]
+fn a_load_beside_the_end_of_a_port_has_the_order_of_a_fresh_build() {
+    for overflow in [knobs().overflow_rebuild, 0.0] {
+        let mut db = pad_db_with(&[("io2", PortDir::Output, "n_io")], "n_io");
+        let mut t = pad_timer_with(&db, false, "none", overflow);
+        let f = pad_timer_with(&db, false, "none", overflow);
+        assert_eq!(graph_order(t.graph()), graph_order(f.graph()));
+        insert_inverter(&mut db, "u_i1", "n_q1", ("u_and", "B"), "n_i1");
+        insert_inverter(&mut db, "u_i2", "n_y", ("u_cap", "D"), "n_i2");
+        t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+        let s = t.incr_stats();
+        assert_eq!(s.rebuilds, 0, "{s:?}");
+        let f = pad_timer_with(&db, false, "none", overflow);
+        assert_eq!(graph_order(t.graph()), graph_order(f.graph()), "{overflow}");
+        assert_eq!(pad_slacks(&mut t), pad_slacks(&mut { f }), "{overflow}");
+        // The vertex of the end of the port follows the port, before the load of the port.
+        let g = t.graph();
+        let end = g.shadows.iter().find(|s| s.end).unwrap().vertex;
+        let sinks = g.nets.sinks.row(g.pad_nets[0].1 as usize);
+        assert_eq!(sinks.len(), 2, "{sinks:?}");
+        assert_eq!(sinks.first(), Some(&end));
+    }
+}
+
+/// A net that becomes the net of a pad in a graph that split no pin builds the timer again: the
+/// split of a fresh build has the pin. The timer equals a fresh one.
+#[test]
+fn a_net_that_becomes_the_net_of_a_pad_builds_again_with_no_split_before() {
+    let mut db = pad_db_with(&[], "n_open");
+    // `u_cap/D` reads the net of the pin, so that the net stays when the pin leaves it.
+    let (b, n_open) = (pin_of(&db, "u_cap", "D"), net_named(&db, "n_open"));
+    // No loop through the pad before it is split: `u_and/A` reads another net.
+    let (a, n_d) = (pin_of(&db, "u_and", "A"), net_named(&db, "n_d"));
+    let mut x = db.begin();
+    x.connect(b, Some(n_open)).unwrap();
+    x.connect(a, Some(n_d)).unwrap();
+    let _ = x.commit("read");
+    let mut t = pad_timer(&db, false, "none");
+    assert!(t.graph().shadows.is_empty());
+    let (io, n_io) = (pin_of(&db, "u_pad", "IO"), net_named(&db, "n_io"));
+    let mut x = db.begin();
+    x.connect(io, Some(n_io)).unwrap();
+    let _ = x.commit("reconnect");
+    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    assert_eq!(t.incr_stats().rebuilds, 1);
+    assert!(!t.graph().shadows.is_empty());
+    let mut f = pad_timer(&db, false, "none");
+    assert_eq!(graph_order(t.graph()), graph_order(f.graph()));
+    assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
+}
+
+/// The patch of an insertion is undone with the edit: the timer is the one of the design before
+/// it, and a second insertion is patched again.
+#[test]
+fn an_insertion_with_a_pad_is_undone_and_patched_again() {
+    let mut db = pad_db();
+    let mut t = pad_timer(&db, false, "none");
+    let before = graph_order(t.graph()).1.len();
+    insert_inverter(&mut db, "u_i1", "n_q1", ("u_and", "B"), "n_i1");
+    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    assert_eq!(graph_order(t.graph()).1.len(), before + 1);
+    db.undo().unwrap();
+    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    let mut f = pad_timer(&db, false, "none");
+    assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
+    assert_eq!(t.graph().pad_nets, f.graph().pad_nets);
+    assert_eq!(graph_order(t.graph()).1, graph_order(f.graph()).1);
+    insert_inverter(&mut db, "u_i2", "n_y", ("u_cap", "D"), "n_i2");
+    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    let mut f = pad_timer(&db, false, "none");
+    assert_eq!(graph_order(t.graph()), graph_order(f.graph()));
     assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
 }

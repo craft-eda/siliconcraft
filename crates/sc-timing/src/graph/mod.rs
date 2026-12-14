@@ -110,6 +110,33 @@ impl<T: Copy> Rows<T> {
         Rows::new(base)
     }
 
+    /// Moves the rows from `from` on to start at `to`: the rows in between are empty, or dropped
+    /// when `to` is lower. The work is the rows that move (and their items), not the table.
+    pub fn shift_tail(&mut self, from: usize, to: usize) {
+        if self.base.rows() > from {
+            let o = &mut self.base.offsets;
+            if to >= from {
+                let at = o[from];
+                o.splice(from..from, std::iter::repeat_n(at, to - from));
+            } else {
+                let (lo, hi) = (o[to], o[from]);
+                self.base.items.drain(lo as usize..hi as usize);
+                o.drain(to..from);
+                for x in &mut o[to..] {
+                    *x -= hi - lo;
+                }
+            }
+        }
+        if self.over.len() > from {
+            if to >= from {
+                self.over
+                    .splice(from..from, std::iter::repeat_n(NONE, to - from));
+            } else {
+                self.over.drain(to..from);
+            }
+        }
+    }
+
     /// Replaces row `i`.
     pub fn set(&mut self, i: usize, items: Vec<T>) {
         if self.over.len() <= i {
@@ -269,10 +296,21 @@ impl Graph {
     }
 
     /// The order of vertices that does not depend on the layout: the level, then the source
-    /// pin. In a graph as built it is the vertex order.
+    /// pin, then the role: the vertex of a pin before the vertices that stand for the pin it
+    /// splits (see `bidir`). In a graph as built it is the vertex order.
     #[must_use]
-    pub fn key(&self, v: u32) -> (u32, SrcPin) {
-        (self.vlevel[v as usize], self.vertex_src[v as usize])
+    pub fn key(&self, v: u32) -> (u32, SrcPin, bool) {
+        (
+            self.vlevel[v as usize],
+            self.vertex_src[v as usize],
+            self.is_shadow(v),
+        )
+    }
+
+    /// Whether vertex `v` stands for a pin that the graph split, not for the pin itself.
+    #[must_use]
+    pub fn is_shadow(&self, v: u32) -> bool {
+        !self.shadows.is_empty() && self.shadows.binary_search_by_key(&v, |s| s.vertex).is_ok()
     }
 
     /// The vertices of level `level` in the order a pass runs them: those of its range in
@@ -298,7 +336,7 @@ impl Graph {
         for l in 0..self.levels() {
             let mut verts = self.level_verts(l);
             if self.edited {
-                verts.sort_unstable_by_key(|&v| self.vertex_src[v as usize]);
+                verts.sort_unstable_by_key(|&v| self.key(v));
             }
             out.extend(verts);
         }

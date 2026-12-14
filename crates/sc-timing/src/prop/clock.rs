@@ -870,7 +870,7 @@ pub fn pre_pass(
         counted_by_data: BTreeMap::new(),
     };
     // The vertices of the pass by generation, level and source pin.
-    let mut work: Vec<(u32, (u32, crate::source::SrcPin), u32)> = clk
+    let mut work: Vec<(u32, (u32, crate::source::SrcPin, bool), u32)> = clk
         .reach
         .iter()
         .chain(&clk.starts)
@@ -886,7 +886,7 @@ pub fn pre_pass(
     let last_gen = gens.iter().copied().max().unwrap_or(0);
     let mut at = 0;
     while at < work.len() {
-        let (generation, (level, _), _) = work[at];
+        let (generation, (level, _, _), _) = work[at];
         let end = at + work[at..].partition_point(|w| w.0 == generation && w.1.0 == level);
         while seeded < generation {
             seeded += 1;

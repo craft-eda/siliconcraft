@@ -54,14 +54,7 @@ impl Graph {
             .map_or(0, |l| l + 1);
         for l in 0..levels {
             let mut verts = self.level_verts(l);
-            // A vertex that stands for a split pin comes after the vertex of the pin, as in
-            // a build (the pins that a split added have the last IDs).
-            verts.sort_unstable_by_key(|&v| {
-                (
-                    self.vertex_src[v as usize],
-                    self.shadows.binary_search_by_key(&v, |s| s.vertex).is_ok(),
-                )
-            });
+            verts.sort_unstable_by_key(|&v| self.key(v));
             let start = u32::try_from(old_of.len()).ok()?;
             level_start.push(start);
             for &v in &verts {

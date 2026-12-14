@@ -472,6 +472,19 @@ impl Graph {
         let loops = !broken.is_empty();
         diags.extend(broken);
         let mut order: Vec<u32> = map_range(n, |p| u32::try_from(p).unwrap_or(NONE));
+        if !shadows.is_empty() {
+            // Within a level a vertex that stands for a split pin follows the vertex of the
+            // pin: the order of `Graph::key` (the pin that is split, then its role). The pins
+            // that a split added have the last positions, in the order of `shadows`.
+            let base = n - shadows.len();
+            let rank = |p: u32| -> u64 {
+                match (p as usize).checked_sub(base).and_then(|k| shadows.get(k)) {
+                    Some(s) => 2 * u64::from(pos_of[s.real.0 as usize]) + 1,
+                    None => 2 * u64::from(p),
+                }
+            };
+            sort_by_key(&mut order, |&p| rank(p));
+        }
         checkpoint(Some(job), "graph.order.before")?;
         // The sort is stable and `order` starts in source order, so ties keep the source order.
         sort_by_key(&mut order, |&p| level[p as usize]);

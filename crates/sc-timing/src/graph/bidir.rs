@@ -54,24 +54,30 @@ pub struct ShadowVertex {
     pub end: bool,
 }
 
+/// Whether pin `k` of library cell `cell` is driven by a cell arc: the cell drives a
+/// bidirectional pin that way.
+pub(crate) fn lib_pin_driven(lib: &PackedLib, cell: usize, k: u16) -> bool {
+    lib.cells.get(cell).is_some_and(|cell| {
+        cell.arcs.clone().any(|a| {
+            let arc = &lib.arcs[a as usize];
+            arc.to_pin == k
+                && matches!(
+                    arc.kind,
+                    LibArcKind::Combinational
+                        | LibArcKind::ThreeStateEnable
+                        | LibArcKind::ThreeStateDisable
+                )
+        })
+    })
+}
+
 /// Whether a bidirectional cell pin is driven by a cell arc.
 fn driven(input: &GraphInput, lib: &PackedLib, rec: &SrcPinRec) -> bool {
     let (Some(c), Some(k)) = (rec.cell, rec.lib_pin) else {
         return false;
     };
     match &input.cells[c as usize].model {
-        CellModel::Lib(id) => lib.cells.get(id.raw() as usize).is_some_and(|cell| {
-            cell.arcs.clone().any(|a| {
-                let arc = &lib.arcs[a as usize];
-                arc.to_pin == k
-                    && matches!(
-                        arc.kind,
-                        LibArcKind::Combinational
-                            | LibArcKind::ThreeStateEnable
-                            | LibArcKind::ThreeStateDisable
-                    )
-            })
-        }),
+        CellModel::Lib(id) => lib_pin_driven(lib, id.raw() as usize, k),
         CellModel::Arcs(list) => list.iter().any(|&(_, to, _)| to == k),
     }
 }

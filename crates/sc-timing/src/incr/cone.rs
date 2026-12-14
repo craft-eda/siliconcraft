@@ -182,7 +182,7 @@ pub(crate) struct ConeCheck {
 }
 
 /// An entry of the frontier: the key of the vertex, the vertex and whether it computes in full.
-type FrontierEntry = ((u32, SrcPin), u32, bool);
+type FrontierEntry = ((u32, SrcPin, bool), u32, bool);
 
 /// The buffers of the walk of a cone, kept by the timer between evaluations: cleared, never
 /// freed, so a trial allocates for what it holds beyond the largest cone so far. The peak is
@@ -812,7 +812,7 @@ impl Timer {
         // Where the buffer input sits among the sinks in front of it: the order of the graph
         // that has the buffer, by level and then source pin. Its pin row is the next one, so it
         // follows every cell pin and precedes the ports.
-        let buf_key = (g.vlevel[driver as usize] + 1, SrcPin(nl.pin_base()));
+        let buf_key = (g.vlevel[driver as usize] + 1, SrcPin(nl.pin_base()), false);
         let buf_ix = retained.partition_point(|&v| g.key(v) < buf_key);
         // The load of the net in front of the buffer and of the net behind it.
         let front_load = sinks_load(
@@ -962,7 +962,7 @@ impl Timer {
         let mut held = false;
         #[cfg(test)]
         let mut levels = 0_usize;
-        while let Some(&Reverse(((level, _), _, _))) = sc.frontier.peek() {
+        while let Some(&Reverse(((level, _, _), _, _))) = sc.frontier.peek() {
             #[cfg(test)]
             {
                 assert!(

@@ -447,6 +447,30 @@ struct Dissolved {
 }
 
 impl Timer {
+    /// Whether vertex `v` is a bidirectional cell pin that a cell arc drives, a pin that
+    /// `bidir::expand` splits on a net that has a driver.
+    fn pad_pin(&self, v: u32) -> bool {
+        let i = &self.info[v as usize];
+        i.kind == PinKind::CellInOut
+            && i.cell.is_some_and(|id| {
+                crate::graph::bidir::lib_pin_driven(
+                    &self.sv[self.cur].lib,
+                    id.raw() as usize,
+                    i.pin,
+                )
+            })
+    }
+}
+
+/// The entries of `v` from `from` on start at `to`, and those between are `fill` (or dropped
+/// when `to` is lower).
+fn move_tail<T: Clone>(v: &mut Vec<T>, from: usize, to: usize, fill: T) {
+    let tail = v.split_off(from.min(v.len()));
+    v.resize(to, fill);
+    v.extend(tail);
+}
+
+impl Timer {
     /// Gives the nets of the graph and every table indexed by flat net the numbering `map`
     /// (the new index of each old flat net, `NONE` for a dissolved one) of `count` flat nets.
     /// A dissolved net leaves an empty slot. One pass over the nets, their sinks, the arcs, the
@@ -543,6 +567,100 @@ impl Timer {
         }
         self.qlog.renumber_nets(map);
         self.stats.nets_renumbered += map.len() as u64;
+    }
+
+    /// Moves the nets that a split added, which follow the flat nets, from `flat_old` to `count`
+    /// when the flat nets keep their numbers and their count changes. The work is the nets of
+    /// the split, their sinks and the arcs out of their drivers, not the design: every table
+    /// indexed by net moves its tail, and the entries that name one of those nets (the arcs, the
+    /// drivers, the fallbacks of the vertices of the net) are found through the net.
+    fn shift_pad_nets(&mut self, edit: &NetEdit, flat_old: usize, count: usize) {
+        let pads = self.graph.pad_nets.len();
+        let (lo, hi) = (flat_old, flat_old + pads);
+        let sh = |x: u32| {
+            if (lo..hi).contains(&(x as usize)) {
+                id32(x as usize - lo + count)
+            } else {
+                x
+            }
+        };
+        // The fallbacks of the dissolved nets go, in the numbering before the move.
+        if let Some(w) = &mut self.wire
+            && !edit.dissolved.is_empty()
+        {
+            w.fallbacks
+                .retain(|f| edit.dissolved.binary_search(&f.0).is_err());
+        }
+        if count != flat_old {
+            // What names the nets of the split, found through them: a vertex has the arcs and
+            // fallbacks of its own net (the sinks of a net and its driver).
+            let g = &self.graph;
+            let mut verts: BTreeSet<u32> = BTreeSet::new();
+            let mut arcs: Vec<ArcId> = Vec::new();
+            let mut drivers: Vec<u32> = Vec::new();
+            for j in lo..hi {
+                let d = g.nets.driver[j];
+                if d != NONE {
+                    drivers.push(d);
+                    verts.insert(d);
+                    arcs.extend(g.fanout.row(d as usize).iter().copied().filter(|a| {
+                        g.arcs.kind[a.0 as usize] == ArcKind::Net(NetIdx(id32(j)))
+                    }));
+                }
+                verts.extend(g.nets.sinks.row(j).iter().copied());
+            }
+            for a in arcs {
+                if let ArcKind::Net(NetIdx(i)) = self.graph.arcs.kind[a.0 as usize] {
+                    self.graph.arcs.kind[a.0 as usize] = ArcKind::Net(NetIdx(sh(i)));
+                }
+            }
+            for d in drivers {
+                if self.drives[d as usize] != NONE {
+                    self.drives[d as usize] = sh(self.drives[d as usize]);
+                }
+            }
+            for st in &mut self.sv {
+                for v in &verts {
+                    for list in st
+                        .v_fallbacks
+                        .get_mut(v)
+                        .into_iter()
+                        .chain(st.ct.found.get_mut(v).map(|f| &mut f.fallbacks))
+                        .chain(st.ct.counted_by_data.get_mut(v).map(|f| &mut f.fallbacks))
+                    {
+                        for x in list {
+                            x.1 = sh(x.1);
+                        }
+                    }
+                }
+            }
+            let g = &mut self.graph;
+            move_tail(&mut g.nets.name_id, lo, count, NONE);
+            move_tail(&mut g.nets.driver, lo, count, NONE);
+            move_tail(&mut g.nets.tie, lo, count, false);
+            move_tail(&mut g.nets.val, lo, count, false);
+            g.nets.sinks.shift_tail(lo, count);
+            for st in &mut self.sv {
+                move_tail(&mut st.loads, lo, count, NetLoad::default());
+            }
+            if self.buffered.is_some() {
+                self.bufnets.shift_tail(lo, count);
+            }
+            if let Some(w) = &mut self.wire {
+                move_tail(&mut w.nets, lo, count, None);
+                let at = w.fallbacks.partition_point(|f| (f.0 as usize) < lo);
+                let mut tail = w.fallbacks.split_off(at);
+                w.fallbacks.truncate(w.fallbacks.partition_point(|f| (f.0 as usize) < count));
+                for f in &mut tail {
+                    f.0 = sh(f.0);
+                }
+                w.fallbacks.extend(tail);
+            }
+            for (j, e) in self.graph.pad_nets.iter_mut().enumerate() {
+                e.1 = id32(count + j);
+            }
+            self.stats.nets_renumbered += pads as u64;
+        }
     }
 
     /// Moves the nets of the graph and every table indexed by flat net to the numbering of
@@ -658,7 +776,7 @@ impl Timer {
         // follow the flat nets, so they move when the count of the flat nets changes.
         let pads = g.pad_nets.len();
         let flat_old = old_len - pads;
-        if pads > 0 && (edit.map.is_some() || count != flat_old) {
+        if pads > 0 && edit.map.is_some() {
             let mut full: Vec<u32> = match &edit.map {
                 Some(m) => m.clone(),
                 None => (0..flat_old)
@@ -675,7 +793,8 @@ impl Timer {
         } else if let Some(map) = &edit.map {
             self.renumber_nets(map, count);
         } else if pads > 0 {
-            // The flat nets keep their numbers: nothing moves.
+            // The flat nets keep their numbers: only the nets of the split move.
+            self.shift_pad_nets(edit, flat_old, count);
         } else {
             let g = &mut self.graph;
             g.nets.name_id.resize(count, NONE);
@@ -1134,12 +1253,6 @@ impl Timer {
                     continue;
                 };
                 let kind = self.info[v as usize].kind;
-                if !self.graph.shadows.is_empty()
-                    && matches!(kind, PinKind::CellInOut | PinKind::InOutPort)
-                {
-                    // The net is or becomes one of a pad: the split of a fresh build differs.
-                    return Ok(Patched::Rebuild(Rebuild::Topology));
-                }
                 if kind.drives_if_alone() {
                     weak.push(v);
                 } else if kind.drives() {
@@ -1165,6 +1278,18 @@ impl Timer {
             }
             np.sinks.extend(weak);
             np.sinks.sort_by_key(|&v| g.vertex_src[v as usize]);
+            // The net is or becomes one of a pad (`bidir::expand`): a port or a driver on it
+            // and a bidirectional cell pin that a cell arc drives. The graph may have split no
+            // pin so far, and the split of a fresh build differs.
+            if !self.knobs.bidirect_inst_paths
+                && np.driver.is_some_and(|d| {
+                    let k = self.info[d as usize].kind;
+                    k == PinKind::InOutPort || k.drives()
+                })
+                && np.sinks.iter().any(|&s| self.pad_pin(s))
+            {
+                return Ok(Patched::Rebuild(Rebuild::Topology));
+            }
             np.tie |= np.driver.is_some_and(|d| self.is_tie_output(d));
             if np.tie && !g.nets.tie.get(n as usize).copied().unwrap_or(false) {
                 // A net that becomes constant: a fresh build propagates its value.

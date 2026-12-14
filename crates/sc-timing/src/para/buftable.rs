@@ -386,6 +386,22 @@ impl BufTable {
         self.recount();
     }
 
+    /// The nets from `from` on take the places from `to` on, and the places between have no
+    /// row. A row of a net that is dropped is garbage. The work is the nets that move.
+    pub fn shift_tail(&mut self, from: usize, to: usize) {
+        if self.slot.is_empty() {
+            return;
+        }
+        let tail = self.slot.split_off(from.min(self.slot.len()));
+        for s in self.slot.iter().skip(to) {
+            if *s != NO_ROW {
+                self.garbage += self.rows[*s as usize].span();
+            }
+        }
+        self.slot.resize(to, NO_ROW);
+        self.slot.extend(tail);
+    }
+
     /// The table for `nets` flat nets: new nets have no row, a row of a dropped net is garbage.
     pub fn resize(&mut self, nets: usize) {
         // Off the end only, so a topology edit does no work in the number of nets.
