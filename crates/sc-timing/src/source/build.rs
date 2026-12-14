@@ -10,7 +10,8 @@ use sc_api::diag::{Code, Diagnostic};
 use sc_core::id::{InstId, ModuleId, NetId, PortId};
 use sc_db::accounting::{AccountingError, fresh_hash_map_layout, fresh_vec_layout};
 use sc_db::hier::{
-    HierarchyStorage, PrefixError, join_nets_with_storage, module_prefixes_with_storage,
+    HierarchyStorage, Levels, NetClasses, PrefixError, join_nets_with_storage,
+    module_levels_with_storage,
 };
 use sc_db::{Design, MasterRef, Snapshot};
 use sc_kernel::Job;
@@ -74,7 +75,7 @@ pub struct SourceBuildBounds {
     pub prefix_headers: usize,
     /// Retained prefix text, bounded by module rows times maximum path bytes.
     pub prefix_text: usize,
-    /// Six source-index vector backings.
+    /// Eight source-index vector backings (the modules' levels and the names of the flat nets among them).
     pub indices: usize,
     /// Nested hierarchy adjacency vector headers.
     pub adjacency_headers: usize,
@@ -92,10 +93,10 @@ pub struct SourceBuildBounds {
     pub boundary_map: usize,
     /// Source net-class index scratch backing.
     pub class_index: usize,
+    /// Name keys and names of the joined nets, while the join runs.
+    pub names: usize,
     /// The roots of the join, while the parents are alive.
     pub roots: usize,
-    /// The levels of the modules, made by the walk of the prefixes.
-    pub depth: usize,
     /// First shared-module instance and module text, overlapping final text.
     pub shared_text: usize,
     /// Largest complete diagnostic message, with no owned formatting scratch.
@@ -197,6 +198,8 @@ impl<'a> SourceBuildPlan<'a> {
             counts.instances,
             counts.nets,
             counts.nets,
+            counts.nets,
+            counts.modules,
             counts.ports,
             counts.ports,
         ]
@@ -210,10 +213,13 @@ impl<'a> SourceBuildPlan<'a> {
         let parents = fresh_vec_layout::<u32>(counts.nets)?.size();
         let boundary_map = fresh_hash_map_layout::<(ModuleId, u32, i32), u32>(counts.ports)?.size();
         let class_index = parents;
+        // The keys and the names of the nets of the join, while the join runs.
+        let names = add(
+            fresh_vec_layout::<u64>(counts.nets)?.size(),
+            fresh_vec_layout::<u32>(counts.nets)?.size(),
+        )?;
         // The roots of the join, made while the parents are alive.
         let roots = parents;
-        // The level of each module, which the walk makes and the caller drops.
-        let depth = fresh_vec_layout::<u32>(counts.modules)?.size();
         let shared_text = add(path, module_name)?;
         let error_text = add(shared_message_len("", "", u32::MAX)?, shared_text)?
             .max(formatted_len(format_args!(
@@ -239,8 +245,8 @@ impl<'a> SourceBuildPlan<'a> {
             parents,
             boundary_map,
             class_index,
+            names,
             roots,
-            depth,
             shared_text,
             error_text,
         ]
@@ -261,8 +267,8 @@ impl<'a> SourceBuildPlan<'a> {
                 parents,
                 boundary_map,
                 class_index,
+                names,
                 roots,
-                depth,
                 shared_text,
                 error_text,
                 peak,
@@ -427,6 +433,11 @@ pub(super) struct FlatNetlist {
     pub cell_inst: Vec<u32>,
     pub inst_cell: Vec<u32>,
     pub net_root: Vec<u32>,
+    /// For each flat net, the design net whose name it takes: the net of the shallowest
+    /// module of its class, then the lowest (`sc_db::hier::NetClasses::name_net`).
+    pub net_name: Vec<u32>,
+    /// The level of each module (`sc_db::hier::Levels::depth`).
+    pub depth: Vec<u32>,
     pub flat_net: Vec<u32>,
     pub ports: Vec<u32>,
     pub port_io: Vec<u32>,
@@ -445,32 +456,7 @@ impl FlatNetlist {
         let top = d
             .top
             .ok_or_else(|| allocation.failure(NO_TOP, format_args!("{NO_TOP_TEXT}")))?;
-        let prefix = module_prefixes_with_storage(
-            d,
-            || allocation.checkpoint(job, "source.hierarchy"),
-            allocation,
-        )
-        .map_err(|e| match e {
-            PrefixError::Check(e) => e,
-            PrefixError::Shared(s) => allocation.failure(
-                SHARED_MODULE,
-                format_args!(
-                    "{}",
-                    SharedMessage {
-                        inst: &s.inst,
-                        module: &s.module,
-                        count: s.count
-                    }
-                ),
-            ),
-        })?;
-        let classes = join_nets_with_storage(
-            d,
-            &prefix,
-            None,
-            || allocation.checkpoint(job, "source.join"),
-            allocation,
-        )?;
+        let (Levels { prefix, depth }, classes) = Self::hierarchy(d, job, allocation)?;
         let mut inst_cell = allocation.filled(d.insts.len() as usize, NONE, "source.inst_cell")?;
         let mut cell_inst = allocation.vector(d.insts.len() as usize, "source.cell_inst")?;
         for i in 0..d.insts.len() {
@@ -502,6 +488,7 @@ impl FlatNetlist {
             allocation.filled(d.nets.len() as usize, NONE, "source.class_index")?;
         let mut flat_net = allocation.filled(d.nets.len() as usize, NONE, "source.flat_net")?;
         let mut net_root = allocation.vector(d.nets.len() as usize, "source.net_root")?;
+        let mut net_name = allocation.vector(d.nets.len() as usize, "source.net_name")?;
         for n in 0..d.nets.len() {
             allocation.checkpoint(job, "source.net")?;
             if !d.nets.is_alive(NetId::new(n)) || prefix[d.nets.parent.get(n).index()].is_none() {
@@ -517,6 +504,13 @@ impl FlatNetlist {
                     "source.net_root",
                 )?;
                 net_root.push(root);
+                allocation.room(
+                    net_name.len(),
+                    1,
+                    (d.nets.len() as usize).min(net_name.capacity()),
+                    "source.net_name",
+                )?;
+                net_name.push(classes.name_net(n).unwrap_or(root));
             }
             flat_net[n as usize] = class_index[root as usize];
         }
@@ -544,6 +538,8 @@ impl FlatNetlist {
             cell_inst,
             inst_cell,
             net_root,
+            net_name,
+            depth,
             flat_net,
             ports,
             port_io,
@@ -565,35 +561,9 @@ impl FlatNetlist {
         let top = d
             .top
             .ok_or_else(|| allocation.failure(NO_TOP, format_args!("{NO_TOP_TEXT}")))?;
-        let prefix = module_prefixes_with_storage(
-            d,
-            || allocation.checkpoint(job, "source.hierarchy"),
-            allocation,
-        )
-        .map_err(|e| match e {
-            PrefixError::Check(e) => e,
-            PrefixError::Shared(s) => allocation.failure(
-                SHARED_MODULE,
-                format_args!(
-                    "{}",
-                    SharedMessage {
-                        inst: &s.inst,
-                        module: &s.module,
-                        count: s.count
-                    }
-                ),
-            ),
-        })?;
-        // The one join of `sc_db::hier`: parallel, the same classes at any thread count.
-        let roots = join_nets_with_storage(
-            d,
-            &prefix,
-            None,
-            || allocation.checkpoint(job, "source.join"),
-            allocation,
-        )?
-        .into_roots();
+        let (Levels { prefix, depth }, classes) = Self::hierarchy(d, job, allocation)?;
         let nets = d.nets.len() as usize;
+        let roots = &classes;
         allocation.checkpoint(job, "source.instance")?;
         let cell_inst = compact(d.insts.len() as usize, |i| {
             let i = i as u32;
@@ -622,22 +592,27 @@ impl FlatNetlist {
         // outer net of an instance in a module the top does not reach), and it still names the
         // class.
         let first = min_into(nets, NONE, nets, |n| {
-            qualifies(n).then(|| (roots[n], n as u32))
+            qualifies(n).then(|| (roots.find(n as u32), n as u32))
         });
         let firsts = compact(nets, |n| {
-            qualifies(n) && first[roots[n] as usize] == n as u32
+            qualifies(n) && first[roots.find(n as u32) as usize] == n as u32
         });
         let class_index = scatter(nets, NONE, firsts.len(), |k| {
-            Some((roots[firsts[k] as usize], k as u32))
+            Some((roots.find(firsts[k]), k as u32))
         });
         let flat_net = map_range(nets, |n| {
             if qualifies(n) {
-                class_index[roots[n] as usize]
+                class_index[roots.find(n as u32) as usize]
             } else {
                 NONE
             }
         });
-        let net_root = map_range(firsts.len(), |k| roots[firsts[k] as usize]);
+        let net_root = map_range(firsts.len(), |k| roots.find(firsts[k]));
+        let net_name = map_range(firsts.len(), |k| {
+            roots
+                .name_net(firsts[k])
+                .unwrap_or_else(|| roots.find(firsts[k]))
+        });
         allocation.checkpoint(job, "source.port")?;
         let ports = compact(d.ports.len() as usize, |p| {
             let p = p as u32;
@@ -654,11 +629,50 @@ impl FlatNetlist {
             cell_inst,
             inst_cell,
             net_root,
+            net_name,
+            depth,
             flat_net,
             ports,
             port_io,
             pin_base: d.pins.len(),
         })
+    }
+
+    /// The levels of the modules and the nets joined across their borders: the one walk and the
+    /// one join of `sc_db::hier` for both constructors (parallel when the allocation is not
+    /// admitted exactly).
+    fn hierarchy(
+        d: &Design,
+        job: Option<&Job>,
+        allocation: &Allocation,
+    ) -> Result<(Levels, NetClasses), BuildFailure> {
+        let levels = module_levels_with_storage(
+            d,
+            || allocation.checkpoint(job, "source.hierarchy"),
+            allocation,
+        )
+        .map_err(|e| match e {
+            PrefixError::Check(e) => e,
+            PrefixError::Shared(s) => allocation.failure(
+                SHARED_MODULE,
+                format_args!(
+                    "{}",
+                    SharedMessage {
+                        inst: &s.inst,
+                        module: &s.module,
+                        count: s.count
+                    }
+                ),
+            ),
+        })?;
+        let classes = join_nets_with_storage(
+            d,
+            &levels.prefix,
+            Some(&levels.depth),
+            || allocation.checkpoint(job, "source.join"),
+            allocation,
+        )?;
+        Ok((levels, classes))
     }
 
     fn retained_bytes(&self) -> usize {
@@ -673,6 +687,8 @@ impl FlatNetlist {
                 &self.cell_inst,
                 &self.inst_cell,
                 &self.net_root,
+                &self.net_name,
+                &self.depth,
                 &self.flat_net,
                 &self.ports,
                 &self.port_io,
@@ -699,6 +715,8 @@ impl FlatNetlist {
                 (&self.cell_inst, b.counts.instances),
                 (&self.inst_cell, b.counts.instances),
                 (&self.net_root, b.counts.nets),
+                (&self.net_name, b.counts.nets),
+                (&self.depth, b.counts.modules),
                 (&self.flat_net, b.counts.nets),
                 (&self.ports, b.counts.ports),
                 (&self.port_io, b.counts.ports),
@@ -785,8 +803,14 @@ impl Allocation {
             | "hierarchy.child_counts"
             | "hierarchy.stack" => b.counts.modules,
             "hierarchy.children" | "source.cell_inst" | "source.inst_cell" => b.counts.instances,
-            "hierarchy.parents" | "hierarchy.roots" | "source.class_index" | "source.flat_net"
-            | "source.net_root" => b.counts.nets,
+            "hierarchy.parents"
+            | "hierarchy.roots"
+            | "hierarchy.name_keys"
+            | "hierarchy.names"
+            | "source.class_index"
+            | "source.flat_net"
+            | "source.net_root"
+            | "source.net_name" => b.counts.nets,
             "source.ports" | "source.port_io" | "hierarchy.boundary_map" => b.counts.ports,
             "hierarchy.base" | "hierarchy.prefix_text" | "hierarchy.shared_instance" => {
                 b.counts.path

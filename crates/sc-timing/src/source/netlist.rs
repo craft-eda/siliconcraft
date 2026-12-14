@@ -79,6 +79,11 @@ pub struct NetlistSource {
     /// The cells that a pass removed, by flat name, built on the first sink that is gone and
     /// dropped by every topology edit: the row of a removed cell keeps its pins and their nets.
     removed: OnceLock<std::collections::HashMap<String, u32>>,
+    /// The names the record gives the nets of the scopes a flatten joined (`scope/net[bit]`),
+    /// each with the design net of the flat net it is part of, ascending by that net, built on the
+    /// first lookup of a net name. A design net keeps its ID, so a topology edit patches the
+    /// literal names of the classes it changes and leaves these.
+    net_aliases: OnceLock<Vec<(u32, String)>>,
     /// The joins across module boundaries, made on the first topology edit that touches them.
     boundary: Option<Boundary>,
 }
@@ -205,6 +210,7 @@ impl NetlistSource {
             aliases: OnceLock::new(),
             buffer_outs: OnceLock::new(),
             removed: OnceLock::new(),
+            net_aliases: OnceLock::new(),
             boundary: None,
         })
     }
@@ -229,6 +235,7 @@ impl NetlistSource {
             aliases: OnceLock::new(),
             buffer_outs: OnceLock::new(),
             removed: OnceLock::new(),
+            net_aliases: OnceLock::new(),
             boundary: None,
         })
     }
@@ -492,9 +499,12 @@ impl NetlistSource {
                 }
                 dissolved.insert(f);
                 for &m in class {
-                    let name = Names::net(self, m);
-                    edit.names.push(name.clone());
-                    gone.push((QueryKind::Net, ObjRef::Net(f), name));
+                    let names = std::iter::once(Names::net(self, m))
+                        .chain(self.alias_names(m).map(|(_, a)| a.clone()));
+                    for name in names {
+                        edit.names.push(name.clone());
+                        gone.push((QueryKind::Net, ObjRef::Net(f), name));
+                    }
                 }
             }
             edit.dissolved = dissolved.into_iter().collect();
@@ -564,13 +574,44 @@ impl NetlistSource {
                 }
             }
         }
-        for (class, &j) in classes.iter().zip(&idx) {
+        // The names of the flat nets follow their roots: a class takes the net of its shallowest
+        // module, then its lowest net, as `sc_db::hier::NetClasses::name_net` does.
+        let named = classes.iter().map(|class| {
+            class
+                .iter()
+                .copied()
+                .min_by_key(|&m| {
+                    sc_db::join::name_key(self.flat.depth[self.d.nets.parent.get(m).index()], m)
+                })
+                .unwrap_or(class[0])
+        });
+        let named: Vec<u32> = named.collect();
+        let mut net_name = std::mem::take(&mut self.flat.net_name);
+        if let Some(map) = &map {
+            let mut out = vec![NONE; self.flat.net_root.len()];
+            for (i, &n) in net_name.iter().enumerate().take(old_count) {
+                if let Some(&j) = map.get(i).filter(|&&j| j != NONE) {
+                    out[j as usize] = n;
+                }
+            }
+            net_name = out;
+        } else {
+            net_name.resize(self.flat.net_root.len(), NONE);
+        }
+        for (&j, &n) in idx.iter().zip(&named) {
+            net_name[j as usize] = n;
+        }
+        self.flat.net_name = net_name;
+        for ((class, &j), &named) in classes.iter().zip(&idx).zip(&named) {
             for &m in class {
                 self.flat.flat_net[m as usize] = j;
             }
-            edit.created.push((j, class[0]));
-            edit.names
-                .extend(class.iter().map(|&m| Names::net(self, m)));
+            edit.created.push((j, named));
+            for &m in class {
+                edit.names.push(Names::net(self, m));
+                edit.names
+                    .extend(self.alias_names(m).map(|(_, a)| a.clone()));
+            }
         }
         edit.created.sort_unstable();
         let moved_ports = self.flat.pin_base != self.d.pins.len();
@@ -608,15 +649,18 @@ impl NetlistSource {
         let mut come: Vec<(QueryKind, ObjRef, String)> =
             added.iter().flat_map(|&i| self.edit_objects(i)).collect();
         for (class, &j) in classes.iter().zip(&idx) {
-            come.extend(
-                class
-                    .iter()
-                    .map(|&m| (QueryKind::Net, ObjRef::Net(j), Names::net(self, m))),
-            );
+            for &m in class {
+                let found = std::iter::once(Names::net(self, m))
+                    .chain(self.alias_names(m).map(|(_, a)| a.clone()));
+                come.extend(found.map(|name| (QueryKind::Net, ObjRef::Net(j), name)));
+            }
         }
-        if map.is_some() {
-            // Every flat net after the first change has another index.
+        if map.is_some() || !(topo.nets_added.is_empty() && topo.nets_removed.is_empty()) {
+            // Every flat net after the first change has another index, and a new or deleted net
+            // changes which names of the record are free: the names are made again on their
+            // next lookup.
             self.literal[QueryKind::Net as usize] = OnceLock::new();
+            self.net_aliases = OnceLock::new();
         }
         for (kind, o, name) in gone {
             if let Some(names) = self.literal[kind as usize].get_mut()
@@ -699,6 +743,63 @@ impl NetlistSource {
         })
     }
 
+    /// The names the record gives the nets of the scopes a flatten joined, each with the design
+    /// net named by the flat name of its class: a net `n` of scope `u1` is found by `u1/n` after
+    /// the flatten as before it, and a name a design net has already is not listed again.
+    fn net_aliases(&self) -> &[(u32, String)] {
+        self.net_aliases.get_or_init(|| {
+            let Some(rec) = sc_db::hierarchy::scoped(&self.d) else {
+                return Vec::new();
+            };
+            let text = |name: String, bit: Option<i32>| match bit {
+                Some(b) => format!("{name}[{b}]"),
+                None => name,
+            };
+            let rows = rec.nets();
+            let mut pending: Vec<(String, String)> = Vec::new();
+            for (i, h) in rows.iter().enumerate() {
+                let Some(scope) = rec.scopes().get(h.inst as usize) else {
+                    continue;
+                };
+                let own = text(
+                    sc_core::hier_name::object_parts(rec.str(scope.path), rec.str(h.name)).concat(),
+                    h.bit,
+                );
+                let (flat, bit) = rec.flat_key(i);
+                let flat = text(flat, bit);
+                if own != flat {
+                    pending.push((own, flat));
+                }
+            }
+            if pending.is_empty() {
+                return Vec::new();
+            }
+            let mut by_name: std::collections::HashMap<String, u32> =
+                std::collections::HashMap::new();
+            for n in 0..self.d.nets.len() {
+                if self.flat.flat_net[n as usize] != NONE {
+                    by_name.entry(Names::net(self, n)).or_insert(n);
+                }
+            }
+            let mut out: Vec<(u32, String)> = pending
+                .into_iter()
+                .filter(|(own, _)| !by_name.contains_key(own))
+                .filter_map(|(own, flat)| Some((*by_name.get(&flat)?, own)))
+                .collect();
+            out.sort_unstable();
+            out.dedup();
+            out
+        })
+    }
+
+    /// The names of the record that stand for design net `n`, with it.
+    fn alias_names(&self, n: u32) -> impl Iterator<Item = &(u32, String)> {
+        // Never builds the table: a lookup of a net name does, and no name was looked up before.
+        let all = self.net_aliases.get().map_or(&[][..], Vec::as_slice);
+        let lo = all.partition_point(|a| a.0 < n);
+        all[lo..].iter().take_while(move |a| a.0 == n)
+    }
+
     /// The name `scope/port[bit]` of `pin` when it is the output pin of a boundary buffer.
     fn boundary_alias(&self, pin: SrcPin) -> Option<String> {
         if self.aliases().is_empty() {
@@ -752,8 +853,15 @@ impl NetlistSource {
     /// net. (A removed cell keeps its index until its row goes, so cells are not compared.)
     pub(crate) fn numbering_difference(&self, fresh: &NetlistSource) -> Option<String> {
         let (a, b) = (&self.flat, &fresh.flat);
-        if a.net_root != b.net_root {
-            return Some("the roots of the flat nets differ".to_owned());
+        if a.net_root != b.net_root || a.net_name != b.net_name || a.depth != b.depth {
+            let what = if a.net_root != b.net_root {
+                "the roots"
+            } else if a.net_name != b.net_name {
+                "the names"
+            } else {
+                "the levels of the modules"
+            };
+            return Some(format!("{what} of the flat nets differ"));
         }
         if let Some(n) = (0..a.flat_net.len().max(b.flat_net.len())).find(|&n| {
             a.flat_net.get(n).copied().unwrap_or(NONE) != b.flat_net.get(n).copied().unwrap_or(NONE)
@@ -1482,6 +1590,11 @@ impl NetlistSource {
     /// has its own name and the name of the vector.
     fn named_objects(&self, kind: QueryKind) -> Box<dyn Iterator<Item = (String, ObjRef)> + '_> {
         if kind == QueryKind::Net {
+            // A net a flatten joined is also found by the name its scope gave it.
+            let aliases = self.net_aliases().iter().filter_map(|(n, name)| {
+                let f = self.flat.flat_net[*n as usize];
+                (f != NONE).then(|| (name.clone(), ObjRef::Net(f)))
+            });
             return Box::new(
                 (0..self.d.nets.len())
                     .filter(|&n| self.flat.flat_net[n as usize] != NONE)
@@ -1490,7 +1603,8 @@ impl NetlistSource {
                             Names::net(self, n),
                             ObjRef::Net(self.flat.flat_net[n as usize]),
                         )
-                    }),
+                    })
+                    .chain(aliases),
             );
         }
         if kind == QueryKind::Port {
@@ -1717,7 +1831,7 @@ impl ObjectIndex for NetlistSource {
         match obj {
             ObjRef::Port(p) | ObjRef::Pin(p) => self.pin_name(p),
             ObjRef::Cell(c) => self.inst_name(self.flat.cell_inst[c as usize]),
-            ObjRef::Net(n) => Names::net(self, self.flat.net_root[n as usize]),
+            ObjRef::Net(n) => Names::net(self, self.flat.net_name[n as usize]),
         }
     }
 
@@ -1737,10 +1851,14 @@ impl ObjectIndex for NetlistSource {
             ObjRef::Cell(_) => return vec![self.name(obj)],
         };
         let members = self.members_table();
-        members
+        let mut names: Vec<String> = members
             .get(n as usize)
             .map(|v| v.iter().map(|&d| Names::net(self, d)).collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        for &m in members.get(n as usize).into_iter().flatten() {
+            names.extend(self.alias_names(m).map(|(_, a)| a.clone()));
+        }
+        names
     }
 
     fn port_kind(&self, pin: SrcPin) -> Option<PinKind> {

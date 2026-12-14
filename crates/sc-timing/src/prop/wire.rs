@@ -332,7 +332,7 @@ pub fn spec_for(w: &WireIn<'_>, n: u32) -> Option<(NetId, NetSpec)> {
 }
 
 /// The key of net `n` in the estimator: the source key of its name, which for the netlist
-/// source is the root database net of the flat net.
+/// source is the database net that names the flat net (the shallowest of its class).
 #[must_use]
 pub fn key_of(graph: &Graph, n: u32) -> NetId {
     NetId::new(graph.nets.name_id[n as usize])

@@ -365,12 +365,6 @@ impl NetClasses {
         self.joined.root[a as usize]
     }
 
-    /// The class of every net, by net.
-    #[must_use]
-    pub fn into_roots(self) -> Vec<u32> {
-        self.joined.root
-    }
-
     /// The net whose name the joined net takes: of the nets of its class, the one in the
     /// shallowest module, then the lowest net ID, so the name the user wrote at the top wins.
     /// `None` when the classes were made without levels, or no net of the class is in a module

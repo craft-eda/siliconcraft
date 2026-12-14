@@ -307,16 +307,13 @@ fn hierarchical_flag_matches_any_level() {
 #[test]
 fn a_joined_net_is_found_by_any_member_name_and_reported_once() {
     let fx = design();
-    // Nets `a` and `u1/n` are one net, named after the lower ID, `u1/n`.
+    // Nets `a` and `u1/n` are one net, named after the shallowest member, `a`, whichever
+    // member the pattern names.
     for pat in ["u1/n", "a", "-hierarchical n", "{*/n}", "-hierarchical a"] {
         let text = format!("{U}set_load 1 [get_nets {pat}]\n");
         let d = err(run(&fx, &text));
         assert_eq!(codes(&d), [LOAD_NOT_PIN.as_str()], "{pat}");
-        assert!(
-            d[0].message.contains("net `u1/n`"),
-            "{pat}: {}",
-            d[0].message
-        );
+        assert!(d[0].message.contains("net `a`"), "{pat}: {}", d[0].message);
     }
     // All nets of the design once each, whatever the number of members.
     let d = err(run(&fx, &format!("{U}set_load 1 [get_nets *]\n")));
@@ -325,7 +322,7 @@ fn a_joined_net_is_found_by_any_member_name_and_reported_once() {
         .map(|d| d.message.split('`').nth(1).unwrap().to_owned())
         .collect();
     names.sort();
-    assert_eq!(names, ["clkn", "u1/m", "u1/n"]);
+    assert_eq!(names, ["a", "b", "clkn"]);
 }
 
 #[test]
@@ -807,7 +804,7 @@ fn set_load_on_net_is_tim0211() {
     let text = format!("{U}set_load 3 [get_nets u1/m]\n");
     let d = err(run(&fx, &text));
     assert_eq!(codes(&d), [LOAD_NOT_PIN.as_str()]);
-    assert!(d[0].message.contains("net `u1/m`"), "{}", d[0].message);
+    assert!(d[0].message.contains("net `b`"), "{}", d[0].message);
     assert_eq!(span_text(&text, &d[0]), "set_load 3 [get_nets u1/m]");
     // The wire of a port is the wire model's.
     let d = err(run(

@@ -256,7 +256,7 @@ impl<'a> InputBuildPlan<'a> {
             ))?);
         }
         let mut net_name = 0;
-        for &n in &flat.net_root {
+        for &n in &flat.net_name {
             inspect_check(job, "input.plan.net")?;
             net_name = net_name.max(length(format_args!("{}", source.net(n)))?);
         }
@@ -816,7 +816,7 @@ pub(super) fn input_walk(
     let SourceView { d, flat } = source;
     a.check(job, "source.input.nets.before")?;
     let mut nets = a.vector(flat.net_root.len(), "nets")?;
-    for &r in &flat.net_root {
+    for &r in &flat.net_name {
         a.push(
             &mut nets,
             SrcNet {
@@ -1221,7 +1221,7 @@ pub(super) fn parallel_input(
             format_args!(
                 "{}",
                 DriverMessage {
-                    net: source.net(flat.net_root[n]),
+                    net: source.net(flat.net_name[n]),
                     a: source.pin(first),
                     b: source.pin(second),
                     count: u32::try_from(count).unwrap_or(u32::MAX),
@@ -1254,7 +1254,7 @@ pub(super) fn parallel_input(
             .map(|r| r.id)
             .collect();
         SrcNet {
-            name_id: flat.net_root[f],
+            name_id: flat.net_name[f],
             driver,
             sinks,
             constant: constants.get(f).copied().flatten(),

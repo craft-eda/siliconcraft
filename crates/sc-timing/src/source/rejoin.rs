@@ -287,7 +287,7 @@ pub(crate) struct NetEdit {
     pub(crate) map: Option<Vec<u32>>,
     /// The old flat nets whose class changed or went, ascending.
     pub(crate) dissolved: Vec<u32>,
-    /// The new flat nets of the classes found again, ascending, with their root net.
+    /// The new flat nets of the classes found again, ascending, with the net that names each.
     pub(crate) created: Vec<(u32, u32)>,
     /// The names of the design nets of the dissolved and the created flat nets, by which a
     /// lookup of nets finds them.

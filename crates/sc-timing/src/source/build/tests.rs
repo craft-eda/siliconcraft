@@ -1,5 +1,6 @@
 //! Owning tests can inspect prepared arrays without exposing a source API.
 use super::*;
+use sc_db::hier::module_prefixes_with_storage;
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 

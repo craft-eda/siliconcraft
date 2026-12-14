@@ -169,13 +169,27 @@ fn cancellation_stops_before_the_pin_lookup() {
 }
 
 #[test]
-fn hier_nets_join_to_lowest_net_id() {
-    // The nets of `sub` are numbered first, so the joined net is named after `n`, with its path.
+fn a_joined_net_takes_the_name_of_the_shallowest_level_whatever_the_net_numbers() {
+    // The nets of `sub` are numbered first, so the lowest net of the class is `n`, with its
+    // path; the joined net is named `a`, the name the top module gives, and `u1/n` still finds
+    // it.
     let (fx, _) = hierarchy(true);
     let src = NetlistSource::new(&fx.snap()).unwrap();
     let inp = input(&src);
     let (_, nets) = names(&src, &inp);
-    assert_eq!(nets, ["u1/n", "u1/m"]);
+    assert_eq!(nets, ["a", "b"]);
+    assert_eq!(find(&src, QueryKind::Net, "u1/n"), ["a"]);
+    assert_eq!(find(&src, QueryKind::Net, "u1/m"), ["b"]);
+    assert_eq!(find(&src, QueryKind::Net, "a"), ["a"]);
+    let mut budget = u64::MAX;
+    let objs = src
+        .objects()
+        .find(QueryKind::Net, &Pattern::parse("a"), &mut budget)
+        .unwrap();
+    assert_eq!(src.objects().all_names(objs[0]), ["u1/n", "a"]);
+    // The class is still ordered by its lowest net: `n` first.
+    assert_eq!(src.flat.net_root, [0, 1]);
+    assert_eq!(src.flat.net_name, [2, 3]);
     // The pins are the same whichever net names them.
     assert_eq!(inp.nets[0].driver, Some(SrcPin(6)));
     assert_eq!(inp.nets[0].sinks, [SrcPin(0)]);
@@ -708,6 +722,61 @@ fn hierarchical_patterns_find_the_same_cells_before_and_after_flatten() {
         (rec.str(rec.scopes()[scope as usize].path), local),
         ("u1", "g")
     );
+}
+
+/// The estimator key of a net is the net that names it, so the network that `io.read_spef` stores
+/// on a net of the top module (it looks up the nets of the top module only) is the one the timer
+/// reads. On a child-first design the lowest net of the class is in `sub`, where the old key
+/// (the root) pointed and no network is ever stored.
+#[test]
+fn the_estimator_key_of_a_joined_net_is_its_top_net_on_a_child_first_design() {
+    let (fx, _) = hierarchy(true);
+    let src = NetlistSource::new(&fx.snap()).unwrap();
+    let inp = input(&src);
+    let (g, _) = crate::Graph::build(&inp, &packed(), &Job::default(), &src).unwrap();
+    let d = src.design();
+    let named = |name: &str, module: &str| {
+        (0..d.nets.len())
+            .find(|&n| {
+                d.name(*d.nets.name.get(n)) == name
+                    && d.name(*d.modules.name.get(d.nets.parent.get(n).raw())) == module
+            })
+            .unwrap()
+    };
+    let (top_a, sub_n) = (named("a", "top"), named("n", "sub"));
+    let key = crate::prop::wire::key_of(&g, 0);
+    assert_eq!(key.raw(), top_a, "a stored network on the top net is found");
+    assert_eq!(
+        src.flat.net_root[0], sub_n,
+        "the old key was the lowest net"
+    );
+    assert_ne!(key.raw(), src.flat.net_root[0]);
+}
+
+#[test]
+fn a_net_named_by_an_inner_name_is_found_before_and_after_flatten() {
+    // The nets of `sub` are numbered first: before the flatten `u1/n` is a design net of the
+    // class of `a`, after it the record of the hierarchy gives the name.
+    let (mut fx, _) = hierarchy(true);
+    let before = NetlistSource::new(&fx.snap()).unwrap();
+    assert_eq!(find(&before, QueryKind::Net, "u1/n"), ["a"]);
+    assert_eq!(find(&before, QueryKind::Net, "u1/m"), ["b"]);
+    fx.edit(|t| {
+        sc_db::flatten(t).unwrap();
+    });
+    let after = NetlistSource::new(&fx.snap()).unwrap();
+    assert_eq!(find(&after, QueryKind::Net, "a"), ["a"]);
+    assert_eq!(find(&after, QueryKind::Net, "u1/n"), ["a"]);
+    assert_eq!(find(&after, QueryKind::Net, "u1/m"), ["b"]);
+    assert_eq!(find(&after, QueryKind::Net, "u1/?"), ["a", "b"]);
+    let mut budget = u64::MAX;
+    let objs = after
+        .objects()
+        .find(QueryKind::Net, &Pattern::parse("a"), &mut budget)
+        .unwrap();
+    assert_eq!(after.objects().all_names(objs[0]), ["a", "u1/n"]);
+    // A name no scope gave stays unfound.
+    assert_eq!(find(&after, QueryKind::Net, "u1/x"), Vec::<String>::new());
 }
 
 /// A generated design with what the source rules tell apart: a module instance with a joined

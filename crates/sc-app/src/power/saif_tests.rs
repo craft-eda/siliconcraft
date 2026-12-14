@@ -825,7 +825,8 @@ fn two_annotated_nets_of_one_flat_net_with_different_values_are_a_warning() {
         m.starts_with("1 flat nets are joined from annotated nets of different values"),
         "{m}"
     );
-    assert!(m.ends_with("the first: ub/i"), "{m}");
+    // The flat net is named by the net of the shallowest module, `n1` of the top.
+    assert!(m.ends_with("the first: n1"), "{m}");
     // The net with the higher ID gives the value: `n1` of the top is made after `ub/i` of the
     // module below it (children first), so the flat net has the 0.1 of `n1`.
     assert!(higher_id(&ctx, "n1", "ub/i"), "n1 has the higher net ID");

@@ -1,5 +1,5 @@
 //! The parasitics estimator as a store with cursors: the wire model of each net entry, keyed by
-//! the root database net of the flat net, and what changed since a version.
+//! the database net that names the flat net, and what changed since a version.
 //!
 //! The estimator cannot build an entry alone: what a net's model needs is partly timing state
 //! (its pins in the timer's sink order, the sink capacitances, the unit RC class), which the
@@ -164,7 +164,7 @@ pub struct ParaStats {
 /// The parasitics estimator: the wire models of the nets of one design with cursors on the
 /// database and the placement.
 ///
-/// Memory: one 24-byte slot per root net ID (the ID space of the design's nets) and each built
+/// Memory: one 24-byte slot per net ID (the ID space of the design's nets) and each built
 /// model (64 bytes and 16 bytes per sink, shared with the timers that hold it), the fallbacks of
 /// the nets that have one, the log (at most [`DIRTY_LOG_LEN`] marks of 4 bytes) and the scratch
 /// masters of one evaluation.
@@ -185,9 +185,9 @@ pub struct Estimator {
     /// The fingerprint of the buffered-net model and its wire path the entries were decided
     /// with; a new model gives every net a new decision.
     model: Option<(u64, BufWireKind)>,
-    /// By root net ID.
+    /// By the ID of the net that names the flat net.
     entries: Vec<Option<Entry>>,
-    /// The fallbacks of the entries that have any, by root net ID.
+    /// The fallbacks of the entries that have any, by the ID of the net that names the flat net.
     fallbacks: BTreeMap<u32, Vec<Fallback>>,
     /// The scratch masters of an evaluation.
     masters: BTreeMap<InstId, MasterRef>,
@@ -457,7 +457,7 @@ impl Estimator {
         self.stats.rebuilds += 1;
     }
 
-    /// The models of `nets`, in their order: `spec_of` gives the key (the root database net of
+    /// The models of `nets`, in their order: `spec_of` gives the key (the database net that names
     /// the flat net) and the spec of a net, `None` for a net with no wire model. An entry whose
     /// spec and context equal the request is shared; every other one is built, one net per item
     /// of a fallible parallel map, and stored.
