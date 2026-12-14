@@ -128,6 +128,10 @@ fn adopt_report_user_data_and_remove() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = session(&reg, dir.path());
+    ctx.env.knobs.insert(
+        "timing.clocks".to_owned(),
+        sc_api::knob::KnobValue::Str("sdc".to_owned()),
+    );
     let before = sc_db::view::view(&ctx.db.snapshot().design, sc_db::view::ViewOpts::default());
 
     // The report needs a record.
@@ -1029,6 +1033,10 @@ fn ideal_clocks_are_a_note_and_a_reason_not_a_flat_histogram() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = session(&reg, dir.path());
+    ctx.env.knobs.insert(
+        "timing.clocks".to_owned(),
+        sc_api::knob::KnobValue::Str("sdc".to_owned()),
+    );
     run(&reg, "cts.adopt", &mut ctx, json!({})).unwrap();
     let _ = codes(&mut ctx);
     let rep = run(
@@ -1161,6 +1169,10 @@ fn a_scope_without_register_sinks_is_not_called_ideal() {
     assert!(d.iter().all(|(_, _, d)| d.code().as_str() != "CTR0310"));
     // The same clocks ideal: a tree with sinks has the reason, and names the clock.
     let mut ideal = session_with(&reg, dir.path(), &v, &s);
+    ideal.env.knobs.insert(
+        "timing.clocks".to_owned(),
+        sc_api::knob::KnobValue::Str("sdc".to_owned()),
+    );
     run(&reg, "cts.adopt", &mut ideal, json!({})).unwrap();
     let rep = run(
         &reg,
@@ -1180,6 +1192,14 @@ fn ideal_clock_pins_are_a_note_with_their_count() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = session(&reg, dir.path());
+    ctx.env.knobs.insert(
+        "timing.clocks".to_owned(),
+        sc_api::knob::KnobValue::Str("sdc".to_owned()),
+    );
+    ctx.env.knobs.insert(
+        "timing.clocks".to_owned(),
+        sc_api::knob::KnobValue::Str("sdc".to_owned()),
+    );
     run(&reg, "cts.adopt", &mut ctx, json!({})).unwrap();
     let _ = codes(&mut ctx);
     run(
@@ -2283,4 +2303,31 @@ fn an_expand_that_opens_more_than_the_bound_is_refused() {
         "{}",
         err.message
     );
+}
+
+/// An unset `timing.clocks` is `sdc` before a clock tree record exists and `propagated` once it
+/// does; an explicit value wins. `timing.summary` and `cts.report` give the resolved mode.
+#[test]
+fn an_unset_clock_mode_is_propagated_once_the_tree_exists() {
+    use sc_api::knob::KnobValue;
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    let before = run(&reg, "timing.summary", &mut ctx, json!({})).unwrap();
+    assert_eq!(before["clock_mode"], "sdc");
+    run(&reg, "cts.adopt", &mut ctx, json!({})).unwrap();
+    let after = run(&reg, "timing.summary", &mut ctx, json!({})).unwrap();
+    assert_eq!(after["clock_mode"], "propagated");
+    let rep = run(&reg, "cts.report", &mut ctx, json!({})).unwrap();
+    let l = &rep["trees"][0]["latency"][0];
+    assert_eq!(l["propagated"], json!(true));
+    assert!(l["rise"]["max_latency"].as_f64().unwrap() > 0.0);
+    for explicit in ["ideal", "sdc"] {
+        ctx.env.knobs.insert(
+            "timing.clocks".to_owned(),
+            KnobValue::Str(explicit.to_owned()),
+        );
+        let s = run(&reg, "timing.summary", &mut ctx, json!({})).unwrap();
+        assert_eq!(s["clock_mode"], explicit);
+    }
 }

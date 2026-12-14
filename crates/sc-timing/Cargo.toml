@@ -13,6 +13,7 @@ workspace = true
 sc-api = { path = "../sc-api" }
 sc-buffer = { path = "../sc-buffer" }
 sc-core = { path = "../sc-core" }
+sc-ctree = { path = "../sc-ctree" }
 sc-db = { path = "../sc-db" }
 sc-kernel = { path = "../sc-kernel" }
 sc-sdf = { path = "../sc-sdf" }

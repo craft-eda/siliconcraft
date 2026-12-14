@@ -57,10 +57,12 @@ sc_api::knobs! {
         /// and `none` otherwise (resolved where the timer is built, see `wire_for`), `none` has
         /// no wire, `steiner` builds Steiner trees with unit RC and needs a placed design.
         wire: String = "auto", one_of("auto", "none", "steiner"), proposed, experimental, semantic;
-        /// The mode of the clocks: `sdc` takes `set_propagated_clock` of the constraints,
-        /// `propagated` times every clock through its network and `ideal` none. The SDC
-        /// default of a clock is ideal; the knob overrides the constraints.
-        clocks: String = "sdc", one_of("sdc", "propagated", "ideal"), proposed, experimental, semantic;
+        /// The mode of the clocks: `auto` takes `propagated` once the design has a clock tree
+        /// record and `sdc` before it (resolved where the timer is built, see `clocks_for`),
+        /// `sdc` takes `set_propagated_clock` of the constraints, `propagated` times every
+        /// clock through its network and `ideal` none. The SDC default of a clock is ideal; an
+        /// explicit value overrides the constraints.
+        clocks: String = "auto", one_of("auto", "sdc", "propagated", "ideal"), proposed, experimental, semantic;
         /// Whether the asynchronous preset and clear arcs of cells (a reset pin to the output
         /// of a register) are delay arcs of the graph. Off, as in the documented default of
         /// OpenSTA (`sta_preset_clear_arcs_enabled`, default 0): the arcs are left out
@@ -190,6 +192,14 @@ sc_api::knobs! {
 #[must_use]
 pub fn wire_for(placed: bool) -> &'static str {
     if placed { "steiner" } else { "none" }
+}
+
+/// The clock mode `timing.clocks = auto` resolves to: `propagated` when the design has a clock
+/// tree record (its clock network is built, so the clocks have latency), `sdc` otherwise. The
+/// one rule of every timer.
+#[must_use]
+pub fn clocks_for(has_tree: bool) -> &'static str {
+    if has_tree { "propagated" } else { "sdc" }
 }
 
 impl TimingKnobs {

@@ -59,8 +59,8 @@ proc route {} {
 # The timing summary and the power of the design with the clocks through their trees, and its
 # netlist and layout as `out/<name>.v` and `out/<name>.def`.
 proc reports {name} {
-    timing.summary -label timing -knobs {timing.clocks propagated}
-    power.report -label power -knobs {timing.clocks propagated}
+    timing.summary -label timing
+    power.report -label power
     io.write_verilog -hierarchy stored -out out/$name.v -label verilog
     io.write_def -def_version 5.8 -out out/$name.def -label def
 }

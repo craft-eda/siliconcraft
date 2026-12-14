@@ -1235,7 +1235,7 @@ need = "Clock reconvergence handling"
 reference = "OpenSTA"
 status = "in-progress"
 issues = [121, 775, 746]
-note = "`set_propagated_clock` times a clock through its network with latency and slew, and `timing.clock_latency` and `timing.clock_skew` report them; common path pessimism is not removed."
+note = "`set_propagated_clock` times a clock through its network with latency and slew, and `timing.clocks` does the same for every clock (by default once the design has a clock tree record), and `timing.clock_latency` and `timing.clock_skew` report them; common path pessimism is not removed."
 
 [[capability]]
 guide = "preparing/timing-constraints#input-and-output-delays"

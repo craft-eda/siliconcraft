@@ -293,7 +293,11 @@ fn a_knob_of_the_server_reaches_the_timer_and_the_commands() {
 #[test]
 fn an_ignored_knob_fails_the_agreement_with_a_session() {
     let dir = tempfile::tempdir().unwrap();
-    let (reg, mut ctx, server) = ideal(dir.path(), &[], &[("timing.clocks", "propagated")]);
+    let (reg, mut ctx, server) = ideal(
+        dir.path(),
+        &[("timing.clocks", "sdc")],
+        &[("timing.clocks", "propagated")],
+    );
     ready(&server);
     let state = get(&server, &format!("/v1/{}/job/timing/state", server.cid)).1;
     assert_eq!(state["knobs"]["timing.clocks"], "sdc", "{state}");

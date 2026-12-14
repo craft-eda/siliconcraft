@@ -137,7 +137,7 @@ create_clock -name clk -period 10 -waveform {0 5} [get_ports clk]
 
 These SDC lines are not run.
 
-A clock is ideal unless `set_propagated_clock` or the knob `timing.clocks` says otherwise: before clock tree synthesis its latency is 0, or what `set_clock_latency` gives. After clock tree synthesis, time with `timing.clocks propagated`, as `reports` in `steps.tcl` of the kit does, so the clock arrives at each register through its tree.
+A clock is ideal unless `set_propagated_clock` or the knob `timing.clocks` says otherwise: before clock tree synthesis its latency is 0, or what `set_clock_latency` gives. After clock tree synthesis the default `timing.clocks = auto` times the clock through its tree, so it arrives at each register with the delay of the tree.
 
 A clock must be defined before a command that names it, and a second clock on the same source needs `-add`. `set_clock_groups` makes clocks exclusive or asynchronous, so that no path between them is timed. The [constraint resolution](/design/timing/constraint-resolution/#generated-clocks) page explains how the edges of a generated clock are counted.
 </GuideSection>
@@ -153,11 +153,10 @@ Transition at a clock pin and segments for internal pins.
 <GuideSection id="input-and-output-delays" written>
 `set_input_delay` says when an input arrives after the clock edge, `set_output_delay` how long before the next edge an output must be valid. The counter's inputs arrive 2 ns after the edge and its outputs are needed 2 ns before the next one, a fifth of the period each. `-max` and `-min` give separate values for setup and hold, `-clock_fall` refers the delay to the falling edge, and `-add_delay` keeps the delays of other clocks on the same port.
 
-The delay counts from the clock edge plus the clock latency at the ports. Before clock tree synthesis that is the ideal latency of the constraints. After it, the registers see the clock through the tree, while the ports have no tree: run `timing.set_io_latency` with the clocks propagated to give the ports the median latency of the clock at the registers:
+The delay counts from the clock edge plus the clock latency at the ports. Before clock tree synthesis that is the ideal latency of the constraints. After it, the registers see the clock through the tree, while the ports have no tree: run `timing.set_io_latency` after clock tree synthesis to give the ports the median latency of the clock at the registers:
 
 ```tcl write title="out/sdc/io_latency.tcl"
 checkpoint.load out/counter-run/checkpoints/counter.sckpt
-knob set timing.clocks propagated
 timing.set_io_latency
 ```
 

@@ -61,11 +61,10 @@ A model flags trees likely to break a rule.
 ## Tree reports
 
 <GuideSection id="tree-reports" written>
-`cts.report` gives the figures of each tree of the record: its root, its clocks, its levels, the sinks, gates, buffers and inverters, the wire, and for each clock the smallest and largest latency of its sinks. With propagated clocks the latency is measured by the timer; set the knob `timing.clocks` to `propagated` for the report, or use `set_propagated_clock` in the constraints ([Defining clocks](/guide/clock-tree/defining-clocks/#generated-clocks-groups-and-ideal-clocks)):
+`cts.report` gives the figures of each tree of the record: its root, its clocks, its levels, the sinks, gates, buffers and inverters, the wire, and for each clock the smallest and largest latency of its sinks. The default of `timing.clocks` times the clocks through the trees of the record, so the latency is measured by the timer; set the knob to `ideal`, or leave the constraints ideal with `sdc`, to time them without ([Defining clocks](/guide/clock-tree/defining-clocks/#generated-clocks-groups-and-ideal-clocks)):
 
 ```tcl write title="out/cts/report.tcl"
 checkpoint.load out/cts-build/checkpoints/built.sckpt
-knob set timing.clocks propagated
 cts.report
 ```
 
@@ -234,7 +233,7 @@ Two commands of the timer give the same numbers from the constraints and the net
 
 ```tcl write title="out/cts/skew.tcl"
 checkpoint.load out/cts-build/checkpoints/built.sckpt
-timing.clock_skew -knobs {timing.clocks propagated}
+timing.clock_skew
 ```
 
 ```sh run
@@ -291,7 +290,7 @@ The global skew is the largest late latency minus the smallest early latency ove
 
 ```tcl write title="out/cts/latency-pins.tcl"
 checkpoint.load out/cts-build/checkpoints/built.sckpt
-timing.clock_latency -pins {clock_gate_0_reg/CLK} -knobs {timing.clocks propagated}
+timing.clock_latency -pins {clock_gate_0_reg/CLK}
 ```
 
 ```sh run

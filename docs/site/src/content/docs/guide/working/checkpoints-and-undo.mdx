@@ -36,7 +36,7 @@ A checkpoint holds everything the next steps need: the netlist, the placement an
 ```tcl write title="out/flows/resume.tcl"
 checkpoint.load out/counter-run/checkpoints/counter.sckpt
 timing.paths -check setup -count 1 -points false \
-    -knobs {timing.clocks propagated timing.wire steiner}
+    -knobs {timing.wire steiner}
 ```
 
 ```sh run

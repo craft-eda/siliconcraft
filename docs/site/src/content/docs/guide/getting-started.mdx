@@ -100,13 +100,12 @@ The counter is timed with the clock period of its constraints, 10 ns. To read th
 
 ```tcl write title="out/timing.tcl"
 checkpoint.load out/counter/checkpoints/counter.sckpt
-knob set timing.clocks propagated
 timing.report -out_dir out/timing -summary true -paths_txt true -paths_json false \
     -paths 1 -paths_per_endpoint 1 -points true -nets false -cap false -fanout false \
     -digits 1 -endpoint_slacks none -slack_bins {0}
 ```
 
-`knob set timing.clocks propagated` times the clocks through their clock trees. The options of `timing.report` choose the files it writes; its [reference page](/reference/commands/timing-report/) has them all.
+The timer times the clocks through their clock trees when the design has any. The options of `timing.report` choose the files it writes; its [reference page](/reference/commands/timing-report/) has them all.
 
 ```sh run
 siliconcraft run out/timing.tcl --run-dir out/timing-run

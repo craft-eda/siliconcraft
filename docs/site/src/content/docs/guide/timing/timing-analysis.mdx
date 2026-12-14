@@ -393,13 +393,12 @@ Timing across tri-state drivers.
 ## Clocks in the analysis
 
 <GuideSection id="clocks-in-the-analysis" written>
-A clock is ideal until you say otherwise: its latency is 0, or what `set_clock_latency` gives. After clock tree synthesis, time the clock through its tree. Either put `set_propagated_clock [get_clocks clk]` into the constraints, or set `timing.clocks propagated` for the run, which overrides the constraints. `ideal` does the opposite, and the default `sdc` follows the constraints. The `reports` procedure of the kit uses the knob.
+A clock is ideal until you say otherwise: its latency is 0, or what `set_clock_latency` gives. After clock tree synthesis, time the clock through its tree. With no setting, the clock is timed through its tree as soon as the design has a clock tree record (`timing.clocks` is `auto`); before that it follows the constraints, where `set_propagated_clock [get_clocks clk]` makes it propagated. `propagated` and `ideal` set the mode for the run and override the constraints, and `sdc` always follows them. `timing.summary` reports the mode it used as `clock_mode`.
 
 `timing.clock_latency` gives the arrival of the clock at each register pin and `timing.clock_skew` the skew. This script reports the skew of the counter with the clock through its tree:
 
 ```tcl write title="out/flows/skew.tcl"
 checkpoint.load out/counter-run/checkpoints/counter.sckpt
-knob set timing.clocks propagated
 timing.clock_skew
 ```
 
@@ -581,7 +580,6 @@ Limiting the analysis to switching windows.
 
 ```tcl write title="out/flows/report-full.tcl"
 checkpoint.load out/counter-run/checkpoints/counter.sckpt
-knob set timing.clocks propagated
 timing.report -out_dir out/report -summary true -paths_txt true -paths_json false \
     -paths 2 -paths_per_endpoint 1 -points true -digits 1 -fanout false -cap false \
     -nets false -endpoint_slacks setup_hold -slack_bins {0 500 1000 2000 5000 10000}

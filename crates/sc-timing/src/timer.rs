@@ -172,6 +172,8 @@ pub struct Timer {
     pub(crate) knobs: TimingKnobs,
     /// The wire knobs the timer was made with, for a rebuild.
     pub(crate) wire_knobs: WireKnobs,
+    /// The clock mode the timer times with, `timing.clocks` after `auto` is resolved.
+    pub(crate) clock_mode: &'static str,
     /// The buffered-net model the timer was made with, for a rebuild; `None` with the model off.
     pub(crate) buffered: Option<Buffered>,
     /// The drive classes of the library for the model.
@@ -410,6 +412,13 @@ impl Timer {
         crate::knobs::wire_for(self.wire.is_some())
     }
 
+    /// The clock mode the timer times with, `timing.clocks` after `auto` is resolved: `sdc`,
+    /// `propagated` or `ideal`.
+    #[must_use]
+    pub fn clocks_name(&self) -> &'static str {
+        self.clock_mode
+    }
+
     /// A timer for the design of `snap` and its stored constraints.
     ///
     /// # Errors
@@ -631,12 +640,19 @@ impl Timer {
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         let resolved;
-        let knobs = if cfg.knobs.wire == "auto" {
-            let placed = wires.design.is_some_and(|d| all_placed(d, wires.placement));
-            resolved = TimingKnobs {
-                wire: crate::knobs::wire_for(placed).to_owned(),
-                ..cfg.knobs.clone()
-            };
+        let knobs = if cfg.knobs.wire == "auto" || cfg.knobs.clocks == "auto" {
+            let mut k = cfg.knobs.clone();
+            if k.wire == "auto" {
+                let placed = wires.design.is_some_and(|d| all_placed(d, wires.placement));
+                crate::knobs::wire_for(placed).clone_into(&mut k.wire);
+            }
+            if k.clocks == "auto" {
+                let tree = wires
+                    .design
+                    .is_some_and(|d| sc_ctree::ClockTreeRecord::of(d).is_some());
+                crate::knobs::clocks_for(tree).clone_into(&mut k.clocks);
+            }
+            resolved = k;
             &resolved
         } else {
             &cfg.knobs
@@ -1177,6 +1193,11 @@ impl Timer {
             stats: IncrStats::default(),
             knobs: knobs.clone(),
             wire_knobs: wire.clone(),
+            clock_mode: match knobs.clocks.as_str() {
+                "propagated" => "propagated",
+                "ideal" => "ideal",
+                _ => "sdc",
+            },
             buffered: cfg.buffered.clone(),
             classes,
             bufnets,

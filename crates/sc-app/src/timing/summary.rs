@@ -104,6 +104,8 @@ pub struct ScenarioFigures {
 pub struct SummaryOut {
     /// The wire model of the timer: `timing.wire` with `auto` resolved.
     pub wire_model: String,
+    /// The clock mode of the timer: `timing.clocks` with `auto` resolved (`sdc`, `propagated` or `ideal`).
+    pub clock_mode: String,
     /// The corner of the library set the timer was built with.
     pub corner: String,
     /// The endpoints of the design, timed or not.
@@ -240,6 +242,7 @@ pub(crate) fn summarise(
     }
     Ok(SummaryOut {
         wire_model,
+        clock_mode: t.clocks_name().to_owned(),
         corner,
         endpoints: t.endpoints().len() as u64,
         clocks,
