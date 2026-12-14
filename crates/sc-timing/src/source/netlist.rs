@@ -1197,14 +1197,13 @@ impl NetlistSource {
             if n == net {
                 return Some(at);
             }
-            let up = match climb.up.get(&n) {
-                Some(&up) => up,
-                None => {
-                    nets.push(n);
-                    let up = self.repeater_input(n, listed, climb, nets);
-                    climb.up.insert(n, up);
-                    up
-                }
+            let up = if let Some(&up) = climb.up.get(&n) {
+                up
+            } else {
+                nets.push(n);
+                let up = self.repeater_input(n, listed, climb, nets);
+                climb.up.insert(n, up);
+                up
             };
             at = up?;
         }
