@@ -666,7 +666,7 @@ mod tests {
         e.max_cap = 0.0;
         e.rep_max_cap = 0.0;
         let none = run(&e, &t);
-        assert!(!none.reps.is_empty());
+        assert!(none.reps.len() > 1);
         e.rep_max_cap = 100.0;
         let with = run(&e, &t);
         let xs = |w: &Walked| w.reps.iter().map(|r| r.at.x).collect::<Vec<_>>();
