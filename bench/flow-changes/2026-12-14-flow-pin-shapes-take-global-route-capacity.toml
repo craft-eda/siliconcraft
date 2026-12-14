@@ -1,0 +1,4 @@
+subject = "fix(grid): pin shapes of placed instances take tracks like obstructions"
+date = "2026-12-14"
+text = "The capacity of the global route and of the placement routability model counts every pin shape of a placed instance, supply pins included, as a blocker of the tracks it covers. Every design's routability placement, global route and detailed route change."
+stages = ["placement", "cts", "routing"]
