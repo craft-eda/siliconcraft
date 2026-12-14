@@ -483,3 +483,40 @@ fn legalize_moved_neighbour_passes_clamp_self_check() {
     );
     assert_eq!(nb_x1, nb_x4);
 }
+
+/// The repair records what the timer did in each wave: the rows `<label>.repair.timer.*` say how
+/// often it built again, by cause, and how many edits it patched.
+#[test]
+fn the_repair_records_the_work_of_the_timer_per_wave() {
+    let sn = diamond_dag_sn(12);
+    let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let dir = Path::new(&root).join("tests/passes/repair_design");
+    let mut text = NetlistText::read(&sn, "diamond_dag.sn", &dir).unwrap();
+    let mut ctx = opt_ctx(&mut text, false, 0.01);
+    let mut pass = RepairDesign::from_knobs(&ctx.db, &ctx.env.knobs, false).unwrap();
+    sc_synth::with_subject(&mut ctx.db, |s| {
+        run_pass(&mut ctx.env, &mut pass, s, &NoCheck).unwrap();
+    });
+    let (_, metrics) = ctx.env.events.take_sorted();
+    let sum = |name: &str| {
+        let full = format!("repair_design.repair.timer.{name}");
+        let rows: Vec<_> = metrics.iter().filter(|m| m.name == full).collect();
+        assert!(!rows.is_empty(), "no row {full}");
+        assert!(rows.iter().all(|m| m.iter.is_some()), "{full} has no wave");
+        rows.iter().map(|m| m.value).sum::<f64>()
+    };
+    for row in [
+        "rebuilds",
+        "syncs_current",
+        "rebuilds_topology",
+        "rebuilds_constants",
+    ] {
+        let _ = sum(row);
+    }
+    assert!(pass.out.syncs > 1, "the case must edit more than once");
+    assert!(
+        sum("topology_patched") >= 1.0,
+        "the waves patch the timer: {}",
+        sum("topology_patched")
+    );
+}

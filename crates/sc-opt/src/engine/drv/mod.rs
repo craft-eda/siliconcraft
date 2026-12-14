@@ -605,6 +605,7 @@ impl<'a> Drv<'a> {
                 for mut g in groups {
                     self.level(lvl, &mut g, &mut work)?;
                 }
+                self.record_timer();
             }
         }
         self.out.end = self.count()?;
@@ -1109,6 +1110,14 @@ impl<'a> Drv<'a> {
                 o.place(inst, at, sc_core::geom::Orient::N);
             }
         }
+    }
+
+    /// Records the work the timer did in the wave as the metrics `<label>.repair.timer.*` of the
+    /// wave's number: the rebuilds by cause, the syncs that found it current, the patches.
+    fn record_timer(&mut self) {
+        let prefix = format!("{}.repair.timer", self.pass.label);
+        let round = u32::try_from(self.out.levels).unwrap_or(u32::MAX);
+        self.timing.record(self.env, &prefix, round);
     }
 
     /// The notes of the run.
