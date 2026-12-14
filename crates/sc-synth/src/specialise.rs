@@ -63,6 +63,7 @@ use sc_kernel::Job;
 use sc_sat::BatSolver;
 
 use crate::codes::{SYN0120, SYN0121, SYN0122, SYN0123, SYN0124, SYN0125, SYN0126, SYN0127};
+use crate::port_constants::FactFault;
 
 /// Why a node was replaced by a constant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -597,6 +598,8 @@ struct Engine<'a> {
     dirty_out: BTreeSet<BModuleId>,
     /// The modules whose gates with a constant fanin are folded at the start.
     fold_in: Vec<BModuleId>,
+    /// A fault of the rules for the tests; `None` in every flow.
+    fault: Option<FactFault>,
 }
 
 impl<'a> Engine<'a> {
@@ -617,6 +620,7 @@ impl<'a> Engine<'a> {
             dirty_in: BTreeSet::new(),
             dirty_out: BTreeSet::new(),
             fold_in: Vec::new(),
+            fault: None,
         }
     }
 
@@ -761,9 +765,15 @@ impl<'a> Engine<'a> {
         }
         let total = self.users.get(&c).map_or(0, Vec::len);
         let t = self.tally.get(&(c, pin)).copied().unwrap_or_default();
-        let value = if total > 0 && t[0] == total {
+        // The fault takes one instance for all (the conflict of two goes to 0).
+        let need = if self.fault == Some(FactFault::ConstantFromOneInstance) {
+            1
+        } else {
+            total
+        };
+        let value = if total > 0 && t[0] >= need {
             false
-        } else if total > 0 && t[1] == total {
+        } else if total > 0 && t[1] >= need {
             true
         } else {
             return;
@@ -869,7 +879,13 @@ impl<'a> Engine<'a> {
             }
             let mut key = Vec::with_capacity(users.len());
             let mut flip = false;
-            for (n, &(_, i)) in users.iter().enumerate() {
+            // The fault reads the first instance only.
+            let seen = if self.fault == Some(FactFault::EqualityFromOneInstance) {
+                1
+            } else {
+                users.len()
+            };
+            for (n, &(_, i)) in users.iter().enumerate().take(seen) {
                 let Some(&pin) = self.ir.inst_inputs(i).get(k) else {
                     key.clear();
                     break;
@@ -880,7 +896,7 @@ impl<'a> Engine<'a> {
                 }
                 key.push(if flip { r.not() } else { r }.raw());
             }
-            if key.len() == users.len() {
+            if key.len() == seen {
                 groups.entry(key).or_default().push((k, flip));
             }
         }
@@ -1120,9 +1136,35 @@ pub fn propagate_port_constants_keeping(
     fold_in: &[BModuleId],
     pins: &PinKeep,
 ) -> Result<Propagated, Diagnostic> {
+    run_engine(ir, tops, kept, fold_in, pins, None)
+}
+
+/// [`propagate_port_constants_keeping`] with a fault of a rule, for the pass cases.
+///
+/// # Errors
+/// The errors of [`BitIr::replace_uses_many`]; the Bit IR is then as it was.
+pub fn propagate_port_constants_faulty(
+    ir: &mut BitIr,
+    tops: &[BModuleId],
+    kept: &[BModuleId],
+    pins: &PinKeep,
+    fault: Option<FactFault>,
+) -> Result<Propagated, Diagnostic> {
+    run_engine(ir, tops, kept, &[], pins, fault)
+}
+
+fn run_engine(
+    ir: &mut BitIr,
+    tops: &[BModuleId],
+    kept: &[BModuleId],
+    fold_in: &[BModuleId],
+    pins: &PinKeep,
+    fault: Option<FactFault>,
+) -> Result<Propagated, Diagnostic> {
     let (done, pairs) = {
         let mut e = Engine::new(ir, tops, kept, pins);
         e.fold_in = fold_in.to_vec();
+        e.fault = fault;
         e.run();
         e.finish()
     };

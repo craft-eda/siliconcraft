@@ -21,12 +21,15 @@
 //! loop between sibling instances that is no loop of bits has no cycle in this walk. A loop of
 //! bits is a difference of its own.
 //!
-//! Parallel: the matched cut points are cut into units of `UNIT` cut points by name, each unit builds
-//! its own two graphs and compares them, so the answer does not depend on the thread count.
-//! Serial: the list of the occurrences and of the cut points (names and literals, no values),
-//! which is the size of the flat design. Memory: the cut points and occurrences of both sides,
-//! and for each running unit the values of its graphs, `nodes x words x 8` bytes. The check runs
-//! only with `run.self_check`.
+//! Parallel: the occurrences, the tables of the modules and the cut points of each occurrence
+//! are made on all threads (`Side::new`), sorted by name with the stable parallel sort and
+//! joined by name in chunks; the matched cut points are cut into units of `UNIT` cut points,
+//! each unit builds its own two graphs, in batches of at most about `BATCH_NODES` nodes, and
+//! compares them. The answer does not depend on the thread count. Serial: only moving the made
+//! records into their tables and the concatenation of the results of the units. Memory: the cut
+//! points and occurrences of both sides (the size of the flat design, as the check needs the
+//! design), and for each running unit the values of one batch, `nodes x words x 8` bytes. The
+//! check runs only with `run.self_check`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,6 +52,13 @@ const MAX_LISTED: usize = 8;
 
 /// The matched cut points of one parallel unit.
 const UNIT: usize = 256;
+
+/// The nodes (both graphs together) at which a unit simulates what it has and starts new
+/// graphs, see `unit`.
+const BATCH_NODES: usize = 1 << 16;
+
+/// The cut points of the hierarchy that one task of the join by name takes.
+const JOIN_CHUNK: usize = 4096;
 
 /// The scope (a node of the origin tree) that has no parent.
 const NO_PARENT: u32 = u32::MAX;
@@ -123,6 +133,12 @@ fn key_of(pieces: &[&str]) -> u64 {
 
 impl<'a> Side<'a> {
     /// The occurrences below `top`, then the cut points. `Err` names a recursive hierarchy.
+    ///
+    /// Parallel: the occurrences are made level by level (the children of the occurrences of a
+    /// level, with their paths, on all threads; the ids follow the order of the parents and
+    /// instances, so they do not depend on the thread count), the port and scope tables once
+    /// for each module, and the cut points of each occurrence on their own. Serial: moving
+    /// the made occurrences into the table, a few words each, and the ids of the children.
     fn new(ir: &'a BitIr, top: BModuleId) -> Result<Side<'a>, String> {
         let limit = ir.modules().len();
         let mut s = Side {
@@ -137,42 +153,41 @@ impl<'a> Side<'a> {
             ports: BTreeMap::new(),
             items: Vec::new(),
         };
-        let mut depth = vec![0usize];
-        let mut scopes: BTreeMap<u32, Scopes> = BTreeMap::new();
-        let mut o = 0;
-        while o < s.occs.len() {
-            let module = s.occs[o].module;
-            s.ports
-                .entry(module.raw())
-                .or_insert_with(|| ports_of(ir, module));
-            scopes
-                .entry(module.raw())
-                .or_insert_with(|| scopes_of(ir, module));
-            for i in ir.insts_of(module) {
-                if depth[o] >= limit {
-                    return Err(format!(
-                        "the module {} instantiates itself",
-                        ir.module_name(module)
-                    ));
-                }
-                let path = flat(&s.occs[o].path, ir.str(ir.inst_name(i)));
-                let k = u32::try_from(s.occs.len()).unwrap_or(u32::MAX);
-                s.occs[o].kids.push((i.raw(), k));
-                s.occs.push(Occ {
-                    module: ir.inst_callee(i),
-                    path,
-                    parent: u32::try_from(o).unwrap_or(u32::MAX),
-                    inst: i.raw(),
-                    kids: Vec::new(),
-                });
-                depth.push(depth[o] + 1);
+        let mut level: std::ops::Range<usize> = 0..1;
+        let mut depth = 0usize;
+        while !level.is_empty() {
+            let occs = &s.occs;
+            let ids: Vec<usize> = level.clone().collect();
+            let made = sc_kernel::try_map(&ids, |_, &o| Ok(children_of(ir, occs, o, depth, limit)))
+                .map_err(|d| d.message)?;
+            let start = s.occs.len();
+            for (o, kids) in level.clone().zip(made) {
+                let kids = kids?;
+                s.occs[o].kids = kids
+                    .iter()
+                    .enumerate()
+                    .map(|(j, c)| (c.inst, u32::try_from(s.occs.len() + j).unwrap_or(u32::MAX)))
+                    .collect();
+                s.occs.extend(kids);
             }
-            o += 1;
+            level = start..s.occs.len();
+            depth += 1;
         }
-        for o in 0..s.occs.len() {
-            s.items_of(o, &scopes);
+        let mut modules: Vec<BModuleId> = s.occs.iter().map(|o| o.module).collect();
+        modules.sort_unstable();
+        modules.dedup();
+        let tables = sc_kernel::try_map(&modules, |_, &m| Ok((ports_of(ir, m), scopes_of(ir, m))))
+            .map_err(|d| d.message)?;
+        let mut scopes: BTreeMap<u32, Scopes> = BTreeMap::new();
+        for (m, (p, sc)) in modules.iter().zip(tables) {
+            s.ports.insert(m.raw(), p);
+            scopes.insert(m.raw(), sc);
         }
-        s.items.sort_by(|a, b| a.name.cmp(&b.name));
+        let ids: Vec<usize> = (0..s.occs.len()).collect();
+        let per_occ =
+            sc_kernel::try_map(&ids, |_, &o| Ok(s.items_of(o, &scopes))).map_err(|d| d.message)?;
+        s.items = per_occ.into_iter().flatten().collect();
+        sc_kernel::sort_by(&mut s.items, |a, b| a.name.cmp(&b.name));
         Ok(s)
     }
 
@@ -193,7 +208,7 @@ impl<'a> Side<'a> {
         format!("{path}:{module}")
     }
 
-    fn items_of(&mut self, o: usize, scopes: &BTreeMap<u32, Scopes>) {
+    fn items_of(&self, o: usize, scopes: &BTreeMap<u32, Scopes>) -> Vec<Item> {
         let ir = self.ir;
         let (module, path) = (self.occs[o].module, self.occs[o].path.clone());
         let occ = u32::try_from(o).unwrap_or(u32::MAX);
@@ -283,8 +298,37 @@ impl<'a> Side<'a> {
             what,
             optional: false,
         }));
-        self.items.extend(new);
+        new
     }
+}
+
+/// The children of occurrence `o` (instance order), at `depth` levels below the top: an
+/// instance at a depth of `limit` modules means a recursive hierarchy.
+fn children_of(
+    ir: &BitIr,
+    occs: &[Occ],
+    o: usize,
+    depth: usize,
+    limit: usize,
+) -> Result<Vec<Occ>, String> {
+    let module = occs[o].module;
+    let mut out = Vec::new();
+    for i in ir.insts_of(module) {
+        if depth >= limit {
+            return Err(format!(
+                "the module {} instantiates itself",
+                ir.module_name(module)
+            ));
+        }
+        out.push(Occ {
+            module: ir.inst_callee(i),
+            path: flat(&occs[o].path, ir.str(ir.inst_name(i))),
+            parent: u32::try_from(o).unwrap_or(u32::MAX),
+            inst: i.raw(),
+            kids: Vec::new(),
+        });
+    }
+    Ok(out)
 }
 
 fn ports_of(ir: &BitIr, module: BModuleId) -> Ports {
@@ -547,7 +591,69 @@ struct Found {
     tags: Vec<TagRow>,
 }
 
+/// The graphs of a batch of cut points, one for each side, and the values to compare.
+struct Batch<'n, 'a, 'b> {
+    cb: Cone<'a, 'b>,
+    ca: Cone<'a, 'b>,
+    vals: Vec<(&'n str, Edge, Edge)>,
+}
+
+impl<'a, 'b> Batch<'_, 'a, 'b> {
+    fn new(before: &'b Side<'a>, after: &'b Side<'a>) -> Self {
+        Batch {
+            cb: Cone::new(before),
+            ca: Cone::new(after),
+            vals: Vec::new(),
+        }
+    }
+
+    /// The nodes of both graphs so far.
+    fn size(&self) -> usize {
+        self.cb.memo.len() + self.ca.memo.len()
+    }
+}
+
+/// Simulates a batch and compares its values.
+fn flush(batch: Batch<'_, '_, '_>, found: &mut Found, name: &str, seed: u64, words: u32) {
+    let Batch { cb, ca, vals } = batch;
+    if vals.is_empty() {
+        return;
+    }
+    let (sb, sa) = match (simulate(cb, seed, words), simulate(ca, seed, words)) {
+        (Ok(b), Ok(a)) => (b, a),
+        (Err(Fail(m)), _) | (_, Err(Fail(m))) => {
+            found
+                .diffs
+                .push(mismatch(name, "the simulation", m, "-".into()));
+            return;
+        }
+    };
+    for (what, eb, ea) in vals {
+        for w in 0..words as usize {
+            let (x, y) = (sb.word(eb, w), sa.word(ea, w));
+            if x != y {
+                let lane = (x ^ y).trailing_zeros();
+                found.diffs.push(Mismatch {
+                    unit: name.to_owned(),
+                    what: what.to_owned(),
+                    pattern: u32::try_from(w).unwrap_or(0) * 64 + lane,
+                    before: text(x),
+                    after: text(y),
+                });
+                break;
+            }
+        }
+    }
+}
+
 /// One unit: the pairs `(hierarchy item, copy item)` of the same name.
+///
+/// Bound of the work: a node of a cone is built once for each batch (the memo of the cone), and
+/// a batch ends, after the cut point that crossed it, when the two graphs together hold
+/// `BATCH_NODES` nodes; a shared cone is therefore built again at most once for each batch,
+/// the work of a batch is at most `BATCH_NODES` plus the one cone of its last cut point (which
+/// no cut point can avoid), and the memory of a unit is that many nodes times `words x 8`
+/// bytes.
 fn unit(
     before: &Side<'_>,
     after: &Side<'_>,
@@ -558,20 +664,23 @@ fn unit(
     new_from: u32,
 ) -> Found {
     let mut found = Found::default();
-    let (mut cb, mut ca) = (Cone::new(before), Cone::new(after));
-    let mut vals: Vec<(&str, Edge, Edge)> = Vec::new();
+    let mut batch = Batch::new(before, after);
     for &(b, a) in pairs {
         let (ib, ia) = (&before.items[b], &after.items[a]);
         match (&ib.what, &ia.what) {
             (What::Val(o1, l1), What::Val(o2, l2)) => {
-                match (cb.edge(*o1, *l1), ca.edge(*o2, *l2)) {
-                    (Ok(x), Ok(y)) => vals.push((&ib.name, x, y)),
+                match (batch.cb.edge(*o1, *l1), batch.ca.edge(*o2, *l2)) {
+                    (Ok(x), Ok(y)) => batch.vals.push((&ib.name, x, y)),
                     (Err(Fail(m)), _) => {
                         found.diffs.push(mismatch(name, &ib.name, m, "-".into()));
                     }
                     (_, Err(Fail(m))) => {
                         found.diffs.push(mismatch(name, &ib.name, "-".into(), m));
                     }
+                }
+                if batch.size() >= BATCH_NODES {
+                    let full = std::mem::replace(&mut batch, Batch::new(before, after));
+                    flush(full, &mut found, name, seed, words);
                 }
             }
             (What::Props(x), What::Props(y)) => {
@@ -613,34 +722,7 @@ fn unit(
             )),
         }
     }
-    if vals.is_empty() {
-        return found;
-    }
-    let (sb, sa) = match (simulate(cb, seed, words), simulate(ca, seed, words)) {
-        (Ok(b), Ok(a)) => (b, a),
-        (Err(Fail(m)), _) | (_, Err(Fail(m))) => {
-            found
-                .diffs
-                .push(mismatch(name, "the simulation", m, "-".into()));
-            return found;
-        }
-    };
-    for (what, eb, ea) in vals {
-        for w in 0..words as usize {
-            let (x, y) = (sb.word(eb, w), sa.word(ea, w));
-            if x != y {
-                let lane = (x ^ y).trailing_zeros();
-                found.diffs.push(Mismatch {
-                    unit: name.to_owned(),
-                    what: what.to_owned(),
-                    pattern: u32::try_from(w).unwrap_or(0) * 64 + lane,
-                    before: text(x),
-                    after: text(y),
-                });
-                break;
-            }
-        }
-    }
+    flush(batch, &mut found, name, seed, words);
     found
 }
 
@@ -675,44 +757,7 @@ impl Check<BitSubject> for InlineRefinement {
                 return Ok(vec![mismatch(&name, "hierarchy", m, "-".into())]);
             }
         };
-        // The join of the two lists by name.
-        let mut out: Vec<Mismatch> = Vec::new();
-        let mut pairs: Vec<(usize, usize)> = Vec::new();
-        let (mut i, mut j) = (0, 0);
-        while i < sb.items.len() || j < sa.items.len() {
-            let ord = match (sb.items.get(i), sa.items.get(j)) {
-                (Some(b), Some(a)) => b.name.cmp(&a.name),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                _ => std::cmp::Ordering::Greater,
-            };
-            match ord {
-                std::cmp::Ordering::Equal => {
-                    pairs.push((i, j));
-                    i += 1;
-                    j += 1;
-                }
-                std::cmp::Ordering::Less => {
-                    if !sb.items[i].optional {
-                        out.push(mismatch(
-                            &name,
-                            &sb.items[i].name,
-                            "present".into(),
-                            "absent".into(),
-                        ));
-                    }
-                    i += 1;
-                }
-                std::cmp::Ordering::Greater => {
-                    out.push(mismatch(
-                        &name,
-                        &sa.items[j].name,
-                        "absent".into(),
-                        "present".into(),
-                    ));
-                    j += 1;
-                }
-            }
-        }
+        let (pairs, mut out) = join_sides(&name, &sb, &sa)?;
         let words = patterns.div_ceil(64).clamp(1, MAX_WORDS);
         let seed = env.rng(sc_kernel::TaskKey(2)).next_u64();
         let new_from = before.regions.len();
@@ -730,6 +775,93 @@ impl Check<BitSubject> for InlineRefinement {
         out.truncate(MAX_LISTED);
         Ok(out)
     }
+}
+
+/// The pairs of the same name (hierarchy index, copy index) and the cut points that only one
+/// side has.
+type Joined = (Vec<(usize, usize)>, Vec<Mismatch>);
+
+/// The join of the two lists by name, in chunks of the hierarchy list on all threads: a chunk
+/// takes the part of the copy list between the first names of its own and of the next chunk,
+/// so the parts are disjoint and the result is the one of one pass.
+fn join_sides(name: &str, sb: &Side<'_>, sa: &Side<'_>) -> Result<Joined, Diagnostic> {
+    let starts: Vec<usize> = (0..sb.items.len()).step_by(JOIN_CHUNK).collect();
+    let joined = sc_kernel::try_map(&starts, |c, &lo| {
+        let hi = (lo + JOIN_CHUNK).min(sb.items.len());
+        let from = if c == 0 {
+            0
+        } else {
+            sa.items.partition_point(|x| x.name < sb.items[lo].name)
+        };
+        let to = if hi == sb.items.len() {
+            sa.items.len()
+        } else {
+            sa.items.partition_point(|x| x.name < sb.items[hi].name)
+        };
+        Ok(join_names(
+            name,
+            &sb.items[lo..hi],
+            lo,
+            &sa.items[from..to],
+            from,
+        ))
+    })?;
+    let mut out: Vec<Mismatch> = Vec::new();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (p, m) in joined {
+        pairs.extend(p);
+        out.extend(m);
+    }
+    if sb.items.is_empty() {
+        let (p, m) = join_names(name, &[], 0, &sa.items, 0);
+        pairs.extend(p);
+        out.extend(m);
+    }
+    Ok((pairs, out))
+}
+
+/// The merge join by name of a part of the hierarchy list (starting at index `bi` of the
+/// list) and a part of the copy list (starting at `ai`): the pairs, and the cut points that
+/// only one side has.
+fn join_names(name: &str, hier: &[Item], hier_at: usize, copy: &[Item], copy_at: usize) -> Joined {
+    let mut out: Vec<Mismatch> = Vec::new();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let (mut ih, mut ic) = (0, 0);
+    while ih < hier.len() || ic < copy.len() {
+        let ord = match (hier.get(ih), copy.get(ic)) {
+            (Some(x), Some(y)) => x.name.cmp(&y.name),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            _ => std::cmp::Ordering::Greater,
+        };
+        match ord {
+            std::cmp::Ordering::Equal => {
+                pairs.push((hier_at + ih, copy_at + ic));
+                ih += 1;
+                ic += 1;
+            }
+            std::cmp::Ordering::Less => {
+                if !hier[ih].optional {
+                    out.push(mismatch(
+                        name,
+                        &hier[ih].name,
+                        "present".into(),
+                        "absent".into(),
+                    ));
+                }
+                ih += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                out.push(mismatch(
+                    name,
+                    &copy[ic].name,
+                    "absent".into(),
+                    "present".into(),
+                ));
+                ic += 1;
+            }
+        }
+    }
+    (pairs, out)
 }
 
 /// The new tags of the copy: one new tag for each tag of each occurrence, and the other way
@@ -762,4 +894,48 @@ fn tag_rows(name: &str, mut tags: Vec<TagRow>) -> Vec<Mismatch> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_kernel::determinism_check;
+
+    /// A top that instantiates `n` leaves, each with a gate.
+    fn design(n: usize) -> String {
+        let head = "sc.bit 1\nmodule \"leaf\" {\n  %1 = input \"a\" 0\n  %2 = and %1, ~%1\n  output \"y\" 0 %2\n}\nmodule \"top\" {\n  %1 = input \"x\" 0\n";
+        let insts: Vec<String> = (0..n)
+            .map(|i| format!("  %{} = inst \"leaf\" \"u{i}\" (%1)\n", i + 2))
+            .collect();
+        format!("{head}{}  output \"o\" 0 %{}\n}}\n", insts.concat(), n + 1)
+    }
+
+    fn summary(ir: &BitIr, top: BModuleId) -> (Vec<String>, Vec<String>, usize, usize) {
+        let side = Side::new(ir, top).unwrap();
+        let (pairs, diffs) = join_sides("top", &side, &side).unwrap();
+        (
+            side.occs.iter().map(|o| o.path.clone()).collect(),
+            side.items.iter().map(|i| i.name.clone()).collect(),
+            pairs.len(),
+            diffs.len(),
+        )
+    }
+
+    #[test]
+    fn the_sides_and_their_join_are_the_same_at_any_thread_count() {
+        let n = 3 * JOIN_CHUNK;
+        let mut db = sc_db::Db::new();
+        let mut txn = db.begin();
+        let ir = sc_bit::text::parse(&design(n), "t", &mut txn).unwrap();
+        let top = ir
+            .modules()
+            .into_iter()
+            .find(|m| ir.module_name(*m) == "top")
+            .unwrap();
+        let (occs, items, pairs, diffs) = determinism_check(|| summary(&ir, top));
+        assert_eq!(occs.len(), n + 1);
+        assert!(items.len() > 2 * JOIN_CHUNK, "{}", items.len());
+        assert!(items.windows(2).all(|w| w[0] < w[1]), "sorted and unique");
+        assert_eq!((pairs, diffs), (items.len(), 0));
+    }
 }

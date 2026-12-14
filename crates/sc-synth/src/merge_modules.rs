@@ -33,17 +33,20 @@ pub enum MergeFault {
     /// Every module of one class merges, equal or not (needs the feature `testing`; without it
     /// the fault does nothing).
     UnequalMerged,
+    /// The gate threshold is not applied: a module with few gates merges too.
+    GateThresholdIgnored,
 }
 
 impl MergeFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [MergeFault; 1] = [MergeFault::UnequalMerged];
+    pub const ALL: [MergeFault; 2] = [MergeFault::UnequalMerged, MergeFault::GateThresholdIgnored];
 
     /// The name of the fault, as a `MUTATE:` line writes it after `merge_modules.`.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             MergeFault::UnequalMerged => "unequal_merged",
+            MergeFault::GateThresholdIgnored => "gate_threshold_ignored",
         }
     }
 
@@ -118,7 +121,12 @@ impl Pass<BitSubject> for MergeModules<'_> {
         env.job.check()?;
         let _merge = env.live.phase("merge");
         let roots = roots_of(&subject.ir, &subject.tops);
-        let class = merge_classes(&subject.ir, self.design, &roots, self.min_gates);
+        let gate = if self.fault == Some(MergeFault::GateThresholdIgnored) {
+            0
+        } else {
+            self.min_gates
+        };
+        let class = merge_classes(&subject.ir, self.design, &roots, gate);
         let names: BTreeMap<BModuleId, String> = subject
             .ir
             .modules()

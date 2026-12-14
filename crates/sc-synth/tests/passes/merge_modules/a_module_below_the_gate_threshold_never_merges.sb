@@ -1,4 +1,5 @@
 # RUN: bit(merge_modules{min_gates=5})
+# MUTATE: merge_modules.gate_threshold_ignored
 sc.bit 1
 module "m1" {
   %1 = input "a" 0

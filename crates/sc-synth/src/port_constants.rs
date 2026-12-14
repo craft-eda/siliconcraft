@@ -17,24 +17,36 @@ use sc_pass::{Check, CheckKind, IrKind, Mismatch, OutputBy, Pass, PassMeta};
 use sc_sat::{Budget, SatKnobs};
 
 use crate::dce::BitSubject;
-use crate::specialise::{PinKeep, Propagated, check_propagation, propagate_port_constants_keeping};
+use crate::specialise::{PinKeep, Propagated, check_propagation, propagate_port_constants_faulty};
 
 /// A test-only fault of the propagation, by rule (a `MUTATE:` line of a pass case).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FactFault {
     /// A kept port bit takes the facts of the ports like any other bit.
     KeptBitTakesFact,
+    /// The constant rule takes an input bit as constant when one instance ties it, not every
+    /// instance.
+    ConstantFromOneInstance,
+    /// The equality rule takes two input bits as one signal when the first instance connects
+    /// them alike, not every instance.
+    EqualityFromOneInstance,
 }
 
 impl FactFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [FactFault; 1] = [FactFault::KeptBitTakesFact];
+    pub const ALL: [FactFault; 3] = [
+        FactFault::KeptBitTakesFact,
+        FactFault::ConstantFromOneInstance,
+        FactFault::EqualityFromOneInstance,
+    ];
 
     /// The name of the fault, as a `MUTATE:` line writes it after `port_constants.`.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             FactFault::KeptBitTakesFact => "kept_bit_takes_fact",
+            FactFault::ConstantFromOneInstance => "constant_from_one_instance",
+            FactFault::EqualityFromOneInstance => "equality_from_one_instance",
         }
     }
 
@@ -95,16 +107,20 @@ impl Pass<BitSubject> for PortConstants {
         } else {
             &self.keep
         };
-        let tied = propagate_port_constants_keeping(
+        let tied = propagate_port_constants_faulty(
             &mut subject.ir,
             &subject.tops,
             &subject.kept,
-            &[],
             keep,
+            self.fault,
         )
         .map_err(|d| fail_in(env, vec![d], "propagating the constants"))?;
-        tied.verify_premises(&subject.ir, &subject.tops, &subject.kept)
-            .map_err(|d| fail_in(env, vec![d], "checking the constant propagation"))?;
+        // The facts are read again from the result: a self-check of the pass (no result rests
+        // on it; the proofs that decide are the ones of `synth.check`), so it follows the knob.
+        if crate::knobs::self_check_on(&env.knobs)? {
+            tied.verify_premises(&subject.ir, &subject.tops, &subject.kept)
+                .map_err(|d| fail_in(env, vec![d], "checking the constant propagation"))?;
+        }
         for (name, v) in [
             ("constant_inputs", tied.ports()),
             ("constant_outputs", tied.outputs()),
