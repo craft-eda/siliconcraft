@@ -358,8 +358,7 @@ fn interior_hierarchy_parent_and_late_source_cancellation_keep_exact_diagnostics
     use crate::build::tests::{stopped, trace, visits};
     for (stage, at) in [
         ("source.hierarchy", 17),
-        ("source.join", 20),
-        ("source.parent", 2),
+        ("source.join", 9),
         ("source.io", 2),
     ] {
         let (mut fx, _) = super::super::netlist_tests::hierarchy(false);

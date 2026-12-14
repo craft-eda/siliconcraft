@@ -526,7 +526,7 @@ impl PlaceModel {
                 ),
             )
         })?;
-        let mut classes = join_nets(d, &prefix);
+        let classes = join_nets(d, &prefix);
 
         // Regions with members.
         let mut region: Option<(String, String, u32)> = None;

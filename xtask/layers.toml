@@ -305,6 +305,7 @@ build-allow = []
   "hashbrown",
   "libm",
   "postcard",
+  "rayon",
   "schemars",
   "serde",
   "serde_json",

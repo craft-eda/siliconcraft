@@ -56,6 +56,7 @@ use crate::hier_walk::{self, Edge, Graph, Leaf, Sink};
 use crate::hierarchy::{
     HBus, HNet, HPin, HPort, HSink, HierRecord, NONE, NewScope, TreeBuilder, blocks,
 };
+use crate::join::Classes;
 use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir};
 use crate::txn::Txn;
 use crate::uniquify::Index;
@@ -298,24 +299,6 @@ struct Scope {
     /// Row of the parent in the recorded tree, and the local name of the instance there.
     rec_parent: u32,
     rec_name: String,
-}
-
-struct Uf(Vec<u32>);
-
-impl Uf {
-    fn find(&mut self, mut a: u32) -> u32 {
-        while self.0[a as usize] != a {
-            let up = self.0[a as usize];
-            self.0[a as usize] = self.0[up as usize];
-            a = self.0[a as usize];
-        }
-        a
-    }
-
-    fn join(&mut self, a: u32, b: u32) {
-        let (a, b) = (self.find(a), self.find(b));
-        self.0[a.max(b) as usize] = a.min(b);
-    }
 }
 
 fn code_of(dir: PortDir) -> u8 {
@@ -603,15 +586,16 @@ pub fn flatten_with(
     let total = next_base;
     let emit_from = usize::from(reflat);
     let emit_base = scopes.get(emit_from).map_or(0, |s| s.net_base);
+    // The scope that holds net `g` of the numbering of all scopes.
+    let scope_of = |g: u32| scopes.partition_point(|sc| sc.net_base <= g) - 1;
     let g_name = |g: u32| {
-        let s = scopes.partition_point(|sc| sc.net_base <= g) - 1;
-        let sc = &scopes[s];
+        let sc = &scopes[scope_of(g)];
         let n = ix.nets[&sc.module][(g - sc.net_base) as usize];
         sc.path.object(d.name(*d.nets.name.get(n.raw())))
     };
 
     // Net classes.
-    let mut uf = Uf((0..total).collect());
+    let classes = Classes::unbounded(total as usize);
     let mut port_maps: HashMap<ModuleId, PortMap> = HashMap::new();
     let mut edges: Vec<Edge> = Vec::new();
     let no_ports: Vec<PortId> = Vec::new();
@@ -645,7 +629,7 @@ pub fn flatten_with(
                     p.net_base + net_pos[outer.index()],
                     c.net_base + net_pos[inner as usize],
                 );
-                uf.join(outer, inner);
+                classes.union(outer, inner);
                 edges.push(Edge {
                     outer,
                     inner,
@@ -657,13 +641,16 @@ pub fn flatten_with(
             }
         }
     }
-    // The representative of each class and its constant.
-    let mut best = vec![NONE; total as usize];
-    let mut best_scope = vec![NONE; total as usize];
+    // The class of each net and the net that names it: the shallowest scope, then the lowest net
+    // (`join`, the one rule of every reader of a joined hierarchy).
+    let depth_of = |g: u32| Some(scopes[scope_of(g)].depth);
+    let joined = classes.finish_unbounded(Some(&depth_of));
+    let name_of = joined.name;
+    let roots = joined.root;
+    // The constant of each class.
     let mut class_const: Vec<Option<bool>> = vec![None; total as usize];
     let mut const_first = vec![NONE; total as usize];
-    for (s, sc) in scopes.iter().enumerate() {
-        let s = idx(s);
+    for sc in &scopes {
         for (k, &n) in ix
             .nets
             .get(&sc.module)
@@ -672,11 +659,7 @@ pub fn flatten_with(
             .enumerate()
         {
             let g = sc.net_base + idx(k);
-            let root = uf.find(g) as usize;
-            if best[root] == NONE || sc.depth < scopes[best_scope[root] as usize].depth {
-                best[root] = g;
-                best_scope[root] = s;
-            }
+            let root = roots[g as usize] as usize;
             if let Some(v) = d.nets.constant_of(n) {
                 match class_const[root] {
                     None => {
@@ -746,7 +729,7 @@ pub fn flatten_with(
     let mut const_roots: Vec<(u32, bool)> = Vec::new();
     for sc in &scopes {
         for k in 0..ix.nets.get(&sc.module).map_or(0, Vec::len) {
-            let root = uf.find(sc.net_base + idx(k));
+            let root = roots[(sc.net_base + idx(k)) as usize];
             if std::mem::replace(&mut planned[root as usize], true) {
                 continue;
             }
@@ -754,10 +737,11 @@ pub fn flatten_with(
                 const_roots.push((root, v));
                 continue;
             }
-            let g0 = best[root as usize];
-            let sc0 = &scopes[best_scope[root as usize] as usize];
+            let g0 = name_of[root as usize];
+            let best_scope = scope_of(g0);
+            let sc0 = &scopes[best_scope];
             let n0 = ix.nets[&sc0.module][(g0 - sc0.net_base) as usize];
-            if best_scope[root as usize] == 0 {
+            if best_scope == 0 {
                 flat_of[root as usize] = Some(n0);
                 continue;
             }
@@ -793,7 +777,7 @@ pub fn flatten_with(
                     )));
                 }
             }
-            new_nets.push((root, best_scope[root as usize], n0));
+            new_nets.push((root, idx(best_scope), n0));
         }
     }
     let mut cell_plan: Vec<(usize, InstId)> = Vec::new();
@@ -943,7 +927,7 @@ pub fn flatten_with(
             let target = if d.dp_regions.record(r).is_some() {
                 let mut to: HashMap<NetId, NetId> = HashMap::new();
                 for n in d.dp_regions.ports(r).iter().filter_map(|p| p.1) {
-                    let root = uf.find(sc.net_base + net_pos[n.index()]);
+                    let root = roots[(sc.net_base + net_pos[n.index()]) as usize];
                     if let Some(f) = flat_of[root as usize] {
                         to.insert(n, f);
                     }
@@ -970,7 +954,7 @@ pub fn flatten_with(
                 d.pins.bit_of(pin),
             )?;
             if let Some(n) = *d.pins.net.get(pin.raw()) {
-                let root = uf.find(sc.net_base + net_pos[n.index()]);
+                let root = roots[(sc.net_base + net_pos[n.index()]) as usize];
                 txn.connect(np, Some(flat_of[root as usize].ok_or_else(unresolved)?))?;
             }
         }
@@ -993,7 +977,7 @@ pub fn flatten_with(
         }
         for pin in d.pins_of(i) {
             if let Some(n) = *d.pins.net.get(pin.raw()) {
-                let root = uf.find(net_pos[n.index()]);
+                let root = roots[net_pos[n.index()] as usize];
                 let to = flat_of[root as usize].ok_or_else(unresolved)?;
                 if to != n {
                     txn.connect(pin, Some(to))?;
@@ -1003,7 +987,7 @@ pub fn flatten_with(
     }
     for &p in ix.ports.get(&top).unwrap_or(&no_ports) {
         if let Some(n) = d.ports.net_of(p) {
-            let root = uf.find(net_pos[n.index()]);
+            let root = roots[net_pos[n.index()] as usize];
             let to = flat_of[root as usize].ok_or_else(unresolved)?;
             if to != n {
                 txn.connect_port(p, Some(to))?;
@@ -1011,7 +995,7 @@ pub fn flatten_with(
         }
     }
     for &n in top_nets {
-        let root = uf.find(net_pos[n.index()]);
+        let root = roots[net_pos[n.index()] as usize];
         if flat_of[root as usize] != Some(n) {
             out.merged
                 .push(d.name(*d.nets.name.get(n.raw())).to_owned());
@@ -1178,10 +1162,10 @@ pub fn flatten_with(
             .iter()
             .enumerate()
         {
-            let root = uf.find(sc.net_base + idx(k));
+            let root = roots[(sc.net_base + idx(k)) as usize];
             let rep_g = match class_const[root as usize] {
                 Some(_) => const_first[root as usize],
-                None => best[root as usize],
+                None => name_of[root as usize],
             };
             let (rep, ext) = if rep_g >= emit_base {
                 (row_of(rep_g), None)

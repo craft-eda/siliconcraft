@@ -556,7 +556,7 @@ fn hier_netlist(m: usize, w: usize) -> String {
     v
 }
 
-/// The serial module-boundary join (`sc_db::hier::join_nets`, one `find` for each net of the
+/// The module-boundary join (`sc_db::hier::join_nets`, parallel, one class lookup for each net of the
 /// design) of a hierarchical design, and the whole match of a one-entry file on it:
 /// `SC_POWER_HIER` modules (2000 by default) of `SC_POWER_HIER_WIDTH` inverters (100). It prints
 /// each step, three rounds. Run alone: `cargo nextest run -p sc-power --run-ignored only
@@ -595,7 +595,7 @@ fn measure_hier(threads: usize) {
             let prefix = sc_db::hier::module_prefixes(d).unwrap();
             let t_prefix = t0.elapsed().as_secs_f64();
             let t1 = std::time::Instant::now();
-            let mut classes = sc_db::hier::join_nets(d, &prefix);
+            let classes = sc_db::hier::join_nets(d, &prefix);
             let t_join = t1.elapsed().as_secs_f64();
             let t2 = std::time::Instant::now();
             let mut roots = 0_u64;

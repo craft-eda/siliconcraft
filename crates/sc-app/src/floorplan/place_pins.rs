@@ -452,7 +452,7 @@ impl<'a> PortNets<'a> {
                 ),
             )
         })?;
-        let mut classes = sc_db::hier::join_nets(d, &prefix);
+        let classes = sc_db::hier::join_nets(d, &prefix);
         let class_of: Vec<u32> = (0..d.nets.len()).map(|n| classes.find(n)).collect();
         let mut slot_obj = vec![0_u32; model.pin_c2.len()];
         for obj in 0..model.objs.len() {

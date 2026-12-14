@@ -76,10 +76,9 @@
 //!   instances, and the paths could be built per subtree.
 //! - The pass that gives each net to its first usable entry: integers in file order, because the
 //!   order is the rule. 28 to 41 ms for 750001 entries, with the folds of the counts.
-//! - The union-find of the module boundaries (`sc_db::hier::join_nets`), for a hierarchical
-//!   design only. It runs over the pins of module instances, not over every pin: 8 to 12 ms for
-//!   2000 module instances in a design of 204001 nets, and one `find` for each net costs less
-//!   than 1 ms.
+//! - The join of the module boundaries (`sc_db::hier::join_nets`, parallel), for a hierarchical
+//!   design only. It runs over the pins of module instances, not over every pin, and the class
+//!   of a net is a lookup.
 //! - [`Annotation::apply`], run by `power.report`: the copy of the row names, 4 to 7 ms; the
 //!   flags of the rows that a net took, 1 ms; the bulk build of the map from the sorted pairs,
 //!   14 to 16 ms; the list of the names that no net has, below 1 ms; and the loop that
@@ -2121,7 +2120,7 @@ fn run(src: Input<'_>, d: &Design, want_list: bool) -> Result<Matched, Diagnosti
     // The nets joined across module boundaries to an annotated net.
     let hierarchical = nets.prefix.iter().flatten().count() > 1;
     let joined_flat: Vec<u32> = if hierarchical {
-        let mut classes = sc_db::hier::join_nets(d, &nets.prefix);
+        let classes = sc_db::hier::join_nets(d, &nets.prefix);
         nets.nets.iter().map(|n| classes.find(n.raw())).collect()
     } else {
         Vec::new()

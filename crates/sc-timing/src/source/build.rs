@@ -7,7 +7,7 @@ use std::fmt::{self, Write};
 use std::mem::size_of;
 
 use sc_api::diag::{Code, Diagnostic};
-use sc_core::id::{InstId, ModuleId, NetId, PinId, PortId};
+use sc_core::id::{InstId, ModuleId, NetId, PortId};
 use sc_db::accounting::{AccountingError, fresh_hash_map_layout, fresh_vec_layout};
 use sc_db::hier::{
     HierarchyStorage, PrefixError, join_nets_with_storage, module_prefixes_with_storage,
@@ -92,6 +92,10 @@ pub struct SourceBuildBounds {
     pub boundary_map: usize,
     /// Source net-class index scratch backing.
     pub class_index: usize,
+    /// The roots of the join, while the parents are alive.
+    pub roots: usize,
+    /// The levels of the modules, made by the walk of the prefixes.
+    pub depth: usize,
     /// First shared-module instance and module text, overlapping final text.
     pub shared_text: usize,
     /// Largest complete diagnostic message, with no owned formatting scratch.
@@ -206,6 +210,10 @@ impl<'a> SourceBuildPlan<'a> {
         let parents = fresh_vec_layout::<u32>(counts.nets)?.size();
         let boundary_map = fresh_hash_map_layout::<(ModuleId, u32, i32), u32>(counts.ports)?.size();
         let class_index = parents;
+        // The roots of the join, made while the parents are alive.
+        let roots = parents;
+        // The level of each module, which the walk makes and the caller drops.
+        let depth = fresh_vec_layout::<u32>(counts.modules)?.size();
         let shared_text = add(path, module_name)?;
         let error_text = add(shared_message_len("", "", u32::MAX)?, shared_text)?
             .max(formatted_len(format_args!(
@@ -231,6 +239,8 @@ impl<'a> SourceBuildPlan<'a> {
             parents,
             boundary_map,
             class_index,
+            roots,
+            depth,
             shared_text,
             error_text,
         ]
@@ -251,6 +261,8 @@ impl<'a> SourceBuildPlan<'a> {
                 parents,
                 boundary_map,
                 class_index,
+                roots,
+                depth,
                 shared_text,
                 error_text,
                 peak,
@@ -452,9 +464,10 @@ impl FlatNetlist {
                 ),
             ),
         })?;
-        let mut classes = join_nets_with_storage(
+        let classes = join_nets_with_storage(
             d,
             &prefix,
+            None,
             || allocation.checkpoint(job, "source.join"),
             allocation,
         )?;
@@ -494,8 +507,7 @@ impl FlatNetlist {
             if !d.nets.is_alive(NetId::new(n)) || prefix[d.nets.parent.get(n).index()].is_none() {
                 continue;
             }
-            let root =
-                classes.find_checked(n, &mut || allocation.checkpoint(job, "source.parent"))?;
+            let root = classes.find(n);
             if class_index[root as usize] == NONE {
                 class_index[root as usize] = u32::try_from(net_root.len()).unwrap_or(NONE);
                 allocation.room(
@@ -572,70 +584,16 @@ impl FlatNetlist {
                 ),
             ),
         })?;
-        allocation.checkpoint(job, "source.join")?;
+        // The one join of `sc_db::hier`: parallel, the same classes at any thread count.
+        let roots = join_nets_with_storage(
+            d,
+            &prefix,
+            None,
+            || allocation.checkpoint(job, "source.join"),
+            allocation,
+        )?
+        .into_roots();
         let nets = d.nets.len() as usize;
-        let mut parent = map_range(nets, |n| n as u32);
-        // A find with path halving, as `sc_db::hier::NetClasses`.
-        let root_of = |parent: &mut [u32], mut a: u32| {
-            while parent[a as usize] != a {
-                let up = parent[a as usize];
-                parent[a as usize] = parent[up as usize];
-                a = parent[a as usize];
-            }
-            a
-        };
-        // The nets of the module ports the boundary pins join with, first port of a name and bit.
-        let mut ports: HashMap<(ModuleId, u32, i32), u32> = HashMap::new();
-        for p in 0..d.ports.len() {
-            let id = PortId::new(p);
-            let module = *d.ports.module.get(p);
-            if d.ports.is_alive(id)
-                && prefix[module.index()].is_some()
-                && let Some(net) = d.ports.net_of(id)
-            {
-                let bit = d.ports.bit_of(id).unwrap_or(i32::MIN);
-                ports
-                    .entry((module, d.ports.name.get(p).raw(), bit))
-                    .or_insert(net.raw());
-            }
-        }
-        if !ports.is_empty() {
-            // The pins of module instances are found in parallel and joined in pin order, as
-            // `sc_db::hier::join_nets` does: the root of a class is its lowest net.
-            let boundary = compact(d.pins.len() as usize, |p| {
-                let p = p as u32;
-                let inst = *d.pins.inst.get(p);
-                let MasterRef::Module(sub) = *d.insts.master.get(inst.raw()) else {
-                    return false;
-                };
-                *d.pins.alive.get(p)
-                    && d.insts.is_alive(inst)
-                    && prefix[sub.index()].is_some()
-                    && d.pins.net.get(p).is_some()
-            });
-            for p in boundary {
-                let inst = *d.pins.inst.get(p);
-                let MasterRef::Module(sub) = *d.insts.master.get(inst.raw()) else {
-                    continue;
-                };
-                let Some(outer) = *d.pins.net.get(p) else {
-                    continue;
-                };
-                let bit = d.pins.bit_of(PinId::new(p)).unwrap_or(i32::MIN);
-                if let Some(&inner) = ports.get(&(sub, d.pins.port.get(p).raw(), bit)) {
-                    let (a, b) = (
-                        root_of(&mut parent, outer.raw()),
-                        root_of(&mut parent, inner),
-                    );
-                    parent[a.max(b) as usize] = a.min(b);
-                }
-            }
-            // Every net points at its root, by pointer jumping: log of the depth rounds.
-            while !compact(nets, |n| parent[parent[n] as usize] != parent[n]).is_empty() {
-                parent = map_range(nets, |n| parent[parent[n] as usize]);
-            }
-        }
-        let roots = parent;
         allocation.checkpoint(job, "source.instance")?;
         let cell_inst = compact(d.insts.len() as usize, |i| {
             let i = i as u32;
@@ -822,13 +780,13 @@ impl Allocation {
     fn limit(&self, site: &'static str) -> Option<usize> {
         self.bounds.map(|b| match site {
             "hierarchy.prefix"
+            | "hierarchy.depth"
             | "hierarchy.adjacency"
             | "hierarchy.child_counts"
             | "hierarchy.stack" => b.counts.modules,
             "hierarchy.children" | "source.cell_inst" | "source.inst_cell" => b.counts.instances,
-            "hierarchy.parents" | "source.class_index" | "source.flat_net" | "source.net_root" => {
-                b.counts.nets
-            }
+            "hierarchy.parents" | "hierarchy.roots" | "source.class_index" | "source.flat_net"
+            | "source.net_root" => b.counts.nets,
             "source.ports" | "source.port_io" | "hierarchy.boundary_map" => b.counts.ports,
             "hierarchy.base" | "hierarchy.prefix_text" | "hierarchy.shared_instance" => {
                 b.counts.path
@@ -839,6 +797,9 @@ impl Allocation {
     }
 }
 impl HierarchyStorage<BuildFailure> for Allocation {
+    fn parallel(&self) -> bool {
+        self.bounds.is_none()
+    }
     fn vector<T>(&self, n: usize, site: &'static str) -> Result<Vec<T>, BuildFailure> {
         if self.limit(site).is_some_and(|limit| n > limit) {
             return Err(SourceStorageError::Capacity(site).into());

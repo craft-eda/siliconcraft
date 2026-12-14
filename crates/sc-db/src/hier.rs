@@ -7,12 +7,11 @@
 //! Placement and timing both read a design this way.
 
 use sc_core::hier_name;
-use sc_core::id::{InstId, ModuleId, PinId, PortId};
+use sc_core::id::{InstId, ModuleId, NetId, PinId, PortId};
 
 use crate::design::Design;
-use crate::occurrence::{HierSource, NO_PARENT, Occurrences, occurrences_once};
+use crate::join::{Classes, Joined, NO_NAME};
 use crate::tables::MasterRef;
-use std::collections::BTreeSet;
 
 /// Storage hooks for the existing hierarchy walk. A caller may pre-admit these
 /// named requests without adding a budget dependency to the database.
@@ -47,6 +46,11 @@ pub trait HierarchyStorage<E> {
         limit: usize,
         site: &'static str,
     ) -> Result<(), E>;
+    /// Whether the joins may run on the pool of the caller. A storage that admits every
+    /// allocation exactly says no: the pool allocates for itself.
+    fn parallel(&self) -> bool {
+        true
+    }
 }
 
 /// Ordinary allocation for the legacy checked and unchecked entry points.
@@ -95,73 +99,28 @@ pub enum PrefixError<E> {
 /// module of instance `u1`, `None` for a module the top does not reach. The vector is indexed by
 /// module.
 ///
-/// Modules are visited in a depth-first walk (the one of [`crate::occurrence`]); the instances of
-/// one module in ID order. Without a top module no module is reached.
+/// Modules are visited in a depth-first walk; the instances of one module in ID order. Without
+/// a top module no module is reached. This is [`module_prefixes_with_storage`] with ordinary
+/// allocation and no check: one walk for every caller.
 ///
 /// # Errors
 /// [`SharedModule`] when a module is reached twice. It names the first instance of the depth-first
-/// walk that reaches an already reached module, and counts all of them. The checked variants
-/// walk in the same order and name the same instance.
+/// walk that reaches an already reached module, and counts all of them.
 pub fn module_prefixes(d: &Design) -> Result<Vec<Option<String>>, SharedModule> {
-    let mut prefix: Vec<Option<String>> = vec![None; d.modules.len() as usize];
-    let tree = d.hier();
-    // Each module once, so the table is as big as the definition graph: the first instance that
-    // is left out is the first that reaches a module for the second time.
-    let occ = occurrences_once(&tree);
-    if let Some(c) = occ.cuts().first() {
-        let leaf = occ.text_of(c.name);
-        let module = Some(c.module);
-        let base = if c.parent == NO_PARENT {
-            String::new()
-        } else {
-            scope_text(&occ, c.parent)
-        };
-        // Every instance that reaches a module that the walk had reached: all instances of the
-        // modules that the tops reach, less one for each module reached the first time.
-        let reached: BTreeSet<ModuleId> = occ.modules().iter().copied().collect();
-        let edges: usize = reached
-            .iter()
-            .map(|&m| {
-                tree.instances(m)
-                    .iter()
-                    .filter(|(_, c)| c.is_some())
-                    .count()
-            })
-            .sum();
-        let count = edges + 1 - reached.len();
-        return Err(SharedModule {
-            inst: format!("{base}{leaf}"),
-            module: module.map_or_else(String::new, |m| {
-                d.names.get(d.modules.name.get(m.raw()).raw()).to_string()
-            }),
-            count: u32::try_from(count).unwrap_or(u32::MAX),
-        });
+    match module_prefixes_with_storage(
+        d,
+        || Ok::<(), std::convert::Infallible>(()),
+        &UnboundedStorage,
+    ) {
+        Ok(prefix) => Ok(prefix),
+        Err(PrefixError::Shared(s)) => Err(s),
+        Err(PrefixError::Check(never)) => match never {},
     }
-    for (o, m) in (0u32..).zip(occ.modules()) {
-        prefix[m.index()] = Some(scope_text(&occ, o));
-    }
-    Ok(prefix)
-}
-
-/// The prefix text of occurrence `o`: `""` for a top, `u1/` for the instance `u1` of a top. A
-/// name with a `/` is not checked here (see [`module_prefixes_with_storage`]).
-fn scope_text(occ: &Occurrences<ModuleId>, o: u32) -> String {
-    let mut names = Vec::new();
-    let mut at = o;
-    while occ.parents()[at as usize] != NO_PARENT {
-        names.push(occ.name(at));
-        at = occ.parents()[at as usize];
-    }
-    let mut out = String::new();
-    for n in names.into_iter().rev() {
-        out.extend(hier_name::scope_prefix_parts("", n)[1..].iter().copied());
-    }
-    out
 }
 
 /// Reads module prefixes, checking before allocations and at each row and hierarchy edge.
-/// String copies and allocation are checked at their boundaries. The walk is depth first, as in
-/// [`module_prefixes`], so a shared module is reported the same way.
+/// String copies and allocation are checked at their boundaries. The walk is the one of
+/// [`module_prefixes`].
 ///
 /// # Errors
 /// [`PrefixError::Shared`] for a shared module, or [`PrefixError::Check`] carrying the
@@ -178,20 +137,47 @@ pub fn module_prefixes_checked<E>(
 ///
 /// # Errors
 /// A shared module, or the caller's check or storage error unchanged.
+pub fn module_prefixes_with_storage<E>(
+    d: &Design,
+    check: impl FnMut() -> Result<(), E>,
+    storage: &impl HierarchyStorage<E>,
+) -> Result<Vec<Option<String>>, PrefixError<E>> {
+    module_levels_with_storage(d, check, storage).map(|l| l.prefix)
+}
+
+/// The path prefix and the level of each module of a uniquified design. A level is the number
+/// of instances between the module and the top: 0 for the top, 1 for the module of an instance
+/// of the top. `depth` is indexed by module; a module the top does not reach has level 0 and
+/// no prefix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Levels {
+    /// The path prefix of each module reached from the top, see [`module_prefixes`].
+    pub prefix: Vec<Option<String>>,
+    /// The level of each module.
+    pub depth: Vec<u32>,
+}
+
+/// The one walk of the hierarchy: [`module_prefixes_with_storage`] and the levels with it.
+///
+/// # Errors
+/// A shared module, or the caller's check or storage error unchanged.
 #[allow(
     clippy::too_many_lines,
     reason = "one ordered hierarchy walk with explicit storage and write checks"
 )]
-pub fn module_prefixes_with_storage<E>(
+pub fn module_levels_with_storage<E>(
     d: &Design,
     mut check: impl FnMut() -> Result<(), E>,
     storage: &impl HierarchyStorage<E>,
-) -> Result<Vec<Option<String>>, PrefixError<E>> {
+) -> Result<Levels, PrefixError<E>> {
     let mut check = || check().map_err(PrefixError::Check);
     check()?;
     let modules = d.modules.len() as usize;
     let mut prefix: Vec<Option<String>> = storage
         .vector(modules, "hierarchy.prefix")
+        .map_err(PrefixError::Check)?;
+    let mut depth: Vec<u32> = storage
+        .vector(modules, "hierarchy.depth")
         .map_err(PrefixError::Check)?;
     for _ in 0..d.modules.len() {
         check()?;
@@ -204,9 +190,18 @@ pub fn module_prefixes_with_storage<E>(
             )
             .map_err(PrefixError::Check)?;
         prefix.push(None);
+        storage
+            .room(
+                depth.len(),
+                1,
+                modules.min(depth.capacity()),
+                "hierarchy.depth",
+            )
+            .map_err(PrefixError::Check)?;
+        depth.push(0);
     }
     let Some(top) = d.top else {
-        return Ok(prefix);
+        return Ok(Levels { prefix, depth });
     };
     check()?;
     let mut by_module: Vec<Vec<u32>> = storage
@@ -335,6 +330,7 @@ pub fn module_prefixes_with_storage<E>(
                 .text(&[&text], "hierarchy.base")
                 .map_err(PrefixError::Check)?;
             prefix[sub.index()] = Some(text);
+            depth[sub.index()] = u32::try_from(stack.len()).unwrap_or(u32::MAX);
             storage
                 .room(
                     stack.len(),
@@ -347,90 +343,48 @@ pub fn module_prefixes_with_storage<E>(
         }
     }
     check()?;
-    shared.map_or(Ok(prefix), |s| Err(PrefixError::Shared(s)))
+    shared.map_or(Ok(Levels { prefix, depth }), |s| {
+        Err(PrefixError::Shared(s))
+    })
 }
 
-/// Net classes: nets that a module boundary joins. The class of a set of nets is its lowest net
-/// ID, so the name of the joined net is the name of its lowest-numbered member.
+/// Net classes: nets that a module boundary joins, from [`join_nets`]. The class of a net is
+/// its lowest net ID (the identity and the order of the joined nets).
 #[derive(Clone, Debug)]
 pub struct NetClasses {
-    parent: Vec<u32>,
+    joined: Joined,
 }
 
 impl NetClasses {
-    /// `n` nets, each in a class of its own.
-    #[must_use]
-    pub fn new(n: u32) -> Self {
-        match Self::new_checked(n, &mut || Ok::<(), std::convert::Infallible>(())) {
-            Ok(classes) => classes,
-            Err(never) => match never {},
-        }
-    }
-
-    fn new_checked<E>(n: u32, check: &mut impl FnMut() -> Result<(), E>) -> Result<Self, E> {
-        Self::new_with_storage(n, check, &UnboundedStorage)
-    }
-
-    fn new_with_storage<E>(
-        n: u32,
-        check: &mut impl FnMut() -> Result<(), E>,
-        storage: &impl HierarchyStorage<E>,
-    ) -> Result<Self, E> {
-        check()?;
-        let mut parent = storage.vector(n as usize, "hierarchy.parents")?;
-        for row in 0..n {
-            check()?;
-            storage.room(
-                parent.len(),
-                1,
-                (n as usize).min(parent.capacity()),
-                "hierarchy.parents",
-            )?;
-            parent.push(row);
-        }
-        Ok(Self { parent })
-    }
-
     /// The class of net `a`: the lowest net ID of the nets joined with it.
     ///
     /// # Panics
     /// Panics when `a` is not a net of the design.
-    pub fn find(&mut self, a: u32) -> u32 {
-        match self.find_checked(a, &mut || Ok::<(), std::convert::Infallible>(())) {
-            Ok(root) => root,
-            Err(never) => match never {},
-        }
+    #[must_use]
+    pub fn find(&self, a: u32) -> u32 {
+        self.joined.root[a as usize]
     }
 
-    /// Finds a class with a caller check at each parent traversal step.
-    ///
-    /// # Errors
-    /// The caller's check error unchanged.
+    /// The class of every net, by net.
+    #[must_use]
+    pub fn into_roots(self) -> Vec<u32> {
+        self.joined.root
+    }
+
+    /// The net whose name the joined net takes: of the nets of its class, the one in the
+    /// shallowest module, then the lowest net ID, so the name the user wrote at the top wins.
+    /// `None` when the classes were made without levels, or no net of the class is in a module
+    /// the top reaches.
     ///
     /// # Panics
     /// Panics when `a` is not a net of the design.
-    pub fn find_checked<E>(
-        &mut self,
-        mut a: u32,
-        check: &mut impl FnMut() -> Result<(), E>,
-    ) -> Result<u32, E> {
-        check()?;
-        while self.parent[a as usize] != a {
-            check()?;
-            let up = self.parent[a as usize];
-            self.parent[a as usize] = self.parent[up as usize];
-            a = self.parent[a as usize];
-        }
-        Ok(a)
-    }
-
-    /// Joins the classes of nets `a` and `b`.
-    ///
-    /// # Panics
-    /// Panics when `a` or `b` is not a net of the design.
-    pub fn join(&mut self, a: u32, b: u32) {
-        let (a, b) = (self.find(a), self.find(b));
-        self.parent[a.max(b) as usize] = a.min(b);
+    #[must_use]
+    pub fn name_net(&self, a: u32) -> Option<u32> {
+        self.joined
+            .name
+            .get(a as usize)
+            .copied()
+            .filter(|&n| n != NO_NAME)
     }
 }
 
@@ -444,8 +398,7 @@ pub fn join_nets(d: &Design, prefix: &[Option<String>]) -> NetClasses {
     }
 }
 
-/// Joins hierarchy nets with caller checks before allocation, at each row and during
-/// union-find parent traversal. Copies and map growth are checked at their boundaries.
+/// [`join_nets`] with a caller check before each step and each port row.
 ///
 /// # Errors
 /// The caller's check error unchanged.
@@ -454,21 +407,27 @@ pub fn join_nets_checked<E>(
     prefix: &[Option<String>],
     check: impl FnMut() -> Result<(), E>,
 ) -> Result<NetClasses, E> {
-    join_nets_with_storage(d, prefix, check, &UnboundedStorage)
+    join_nets_with_storage(d, prefix, None, check, &UnboundedStorage)
 }
 
-/// The same boundary joining and minimum-root union with named storage requests.
+/// The one join of the nets across the borders of a uniquified design, with named storage
+/// requests. With `depths` (the level of each module, [`Levels::depth`]) the classes also have
+/// the net that names them ([`NetClasses::name_net`]). The ports are read in one serial pass (the first port of a name and bit stands for
+/// it), the boundary pins are joined in parallel (`join::Classes`), so the classes do not depend
+/// on the thread count. The check runs before each step and at each port row, and at each pin row
+/// when the storage is admitted exactly (`parallel() == false`); the parallel pass over the pins
+/// has none inside, it ends within one pass over the pin table.
 ///
 /// # Errors
 /// The caller's check or storage error unchanged.
 pub fn join_nets_with_storage<E>(
     d: &Design,
     prefix: &[Option<String>],
+    depths: Option<&[u32]>,
     mut check: impl FnMut() -> Result<(), E>,
     storage: &impl HierarchyStorage<E>,
 ) -> Result<NetClasses, E> {
-    check()?;
-    let mut classes = NetClasses::new_with_storage(d.nets.len(), &mut check, storage)?;
+    let classes = Classes::new(d.nets.len() as usize, &mut check, storage)?;
     let mut ports: std::collections::HashMap<(ModuleId, u32, i32), u32> =
         std::collections::HashMap::new();
     storage.boundary_map(&mut ports, d.ports.len() as usize)?;
@@ -494,31 +453,44 @@ pub fn join_nets_with_storage<E>(
                 .or_insert(net.raw());
         }
     }
-    if ports.is_empty() {
+    if !ports.is_empty() {
         check()?;
-        return Ok(classes);
-    }
-    for p in 0..d.pins.len() {
-        check()?;
-        let inst = *d.pins.inst.get(p);
-        let MasterRef::Module(sub) = *d.insts.master.get(inst.raw()) else {
-            continue;
+        let join_pin = |p: u32| {
+            let inst = *d.pins.inst.get(p);
+            let MasterRef::Module(sub) = *d.insts.master.get(inst.raw()) else {
+                return;
+            };
+            if !*d.pins.alive.get(p) || !d.insts.is_alive(inst) || prefix[sub.index()].is_none() {
+                return;
+            }
+            let Some(outer) = *d.pins.net.get(p) else {
+                return;
+            };
+            let bit = d.pins.bit_of(PinId::new(p)).unwrap_or(i32::MIN);
+            if let Some(&inner) = ports.get(&(sub, d.pins.port.get(p).raw(), bit)) {
+                classes.union(outer.raw(), inner);
+            }
         };
-        if !*d.pins.alive.get(p) || !d.insts.is_alive(inst) || prefix[sub.index()].is_none() {
-            continue;
-        }
-        let Some(outer) = *d.pins.net.get(p) else {
-            continue;
-        };
-        let bit = d.pins.bit_of(PinId::new(p)).unwrap_or(i32::MIN);
-        if let Some(&inner) = ports.get(&(sub, d.pins.port.get(p).raw(), bit)) {
-            let a = classes.find_checked(outer.raw(), &mut check)?;
-            let b = classes.find_checked(inner, &mut check)?;
-            classes.parent[a.max(b) as usize] = a.min(b);
+        if storage.parallel() {
+            crate::join::each(d.pins.len() as usize, true, |p| {
+                join_pin(u32::try_from(p).unwrap_or(u32::MAX));
+            });
+        } else {
+            // An admitted caller keeps its own thread and its check at each pin row.
+            for p in 0..d.pins.len() {
+                check()?;
+                join_pin(p);
+            }
         }
     }
+    let depth_of = |n: u32| {
+        let m = d.nets.parent.get(n).index();
+        let live = d.nets.is_alive(NetId::new(n));
+        (live && prefix[m].is_some()).then(|| depths.map_or(0, |dp| dp[m]))
+    };
+    let joined = classes.finish(depths.map(|_| &depth_of as _), &mut check, storage)?;
     check()?;
-    Ok(classes)
+    Ok(NetClasses { joined })
 }
 
 #[cfg(test)]
@@ -596,9 +568,55 @@ mod tests {
         let d = db.snapshot().design;
         let prefix = module_prefixes(&d).unwrap();
         assert_eq!(prefix, [Some(String::new()), Some("u1/".to_owned())]);
-        let mut classes = join_nets(&d, &prefix);
+        let classes = join_nets(&d, &prefix);
         // Net 0 is `a` in top, net 1 is `n` in sub.
         assert_eq!((classes.find(0), classes.find(1)), (0, 0));
+    }
+
+    #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "short names in a test design"
+    )]
+    fn a_joined_net_is_named_by_the_shallowest_level_and_found_by_every_member() {
+        // Net 0 is `n` in `sub` (the lowest ID), net 1 is `a` in `top`: the root of the class is
+        // net 0 and its name is net 1, the one the top module gives.
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let sub = t.add_module("sub");
+        t.set_top(Some(top)).unwrap();
+        let n = t.add_net("n", sub).unwrap();
+        let a = t.add_net("a", top).unwrap();
+        let p = t.add_port(sub, "p", None, PortDir::Input).unwrap();
+        t.connect_port(p, Some(n)).unwrap();
+        let u = t.add_inst("u1", top, MasterRef::Module(sub)).unwrap();
+        let pin = t.add_pin(u, "p").unwrap();
+        t.connect(pin, Some(a)).unwrap();
+        let _ = t.commit("t");
+        let d = db.snapshot().design;
+        let levels = module_levels_with_storage(
+            &d,
+            || Ok::<(), std::convert::Infallible>(()),
+            &UnboundedStorage,
+        )
+        .unwrap();
+        assert_eq!(levels.depth, [0, 1]);
+        let classes = join_nets_with_storage(
+            &d,
+            &levels.prefix,
+            Some(&levels.depth),
+            || Ok::<(), std::convert::Infallible>(()),
+            &UnboundedStorage,
+        )
+        .unwrap();
+        assert_eq!((classes.find(0), classes.find(1)), (0, 0));
+        assert_eq!(
+            (classes.name_net(0), classes.name_net(1)),
+            (Some(1), Some(1))
+        );
+        // Without levels no net names a class.
+        assert_eq!(join_nets(&d, &levels.prefix).name_net(0), None);
     }
 
     #[test]
@@ -622,18 +640,14 @@ mod tests {
     }
 
     #[test]
-    fn checked_hierarchy_preserves_outputs_and_errors_and_stops_on_the_chosen_row() {
+    fn the_checked_forms_stop_on_the_chosen_row_and_name_the_shared_module() {
         let d = two_levels(&["u1"]).snapshot().design;
         let prefix = module_prefixes(&d).unwrap();
-        assert_eq!(
-            module_prefixes_checked(&d, || Ok::<(), u32>(())).unwrap(),
-            prefix
-        );
-        let mut old = join_nets(&d, &prefix);
-        let mut checked = join_nets_checked(&d, &prefix, || Ok::<(), u32>(())).unwrap();
-        for n in 0..d.nets.len() {
-            assert_eq!(old.find(n), checked.find(n));
-        }
+        // One walk and one join serve every entry point, so the checked forms give the answer
+        // of the plain ones (the hand values are in the tests above); what they add is the
+        // stop at a chosen step.
+        let checked = join_nets_checked(&d, &prefix, || Ok::<(), u32>(())).unwrap();
+        assert_eq!((checked.find(0), checked.find(1)), (0, 0));
         let shared = two_levels(&["u1", "u2"]).snapshot().design;
         assert_eq!(
             module_prefixes_checked(&shared, || Ok::<(), u32>(())),
@@ -655,30 +669,5 @@ mod tests {
         .unwrap_err();
         assert_eq!(e, 91);
         assert_eq!(visits, 3);
-    }
-
-    #[test]
-    fn checked_find_stops_inside_a_deep_parent_chain() {
-        let mut classes = NetClasses::new(32);
-        for n in (1..32).rev() {
-            classes.join(n, n - 1);
-        }
-        assert_eq!(classes.parent[31], 30);
-        let mut visits = 0;
-        let e = classes
-            .find_checked(31, &mut || {
-                visits += 1;
-                if visits == 5 {
-                    Err("stop at parent")
-                } else {
-                    Ok(())
-                }
-            })
-            .unwrap_err();
-        assert_eq!(e, "stop at parent");
-        assert_eq!(visits, 5);
-        // Three path-halving steps completed before the fifth check stopped the fourth.
-        assert_eq!(classes.parent[25], 24);
-        assert_eq!(classes.find(31), 0);
     }
 }

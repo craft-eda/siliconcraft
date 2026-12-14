@@ -25,6 +25,7 @@ pub mod fuzz;
 pub mod hier;
 pub mod hier_walk;
 pub mod hierarchy;
+pub mod join;
 pub mod journal;
 pub mod library;
 pub mod libset;
@@ -41,6 +42,7 @@ mod tag;
 mod test_ops;
 pub mod tracks;
 pub mod txn;
+pub mod union_find;
 pub mod uniquify;
 pub mod view;
 

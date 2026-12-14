@@ -5300,6 +5300,7 @@ dependencies = [
  "libm",
  "postcard",
  "proptest",
+ "rayon",
  "sc-alloc-probe",
  "sc-api",
  "sc-core",

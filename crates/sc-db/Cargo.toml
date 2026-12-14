@@ -20,6 +20,8 @@ bytemuck = "1.25.2"
 hashbrown = { version = "0.17.1", default-features = false }
 # Pure-Rust ln and pow, so fits and queries give the same bits on every host.
 libm = { workspace = true }
+# Data-parallel passes over the boundary pins and the nets of `join` (the pool is the caller's).
+rayon = "1.12.0"
 sc-core = { path = "../sc-core", features = ["serde", "schemars"] }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 schemars = "1.2.3"
