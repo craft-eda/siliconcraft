@@ -82,6 +82,9 @@ pub enum DrvFault {
     /// The forward clamp keeps its values after a commit: no net is timed again, so the
     /// self-check of `run.self_check` must find the stale state (`drv.clamp_no_update`).
     ClampNoUpdate,
+    /// A repeater is cut at the capacitance limit of the driver of the net, not at the larger of
+    /// that and the limit of the repeaters (`drv.driver_cap_for_repeaters`).
+    DriverCapForRepeaters,
 }
 
 /// A fault of the tree step (pass `buffer_trees`).
@@ -439,6 +442,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "drv.port_no_fanout",
     "drv.no_clamp_propagate",
     "drv.clamp_no_update",
+    "drv.driver_cap_for_repeaters",
     "remap.corrupt_splices",
     "trees.threshold_exclusive",
     "trees.corner_placed",
@@ -555,9 +559,9 @@ impl EngineFault {
 
 #[cfg(feature = "testing")]
 impl DrvFault {
-    /// The number of variants: the last one plus one. A variant added after `ClampNoUpdate` changes
+    /// The number of variants: the last one plus one. A variant added after `DriverCapForRepeaters` changes
     /// this line.
-    const COUNT: u8 = DrvFault::ClampNoUpdate as u8 + 1;
+    const COUNT: u8 = DrvFault::DriverCapForRepeaters as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

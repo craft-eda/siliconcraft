@@ -454,6 +454,7 @@ impl<'a> Drv<'a> {
                 walk: wire::Faults {
                     junction_other: armed(DrvFault::JunctionOther),
                     no_length_margin: armed(DrvFault::NoLengthMargin),
+                    driver_cap_for_repeaters: armed(DrvFault::DriverCapForRepeaters),
                 },
             },
             out: DrvOutcome::default(),

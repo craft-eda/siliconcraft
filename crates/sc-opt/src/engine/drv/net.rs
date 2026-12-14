@@ -712,26 +712,39 @@ fn limits_below(cx: &Cx<'_>, n: &Net, loads: &[LoadIn]) -> Vec<(f64, f64)> {
     below
 }
 
-/// The least capacitance limit of the output pins of the buffers a repeater may be, in fF; 0 when
-/// there are none. Whatever cell the walk makes drives its segment within it.
-fn repeater_cap_limit(cx: &Cx<'_>) -> f64 {
-    let none = GenericLimits {
-        cap: None,
-        fanout: None,
-        transition: None,
+/// The least capacitance limit of the output pins of the cells a repeater may become, in fF, under
+/// the generic limits of the net `n`; 0 when there are no buffers or none has a limit. The walk makes a repeater of a
+/// buffer of `cx.bufs`, and `Repeaters::make` moves it to the cell of its size group that suits
+/// its load (`target_cell_of`), so the least is taken over the buffers and their size groups: any
+/// of them drives its segment within it.
+fn repeater_cap_limit(cx: &Cx<'_>, n: &Net) -> f64 {
+    let limit = |c: LibCellId, out_pin: u16| {
+        cx.rd
+            .drc
+            .pin_limits(&n.nl.generic, c, out_pin)
+            .max_cap
+            .unwrap_or(f64::INFINITY)
     };
     let least = cx
         .bufs
         .iter()
-        .map(|b| {
-            cx.rd
-                .drc
-                .pin_limits(&none, b.cell, b.timing.out_pin)
-                .max_cap
-                .unwrap_or(f64::INFINITY)
+        .flat_map(|b| {
+            let out_pin = b.timing.out_pin;
+            std::iter::once(b.cell)
+                .chain(cx.sizes.group(b.cell).iter().map(|&(_, c)| c))
+                .map(move |c| (c, out_pin))
+        })
+        .map(|(c, op)| {
+            // A cell of the group that is a buffer of the list has its own output pin.
+            let op = cx
+                .bufs
+                .iter()
+                .find(|b| b.cell == c)
+                .map_or(op, |b| b.timing.out_pin);
+            limit(c, op)
         })
         .fold(f64::INFINITY, f64::min);
-    if cx.bufs.is_empty() { 0.0 } else { least }
+    if least.is_finite() { least } else { 0.0 }
 }
 
 /// The inputs of the walk of the net `n`: the drive resistance of the driver (an input port has
@@ -764,7 +777,7 @@ fn walk_env(cx: &Cx<'_>, n: &Net, wire: (f64, f64), max_cap: f64, idx: &[usize])
         shape: p.shape,
         wire,
         max_cap: (max_cap - port_cap).max(0.0),
-        rep_max_cap: repeater_cap_limit(cx),
+        rep_max_cap: repeater_cap_limit(cx, n),
         max_length: p.max_length,
         slew_margin_pct: 0.0,
         faults: p.faults.walk,

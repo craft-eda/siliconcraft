@@ -18,10 +18,11 @@
 //!   it, where the published code reads the horizontal and the vertical layer of the wire;
 //! - double precision where the published code has single precision, so a split that falls
 //!   exactly on an integer can differ by one unit;
-//! - the cut for the capacitance limit is made at the larger of the driver's limit and the limit
-//!   of the repeaters (`Env::rep_max_cap`), where the published code keeps the limit of the driver
-//!   for every repeater of the net, so a weak driver (a macro output) gets a repeater at the short
-//!   spacing that its own limit allows;
+//! - the cut for the capacitance limit is made at the larger of the limit of the walk (`Env::max_cap`:
+//!   the capacitance limit of the driver, or the load its slew allows when a resize leaves the slew
+//!   over) and the limit of the repeaters (`Env::rep_max_cap`), where the published code keeps that
+//!   limit for every repeater of the net, so a weak driver (a macro output) gets a repeater at the
+//!   spacing that a buffer allows, not at the short one that its own limit gives;
 //! - the bisection of the load at a slew (`elmore::load_at_slew`) stops after 200 steps.
 
 #![allow(
@@ -60,9 +61,9 @@ pub struct Env {
     pub max_cap: f64,
     /// The capacitance limit of the repeaters in fF: the least of the limits of the buffer
     /// cells, 0 for none known. A repeater drives its own segment, so the cut for the
-    /// capacitance limit is made at the larger of this and `max_cap`: the driver's limit alone
-    /// would cut a wire from a weak driver (a macro output) into segments that a repeater
-    /// drives at a fraction of its own limit.
+    /// capacitance limit is made at the larger of this and `max_cap` (the limit of the driver,
+    /// or the load its slew allows): that alone would cut a wire from a weak driver (a macro
+    /// output) into segments that a repeater drives at a fraction of its own limit.
     pub rep_max_cap: f64,
     /// The longest wire from a driver or repeater to a load, in database units; 0 is off.
     pub max_length: i64,
@@ -80,6 +81,9 @@ pub struct Faults {
     pub junction_other: bool,
     /// A split wire has no margin for the offset of the pin and the legaliser.
     pub no_length_margin: bool,
+    /// The cut for the capacitance limit is at the limit of the driver, whatever the repeaters
+    /// allow.
+    pub driver_cap_for_repeaters: bool,
 }
 
 /// What a node reports upward.
@@ -201,6 +205,16 @@ struct Walk<'a> {
     maker: &'a mut dyn Maker,
     reps: Vec<Rep>,
     stalls: Vec<Stall>,
+}
+
+/// The capacitance a cut of a wire is made at: the larger of the limit of the walk and that of the
+/// repeaters (the limit of the walk alone under the test fault).
+fn cap_cut(env: &Env) -> f64 {
+    if env.faults.driver_cap_for_repeaters {
+        env.max_cap
+    } else {
+        env.max_cap.max(env.rep_max_cap)
+    }
 }
 
 /// The share of a split wire the repeater distance keeps (no margin under the test fault).
@@ -327,8 +341,8 @@ impl Walk<'_> {
                 split = (env.max_length - ref_len).max(0).min(length / 2);
                 cut = true;
             }
-            if cw > 0.0 && load_cap > env.max_cap {
-                split = split.min(to_len((env.max_cap.max(env.rep_max_cap) - ref_cap) / cw).max(0));
+            if cw > 0.0 && env.max_cap > 0.0 && load_cap > env.max_cap {
+                split = split.min(to_len((cap_cut(&env) - ref_cap) / cw).max(0));
                 cut = true;
             }
             if load_slew > limit {
@@ -634,6 +648,29 @@ mod tests {
         e.rep_max_cap = 10.0;
         let w = repair(&e, &t, &mut Fixed(pin)).unwrap();
         assert_eq!(w.reps.len(), 18);
+        assert_eq!(w.reps[0].at.x, 3848);
+        // The fault cuts at the limit of the driver whatever the repeaters allow.
+        e.rep_max_cap = 100.0;
+        e.faults.driver_cap_for_repeaters = true;
+        let w = repair(&e, &t, &mut Fixed(pin)).unwrap();
+        assert_eq!(w.reps.len(), 18);
+        assert_eq!(w.reps[0].at.x, 3848);
+    }
+
+    #[test]
+    fn no_capacitance_limit_on_a_wire_means_no_capacitance_cut() {
+        // A walk limit of 0 is no rule (the ports used up the limit): a wire that breaks its slew
+        // is cut by the slew alone, whatever limit the repeaters have.
+        let t = wire(pt(0, 0), load(0, pt(1000, 0), 10.0, 100.0));
+        let mut e = env();
+        e.max_cap = 0.0;
+        e.rep_max_cap = 0.0;
+        let none = run(&e, &t);
+        assert!(!none.reps.is_empty());
+        e.rep_max_cap = 100.0;
+        let with = run(&e, &t);
+        let xs = |w: &Walked| w.reps.iter().map(|r| r.at.x).collect::<Vec<_>>();
+        assert_eq!(xs(&with), xs(&none));
     }
 
     #[test]

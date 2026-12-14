@@ -86,6 +86,7 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "drv.no_clamp" => DrvFault::NoClamp.into(),
         "drv.no_clamp_propagate" => DrvFault::NoClampPropagate.into(),
         "drv.clamp_no_update" => DrvFault::ClampNoUpdate.into(),
+        "drv.driver_cap_for_repeaters" => DrvFault::DriverCapForRepeaters.into(),
         "drv.resize_largest" => DrvFault::ResizeLargest.into(),
         "drv.resize_table_only" => DrvFault::ResizeTableOnly.into(),
         "drv.no_slew_cap" => DrvFault::NoSlewCap.into(),
