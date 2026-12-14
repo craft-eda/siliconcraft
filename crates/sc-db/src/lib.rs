@@ -23,6 +23,7 @@ pub mod flatten;
 #[doc(hidden)]
 pub mod fuzz;
 pub mod hier;
+pub mod hier_walk;
 pub mod hierarchy;
 pub mod journal;
 pub mod library;

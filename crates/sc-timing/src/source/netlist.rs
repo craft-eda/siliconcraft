@@ -23,6 +23,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Point, centre2, oriented2};
 use sc_core::id::{InstId, LibCellId, NetId, PinId, PortId};
 use sc_db::hier::{HierarchyStorage, UnboundedStorage};
+use sc_db::hier_walk::{Edge, Graph, Leaf, Sink};
 use sc_db::library::{Master, PinDirection, SeqKind};
 use sc_db::{Design, MasterRef, PlaceStatus, PortDir, Snapshot};
 use sc_kernel::Job;
@@ -97,7 +98,8 @@ struct HierAdj {
     pins: sc_db::Csr,
     ports_of_net: std::collections::HashMap<u32, Vec<u32>>,
     port_by: std::collections::HashMap<(u32, u32, i32), u32>,
-    inst_of_module: std::collections::HashMap<u32, u32>,
+    /// What each pin of a module instance leads to across its border ([`Graph::behind`]).
+    walk: Graph,
 }
 
 /// The pin of a port or a cell pin.
@@ -916,21 +918,56 @@ impl NetlistSource {
                     ))
                     .or_insert(p);
             }
-            // A module has one instance: a shared module is refused when the source is built.
-            let mut inst_of_module = std::collections::HashMap::new();
-            for i in 0..d.insts.len() {
-                if d.insts.is_alive(InstId::new(i))
-                    && let MasterRef::Module(m) = *d.insts.master.get(i)
-                {
-                    inst_of_module.insert(m.raw(), i);
-                }
-            }
-            HierAdj {
+            let mut adj = HierAdj {
                 pins: d.net_pins(),
                 ports_of_net,
                 port_by,
-                inst_of_module,
+                walk: Graph::default(),
+            };
+            // A module has one instance: a shared module is refused when the source is built.
+            let mut leaves: Vec<(u32, Leaf)> = Vec::new();
+            let mut edges: Vec<Edge> = Vec::new();
+            for p in 0..self.flat.pin_base {
+                if !*d.pins.alive.get(p) {
+                    continue;
+                }
+                let Some(net) = *d.pins.net.get(p) else {
+                    continue;
+                };
+                if self.leaf_pin(p).is_some() {
+                    leaves.push((
+                        net.raw(),
+                        Leaf {
+                            scope: 0,
+                            inst: d.pins.inst.get(p).raw(),
+                            pin: p,
+                        },
+                    ));
+                } else if let Some(port) = self.port_of_pin(&adj, p)
+                    && let Some(inner) = d.ports.net_of(PortId::new(port))
+                {
+                    let dir = *d.ports.dir.get(port);
+                    edges.push(Edge {
+                        outer: net.raw(),
+                        inner: inner.raw(),
+                        input: dir != PortDir::Output,
+                        output: dir != PortDir::Input,
+                        scope: 0,
+                        pin: p,
+                    });
+                }
             }
+            let top_ports: Vec<(u32, u32)> = (0..d.ports.len())
+                .filter(|&p| {
+                    let id = PortId::new(p);
+                    d.ports.is_alive(id)
+                        && Some(*d.ports.module.get(p)) == d.top
+                        && *d.ports.dir.get(p) != PortDir::Input
+                })
+                .filter_map(|p| d.ports.net_of(PortId::new(p)).map(|n| (n.raw(), p)))
+                .collect();
+            adj.walk = Graph::new(d.nets.len() as usize, &leaves, &edges, &top_ports);
+            adj
         })
     }
 
@@ -956,12 +993,6 @@ impl NetlistSource {
             Some(PortDir::Inout) => HierDir::Inout,
             _ => HierDir::Input,
         }
-    }
-
-    /// The net inside the module that the port of pin `p` is connected to.
-    fn child_net(&self, adj: &HierAdj, p: u32) -> Option<u32> {
-        let q = self.port_of_pin(adj, p)?;
-        self.d.ports.net_of(PortId::new(q)).map(NetId::raw)
     }
 
     /// The boundary pins of the module instances that `design.flatten` removed, from the record
@@ -1232,87 +1263,6 @@ impl NetlistSource {
         true
     }
 
-    /// What net `net` reaches inside its module: its cell pins, and into the instances on it
-    /// by their input pins; not out by a port of the module.
-    fn down(
-        &self,
-        adj: &HierAdj,
-        net: u32,
-        seen: &mut std::collections::HashSet<u32>,
-        out: &mut Vec<SrcPin>,
-    ) {
-        if !seen.insert(net) {
-            return;
-        }
-        for q in adj.pins.row(net as usize) {
-            let q = q.raw();
-            if self.leaf_pin(q).is_some() {
-                out.push(SrcPin(q));
-            } else if self.pin_dir(adj, q) != HierDir::Output
-                && let Some(c) = self.child_net(adj, q)
-            {
-                self.down(adj, c, seen, out);
-            }
-        }
-    }
-
-    /// What net `net` reaches from its module outwards: its cell pins, the instances on it by
-    /// their input pins (`skip` is the pin that was left by), the ports of the top module, and
-    /// the net the instance of the module has on a port of the module.
-    fn up(
-        &self,
-        adj: &HierAdj,
-        net: u32,
-        skip: Option<u32>,
-        seen: &mut std::collections::HashSet<u32>,
-        out: &mut Vec<SrcPin>,
-    ) {
-        if !seen.insert(net) {
-            return;
-        }
-        for q in adj.pins.row(net as usize) {
-            let q = q.raw();
-            if Some(q) == skip {
-                continue;
-            }
-            if self.leaf_pin(q).is_some() {
-                out.push(SrcPin(q));
-            } else if self.pin_dir(adj, q) != HierDir::Output
-                && let Some(c) = self.child_net(adj, q)
-            {
-                self.down(adj, c, seen, out);
-            }
-        }
-        for &port in adj.ports_of_net.get(&net).into_iter().flatten() {
-            let id = PortId::new(port);
-            if *self.d.ports.dir.get(port) == PortDir::Input {
-                continue;
-            }
-            let module = *self.d.ports.module.get(port);
-            if Some(module) == self.d.top {
-                out.push(SrcPin(self.flat.pin_base + port));
-                continue;
-            }
-            // The instance of the module has a pin of this port on a net of its parent.
-            let Some(&inst) = adj.inst_of_module.get(&module.raw()) else {
-                continue;
-            };
-            let (name, bit) = (
-                self.d.ports.name.get(port).raw(),
-                self.d.ports.bit_of(id).unwrap_or(i32::MIN),
-            );
-            for pin in self.d.pins_of(InstId::new(inst)) {
-                let bit_of = self.d.pins.bit_of(pin).unwrap_or(i32::MIN);
-                if self.d.pins.port.get(pin.raw()).raw() == name
-                    && bit_of == bit
-                    && let Some(n2) = *self.d.pins.net.get(pin.raw())
-                {
-                    self.up(adj, n2.raw(), Some(pin.raw()), seen, out);
-                }
-            }
-        }
-    }
-
     fn pin_name(&self, pin: SrcPin) -> String {
         if pin.0 >= self.flat.pin_base {
             return self.port_name(pin.0 - self.flat.pin_base);
@@ -1579,19 +1529,16 @@ impl ObjectIndex for NetlistSource {
         if h.pin == NONE {
             return self.recorded_far(h);
         }
-        let adj = self.adj();
-        let mut seen = std::collections::HashSet::new();
-        let mut out: Vec<SrcPin> = Vec::new();
-        if matches!(h.dir, HierDir::Input | HierDir::Inout)
-            && let Some(c) = self.child_net(adj, h.pin)
-        {
-            self.down(adj, c, &mut seen, &mut out);
-        }
-        if matches!(h.dir, HierDir::Output | HierDir::Inout)
-            && let Some(n) = *self.d.pins.net.get(h.pin)
-        {
-            self.up(adj, n.raw(), Some(h.pin), &mut seen, &mut out);
-        }
+        let mut out: Vec<SrcPin> = self
+            .adj()
+            .walk
+            .behind(0, h.pin)
+            .into_iter()
+            .map(|k| match k {
+                Sink::Leaf(l) => SrcPin(l.pin),
+                Sink::Port(p) => SrcPin(self.flat.pin_base + p),
+            })
+            .collect();
         out.sort_unstable();
         out.dedup();
         Ok(Far {

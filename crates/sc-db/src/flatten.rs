@@ -52,6 +52,7 @@ use sc_core::work::Probe;
 use crate::db::Db;
 use crate::design::Design;
 use crate::error::{DB0033, DbError};
+use crate::hier_walk::{Edge, Graph, Leaf, Sink};
 use crate::hierarchy::{
     HBus, HNet, HPin, HPort, HSink, HierRecord, NONE, NewScope, TreeBuilder, blocks,
 };
@@ -59,9 +60,6 @@ use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir};
 use crate::txn::Txn;
 use crate::uniquify::Index;
 use sc_core::scope::ScopeState;
-use sinks::{Edge, Graph, Leaf, Sink};
-
-mod sinks;
 
 /// What [`flatten`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1003,7 +1001,7 @@ pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError
     }
 
     // What is behind each pin of the scopes, from the hierarchy as it is before the joins.
-    let mut graph = {
+    let graph = {
         let mut leaves: Vec<(u32, Leaf)> = Vec::new();
         let mut add = |s: usize, i: InstId| {
             let sc = &scopes[s];
