@@ -46,8 +46,8 @@ siliconcraft run out/finish/read-def.tcl --run-dir out/finish-read-def --print-o
 
 ```json out
 {
-  "shapes": 2995,
-  "polygons": 747,
+  "shapes": 3055,
+  "polygons": 769,
   "windows": 8,
   "violations": 0,
   "rules": [],
@@ -55,7 +55,7 @@ siliconcraft run out/finish/read-def.tcl --run-dir out/finish-read-def --print-o
 }
 ```
 
-The check finds 3003 shapes and no violation, the same counts as the check of the checkpoint of the run ([Physical verification](/guide/finishing/physical-verification/#design-rules-on-routed-shapes)). So the wires and vias made the round trip. Read a DEF of another tool the same way, with the library of its cells loaded first. `-net_conflict file` takes the connections of the file when a net differs from the netlist, which `io.read_def` also accepts. The [DEF format page](/formats/def/) lists what the reader does with every statement, and the [DEF import](/design/formats-and-io/def-import/) page explains the choices.
+The check finds 3055 shapes and no violation, the same counts as the check of the checkpoint of the run ([Physical verification](/guide/finishing/physical-verification/#design-rules-on-routed-shapes)). So the wires and vias made the round trip. Read a DEF of another tool the same way, with the library of its cells loaded first. `-net_conflict file` takes the connections of the file when a net differs from the netlist, which `io.read_def` also accepts. The [DEF format page](/formats/def/) lists what the reader does with every statement, and the [DEF import](/design/formats-and-io/def-import/) page explains the choices.
 </GuideSection>
 
 ## Layout streams
@@ -130,7 +130,7 @@ siliconcraft run out/finish/write-sdf.tcl --run-dir out/finish-write-sdf --print
   "net_source": "estimate",
   "nets": {
     "stored": 0,
-    "estimated": 24,
+    "estimated": 28,
     "unusable": 0
   },
   "unexpressed": {

@@ -190,7 +190,7 @@ siliconcraft run out/query/stats.tcl --run-dir out/query-stats --print-output 2>
 {
   "epoch": 0,
   "modules": 1,
-  "insts": 138,
+  "insts": 146,
   "nets": 30,
   "pins": 79
 }
@@ -221,10 +221,10 @@ siliconcraft run out/query/object.tcl --run-dir out/query-object --print-output 
   "ref": "inst:count_reg[0]",
   "has_children": false,
   "rect": [
-    9660,
-    13600,
-    20240,
-    16320
+    6440,
+    16320,
+    17020,
+    19040
   ],
   "fields": [
     {
@@ -245,15 +245,15 @@ siliconcraft run out/query/object.tcl --run-dir out/query-object --print-output 
     },
     {
       "name": "orientation",
-      "value": "FS"
+      "value": "N"
     },
     {
       "name": "x",
-      "value": "9660"
+      "value": "6440"
     },
     {
       "name": "y",
-      "value": "13600"
+      "value": "16320"
     }
   ]
 }
@@ -284,10 +284,10 @@ siliconcraft run out/query/connections.tcl --run-dir out/query-connections --pri
   "ref": "inst:count_reg[0]",
   "has_children": false,
   "rect": [
-    9660,
-    13600,
-    20240,
-    16320
+    6440,
+    16320,
+    17020,
+    19040
   ],
   "fields": [
     {
@@ -308,15 +308,15 @@ siliconcraft run out/query/connections.tcl --run-dir out/query-connections --pri
     },
     {
       "name": "orientation",
-      "value": "FS"
+      "value": "N"
     },
     {
       "name": "x",
-      "value": "9660"
+      "value": "6440"
     },
     {
       "name": "y",
-      "value": "13600"
+      "value": "16320"
     }
   ],
   "connections": {
@@ -334,15 +334,15 @@ siliconcraft run out/query/connections.tcl --run-dir out/query-connections --pri
             "id": 0,
             "name": "count_reg[0]"
           },
-          "x": 9925,
-          "y": 15020,
+          "x": 6705,
+          "y": 17620,
           "no_point": null,
           "dir": "load",
           "rect": [
-            9660,
-            13600,
-            20240,
-            16320
+            6440,
+            16320,
+            17020,
+            19040
           ]
         },
         "net": {
@@ -362,15 +362,15 @@ siliconcraft run out/query/connections.tcl --run-dir out/query-connections --pri
               "id": 1,
               "name": "count_reg[1]"
             },
-            "x": 5325,
-            "y": 17620,
+            "x": 5785,
+            "y": 15020,
             "no_point": null,
             "dir": "load",
             "rect": [
-              5060,
-              16320,
-              14260,
-              19040
+              5520,
+              13600,
+              14720,
+              16320
             ]
           }
         ],
@@ -379,8 +379,8 @@ siliconcraft run out/query/connections.tcl --run-dir out/query-connections --pri
         "bbox": [
           5325,
           15020,
-          26945,
-          28500
+          22805,
+          33940
         ]
       }
     ],
@@ -435,14 +435,14 @@ siliconcraft run out/query/pins.tcl --run-dir out/query-pins --print-output 2>ou
           "name": "g12"
         },
         "x": 5302,
-        "y": 22780,
+        "y": 20740,
         "no_point": null,
         "dir": "load",
         "rect": [
           5060,
-          21760,
+          19040,
           10120,
-          24480
+          21760
         ]
       },
       {
@@ -458,7 +458,7 @@ siliconcraft run out/query/pins.tcl --run-dir out/query-pins --print-output 2>ou
           "name": "counter"
         },
         "x": 400,
-        "y": 20740,
+        "y": 23460,
         "no_point": null,
         "dir": "driver",
         "rect": null
@@ -502,9 +502,21 @@ siliconcraft run out/query/shapes.tcl --run-dir out/query-shapes --print-output 
         "kind": "wire",
         "special": false,
         "rect": [
-          17640,
-          17440,
-          18240,
+          620,
+          16760,
+          15250,
+          16900
+        ]
+      },
+      {
+        "layer": 5,
+        "layer_name": "met1",
+        "kind": "wire",
+        "special": false,
+        "rect": [
+          15110,
+          16760,
+          15250,
           17580
         ]
       },
@@ -514,22 +526,10 @@ siliconcraft run out/query/shapes.tcl --run-dir out/query-shapes --print-output 
         "kind": "wire",
         "special": false,
         "rect": [
-          18100,
-          15060,
-          18470,
-          15200
-        ]
-      },
-      {
-        "layer": 5,
-        "layer_name": "met1",
-        "kind": "wire",
-        "special": false,
-        "rect": [
-          18330,
-          15060,
-          20540,
-          15200
+          15110,
+          17440,
+          18240,
+          17580
         ]
       }
     ],
@@ -606,7 +606,7 @@ siliconcraft run out/query/nodes.tcl --run-dir out/query-nodes --print-output 2>
         },
         {
           "name": "children",
-          "value": "2"
+          "value": "8"
         }
       ]
     },
@@ -619,7 +619,11 @@ siliconcraft run out/query/nodes.tcl --run-dir out/query-nodes --print-output 2>
       "fields": [
         {
           "name": "role",
-          "value": "steiner"
+          "value": "sink"
+        },
+        {
+          "name": "pin",
+          "value": "count_reg[0]/CLK"
         },
         {
           "name": "level",
@@ -627,7 +631,7 @@ siliconcraft run out/query/nodes.tcl --run-dir out/query-nodes --print-output 2>
         },
         {
           "name": "children",
-          "value": "2"
+          "value": "0"
         }
       ]
     }
@@ -668,9 +672,9 @@ siliconcraft run out/query/tree.tcl --run-dir out/query-tree --print-output 2>ou
       "inverters": 0,
       "owned": 1,
       "nets": 2,
-      "wire_dbu": 61578,
-      "max_path_dbu": 21611,
-      "min_path_dbu": 18931,
+      "wire_dbu": 107992,
+      "max_path_dbu": 21655,
+      "min_path_dbu": 10729,
       "latency": []
     }
   ],

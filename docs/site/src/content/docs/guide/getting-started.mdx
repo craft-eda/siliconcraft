@@ -112,7 +112,7 @@ siliconcraft run out/timing.tcl --run-dir out/timing-run
 ```
 
 ```text out
-✓ timing.report  WNS setup 7.22 ns  TNS setup 0 ns  timing.violators.setup 0
+✓ timing.report  WNS setup 7.58 ns  TNS setup 0 ns  timing.violators.setup 0
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
 note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
 note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
@@ -215,14 +215,14 @@ siliconcraft run out/compare.tcl --run-dir out/compare
 ```
 
 ```text out
-✓ first  place.hpwl.dbu 364 542.50  place.violations.truncated 0
-note[PLC0113]: HPWL 0.000365 m, 0.3469 m/mm2 of core, mean net 13.02 um, utilisation with taps 1.0000
+✓ first  place.hpwl.dbu 364 312.50  place.violations.truncated 0
+note[PLC0113]: HPWL 0.000364 m, 0.3466 m/mm2 of core, mean net 13.01 um, utilisation with taps 1.0000
 note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
-✓ spread  place.hpwl.dbu 352 997.50  place.violations.truncated 0
+✓ packed  place.hpwl.dbu 372 300  place.violations.truncated 0
 2 repeated diagnostics not shown; all are in the run record
 ```
 
-The wire length went from 364 542.50 to 352 997.50 database units: at the lower density the counter has a little less wire. Both placements are legal, or `place.check -require legal` would have failed. The last line says that the notes of the second check repeat those of the first and are only in the record.
+The wire length went from 364 312.50 to 372 300 database units: packed at density 1.0 the counter has a little more wire than at the default. Both placements are legal, or `place.check -require legal` would have failed. The last line says that the notes of the second check repeat those of the first and are only in the record.
 
 Each run also records its knobs: `config.lock` of `out/packed` has `place.global.target_density` at 1.0 for the steps that read it, and their step hashes differ from those of the first run. [Set knobs](/guide/working/tcl-flow-scripts/#set-knobs) shows the other ways to set one, and `siliconcraft help knob place.global.target_density` shows what a knob takes and which commands read it.
 

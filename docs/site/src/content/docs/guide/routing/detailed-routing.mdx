@@ -64,10 +64,10 @@ siliconcraft run out/routing/counter-detailed.tcl --run-dir out/routing-detailed
 ```
 
 ```text out
-✓ route.detailed  route.detailed   violations 1 → 0   wire 0.000 → 0.000 m   1 iteration · stopped: no violation is left
+✓ route.detailed  route.detailed   violations 2 → 0   wire 0.000 → 0.000 m   1 iteration · stopped: no violation is left
     iter   rerouted   violations   kinds       wire m   vias
-       0         28            1   spacing 1    0.000    162
-       1         28            0                0.000    164
+       0         28            2   spacing 2    0.000    158
+       1         28            0                0.000    154
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
@@ -96,14 +96,14 @@ siliconcraft run out/routing/counter-row0.tcl --run-dir out/routing-row0
 ```
 
 ```text out
-✓ route.detailed  route.detailed   violations 1 → 1   wire 0.000 → 0.000 m   0 iterations · stopped: iteration limit reached
+✓ route.detailed  route.detailed   violations 2 → 2   wire 0.000 → 0.000 m   0 iterations · stopped: iteration limit reached
     iter   rerouted   violations   kinds       wire m   vias
-       0         28            1   spacing 1    0.000    161
+       0         28            2   spacing 2    0.000    158
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[RTE0041]: the repair stopped at iteration 0 by the rule `iterations` at effort `normal` with 1 violations
-note[DRC0090]: 1 rule violations after detailed routing: 1 metal_spacing
+note[RTE0041]: the repair stopped at iteration 0 by the rule `iterations` at effort `normal` with 2 violations
+note[DRC0090]: 2 rule violations after detailed routing: 2 metal_spacing
 note: 27 more DRC0101 in the run record
 ```
 
@@ -125,8 +125,8 @@ note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
 note: 12 more DRC0101 in the run record
 {
-  "shapes": 2350,
-  "polygons": 787,
+  "shapes": 2310,
+  "polygons": 776,
   "windows": 8,
   "violations": 0,
   "rules": [],
@@ -160,11 +160,11 @@ note[RTE0018]: 2 master pins have off-track points only; first: pin `C` of maste
 note: 12 more DRC0101 in the run record
 {
   "instances": 48,
-  "unique_instances": 20,
-  "access_points": 209,
+  "unique_instances": 19,
+  "access_points": 206,
   "patterns": 0,
   "conflict_pairs": 32,
-  "clusters": 29,
+  "clusters": 31,
   "pins": 90,
   "pins_with_net": 79,
   "pins_without_access": 0,
@@ -208,19 +208,16 @@ siliconcraft run out/routing/counter-nowrongway.tcl --run-dir out/routing-nowron
 ```
 
 ```text out
-✓ route.detailed  route.detailed   violations 28 → 0   wire 0.000 → 0.000 m   22 iterations · stopped: no violation is left
-    iter   rerouted   violations   kinds                  wire m   vias
-       0         28           28   short 3 · spacing 25    0.000    189
-       2         35           19   spacing 19              0.000    192
-       4          0           11   spacing 11              0.000    193
-       7          0            5   spacing 5               0.000    194
-       9          0            5   spacing 5               0.000    194
-      12          0            5   spacing 5               0.000    194
-      14          0            5   spacing 5               0.000    194
-      17         34           15   spacing 15              0.000    186
-      19          3            5   spacing 5               0.000    193
-      22          1            0                           0.000    191
-    10 of 23 rows; all of them are in the run record
+✓ route.detailed  route.detailed   violations 9 → 0   wire 0.000 → 0.000 m   7 iterations · stopped: no violation is left
+    iter   rerouted   violations   kinds        wire m   vias
+       0         28            9   spacing 9     0.000    171
+       1         31           10   spacing 10    0.000    169
+       2         38            5   spacing 5     0.000    172
+       3          3            2   spacing 2     0.000    172
+       4          2            2   spacing 2     0.000    172
+       5          2            1   spacing 1     0.000    171
+       6          1            1   spacing 1     0.000    171
+       7          1            0                 0.000    173
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
@@ -237,8 +234,8 @@ After the first routes the repair works through the rows of a table, one per ite
 
 Read the table of a run for what this does. The run with no wrong-way steps from the [last section](#search) has the typical shape of a hard repair:
 
-- The violations fall quickly, then stay at a plateau (5 in rows 7 to 14 of that run). The rows on the plateau reroute few nets or none: with a hundred violations or fewer the repair works on windows around each one, not on every clip of the die, and a row with nothing to run counts as an iteration.
-- A row can raise the violations (row 17 there). A clip is written back only when it holds no more violations than at its start, but a row that rips every net may accept a few more, as the later rows then fix them. This is why the state kept is the one with the fewest violations, whatever the last row left.
+- The violations fall quickly, then stay at a plateau (2 in rows 3 and 4 of that run, 1 in rows 5 and 6). The rows on the plateau reroute few nets: with a hundred violations or fewer the repair works on windows around each one, not on every clip of the die, and a row with nothing to run counts as an iteration.
+- A row can raise the violations (row 1 there, from 9 to 10). A clip is written back only when it holds no more violations than at its start, but a row that rips every net may accept a few more, as the later rows then fix them. This is why the state kept is the one with the fewest violations, whatever the last row left.
 - It ends at 0 or at the last row. The note `RTE0041` names the rule that stopped it.
 
 You do not set the prices; they are the table of the reference router, which makes results comparable with it. What you set is how far the table runs: `run.effort` or `route.detailed.iterations`, as in [Detailed routing](#detailed-routing). A repair that you want to continue from a late row does not need to start again: `route.detailed.save_rows` with `-rows_out <file>` saves the state after each row, and a later run with `route.detailed.start_row` and `-rows_in <file>` continues at that row with the routes and counts of the run that saved it. `-violations_out <file>` writes the violations that are left, and `-anatomy_out <file>` the distance of each to the nearest pin and whether a supply wire is involved. The scheme is explained on [Detailed routing](/design/routing/detailed-routing/#repair-of-violations).
@@ -260,14 +257,14 @@ siliconcraft run out/routing/counter-row0.tcl --run-dir out/routing-row0-t1 --se
 ```
 
 ```text out
-✓ route.detailed  route.detailed   violations 1 → 1   wire 0.000 → 0.000 m   0 iterations · stopped: iteration limit reached
+✓ route.detailed  route.detailed   violations 2 → 2   wire 0.000 → 0.000 m   0 iterations · stopped: iteration limit reached
     iter   rerouted   violations   kinds       wire m   vias
-       0         28            1   spacing 1    0.000    161
+       0         28            2   spacing 2    0.000    158
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[RTE0041]: the repair stopped at iteration 0 by the rule `iterations` at effort `normal` with 1 violations
-note[DRC0090]: 1 rule violations after detailed routing: 1 metal_spacing
+note[RTE0041]: the repair stopped at iteration 0 by the rule `iterations` at effort `normal` with 2 violations
+note[DRC0090]: 2 rule violations after detailed routing: 2 metal_spacing
 note: 27 more DRC0101 in the run record
 ```
 

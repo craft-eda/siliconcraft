@@ -69,7 +69,7 @@ siliconcraft run out/sdc/write.tcl --run-dir out/sdc-write --print-output 2>out/
 {
   "path": "out/sdc/counter.sdc",
   "mode": "default",
-  "commands": 3
+  "commands": 4
 }
 ```
 
@@ -172,8 +172,8 @@ siliconcraft run out/sdc/io_latency.tcl --run-dir out/sdc-io-latency --print-out
       "clock_kind": "real",
       "from_clock": "clk",
       "sinks": 8,
-      "median_ps": 359.13837744538847,
-      "old_ps": null
+      "median_ps": 355.83915259632636,
+      "old_ps": 355.83915259632636
     }
   ]
 }
@@ -213,12 +213,12 @@ siliconcraft run out/sdc/slack.tcl --run-dir out/sdc-slack --print-output 2>out/
 {
   "pin": "count_reg[7]/D",
   "setup": {
-    "rise": 8687.146650813249,
-    "fall": 8695.108540313438
+    "rise": 8673.239871879945,
+    "fall": 8684.8144447613
   },
   "hold": {
-    "rise": 474.7969682357943,
-    "fall": 441.93681217641006
+    "rise": 487.3678349165397,
+    "fall": 449.8471377067989
   }
 }
 ```
@@ -245,12 +245,12 @@ siliconcraft run out/sdc/multicycle.tcl --run-dir out/sdc-multicycle --print-out
 {
   "pin": "count_reg[7]/D",
   "setup": {
-    "rise": 18687.14665081325,
-    "fall": 18695.10854031344
+    "rise": 18673.23987187994,
+    "fall": 18684.814444761294
   },
   "hold": {
-    "rise": 474.7969682357943,
-    "fall": 441.93681217641006
+    "rise": 487.3678349165397,
+    "fall": 449.8471377067989
   }
 }
 ```

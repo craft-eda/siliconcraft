@@ -28,12 +28,12 @@ siliconcraft run out/netlist/read.tcl --run-dir out/netlist-read --print-output 
 {
   "top": "counter",
   "modules": 1,
-  "insts": 138,
+  "insts": 146,
   "nets": 30
 }
 ```
 
-The output counts the modules, the instances and the nets that the read made; the 138 instances include the well taps and fillers of the routed counter. The widths of each connection must match exactly: the reader pads or cuts nothing, and a mismatch is an error. A module whose name is a library cell and that has only port declarations is taken as that cell, with a note.
+The output counts the modules, the instances and the nets that the read made; the 146 instances include the well taps and fillers of the routed counter. The widths of each connection must match exactly: the reader pads or cuts nothing, and a mismatch is an error. A module whose name is a library cell and that has only port declarations is taken as that cell, with a note.
 
 `io.write_verilog` writes the design back; `-hierarchy stored` writes the modules as they are, as `reports` in `steps.tcl` of the kit does.
 
@@ -80,7 +80,7 @@ siliconcraft run out/netlist/def.tcl --run-dir out/netlist-def --print-output 2>
 ```json out
 {
   "mode": "annotate",
-  "components": 138,
+  "components": 146,
   "nets": 0,
   "unplaced": 0
 }

@@ -81,9 +81,9 @@ siliconcraft run out/cts/generated.tcl --run-dir out/cts-clocks-generated --prin
       "inverters": 0,
       "owned": 0,
       "nets": 1,
-      "wire_dbu": 15088,
-      "max_path_dbu": 8593,
-      "min_path_dbu": 6495,
+      "wire_dbu": 17338,
+      "max_path_dbu": 10343,
+      "min_path_dbu": 6995,
       "latency": []
     }
   ],
@@ -97,7 +97,7 @@ Tree 0 starts at `count_reg[7]/Q`, the source pin of `clk_div2`, and `clocks` na
 The other two constraints work in the timer, not in the tree builder:
 
 - `set_clock_groups` tells the timer that the paths between the clocks of different groups are not timed. A group does not change the tree.
-- A clock is ideal until it is propagated. An ideal clock has no network: every sink has the latency of the constraints (0, or `set_clock_latency`), and a tree built for it cannot be measured. `cts.report` says so with the note `CTR0310` and leaves the histogram out. `set_propagated_clock` on a clock, or the knob `timing.clocks` set to `propagated` for the whole run, times the clock through its buffers, gates and wires. Set it before you read a skew or a latency.
+- A clock is ideal until it is propagated, and the timer propagates every clock by itself once the design has a clock tree record (`timing.clocks` is `auto`). Before that, an ideal clock has no network: every sink has the latency of the constraints (0, or `set_clock_latency`), and a tree built for it cannot be measured. `cts.report` says so with the note `CTR0310` and leaves the histogram out. `set_propagated_clock` on a clock, or the knob `timing.clocks` set to `propagated` for the whole run (or left at `auto` with a tree), times the clock through its buffers, gates and wires. Set it before you read a skew or a latency.
 
 `set_ideal_latency` and `set_ideal_transition` are not applied. The [SDC coverage](/coverage/sdc/) lists what the reader does with every command, and [Timing constraints](/guide/preparing/timing-constraints/#clocks) shows how to define clocks.
 </GuideSection>
