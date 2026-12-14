@@ -2421,7 +2421,13 @@ fn an_insertion_on_the_net_of_a_pad_builds_again_and_equals_a_fresh_timer() {
 /// The vertices of a graph in the order of a pass, each as its source pin, whether it stands for
 /// a split pin, and its level; and the sinks of every net the same way.
 fn graph_order(g: &crate::graph::Graph) -> (Vec<(u32, u32, bool)>, Vec<Vec<(u32, u32, bool)>>) {
-    let name = |v: u32| (g.vlevel[v as usize], g.vertex_src[v as usize].0, g.is_shadow(v));
+    let name = |v: u32| {
+        (
+            g.vlevel[v as usize],
+            g.vertex_src[v as usize].0,
+            g.is_shadow(v),
+        )
+    };
     let verts = g.canonical().into_iter().map(name).collect();
     let sinks = (0..g.nets.driver.len())
         .map(|n| g.nets.sinks.row(n).iter().map(|&v| name(v)).collect())

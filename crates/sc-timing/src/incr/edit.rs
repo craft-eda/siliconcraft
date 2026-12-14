@@ -603,9 +603,13 @@ impl Timer {
                 if d != NONE {
                     drivers.push(d);
                     verts.insert(d);
-                    arcs.extend(g.fanout.row(d as usize).iter().copied().filter(|a| {
-                        g.arcs.kind[a.0 as usize] == ArcKind::Net(NetIdx(id32(j)))
-                    }));
+                    arcs.extend(
+                        g.fanout
+                            .row(d as usize)
+                            .iter()
+                            .copied()
+                            .filter(|a| g.arcs.kind[a.0 as usize] == ArcKind::Net(NetIdx(id32(j)))),
+                    );
                 }
                 verts.extend(g.nets.sinks.row(j).iter().copied());
             }
@@ -650,7 +654,8 @@ impl Timer {
                 move_tail(&mut w.nets, lo, count, None);
                 let at = w.fallbacks.partition_point(|f| (f.0 as usize) < lo);
                 let mut tail = w.fallbacks.split_off(at);
-                w.fallbacks.truncate(w.fallbacks.partition_point(|f| (f.0 as usize) < count));
+                w.fallbacks
+                    .truncate(w.fallbacks.partition_point(|f| (f.0 as usize) < count));
                 for f in &mut tail {
                     f.0 = sh(f.0);
                 }
