@@ -593,12 +593,12 @@ siliconcraft run out/mac/routability.tcl --run-dir out/mac/routability 2>&1
      186      0.099      9.65         1.1e−9
     3 of 187 rows; all of them are in the run record
 note[PLC0414]: 523 cells changed size, 2.23 percent of the movable area added
-note[PLC0412]: 1 inflation passes, pass 1 kept (routing cost 11899640 square DBU), RC 0.733 to 0.733, added area 0.00 percent of the movable area, target density 1.0000, ended at target; RC by pass 0.733; routing cost by pass 11899640
-note[PLC0416]: wire ratio (HPWL over usable capacity of 87783 um) by pass 0.1025
+note[PLC0412]: 1 inflation passes, pass 1 kept (routing cost 49856400 square DBU), RC 0.783 to 0.783, added area 0.00 percent of the movable area, target density 1.0000, ended at target; RC by pass 0.783; routing cost by pass 49856400
+note[PLC0416]: wire ratio (HPWL over usable capacity of 81302 um) by pass 0.1107
 note[RTE0034]: the capacity of met2, met3, met4, met5 keeps 0.9 to 0.9 of its free tracks (the same share in every GCell)
 note[APP1316]: iterations 186, overflow of the estimate 0.0 um
-✓ congestion  overflow_um 0  peak_utilisation 0.508
-note[APP1316]: peak utilisation 51 percent, overflowed tiles 0
+✓ congestion  overflow_um 0  peak_utilisation 0.657
+note[APP1316]: peak utilisation 66 percent, overflowed tiles 0
 1 repeated diagnostic not shown; it is in the run record
 ```
 
@@ -635,15 +635,15 @@ siliconcraft run out/mac/demand.tcl --run-dir out/mac/demand 2>&1
 ✓ check  place.hpwl.dbu 9 504 974  place.violations.truncated 0
 note[PLC0113]: HPWL 0.009505 m, 0.8047 m/mm2 of core, mean net 12.90 um, utilisation with taps 0.5136
 note[RTE0034]: the capacity of met2, met3, met4, met5 keeps 0.9 to 0.9 of its free tracks (the same share in every GCell)
-note[PLC0114]: wire ratio 0.1075 (horizontal 0.0964, vertical 0.1214): HPWL 9505 um over usable capacity 88418 um (horizontal 49126, vertical 39292), raw 94207 um
+note[PLC0114]: wire ratio 0.1194 (horizontal 0.1174, vertical 0.1214): HPWL 9505 um over usable capacity 79605 um (horizontal 40312, vertical 39292), raw 94207 um
 note[PLC0107]: placement not legal yet: off_grid 554, overlap 889, orientation 284
 note[APP1316]: HPWL 9505 um, 0.8 m per mm2 of core
-note[APP1316]: wire ratio 0.108: horizontal 0.096, vertical 0.121
+note[APP1316]: wire ratio 0.119: horizontal 0.117, vertical 0.121
 ✓ rudy  peak 3.22  top_1 2.99
 note[APP1316]: RUDY: peak density 3.22 um of wire per um2, in 18 by 18 tiles
-✓ congestion  overflow_um 0  peak_utilisation 0.694
-note[APP1316]: capacity 96407 um, demand 9505 um, overflow 0.0 um
-note[APP1316]: peak utilisation of a tile 69 percent
+✓ congestion  overflow_um 0  peak_utilisation 0.705
+note[APP1316]: capacity 87824 um, demand 9505 um, overflow 0.0 um
+note[APP1316]: peak utilisation of a tile 70 percent
 1 repeated diagnostic not shown; it is in the run record
 ```
 

@@ -12,9 +12,11 @@
 //! on the grid are the ones a wire of the next track could use. `p` is the smallest step of the
 //! layer's patterns of more than one track, else the pitch.
 //!
-//! The blocking shapes of a layer are the routing blockages on it, the obstruction shapes of
-//! the placed instances, and the special wiring: the metal of special segments and of special
-//! vias. Pins and regular wiring do not block. The metal of special vias is a pad ([`Blockers`]):
+//! The blocking shapes of a layer are the routing blockages on it, the obstruction shapes and
+//! the pin shapes of the placed instances (supply pins included, so a macro supply pin takes the
+//! tracks it covers), and the special wiring: the metal of special segments and of special
+//! vias. Regular wiring does not block. Pins count like obstructions, without the extension
+//! across the preferred direction that the reference gives to macro obstructions. The metal of special vias is a pad ([`Blockers`]):
 //! it blocks by the whole-track rule of `capacity`, the rest by the free-length fraction.
 //!
 //! Work: one parallel pass per table (blockages, instances, segments, vias), in fixed chunks,
@@ -343,6 +345,15 @@ pub fn static_blockers(
     shapes_of_layers(d, libs, layers, false)
 }
 
+/// The shapes of a cell that take tracks: its obstructions and the shapes of every pin, supply
+/// pins included (the reference global router counts both the same way, `findInstancesObstructions`
+/// of `OpenROAD` `GlobalRouter.cpp`).
+fn cell_shapes(m: &sc_db::library::Master) -> impl Iterator<Item = &Shape> {
+    m.obstructions
+        .iter()
+        .chain(m.pins.iter().flat_map(|p| p.shapes.iter()))
+}
+
 /// The obstructions of the library cells on the layers of a step, by master, and the master of
 /// every instance row: what is needed to put the obstructions where a placement has the cells.
 #[derive(Debug)]
@@ -368,9 +379,7 @@ impl CellObs {
         let masters = (0..libs.cell_count())
             .map(|c| {
                 let m = libs.master(LibCellId::new(c));
-                let shapes = m
-                    .obstructions
-                    .iter()
+                let shapes = cell_shapes(m)
                     .filter_map(|s| {
                         slot.get(s.layer.index())
                             .copied()
@@ -501,7 +510,7 @@ fn shapes_of_layers(
                 y: *t.y.get(r),
             };
             let o = *t.orient.get(r);
-            for s in &m.obstructions {
+            for s in cell_shapes(m) {
                 if let (Some(k), Some(rect)) =
                     (slot_of(s.layer.index()), place_rect(s.rect, m.size, o, at))
                 {

@@ -3,6 +3,7 @@
 mod capacity;
 mod congestion;
 mod layers;
+mod pins;
 mod rank;
 mod resource;
 mod tiles;

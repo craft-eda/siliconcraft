@@ -1075,7 +1075,7 @@ need = "Capacity per tile and layer from tracks and blockages, so demand over ca
 reference = "grt resource analysis"
 status = "done"
 issues = [992]
-note = "`place.congestion` gives free tracks per tile and layer minus blockages, with RUDY overflow, peak and top-share utilisation; no pin-access reserve."
+note = "`place.congestion` gives free tracks per tile and layer minus blockages, obstructions and pin shapes (supply pins included), with RUDY overflow, peak and top-share utilisation; no pin-access reserve."
 
 [[capability]]
 guide = "placement/global-placement#demand-and-capacity"
