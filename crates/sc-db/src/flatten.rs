@@ -84,6 +84,9 @@ const NO_BIT: i32 = i32::MIN;
 /// The net and direction of the port of a module by name and bit.
 type PortMap = HashMap<(u32, i32), (u32, PortDir)>;
 
+/// A sink pin by its parent scope row, local cell name, pin name and bit.
+type SinkKey<'a> = (u32, &'a str, &'a str, Option<i32>);
+
 /// A flat net name to the local name of the net that carries it in one scope.
 type OldLocal = HashMap<(String, Option<i32>), (String, Option<i32>)>;
 
@@ -1213,7 +1216,7 @@ pub fn flatten_with(
     if reflat && !again.is_empty() {
         // A sink that was a cell this flatten expands is what is below the same pin of it now.
         // The cell is named by its parent scope and its local name, the pin by name and bit.
-        let mut pins_of: HashMap<(u32, &str, &str, Option<i32>), (u32, u32)> = HashMap::new();
+        let mut pins_of: HashMap<SinkKey<'_>, (u32, u32)> = HashMap::new();
         for (k, sc) in scopes.iter().enumerate().skip(1) {
             let Some(i) = sc.inst.filter(|i| again.contains_key(i)) else {
                 continue;
@@ -4029,7 +4032,7 @@ mod tests {
                 flatten_with(&mut t, &Probe::off(), walk).unwrap();
                 let _ = t.commit("flatten");
                 let r = rec(&db.snapshot().design).clone();
-                assert!(!r.sinks().is_empty());
+                assert!(r.sinks().len() > 1);
                 section_bytes(&r)
             };
             // Many scopes in one flatten.

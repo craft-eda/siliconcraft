@@ -91,6 +91,7 @@ pub struct Graph {
 impl Graph {
     /// `total` nets; the cell pins by net; the instance pins; the ports of the top module that
     /// are not inputs, by net.
+    #[must_use]
     pub fn new(
         total: usize,
         leaves: &[(u32, Leaf)],
