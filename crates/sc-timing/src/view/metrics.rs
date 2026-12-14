@@ -17,6 +17,7 @@ pub fn record_rows(
     let (was, is) = (&seen.0, &now.0);
     let (para_was, para_is) = (&seen.1, &now.1);
     let rows = [
+        ("syncs_current", was.syncs_current, is.syncs_current),
         ("rebuilds", was.rebuilds, is.rebuilds),
         ("rebuilds_no_log", was.rebuilds_no_log, is.rebuilds_no_log),
         (
@@ -33,6 +34,11 @@ pub fn record_rows(
             "rebuilds_topology",
             was.rebuilds_topology,
             is.rebuilds_topology,
+        ),
+        (
+            "rebuilds_constants",
+            was.rebuilds_constants,
+            is.rebuilds_constants,
         ),
         (
             "rebuilds_clock_network",

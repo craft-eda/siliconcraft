@@ -109,6 +109,8 @@ pub(crate) struct Pending {
 /// vertices and endpoints are the work units they charged.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IncrStats {
+    /// Syncs that found the timer at the snapshot and the placement already and did nothing.
+    pub syncs_current: u64,
     /// Syncs that built the timer again.
     pub rebuilds: u64,
     /// Of those: the timer was bound to no database or to another one, or the change log did
@@ -332,6 +334,7 @@ impl Timer {
             // No model reads a position that changed: the estimator marked no net since the
             // timer's cursor (or there is no wire model), so the timer is at this placement.
             self.place_at = Some((placement.id(), placement.version()));
+            self.stats.syncs_current += 1;
             return Ok(());
         }
         // A comparison pending from an earlier sync is of values this sync is about to move.
