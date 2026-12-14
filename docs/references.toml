@@ -1660,7 +1660,7 @@ note = "flow/Makefile at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: the pl
 authors = ["The OpenROAD Project"]
 title = "OpenROAD-flow-scripts: flow variables"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/scripts/variables.yaml"
-note = "flow/scripts/variables.yaml at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: SYNTH_NETLIST_FILES skips synthesis and uses the supplied netlist files; GPL_KEEP_OVERFLOW is passed as -keep_resize_below_overflow to global_placement, only used when GPL_TIMING_DRIVEN is enabled; GPL_TIMING_DRIVEN and GPL_ROUTABILITY_DRIVEN default 1; SKIP_FLOORPLAN_REPAIR_TIMING, SKIP_REPAIR_TIE_FANOUT and DONT_BUFFER_PORTS default 0; CORE_MARGIN default 1.0, CORE_ASPECT_RATIO default 1.0."
+note = "flow/scripts/variables.yaml at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: SYNTH_NETLIST_FILES skips synthesis and uses the supplied netlist files; GPL_KEEP_OVERFLOW is passed as -keep_resize_below_overflow to global_placement, only used when GPL_TIMING_DRIVEN is enabled; GPL_TIMING_DRIVEN and GPL_ROUTABILITY_DRIVEN default 1 (lines 736 to 741); PLACE_DENSITY (line 681) says that too low a value cannot place all cells and too high a value gives excessive runtimes and failures after placement; SKIP_FLOORPLAN_REPAIR_TIMING, SKIP_REPAIR_TIE_FANOUT and DONT_BUFFER_PORTS default 0; CORE_MARGIN default 1.0, CORE_ASPECT_RATIO default 1.0."
 
 [orfs-synth-preamble]
 authors = ["The OpenROAD Project"]
@@ -1702,7 +1702,7 @@ note = "flow/scripts/cts.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c:
 authors = ["The OpenROAD Project"]
 title = "OpenROAD-flow-scripts: asap7 platform configuration"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/platforms/asap7/config.mk"
-note = "flow/platforms/asap7/config.mk at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: CORNER ?= BC (BC best case, WC worst case, TC typical case); LIB_FILES are the files of the corner; the TC files are the RVT TT NLDM files of the AO, INVBUF, OA, SEQ and SIMPLE libraries."
+note = "flow/platforms/asap7/config.mk at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: CORNER ?= BC (BC best case, WC worst case, TC typical case); LIB_FILES are the files of the corner; the TC files are the RVT TT NLDM files of the AO, INVBUF, OA, SEQ and SIMPLE libraries; PLACE_DENSITY ?= 0.60 (line 58)."
 
 [openroad-ifp]
 authors = ["The OpenROAD Project"]
@@ -4936,3 +4936,9 @@ pages = "846-855"
 year = 1980
 doi = "10.1137/0209064"
 summary = "Studies two-dimensional orthogonal packing on a strip using bottom-left decreasing rules, placing taller or wider rectangles first into the lowest conflict-free slot. `sc_floorplan::init_flat` and the constructive fallback of `sc_place::mixed::mlg` use bottom-left skyline packing over legal rows and sites to verify macro core fit and guarantee overlap-free trial macro placement."
+
+[orfs-util-density]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: the place density with a lower bound add-on"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/scripts/util.tcl"
+note = "flow/scripts/util.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: place_density_with_lb_addon (lines 228 to 248) takes the uniform density of the global placer, the lower bound, and sets the density to the bound plus (1 - bound) times PLACE_DENSITY_LB_ADDON plus 0.01, an error above 1.0; without the add-on variable it takes PLACE_DENSITY."

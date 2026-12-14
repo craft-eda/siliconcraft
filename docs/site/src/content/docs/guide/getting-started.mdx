@@ -188,17 +188,17 @@ The release archives hold the command line only; the graphical [workstation](/gu
 
 ## Change a knob and compare
 
-A knob changes how a command works. Global placement fills the core up to `place.global.target_density`, 1.0 by default. To spread the cells of the counter more, set it to 0.6 in `counter.tcl`, before the call of `place`:
+A knob changes how a command works. Global placement fills the core up to `place.global.target_density`; with no value it takes 0.6 (the note `PLC0418` says so). To pack the cells of the counter tighter, set it to 1.0 in `counter.tcl`, before the call of `place`:
 
 ```tcl
-knob set place.global.target_density 0.6
+knob set place.global.target_density 1.0
 place
 ```
 
 `--set` on the command line sets a knob for one run without a change of the script, and wins over the script. This page uses it, so the kit stays as it is:
 
 ```sh run
-siliconcraft run counter.tcl --set place.global.target_density=0.6 --run-dir out/spread 2>out/spread.log
+siliconcraft run counter.tcl --set place.global.target_density=1.0 --run-dir out/packed 2>out/packed.log
 ```
 
 To compare the two runs, load each checkpoint and run the same check on it. `place.check` checks the placement and gives its wire length (HPWL, in database units):
@@ -206,8 +206,8 @@ To compare the two runs, load each checkpoint and run the same check on it. `pla
 ```tcl write title="out/compare.tcl"
 checkpoint.load out/counter/checkpoints/counter.sckpt
 place.check -require legal -label first
-checkpoint.load out/spread/checkpoints/counter.sckpt
-place.check -require legal -label spread
+checkpoint.load out/packed/checkpoints/counter.sckpt
+place.check -require legal -label packed
 ```
 
 ```sh run
@@ -224,7 +224,7 @@ note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire
 
 The wire length went from 364 542.50 to 352 997.50 database units: at the lower density the counter has a little less wire. Both placements are legal, or `place.check -require legal` would have failed. The last line says that the notes of the second check repeat those of the first and are only in the record.
 
-Each run also records its knobs: `config.lock` of `out/spread` has `place.global.target_density` at 0.6 for the steps that read it, and their step hashes differ from those of the first run. [Set knobs](/guide/working/tcl-flow-scripts/#set-knobs) shows the other ways to set one, and `siliconcraft help knob place.global.target_density` shows what a knob takes and which commands read it.
+Each run also records its knobs: `config.lock` of `out/packed` has `place.global.target_density` at 1.0 for the steps that read it, and their step hashes differ from those of the first run. [Set knobs](/guide/working/tcl-flow-scripts/#set-knobs) shows the other ways to set one, and `siliconcraft help knob place.global.target_density` shows what a knob takes and which commands read it.
 
 ## Where next
 

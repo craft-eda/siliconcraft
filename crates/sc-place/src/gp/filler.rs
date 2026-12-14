@@ -55,6 +55,33 @@ use crate::model::PlaceModel;
 /// guard, proposed, see the module docs.
 pub const FILLERS_PER_OBJECT: usize = 64;
 
+/// The target density taken when none is given: 0.60, the `PLACE_DENSITY` of the sky130 HD and
+/// ASAP7 platforms of the open reference flow.
+pub const DEFAULT_DENSITY: f64 = 0.6;
+
+/// The density the default rule gives `m`, and the uniform density it read: the movable area
+/// over the whitespace (the lower bound of the density that places the cells at all). The rule is
+/// [`DEFAULT_DENSITY`], raised to the uniform density plus 0.01 (the reference flow adds the
+/// same 0.01 to its lower bound), at most 1.
+#[must_use]
+pub fn default_density(m: &PlaceModel) -> (f64, f64) {
+    let ws: f64 = m
+        .rows
+        .segments
+        .iter()
+        .map(|s| f64::from(s.x_hi - s.x_lo) * f64::from(m.rows.height))
+        .sum();
+    let movable: f64 = (0..m.objs.len())
+        .filter(|&i| m.objs.movable[i])
+        .map(|i| {
+            let (w, h) = m.objs.size(i, m.objs.orient[i]);
+            f64::from(w) * f64::from(h)
+        })
+        .sum();
+    let uniform = if ws > 0.0 { movable / ws } else { 1.0 };
+    ((uniform + 0.01).clamp(DEFAULT_DENSITY, 1.0), uniform)
+}
+
 /// The fillers: their size and count, and the areas they come from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FillerPlan {

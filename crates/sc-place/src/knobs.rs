@@ -18,6 +18,10 @@ pub struct GlobalKnobs {
     /// Default 1: ePlace15 section 7.1, p. A:25, sets the density upper bound "as 100% for every
     /// benchmark" of the ISPD 2005 suite, which has no specific density constraint.
     pub target_density: f64,
+    /// Whether the solver takes the target density from the default rule of the model
+    /// ([`crate::gp::filler::default_density`]) and ignores `target_density`. Set by
+    /// [`PlaceGlobalKnobs::global_knobs`] for a `place.global.target_density` of 0.
+    pub density_auto: bool,
     /// The largest bin count per side, a power of two from 2 to 4096. Default 1024, the upper
     /// bound of ePlace15 section 6.1, p. A:21.
     pub bins_max: usize,
@@ -121,6 +125,7 @@ impl Default for GlobalKnobs {
     fn default() -> Self {
         Self {
             target_density: 1.0,
+            density_auto: false,
             bins_max: 1024,
             filler_trim: 0.1,
             init_noise: 0.001,
@@ -312,8 +317,12 @@ sc_api::knobs! {
     /// [`PlaceGlobalKnobs::global_knobs`] converts them to [`GlobalKnobs`], whose fields name
     /// the sources of the defaults.
     pub struct PlaceGlobalKnobs in "place.global" {
-        /// The target density, above 0 and at most 1.
-        target_density: f64 = 1.0, range(0.0, 1.0), literature("ePlace15 section 7.1, p. A:25"), experimental, semantic;
+        /// The target density, above 0 and at most 1; 0 takes the default rule: 0.60, the
+        /// `PLACE_DENSITY` of the sky130 HD and ASAP7 platforms of the open reference flow,
+        /// raised to the uniform density of the design plus 0.01 when the cells would not fit
+        /// (`place_density_with_lb_addon` of the same flow), at most 1. The note `PLC0418` gives
+        /// the value taken.
+        target_density: f64 = 0.0, range(0.0, 1.0), literature("OpenROAD-flow-scripts, platforms sky130hd and asap7, config.mk, PLACE_DENSITY 0.60; scripts/util.tcl, place_density_with_lb_addon"), experimental, semantic;
         /// The largest bin count per side, a power of two from 2 to 4096.
         bins_max: i64 = 1024, range(2, 4096), literature("ePlace15 section 6.1, p. A:21"), experimental, semantic;
         /// The share of the movable cells dropped at each end of the area order before the mean that gives the filler size.
@@ -364,7 +373,12 @@ impl PlaceGlobalKnobs {
     pub fn global_knobs(&self) -> GlobalKnobs {
         let count = |v: i64| usize::try_from(v).unwrap_or(if v < 0 { 0 } else { usize::MAX });
         GlobalKnobs {
-            target_density: self.target_density,
+            target_density: if self.target_density == 0.0 {
+                1.0
+            } else {
+                self.target_density
+            },
+            density_auto: self.target_density == 0.0,
             bins_max: count(self.bins_max),
             filler_trim: self.filler_trim,
             init_noise: self.init_noise,
@@ -918,11 +932,12 @@ mod tests {
             v.insert(d.name, d.default);
         }
         let k = PlaceGlobalKnobs::from_values(&v).unwrap();
-        assert_eq!(k.global_knobs(), GlobalKnobs::default());
-        assert_eq!(
-            PlaceGlobalKnobs::default().global_knobs(),
-            GlobalKnobs::default()
-        );
+        let auto = GlobalKnobs {
+            density_auto: true,
+            ..GlobalKnobs::default()
+        };
+        assert_eq!(k.global_knobs(), auto);
+        assert_eq!(PlaceGlobalKnobs::default().global_knobs(), auto);
         let mut v = KnobValues::new();
         for d in PlaceMlgKnobs::defs() {
             v.insert(d.name, d.default);

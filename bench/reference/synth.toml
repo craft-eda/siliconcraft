@@ -153,7 +153,7 @@ route_max_layer = "met5"
 # 13 200, final wire 683 against 723 mm, global route overflow 0.
 route_reserve = { max = 1.0, min = 1.0 }
 # The target density of both global placements of `bench corpus pnr` (`place.global.target_density`;
-# the knob default is 1.0): 0.6, the value the reference flow uses on these designs. Against 0.7 it
+# the knob default is the rule of `PLC0418`, 0.6 on these designs): 0.6, the value the reference flow uses on these designs. Against 0.7 it
 # takes ibex.minimal from 7 712 to 3 009 detailed-route violations after 32 repair iterations.
 place_density = 0.6
 # The error of the first timer at the arithmetic role nets in ps (`datapath.timer_error`): the greatest pessimism (0: the first timer is never too slow) over cv32e40p.default and spi_host.default, sky130 placed front-at (`bench timing-correlate --predict`), see the design page `design/frontend-and-synthesis/timer-error`.

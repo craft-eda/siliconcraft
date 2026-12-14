@@ -987,7 +987,7 @@ need = "Density penalty with filler cells"
 reference = "gpl"
 status = "done"
 issues = [188, 1020]
-note = "Target density from 0 to 1; the overflow is the larger of the bins at capacity 1 and blocks of ten rows at the target."
+note = "Target density above 0 and up to 1, 0.60 raised to the uniform density plus 0.01 when it is not given; the overflow is the larger of the bins at capacity 1 and blocks of ten rows at the target."
 
 [[capability]]
 guide = "placement/global-placement#density-model"

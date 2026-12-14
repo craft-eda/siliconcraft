@@ -64,6 +64,11 @@ pub(super) fn place(reg: &sc_app::Registry, c: &mut Ctx) {
                "io_layers_vertical": ["met2"], "pins": "even"}),
     )
     .unwrap();
+    // The cases are pinned at the packed placement of the density 1.
+    c.env.knobs.insert(
+        "place.global.target_density".to_owned(),
+        sc_api::knob::KnobValue::Float(1.0),
+    );
     call(reg, c, "place.global", json!({"init": "center"})).unwrap();
 }
 

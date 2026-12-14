@@ -55,6 +55,11 @@ fn new_ctx() -> Ctx {
     {
         ctx.env.knobs.insert(d.name, d.default);
     }
+    // The cases are pinned at the packed placement of the density 1.
+    ctx.env.knobs.insert(
+        "place.global.target_density".to_owned(),
+        KnobValue::Float(1.0),
+    );
     // Each test turns timing-driven placement on itself, which is the default.
     ctx.env
         .knobs

@@ -169,7 +169,7 @@ The knobs that matter, with a sensible first value:
 
 - `place.global.overflow_stop` (0.1) is the overflow at which the run stops. A lower value spreads the cells further and costs more iterations. The loop below shows the trade.
 - `place.global.max_iters` (3000) bounds the run. A run that ends there, not at its target, says so.
-- `place.global.target_density` (1.0) is how full a region of the core may get. [Density model](#density-model) shows its effect.
+- `place.global.target_density` (0.6, or more on a full core) is how full a region of the core may get. [Density model](#density-model) shows its effect.
 
 ```tcl write title="out/mac/overflow.tcl"
 checkpoint.load out/mac/solver/checkpoints/pinned.sckpt
@@ -274,7 +274,7 @@ The density term keeps the cells from piling up. The core is cut into bins. Each
 
 Fillers are cells with no pins, added so that the cells and fillers together fill the core up to the target density. Without them the solver would spread the real cells over the whole core. The overflow is the share of the cell area that sits above its target in a bin. It is the number that the run prints and the one that stops it.
 
-`place.global.target_density` (1.0) is the main knob. At 1.0 the cells may fill every region. Below it, they stay spread, which leaves room for later steps: buffers, resized cells and routes. The price is wirelength. This script places the pinned unit at three values:
+`place.global.target_density` is the main knob. At 1.0 the cells may fill every region. Below it, they stay spread, which leaves room for later steps: buffers, resized cells and routes. The price is wirelength. Without a value the run takes 0.6, the density the open reference flow uses on sky130 HD and ASAP7, and raises it to the uniform density of the design plus 0.01 when the cells would not fit at 0.6; the note `PLC0418` gives the value it took. This script places the pinned unit at three values:
 
 ```tcl write title="out/mac/density.tcl"
 checkpoint.load out/mac/solver/checkpoints/pinned.sckpt
@@ -317,7 +317,7 @@ note[APP1316]: target_density 0.7: 125 iterations, HPWL 9989714 dbu
 
 The wire grows as the density target falls: 9.41 mm at 1.0, 9.75 mm (3.6 percent more) at 0.8 and 9.99 mm (6 percent more) at 0.7. The run is also shorter, 184, 140 and 125 iterations, since a lower target is reached sooner. Choose the value from what the later steps need: a design that gets many buffers and resized cells wants room, one that is already tight on wire does not.
 
-The value cannot go lower than the free area allows. The unit is at a utilisation of 0.5 with taps, so 0.5 would stop with an error that says the movable area is over the capacity. The kit sets 0.6 for the Ibex core in `designs/ibex/design.tcl`, which leaves the global router room.
+The value cannot go lower than the free area allows. The unit is at a utilisation of 0.5 with taps, so 0.5 would stop with an error that says the movable area is over the capacity. The default of 0.6 leaves the global router room on the Ibex core of the kit.
 
 A cell with many signal pins is also grown in the density model when the routability passes are on, so that it takes the area its pins need. [Routability](#routability) covers it. The design page [Global placement](/design/placement/global-placement/) has the model.
 </GuideSection>

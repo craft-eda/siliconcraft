@@ -150,6 +150,8 @@ pub const PIN_DENSITY_SKIPPED: Code = Code::note("PLC0415");
 pub const ROUTABILITY_WIRE_RATIO: Code = Code::note("PLC0416");
 /// The estimator given to the routability passes does not give what they read.
 pub const ROUTABILITY_ESTIMATOR: Code = Code::error("PLC0417");
+/// The target density was not given and the rule of the default gave a value.
+pub const DENSITY_DEFAULT: Code = Code::note("PLC0418");
 
 /// A knob of mixed-size placement is out of range.
 pub const BAD_MIXED_KNOB: Code = Code::error("PLC0501");
@@ -568,6 +570,11 @@ pub const CODES: &[CodeInfo] = &[
         code: ROUTABILITY_ESTIMATOR,
         summary: "the congestion estimator does not fit the routability passes",
         explanation: "The routability passes read a summed demand map at a cost a placement loop can afford, and the estimator given gives per-layer demand or costs more per update. The message names the estimator, what it gives and what the passes need. Choose a provider that gives it; there is no fallback to another map. Severity: error.",
+    },
+    CodeInfo {
+        code: DENSITY_DEFAULT,
+        summary: "the target density was taken from the default rule",
+        explanation: "`place.global.target_density` was not given (0), so the run took the density of the open reference flows for sky130 HD and ASAP7, 0.60, raised to the uniform density of the design plus 0.01 when the movable cells would not fit at 0.60 (the lower bound of the reference flow script), and at most 1. The message gives the density taken and the uniform density, the movable area over the whitespace. Give a value to silence the note. Severity: note.",
     },
     CodeInfo {
         code: ROUTABILITY_WIRE_RATIO,

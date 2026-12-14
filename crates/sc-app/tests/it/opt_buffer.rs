@@ -73,6 +73,8 @@ pub(super) fn setup_with(
         c.env.knobs.insert(k.to_owned(), v);
     };
     set(&mut c, "hier.mode", KnobValue::Str("shared".into()));
+    // The cases are pinned at the packed trial placement of the density 1.
+    set(&mut c, "place.global.target_density", KnobValue::Float(1.0));
     set(
         &mut c,
         "synth.wire.site",

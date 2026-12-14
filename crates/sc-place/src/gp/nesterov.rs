@@ -229,6 +229,26 @@ fn inner(
     r
 }
 
+/// `knobs` with the target density of the default rule when the knobs ask for it
+/// (`GlobalKnobs::density_auto`), and the note `PLC0418` that says what was taken.
+fn resolve_density(m: &PlaceModel, knobs: &GlobalKnobs, env: &mut Env) -> GlobalKnobs {
+    if !knobs.density_auto {
+        return *knobs;
+    }
+    let (density, uniform) = filler::default_density(m);
+    env.emit(Diagnostic::new(
+        crate::codes::DENSITY_DEFAULT,
+        format!(
+            "place.global.target_density is not given: {density:.4} taken (the density of the reference flow, 0.60, raised to the uniform density {uniform:.4} plus 0.01 when the cells would not fit)"
+        ),
+    ));
+    GlobalKnobs {
+        target_density: density,
+        density_auto: false,
+        ..*knobs
+    }
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "the arguments of `inner` and the row track"
@@ -245,6 +265,8 @@ fn inner_tracked(
 ) -> Result<GpResult, Diagnostic> {
     knobs.check_solver()?;
     knobs.check_density()?;
+    let resolved = resolve_density(m, knobs, env);
+    let knobs = &resolved;
     let n = m.objs.len();
     if m.dbu_per_um == 0 && m.objs.movable.iter().any(|&v| v) {
         return Err(Diagnostic::new(

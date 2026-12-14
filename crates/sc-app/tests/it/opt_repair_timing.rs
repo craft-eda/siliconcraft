@@ -128,6 +128,11 @@ fn start_u(
                "io_layers_vertical": ["met2"], "pins": "even"}),
     )
     .unwrap();
+    // The cases are pinned at the packed placement of the density 1.
+    c.env.knobs.insert(
+        "place.global.target_density".to_owned(),
+        sc_api::knob::KnobValue::Float(1.0),
+    );
     call(&reg, &mut c, "place.global", json!({"init": "center"})).unwrap();
     if legal {
         call(&reg, &mut c, "place.legalize", json!({"scope": "all"})).unwrap();

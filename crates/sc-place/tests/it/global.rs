@@ -910,3 +910,38 @@ fn work_budget_run_is_identical_at_any_thread_count() {
     assert!(one == bits(8), "8 threads");
     assert!(one == bits(16), "16 threads");
 }
+
+/// A target density of 0 in the knobs is the default rule: 0.60 where the cells fit, the uniform
+/// density plus 0.01 where they would not, and the note `PLC0418` says what was taken.
+#[test]
+fn an_unset_target_density_follows_the_default_rule() {
+    use sc_place::gp::filler::default_density;
+    let loose = model(&design(&synthetic_at(2000, 11, 35))).0;
+    let (d, u) = default_density(&loose);
+    assert_eq!(d, 0.6);
+    assert!((u - 0.35).abs() < 0.02, "{u}");
+    let dense = model(&design(&synthetic_at(2000, 11, 80))).0;
+    let (d, u) = default_density(&dense);
+    assert!(u > 0.7, "{u}");
+    assert_eq!(d, (u + 0.01).min(1.0));
+    // The run with the rule is the run at the density it names, plus the note.
+    let auto = GlobalKnobs {
+        density_auto: true,
+        max_iters: 400,
+        ..GlobalKnobs::default()
+    };
+    let fixed = GlobalKnobs {
+        target_density: 0.6,
+        max_iters: 400,
+        ..GlobalKnobs::default()
+    };
+    let (ra, da, _, _) = run(&loose, Init::Center, &auto, None);
+    let (rf, df, _, _) = run(&loose, Init::Center, &fixed, None);
+    let (ra, rf) = (ra.unwrap(), rf.unwrap());
+    assert_eq!(ra.x, rf.x);
+    assert_eq!(ra.iters, rf.iters);
+    assert!(df.is_empty(), "{df:?}");
+    assert_eq!(da.len(), 1, "{da:?}");
+    assert_eq!(da[0].code().as_str(), "PLC0418");
+    assert!(da[0].message.contains("0.6000 taken"), "{}", da[0].message);
+}

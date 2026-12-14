@@ -556,13 +556,14 @@ mod tests {
         let (diags, met) = events(&mut ctx);
         // The tiny design hits the backtracking limit once (PLC0402, a warning) and has no
         // constraints, so timing-driven placement, on by default, is skipped with the note
-        // PLC0807; nothing else.
+        // PLC0807; the target density is not given, so the note PLC0418 says what was taken;
+        // nothing else.
         assert!(
-            diags
-                .iter()
-                .all(|d| d.code().as_str() == "PLC0402" || d.code().as_str() == "PLC0807"),
+            diags.iter().all(|d| ["PLC0402", "PLC0807", "PLC0418"]
+                .contains(&d.code().as_str())),
             "{diags:?}"
         );
+        assert!(diags.iter().any(|d| d.code().as_str() == "PLC0418"));
         assert_eq!(
             diags
                 .iter()
