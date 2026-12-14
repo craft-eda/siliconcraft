@@ -31,7 +31,7 @@ A design of the rtl-bench suite would also bring a simulation view with workload
 
 The rtl-bench memories are flops in these runs: the suite's macro modules have flop models, and the kit has no memory views. The rtl-bench package sets no sky130 period for these variants, so it generates no SDC for them, and its generated SDC form (`remove_from_collection`) is refused by the SDC reader (`SDC0013`).
 
-Ibex needs two placement knobs, which `designs/ibex/design.tcl` sets (`place.global.target_density = 0.6`, `place.routability.enabled = true`): with the defaults the cells of the core sit at full density and the global route ends with 123 000 um of overflow.
+The kit sets no placement knob for Ibex: global placement takes the density 0.60 and the routability passes by default. With the density at 1.0 and no passes the cells of the core sit at full density and the global route ends with 73 700 um of overflow after 20 iterations, with 0.60 and no passes with 4 400 um, and with both at the defaults with none (ibex.minimal, sky130 HD, utilisation 0.5, the kit placement and repair steps).
 
 ## What would change it
 

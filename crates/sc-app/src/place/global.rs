@@ -10,7 +10,7 @@ use sc_db::PlaceStatus;
 use sc_grid::capacity::{CapacityMap, Demand, overflow_stats};
 use sc_grid::usable::UsableBase;
 use sc_kernel::{Backend, Ctx, round_dbu};
-use sc_place::codes::{ROUTABILITY_NO_LIBRARY, ROUTABILITY_UNSUPPORTED};
+use sc_place::codes::{ROUTABILITY_DEFAULT_OFF, ROUTABILITY_NO_LIBRARY, ROUTABILITY_UNSUPPORTED};
 use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs, PlaceRoutabilityKnobs, PlaceTimingKnobs};
 use sc_place::rudy::{DEMAND_FRAC_BITS, rudy};
 use sc_place::{
@@ -240,6 +240,7 @@ place.global -init center -label global
         } else {
             None
         };
+        default_routability(ctx, &p, &snap, &model, &mut knobs);
         let init = match p.init {
             GlobalInit::Center => Init::Center,
             GlobalInit::Current => Init::Current,
@@ -392,6 +393,38 @@ fn congestion_overflow(
 /// pins are static demand once a placement is given ([`UsableBase::at`]). The notes of the layers
 /// and the blockers are emitted.
 ///
+/// The routability passes are on by default; a run that cannot take them (no grid in the step, no
+/// library, a movable macro) goes without and says why (`PLC0419`). A value given to the knob is
+/// never resolved: the run that cannot take it is an error.
+fn default_routability(
+    ctx: &mut Ctx,
+    p: &PlaceGlobalParams,
+    snap: &sc_db::Snapshot,
+    model: &PlaceModel,
+    knobs: &mut sc_place::knobs::GlobalKnobs,
+) {
+    if !knobs.routability.enabled || ctx.env.knobs.is_given("place.routability.enabled") {
+        return;
+    }
+    let tiles = p.tile_um.is_some() && p.min_layer.is_some() && p.max_layer.is_some();
+    let why = if !tiles {
+        Some("the step gives no `tile_um`, `min_layer` and `max_layer` for the congestion map")
+    } else if snap.design.libs.is_none() {
+        Some("no library is loaded, so there are no routing layers")
+    } else if (0..model.objs.len()).any(|i| model.objs.movable[i] && model.objs.multi_row[i]) {
+        Some("the design has a movable macro (mixed-size placement)")
+    } else {
+        None
+    };
+    if let Some(why) = why {
+        knobs.routability.enabled = false;
+        ctx.env.emit(Diagnostic::new(
+            ROUTABILITY_DEFAULT_OFF,
+            format!("place.routability.enabled is not given and the run goes without the routability passes: {why}"),
+        ));
+    }
+}
+
 /// # Errors
 /// `PLC0410` without `tile_um`, `min_layer` and `max_layer`, `PLC0413` without a library; the
 /// errors of the grid, the layers and the capacity.
@@ -556,14 +589,18 @@ mod tests {
         let (diags, met) = events(&mut ctx);
         // The tiny design hits the backtracking limit once (PLC0402, a warning) and has no
         // constraints, so timing-driven placement, on by default, is skipped with the note
-        // PLC0807; the target density is not given, so the note PLC0418 says what was taken;
+        // PLC0807; the target density and the routability passes are not given, so the notes
+        // PLC0418 (the density of the rule) and PLC0419 (no grid in the step) say what was taken;
         // nothing else.
         assert!(
-            diags.iter().all(|d| ["PLC0402", "PLC0807", "PLC0418"]
-                .contains(&d.code().as_str())),
+            diags
+                .iter()
+                .all(|d| ["PLC0402", "PLC0807", "PLC0418", "PLC0419"].contains(&d.code().as_str())),
             "{diags:?}"
         );
-        assert!(diags.iter().any(|d| d.code().as_str() == "PLC0418"));
+        for code in ["PLC0418", "PLC0419"] {
+            assert!(diags.iter().any(|d| d.code().as_str() == code), "{code}");
+        }
         assert_eq!(
             diags
                 .iter()
@@ -695,6 +732,7 @@ mod tests {
             "place.routability.enabled".into(),
             sc_api::knob::KnobValue::Bool(true),
         );
+        ctx.env.knobs.mark_given("place.routability.enabled");
         let before = ctx.db.snapshot();
         let e = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap_err();
         assert_eq!(e.code().as_str(), "PLC0410");

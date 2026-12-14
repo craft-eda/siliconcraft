@@ -569,8 +569,11 @@ sc_api::knobs! {
     /// [`PlaceRoutabilityKnobs::routability_knobs`] converts them to [`RoutabilityKnobs`],
     /// whose fields name the sources of the defaults.
     pub struct PlaceRoutabilityKnobs in "place.routability" {
-        /// Whether `place.global` inflates the cells of congested tiles and places again. Off by default.
-        enabled: bool = false, any, proposed, experimental, semantic;
+        /// Whether `place.global` inflates the cells of congested tiles and places again. On by
+        /// default, for a step that gives the congestion grid (`tile_um`, `min_layer`,
+        /// `max_layer`) on a design with a library and no movable macro; another run goes
+        /// without them, with the note `PLC0419`, unless the knob is given (then it is an error).
+        enabled: bool = true, any, literature("OpenROAD-flow-scripts scripts/variables.yaml, GPL_ROUTABILITY_DRIVEN, default 1; RePlAce TCAD 2019, section V"), experimental, semantic;
         /// The density overflow at which the congestion is measured and the cells are inflated.
         check_overflow: f64 = 0.3, range(0.0, 1.0), literature("OpenROAD gpl, option -routability_check_overflow; RePlAce TCAD 2019 p. 8 uses 0.2"), experimental, semantic;
         /// The congestion measure RC at or below which no cell is inflated.

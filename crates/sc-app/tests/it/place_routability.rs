@@ -4,7 +4,7 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::knob::KnobValue;
+use sc_api::knob::{KnobValue, Knobs};
 use serde_json::{Value, json};
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
@@ -157,4 +157,47 @@ fn the_result_overflow_is_the_overflow_of_place_congestion_on_the_result() {
     );
     assert!(a > 0.0, "the fixture overflows: {a}");
     assert_eq!(a.to_bits(), b.to_bits(), "{a} against {b}");
+}
+
+/// The routability passes are on by default: a step with a grid runs them, a step without one
+/// goes without and says so (`PLC0419`), and a value given to the knob is an error without one.
+#[test]
+fn an_unset_routability_knob_is_on_where_the_run_can_take_it() {
+    let defs = sc_place::knobs::PlaceRoutabilityKnobs::defs();
+    let on = defs
+        .iter()
+        .find(|d| d.name == "place.routability.enabled")
+        .unwrap();
+    assert_eq!(on.default, KnobValue::Bool(true));
+    let codes = |ctx: &mut sc_kernel::Ctx| -> Vec<String> {
+        let (diags, _) = ctx.env.events.take_sorted();
+        diags
+            .iter()
+            .map(|d| d.2.code().as_str().to_owned())
+            .collect()
+    };
+    // Not given, with a grid: the passes run.
+    let mut ctx = tight();
+    global(&mut ctx);
+    let c = codes(&mut ctx);
+    assert!(
+        c.contains(&"PLC0412".to_owned()) && !c.contains(&"PLC0419".to_owned()),
+        "{c:?}"
+    );
+    // Not given, no grid: the run goes without the passes and says why.
+    let mut ctx = tight();
+    let reg = standard();
+    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    let (diags, _) = ctx.env.events.take_sorted();
+    let note = diags
+        .iter()
+        .find(|d| d.2.code().as_str() == "PLC0419")
+        .unwrap();
+    assert!(note.2.message.contains("`tile_um`"), "{}", note.2.message);
+    assert!(diags.iter().all(|d| d.2.code().as_str() != "PLC0412"));
+    // Given, no grid: the error stays.
+    let mut ctx = tight();
+    ctx.env.knobs.mark_given("place.routability.enabled");
+    let e = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0410");
 }

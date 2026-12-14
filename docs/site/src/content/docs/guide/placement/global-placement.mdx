@@ -566,7 +566,7 @@ Different delay models per class of net.
 ## Routability
 
 <GuideSection id="routability" written>
-A placement can have short wires and still be hard to route, because the wires crowd in a few tiles. With `place.routability.enabled` (off by default) `place.global` measures the congestion in the middle of the run. The solver pauses at `place.routability.check_overflow` (0.3), estimates the routes with the pattern estimate of the global router on the routing grid, and turns the congestion into a figure RC. RC at or below `place.routability.target_rc` (1.01) means the tiles have room, and nothing changes. Above it, the cells in congested tiles are inflated, the target density under them is lowered, and the run goes on. This repeats in rounds, up to `place.routability.max_rounds` (50), and the round with the lowest routing cost is kept.
+A placement can have short wires and still be hard to route, because the wires crowd in a few tiles. With `place.routability.enabled` (on by default for a step that gives the grid below, off for one that does not, with the note `PLC0419`) `place.global` measures the congestion in the middle of the run. The solver pauses at `place.routability.check_overflow` (0.3), estimates the routes with the pattern estimate of the global router on the routing grid, and turns the congestion into a figure RC. RC at or below `place.routability.target_rc` (1.01) means the tiles have room, and nothing changes. Above it, the cells in congested tiles are inflated, the target density under them is lowered, and the run goes on. This repeats in rounds, up to `place.routability.max_rounds` (50), and the round with the lowest routing cost is kept.
 
 The estimate needs the grid of the router: `-tile_um`, `-min_layer` and `-max_layer`, the same values as `route.global` in the flow of the kit. With the passes on, the solver also grows a cell that has many signal pins to the area its pins need. It does so in the density model only. The legaliser and the wire model use the real size.
 
@@ -575,7 +575,7 @@ This script places the unit with the passes on, and measures the congestion afte
 ```tcl write title="out/mac/routability.tcl"
 checkpoint.load out/mac/solver/checkpoints/pinned.sckpt
 set r [place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5 \
-    -knobs {place.timing.enabled false place.routability.enabled true} -label inflate]
+    -knobs {place.timing.enabled false} -label inflate]
 puts "iterations [dict get $r iters], overflow of the estimate [dict get $r congestion_overflow] um"
 set r [place.congestion -tile_um 6.9 -min_layer met1 -max_layer met5 -label congestion]
 puts "peak utilisation [expr {round([dict get $r peak_utilisation] * 100)}] percent, overflowed tiles [dict get $r overflow_tiles]"

@@ -224,6 +224,12 @@ fn the_map_does_not_depend_on_the_thread_count() {
 fn the_global_placement_gives_its_peak_density_and_the_congestion_of_its_result() {
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = placed(dir.path());
+    // The command reports the congestion of a plain run: the routability passes would change the
+    // run with a grid.
+    ctx.env.knobs.insert(
+        "place.routability.enabled".to_owned(),
+        sc_api::knob::KnobValue::Bool(false),
+    );
     let reg = standard();
     let plain = run(&reg, "place.global", &mut ctx, json!({"init": "current"})).unwrap();
     assert!(plain["peak_density"].as_f64().unwrap() > 0.0, "{plain}");

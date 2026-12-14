@@ -83,12 +83,12 @@ The script is one run with one run directory, which holds the record of every st
 A knob changes how a command works, such as the target density of global placement. Set a knob for every command after it with `knob set`, and for one command with `-knobs`:
 
 ```tcl
-knob set place.global.target_density 0.6
+knob set place.global.target_density 0.7
 place.global -init center -label global
-place.global -init current -label again -knobs {place.routability.enabled true}
+place.global -init current -label again -knobs {place.global.target_density 0.5}
 ```
 
-Both calls run at the density 0.6; only the second one runs the routability passes. `-knobs` takes knob names and values in pairs. A list knob takes a Tcl list and a map knob a Tcl dict, as in `knob set diag.policy {TIM0304 allow}`. `siliconcraft help knob <name>` lists what a knob takes and which commands read it.
+The first call runs at the density 0.7 and the second at 0.5. `-knobs` takes knob names and values in pairs. A list knob takes a Tcl list and a map knob a Tcl dict, as in `knob set diag.policy {TIM0304 allow}`. `siliconcraft help knob <name>` lists what a knob takes and which commands read it.
 
 A `--set` on the command line wins over the script, so a run can try another value without a change of the script. `run.threads`, the number of threads, applies to the whole run and is only taken from `--set`. The knobs of each command are part of its record: `config.lock` lists them for every step, and a change of a knob changes the hash of every step that reads it.
 </GuideSection>

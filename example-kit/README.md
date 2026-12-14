@@ -24,9 +24,7 @@ to a routed layout, with the timing and power reports:
 siliconcraft run flow.tcl
 ```
 
-`designs/ibex/design.tcl` sets two placement knobs: they spread the cells over the core and widen
-the cells of congested tiles, so the global route has room. The same steps run one script at a
-time, each from the checkpoint of the one before:
+The same steps run one script at a time, each from the checkpoint of the one before:
 
 ```sh
 siliconcraft run synth.tcl --run-dir out/synth
@@ -47,7 +45,7 @@ siliconcraft run route.tcl --run-dir out/route
 | `steps.tcl` | The steps from a netlist to a routed layout, one procedure each |
 | `design.tcl` | The design that `flow.tcl` and the step scripts run |
 | `designs/counter/` | The counter: RTL, constraints (SDC) and power intent (UPF), written for the kit |
-| `designs/ibex/` | The core: the RTL of the PULP benchmark suite, `files.tcl` (its file list in compilation order), `design.tcl` (with its placement knobs) and the constraints `ibex.sdc` |
+| `designs/ibex/` | The core: the RTL of the PULP benchmark suite, `files.tcl` (its file list in compilation order), `design.tcl` and the constraints `ibex.sdc` |
 | `sky130hd/` | The sky130 HD library: Liberty files of the corners tt, ss and ff, the technology LEF and the cell LEF files |
 | `LICENSES/` | The licence text of the kit's own files |
 | `SOURCES.toml` | Every file taken from another project, with its source, commit, licence, URL and SHA-256 |

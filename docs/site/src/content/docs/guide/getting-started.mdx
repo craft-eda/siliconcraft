@@ -169,7 +169,7 @@ It takes a few minutes and about 3.5 GB of memory: 4 minutes 15 seconds on a bus
 7. `route` routes the design, checks the antenna rules and fills the empty sites.
 8. `reports` times the design and computes its power, and writes `out/ibex.v` and `out/ibex.def`.
 
-`designs/ibex/design.tcl` sets two placement knobs, `place.global.target_density` and `place.routability.enabled`, so that global placement spreads the cells and leaves room for the routes. The same steps also run one script at a time, each from the checkpoint of the one before, as `README.md` shows; then you can look at the design after each step.
+The same steps also run one script at a time, each from the checkpoint of the one before, as `README.md` shows; then you can look at the design after each step.
 
 Two lines of the output tell you that the layout is routed:
 

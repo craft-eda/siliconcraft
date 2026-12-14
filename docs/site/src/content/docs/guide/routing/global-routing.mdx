@@ -23,8 +23,6 @@ siliconcraft run synth.tcl --run-dir out/routing-synth 2>out/routing-synth.log
 
 ```tcl write title="out/routing/ibex-place.tcl"
 checkpoint.load out/routing-synth/checkpoints/synth.sckpt
-knob set place.global.target_density 0.6
-knob set place.routability.enabled true
 floorplan.init -utilisation 0.5 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
     -io_layers_horizontal met3 -io_layers_vertical met2 -pins none
 floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0

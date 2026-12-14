@@ -6,11 +6,6 @@ source files.tcl
 set name ibex
 set utilisation 0.5
 
-# Global placement spreads the cells of the core over 60 percent of each tile and widens the cells
-# of congested tiles, so the global route has room.
-knob set place.global.target_density 0.6
-knob set place.routability.enabled true
-
 # Reads the RTL, elaborates the top module and reads the constraints.
 proc read_design {} {
     global sources headers include_dirs defines

@@ -152,6 +152,8 @@ pub const ROUTABILITY_WIRE_RATIO: Code = Code::note("PLC0416");
 pub const ROUTABILITY_ESTIMATOR: Code = Code::error("PLC0417");
 /// The target density was not given and the rule of the default gave a value.
 pub const DENSITY_DEFAULT: Code = Code::note("PLC0418");
+/// The routability passes are on by default and this run cannot take them.
+pub const ROUTABILITY_DEFAULT_OFF: Code = Code::note("PLC0419");
 
 /// A knob of mixed-size placement is out of range.
 pub const BAD_MIXED_KNOB: Code = Code::error("PLC0501");
@@ -575,6 +577,11 @@ pub const CODES: &[CodeInfo] = &[
         code: DENSITY_DEFAULT,
         summary: "the target density was taken from the default rule",
         explanation: "`place.global.target_density` was not given (0), so the run took the density of the open reference flows for sky130 HD and ASAP7, 0.60, raised to the uniform density of the design plus 0.01 when the movable cells would not fit at 0.60 (the lower bound of the reference flow script), and at most 1. The message gives the density taken and the uniform density, the movable area over the whitespace. Give a value to silence the note. Severity: note.",
+    },
+    CodeInfo {
+        code: ROUTABILITY_DEFAULT_OFF,
+        summary: "the routability passes are off for this run",
+        explanation: "`place.routability.enabled` was not given, so its default (on) applies, and this run cannot take the passes: the step gives no `tile_um`, `min_layer` and `max_layer` for the congestion map, no library is loaded, or the design has a movable macro. The message names the reason and the run goes on without the passes. A value given to the knob is never resolved this way: `PLC0410` or `PLC0413` follows. Severity: note.",
     },
     CodeInfo {
         code: ROUTABILITY_WIRE_RATIO,
