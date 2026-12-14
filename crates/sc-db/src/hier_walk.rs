@@ -13,7 +13,7 @@
 //! read only, so the walks of many pins run at the same time; each walk keeps its own set of
 //! visited nets, sized by what it reaches and not by the design.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use crate::csr::Csr;
 
@@ -161,7 +161,7 @@ impl Graph {
             return out;
         };
         let e = self.edges[k as usize];
-        let mut seen = HashSet::new();
+        let mut seen = BTreeSet::new();
         if e.input {
             self.down(e.inner, &mut seen, &mut out);
         }
@@ -179,14 +179,14 @@ impl Graph {
         if let Some(k) = self.edge(scope, pin)
             && self.edges[k as usize].input
         {
-            self.down(self.edges[k as usize].inner, &mut HashSet::new(), &mut out);
+            self.down(self.edges[k as usize].inner, &mut BTreeSet::new(), &mut out);
         }
         out
     }
 
     /// What the net `net` reaches inside its module: its cell pins, and into the instances on
     /// it by their input pins.
-    fn down(&self, net: u32, seen: &mut HashSet<u32>, out: &mut Vec<Sink>) {
+    fn down(&self, net: u32, seen: &mut BTreeSet<u32>, out: &mut Vec<Sink>) {
         if !seen.insert(net) {
             return;
         }
@@ -202,7 +202,7 @@ impl Graph {
     /// What the net `net` reaches from its module outwards: its cell pins, the instances on it
     /// by their input pins (`skip` is the pin that was left by), the ports of the top module,
     /// and the net the instance of the module has on a port of the module.
-    fn up(&self, net: u32, skip: Option<u32>, seen: &mut HashSet<u32>, out: &mut Vec<Sink>) {
+    fn up(&self, net: u32, skip: Option<u32>, seen: &mut BTreeSet<u32>, out: &mut Vec<Sink>) {
         if !seen.insert(net) {
             return;
         }
