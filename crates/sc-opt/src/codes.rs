@@ -492,7 +492,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SKIP_SHAPE,
         summary: "net skipped: no usable shape",
-        explanation: "The net has no driver, has a bidirectional terminal or lies in a module the top does not reach. The message gives the count. Severity: note.",
+        explanation: "The net has no driver, has a terminal of no known direction (a bidirectional, internal or unknown pin, or a bidirectional port) or lies in a module the top does not reach. A pass that inserts buffers leaves the net without a tree or buffers; a resize of its driver still runs. The message gives the count. Severity: note.",
     },
     CodeInfo {
         code: SKIP_SEGMENTS,

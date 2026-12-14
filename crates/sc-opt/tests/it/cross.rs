@@ -199,6 +199,7 @@ fn the_reuse_fault_punches_a_port_that_can_be_reused() {
         Faults {
             no_reuse: true,
             reuse_any: false,
+            ..Faults::default()
         },
     )
     .unwrap();

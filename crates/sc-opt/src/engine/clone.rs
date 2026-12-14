@@ -68,7 +68,7 @@ pub fn loads_in_module(design: &Design, net: NetId, module: ModuleId, pins: &[Pi
 /// What the stage model reports.
 pub fn generate(env: &MoveEnv<'_>, t: &Target<'_>) -> Result<Option<Edit>, Diagnostic> {
     let s = t.stage;
-    if s.sinks.len() <= MIN_FANOUT {
+    if s.sinks.len() <= MIN_FANOUT || env.keeps_whole(s.net, env.bidir_clone) {
         return Ok(None);
     }
     let m = env.libs.master(s.cell);

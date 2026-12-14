@@ -123,6 +123,15 @@ pub struct MoveEnv<'a> {
     pub hier: Option<&'a crate::segment::Hier<'a>>,
     /// The slack margin of the step in ps.
     pub margin_ps: f64,
+    /// The fault `engine.bidir_moves`, taken on the caller: the buffer move plans a net with a
+    /// bidirectional terminal.
+    pub bidir_moves: bool,
+    /// The faults `engine.bidir_clone` and `engine.bidir_split`: the clone and the split move a
+    /// net with a terminal of no known direction.
+    pub bidir_clone: bool,
+    pub bidir_split: bool,
+    /// The nets a move left whole for a terminal of no known direction, for the note `OPT0028`.
+    pub whole: &'a std::sync::Mutex<BTreeSet<sc_core::id::NetId>>,
     /// What a buffer removal leaves alone.
     pub guard: &'a crate::remove::Guard,
 }
@@ -541,6 +550,25 @@ pub fn target_cell_of(
     best
 }
 
+impl MoveEnv<'_> {
+    /// Whether the net of the stage stays whole (`Hier::keeps_whole`); the net is noted for
+    /// `OPT0028`. Without a hierarchy index there is no answer and the move goes on.
+    pub(super) fn keeps_whole(&self, net: sc_core::id::NetId, fault: bool) -> bool {
+        if fault || !self.hier.is_some_and(|h| h.keeps_whole(net)) {
+            return false;
+        }
+        self.note_whole(net);
+        true
+    }
+
+    /// Notes that `net` was left whole.
+    pub(super) fn note_whole(&self, net: sc_core::id::NetId) {
+        if let Ok(mut w) = self.whole.lock() {
+            w.insert(net);
+        }
+    }
+}
+
 /// The loads of the driver of the stage by their slack on the edge of the path less the slack
 /// of the driver, the most slack first, ties by the name of the instance and the pin number
 /// (the order of the split and of the clone).
@@ -582,7 +610,7 @@ pub(super) fn ranked_sinks(env: &MoveEnv<'_>, t: &Target<'_>) -> Vec<(usize, f64
 /// What the stage model reports.
 pub fn split_load(env: &MoveEnv<'_>, t: &Target<'_>) -> Result<Option<Edit>, Diagnostic> {
     let s = t.stage;
-    if s.sinks.len() <= SPLIT_MIN_FANOUT {
+    if s.sinks.len() <= SPLIT_MIN_FANOUT || env.keeps_whole(s.net, env.bidir_split) {
         return Ok(None);
     }
     let ranked = ranked_sinks(env, t);

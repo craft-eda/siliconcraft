@@ -243,6 +243,8 @@ struct Planner<'a> {
     ix: &'a sc_timing::drc::DrcIndex<'a>,
     design: &'a sc_db::Design,
     libs: &'a sc_db::LibSet,
+    /// The hierarchy index: a net with a terminal of no known direction gets no buffer.
+    hier: &'a crate::Hier<'a>,
     at: &'a dyn sc_db::PlacementView,
     /// The stage model on the late side: the limits of a stage (load and slews).
     model: &'a sc_timing::stage::StageCalc<'a>,
@@ -272,6 +274,7 @@ pub struct PlanFaults {
     driver_placed: bool,
     no_room: bool,
     no_swap: bool,
+    bidir_moves: bool,
 }
 
 impl PlanFaults {
@@ -283,6 +286,7 @@ impl PlanFaults {
             driver_placed: crate::hooks::armed(crate::hooks::HoldFault::DriverPlaced),
             no_room: crate::hooks::armed(crate::hooks::HoldFault::NoSetupRoom),
             no_swap: crate::hooks::armed(crate::hooks::HoldFault::NoSwap),
+            bidir_moves: crate::hooks::armed(crate::hooks::HoldFault::BidirMoves),
         }
     }
 }
@@ -454,6 +458,9 @@ impl Planner<'_> {
         ) else {
             return Eval::Left(Left::Shape);
         };
+        if !self.faults.bidir_moves && self.hier.keeps_whole(net) {
+            return Eval::Left(Left::Shape);
+        }
         let module = *d.nets.parent.get(net.raw());
         let deficit = -path.slack;
         let drv_pin = self.tr.vertex_pin(v_drv);
@@ -1441,12 +1448,14 @@ pub fn body(
                 })
             })
             .collect();
+        let hier_plan = hs.get(snap.epoch, &snap.design, libs)?;
         let planner = Planner {
             tr,
             drc,
             ix: &ix,
             design: &snap.design,
             libs,
+            hier: &hier_plan,
             at: &committed,
             model: &model,
             early: &early,
@@ -1464,6 +1473,7 @@ pub fn body(
                 .map_or(Eval::Left(Left::Shape), |p| planner.plan(p)))
         })?;
         drop(stages);
+        hs.keep(hier_plan, snap.epoch);
         let mut left = LeftCount::default();
         let with_move = evals.iter().filter(|e| !matches!(e, Eval::Left(_))).count() as u64;
         let (mut moves, _) = admit(evals, &mut left);

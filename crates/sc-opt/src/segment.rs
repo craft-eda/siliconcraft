@@ -765,6 +765,29 @@ impl<'a> Hier<'a> {
         self.idx.pins_row(net)
     }
 
+    /// Whether an edit must leave the flat net of `net` whole: a pin or port on it has no known
+    /// direction (a bidirectional, internal or unknown leaf pin, a module pin whose port is
+    /// unknown or bidirectional) or a bidirectional port is on it. The one predicate of every
+    /// repair that moves pins to a new net (the buffer plan, the split, the clone, the hold
+    /// buffer): it asks [`Hier::pin_drives`] and the port direction, the questions the check of an
+    /// edit (`verify`, `drivers_of`) asks, over the module segments of the flat net (the same
+    /// walk that makes the trees leave such a net) and over the local net.
+    #[must_use]
+    pub fn keeps_whole(&self, net: NetId) -> bool {
+        let d = self.design;
+        matches!(
+            self.segments(net),
+            Err(SegError::Inout(_) | SegError::UnknownPin(_))
+        ) || self
+            .pins_of(net)
+            .iter()
+            .any(|&p| self.pin_drives(d, p).is_none())
+            || self
+                .ports_of(net)
+                .iter()
+                .any(|&q| *d.ports.dir.get(q.raw()) == PortDir::Inout)
+    }
+
     /// The live ports bound to `net`, in port ID order.
     #[must_use]
     pub fn ports_of(&self, net: NetId) -> &[PortId] {

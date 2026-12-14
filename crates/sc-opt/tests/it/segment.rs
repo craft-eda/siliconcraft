@@ -295,6 +295,31 @@ fn nets_without_one_driver_are_refused() {
     );
 }
 
+/// The one predicate of the repairs that move pins: a net stays whole when a leaf pin of no known
+/// direction or a bidirectional port is on it, the cases the check of an edit refuses.
+#[test]
+fn a_net_with_a_bidirectional_terminal_is_kept_whole() {
+    let mut w = World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let clean = t.add_net("clean", top).unwrap();
+    let tri = t.add_net("tri", top).unwrap();
+    let wide = t.add_net("wide", top).unwrap();
+    inst(&w.libs, &mut t, top, "d0", "INV1", &[("Y", clean)]);
+    inst(&w.libs, &mut t, top, "s0", "INV1", &[("A", clean)]);
+    inst(&w.libs, &mut t, top, "io", "TRI", &[("IO", tri)]);
+    inst(&w.libs, &mut t, top, "d1", "INV1", &[("Y", wide)]);
+    inst(&w.libs, &mut t, top, "s1", "INV1", &[("A", wide)]);
+    port(&mut t, top, "p", PortDir::Inout, wide);
+    let _ = t.commit("design");
+    let snap = w.db.snapshot();
+    let hier = Hier::new(&snap.design, &w.libs).unwrap();
+    assert!(!hier.keeps_whole(clean));
+    assert!(hier.keeps_whole(tri), "a bidirectional leaf pin");
+    assert!(hier.keeps_whole(wide), "a bidirectional port");
+}
+
 /// A module with two instances is `OPT0003`, naming the module and two instances.
 #[test]
 fn a_shared_module_is_opt0003() {

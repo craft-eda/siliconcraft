@@ -59,7 +59,7 @@ use super::moves::TARGET_LOAD_FACTOR;
 use super::read::DrcBasis;
 use crate::buffering::place_changed::emit_moves;
 use crate::buffers::{Buf, buffer_set, usable_buffers};
-use crate::codes::{DRV_LIMIT_BELOW_BUFFER, DRV_NO_PROGRESS, DRV_SUMMARY};
+use crate::codes::{DRV_LIMIT_BELOW_BUFFER, DRV_NO_PROGRESS, DRV_SUMMARY, SKIP_SHAPE};
 use crate::hier_state::HierState;
 use crate::hooks::{DrvFault, armed};
 use crate::knobs::{OptBufferKnobs, OptKnobs, OptRepairDesignKnobs};
@@ -122,6 +122,9 @@ pub struct DrvOutcome {
     pub left_module: u64,
     /// The nets whose edit the guard of the marked objects left out.
     pub left_guard: u64,
+    /// The nets with a terminal of no known direction, which get no buffers as in the trees
+    /// (`OPT0028`); a resize still runs on them.
+    pub left_shape: u64,
     /// The half-perimeter wirelength in database units after the cells the waves placed, from a
     /// new model of the committed design (which also checks the placement against the kept
     /// one); `None` when the pass did not place.
@@ -223,7 +226,7 @@ impl RepairDesign {
     )
     .with_knobs(&["opt", "timing", "wire", "run.self_check"])
     .with_codes(&[
-        "OPT0004", "OPT0025", "OPT0026", "OPT0027", "OPT0044", "OPT0117", "OPT0119", "OPT0128", "OPT0129",
+        "OPT0004", "OPT0025", "OPT0026", "OPT0027", "OPT0028", "OPT0044", "OPT0117", "OPT0119", "OPT0128", "OPT0129",
         "OPT0130", "OPT0135",
     ])
     .with_phases(&["repair", "rules", "read", "edit", "sync", "update", "clamp", "verify"])
@@ -296,6 +299,7 @@ struct Drv<'a> {
     repaired: BTreeSet<NetId>,
     left_module: BTreeSet<NetId>,
     left_guard: BTreeSet<NetId>,
+    left_shape: BTreeSet<NetId>,
     bufs: Vec<Buf>,
     tgt: [f64; 2],
     marks: DontTouch,
@@ -450,6 +454,7 @@ impl<'a> Drv<'a> {
                 cross: crate::engine::cross::Faults {
                     no_reuse: armed(DrvFault::CrossNoReuse),
                     reuse_any: armed(DrvFault::CrossReuseAny),
+                    bidir_moves: armed(DrvFault::BidirMoves),
                 },
                 walk: wire::Faults {
                     junction_other: armed(DrvFault::JunctionOther),
@@ -465,6 +470,7 @@ impl<'a> Drv<'a> {
             repaired: BTreeSet::new(),
             left_module: BTreeSet::new(),
             left_guard: BTreeSet::new(),
+            left_shape: BTreeSet::new(),
             bufs: Vec::new(),
             tgt: [0.0; 2],
             marks: DontTouch::default(),
@@ -617,6 +623,7 @@ impl<'a> Drv<'a> {
         }
         self.out.left_module = self.left_module.len() as u64;
         self.out.left_guard = self.left_guard.len() as u64;
+        self.out.left_shape = self.left_shape.len() as u64;
         if let Some(pl) = self.placer.as_deref() {
             let wire = pl.finish(self.db, self.env)?;
             let dbu = pl.dbu_per_um();
@@ -915,6 +922,9 @@ impl<'a> Drv<'a> {
             {
                 self.first_below = Some((id, b.0, b.1));
             }
+            if p.shape {
+                self.left_shape.insert(id);
+            }
             if p.left && self.left_module.insert(id) && self.out.first_left_module.is_none() {
                 self.out.first_left_module = Some(id);
             }
@@ -1146,6 +1156,13 @@ impl<'a> Drv<'a> {
                 best
             );
             self.env.emit(Diagnostic::new(DRV_LIMIT_BELOW_BUFFER, msg));
+        }
+        if self.out.left_shape > 0 {
+            let msg = format!(
+                "{} nets with a terminal of no known direction get no buffers",
+                self.out.left_shape
+            );
+            self.env.emit(Diagnostic::new(SKIP_SHAPE, msg));
         }
         let first =
             |id: Option<NetId>| id.map_or_else(String::new, |i| format!(" (first `{}`)", name(i)));

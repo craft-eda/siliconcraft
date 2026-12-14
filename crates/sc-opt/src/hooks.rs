@@ -28,6 +28,12 @@ pub enum EngineFault {
     /// No pass of the setup search is better than the checkpoint, so every edit is taken back
     /// at the end (`engine.never_better`).
     NeverBetter,
+    /// The buffer move plans a net with a terminal of no known direction (`engine.bidir_moves`).
+    BidirMoves,
+    /// The clone moves a net with a terminal of no known direction (`engine.bidir_clone`).
+    BidirClone,
+    /// The split moves a net with a terminal of no known direction (`engine.bidir_split`).
+    BidirSplit,
 }
 
 /// A fault of the design-rule repair (pass `repair_design`).
@@ -85,6 +91,8 @@ pub enum DrvFault {
     /// A repeater is cut at the capacitance limit of the driver of the net, not at the larger of
     /// that and the limit of the repeaters (`drv.driver_cap_for_repeaters`).
     DriverCapForRepeaters,
+    /// A net with a terminal of no known direction is planned like any other (`drv.bidir_moves`).
+    BidirMoves,
 }
 
 /// A fault of the tree step (pass `buffer_trees`).
@@ -184,6 +192,8 @@ pub enum HoldFault {
     /// A buffer of this run on the sink pin is never sized to a slower cell
     /// (`hold.no_swap`).
     NoSwap,
+    /// A net with a terminal of no known direction gets a hold buffer (`hold.bidir_moves`).
+    BidirMoves,
 }
 
 /// A fault of the logical trees (pass `logical_trees`).
@@ -308,7 +318,7 @@ impl From<PhaseFault> for Fault {
 /// The bits of the faults. Each enum has its own range, which starts where the one before it
 /// ends: a base is the base before it plus the number of variants of that enum (`COUNT`, the last
 /// variant plus one), so a new enum is added at the end of the table and no number is written by
-/// hand. The ranges together must fit the 64 bits of the armed set.
+/// hand. The ranges together must fit the 128 bits of the armed set.
 #[cfg(feature = "testing")]
 mod bits {
     use super::{
@@ -331,13 +341,13 @@ mod bits {
     /// One past the last bit in use.
     pub(super) const END: u8 = TRIAL + TrialFault::COUNT;
 
-    const _: () = assert!(END <= 64, "the faults need more than 64 bits");
+    const _: () = assert!(END <= 128, "the faults need more than 128 bits");
 }
 
 #[cfg(feature = "testing")]
 impl Fault {
-    const fn bit(self) -> u64 {
-        1_u64
+    const fn bit(self) -> u128 {
+        1_u128
             << match self {
                 Fault::Edit(f) => bits::EDIT + f as u8,
                 Fault::Engine(f) => bits::ENGINE + f as u8,
@@ -355,7 +365,7 @@ impl Fault {
 
 #[cfg(feature = "testing")]
 thread_local! {
-    static FAULTS: Cell<u64> = const { Cell::new(0) };
+    static FAULTS: Cell<u128> = const { Cell::new(0) };
 }
 
 /// Whether the fault `f` is armed on this thread.
@@ -383,7 +393,7 @@ pub fn skip_last_move() -> bool {
 #[cfg(feature = "testing")]
 #[must_use = "the fault ends when the guard is dropped"]
 pub struct Armed {
-    before: u64,
+    before: u128,
 }
 
 #[cfg(feature = "testing")]
@@ -443,6 +453,10 @@ pub const MUTATION_NAMES: &[&str] = &[
     "drv.no_clamp_propagate",
     "drv.clamp_no_update",
     "drv.driver_cap_for_repeaters",
+    "drv.bidir_moves",
+    "engine.bidir_moves",
+    "engine.bidir_clone",
+    "engine.bidir_split",
     "remap.corrupt_splices",
     "trees.threshold_exclusive",
     "trees.corner_placed",
@@ -475,6 +489,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "hold.no_hold_guard",
     "hold.no_harm_retry",
     "hold.no_swap",
+    "hold.bidir_moves",
     "logical.sinks_placed",
     "logical.buffers_unmarked",
     "logical.default_threshold",
@@ -497,7 +512,7 @@ mod bit_tests {
             (edit, edit),
             (
                 Fault::Engine(EngineFault::WnsOnly),
-                Fault::Engine(EngineFault::NeverBetter),
+                Fault::Engine(EngineFault::BidirSplit),
             ),
             (
                 Fault::Drv(DrvFault::NoClamp),
@@ -518,7 +533,7 @@ mod bit_tests {
             ),
             (
                 Fault::Hold(HoldFault::LargestBuffer),
-                Fault::Hold(HoldFault::NoSwap),
+                Fault::Hold(HoldFault::BidirMoves),
             ),
             (
                 Fault::Logical(LogicalFault::SinksPlaced),
@@ -552,16 +567,16 @@ impl EditFault {
 
 #[cfg(feature = "testing")]
 impl EngineFault {
-    /// The number of variants: the last one plus one. A variant added after `NeverBetter` changes
+    /// The number of variants: the last one plus one. A variant added after `BidirSplit` changes
     /// this line.
-    const COUNT: u8 = EngineFault::NeverBetter as u8 + 1;
+    const COUNT: u8 = EngineFault::BidirSplit as u8 + 1;
 }
 
 #[cfg(feature = "testing")]
 impl DrvFault {
-    /// The number of variants: the last one plus one. A variant added after `DriverCapForRepeaters` changes
+    /// The number of variants: the last one plus one. A variant added after `BidirMoves` changes
     /// this line.
-    const COUNT: u8 = DrvFault::DriverCapForRepeaters as u8 + 1;
+    const COUNT: u8 = DrvFault::BidirMoves as u8 + 1;
 }
 
 #[cfg(feature = "testing")]
@@ -594,9 +609,9 @@ impl PhaseFault {
 
 #[cfg(feature = "testing")]
 impl HoldFault {
-    /// The number of variants: the last one plus one. A variant added after `NoSwap`
+    /// The number of variants: the last one plus one. A variant added after `BidirMoves`
     /// changes this line.
-    const COUNT: u8 = HoldFault::NoSwap as u8 + 1;
+    const COUNT: u8 = HoldFault::BidirMoves as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

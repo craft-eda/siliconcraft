@@ -264,6 +264,31 @@ fn make_clone(
                     .iter()
                     .any(|(n, net)| txn.name(*name) == n && *net == *d.pins.net.get(p.raw()))
         });
+        // The rule of `verify` (`drivers_of`) for the net the edit touches: every pin on it has a
+        // known direction (`Hier::pin_drives`) and no bidirectional port is on it, else its
+        // drivers cannot be named.
+        let bad_pin = cx
+            .hier
+            .pins_of(c.net)
+            .iter()
+            .find(|&&p| cx.hier.pin_drives(d, p).is_none());
+        let bad_port = cx
+            .hier
+            .ports_of(c.net)
+            .iter()
+            .any(|&q| *d.ports.dir.get(q.raw()) == sc_db::PortDir::Inout);
+        if bad_pin.is_some() || bad_port {
+            let what = bad_pin.map_or_else(
+                || "a bidirectional port".to_owned(),
+                |&p| format!("pin {}", txn.name(*d.pins.port.get(p.raw()))),
+            );
+            return Err(Diagnostic::new(
+                crate::codes::SELF_CHECK,
+                format!(
+                    "self-check (c) of the clone failed: {what} on the net of the gate has no known direction or is bidirectional"
+                ),
+            ));
+        }
         if on_net.len() != 1 || !loads_ok || !inputs_ok {
             return Err(Diagnostic::new(
                 crate::codes::SELF_CHECK,

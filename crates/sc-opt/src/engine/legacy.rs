@@ -278,6 +278,8 @@ pub struct Search<'a> {
     swapped_pending: Vec<InstId>,
     /// The instances a swap, clone, split, buffer or size-up move touched, kept after a restore.
     blocked: BTreeSet<InstId>,
+    /// The nets a move left whole for a terminal of no known direction (`OPT0028`).
+    whole: std::sync::Mutex<BTreeSet<sc_core::id::NetId>>,
     margin: i64,
     rows: Vec<PassRow>,
     moves: Vec<MoveCount>,
@@ -373,6 +375,7 @@ impl<'a> Search<'a> {
             swapped: BTreeSet::new(),
             swapped_pending: Vec::new(),
             blocked: BTreeSet::new(),
+            whole: std::sync::Mutex::new(BTreeSet::new()),
             margin,
             rows: Vec::new(),
             moves: Vec::new(),
@@ -1090,6 +1093,10 @@ impl<'a> Search<'a> {
                         rebuf: self.rebuf.as_ref(),
                         hier: Some(&hier),
                         margin_ps: self.cfg.margin_ps(),
+                        bidir_moves: armed(EngineFault::BidirMoves),
+                        bidir_clone: armed(EngineFault::BidirClone),
+                        bidir_split: armed(EngineFault::BidirSplit),
+                        whole: &self.whole,
                         guard: self.cfg.remove_guard,
                     };
                     'drivers: for (k, (_, rq)) in ranked.iter().enumerate() {
@@ -1323,6 +1330,13 @@ impl<'a> Search<'a> {
     /// The errors of the last read of the timer.
     fn finish(mut self) -> Result<(StepReport, Changes), Diagnostic> {
         self.accept()?;
+        let whole = self.whole.lock().map_or(0, |w| w.len());
+        if whole > 0 {
+            self.env.emit(Diagnostic::new(
+                crate::codes::SKIP_SHAPE,
+                format!("{whole} nets with a terminal of no known direction get no buffers"),
+            ));
+        }
         let fig = with_ready(&mut self.timing, self.db, self.env, self.cfg.rules, |tr| {
             let (f, _) = tr.slack_figures(self.cfg.margin_ps())?;
             if self.cfg.margin_fs == 0 {

@@ -319,7 +319,10 @@ fn insert(
 ) -> Option<Edit> {
     let across = env.hier.map(|hier| Across {
         hier,
-        faults: super::cross::Faults::default(),
+        faults: super::cross::Faults {
+            bidir_moves: env.bidir_moves,
+            ..super::cross::Faults::default()
+        },
         punches: true,
     });
     match plan(
@@ -331,6 +334,10 @@ fn insert(
         &sizes.cells,
     ) {
         Ok(p) => Some(Edit::Insert(p)),
+        Err(Left::Bidirectional) => {
+            env.note_whole(t.stage.net);
+            None
+        }
         Err(Left::Punch | Left::Unplanned) => None,
     }
 }
@@ -352,6 +359,14 @@ pub fn plan(
 ) -> Result<BufferPlan, Left> {
     if bufs.is_empty() {
         return Err(Left::Unplanned);
+    }
+    // A net with a terminal of no known direction stays whole (`Hier::keeps_whole`, the
+    // predicate that the split, the clone and the hold buffer ask as well).
+    if let Some(a) = across
+        && !a.faults.bidir_moves
+        && a.hier.keeps_whole(net)
+    {
+        return Err(Left::Bidirectional);
     }
     let module = *design.nets.parent.get(net.raw());
     // The loads the buffers drive are pins of the module of the net, else the plan reads the

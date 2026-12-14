@@ -199,6 +199,8 @@ pub struct Planned {
     /// A plan the edit could not make: loads in other modules that the plan across modules does
     /// not reach.
     pub left: bool,
+    /// The net has a terminal of no known direction and gets no buffers.
+    pub shape: bool,
     /// The nets on the input pins of a resized driver, with their level.
     pub upstream: Vec<(NetId, u32)>,
     /// The net, when a load pin of it had a slew over its limit at this read: the clamp of the
@@ -510,11 +512,20 @@ pub fn plan_fanout(cx: &Cx<'_>, n: &Net, f: &Facts) -> Result<Planned, Diagnosti
             items: r.members.clone(),
         })
         .collect();
-    out.edit = plan_buffers(Some(&cx.across()), cx.design, n.id, &pins, &bufs, &cells)
-        .ok()
-        .map(Edit::Insert);
-    out.left = out.edit.is_none();
+    let r = plan_buffers(Some(&cx.across()), cx.design, n.id, &pins, &bufs, &cells);
+    note_plan(&mut out, r);
     Ok(out)
+}
+
+/// Takes the plan of the buffers into `out`: the edit, or why there is none. A net with a
+/// bidirectional terminal is left whole and counted apart from a plan the hierarchy does not
+/// reach.
+fn note_plan(out: &mut Planned, r: Result<crate::plan::BufferPlan, crate::engine::cross::Left>) {
+    match r {
+        Ok(p) => out.edit = Some(Edit::Insert(p)),
+        Err(crate::engine::cross::Left::Bidirectional) => out.shape = true,
+        Err(_) => out.left = true,
+    }
 }
 
 /// The in slew the cell `c` is read at on the pin `name`: that of the pin of the driver of the
@@ -869,17 +880,15 @@ pub fn plan_tree(cx: &Cx<'_>, n: &Net, f: &Facts, hidden: bool) -> Result<Planne
             items: r.items.clone(),
         })
         .collect();
-    out.edit = plan_buffers(
+    let r = plan_buffers(
         Some(&cx.across()),
         cx.design,
         n.id,
         &pins,
         &bufs,
         &maker.cells,
-    )
-    .ok()
-    .map(Edit::Insert);
-    out.left = out.edit.is_none();
+    );
+    note_plan(&mut out, r);
     Ok(out)
 }
 

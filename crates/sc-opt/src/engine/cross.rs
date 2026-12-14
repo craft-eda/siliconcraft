@@ -35,6 +35,8 @@ pub struct Faults {
     pub no_reuse: bool,
     /// A pin of a child instance is reused whatever else is behind it.
     pub reuse_any: bool,
+    /// A net with a bidirectional terminal is planned like any other.
+    pub bidir_moves: bool,
 }
 
 /// What a plan across modules reads and may do.
@@ -54,6 +56,10 @@ pub enum Left {
     Unplanned,
     /// The plan needs a new port and the caller asked for none.
     Punch,
+    /// The flat net has a bidirectional port or pin: a pad pin cannot move to a new net and the
+    /// check of an edit refuses a net that keeps one. The trees leave such a net whole
+    /// (`SKIP_SHAPE`), read from the same module segments.
+    Bidirectional,
 }
 
 /// A terminal of a buffer: a load pin or the input of a buffer behind it.
