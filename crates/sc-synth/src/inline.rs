@@ -2,10 +2,9 @@
 //!
 //! [`plan_flat`] and [`build_flat`] are `sc_bit::flat::FlatPlan` behind the refusals of the step:
 //! a kept module below the top ([`SYN1003`]) and, as a code of its own, each case that the copy
-//! refuses ([`FlatRefusal`]). [`inline_flat`] is both in one call, with no region tags. The
-//! copy runs on the pool of the kernel ([`KernelPar`]); its result does not depend on the number
-//! of threads. The stage `lower` and `synth.check` (which inlines the golden Bit IR) use the same
-//! copy, so both sides of the check are the same function.
+//! refuses ([`FlatRefusal`]). The copy runs on the pool of the kernel ([`KernelPar`]); its result
+//! does not depend on the number of threads. The stage `lower` and `synth.check` (which inlines
+//! the golden Bit IR) use the same copy, so both sides of the check are the same function.
 //!
 //! The copy is parallel by block of rows, and carries the origin (the occurrence) and, when the
 //! caller gives the first id of the regions it created, the region tags; see `sc_bit::flat`
@@ -14,9 +13,7 @@
 use std::collections::BTreeSet;
 
 use sc_api::diag::{Code, Diagnostic};
-use sc_bit::flat::{
-    FlatError, FlatPlan, FlatRefusal, FlatStats, Par, PinBuffer, PinMatches, PinPick,
-};
+use sc_bit::flat::{FlatError, FlatPlan, FlatRefusal, Par, PinBuffer, PinMatches, PinPick};
 use sc_bit::{BModuleId, BitIr};
 use sc_db::LibSet;
 
@@ -526,26 +523,6 @@ pub fn build_flat(plan: &FlatPlan<'_>, region_base: Option<u32>) -> Result<BitIr
     plan.build(&KernelPar, region_base).map_err(diag)
 }
 
-/// The module `top` of `ir` with every instance copied into it, as a value of one module, with
-/// the origins and no region tags.
-///
-/// # Errors
-/// As [`plan_flat`].
-pub fn inline_flat(
-    ir: &BitIr,
-    top: BModuleId,
-    kept: &[BModuleId],
-) -> Result<(BitIr, FlatStats), Diagnostic> {
-    let plan = plan_flat(ir, top, kept, &[], None)?;
-    let flat = build_flat(&plan, None)?;
-    Ok((
-        flat,
-        FlatStats {
-            occurrences: plan.occurrences(),
-        },
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -662,10 +639,10 @@ mod tests {
         let x = ir.add_input(top, "x", 0).unwrap();
         let (_, o) = ir.inst(top, leaf, "u", &[x]).unwrap();
         ir.add_output(top, "y", 0, o[0]).unwrap();
-        assert!(inline_flat(&ir, top, &[]).is_ok());
+        assert!(build_flat(&plan_flat(&ir, top, &[], &[], None).unwrap(), None).is_ok());
         // A kept top is copied as any top.
-        assert!(inline_flat(&ir, top, &[top]).is_ok());
-        let e = inline_flat(&ir, top, &[leaf]).unwrap_err();
+        assert!(build_flat(&plan_flat(&ir, top, &[top], &[], None).unwrap(), None).is_ok());
+        let e = plan_flat(&ir, top, &[leaf], &[], None).err().unwrap();
         assert_eq!(e.code().as_str(), "SYN1003");
         assert!(
             e.message.contains("leaf") && e.message.contains("top"),

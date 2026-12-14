@@ -1983,10 +1983,6 @@ mod tests {
             ("groute", "The global route of `route.global`"),
             ("hier", "The recorded hierarchy"),
             ("lit_nets", "The literal table of the mapping"),
-            (
-                "map_record",
-                "The map record of older checkpoints, no longer written",
-            ),
             ("pdn", "The power grid: supply nets, patterns"),
             ("pin_rules", "The I/O pin geometry and the port rules"),
             ("power_intent", "The power intent of the design"),
@@ -2009,7 +2005,7 @@ mod tests {
             assert!(page[i..].contains(about), "{name}: {about}");
             at = i;
         }
-        assert_eq!(page.matches("### Extension `").count(), 20);
+        assert_eq!(page.matches("### Extension `").count(), 19);
     }
 
     #[test]

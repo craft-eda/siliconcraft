@@ -323,7 +323,7 @@ pub fn check_golden_hooked(
 }
 
 /// [`check_golden_held`] for `hier.mode = flat`: the lowered Word IR side is inlined by
-/// [`crate::inline::inline_flat`], the function of the stage `lower`, after the propagation of the
+/// [`crate::inline::build_flat`], the function of the stage `lower`, after the propagation of the
 /// constants and its check, so the netlist (one module) is compared with one module of the same
 /// copy. The registers pair by flat name.
 ///

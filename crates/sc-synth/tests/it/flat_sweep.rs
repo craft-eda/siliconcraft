@@ -9,13 +9,13 @@
 
 use std::collections::HashMap;
 
+use crate::common::fixture::inline_flat;
 use sc_bit::{BInstId, BModuleId, BitIr, BitPortDir, DffSpec, Lit, NodeKind, SetReset};
 use sc_check::CheckOpts;
 use sc_db::DpRegionTable;
 use sc_kernel::Env;
 use sc_pass::run_pass;
 use sc_sat::Budget;
-use sc_synth::inline::inline_flat;
 use sc_synth::{BitRefinement, BitSubject, Dce, HoldInputs, SeqConstprop};
 
 fn env() -> Env {
@@ -334,7 +334,7 @@ fn per_module_the_registers_stay_because_one_instance_drives_them() {
 #[test]
 fn after_the_inline_only_the_instance_that_holds_loses_its_registers() {
     let (ir, top) = design();
-    let (flat, _) = inline_flat(&ir, top, &[]).unwrap();
+    let flat = inline_flat(&ir, top).unwrap();
     let t = flat_top(&flat);
     assert_eq!(
         names(&flat, t),
@@ -355,7 +355,7 @@ fn after_the_inline_only_the_instance_that_holds_loses_its_registers() {
 fn the_flat_sweep_is_the_same_at_any_thread_count() {
     let got = sc_kernel::determinism_check(|| {
         let (ir, top) = design();
-        let (flat, _) = inline_flat(&ir, top, &[]).unwrap();
+        let flat = inline_flat(&ir, top).unwrap();
         let t = flat_top(&flat);
         let (s, held, removed) = sweep(flat, vec![t]);
         (names(&s.ir, t), held, removed)
@@ -386,7 +386,7 @@ fn a_register_with_reset_value_1_replaced_by_0_is_seen_by_the_comparison() {
     // A base case that took every claim as the constant 0 would pass a test whose registers all
     // reset to 0: here `u1/s` and `u1/s2` reset to 1, and the comparison starts with a reset.
     let (ir, top) = design();
-    let (flat, _) = inline_flat(&ir, top, &[]).unwrap();
+    let flat = inline_flat(&ir, top).unwrap();
     let t = flat_top(&flat);
     for name in ["u1/s", "u1/s2", "u2/s"] {
         let mut wrong = flat.clone();

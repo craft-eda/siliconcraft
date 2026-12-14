@@ -1501,7 +1501,6 @@ fn section_registry_has_rtl() {
             "groute",
             "hier",
             "lit_nets",
-            "map_record",
             "pdn",
             "pin_rules",
             "power_intent",

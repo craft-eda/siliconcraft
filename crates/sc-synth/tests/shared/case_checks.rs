@@ -354,7 +354,7 @@ pub fn inline_same_function(before: &BitIr, after: &BitIr) -> Res<()> {
         .roots()
         .first()
         .ok_or("the input has no root module")?;
-    let (plain, _) = sc_synth::inline::inline_flat(before, top, &[]).map_err(|d| show(&d))?;
+    let plain = fixture::inline_flat(before, top).map_err(|d| show(&d))?;
     let mut stripped = after.clone();
     let m = *after.modules().first().ok_or("the result has no module")?;
     // One buffer after the other, each read from the value as it stands: a buffer may read the
@@ -384,9 +384,7 @@ pub fn inline_same_function(before: &BitIr, after: &BitIr) -> Res<()> {
 pub fn hier_same_function(before: &BitIr, after: &BitIr) -> Res<()> {
     let flat = |ir: &BitIr| -> Res<BitIr> {
         let top = *ir.roots().first().ok_or("the IR has no root module")?;
-        sc_synth::inline::inline_flat(ir, top, &[])
-            .map(|(f, _)| f)
-            .map_err(|d| show(&d))
+        fixture::inline_flat(ir, top).map_err(|d| show(&d))
     };
     bit_same_function(&flat(before)?, &flat(after)?, false)
 }

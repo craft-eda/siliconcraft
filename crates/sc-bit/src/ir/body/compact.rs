@@ -87,7 +87,7 @@ use crate::wires::MEMBER_DRIVE;
 ///   hold the extension);
 /// - outside the IR, a guess by its own rule: the literal table of the mapping (`lit_nets`,
 ///   written after the Bit IR is final, never remapped), and the records of the passes, which
-///   name registers and cells by name (`EquivRecord`) or netlist ids (`MapRecord`).
+///   name registers and cells by name (`EquivRecord`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NodeMap {
     /// The ids the module owned before, ascending; empty for the identity.

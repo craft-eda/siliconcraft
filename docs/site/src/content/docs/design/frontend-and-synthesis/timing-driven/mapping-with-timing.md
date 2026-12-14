@@ -82,7 +82,7 @@ flowchart TD
   af --> ex1["Exact area under required times"]
   ex1 --> ex2["Exact area under required times"]
   ex2 --> chk["Forward check"]
-  chk --> splice["Splice into the netlist, write the map record"]
+  chk --> splice["Splice into the netlist"]
 ```
 
 ### Objectives

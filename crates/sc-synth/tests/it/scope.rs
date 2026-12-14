@@ -1,4 +1,4 @@
-//! Scoped maps: the critical-set selector on hand slacks and the map record. The regions of
+//! Scoped maps: the critical-set selector on hand slacks. The regions of
 //! the netlist are in `net_region.rs`.
 
 #![allow(
@@ -7,8 +7,7 @@
     reason = "tests; the literals are named as in the formulas"
 )]
 
-use sc_core::id::{InstId, LibCellId};
-use sc_synth::{Critical, MapRecord};
+use sc_synth::Critical;
 
 /// Six gates (instance IDs 10..16) with these slacks in ps.
 const SLACK: [f64; 6] = [-300.0, 50.0, -100.0, f64::INFINITY, f64::NAN, -300.0];
@@ -42,26 +41,6 @@ fn each_selector_mode_picks_the_expected_gates() {
     assert_eq!(picked(pct(100.0)).len(), 6);
     assert_eq!(picked(pct(0.0)), Vec::<u32>::new());
     assert!(Critical::from_knobs("endpoints", 0.0, 0.0, 0.0).is_none());
-}
-
-#[test]
-fn the_map_record_keeps_the_last_row_of_an_instance_and_edits() {
-    let r = MapRecord::new(&[
-        (InstId::new(5), LibCellId::new(1)),
-        (InstId::new(2), LibCellId::new(3)),
-        (InstId::new(5), LibCellId::new(4)),
-    ]);
-    assert_eq!(r.cell(InstId::new(5)), Some(LibCellId::new(4)));
-    assert_eq!(r.cell(InstId::new(2)), Some(LibCellId::new(3)));
-    assert_eq!(r.cell(InstId::new(3)), None);
-    let r = r.edited(&[InstId::new(2)], &[(InstId::new(9), LibCellId::new(7))]);
-    assert_eq!(
-        r.rows(),
-        vec![
-            (InstId::new(5), LibCellId::new(4)),
-            (InstId::new(9), LibCellId::new(7))
-        ]
-    );
 }
 
 #[test]

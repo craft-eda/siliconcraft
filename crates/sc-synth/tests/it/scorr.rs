@@ -6,13 +6,13 @@
     reason = "tests; literals read best as a, b, m"
 )]
 
+use crate::common::fixture::inline_flat;
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
 use sc_check::CheckOpts;
 use sc_db::DpRegionTable;
 use sc_kernel::Env;
 use sc_pass::run_pass;
 use sc_sat::Budget;
-use sc_synth::inline::inline_flat;
 use sc_synth::{BitRefinement, BitSubject, Dce, GoldBase, HoldInputs, Scorr};
 
 use super::flat_sweep::{design, flat_top, names, same_behaviour_from};
@@ -325,7 +325,7 @@ fn the_flat_body_behaves_as_the_hierarchy() {
     // `u1.d` is 0, so after the inline `u1/q` only ever loads 0 and `u1/p` follows it: both
     // are the constant 0, a chain, while `u2` keeps its registers.
     let (ir, top) = design();
-    let (flat, _) = inline_flat(&ir, top, &[]).unwrap();
+    let flat = inline_flat(&ir, top).unwrap();
     let t = flat_top(&flat);
     assert!(names(&flat, t).contains(&"u1/q".to_owned()));
     let r = run_on(flat.clone(), flat, t, 1, true);

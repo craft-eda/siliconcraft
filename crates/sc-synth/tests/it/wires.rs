@@ -250,7 +250,7 @@ fn the_flat_wires_of_the_bit_ir_are_those_of_the_word_ir() {
         // The tree itself.
         assert_eq!(l.bit.flat_wires(btop, &pin_name), want);
         // The copy of the tree into one module: the same wires, with `/` in the names.
-        let (flat, _) = sc_synth::inline::inline_flat(&l.bit, btop, &[]).unwrap();
+        let flat = crate::common::fixture::inline_flat(&l.bit, btop).unwrap();
         let report = sc_bit::verify_with(&flat, &DpRegionTable::default(), Some(libs()));
         assert!(report.diags.is_empty(), "{:#?}", report.diags);
         let ft = flat.modules()[0];
@@ -364,7 +364,7 @@ fn the_flat_copy_refuses_a_wire_it_cannot_keep_with_its_own_code() {
         &[WireMember::Port(io), WireMember::Drive(o[0].node())],
     )
     .unwrap();
-    let e = sc_synth::inline::inline_flat(&ir, top, &[]).unwrap_err();
+    let e = crate::common::fixture::inline_flat(&ir, top).unwrap_err();
     assert_eq!(e.code().as_str(), "SYN1011");
 }
 

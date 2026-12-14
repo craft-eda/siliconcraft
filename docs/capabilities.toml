@@ -1425,7 +1425,7 @@ need = "Take buffers out before rebuffering"
 reference = "rsz remove_buffers"
 status = "done"
 issues = [78]
-note = "The pass `remove_buffers` (the phase `unbuffer` of `optimize`) with `scope = \"all\"` takes out every plain buffer of the netlist, not only the ones a repair step inserted. It keeps hold buffers, buffers on a net with a port, routing or a constant, buffers on the clock network, buffers a constraint names (the objects of every constraint command are found by the resolver of the timer) and cells with the Liberty `dont_touch` of the cells the library keeps it for; constraints with `set_dont_touch` or `set_size_only` refuse the scope, since the timer ignores them. The edit has its own independent check."
+note = "The pass `remove_buffers` (the phase `unbuffer` of `optimize`) with `scope = \"all\"` takes out every plain buffer of the netlist, not only the ones a repair step inserted. It keeps hold buffers, buffers on a net with a port, routing or a constant, buffers on the clock network, buffers and nets a constraint names (the objects of every constraint command are found by the resolver of the timer), trees with an object that `set_dont_touch` marks and cells with the Liberty `dont_touch` of the cells the library keeps it for; `set_size_only` is read and ignored with a note (`SDC0003`), so it keeps nothing. The edit has its own independent check."
 
 [[capability]]
 guide = "placement/buffering-and-repair#buffering"

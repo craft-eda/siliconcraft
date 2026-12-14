@@ -17,8 +17,6 @@ flowchart TD
   sel["E14 Critical-set selector"] --> obj
   cs["E5 Cut sources"] --> obj
   obj --> map["Mapper"]
-  map --> pv["E15 Map record"]
-  pv -->|"noncritical scope"| map
   map --> fb["E6 FanoutBuilder"]
   fb --> sz["E7 Sizer"]
   mv["E12 Moves and the pass"]
@@ -40,7 +38,6 @@ flowchart TD
 | E12 | The moves of a pass of the engine: a stage read in, an edit or none out, the first legal one kept, the pass judged by the timer against the last checkpoint | `Resize`, `Swap`, `Insert`, `Unbuffer`, `Clone` | Families for logic and datapath moves, other phases | Predicted against real gain per family |
 | E13 | Library view: the usable-cell set (threshold-voltage classes, `dont_use`), an input of the pin-delay table and of matching, recorded per run | Every usable cell (default); a restricted threshold-voltage set | Mapping on a subset of flavours, with sizing or threshold-voltage assignment choosing the rest | Delay, area and leakage per view after sizing |
 | E14 | Critical-set selector, shared by the mapper's scope and the slack classes of `CoverObjective` | `slack:<fs>` (default); `wns_range:<r>`; `percent_cells:<p>` | Other selections of the critical region | Area at loose constraints and best delay per mode and threshold |
-| E15 | Map record: a netlist side table "placed by map as cell X" per instance | Written by the splice (default) | Steps that tell mapped, sized and buffered gates apart; (class, size) candidates | None; a structural record |
 
 The interfaces are acceptance criteria of the work that builds them.
 

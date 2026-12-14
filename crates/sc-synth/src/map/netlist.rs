@@ -83,8 +83,6 @@ pub struct NetlistStats {
     /// is constant, so it has no net), by (Bit IR module, literal), with the value of that
     /// literal.
     pub constants: BTreeMap<(u32, u32), bool>,
-    /// The map record: each gate instance written and its cell, in write order.
-    pub record: Vec<(InstId, LibCellId)>,
 }
 
 impl NetlistStats {
@@ -1426,7 +1424,6 @@ impl Mw<'_> {
             for root in g.roots() {
                 self.gate_insts.push((root, g.copy, inst));
             }
-            stats.record.push((inst, g.cell));
             stats.gates += 1;
             for (i, (pin, lit)) in ins.iter().zip(&g.inputs).enumerate() {
                 let what = format!("gate g{k} pin {pin}");

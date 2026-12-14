@@ -197,3 +197,12 @@ pub fn libs_with_a_sync_reset_flop(en_first: bool) -> LibSet {
     };
     LibSet::from_libraries("tt", vec![lib]).unwrap()
 }
+
+/// The module `top` of `ir` with every instance copied into it, with no region tags.
+pub fn inline_flat(
+    ir: &sc_bit::BitIr,
+    top: sc_bit::BModuleId,
+) -> Result<sc_bit::BitIr, sc_api::diag::Diagnostic> {
+    let plan = sc_synth::inline::plan_flat(ir, top, &[], &[], None)?;
+    sc_synth::inline::build_flat(&plan, None)
+}

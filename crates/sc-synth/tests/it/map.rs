@@ -1569,8 +1569,6 @@ fn a_full_adder_gate_writes_one_instance_with_a_net_on_each_output() {
     assert_eq!(inst["top/g0"], "sky130_fd_sc_hd__fa_1");
     assert_eq!(inst["top/g1"], "sky130_fd_sc_hd__and2_1");
     assert_eq!((stats.gates, stats.cells()), (2, 2));
-    // One record row per instance.
-    assert_eq!(stats.record.len(), 2);
     let conn = connections(d);
     let at = |inst: &str, pin: &str| conn[&(format!("top/{inst}"), pin.to_owned())].clone();
     // The carry is read by a port and takes its name; the sum is read by a gate only and is
@@ -1879,7 +1877,7 @@ fn two_copies_of_a_gate_write_two_nets_with_split_readers() {
     assert_eq!(inst["top/g0"], "sky130_fd_sc_hd__fa_1");
     assert_eq!(inst["top/g1"], "sky130_fd_sc_hd__fa_1");
     assert_eq!(inst["top/g2"], "sky130_fd_sc_hd__and2_1");
-    assert_eq!((stats.gates, stats.record.len()), (3, 3));
+    assert_eq!(stats.gates, 3);
     let conn = connections(d);
     let at = |i: &str, pin: &str| conn[&(format!("top/{i}"), pin.to_owned())].clone();
     // Copy 0 drives the port and its own sum net; copy 1 drives nets of its own.
