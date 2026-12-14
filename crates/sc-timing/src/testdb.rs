@@ -168,11 +168,15 @@ pub(crate) fn libs() -> LibSet {
             pin("Q", PinDirection::Output, 0.0, None, None),
         ]
     };
-    let buf = master(
+    let mut buf = master(
         "BUF",
         a_y(1.0),
         vec![arc(0, 1, ArcKind::Combinational, Sense::Positive)],
     );
+    buf.pins[1].function = Some(Function::TruthTable {
+        vars: vec![FnVar::Pin(0)],
+        bits: 0b10,
+    });
     let mut dff = master(
         "DFF",
         reg_pins(["CK", "D"]),
@@ -183,7 +187,7 @@ pub(crate) fn libs() -> LibSet {
         ],
     );
     dff.seq = Some(seq(SeqKind::Flop, 0, 1));
-    let inv = master(
+    let mut inv = master(
         "INV",
         vec![
             pin("A", PinDirection::Input, 1.0, None, None),
@@ -194,6 +198,10 @@ pub(crate) fn libs() -> LibSet {
         ],
         vec![arc(0, 1, ArcKind::Combinational, Sense::Negative)],
     );
+    inv.pins[1].function = Some(Function::TruthTable {
+        vars: vec![FnVar::Pin(0)],
+        bits: 0b01,
+    });
     // A pad cell: a bidirectional pin `IO` and an output `Y`.
     let pad = master(
         "PAD",

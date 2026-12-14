@@ -45,18 +45,23 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_core::hier_name::{self, Form, HierPath, SegError};
-use sc_core::id::{DpRegionId, InstId, ModuleId, NetId, PortId};
+use sc_core::id::{DpRegionId, InstId, ModuleId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
 use sc_core::work::Probe;
 
 use crate::db::Db;
 use crate::design::Design;
 use crate::error::{DB0033, DbError};
-use crate::hierarchy::{HBus, HNet, HPin, HPort, HierRecord, NONE, NewScope, TreeBuilder, blocks};
+use crate::hierarchy::{
+    HBus, HNet, HPin, HPort, HSink, HierRecord, NONE, NewScope, TreeBuilder, blocks,
+};
 use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir};
 use crate::txn::Txn;
 use crate::uniquify::Index;
 use sc_core::scope::ScopeState;
+use sinks::{Edge, Graph, Leaf, Sink};
+
+mod sinks;
 
 /// What [`flatten`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -77,6 +82,9 @@ pub struct Flattened {
 }
 
 const NO_BIT: i32 = i32::MIN;
+
+/// The net and direction of the port of a module by name and bit.
+type PortMap = HashMap<(u32, i32), (u32, PortDir)>;
 
 /// A flat net name to the local name of the net that carries it in one scope.
 type OldLocal = HashMap<(String, Option<i32>), (String, Option<i32>)>;
@@ -588,10 +596,11 @@ pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError
 
     // Net classes.
     let mut uf = Uf((0..total).collect());
-    let mut port_maps: HashMap<ModuleId, HashMap<(u32, i32), u32>> = HashMap::new();
+    let mut port_maps: HashMap<ModuleId, PortMap> = HashMap::new();
+    let mut edges: Vec<Edge> = Vec::new();
     let no_ports: Vec<PortId> = Vec::new();
     let no_buses: Vec<sc_core::id::BusId> = Vec::new();
-    for c in scopes.iter().skip(1) {
+    for (c_pos, c) in scopes.iter().enumerate().skip(1) {
         let Some(inst) = c.inst else { continue };
         let pm = port_maps.entry(c.module).or_insert_with(|| {
             let mut m = HashMap::new();
@@ -601,7 +610,7 @@ pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError
                         d.ports.name.get(p.raw()).raw(),
                         d.ports.bit_of(p).unwrap_or(NO_BIT),
                     ))
-                    .or_insert(n.raw());
+                    .or_insert((n.raw(), *d.ports.dir.get(p.raw())));
                 }
             }
             m
@@ -615,11 +624,20 @@ pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError
                 d.pins.port.get(pin.raw()).raw(),
                 d.pins.bit_of(pin).unwrap_or(NO_BIT),
             );
-            if let Some(&inner) = pm.get(&key) {
-                uf.join(
+            if let Some(&(inner, dir)) = pm.get(&key) {
+                let (outer, inner) = (
                     p.net_base + net_pos[outer.index()],
                     c.net_base + net_pos[inner as usize],
                 );
+                uf.join(outer, inner);
+                edges.push(Edge {
+                    outer,
+                    inner,
+                    input: dir != PortDir::Output,
+                    output: dir != PortDir::Input,
+                    scope: idx(c_pos),
+                    pin: pin.raw(),
+                });
             }
         }
     }
@@ -984,6 +1002,65 @@ pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError
         }
     }
 
+    // What is behind each pin of the scopes, from the hierarchy as it is before the joins.
+    let mut graph = {
+        let mut leaves: Vec<(u32, Leaf)> = Vec::new();
+        let mut add = |s: usize, i: InstId| {
+            let sc = &scopes[s];
+            for pin in d.pins_of(i) {
+                if let Some(n) = *d.pins.net.get(pin.raw()) {
+                    leaves.push((
+                        sc.net_base + net_pos[n.index()],
+                        Leaf {
+                            scope: idx(s),
+                            inst: i.raw(),
+                            pin: pin.raw(),
+                        },
+                    ));
+                }
+            }
+        };
+        for &i in insts_of(top) {
+            if expands(&mut is_kept, i).is_none() {
+                add(0, i);
+            }
+        }
+        for &(s, i) in &cell_plan {
+            add(s, i);
+        }
+        let mut top_ports: Vec<(u32, u32)> = Vec::new();
+        for &p in ix.ports.get(&top).unwrap_or(&no_ports) {
+            if *d.ports.dir.get(p.raw()) != PortDir::Input
+                && let Some(n) = d.ports.net_of(p)
+            {
+                top_ports.push((scopes[0].net_base + net_pos[n.index()], p.raw()));
+            }
+        }
+        Graph::new(total as usize, &leaves, &edges, &top_ports)
+    };
+    let sink_rows = |b: &mut TreeBuilder, pin_row: u32, sinks: Vec<Sink>| {
+        for k in sinks {
+            let h = match k {
+                Sink::Leaf(l) => HSink {
+                    pin: pin_row,
+                    cell: b.pool.id(&scopes[l.scope as usize]
+                        .path
+                        .object(d.name(*d.insts.name.get(l.inst)))),
+                    name: b.pool.id(d.name(*d.pins.port.get(l.pin))),
+                    bit: d.pins.bit_of(PinId::new(l.pin)),
+                },
+                Sink::Port(p) => HSink {
+                    pin: pin_row,
+                    cell: NONE,
+                    // The name of a port bit as a constraint writes it.
+                    name: b.pool.id(&d.port_names(p).0),
+                    bit: None,
+                },
+            };
+            b.sinks.push(h);
+        }
+    };
+
     // The record.
     let mut b = if reflat {
         TreeBuilder::from_tree(old.tree())
@@ -1054,7 +1131,9 @@ pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError
                     bit: d.pins.bit_of(pin),
                     local: local_key,
                 };
+                let pin_row = idx(b.pins.len());
                 b.pins.push(h);
+                sink_rows(&mut b, pin_row, graph.behind(idx(s), pin.raw()));
             }
         }
         for (k, &n) in ix
@@ -1109,6 +1188,40 @@ pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError
             b.buses.push(h);
         }
     }
+    if reflat && !again.is_empty() {
+        // A sink that was a cell this flatten expands is what is below the same pin of it now.
+        let mut pins_of: HashMap<(&str, &str, Option<i32>), (u32, u32)> = HashMap::new();
+        for (k, sc) in scopes.iter().enumerate().skip(1) {
+            let Some(i) = sc.inst.filter(|i| again.contains_key(i)) else {
+                continue;
+            };
+            for pin in d.pins_of(i) {
+                pins_of.insert(
+                    (
+                        d.name(*d.insts.name.get(i.raw())),
+                        d.name(*d.pins.port.get(pin.raw())),
+                        d.pins.bit_of(pin),
+                    ),
+                    (idx(k), pin.raw()),
+                );
+            }
+        }
+        let rows = std::mem::take(&mut b.sinks);
+        for h in rows {
+            let at = (h.cell != NONE)
+                .then(|| (b.pool.text(h.cell), b.pool.text(h.name), h.bit))
+                .and_then(|k| pins_of.get(&k).copied());
+            match at {
+                Some((scope, pin)) => {
+                    let below = graph.below(scope, pin);
+                    sink_rows(&mut b, h.pin, below);
+                }
+                None => b.sinks.push(h),
+            }
+        }
+    }
+    b.sinks.sort_unstable();
+    b.sinks.dedup();
     let rec = old.with_tree(b.finish());
     rec.validate().map_err(DbError::HierInvariant)?;
     rec.to_bytes().map_err(encode_err)?;
@@ -2647,10 +2760,10 @@ mod tests {
         assert_eq!(dissolved.state_of(2), None);
         let bytes = section_bytes(&dissolved);
         assert_eq!(&HierRecord::from_bytes(&bytes).unwrap(), &dissolved);
-        // The state of the last scope is the byte before the five empty row lists (ports,
-        // pins, nets, buses, boundary buffers) and the absent number of constraint files: 0
-        // dissolved, 1 kept.
-        let at = bytes.len() - 7;
+        // The state of the last scope is the byte before the six empty row lists (ports,
+        // pins, nets, buses, boundary buffers, sinks) and the absent number of constraint
+        // files: 0 dissolved, 1 kept.
+        let at = bytes.len() - 8;
         assert_eq!(bytes[at], 0);
         let mut other = bytes.clone();
         other[at] = 1;
@@ -3574,7 +3687,7 @@ mod tests {
         }
         assert_eq!(
             hex,
-            "0100000000110003746f7002696e036f75740178026d30036d69640169016f0174056d302f6c30026c30046c65616601610179026d31056d312f6c30050000ffffffff0f010100000105050006060000010a0b010c0c0100010f0f000606000101100b030c0c0100010a0002000001020000030102010103010201070000010700010801020101080102020d0000010d00020e0001010e0003070000010700030801020101080102040d0000010d00040e0001010e000801070001020001080102010400020d00010700020e000109000307000104000308010201030102040d00010700040e000109000d0002000000000003010200010000040000020001070000000001080102000200010900000500020d00000000020e0000050003070000020003080102000100030900000a00040d00000200040e00000a0002010802020003080202000000"
+            "0100000000180003746f7002696e036f75740178026d30036d69640169016f076d302f6c302f67014105746f705f67076d312f6c302f670174056d302f6c30026c30046c65616601610179046d302f63026d31066f75745b315d056d312f6c30046d312f63050000ffffffff0f010100000105050006060000010e0f0110100100011414000606000101160f0310100100010a000200000102000003010201010301020107000001070001080102010108010202110000011100021200010112000307000001070003080102010108010204110000011100041200010112000801070001020001080102010400021100010700021200010d000307000104000308010201030102041100010700041200010d000d0002000000000003010200010000040000020001070000000001080102000200010d0000050002110000000002120000050003070000020003080102000100030d00000a00041100000200041200000a000201080202000308020200000900090a00010b0a00010c0a0002090a0003130a00040c0a0005ffffffff0f1500060c0a0007170a0000"
         );
     }
 
@@ -3840,10 +3953,11 @@ mod tests {
             })
             .collect();
         // Linear: the bytes per instance are the same at 1000 and 2000 instances to a few
-        // bytes (the longer names of the larger design), and 97 in this design.
+        // bytes (the longer names of the larger design); the sink of the one cell of a scope is
+        // a row and the flat name of the cell.
         let (per1, per2) = (sizes[0] / 1000, sizes[1] / 2000);
         assert!(per1.abs_diff(per2) <= 4, "{sizes:?}");
-        assert!(per2 <= 110, "{per2} bytes per instance");
+        assert!(per2 <= 125, "{per2} bytes per instance");
     }
 
     fn table_rows(d: &Design) -> u64 {
@@ -4297,5 +4411,146 @@ mod tests {
                 connected_only: false,
             },
         )
+    }
+
+    /// The sinks of each pin of the record as `scope/port[bit]` to sorted `cell/pin` texts (a
+    /// port of the top module is `port NAME`).
+    fn sink_map(d: &Design) -> BTreeMap<String, Vec<String>> {
+        let r = rec(d);
+        let mut out = BTreeMap::new();
+        for (row, p) in (0_u32..).zip(r.pins()) {
+            let scope = r.str(r.scopes()[p.inst as usize].path);
+            let bit = p.bit.map_or(String::new(), |b| format!("[{b}]"));
+            let mut sinks: Vec<String> = r
+                .sinks_of(row)
+                .iter()
+                .map(|k| {
+                    if k.cell == NONE {
+                        format!("port {}", r.str(k.name))
+                    } else {
+                        format!("{}/{}", r.str(k.cell), r.str(k.name))
+                    }
+                })
+                .collect();
+            sinks.sort();
+            out.insert(format!("{scope}/{}{bit}", r.str(p.name)), sinks);
+        }
+        out
+    }
+
+    fn texts(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// The sinks behind a pin are what the hierarchy reaches from the border: below an input,
+    /// beyond an output (the cells and the inputs of the instances on its net, then what the
+    /// parent reaches through its own ports, then the ports of the top module).
+    #[test]
+    fn the_record_lists_the_sinks_behind_each_pin() {
+        let mut db = build();
+        flatten_db(&mut db).unwrap();
+        let m = sink_map(&db.snapshot().design);
+        assert_eq!(m["m0/i"], texts(&["m0/l0/g/A"]));
+        assert_eq!(m["m0/o[1]"], texts(&["m1/l0/g/A", "top_g/A"]));
+        assert_eq!(m["m1/i"], texts(&["m1/l0/g/A"]));
+        assert_eq!(m["m1/o[1]"], texts(&["port out[1]"]));
+        assert_eq!(m["m0/l0/a"], texts(&["m0/l0/g/A"]));
+        assert_eq!(m["m0/l0/y"], texts(&["m0/c/A"]));
+        assert_eq!(m["m1/l0/y"], texts(&["m1/c/A"]));
+        assert_eq!(m.len(), 8, "{m:?}");
+    }
+
+    /// Two output ports of a scope on one net: the sinks behind one are not those behind the
+    /// other, though the flat net joins them.
+    #[test]
+    fn two_ports_of_a_scope_on_one_net_have_their_own_sinks() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let sub = t.add_module("sub");
+        let (m, y) = (t.add_net("m", sub).unwrap(), t.add_net("y", sub).unwrap());
+        let pin = t.add_port(sub, "in", None, PortDir::Input).unwrap();
+        t.connect_port(pin, Some(m)).unwrap();
+        for n in ["p", "q"] {
+            let port = t.add_port(sub, n, None, PortDir::Output).unwrap();
+            t.connect_port(port, Some(y)).unwrap();
+        }
+        let c = t.add_inst("c", sub, G).unwrap();
+        for (pn, net) in [("A", m), ("Z", y)] {
+            let pin = t.add_pin(c, pn).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        let top = t.add_module("top");
+        let nets: Vec<_> = ["a", "np", "nq"]
+            .iter()
+            .map(|n| t.add_net(n, top).unwrap())
+            .collect();
+        let u = t.add_inst("u", top, MasterRef::Module(sub)).unwrap();
+        for (pn, net) in [("in", nets[0]), ("p", nets[1]), ("q", nets[2])] {
+            let pin = t.add_pin(u, pn).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        for (name, net) in [("gp", nets[1]), ("gq", nets[2])] {
+            let g = t.add_inst(name, top, G).unwrap();
+            let pin = t.add_pin(g, "A").unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("build");
+        flatten_db(&mut db).unwrap();
+        let m = sink_map(&db.snapshot().design);
+        assert_eq!(m["u/in"], texts(&["u/c/A"]));
+        assert_eq!(m["u/p"], texts(&["gp/A"]));
+        assert_eq!(m["u/q"], texts(&["gq/A"]));
+    }
+
+    /// A kept block that a later flatten expands: what was behind a pin is the block instance
+    /// pin, and becomes the pins below it.
+    #[test]
+    fn a_second_flatten_puts_the_pins_below_an_expanded_sink() {
+        let mut db = build();
+        block(&mut db, "leaf").unwrap();
+        flatten_db(&mut db).unwrap();
+        let m = sink_map(&db.snapshot().design);
+        assert_eq!(m["m0/i"], texts(&["m0/l0/a"]));
+        assert_eq!(m["m0/o[1]"], texts(&["m1/l0/a", "top_g/A"]));
+        clear(&mut db);
+        flatten_db(&mut db).unwrap();
+        let m = sink_map(&db.snapshot().design);
+        assert_eq!(m["m0/i"], texts(&["m0/l0/g/A"]));
+        assert_eq!(m["m0/o[1]"], texts(&["m1/l0/g/A", "top_g/A"]));
+        assert_eq!(m["m1/i"], texts(&["m1/l0/g/A"]));
+    }
+
+    #[test]
+    fn crafted_sink_rows_are_rejected() {
+        let mut db = build();
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let r = rec(&d);
+        let with = |f: &dyn Fn(&mut TreeBuilder)| {
+            let mut b = TreeBuilder::from_tree(r.tree());
+            f(&mut b);
+            r.with_tree(b.finish()).validate().unwrap_err()
+        };
+        assert_eq!(
+            with(&|b| b.sinks[0].pin = 9999),
+            "a sink is out of range".to_owned()
+        );
+        assert_eq!(
+            with(&|b| b.sinks[0].name = 99_999),
+            "a sink is out of range".to_owned()
+        );
+        assert_eq!(
+            with(&|b| b.sinks.swap(0, 1)),
+            "the sinks are not sorted and unique".to_owned()
+        );
+        assert_eq!(
+            with(&|b| {
+                let first = b.sinks[0];
+                b.sinks.insert(0, first);
+            }),
+            "the sinks are not sorted and unique".to_owned()
+        );
     }
 }

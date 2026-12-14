@@ -2267,6 +2267,248 @@ fn the_boundary_pins_of_a_flattened_design_give_the_same_timing() {
     }
 }
 
+/// `top` with the input `i`, which the instance `u_x` of `sub` inverts onto the two output
+/// ports `p` and `q` of `sub` (one net `y` inside), each read by an inverter of `top`: `gp` to
+/// the output `op` and `gq` to the output `oq`.
+fn two_ports_one_net() -> Fixture {
+    let mut fx = Fixture::new();
+    let inv = fx.cell("INV");
+    let top = fx.top;
+    fx.edit(|t| {
+        let sub = t.add_module("sub");
+        let m = t.add_net("m", sub).unwrap();
+        let y = t.add_net("y", sub).unwrap();
+        let pin = t.add_port(sub, "in", None, PortDir::Input).unwrap();
+        t.connect_port(pin, Some(m)).unwrap();
+        for name in ["p", "q"] {
+            let port = t.add_port(sub, name, None, PortDir::Output).unwrap();
+            t.connect_port(port, Some(y)).unwrap();
+        }
+        leaf(t, sub, "c", inv, &[("A", m), ("Y", y)]);
+        let nets: Vec<_> = ["a", "np", "nq", "bp", "bq"]
+            .iter()
+            .map(|n| t.add_net(n, top).unwrap())
+            .collect();
+        let (a, np, nq, bp, bq) = (nets[0], nets[1], nets[2], nets[3], nets[4]);
+        for (name, dir, net) in [
+            ("i", PortDir::Input, a),
+            ("op", PortDir::Output, bp),
+            ("oq", PortDir::Output, bq),
+        ] {
+            let p = t.add_port(top, name, None, dir).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        leaf(t, top, "gp", inv, &[("A", np), ("Y", bp)]);
+        leaf(t, top, "gq", inv, &[("A", nq), ("Y", bq)]);
+        let ux = t.add_inst("u_x", top, MasterRef::Module(sub)).unwrap();
+        for (port, net) in [("in", a), ("p", np), ("q", nq)] {
+            let pin = t.add_pin(ux, port).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+    });
+    fx
+}
+
+/// Two ports of a scope on one net: the far side of the pin of one of them is what is behind
+/// that pin, not what is behind the other (the joined flat net has both). The same in the
+/// hierarchy that stays and in the flattened netlist with its record.
+#[test]
+fn the_far_side_of_a_pin_is_what_was_behind_it_and_not_the_net_it_joined() {
+    let flat = {
+        let mut fx = two_ports_one_net();
+        fx.edit(|t| {
+            sc_db::flatten::flatten(t).unwrap();
+        });
+        fx
+    };
+    for (what, fx) in [("hierarchical", two_ports_one_net()), ("flattened", flat)] {
+        let through = |pin: &str| {
+            let (r, _) = ok(run(
+                &fx,
+                &format!("{U}set_false_path -through [get_pins {pin}]\n"),
+            ));
+            r.exceptions[0].through[0].pins.clone()
+        };
+        assert_eq!(through("u_x/p"), [vertex(&fx, "gp/A")], "{what}");
+        assert_eq!(through("u_x/q"), [vertex(&fx, "gq/A")], "{what}");
+        for (pin, sink) in [("u_x/p", "gp/A"), ("u_x/q", "gq/A")] {
+            let (r, _) = ok(run(
+                &fx,
+                &format!("{U}create_clock -name c -period 10 [get_pins {pin}]\n"),
+            ));
+            assert_eq!(sources_of(&r), [vertex(&fx, sink)], "{what} {pin}");
+        }
+    }
+}
+
+/// [`two_ports_one_net`] flattened.
+fn two_ports_flat() -> Fixture {
+    let mut fx = two_ports_one_net();
+    fx.edit(|t| {
+        sc_db::flatten::flatten(t).unwrap();
+    });
+    fx
+}
+
+use sc_core::names::NameLookup as _;
+
+fn inst_named(d: &sc_db::Design, name: &str) -> sc_core::id::InstId {
+    (0..d.insts.len())
+        .map(sc_core::id::InstId::new)
+        .find(|&i| *d.insts.alive.get(i.raw()) && d.name(*d.insts.name.get(i.raw())) == name)
+        .unwrap()
+}
+
+/// A sink that a pass put behind a repeater is reached by the input of the repeater, and a sink
+/// that is gone makes the pin stale: an error that names the pin and the sink, not a far side
+/// read off the net.
+#[test]
+fn a_pin_whose_sink_moved_behind_a_cell_reads_the_input_of_the_cell_and_a_gone_sink_is_stale() {
+    let mut fx = two_ports_flat();
+    let inv = fx.cell("INV");
+    // The flat net holds `np` and `nq` (the scope joins them). `gb` is put on it and `gq`
+    // moves behind it.
+    fx.edit(|t| {
+        let top = t.design().top.unwrap();
+        let d = t.design().clone();
+        let np = (0..d.nets.len())
+            .map(sc_core::id::NetId::new)
+            .find(|&n| d.name(*d.nets.name.get(n.raw())) == "np")
+            .unwrap();
+        let w = t.add_net("w", top).unwrap();
+        leaf(t, top, "gb", inv, &[("A", np), ("Y", w)]);
+        let gq = inst_named(&d, "gq");
+        let a = d
+            .pins_of(gq)
+            .into_iter()
+            .find(|&p| d.name(*d.pins.port.get(p.raw())) == "A")
+            .unwrap();
+        t.connect(a, Some(w)).unwrap();
+    });
+    let (r, _) = ok(run(
+        &fx,
+        &format!("{U}set_false_path -through [get_pins u_x/q]\n"),
+    ));
+    assert_eq!(r.exceptions[0].through[0].pins, [vertex(&fx, "gb/A")]);
+    let (r, _) = ok(run(
+        &fx,
+        &format!("{U}set_false_path -through [get_pins u_x/p]\n"),
+    ));
+    assert_eq!(r.exceptions[0].through[0].pins, [vertex(&fx, "gp/A")]);
+    // `gq` goes: its pin `u_x/q` is stale, `u_x/p` is not.
+    fx.edit(|t| {
+        let gq = inst_named(t.design(), "gq");
+        t.delete_inst(gq).unwrap();
+    });
+    let d = err(run(
+        &fx,
+        &format!("{U}set_false_path -through [get_pins u_x/q]\n"),
+    ));
+    let stale = d.iter().find(|d| d.code().as_str() == "TIM0245").unwrap();
+    assert!(
+        stale.message.contains("hierarchy pin `u_x/q` is stale")
+            && stale.message.contains("the sink pin `gq/A` is gone"),
+        "{}",
+        stale.message
+    );
+    let (r, _) = ok(run(
+        &fx,
+        &format!("{U}set_false_path -through [get_pins u_x/p]\n"),
+    ));
+    assert_eq!(r.exceptions[0].through[0].pins, [vertex(&fx, "gp/A")]);
+}
+
+/// A repeater that serves a sink that was not behind the pin must not stand for the sinks that
+/// were: the far side would hold both. The pin is stale.
+#[test]
+fn a_repeater_that_serves_a_sink_of_another_pin_makes_the_pin_stale() {
+    let mut fx = two_ports_flat();
+    let inv = fx.cell("INV");
+    // `gb` drives both `gp/A` and `gq/A`.
+    fx.edit(|t| {
+        let top = t.design().top.unwrap();
+        let d = t.design().clone();
+        let np = (0..d.nets.len())
+            .map(sc_core::id::NetId::new)
+            .find(|&n| d.name(*d.nets.name.get(n.raw())) == "np")
+            .unwrap();
+        let w = t.add_net("w", top).unwrap();
+        leaf(t, top, "gb", inv, &[("A", np), ("Y", w)]);
+        for g in ["gp", "gq"] {
+            let a = d
+                .pins_of(inst_named(&d, g))
+                .into_iter()
+                .find(|&p| d.name(*d.pins.port.get(p.raw())) == "A")
+                .unwrap();
+            t.connect(a, Some(w)).unwrap();
+        }
+    });
+    for pin in ["u_x/p", "u_x/q"] {
+        let d = err(run(
+            &fx,
+            &format!("{U}set_false_path -through [get_pins {pin}]\n"),
+        ));
+        assert!(
+            d.iter().any(|d| d.code().as_str() == "TIM0245"
+                && d.message
+                    .contains("also serves a sink that was not behind the pin")),
+            "{pin}: {d:?}"
+        );
+    }
+}
+
+/// A sink that is a pin of a block that stays a module is what is below that pin.
+#[test]
+fn a_sink_that_is_a_pin_of_a_kept_block_reads_the_pins_below_it() {
+    let mut fx = Fixture::new();
+    let inv = fx.cell("INV");
+    let top = fx.top;
+    fx.edit(|t| {
+        let sub = t.add_module("sub");
+        let m = t.add_net("m", sub).unwrap();
+        let y = t.add_net("y", sub).unwrap();
+        for (n, d, net) in [("in", PortDir::Input, m), ("out", PortDir::Output, y)] {
+            let p = t.add_port(sub, n, None, d).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        leaf(t, sub, "c", inv, &[("A", m), ("Y", y)]);
+        let outer = t.add_module("outer");
+        let (oi, oo) = (
+            t.add_net("oi", outer).unwrap(),
+            t.add_net("oo", outer).unwrap(),
+        );
+        for (n, d, net) in [("in", PortDir::Input, oi), ("out", PortDir::Output, oo)] {
+            let p = t.add_port(outer, n, None, d).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        let b = t.add_inst("blk", outer, MasterRef::Module(sub)).unwrap();
+        for (port, net) in [("in", oi), ("out", oo)] {
+            let pin = t.add_pin(b, port).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        let (a, z) = (t.add_net("a", top).unwrap(), t.add_net("z", top).unwrap());
+        for (n, d, net) in [("i", PortDir::Input, a), ("o", PortDir::Output, z)] {
+            let p = t.add_port(top, n, None, d).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        let u = t.add_inst("u_o", top, MasterRef::Module(outer)).unwrap();
+        for (port, net) in [("in", a), ("out", z)] {
+            let pin = t.add_pin(u, port).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        sc_db::flatten::set_block(t, "sub").unwrap();
+        sc_db::flatten::flatten(t).unwrap();
+    });
+    let (r, _) = ok(run(
+        &fx,
+        &format!("{U}set_false_path -through [get_pins u_o/in]\n"),
+    ));
+    assert_eq!(
+        r.exceptions[0].through[0].pins,
+        [vertex(&fx, "u_o/blk/c/A")]
+    );
+}
+
 /// [`crossing`] after the inline of flat synthesis: `u_x` is a scope of the record with no
 /// border (state dissolved), as the stage `map` writes it, and the netlist has no pin of it.
 fn crossing_dissolved() -> Fixture {

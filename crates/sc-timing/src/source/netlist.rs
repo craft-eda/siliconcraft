@@ -31,8 +31,8 @@ use sc_text::glob::Pattern;
 use super::build::{BuildFailure, FlatNetlist};
 use super::rejoin::{self, Boundary, NetEdit};
 use super::{
-    GraphInput, HierDir, HierPin, Names, ObjKinds, ObjRef, ObjectIndex, PinKind, QueryKind, SrcPin,
-    SrcPinRec, TimingSource,
+    Far, GraphInput, HierDir, HierPin, Names, ObjKinds, ObjRef, ObjectIndex, PinKind, QueryKind,
+    SrcPin, SrcPinRec, TimingSource,
 };
 use crate::build::checkpoint;
 use crate::codes::{INVARIANT, LOOKUP_BUDGET, PIN_NOT_IN_CELL};
@@ -84,6 +84,8 @@ pub struct NetlistSource {
 struct HierRow {
     flat: u32,
     pin: u32,
+    /// The row of the pin in the record, `NONE` for a pin of the design.
+    record: u32,
     dir: HierDir,
 }
 
@@ -96,6 +98,14 @@ struct HierAdj {
     ports_of_net: std::collections::HashMap<u32, Vec<u32>>,
     port_by: std::collections::HashMap<(u32, u32, i32), u32>,
     inst_of_module: std::collections::HashMap<u32, u32>,
+}
+
+/// The pin of a port or a cell pin.
+fn src_pin(o: ObjRef) -> Option<SrcPin> {
+    match o {
+        ObjRef::Port(p) | ObjRef::Pin(p) => Some(p),
+        ObjRef::Cell(_) | ObjRef::Net(_) => None,
+    }
 }
 
 /// The first placed I/O pin of each port, or `NONE`; indexed by port.
@@ -980,7 +990,7 @@ impl NetlistSource {
             .collect();
         // One row for each pin of an instance below the top, as the hierarchical design had: a
         // port that the parent leaves unconnected has none.
-        for p in rec.pins() {
+        for (row, p) in (0_u32..).zip(rec.pins()) {
             let Some(inst) = rec.scopes().get(p.inst as usize) else {
                 continue;
             };
@@ -988,10 +998,10 @@ impl NetlistSource {
                 continue;
             }
             let Some(local) = p.local else { continue };
-            let Some(&row) = nets.get(&(inst.parent, local.0, local.1)) else {
+            let Some(&net_row) = nets.get(&(inst.parent, local.0, local.1)) else {
                 continue;
             };
-            let (name, bit) = rec.flat_key(row);
+            let (name, bit) = rec.flat_key(net_row);
             let key = bit.map_or_else(|| name.clone(), |b| format!("{name}[{b}]"));
             let Some(&flat) = by_name.get(&key) else {
                 continue;
@@ -1008,52 +1018,218 @@ impl NetlistSource {
             m.entry(pin).or_default().push(HierRow {
                 flat,
                 pin: NONE,
+                record: row,
                 dir,
             });
         }
     }
 
-    /// The far side of a recorded boundary pin ([`NetlistSource::recorded_pins`]): the pins on
-    /// its flat net inside the instance for an input, outside it for an output, and for an
-    /// inout all of them. The instance is the path of the name of the pin; a cell is inside when
-    /// its name starts with that path. The ports of the top module on the net count as outside.
-    fn recorded_far(&self, h: &HierPin) -> Vec<SrcPin> {
-        let Some((scope, _)) = sc_core::hier_name::split_pin(&h.name) else {
-            return Vec::new();
+    /// The pins of module instances by name, built on the first use.
+    fn hier_rows(&self) -> &BTreeMap<String, Vec<HierRow>> {
+        self.hier.get_or_init(|| {
+            let mut m: BTreeMap<String, Vec<HierRow>> = BTreeMap::new();
+            let adj = self.adj();
+            for p in 0..self.flat.pin_base {
+                if !*self.d.pins.alive.get(p) || self.leaf_pin(p).is_some() {
+                    continue;
+                }
+                let Some(net) = *self.d.pins.net.get(p) else {
+                    continue;
+                };
+                let flat = self.flat.flat_net[net.raw() as usize];
+                if flat != NONE {
+                    // A bit of a vector port is named with its bit, as in the constraints.
+                    let mut name = self.pin_name(SrcPin(p));
+                    if let Some(b) = self.d.pins.bit_of(sc_core::id::PinId::new(p)) {
+                        name = format!("{name}[{b}]");
+                    }
+                    let dir = self.pin_dir(adj, p);
+                    m.entry(name).or_default().push(HierRow {
+                        flat,
+                        pin: p,
+                        record: NONE,
+                        dir,
+                    });
+                }
+            }
+            m
+        })
+    }
+
+    /// The far side of a recorded boundary pin ([`NetlistSource::recorded_pins`]): the sinks that
+    /// the record lists for it, the pins that were behind it when the border was removed. A
+    /// sink that a pass put behind a repeater since is the input of the repeater when
+    /// everything behind the repeater is listed too ([`NetlistSource::reached`]). A sink that is
+    /// a pin of a kept block is what is below that pin.
+    ///
+    /// # Errors
+    /// The reason when a listed sink is no longer in the netlist, or is on a net that does not
+    /// lead back to the net of the pin through repeaters that serve only listed sinks.
+    fn recorded_far(&self, h: &HierPin) -> Result<Far, String> {
+        let Some(rec) = sc_db::hierarchy::scoped(&self.d) else {
+            return Err("the netlist has no record of the hierarchy".to_owned());
         };
-        let prefix = sc_core::hier_name::scope_prefix_parts("", scope).concat();
-        let adj = self.adj();
+        let mut found: Vec<SrcPin> = Vec::new();
         let mut out: Vec<SrcPin> = Vec::new();
-        let members = self.members_table();
-        for &net in members.get(h.net as usize).into_iter().flatten() {
-            for q in adj.pins.row(net as usize) {
+        for s in rec.sinks_of(h.record) {
+            let name = rec.str(s.name);
+            if s.cell == NONE {
+                let ports = self.literal_names(QueryKind::Port);
+                let p = ports
+                    .get(name)
+                    .and_then(|v| v.iter().copied().find_map(src_pin))
+                    .ok_or_else(|| format!("the sink port `{name}` is gone"))?;
+                found.push(p);
+                continue;
+            }
+            let text = super::join_pin(rec.str(s.cell), name);
+            let pins = self.literal_names(QueryKind::Pin);
+            let leaf = pins.get(&text).and_then(|v| {
+                v.iter().copied().filter_map(src_pin).find(|p| {
+                    s.bit.is_none() || self.d.pins.bit_of(sc_core::id::PinId::new(p.0)) == s.bit
+                })
+            });
+            if let Some(p) = leaf {
+                found.push(p);
+                continue;
+            }
+            // A pin of a block that stays a module: what is below it.
+            let key = s.bit.map_or(text.clone(), |b| format!("{text}[{b}]"));
+            let row = self
+                .hier_rows()
+                .get(&key)
+                .and_then(|v| v.first())
+                .ok_or_else(|| format!("the sink pin `{text}` is gone"))?;
+            let below = HierPin {
+                name: key,
+                net: row.flat,
+                pin: row.pin,
+                record: NONE,
+                dir: row.dir,
+            };
+            out.extend(self.hier_far(&below)?.pins);
+        }
+        let listed: std::collections::HashSet<u32> = found.iter().map(|p| p.0).collect();
+        let mut nets: Vec<u32> = Vec::new();
+        for p in found {
+            let at = self.reached(p, h.net, &listed, &mut nets).ok_or_else(|| {
+                format!(
+                    "the sink `{}` is no longer on the net of the pin, or a repeater in \
+                     front of it also serves a sink that was not behind the pin",
+                    self.pin_name(p)
+                )
+            })?;
+            out.push(at);
+        }
+        out.sort_unstable();
+        out.dedup();
+        nets.sort_unstable();
+        nets.dedup();
+        Ok(Far { pins: out, nets })
+    }
+
+    /// The pin to use for sink `sink` of a pin on flat net `net`: the sink if it is on the net,
+    /// else the input of the repeater (buffer or inverter, [`sc_db::library::Master::repeater`])
+    /// that drives its net, and so on until the net is reached. A repeater is taken only when
+    /// every sink in its fanout is in `listed`; else the far side would hold sinks that were
+    /// not behind the pin. `None` when a driver is not a repeater, the cone is not listed or the
+    /// chain does not reach the net. The nets that were read go to `nets`.
+    fn reached(
+        &self,
+        sink: SrcPin,
+        net: u32,
+        listed: &std::collections::HashSet<u32>,
+        nets: &mut Vec<u32>,
+    ) -> Option<SrcPin> {
+        let adj = self.adj();
+        let mut at = sink;
+        // A chain is at most as long as the number of cells; a longer one is a loop.
+        for _ in 0..=self.flat.cell_inst.len() {
+            let n = self.net_of(at)?;
+            nets.push(n);
+            if n == net {
+                return Some(at);
+            }
+            let mut driver: Option<u32> = None;
+            for &member in self.members_of(n) {
+                for q in adj.pins.row(member as usize) {
+                    let q = q.raw();
+                    if self.leaf_pin(q).is_some()
+                        && matches!(self.pin_rec(q), Ok(Some(r)) if r.kind == PinKind::CellOut)
+                        && driver.replace(q).is_some()
+                    {
+                        return None;
+                    }
+                }
+            }
+            let inst = *self.d.pins.inst.get(driver?);
+            let (_, master) = self.master_of(inst.raw())?;
+            let rep = master.repeater()?;
+            if !self.cone_listed(n, listed, &mut std::collections::HashSet::new(), nets) {
+                return None;
+            }
+            let input = self.d.pins_of(inst).into_iter().find(
+                |p| matches!(self.pin_rec(p.raw()), Ok(Some(r)) if r.lib_pin == Some(rep.input)),
+            )?;
+            at = SrcPin(input.raw());
+        }
+        None
+    }
+
+    /// Whether every sink on flat net `n`, and behind the repeaters on it, is in `listed`.
+    fn cone_listed(
+        &self,
+        n: u32,
+        listed: &std::collections::HashSet<u32>,
+        seen: &mut std::collections::HashSet<u32>,
+        nets: &mut Vec<u32>,
+    ) -> bool {
+        if !seen.insert(n) {
+            return true;
+        }
+        nets.push(n);
+        let adj = self.adj();
+        for &member in self.members_of(n) {
+            for q in adj.pins.row(member as usize) {
                 let q = q.raw();
                 if self.leaf_pin(q).is_none() {
                     continue;
                 }
-                let inside = self
-                    .inst_name(self.d.pins.inst.get(q).raw())
-                    .starts_with(&prefix);
-                let keep = match h.dir {
-                    HierDir::Input => inside,
-                    HierDir::Output => !inside,
-                    HierDir::Inout => true,
+                let Ok(Some(r)) = self.pin_rec(q) else {
+                    return false;
                 };
-                if keep {
-                    out.push(SrcPin(q));
+                if r.kind == PinKind::CellOut {
+                    continue;
+                }
+                if listed.contains(&q) {
+                    continue;
+                }
+                let inst = *self.d.pins.inst.get(q);
+                let rep = self
+                    .master_of(inst.raw())
+                    .and_then(|(_, m)| m.repeater())
+                    .filter(|rep| r.lib_pin == Some(rep.input));
+                if let Some(rep) = rep {
+                    let out = self.d.pins_of(inst).into_iter().find(|p| {
+                        matches!(self.pin_rec(p.raw()), Ok(Some(o)) if o.lib_pin == Some(rep.output))
+                    });
+                    match out.and_then(|o| self.net_of(SrcPin(o.raw()))) {
+                        Some(next) if self.cone_listed(next, listed, seen, nets) => {}
+                        _ => return false,
+                    }
+                } else {
+                    return false;
                 }
             }
-            if h.dir != HierDir::Input {
-                for &port in adj.ports_of_net.get(&net).into_iter().flatten() {
-                    if *self.d.ports.dir.get(port) != PortDir::Input {
-                        out.push(SrcPin(self.flat.pin_base + port));
-                    }
+            for &port in adj.ports_of_net.get(&member).into_iter().flatten() {
+                if *self.d.ports.dir.get(port) != PortDir::Input
+                    && !listed.contains(&(self.flat.pin_base + port))
+                {
+                    return false;
                 }
             }
         }
-        out.sort_unstable();
-        out.dedup();
-        out
+        true
     }
 
     /// What net `net` reaches inside its module: its cell pins, and into the instances on it
@@ -1309,36 +1485,13 @@ impl ObjectIndex for NetlistSource {
                 ),
             )
         };
-        let map = self.hier.get_or_init(|| {
-            let mut m: BTreeMap<String, Vec<HierRow>> = BTreeMap::new();
-            let adj = self.adj();
-            for p in 0..self.flat.pin_base {
-                if !*self.d.pins.alive.get(p) || self.leaf_pin(p).is_some() {
-                    continue;
-                }
-                let Some(net) = *self.d.pins.net.get(p) else {
-                    continue;
-                };
-                let flat = self.flat.flat_net[net.raw() as usize];
-                if flat != NONE {
-                    // A bit of a vector port is named with its bit, as in the constraints.
-                    let mut name = self.pin_name(SrcPin(p));
-                    if let Some(b) = self.d.pins.bit_of(sc_core::id::PinId::new(p)) {
-                        name = format!("{name}[{b}]");
-                    }
-                    let dir = self.pin_dir(adj, p);
-                    m.entry(name)
-                        .or_default()
-                        .push(HierRow { flat, pin: p, dir });
-                }
-            }
-            m
-        });
+        let map = self.hier_rows();
         let mut hits: Vec<HierPin> = Vec::new();
         let pin = |name: &String, r: HierRow| HierPin {
             name: name.clone(),
             net: r.flat,
             pin: r.pin,
+            record: r.record,
             dir: r.dir,
         };
         let mut scan = |map: &BTreeMap<String, Vec<HierRow>>| -> Result<(), Diagnostic> {
@@ -1422,7 +1575,7 @@ impl ObjectIndex for NetlistSource {
         (rec.state_of(row) == Some(sc_db::hierarchy::ScopeState::Dissolved)).then_some(scope)
     }
 
-    fn hier_far(&self, h: &HierPin) -> Vec<SrcPin> {
+    fn hier_far(&self, h: &HierPin) -> Result<Far, String> {
         if h.pin == NONE {
             return self.recorded_far(h);
         }
@@ -1441,7 +1594,10 @@ impl ObjectIndex for NetlistSource {
         }
         out.sort_unstable();
         out.dedup();
-        out
+        Ok(Far {
+            pins: out,
+            nets: Vec::new(),
+        })
     }
 
     fn name(&self, obj: ObjRef) -> String {

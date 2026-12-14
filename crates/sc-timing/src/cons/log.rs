@@ -254,8 +254,16 @@ impl ObjectIndex for Recording<'_> {
         Ok(found)
     }
 
-    fn hier_far(&self, pin: &HierPin) -> Vec<SrcPin> {
-        self.inner.hier_far(pin)
+    fn hier_far(&self, pin: &HierPin) -> Result<crate::source::Far, String> {
+        let far = self.inner.hier_far(pin)?;
+        // The answer reads the nets between a listed sink and the net of the pin: an edit of
+        // one of them builds the resolution again.
+        self.log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .found
+            .extend(far.nets.iter().map(|&n| ObjRef::Net(n)));
+        Ok(far)
     }
 
     fn dissolved_pin_scope(&self, pattern: &Pattern) -> Option<String> {

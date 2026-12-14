@@ -2675,9 +2675,9 @@ name = "Constraints on pins of dissolved scopes"
 need = "A constraint that names a hierarchy pin keeps an object after flat synthesis dissolved the scope"
 reference = "none"
 status = "in-progress"
-issues = [1835, 1840]
+issues = [1835, 1840, 1841]
 own = true
-note = "A pin that a constraint read before `lower` names stays as a kept buffer with a row of the hierarchy record; the timer resolves the pin to the output pin of the buffer by the same patterns in every state of the hierarchy, and clock tree synthesis takes a boundary buffer on a clock as a gate. A constraint file read after `lower`, a pin that was not kept and a kept pin driven by a constant have codes of their own."
+note = "A pin that a constraint read before `lower` names stays as a kept buffer with a row of the hierarchy record; the timer resolves the pin to the output pin of the buffer by the same patterns in every state of the hierarchy, and clock tree synthesis takes a boundary buffer on a clock as a gate. The far side of a pin of a scope that `design.flatten` removed is the list of sinks the record holds for it, not the joined net, so two ports of one scope on one net keep their own sinks; a listed sink that a pass removed is an error of its own code. A constraint file read after `lower`, a pin that was not kept and a kept pin driven by a constant have codes of their own."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#checks-around-optimisation"

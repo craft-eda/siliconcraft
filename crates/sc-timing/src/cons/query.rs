@@ -26,8 +26,8 @@ use super::units::span;
 use crate::codes::{
     CLOCK_FILTER_DEFINES, CONNECTIVITY_REQUIRED, KIND_UNSUPPORTED, LIBS_REQUIRED,
     LOAD_OF_OUTSIDE_LOAD, LOOKUP_BUDGET, NAME_AMBIGUOUS, NAME_READ_AS_PATTERN, PIN_CONSTANT,
-    PIN_LATE, PIN_NOT_KEPT, QUERY_DECLARED_MISSING, QUERY_EMPTY, QUERY_FLAG, REGISTER_NO_LIB_CELL,
-    WRONG_KIND,
+    PIN_LATE, PIN_NOT_KEPT, PIN_STALE, QUERY_DECLARED_MISSING, QUERY_EMPTY, QUERY_FLAG,
+    REGISTER_NO_LIB_CELL, WRONG_KIND,
 };
 use crate::graph::ArcKind;
 use crate::source::PinKind::{InOutPort, InPort, OutPort};
@@ -420,22 +420,48 @@ impl Cx<'_> {
 
     /// The sinks that the hierarchy pin `h` stands for: those of its flat net that the hierarchy
     /// reaches on the far side of its border ([`crate::source::ObjectIndex::hier_far`]).
-    pub(super) fn far_side(&self, h: &HierPin) -> Vec<SrcPin> {
+    ///
+    /// # Errors
+    /// The reason when the pin is stale: the record lists a sink that is no longer there.
+    pub(super) fn far_side(&self, h: &HierPin) -> Result<Vec<SrcPin>, String> {
         let g = self.g;
         let n = h.net as usize;
         if n >= g.nets.sinks.rows() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let sinks = g.nets.sinks.row(n);
         let mut out: Vec<SrcPin> = self
             .src
-            .hier_far(h)
+            .hier_far(h)?
+            .pins
             .into_iter()
             .filter(|&p| g.vertex(p).is_some_and(|v| sinks.binary_search(&v).is_ok()))
             .collect();
         out.sort_unstable();
         out.dedup();
-        out
+        Ok(out)
+    }
+
+    /// `TIM0245`: the record of a pin lists a sink that is gone.
+    pub(super) fn stale_pin(
+        &mut self,
+        h: &HierPin,
+        why: &str,
+        what: &str,
+        loc: sc_api::diag::Location,
+    ) {
+        self.diags.push(
+            Diagnostic::new(
+                PIN_STALE,
+                format!(
+                    "{what}: the hierarchy pin `{}` is stale: {why}; the record lists the sinks \
+                     that were behind it, and a pass changed them; constrain a pin of a cell \
+                     or the net instead",
+                    h.name
+                ),
+            )
+            .at(loc),
+        );
     }
 
     /// What the hierarchy pins of `found` stand for in this list ([`HierUse`]). `None` after
@@ -461,7 +487,14 @@ impl Cx<'_> {
                 out.push(Obj::Src(ObjRef::Net(h.net)));
                 continue;
             }
-            let pins = self.far_side(&h);
+            let pins = match self.far_side(&h) {
+                Ok(pins) => pins,
+                Err(why) => {
+                    let loc = self.loc(file, at);
+                    self.stale_pin(&h, &why, what, loc);
+                    return None;
+                }
+            };
             if pins.is_empty() {
                 let text = h.name.clone();
                 self.empty(

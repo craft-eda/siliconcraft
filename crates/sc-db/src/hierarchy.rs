@@ -158,6 +158,23 @@ pub struct HBuf {
     pub cell: u32,
 }
 
+/// A sink that was behind a pin of a kept scope when `design.flatten` removed the border: the
+/// pin of a cell below the pin's scope (for an input) or beyond it (for an output), or a port of
+/// the top module. The rows of one pin are its far side; the timer reads them instead of the
+/// joined flat net, on which a sink that was never behind the pin can sit (two ports of a scope
+/// on one net, or a sweep that merged two equal nodes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct HSink {
+    /// Row of the pin in [`HierRecord::pins`].
+    pub pin: u32,
+    /// String of the flat name of the cell, [`NONE`] for a port of the top module.
+    pub cell: u32,
+    /// String of the name of the pin of the cell, or of the port of the top module.
+    pub name: u32,
+    /// Bit of a vector pin or port.
+    pub bit: Option<i32>,
+}
+
 /// The markers: small, copied when one changes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Markers {
@@ -182,6 +199,7 @@ pub struct Tree {
     nets: Vec<HNet>,
     buses: Vec<HBus>,
     buffers: Vec<HBuf>,
+    sinks: Vec<HSink>,
     /// How many constraint files the stored constraints held when the stage `lower` looked for
     /// the pins to keep, `None` when no such look is recorded. A file with a larger index was
     /// stored after the pins were chosen (see [`HierRecord::pin_files`]).
@@ -224,7 +242,7 @@ pub static HIER: ExtensionDef = ExtensionDef {
     sections: &[SectionDoc {
         name: "hier.record",
         kind: ElemKind::U8,
-        doc: "A format byte (1), then the postcard encoding of the markers (blocks, copy links, guarded modules) and of the instance tree (with the state of each scope: 0 dissolved, 1 kept) with the ports, pins, nets and buses that hang on it, the boundary buffers of the dissolved scopes (scope, port, bit, direction, flat cell name) and the number of constraint files that the stage `lower` saw when it chose the pins to keep (absent when no such look is recorded). The reader checks the format byte, that encoding the decoded value gives the same bytes (canonical form), that every string, instance row, representative net, direction and scope state is valid (the top is kept, a dissolved scope has no border row, only a dissolved scope has a boundary buffer row, the rows of one scope are sorted by cell name without repeats), and that the markers are sorted by name.",
+        doc: "A format byte (1), then the postcard encoding of the markers (blocks, copy links, guarded modules) and of the instance tree (with the state of each scope: 0 dissolved, 1 kept) with the ports, pins, nets and buses that hang on it, the boundary buffers of the dissolved scopes (scope, port, bit, direction, flat cell name), the sinks that were behind each pin (pin row, flat cell name or none for a port of the top module, pin or port name, bit) and the number of constraint files that the stage `lower` saw when it chose the pins to keep (absent when no such look is recorded). The reader checks the format byte, that encoding the decoded value gives the same bytes (canonical form), that every string, instance row, representative net, direction and scope state is valid (the top is kept, a dissolved scope has no border row, only a dissolved scope has a boundary buffer row, the rows of one scope are sorted by cell name without repeats, a sink names a pin row and strings of the record and the sinks are sorted without repeats), and that the markers are sorted by name.",
     }],
     load,
 };
@@ -285,6 +303,8 @@ pub struct TreeBuilder {
     pub buses: Vec<HBus>,
     /// Boundary buffers of dissolved scopes.
     pub buffers: Vec<HBuf>,
+    /// The sinks behind each pin, sorted.
+    pub sinks: Vec<HSink>,
     /// The number of constraint files when the pins were chosen, see [`HierRecord::pin_files`].
     pub pin_files: Option<u32>,
 }
@@ -354,6 +374,7 @@ impl TreeBuilder {
             nets: t.nets.clone(),
             buses: t.buses.clone(),
             buffers: t.buffers.clone(),
+            sinks: t.sinks.clone(),
             pin_files: t.pin_files,
         }
     }
@@ -369,6 +390,7 @@ impl TreeBuilder {
             nets: self.nets,
             buses: self.buses,
             buffers: self.buffers,
+            sinks: self.sinks,
             pin_files: self.pin_files,
         }
     }
@@ -613,6 +635,22 @@ impl HierRecord {
     #[must_use]
     pub fn pins(&self) -> &[HPin] {
         &self.tree.pins
+    }
+
+    /// The sinks that were behind each pin, sorted by pin row and then by cell, name and bit.
+    #[must_use]
+    pub fn sinks(&self) -> &[HSink] {
+        &self.tree.sinks
+    }
+
+    /// The sinks that were behind the pin of row `pin` of [`HierRecord::pins`] when the border
+    /// was removed.
+    #[must_use]
+    pub fn sinks_of(&self, pin: u32) -> &[HSink] {
+        let s = &self.tree.sinks;
+        let lo = s.partition_point(|x| x.pin < pin);
+        let hi = lo + s[lo..].partition_point(|x| x.pin == pin);
+        &s[lo..hi]
     }
 
     /// The nets of the modules of the logical instances, grouped by instance in net order.
@@ -929,6 +967,7 @@ impl HierRecord {
             );
         }
         self.check_buffers()?;
+        self.check_sinks()?;
         self.check_dissolved_have_no_border()
     }
 
@@ -996,6 +1035,22 @@ impl HierRecord {
             .any(|x| b.insts[x.inst as usize].state != ScopeState::Dissolved)
         {
             return Err("a kept scope has a boundary buffer row".to_owned());
+        }
+        Ok(())
+    }
+
+    /// The sink rows name a pin row and strings of the record, and are sorted without repeats.
+    fn check_sinks(&self) -> Result<(), String> {
+        let b = &*self.tree;
+        let n_str = b.strings.len();
+        let s_ok = |s: u32| (s as usize) < n_str;
+        if !b.sinks.iter().all(|x| {
+            (x.pin as usize) < b.pins.len() && (x.cell == NONE || s_ok(x.cell)) && s_ok(x.name)
+        }) {
+            return Err("a sink is out of range".to_owned());
+        }
+        if b.sinks.windows(2).any(|w| w[0] >= w[1]) {
+            return Err("the sinks are not sorted and unique".to_owned());
         }
         Ok(())
     }

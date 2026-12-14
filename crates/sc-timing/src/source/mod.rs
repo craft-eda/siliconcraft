@@ -220,8 +220,22 @@ pub struct HierPin {
     /// The row of the pin of the instance in the design: the source finds what the pin leads
     /// to in the hierarchy it keeps ([`ObjectIndex::hier_far`]).
     pub pin: u32,
+    /// The row of the pin in the record of the hierarchy for a pin that a flatten removed
+    /// (`pin` is then `u32::MAX`), else `u32::MAX`: the record lists the sinks that were
+    /// behind it.
+    pub record: u32,
     /// The direction of the port of the module that the pin is on.
     pub dir: HierDir,
+}
+
+/// What a hierarchy pin leads to across its border.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Far {
+    /// The pins, sorted.
+    pub pins: Vec<SrcPin>,
+    /// The flat nets the lookup read beyond the net of the pin (the nets of the repeaters a pass
+    /// put in front of a sink): an edit of one of them changes the answer.
+    pub nets: Vec<u32>,
 }
 
 /// The direction of a hierarchy pin.
@@ -300,9 +314,14 @@ pub trait ObjectIndex: Send + Sync {
     /// inside the instance without leaving by another port. An output pin: what the net of the
     /// pin reaches in the parent (other instances, the ports of the parent and what they reach
     /// further up), also back into the same instance by another pin. An inout pin: both. Cell
-    /// pins and ports of the design, drivers among them; the caller keeps the sinks.
-    fn hier_far(&self, _pin: &HierPin) -> Vec<SrcPin> {
-        Vec::new()
+    /// pins and ports of the design, drivers among them; the caller keeps the sinks. A pin that
+    /// a flatten removed is read from the sinks the record lists for it; the error is the reason
+    /// when one of them is gone or no longer reached from the net of the pin (a stale pin).
+    ///
+    /// # Errors
+    /// The reason the pin is stale.
+    fn hier_far(&self, _pin: &HierPin) -> Result<Far, String> {
+        Ok(Far::default())
     }
 
     /// The name of an object, with `/` between the levels of the hierarchy.
