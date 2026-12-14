@@ -236,6 +236,9 @@ pub struct Far {
     /// The flat nets the lookup read beyond the net of the pin (the nets of the repeaters a pass
     /// put in front of a sink): an edit of one of them changes the answer.
     pub nets: Vec<u32>,
+    /// The names the lookup looked for, as `(kind, whether of hierarchy pins, name)`: the sinks
+    /// the record lists. An object an edit adds or removes by one of them changes the answer.
+    pub names: Vec<(QueryKind, bool, String)>,
 }
 
 /// The direction of a hierarchy pin.

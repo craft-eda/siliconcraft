@@ -61,6 +61,7 @@ pub mod rng;
 pub mod rows;
 pub mod scan;
 pub mod scc;
+pub mod self_check;
 pub mod sort;
 #[cfg(test)]
 mod testing;
@@ -94,6 +95,7 @@ pub use sc_api::event::TaskKey;
 pub use sc_db::Csr;
 pub use scan::exclusive_scan;
 pub use scc::{Cyclic, cyclic_components, tarjan};
+pub use self_check::{RunSelfCheck, self_check_on, self_check_requested};
 pub use sort::{sort_by, sort_by_key};
 pub use view::{Chunked, View};
 pub use waves::{BATCH_CHUNKS_PER_THREAD, WaveStats, Waves, run_waves};

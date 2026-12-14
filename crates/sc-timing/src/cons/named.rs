@@ -63,13 +63,13 @@ impl Timer {
         let cons: &Constraints = &snap.design.constraints;
         let lib = &self.sv[self.cur].lib;
         let topo = self.src.input(lib, &sc_kernel::Job::new(None)).ok();
+        let rec = super::log::Recording::new(self.src.objects(), topo.as_ref());
         let e = Env {
             cons,
-            src: self.src.objects(),
+            src: &rec,
             g: &self.graph,
             lib,
             libs: snap.design.libs.as_deref(),
-            topo: topo.as_ref(),
         };
         let mut scan = Vec::new();
         let u = units::Units::scan(cons, &mut scan);

@@ -1938,14 +1938,22 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: RESOLUTION_KEPT,
-        summary: "topology edit kept resolved constraints that changed",
+        summary: "topology edits kept resolved constraints that changed",
         explanation: "A topology edit is patched into the graph, and the resolved constraints \
-                      are kept when the names the edit adds or removes match no query, no \
-                      removed object is one a query returned and no touched net is one a \
-                      query returned. With `timing.check_full` the constraints are resolved \
-                      again on the patched graph, and a table differs from the kept one. The \
-                      message names the table. The local check missed a dependence of the \
-                      resolution on the connectivity or on a name. Severity: error.",
+                      are kept when no object the edit adds or removes is found by a lookup of \
+                      the constraints (a name of the object matches the pattern of the \
+                      lookup, and the filter of its query holds on the object), no removed \
+                      object is one a lookup returned or a query started from, no touched net \
+                      is one a lookup returned or a query read, and no pin that moved or cell \
+                      that was connected otherwise is one a query started from. The kept \
+                      constraints are compared with the constraints resolved again on the \
+                      patched graph: after each edit with `timing.check_full`, and once at the \
+                      end of a step with `run.self_check`, when an edit of the step kept them. \
+                      A table, the values or the diagnostics (code and message) of the walk of \
+                      `set_case_analysis`, of the resolution or of the clock trace differ \
+                      from the kept ones. The message names what differs. The log of the \
+                      queries missed a dependence of the resolution on a name or on the \
+                      connectivity. Severity: error.",
     },
     CodeInfo {
         code: MOVE_PROPAGATED_CLOCK,

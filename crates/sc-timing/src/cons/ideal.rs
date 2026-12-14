@@ -27,7 +27,7 @@ use super::{Cx, Resolved};
 use crate::codes::{IDEAL_NET_NO_DRIVER, IDEAL_NET_PROPAGATE, IDEAL_STOPS};
 use crate::delay::PackedLib;
 use crate::graph::{ArcKind, Graph, NONE};
-use crate::source::{Names, ObjRef};
+use crate::source::{Names, ObjRef, ObjectIndex};
 use crate::types::VertexId;
 
 /// How many names a folded note lists.

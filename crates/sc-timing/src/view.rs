@@ -323,6 +323,9 @@ pub struct TimingKey {
     pub bound: u32,
     /// A new estimator and timer at every call.
     pub per_call: bool,
+    /// `run.self_check`: the timer checks the resolutions that its edits kept against one
+    /// global resolution at the end of the step ([`Timer::check_kept_resolution`]).
+    pub self_check: bool,
 }
 
 impl TimingKey {
@@ -336,6 +339,7 @@ impl TimingKey {
             wk: WireKnobs::from_values(&env.knobs)?,
             bound: 0,
             per_call: false,
+            self_check: sc_kernel::self_check_requested(&env.knobs)?,
         })
     }
 }
@@ -534,6 +538,29 @@ impl sc_kernel::Analysis for Timing {
         if let State::Gain(g) = &mut self.state {
             g.crossed = true;
         }
+    }
+
+    /// With `run.self_check` on, the placed timer checks the resolutions that its edits kept:
+    /// one global resolution of the constraints, compared with the kept one
+    /// ([`Timer::check_kept_resolution`]), once at the end of the step, and only when an edit
+    /// kept one since the last check. The timer is brought to the design as the step left it
+    /// first; a timer that must be built again has no kept resolution.
+    fn end_step(&mut self, db: &Db, env: &mut Env) -> Result<(), Diagnostic> {
+        if !self.key.self_check || self.key.per_call {
+            return Ok(());
+        }
+        match &self.state {
+            State::Placed(p) if p.committed => {}
+            _ => return Ok(()),
+        }
+        let snap = db.snapshot();
+        if self.epoch != snap.epoch && matches!(self.sync(db, env)?, Refresh::Rebuild) {
+            return Ok(());
+        }
+        let State::Placed(p) = &mut self.state else {
+            return Ok(());
+        };
+        p.timer.check_kept_resolution(&snap)
     }
 }
 

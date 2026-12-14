@@ -31,7 +31,7 @@ use crate::codes::{
 };
 use crate::graph::ArcKind;
 use crate::source::PinKind::{InOutPort, InPort, OutPort};
-use crate::source::{HierPin, ObjRef, QueryKind, SrcPin};
+use crate::source::{HierPin, ObjRef, ObjectIndex, QueryKind, SrcPin};
 use crate::types::{ClockId, Rf, VertexId};
 use sc_db::library::ArcKind as LibArcKind;
 
@@ -654,7 +654,7 @@ impl Cx<'_> {
         what: &str,
         at: SrcSpan,
     ) -> Option<Vec<Obj>> {
-        let Some(input) = self.topo else {
+        if !self.src.has_topo() {
             let loc = self.loc(file, at);
             self.diags.push(
                 Diagnostic::new(
@@ -667,27 +667,24 @@ impl Cx<'_> {
                 .at(loc),
             );
             return None;
-        };
-        self.relational = true;
+        }
+        let src = self.src;
         let mut out = Vec::with_capacity(objs.len());
         for o in objs {
             let Obj::Src(ObjRef::Net(n)) = o else {
                 out.push(o);
                 continue;
             };
-            let Some(net) = input.nets.get(n as usize) else {
+            // The driver of the net, or its sinks without one: the net is read.
+            let Some((driver, sinks)) = src.net_ends(n) else {
                 continue;
             };
-            let pins: Vec<crate::source::SrcPin> = match net.driver {
+            let pins: Vec<crate::source::SrcPin> = match driver {
                 Some(d) => vec![d],
-                None => net.sinks.clone(),
+                None => sinks,
             };
             for p in pins {
-                let port = input
-                    .pins
-                    .binary_search_by_key(&p.0, |r| r.id.0)
-                    .is_ok_and(|i| input.pins[i].cell.is_none());
-                out.push(Obj::Src(if port {
+                out.push(Obj::Src(if src.cell_of(p).is_none() {
                     ObjRef::Port(p)
                 } else {
                     ObjRef::Pin(p)
@@ -925,7 +922,18 @@ impl Cx<'_> {
             out.retain(|o| {
                 !matches!(o, Obj::Hier(_)) && (o.want() != Want::Net || q.kind == Qk::Nets)
             });
-            out = self.filter_objects(out, f, file, what, q.at)?;
+            let kept = self.filter_objects(out, f, file, what, q.at);
+            // The objects the lookups of this query found are those the filter kept.
+            let refs: Option<Vec<ObjRef>> = kept.as_ref().map(|k| {
+                k.iter()
+                    .filter_map(|o| match o {
+                        Obj::Src(r) => Some(*r),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            self.src.settle(refs.as_deref());
+            out = kept?;
         }
         if out.is_empty() {
             // Every pattern was declared missing: its notes are given, the query is empty.
@@ -947,8 +955,19 @@ impl Cx<'_> {
         };
         let mut out = Vec::new();
         let mut ok = true;
+        let src = self.src;
         for p in pats {
-            let hits = self.lookup(want, p, q.hierarchical, file, q.at)?;
+            // The filter of the query applies to what these lookups find, and to nothing a
+            // nested query or a bare name finds: only here the lookups carry it as their guard.
+            // A lookup that found nothing is logged without it (`Recording::end_guard`).
+            if let Some(f) = &q.filter {
+                src.begin_guard(f);
+            }
+            let hits = self.lookup(want, p, q.hierarchical, file, q.at);
+            if q.filter.is_some() {
+                src.end_guard(hits.as_ref().is_none_or(Vec::is_empty));
+            }
+            let hits = hits?;
             if hits.is_empty() && !self.empty(want == Want::Pin, what, p, file, q.at) {
                 ok = false;
             }

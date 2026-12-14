@@ -174,6 +174,18 @@ pub trait Analysis: Rollback + Send + Sync + Sized + 'static {
     /// The step ends and the value is kept for the next one: a value that may be served inside
     /// the step that built it but not after it marks itself. The default does nothing.
     fn cross_step(&mut self) {}
+
+    /// The step ends and the value is at rest: a value that keeps a result of its own work
+    /// (a resolution that edits kept) checks it once against a fresh computation, so a
+    /// self-check costs one fresh computation for a step, not one for each edit. `db` is the
+    /// database as the step left it; the value may sync itself to it first. The default does
+    /// nothing.
+    ///
+    /// # Errors
+    /// The difference, which fails the step; the value is dropped.
+    fn end_step(&mut self, _db: &Db, _env: &mut Env) -> Result<(), Diagnostic> {
+        Ok(())
+    }
 }
 
 /// A shared value, synced to the epoch it was lent at. Workers of a parallel phase get this and
@@ -287,6 +299,8 @@ struct Slot {
     size: fn(&(dyn Any + Send + Sync)) -> u64,
     /// Tells the value it crosses the end of a step ([`Analysis::cross_step`]).
     cross: fn(&mut (dyn Any + Send + Sync)),
+    /// Lets the value check itself at the end of the step ([`Analysis::end_step`]).
+    finish: fn(&mut (dyn Any + Send + Sync), &Db, &mut Env) -> Result<(), Diagnostic>,
     /// Syncs the value to the epoch of the database: whether it is still there.
     sync_now: fn(&mut Slot, &Db, &mut Env) -> Result<Option<bool>, Diagnostic>,
     /// Whether the key of the value still holds without the knobs of the step that has not
@@ -342,6 +356,16 @@ fn sync_slot<A: Analysis>(
 /// The bytes of a value of type `A`.
 fn size_of_value<A: Analysis>(v: &(dyn Any + Send + Sync)) -> u64 {
     v.downcast_ref::<A>().map_or(0, A::bytes)
+}
+
+/// Lets a value of type `A` check itself at the end of the step.
+fn finish_value<A: Analysis>(
+    v: &mut (dyn Any + Send + Sync),
+    db: &Db,
+    env: &mut Env,
+) -> Result<(), Diagnostic> {
+    v.downcast_mut::<A>()
+        .map_or(Ok(()), |a| a.end_step(db, env))
 }
 
 /// Tells a value of type `A` that it crosses the end of a step.
@@ -537,6 +561,7 @@ impl Analyses {
             crosses: A::CROSSES_STEPS,
             size: size_of_value::<A>,
             cross: cross_value::<A>,
+            finish: finish_value::<A>,
             sync_now: sync_slot::<A>,
             key_holds: key_holds_slot::<A>,
         });
@@ -645,6 +670,30 @@ impl Analyses {
         self.slots
             .retain(|s| s.db == id && matches!(s.state, State::Idle(_)));
         self.forget_inputs();
+    }
+
+    /// Before the end of a step: every value at rest checks itself ([`Analysis::end_step`]),
+    /// charged to the meter of `env.job`. A value whose check fails is dropped and its error
+    /// is returned, in the order of the values.
+    pub fn finish_step(&mut self, db: &Db, env: &mut Env) -> Vec<Diagnostic> {
+        let id = db.id();
+        let mut errors = Vec::new();
+        self.slots.retain_mut(|s| {
+            let State::Idle(v) = &mut s.state else {
+                return true;
+            };
+            if s.db != id {
+                return true;
+            }
+            match (s.finish)(&mut **v, db, env) {
+                Ok(()) => true,
+                Err(e) => {
+                    errors.push(e);
+                    false
+                }
+            }
+        });
+        errors
     }
 
     /// The end of a step, with the database as the step left it. A value that `keep` names and

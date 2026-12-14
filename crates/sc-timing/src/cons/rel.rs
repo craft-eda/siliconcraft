@@ -9,29 +9,20 @@ use sc_db::constraints::{ObjSpec, Query, SrcSpan};
 use sc_text::glob::Pattern;
 
 use super::Cx;
+use super::fault::fault;
+use super::log::Recording;
 use super::query::{HierUse, Obj, Want};
-use super::topo::{Filter, FilterError, Op, Topo, direction, parse_filter};
+use super::topo::{FilterError, ObjAttrs, direction, holds, parse_filter};
 use crate::codes::{CONNECTIVITY_REQUIRED, FILTER_ATTRIBUTE, FILTER_DEPTH, FILTER_SYNTAX};
-use crate::source::{ObjRef, PinKind, QueryKind};
+use crate::source::{ObjRef, ObjectIndex};
 use sc_api::diag::Code;
-use std::rc::Rc;
 
-impl<'a> Cx<'a> {
+impl Cx<'_> {
     /// The diagnostic `code` for a form of a query that the timer cannot read.
     fn unread(&mut self, code: Code, what: &str, why: &str, file: u32, at: SrcSpan) {
         let loc = self.loc(file, at);
         self.diags
             .push(Diagnostic::new(code, format!("{what}: {why}")).at(loc));
-    }
-
-    /// The connectivity of the flat source, made once for the resolution. `None` when the
-    /// resolution has not got the source.
-    pub(super) fn topo_index(&mut self) -> Option<Rc<Topo<'a>>> {
-        let input = self.topo?;
-        Some(Rc::clone(
-            self.topo_ix
-                .get_or_insert_with(|| Rc::new(Topo::new(input))),
-        ))
     }
 
     /// The objects of kind `want` that `q.of_objects` lead to: the pins on a net or of a cell,
@@ -47,7 +38,8 @@ impl<'a> Cx<'a> {
         file: u32,
         what: &str,
     ) -> Option<Vec<Obj>> {
-        let Some(topo) = self.topo_index() else {
+        let src = self.src;
+        if !src.has_topo() {
             self.unread(
                 CONNECTIVITY_REQUIRED,
                 what,
@@ -56,16 +48,23 @@ impl<'a> Cx<'a> {
                 q.at,
             );
             return None;
-        };
-        self.relational = true;
+        }
         // The objects it leads from are read as nets, whatever the list around the query takes.
+        // The filter of this query does not apply to them: their lookups have no guard.
         let outer = std::mem::replace(&mut self.hier_use, HierUse::Net);
+        let leak = fault!(GuardOnAnchor) && q.filter.is_some();
+        if leak && let Some(f) = &q.filter {
+            src.begin_guard(f);
+        }
         let given = self.object_list(
             &q.of_objects,
             file,
             what,
             &[&[Want::Net, Want::Cell, Want::Pin, Want::Port]],
         );
+        if leak {
+            src.end_guard(false);
+        }
         self.hier_use = outer;
         let given = given?;
         let mut out: BTreeSet<ObjRef> = BTreeSet::new();
@@ -73,20 +72,21 @@ impl<'a> Cx<'a> {
             let Obj::Src(r) = o else {
                 continue;
             };
-            // The pins an object stands for: a net its pins, a cell its pins, a pin and a port
-            // the pins of their net.
-            let pins = |topo: &Topo<'_>| match r {
-                ObjRef::Net(n) => topo.pins_of_net(n),
-                ObjRef::Cell(c) => topo.pins_of_cell(c),
-                ObjRef::Pin(p) | ObjRef::Port(p) => topo
-                    .net_of(p)
-                    .map(|n| topo.pins_of_net(n))
-                    .unwrap_or_default(),
-            };
+            // What each end reads of the connectivity is written down by the read itself
+            // (`Recording`): a net its pins, a pin its net, a cell its pins and their nets.
+            let is_port = |p: crate::source::SrcPin| src.cell_of(p).is_none();
             match want {
                 Want::Pin | Want::Port => {
-                    for p in pins(&topo) {
-                        let port = topo.cell_of(p).is_none();
+                    let pins = match r {
+                        ObjRef::Net(n) => src.pins_of_net(n),
+                        ObjRef::Cell(c) => src.pins_of_cell(c),
+                        ObjRef::Pin(p) | ObjRef::Port(p) => src
+                            .net_of(p)
+                            .map(|n| src.pins_of_net(n))
+                            .unwrap_or_default(),
+                    };
+                    for p in pins {
+                        let port = is_port(p);
                         if port == (want == Want::Port) {
                             out.insert(if port {
                                 ObjRef::Port(p)
@@ -101,14 +101,14 @@ impl<'a> Cx<'a> {
                         out.insert(ObjRef::Cell(c));
                     }
                     ObjRef::Pin(p) => {
-                        out.extend(topo.cell_of(p).map(ObjRef::Cell));
+                        out.extend(src.cell_of(p).map(ObjRef::Cell));
                     }
                     ObjRef::Port(_) => {}
-                    ObjRef::Net(_) => {
+                    ObjRef::Net(n) => {
                         out.extend(
-                            pins(&topo)
+                            src.pins_of_net(n)
                                 .into_iter()
-                                .filter_map(|p| topo.cell_of(p))
+                                .filter_map(|p| src.cell_of(p))
                                 .map(ObjRef::Cell),
                         );
                     }
@@ -118,13 +118,13 @@ impl<'a> Cx<'a> {
                         out.insert(ObjRef::Net(n));
                     }
                     ObjRef::Pin(p) | ObjRef::Port(p) => {
-                        out.extend(topo.net_of(p).map(ObjRef::Net));
+                        out.extend(src.net_of(p).map(ObjRef::Net));
                     }
                     ObjRef::Cell(c) => {
                         out.extend(
-                            topo.pins_of_cell(c)
+                            src.pins_of_cell(c)
                                 .into_iter()
-                                .filter_map(|p| topo.net_of(p))
+                                .filter_map(|p| src.net_of_cell_pin(p))
                                 .map(ObjRef::Net),
                         );
                     }
@@ -178,7 +178,8 @@ impl<'a> Cx<'a> {
                 return None;
             }
         };
-        let Some(topo) = self.topo_index() else {
+        let src = self.src;
+        if !src.has_topo() {
             self.unread(
                 CONNECTIVITY_REQUIRED,
                 what,
@@ -187,34 +188,25 @@ impl<'a> Cx<'a> {
                 at,
             );
             return None;
-        };
-        self.relational = true;
-        if self.seq_cells.is_none() {
-            let mut budget = u64::MAX;
-            let found = self
-                .src
-                .find(QueryKind::Register, &Pattern::parse("*"), &mut budget)
-                .unwrap_or_default();
-            self.seq_cells = Some(
-                found
-                    .into_iter()
-                    .filter_map(|o| match o {
-                        ObjRef::Cell(c) => Some(c),
-                        _ => None,
-                    })
-                    .collect(),
-            );
         }
+        if self.seq_cells.is_none() {
+            self.seq_cells = Some(src.register_cells());
+        }
+        let seq_cells = self.seq_cells.take();
+        let seq = seq_cells.as_ref();
         let mut kept = Vec::new();
         self.budget_over = false;
         for o in objs {
             if self.budget_over {
                 break;
             }
-            match self.holds(&f, o, &topo) {
-                Ok(true) => kept.push(o),
-                Ok(false) => {}
+            let attrs = ResAttrs { o, src, seq };
+            match holds(&f, &attrs, &mut self.budget) {
+                Ok(Some(true)) => kept.push(o),
+                Ok(Some(false)) => {}
+                Ok(None) => self.budget_over = true,
                 Err(e) => {
+                    self.seq_cells = seq_cells;
                     self.unread(
                         FILTER_ATTRIBUTE,
                         what,
@@ -226,71 +218,12 @@ impl<'a> Cx<'a> {
                 }
             }
         }
+        self.seq_cells = seq_cells;
         if self.budget_over {
             self.budget_spent(filter, file, at);
             return None;
         }
         Some(kept)
-    }
-
-    fn holds(&mut self, f: &Filter, o: Obj, topo: &Topo<'_>) -> Result<bool, String> {
-        match f {
-            Filter::And(a, b) => Ok(self.holds(a, o, topo)? && self.holds(b, o, topo)?),
-            Filter::Or(a, b) => Ok(self.holds(a, o, topo)? || self.holds(b, o, topo)?),
-            Filter::Flag(name, negate) => {
-                let v = match name.as_str() {
-                    "is_sequential" => self.is_sequential(o, topo)?,
-                    other => return Err(format!("`{other}` is not a flag")),
-                };
-                Ok(v != *negate)
-            }
-            Filter::Cmp(name, op, value) => {
-                let Obj::Src(r) = o else {
-                    return Err("only netlist objects have attributes".to_owned());
-                };
-                let text = match name.as_str() {
-                    "pin_direction" => match r {
-                        ObjRef::Pin(p) | ObjRef::Port(p) => topo
-                            .kind(p)
-                            .map(|k: PinKind| direction(k).to_owned())
-                            .unwrap_or_default(),
-                        _ => return Err("`pin_direction` is an attribute of pins".to_owned()),
-                    },
-                    "is_sequential" => self.is_sequential(o, topo)?.to_string(),
-                    "full_name" => self.src.name(r),
-                    "name" => {
-                        let n = self.src.name(r);
-                        sc_core::hier_name::split_leaf(&n).1.to_owned()
-                    }
-                    other => return Err(format!("the attribute `{other}` is not read")),
-                };
-                Ok(match op {
-                    Op::Eq => text == *value,
-                    Op::Ne => text != *value,
-                    Op::Glob => Pattern::parse(value)
-                        .matches(&text, &mut self.budget)
-                        .unwrap_or_else(|| {
-                            self.budget_over = true;
-                            false
-                        }),
-                })
-            }
-        }
-    }
-
-    fn is_sequential(&self, o: Obj, topo: &Topo<'_>) -> Result<bool, String> {
-        let Obj::Src(r) = o else {
-            return Err("only netlist objects have attributes".to_owned());
-        };
-        let cell = match r {
-            ObjRef::Cell(c) => Some(c),
-            ObjRef::Pin(p) => topo.cell_of(p),
-            ObjRef::Port(_) => None,
-            ObjRef::Net(_) => {
-                return Err("`is_sequential` is an attribute of cells and pins".to_owned());
-            }
-        };
-        Ok(cell.is_some_and(|c| self.seq_cells.as_ref().is_some_and(|s| s.contains(&c))))
     }
 
     /// The objects of `q.objects`, the collection joined with names, of the kinds `tiers`
@@ -306,5 +239,49 @@ impl<'a> Cx<'a> {
         let out = self.object_list(specs, file, what, tiers);
         self.hier_use = outer;
         out
+    }
+}
+
+/// The attributes of an object of the resolution, read from the recording view: the pin kind,
+/// the cell of a pin and the name are fixed for the object, so they are no reads of the log.
+struct ResAttrs<'x, 'y> {
+    o: Obj,
+    src: &'x Recording<'y>,
+    seq: Option<&'x BTreeSet<u32>>,
+}
+
+impl ResAttrs<'_, '_> {
+    fn netlist_object(&self) -> Result<ObjRef, String> {
+        match self.o {
+            Obj::Src(r) => Ok(r),
+            _ => Err("only netlist objects have attributes".to_owned()),
+        }
+    }
+}
+
+impl ObjAttrs for ResAttrs<'_, '_> {
+    fn pin_direction(&self) -> Result<&'static str, String> {
+        match self.netlist_object()? {
+            ObjRef::Pin(p) | ObjRef::Port(p) => {
+                Ok(self.src.pin_kind(p).map(direction).unwrap_or_default())
+            }
+            _ => Err("`pin_direction` is an attribute of pins".to_owned()),
+        }
+    }
+
+    fn is_sequential(&self) -> Result<bool, String> {
+        let cell = match self.netlist_object()? {
+            ObjRef::Cell(c) => Some(c),
+            ObjRef::Pin(p) => self.src.cell_of(p),
+            ObjRef::Port(_) => None,
+            ObjRef::Net(_) => {
+                return Err("`is_sequential` is an attribute of cells and pins".to_owned());
+            }
+        };
+        Ok(cell.is_some_and(|c| self.seq.is_some_and(|s| s.contains(&c))))
+    }
+
+    fn full_name(&self) -> Result<String, String> {
+        Ok(self.src.name(self.netlist_object()?))
     }
 }

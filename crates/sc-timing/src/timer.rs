@@ -120,6 +120,17 @@ pub struct Timer {
     /// The lookups of the resolution of `res` and the objects they returned. Memory: see
     /// `cons::log`.
     pub(crate) qlog: crate::cons::QueryLog,
+    /// The code and the message of every diagnostic the resolution of the constraints gave,
+    /// in order: a resolution that an edit kept gives the same ones, which the check of the
+    /// edit compares.
+    pub(crate) res_notes: Vec<(String, String)>,
+    /// The same for the walk of `set_case_analysis`.
+    pub(crate) case_notes: Vec<(String, String)>,
+    /// The same for the trace of the clock network.
+    pub(crate) trace_notes: Vec<(String, String)>,
+    /// The number of kept resolutions that a fresh resolution has compared with so far
+    /// ([`Timer::check_kept_resolution`]).
+    pub(crate) kept_checked: u64,
     /// Tests: keep the resolution after a topology edit whatever the log says.
     #[cfg(test)]
     pub(crate) force_keep: bool,
@@ -382,6 +393,13 @@ pub(crate) enum ModeSel<'a> {
     Corner0(&'a str),
     /// The scenarios of the design that are in the mode.
     Scenarios(&'a str),
+}
+
+/// The code and the message of each diagnostic, in order: what a check compares.
+pub(crate) fn notes_of(ds: &[Diagnostic]) -> Vec<(String, String)> {
+    ds.iter()
+        .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+        .collect()
 }
 
 impl Timer {
@@ -795,6 +813,7 @@ impl Timer {
                 ));
             }
         };
+        let case_notes = notes_of(&sd);
         diags.extend(sd);
         diags.extend(constant_notes(
             &crate::constants::propagate(&mut graph, &lib, &info, &seeds),
@@ -809,6 +828,7 @@ impl Timer {
         let (mut res, rd, qlog) =
             crate::cons::resolve_logged(cons, src.objects(), &graph, &lib, Some(libs), clk_cx)
                 .map_err(|ds| problems_error(cons, ds))?;
+        let res_notes = notes_of(&rd);
         diags.extend(rd);
         drop(input);
 
@@ -822,6 +842,7 @@ impl Timer {
         {
             return Err(first_error(&cd));
         }
+        let trace_notes = notes_of(&cd);
         diags.extend(cd);
         diags.extend(crate::cons::paths::through_clock_pins(&res, &clk));
         if let Some(d) = check_waveforms(&res).into_iter().next() {
@@ -1126,6 +1147,10 @@ impl Timer {
             graph,
             res,
             qlog,
+            res_notes,
+            case_notes,
+            trace_notes,
+            kept_checked: 0,
             #[cfg(test)]
             force_keep: false,
             clk,

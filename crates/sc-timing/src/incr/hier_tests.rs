@@ -14,7 +14,8 @@ use sc_db::{Db, MasterRef, PlaceStatus, PortDir};
 use sc_kernel::Job;
 
 use crate::Timer;
-use crate::incr::edit::tests::{knobs, timer};
+use crate::cons::fault::{Fault, set};
+use crate::incr::edit::tests::{add_sdc_rows, knobs, timer};
 use crate::incr::tests::common;
 
 const SDC: &str = "set_units -time ps -capacitance fF\n\
@@ -753,4 +754,183 @@ fn splits_through_two_module_boundaries_are_patched() {
         (0, 5, 5),
         "{s:?}"
     );
+}
+
+/// A checked timer of the hierarchy whose module pin `u1/z` is on no net, with the constraints
+/// `sdc` that name it and the rows of the flow that declare it missing.
+fn start_with_z_unconnected(sdc: &str) -> (Db, Timer) {
+    let (mut db, _) = design_with(true, "");
+    let top = top(&db);
+    let uz = pin(&db, top, "u1", "z");
+    connect(&mut db, uz, None);
+    add_sdc_rows(&mut db, sdc, &["u1/z", "get_pins*"]);
+    let t = timer(&db, &knobs(0.1, 1.0));
+    (db, t)
+}
+
+/// Connects `u1/z` to `t_z` and returns the number of rebuilds of the resolution, or the code
+/// of the error of the sync.
+fn connect_z(sdc: &str) -> Result<u64, String> {
+    let (mut db, mut t) = start_with_z_unconnected(sdc);
+    let top = top(&db);
+    let (uz, tz) = (pin(&db, top, "u1", "z"), net_named(&db, top, "t_z"));
+    connect(&mut db, uz, Some(tz));
+    t.sync_db(&db, &Job::new(None))
+        .map_err(|e| e.code().as_str().to_owned())?;
+    Ok(t.incr_stats().rebuilds_resolution)
+}
+
+/// A module pin that an edit connects (from no net) appears as a hierarchy pin that a lookup
+/// of its name found nothing for: the name is a hit, though no net of the log is touched.
+#[test]
+fn a_hierarchy_pin_that_appears_is_a_hit_of_its_name() {
+    let sdc = "set_false_path -through [get_pins u1/z]\n";
+    assert_eq!(connect_z(sdc), Ok(1));
+    let _on = set(Fault::HierNamesDropped);
+    assert_eq!(connect_z(sdc), Err("TIM0609".to_owned()));
+}
+
+/// The same for a query that reads the connectivity of the hierarchy pin.
+#[test]
+fn a_hierarchy_pin_that_appears_is_a_hit_for_a_relational_query_too() {
+    let sdc = "set_false_path -through [get_pins -leaf -of_objects [get_pins u1/z]]\n";
+    assert_eq!(connect_z(sdc), Ok(1));
+    let _on = set(Fault::HierNamesDropped);
+    assert_eq!(connect_z(sdc), Err("TIM0609".to_owned()));
+}
+
+/// A flat net that an edit joins from a net the lookup found nothing for has several names;
+/// the lookup by the second is a hit.
+#[test]
+fn a_net_joined_from_a_new_net_is_found_by_each_of_its_names() {
+    let run = || -> Result<u64, String> {
+        let (mut db, _) = design_with(true, "");
+        add_sdc_rows(
+            &mut db,
+            "set_false_path -through [get_nets zn]\n",
+            &["zn", "get_nets*"],
+        );
+        let mut t = timer(&db, &knobs(0.1, 1.0));
+        let top = top(&db);
+        let ua = pin(&db, top, "u1", "a");
+        let mut x = db.begin();
+        let zn = x.add_net("zn", top).unwrap();
+        x.connect(ua, Some(zn)).unwrap();
+        let _ = x.commit("new net");
+        t.sync_db(&db, &Job::new(None))
+            .map_err(|e| e.code().as_str().to_owned())?;
+        Ok(t.incr_stats().rebuilds_resolution)
+    };
+    assert_eq!(run(), Ok(1));
+    let _on = set(Fault::FirstNameOnly);
+    assert_eq!(run(), Err("TIM0609".to_owned()));
+}
+
+/// 30 edits of the hierarchy from a fixed seed (buffers in the child and the parent, their
+/// removal, `u1/z` taken off its net and back, a punched port) under constraints of
+/// every form that reaches into the hierarchy. Every sync equals a fresh timer and a global
+/// resolution (the diagnostics included), or the run is the error of a sync.
+fn hier_run() -> Result<(crate::incr::IncrStats, String), String> {
+    let (mut db, sub) = design_with(true, "");
+    add_sdc_rows(
+        &mut db,
+        "set_false_path -through [get_pins u1/y]\n\
+         set_false_path -through [get_nets t_h]\n\
+         set_false_path -through [get_cells -hierarchical -filter \"full_name =~ u1/b*\" *]\n\
+         set_false_path -through [get_pins -leaf -filter {@pin_direction == in} \
+             -of_objects [get_nets -segments -of_objects [get_pins u1/f1/Q]]]\n\
+         set_false_path -through [get_pins u1/z]\n\
+         set_false_path -through [get_pins -leaf -of_objects [get_pins u1/z]]\n",
+        &["u1/z", "get_pins*", "get_cells*/b*"],
+    );
+    let mut t = timer(&db, &knobs(0.1, 1.0));
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let top = top(&db);
+    let mut live: Vec<(ModuleId, String)> = Vec::new();
+    for step in 0..30_usize {
+        match step {
+            5 => {
+                let uz = pin(&db, top, "u1", "z");
+                connect(&mut db, uz, None);
+            }
+            11 => {
+                let (uz, tz) = (pin(&db, top, "u1", "z"), net_named(&db, top, "t_z"));
+                connect(&mut db, uz, Some(tz));
+            }
+            17 => {
+                let tin = tin(&db);
+                punch(&mut db, sub, tin, PortDir::Input);
+            }
+            _ => {
+                let r = next();
+                if r % 3 == 0 && !live.is_empty() {
+                    let (m, name) = live.remove(usize::try_from(r >> 8).unwrap() % live.len());
+                    remove(&mut db, m, &name);
+                } else if r % 3 == 1 {
+                    let name =
+                        format!("{}{step}", ["b", "w"][usize::try_from(r >> 8).unwrap() % 2]);
+                    let p = pin(&db, sub, "g2", "A");
+                    insert(&mut db, sub, &name, &[p]);
+                    live.push((sub, name));
+                } else {
+                    let name = format!("pb{step}");
+                    let h3a = pin(&db, top, "h3", "A");
+                    insert(&mut db, top, &name, &[h3a]);
+                    live.push((top, name));
+                }
+            }
+        }
+        t.sync_db(&db, &Job::new(None))
+            .map_err(|e| format!("{}: {}", e.code().as_str(), e.message))?;
+    }
+    Ok((t.incr_stats(), format!("{:?}", t.resolved())))
+}
+
+/// The hierarchy run is sound, and it keeps the resolution at times.
+#[test]
+fn random_edits_of_the_hierarchy_keep_or_rebuild_the_resolution_soundly() {
+    let (s, _) = hier_run().unwrap();
+    assert!(s.resolution_kept > 0 && s.rebuilds_resolution > 0, "{s:?}");
+}
+
+/// The hierarchy run is the same at 1, 8 and 16 threads.
+#[test]
+fn the_hierarchy_run_is_identical_at_any_thread_count() {
+    let one = sc_kernel::run_at(1, || hier_run().unwrap()).unwrap();
+    for threads in [8, 16] {
+        let again = sc_kernel::run_at(threads, || hier_run().unwrap()).unwrap();
+        assert!(again == one, "{threads} threads differ from 1 thread");
+    }
+}
+
+/// The pin `u1/p` that a punch adds to the instance is named by a lookup that found nothing.
+fn punch_p(fault: Option<Fault>) -> Result<u64, String> {
+    let (mut db, sub) = design_with(true, "");
+    add_sdc_rows(
+        &mut db,
+        "set_false_path -through [get_pins u1/p]\n",
+        &["u1/p", "get_pins*"],
+    );
+    let mut t = timer(&db, &knobs(0.1, 1.0));
+    let tin = tin(&db);
+    punch(&mut db, sub, tin, PortDir::Input);
+    let _on = fault.map(set);
+    t.sync_db(&db, &Job::new(None))
+        .map_err(|e| format!("{}: {}", e.code().as_str(), e.message))?;
+    Ok(t.incr_stats().rebuilds_resolution)
+}
+
+/// A punched port adds a pin to the instance: its name is a hit of the names of the boundary
+/// that the edit reports.
+#[test]
+fn a_punched_port_is_a_hit_of_the_name_of_the_pin_it_adds() {
+    assert_eq!(punch_p(None), Ok(1));
+    let e = punch_p(Some(Fault::HierNamesDropped)).unwrap_err();
+    assert!(e.starts_with("TIM0609"), "{e}");
 }

@@ -823,6 +823,7 @@ mod placed_reads {
             wk: WireKnobs::default(),
             bound: 11,
             per_call: false,
+            self_check: false,
         };
         let rules = Rules {
             fanout_fallback: None,
@@ -869,5 +870,61 @@ mod placed_reads {
             differs.iter().any(|d| d.1),
             "no skipped net changed a value: {differs:?}"
         );
+    }
+
+    /// `run.self_check` reaches the timer through the key of the analysis: with it on, the end of
+    /// the step checks the resolutions that edits kept against one global resolution and fails
+    /// on a difference (`TIM0609`); with it off, the same kept resolution is not checked. (A
+    /// fault of the log makes an edit keep what it should not.)
+    #[test]
+    fn run_self_check_reaches_the_timer_and_fails_the_step_on_a_kept_resolution_that_differs() {
+        use crate::cons::fault::{Fault, set};
+        use crate::incr::edit::tests::{add_sdc_rows, insert_buffer};
+
+        let step = |on: bool| -> Vec<String> {
+            let (mut db, _) = chain();
+            add_sdc_rows(
+                &mut db,
+                "set_false_path -through [get_cells -filter \"full_name =~ y*\" *]\n",
+                &["y*", "get_cells*"],
+            );
+            let mut an = Analyses::new();
+            let mut env = super::env();
+            env.knobs.insert(
+                "run.self_check".to_owned(),
+                sc_api::knob::KnobValue::Bool(on),
+            );
+            // The fixture has no port locations, so it is timed without wires.
+            env.knobs.insert(
+                "timing.wire".into(),
+                sc_api::knob::KnobValue::Str("none".into()),
+            );
+            env.knobs.mark_given("timing.wire");
+            let key = TimingKey::of(&env).unwrap();
+            assert_eq!(key.self_check, on);
+            let rules = Rules {
+                fanout_fallback: None,
+                margin: LimitMargin::of_percent(0.0, 0.0),
+            };
+            let read = |an: &mut Analyses, env: &mut Env, db: &Db| {
+                let mut l = an.lease::<Timing>(db, env, (), key.clone()).unwrap();
+                let snap = db.snapshot();
+                let at = DesignPlacement::of(db.id(), &snap);
+                l.placed(db, &at, rules, &env.job).unwrap();
+                an.give_back(db, l);
+            };
+            read(&mut an, &mut env, &db);
+            // The fault keeps the resolution after a cell the pattern `y*` names comes.
+            let _fault = set(Fault::GuardFalse);
+            insert_buffer(&mut db, "y1", &[("g3", "A")]);
+            an.begin_step(&db);
+            read(&mut an, &mut env, &db);
+            an.finish_step(&db, &mut env)
+                .iter()
+                .map(|d| d.code().as_str().to_owned())
+                .collect()
+        };
+        assert_eq!(step(true), ["TIM0609"]);
+        assert_eq!(step(false), Vec::<String>::new());
     }
 }

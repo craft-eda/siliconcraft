@@ -1,0 +1,88 @@
+//! Fault hooks of the tests of the read sets of the resolution: each one drops or widens one
+//! rule of [`super::log`] so that a test can show the rule is needed. `fault!(Name)` is `false`
+//! outside the tests and costs nothing there.
+//!
+//! The flag is one for the process, so that a worker thread of the code under test sees it as
+//! the thread of the test does. A test that sets a fault runs alone in its process (the test
+//! runner is `cargo nextest`, one process for each test).
+
+/// Whether the fault `Name` is on. Always `false` outside the tests.
+macro_rules! fault {
+    ($v:ident) => {{
+        #[cfg(test)]
+        {
+            $crate::cons::fault::is_on($crate::cons::fault::Fault::$v)
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }};
+}
+pub(crate) use fault;
+
+#[cfg(test)]
+pub(crate) use imp::{Fault, is_on, set};
+
+#[cfg(test)]
+mod imp {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// A rule of the read sets that a test can break.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Fault {
+        /// The guard of a lookup is false for every new object.
+        GuardFalse,
+        /// The filter of a query also guards the lookups of its anchors (`-of_objects`).
+        GuardOnAnchor,
+        /// An empty lookup is logged with its guard.
+        EmptyGuarded,
+        /// A new object is matched by its first name only, not by all names a lookup uses.
+        FirstNameOnly,
+        /// The anchor pins and cells whose connectivity was read are not kept.
+        AnchorsDropped,
+        /// The pins that moved onto or off a net are not tested against the anchors.
+        ShiftedDropped,
+        /// The cells of the instances an edit adds or connects otherwise are not tested
+        /// against the anchors.
+        TouchedDropped,
+        /// The hierarchy pin names of an edit (`topo.boundary`) are not reported.
+        HierNamesDropped,
+        /// The pin of a boundary buffer that `boundary_input_net` read is not an anchor.
+        BoundaryInputAnchorDropped,
+        /// The nets a query read (the pins of a net, the net of a pin or of the pins of a
+        /// cell) are not logged.
+        NetReadsUnlogged,
+        /// The register set is logged as a lookup of registers.
+        SeqSetLogged,
+        /// The register flag of a new cell is false.
+        RegisterAlwaysFalse,
+        /// The names the far side of a recorded hierarchy pin looked up are not logged.
+        FarNamesUnlogged,
+        /// A guarded lookup that kept no object holds none of its objects as found (they are
+        /// its only ones: removing them empties the lookup).
+        FilteredAllDropped,
+    }
+
+    static ON: AtomicU32 = AtomicU32::new(0);
+
+    /// Whether `f` is on.
+    pub(crate) fn is_on(f: Fault) -> bool {
+        ON.load(Ordering::Relaxed) == f as u32 + 1
+    }
+
+    /// Turns `f` on until the returned guard drops.
+    pub(crate) fn set(f: Fault) -> Reset {
+        ON.store(f as u32 + 1, Ordering::Relaxed);
+        Reset
+    }
+
+    /// Turns the fault off when dropped.
+    pub(crate) struct Reset;
+
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            ON.store(0, Ordering::Relaxed);
+        }
+    }
+}

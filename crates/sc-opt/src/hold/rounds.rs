@@ -1299,6 +1299,7 @@ pub fn body(
             wk: wk.clone(),
             bound: u32::try_from(hk.threshold).unwrap_or(u32::MAX),
             per_call: false,
+            self_check: sc_kernel::self_check_requested(&cx.env.knobs)?,
         },
     )?;
     let mut hs = an.lease::<HierState>(cx.db, cx.env, (), false)?;

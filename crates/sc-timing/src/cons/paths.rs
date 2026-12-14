@@ -26,7 +26,7 @@ use crate::codes::{
 };
 use crate::delay::ArcModel;
 use crate::graph::ArcKind;
-use crate::source::{ObjRef, PinKind};
+use crate::source::{ObjRef, ObjectIndex, PinKind};
 use crate::types::{ClockId, Rf, VertexId};
 
 /// What an exception does to the paths it applies to.

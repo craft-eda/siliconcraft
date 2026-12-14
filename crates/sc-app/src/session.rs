@@ -1539,6 +1539,21 @@ impl Session {
             failed = true;
             output = None;
         }
+        if !failed {
+            // The values at rest check themselves once (`run.self_check`): a difference fails
+            // the step.
+            let ctx = &mut self.ctx;
+            let errors = cx.pool.install(|| {
+                let mut an = sc_kernel::take(&mut ctx.env);
+                let errors = an.finish_step(&ctx.db, &mut ctx.env);
+                ctx.env.analyses = an;
+                errors
+            });
+            for d in errors {
+                self.ctx.env.emit(d);
+                failed = true;
+            }
+        }
         self.source_changed();
         // The end of the analyses chooses the values that stay and writes the metrics; it syncs
         // nothing (the sync is `prepare_analyses`, before the step that reads the value).

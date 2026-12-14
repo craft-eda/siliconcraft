@@ -502,3 +502,55 @@ fn a_slot_that_holds_a_value_of_another_type_is_an_error_not_a_fallback() {
     let e = an.lease::<Count>(&db, &mut env, (), knobs(1)).unwrap_err();
     assert_eq!(e.code().as_str(), "KRN0011");
 }
+
+/// An analysis that checks itself at the end of a step.
+#[derive(Debug)]
+struct Checked {
+    differs: bool,
+}
+
+impl Rollback for Checked {}
+
+impl Analysis for Checked {
+    const NAME: &'static str = "checked";
+    const CROSSES_STEPS: bool = true;
+    type Scope = ();
+    type Knobs = bool;
+    fn build(_: &Db, _: &mut Env, (): &(), k: &bool) -> Result<Checked, Diagnostic> {
+        Ok(Checked { differs: *k })
+    }
+    fn epoch(&self) -> Epoch {
+        Epoch(0)
+    }
+    fn bytes(&self) -> u64 {
+        0
+    }
+    fn sync(&mut self, _: &Db, _: &mut Env) -> Result<Refresh, Diagnostic> {
+        Ok(Refresh::Rebuild)
+    }
+    fn end_step(&mut self, _: &Db, _: &mut Env) -> Result<(), Diagnostic> {
+        if self.differs {
+            return Err(Diagnostic::new(ANALYSIS_BUSY, "the value differs"));
+        }
+        Ok(())
+    }
+}
+
+/// The end of a step lets the values at rest check themselves: a value that differs gives its
+/// error and is dropped, the others stay.
+#[test]
+fn the_end_of_a_step_runs_the_check_of_each_value_at_rest() {
+    let db = Db::new();
+    let mut env = Env::default();
+    let mut an = Analyses::new();
+    let l = an.lease::<Checked>(&db, &mut env, (), false).unwrap();
+    an.give_back(&db, l);
+    assert_eq!(an.finish_step(&db, &mut env).len(), 0);
+    let l = an.lease::<Checked>(&db, &mut env, (), true).unwrap();
+    an.give_back(&db, l);
+    let errors = an.finish_step(&db, &mut env);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].code().as_str(), ANALYSIS_BUSY.as_str());
+    // The value that differed is gone.
+    assert_eq!(an.finish_step(&db, &mut env).len(), 0);
+}

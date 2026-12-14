@@ -27,23 +27,30 @@ use sc_db::Snapshot;
 use sc_kernel::Job;
 
 use super::dirty::{Rebuild, Topo};
+use crate::cons::fault::fault;
+use crate::cons::log::EditObject;
 use crate::delay::ArcModel;
 use crate::graph::{ArcKind, Graph, NO_PIN, NONE};
 use crate::prop::{NAN_DELAY, NetLoad, VInfo};
 use crate::source::netlist::NetlistSource;
 use crate::source::rejoin::NetEdit;
-use crate::source::{ObjRef, PinKind, QueryKind, SrcPin, SrcPinRec};
+use crate::source::{ObjRef, PinKind, SrcPin, SrcPinRec};
 use crate::timer::{SPARE_INFO, Timer, invariant};
 use crate::types::{ArcId, NetIdx, VertexId};
 
 /// What a topology edit adds, removes and touches that the queries of the constraints can see.
 #[derive(Default)]
 struct Delta {
-    /// The names of the cells, pins and nets the edit adds or removes, with the kind of
-    /// lookup that finds them.
-    names: Vec<(QueryKind, String)>,
+    /// The cells, pins and nets the edit adds or removes, with the names a lookup finds them
+    /// by and the attributes a filter reads (`cons::log`).
+    objs: Vec<EditObject>,
     /// The objects the edit removes.
     gone: Vec<ObjRef>,
+    /// The pins that moved onto another net or off any net.
+    shifted: Vec<ObjRef>,
+    /// The cells of the instances the edit connected otherwise, and the cells and pins of the
+    /// instances it added.
+    touched: Vec<ObjRef>,
 }
 
 /// The vertices a topology edit touched, for the local rules of `Timer::kept`.
@@ -911,9 +918,16 @@ impl Timer {
             // The names and objects of the cells that go, for the check of the queries; the
             // nets that go are dissolved, and their names come with the patch.
             for &i in &topo.removed {
-                for (k, o, name) in nl.edit_objects(i) {
-                    delta.names.push((k, name));
-                    delta.gone.push(o);
+                for e in nl.edit_objects_full(i) {
+                    delta.gone.extend(e.obj);
+                    delta.objs.push(e);
+                }
+            }
+            // The pins of module instances that were connected otherwise come and go as
+            // hierarchy pins: their names, before and after the patch.
+            if !fault!(HierNamesDropped) {
+                for &i in &topo.boundary {
+                    delta.objs.extend(nl.hier_edit_objects(i));
                 }
             }
             nl.pin_base()
@@ -929,14 +943,23 @@ impl Timer {
         let nl: &NetlistSource = self.src.as_netlist().ok_or_else(not_netlist)?;
         let new_base = nl.pin_base();
         let count = nl.net_count();
-        for &i in &topo.added {
-            delta
-                .names
-                .extend(nl.edit_objects(i).into_iter().map(|(k, _, n)| (k, n)));
+        // The cells of the instances that are connected otherwise, and the cells and pins of the
+        // ones that are added, are the objects an anchor may be.
+        for &i in &topo.reconnected {
+            delta.touched.extend(nl.cell_object(i));
         }
-        delta
-            .names
-            .extend(net_edit.names.iter().map(|x| (QueryKind::Net, x.clone())));
+        for &i in &topo.added {
+            for e in nl.edit_objects_full(i) {
+                delta.touched.extend(e.obj);
+                delta.objs.push(e);
+            }
+        }
+        if !fault!(HierNamesDropped) {
+            for &i in &topo.boundary {
+                delta.objs.extend(nl.hier_edit_objects(i));
+            }
+        }
+        delta.objs.extend(nl.edit_net_objects(&net_edit));
         // A dissolved net that a lookup returned, or that is a constant, in the old numbering.
         if self.listed_net(&net_edit.dissolved) {
             return Ok(Patched::Rebuild(Rebuild::Resolution));
@@ -1033,6 +1056,7 @@ impl Timer {
                 changed.extend(before.and_then(|f| net_edit.kept(f)));
                 changed.extend(nl.net_of(pin));
                 shifted_pins.push(pin);
+                delta.shifted.push(ObjRef::Pin(pin));
             }
         }
         for &i in &topo.added {
@@ -1505,16 +1529,14 @@ impl Timer {
         }
         let mut visited = 0;
         let hit = delta
-            .names
+            .objs
             .iter()
-            .any(|(k, n)| self.qlog.names_hit(*k, n, &mut visited))
+            .any(|o| self.qlog.names_hit(o, &mut visited))
             || delta.gone.iter().any(|&o| self.qlog.lists(o))
-            || nets.iter().any(|&n| self.qlog.lists(ObjRef::Net(n)));
+            || nets.iter().any(|&n| self.qlog.touches_net(n))
+            || self.qlog.anchors_hit(&delta.shifted, &delta.touched);
         self.stats.resolution_names += visited;
-        // A query that read the connectivity depends on every net: any change of the topology
-        // builds the resolution again.
-        hit || (self.qlog.relational()
-            && (!delta.names.is_empty() || !delta.gone.is_empty() || !nets.is_empty()))
+        hit
     }
 
     /// Whether a topology edit touches a constant (see `apply_topology`): a net of `changed`
@@ -1551,7 +1573,7 @@ impl Timer {
         if self.force_keep {
             return false;
         }
-        dissolved.iter().any(|&f| self.qlog.lists(ObjRef::Net(f)))
+        dissolved.iter().any(|&f| self.qlog.touches_net(f))
     }
 
     /// Whether pin `p` is a member of the clock network, reaches a clock pin (`clk_reach`) or,
@@ -1677,7 +1699,7 @@ impl Timer {
         if self.resolution_changed(delta, nets) {
             return Ok(Some(Rebuild::Resolution));
         }
-        job.charge(delta.names.len() as u64)?;
+        job.charge(delta.objs.len() as u64)?;
         if let Some(why) = self.walk_pins(t, job)? {
             return Ok(Some(why));
         }

@@ -21,7 +21,7 @@ use crate::codes::{
     LOAD_NOT_PIN, PORT_DIRECTION, PORT_NO_LOAD, PORT_NO_SLEW, REF_PIN_COUNT, REF_PIN_VIRTUAL,
 };
 use crate::delay::PackedLib;
-use crate::source::{ObjRef, PinKind, QueryKind};
+use crate::source::{ObjRef, ObjectIndex, PinKind, QueryKind};
 use crate::types::{ClockId, El, Rf, VertexId};
 
 /// How many names a summary note lists.

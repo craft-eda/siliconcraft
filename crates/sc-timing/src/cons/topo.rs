@@ -126,7 +126,7 @@ pub fn direction(kind: PinKind) -> &'static str {
 }
 
 /// A parsed filter expression.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Filter {
     /// `@attribute` or `!@attribute`: a flag, and whether it must be false.
     Flag(String, bool),
@@ -147,6 +147,70 @@ pub enum Op {
     Ne,
     /// `=~`: the value is a glob.
     Glob,
+}
+
+/// The attributes of an object that a filter reads. Every attribute is a function of the object
+/// alone (never of the connectivity around it), so the object of a resolution and the object an
+/// edit adds ([`super::log::EditObject`]) are judged by the one evaluator [`holds`].
+///
+/// Each attribute is `Err` with the reason when the object has no such attribute.
+#[allow(
+    clippy::missing_errors_doc,
+    reason = "every method says its Err in the one sentence above"
+)]
+pub trait ObjAttrs {
+    /// `in`, `out` or `inout`; the reason when the object is no pin.
+    fn pin_direction(&self) -> Result<&'static str, String>;
+    /// Whether the cell, or the cell of the pin, is a register; the reason when the object has
+    /// no such flag.
+    fn is_sequential(&self) -> Result<bool, String>;
+    /// The full name of the object.
+    fn full_name(&self) -> Result<String, String>;
+    /// The last level of the name.
+    fn leaf_name(&self) -> Result<String, String> {
+        Ok(sc_core::hier_name::split_leaf(&self.full_name()?)
+            .1
+            .to_owned())
+    }
+}
+
+/// Whether the filter `f` holds on the object `o`. Every glob step comes out of `budget`;
+/// `Ok(None)` when it runs out. `Err` is the reason an attribute is not defined for the object.
+///
+/// # Errors
+/// The reason an attribute is not defined for the object, or `is not a flag`.
+pub fn holds(f: &Filter, o: &dyn ObjAttrs, budget: &mut u64) -> Result<Option<bool>, String> {
+    Ok(match f {
+        Filter::And(a, b) => match holds(a, o, budget)? {
+            Some(true) => holds(b, o, budget)?,
+            other => other,
+        },
+        Filter::Or(a, b) => match holds(a, o, budget)? {
+            Some(false) => holds(b, o, budget)?,
+            other => other,
+        },
+        Filter::Flag(name, negate) => {
+            let v = match name.as_str() {
+                "is_sequential" => o.is_sequential()?,
+                other => return Err(format!("`{other}` is not a flag")),
+            };
+            Some(v != *negate)
+        }
+        Filter::Cmp(name, op, value) => {
+            let text = match name.as_str() {
+                "pin_direction" => o.pin_direction()?.to_owned(),
+                "is_sequential" => o.is_sequential()?.to_string(),
+                "full_name" => o.full_name()?,
+                "name" => o.leaf_name()?,
+                other => return Err(format!("the attribute `{other}` is not read")),
+            };
+            match op {
+                Op::Eq => Some(text == *value),
+                Op::Ne => Some(text != *value),
+                Op::Glob => sc_text::glob::Pattern::parse(value).matches(&text, budget),
+            }
+        }
+    })
 }
 
 /// The attributes a filter can read.

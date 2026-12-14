@@ -6,20 +6,7 @@
 
 use std::collections::BTreeMap;
 
-sc_api::knobs! {
-    /// The switch of the self-checks of a run.
-    pub struct RunSelfCheck in "run" {
-        /// Run the self-checks of our own work: the check of every pass against its input on
-        /// random patterns, the verifiers of the IRs between passes, the comparison of the
-        /// lowering with the reference evaluator, the read-back of the netlist and the checks
-        /// of the optimizers. A self-check that runs rejects the result on a proven difference.
-        /// Off by default: a production run does not pay for them. Tests, CI and the benchmarks
-        /// set it on. Turning it off gives the note `SYN0005` for each pass. This is a check of
-        /// our own work, not sign-off. The proofs that decide a merge or a replacement are the
-        /// algorithm, not a self-check, and run whatever this says.
-        self_check: bool = false, any, proposed, experimental, semantic;
-    }
-}
+pub use sc_kernel::{RunSelfCheck, self_check_on};
 
 sc_api::knobs! {
     /// Knobs shared by every synthesis pass.
@@ -374,15 +361,6 @@ sc_api::knobs! {
         /// The most gated groups of one clock that a small group asks about.
         max_candidates: i64 = 8, range(1, 1_000), proposed, experimental, semantic;
     }
-}
-
-/// True when the self-checks run: the knob `run.self_check`.
-///
-/// # Errors
-/// `API0003` for a knob that is missing or has a bad value.
-pub fn self_check_on(knobs: &sc_api::knob::KnobValues) -> Result<bool, sc_api::diag::Diagnostic> {
-    use sc_api::knob::Knobs as _;
-    Ok(RunSelfCheck::from_values(knobs)?.self_check)
 }
 
 /// The knobs of the synthesis passes with the self-checks on: what the tests of the passes run

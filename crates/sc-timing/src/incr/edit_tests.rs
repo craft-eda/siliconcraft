@@ -25,6 +25,26 @@ pub(crate) fn knobs(spare: f64, rebuild: f64) -> TimingKnobs {
     }
 }
 
+/// Adds the SDC `text` as a second file, with the rows of the flow that declare the patterns
+/// `missing` missing.
+pub(crate) fn add_sdc_rows(db: &mut Db, text: &str, missing: &[&str]) {
+    let mut x = db.begin();
+    let text = format!("set_units -time ps -capacitance fF\n{text}");
+    let mut cmds = common::sdc(&text, "x.sdc");
+    for m in missing {
+        cmds.push(sc_db::constraints::Constraint {
+            file: 0,
+            at: sc_db::constraints::SrcSpan { start: 0, end: 0 },
+            cmd: sc_db::constraints::Cmd::KnownMissing {
+                pattern: (*m).to_owned(),
+                reason: "declared by the test".to_owned(),
+            },
+        });
+    }
+    x.add_constraints("x.sdc", "default", cmds).unwrap();
+    let _ = x.commit("constraints");
+}
+
 /// A timer of `db`, up to date.
 pub(crate) fn timer(db: &Db, k: &TimingKnobs) -> Timer {
     let (mut t, _) =

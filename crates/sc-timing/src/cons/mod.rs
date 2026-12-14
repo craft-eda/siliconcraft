@@ -39,6 +39,7 @@ use crate::types::{ClockId, El, Rf, VertexId};
 mod case;
 pub mod clocks;
 mod drc;
+pub(crate) mod fault;
 mod ideal;
 mod io;
 pub mod log;
@@ -321,16 +322,14 @@ pub struct Resolved {
 )]
 pub(crate) struct Cx<'a> {
     cons: &'a Constraints,
-    src: &'a dyn ObjectIndex,
+    /// The source, through the view that writes down what the resolution reads of it: the
+    /// resolution reads the netlist nowhere else.
+    src: &'a log::Recording<'a>,
     g: &'a Graph,
     lib: &'a PackedLib,
     libs: Option<&'a LibSet>,
-    /// The connectivity of the flat source, when the caller has it.
-    topo: Option<&'a GraphInput>,
     /// The cells that are registers, found on the first filter that reads it.
     seq_cells: Option<std::collections::BTreeSet<u32>>,
-    /// A query read the connectivity: the resolution depends on every net.
-    relational: bool,
     /// A filter ran out of the glob steps.
     budget_over: bool,
     budget: u64,
@@ -374,8 +373,6 @@ pub(crate) struct Cx<'a> {
     hier_ix: std::collections::BTreeMap<(String, u32), u32>,
     /// What a hierarchy pin stands for in the list being resolved.
     hier_use: query::HierUse,
-    /// The connectivity of the flat source, made on the first query that reads it.
-    topo_ix: Option<std::rc::Rc<topo::Topo<'a>>>,
 }
 
 /// What [`resolve`] needs to trace the clock network when a command reads it.
@@ -497,12 +494,11 @@ fn no_timing_effect_to_drop(c: &Cmd) -> bool {
 #[derive(Clone, Copy)]
 struct Env<'a> {
     cons: &'a Constraints,
-    src: &'a dyn ObjectIndex,
+    /// The source and, for `-of_objects` and `-filter`, its connectivity.
+    src: &'a log::Recording<'a>,
     g: &'a Graph,
     lib: &'a PackedLib,
     libs: Option<&'a LibSet>,
-    /// The connectivity of the flat source, for `-of_objects` and `-filter`.
-    topo: Option<&'a GraphInput>,
 }
 
 /// A resolver over `e` that has walked no command.
@@ -520,9 +516,7 @@ fn make_cx<'a>(
         g: e.g,
         lib: e.lib,
         libs: e.libs,
-        topo: e.topo,
         seq_cells: None,
-        relational: false,
         budget_over: false,
         budget: LOOKUP_STEPS + LOOKUP_STEPS_PER_VERTEX * e.g.vertices() as u64,
         diags,
@@ -555,7 +549,6 @@ fn make_cx<'a>(
         hiers: Vec::new(),
         hier_ix: std::collections::BTreeMap::new(),
         hier_use: query::HierUse::Net,
-        topo_ix: None,
     }
 }
 
@@ -603,13 +596,13 @@ pub fn case_analysis(
     libs: Option<&LibSet>,
     topo: Option<&GraphInput>,
 ) -> Result<CaseSeeds, Vec<Diagnostic>> {
+    let rec = log::Recording::new(src, topo);
     let env = Env {
         cons,
-        src,
+        src: &rec,
         g,
         lib,
         libs,
-        topo,
     };
     let (cx, _) = walk(env, None, false, true);
     if cx.diags.iter().any(|d| d.severity() == Severity::Error) {
@@ -661,14 +654,13 @@ pub fn resolve_logged(
     libs: Option<&LibSet>,
     clk: ClockCx<'_>,
 ) -> Result<(Resolved, Vec<Diagnostic>, QueryLog), Vec<Diagnostic>> {
-    let rec = log::Recording::new(src);
+    let rec = log::Recording::new(src, clk.topo);
     let env = Env {
         cons,
         src: &rec,
         g,
         lib,
         libs,
-        topo: clk.topo,
     };
     // The lookups of `set_case_analysis` go into the log too: a new pin a pattern of it
     // matches, or a removed one it named, changes the constants. Its values and diagnostics
@@ -691,15 +683,11 @@ pub fn resolve_logged(
     r.exc_index = ExcIndex::build(&r.exceptions, g.vertices(), r.clocks.len());
     r.exc_index.set_unclocked(from);
     let failed = cx.diags.iter().any(|d| d.severity() == Severity::Error);
-    let relational = cx.relational;
     let diags = cx.diags;
     if failed {
         Err(diags)
     } else {
-        if relational {
-            rec.mark_relational();
-        }
-        Ok((r, diags, rec.into_log()))
+        Ok((r, diags, rec.take_log()))
     }
 }
 

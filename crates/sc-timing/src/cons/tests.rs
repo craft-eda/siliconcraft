@@ -3379,13 +3379,14 @@ fn a_query_that_read_the_connectivity_is_in_the_log() {
         true,
     )
     .unwrap();
-    assert!(!l.relational());
+    assert_eq!(l.nets().count(), 0);
     let (_, _, l) = log(
         &format!("{U}set_propagated_clock [get_pins -of_objects [get_nets a]]\n"),
         true,
     )
     .unwrap();
-    assert!(l.relational());
+    // The net the query read, and the pins of it are the objects the query returns.
+    assert!(l.nets().count() > 0);
     // Without the connectivity such a query is `TIM0227`, and nothing is guessed.
     let d = log(
         &format!("{U}set_propagated_clock [get_pins -of_objects [get_nets a]]\n"),
@@ -3619,4 +3620,215 @@ fn the_pin_patterns_of_the_commands_are_listed_and_the_unbounded_shapes_counted(
         "{found:?}"
     );
     assert_eq!(found.skipped, 2, "{found:?}");
+}
+
+/// The log of the lookups of the SDC `text` on `design()` (with the connectivity).
+fn log_of(text: &str) -> super::QueryLog {
+    let fx = design();
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let (g, _) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
+    let kinds = pin_kinds(&input, &g);
+    let clk = ClockCx {
+        names: src.names(),
+        kinds: &kinds,
+        topo: Some(&input),
+    };
+    let (_, _, l) = crate::cons::resolve_logged(
+        &parse(&[("t.sdc", text)]),
+        src.objects(),
+        &g,
+        &lib,
+        None,
+        clk,
+    )
+    .unwrap();
+    l
+}
+
+/// An object an edit adds, as a lookup of `kind` sees it.
+fn added(kind: crate::source::QueryKind, names: &[&str]) -> super::log::EditObject {
+    super::log::EditObject {
+        kind,
+        hier: false,
+        obj: Some(ObjRef::Cell(99)),
+        names: names.iter().map(|n| (*n).to_owned()).collect(),
+        pin: None,
+        register: false,
+    }
+}
+
+/// An object that has several names (a net joined from several nets) is found by each of
+/// them, not by the first only.
+#[test]
+fn an_object_with_several_names_is_found_by_each_of_them() {
+    let l = log_of(&format!("{U}set_false_path -through [get_nets b]\n"));
+    let mut seen = 0;
+    let net = added(crate::source::QueryKind::Net, &["x", "b"]);
+    assert!(l.names_hit(&net, &mut seen));
+    assert_eq!(seen, 2);
+    let _on = super::fault::set(super::fault::Fault::FirstNameOnly);
+    assert!(!l.names_hit(&net, &mut seen));
+}
+
+/// The set of registers that `@is_sequential` reads is no lookup of the log: the flag is read
+/// on the new object, so a register no pattern names is no hit.
+#[test]
+fn the_set_of_registers_is_not_a_lookup_of_the_log() {
+    let text =
+        format!("{U}set_disable_clock_gating_check [get_cells -filter {{!@is_sequential}}]\n");
+    let mut seen = 0;
+    let reg = added(crate::source::QueryKind::Register, &["r1"]);
+    assert!(!log_of(&text).names_hit(&reg, &mut seen));
+    let _on = super::fault::set(super::fault::Fault::SeqSetLogged);
+    assert!(log_of(&text).names_hit(&reg, &mut seen));
+}
+
+/// The guard of a lookup is the filter of its own query: a cell the pattern finds that the
+/// filter keeps is a hit, one the filter drops is not, and a lookup that found nothing has
+/// no guard.
+#[test]
+fn a_lookup_has_the_filter_of_its_query_as_its_guard() {
+    use crate::source::QueryKind::Cell;
+    let l = log_of(&format!(
+        "{U}set_disable_clock_gating_check [get_cells -filter {{full_name =~ u1/g*}} u1/*]\n"
+    ));
+    let mut seen = 0;
+    assert!(l.names_hit(&added(Cell, &["u1/gx"]), &mut seen));
+    assert!(!l.names_hit(&added(Cell, &["u1/hx"]), &mut seen));
+    assert!(!l.names_hit(&added(Cell, &["u2/gx"]), &mut seen));
+    assert_eq!(l.guards(), 1);
+    // `u2/*` finds nothing: no guard, every name it matches is a hit.
+    let rows = |pattern: &str| {
+        let mut c = parse(&[(
+            "t.sdc",
+            &format!(
+                "{U}set_disable_clock_gating_check [get_cells -filter {{@is_sequential}} u2/*]\nset_disable_clock_gating_check [get_cells u1/g]\n"
+            ),
+        )]);
+        c.cmds.push(sc_db::constraints::Constraint {
+            file: 0,
+            at: sc_db::constraints::SrcSpan { start: 0, end: 0 },
+            cmd: sc_db::constraints::Cmd::KnownMissing {
+                pattern: pattern.to_owned(),
+                reason: "test".to_owned(),
+            },
+        });
+        c
+    };
+    let fx = design();
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let (g, _) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
+    let kinds = pin_kinds(&input, &g);
+    let clk = ClockCx {
+        names: src.names(),
+        kinds: &kinds,
+        topo: Some(&input),
+    };
+    let (_, _, l) =
+        crate::cons::resolve_logged(&rows("u2/*"), src.objects(), &g, &lib, None, clk).unwrap();
+    assert!(l.names_hit(&added(Cell, &["u2/x"]), &mut seen));
+    let _on = super::fault::set(super::fault::Fault::EmptyGuarded);
+    let (_, _, l) =
+        crate::cons::resolve_logged(&rows("u2/*"), src.objects(), &g, &lib, None, clk).unwrap();
+    assert!(!l.names_hit(&added(Cell, &["u2/x"]), &mut seen));
+}
+
+/// The pin of a boundary buffer is an anchor of the log when a lookup reads the net on the input
+/// of the buffer (`boundary_input_net`), and so is the net it drives when a bare name reads the
+/// net of the output (`boundary_output_net`).
+#[test]
+fn the_pin_of_a_boundary_buffer_is_an_anchor_of_the_log() {
+    let fx = crossing_buffered(false);
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let (g, _) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
+    let kinds = pin_kinds(&input, &g);
+    let clk = ClockCx {
+        names: src.names(),
+        kinds: &kinds,
+        topo: Some(&input),
+    };
+    let mut budget = u64::MAX;
+    let out = src
+        .objects()
+        .find(
+            crate::source::QueryKind::Pin,
+            &sc_text::glob::Pattern::parse("u_x/out$pin/Y"),
+            &mut budget,
+        )
+        .unwrap();
+    assert_eq!(out.len(), 1, "{out:?}");
+    let ObjRef::Pin(pin) = out[0] else {
+        panic!("not a pin: {out:?}")
+    };
+    let log = |text: &str| {
+        let (_, _, l) = crate::cons::resolve_logged(
+            &parse(&[("t.sdc", &format!("{U}{text}\n"))]),
+            src.objects(),
+            &g,
+            &lib,
+            None,
+            clk,
+        )
+        .unwrap();
+        l
+    };
+    // A lookup of the pin reads the net on the input of its buffer.
+    let text = "set_false_path -through [get_pins u_x/out]";
+    assert!(log(text).anchors_hit(&[], &[ObjRef::Pin(pin)]));
+    {
+        let _on = super::fault::set(super::fault::Fault::BoundaryInputAnchorDropped);
+        assert!(!log(text).anchors_hit(&[], &[ObjRef::Pin(pin)]));
+    }
+    // A bare name finds the pin and the net, which are one object.
+    let l = log("set_false_path -through u_x/out");
+    assert!(l.anchors_hit(&[], &[ObjRef::Pin(pin)]));
+    assert!(l.nets().count() > 0);
+}
+
+/// The names of the sinks that a recorded hierarchy pin lists are looked up when its far side is
+/// read: an object an edit adds or removes by one of them changes the answer.
+#[test]
+fn the_sinks_a_recorded_pin_lists_are_names_of_the_log() {
+    use crate::source::QueryKind::Pin;
+    let fx = two_ports_flat();
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let (g, _) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
+    let kinds = pin_kinds(&input, &g);
+    let clk = ClockCx {
+        names: src.names(),
+        kinds: &kinds,
+        topo: Some(&input),
+    };
+    let log = || {
+        let (_, _, l) = crate::cons::resolve_logged(
+            &parse(&[(
+                "t.sdc",
+                &format!("{U}set_false_path -through [get_pins u_x/q]\n"),
+            )]),
+            src.objects(),
+            &g,
+            &lib,
+            None,
+            clk,
+        )
+        .unwrap();
+        l
+    };
+    let mut seen = 0;
+    assert!(log().names_hit(&added(Pin, &["gq/A"]), &mut seen));
+    assert!(!log().names_hit(&added(Pin, &["gz/A"]), &mut seen));
+    let _on = super::fault::set(super::fault::Fault::FarNamesUnlogged);
+    assert!(!log().names_hit(&added(Pin, &["gq/A"]), &mut seen));
 }

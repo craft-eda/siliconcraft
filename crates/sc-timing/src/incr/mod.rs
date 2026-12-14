@@ -1975,12 +1975,15 @@ impl Timer {
         Ok(())
     }
 
-    /// Resolves the constraints again on the graph of this timer and compares with the
-    /// tables a topology edit kept.
+    /// Resolves the constraints again on the graph of this timer and compares with what the
+    /// edits kept: the tables, and the diagnostics (code and message, in order) of the walk of
+    /// `set_case_analysis`, of the resolution and of the trace of the clock network.
     ///
     /// # Errors
-    /// `TIM0609` naming the first table that differs; `TIM0108` without a library set.
+    /// `TIM0609` naming the first table or the diagnostics that differ; `TIM0108` without a
+    /// library set.
     fn check_resolution(&self, snap: &Snapshot) -> Result<(), Diagnostic> {
+        use crate::timer::notes_of;
         let libs = snap.design.libs.clone().ok_or_else(|| {
             Diagnostic::new(crate::codes::NO_LIBRARY, "the design has no library set")
         })?;
@@ -1997,11 +2000,32 @@ impl Timer {
             )
         };
         let (_, cons) = crate::scenario::Views::of_design(&snap.design)?;
-        let (mut r, _) = match crate::cons::resolve(
+        let lib = &self.sv[self.cur].lib;
+        match crate::cons::case_analysis(
             &cons,
             self.src.objects(),
             &self.graph,
-            &self.sv[self.cur].lib,
+            lib,
+            Some(&libs),
+            topo.as_ref(),
+        ) {
+            Ok((_, notes)) => {
+                if notes_of(&notes) != self.case_notes {
+                    return Err(differs("the diagnostics of `set_case_analysis`"));
+                }
+            }
+            Err(ds) => {
+                let why = ds
+                    .first()
+                    .map_or(String::new(), |d| format!(" ({})", d.message));
+                return Err(differs(&format!("the case analysis{why}")));
+            }
+        }
+        let (mut r, notes) = match crate::cons::resolve(
+            &cons,
+            self.src.objects(),
+            &self.graph,
+            lib,
             Some(&libs),
             crate::cons::ClockCx {
                 names: self.src.names(),
@@ -2017,17 +2041,36 @@ impl Timer {
                 return Err(differs(&format!("the whole set{why}")));
             }
         };
-        let _ = crate::cons::clocks::trace(
-            &self.graph,
-            &self.sv[self.cur].lib,
-            &mut r,
-            self.src.names(),
-            &kinds,
-        );
-        match r.first_difference(&self.res) {
-            Some(table) => Err(differs(&format!("the table `{table}`"))),
-            None => Ok(()),
+        let (_, trace) =
+            crate::cons::clocks::trace(&self.graph, lib, &mut r, self.src.names(), &kinds);
+        if let Some(table) = r.first_difference(&self.res) {
+            return Err(differs(&format!("the table `{table}`")));
         }
+        // The diagnostics are part of the result: a note that appears or goes with a new name
+        // is a change the tables do not show.
+        if notes_of(&notes) != self.res_notes {
+            return Err(differs("the diagnostics of the resolution"));
+        }
+        if notes_of(&trace) != self.trace_notes {
+            return Err(differs("the diagnostics of the clock network"));
+        }
+        Ok(())
+    }
+
+    /// The check of the resolutions that edits kept, once for all of them (`run.self_check`):
+    /// when some edit since the last check kept the resolution, one global resolution is
+    /// compared with it (`Timer::check_resolution`). The timer must be up to date with
+    /// `snap`.
+    ///
+    /// # Errors
+    /// `TIM0609` when the kept resolution differs from the global one.
+    pub fn check_kept_resolution(&mut self, snap: &Snapshot) -> Result<(), Diagnostic> {
+        if self.stats.resolution_kept <= self.kept_checked {
+            return Ok(());
+        }
+        self.check_resolution(snap)?;
+        self.kept_checked = self.stats.resolution_kept;
+        Ok(())
     }
 
     /// Compares every value, arc delay and net cache with a full recompute of `snap` by a

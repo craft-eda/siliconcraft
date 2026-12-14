@@ -3218,6 +3218,7 @@ mod timing {
                 wk: self.wk.clone(),
                 bound: 11,
                 per_call: false,
+                self_check: false,
             }
         }
     }

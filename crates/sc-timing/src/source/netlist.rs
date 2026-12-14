@@ -17,6 +17,8 @@
 //! `TIM0104`; a model of tri-state buses is #198.
 
 use std::collections::{BTreeMap, BTreeSet};
+
+use crate::cons::fault::fault;
 use std::sync::{Arc, OnceLock};
 
 use sc_api::diag::Diagnostic;
@@ -690,6 +692,110 @@ impl NetlistSource {
         None
     }
 
+    /// [`NetlistSource::edit_objects`] with the names a lookup finds each object by and the
+    /// attributes a filter reads, one entry for each kind of lookup and object.
+    pub(crate) fn edit_objects_full(&self, i: InstId) -> Vec<crate::cons::log::EditObject> {
+        let mut out: Vec<crate::cons::log::EditObject> = Vec::new();
+        for (kind, obj, name) in self.edit_objects(i) {
+            if let Some(e) = out
+                .iter_mut()
+                .find(|e| e.kind == kind && e.obj == Some(obj))
+            {
+                if !e.names.contains(&name) {
+                    e.names.push(name);
+                }
+                continue;
+            }
+            let (pin, register) = match obj {
+                ObjRef::Cell(c) => (None, self.is_register(c)),
+                ObjRef::Pin(p) | ObjRef::Port(p) => {
+                    let rec = self.pin_rec(p.0).ok().flatten();
+                    (
+                        rec.as_ref().map(|r| r.kind),
+                        rec.and_then(|r| r.cell)
+                            .is_some_and(|c| self.is_register(c)),
+                    )
+                }
+                ObjRef::Net(_) => (None, false),
+            };
+            out.push(crate::cons::log::EditObject {
+                kind,
+                hier: false,
+                obj: Some(obj),
+                names: vec![name],
+                pin,
+                register: register && !fault!(RegisterAlwaysFalse),
+            });
+        }
+        out
+    }
+
+    /// The pins of module instance `i` that a lookup of hierarchy pins finds by name (the
+    /// pins that are no pin of a leaf cell), named as `hier_rows` names them, in the design
+    /// as it is now.
+    pub(crate) fn hier_edit_objects(&self, i: InstId) -> Vec<crate::cons::log::EditObject> {
+        let mut out = Vec::new();
+        for p in self.d.pins_of(i) {
+            let row = p.raw();
+            if row >= self.flat.pin_base || self.leaf_pin(row).is_some() {
+                continue;
+            }
+            let mut name = self.pin_name(SrcPin(row));
+            if let Some(b) = self.d.pins.bit_of(p) {
+                name = format!("{name}[{b}]");
+            }
+            out.push(crate::cons::log::EditObject {
+                kind: QueryKind::Pin,
+                hier: true,
+                obj: None,
+                names: vec![name],
+                pin: None,
+                register: false,
+            });
+        }
+        out
+    }
+
+    /// The nets a net edit created, with every name a lookup finds them by, and the other names
+    /// of the edit (those of the nets it dissolved) without an object.
+    pub(crate) fn edit_net_objects(
+        &self,
+        edit: &super::rejoin::NetEdit,
+    ) -> Vec<crate::cons::log::EditObject> {
+        let mut out = Vec::new();
+        let mut covered: BTreeSet<String> = BTreeSet::new();
+        for &(j, _) in &edit.created {
+            let obj = ObjRef::Net(j);
+            let names = self.all_names(obj);
+            covered.extend(names.iter().cloned());
+            out.push(crate::cons::log::EditObject {
+                kind: QueryKind::Net,
+                hier: false,
+                obj: Some(obj),
+                names,
+                pin: None,
+                register: false,
+            });
+        }
+        for n in edit.names.iter().filter(|n| !covered.contains(*n)) {
+            out.push(crate::cons::log::EditObject {
+                kind: QueryKind::Net,
+                hier: false,
+                obj: None,
+                names: vec![n.clone()],
+                pin: None,
+                register: false,
+            });
+        }
+        out
+    }
+
+    /// The cell of instance `i`, when it has one.
+    pub(crate) fn cell_object(&self, i: InstId) -> Option<ObjRef> {
+        let cell = self.flat.inst_cell.get(i.index()).copied().unwrap_or(NONE);
+        (cell != NONE).then_some(ObjRef::Cell(cell))
+    }
+
     /// The objects instance `i` stands for in the design the source holds, with the name a
     /// lookup finds each by: its cell and its pins. Empty for an instance the source has no
     /// cell for.
@@ -1234,6 +1340,10 @@ impl NetlistSource {
         let mut found: Vec<SrcPin> = Vec::new();
         let mut out: Vec<SrcPin> = Vec::new();
         let mut gone: Vec<(String, Option<i32>)> = Vec::new();
+        // The names looked up, which an edit that adds or removes an object of one of them
+        // changes the answer of.
+        let mut names: Vec<(QueryKind, bool, String)> = Vec::new();
+        let mut inner_nets: Vec<u32> = Vec::new();
         for s in rec.sinks_of(h.record) {
             let name = rec.str(s.name);
             let Some(cell) = rec.sink_cell(s) else {
@@ -1241,6 +1351,7 @@ impl NetlistSource {
                 let text = s
                     .bit
                     .map_or_else(|| name.to_owned(), |b| format!("{name}[{b}]"));
+                names.push((QueryKind::Port, false, text.clone()));
                 let ports = self.literal_names(QueryKind::Port);
                 let p = ports
                     .get(&text)
@@ -1250,12 +1361,14 @@ impl NetlistSource {
                 continue;
             };
             let text = super::join_pin(&cell, name);
+            names.push((QueryKind::Pin, false, text.clone()));
             if let Some(p) = self.sink_leaf(&text, s.bit) {
                 found.push(p);
                 continue;
             }
             // A pin of a block that stays a module: what is below it.
             let key = s.bit.map_or(text.clone(), |b| format!("{text}[{b}]"));
+            names.push((QueryKind::Pin, true, key.clone()));
             let Some(row) = self.hier_rows().get(&key).and_then(|v| v.first()) else {
                 // No pin of the netlist: a pass may have removed the cell.
                 gone.push((text, s.bit));
@@ -1268,19 +1381,29 @@ impl NetlistSource {
                 record: NONE,
                 dir: row.dir,
             };
-            out.extend(self.hier_far(&below)?.pins);
+            let inner = self.hier_far(&below)?;
+            out.extend(inner.pins);
+            inner_nets.extend(inner.nets);
+            names.extend(inner.names);
         }
         let listed: std::collections::HashSet<u32> = found.iter().map(|p| p.0).collect();
         if !gone.is_empty() {
             // All against the sinks the record lists, before any of them is added.
             let mut took: Vec<SrcPin> = Vec::new();
             for (text, bit) in &gone {
-                took.extend(self.took_place(text, *bit, h, &listed)?);
+                took.extend(self.took_place(
+                    text,
+                    *bit,
+                    h,
+                    &listed,
+                    &mut names,
+                    &mut inner_nets,
+                )?);
             }
             found.extend(took);
         }
         let listed: std::collections::HashSet<u32> = found.iter().map(|p| p.0).collect();
-        let mut nets: Vec<u32> = Vec::new();
+        let mut nets: Vec<u32> = inner_nets;
         let mut climb = Climb::default();
         for p in found {
             let at = self
@@ -1298,7 +1421,13 @@ impl NetlistSource {
         out.dedup();
         nets.sort_unstable();
         nets.dedup();
-        Ok(Far { pins: out, nets })
+        names.sort_unstable();
+        names.dedup();
+        Ok(Far {
+            pins: out,
+            nets,
+            names,
+        })
     }
 
     /// The pin of the netlist that the listed sink `text` (a cell pin, with its bit) is.
@@ -1350,10 +1479,14 @@ impl NetlistSource {
         bit: Option<i32>,
         h: &HierPin,
         listed: &std::collections::HashSet<u32>,
+        names: &mut Vec<(QueryKind, bool, String)>,
+        nets: &mut Vec<u32>,
     ) -> Result<Vec<SrcPin>, String> {
         let gone = || format!("the sink pin `{text}` is gone");
         let (cell, pin) = text.rsplit_once('/').ok_or_else(gone)?;
         let net = self.removed_pin_net(cell, pin, bit).ok_or_else(gone)?;
+        // The net of the removed pin, and the pins on it, are read.
+        nets.push(net);
         let rec = sc_db::hierarchy::scoped(&self.d).ok_or_else(gone)?;
         // What the other pins on this net list.
         let mut others: std::collections::HashSet<u32> = std::collections::HashSet::new();
@@ -1365,6 +1498,7 @@ impl NetlistSource {
                 if let Some(c) = rec.sink_cell(s) {
                     let t = super::join_pin(&c, rec.str(s.name));
                     others.extend(self.sink_leaf(&t, s.bit).map(|p| p.0));
+                    names.push((QueryKind::Pin, false, t));
                 }
             }
         }
@@ -1824,6 +1958,7 @@ impl ObjectIndex for NetlistSource {
         Ok(Far {
             pins: out,
             nets: Vec::new(),
+            names: Vec::new(),
         })
     }
 

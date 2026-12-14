@@ -2,11 +2,17 @@
 //! `SC_SKY130_HD`). Every sync runs with `timing.check_full`, which resolves the constraints
 //! again on the patched graph (`TIM0609`).
 
+#![allow(
+    clippy::many_single_char_names,
+    reason = "d is a design, f a flop, n a net, x a transaction"
+)]
+
 use sc_db::Db;
 use sc_kernel::Job;
 
-use super::edit::tests::{assert_fresh, insert_buffer, knobs, remove_buf, timer};
+use super::edit::tests::{add_sdc_rows, assert_fresh, insert_buffer, knobs, remove_buf, timer};
 use super::tests::{chain, chain_with, common};
+use crate::cons::fault::{Fault, set};
 
 /// Adds the SDC `text` as a second file.
 fn add_sdc(db: &mut Db, text: &str) {
@@ -111,34 +117,116 @@ fn a_forced_keep_raises_tim0609() {
     assert!(e.message.contains("exceptions"), "{e:?}");
 }
 
-/// A fixed-seed run of random buffer insertions and removals under constraints with
-/// patterns, nets and an ideal network: every sync equals a fresh timer.
+/// A fixed-seed run of random buffer insertions and removals, flops and connections under
+/// constraints of every form (patterns, patterns with a filter, a pattern that finds nothing
+/// and rows of the flow that declare it missing, `-of_objects` from a net, a pin and a cell,
+/// nets, an ideal network): every sync equals a fresh timer, and a fault of any rule of the
+/// read sets (`cons::fault`) makes it fail or changes its result.
 #[test]
 fn random_buffer_edits_keep_or_rebuild_the_resolution_soundly() {
-    let (s, _) = random_run();
+    let (s, _) = random_run().unwrap();
     assert!(s.resolution_kept > 0 && s.rebuilds_resolution > 0, "{s:?}");
 }
 
-/// The run of the property test is the same at 1, 8 and 16 threads: the statistics and the
-/// resolved constraints.
+/// Each fault of a rule of the read sets that the flat run reaches fails the run with `TIM0609`
+/// (the check of the edit against a global resolution), or, for the one that only widens what
+/// the log holds, changes what the run kept.
+#[test]
+fn every_fault_of_the_flat_run_is_seen() {
+    let base = random_run().unwrap();
+    for f in [
+        Fault::GuardFalse,
+        Fault::GuardOnAnchor,
+        Fault::EmptyGuarded,
+        Fault::AnchorsDropped,
+        Fault::ShiftedDropped,
+        Fault::TouchedDropped,
+        Fault::NetReadsUnlogged,
+        Fault::FilteredAllDropped,
+    ] {
+        let _on = set(f);
+        match random_run() {
+            Err(e) => assert!(e.starts_with("TIM0609"), "{f:?} failed with {e}"),
+            Ok(r) => panic!("{f:?} left the run as it was: {:?}", r == base),
+        }
+    }
+}
+
+/// The run is the same at 1, 8 and 16 threads: the statistics and the resolved constraints.
 #[test]
 fn the_local_check_is_identical_at_any_thread_count() {
-    let one = sc_kernel::run_at(1, random_run).unwrap();
+    let one = sc_kernel::run_at(1, || random_run().unwrap()).unwrap();
     for threads in [8, 16] {
-        let again = sc_kernel::run_at(threads, random_run).unwrap();
+        let again = sc_kernel::run_at(threads, || random_run().unwrap()).unwrap();
         assert!(again == one, "{threads} threads differ from 1 thread");
     }
 }
 
-/// 24 random edits from a fixed seed; the statistics and the resolved constraints at the end.
-fn random_run() -> (super::IncrStats, String) {
+/// Adds the inverter `name` with its input on no net and its output on a new net (on no net
+/// with `bare`). One commit.
+fn add_loose_inverter(db: &mut Db, name: &str, bare: bool) {
+    let inv = common::sky130().cell("sky130_fd_sc_hd__inv_1").unwrap();
+    let mut x = db.begin();
+    let top = x.design().top.unwrap();
+    let i = x
+        .add_inst(name, top, sc_db::MasterRef::LibCell(inv))
+        .unwrap();
+    x.add_pin(i, "A").unwrap();
+    let y = x.add_pin(i, "Y").unwrap();
+    if !bare {
+        let out = x.add_net(&format!("{name}_y"), top).unwrap();
+        x.connect(y, Some(out)).unwrap();
+    }
+    x.place(
+        i,
+        sc_core::geom::Point { x: 2760, y: 0 },
+        sc_core::geom::Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = x.commit("loose inverter");
+}
+
+/// Connects pin `pin` of instance `inst` to the net `net` (or to none). One commit.
+fn connect_pin(db: &mut Db, inst: &str, pin: &str, net: Option<&str>) {
+    let p = super::edit::tests::pin(db, inst, pin);
+    let n = net.map(|n| {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        (0..d.nets.len())
+            .map(sc_core::id::NetId::new)
+            .find(|&i| d.nets.is_alive(i) && db.name(*d.nets.name.get(i.raw())) == n)
+            .unwrap()
+    });
+    let mut x = db.begin();
+    x.connect(p, n).unwrap();
+    let _ = x.commit("connect");
+}
+
+/// 32 random edits from a fixed seed, two connections of a pin that was on no net and two
+/// flops; the statistics and the resolved constraints at the end. An error is the error of a
+/// sync.
+fn random_run() -> Result<(super::IncrStats, String), String> {
     let (mut db, _) = chain();
-    add_sdc(
+    add_loose_inverter(&mut db, "g5", false);
+    add_loose_inverter(&mut db, "g6", true);
+    add_sdc_rows(
         &mut db,
-        "set_false_path -through [get_cells g*]\n\
-         set_multicycle_path 2 -through [get_nets n2]\n\
+        "set_false_path -through [get_cells g?]\n\
+         set_multicycle_path 2 -through [get_nets n3]\n\
          set_false_path -hold -through [get_pins {g3*/A g1/Y}]\n\
-         set_ideal_network -no_propagate [get_nets n1]\n",
+         set_ideal_network -no_propagate [get_nets n3]\n\
+         set_false_path -through [get_cells -filter \"full_name =~ y*\" *]\n\
+         set_false_path -through [get_pins -leaf -filter {@pin_direction == in} \
+             -of_objects [get_nets -segments -of_objects [get_pins g2/X]]]\n\
+         set_false_path -through [get_pins -leaf -filter {full_name =~ */A} \
+             -of_objects [get_cells g1*]]\n\
+         set_false_path -through [get_pins -leaf -of_objects [get_pins g5/A]]\n\
+         set_false_path -through [get_cells -filter \"@is_sequential\" zq*]\n\
+         set_false_path -through [get_nets -of_objects [get_cells g6]]\n\
+         set_false_path -through [get_cells -of_objects \
+             [get_nets -of_objects [get_pins g1/Y]]]\n",
+        &["zq*", "get_cells*", "get_pins*", "get_nets*"],
     );
     let mut t = timer(&db, &knobs(0.125, 1.0));
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
@@ -148,29 +236,242 @@ fn random_run() -> (super::IncrStats, String) {
         state ^= state << 17;
         state
     };
-    let names = ["b", "g9_", "g3q", "y"];
+    let names = ["b", "w", "g9_", "y", "g1b"];
     let mut live: Vec<String> = Vec::new();
     let mut sinks: Vec<(String, &str)> = vec![
         ("g2".to_owned(), "A"),
         ("g3".to_owned(), "A"),
         ("f1".to_owned(), "D"),
     ];
-    for step in 0..24_usize {
-        let r = next();
-        if r % 3 == 0 && !live.is_empty() {
-            let name = live.remove(usize::try_from(r >> 8).unwrap() % live.len());
-            remove_buf(&mut db, &name);
-            sinks.retain(|(i, _)| *i != name);
-        } else {
-            let base = names[usize::try_from(r >> 8).unwrap() % names.len()];
-            let name = format!("{base}{step}");
-            let (i, p) = sinks[usize::try_from(r >> 16).unwrap() % sinks.len()].clone();
-            insert_buffer(&mut db, &name, &[(i.as_str(), p)]);
-            sinks.push((name.clone(), "A"));
-            live.push(name);
+    let sync = |t: &mut super::Timer, db: &Db| {
+        t.sync_db(db, &Job::new(None))
+            .map_err(|e| format!("{}: {}", e.code().as_str(), e.message))
+    };
+    for step in 0..32_usize {
+        match step {
+            1 => insert_buffer(&mut db, "w1", &[("f1", "D")]),
+            2 => insert_buffer(&mut db, "zq2", &[("f1", "D")]),
+            7 => connect_pin(&mut db, "g5", "A", Some("n_in0")),
+            9 => connect_pin(&mut db, "g6", "A", Some("n4")),
+            13 => connect_pin(&mut db, "g5", "A", None),
+            15 => connect_pin(&mut db, "g6", "A", None),
+            26 => remove_buf(&mut db, "zq2"),
+            19 => add_flop(&mut db, "x19"),
+            23 => add_flop(&mut db, "f23"),
+            _ => {
+                let r = next();
+                if r % 3 == 0 && !live.is_empty() {
+                    let name = live.remove(usize::try_from(r >> 8).unwrap() % live.len());
+                    remove_buf(&mut db, &name);
+                    sinks.retain(|(i, _)| *i != name);
+                } else {
+                    let base = names[usize::try_from(r >> 8).unwrap() % names.len()];
+                    let name = format!("{base}{step}");
+                    let (i, p) = sinks[usize::try_from(r >> 16).unwrap() % sinks.len()].clone();
+                    insert_buffer(&mut db, &name, &[(i.as_str(), p)]);
+                    sinks.push((name.clone(), "A"));
+                    live.push(name);
+                }
+            }
         }
-        t.sync_db(&db, &Job::new(None)).unwrap();
+        sync(&mut t, &db)?;
     }
     assert_fresh(&mut t, &db);
-    (t.incr_stats(), format!("{:?}", t.resolved()))
+    Ok((t.incr_stats(), format!("{:?}", t.resolved())))
+}
+
+/// Whether the resolution was judged to hold after the edit `edit` of a checked timer of
+/// `chain` with the constraints `text` (and the rows `missing`): `Ok(true)` when it was kept,
+/// or when another reason built the timer again (a new register has check arcs); `Ok(false)`
+/// when the resolution was built again; the code of the error of a sync.
+fn kept_after(text: &str, missing: &[&str], edit: impl FnOnce(&mut Db)) -> Result<bool, String> {
+    let (mut db, _) = chain();
+    add_sdc_rows(&mut db, text, missing);
+    let mut t = timer(&db, &knobs(0.125, 1.0));
+    edit(&mut db);
+    t.sync_db(&db, &Job::new(None))
+        .map_err(|e| e.code().as_str().to_owned())?;
+    Ok(t.incr_stats().rebuilds_resolution == 0)
+}
+
+/// Adds the flop `name` (`dfxtp_1`) with its clock on `n_clk`, its data on net `n1` and its
+/// output on a new net. One commit.
+fn add_flop(db: &mut Db, name: &str) {
+    let dff = common::sky130().cell("sky130_fd_sc_hd__dfxtp_1").unwrap();
+    let net = |db: &Db, n: &str| {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        (0..d.nets.len())
+            .map(sc_core::id::NetId::new)
+            .find(|&i| d.nets.is_alive(i) && db.name(*d.nets.name.get(i.raw())) == n)
+            .unwrap()
+    };
+    let (clk, d) = (net(db, "n_clk"), net(db, "n1"));
+    let mut x = db.begin();
+    let top = x.design().top.unwrap();
+    let f = x
+        .add_inst(name, top, sc_db::MasterRef::LibCell(dff))
+        .unwrap();
+    let q = x.add_net(&format!("{name}_q"), top).unwrap();
+    for (pin, n) in [("CLK", clk), ("D", d), ("Q", q)] {
+        let p = x.add_pin(f, pin).unwrap();
+        x.connect(p, Some(n)).unwrap();
+    }
+    x.place(
+        f,
+        sc_core::geom::Point { x: 1840, y: 0 },
+        sc_core::geom::Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = x.commit("add flop");
+}
+
+/// The filter of a query guards the lookups of its own patterns: a new name that matches the
+/// pattern but not the filter keeps the resolution, one the filter keeps builds it again.
+#[test]
+fn a_filter_guards_the_new_names_of_its_own_lookup() {
+    let sdc = "set_false_path -through [get_cells -filter \"full_name =~ g1*\" *]\n";
+    let buf = |name: &'static str| move |db: &mut Db| insert_buffer(db, name, &[("g3", "A")]);
+    assert_eq!(kept_after(sdc, &[], buf("b1")), Ok(true));
+    assert_eq!(kept_after(sdc, &[], buf("g1x")), Ok(false));
+}
+
+/// The nets a `-of_objects` query read decide: an edit of another net keeps the resolution.
+#[test]
+fn an_of_objects_query_depends_on_the_nets_it_read() {
+    let sdc = "set_false_path -through [get_pins -leaf -filter {@pin_direction == in} \
+               -of_objects [get_nets n1]]\n";
+    // `f1/D` is on `n2`, `g3/A` on `n1`.
+    let edit =
+        |sink: (&'static str, &'static str)| move |db: &mut Db| insert_buffer(db, "b1", &[sink]);
+    assert_eq!(kept_after(sdc, &[], edit(("f1", "D"))), Ok(true));
+    assert_eq!(kept_after(sdc, &[], edit(("g3", "A"))), Ok(false));
+}
+
+/// An anchor pin of `-segments -of_objects` is read through its net.
+#[test]
+fn an_anchor_pin_depends_on_its_net() {
+    let sdc = "set_false_path -through [get_pins -leaf -filter {@pin_direction == in} \
+               -of_objects [get_nets -segments -of_objects [get_pins g2/X]]]\n";
+    let edit =
+        |sink: (&'static str, &'static str)| move |db: &mut Db| insert_buffer(db, "b1", &[sink]);
+    // `g2/X` and `f1/D` are on `n2`.
+    assert_eq!(kept_after(sdc, &[], edit(("g3", "A"))), Ok(true));
+    assert_eq!(kept_after(sdc, &[], edit(("f1", "D"))), Ok(false));
+}
+
+/// A cell anchor: a buffer that the pattern matches but the register filter drops does not hit.
+#[test]
+fn a_sequential_filter_is_read_on_the_new_cell() {
+    let sdc = "set_false_path -through [get_pins -leaf -filter {@pin_direction == out} \
+               -of_objects [get_cells -filter \"@is_sequential\" f*]]\n";
+    let buf = |db: &mut Db| insert_buffer(db, "f9", &[("g3", "A")]);
+    assert_eq!(kept_after(sdc, &[], buf), Ok(true));
+    // The pin of the register is an anchor through its cell: a buffer in front of `f1/D`
+    // connects the cell otherwise.
+    let near = |db: &mut Db| insert_buffer(db, "b1", &[("f1", "D")]);
+    assert_eq!(kept_after(sdc, &[], near), Ok(false));
+}
+
+/// A pattern that found nothing (a row of the flow declares it missing) is logged without its
+/// filter: a new name it matches changes the notes of the command, even when the filter drops
+/// the object.
+#[test]
+fn an_empty_lookup_is_logged_without_its_filter() {
+    let sdc = "set_false_path -through [get_cells -filter \"@is_sequential\" zz*]\n\
+               set_false_path -through [get_cells g1]\n";
+    let rows = ["zz*", "get_cells*"];
+    let edit = |db: &mut Db| insert_buffer(db, "zz1", &[("g3", "A")]);
+    assert_eq!(kept_after(sdc, &rows, edit), Ok(false));
+    // The same edit with the lookup logged under its filter keeps the resolution, which a
+    // global resolution contradicts.
+    let _on = set(Fault::EmptyGuarded);
+    assert_eq!(kept_after(sdc, &rows, edit), Err("TIM0609".to_owned()));
+}
+
+/// A new cell named like a bare name of a command is a hit of the exact lookup.
+#[test]
+fn a_new_cell_named_like_a_bare_name_rebuilds() {
+    let sdc = "set_false_path -through n3\n";
+    assert_eq!(
+        kept_after(sdc, &[], |db| insert_buffer(db, "n3", &[("f1", "D")])),
+        Ok(false)
+    );
+    assert_eq!(
+        kept_after(sdc, &[], |db| insert_buffer(db, "n7", &[("f1", "D")])),
+        Ok(true)
+    );
+}
+
+/// The nets of the pins of a cell that `-of_objects` leads from are read: a buffer in front of
+/// a pin of the cell builds the resolution again.
+#[test]
+fn a_cell_anchor_reads_the_nets_of_its_pins() {
+    let sdc = "set_false_path -through [get_nets -of_objects [get_cells g2]]\n";
+    let edit = |db: &mut Db| insert_buffer(db, "b1", &[("g2", "A")]);
+    assert_eq!(kept_after(sdc, &[], edit), Ok(false));
+}
+
+/// The cells on the net of a pin: the net is read, so a buffer that takes a pin off the net
+/// builds the resolution again, and one on another net keeps it.
+#[test]
+fn a_net_anchor_reads_the_pins_on_the_net() {
+    let sdc = "set_false_path -through [get_cells -of_objects \
+               [get_nets -of_objects [get_pins g1/Y]]]\n";
+    // `g1/Y` drives `n1`, which `g3/A` is on; `f1/D` is on `n2`.
+    let near = |db: &mut Db| insert_buffer(db, "b1", &[("g3", "A")]);
+    let far = |db: &mut Db| insert_buffer(db, "b1", &[("f1", "D")]);
+    assert_eq!(kept_after(sdc, &[], near), Ok(false));
+    assert_eq!(kept_after(sdc, &[], far), Ok(true));
+    let _on = set(Fault::NetReadsUnlogged);
+    assert_eq!(kept_after(sdc, &[], near), Err("TIM0609".to_owned()));
+}
+
+/// An object the filter of a lookup dropped is not an object of the log: it goes without
+/// building the resolution again, as the cell that the filter kept would.
+#[test]
+fn an_object_a_filter_dropped_goes_without_a_rebuild() {
+    let (mut db, _) = chain();
+    add_sdc_rows(
+        &mut db,
+        "set_false_path -through [get_cells -filter \"full_name =~ g1*\" *]\n",
+        &[],
+    );
+    let mut t = timer(&db, &knobs(0.125, 1.0));
+    insert_buffer(&mut db, "b1", &[("g3", "A")]);
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    remove_buf(&mut db, "b1");
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds_resolution, s.resolution_kept), (0, 2), "{s:?}");
+}
+
+/// The register flag of an object an edit adds is read on the object: the objects of a
+/// register, as an edit that added it would report them, are found by the filter of a lookup
+/// that names registers. (A topology edit adds plain cells only, so no sync reaches this; the
+/// source and the log are what this reads.)
+#[test]
+fn a_register_an_edit_adds_is_found_by_the_register_filter() {
+    let (mut db, _) = chain();
+    add_sdc_rows(
+        &mut db,
+        "set_false_path -through [get_cells -filter \"@is_sequential\" f*]\n",
+        &[],
+    );
+    let t = timer(&db, &knobs(0.125, 1.0));
+    let i = super::edit::tests::inst(&db, "f1");
+    let objs = t.src.as_netlist().unwrap().edit_objects_full(i);
+    assert!(objs.iter().any(|o| o.register), "{objs:?}");
+    // The cell is what the pattern and the filter of the lookup find (the pins are looked up by
+    // the command for the cell, with no filter).
+    let hit = |objs: &[crate::cons::log::EditObject]| {
+        objs.iter()
+            .filter(|o| o.kind == crate::source::QueryKind::Cell)
+            .any(|o| t.qlog.names_hit(o, &mut 0))
+    };
+    assert!(hit(&objs));
+    let _on = set(Fault::RegisterAlwaysFalse);
+    let objs = t.src.as_netlist().unwrap().edit_objects_full(i);
+    assert!(!hit(&objs));
 }
