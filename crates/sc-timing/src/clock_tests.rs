@@ -2418,9 +2418,11 @@ fn an_insertion_on_the_net_of_a_pad_builds_again_and_equals_a_fresh_timer() {
     assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
 }
 
+type GraphOrder = (Vec<(u32, u32, bool)>, Vec<Vec<(u32, u32, bool)>>);
+
 /// The vertices of a graph in the order of a pass, each as its source pin, whether it stands for
 /// a split pin, and its level; and the sinks of every net the same way.
-fn graph_order(g: &crate::graph::Graph) -> (Vec<(u32, u32, bool)>, Vec<Vec<(u32, u32, bool)>>) {
+fn graph_order(g: &crate::graph::Graph) -> GraphOrder {
     let name = |v: u32| {
         (
             g.vlevel[v as usize],
@@ -2476,14 +2478,14 @@ fn a_net_that_becomes_the_net_of_a_pad_builds_again_with_no_split_before() {
     x.connect(a, Some(n_d)).unwrap();
     let _ = x.commit("read");
     let mut t = pad_timer(&db, false, "none");
-    assert!(t.graph().shadows.is_empty());
+    assert_eq!(t.graph().shadows.len(), 0);
     let (io, n_io) = (pin_of(&db, "u_pad", "IO"), net_named(&db, "n_io"));
     let mut x = db.begin();
     x.connect(io, Some(n_io)).unwrap();
     let _ = x.commit("reconnect");
     t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
     assert_eq!(t.incr_stats().rebuilds, 1);
-    assert!(!t.graph().shadows.is_empty());
+    assert_ne!(t.graph().shadows.len(), 0);
     let mut f = pad_timer(&db, false, "none");
     assert_eq!(graph_order(t.graph()), graph_order(f.graph()));
     assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));

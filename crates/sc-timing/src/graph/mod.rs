@@ -127,13 +127,15 @@ impl<T: Copy> Rows<T> {
                 }
             }
         }
-        if self.over.len() > from {
-            if to >= from {
+        if to >= from {
+            if self.over.len() > from {
                 self.over
                     .splice(from..from, std::iter::repeat_n(NONE, to - from));
-            } else {
-                self.over.drain(to..from);
             }
+        } else if self.over.len() > to {
+            // The replacements of the rows that go, and of the rows below `from` that a
+            // shorter table does not reach, go with them.
+            self.over.drain(to..from.min(self.over.len()));
         }
     }
 

@@ -782,12 +782,7 @@ impl Timer {
         let pads = g.pad_nets.len();
         let flat_old = old_len - pads;
         if pads > 0 && edit.map.is_some() {
-            let mut full: Vec<u32> = match &edit.map {
-                Some(m) => m.clone(),
-                None => (0..flat_old)
-                    .map(|i| if i < count { id32(i) } else { NONE })
-                    .collect(),
-            };
+            let mut full: Vec<u32> = edit.map.clone().unwrap_or_default();
             full.extend((0..pads).map(|j| id32(count + j)));
             self.renumber_nets(&full, count + pads);
             let g = &mut self.graph;

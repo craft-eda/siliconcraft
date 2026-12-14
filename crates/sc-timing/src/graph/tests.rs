@@ -803,3 +803,25 @@ fn a_pad_net_that_a_cell_output_drives_splits_the_pin_and_keeps_the_port_as_it_i
     assert_eq!(g.fanout.row(v_io as usize).len(), 0);
     let _ = pin;
 }
+
+/// Rows that move to a lower place leave the replacements of the rows they pass behind: the
+/// moved rows read their own items.
+#[test]
+fn shifting_the_tail_of_rows_down_drops_the_replacements_it_passes() {
+    use super::Rows;
+    use sc_db::Csr;
+    // Five rows, the tail is row 4; row 3 is replaced and no row from 4 on.
+    let mut r = Rows::new(Csr {
+        offsets: vec![0, 1, 2, 3, 4, 5],
+        items: vec![10_u32, 11, 12, 13, 14],
+    });
+    r.set(3, vec![99]);
+    // The tail starts at 3 now: row 3 and its replacement go.
+    r.shift_tail(4, 3);
+    assert_eq!(r.row(2), [12]);
+    assert_eq!(r.row(3), [14]);
+    // The tail moves up again: an empty row in between.
+    r.shift_tail(3, 4);
+    assert_eq!(r.row(3), Vec::<u32>::new());
+    assert_eq!(r.row(4), [14]);
+}
