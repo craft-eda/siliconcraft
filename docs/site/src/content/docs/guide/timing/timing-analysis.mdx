@@ -49,10 +49,10 @@ siliconcraft run out/flows/graph.tcl --run-dir out/graph-run --print-output 2>ou
   "hold_paths": 0,
   "points": 0,
   "walks": 0,
-  "setup_wns_ps": 7614.941537148321,
+  "setup_wns_ps": 7602.4782464386935,
   "setup_tns_ps": 0.0,
   "violating": 0,
-  "hold_wns_ps": 417.93621800465957,
+  "hold_wns_ps": 423.3427009088951,
   "hold_tns_ps": 0.0,
   "hold_violating": 0
 }
@@ -88,12 +88,12 @@ siliconcraft run out/flows/slack.tcl --run-dir out/slack-correlate --print-outpu
 {
   "pin": "count_reg[7]/D",
   "setup": {
-    "rise": 8727.902515150747,
-    "fall": 8732.975336040443
+    "rise": 8687.146650813249,
+    "fall": 8695.108540313438
   },
   "hold": {
-    "rise": 455.61394911321463,
-    "fall": 423.75339529609994
+    "rise": 474.7969682357943,
+    "fall": 441.93681217641006
   }
 }
 ```
@@ -104,9 +104,9 @@ The error of both modes against a reference timer is on the [timing engine](/des
 ### Wire delay and driver model
 
 <GuideSection id="wire-delay-and-driver-model" written>
-Wire delay needs wires. `timing.wire` says where they come from: `none` times the cells with no wire, and `steiner` builds a Steiner tree for each net of the placed design and gives it a resistance and a capacitance per um. The delay along a tree is the Elmore delay. The driver sees the effective capacitance of the pi model of the net, or in correlate mode its current waveform on the pi.
+Wire delay needs wires. `timing.wire` says where they come from. The default `auto` takes `steiner` when every cell is placed and `none` before. `none` times the cells with no wire, and `steiner` builds a Steiner tree for each net of the placed design and gives it a resistance and a capacitance per um. The delay along a tree is the Elmore delay. The driver sees the effective capacitance of the pi model of the net, or in correlate mode its current waveform on the pi.
 
-The same pin as above, with no wires, with Steiner trees and with a wire resistance and capacitance of your own:
+The same pin as above with no wires, with Steiner trees and with a wire resistance and capacitance of your own:
 
 ```sh run
 siliconcraft --set timing.wire=none run out/flows/slack.tcl --run-dir out/slack-none --print-output 2>out/slack-none.log
@@ -239,12 +239,12 @@ siliconcraft run out/flows/slack-q.tcl --run-dir out/slack-pin --print-output 2>
 {
   "pin": "count_reg[7]/Q",
   "setup": {
-    "rise": 7688.3490418556485,
-    "fall": 7654.275236534829
+    "rise": 7679.653150105108,
+    "fall": 7647.2869212606165
   },
   "hold": {
-    "rise": 423.7533952961,
-    "fall": 509.62703161999156
+    "rise": 441.9368121764101,
+    "fall": 526.2216398212631
   }
 }
 ```
@@ -269,8 +269,8 @@ siliconcraft run out/flows/worst.tcl --run-dir out/worst-run --print-output 2>ou
       "endpoint": "count[0]",
       "edge": "fall",
       "tag": 0,
-      "slack": 7614.941537148321,
-      "arrival": 385.0584628516793,
+      "slack": 7602.4782464386935,
+      "arrival": 397.5217535613063,
       "required": 8000.0,
       "launch": {
         "clock": "clk",
@@ -299,7 +299,7 @@ siliconcraft run out/flows/worst.tcl --run-dir out/worst-run --print-output 2>ou
       "points": [],
       "estimated_macros": [],
       "depth": 1,
-      "delay": 385.0584628516793
+      "delay": 397.5217535613063
     }
   ]
 }
@@ -333,9 +333,9 @@ siliconcraft run out/flows/removal.tcl --run-dir out/removal-run --print-output 
       "endpoint": "count_reg[0]/RESET_B",
       "edge": "rise",
       "tag": 2,
-      "slack": 1704.43433515202,
-      "arrival": 2000.0,
-      "required": 295.56566484798003,
+      "slack": 1707.6131245234124,
+      "arrival": 2007.0765288985965,
+      "required": 299.46340437518415,
       "launch": {
         "clock": "clk",
         "edge": "rise",
@@ -357,13 +357,13 @@ siliconcraft run out/flows/removal.tcl --run-dir out/removal-run --print-output 
         "check": "lib_removal",
         "edge_time": 0.0,
         "latency": 0.0,
-        "check_delta": 295.56566484798003,
+        "check_delta": 299.46340437518415,
         "uncertainty_delta": 0.0
       },
       "points": [],
       "estimated_macros": [],
       "depth": 1,
-      "delay": 2000.0
+      "delay": 2007.0765288985965
     }
   ]
 }
@@ -400,7 +400,6 @@ A clock is ideal until you say otherwise: its latency is 0, or what `set_clock_l
 ```tcl write title="out/flows/skew.tcl"
 checkpoint.load out/counter-run/checkpoints/counter.sckpt
 knob set timing.clocks propagated
-knob set timing.wire steiner
 timing.clock_skew
 ```
 
@@ -506,7 +505,6 @@ set_max_delay 1.3 -from [get_pins count_reg*/CLK] -to [get_pins count_reg*/D]
 ```tcl write title="out/flows/before.tcl"
 checkpoint.load out/placed-run/checkpoints/placed.sckpt
 io.read_sdc -files out/tight.sdc
-knob set timing.wire steiner
 timing.slack -pin {count_reg[7]/D}
 ```
 
@@ -533,7 +531,6 @@ Now repair setup and ask for the same pin again. The repair resizes cells and ti
 ```tcl write title="out/flows/after.tcl"
 checkpoint.load out/placed-run/checkpoints/placed.sckpt
 io.read_sdc -files out/tight.sdc
-knob set timing.wire steiner
 optimize -phases setup -legalize_changed true -label repair
 timing.slack -pin {count_reg[7]/D}
 ```
@@ -585,7 +582,6 @@ Limiting the analysis to switching windows.
 ```tcl write title="out/flows/report-full.tcl"
 checkpoint.load out/counter-run/checkpoints/counter.sckpt
 knob set timing.clocks propagated
-knob set timing.wire steiner
 timing.report -out_dir out/report -summary true -paths_txt true -paths_json false \
     -paths 2 -paths_per_endpoint 1 -points true -digits 1 -fanout false -cap false \
     -nets false -endpoint_slacks setup_hold -slack_bins {0 500 1000 2000 5000 10000}

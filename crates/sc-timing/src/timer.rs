@@ -338,6 +338,23 @@ pub(crate) struct Config {
     pub(crate) limit_margin: crate::drc::LimitMargin,
 }
 
+/// Whether every library cell of `d` has a place at `placement` (and there is one): the
+/// placed design that `timing.wire = auto` times with wires.
+fn all_placed(d: &sc_db::Design, placement: &dyn PlacementView) -> bool {
+    let mut any = false;
+    for i in 0..d.insts.len() {
+        if !*d.insts.alive.get(i) || !matches!(*d.insts.master.get(i), sc_db::MasterRef::LibCell(_))
+        {
+            continue;
+        }
+        if placement.inst_place(sc_core::id::InstId::new(i)).is_none() {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 /// `TIM0411` when `placement` is of another generation of the design than `d`.
 pub(crate) fn same_generation(
     placement: &dyn PlacementView,
@@ -368,6 +385,13 @@ pub(crate) enum ModeSel<'a> {
 }
 
 impl Timer {
+    /// The wire model the timer times with, `timing.wire` after `auto` is resolved: `steiner`
+    /// or `none`.
+    #[must_use]
+    pub fn wire_name(&self) -> &'static str {
+        crate::knobs::wire_for(self.wire.is_some())
+    }
+
     /// A timer for the design of `snap` and its stored constraints.
     ///
     /// # Errors
@@ -588,7 +612,18 @@ impl Timer {
         cfg: &Config,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
-        let (knobs, wire) = (&cfg.knobs, &cfg.wire);
+        let resolved;
+        let knobs = if cfg.knobs.wire == "auto" {
+            let placed = wires.design.is_some_and(|d| all_placed(d, wires.placement));
+            resolved = TimingKnobs {
+                wire: crate::knobs::wire_for(placed).to_owned(),
+                ..cfg.knobs.clone()
+            };
+            &resolved
+        } else {
+            &cfg.knobs
+        };
+        let wire = &cfg.wire;
         let mode = DelayMode::from_knob(&knobs.delay_calc)
             .ok_or_else(|| invariant(format!("unknown delay mode `{}`", knobs.delay_calc)))?;
         // The library of the corner of scenario 0 is the one the graph is built from; the
@@ -615,7 +650,11 @@ impl Timer {
                 })
             });
             let option = if knobs.wire == "steiner" {
-                Some("timing.wire = steiner")
+                Some(if cfg.knobs.wire == "auto" {
+                    "timing.wire = auto (steiner on a placed design)"
+                } else {
+                    "timing.wire = steiner"
+                })
             } else if stored_used {
                 Some("the stored parasitics")
             } else if cfg.buffered.is_some() {

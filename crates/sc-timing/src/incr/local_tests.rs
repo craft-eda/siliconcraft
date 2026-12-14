@@ -18,7 +18,7 @@ use sc_kernel::Job;
 use super::IncrStats;
 use super::edit::tests::{assert_fresh, insert_buffer, knobs, net, pin, remove_buf, timer};
 use super::tests::{chain, common};
-use crate::{El, Scenario, Timer, TimingKnobs};
+use crate::{El, Scenario, Timer};
 
 /// `chain` with an AND gate `g5` (`A` on the clock net, `B` on the net of `g3/A`, `X` on `n6`
 /// that nothing reads) and a flop `f2` whose clock pin is on `ck2`, a net with no driver.
@@ -150,7 +150,7 @@ fn deleting_the_driver_of_an_output_port_rebuilds() {
     let _ = x.commit("delete driver");
     let s = synced(&mut db, &mut t);
     assert_eq!((s.rebuilds, s.rebuilds_topology), (1, 1), "{s:?}");
-    let mut f = timer(&db, &TimingKnobs::default());
+    let mut f = timer(&db, &crate::timer::tests::knobs());
     assert_eq!(out_slack(&mut t), out_slack(&mut f));
     assert_eq!(t.endpoints().len(), f.endpoints().len());
 }
@@ -293,7 +293,7 @@ fn lanes(n: usize) -> Db {
 fn the_work_of_an_edit_is_the_same_on_a_2k_and_a_20k_design() {
     let run = |lanes_n: usize| {
         let mut db = lanes(lanes_n);
-        let mut t = timer(&db, &TimingKnobs::default());
+        let mut t = timer(&db, &crate::timer::tests::knobs());
         insert_buffer(&mut db, "bx", &[("b_0", "A")]);
         let s = synced(&mut db, &mut t);
         assert_eq!((s.rebuilds, s.topology, s.clock_kept), (0, 1, 1), "{s:?}");
@@ -463,7 +463,7 @@ fn reconnecting_a_submodule_port_equals_a_fresh_timer() {
     let _ = x.commit("reconnect port");
     let s = synced(&mut db, &mut t);
     assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
-    let mut f = timer(&db, &TimingKnobs::default());
+    let mut f = timer(&db, &crate::timer::tests::knobs());
     assert_eq!(out_slack(&mut t), out_slack(&mut f));
     assert_eq!(t.graph().live(), f.graph().live());
 }
@@ -480,7 +480,7 @@ fn connecting_a_loose_submodule_port_equals_a_fresh_timer() {
     let _ = x.commit("connect port");
     let s = synced(&mut db, &mut t);
     assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
-    let mut f = timer(&db, &TimingKnobs::default());
+    let mut f = timer(&db, &crate::timer::tests::knobs());
     assert_eq!(out_slack(&mut t), out_slack(&mut f));
 }
 

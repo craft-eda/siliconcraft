@@ -163,7 +163,7 @@ pub const CGP_MAX_ITERS: Code = Code::warning("PLC0504");
 pub const TIMING_NO_ENDPOINT: Code = Code::warning("PLC0802");
 /// Global placement ended before the first timing update.
 pub const TIMING_NEVER_RAN: Code = Code::warning("PLC0803");
-/// Timing-driven placement times with the Steiner wire model, not the model `timing.wire` names.
+/// Timing-driven placement times with the Steiner wire model, not the `none` that `timing.wire` names.
 pub const TIMING_WIRE_OVERRIDDEN: Code = Code::note("PLC0804");
 /// Global placement reached the first timing iteration but never the overflow of the first
 /// timing update.
@@ -637,7 +637,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TIMING_WIRE_OVERRIDDEN,
         summary: "timing-driven placement uses the Steiner wire model",
-        explanation: "`place.timing.enabled` is set and `timing.wire` is not `steiner`. A timer with no wire model gives slacks that do not depend on the positions, so the weights could not follow the placement; `place.global` times with the Steiner wire model instead and leaves the knob as it is. The message names the value of `timing.wire`. Set `timing.wire` to `steiner` to silence it. Severity: note.",
+        explanation: "`place.timing.enabled` is set and `timing.wire` is set to `none`. A timer with no wire model gives slacks that do not depend on the positions, so the weights could not follow the placement; `place.global` times with the Steiner wire model instead and leaves the knob as it is. The message names the value of `timing.wire`. Leave `timing.wire` unset or set it to `steiner` to silence it. Severity: note.",
     },
     CodeInfo {
         code: TIMING_OVERFLOW_NOT_REACHED,

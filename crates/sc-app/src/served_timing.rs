@@ -7,9 +7,8 @@
 //! build is cancelled through its [`Job`]. The build uses the rayon pool, so it must not be
 //! called from a pool thread that something waits on.
 //!
-//! Knobs: the checkpoint records no timing knobs, so a view has the defaults, `timing.wire =
-//! steiner` when every instance is placed (the model needs a place for every pin, a partly placed
-//! design would be `TIM0401`) and `none` otherwise (the timer has no routed parasitics), and the
+//! Knobs: the checkpoint records no timing knobs, so a view has the defaults (`timing.wire =
+//! auto`: the timer takes `steiner` when every instance is placed and `none` otherwise), and the
 //! values of `siliconcraft serve --set` on top. [`knobs_for`] gives them, so a command run with them times
 //! what the timer timed.
 //!
@@ -19,8 +18,8 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValue, KnobValues, Knobs};
-use sc_db::{Design, PlaceStatus, Snapshot};
+use sc_api::knob::{KnobValues, Knobs};
+use sc_db::Snapshot;
 use sc_kernel::Job;
 use sc_timing::codes::NO_LIBRARY;
 use sc_timing::{HfnKnobs, Timer, TimingKnobs, WireKnobs};
@@ -94,31 +93,16 @@ impl<R: std::ops::Deref<Target = TimerModel>> Drop for TimerLease<R> {
     }
 }
 
-fn all_placed(d: &Design) -> bool {
-    let mut any = false;
-    for i in 0..d.insts.len() {
-        if !*d.insts.alive.get(i) {
-            continue;
-        }
-        if *d.insts.status.get(i) == PlaceStatus::Unplaced {
-            return false;
-        }
-        any = true;
-    }
-    any
-}
-
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The knob values of a served view: the defaults of the timing knobs, the wire model that fits
-/// the placement, and the `siliconcraft serve --set` values `set` on top (the checkpoint records none). The
+/// The knob values of a served view: the defaults of the timing knobs and the `siliconcraft serve --set` values `set` on top (the checkpoint records none). The
 /// served timer is built with them and a command on the view runs with them, so a command times
 /// what the timer times, whether or not the timer is built yet.
 #[must_use]
-pub fn knobs_for(snap: &Snapshot, set: &KnobValues) -> KnobValues {
-    let mut v = default_knobs(wire_model_of(&snap.design));
+pub fn knobs_for(set: &KnobValues) -> KnobValues {
+    let mut v = default_knobs();
     for (k, x) in set.iter() {
         v.insert(k.clone(), x.clone());
     }
@@ -135,7 +119,7 @@ pub fn unread_knobs<'a>(reg: &Registry, names: impl IntoIterator<Item = &'a str>
         .map(sc_api::command::ErasedCommand::meta)
         .filter(sc_api::command::CommandMeta::servable)
         .collect();
-    let timer = default_knobs("none");
+    let timer = default_knobs();
     names
         .into_iter()
         .filter(|n| {
@@ -148,19 +132,7 @@ pub fn unread_knobs<'a>(reg: &Registry, names: impl IntoIterator<Item = &'a str>
         .collect()
 }
 
-/// The name of the wire model among `knobs`.
-fn wire_name(knobs: &KnobValues) -> String {
-    match knobs.get("timing.wire") {
-        Some(KnobValue::Str(s)) => s.clone(),
-        _ => "none".to_owned(),
-    }
-}
-
-fn wire_model_of(d: &Design) -> &'static str {
-    if all_placed(d) { "steiner" } else { "none" }
-}
-
-fn default_knobs(wire: &str) -> KnobValues {
+fn default_knobs() -> KnobValues {
     let mut v = KnobValues::new();
     for d in TimingKnobs::defs()
         .into_iter()
@@ -169,10 +141,6 @@ fn default_knobs(wire: &str) -> KnobValues {
     {
         v.insert(d.name, d.default);
     }
-    v.insert(
-        "timing.wire".to_owned(),
-        sc_api::knob::KnobValue::Str(wire.to_owned()),
-    );
     v
 }
 
@@ -214,7 +182,6 @@ pub fn build(
             "the checkpoint has no timing constraints, so the design cannot be timed",
         )));
     }
-    let wire_model = wire_name(knobs);
     let timing = TimingKnobs::from_values(knobs).map_err(BuildError::Failed)?;
     let wire = WireKnobs::from_values(knobs).map_err(BuildError::Failed)?;
     step("Building the timing graph");
@@ -226,6 +193,7 @@ pub fn build(
             "the constraints define no clock, so the design cannot be timed",
         )));
     }
+    let wire_model = t.wire_name().to_owned();
     step("Propagating arrivals");
     t.update_full(job).map_err(|d| classify(job, d))?;
     step("Summarising endpoints");

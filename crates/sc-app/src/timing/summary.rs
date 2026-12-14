@@ -4,7 +4,6 @@
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
 use sc_kernel::Ctx;
 use sc_timing::path::{Check, PathClass, PathGroup};
 use sc_timing::report::summary::auto_histogram;
@@ -103,7 +102,7 @@ pub struct ScenarioFigures {
 /// The output of `timing.summary`.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct SummaryOut {
-    /// The wire model of the timer: the value of `timing.wire`.
+    /// The wire model of the timer: `timing.wire` with `auto` resolved.
     pub wire_model: String,
     /// The corner of the library set the timer was built with.
     pub corner: String,
@@ -305,7 +304,6 @@ timing.summary -label summary
                 sc,
             );
         }
-        let wire = sc_timing::TimingKnobs::from_values(&ctx.env.knobs)?.wire;
         let corner = ctx
             .db
             .snapshot()
@@ -314,6 +312,7 @@ timing.summary -label summary
             .as_ref()
             .map_or_else(String::new, |l| l.corner.clone());
         let mut t = timer(ctx)?;
+        let wire = t.wire_name().to_owned();
         let sc = scenario_of(&t, p.scenario.as_deref())?;
         summarise(&mut t, wire, corner, sc)
     }

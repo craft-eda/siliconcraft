@@ -232,7 +232,7 @@ impl TimerWeigher {
             job,
         )?;
         let work = job.progress().done.saturating_sub(before);
-        if user_wire != "steiner" {
+        if user_wire != "steiner" && user_wire != "auto" {
             notes.push(Diagnostic::new(
                 TIMING_WIRE_OVERRIDDEN,
                 format!(

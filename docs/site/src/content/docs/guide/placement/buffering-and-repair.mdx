@@ -70,11 +70,11 @@ note[TIM0209]: 1 input ports have neither a driving cell nor an input transition
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
 note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
-warning[TIM0708]: 427 pins above their transition limit; worst: `g497/X` (rise edge) value 639.1903617085399 ps, limit 250 ps (sdc_design)
+warning[TIM0708]: 442 pins above their transition limit; worst: `ra_reg[2]/RESET_B` (rise edge) value 813.4187252416194 ps, limit 250 ps (sdc_design)
 warning[TIM0710]: 30 nets above their fanout limit; worst: `g497/X` value 15, limit 6 (sdc_design)
 note[TIM0715]: 28 sink terminals of checked drivers have no `fanout_load` (an output port, or a pin whose library gives neither `fanout_load` nor `default_fanout_load`); each counts 1
 note[TIM0714]: 2 nets of the ideal clock network are not checked for design rules; `nets = clock` checks them
-note[APP1316]: before: 427 slew and 30 fanout violations
+note[APP1316]: before: 442 slew and 30 fanout violations
 ✓ design_rules
 note[PLC0605]: 2 changed cells needed a window of twice the width
 note[PLC0605]: 1 changed cells needed a window of twice the width
@@ -87,15 +87,16 @@ note[OPT0130]: repaired 64 nets over 10 levels: 72 buffers, 36 resizes; left: 0 
 note: 8 more PLC0605 in the run record
 note: 2 more PLC0608 in the run record
 ✓ drc.after
+warning[TIM0708]: 6 pins above their transition limit; worst: `g389/B` (rise edge) value 255.918215402955 ps, limit 250 ps (sdc_design)
 warning[TIM0710]: 1 nets above their fanout limit; worst: `q_reg[24]/Q` value 7, limit 6 (sdc_design)
-note[APP1316]: after: 0 slew and 1 fanout violations
+note[APP1316]: after: 6 slew and 1 fanout violations
 ✓ legal  place.hpwl.dbu 16 098 140  place.violations.truncated 0
 note[PLC0113]: HPWL 0.016098 m, 1.3629 m/mm2 of core, mean net 19.90 um, utilisation with taps 0.5814
 note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
 20 repeated diagnostics not shown; all are in the run record
 ```
 
-Before the repair the unit has 427 slew and 30 fanout violations. The repair works on 64 nets over 10 levels, puts in 72 buffers and resizes 36 cells, and the check after it finds no slew violation and one fanout violation. The wire grows: the legal result has an HPWL of 16.1 mm against 11.2 mm before, because the limits asked for here are tight and every buffer tree adds wire.
+Before the repair the unit has 442 slew and 30 fanout violations. The repair works on 64 nets over 10 levels, puts in 72 buffers and resizes 36 cells, and the check after it finds 6 slew violations and one fanout violation. The wire grows: the legal result has an HPWL of 16.1 mm against 11.2 mm before, because the limits asked for here are tight and every buffer tree adds wire.
 
 The note `OPT0130` of the repair says what it did and what is left. The cells that the repair adds are not on a site; `-legalize_changed true` moves them to the nearest free sites, and the notes `OPT0044` and `PLC0605` say how far. `optimize -phases design_rules` also takes the limits of the library into account when it runs without such a file.
 
@@ -587,7 +588,6 @@ note[PIN0037]: max_move_um is not given: a pin may move any distance
      177      0.098      7.53        4.1e−10
     3 of 178 rows; all of them are in the run record
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
-note[PLC0804]: place.timing.enabled times the placement with the steiner wire model; timing.wire is none and is not used here
 warning[PLC0806]: 9 timing updates saw a worst setup slack of at least 658.8029016560695 ps, so no net was weighted: either the design meets timing at this placement, or the timer has no wire resistance and capacitance (the `wire.*` knobs of the step) and sees shorter delays than the steps that judge the placement
 ✓ legalize  place.lg.disp.max 8 034.07  place.hpwl.dbu 8 985 127.50
 ✓ detailed  place.dp.gain.dbu 269 955  place.hpwl.dbu 8 715 172.50
@@ -736,7 +736,6 @@ note[PIN0037]: max_move_um is not given: a pin may move any distance
      204      0.099     10.08         2.3e−9
     4 of 205 rows; all of them are in the run record
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
-note[PLC0804]: place.timing.enabled times the placement with the steiner wire model; timing.wire is none and is not used here
 ✓ legalize  place.lg.disp.max 8 921.86  place.hpwl.dbu 11 491 072.50
 ✓ detailed  place.dp.gain.dbu 249 330  place.hpwl.dbu 11 241 742.50
 ✓ setup  optimize   WNS −0.780 → −0.475 ns   TNS −11.46 → −7.15 ns   violators 19 → 19   area +12.90 %   543 iterations · stopped: no move is left in the total phase

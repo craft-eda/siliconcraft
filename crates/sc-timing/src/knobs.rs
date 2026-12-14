@@ -53,9 +53,10 @@ sc_api::knobs! {
         /// The levels of a gain tree of the model: `ceil` whole levels, `continuous` without the
         /// jumps at the powers of the gain. Proposed until the harness has decided.
         buffered_depth: String = "ceil", one_of("ceil", "continuous"), proposed, experimental, semantic;
-        /// The wire model: `none` has no wire, `steiner` builds Steiner trees with unit RC and
-        /// needs a placed design.
-        wire: String = "none", one_of("none", "steiner"), proposed, experimental, semantic;
+        /// The wire model: `auto` takes `steiner` when every instance of the design is placed
+        /// and `none` otherwise (resolved where the timer is built, see `wire_for`), `none` has
+        /// no wire, `steiner` builds Steiner trees with unit RC and needs a placed design.
+        wire: String = "auto", one_of("auto", "none", "steiner"), proposed, experimental, semantic;
         /// The mode of the clocks: `sdc` takes `set_propagated_clock` of the constraints,
         /// `propagated` times every clock through its network and `ideal` none. The SDC
         /// default of a clock is ideal; the knob overrides the constraints.
@@ -184,16 +185,23 @@ sc_api::knobs! {
     }
 }
 
+/// The wire model `timing.wire = auto` resolves to: `steiner` when every instance is placed,
+/// `none` otherwise. The one rule of the timer, the served views and the design-rule knobs.
+#[must_use]
+pub fn wire_for(placed: bool) -> &'static str {
+    if placed { "steiner" } else { "none" }
+}
+
 impl TimingKnobs {
     /// The knobs of a design-rule check or repair: the wire model only when positions exist
-    /// (`steiner` for a `placed` design, else `none`), and the delays and slews from the Liberty
+    /// ([`wire_for`] of `placed`), and the delays and slews from the Liberty
     /// tables (`correlate`): gain mode hides the overloaded nets behind an ideal tree, and a
     /// design-rule check must see the slew of an overloaded driver. The stage calculation
     /// of the trees and the repair (`Timer::stage_calc`) takes the mode of the timer.
     #[must_use]
     pub fn for_drc(&self, placed: bool) -> TimingKnobs {
         let mut tk = self.clone();
-        if placed { "steiner" } else { "none" }.clone_into(&mut tk.wire);
+        wire_for(placed).clone_into(&mut tk.wire);
         "correlate".clone_into(&mut tk.delay_calc);
         tk
     }

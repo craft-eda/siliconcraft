@@ -189,7 +189,10 @@ fn latch_borrowing_bit_identical_1_8_16() {
         let knobs = TimingKnobs {
             delay_calc: mode.to_owned(),
             grain,
-            ..TimingKnobs::default()
+            ..TimingKnobs {
+                wire: "none".to_owned(),
+                ..TimingKnobs::default()
+            }
         };
         // The latches borrow: the iteration takes more than one round.
         let (mut t, _) = Timer::new(&snap, &knobs, &WireKnobs::default(), &Job::new(None)).unwrap();
@@ -215,7 +218,10 @@ fn timer_build_bit_identical_1_8_16() {
         let build = || {
             Timer::new(
                 &snap,
-                &TimingKnobs::default(),
+                &TimingKnobs {
+                    wire: "none".to_owned(),
+                    ..TimingKnobs::default()
+                },
                 &WireKnobs::default(),
                 &Job::new(None),
             )
@@ -244,7 +250,10 @@ fn full_update_bit_identical_1_8_16() {
         let mode = "correlate";
         let knobs = TimingKnobs {
             delay_calc: mode.to_owned(),
-            ..TimingKnobs::default()
+            ..TimingKnobs {
+                wire: "none".to_owned(),
+                ..TimingKnobs::default()
+            }
         };
         let one = run_at(1, || everything(&snap, &knobs)).unwrap();
         // The run is not empty: many vertices with several values each.
@@ -266,7 +275,10 @@ fn tag_ids_independent_of_threads() {
     let snap = netlist(3_000, 7);
     let knobs = TimingKnobs {
         grain: 3,
-        ..TimingKnobs::default()
+        ..TimingKnobs {
+            wire: "none".to_owned(),
+            ..TimingKnobs::default()
+        }
     };
     let one = run_at(1, || everything(&snap, &knobs)).unwrap();
     for threads in [8, 16] {
@@ -276,7 +288,10 @@ fn tag_ids_independent_of_threads() {
     // And the grain does not change a value.
     let wide = TimingKnobs {
         grain: 100_000,
-        ..TimingKnobs::default()
+        ..TimingKnobs {
+            wire: "none".to_owned(),
+            ..TimingKnobs::default()
+        }
     };
     let wide_run = run_at(8, || everything(&snap, &wide)).unwrap();
     assert!(wide_run == one, "a grain of 100000 changes a value");
@@ -296,7 +311,10 @@ fn paths_and_summary_bit_identical_1_8_16() {
             let knobs = TimingKnobs {
                 grain,
                 paths_per_endpoint: 2,
-                ..TimingKnobs::default()
+                ..TimingKnobs {
+                    wire: "none".to_owned(),
+                    ..TimingKnobs::default()
+                }
             };
             let (mut t, _) =
                 Timer::new(&snap, &knobs, &WireKnobs::default(), &Job::new(None)).unwrap();
@@ -383,7 +401,10 @@ fn the_origin_of_a_tag_leaves_every_endpoint_slack_as_it_was() {
         let mode = "correlate";
         let knobs = TimingKnobs {
             delay_calc: mode.to_owned(),
-            ..TimingKnobs::default()
+            ..TimingKnobs {
+                wire: "none".to_owned(),
+                ..TimingKnobs::default()
+            }
         };
         let (mut t, _) = Timer::new(&snap, &knobs, &WireKnobs::default(), &Job::new(None)).unwrap();
         let want = 17_681_354_113_277_899_773;
@@ -397,7 +418,10 @@ fn a_query_for_ten_paths_walks_ten_times() {
     let snap = netlist(20_000, 20_261_027);
     let (mut t, _) = Timer::new(
         &snap,
-        &TimingKnobs::default(),
+        &TimingKnobs {
+            wire: "none".to_owned(),
+            ..TimingKnobs::default()
+        },
         &WireKnobs::default(),
         &Job::new(None),
     )
@@ -435,7 +459,10 @@ const EXC_SDC: &str = "set_false_path -from [get_ports in1*] -through [get_pins 
 fn tag_count(snap: &Snapshot) -> usize {
     let (mut t, _) = Timer::new(
         snap,
-        &TimingKnobs::default(),
+        &TimingKnobs {
+            wire: "none".to_owned(),
+            ..TimingKnobs::default()
+        },
         &WireKnobs::default(),
         &Job::new(None),
     )
@@ -454,7 +481,10 @@ fn exception_tags_deterministic_1_8_16() {
         run_at(threads, || {
             let knobs = TimingKnobs {
                 grain,
-                ..TimingKnobs::default()
+                ..TimingKnobs {
+                    wire: "none".to_owned(),
+                    ..TimingKnobs::default()
+                }
             };
             let mut bits = everything(snap, &knobs);
             let (mut t, _) =
@@ -572,7 +602,10 @@ fn a_net_of_2000_sinks_is_timed_with_finite_values_at_1_8_16() {
         let knobs = TimingKnobs {
             delay_calc: net_model.to_owned(),
             wire: "steiner".to_owned(),
-            ..TimingKnobs::default()
+            ..TimingKnobs {
+                wire: "none".to_owned(),
+                ..TimingKnobs::default()
+            }
         };
         let (mut t, _) = Timer::new(&snap, &knobs, &WireKnobs::default(), &Job::new(None)).unwrap();
         t.update_full(&Job::new(None)).unwrap();

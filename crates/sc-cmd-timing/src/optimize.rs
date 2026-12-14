@@ -321,8 +321,7 @@ fn plan(p: &OptimizeParams) -> Result<Vec<Phase>, Diagnostic> {
 const EXAMPLES: &[Example] = &[
     Example::script(
         "Repair the design rules and the setup slack of a small placed design",
-        r"knob set timing.wire steiner
-knob set timing.hfn.threshold 2
+        r"knob set timing.hfn.threshold 2
 lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
@@ -339,8 +338,7 @@ optimize -label optimize
     ),
     Example::script(
         "Rebuffer every net of a small placed design for timing",
-        r"knob set timing.wire steiner
-knob set timing.hfn.threshold 2
+        r"knob set timing.hfn.threshold 2
 lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
@@ -357,8 +355,7 @@ optimize -phases rebuffer -label rebuffer
     ),
     Example::script(
         "Repair the hold slack of a small placed design",
-        r"knob set timing.wire steiner
-knob set timing.hfn.threshold 2
+        r"knob set timing.hfn.threshold 2
 lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/flat_hold.sdc -label constraints

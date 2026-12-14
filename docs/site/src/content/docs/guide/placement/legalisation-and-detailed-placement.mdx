@@ -65,7 +65,6 @@ The displacement is in database units, 1000 to the micrometre for this library. 
 With `place.lg.timing` (off by default) and the scope `all`, a timer at the global positions gives each cell the Abacus weight 1 plus its criticality. A cell on a path with negative slack moves less in its cluster, and its neighbours move more. This script legalises the same rough placement without and with the weights, and times each result:
 
 ```tcl write title="out/mac/lgtiming.tcl"
-knob set timing.wire steiner
 set n 0
 foreach on {false true} {
     incr n
@@ -148,7 +147,6 @@ With `place.dp.timing` (on by default) the nets on failing paths count more: eac
 
 ```tcl write title="out/mac/detailed.tcl"
 checkpoint.load out/mac/legalize/checkpoints/legal.sckpt
-knob set timing.wire steiner
 set n 0
 foreach on {true false} {
     incr n

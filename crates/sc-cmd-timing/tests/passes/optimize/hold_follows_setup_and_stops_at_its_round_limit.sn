@@ -74,7 +74,7 @@ endmodule
 # CHECK-NEXT:     .D(sc_hfn0),
 # CHECK-NEXT:     .Q(q0)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g0 (
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_2 g0 (
 # CHECK-NEXT:     .A(w),
 # CHECK-NEXT:     .X(sc_hfn0)
 # CHECK-NEXT:   );
@@ -108,4 +108,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0509: 1 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`
 # CHECK-NEXT: // diag TIM0436: 1 nets have a driver waveform read below the first load point of the library and continued linearly; first: q0
 # CHECK-NEXT: // diag TIM0439: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q0
-# CHECK-NEXT: // diag OPT0064: the hold repair stopped at `max_rounds` = 1; left: worst hold slack Some(-2810.7580461502075) ps, total -2810.7580461502075 ps, 1 endpoints below zero
+# CHECK-NEXT: // diag OPT0064: the hold repair stopped at `max_rounds` = 1; left: worst hold slack Some(-2793.2399883270264) ps, total -2793.2399883270264 ps, 1 endpoints below zero

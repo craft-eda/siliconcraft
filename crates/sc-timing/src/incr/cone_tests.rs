@@ -221,7 +221,7 @@ fn evaluate_does_not_change_state() {
         };
         let k = TimingKnobs {
             wire: wire.to_owned(),
-            ..TimingKnobs::default()
+            ..crate::timer::tests::knobs()
         };
         let mut t = timer(&db, &k);
         let before = fingerprint(&t);
@@ -268,7 +268,7 @@ fn evaluate_resize_matches_commit_on_small_cone() {
                 let k = TimingKnobs {
                     wire: wire.to_owned(),
                     delay_calc: model.to_owned(),
-                    ..TimingKnobs::default()
+                    ..crate::timer::tests::knobs()
                 };
                 let mut t = timer(&db, &k);
                 let before = slacks(&mut t);
@@ -291,7 +291,7 @@ fn evaluate_resize_matches_commit_on_small_cone() {
 #[test]
 fn evaluate_buffer_matches_commit_without_wires() {
     let (mut db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let before = slacks(&mut t);
     let mv = buffer_move(&db, &[("g3", "A")]);
     let d = t.evaluate_here(&mv, BIG, &NOJOB()).unwrap();
@@ -306,7 +306,7 @@ fn evaluate_buffer_matches_commit_without_wires() {
 #[test]
 fn cone_limit_truncates_and_flags() {
     let (db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let mv = resize_move(&db, "g1", "inv_2");
     let full = t.evaluate_here(&mv, BIG, &NOJOB()).unwrap();
     assert!(!full.truncated);
@@ -347,7 +347,7 @@ fn cone_limit_truncates_and_flags() {
 #[test]
 fn swap_candidate_is_tim0604() {
     let (db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let mv = Move::SwapCandidate {
         region: sc_core::id::DpRegionId::new(0),
         candidate: 3,
@@ -360,7 +360,7 @@ fn swap_candidate_is_tim0604() {
 #[test]
 fn moves_that_do_not_apply_are_tim0605_and_tim0606() {
     let (db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     // An inverter becomes a buffer: another shape.
     let e = t
         .evaluate_here(&resize_move(&db, "g1", "buf_1"), BIG, &NOJOB())
@@ -436,7 +436,7 @@ fn without_delay_tables(name: &str) -> sc_db::LibSet {
 #[test]
 fn a_resize_that_loses_a_delay_table_is_tim0607() {
     let ((db, _), _) = crate::incr::tests::chain_in(without_delay_tables("dfxtp_2"), false);
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     // The control: the same shape with its tables is a move that applies.
     t.evaluate_here(&resize_move(&db, "f1", "dfxtp_4"), BIG, &NOJOB())
         .unwrap();
@@ -458,7 +458,7 @@ fn a_resize_that_loses_a_delay_table_is_tim0607() {
 fn cone_stats_count_disagreement() {
     // A whole cone agrees with its commit.
     let (mut db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     assert_eq!(t.cone_stats(), ConeStats::default());
     let mv = resize_move(&db, "g1", "inv_2");
     let _ = t.evaluate_here(&mv, BIG, &NOJOB()).unwrap();
@@ -478,7 +478,7 @@ fn cone_stats_count_disagreement() {
     // The statistic survives the next sync, and an evaluated move that is not the one
     // committed counts nothing.
     let (mut db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let _ = t
         .evaluate_here(&resize_move(&db, "g3", "inv_4"), BIG, &NOJOB())
         .unwrap();
@@ -488,7 +488,7 @@ fn cone_stats_count_disagreement() {
     assert_eq!(t.cone_stats(), ConeStats::default());
     // A buffer move is compared with its commit as well.
     let (mut db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let _ = t
         .evaluate_here(&buffer_move(&db, &[("g3", "A")]), BIG, &NOJOB())
         .unwrap();
@@ -505,7 +505,7 @@ fn cone_stats_count_disagreement() {
     );
     // Two evaluated moves committed together have no single prediction: nothing is counted.
     let (mut db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     for (i, to) in [("g1", "inv_2"), ("g3", "inv_4")] {
         let _ = t
             .evaluate_here(&resize_move(&db, i, to), BIG, &NOJOB())
@@ -525,7 +525,7 @@ fn cone_stats_count_disagreement() {
 #[test]
 fn cone_stats_survive_a_rebuild() {
     let (mut db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let _ = t
         .evaluate_here(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
         .unwrap();
@@ -563,7 +563,7 @@ fn wns_and_tns_are_the_change_over_the_endpoints_of_the_cone() {
     )
     .unwrap();
     let _ = x.commit("tight");
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let (w0, n0) = t.wns_tns(SC, El::Late).unwrap();
     assert!(n0 < 0.0, "the design has no violation: {n0}");
     let d = t
@@ -586,11 +586,11 @@ fn wns_and_tns_are_the_change_over_the_endpoints_of_the_cone() {
 #[test]
 fn evaluating_after_a_sync_brings_the_timer_up_to_date_first() {
     let (mut db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     resize(&mut db, "g1", "inv_2");
     t.sync_db(&db, &NOJOB()).unwrap();
     // Not updated yet: the evaluation of a second move starts from the values of the new epoch.
-    let mut f = timer(&db, &TimingKnobs::default());
+    let mut f = timer(&db, &crate::timer::tests::knobs());
     let mv = resize_move(&db, "g3", "inv_4");
     let a = t.evaluate_here(&mv, BIG, &NOJOB()).unwrap();
     let b = f.evaluate_here(&mv, BIG, &NOJOB()).unwrap();
@@ -651,7 +651,7 @@ fn evaluate_buffer_matches_commit_with_wires() {
             let k = TimingKnobs {
                 wire: "steiner".to_owned(),
                 delay_calc: model.to_owned(),
-                ..TimingKnobs::default()
+                ..crate::timer::tests::knobs()
             };
             let mut t = timer(&db, &k);
             let before = slacks(&mut t);
@@ -685,7 +685,7 @@ fn evaluate_buffer_moves_the_exception_states_of_a_moved_sink() {
     )
     .unwrap();
     let _ = x.commit("mcp");
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let before = slacks(&mut t);
     let d = t
         .evaluate_here(&buffer_move(&db, &[("g3", "A")]), BIG, &NOJOB())
@@ -716,7 +716,7 @@ fn stats(evaluated: u64, disagreed: u64) -> ConeStats {
 #[test]
 fn cone_stats_use_the_last_evaluation_of_a_move() {
     let (mut db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let mv = resize_move(&db, "g1", "inv_2");
     let _ = t.evaluate_here(&mv, 1, &NOJOB()).unwrap();
     let whole = t.evaluate_here(&mv, BIG, &NOJOB()).unwrap();
@@ -731,7 +731,7 @@ fn cone_stats_use_the_last_evaluation_of_a_move() {
 #[test]
 fn cone_stats_ignore_a_move_the_design_already_holds() {
     let (mut db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let noop = t
         .evaluate_here(&resize_move(&db, "g1", "inv_1"), BIG, &NOJOB())
         .unwrap();
@@ -751,7 +751,7 @@ fn cone_stats_ignore_a_move_the_design_already_holds() {
 fn cone_stats_cost_the_endpoints_of_the_cone() {
     let work = |evaluate: bool| {
         let (mut db, _) = chain();
-        let mut t = timer(&db, &TimingKnobs::default());
+        let mut t = timer(&db, &crate::timer::tests::knobs());
         let mv = resize_move(&db, "g1", "inv_2");
         let reached = if evaluate {
             let d = t.evaluate_here(&mv, BIG, &NOJOB()).unwrap();
@@ -784,7 +784,7 @@ fn cone_stats_cost_the_endpoints_of_the_cone() {
     assert_eq!(with - without, reached);
     // A budget that covers the update but not the comparison fails and keeps the comparison.
     let (mut db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let _ = t
         .evaluate_here(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
         .unwrap();
@@ -802,7 +802,7 @@ fn cone_stats_cost_the_endpoints_of_the_cone() {
 #[test]
 fn cone_stats_skip_a_commit_that_touches_other_objects() {
     let (mut db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let _ = t
         .evaluate_here(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
         .unwrap();
@@ -821,7 +821,7 @@ fn cone_stats_skip_a_commit_that_touches_other_objects() {
     assert_eq!(t.cone_stats(), ConeStats::default());
     // The same for a buffer committed together with another change.
     let (mut db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let _ = t
         .evaluate_here(&buffer_move(&db, &[("g3", "A")]), BIG, &NOJOB())
         .unwrap();
@@ -839,7 +839,7 @@ fn cone_stats_skip_a_commit_that_touches_other_objects() {
 #[test]
 fn a_second_sync_drops_the_pending_comparison() {
     let (mut db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let _ = t
         .evaluate_here(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
         .unwrap();
@@ -856,7 +856,7 @@ fn a_second_sync_drops_the_pending_comparison() {
 #[test]
 fn cone_stats_count_a_disagreeing_endpoint() {
     let (mut db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let _ = t
         .evaluate_here(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
         .unwrap();
@@ -878,7 +878,7 @@ fn a_panic_in_a_cone_restores_the_timer() {
         };
         let k = TimingKnobs {
             wire: wire.to_owned(),
-            ..TimingKnobs::default()
+            ..crate::timer::tests::knobs()
         };
         let mut t = timer(&db, &k);
         let before = fingerprint(&t);
@@ -916,7 +916,7 @@ fn evaluate_buffer_matches_commit_with_a_retained_port() {
         let k = TimingKnobs {
             wire: "steiner".to_owned(),
             delay_calc: model.to_owned(),
-            ..TimingKnobs::default()
+            ..crate::timer::tests::knobs()
         };
         let mut t = timer(&db, &k);
         let before = slacks(&mut t);
@@ -935,7 +935,7 @@ fn evaluate_buffer_matches_commit_with_a_retained_port() {
 #[test]
 fn last_evaluations_are_kept_once_per_move() {
     let (db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let g1 = resize_move(&db, "g1", "inv_2");
     for limit in 1..200 {
         let _ = t.evaluate_here(&g1, limit, &NOJOB()).unwrap();
@@ -962,7 +962,7 @@ fn last_evaluations_are_kept_once_per_move() {
 #[test]
 fn cone_stats_need_the_place_of_the_buffer() {
     let (mut db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let Move::Buffer {
         net, cell, sinks, ..
     } = buffer_move(&db, &[("g3", "A")])
@@ -982,7 +982,7 @@ fn cone_stats_need_the_place_of_the_buffer() {
     assert_eq!(t.cone_stats(), ConeStats::default());
     // Evaluated at Q it is the move.
     let (mut db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let _ = t.evaluate_here(&at(5000), BIG, &NOJOB()).unwrap();
     let _ = t.evaluate_here(&at(920), BIG, &NOJOB()).unwrap();
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
@@ -994,7 +994,7 @@ fn cone_stats_need_the_place_of_the_buffer() {
 #[test]
 fn cone_stats_count_the_truncated_samples() {
     let (mut db, _) = chain();
-    let mut t = timer(&db, &TimingKnobs::default());
+    let mut t = timer(&db, &crate::timer::tests::knobs());
     let d = t
         .evaluate_here(&resize_move(&db, "g1", "inv_2"), 1, &NOJOB())
         .unwrap();

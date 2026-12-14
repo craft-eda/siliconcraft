@@ -77,7 +77,7 @@ impl View {
     ) -> Self {
         let cid = sc_tiles::hex(&archive.meta().content_id);
         let world = archive.meta().world;
-        let knobs = Arc::new(sc_app::served_timing::knobs_for(&snapshot, set));
+        let knobs = Arc::new(sc_app::served_timing::knobs_for(set));
         Self {
             snapshot,
             archive,

@@ -100,7 +100,7 @@ pub(crate) fn chain_in(libs: sc_db::LibSet, floating: bool) -> ((Db, InstId), Op
 fn checked(db: &Db) -> Timer {
     let k = TimingKnobs {
         check_full: true,
-        ..TimingKnobs::default()
+        ..crate::timer::tests::knobs()
     };
     let (mut t, _) =
         Timer::from_db_committed(db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
@@ -210,7 +210,7 @@ fn a_resize_on_a_floating_net_computes_its_load_again() {
 #[test]
 fn a_full_update_stopped_by_the_budget_leaves_the_timer_stale() {
     let (mut db, _) = chain();
-    let k = TimingKnobs::default();
+    let k = crate::timer::tests::knobs();
     let (mut t, _) =
         Timer::from_db_committed(&db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();

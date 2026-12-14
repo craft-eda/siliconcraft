@@ -800,7 +800,13 @@ fn ordinary_timing_exports_and_mutating_hooks_are_whole_commands() {
             path: sc_app::flow::StepPath::parse(path).unwrap(),
             command: command.into(),
             params,
-            knobs: toml::Table::new(),
+            // The fixture library has no pin shapes, so the cells are placed but their pins have no
+            // location: no wires.
+            knobs: if command.starts_with("timing.") {
+                toml::Table::from_iter([("timing.wire".to_owned(), "none".into())])
+            } else {
+                toml::Table::new()
+            },
             pipeline: None,
             enabled: true,
             input: None,

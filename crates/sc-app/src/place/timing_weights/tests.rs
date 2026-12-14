@@ -1131,9 +1131,9 @@ fn timing_wire_is_overridden_with_a_note() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
-    // `timing.wire` is `none` by default.
     let mut ctx = session(&reg, dir.path(), Some(&text));
     timing_on(&mut ctx, 20, 15);
+    knob(&mut ctx, "timing.wire", KnobValue::Str("none".into()));
     run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
     let (diags, _) = events(&mut ctx);
     let n: Vec<_> = diags
@@ -1145,16 +1145,18 @@ fn timing_wire_is_overridden_with_a_note() {
         n[0].message,
         "place.timing.enabled times the placement with the steiner wire model; timing.wire is none and is not used here"
     );
-    // The knob the user set is the one the timer uses: no note.
-    let mut ctx = session(&reg, dir.path(), Some(&text));
-    timing_on(&mut ctx, 20, 15);
-    knob(&mut ctx, "timing.wire", KnobValue::Str("steiner".into()));
-    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
-    let (diags, _) = events(&mut ctx);
-    assert!(
-        diags.iter().all(|d| d.code().as_str() != "PLC0804"),
-        "{diags:?}"
-    );
+    // The knob unset or set to `steiner` is the one the timer uses: no note.
+    for wire in ["auto", "steiner"] {
+        let mut ctx = session(&reg, dir.path(), Some(&text));
+        timing_on(&mut ctx, 20, 15);
+        knob(&mut ctx, "timing.wire", KnobValue::Str(wire.into()));
+        run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+        let (diags, _) = events(&mut ctx);
+        assert!(
+            diags.iter().all(|d| d.code().as_str() != "PLC0804"),
+            "{diags:?}"
+        );
+    }
 }
 
 #[test]

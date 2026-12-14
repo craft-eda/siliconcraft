@@ -1742,7 +1742,7 @@ fn model_with(ctx: &mut Ctx, set: &[(&str, KnobValue)]) -> sc_timing::Buffered {
         .insert("timing.buffered".to_owned(), KnobValue::Str("on".into()));
     let tk = TimingKnobs::from_values(&ctx.env.knobs).unwrap();
     let wk = WireKnobs::from_values(&ctx.env.knobs).unwrap();
-    assert_eq!(tk.wire, "none");
+    assert_eq!(tk.wire, "auto");
     let snap = ctx.db.snapshot();
     let libs = snap.design.libs.as_deref().unwrap();
     sc_opt::buffered::of_knobs(&ctx.env, libs, &tk, &wk)
@@ -2457,4 +2457,93 @@ fn timing_slack_of_a_scope_is_the_endpoints_of_its_subtree() {
     }
     let e = run(&reg, "timing.slack", &mut ctx, json!({"scope": "hier:99"})).unwrap_err();
     assert_eq!(e.code().as_str(), "APP1416");
+}
+
+/// [`spef_session`] with input and output delays on the virtual clock, so the outputs are timed.
+fn wire_session(reg: &Registry, dir: &std::path::Path, place: bool) -> Ctx {
+    let mut ctx = spef_session(reg, dir, place);
+    let sdc = dir.join("io.sdc");
+    std::fs::write(
+        &sdc,
+        "set_input_delay 0 -clock vclk [get_ports a]\nset_output_delay 0 -clock vclk [get_ports {y z w}]\n",
+    )
+    .unwrap();
+    run(reg, "io.read_sdc", &mut ctx, json!({"files": [sdc]})).unwrap();
+    ctx
+}
+
+/// The setup WNS and the wire model that `timing.summary` gives with `wire` set (or unset).
+fn summary_wire(reg: &Registry, ctx: &mut Ctx, wire: Option<&str>) -> (String, u64) {
+    let value = match wire {
+        Some(w) => KnobValue::Str(w.into()),
+        None => {
+            sc_timing::TimingKnobs::defs()
+                .into_iter()
+                .find(|d| d.name == "timing.wire")
+                .unwrap()
+                .default
+        }
+    };
+    ctx.env.knobs.insert("timing.wire".to_owned(), value);
+    let s = run(reg, "timing.summary", ctx, json!({})).unwrap();
+    let wns = s["clocks"][0]["setup"]["wns"].as_f64().unwrap();
+    (s["wire_model"].as_str().unwrap().to_owned(), wns.to_bits())
+}
+
+/// An unset `timing.wire` is `steiner` on a design whose instances are all placed and `none`
+/// before: a plain command run times a placed design with its wires, and an explicit value wins.
+#[test]
+fn an_unset_wire_model_follows_the_placement_for_a_command_run() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut placed = wire_session(&reg, dir.path(), true);
+    let (m_auto, w_auto) = summary_wire(&reg, &mut placed, None);
+    let (m_st, w_st) = summary_wire(&reg, &mut placed, Some("steiner"));
+    let (m_none, w_none) = summary_wire(&reg, &mut placed, Some("none"));
+    assert_eq!(m_auto, "steiner");
+    assert_eq!(m_st, "steiner");
+    assert_eq!(m_none, "none");
+    assert_eq!(w_auto, w_st);
+    assert_ne!(w_auto, w_none, "the wires change the slack");
+    let dir = tempfile::tempdir().unwrap();
+    let mut flat = wire_session(&reg, dir.path(), false);
+    let (m, _) = summary_wire(&reg, &mut flat, None);
+    assert_eq!(m, "none");
+    // An explicit `steiner` on an unplaced design keeps its error.
+    flat.env
+        .knobs
+        .insert("timing.wire".to_owned(), KnobValue::Str("steiner".into()));
+    let e = run(&reg, "timing.summary", &mut flat, json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0404");
+}
+
+/// A served view and a command run resolve the unset wire model the same way: the timer of the
+/// view has the wire model and the setup WNS of the run, placed and not.
+#[test]
+fn the_served_timer_and_a_command_run_agree_on_the_wire_model() {
+    let reg = standard();
+    for place in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = wire_session(&reg, dir.path(), place);
+        let (m_run, w_run) = summary_wire(&reg, &mut ctx, None);
+        let snap = ctx.db.snapshot();
+        let knobs = crate::served_timing::knobs_for(&sc_api::knob::KnobValues::new());
+        let model =
+            crate::served_timing::build(&snap, &knobs, &sc_kernel::Job::new(None), &|_: &str| {})
+                .unwrap();
+        assert_eq!(model.wire_model(), m_run, "placed {place}");
+        assert_eq!(model.wire_model(), if place { "steiner" } else { "none" });
+        let wns = model.summary().clocks[0].setup.wns.unwrap();
+        assert_eq!(wns.to_bits(), w_run, "placed {place}");
+    }
+}
+
+/// The design-rule knobs take the rule of the timer: `wire_for` is the one.
+#[test]
+fn the_design_rule_knobs_use_the_one_wire_rule() {
+    let k = sc_timing::TimingKnobs::default();
+    assert_eq!(k.wire, "auto");
+    assert_eq!(k.for_drc(true).wire, sc_timing::knobs::wire_for(true));
+    assert_eq!(k.for_drc(true).wire, "steiner");
+    assert_eq!(k.for_drc(false).wire, "none");
 }

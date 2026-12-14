@@ -26,7 +26,7 @@ pub(super) fn knobs(spare: f64, rebuild: f64) -> TimingKnobs {
         check_full: true,
         level_spare: spare,
         overflow_rebuild: rebuild,
-        ..TimingKnobs::default()
+        ..crate::timer::tests::knobs()
     }
 }
 

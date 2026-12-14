@@ -799,7 +799,7 @@ mod placed_reads {
     use crate::incr::SKIP_DIRTY_NET;
     use crate::incr::edit::tests::{PINS, inst, slacks, timer};
     use crate::incr::tests::{chain, common};
-    use crate::{Rules, Timing, TimingKey, TimingKnobs, WireKnobs};
+    use crate::{Rules, Timing, TimingKey, WireKnobs};
 
     fn cell(name: &str) -> LibCellId {
         common::sky130()
@@ -819,7 +819,7 @@ mod placed_reads {
     /// has served the value.
     fn read(an: &mut Analyses, env: &mut Env, db: &Db) -> Vec<u64> {
         let key = TimingKey {
-            tk: TimingKnobs::default(),
+            tk: crate::timer::tests::knobs(),
             wk: WireKnobs::default(),
             bound: 11,
             per_call: false,
@@ -859,7 +859,7 @@ mod placed_reads {
             SKIP_DIRTY_NET.with(|s| s.set(skip));
             let got = read(&mut an, &mut env, &db);
             SKIP_DIRTY_NET.with(|s| s.set(None));
-            let want = slacks(&mut timer(&db, &TimingKnobs::default()), &PINS);
+            let want = slacks(&mut timer(&db, &crate::timer::tests::knobs()), &PINS);
             match skip {
                 None => assert!(got == want, "the unmutated sync differs from a fresh timer"),
                 Some(k) => differs.push((k, got != want)),

@@ -625,6 +625,8 @@ pub(crate) fn parse(text: &str) -> Constraints {
 pub(crate) fn knobs() -> TimingKnobs {
     TimingKnobs {
         delay_calc: "correlate".to_owned(),
+        // The fixtures place cells and no I/O pins: no wires unless a test asks for them.
+        wire: "none".to_owned(),
         ..TimingKnobs::default()
     }
 }

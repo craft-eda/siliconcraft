@@ -21,7 +21,7 @@ pub(crate) fn knobs(spare: f64, rebuild: f64) -> TimingKnobs {
         check_full: true,
         level_spare: spare,
         overflow_rebuild: rebuild,
-        ..TimingKnobs::default()
+        ..crate::timer::tests::knobs()
     }
 }
 
@@ -115,7 +115,7 @@ pub(crate) const PINS: [&str; 4] = ["out0", "out1", "f1/D", "g3/A"];
 
 /// A fresh timer of `db` reads what `t` reads.
 pub(crate) fn assert_fresh(t: &mut Timer, db: &Db) {
-    let mut f = timer(db, &TimingKnobs::default());
+    let mut f = timer(db, &crate::timer::tests::knobs());
     assert_eq!(slacks(t, &PINS), slacks(&mut f, &PINS));
 }
 
@@ -238,7 +238,7 @@ fn overflow_past_the_bound_renumbers_in_place() {
     assert_eq!(t.graph().canonical(), live_in_order(&t));
     assert_fresh(&mut t, &db);
     // The endpoints in the order of a fresh build, and the paths through a pin to them.
-    let mut f = timer(&db, &TimingKnobs::default());
+    let mut f = timer(&db, &crate::timer::tests::knobs());
     let ends =
         |t: &Timer| -> Vec<String> { t.endpoints().iter().map(|e| t.name(e.vertex)).collect() };
     assert_eq!(ends(&t), ends(&f));
@@ -299,7 +299,7 @@ fn renumbered_endpoints_follow_the_levels() {
         t.sync_db(&db, &Job::new(None)).unwrap();
         let s = t.incr_stats();
         assert_eq!((s.rebuilds, s.renumbers), (0, step + 1), "{s:?}");
-        let mut f = timer(&db, &TimingKnobs::default());
+        let mut f = timer(&db, &crate::timer::tests::knobs());
         assert_eq!(ends(&t), ends(&f));
         seen.push(ends(&t));
         for (through, end) in [("in0", "f1/D"), ("in0", "out0")] {
@@ -494,7 +494,7 @@ fn paths_through_an_inserted_buffer_equal_a_fresh_timer() {
     let mut t = timer(&db, &knobs(0.125, 1.0));
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
     t.sync_db(&db, &Job::new(None)).unwrap();
-    let mut f = timer(&db, &TimingKnobs::default());
+    let mut f = timer(&db, &crate::timer::tests::knobs());
     for (through, end) in [("in0", "out0"), ("g1/Y", "out0"), ("b1/X", "out0")] {
         let a = through_text(&mut t, through, end);
         assert!(a.contains("b1/X"), "{a}");
