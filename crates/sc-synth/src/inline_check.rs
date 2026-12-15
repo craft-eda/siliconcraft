@@ -23,13 +23,16 @@
 //!
 //! Parallel: the occurrences, the tables of the modules and the cut points of each occurrence
 //! are made on all threads (`Side::new`), sorted by name with the stable parallel sort and
-//! joined by name in chunks; the matched cut points are cut into units of `UNIT` cut points,
-//! each unit builds its own two graphs, in batches of at most about `BATCH_NODES` nodes, and
-//! compares them. The answer does not depend on the thread count. Serial: only moving the made
-//! records into their tables and the concatenation of the results of the units. Memory: the cut
-//! points and occurrences of both sides (the size of the flat design, as the check needs the
-//! design), and for each running unit the values of one batch, `nodes x words x 8` bytes. The
-//! check runs only with `run.self_check`.
+//! joined by name in chunks; the matched cut points are cut by their estimated cost (`split`)
+//! into at most `MAX_UNITS` units of at least `UNIT` cut points (except the last), each unit
+//! builds its own two graphs, in batches of about `BATCH_BYTES`, and compares them. The cut
+//! depends only on the two designs, so the answer does not depend on the thread count.
+//! Serial: only moving the made records into their tables and the concatenation of the results
+//! of the units. Memory: the cut points and occurrences of both sides (the size of the flat
+//! design, as the check needs the design), and for each running unit one batch: at most
+//! `BATCH_BYTES` (a node of a batch costs `PER_NODE + words x 8` bytes, see `batch_nodes`) plus
+//! the cone of the cut point that ended it, which no cut point can avoid. The peak is that sum
+//! times the threads. The check runs only with `run.self_check`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,6 +40,7 @@ use sc_api::diag::Diagnostic;
 use sc_bit::{BInstId, BModuleId, BitIr, BitPortDir, CellId, Lit, NodeId, NodeKind, SetReset};
 use sc_check::patterns::keyed;
 use sc_core::hier_name;
+use sc_core::sorted::SortedMap;
 use sc_kernel::Env;
 use sc_pass::{Check, Mismatch};
 use sc_sim::{Builder, Edge, Id, Values};
@@ -50,12 +54,24 @@ const MAX_WORDS: u32 = 64;
 /// The most differences that the check lists.
 const MAX_LISTED: usize = 8;
 
-/// The matched cut points of one parallel unit.
+/// The fewest matched cut points of one parallel unit, except the last unit, which takes the rest.
 const UNIT: usize = 256;
 
-/// The nodes (both graphs together) at which a unit simulates what it has and starts new
-/// graphs, see `unit`.
-const BATCH_NODES: usize = 1 << 16;
+/// The most units of one check. A unit builds the cones of its cut points on its own, so a cone
+/// that several units share is built once for each batch of each unit that reads it, so in at
+/// most `MAX_UNITS` units. The number does not depend on the thread count.
+const MAX_UNITS: usize = 64;
+
+/// The bytes that a unit holds before it simulates what it has and starts new graphs, see
+/// `batch_nodes` and `unit`.
+const BATCH_BYTES: usize = 128 << 20;
+
+/// The bytes of a node of a batch besides its values, derived from the sizes of the structures
+/// (a table entry of the cone memo is 12 bytes, a hash table holds at most 8/7 of its
+/// capacity and doubles when it grows: 32; the builder holds 24 bytes of node and level, grown
+/// by doubling: 48; the graph made of it 28 (node 20, slot 4, prefix 4)). Not counted: the
+/// sources of a batch, its expanded set and the copy of the patterns.
+const PER_NODE: usize = 112;
 
 /// The cut points of the hierarchy that one task of the join by name takes.
 const JOIN_CHUNK: usize = 4096;
@@ -113,6 +129,8 @@ struct Side<'a> {
     ir: &'a BitIr,
     occs: Vec<Occ>,
     ports: BTreeMap<u32, Ports>,
+    /// The live nodes of each module (by module), the estimate of the size of a cone there.
+    sizes: BTreeMap<u32, u64>,
     items: Vec<Item>,
 }
 
@@ -151,6 +169,7 @@ impl<'a> Side<'a> {
                 kids: Vec::new(),
             }],
             ports: BTreeMap::new(),
+            sizes: BTreeMap::new(),
             items: Vec::new(),
         };
         let mut level: std::ops::Range<usize> = 0..1;
@@ -176,11 +195,18 @@ impl<'a> Side<'a> {
         let mut modules: Vec<BModuleId> = s.occs.iter().map(|o| o.module).collect();
         modules.sort_unstable();
         modules.dedup();
-        let tables = sc_kernel::try_map(&modules, |_, &m| Ok((ports_of(ir, m), scopes_of(ir, m))))
-            .map_err(|d| d.message)?;
+        let tables = sc_kernel::try_map(&modules, |_, &m| {
+            Ok((
+                ports_of(ir, m),
+                scopes_of(ir, m),
+                ir.nodes_of(m).len() as u64,
+            ))
+        })
+        .map_err(|d| d.message)?;
         let mut scopes: BTreeMap<u32, Scopes> = BTreeMap::new();
-        for (m, (p, sc)) in modules.iter().zip(tables) {
+        for (m, (p, sc, size)) in modules.iter().zip(tables) {
             s.ports.insert(m.raw(), p);
+            s.sizes.insert(m.raw(), size);
             scopes.insert(m.raw(), sc);
         }
         let ids: Vec<usize> = (0..s.occs.len()).collect();
@@ -380,7 +406,8 @@ struct Cone<'a, 'b> {
     side: &'b Side<'a>,
     b: Builder,
     zero: Option<Id>,
-    memo: BTreeMap<(u32, u32), Edge>,
+    /// Only looked up, never iterated: no output depends on its order.
+    memo: SortedMap<(u32, u32), Edge>,
     sources: BTreeMap<u64, Id>,
 }
 
@@ -401,7 +428,7 @@ impl<'a, 'b> Cone<'a, 'b> {
             side,
             b: Builder::new(),
             zero: None,
-            memo: BTreeMap::new(),
+            memo: SortedMap::new(),
             sources: BTreeMap::new(),
         }
     }
@@ -458,7 +485,10 @@ impl<'a, 'b> Cone<'a, 'b> {
                 stack.extend(want);
             }
         }
-        Ok(self.memo[&(o0, root.raw())])
+        self.memo
+            .get(&(o0, root.raw()))
+            .copied()
+            .ok_or_else(|| Fail(format!("node {} has no value after its walk", root.raw())))
     }
 
     /// The value of node `raw` of occurrence `o` when every node it reads has one; else `None`
@@ -467,7 +497,7 @@ impl<'a, 'b> Cone<'a, 'b> {
         let ir = self.side.ir;
         let node = NodeId::new(raw);
         // The value of the pair `t` with the complement `c`, or a note that it is wanted.
-        let mut alias = |t: (u32, u32), memo: &BTreeMap<(u32, u32), Edge>, c: bool| {
+        let mut alias = |t: (u32, u32), memo: &SortedMap<(u32, u32), Edge>, c: bool| {
             memo.get(&t).map(|&e| flip(e, c)).or_else(|| {
                 want.push(t);
                 None
@@ -587,6 +617,8 @@ fn mismatch(unit: &str, what: &str, before: String, after: String) -> Mismatch {
 /// What one unit found.
 #[derive(Default)]
 struct Found {
+    /// The batches that were simulated.
+    batches: usize,
     diffs: Vec<Mismatch>,
     tags: Vec<TagRow>,
 }
@@ -619,6 +651,7 @@ fn flush(batch: Batch<'_, '_, '_>, found: &mut Found, name: &str, seed: u64, wor
     if vals.is_empty() {
         return;
     }
+    found.batches += 1;
     let (sb, sa) = match (simulate(cb, seed, words), simulate(ca, seed, words)) {
         (Ok(b), Ok(a)) => (b, a),
         (Err(Fail(m)), _) | (_, Err(Fail(m))) => {
@@ -646,23 +679,112 @@ fn flush(batch: Batch<'_, '_, '_>, found: &mut Found, name: &str, seed: u64, wor
     }
 }
 
+/// The nodes of both graphs of a batch together at `words` words of values for each node: a node
+/// costs `PER_NODE + 8 x words` bytes. At least one, so that a batch always makes progress.
+fn batch_nodes(words: u32) -> usize {
+    (BATCH_BYTES / (PER_NODE + 8 * words as usize)).max(1)
+}
+
+/// The estimated cost of the pair `(b, a)`: the nodes of the module that holds the cut point of
+/// the hierarchy for a value (this understates a cone that crosses instances), one for a text
+/// that is only compared.
+fn pair_cost(before: &Side<'_>, b: usize) -> u64 {
+    match &before.items[b].what {
+        What::Val(o, _) => {
+            let module = before.occs[*o as usize].module.raw();
+            before.sizes.get(&module).copied().unwrap_or(1).max(1)
+        }
+        _ => 1,
+    }
+}
+
+/// What a unit needs besides its pairs.
+#[derive(Clone, Copy)]
+struct Run {
+    /// The seed of the patterns.
+    seed: u64,
+    /// The words of 64 patterns.
+    words: u32,
+    /// The first region tag that the copy made.
+    new_from: u32,
+    /// The nodes of a batch.
+    limit: usize,
+}
+
+/// The estimated cost of each pair.
+fn pair_costs(before: &Side<'_>, pairs: &[(usize, usize)]) -> Vec<u64> {
+    pairs.iter().map(|&(b, _)| pair_cost(before, b)).collect()
+}
+
+/// How the cut points are cut into units and batched: the defaults in every flow, set by the
+/// tests.
+#[derive(Clone, Copy)]
+struct Tune {
+    /// The most units.
+    max_units: usize,
+    /// The fewest cut points of a unit.
+    min_len: usize,
+    /// The nodes of a batch; `None` for `batch_nodes(words)`.
+    batch: Option<usize>,
+}
+
+impl Default for Tune {
+    fn default() -> Self {
+        Tune {
+            max_units: MAX_UNITS,
+            min_len: UNIT,
+            batch: None,
+        }
+    }
+}
+
+/// The cut of the pairs into units of about equal cost: the ranges of `pairs`, in order. A unit
+/// ends when its cost reaches the total over `max_units` and it holds `min_len` pairs; the last
+/// takes the rest. The cut depends on the pairs and the costs only.
+fn split(costs: &[u64], tune: Tune) -> Vec<std::ops::Range<usize>> {
+    let total: u64 = costs.iter().sum();
+    let target = total.div_ceil(tune.max_units.max(1) as u64).max(1);
+    let mut out = Vec::new();
+    let (mut from, mut acc) = (0usize, 0u64);
+    for (i, c) in costs.iter().enumerate() {
+        acc += c;
+        let last = out.len() + 1 >= tune.max_units;
+        if !last && acc >= target && i + 1 - from >= tune.min_len {
+            out.push(from..i + 1);
+            from = i + 1;
+            acc = 0;
+        }
+    }
+    if from < costs.len() {
+        out.push(from..costs.len());
+    }
+    out
+}
+
 /// One unit: the pairs `(hierarchy item, copy item)` of the same name.
 ///
 /// Bound of the work: a node of a cone is built once for each batch (the memo of the cone), and
 /// a batch ends, after the cut point that crossed it, when the two graphs together hold
-/// `BATCH_NODES` nodes; a shared cone is therefore built again at most once for each batch,
-/// the work of a batch is at most `BATCH_NODES` plus the one cone of its last cut point (which
-/// no cut point can avoid), and the memory of a unit is that many nodes times `words x 8`
-/// bytes.
+/// `batch_nodes(words)` nodes; a shared cone is therefore built again at most once for each
+/// batch, and the work of a batch is at most that many nodes plus the one cone of its last cut
+/// point (which no cut point can avoid).
+///
+/// Bound of the memory: the nodes of a batch cost `PER_NODE + words x 8` bytes each, so a unit
+/// holds at most `BATCH_BYTES` plus the cone of the cut point that ended the batch; the check
+/// holds that for each running unit, that is for each thread.
 fn unit(
     before: &Side<'_>,
     after: &Side<'_>,
     pairs: &[(usize, usize)],
     name: &str,
-    seed: u64,
-    words: u32,
-    new_from: u32,
+    run: &Run,
 ) -> Found {
+    let Run {
+        seed,
+        words,
+        new_from,
+        limit,
+    } = *run;
     let mut found = Found::default();
     let mut batch = Batch::new(before, after);
     for &(b, a) in pairs {
@@ -678,7 +800,7 @@ fn unit(
                         found.diffs.push(mismatch(name, &ib.name, "-".into(), m));
                     }
                 }
-                if batch.size() >= BATCH_NODES {
+                if batch.size() >= limit {
                     let full = std::mem::replace(&mut batch, Batch::new(before, after));
                     flush(full, &mut found, name, seed, words);
                 }
@@ -750,6 +872,7 @@ impl Check<BitSubject> for InlineRefinement {
             Some(m) => *m,
             None => single_top(&roots)?,
         };
+        let sides = env.live.phase("inline_check_sides");
         let side = |ir, top| Side::new(ir, top);
         let (sb, sa) = match (side(&before.ir, top_b), side(&after.ir, top_a)) {
             (Ok(b), Ok(a)) => (b, a),
@@ -758,23 +881,62 @@ impl Check<BitSubject> for InlineRefinement {
             }
         };
         let (pairs, mut out) = join_sides(&name, &sb, &sa)?;
+        drop(sides);
+        let _cones = env.live.phase("inline_check_cones");
         let words = patterns.div_ceil(64).clamp(1, MAX_WORDS);
         let seed = env.rng(sc_kernel::TaskKey(2)).next_u64();
         let new_from = before.regions.len();
-        let units: Vec<&[(usize, usize)]> = pairs.chunks(UNIT).collect();
-        let found = sc_kernel::try_map(&units, |_, u| {
-            env.job.check()?;
-            Ok(unit(&sb, &sa, u, &name, seed, words, new_from))
-        })?;
-        let mut tags: Vec<TagRow> = Vec::new();
-        for f in found {
-            out.extend(f.diffs);
-            tags.extend(f.tags);
-        }
-        out.extend(tag_rows(&name, tags));
+        let run = (seed, words, new_from);
+        let (diffs, _) = compare(&sb, &sa, &pairs, &name, run, &env.job, Tune::default())?;
+        out.extend(diffs);
         out.truncate(MAX_LISTED);
         Ok(out)
     }
+}
+
+/// Compares the pairs in units of about equal cost, on all threads, and returns what the units
+/// found, in the order of the pairs, with the number of batches that were simulated. `run` is
+/// `(seed, words, new_from)`.
+fn compare(
+    sb: &Side<'_>,
+    sa: &Side<'_>,
+    pairs: &[(usize, usize)],
+    name: &str,
+    run: (u64, u32, u32),
+    job: &sc_kernel::Job,
+    tune: Tune,
+) -> Result<(Vec<Mismatch>, usize), Diagnostic> {
+    let (seed, words, new_from) = run;
+    let limit = tune.batch.unwrap_or_else(|| batch_nodes(words)).max(1);
+    let run = Run {
+        seed,
+        words,
+        new_from,
+        limit,
+    };
+    let costs = pair_costs(sb, pairs);
+    let units: Vec<(&[(usize, usize)], u64)> = split(&costs, tune)
+        .into_iter()
+        .map(|r| (&pairs[r.clone()], costs[r].iter().sum()))
+        .collect();
+    let found = sc_kernel::try_map_costed(
+        &units,
+        |u| u.1,
+        |_, u| {
+            job.check()?;
+            Ok(unit(sb, sa, u.0, name, &run))
+        },
+    )?;
+    let mut out = Vec::new();
+    let mut tags: Vec<TagRow> = Vec::new();
+    let mut batches = 0;
+    for f in found {
+        out.extend(f.diffs);
+        tags.extend(f.tags);
+        batches += f.batches;
+    }
+    out.extend(tag_rows(name, tags));
+    Ok((out, batches))
 }
 
 /// The pairs of the same name (hierarchy index, copy index) and the cut points that only one
@@ -919,6 +1081,152 @@ mod tests {
             pairs.len(),
             diffs.len(),
         )
+    }
+
+    /// A top with `n` outputs, each read from its own instance of a leaf; the instance `odd`
+    /// is of a leaf that computes another value.
+    fn outputs(n: usize, odd: Option<usize>) -> String {
+        let head = "sc.bit 1\nmodule \"leaf\" {\n  %1 = input \"a\" 0\n  %2 = and %1, ~%1\n  output \"y\" 0 %2\n}\nmodule \"other\" {\n  %1 = input \"a\" 0\n  %2 = and %1, %1\n  output \"y\" 0 %2\n}\nmodule \"top\" {\n  %1 = input \"x\" 0\n";
+        let insts: Vec<String> = (0..n)
+            .map(|i| {
+                let module = if odd == Some(i) { "other" } else { "leaf" };
+                format!("  %{} = inst \"{module}\" \"u{i}\" (%1)\n", i + 2)
+            })
+            .collect();
+        let outs: Vec<String> = (0..n)
+            .map(|i| format!("  output \"o{i}\" 0 %{}\n", i + 2))
+            .collect();
+        format!("{head}{}{}}}\n", insts.concat(), outs.concat())
+    }
+
+    /// What `compare` finds between the hierarchy and a copy of it (the same design, with the
+    /// instance `odd` of another leaf in the copy), and the number of batches and units.
+    fn found(n: usize, odd: Option<usize>, tune: Tune) -> (Vec<(String, u32)>, usize, usize) {
+        let mut db = sc_db::Db::new();
+        let mut txn = db.begin();
+        let before = sc_bit::text::parse(&outputs(n, None), "b", &mut txn).unwrap();
+        let after = sc_bit::text::parse(&outputs(n, odd), "a", &mut txn).unwrap();
+        let top = |ir: &BitIr| {
+            ir.modules()
+                .into_iter()
+                .find(|m| ir.module_name(*m) == "top")
+                .unwrap()
+        };
+        let (sb, sa) = (
+            Side::new(&before, top(&before)).unwrap(),
+            Side::new(&after, top(&after)).unwrap(),
+        );
+        let (pairs, missing) = join_sides("top", &sb, &sa).unwrap();
+        assert_eq!(missing.len(), 0);
+        let units = split(&pair_costs(&sb, &pairs), tune).len();
+        let job = sc_kernel::Job::default();
+        let (diffs, batches) = compare(&sb, &sa, &pairs, "top", (7, 1, 0), &job, tune).unwrap();
+        let diffs = diffs.into_iter().map(|m| (m.what, m.pattern)).collect();
+        (diffs, batches, units)
+    }
+
+    const SPLIT: Tune = Tune {
+        max_units: 7,
+        min_len: 4,
+        batch: None,
+    };
+
+    #[test]
+    fn a_flush_after_every_cut_point_gives_the_answer_of_the_default_limit() {
+        let flush_each = Tune {
+            batch: Some(1),
+            ..SPLIT
+        };
+        let (plain, plain_batches, units) = found(600, Some(500), SPLIT);
+        let (each, each_batches, _) = found(600, Some(500), flush_each);
+        assert_eq!(plain, each);
+        // A batch for each cut point at the limit of one node; one for each unit at the default.
+        assert_eq!(
+            each_batches, 1200,
+            "the 600 outputs and the 600 instance inputs"
+        );
+        assert_eq!(plain_batches, units);
+        assert!(units > 1 && plain_batches < 1200, "{units} {plain_batches}");
+        // The difference that stands after hundreds of flushes is found, once.
+        assert_eq!(each.len(), 1, "{each:?}");
+        assert_eq!(each[0].0, "out500");
+    }
+
+    #[test]
+    fn a_design_equal_to_its_copy_has_no_difference_at_any_limit() {
+        for batch in [Some(1), Some(37), None] {
+            let (diffs, _, _) = found(300, None, Tune { batch, ..SPLIT });
+            assert!(diffs.is_empty(), "{batch:?}: {diffs:?}");
+        }
+    }
+
+    #[test]
+    fn the_units_and_their_answer_are_the_same_at_any_thread_count() {
+        let tune = Tune {
+            batch: Some(40),
+            ..SPLIT
+        };
+        let (diffs, batches, units) = determinism_check(|| found(500, Some(123), tune));
+        assert!(units > 1);
+        assert_eq!(diffs.len(), 1, "{diffs:?}");
+        assert!(batches > units);
+    }
+
+    #[test]
+    fn the_units_are_cut_by_cost_and_cover_the_pairs_in_order() {
+        let mut costs = vec![100u64; 8];
+        costs.extend(vec![1u64; 800]);
+        let tune = Tune {
+            max_units: 4,
+            min_len: 1,
+            batch: None,
+        };
+        let cuts = split(&costs, tune);
+        let total: u64 = costs.iter().sum();
+        assert!(cuts.len() <= 4);
+        assert_eq!(cuts[0].start, 0);
+        assert!(cuts.windows(2).all(|w| w[0].end == w[1].start));
+        assert_eq!(cuts.last().unwrap().end, costs.len());
+        // No unit holds more than its share and the one pair that crossed it.
+        for c in &cuts {
+            let cost: u64 = costs[c.clone()].iter().sum();
+            assert!(cost <= total.div_ceil(4) + 100, "{c:?} {cost}");
+        }
+        // The same input gives the same cut.
+        assert_eq!(split(&costs, tune), cuts);
+    }
+
+    #[test]
+    fn a_value_costs_the_nodes_of_its_module_and_a_text_costs_one() {
+        let mut db = sc_db::Db::new();
+        let mut txn = db.begin();
+        let ir = sc_bit::text::parse(&outputs(5, None), "b", &mut txn).unwrap();
+        let top = ir
+            .modules()
+            .into_iter()
+            .find(|m| ir.module_name(*m) == "top")
+            .unwrap();
+        let side = Side::new(&ir, top).unwrap();
+        let pairs: Vec<(usize, usize)> = (0..side.items.len()).map(|i| (i, i)).collect();
+        let module_nodes = ir.nodes_of(top).len() as u64;
+        assert!(module_nodes > 1);
+        assert!(side.items.iter().any(|i| matches!(i.what, What::Val(..))));
+        for (i, c) in pair_costs(&side, &pairs).into_iter().enumerate() {
+            match side.items[i].what {
+                What::Val(0, _) => assert_eq!(c, module_nodes, "{}", side.items[i].name),
+                What::Val(..) => assert!(c >= 1),
+                _ => assert_eq!(c, 1),
+            }
+        }
+    }
+
+    #[test]
+    fn a_batch_holds_the_bytes_of_its_nodes_and_values() {
+        for words in [1, 4, MAX_WORDS] {
+            let nodes = batch_nodes(words);
+            assert!(nodes * (PER_NODE + 8 * words as usize) <= BATCH_BYTES);
+            assert!((nodes + 1) * (PER_NODE + 8 * words as usize) > BATCH_BYTES);
+        }
     }
 
     #[test]
