@@ -1,24 +1,24 @@
 {
   "version": 1,
-  "commit": "12b8d631eb7779aacdfcf83c831fbe39e6b97285",
+  "commit": "675b3e38c0b6864431287e6129aff62e2d5d4c6b.dirty",
   "rows": [
     {
       "point": "ibex.minimal/front-at-8000",
       "threads": 1,
-      "cpu_s": 312.1,
-      "wall_s": 317.2,
-      "max_rss_mib": 1817,
-      "loadavg_start": "7.85 7.91 9.18",
-      "loadavg_end": "2.61 5.37 7.61"
+      "cpu_s": 150.3,
+      "wall_s": 151.7,
+      "max_rss_mib": 2818,
+      "loadavg_start": "26.33 73.39 61.76",
+      "loadavg_end": "10.54 46.82 53.45"
     },
     {
       "point": "ibex.minimal/front-at-8000",
       "threads": 8,
-      "cpu_s": 463.7,
-      "wall_s": 114.3,
-      "max_rss_mib": 1782,
-      "loadavg_start": "2.61 5.37 7.61",
-      "loadavg_end": "5.92 5.75 7.47"
+      "cpu_s": 286.8,
+      "wall_s": 88.5,
+      "max_rss_mib": 2767,
+      "loadavg_start": "10.54 46.82 53.45",
+      "loadavg_end": "7.61 36.16 49.02"
     }
   ],
   "build_time": {
