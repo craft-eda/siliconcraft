@@ -21,6 +21,8 @@ use sc_db::{Design, Dirty, LibSet, MasterRef};
 
 use crate::delay::PackedLib;
 
+use super::why::TopoSite;
+
 /// Why a sync builds the timer again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rebuild {
@@ -35,7 +37,7 @@ pub enum Rebuild {
     /// module, a module or the hierarchy changed, a cell that is not [`plain`] was added or removed, a master
     /// changed to one of another shape, or the patch found a loop, a net with two drivers or
     /// other endpoints.
-    Topology,
+    Topology(TopoSite),
     /// A topology edit touched a constant: a constant net (tied, driven by a tie cell or made
     /// constant by propagation), a pin with a case value or a net with such a pin, or it makes
     /// a net constant.
@@ -326,10 +328,10 @@ pub fn classify(
         || old.top != new.top
         || old.modules.len() != new.modules.len()
     {
-        return Plan::Rebuild(Rebuild::Topology);
+        return Plan::Rebuild(Rebuild::Topology(TopoSite::NetlistBulk));
     }
     let Some((all_ports, changed)) = changed_ports(old, new, d, ports, reached) else {
-        return Plan::Rebuild(Rebuild::Topology);
+        return Plan::Rebuild(Rebuild::Topology(TopoSite::TopPort));
     };
     let mut local = Local {
         ports: all_ports,
@@ -366,12 +368,12 @@ pub fn classify(
                 continue;
             }
             (true, true) => {}
-            _ => return Plan::Rebuild(Rebuild::Topology),
+            _ => return Plan::Rebuild(Rebuild::Topology(TopoSite::InstNotPlain)),
         }
         if old.insts.parent.get(r) != new.insts.parent.get(r)
             || old.insts.name.get(r) != new.insts.name.get(r)
         {
-            return Plan::Rebuild(Rebuild::Topology);
+            return Plan::Rebuild(Rebuild::Topology(TopoSite::InstParentName));
         }
         match (*old.insts.master.get(r), *new.insts.master.get(r)) {
             (a, b) if a == b => {}
@@ -380,7 +382,7 @@ pub fn classify(
             {
                 local.resized.push((i, a, b));
             }
-            _ => return Plan::Rebuild(Rebuild::Topology),
+            _ => return Plan::Rebuild(Rebuild::Topology(TopoSite::MasterShape)),
         }
         let (po, pn) = (old.pins_of(i), new.pins_of(i));
         if let MasterRef::Module(_) = *new.insts.master.get(r) {
@@ -395,7 +397,7 @@ pub fn classify(
                 });
             if !same {
                 if !reached(*new.insts.parent.get(r)) {
-                    return Plan::Rebuild(Rebuild::Topology);
+                    return Plan::Rebuild(Rebuild::Topology(TopoSite::ModuleBoundaryUnreached));
                 }
                 topo.boundary.push(i);
             }
@@ -406,7 +408,7 @@ pub fn classify(
                 .iter()
                 .any(|p| old.pins.port.get(p.raw()) != new.pins.port.get(p.raw()))
         {
-            return Plan::Rebuild(Rebuild::Topology);
+            return Plan::Rebuild(Rebuild::Topology(TopoSite::InstPinRows));
         }
         if po
             .iter()
@@ -426,7 +428,7 @@ pub fn classify(
                 || !reached(*old.nets.parent.get(r))
                 || old.nets.constant_of(n).is_some()
             {
-                return Plan::Rebuild(Rebuild::Topology);
+                return Plan::Rebuild(Rebuild::Topology(TopoSite::NetRemovedUnpatchable));
             }
             topo.nets_removed.push(n);
             continue;
@@ -436,7 +438,7 @@ pub fn classify(
                 || !reached(*new.nets.parent.get(r))
                 || new.nets.constant_of(n).is_some()
             {
-                return Plan::Rebuild(Rebuild::Topology);
+                return Plan::Rebuild(Rebuild::Topology(TopoSite::NetAddedUnpatchable));
             }
             topo.nets_added.push(n);
             continue;
@@ -445,18 +447,18 @@ pub fn classify(
             || old.nets.name.get(r) != new.nets.name.get(r)
             || old.nets.constant_of(n) != new.nets.constant_of(n)
         {
-            return Plan::Rebuild(Rebuild::Topology);
+            return Plan::Rebuild(Rebuild::Topology(TopoSite::NetAttrs));
         }
         match (old.nets.is_alive(n), new.nets.is_alive(n)) {
             // A net deleted (`Txn::delete_nets`, which needs it free of pins, ports and
             // routing) is a net taken away, and the undo of that deletion a net added.
             (true, false) | (false, true) if !reached(*new.nets.parent.get(r)) => {
-                return Plan::Rebuild(Rebuild::Topology);
+                return Plan::Rebuild(Rebuild::Topology(TopoSite::NetAliveUnreached));
             }
             (true, false) if old.nets.constant_of(n).is_none() => topo.nets_removed.push(n),
             (false, true) if new.nets.constant_of(n).is_none() => topo.nets_added.push(n),
             (a, b) if a == b => {}
-            _ => return Plan::Rebuild(Rebuild::Topology),
+            _ => return Plan::Rebuild(Rebuild::Topology(TopoSite::NetAliveConstant)),
         }
     }
     if topo != Topo::default() {

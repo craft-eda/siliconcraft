@@ -27,6 +27,7 @@ use sc_db::Snapshot;
 use sc_kernel::Job;
 
 use super::dirty::{Rebuild, Topo};
+use super::why::TopoSite;
 use crate::cons::fault::fault;
 use crate::cons::log::EditObject;
 use crate::delay::ArcModel;
@@ -875,9 +876,14 @@ impl Timer {
         job: &Job,
     ) -> Result<Patched, Diagnostic> {
         job.check()?;
-        if self.graph.loops || (!topo.nets_added.is_empty() && !topo.nets_removed.is_empty()) {
+        if self.graph.loops {
             // Loop breaking depends on the whole graph.
-            return Ok(Patched::Rebuild(Rebuild::Topology));
+            return Ok(Patched::Rebuild(Rebuild::Topology(TopoSite::GraphLoops)));
+        }
+        if !topo.nets_added.is_empty() && !topo.nets_removed.is_empty() {
+            return Ok(Patched::Rebuild(Rebuild::Topology(
+                TopoSite::NetsAddedAndRemoved,
+            )));
         }
         let not_netlist = || invariant("a topology edit of a timer whose source is not a netlist");
         // Before the patch: the nets the changed pins were on, the constant nets among them
@@ -938,7 +944,7 @@ impl Timer {
             .ok_or_else(not_netlist)?
             .patch(snap, topo, floorplan)
         else {
-            return Ok(Patched::Rebuild(Rebuild::Topology));
+            return Ok(Patched::Rebuild(Rebuild::Topology(TopoSite::SourcePatch)));
         };
         let nl: &NetlistSource = self.src.as_netlist().ok_or_else(not_netlist)?;
         let new_base = nl.pin_base();
@@ -966,15 +972,21 @@ impl Timer {
         }
         // A net with a bidirectional pin has a net of the split that copies its sinks: an edit
         // of such a net builds again.
-        if !self.graph.pad_nets.is_empty()
-            && net_edit
-                .dissolved
-                .iter()
-                .chain(&nets_old)
-                .chain(&changed_old)
-                .any(|&n| self.graph.split_nets_of(n).next().is_some())
-        {
-            return Ok(Patched::Rebuild(Rebuild::Topology));
+        if !self.graph.pad_nets.is_empty() {
+            let pad = |n: &u32| self.graph.split_nets_of(*n).next().is_some();
+            // The first source that has a net of a pad names the site.
+            let site = if net_edit.dissolved.iter().any(pad) {
+                Some(TopoSite::PadNetDissolved)
+            } else if nets_old.iter().any(pad) {
+                Some(TopoSite::PadNetNetsOld)
+            } else if changed_old.iter().any(pad) {
+                Some(TopoSite::PadNetChangedOld)
+            } else {
+                None
+            };
+            if let Some(site) = site {
+                return Ok(Patched::Rebuild(Rebuild::Topology(site)));
+            }
         }
         if net_edit.dissolved.iter().chain(&changed_old).any(|&n| {
             self.graph
@@ -1133,7 +1145,9 @@ impl Timer {
                     (old_base as usize).min(g.src_vertex.len()),
                 );
                 if g.src_vertex[lo..hi].iter().any(|&v| v != NONE) {
-                    return Ok(Patched::Rebuild(Rebuild::Topology));
+                    return Ok(Patched::Rebuild(Rebuild::Topology(
+                        TopoSite::UndoPinRowsLive,
+                    )));
                 }
                 g.src_vertex.drain(lo..hi);
             }
@@ -1282,7 +1296,7 @@ impl Timer {
                 } else if kind.drives() {
                     if np.driver.is_some() {
                         // Two drivers: a fresh build reports it.
-                        return Ok(Patched::Rebuild(Rebuild::Topology));
+                        return Ok(Patched::Rebuild(Rebuild::Topology(TopoSite::TwoDrivers)));
                     }
                     np.driver = Some(v);
                 } else {
@@ -1312,7 +1326,7 @@ impl Timer {
                 })
                 && np.sinks.iter().any(|&s| self.pad_pin(s))
             {
-                return Ok(Patched::Rebuild(Rebuild::Topology));
+                return Ok(Patched::Rebuild(Rebuild::Topology(TopoSite::PadNetFormed)));
             }
             np.tie |= np.driver.is_some_and(|d| self.is_tie_output(d));
             if np.tie && !g.nets.tie.get(n as usize).copied().unwrap_or(false) {
@@ -1336,7 +1350,7 @@ impl Timer {
         let mut seeds: BTreeSet<u32> = fanin_changed.clone();
         seeds.extend(&fresh);
         let Some(moved_from) = self.graph.relevel(&seeds, job)? else {
-            return Ok(Patched::Rebuild(Rebuild::Topology));
+            return Ok(Patched::Rebuild(Rebuild::Topology(TopoSite::RelevelLoop)));
         };
         // A vertex that holds tags and changed its level moves its counts. New vertices have
         // no slots yet and lie past the arrays.
@@ -1651,7 +1665,7 @@ impl Timer {
         Ok(if hit {
             Some(Rebuild::ClockNetwork)
         } else if port_changed {
-            Some(Rebuild::Topology)
+            Some(Rebuild::Topology(TopoSite::PortEndpointFlip))
         } else {
             None
         })
@@ -1697,6 +1711,15 @@ impl Timer {
         job: &Job,
     ) -> Result<Option<Rebuild>, Diagnostic> {
         if self.resolution_changed(delta, nets) {
+            // The vertices the edit made, for the counters of the hit (`incr::why`): the work
+            // is the edit's.
+            let g = &self.graph;
+            self.edit_fresh = t
+                .fresh
+                .iter()
+                .map(|&v| g.vertex_src[v as usize].0)
+                .collect();
+            self.edit_fresh.sort_unstable();
             return Ok(Some(Rebuild::Resolution));
         }
         job.charge(delta.objs.len() as u64)?;
@@ -1714,10 +1737,10 @@ impl Timer {
                     .any(|a| matches!(g.arcs.kind[a.0 as usize], ArcKind::Check(_)))
             })
         {
-            return Ok(Some(Rebuild::Topology));
+            return Ok(Some(Rebuild::Topology(TopoSite::EndpointGoneOrCheckArcs)));
         }
         if self.retie(t, job)? {
-            return Ok(Some(Rebuild::Topology));
+            return Ok(Some(Rebuild::Topology(TopoSite::TiedFlip)));
         }
         if !self.latches.is_empty() {
             let drivers: Vec<u32> = t

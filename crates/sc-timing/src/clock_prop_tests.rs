@@ -492,6 +492,16 @@ fn a_move_in_the_clock_network_equals_a_fresh_timer() {
     assert_eq!(t.incr_stats().rebuilds, 0);
     assert_eq!(t.incr_stats().clock_updates, 1);
     let after = clock_at(&mut t, "u_ff2/CK", Rf::Rise, El::Late);
+    // The read after the edit ran one full update, for the edit of a net of a propagated clock.
+    let by = t.incr_stats().full_by_cause;
+    assert_eq!(
+        (
+            by[crate::incr::why::FullCause::FirstBuild as usize],
+            by[crate::incr::why::FullCause::NetEdit as usize]
+        ),
+        (1, 1),
+        "{by:?}"
+    );
     assert!(after > before, "{after} {before}");
     let (mut f, _) =
         Timer::from_db_committed(&db, &k, &crate::knobs::WireKnobs::default(), &job).unwrap();

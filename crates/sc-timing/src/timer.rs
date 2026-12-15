@@ -126,6 +126,16 @@ pub struct Timer {
     pub(crate) res_notes: Vec<(String, String)>,
     /// The same for the walk of `set_case_analysis`.
     pub(crate) case_notes: Vec<(String, String)>,
+    /// The seeds of the case analysis as `(source pin, value)`, sorted: what the resolution
+    /// that built this timer read of `set_case_analysis`, to compare with a later one by pin.
+    pub(crate) case_pins: Vec<(u32, bool)>,
+    /// Why the values are stale, while they are (`incr::why`); read by the next full run.
+    pub(crate) stale_cause: crate::incr::why::FullCause,
+    /// The cause the caller of the next full run names, taken by it.
+    pub(crate) run_cause: Option<crate::incr::why::FullCause>,
+    /// The source pins of the vertices the topology edit of the sync in progress created, sorted
+    /// (`incr::why`, only for the counters of a resolution hit); empty outside such a sync.
+    pub(crate) edit_fresh: Vec<u32>,
     /// The same for the trace of the clock network.
     pub(crate) trace_notes: Vec<(String, String)>,
     /// The number of kept resolutions that a fresh resolution has compared with so far
@@ -836,6 +846,11 @@ impl Timer {
             }
         };
         let case_notes = notes_of(&sd);
+        let mut case_pins: Vec<(u32, bool)> = seeds
+            .iter()
+            .map(|&(v, b)| (graph.vertex_src[v.0 as usize].0, b))
+            .collect();
+        case_pins.sort_unstable();
         diags.extend(sd);
         diags.extend(constant_notes(
             &crate::constants::propagate(&mut graph, &lib, &info, &seeds),
@@ -1189,6 +1204,10 @@ impl Timer {
             qlog,
             res_notes,
             case_notes,
+            case_pins,
+            stale_cause: crate::incr::why::FullCause::FirstBuild,
+            run_cause: None,
+            edit_fresh: Vec::new(),
             trace_notes,
             kept_checked: 0,
             #[cfg(test)]
@@ -1321,6 +1340,16 @@ impl Timer {
         use crate::prop::bwd::{BwdJob, backward_many};
         use crate::prop::fwd::{FwdJob, FwdOut, forward_many};
         let n = list.len();
+        // The cause: the caller's, else why the values are stale, else a full update of values
+        // that were current (`update_full`).
+        let cause = self.run_cause.take().unwrap_or_else(|| {
+            if list.iter().any(|&s| self.sv[s].stale) {
+                self.stale_cause
+            } else {
+                crate::incr::why::FullCause::UpdateFull
+            }
+        });
+        self.stats.full_by_cause[cause as usize] += 1;
         // Stale until the end: an error on the way leaves the arrays empty.
         for &s in list {
             let st = &mut self.sv[s];

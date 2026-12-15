@@ -82,8 +82,12 @@ mod stores_tests;
 pub(crate) mod tag_levels;
 #[cfg(test)]
 pub(crate) mod tests;
+pub mod why;
+#[cfg(test)]
+mod why_tests;
 
 use dirty::{Local, Plan, Rebuild, classify};
+use why::{FullCause, TopoSite};
 
 /// What the readers still have to propagate after a sync.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -195,6 +199,35 @@ pub struct IncrStats {
     pub latch_fast: u64,
     /// Time borrowing iterations that ran in full: the settle of latches could not be kept.
     pub latch_fallback: u64,
+    /// Full runs of the values by cause, indexed by `FullCause as usize` (`why::FullCause`):
+    /// one count per call of the full update, by the first cause that applies.
+    pub full_by_cause: [u64; FullCause::COUNT],
+    /// Topology rebuilds by the site that asked for them, indexed by `TopoSite as usize`.
+    pub topology_sites: [u64; TopoSite::COUNT],
+    /// Rebuilds that a resolution hit caused (`Rebuild::Resolution`).
+    pub resolution_hits: u64,
+    /// Of those: the exceptions of the old and the new resolution have the same shape (count,
+    /// kind, check, edge, order, place, `-through` lists, which lists are empty, clocks of `-to`).
+    pub hit_shape_equal: u64,
+    /// Of those: the clock tables are equal (clocks, their sources, latencies, uncertainty,
+    /// propagated, groups, ideal sources and sense), by source pin.
+    pub hit_clocks_equal: u64,
+    /// Of those: the port tables are equal (I/O delays, slews, driving cells and loads), by
+    /// source pin.
+    pub hit_ports_equal: u64,
+    /// Of those: the case analysis seeds are equal.
+    pub hit_case_equal: u64,
+    /// Vertices in the difference of the point sets that exist in one graph only (the edit made
+    /// or removed them), summed over the hits.
+    pub hit_diff_fresh: u64,
+    /// Vertices in the difference of the point sets that exist in both graphs, summed over the
+    /// hits.
+    pub hit_diff_existing: u64,
+    /// Hits whose difference holds an existing vertex with tag slots.
+    pub hit_existing_slotted: u64,
+    /// Rebuilds that came while the values were still stale from an earlier rebuild: no value
+    /// was read between the two.
+    pub rebuilds_before_read: u64,
 }
 
 /// The bits of an array of values.
@@ -381,18 +414,22 @@ impl Timer {
                 }
                 if why.is_none() && self.knobs.check_full {
                     self.update(job)?;
+                    self.stats.full_by_cause[FullCause::CheckFull as usize] += 1;
                     self.check_full(&snap, placement, para, job)?;
                 }
                 why
             }
         };
         if let Some(why) = why {
-            self.rebuild(&snap, placement, para, job)?;
+            self.rebuild(why, &snap, placement, para, job)?;
             match why {
                 Rebuild::NoLog => self.stats.rebuilds_no_log += 1,
                 Rebuild::Library => self.stats.rebuilds_library += 1,
                 Rebuild::Constraints => self.stats.rebuilds_constraints += 1,
-                Rebuild::Topology => self.stats.rebuilds_topology += 1,
+                Rebuild::Topology(site) => {
+                    self.stats.rebuilds_topology += 1;
+                    self.stats.topology_sites[site as usize] += 1;
+                }
                 Rebuild::Constants => self.stats.rebuilds_constants += 1,
                 Rebuild::ClockNetwork => self.stats.rebuilds_clock_network += 1,
                 Rebuild::Resolution => self.stats.rebuilds_resolution += 1,
@@ -876,6 +913,7 @@ impl Timer {
             job.charge(self.sv[self.cur].tags.len() as u64)?;
             if !self.tags_in_order() {
                 self.stats.tag_changes += 1;
+                self.run_cause = Some(FullCause::TagOrder);
                 return self.update_values(job);
             }
             self.sv[self.cur].pending.tag_check = false;
@@ -1243,6 +1281,7 @@ impl Timer {
                 }
                 _ => {
                     self.stats.tag_changes += 1;
+                    self.run_cause = Some(FullCause::TagSlot);
                     self.update_values(job)?;
                     return Ok(true);
                 }
@@ -1569,6 +1608,7 @@ impl Timer {
     /// `placement` and with the models of `para`, keeping its statistics.
     fn rebuild(
         &mut self,
+        why: Rebuild,
         snap: &Snapshot,
         placement: &dyn PlacementView,
         para: &mut Estimator,
@@ -1576,10 +1616,19 @@ impl Timer {
     ) -> Result<(), Diagnostic> {
         let _phase = job.live().phase("rebuild");
         let t = self.fresh(snap, placement, para, job)?;
-        let stats = self.stats;
+        let mut stats = self.stats;
+        // No read since the last rebuild: its full run is paid for nothing.
+        if self.stale_cause.is_rebuild() && self.sv.iter().any(|st| st.stale) {
+            stats.rebuilds_before_read += 1;
+        }
+        // The comparison costs one pass over the lists of the two resolutions, and only for a hit.
+        if why == Rebuild::Resolution {
+            self.resolution_diff(&t).add_to(&mut stats);
+        }
         *self = t;
         self.stats = stats;
         self.stats.rebuilds += 1;
+        self.stale_cause = FullCause::after(why);
         Ok(())
     }
 
@@ -1646,7 +1695,7 @@ impl Timer {
             .resized
             .iter()
             .any(|&(i, ..)| self.inst_vertices(snap, i).into_iter().any(pad_pin))
-            .then_some(Rebuild::Topology)
+            .then_some(Rebuild::Topology(TopoSite::PadResize))
     }
 
     /// The net vertex `v` is on, from the pin-to-net map of the design: a net without a
@@ -1827,6 +1876,7 @@ impl Timer {
                     }
                 }
                 if made_stale {
+                    self.stale_cause = FullCause::NetEdit;
                     self.stats.clock_updates += 1;
                 }
             }
