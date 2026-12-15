@@ -291,6 +291,18 @@ impl PlanFaults {
     }
 }
 
+/// The stop of the loop after the placement of the changed cells and the removal of surplus
+/// buffers: a loop that ended clean (`met`) but leaves hold endpoints below zero was cut back by
+/// the placement (a shorter prefix of the kept rounds, or all rounds taken back), so it stopped
+/// at `placed`.
+fn final_stop(code: &'static str, left: usize) -> &'static str {
+    if code == "met" && left > 0 {
+        "placed"
+    } else {
+        code
+    }
+}
+
 fn pin_name(d: &sc_db::Design, p: sc_core::id::PinId) -> String {
     let inst = *d.pins.inst.get(p.raw());
     let inst_name = sc_core::names::NameLookup::name(d, *d.insts.name.get(inst.raw()));
@@ -1344,7 +1356,7 @@ pub fn body(
     let mut hold0: Vec<(usize, f64)> = Vec::new();
     let mut setup0: Vec<(usize, f64)> = Vec::new();
     let mut rows = Rows::new(sc_api::progress::timing_repair_hold_iter(), rounds);
-    let stop_code: &'static str;
+    let mut stop_code: &'static str;
     let mut area_run = 0.0_f64;
     let round_late = crate::hooks::armed(crate::hooks::HoldFault::RoundLimitLate);
     let keep_without_gain = crate::hooks::armed(crate::hooks::HoldFault::KeepWithoutGain);
@@ -1969,6 +1981,7 @@ pub fn body(
     let (now, _) = read_now(cx, &mut timers, &cfg)?;
     out.end = now.fp.out();
     extra.hold_endpoints_left = now.hold.len() as u64;
+    stop_code = final_stop(stop_code, now.hold.len());
     out.hold = Some(extra);
     let g = out.end;
     rows.finish(
@@ -2031,4 +2044,23 @@ pub fn body(
     an.give_back(cx.db, timers);
     an.give_back(cx.db, hs);
     Ok(out)
+}
+
+#[cfg(test)]
+mod final_stop_tests {
+    use super::final_stop;
+
+    #[test]
+    fn a_clean_loop_with_endpoints_left_stops_at_the_placement() {
+        assert_eq!(final_stop("met", 52), "placed");
+        assert_eq!(final_stop("met", 1), "placed");
+    }
+
+    #[test]
+    fn a_clean_loop_with_none_left_stays_met_and_other_stops_stay() {
+        assert_eq!(final_stop("met", 0), "met");
+        assert_eq!(final_stop("undone", 52), "undone");
+        assert_eq!(final_stop("no_move", 3), "no_move");
+        assert_eq!(final_stop("limit", 3), "limit");
+    }
 }

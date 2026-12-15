@@ -366,6 +366,11 @@ const TIMING_REPAIR_HOLD_ITER: Kind = Kind {
             class: StopClass::GaveUp,
         },
         Stop {
+            code: "placed",
+            text: "the placement of the changed cells took rounds back and endpoints still violate hold",
+            class: StopClass::GaveUp,
+        },
+        Stop {
             code: "undone",
             text: "a round gained nothing or hurt hold or setup and was undone",
             class: StopClass::GaveUp,
