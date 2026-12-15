@@ -30,6 +30,17 @@ with = "cva6-narrow-tc_sram_stubs.sv"
 # zeros above the data in its last column.
 reason = "every memory as columns of 256 x 16"
 
+[[replace]]
+variant = "pulp_c910.default"
+source = "pulp_c910/support/tc_sram_stubs.sv"
+sha256 = "4575ea0e349e647e8128ffa021c3c47fa280640fc715fda19e6fba0a5d9ff23a"
+with = "c910-tc_sram_stubs.sv"
+# The tag array of the joint TLB of C910 is one `tc_sram` of 256 x 196 bits with 1-bit bytes, wider
+# than the 128 bits of the sky130 view model. The copy makes it two columns of 98 bits
+# (`c910_tc_sram_split196`), with the bit enables of each column's own bits; every other `tc_sram`
+# is the original leaf.
+reason = "the joint TLB tag array of 196 bits as two columns of 256 x 98"
+
 # Corpus variants that the package does not have: a variant of the package read with its own
 # copies (the `[[replace]]` entries of the same id). `bench corpus manifest` adds them to
 # `bench/corpus/pulp.toml` with the fields of `base`.

@@ -629,7 +629,19 @@ view = { name = "v4", words = 4, bits = 8, ports = "1rw", write_mask = 0 }
                 for b in &v.black_box {
                     let g = generate(&kit_spec(b, k), &p, &tech, false)
                         .unwrap_or_else(|e| panic!("{} {}: {e:#}", k.name, b.view.name));
-                    assert_eq!(g.warnings, Vec::<String>::new(), "{}", b.view.name);
+                    if v.id == "pulp_c910.default" {
+                        // The memories of C910 are small and have a bit write mask: some are
+                        // outside the envelope of a profile (a model extrapolation, a warning).
+                        assert!(
+                            g.warnings.iter().all(|w| w.contains("extrapolated")),
+                            "{} {}: {:?}",
+                            k.name,
+                            b.view.name,
+                            g.warnings
+                        );
+                    } else {
+                        assert_eq!(g.warnings, Vec::<String>::new(), "{}", b.view.name);
+                    }
                     sizes.insert((k.name.clone(), b.view.name.clone()), g.summary);
                 }
             }

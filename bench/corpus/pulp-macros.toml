@@ -285,3 +285,403 @@ din = "wdata_i"
 dout = "rdata_o"
 wmask = "be_i"
 extra_inputs = ["rst_ni"]
+
+# C910 on sky130: the `tc_sram` of the core, all with one port, a latency of one cycle and one
+# write mask bit per data bit (`ByteWidth` 1, so `BeWidth` equals `DataWidth`). Same pin names
+# and parameters left out as for CVA6. The memory of 256 x 196 bits is wider than the sky130
+# view model allows (128 bits), so the copy of the memory stubs
+# (`bench/corpus/c910-tc_sram_stubs.sv`) makes it two columns of 98 bits. No hand floorplan: the
+# variant takes the utilisation die and the `hier` macro placer. `mux` is what the generator's
+# rule takes for each shape, written out so that the view does not change if the rule does. The
+# fit data of the profile has views with an 8-bit write mask only (CVA6), so the area, timing
+# and leakage of a 1-bit write mask (one `be_i` lane per data bit) are an extrapolation of the
+# model. `2048x32` (65,536 bits) and `128x16` (2,048 bits) sit at the limits of the profile
+# envelope. `512x7` (7 bits) is below the bit range of the profiles on some kits: the generator
+# warns that the view is an extrapolation and makes it.
+[[variant]]
+id = "pulp_c910.default"
+ignore_parameters = ["SimInit", "PrintSimCfg", "FPGAImplKey"]
+
+# 1 instance, `ct_spsram_1024x64` in `ct_ifu_bht_pre_array`.
+[[variant.black_box]]
+module = "tc_sram_blackbox"
+parameters = [
+  "NumWords=32'd1024",
+  "DataWidth=32'd64",
+  "ByteWidth=32'd1",
+  "NumPorts=32'd1",
+  "Latency=32'd1",
+  "ImplKey=32'd1852796517",
+  "AddrWidth=32'd10",
+  "BeWidth=32'd64",
+]
+
+[variant.black_box.view]
+name = "c910_sram_1024x64"
+words = 1024
+bits = 64
+mux = 4
+ports = "1rw"
+write_mask = 1
+
+[variant.black_box.view.pin_names]
+clk = "clk_i"
+select = "req_i"
+write_enable = "we_i"
+addr = "addr_i"
+din = "wdata_i"
+dout = "rdata_o"
+wmask = "be_i"
+extra_inputs = ["rst_ni"]
+
+# 1 instance, `ct_spsram_128x16` in `ct_ifu_bht_sel_array`.
+[[variant.black_box]]
+module = "tc_sram_blackbox"
+parameters = [
+  "NumWords=32'd128",
+  "DataWidth=32'd16",
+  "ByteWidth=32'd1",
+  "NumPorts=32'd1",
+  "Latency=32'd1",
+  "ImplKey=32'd1852796517",
+  "AddrWidth=32'd7",
+  "BeWidth=32'd16",
+]
+
+[variant.black_box.view]
+name = "c910_sram_128x16"
+words = 128
+bits = 16
+mux = 2
+ports = "1rw"
+write_mask = 1
+
+[variant.black_box.view.pin_names]
+clk = "clk_i"
+select = "req_i"
+write_enable = "we_i"
+addr = "addr_i"
+din = "wdata_i"
+dout = "rdata_o"
+wmask = "be_i"
+extra_inputs = ["rst_ni"]
+
+# 2 instances, the banks of `ct_ifu_btb_tag_array`.
+[[variant.black_box]]
+module = "tc_sram_blackbox"
+parameters = [
+  "NumWords=32'd512",
+  "DataWidth=32'd22",
+  "ByteWidth=32'd1",
+  "NumPorts=32'd1",
+  "Latency=32'd1",
+  "ImplKey=32'd1852796517",
+  "AddrWidth=32'd9",
+  "BeWidth=32'd22",
+]
+
+[variant.black_box.view]
+name = "c910_sram_512x22"
+words = 512
+bits = 22
+mux = 4
+ports = "1rw"
+write_mask = 1
+
+[variant.black_box.view.pin_names]
+clk = "clk_i"
+select = "req_i"
+write_enable = "we_i"
+addr = "addr_i"
+din = "wdata_i"
+dout = "rdata_o"
+wmask = "be_i"
+extra_inputs = ["rst_ni"]
+
+# 1 instance, `ct_spsram_256x23` in `ct_ifu_ind_btb_array`.
+[[variant.black_box]]
+module = "tc_sram_blackbox"
+parameters = [
+  "NumWords=32'd256",
+  "DataWidth=32'd23",
+  "ByteWidth=32'd1",
+  "NumPorts=32'd1",
+  "Latency=32'd1",
+  "ImplKey=32'd1852796517",
+  "AddrWidth=32'd8",
+  "BeWidth=32'd23",
+]
+
+[variant.black_box.view]
+name = "c910_sram_256x23"
+words = 256
+bits = 23
+mux = 4
+ports = "1rw"
+write_mask = 1
+
+[variant.black_box.view.pin_names]
+clk = "clk_i"
+select = "req_i"
+write_enable = "we_i"
+addr = "addr_i"
+din = "wdata_i"
+dout = "rdata_o"
+wmask = "be_i"
+extra_inputs = ["rst_ni"]
+
+# 1 instance, `ct_spsram_512x59` in `ct_ifu_icache_tag_array`.
+[[variant.black_box]]
+module = "tc_sram_blackbox"
+parameters = [
+  "NumWords=32'd512",
+  "DataWidth=32'd59",
+  "ByteWidth=32'd1",
+  "NumPorts=32'd1",
+  "Latency=32'd1",
+  "ImplKey=32'd1852796517",
+  "AddrWidth=32'd9",
+  "BeWidth=32'd59",
+]
+
+[variant.black_box.view]
+name = "c910_sram_512x59"
+words = 512
+bits = 59
+mux = 4
+ports = "1rw"
+write_mask = 1
+
+[variant.black_box.view.pin_names]
+clk = "clk_i"
+select = "req_i"
+write_enable = "we_i"
+addr = "addr_i"
+din = "wdata_i"
+dout = "rdata_o"
+wmask = "be_i"
+extra_inputs = ["rst_ni"]
+
+# 1 instance, `ct_spsram_512x54` in `ct_lsu_dcache_ld_tag_array`.
+[[variant.black_box]]
+module = "tc_sram_blackbox"
+parameters = [
+  "NumWords=32'd512",
+  "DataWidth=32'd54",
+  "ByteWidth=32'd1",
+  "NumPorts=32'd1",
+  "Latency=32'd1",
+  "ImplKey=32'd1852796517",
+  "AddrWidth=32'd9",
+  "BeWidth=32'd54",
+]
+
+[variant.black_box.view]
+name = "c910_sram_512x54"
+words = 512
+bits = 54
+mux = 4
+ports = "1rw"
+write_mask = 1
+
+[variant.black_box.view.pin_names]
+clk = "clk_i"
+select = "req_i"
+write_enable = "we_i"
+addr = "addr_i"
+din = "wdata_i"
+dout = "rdata_o"
+wmask = "be_i"
+extra_inputs = ["rst_ni"]
+
+# 1 instance, `ct_spsram_512x7` in `ct_lsu_dcache_dirty_array`.
+[[variant.black_box]]
+module = "tc_sram_blackbox"
+parameters = [
+  "NumWords=32'd512",
+  "DataWidth=32'd7",
+  "ByteWidth=32'd1",
+  "NumPorts=32'd1",
+  "Latency=32'd1",
+  "ImplKey=32'd1852796517",
+  "AddrWidth=32'd9",
+  "BeWidth=32'd7",
+]
+
+[variant.black_box.view]
+name = "c910_sram_512x7"
+words = 512
+bits = 7
+mux = 8
+ports = "1rw"
+write_mask = 1
+
+[variant.black_box.view.pin_names]
+clk = "clk_i"
+select = "req_i"
+write_enable = "we_i"
+addr = "addr_i"
+din = "wdata_i"
+dout = "rdata_o"
+wmask = "be_i"
+extra_inputs = ["rst_ni"]
+
+# `ct_spsram_2048x32` of the instruction cache data and predecode arrays (`ct_spsram_2048x32_split`) and of `ct_lsu_dcache_data_array`.
+[[variant.black_box]]
+module = "tc_sram_blackbox"
+parameters = [
+  "NumWords=32'd2048",
+  "DataWidth=32'd32",
+  "ByteWidth=32'd1",
+  "NumPorts=32'd1",
+  "Latency=32'd1",
+  "ImplKey=32'd1852796517",
+  "AddrWidth=32'd11",
+  "BeWidth=32'd32",
+]
+
+[variant.black_box.view]
+name = "c910_sram_2048x32"
+words = 2048
+bits = 32
+mux = 8
+ports = "1rw"
+write_mask = 1
+
+[variant.black_box.view.pin_names]
+clk = "clk_i"
+select = "req_i"
+write_enable = "we_i"
+addr = "addr_i"
+din = "wdata_i"
+dout = "rdata_o"
+wmask = "be_i"
+extra_inputs = ["rst_ni"]
+
+# 2 instances, `ct_spsram_512x44` in `ct_ifu_btb_data_array`.
+[[variant.black_box]]
+module = "tc_sram_blackbox"
+parameters = [
+  "NumWords=32'd512",
+  "DataWidth=32'd44",
+  "ByteWidth=32'd1",
+  "NumPorts=32'd1",
+  "Latency=32'd1",
+  "ImplKey=32'd1852796517",
+  "AddrWidth=32'd9",
+  "BeWidth=32'd44",
+]
+
+[variant.black_box.view]
+name = "c910_sram_512x44"
+words = 512
+bits = 44
+mux = 4
+ports = "1rw"
+write_mask = 1
+
+[variant.black_box.view.pin_names]
+clk = "clk_i"
+select = "req_i"
+write_enable = "we_i"
+addr = "addr_i"
+din = "wdata_i"
+dout = "rdata_o"
+wmask = "be_i"
+extra_inputs = ["rst_ni"]
+
+# 2 instances, `ct_spsram_256x84` in `ct_mmu_jtlb_data_array`.
+[[variant.black_box]]
+module = "tc_sram_blackbox"
+parameters = [
+  "NumWords=32'd256",
+  "DataWidth=32'd84",
+  "ByteWidth=32'd1",
+  "NumPorts=32'd1",
+  "Latency=32'd1",
+  "ImplKey=32'd1852796517",
+  "AddrWidth=32'd8",
+  "BeWidth=32'd84",
+]
+
+[variant.black_box.view]
+name = "c910_sram_256x84"
+words = 256
+bits = 84
+mux = 2
+ports = "1rw"
+write_mask = 1
+
+[variant.black_box.view.pin_names]
+clk = "clk_i"
+select = "req_i"
+write_enable = "we_i"
+addr = "addr_i"
+din = "wdata_i"
+dout = "rdata_o"
+wmask = "be_i"
+extra_inputs = ["rst_ni"]
+
+# Two columns of the 256 x 196 memory of `ct_mmu_jtlb_tag_array` (`c910_tc_sram_split196` of the copy of the memory stubs).
+[[variant.black_box]]
+module = "tc_sram_blackbox"
+parameters = [
+  "NumWords=32'd256",
+  "DataWidth=32'd98",
+  "ByteWidth=32'd1",
+  "NumPorts=32'd1",
+  "Latency=32'd1",
+  "ImplKey=32'd1852796517",
+  "AddrWidth=32'd8",
+  "BeWidth=32'd98",
+]
+
+[variant.black_box.view]
+name = "c910_sram_256x98"
+words = 256
+bits = 98
+mux = 2
+ports = "1rw"
+write_mask = 1
+
+[variant.black_box.view.pin_names]
+clk = "clk_i"
+select = "req_i"
+write_enable = "we_i"
+addr = "addr_i"
+din = "wdata_i"
+dout = "rdata_o"
+wmask = "be_i"
+extra_inputs = ["rst_ni"]
+
+# 1 instance, `ct_spsram_512x52` in `ct_lsu_dcache_tag_array`.
+[[variant.black_box]]
+module = "tc_sram_blackbox"
+parameters = [
+  "NumWords=32'd512",
+  "DataWidth=32'd52",
+  "ByteWidth=32'd1",
+  "NumPorts=32'd1",
+  "Latency=32'd1",
+  "ImplKey=32'd1852796517",
+  "AddrWidth=32'd9",
+  "BeWidth=32'd52",
+]
+
+[variant.black_box.view]
+name = "c910_sram_512x52"
+words = 512
+bits = 52
+mux = 4
+ports = "1rw"
+write_mask = 1
+
+[variant.black_box.view.pin_names]
+clk = "clk_i"
+select = "req_i"
+write_enable = "we_i"
+addr = "addr_i"
+din = "wdata_i"
+dout = "rdata_o"
+wmask = "be_i"
+extra_inputs = ["rst_ni"]

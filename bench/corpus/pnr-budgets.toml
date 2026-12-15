@@ -191,3 +191,38 @@ design = "cvfpu.full"
 measured_cpu_s = 20154.0
 margin = 1.25
 note = "the last passing run at floorplan utilisation 0.35, as for ibex.full (owner, 2026-12-01); 0 violations at row 36 of 64; groute 87 s CPU, droute 19887 s CPU and 3397 s wall at 8 threads, peak RSS 16488 MiB"
+
+# pulp_c910.default: not measured on the whole flow. The cts and route rows are those of
+# cva6.default scaled by the cell ratio (815,585 cells of the synthesis against 258,129, 3.1594),
+# measured_cpu_s rounded up. The synth_place row is a guess: the synthesis alone is 3395 CPU s
+# (main 36b81e926, 2026-12-15, 12 threads, load about 55, peak 5.0 GiB), and the flow with its 33
+# memory macros had spent 6000 CPU s after `rebuffer_coarse` (34 steps, the first global
+# placement and the timing repair still to run) when the scaled budget of 5994 s stopped it.
+# Replace all three with measured rows.
+
+[kit.sky130.variant."pulp_c910.default".synth_place]
+commit = "36b81e926"
+date = "2026-12-15"
+loadavg = "55/n.a."
+design = "pulp_c910.default"
+measured_cpu_s = 12000.0
+margin = 1.25
+note = "guess: twice the 6000 CPU s spent through rebuffer_coarse; the scaled value (cva6.default 1517.5 s times 3.1594) stopped the flow before the global step ended; not measured on the whole stage"
+
+[kit.sky130.variant."pulp_c910.default".cts]
+commit = "36b81e926"
+date = "2026-12-15"
+loadavg = "55/n.a."
+design = "cva6.default"
+measured_cpu_s = 1365.0
+margin = 1.25
+note = "scaled: cva6.default cts 432.0 s times the cell ratio 3.1594, rounded up; not measured on the flow"
+
+[kit.sky130.variant."pulp_c910.default".route]
+commit = "36b81e926"
+date = "2026-12-15"
+loadavg = "55/n.a."
+design = "cva6.default"
+measured_cpu_s = 15849.0
+margin = 1.25
+note = "scaled: cva6.default route 5016.1 s times the cell ratio 3.1594, rounded up; not measured on the flow"

@@ -258,7 +258,7 @@ sky130_period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 109.907 ns, the ac
 technologies = ["asap7"]
 slang_args = ["--ignore-timing"]
 macros = ["tc_sram_blackbox$*"]
-targets = ["elaborate", "synth"]
+targets = ["elaborate", "synth", "pnr"]
 
 [[variant]]
 id = "redmule.default"
