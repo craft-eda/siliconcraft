@@ -464,19 +464,19 @@ note[TIM0209]: 1 input ports have neither a driving cell nor an input transition
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
 note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
-note[APP1316]: place.timing.enabled false: HPWL 10353199 dbu, WNS -422 ps, TNS -5226 ps
-✓ td2  place.global   overflow 0.984 → 0.095   HPWL 6.10 → 11.36 mm   117 iterations · stopped: overflow at its target
+note[APP1316]: place.timing.enabled false: HPWL 10353199 dbu, WNS -865 ps, TNS -12699 ps
+✓ td2  place.global   overflow 0.984 → 0.099   HPWL 6.10 → 11.27 mm   123 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
        0      0.984      6.10        2.1e−13
-     100      0.151     10.96        2.6e−11
-     117      0.095     11.36        6.0e−11
-    3 of 118 rows; all of them are in the run record
+     100      0.179     10.73        2.5e−11
+     123      0.099     11.27        7.7e−11
+    3 of 124 rows; all of them are in the run record
 ✓ sum2
-note[APP1316]: place.timing.enabled true: HPWL 11356091 dbu, WNS -361 ps, TNS -4189 ps
+note[APP1316]: place.timing.enabled true: HPWL 11269365 dbu, WNS -713 ps, TNS -10253 ps
 20 repeated diagnostics not shown; all are in the run record
 ```
 
-With the weights off the unit has a worst setup slack of -422 ps and a TNS of -5226 ps at an HPWL of 10.35 mm. With them on, it has -361 ps and -4189 ps at 11.36 mm: the wire is 9.7 percent longer in total, and the worst slack is 61 ps better.
+With the weights off the unit has a worst setup slack of -865 ps and a TNS of -12699 ps at an HPWL of 10.35 mm. With them on, it has -713 ps and -10253 ps at 11.27 mm: the wire is 8.8 percent longer in total, and the worst slack is 152 ps better.
 
 Read the result as a trade. The weights lengthen the wire in total and shorten the wire on the paths that fail. If the worst slack is already positive at the placement, no weight changes: the run warns that no net was weighted. If the placement ends with no iteration at the start overflow of the timer, it warns too. The kit flow does this for the Ibex core: its second global placement starts below the stop overflow and runs no iteration. To weight the nets, run `place.global -init center` again after the pins, as the script above does.
 
@@ -532,27 +532,27 @@ note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does no
 note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 ✓ sum1
-note[APP1316]: weight_max 1: HPWL 10314844 dbu, WNS -408 ps, TNS -5119 ps
-✓ w2  place.global   overflow 0.984 → 0.099   HPWL 6.09 → 11.39 mm   118 iterations · stopped: overflow at its target
+note[APP1316]: weight_max 1: HPWL 10314844 dbu, WNS -859 ps, TNS -12465 ps
+✓ w2  place.global   overflow 0.984 → 0.098   HPWL 6.09 → 11.21 mm   118 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
        0      0.984      6.09        2.3e−13
-     100      0.155     11.02        2.9e−11
-     118      0.099     11.39        7.0e−11
+     100      0.161     10.80        2.9e−11
+     118      0.098     11.21        6.9e−11
     3 of 119 rows; all of them are in the run record
 ✓ sum2
-note[APP1316]: weight_max 3: HPWL 11391832 dbu, WNS -378 ps, TNS -4418 ps
-✓ w3  place.global   overflow 0.984 → 0.100   HPWL 6.09 → 13.73 mm   128 iterations · stopped: overflow at its target
+note[APP1316]: weight_max 3: HPWL 11211354 dbu, WNS -715 ps, TNS -10254 ps
+✓ w3  place.global   overflow 0.984 → 0.100   HPWL 6.09 → 13.62 mm   136 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
        0      0.984      6.09        2.3e−13
-     100      0.204     12.78        2.8e−11
-     128      0.100     13.73        1.1e−10
-    3 of 129 rows; all of them are in the run record
+     100      0.227     12.50        2.8e−11
+     136      0.100     13.62        1.5e−10
+    3 of 137 rows; all of them are in the run record
 ✓ sum3
-note[APP1316]: weight_max 8: HPWL 13727903 dbu, WNS -351 ps, TNS -3758 ps
+note[APP1316]: weight_max 8: HPWL 13617058 dbu, WNS -654 ps, TNS -9077 ps
 49 repeated diagnostics not shown; all are in the run record
 ```
 
-A bound of 1 is the run without weights: -408 ps and -5119 ps. A bound of 3 gives -378 ps and -4418 ps for 11.39 mm of wire. A bound of 8 gives -351 ps and a TNS of -3758 ps, for 13.73 mm: 21 percent more wire than at 3 for 27 ps on the worst slack. The default 3 is the knee of this curve.
+A bound of 1 is the run without weights: -859 ps and -12465 ps. A bound of 3 gives -715 ps and -10254 ps for 11.21 mm of wire. A bound of 8 gives -654 ps and a TNS of -9077 ps, for 13.62 mm: 21 percent more wire than at 3 for 61 ps on the worst slack. The default 3 is the knee of this curve.
 
 The weights come from the timer; they do not model the clock tree or its gates, and no term in the wirelength tells the placer to keep the registers of a clock together. A value of 3 is the default because it gave the most slack for the wire on the designs measured; the design page has the numbers.
 </GuideSection>

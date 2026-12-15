@@ -112,7 +112,7 @@ siliconcraft run out/timing.tcl --run-dir out/timing-run
 ```
 
 ```text out
-✓ timing.report  WNS setup 7.58 ns  TNS setup 0 ns  timing.violators.setup 0
+✓ timing.report  WNS setup 7.57 ns  TNS setup 0 ns  timing.violators.setup 0
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
 note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
 note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
@@ -134,7 +134,7 @@ note[TIM0509]: 17 pins have minimum pulse width checks, which the timer does not
 note[TIM0439]: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: sc_hfn0
 ```
 
-The first line answers the question: the worst setup slack (WNS) is 7.22 ns and no endpoint fails. `out/timing/summary.txt` has the worst slack, the total negative slack and the failing endpoints for setup and hold, per clock and per kind of path. `out/timing/paths.txt` has the worst setup path and the worst hold path, pin by pin.
+The first line answers the question: the worst setup slack (WNS) is 7.57 ns and no endpoint fails. `out/timing/summary.txt` has the worst slack, the total negative slack and the failing endpoints for setup and hold, per clock and per kind of path. `out/timing/paths.txt` has the worst setup path and the worst hold path, pin by pin.
 
 The notes say what the timer assumed. A note that points into a file shows the line, as `TIM0207` does for the constraint file. `siliconcraft explain` prints what a code means and what to do about it:
 
