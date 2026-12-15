@@ -203,4 +203,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0435: 8 nets have a driver with no usable driving-point waveform and their sinks see the ramp behind the driver resistance; first: yt0, yt1, yt2
 # CHECK-NEXT: // diag TIM0438: 8 nets have a driver waveform whose continuation beyond the load points of the library is no waveform and were timed with the effective capacitance model; first: yc0, yc1, yc2
 # CHECK-NEXT: // diag TIM0441: 8 nets have a driver waveform whose continuation beyond the input slew points of the library is no waveform and were timed with the effective capacitance model; first: yc0, yc1, yc2
-# CHECK-NEXT: // diag OPT0130: repaired 9 nets over 2 levels: 3 buffers, 8 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 8 -> 0, capacitance 8 -> 0, fanout 1 -> 0
+# CHECK-NEXT: // diag OPT0130: repaired 9 nets over 2 levels: 3 buffers, 8 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 8 -> 0, capacitance 8 -> 0, fanout 1 -> 0 (counted as `timing.drc` counts, with 4 as the fanout limit of a driver with none, the transition limits scaled by 1 and the capacitance limits by 1)

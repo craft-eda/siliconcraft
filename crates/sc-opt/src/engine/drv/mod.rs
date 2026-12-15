@@ -1168,7 +1168,7 @@ impl<'a> Drv<'a> {
             |id: Option<NetId>| id.map_or_else(String::new, |i| format!(" (first `{}`)", name(i)));
         let o = &self.out;
         let msg = format!(
-            "repaired {} nets over {} levels: {} buffers, {} resizes; left: {} nets with a load in another module{}, {} nets with a marked object{}; slew {} -> {}, capacitance {} -> {}, fanout {} -> {}",
+            "repaired {} nets over {} levels: {} buffers, {} resizes; left: {} nets with a load in another module{}, {} nets with a marked object{}; slew {} -> {}, capacitance {} -> {}, fanout {} -> {} (counted as `timing.drc` counts, with {} as the fanout limit of a driver with none, the transition limits scaled by {} and the capacitance limits by {})",
             o.nets,
             o.levels,
             o.buffers,
@@ -1182,7 +1182,13 @@ impl<'a> Drv<'a> {
             o.start.cap,
             o.end.cap,
             o.start.fanout,
-            o.end.fanout
+            o.end.fanout,
+            self.pass
+                .rules
+                .fanout_fallback
+                .map_or("no".to_owned(), |f| f.to_string()),
+            self.pass.rules.margin.transition,
+            self.pass.rules.margin.capacitance
         );
         self.env.emit(Diagnostic::new(DRV_SUMMARY, msg));
     }

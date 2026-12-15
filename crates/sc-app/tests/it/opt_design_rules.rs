@@ -142,6 +142,48 @@ fn a_slew_margin_overfixes_and_the_check_reads_the_limit_as_it_is() {
     );
 }
 
+/// The counts of `OPT0130` are those of `timing.drc`: the fanout limit is not margined, so with
+/// the limit from the constraints both read 30 loads against 8 before and the same after, and the
+/// note names the limit it counted with.
+#[test]
+fn the_fanout_counts_of_the_note_are_those_of_timing_drc() {
+    let dir = tempfile::tempdir().unwrap();
+    let sdc = "set_input_transition 0.02 [get_ports a]\nset_max_fanout 8 [current_design]\n";
+    let (reg, mut c) = setup_with(dir.path(), &fan_design(), 50, sdc);
+    place(&reg, &mut c);
+    let fanout = |reg: &sc_app::Registry, c: &mut Ctx| {
+        knob(c, "timing.wire", KnobValue::Str("steiner".into()));
+        knob(c, "timing.delay_calc", KnobValue::Str("correlate".into()));
+        call(reg, c, "timing.drc", json!({"nets": "all"})).unwrap()["fanout"]["violations"]
+            .as_u64()
+            .unwrap()
+    };
+    let before = fanout(&reg, &mut c);
+    assert_eq!(before, 1);
+    let _ = emitted(&mut c);
+    let out = rules(&reg, &mut c, 1, &json!({}));
+    let after = fanout(&reg, &mut c);
+    assert_eq!(out["start"]["fanout"], before, "{out}");
+    assert_eq!(out["end"]["fanout"], after, "{out}");
+    let note = emitted(&mut c)
+        .into_iter()
+        .find(|d| d.code().as_str() == "OPT0130")
+        .expect("OPT0130");
+    assert!(
+        note.message.contains(&format!(
+            "fanout {before} -> {after} (counted as `timing.drc` counts, with "
+        )),
+        "{}",
+        note.message
+    );
+    assert!(
+        note.message
+            .contains("transition limits scaled by 1 and the capacitance limits by 1)"),
+        "{}",
+        note.message
+    );
+}
+
 /// The capacitance margin works as the slew margin does.
 #[test]
 fn a_cap_margin_overfixes_and_the_check_reads_the_limit_as_it_is() {
