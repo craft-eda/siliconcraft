@@ -21,18 +21,40 @@
 //! loop between sibling instances that is no loop of bits has no cycle in this walk. A loop of
 //! bits is a difference of its own.
 //!
-//! Parallel: the occurrences, the tables of the modules and the cut points of each occurrence
-//! are made on all threads (`Side::new`), sorted by name with the stable parallel sort and
-//! joined by name in chunks; the matched cut points are cut by their estimated cost (`split`)
-//! into at most `MAX_UNITS` units of at least `UNIT` cut points (except the last), each unit
-//! builds its own two graphs, in batches of about `BATCH_BYTES`, and compares them. The cut
-//! depends only on the two designs, so the answer does not depend on the thread count.
-//! Serial: only moving the made records into their tables and the concatenation of the results
-//! of the units. Memory: the cut points and occurrences of both sides (the size of the flat
-//! design, as the check needs the design), and for each running unit one batch: at most
-//! `BATCH_BYTES` (a node of a batch costs `PER_NODE + words x 8` bytes, see `batch_nodes`) plus
-//! the cone of the cut point that ended it, which no cut point can avoid. The peak is that sum
-//! times the threads. The check runs only with `run.self_check`.
+//! Cut points are sorted and joined by a hash key, not by text (`name_key`): the hash of the
+//! scope of the name (the text before its last separator), then the hash of the whole name, 64
+//! bits each. The cut points of one scope are next to each other, so a unit reads the cones that
+//! its cut points share. Differences are listed in key order, at most `MAX_LISTED`. Two names of
+//! one scope that have one key would be taken for one cut point: the scan of each side for equal
+//! neighbours (`Side::clashes`) finds them within a side and reports the ones whose texts
+//! differ. What stays is a pair of different names of one scope, one on each side, that have
+//! one key: 2^-64 for each such pair (2^-128 for names of two scopes).
+//!
+//! Parallel: the occurrences, the tables of the modules, and the cut points in tasks of
+//! `CHUNK` elements (the flat copy is one occurrence of all the design, so a task is a chunk of
+//! a list, not an occurrence) are made on all threads (`Side::new`), sorted with the stable
+//! parallel sort and joined by key in chunks; the matched cut points are cut by their estimated
+//! cost (`split`) into at most `MAX_UNITS` units of at least `UNIT` cut points (except the
+//! last), each unit builds its own two graphs, in batches of about `BATCH_BYTES`, and compares
+//! them. The cut depends only on the two designs, so the answer does not depend on the thread
+//! count. A unit returns indices and values only; the texts of the at most `MAX_LISTED`
+//! differences are made at the end, serially, once for each distinct module (`Describer`).
+//! Serial: the lists of the live nodes, cells and instances of each module (a scan of the rows
+//! of the module, the flat copy included), moving the made records into their tables, the
+//! concatenation of the results of the units, and the texts of the reported differences.
+//!
+//! Memory, in bytes for a cut point (`Item`, 48): while a side is made, the lists of its tasks
+//! that are not moved yet, its list and the buffer of the stable sort, at most 3 x 48; then
+//! 48 for each cut point of both sides, 16 for each matched pair and 8 for its cost (24 with
+//! the unit cut), the lists of the modules while a side is made (4 for each live node, cell and
+//! instance of each module, once for each module), the scope paths of `scopes_of` (a string for
+//! each scope of each module, and the path of each occurrence: one for each occurrence of the
+//! flat copy, which is one), and the texts of `CHUNK` elements for each running task. On a
+//! failure `Describer` makes the lists and scopes of the module of a reported cut point again,
+//! serially: for the flat copy that is the cost of the whole design, on the failure path only. For each running unit one batch: at most `BATCH_BYTES` (a node of
+//! a batch costs `PER_NODE + words x 8` bytes, see `batch_nodes`) plus the cone of the cut point that
+//! ended it, which no cut point can avoid. The peak is the cut point part plus that sum times
+//! the threads. The check runs only with `run.self_check`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -73,6 +95,12 @@ const BATCH_BYTES: usize = 128 << 20;
 /// sources of a batch, its expanded set and the copy of the patterns.
 const PER_NODE: usize = 112;
 
+/// The elements of one occurrence that one task of the cut points takes.
+const CHUNK: usize = 2048;
+
+/// The equal neighbours that one chunk of the scan of a side lists, at most.
+const CLASHES: usize = 16;
+
 /// The cut points of the hierarchy that one task of the join by name takes.
 const JOIN_CHUNK: usize = 4096;
 
@@ -107,21 +135,156 @@ struct Scopes {
     modules: Vec<Option<String>>,
 }
 
-/// What a cut point holds.
-enum What {
-    /// A literal of an occurrence: its value is simulated.
-    Val(u32, Lit),
-    /// A description that must be the same text.
-    Props(String),
-    /// The region tag of the element in an occurrence.
-    Tag(u32, Option<u32>),
+/// A hash of a text, so that the text is not kept: 128 bits of blake3 for a text, the pair of
+/// the hashes of its scope and of the whole name (64 bits each) for a name, see `name_key`.
+type Hash = [u64; 2];
+
+/// The key of a flat name: the hash of its scope (the text before the last separator) and the
+/// hash of the whole name. The sort and the join compare the scope first, so the cut points of
+/// one scope are next to each other, as they are in a sort by text: a unit then reads cones
+/// that its cut points share, and a batch of the unit builds each of them once. Two names of
+/// one scope are told apart by 64 bits, the scope is 64 bits more.
+fn name_key(name: &str) -> Hash {
+    let scope = sc_core::hier_name::scopes(name)
+        .next()
+        .map_or("", |(p, _)| p);
+    [hash_text(scope)[0], hash_text(name)[0]]
 }
 
+fn hash_text(text: &str) -> Hash {
+    let h = blake3::hash(text.as_bytes());
+    let b = h.as_bytes();
+    let word = |i: usize| {
+        u64::from_le_bytes([
+            b[i],
+            b[i + 1],
+            b[i + 2],
+            b[i + 3],
+            b[i + 4],
+            b[i + 5],
+            b[i + 6],
+            b[i + 7],
+        ])
+    };
+    [word(0), word(8)]
+}
+
+/// What a cut point holds.
+enum What {
+    /// A literal of the occurrence of the item: its value is simulated.
+    Val(Lit),
+    /// A description that must be the same text, by 64 bits of its hash.
+    Props(u64),
+    /// The region tag of the element in the occurrence of the item.
+    Tag(Option<u32>),
+}
+
+/// A cut point of one side, kept as a hash of its name (48 bytes), never as text: a flat design
+/// of millions of cut points holds the names of both sides in the memory of the check
+/// otherwise. The text of a name and of a description is made again by `Describer`, only
+/// for a cut point that is reported.
 struct Item {
-    name: String,
+    /// The hash of the flat name of the cut point: the key of the sort and the join.
+    key: Hash,
+    /// The occurrence that holds it and the place of its element: the list (see `Lists`) in
+    /// the top two bits, the position in it in the others.
+    occ: u32,
+    elem: u32,
     what: What,
     /// The hierarchy may lack it in the copy (an instance that the copy dissolved).
     optional: bool,
+}
+
+/// An element of an occurrence that has cut points.
+#[derive(Clone, Copy)]
+enum Elem {
+    /// The output port `k` of the top and its driver.
+    Out(u32, Lit),
+    /// A register, latch or clock gate.
+    Seq(NodeId),
+    Cell(CellId),
+    Inst(BInstId),
+}
+
+/// The live rows of a module that have cut points, listed once for each module and shared by
+/// its occurrences. 4 bytes for each row.
+#[derive(Default)]
+struct Lists {
+    /// The output ports of the module (`Elem::Out`), in order.
+    outs: Vec<Lit>,
+    nodes: Vec<NodeId>,
+    cells: Vec<CellId>,
+    insts: Vec<BInstId>,
+}
+
+/// The first list of an element: the outputs, the nodes, the cells, the instances.
+const LISTS: u32 = 4;
+
+/// The place of position `pos` of list `list`.
+fn place(list: u32, pos: usize) -> u32 {
+    (list << 30) | u32::try_from(pos).unwrap_or(0)
+}
+
+impl Lists {
+    fn of(ir: &BitIr, module: BModuleId) -> Lists {
+        let outs = ir
+            .ports_of(module)
+            .into_iter()
+            .map(|p| ir.port_info(p))
+            .filter(|i| i.dir == BitPortDir::Out)
+            .map(|i| Lit::from_raw(i.driver))
+            .collect();
+        Lists {
+            outs,
+            nodes: ir.nodes_of(module),
+            cells: ir.cells_of(module),
+            insts: ir.insts_of(module),
+        }
+    }
+
+    fn len(&self, list: u32) -> usize {
+        match list {
+            0 => self.outs.len(),
+            1 => self.nodes.len(),
+            2 => self.cells.len(),
+            _ => self.insts.len(),
+        }
+    }
+
+    /// The element at a place, `None` when it has no cut points (a node that is no live
+    /// register, a boundary buffer of the copy).
+    fn elem(&self, ir: &BitIr, at: u32) -> Option<Elem> {
+        let pos = (at & ((1 << 30) - 1)) as usize;
+        match at >> 30 {
+            0 => {
+                let l = self.outs.get(pos)?;
+                Some(Elem::Out(u32::try_from(pos).ok()?, *l))
+            }
+            1 => {
+                let n = *self.nodes.get(pos)?;
+                let s = ir.seq_of(n)?;
+                ir.seq_live(s).map(|_| Elem::Seq(n))
+            }
+            2 => {
+                let c = *self.cells.get(pos)?;
+                ir.pin_cell_of(c).is_none().then_some(Elem::Cell(c))
+            }
+            _ => self.insts.get(pos).map(|i| Elem::Inst(*i)),
+        }
+    }
+}
+
+/// A cut point with its name and its description as text, made for one occurrence.
+struct Full {
+    name: String,
+    what: FullWhat,
+    optional: bool,
+}
+
+enum FullWhat {
+    Val(Lit),
+    Props(String),
+    Tag(Option<u32>),
 }
 
 /// One side of the check: a Bit IR, its occurrences and its cut points.
@@ -195,26 +358,76 @@ impl<'a> Side<'a> {
         let mut modules: Vec<BModuleId> = s.occs.iter().map(|o| o.module).collect();
         modules.sort_unstable();
         modules.dedup();
-        let tables = sc_kernel::try_map(&modules, |_, &m| {
-            Ok((
-                ports_of(ir, m),
-                scopes_of(ir, m),
-                ir.nodes_of(m).len() as u64,
-            ))
-        })
-        .map_err(|d| d.message)?;
+        // The lists of each module (one scan of its rows, serial for one module: sc-bit lists
+        // the rows of a module whole, so the flat copy is one scan), the port and scope tables,
+        // then the cut points in tasks of `CHUNK` rows of a list of an occurrence: the flat copy
+        // is one occurrence of all the rows of the design, so a task is a chunk and not an
+        // occurrence, and the texts of a task are those of its chunk.
+        let lists =
+            sc_kernel::try_map(&modules, |_, &m| Ok(Lists::of(ir, m))).map_err(|d| d.message)?;
+        let tables = sc_kernel::try_map(&modules, |_, &m| Ok((ports_of(ir, m), scopes_of(ir, m))))
+            .map_err(|d| d.message)?;
         let mut scopes: BTreeMap<u32, Scopes> = BTreeMap::new();
-        for (m, (p, sc, size)) in modules.iter().zip(tables) {
+        for ((m, l), (p, sc)) in modules.iter().zip(&lists).zip(tables) {
             s.ports.insert(m.raw(), p);
-            s.sizes.insert(m.raw(), size);
+            s.sizes.insert(m.raw(), l.nodes.len() as u64);
             scopes.insert(m.raw(), sc);
         }
-        let ids: Vec<usize> = (0..s.occs.len()).collect();
-        let per_occ =
-            sc_kernel::try_map(&ids, |_, &o| Ok(s.items_of(o, &scopes))).map_err(|d| d.message)?;
-        s.items = per_occ.into_iter().flatten().collect();
-        sc_kernel::sort_by(&mut s.items, |a, b| a.name.cmp(&b.name));
+        let by_module: BTreeMap<u32, &Lists> =
+            modules.iter().map(|m| m.raw()).zip(lists.iter()).collect();
+        let tasks: Vec<(usize, u32, usize)> = s
+            .occs
+            .iter()
+            .enumerate()
+            .flat_map(|(o, occ)| {
+                let l = by_module[&occ.module.raw()];
+                // The output ports are cut points of the top only.
+                (u32::from(o != 0)..LISTS).flat_map(move |list| {
+                    (0..l.len(list))
+                        .step_by(CHUNK)
+                        .map(move |from| (o, list, from))
+                })
+            })
+            .collect();
+        let per_task = sc_kernel::try_map(&tasks, |_, &(o, list, from)| {
+            let l = by_module[&s.occs[o].module.raw()];
+            let to = (from + CHUNK).min(l.len(list));
+            let part: Vec<(u32, Elem)> = (from..to)
+                .filter_map(|pos| {
+                    let at = place(list, pos);
+                    l.elem(ir, at).map(|e| (at, e))
+                })
+                .collect();
+            Ok(s.items_of(o, &part, &scopes))
+        })
+        .map_err(|d| d.message)?;
+        drop(by_module);
+        drop(lists);
+        // Each list is freed as it is moved, so the peak is the list and the lists not yet moved.
+        let mut items = Vec::with_capacity(per_task.iter().map(Vec::len).sum());
+        for list in per_task {
+            items.extend(list);
+        }
+        s.items = items;
+        sc_kernel::sort_by(&mut s.items, |a, b| a.key.cmp(&b.key));
         Ok(s)
+    }
+
+    /// The places in `items` where a key is the one of the next cut point, at most `CLASHES` of
+    /// each chunk, in order. A parallel scan of neighbours.
+    fn clashes(&self) -> Result<Vec<usize>, Diagnostic> {
+        let starts: Vec<usize> = (0..self.items.len()).step_by(JOIN_CHUNK).collect();
+        let found = sc_kernel::try_map(&starts, |_, &lo| {
+            let hi = (lo + JOIN_CHUNK + 1).min(self.items.len());
+            Ok(self.items[lo..hi]
+                .windows(2)
+                .enumerate()
+                .filter(|(_, w)| w[0].key == w[1].key)
+                .map(|(i, _)| lo + i)
+                .take(CLASHES)
+                .collect::<Vec<usize>>())
+        })?;
+        Ok(found.into_iter().flatten().collect())
     }
 
     fn origin_text(&self, scopes: &BTreeMap<u32, Scopes>, o: usize, origin: u32) -> String {
@@ -234,97 +447,165 @@ impl<'a> Side<'a> {
         format!("{path}:{module}")
     }
 
-    fn items_of(&self, o: usize, scopes: &BTreeMap<u32, Scopes>) -> Vec<Item> {
-        let ir = self.ir;
-        let (module, path) = (self.occs[o].module, self.occs[o].path.clone());
+    /// The cut points of the elements `part` of occurrence `o`, each with its place, as hashes.
+    /// Memory: the texts of `CHUNK` elements on one thread, freed at the end of the call; the
+    /// list is 48 bytes for each cut point.
+    fn items_of(
+        &self,
+        o: usize,
+        part: &[(u32, Elem)],
+        scopes: &BTreeMap<u32, Scopes>,
+    ) -> Vec<Item> {
         let occ = u32::try_from(o).unwrap_or(u32::MAX);
-        let mut new: Vec<Item> = Vec::new();
+        let mut out = Vec::with_capacity(part.len() * 3);
+        for (at, elem) in part {
+            out.extend(
+                self.full_items_of(o, std::slice::from_ref(elem), scopes)
+                    .into_iter()
+                    .map(|f| Item {
+                        key: name_key(&f.name),
+                        occ,
+                        elem: *at,
+                        what: match f.what {
+                            FullWhat::Val(l) => What::Val(l),
+                            FullWhat::Props(t) => What::Props(hash_text(&t)[0]),
+                            FullWhat::Tag(t) => What::Tag(t),
+                        },
+                        optional: f.optional,
+                    }),
+            );
+        }
+        out
+    }
+
+    /// The cut points of `elems` of occurrence `o` with their texts.
+    fn full_items_of(&self, o: usize, elems: &[Elem], scopes: &BTreeMap<u32, Scopes>) -> Vec<Full> {
+        let ir = self.ir;
+        let path = self.occs[o].path.as_str();
+        let mut new: Vec<Full> = Vec::new();
         let mut val = |name: String, l: Lit, optional: bool| {
-            new.push(Item {
+            new.push(Full {
                 name,
-                what: What::Val(occ, l),
+                what: FullWhat::Val(l),
                 optional,
             });
         };
-        if o == 0 {
-            let mut k = 0;
-            for p in ir.ports_of(module) {
-                let info = ir.port_info(p);
-                if info.dir == BitPortDir::Out {
-                    val(format!("out{k}"), Lit::from_raw(info.driver), false);
-                    k += 1;
+        let mut texts: Vec<(String, FullWhat)> = Vec::new();
+        for elem in elems {
+            match *elem {
+                Elem::Out(k, l) => val(format!("out{k}"), l, false),
+                Elem::Seq(n) => {
+                    let Some(s) = ir.seq_of(n) else { continue };
+                    let info = ir.seq_info(s);
+                    let base = flat(path, ir.str(ir.seq_name(s)));
+                    let mut pins: Vec<(&str, Lit)> = vec![("d", info.data)];
+                    let sr = |c: Option<(Lit, SetReset)>| c.map(|(_, k)| k);
+                    if let Some(l) = info.en {
+                        pins.push(("en", l));
+                    }
+                    if let Some(l) = info.clk {
+                        pins.push(("clk", l));
+                    }
+                    if let Some((l, _)) = info.async_ctrl {
+                        pins.push(("async", l));
+                    }
+                    if let Some((l, _)) = info.sync_ctrl {
+                        pins.push(("sync", l));
+                    }
+                    for (what, l) in pins {
+                        val(format!("{base}#{what}"), l, false);
+                    }
+                    let props = format!(
+                        "{:?} keep={} async={:?} sync={:?} origin={}",
+                        info.kind,
+                        info.keep,
+                        sr(info.async_ctrl),
+                        sr(info.sync_ctrl),
+                        self.origin_text(scopes, o, ir.node_origin(n)),
+                    );
+                    texts.push((format!("{base}#props"), FullWhat::Props(props)));
+                    let tag = ir.node_dp_region(n).map(sc_core::id::DpRegionId::raw);
+                    texts.push((format!("{base}#tag"), FullWhat::Tag(tag)));
+                }
+                Elem::Cell(c) => {
+                    let base = flat(path, ir.str(ir.cell_name(c)));
+                    for (k, l) in ir.cell_inputs(c).into_iter().enumerate() {
+                        val(format!("{base}#in{k}"), l, false);
+                    }
+                    let props = format!(
+                        "{:?} cell={} outputs={} pins={:?} origin={}",
+                        ir.cell_kind(c),
+                        ir.cell_libcell(c).raw(),
+                        ir.cell_output_count(c),
+                        ir.cell_master_pins(c),
+                        self.origin_text(scopes, o, ir.cell_origin(c)),
+                    );
+                    texts.push((format!("{base}#cell_props"), FullWhat::Props(props)));
+                    let tag = ir.cell_dp_region(c).map(sc_core::id::DpRegionId::raw);
+                    texts.push((format!("{base}#cell_tag"), FullWhat::Tag(tag)));
+                }
+                Elem::Inst(i) => {
+                    let base = flat(path, ir.str(ir.inst_name(i)));
+                    for (k, l) in ir.inst_inputs(i).into_iter().enumerate() {
+                        val(format!("{base}#inst_in{k}"), l, true);
+                    }
                 }
             }
         }
-        let mut texts: Vec<(String, What)> = Vec::new();
-        for n in ir.nodes_of(module) {
-            let Some(s) = ir.seq_of(n) else { continue };
-            if ir.seq_live(s).is_none() {
-                continue;
-            }
-            let info = ir.seq_info(s);
-            let base = flat(&path, ir.str(ir.seq_name(s)));
-            let mut pins: Vec<(&str, Lit)> = vec![("d", info.data)];
-            let sr = |c: Option<(Lit, SetReset)>| c.map(|(_, k)| k);
-            if let Some(l) = info.en {
-                pins.push(("en", l));
-            }
-            if let Some(l) = info.clk {
-                pins.push(("clk", l));
-            }
-            if let Some((l, _)) = info.async_ctrl {
-                pins.push(("async", l));
-            }
-            if let Some((l, _)) = info.sync_ctrl {
-                pins.push(("sync", l));
-            }
-            for (what, l) in pins {
-                val(format!("{base}#{what}"), l, false);
-            }
-            let props = format!(
-                "{:?} keep={} async={:?} sync={:?} origin={}",
-                info.kind,
-                info.keep,
-                sr(info.async_ctrl),
-                sr(info.sync_ctrl),
-                self.origin_text(scopes, o, ir.node_origin(n)),
-            );
-            texts.push((format!("{base}#props"), What::Props(props)));
-            let tag = ir.node_dp_region(n).map(sc_core::id::DpRegionId::raw);
-            texts.push((format!("{base}#tag"), What::Tag(occ, tag)));
-        }
-        for c in ir.cells_of(module) {
-            if ir.pin_cell_of(c).is_some() {
-                continue;
-            }
-            let base = flat(&path, ir.str(ir.cell_name(c)));
-            for (k, l) in ir.cell_inputs(c).into_iter().enumerate() {
-                val(format!("{base}#in{k}"), l, false);
-            }
-            let props = format!(
-                "{:?} cell={} outputs={} pins={:?} origin={}",
-                ir.cell_kind(c),
-                ir.cell_libcell(c).raw(),
-                ir.cell_output_count(c),
-                ir.cell_master_pins(c),
-                self.origin_text(scopes, o, ir.cell_origin(c)),
-            );
-            texts.push((format!("{base}#props"), What::Props(props)));
-            let tag = ir.cell_dp_region(c).map(sc_core::id::DpRegionId::raw);
-            texts.push((format!("{base}#tag"), What::Tag(occ, tag)));
-        }
-        for i in ir.insts_of(module) {
-            let base = flat(&path, ir.str(ir.inst_name(i)));
-            for (k, l) in ir.inst_inputs(i).into_iter().enumerate() {
-                val(format!("{base}#in{k}"), l, true);
-            }
-        }
-        new.extend(texts.into_iter().map(|(name, what)| Item {
+        new.extend(texts.into_iter().map(|(name, what)| Full {
             name,
             what,
             optional: false,
         }));
         new
+    }
+}
+
+/// The texts of the cut points that are reported, made again from the design, one side. Serial.
+/// The lists and the scope table of a module are made once, for the first cut point of the
+/// module that is described, so the cost is that of the distinct modules that are reported
+/// (at most `MAX_LISTED` of them), not of the cut points.
+struct Describer<'s, 'a> {
+    side: &'s Side<'a>,
+    by_module: BTreeMap<u32, (Lists, BTreeMap<u32, Scopes>)>,
+}
+
+impl<'s, 'a> Describer<'s, 'a> {
+    fn new(side: &'s Side<'a>) -> Self {
+        Describer {
+            side,
+            by_module: BTreeMap::new(),
+        }
+    }
+
+    /// The name of a cut point and, for a description, its text.
+    fn describe(&mut self, item: &Item) -> (String, Option<String>) {
+        let side = self.side;
+        let o = item.occ as usize;
+        let module = side.occs[o].module;
+        let (lists, scopes) = self.by_module.entry(module.raw()).or_insert_with(|| {
+            (
+                Lists::of(side.ir, module),
+                BTreeMap::from([(module.raw(), scopes_of(side.ir, module))]),
+            )
+        });
+        let Some(elem) = lists.elem(side.ir, item.elem) else {
+            return ("?".to_owned(), None);
+        };
+        for f in side.full_items_of(o, std::slice::from_ref(&elem), scopes) {
+            if name_key(&f.name) == item.key {
+                let text = match f.what {
+                    FullWhat::Props(t) => Some(t),
+                    _ => None,
+                };
+                return (f.name, text);
+            }
+        }
+        ("?".to_owned(), None)
+    }
+
+    fn name_of(&mut self, item: &Item) -> String {
+        self.describe(item).0
     }
 }
 
@@ -614,23 +895,59 @@ fn mismatch(unit: &str, what: &str, before: String, after: String) -> Mismatch {
     }
 }
 
+/// A difference by the places of its cut points and its values: a unit makes no text. The
+/// texts are made by `resolve`, once the differences are cut to `MAX_LISTED`.
+enum Diff {
+    /// A cut point that only one side has: `true` for the hierarchy, and its place in the list.
+    Lone(bool, usize),
+    /// The values of the cut point `at` of the hierarchy differ at a pattern.
+    Value {
+        at: usize,
+        pattern: u32,
+        before: u64,
+        after: u64,
+    },
+    /// The descriptions of the cut points `(b, a)` differ.
+    Props(usize, usize),
+    /// A difference of the cut point `at` of the hierarchy, with its two texts.
+    Plain {
+        at: usize,
+        before: String,
+        after: String,
+    },
+    /// The two cut points of a side that have one key but not one name, by their places.
+    Clash(bool, usize),
+    /// A difference that is text already.
+    Done(Mismatch),
+}
+
 /// What one unit found.
 #[derive(Default)]
 struct Found {
     /// The batches that were simulated.
     batches: usize,
-    diffs: Vec<Mismatch>,
-    tags: Vec<TagRow>,
+    diffs: Vec<Diff>,
+    /// The distinct rows, so that a unit holds one for each occurrence and tag, not for each element.
+    tags: BTreeSet<TagRow>,
+}
+
+impl Found {
+    /// Lists a difference: a report holds `MAX_LISTED`, so a unit keeps no more than that.
+    fn diff(&mut self, d: Diff) {
+        if self.diffs.len() < MAX_LISTED {
+            self.diffs.push(d);
+        }
+    }
 }
 
 /// The graphs of a batch of cut points, one for each side, and the values to compare.
-struct Batch<'n, 'a, 'b> {
+struct Batch<'a, 'b> {
     cb: Cone<'a, 'b>,
     ca: Cone<'a, 'b>,
-    vals: Vec<(&'n str, Edge, Edge)>,
+    vals: Vec<(usize, Edge, Edge)>,
 }
 
-impl<'a, 'b> Batch<'_, 'a, 'b> {
+impl<'a, 'b> Batch<'a, 'b> {
     fn new(before: &'b Side<'a>, after: &'b Side<'a>) -> Self {
         Batch {
             cb: Cone::new(before),
@@ -646,7 +963,7 @@ impl<'a, 'b> Batch<'_, 'a, 'b> {
 }
 
 /// Simulates a batch and compares its values.
-fn flush(batch: Batch<'_, '_, '_>, found: &mut Found, name: &str, seed: u64, words: u32) {
+fn flush(batch: Batch<'_, '_>, found: &mut Found, name: &str, (seed, words): (u64, u32)) {
     let Batch { cb, ca, vals } = batch;
     if vals.is_empty() {
         return;
@@ -655,23 +972,20 @@ fn flush(batch: Batch<'_, '_, '_>, found: &mut Found, name: &str, seed: u64, wor
     let (sb, sa) = match (simulate(cb, seed, words), simulate(ca, seed, words)) {
         (Ok(b), Ok(a)) => (b, a),
         (Err(Fail(m)), _) | (_, Err(Fail(m))) => {
-            found
-                .diffs
-                .push(mismatch(name, "the simulation", m, "-".into()));
+            found.diff(Diff::Done(mismatch(name, "the simulation", m, "-".into())));
             return;
         }
     };
-    for (what, eb, ea) in vals {
+    for (item, eb, ea) in vals {
         for w in 0..words as usize {
             let (x, y) = (sb.word(eb, w), sa.word(ea, w));
             if x != y {
                 let lane = (x ^ y).trailing_zeros();
-                found.diffs.push(Mismatch {
-                    unit: name.to_owned(),
-                    what: what.to_owned(),
+                found.diff(Diff::Value {
+                    at: item,
                     pattern: u32::try_from(w).unwrap_or(0) * 64 + lane,
-                    before: text(x),
-                    after: text(y),
+                    before: x,
+                    after: y,
                 });
                 break;
             }
@@ -689,9 +1003,10 @@ fn batch_nodes(words: u32) -> usize {
 /// the hierarchy for a value (this understates a cone that crosses instances), one for a text
 /// that is only compared.
 fn pair_cost(before: &Side<'_>, b: usize) -> u64 {
-    match &before.items[b].what {
-        What::Val(o, _) => {
-            let module = before.occs[*o as usize].module.raw();
+    let item = &before.items[b];
+    match &item.what {
+        What::Val(_) => {
+            let module = before.occs[item.occ as usize].module.raw();
             before.sizes.get(&module).copied().unwrap_or(1).max(1)
         }
         _ => 1,
@@ -761,6 +1076,11 @@ fn split(costs: &[u64], tune: Tune) -> Vec<std::ops::Range<usize>> {
     out
 }
 
+/// A difference of the cut point `at` of the hierarchy with two texts.
+fn plain(at: usize, before: String, after: String) -> Diff {
+    Diff::Plain { at, before, after }
+}
+
 /// One unit: the pairs `(hierarchy item, copy item)` of the same name.
 ///
 /// Bound of the work: a node of a cone is built once for each batch (the memo of the cone), and
@@ -790,61 +1110,40 @@ fn unit(
     for &(b, a) in pairs {
         let (ib, ia) = (&before.items[b], &after.items[a]);
         match (&ib.what, &ia.what) {
-            (What::Val(o1, l1), What::Val(o2, l2)) => {
-                match (batch.cb.edge(*o1, *l1), batch.ca.edge(*o2, *l2)) {
-                    (Ok(x), Ok(y)) => batch.vals.push((&ib.name, x, y)),
-                    (Err(Fail(m)), _) => {
-                        found.diffs.push(mismatch(name, &ib.name, m, "-".into()));
-                    }
-                    (_, Err(Fail(m))) => {
-                        found.diffs.push(mismatch(name, &ib.name, "-".into(), m));
-                    }
+            (What::Val(l1), What::Val(l2)) => {
+                match (batch.cb.edge(ib.occ, *l1), batch.ca.edge(ia.occ, *l2)) {
+                    (Ok(x), Ok(y)) => batch.vals.push((b, x, y)),
+                    (Err(Fail(m)), _) => found.diff(plain(b, m, "-".into())),
+                    (_, Err(Fail(m))) => found.diff(plain(b, "-".into(), m)),
                 }
                 if batch.size() >= limit {
                     let full = std::mem::replace(&mut batch, Batch::new(before, after));
-                    flush(full, &mut found, name, seed, words);
+                    flush(full, &mut found, name, (seed, words));
                 }
             }
             (What::Props(x), What::Props(y)) => {
                 if x != y {
-                    found
-                        .diffs
-                        .push(mismatch(name, &ib.name, x.clone(), y.clone()));
+                    found.diff(Diff::Props(b, a));
                 }
             }
-            (What::Tag(o, old), What::Tag(_, new)) => match (old, new) {
+            (What::Tag(old), What::Tag(new)) => match (old, new) {
                 (None, None) => {}
                 (Some(old), Some(new)) if *new < new_from => {
                     if old != new {
-                        found.diffs.push(mismatch(
-                            name,
-                            &ib.name,
-                            old.to_string(),
-                            new.to_string(),
-                        ));
+                        found.diff(plain(b, old.to_string(), new.to_string()));
                     }
                 }
                 (Some(old), Some(new)) => {
                     found
                         .tags
-                        .push((before.occs[*o as usize].path.clone(), *old, *new));
+                        .insert((before.occs[ib.occ as usize].path.clone(), *old, *new));
                 }
-                (old, new) => found.diffs.push(mismatch(
-                    name,
-                    &ib.name,
-                    format!("{old:?}"),
-                    format!("{new:?}"),
-                )),
+                (old, new) => found.diff(plain(b, format!("{old:?}"), format!("{new:?}"))),
             },
-            _ => found.diffs.push(mismatch(
-                name,
-                &ib.name,
-                "a different cut point".into(),
-                "-".into(),
-            )),
+            _ => found.diff(plain(b, "a different cut point".into(), "-".into())),
         }
     }
-    flush(batch, &mut found, name, seed, words);
+    flush(batch, &mut found, name, (seed, words));
     found
 }
 
@@ -880,18 +1179,36 @@ impl Check<BitSubject> for InlineRefinement {
                 return Ok(vec![mismatch(&name, "hierarchy", m, "-".into())]);
             }
         };
-        let (pairs, mut out) = join_sides(&name, &sb, &sa)?;
+        let (pairs, lone) = join_pairs(&sb, &sa)?;
         drop(sides);
         let _cones = env.live.phase("inline_check_cones");
         let words = patterns.div_ceil(64).clamp(1, MAX_WORDS);
         let seed = env.rng(sc_kernel::TaskKey(2)).next_u64();
         let new_from = before.regions.len();
         let run = (seed, words, new_from);
-        let (diffs, _) = compare(&sb, &sa, &pairs, &name, run, &env.job, Tune::default())?;
-        out.extend(diffs);
-        out.truncate(MAX_LISTED);
-        Ok(out)
+        let (found, _) = compare(&sb, &sa, &pairs, &name, run, &env.job, Tune::default())?;
+        report(&name, &sb, &sa, lone, found)
     }
+}
+
+/// The differences in the order of the report: the cut points that one side lacks, what the
+/// units found, then the keys that two cut points of a side share. A clash comes last and
+/// `resolve` does not count a clash of two equal names, so it never takes the place of a
+/// difference of values.
+fn report(
+    name: &str,
+    sb: &Side<'_>,
+    sa: &Side<'_>,
+    lone: Vec<Lone>,
+    found: Vec<Diff>,
+) -> Result<Vec<Mismatch>, Diagnostic> {
+    let mut diffs: Vec<Diff> = Vec::new();
+    diffs.extend(lone.into_iter().map(|(hier, i)| Diff::Lone(hier, i)));
+    diffs.extend(found);
+    for (hier, side) in [(true, sb), (false, sa)] {
+        diffs.extend(side.clashes()?.into_iter().map(|i| Diff::Clash(hier, i)));
+    }
+    Ok(resolve(name, sb, sa, diffs))
 }
 
 /// Compares the pairs in units of about equal cost, on all threads, and returns what the units
@@ -905,7 +1222,7 @@ fn compare(
     run: (u64, u32, u32),
     job: &sc_kernel::Job,
     tune: Tune,
-) -> Result<(Vec<Mismatch>, usize), Diagnostic> {
+) -> Result<(Vec<Diff>, usize), Diagnostic> {
     let (seed, words, new_from) = run;
     let limit = tune.batch.unwrap_or_else(|| batch_nodes(words)).max(1);
     let run = Run {
@@ -935,63 +1252,139 @@ fn compare(
         tags.extend(f.tags);
         batches += f.batches;
     }
-    out.extend(tag_rows(name, tags));
+    out.extend(tag_rows(name, tags).into_iter().map(Diff::Done));
     Ok((out, batches))
 }
 
-/// The pairs of the same name (hierarchy index, copy index) and the cut points that only one
-/// side has.
-type Joined = (Vec<(usize, usize)>, Vec<Mismatch>);
+/// The texts of the first `MAX_LISTED` of `diffs`, serially. A cut point is described once for
+/// each distinct module (`Describer`), so a systematic difference costs the same as a single one.
+fn resolve(name: &str, sb: &Side<'_>, sa: &Side<'_>, diffs: Vec<Diff>) -> Vec<Mismatch> {
+    let (mut db, mut da) = (Describer::new(sb), Describer::new(sa));
+    let mut out = Vec::new();
+    for d in diffs {
+        // A clash of two equal names makes no entry, so it takes no place in the report.
+        if out.len() >= MAX_LISTED {
+            break;
+        }
+        match d {
+            Diff::Lone(true, i) => {
+                let n = db.name_of(&sb.items[i]);
+                out.push(mismatch(name, &n, "present".into(), "absent".into()));
+            }
+            Diff::Lone(false, i) => {
+                let n = da.name_of(&sa.items[i]);
+                out.push(mismatch(name, &n, "absent".into(), "present".into()));
+            }
+            Diff::Value {
+                at,
+                pattern,
+                before,
+                after,
+            } => out.push(Mismatch {
+                unit: name.to_owned(),
+                what: db.name_of(&sb.items[at]),
+                pattern,
+                before: text(before),
+                after: text(after),
+            }),
+            Diff::Props(hier, copy) => {
+                let (what, before) = db.describe(&sb.items[hier]);
+                let after = da.describe(&sa.items[copy]).1;
+                out.push(mismatch(
+                    name,
+                    &what,
+                    before.unwrap_or_else(|| "?".into()),
+                    after.unwrap_or_else(|| "?".into()),
+                ));
+            }
+            Diff::Plain { at, before, after } => {
+                let n = db.name_of(&sb.items[at]);
+                out.push(mismatch(name, &n, before, after));
+            }
+            Diff::Clash(hier, i) => {
+                let (side, d) = if hier { (sb, &mut db) } else { (sa, &mut da) };
+                let (x, y) = (d.name_of(&side.items[i]), d.name_of(&side.items[i + 1]));
+                // Two cut points of one name are no clash: the name is the key.
+                if x != y {
+                    out.push(mismatch(name, "one key for two names", x, y));
+                }
+            }
+            Diff::Done(m) => out.push(m),
+        }
+    }
+    out
+}
 
-/// The join of the two lists by name, in chunks of the hierarchy list on all threads: a chunk
-/// takes the part of the copy list between the first names of its own and of the next chunk,
-/// so the parts are disjoint and the result is the one of one pass.
-fn join_sides(name: &str, sb: &Side<'_>, sa: &Side<'_>) -> Result<Joined, Diagnostic> {
+/// A cut point that only one side has, by its place: `true` when the hierarchy has it, and its
+/// index in the list of that side. Its name is made only for the ones that are reported.
+type Lone = (bool, usize);
+
+/// The pairs of the same name (hierarchy index, copy index) and the cut points that only one
+/// side has, at most `MAX_LISTED` of them.
+type Joined = (Vec<(usize, usize)>, Vec<Lone>);
+
+/// The pairs of the join and the cut points that it reports.
+#[cfg(test)]
+type Reported = (Vec<(usize, usize)>, Vec<Mismatch>);
+
+/// The join of the two lists by key, in chunks of the hierarchy list on all threads: a chunk
+/// takes the part of the copy list between the first keys of its own and of the next chunk, so
+/// the parts are disjoint and the result is the one of one pass. The pairs are 16 bytes each,
+/// the matched cut points of the design.
+fn join_pairs(sb: &Side<'_>, sa: &Side<'_>) -> Result<Joined, Diagnostic> {
     let starts: Vec<usize> = (0..sb.items.len()).step_by(JOIN_CHUNK).collect();
     let joined = sc_kernel::try_map(&starts, |c, &lo| {
         let hi = (lo + JOIN_CHUNK).min(sb.items.len());
         let from = if c == 0 {
             0
         } else {
-            sa.items.partition_point(|x| x.name < sb.items[lo].name)
+            sa.items.partition_point(|x| x.key < sb.items[lo].key)
         };
         let to = if hi == sb.items.len() {
             sa.items.len()
         } else {
-            sa.items.partition_point(|x| x.name < sb.items[hi].name)
+            sa.items.partition_point(|x| x.key < sb.items[hi].key)
         };
-        Ok(join_names(
-            name,
-            &sb.items[lo..hi],
-            lo,
-            &sa.items[from..to],
-            from,
-        ))
+        Ok(join_names((sb, lo..hi), (sa, from..to)))
     })?;
-    let mut out: Vec<Mismatch> = Vec::new();
+    let mut lone: Vec<Lone> = Vec::new();
     let mut pairs: Vec<(usize, usize)> = Vec::new();
     for (p, m) in joined {
         pairs.extend(p);
-        out.extend(m);
+        lone.extend(m);
     }
     if sb.items.is_empty() {
-        let (p, m) = join_names(name, &[], 0, &sa.items, 0);
+        let (p, m) = join_names((sb, 0..0), (sa, 0..sa.items.len()));
         pairs.extend(p);
-        out.extend(m);
+        lone.extend(m);
     }
-    Ok((pairs, out))
+    lone.truncate(MAX_LISTED);
+    Ok((pairs, lone))
 }
 
-/// The merge join by name of a part of the hierarchy list (starting at index `bi` of the
-/// list) and a part of the copy list (starting at `ai`): the pairs, and the cut points that
-/// only one side has.
-fn join_names(name: &str, hier: &[Item], hier_at: usize, copy: &[Item], copy_at: usize) -> Joined {
-    let mut out: Vec<Mismatch> = Vec::new();
+/// `join_pairs` with the texts of the cut points that only one side has.
+#[cfg(test)]
+fn join_sides(name: &str, sb: &Side<'_>, sa: &Side<'_>) -> Result<Reported, Diagnostic> {
+    let (pairs, lone) = join_pairs(sb, sa)?;
+    let diffs = lone.into_iter().map(|(h, i)| Diff::Lone(h, i)).collect();
+    Ok((pairs, resolve(name, sb, sa, diffs)))
+}
+
+/// The merge join by name of a part of the hierarchy list and a part of the copy list: the
+/// pairs, and the first `MAX_LISTED` cut points that only one side has (a report holds no
+/// more, and the text of a name is costly to make).
+fn join_names(
+    (sb, hrange): (&Side<'_>, std::ops::Range<usize>),
+    (sa, crange): (&Side<'_>, std::ops::Range<usize>),
+) -> Joined {
+    let (hier, hier_at) = (&sb.items[hrange.clone()], hrange.start);
+    let (copy, copy_at) = (&sa.items[crange.clone()], crange.start);
+    let mut lone: Vec<Lone> = Vec::new();
     let mut pairs: Vec<(usize, usize)> = Vec::new();
     let (mut ih, mut ic) = (0, 0);
     while ih < hier.len() || ic < copy.len() {
         let ord = match (hier.get(ih), copy.get(ic)) {
-            (Some(x), Some(y)) => x.name.cmp(&y.name),
+            (Some(x), Some(y)) => x.key.cmp(&y.key),
             (Some(_), None) => std::cmp::Ordering::Less,
             _ => std::cmp::Ordering::Greater,
         };
@@ -1002,28 +1395,20 @@ fn join_names(name: &str, hier: &[Item], hier_at: usize, copy: &[Item], copy_at:
                 ic += 1;
             }
             std::cmp::Ordering::Less => {
-                if !hier[ih].optional {
-                    out.push(mismatch(
-                        name,
-                        &hier[ih].name,
-                        "present".into(),
-                        "absent".into(),
-                    ));
+                if !hier[ih].optional && lone.len() < MAX_LISTED {
+                    lone.push((true, hier_at + ih));
                 }
                 ih += 1;
             }
             std::cmp::Ordering::Greater => {
-                out.push(mismatch(
-                    name,
-                    &copy[ic].name,
-                    "absent".into(),
-                    "present".into(),
-                ));
+                if lone.len() < MAX_LISTED {
+                    lone.push((false, copy_at + ic));
+                }
                 ic += 1;
             }
         }
     }
-    (pairs, out)
+    (pairs, lone)
 }
 
 /// The new tags of the copy: one new tag for each tag of each occurrence, and the other way
@@ -1072,12 +1457,12 @@ mod tests {
         format!("{head}{}  output \"o\" 0 %{}\n}}\n", insts.concat(), n + 1)
     }
 
-    fn summary(ir: &BitIr, top: BModuleId) -> (Vec<String>, Vec<String>, usize, usize) {
+    fn summary(ir: &BitIr, top: BModuleId) -> (Vec<String>, Vec<Hash>, usize, usize) {
         let side = Side::new(ir, top).unwrap();
         let (pairs, diffs) = join_sides("top", &side, &side).unwrap();
         (
             side.occs.iter().map(|o| o.path.clone()).collect(),
-            side.items.iter().map(|i| i.name.clone()).collect(),
+            side.items.iter().map(|i| i.key).collect(),
             pairs.len(),
             diffs.len(),
         )
@@ -1121,6 +1506,7 @@ mod tests {
         let units = split(&pair_costs(&sb, &pairs), tune).len();
         let job = sc_kernel::Job::default();
         let (diffs, batches) = compare(&sb, &sa, &pairs, "top", (7, 1, 0), &job, tune).unwrap();
+        let diffs = resolve("top", &sb, &sa, diffs);
         let diffs = diffs.into_iter().map(|m| (m.what, m.pattern)).collect();
         (diffs, batches, units)
     }
@@ -1210,14 +1596,199 @@ mod tests {
         let pairs: Vec<(usize, usize)> = (0..side.items.len()).map(|i| (i, i)).collect();
         let module_nodes = ir.nodes_of(top).len() as u64;
         assert!(module_nodes > 1);
-        assert!(side.items.iter().any(|i| matches!(i.what, What::Val(..))));
+        assert!(side.items.iter().any(|i| matches!(i.what, What::Val(_))));
         for (i, c) in pair_costs(&side, &pairs).into_iter().enumerate() {
             match side.items[i].what {
-                What::Val(0, _) => assert_eq!(c, module_nodes, "{}", side.items[i].name),
-                What::Val(..) => assert!(c >= 1),
+                What::Val(_) if side.items[i].occ == 0 => {
+                    assert_eq!(
+                        c,
+                        module_nodes,
+                        "{}",
+                        Describer::new(&side).name_of(&side.items[i])
+                    );
+                }
+                What::Val(_) => assert!(c >= 1),
                 _ => assert_eq!(c, 1),
             }
         }
+    }
+
+    #[test]
+    fn a_cut_point_is_a_hash_and_its_name_is_made_again_when_it_is_reported() {
+        // The memory of a side is its cut points: 48 bytes each, never the text of a name.
+        assert!(
+            std::mem::size_of::<Item>() <= 48,
+            "{}",
+            std::mem::size_of::<Item>()
+        );
+        let mut db = sc_db::Db::new();
+        let mut txn = db.begin();
+        let ir = sc_bit::text::parse(&outputs(5, None), "b", &mut txn).unwrap();
+        let top = ir
+            .modules()
+            .into_iter()
+            .find(|m| ir.module_name(*m) == "top")
+            .unwrap();
+        let side = Side::new(&ir, top).unwrap();
+        let mut d = Describer::new(&side);
+        let mut names: Vec<String> = side.items.iter().map(|i| d.name_of(i)).collect();
+        names.sort();
+        assert!(names.contains(&"out3".to_owned()), "{names:?}");
+        assert!(names.contains(&"u3#inst_in0".to_owned()), "{names:?}");
+        assert!(names.iter().all(|n| n != "?"), "{names:?}");
+    }
+
+    #[test]
+    fn a_design_that_differs_everywhere_lists_at_most_the_listed_differences() {
+        let mut db = sc_db::Db::new();
+        let mut txn = db.begin();
+        let before = sc_bit::text::parse(&outputs(300, None), "b", &mut txn).unwrap();
+        let after = sc_bit::text::parse(&outputs(100, None), "a", &mut txn).unwrap();
+        let top = |ir: &BitIr| {
+            ir.modules()
+                .into_iter()
+                .find(|m| ir.module_name(*m) == "top")
+                .unwrap()
+        };
+        let (sb, sa) = (
+            Side::new(&before, top(&before)).unwrap(),
+            Side::new(&after, top(&after)).unwrap(),
+        );
+        let (_, missing) = join_sides("top", &sb, &sa).unwrap();
+        assert_eq!(missing.len(), MAX_LISTED, "{}", missing.len());
+        assert!(missing.iter().all(|m| m.what != "?"));
+    }
+
+    #[test]
+    fn the_cut_points_of_one_scope_are_next_to_each_other() {
+        // 40 copies of a module with two instances: each scope `m<i>` has two cut points.
+        let mids: Vec<String> = (0..40)
+            .map(|i| format!("  %{} = inst \"mid\" \"m{i}\" (%1)\n", i + 2))
+            .collect();
+        let text = format!(
+            "sc.bit 1\nmodule \"leaf\" {{\n  %1 = input \"a\" 0\n  %2 = and %1, ~%1\n  output \"y\" 0 %2\n}}\nmodule \"mid\" {{\n  %1 = input \"a\" 0\n  %2 = inst \"leaf\" \"p\" (%1)\n  %3 = inst \"leaf\" \"q\" (%1)\n  %4 = and %2, %3\n  output \"y\" 0 %4\n}}\nmodule \"top\" {{\n  %1 = input \"x\" 0\n{}  output \"o\" 0 %2\n}}\n",
+            mids.concat()
+        );
+        let mut db = sc_db::Db::new();
+        let mut txn = db.begin();
+        let ir = sc_bit::text::parse(&text, "b", &mut txn).unwrap();
+        let top = ir
+            .modules()
+            .into_iter()
+            .find(|m| ir.module_name(*m) == "top")
+            .unwrap();
+        let side = Side::new(&ir, top).unwrap();
+        let mut d = Describer::new(&side);
+        let scopes: Vec<String> = side
+            .items
+            .iter()
+            .map(|i| {
+                let n = d.name_of(i);
+                n.rsplit_once('/')
+                    .map_or(String::new(), |(s, _)| s.to_owned())
+            })
+            .collect();
+        assert_eq!(
+            scopes.iter().filter(|s| *s == "m7").count(),
+            2,
+            "{scopes:?}"
+        );
+        // A scope is one run of the list: its first and its last cut point have no other scope
+        // between them.
+        let mut seen: Vec<&String> = Vec::new();
+        for s in &scopes {
+            if seen.last() != Some(&s) {
+                assert!(!seen.contains(&s), "{s} is split: {scopes:?}");
+                seen.push(s);
+            }
+        }
+    }
+
+    /// A top with one latch whose description differs by its keep flag.
+    fn latch(keep: bool) -> String {
+        let k = if keep { " keep" } else { "" };
+        format!(
+            "sc.bit 1\nmodule \"top\" {{\n  %1 = input \"x\" 0\n  %2 = latch \"r\" en %1 d %1{k}\n  output \"o\" 0 %2\n}}\n"
+        )
+    }
+
+    fn top_of(ir: &BitIr) -> BModuleId {
+        ir.modules()
+            .into_iter()
+            .find(|m| ir.module_name(*m) == "top")
+            .unwrap()
+    }
+
+    #[test]
+    fn a_description_that_differs_is_reported_with_both_texts() {
+        let mut db = sc_db::Db::new();
+        let mut txn = db.begin();
+        let before = sc_bit::text::parse(&latch(true), "b", &mut txn).unwrap();
+        let after = sc_bit::text::parse(&latch(false), "a", &mut txn).unwrap();
+        let (sb, sa) = (
+            Side::new(&before, top_of(&before)).unwrap(),
+            Side::new(&after, top_of(&after)).unwrap(),
+        );
+        let (pairs, lone) = join_pairs(&sb, &sa).unwrap();
+        assert_eq!(lone.len(), 0);
+        let job = sc_kernel::Job::default();
+        let (found, _) = compare(&sb, &sa, &pairs, "top", (7, 1, 0), &job, SPLIT).unwrap();
+        let out = resolve("top", &sb, &sa, found);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].what, "r#props");
+        assert!(out[0].before.contains("keep=true"), "{}", out[0].before);
+        assert!(out[0].after.contains("keep=false"), "{}", out[0].after);
+    }
+
+    #[test]
+    fn two_names_with_one_key_in_a_side_are_found_and_reported() {
+        let mut db = sc_db::Db::new();
+        let mut txn = db.begin();
+        let ir = sc_bit::text::parse(&outputs(40, None), "b", &mut txn).unwrap();
+        let mut side = Side::new(&ir, top_of(&ir)).unwrap();
+        assert_eq!(side.clashes().unwrap().len(), 0);
+        // Give two different names one key, as a collision of the hash would.
+        side.items[5].key = side.items[6].key;
+        assert_eq!(side.clashes().unwrap(), vec![5]);
+        let out = resolve("top", &side, &side, vec![Diff::Clash(true, 5)]);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].what, "one key for two names");
+        assert_ne!(out[0].before, out[0].after);
+    }
+
+    /// Modules `pair` that hold a latch and a fixed cell of one name, four of them, and the
+    /// leaves of `outputs`; the instance `odd` is of another leaf.
+    fn same_names(odd: Option<usize>) -> String {
+        let head = "sc.bit 1\nmodule \"leaf\" {\n  %1 = input \"a\" 0\n  %2 = and %1, ~%1\n  output \"y\" 0 %2\n}\nmodule \"other\" {\n  %1 = input \"a\" 0\n  %2 = and %1, %1\n  output \"y\" 0 %2\n}\nmodule \"pair\" {\n  %1 = input \"a\" 0\n  %2 = latch \"r\" en %1 d %1\n  %3 = fixed lib 0 \"r\" (0 %1) -> (1)\n  output \"y\" 0 %2\n}\nmodule \"top\" {\n  %1 = input \"x\" 0\n";
+        let module = if odd.is_some() { "other" } else { "leaf" };
+        let mut lines: Vec<String> = (0..4)
+            .map(|i| format!("  %{} = inst \"pair\" \"p{i}\" (%1)\n", i + 2))
+            .collect();
+        lines.push(format!("  %6 = inst \"{module}\" \"u\" (%1)\n"));
+        lines.extend((0..4).map(|i| format!("  output \"q{i}\" 0 %{}\n", i + 2)));
+        lines.push("  output \"o\" 0 %6\n".to_owned());
+        let body = lines.concat();
+        format!("{head}{body}}}\n")
+    }
+
+    #[test]
+    fn equal_names_of_a_latch_and_a_cell_hide_no_difference_of_values() {
+        let mut db = sc_db::Db::new();
+        let mut txn = db.begin();
+        let before = sc_bit::text::parse(&same_names(None), "b", &mut txn).unwrap();
+        let after = sc_bit::text::parse(&same_names(Some(0)), "a", &mut txn).unwrap();
+        let (sb, sa) = (
+            Side::new(&before, top_of(&before)).unwrap(),
+            Side::new(&after, top_of(&after)).unwrap(),
+        );
+        let (pairs, lone) = join_pairs(&sb, &sa).unwrap();
+        assert_eq!(lone.len(), 0);
+        let job = sc_kernel::Job::default();
+        let (found, _) = compare(&sb, &sa, &pairs, "top", (7, 1, 0), &job, SPLIT).unwrap();
+        let out = report("top", &sb, &sa, lone, found).unwrap();
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].what, "out4");
+        assert_eq!(sb.clashes().unwrap().len(), 0);
     }
 
     #[test]
