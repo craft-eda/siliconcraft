@@ -132,7 +132,7 @@ pub(super) fn flow_util(
     .concat()
 }
 
-pub(super) const CELLS: &str = "\"cts.cells\" = [\"sky130_fd_sc_hd__clkbuf_4\", \"sky130_fd_sc_hd__clkbuf_8\", \"sky130_fd_sc_hd__clkbuf_16\"]\n\"cts.max_slew_ps\" = 400.0\n\"place.global.target_density\" = 1.0\n\"wire.signal_c_table\" = \"none\"\n";
+pub(super) const CELLS: &str = "\"cts.cells\" = [\"sky130_fd_sc_hd__clkbuf_4\", \"sky130_fd_sc_hd__clkbuf_8\", \"sky130_fd_sc_hd__clkbuf_16\"]\n\"cts.max_slew_ps\" = 400.0\n\"place.global.target_density\" = 1.0\n";
 
 /// Runs the flow; the session, whether it passed and the sink.
 pub(super) fn run(text: &str) -> (Session, bool, Memory) {
@@ -402,17 +402,17 @@ fn the_buffers_keep_their_points_and_the_cells_they_land_on_move() {
     let fell_back = message_of(&sink, "CTS0025");
     assert!(fell_back.is_none(), "{fell_back:?}");
     let note = message_of(&sink, "CTS0028").expect("the note of the moves");
-    // 14 of the 21 buffers take the sites at their points and 7 move up to 5.3 um, off points
+    // 11 of the 20 buffers take the sites at their points and 9 move up to 6.1 um, off points
     // that other buffers of the plan share (the old placement, which moved the placed cells
     // only to make room near a buffer, left them a median 4.1 um and at most 21.8 um away).
     // The placed cells give way: the note counts every placed cell that moved.
     assert_eq!(
         note,
         format!(
-            "14 of 21 clock cells took the site at their planned points (median move 1.7 um), 7 moved farther than a row where their point has no site: largest 5.3 um (`g1369`); {moved} other cells moved to make room: median 6.0 um, p95 63.9 um, largest 86.4 um"
+            "11 of 20 clock cells took the site at their planned points (median move 2.5 um), 9 moved farther than a row where their point has no site: largest 6.1 um (`g1359`); {moved} other cells moved to make room: median 2.3 um, p95 40.4 um, largest 51.5 um"
         )
     );
-    assert_eq!(moved, 348);
+    assert_eq!(moved, 206);
 }
 
 /// A clock cell past `cts.max_buffer_move_um` is the error `CTS0029` (not `CTS0021`, the bound

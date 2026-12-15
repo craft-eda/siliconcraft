@@ -830,9 +830,6 @@ pub fn plan_tree(cx: &Cx<'_>, n: &Net, f: &Facts, hidden: bool) -> Result<Planne
     if idx.is_empty() {
         return Ok(out);
     }
-    let Some(wire) = cx.calc.wire_rc_per_dbu() else {
-        return Ok(out);
-    };
     let loads: Vec<LoadIn> = idx
         .iter()
         .map(|&i| LoadIn {
@@ -850,6 +847,10 @@ pub fn plan_tree(cx: &Cx<'_>, n: &Net, f: &Facts, hidden: bool) -> Result<Planne
         .collect();
     let pins: Vec<Option<PinId>> = idx.iter().map(|&i| n.sink_pins[i]).collect();
     let tree = tree_of(n.at, &loads)?;
+    // The rate of the net the timer will judge: the table at its Steiner length.
+    let Some(wire) = cx.calc.wire_rc_per_dbu_at(tree.length()) else {
+        return Ok(out);
+    };
     let Some(root) = from_tree(&tree, &loads, wire, p.shape) else {
         return Ok(out);
     };
@@ -896,7 +897,7 @@ pub fn plan_tree(cx: &Cx<'_>, n: &Net, f: &Facts, hidden: bool) -> Result<Planne
 /// the Steiner tree (`needRepairWire`). A load whose distance in the plane is over it is, whatever
 /// the tree; the tree is made for the others.
 #[must_use]
-pub fn too_long(rd: &DrcReader<'_>, wire: (f64, f64), flat: u32, max_length: i64) -> bool {
+pub fn too_long(rd: &DrcReader<'_>, calc: &StageCalc<'_>, flat: u32, max_length: i64) -> bool {
     if rd.drc.net_kind(flat) != NetKind::Data {
         return false;
     }
@@ -926,6 +927,9 @@ pub fn too_long(rd: &DrcReader<'_>, wire: (f64, f64), flat: u32, max_length: i64
         return true;
     }
     let Ok(tree) = tree_of(at, &loads) else {
+        return false;
+    };
+    let Some(wire) = calc.wire_rc_per_dbu_at(tree.length()) else {
         return false;
     };
     from_tree(&tree, &loads, wire, 1.0).is_some_and(|r| max_load_len(&r) > max_length)

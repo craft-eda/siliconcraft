@@ -126,9 +126,10 @@ pub struct Library {
     #[serde(default)]
     pub wire_clock: Option<crate::pulp::kit::WireRcRow>,
     /// The signal estimate that the corpus flow takes in place of `wire_signal`: the platform
-    /// value calibrated to routed extraction. None: the flow takes `wire_signal`.
+    /// resistance, and no capacitance, so that the table of the kit by net length gives it.
+    /// None: the flow takes `wire_signal`.
     #[serde(default)]
-    pub flow_wire_signal: Option<crate::pulp::kit::WireRcRow>,
+    pub flow_wire_signal: Option<crate::pulp::kit::FlowSignalRow>,
     /// The clock estimate of the corpus flow; see `flow_wire_signal`.
     #[serde(default)]
     pub flow_wire_clock: Option<crate::pulp::kit::WireRcRow>,

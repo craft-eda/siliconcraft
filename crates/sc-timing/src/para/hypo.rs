@@ -48,6 +48,20 @@ pub fn hypothetical_net_of(
     drv: &HypoPin,
     sinks: &[HypoPin],
 ) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
+    hypothetical_net_len(env, clock, name, drv, sinks).map(|(w, f, _)| (w, f))
+}
+
+/// [`hypothetical_net_of`] and the Steiner length of the net in um, which sets its unit RC.
+///
+/// # Errors
+/// As [`hypothetical_net_of`].
+pub fn hypothetical_net_len(
+    env: &ParaEnv<'_>,
+    clock: bool,
+    name: &str,
+    drv: &HypoPin,
+    sinks: &[HypoPin],
+) -> Result<(NetWire, Vec<Fallback>, f64), Diagnostic> {
     let pins: Vec<NetPin> = std::iter::once(drv)
         .chain(sinks)
         .map(|p| NetPin {
@@ -61,5 +75,11 @@ pub fn hypothetical_net_of(
     let tree = steiner(&located, &env.knobs, env.lut);
     let caps = Rf::ALL.map(|rf| sinks.iter().map(|s| s.cap[rf.idx()]).collect());
     let unit = env.unit_for_tree(clock, &tree)?;
-    Ok(wire_of_tree(env, &unit, &tree, &caps))
+    let (w, f) = wire_of_tree(env, &unit, &tree, &caps);
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a length in DBU, far below 2^52"
+    )]
+    let um = tree.length() as f64 / env.dbu_per_um;
+    Ok((w, f, um))
 }

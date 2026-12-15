@@ -381,12 +381,10 @@ fn collect_start_work(
     for r in records {
         queue(r.net);
     }
-    if max_length > 0
-        && let Some(wire) = calc.wire_rc_per_dbu()
-    {
+    if max_length > 0 && calc.wire_rc_per_dbu().is_some() {
         // The nets the Steiner length of which is over the limit violate it, whatever else they do.
         let long = map_range(drc.net_count() as usize, |f| {
-            u32::try_from(f).is_ok_and(|f| net::too_long(rd, wire, f, max_length))
+            u32::try_from(f).is_ok_and(|f| net::too_long(rd, calc, f, max_length))
         });
         for (f, _) in long.iter().enumerate().filter(|(_, l)| **l) {
             queue(u32::try_from(f).unwrap_or(0));

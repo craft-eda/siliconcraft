@@ -1243,7 +1243,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WIRE_RC_HALF,
         summary: "wire RC with only one of resistance and capacitance",
-        explanation: "One of `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um` (or of the `wire.clock_` pair) is set and the other is not, so the estimate has no complete unit RC. The message names the knob that is missing. Set both, or neither (-1 is unset). Severity: error.",
+        explanation: "One of `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um` (or of the `wire.clock_` pair) is set and the other is not, so the estimate has no complete unit RC. The message names the knob that is missing. Set both, or neither (-1 is unset); the one exception is a signal resistance alone when the kit has a table of the wire capacitance by net length (`wire.signal_c_table`), which then gives the capacitance. Severity: error.",
     },
     CodeInfo {
         code: WIRE_RC_RANGE,

@@ -171,15 +171,13 @@ wire_signal = { resistance_kohm_per_um = 1.20565E-03, capacitance_ff_per_um = 1.
 wire_clock = { resistance_kohm_per_um = 1.66281E-04, capacitance_ff_per_um = 2.14962E-01 }
 # The estimate of the corpus flow (`bench corpus pnr`): `wire_signal` and `wire_clock` are the
 # platform values that the reference tools read, `flow_wire_signal` and `flow_wire_clock` replace
-# them in the flow, a missing row meaning the platform row. Ours, fitted to routed extraction
-# (`route.extract`, the OpenRCX rules of sky130hd) on ibex.full, ibex.minimal and
-# cv32e40p.default: 0.224 fF per um is 1.30 times the 0.172375 of met1, the extracted capacitance
-# per um of the nets on the worst paths (the pool of all data nets has 1.25 times), and the value
-# at which the three flows end with no violating endpoint on the extracted networks. The fit,
-# the other candidates and the flows are on the design page `design/timing/extraction`. The
+# them in the flow, a missing row meaning the platform row. The flow sets the resistance only:
+# the capacitance of signal wires is the table of the kit by net length, fitted to routed
+# extraction (`route.extract`, the OpenRCX rules of sky130hd) and stored with `sc-timing`. The
+# fit, the other candidates and the flows are on the design page `design/timing/extraction`. The
 # resistance stays the platform value (a scale of it makes the agreement worse) and so does the
 # clock row.
-flow_wire_signal = { resistance_kohm_per_um = 1.20565E-03, capacitance_ff_per_um = 2.24E-01 }
+flow_wire_signal = { resistance_kohm_per_um = 1.20565E-03 }
 # The cells that stand in for the driver and the load of the ASAP7 constraint files of the
 # corpus (`set_driving_cell INVx1_ASAP7_75t_R`, `set_load 1.0`): the inverter `inv_1` drives the
 # input ports, and the output ports carry `fanout` times its input capacitance (pin A, read from

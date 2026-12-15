@@ -75,9 +75,11 @@ pub(crate) struct SpefWritten {
     pub resistors: u64,
     /// The number of capacitors written.
     pub capacitors: u64,
-    /// The unit RC of horizontal wires.
+    /// The unit RC of horizontal wires: the layer mean or the explicit value. A kit with a table
+    /// of the wire capacitance by net length gives each signal net the capacitance of the table
+    /// at its own length, so the capacitors of the file carry that rate and not this one.
     pub horizontal: UnitRcOut,
-    /// The unit RC of vertical wires.
+    /// The unit RC of vertical wires (see `horizontal`).
     pub vertical: UnitRcOut,
 }
 
@@ -264,7 +266,7 @@ impl Command<Ctx> for WriteSpefCmd {
         .with_description(
             "Writes the wires of the timer as SPEF to `path`. A net with a stored network (`route.extract`, `io.read_spef`) in the first RC corner of the design is written from it when the timer uses it: its nodes, resistors and capacitances to ground. Every other net that the Steiner wire model times has its Steiner tree and the unit RC, whatever `timing.wire` says (a SPEF file holds wires); that includes a net whose stored network the timer cannot use (`TIM0423`), so the file is what the timer times (`APP1437` gives their number). The output counts the nets of each source (`stored`, `estimated`, `unusable`).\n\n\
             Every pin of a net is a node, every Steiner point an internal node `<net>:<n>`, every tree edge one resistor, and the wire capacitance of an edge is split equally between its two nodes. Pin capacitances are not written: a reader takes them from the library. Nets of the clock network, which the timer keeps ideal, and nets without a driver or without a sink are not written from the estimate; a stored network is written for every net that has one. A port of a stored net that no single node without a pin stands for (the timer reads a port the same way) is in `*CONN` and names no node; `ports_without_node` counts them. Capacitances are in fF, resistances in kOhm, and every number is the exact value the timer uses. A net that is a bus bit is written as its bus name, brackets escaped, followed by the bit.\n\n\
-            The output gives the counts and the unit RC of each direction, and so do the metrics `io.spef.nets`, `io.spef.stored`, `io.spef.estimated`, `io.spef.resistors`, `io.spef.capacitors`, `io.spef.r_kohm_per_um.horizontal|vertical` and `io.spef.c_ff_per_um.horizontal|vertical`.\n\n\
+            The output gives the counts and the unit RC of each direction (the layer mean or the explicit value; with a kit table of the wire capacitance by net length, `wire.signal_c_table`, each signal net has the capacitance of the table at its own length, which its capacitors carry), and so do the metrics `io.spef.nets`, `io.spef.stored`, `io.spef.estimated`, `io.spef.resistors`, `io.spef.capacitors`, `io.spef.r_kohm_per_um.horizontal|vertical` and `io.spef.c_ff_per_um.horizontal|vertical`.\n\n\
             The design must have constraints (the clock network, whose nets have no wires, comes from them) and be placed; a pin without a location is `TIM0401`. The command changes nothing in the design and provides the fact `parasitics`; any later move invalidates it.",
         )
         .with_examples(const { &[

@@ -5063,7 +5063,7 @@ mod tests {
     #[test]
     fn the_flow_takes_the_calibrated_estimate_for_the_clock_tree_and_the_timers() {
         let (cts, wire) = flow_cts_and_wire(&config_text(), Kit::Sky130).unwrap();
-        assert_eq!(wire.signal.capacitance_ff_per_um, 0.224);
+        assert!(wire.signal_c_by_table);
         assert_eq!(cts.unwrap().wire, wire);
         assert_eq!(
             cts_data().wire.signal.capacitance_ff_per_um,
@@ -5071,8 +5071,9 @@ mod tests {
             "the clock tree data of the comparisons keeps the platform estimate"
         );
         let knobs = crate::place_eval::step_knobs(&wire).unwrap();
+        assert!(!knobs.contains("wire.signal_c_ff_per_um"), "{knobs}");
         assert!(
-            knobs.contains("\"wire.signal_c_ff_per_um\" = 0.224"),
+            knobs.contains("\"wire.signal_r_kohm_per_um\" = 0.00120565"),
             "{knobs}"
         );
     }

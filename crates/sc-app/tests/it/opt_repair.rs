@@ -85,10 +85,11 @@ fn an_overloaded_inv_1_is_repaired() {
         r["upsized"].as_u64().unwrap() + r["buffers"].as_u64().unwrap() >= 1,
         "{out}"
     );
-    assert!(
-        r["area_um2"].as_f64().unwrap() > 0.0,
-        "the repair adds area: {out}"
-    );
+    // With the capacitance of the kit's table (0.2 fF per um on a net of this length) a stronger
+    // driver is enough: the repair upsizes it and adds no buffer.
+    assert_eq!(r["upsized"], 1, "{out}");
+    assert_eq!(r["buffers"], 0, "{out}");
+    assert_ne!(cell_of(&c, "d"), INV, "the driver is upsized");
     for class in ["capacitance", "transition", "fanout"] {
         assert_eq!(out["drc_after"][class], 0, "{class}: {out}");
     }

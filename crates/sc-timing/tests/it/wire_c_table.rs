@@ -6,7 +6,7 @@
 use sc_timing::para::wire_ctx;
 use sc_timing::{TimingKnobs, WireKnobs};
 
-use crate::layer_rc::with_rc;
+use crate::layer_rc::{build_notes, with_rc};
 
 #[test]
 fn a_kit_without_a_table_gets_the_note_and_the_layer_mean() {
@@ -52,4 +52,40 @@ fn an_explicit_value_or_none_is_the_choice_of_the_user_and_has_no_note() {
         let ctx = wire_ctx(with_rc(), &tk, &wk).unwrap();
         assert!(ctx.c_table.is_none() && ctx.c_note.is_none());
     }
+}
+
+#[test]
+fn the_timer_build_gives_the_note_of_a_kit_without_a_table_once() {
+    let tk = TimingKnobs {
+        delay_calc: "correlate".to_owned(),
+        wire: "steiner".to_owned(),
+        ..TimingKnobs::default()
+    };
+    let wk = WireKnobs {
+        signal_layer_range: vec!["M1".to_owned(), "M9".to_owned()],
+        ..WireKnobs::default()
+    };
+    let notes = build_notes(with_rc(), &tk, &wk);
+    let ours: Vec<_> = notes
+        .iter()
+        .filter(|n| *n.code() == sc_timing::codes::WIRE_C_NO_TABLE)
+        .collect();
+    assert_eq!(ours.len(), 1, "{notes:?}");
+    assert!(
+        ours[0].message.contains("has no table"),
+        "{}",
+        ours[0].message
+    );
+    // With an explicit value or the table off the timer says nothing.
+    let none = WireKnobs {
+        signal_c_table: "none".to_owned(),
+        ..wk
+    };
+    let notes = build_notes(with_rc(), &tk, &none);
+    assert!(
+        notes
+            .iter()
+            .all(|n| *n.code() != sc_timing::codes::WIRE_C_NO_TABLE),
+        "{notes:?}"
+    );
 }

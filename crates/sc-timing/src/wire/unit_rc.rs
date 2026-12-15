@@ -97,6 +97,23 @@ pub fn routing_layers<'a>(
 }
 
 impl UnitRc {
+    /// This unit RC for a data net of Steiner length `length_um`: with a `table`, the capacitance
+    /// of the table at that length in both directions and the resistance unchanged; without one,
+    /// the unit itself. The one place that applies a table to a unit.
+    #[must_use]
+    pub fn with_table(&self, table: Option<&super::c_table::CTable>, length_um: f64) -> UnitRc {
+        match table {
+            Some(t) => {
+                let c = t.rate(length_um);
+                UnitRc {
+                    h: (self.h.0, c),
+                    v: (self.v.0, c),
+                }
+            }
+            None => *self,
+        }
+    }
+
     /// The explicit RC of one kind of net (`kind` is `signal` or `clock`): `r` kOhm per um and
     /// `c` fF per um, the same in both directions. -1 is unset. `None` when
     /// both are unset (the layer average applies). `range_set` is whether the layer range of

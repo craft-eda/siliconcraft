@@ -527,3 +527,65 @@ fn a_stage_on_a_shared_wire_is_the_fresh_stage_and_ranks_an_offset_pin_close_to_
         }
     }
 }
+
+/// The wire a plan reads for a net (`wire_rc_per_dbu_at`) is the wire the stage model times for
+/// it: the capacitance of the table at the Steiner length of the net, not the flat mean that
+/// the plan read before.
+#[test]
+fn the_planned_wire_is_the_wire_the_stage_is_timed_with() {
+    let (lib, _) = PackedLib::build(with_rc()).unwrap();
+    let table: &'static sc_timing::wire::c_table::CTable = Box::leak(Box::new(
+        sc_timing::wire::c_table::CTable::parse(
+            r#"{"library":"kit","rows":[
+                {"anchor_um":10,"c_ff_per_um":0.10},
+                {"anchor_um":1000,"c_ff_per_um":0.50}]}"#,
+        )
+        .unwrap(),
+    ));
+    let wctx = WireCtx {
+        c_table: Some(table),
+        ..ctx(Ok(UnitRc { h: CLOCK, v: CLOCK }))
+    };
+    let calc = StageCalc::new(&lib, Some(&wctx), StageWire::Signal, DelayMode::Correlate).unwrap();
+    let t = timer("correlate");
+    let b = buffers(&t)[0];
+    let sink_cap = 0.5;
+    for len_um in [20.0_f64, 100.0, 400.0] {
+        let len = dbu(len_um);
+        let est = calc
+            .estimate(
+                b,
+                Point { x: 0, y: 0 },
+                &[sink(len_um, 0.0, sink_cap)],
+                20.0,
+            )
+            .unwrap();
+        let timed_c = est.load_ff - sink_cap;
+        let planned = calc.wire_rc_per_dbu_at(i64::from(len)).unwrap();
+        assert!(
+            (planned.1 * f64::from(len) - timed_c).abs() < 1e-9,
+            "{len_um} um: planned {} against timed {timed_c}",
+            planned.1 * f64::from(len)
+        );
+        // The flat mean of the old plan is another number.
+        let flat = calc.wire_rc_per_dbu().unwrap();
+        assert!(
+            len_um < 100.0 || (flat.1 * f64::from(len) - timed_c).abs() > 0.05 * timed_c,
+            "{len_um} um: the flat wire {} would plan the timed {timed_c}",
+            flat.1 * f64::from(len)
+        );
+    }
+    let (short, long) = (
+        calc.wire_rc_per_dbu_at(i64::from(dbu(20.0))).unwrap().1,
+        calc.wire_rc_per_dbu_at(i64::from(dbu(400.0))).unwrap().1,
+    );
+    assert!(short < long);
+    let last = calc.wire_rc_per_dbu_long().unwrap().1 * f64::from(dbu(1.0));
+    assert!((last - 0.5).abs() < 1e-12, "{last}");
+    // The clock wire never reads the table.
+    let clock = StageCalc::new(&lib, Some(&wctx), StageWire::Clock, DelayMode::Correlate).unwrap();
+    assert_eq!(
+        clock.wire_rc_per_dbu_at(i64::from(dbu(400.0))),
+        clock.wire_rc_per_dbu()
+    );
+}

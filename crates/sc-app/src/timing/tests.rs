@@ -708,11 +708,6 @@ fn spef_session(reg: &Registry, dir: &std::path::Path, place: bool) -> Ctx {
     {
         ctx.env.knobs.insert(d.name, d.default);
     }
-    // The hand values of the SPEF test are those of the layer mean.
-    ctx.env.knobs.insert(
-        "wire.signal_c_table".to_owned(),
-        KnobValue::Str("none".into()),
-    );
     let p = json!({
         "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
         "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
@@ -808,12 +803,6 @@ fn read_spef(text: &str) -> Vec<ReadNet> {
 /// design is unchanged and a second run writes the same bytes.
 #[test]
 fn write_spef_matches_timer_trees() {
-    fn layer_mean() -> WireKnobs {
-        WireKnobs {
-            signal_c_table: "none".to_owned(),
-            ..WireKnobs::default()
-        }
-    }
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = spef_session(&reg, dir.path(), true);
@@ -847,7 +836,8 @@ fn write_spef_matches_timer_trees() {
     };
     let snap = ctx.db.snapshot();
     let (t, _) =
-        sc_timing::Timer::new(&snap, &k, &layer_mean(), &sc_kernel::Job::new(None)).unwrap();
+        sc_timing::Timer::new(&snap, &k, &WireKnobs::default(), &sc_kernel::Job::new(None))
+            .unwrap();
     let placed = sc_db::DesignPlacement::new(&snap);
     let p = t.net_parasitics(&placed).unwrap().unwrap();
     assert_eq!(p.nets.len(), 7);
@@ -925,7 +915,13 @@ fn write_spef_matches_timer_trees() {
     assert_eq!(y.res.len(), 1, "{y:?}");
     assert_eq!((y.res[0].0.as_str(), y.res[0].1.as_str()), ("u2:X", "y"));
     assert!((y.res[0].2 - (hr * dx + vr * dy)).abs() < 1e-12, "{y:?}");
-    let wire_c = hc * dx + vc * dy;
+    // The capacitance is the one of the table of the kit at the Steiner length of the net
+    // (one edge here), in both directions.
+    let table = sc_timing::wire::c_table::CTable::for_library("sky130_fd_sc_hd__tt_025C_1v80")
+        .unwrap()
+        .expect("the sky130 table");
+    let _ = (hc, vc);
+    let wire_c = table.rate(dx + dy) * (dx + dy);
     for (_, c) in &y.caps {
         assert!((c - wire_c / 2.0).abs() < 1e-12, "{y:?}");
     }

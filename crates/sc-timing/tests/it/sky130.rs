@@ -242,3 +242,55 @@ fn sky130_buffer_stage_delay_does_not_fall_with_the_load() {
         assert!(checked > 1_000, "{mode:?}: {checked} points");
     }
 }
+
+/// The wire context of the sky130 kit: the table gives the capacitance of signal nets, an
+/// explicit resistance alone is allowed, an explicit capacitance replaces the table and needs
+/// its resistance (`TIM0413`).
+#[test]
+fn the_sky130_kit_reads_its_table_and_takes_the_resistance_alone() {
+    use sc_timing::para::wire_ctx;
+    use sc_timing::{TimingKnobs, WireKnobs};
+    let tk = TimingKnobs::default();
+    let ctx = wire_ctx(set(), &tk, &WireKnobs::default()).unwrap();
+    assert!(ctx.c_table.is_some() && ctx.c_note.is_none());
+    let layer_r = ctx.unit.h.0;
+    // The resistance alone: the resistance is the user's, the capacitance the table's.
+    let wk = WireKnobs {
+        signal_r_kohm_per_um: 0.0123,
+        ..WireKnobs::default()
+    };
+    let ctx = wire_ctx(set(), &tk, &wk).unwrap();
+    assert!(ctx.c_table.is_some() && ctx.c_note.is_none());
+    assert_eq!((ctx.unit.h.0, ctx.unit.v.0), (0.0123, 0.0123));
+    assert_ne!(layer_r, 0.0123);
+    // A capacitance alone is the pair error, with or without the table.
+    let wk = WireKnobs {
+        signal_c_ff_per_um: 0.2,
+        ..WireKnobs::default()
+    };
+    let e = wire_ctx(set(), &tk, &wk).unwrap_err();
+    assert_eq!(*e.code(), sc_timing::codes::WIRE_RC_HALF);
+    // The pair replaces the table.
+    let wk = WireKnobs {
+        signal_r_kohm_per_um: 0.0123,
+        signal_c_ff_per_um: 0.2,
+        ..WireKnobs::default()
+    };
+    let ctx = wire_ctx(set(), &tk, &wk).unwrap();
+    assert!(ctx.c_table.is_none() && ctx.c_note.is_none());
+    assert_eq!(ctx.unit.h, (0.0123, 0.2));
+    // With the table off the resistance alone is the pair error again.
+    let wk = WireKnobs {
+        signal_r_kohm_per_um: 0.0123,
+        signal_c_table: "none".to_owned(),
+        ..WireKnobs::default()
+    };
+    let e = wire_ctx(set(), &tk, &wk).unwrap_err();
+    assert_eq!(*e.code(), sc_timing::codes::WIRE_RC_HALF);
+    assert!(
+        e.message
+            .contains("`wire.signal_r_kohm_per_um` is set and `wire.signal_c_ff_per_um` is not"),
+        "{}",
+        e.message
+    );
+}

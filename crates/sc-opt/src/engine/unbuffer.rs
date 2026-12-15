@@ -391,9 +391,6 @@ fn slews_after(
     after: f64,
 ) -> Result<Option<Vec<(Load, f64)>>, Diagnostic> {
     let calc = env.calc;
-    let Some(wire) = calc.wire_rc_per_dbu() else {
-        return Ok(None);
-    };
     let loads_of = |sinks: &[StageSink]| -> Vec<LoadIn> {
         sinks
             .iter()
@@ -419,9 +416,18 @@ fn slews_after(
     let (lf, lb) = (loads_of(&f.sinks), loads_of(&behind_sinks));
     let (tf, tb) = (tree_of(f.at, &lf)?, tree_of(t.stage.at, &lb)?);
     let shape = shape_factor(env.libs);
+    // Each net as it is now has the rate of its own length; the net after the removal is the two
+    // trees joined.
+    let (Some(wf), Some(wb), Some(wire)) = (
+        calc.wire_rc_per_dbu_at(tf.length()),
+        calc.wire_rc_per_dbu_at(tb.length()),
+        calc.wire_rc_per_dbu_at(tf.length() + tb.length()),
+    ) else {
+        return Ok(None);
+    };
     let (Some(bf), Some(bb)) = (
-        from_tree(&tf, &lf, wire, shape),
-        from_tree(&tb, &lb, wire, shape),
+        from_tree(&tf, &lf, wf, shape),
+        from_tree(&tb, &lb, wb, shape),
     ) else {
         return Ok(None);
     };

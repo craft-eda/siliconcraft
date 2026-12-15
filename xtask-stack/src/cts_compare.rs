@@ -1104,6 +1104,7 @@ mod tests {
                     resistance_kohm_per_um: 3.0,
                     capacitance_ff_per_um: 4.0,
                 },
+                signal_c_by_table: false,
             },
         };
         let t = knobs_text(

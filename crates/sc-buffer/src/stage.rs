@@ -326,6 +326,13 @@ pub trait StageModel: Sync {
     /// program; `(0, 0)` for a lumped model.
     fn wire_rc(&self) -> (f64, f64);
 
+    /// The wire for a net of Steiner length `length_dbu` database units: a model whose
+    /// capacitance depends on the length of the net gives that net's rate. The default is the
+    /// flat [`StageModel::wire_rc`].
+    fn wire_rc_at(&self, _length_dbu: i64) -> (f64, f64) {
+        self.wire_rc()
+    }
+
     /// A lower bound `r >= 0` of the slope of the delay of `cell` over its load, such that for
     /// every load `l` the delay of the stage is at least `r * l` and the load of a stage is at
     /// least the sum of the pin capacitances on it: the smallest `dDelay/dLoad` over every

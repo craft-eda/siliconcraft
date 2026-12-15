@@ -251,6 +251,12 @@ pub(crate) fn placements(args: &[String]) -> Result<Vec<Placement>> {
 pub(crate) struct WireRc {
     pub signal: WireRcRow,
     pub clock: WireRcRow,
+    /// The capacitance of signal wires is the kit's table by net length, not `signal`'s value:
+    /// the flow sets the resistance only and `wire.signal_c_ff_per_um` stays unset. The
+    /// capacitance of `signal` is then the platform value, which the comparisons with the
+    /// reference tools and the clock tree data still read.
+    #[serde(default)]
+    pub signal_c_by_table: bool,
 }
 
 impl WireRc {
@@ -267,23 +273,26 @@ impl WireRc {
         Ok(WireRc {
             signal: signal.with_context(|| format!("{CONFIG}: {name} has no `wire_signal`"))?,
             clock: clock.with_context(|| format!("{CONFIG}: {name} has no `wire_clock`"))?,
+            signal_c_by_table: false,
         })
     }
 
     /// The knobs of the estimate and their values: the one place that names them.
-    pub(crate) fn knobs(&self) -> [(&'static str, f64); 4] {
-        [
-            (
-                "wire.signal_r_kohm_per_um",
-                self.signal.resistance_kohm_per_um,
-            ),
-            ("wire.signal_c_ff_per_um", self.signal.capacitance_ff_per_um),
-            (
-                "wire.clock_r_kohm_per_um",
-                self.clock.resistance_kohm_per_um,
-            ),
-            ("wire.clock_c_ff_per_um", self.clock.capacitance_ff_per_um),
-        ]
+    /// The signal capacitance is left out when the kit's table gives it.
+    pub(crate) fn knobs(&self) -> Vec<(&'static str, f64)> {
+        let mut k = vec![(
+            "wire.signal_r_kohm_per_um",
+            self.signal.resistance_kohm_per_um,
+        )];
+        if !self.signal_c_by_table {
+            k.push(("wire.signal_c_ff_per_um", self.signal.capacitance_ff_per_um));
+        }
+        k.push((
+            "wire.clock_r_kohm_per_um",
+            self.clock.resistance_kohm_per_um,
+        ));
+        k.push(("wire.clock_c_ff_per_um", self.clock.capacitance_ff_per_um));
+        k
     }
 }
 
@@ -313,8 +322,9 @@ pub(crate) fn kit_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
 }
 
 /// The wire estimate of the corpus flow on `kit`: the rows `flow_wire_signal` and
-/// `flow_wire_clock` of `bench/reference/synth.toml` where the kit has them (the platform value
-/// calibrated to routed extraction), else the platform rows of [`kit_wire`]. The comparisons
+/// `flow_wire_clock` of `bench/reference/synth.toml` where the kit has them, else the platform
+/// rows of [`kit_wire`]. A `flow_wire_signal` row without a capacitance leaves the capacitance
+/// of signal wires to the table of the kit (`signal_c_by_table`). The comparisons
 /// with the reference tools use [`kit_wire`], so both timers see the platform RC.
 pub(crate) fn flow_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
     let platform = kit_wire(config_text, kit)?;
@@ -326,9 +336,22 @@ pub(crate) fn flow_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
                 .library
                 .get("sky130_hd")
                 .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
+            let (signal, by_table) = match lib.flow_wire_signal {
+                Some(r) => (
+                    WireRcRow {
+                        resistance_kohm_per_um: r.resistance_kohm_per_um,
+                        capacitance_ff_per_um: r
+                            .capacitance_ff_per_um
+                            .unwrap_or(platform.signal.capacitance_ff_per_um),
+                    },
+                    r.capacitance_ff_per_um.is_none(),
+                ),
+                None => (platform.signal, false),
+            };
             Ok(WireRc {
-                signal: lib.flow_wire_signal.unwrap_or(platform.signal),
+                signal,
                 clock: lib.flow_wire_clock.unwrap_or(platform.clock),
+                signal_c_by_table: by_table,
             })
         }
         Kit::Asap7 | Kit::Asap7Mvt => Ok(platform),
@@ -1321,6 +1344,7 @@ fn platform_wire_rc(set_rc: &str, cap_unit_pf: f64) -> Result<WireRc> {
     Ok(WireRc {
         signal: signal.context("setRC.tcl has no set_wire_rc -signal")?,
         clock: clock.context("setRC.tcl has no set_wire_rc -clock")?,
+        signal_c_by_table: false,
     })
 }
 
@@ -2498,19 +2522,46 @@ dont_use = []
         let flow = flow_wire(&text, Kit::Sky130).unwrap();
         assert_eq!(platform.signal.capacitance_ff_per_um, 0.17);
         assert_eq!(flow.signal.capacitance_ff_per_um, 0.25);
+        assert!(!flow.signal_c_by_table);
+        // A row with no capacitance leaves it to the table: only the resistance is a knob.
+        let text = CONFIG_TEXT.replace(
+            "wire_clock =",
+            "flow_wire_signal = { resistance_kohm_per_um = 1.0e-3 }\nwire_clock =",
+        );
+        let flow = flow_wire(&text, Kit::Sky130).unwrap();
+        assert!(flow.signal_c_by_table);
+        assert_eq!(flow.signal.resistance_kohm_per_um, 1.0e-3);
+        let names: Vec<&str> = flow.knobs().iter().map(|k| k.0).collect();
+        assert_eq!(
+            names,
+            [
+                "wire.signal_r_kohm_per_um",
+                "wire.clock_r_kohm_per_um",
+                "wire.clock_c_ff_per_um"
+            ]
+        );
         assert_eq!(flow.clock, platform.clock);
         let none = flow_wire(CONFIG_TEXT, Kit::Sky130).unwrap();
         assert_eq!(none, kit_wire(CONFIG_TEXT, Kit::Sky130).unwrap());
     }
 
-    /// The calibrated signal capacitance of the repository is above the platform value (the
-    /// extracted wires carry more than the estimate), its R and the clock row are the platform's.
+    /// The signal capacitance of the corpus flow is the table of the kit (no capacitance knob),
+    /// its R and the clock row are the platform's.
     #[test]
     fn the_repository_flow_wire_is_the_calibrated_one() {
         let text = std::fs::read_to_string(crate::workspace_root().join(CONFIG)).unwrap();
         let platform = kit_wire(&text, Kit::Sky130).unwrap();
         let flow = flow_wire(&text, Kit::Sky130).unwrap();
-        assert_eq!(flow.signal.capacitance_ff_per_um, 0.224);
+        assert!(flow.signal_c_by_table);
+        assert!(
+            flow.knobs()
+                .iter()
+                .all(|k| k.0 != "wire.signal_c_ff_per_um")
+        );
+        assert_eq!(
+            flow.signal.capacitance_ff_per_um,
+            platform.signal.capacitance_ff_per_um
+        );
         assert_eq!(
             flow.signal.resistance_kohm_per_um,
             platform.signal.resistance_kohm_per_um
@@ -2593,6 +2644,7 @@ dont_use = []
                 resistance_kohm_per_um: 2.0e-4,
                 capacitance_ff_per_um: 0.21,
             },
+            signal_c_by_table: false,
         }
     }
 

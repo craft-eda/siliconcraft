@@ -20,7 +20,7 @@ pub use sc_buffer::{SinkWire, StageDetail, StageEst, StageSink};
 
 use crate::delay::{ArcOut, ArcRec, DelayMode, PackedLib, PinThr, calc, out_edges};
 use crate::drc::DrcIndex;
-use crate::para::{HypoPin, NetSpec, Placed, WireCtx, bounded_wire, hypothetical_net_of};
+use crate::para::{HypoPin, NetSpec, Placed, WireCtx, bounded_wire, hypothetical_net_len};
 use crate::prop::fwd::{
     Rules, arc_in_edges, cell_hop_with, drive_resistance, drive_shape, resistance_over, shape_over,
     sink_hop_with,
@@ -389,6 +389,18 @@ impl Timer {
         Some(per_dbu(&ctx.unit, ctx.dbu_per_um))
     }
 
+    /// [`Timer::wire_rc_per_dbu`] for a data net of Steiner length `length_dbu` database units:
+    /// the capacitance is the one the timer gives that net (the table of the kit at that length).
+    #[must_use]
+    pub fn wire_rc_per_dbu_at(&self, length_dbu: i64) -> Option<(f64, f64)> {
+        let ctx = self.wire_ctx.as_ref()?;
+        Some(per_dbu(
+            &ctx.unit
+                .with_table(ctx.c_table, dbu_to_um(length_dbu, ctx.dbu_per_um)),
+            ctx.dbu_per_um,
+        ))
+    }
+
     /// Database units per micron of the wire model, `None` without one.
     #[must_use]
     pub fn dbu_per_um(&self) -> Option<f64> {
@@ -677,6 +689,14 @@ impl Timer {
 
 /// The resistance in kOhm and the capacitance in fF of one database unit of `u` at `dbu_per_um`
 /// units per micron, the mean of the two directions.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "a length in DBU, far below 2^52"
+)]
+fn dbu_to_um(length_dbu: i64, dbu_per_um: f64) -> f64 {
+    length_dbu as f64 / dbu_per_um
+}
+
 fn per_dbu(u: &UnitRc, dbu_per_um: f64) -> (f64, f64) {
     (
         f64::midpoint(u.h.0, u.v.0) / dbu_per_um,
@@ -910,6 +930,27 @@ impl<'a> StageCalc<'a> {
     #[must_use]
     pub fn wire_rc_per_dbu(&self) -> Option<(f64, f64)> {
         self.net.map(|(ctx, u, _)| per_dbu(u, ctx.dbu_per_um))
+    }
+
+    /// [`StageCalc::wire_rc_per_dbu`] for a data net of Steiner length `length_dbu` database
+    /// units: the capacitance is the one the timer gives that net, the table of the kit at that
+    /// length (the clock wire never reads the table). The one lookup the engine plans with.
+    #[must_use]
+    pub fn wire_rc_per_dbu_at(&self, length_dbu: i64) -> Option<(f64, f64)> {
+        self.net.map(|(ctx, u, clock)| {
+            let um = dbu_to_um(length_dbu, ctx.dbu_per_um);
+            per_dbu(
+                &u.with_table(ctx.c_table.filter(|_| !clock), um),
+                ctx.dbu_per_um,
+            )
+        })
+    }
+
+    /// The rate of a wire of unbounded length: the last row of the table (the flat unit
+    /// without one). For the asymptotics of a repeater on a long wire.
+    #[must_use]
+    pub fn wire_rc_per_dbu_long(&self) -> Option<(f64, f64)> {
+        self.wire_rc_per_dbu_at(i64::MAX / 4)
     }
 
     /// The estimate of one stage: [`StageDetail::est`] of [`StageCalc::stage_detail`].
@@ -1427,6 +1468,7 @@ impl<'a> StageCalc<'a> {
     /// `TIM0401` for a pin without a location (cannot happen here: every pin has one), and the
     /// error of the FLUTE tables.
     pub fn stage_tree(&self, at: Point, sinks: &[StageSink]) -> Result<StageTree, Diagnostic> {
+        let mut len_um = 0.0;
         let wire = match self.net {
             Some((ctx, _, clock)) => {
                 let lut = Lut::load()?;
@@ -1468,14 +1510,17 @@ impl<'a> StageCalc<'a> {
                         drive: 0,
                         stored: None,
                     };
+                    len_um = crate::para::strips_of(&env, &spec)?.length();
                     Some(bounded_wire(&env, &spec)?.0)
                 } else {
-                    Some(hypothetical_net_of(&env, clock, "the stage", &drv, &pins)?.0)
+                    let (w, _, um) = hypothetical_net_len(&env, clock, "the stage", &drv, &pins)?;
+                    len_um = um;
+                    Some(w)
                 }
             }
             None => None,
         };
-        Ok(StageTree(wire))
+        Ok(StageTree(wire, len_um))
     }
 
     /// The detail of a stage on its tree: what [`StageCalc::detail_with`] does after the tree.
@@ -1554,7 +1599,7 @@ impl<'a> StageCalc<'a> {
 /// The wire of one stage ([`StageCalc::stage_tree`]): the tree of its pins with the pi models and
 /// the Elmore delays per edge, or no wire for a lumped stage.
 #[derive(Clone, Debug)]
-pub struct StageTree(Option<crate::para::NetWire>);
+pub struct StageTree(Option<crate::para::NetWire>, f64);
 
 impl StageTree {
     /// The wire of the stage, for the tests.
@@ -1575,7 +1620,7 @@ impl StageTree {
     #[must_use]
     fn offset(&self, dx: i64, dy: i64, unit: &UnitRc, dbu_per_um: f64) -> StageTree {
         let Some(nw) = &self.0 else {
-            return StageTree(None);
+            return StageTree(None, self.1);
         };
         let seg = |d: i64, (r, c): (f64, f64)| {
             #[allow(clippy::cast_precision_loss, reason = "an offset of a few microns")]
@@ -1603,7 +1648,7 @@ impl StageTree {
             }
             pi[i] = crate::wire::pi::pi_of_moments(y).0;
         }
-        StageTree(Some(crate::para::NetWire::new(pi, elmore)))
+        StageTree(Some(crate::para::NetWire::new(pi, elmore)), self.1)
     }
 }
 
@@ -1694,8 +1739,13 @@ impl sc_buffer::StageModel for StageCalc<'_> {
         };
         let me = &this;
         match self.net {
-            Some((ctx, unit, _)) if (dx, dy) != (0, 0) => {
-                let moved = tree.offset(dx, dy, unit, ctx.dbu_per_um);
+            Some((ctx, unit, clock)) if (dx, dy) != (0, 0) => {
+                // The wire in front of the tree is part of the net: its rate is the one of the
+                // net with the tree's length and the offset.
+                #[allow(clippy::cast_precision_loss, reason = "an offset of a few microns")]
+                let um = tree.1 + (dx.unsigned_abs() + dy.unsigned_abs()) as f64 / ctx.dbu_per_um;
+                let table = ctx.c_table.filter(|_| !clock);
+                let moved = tree.offset(dx, dy, &unit.with_table(table, um), ctx.dbu_per_um);
                 me.stage_detail_on(&moved, cell, at, sinks, in_slew_ps)
             }
             _ => me.stage_detail_on(tree, cell, at, sinks, in_slew_ps),
@@ -1740,6 +1790,10 @@ impl sc_buffer::StageModel for StageCalc<'_> {
 
     fn wire_rc(&self) -> (f64, f64) {
         self.wire_rc_per_dbu().unwrap_or((0.0, 0.0))
+    }
+
+    fn wire_rc_at(&self, length_dbu: i64) -> (f64, f64) {
+        self.wire_rc_per_dbu_at(length_dbu).unwrap_or((0.0, 0.0))
     }
 
     fn load_axis(&self, cell: LibCellId) -> Vec<f64> {

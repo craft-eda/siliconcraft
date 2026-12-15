@@ -35,7 +35,7 @@ pub use cache::{NetWire, RcState, WireModel};
 pub use estimator::{
     BufReq, DIRTY_LOG_LEN, Estimator, Fingerprint, ParaStats, Placed, RcSummary, fingerprint,
 };
-pub use hypo::{HypoPin, hypothetical_net, hypothetical_net_of};
+pub use hypo::{HypoPin, hypothetical_net, hypothetical_net_len, hypothetical_net_of};
 pub use write::{NetParasitics, Parasitics, net_parasitics};
 
 /// What the timer tells the estimator about one net that has a wire model.
@@ -134,17 +134,8 @@ impl ParaEnv<'_> {
     /// # Errors
     /// As [`ParaEnv::unit_of`].
     pub fn unit_at(&self, clock: bool, length_um: f64) -> Result<UnitRc, Diagnostic> {
-        let unit = *self.unit_of(clock)?;
-        Ok(match self.c_table {
-            Some(t) if !clock => {
-                let c = t.rate(length_um);
-                UnitRc {
-                    h: (unit.h.0, c),
-                    v: (unit.v.0, c),
-                }
-            }
-            _ => unit,
-        })
+        let unit = self.unit_of(clock)?;
+        Ok(unit.with_table(self.c_table.filter(|_| !clock), length_um))
     }
 
     /// [`ParaEnv::unit_at`] for the net of `tree`, at its length.
@@ -188,12 +179,32 @@ pub fn wire_ctx(
     // The signal estimate: an explicit RC, or the mean over `wire.signal_layer_range`.
     let signal_range = layer_range(SIGNAL_RANGE, &wire.signal_layer_range)?;
     let clock_range = layer_range(CLOCK_RANGE, &wire.clock_layer_range)?;
-    let signal = UnitRc::explicit(
-        "signal",
-        wire.signal_r_kohm_per_um,
-        wire.signal_c_ff_per_um,
-        signal_range.is_some(),
-    )?;
+    // The table of the kit is the default of the capacitance of signal wires. It applies when no
+    // explicit capacitance is given (-1; another negative value is `TIM0414` below), no layer
+    // range chooses the layers of the mean and `wire.signal_c_table` is not `none`. An explicit
+    // resistance alone is then allowed: the resistance is the user's, the capacitance the
+    // table's. Without a table the pair rule holds (`TIM0413`).
+    let unset = (-1.0_f64).to_bits();
+    let c_unset = wire.signal_c_ff_per_um.to_bits() == unset;
+    let kit_table = if c_unset && wire.signal_c_table != "none" {
+        CTable::for_library(&first.name)?
+    } else {
+        None
+    };
+    let c_table = kit_table.filter(|_| signal_range.is_none());
+    let r_only = c_table.is_some() && wire.signal_r_kohm_per_um.to_bits() != unset;
+    let signal = if r_only {
+        // Only the resistance is explicit; the capacitance 0 stands in until the layer mean
+        // below gives the value the unit keeps for the nets that have no length (clock nets).
+        UnitRc::explicit("signal", wire.signal_r_kohm_per_um, 0.0, false)?
+    } else {
+        UnitRc::explicit(
+            "signal",
+            wire.signal_r_kohm_per_um,
+            wire.signal_c_ff_per_um,
+            signal_range.is_some(),
+        )?
+    };
     let clock = UnitRc::explicit(
         "clock",
         wire.clock_r_kohm_per_um,
@@ -206,6 +217,13 @@ pub fn wire_ctx(
         .map(|r| routing_layers(&first.layers, Some(r), CLOCK_RANGE))
         .transpose()?;
     let unit = match signal {
+        Some(u) if r_only => {
+            let mean = UnitRc::from_layers(&signal_layers)?;
+            UnitRc {
+                h: (u.h.0, mean.h.1),
+                v: (u.v.0, mean.v.1),
+            }
+        }
         Some(u) => u,
         None => UnitRc::from_layers(&signal_layers)?,
     };
@@ -217,28 +235,19 @@ pub fn wire_ctx(
         (None, None) => Ok(unit),
         (None, Some(l)) => UnitRc::from_layers(&l),
     };
-    // The table of the kit is the default of signal wires. An explicit RC is the user's choice
-    // and wins, with no note; so is `none`. A layer range chooses the layers of the mean and
-    // wins over the table too, but a kit with no table still says it takes the mean.
-    let (c_table, c_note) = if signal.is_some() || wire.signal_c_table == "none" {
-        (None, None)
-    } else {
-        match CTable::for_library(&first.name)? {
-            Some(t) => (signal_range.is_none().then_some(t), None),
-            None => (
-                None,
-                Some(Diagnostic::new(
-                    crate::codes::WIRE_C_NO_TABLE,
-                    format!(
-                        "library `{}` has no table of the wire capacitance by net length; \
-                         signal wires take the mean of the routing layers, {:.4} fF per um \
-                         horizontal and {:.4} vertical",
-                        first.name, unit.h.1, unit.v.1
-                    ),
-                )),
+    // A kit with no table says it takes the layer mean, unless the capacitance is the user's
+    // choice (explicit, or `wire.signal_c_table = none`).
+    let c_note = (c_unset && wire.signal_c_table != "none" && kit_table.is_none()).then(|| {
+        Diagnostic::new(
+            crate::codes::WIRE_C_NO_TABLE,
+            format!(
+                "library `{}` has no table of the wire capacitance by net length; signal \
+                 wires take the mean of the routing layers, {:.4} fF per um horizontal and \
+                 {:.4} vertical",
+                first.name, unit.h.1, unit.v.1
             ),
-        }
-    };
+        )
+    });
     Ok(WireCtx {
         unit,
         clock_unit,

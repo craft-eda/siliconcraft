@@ -231,6 +231,17 @@ pub struct WireRcRow {
     pub capacitance_ff_per_um: f64,
 }
 
+/// The `flow_wire_signal` row of `bench/reference/synth.toml`: the resistance, and the
+/// capacitance when the flow sets one; without it the capacitance of signal wires is the table
+/// of the kit.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowSignalRow {
+    pub resistance_kohm_per_um: f64,
+    #[serde(default)]
+    pub capacitance_ff_per_um: Option<f64>,
+}
+
 /// A `layer_rc` row of `bench/reference/synth.toml`.
 #[derive(Debug, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -490,13 +501,7 @@ impl CtsKit {
             k.insert("cts.max_slew_ps".into(), serde_json::json!(s));
         }
         k.insert("timing.delay_calc".into(), serde_json::json!("correlate"));
-        let w = &self.wire;
-        for (name, v) in [
-            ("wire.signal_r_kohm_per_um", w.signal.resistance_kohm_per_um),
-            ("wire.signal_c_ff_per_um", w.signal.capacitance_ff_per_um),
-            ("wire.clock_r_kohm_per_um", w.clock.resistance_kohm_per_um),
-            ("wire.clock_c_ff_per_um", w.clock.capacitance_ff_per_um),
-        ] {
+        for (name, v) in self.wire.knobs() {
             k.insert(name.into(), serde_json::json!(v));
         }
         serde_json::Value::Object(k)
@@ -1217,15 +1222,13 @@ mod tests {
         assert_eq!(sets[5], r#"synth.wire.io_layers_horizontal=["met3"]"#);
         assert_eq!(sets[7], r#"synth.wire.io_layers_vertical=["met2","met4"]"#);
         // The wire RC of the flow: the setRC of the reference platform (met1 for signal nets,
-        // met3 for the clock), never the mean of the tech LEF, with the signal capacitance
-        // calibrated to routed extraction (`flow_wire_signal`).
+        // met3 for the clock), never the mean of the tech LEF; the signal capacitance is the
+        // table of the kit by net length (`flow_wire_signal` has none).
         assert_eq!(
-            &sets[8..16],
+            &sets[8..14],
             [
                 "--set",
                 "wire.signal_r_kohm_per_um=0.00120565",
-                "--set",
-                "wire.signal_c_ff_per_um=0.224",
                 "--set",
                 "wire.clock_r_kohm_per_um=0.000166281",
                 "--set",
@@ -1236,7 +1239,7 @@ mod tests {
             sets.iter()
                 .all(|s| !s.starts_with("wire.signal_layer_range"))
         );
-        assert_eq!(sets.len(), 18, "{sets:?}");
+        assert_eq!(sets.len(), 16, "{sets:?}");
         // With the tap cells of the kit the trial floorplan has them too, as in the corpus
         // placement flow; sky130 has no end cap.
         let c = BufferingKit {

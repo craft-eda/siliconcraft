@@ -264,6 +264,19 @@ fn manhattan(a: Point, b: Point) -> i64 {
 }
 
 impl Shape {
+    /// The length of the tree in database units: its edges and the wire inside the segments.
+    #[must_use]
+    pub fn length(&self) -> i64 {
+        let edges: i64 = self
+            .nodes
+            .iter()
+            .zip(&self.parent)
+            .filter(|(_, p)| **p != NONE)
+            .map(|(a, p)| manhattan(*a, self.nodes[*p as usize]))
+            .sum();
+        edges + self.inner.iter().sum::<i64>()
+    }
+
     /// The tree of `entry` and `terms`.
     #[must_use]
     pub fn new(entry: Point, terms: &[Term], knobs: &BuildKnobs, lut: &Lut) -> Self {
@@ -1574,7 +1587,7 @@ impl Vg<'_> {
         extra: &Extra,
         rec: Option<Recover>,
     ) -> Result<Out, Diagnostic> {
-        let (rw, cw) = self.model.wire_rc();
+        let (rw, cw) = self.model.wire_rc_at(shape.length());
         let k = self.knobs;
         let mut cap_bound = self
             .buffers

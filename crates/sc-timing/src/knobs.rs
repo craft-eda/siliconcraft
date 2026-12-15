@@ -173,7 +173,9 @@ sc_api::knobs! {
         /// Resistance of signal nets in kOhm per um, instead of the layer average (the
         /// analogue of the signal wire RC of a physical flow). -1 is unset. Both this and
         /// `wire.signal_c_ff_per_um` are set or neither, and a value excludes
-        /// `wire.signal_layer_range`. Proposed.
+        /// `wire.signal_layer_range`; the exception is the resistance alone on a kit whose table of
+        /// the capacitance by net length applies (`wire.signal_c_table`), where the table gives
+        /// the capacitance. Proposed.
         signal_r_kohm_per_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
         /// Capacitance of signal nets in fF per um; see `wire.signal_r_kohm_per_um`.
         signal_c_ff_per_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;

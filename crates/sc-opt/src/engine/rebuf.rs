@@ -105,7 +105,8 @@ impl Sizes {
         cells: &[BufferCell],
         tgt: [f64; 2],
     ) -> Result<Option<Sizes>, Diagnostic> {
-        let Some(wire) = calc.wire_rc_per_dbu() else {
+        // The asymptotics are those of a long wire: the last row of the table.
+        let Some(wire) = calc.wire_rc_per_dbu_long() else {
             return Ok(None);
         };
         // The drive resistance of the buffer of the lowest drive (the last of the pruned list).
@@ -249,7 +250,9 @@ pub fn generate(
     )?;
     let loads = loads_of(env, t, &real);
     let tree = tree_of(s.at, &loads)?;
-    let Some(root) = from_tree(&tree, &loads, sizes.wire, shape_factor(env.libs)) else {
+    // The wire of this net: the table at its Steiner length.
+    let wire = calc.wire_rc_per_dbu_at(tree.length()).unwrap_or(sizes.wire);
+    let Some(root) = from_tree(&tree, &loads, wire, shape_factor(env.libs)) else {
         return Ok(None);
     };
     let nl = &t.extra.nl;
@@ -289,7 +292,7 @@ pub fn generate(
         .fold(f64::INFINITY, f64::min);
     let e = Env {
         sizes: sizes.sizes.clone(),
-        wire: sizes.wire,
+        wire,
         shape: shape_factor(env.libs),
         fanout_limit: nl.fanout.map_or(f64::INFINITY, |l| l.0),
         drvr_slew_limit: margined(slew_limit, MARGIN_PCT),

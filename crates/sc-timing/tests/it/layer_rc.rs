@@ -220,6 +220,16 @@ pub(crate) fn timer_knobs(
     Ok((t, d.db.snapshot()))
 }
 
+/// The notes of the build of the timer of [`timer_knobs`].
+pub(crate) fn build_notes(
+    libs: &LibSet,
+    k: &TimingKnobs,
+    w: &WireKnobs,
+) -> Vec<sc_api::diag::Diagnostic> {
+    let d = toggle(libs, false);
+    crate::from_db(&d.db, k, w, &Job::new(None)).unwrap().1
+}
+
 /// The names of a layer range knob.
 fn range(names: &[&str]) -> Vec<String> {
     names.iter().map(|s| (*s).to_owned()).collect()

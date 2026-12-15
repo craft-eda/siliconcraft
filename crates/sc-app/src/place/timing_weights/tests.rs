@@ -60,11 +60,6 @@ fn new_ctx() -> Ctx {
         "place.global.target_density".to_owned(),
         KnobValue::Float(1.0),
     );
-    // The golden numbers are those of the layer mean, not of the table of the kit.
-    ctx.env.knobs.insert(
-        "wire.signal_c_table".to_owned(),
-        KnobValue::Str("none".into()),
-    );
     // Each test turns timing-driven placement on itself, which is the default.
     ctx.env
         .knobs
@@ -256,7 +251,7 @@ fn weigher_schedule_hand_values() {
             &m,
             &knobs,
             &TimingKnobs::default(),
-            &layer_mean(),
+            &WireKnobs::default(),
             &job,
         )
         .unwrap()
@@ -424,7 +419,7 @@ fn one_update(sdc_text: &str, weight_max: f64) -> (Vec<(String, f64)>, Vec<super
         &m,
         &knobs,
         &TimingKnobs::default(),
-        &layer_mean(),
+        &WireKnobs::default(),
         &job,
     )
     .unwrap();
@@ -469,7 +464,7 @@ fn updates_are_numbered_with_the_iterations_before_the_descent() {
         &m,
         &knobs,
         &TimingKnobs::default(),
-        &layer_mean(),
+        &WireKnobs::default(),
         &job,
     )
     .unwrap();
@@ -492,14 +487,6 @@ fn loose_sdc() -> String {
         )
 }
 
-/// The wire knobs of the golden numbers: the layer mean, not the table of the kit.
-fn layer_mean() -> WireKnobs {
-    WireKnobs {
-        signal_c_table: "none".to_owned(),
-        ..WireKnobs::default()
-    }
-}
-
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-9 * b.abs().max(1.0)
 }
@@ -507,7 +494,7 @@ fn close(a: f64, b: f64) -> bool {
 #[test]
 fn critical_net_weight_above_one() {
     // `small.sdc` as it is: one path violates, from input c through x1 and x2 to the flop f2
-    // (setup slack -134.5081 ps in the timer; the same value is the worst slack of the design).
+    // (setup slack -145.5625 ps in the timer; the same value is the worst slack of the design).
     // The criticality of every net on it is slack / wns = 1, so after one update its weight is
     // exp(ln(1 + 1)) = 2; every other net has a positive slack, criticality 0, weight 1.
     let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
@@ -515,7 +502,7 @@ fn critical_net_weight_above_one() {
     assert_eq!(stats.len(), 1);
     assert_eq!((stats[0].iter, stats[0].weighted), (1, 3));
     assert!(
-        close(stats[0].wns, -134.508_057_018_591_1),
+        close(stats[0].wns, -145.562_455_056_823_75),
         "{}",
         stats[0].wns
     );
@@ -538,17 +525,17 @@ fn critical_net_weight_above_one() {
 
 #[test]
 fn weights_follow_the_slack_ratio() {
-    // Output delay 600 ps on y adds a second violating path, now the worst (-159.4308 ps).
-    // The path of c has the ratio 134.5081 / 159.4308 = 0.8437 to the worst, so the weight
+    // Output delay 600 ps on y adds a second violating path, now the worst (-173.9992 ps).
+    // The path of c has the ratio 145.5625 / 173.9992 = 0.8366 to the worst, so the weight
     // 1.8437; the nets on the worst path have the weight 2; q3, m2 and the others stay 1.
     let (named, stats) = one_update(&sdc(600), 1000.0);
     assert!(
-        close(stats[0].wns, -159.430_804_025_906_7),
+        close(stats[0].wns, -173.999_181_955_161_02),
         "{}",
         stats[0].wns
     );
     let w = |n: &str| named.iter().find(|(m, _)| m == n).unwrap().1;
-    let ratio = 134.508_057_018_591_1 / 159.430_804_025_906_7;
+    let ratio = 145.562_455_056_823_75 / 173.999_181_955_161_02;
     for n in ["c", "x1", "x2"] {
         assert!(close(w(n), 1.0 + ratio), "{n} {}", w(n));
     }
@@ -866,7 +853,7 @@ fn assert_pin_locations(ctx: &Ctx) -> usize {
         &m,
         &knobs,
         &TimingKnobs::default(),
-        &layer_mean(),
+        &WireKnobs::default(),
         &job,
     )
     .unwrap();
@@ -953,7 +940,7 @@ fn an_update_after_a_move_equals_a_fresh_timer() {
             m,
             &knobs,
             &TimingKnobs::default(),
-            &layer_mean(),
+            &WireKnobs::default(),
             &job,
         )
         .unwrap()
@@ -1280,7 +1267,8 @@ fn full_update_equals_the_incremental_update() {
             grain,
             ..TimingKnobs::default()
         };
-        let mut w = TimerWeigher::new(&snap, &m, &knobs, &timing, &layer_mean(), &job).unwrap();
+        let mut w =
+            TimerWeigher::new(&snap, &m, &knobs, &timing, &WireKnobs::default(), &job).unwrap();
         w.incremental = incremental;
         let mut rec = Recording {
             inner: &mut w,
@@ -1326,9 +1314,9 @@ fn net_names(ctx: &Ctx) -> Vec<String> {
 
 #[test]
 fn step_weights_are_one_plus_the_slack_ratio() {
-    // `small.sdc` with 600 ps on y: the worst path (-159.4308 ps) through y, m1 and q1 gives
-    // those nets 2; the path of c at -134.5081 ps gives c, x1 and x2 1 + 0.8437, in units of
-    // 1024 rounded: 1888. Every other net is 1 (1024). The same numbers as the first update of
+    // `small.sdc` with 600 ps on y: the worst path (-173.9992 ps) through y, m1 and q1 gives
+    // those nets 2; the path of c at -145.5625 ps gives c, x1 and x2 1 + 0.8366, in units of
+    // 1024 rounded: 1881. Every other net is 1 (1024). The same numbers as the first update of
     // global placement (`weights_follow_the_slack_ratio`).
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
@@ -1340,14 +1328,14 @@ fn step_weights_are_one_plus_the_slack_ratio() {
         notes.iter().all(|n| n.code().as_str() != "PLC0804"),
         "{notes:?}"
     );
-    assert!(close(w.wns_ps, -159.430_804_025_906_7), "{}", w.wns_ps);
+    assert!(close(w.wns_ps, -173.999_181_955_161_02), "{}", w.wns_ps);
     let names = net_names(&ctx);
     let of = |n: &str| w.net[names.iter().position(|m| m == n).unwrap()];
-    let ratio = 134.508_057_018_591_1 / 159.430_804_025_906_7;
+    let ratio = 145.562_455_056_823_75 / 173.999_181_955_161_02;
     assert_eq!(f64::from(of("c")), (1024.0_f64 * (1.0 + ratio)).round());
-    assert_eq!(of("c"), 1888);
+    assert_eq!(of("c"), 1881);
     for n in ["x1", "x2"] {
-        assert_eq!(of(n), 1888, "{n}");
+        assert_eq!(of(n), 1881, "{n}");
     }
     for n in ["y", "m1", "q1"] {
         assert_eq!(of(n), 2048, "{n}");

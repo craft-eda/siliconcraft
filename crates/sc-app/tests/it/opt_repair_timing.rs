@@ -108,8 +108,6 @@ fn start_u(
     let reg = registry();
     let mut c = ctx(&reg, None, true);
     knob(&mut c, "timing.wire", KnobValue::Str("steiner".into()));
-    // The cases are pinned on the layer mean, not on the table of the kit.
-    knob(&mut c, "wire.signal_c_table", KnobValue::Str("none".into()));
     knob(
         &mut c,
         "timing.delay_calc",
@@ -1457,7 +1455,9 @@ fn the_hold_mode_leases_its_timer_and_index_once() {
 /// The output and the codes of `v` under `s` as `fault` leaves it.
 fn faulted_codes(v: &str, s: &str, fault: Option<sc_opt::hooks::Fault>) -> (Value, Vec<String>) {
     let dir = tempfile::tempdir().unwrap();
-    let (reg, mut c) = start_v(dir.path(), v, s, true);
+    // A dense floorplan keeps the nets short, so the driver of a wall is not overloaded by the
+    // capacitance of the kit's table and the cases keep their one-move structure.
+    let (reg, mut c) = start_u(dir.path(), v, s, true, 0.8);
     let out = sc_kernel::run_at(1, || {
         let _armed = fault.map(sc_opt::hooks::arm);
         call(&reg, &mut c, "optimize", json!({"phases": ["setup"]}))
@@ -1791,7 +1791,8 @@ fn an_endpoint_with_no_move_is_left_at_pass_one_with_the_design_unchanged() {
     assert!(
         rows_of(&out)
             .iter()
-            .all(|r| r["verdict"] == "no_move" && r["stages"] == 1)
+            .all(|r| r["verdict"] == "no_move" && r["stages"] == 1),
+        "{out}"
     );
     assert_eq!(out["end"], out["start"]);
     assert_eq!(out["upsized"], 0);
@@ -1949,7 +1950,8 @@ fn a_second_endpoint_is_repaired_while_the_worst_slack_stays() {
     let (v, s) = second_endpoint();
     let run_with = |fault: Option<sc_opt::hooks::Fault>| {
         let dir = tempfile::tempdir().unwrap();
-        let (reg, mut c) = start_v(dir.path(), &v, &s, true);
+        // A dense floorplan keeps the nets short: the worst endpoint stays without a move.
+        let (reg, mut c) = start_u(dir.path(), &v, &s, true, 0.8);
         let out = sc_kernel::run_at(1, || {
             let _armed = fault.map(sc_opt::hooks::arm);
             call(&reg, &mut c, "optimize", json!({"phases": ["setup"]}))
