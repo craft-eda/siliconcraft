@@ -33,6 +33,11 @@ const BOOT_DISK_TYPE: &str = "hyperdisk-balanced";
 /// returns after at most about two minutes.
 const MAX_WAITS: u32 = 10;
 
+/// The attempt timeout of the operation clients. A wait call returns after at most about two
+/// minutes, so the client must wait longer than that; a shorter timeout fails a wait that is
+/// still going.
+const WAIT_ATTEMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+
 /// The operation type of a preemption in the zone operations.
 const PREEMPTED_TYPE: &str = "compute.instances.preempted";
 
@@ -261,6 +266,7 @@ async fn clients() -> Result<Clients> {
         .context("cannot create the images client")?;
     let globals = GlobalOperations::builder()
         .with_credentials(creds.clone())
+        .with_attempt_timeout(WAIT_ATTEMPT_TIMEOUT)
         .build()
         .await
         .context("cannot create the global operations client")?;
@@ -276,6 +282,7 @@ async fn clients() -> Result<Clients> {
         .context("cannot create the instances client")?;
     let zones = ZoneOperations::builder()
         .with_credentials(creds)
+        .with_attempt_timeout(WAIT_ATTEMPT_TIMEOUT)
         .build()
         .await
         .context("cannot create the zone operations client")?;
@@ -288,6 +295,22 @@ async fn clients() -> Result<Clients> {
     })
 }
 
+/// The result of one wait call: the operation it returned, `None` when the call timed out (the
+/// operation is still running and the caller waits again; it counts as one of `MAX_WAITS`), or the
+/// error of any other failure.
+fn waited_operation(
+    waited: std::result::Result<Operation, google_cloud_compute_v1::Error>,
+) -> Result<Option<Operation>> {
+    match waited {
+        Ok(op) => Ok(Some(op)),
+        Err(e) if e.is_timeout() => {
+            eprintln!("note: a wait for the operation timed out; waiting again");
+            Ok(None)
+        }
+        Err(e) => Err(anyhow::Error::new(e).context("cannot wait for the operation")),
+    }
+}
+
 /// Waits until a global operation is done.
 async fn finish_global(globals: &GlobalOperations, project: &str, mut op: Operation) -> Result<()> {
     for _ in 0..MAX_WAITS {
@@ -298,13 +321,15 @@ async fn finish_global(globals: &GlobalOperations, project: &str, mut op: Operat
                 .map_err(|e| anyhow::anyhow!("{e}"));
         }
         let name = op.name.clone().context("an operation without a name")?;
-        op = globals
+        let waited = globals
             .wait()
             .set_project(project)
             .set_operation(name)
             .send()
-            .await
-            .context("cannot wait for the operation")?;
+            .await;
+        if let Some(next) = waited_operation(waited)? {
+            op = next;
+        }
     }
     bail!("the operation did not finish after {MAX_WAITS} waits")
 }
@@ -321,14 +346,16 @@ async fn finish(
             return Ok(op);
         }
         let name = op.name.clone().context("an operation without a name")?;
-        op = zones
+        let waited = zones
             .wait()
             .set_project(project)
             .set_zone(zone)
             .set_operation(name)
             .send()
-            .await
-            .context("cannot wait for the operation")?;
+            .await;
+        if let Some(next) = waited_operation(waited)? {
+            op = next;
+        }
     }
     if op.status != Some(operation::Status::Done) {
         bail!("the operation did not finish after {MAX_WAITS} waits");
@@ -722,6 +749,20 @@ mod tests {
             b.source_disk.as_deref(),
             Some("zones/us-east1-b/disks/sc-ci-n7-1")
         );
+    }
+
+    #[test]
+    fn a_timed_out_wait_waits_again() {
+        let waited = Err(google_cloud_compute_v1::Error::timeout("deadline"));
+        assert!(waited_operation(waited).unwrap().is_none());
+    }
+
+    #[test]
+    fn another_wait_error_fails_and_a_returned_operation_is_kept() {
+        let err = waited_operation(Err(google_cloud_compute_v1::Error::io("reset"))).unwrap_err();
+        assert_eq!(err.to_string(), "cannot wait for the operation");
+        let op = Operation::new().set_name("op-1");
+        assert_eq!(waited_operation(Ok(op.clone())).unwrap(), Some(op));
     }
 
     #[test]

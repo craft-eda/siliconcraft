@@ -208,6 +208,10 @@ jobs:
           --project "$GCP_PROJECT" --zone "$GCP_ZONE" --from "$FULL_VM"
       - name: Delete the VMs
         if: always()
+        # Both deletes run even when the first fails, so one failure leaves no VM behind.
         run: |
-          nix develop -c cargo xtask cloud vm delete --project "$GCP_PROJECT" --zone "$GCP_ZONE" --name "$FULL_VM"
-          nix develop -c cargo xtask cloud vm delete --project "$GCP_PROJECT" --zone "$GCP_ZONE" --name "$FRONTEND_VM"
+          status=0
+          for vm in "$FULL_VM" "$FRONTEND_VM"; do
+            nix develop -c cargo xtask cloud vm delete --project "$GCP_PROJECT" --zone "$GCP_ZONE" --name "$vm" || status=1
+          done
+          exit "$status"
