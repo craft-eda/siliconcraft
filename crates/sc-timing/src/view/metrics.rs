@@ -8,6 +8,12 @@ use crate::incr::why::{FullCause, TopoSite};
 
 /// The work of the timer and of the estimator between two records, as the metrics
 /// `prefix.<name>` of `round`: deterministic counts, never time.
+///
+/// The rows of the counters of the causes (`rebuilds_before_read`, the `resolution_hits` and
+/// `hit_*` rows, `full_*` by cause and the topology sites) are recorded only when they counted
+/// something since the last record: a zero row is a row that is not there. They number about
+/// fifty and a repair records them per wave and per sync, so a row of zeros costs the memory
+/// of the step's metrics buffer for nothing.
 pub fn record_rows(
     env: &mut Env,
     prefix: &str,
@@ -69,8 +75,9 @@ pub fn record_rows(
         ("nets_rebuilt", para_was.nets_rebuilt, para_is.nets_rebuilt),
         ("nets_reused", para_was.nets_reused, para_is.nets_reused),
     ];
-    let mut rows: Vec<(&str, u64, u64)> = rows.to_vec();
-    rows.extend([
+    // The counters of the causes: a row only for a record that counted one.
+    let mut causes: Vec<(&str, u64, u64)> = Vec::with_capacity(48);
+    causes.extend([
         (
             "rebuilds_before_read",
             was.rebuilds_before_read,
@@ -99,16 +106,66 @@ pub fn record_rows(
     ]);
     for c in FullCause::ALL {
         let i = c as usize;
-        rows.push((c.name(), was.full_by_cause[i], is.full_by_cause[i]));
+        causes.push((c.name(), was.full_by_cause[i], is.full_by_cause[i]));
     }
     for site in TopoSite::ALL {
         let i = site as usize;
-        rows.push((site.name(), was.topology_sites[i], is.topology_sites[i]));
+        causes.push((site.name(), was.topology_sites[i], is.topology_sites[i]));
     }
-    for (name, old, new) in rows {
+    let counted = causes.into_iter().filter(|&(_, old, new)| new > old);
+    for (name, old, new) in rows.into_iter().chain(counted) {
         #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
         let v = new.saturating_sub(old) as f64;
         env.events
             .metric(Some(round), &format!("{prefix}.{name}"), v);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows_of(seen: &(IncrStats, ParaStats), now: &(IncrStats, ParaStats)) -> Vec<(String, f64)> {
+        let mut env = Env::default();
+        record_rows(&mut env, "p", 3, seen, now);
+        let (_, metrics) = env.events.take_sorted();
+        metrics.into_iter().map(|m| (m.name, m.value)).collect()
+    }
+
+    /// The rows of the work are always there; a row of a cause is there only when it counted,
+    /// with the count of the record, and a repeat of the same counts records none.
+    #[test]
+    fn a_cause_row_is_recorded_only_when_it_counted() {
+        let (zero, mut now) = (zero_pair(), zero_pair());
+        now.0.rebuilds += 2;
+        now.0.full_by_cause[FullCause::NetEdit as usize] += 3;
+        now.0.topology_sites[TopoSite::TiedFlip as usize] += 1;
+        now.0.resolution_hits += 1;
+        let rows = rows_of(&zero, &now);
+        let get = |n: &str| rows.iter().find(|r| r.0 == format!("p.{n}")).map(|r| r.1);
+        assert_eq!(get("rebuilds"), Some(2.0), "{rows:?}");
+        assert_eq!(get("syncs_current"), Some(0.0), "{rows:?}");
+        assert_eq!(get(FullCause::NetEdit.name()), Some(3.0), "{rows:?}");
+        assert_eq!(get(TopoSite::TiedFlip.name()), Some(1.0), "{rows:?}");
+        assert_eq!(get("resolution_hits"), Some(1.0), "{rows:?}");
+        for (name, _) in &rows {
+            assert_ne!(name, &format!("p.{}", FullCause::TagSlot.name()));
+            assert_ne!(name, "p.hit_shape_equal");
+        }
+        let base = rows_of(&zero, &zero);
+        assert!(base.len() >= 20, "the rows of the work: {base:?}");
+        assert!(base.iter().all(|r| r.1 == 0.0), "{base:?}");
+        assert_eq!(rows.len(), base.len() + 3, "{rows:?}");
+        let again = rows_of(&now, &now);
+        assert_eq!(
+            again.len(),
+            base.len(),
+            "only the rows of the work: {again:?}"
+        );
+        assert!(again.iter().all(|r| r.1 == 0.0), "{again:?}");
+    }
+
+    fn zero_pair() -> (IncrStats, ParaStats) {
+        (IncrStats::default(), ParaStats::default())
     }
 }
