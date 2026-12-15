@@ -139,14 +139,14 @@ pub enum Filter {
 }
 
 /// A comparison of a filter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
     /// `==`.
     Eq,
     /// `!=`.
     Ne,
-    /// `=~`: the value is a glob.
-    Glob,
+    /// `=~`: the value is a glob, parsed once when the filter is.
+    Glob(sc_text::glob::Pattern),
 }
 
 /// The attributes of an object that a filter reads. Every attribute is a function of the object
@@ -207,7 +207,7 @@ pub fn holds(f: &Filter, o: &dyn ObjAttrs, budget: &mut u64) -> Result<Option<bo
             match op {
                 Op::Eq => Some(text == *value),
                 Op::Ne => Some(text != *value),
-                Op::Glob => sc_text::glob::Pattern::parse(value).matches(&text, budget),
+                Op::Glob(pattern) => pattern.matches(&text, budget),
             }
         }
     })
@@ -399,21 +399,24 @@ impl Parser<'_> {
             return Ok((Filter::Flag(attribute(name)?, true), 1));
         }
         let name = attribute(tok)?;
-        let op = match self.t.get(self.at).map(String::as_str) {
-            Some("==") => Op::Eq,
-            Some("!=") => Op::Ne,
-            Some("=~") => Op::Glob,
-            _ => return Ok((Filter::Flag(name, false), 1)),
-        };
+        let token = self.t.get(self.at).map(String::as_str);
+        if !matches!(token, Some("==" | "!=" | "=~")) {
+            return Ok((Filter::Flag(name, false), 1));
+        }
+        let token = token.unwrap_or_default().to_owned();
         self.at += 1;
         let Some(v) = self.t.get(self.at) else {
             return syntax(format!("the comparison of `{name}` has no value"));
         };
         self.at += 1;
-        Ok((
-            Filter::Cmp(name, op, v.strip_prefix('\u{1}').unwrap_or(v).to_owned()),
-            1,
-        ))
+        let value = v.strip_prefix('\u{1}').unwrap_or(v).to_owned();
+        // The glob is parsed here, once, and never again for each object it is tried on.
+        let op = match token.as_str() {
+            "==" => Op::Eq,
+            "!=" => Op::Ne,
+            _ => Op::Glob(sc_text::glob::Pattern::parse(&value)),
+        };
+        Ok((Filter::Cmp(name, op, value), 1))
     }
 }
 

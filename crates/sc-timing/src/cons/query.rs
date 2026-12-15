@@ -197,6 +197,81 @@ pub fn pin_patterns(cons: &sc_db::constraints::Constraints) -> PinPatterns {
     out
 }
 
+/// The result of an object specification and what evaluating it costs: replayed for an equal
+/// specification of the same walk.
+struct SpecDone {
+    found: Vec<Obj>,
+    /// The steps of the lookup budget an evaluation spends once the memo of the lookups has
+    /// its lookups ([`super::log::Recording::warm_cost`]): the cost of the next evaluation.
+    cost: u64,
+}
+
+/// The specifications of this process that were replayed, for the tests.
+#[cfg(test)]
+pub(super) static REPLAYED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The specifications a walk evaluated, by [`spec_key`].
+///
+/// A specification is replayed only when it was evaluated clean: no diagnostic, note, flow row,
+/// dropped list or constant pin came with it, so nothing but its objects and its steps is left
+/// to replay. Its lookups are in the log already (the log is a set, and an equal lookup of an
+/// equal query writes nothing new), its hierarchy pins are interned in this walk (`Obj::Hier`
+/// numbers stay), and the source does not change during a resolution. Memory: the objects of
+/// the results, at most [`SpecMemo::MAX_OBJECTS`] (12 bytes each); a result past it is
+/// evaluated each time. The keys hold the pattern lists and filters of the specifications, so
+/// they are bounded by the size of the constraint file (one key per distinct specification),
+/// not by the design, and are not counted in the object bound.
+#[derive(Default)]
+pub(super) struct SpecMemo {
+    map: std::collections::BTreeMap<String, SpecDone>,
+    stored: usize,
+}
+
+impl SpecMemo {
+    const MAX_OBJECTS: usize = 1 << 22;
+}
+
+/// The key of a specification whose result depends on the specification, the kinds of the
+/// command and what a hierarchy pin stands for, and on nothing else of the walk: a query for
+/// pins, cells, nets or ports by pattern and filter. Not the place in the file (it is in
+/// diagnostics only, and a replay has none), not `-of_objects` and joined collections (their
+/// objects are specifications of their own, found by the same evaluation), not clocks,
+/// registers or bare names (they read the clocks, the clock network and the design name of the
+/// walk).
+fn spec_key(spec: &ObjSpec, tiers: &[&[Want]], hier_use: HierUse) -> Option<String> {
+    let ObjSpec::Query(q) = spec else { return None };
+    // Every field is named, so that a new one makes this fail to compile.
+    let Query {
+        kind,
+        patterns,
+        regexp,
+        nocase,
+        hierarchical,
+        reg_clocks,
+        reg_rise_clocks,
+        reg_fall_clocks,
+        reg_result,
+        filter,
+        leaf,
+        segments,
+        of_objects,
+        objects,
+        at: _,
+    } = q;
+    if !matches!(kind, Qk::Pins | Qk::Cells | Qk::Nets | Qk::Ports)
+        || *regexp
+        || *nocase
+        || !of_objects.is_empty()
+        || !objects.is_empty()
+    {
+        return None;
+    }
+    Some(format!(
+        "{kind:?}|{patterns:?}|{hierarchical}|{reg_clocks:?}|{reg_rise_clocks:?}|\
+         {reg_fall_clocks:?}|{reg_result:?}|{filter:?}|{leaf}|{segments}|{tiers:?}|{hier_use:?}"
+    ))
+}
+
 impl Cx<'_> {
     pub(super) fn loc(&self, file: u32, at: SrcSpan) -> sc_api::diag::Location {
         span(self.cons, file, at)
@@ -220,8 +295,19 @@ impl Cx<'_> {
     /// `find` on the source, with a spent budget reported as `TIM0107` at `at`. Any other
     /// error of the source is kept as it is.
     fn find(&mut self, kind: QueryKind, text: &str, file: u32, at: SrcSpan) -> Option<Vec<ObjRef>> {
-        let pat = Pattern::parse(text);
-        match self.src.find(kind, &pat, &mut self.budget) {
+        self.find_with(kind, &Pattern::parse(text), file, at)
+    }
+
+    /// [`Cx::find`] for a pattern that is parsed already.
+    fn find_with(
+        &mut self,
+        kind: QueryKind,
+        pat: &Pattern,
+        file: u32,
+        at: SrcSpan,
+    ) -> Option<Vec<ObjRef>> {
+        let text = pat.as_str();
+        match self.src.find(kind, pat, &mut self.budget) {
             Ok(found) => Some(found),
             Err(e) if e.code().as_str() == LOOKUP_BUDGET.as_str() => {
                 self.budget_spent(text, file, at);
@@ -268,12 +354,13 @@ impl Cx<'_> {
         let Some(kind) = want.source_kind() else {
             return self.lookup_clock(text, file, at);
         };
-        let mut hits = self.find(kind, text, file, at)?;
+        // The pattern is parsed once for every use below.
+        let pat = Pattern::parse(text);
+        let mut hits = self.find_with(kind, &pat, file, at)?;
         let mut hier_hits: Vec<HierPin> = Vec::new();
         if kind == QueryKind::Pin {
             // A hierarchy pin of the constraints is a pin of a module instance, which the flat
             // netlist has no vertex for: it stands for the crossing of its net.
-            let pat = Pattern::parse(text);
             match self.src.hier_pins(&pat, &mut self.budget) {
                 Ok(found) => hier_hits = found,
                 Err(d) => {
@@ -289,7 +376,6 @@ impl Cx<'_> {
             hits.dedup();
             // Without a `/` in the pattern it must match the last level of a name.
             if !sc_core::hier_name::has_sep(text) {
-                let pat = Pattern::parse(text);
                 let mut kept = Vec::new();
                 for o in hits {
                     let mut hit = false;
@@ -312,7 +398,6 @@ impl Cx<'_> {
                     }
                 }
                 hits = kept;
-                let pat = Pattern::parse(text);
                 let mut kept = Vec::new();
                 for h in hier_hits {
                     let last = sc_core::hier_name::split_leaf(&h.name).1;
@@ -619,6 +704,74 @@ impl Cx<'_> {
     /// `TIM0202` for `-regexp` and `-nocase`, `TIM0204`, `TIM0216` for a kind the command does
     /// not accept, `TIM0217` for a kind the source cannot answer, `TIM0107` and `TIM0283`.
     pub(super) fn objects(
+        &mut self,
+        spec: &ObjSpec,
+        file: u32,
+        what: &str,
+        tiers: &[&[Want]],
+    ) -> Option<Vec<Obj>> {
+        let key = if fault!(NoSpecMemo) {
+            None
+        } else {
+            spec_key(spec, tiers, self.hier_use)
+        };
+        if let Some(key) = &key
+            && let Some(done) = self.specs.map.get(key)
+        {
+            let cost = done.cost;
+            // With less budget than the evaluation costs it is made again, and spends it as
+            // it does without a memo.
+            if self.budget >= cost || fault!(ReplayUnpaid) {
+                // A fresh evaluation of a filtered query opens its first scope with the
+                // groups an earlier query left pending written down in full
+                // ([`Recording::begin_guard`]); the replay does the same, so the log is the one
+                // an evaluation leaves. The groups of this query are in the log already.
+                if matches!(spec, ObjSpec::Query(q) if q.filter.is_some())
+                    && !fault!(ReplayNoSettle)
+                {
+                    self.src.settle(None);
+                }
+                self.budget = self.budget.saturating_sub(cost);
+                self.declared = false;
+                self.const_left.clear();
+                #[cfg(test)]
+                REPLAYED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return Some(done.found.clone());
+            }
+        }
+        let mark = self.src.cold_mark();
+        let steps = self.budget;
+        let quiet = (self.diags.len(), self.hit_rows.len(), self.dropped.clone());
+        let found = self.objects_evaluated(spec, file, what, tiers);
+        if let (Some(key), Some(found)) = (key, &found)
+            && (fault!(ReplayNoisy)
+                || (quiet == (self.diags.len(), self.hit_rows.len(), self.dropped.clone())
+                    && !self.declared
+                    && self.const_left.is_empty()
+                    && !self.restart))
+            && self.specs.stored + found.len() <= SpecMemo::MAX_OBJECTS
+        {
+            let spent = steps.saturating_sub(self.budget);
+            let cost = if fault!(ReplayColdCost) {
+                Some(spent)
+            } else {
+                self.src.warm_cost(mark, spent)
+            };
+            if let Some(cost) = cost {
+                self.specs.stored += found.len();
+                self.specs.map.insert(
+                    key,
+                    SpecDone {
+                        found: found.clone(),
+                        cost,
+                    },
+                );
+            }
+        }
+        found
+    }
+
+    fn objects_evaluated(
         &mut self,
         spec: &ObjSpec,
         file: u32,

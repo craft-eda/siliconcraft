@@ -329,6 +329,11 @@ pub(super) struct Recording<'a> {
     answers: Mutex<std::collections::HashMap<(QueryKind, String, bool), Vec<ObjRef>>>,
     /// The answers of the hierarchy pin lookups by pattern text.
     hier_answers: Mutex<std::collections::HashMap<String, Vec<HierPin>>>,
+    /// What the lookups made so far cost more (negative: less) than they would have if every
+    /// one had been answered from the memo (one step each): for each lookup the source
+    /// answered, one step less than it spent. [`Recording::warm_cost`] turns the steps a
+    /// stretch of work spent into the steps it spends when the memo has its lookups.
+    cold_excess: std::sync::atomic::AtomicI64,
 }
 
 impl<'a> Recording<'a> {
@@ -342,7 +347,29 @@ impl<'a> Recording<'a> {
             pending: Mutex::new(Vec::new()),
             answers: Mutex::new(std::collections::HashMap::new()),
             hier_answers: Mutex::new(std::collections::HashMap::new()),
+            cold_excess: std::sync::atomic::AtomicI64::new(0),
         }
+    }
+
+    /// The mark of the lookups the source has answered so far, for [`Recording::warm_cost`].
+    pub(super) fn cold_mark(&self) -> i64 {
+        self.cold_excess.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The steps a stretch of work that spent `spent` steps since `mark` spends when it is made
+    /// again: every lookup it made is in the memo then and costs one step, however many the
+    /// source spent on it the first time. `None` when a stretch cannot be made again (a negative
+    /// count: no stretch costs less than nothing).
+    pub(super) fn warm_cost(&self, mark: i64, spent: u64) -> Option<u64> {
+        let excess = self.cold_mark() - mark;
+        u64::try_from(i64::try_from(spent).ok()? + excess).ok()
+    }
+
+    fn charged_cold(&self, before: u64, after: u64) {
+        // One step is what the same lookup costs from the memo.
+        let spent = i64::try_from(before.saturating_sub(after)).unwrap_or(i64::MAX);
+        self.cold_excess
+            .fetch_add(1 - spent, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn log(&self) -> std::sync::MutexGuard<'_, QueryLog> {
@@ -616,7 +643,9 @@ impl ObjectIndex for Recording<'_> {
         let found = if let Some(found) = self.answered(&key, budget)? {
             found
         } else {
+            let before = *budget;
             let found = self.inner.find(kind, pattern, budget)?;
+            self.charged_cold(before, *budget);
             self.remember(key, &found);
             found
         };
@@ -638,7 +667,9 @@ impl ObjectIndex for Recording<'_> {
                 .ok_or_else(|| Self::out_of_steps(&key))?;
             found
         } else {
+            let before = *budget;
             let found = self.inner.hier_pins(pattern, budget)?;
+            self.charged_cold(before, *budget);
             self.hier_answers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)

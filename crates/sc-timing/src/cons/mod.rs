@@ -374,6 +374,8 @@ pub(crate) struct Cx<'a> {
     hier_ix: std::collections::BTreeMap<(String, u32), u32>,
     /// What a hierarchy pin stands for in the list being resolved.
     hier_use: query::HierUse,
+    /// The object specifications evaluated so far in this walk, to replay an equal one.
+    specs: query::SpecMemo,
 }
 
 /// What [`resolve`] needs to trace the clock network when a command reads it.
@@ -550,6 +552,7 @@ fn make_cx<'a>(
         hiers: Vec::new(),
         hier_ix: std::collections::BTreeMap::new(),
         hier_use: query::HierUse::Net,
+        specs: query::SpecMemo::default(),
     }
 }
 

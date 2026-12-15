@@ -62,6 +62,24 @@ mod imp {
         /// A guarded lookup that kept no object holds none of its objects as found (they are
         /// its only ones: removing them empties the lookup).
         FilteredAllDropped,
+        /// A replayed object specification costs the steps its first evaluation spent, not what
+        /// the evaluation costs once the memo of the lookups has them.
+        ReplayColdCost,
+        /// A filter whose chunks spent more than the budget keeps the answer of the chunks (and the
+        /// chunks have no shared budget, as with `ChunksUnbounded`).
+        ChunksIgnoreBudget,
+        /// The chunks of a filter judge with no shared budget, so a filter over its budget
+        /// judges the whole list before the serial loop reports it.
+        ChunksUnbounded,
+        /// A replayed filtered specification does not write down the groups an earlier query
+        /// left pending.
+        ReplayNoSettle,
+        /// No specification is stored: every one is evaluated (the reference of the replay tests).
+        NoSpecMemo,
+        /// A replay that the remaining budget cannot pay is made all the same.
+        ReplayUnpaid,
+        /// A specification is stored whatever came with its evaluation (notes, rows, constants).
+        ReplayNoisy,
         /// A query that fails leaves the groups of its lookups pending.
         PendingLeftOnReturn,
         /// The log taken at the end of a walk leaves the groups still pending out.

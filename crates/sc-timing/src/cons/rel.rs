@@ -12,10 +12,22 @@ use super::Cx;
 use super::fault::fault;
 use super::log::Recording;
 use super::query::{HierUse, Obj, Want};
-use super::topo::{FilterError, ObjAttrs, direction, holds, parse_filter};
+use super::topo::{self, FilterError, ObjAttrs, direction, holds, parse_filter};
 use crate::codes::{CONNECTIVITY_REQUIRED, FILTER_ATTRIBUTE, FILTER_DEPTH, FILTER_SYNTAX};
 use crate::source::{ObjRef, ObjectIndex};
 use sc_api::diag::Code;
+
+/// Objects a filter is judged on at a time in one task: a task is of the order of a millisecond,
+/// and the cut never depends on the thread count.
+const FILTER_CHUNK: usize = sc_kernel::GRAIN;
+
+/// The filters of this process that were judged in chunks, for the tests.
+#[cfg(test)]
+pub(super) static CHUNKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The objects the chunks of a filter judged in this process, for the tests.
+#[cfg(test)]
+pub(super) static JUDGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl Cx<'_> {
     /// The diagnostic `code` for a form of a query that the timer cannot read.
@@ -194,8 +206,12 @@ impl Cx<'_> {
         }
         let seq_cells = self.seq_cells.take();
         let seq = seq_cells.as_ref();
-        let mut kept = Vec::new();
         self.budget_over = false;
+        if let Some(kept) = self.filter_in_chunks(&objs, &f, seq) {
+            self.seq_cells = seq_cells;
+            return Some(kept);
+        }
+        let mut kept = Vec::new();
         for o in objs {
             if self.budget_over {
                 break;
@@ -223,6 +239,87 @@ impl Cx<'_> {
             self.budget_spent(filter, file, at);
             return None;
         }
+        Some(kept)
+    }
+
+    /// The objects of `objs` that `f` keeps, judged in parallel over chunks of the list. The
+    /// answer is that of the serial loop of [`Cx::filter_objects`], or `None` when the serial
+    /// loop must give it: a list too short to split, an attribute the objects have not (a
+    /// diagnostic) or more glob steps than the budget has (the loop reports where it ran out).
+    ///
+    /// Every object is judged on its own and a judgment reads nothing and writes nothing but its
+    /// steps, so the chunks, cut by [`FILTER_CHUNK`] and never by the thread count, are
+    /// independent; the kept objects are joined in chunk order and the steps summed, so the
+    /// result and the budget left are the same at any thread count. Memory: the kept objects of
+    /// every chunk, at most the list itself, and the filter and the source are shared.
+    fn filter_in_chunks(
+        &mut self,
+        objs: &[Obj],
+        f: &topo::Filter,
+        seq: Option<&BTreeSet<u32>>,
+    ) -> Option<Vec<Obj>> {
+        if objs.len() < 2 * FILTER_CHUNK {
+            return None;
+        }
+        let src = self.src;
+        let chunks = objs.len().div_ceil(FILTER_CHUNK);
+        // The steps left of the budget, shared by the chunks: an object takes its steps off it
+        // when it is judged, and an object that costs more than what is left (so the whole
+        // filter costs more than the budget: the steps taken off are a part of the total)
+        // stops every chunk. The serial loop then reports where the budget ran out. The values
+        // only decide when work stops early, never the answer: a chunk that is cut gives
+        // `None`, which is the answer of the serial loop, and a list that fits is judged whole.
+        // Work past the budget is bounded by one object per running chunk.
+        let remaining = std::sync::atomic::AtomicU64::new(self.budget);
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let unbounded = fault!(ChunksUnbounded) || fault!(ChunksIgnoreBudget);
+        let parts: Vec<Option<(Vec<Obj>, u64)>> = sc_kernel::map_range(chunks, |c| {
+            use std::sync::atomic::Ordering::Relaxed;
+            let mut spent = 0_u64;
+            let mut kept = Vec::new();
+            for &o in &objs[c * FILTER_CHUNK..objs.len().min((c + 1) * FILTER_CHUNK)] {
+                if !unbounded && stop.load(Relaxed) {
+                    return None;
+                }
+                let mut left = if unbounded {
+                    u64::MAX
+                } else {
+                    remaining.load(Relaxed)
+                };
+                let had = left;
+                let attrs = ResAttrs { o, src, seq };
+                #[cfg(test)]
+                JUDGED.fetch_add(1, Relaxed);
+                match holds(f, &attrs, &mut left) {
+                    Ok(Some(true)) => kept.push(o),
+                    Ok(Some(false)) => {}
+                    Ok(None) | Err(_) => {
+                        stop.store(true, Relaxed);
+                        return None;
+                    }
+                }
+                let steps = had - left;
+                spent += steps;
+                if !unbounded {
+                    let _ =
+                        remaining.try_update(Relaxed, Relaxed, |r| Some(r.saturating_sub(steps)));
+                }
+            }
+            Some((kept, spent))
+        });
+        let mut total = 0_u64;
+        let mut kept = Vec::new();
+        for part in parts {
+            let (k, steps) = part?;
+            total = total.saturating_add(steps);
+            kept.extend(k);
+        }
+        if total > self.budget && !fault!(ChunksIgnoreBudget) {
+            return None;
+        }
+        self.budget = self.budget.saturating_sub(total);
+        #[cfg(test)]
+        CHUNKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Some(kept)
     }
 

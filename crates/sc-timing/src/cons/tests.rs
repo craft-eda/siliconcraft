@@ -3833,10 +3833,109 @@ fn the_sinks_a_recorded_pin_lists_are_names_of_the_log() {
     assert!(!log().names_hit(&added(Pin, &["gq/A"]), &mut seen));
 }
 
-/// The log of the resolution of `cons` on `fx` (with the connectivity).
+// Object specifications: replay, budget and chunks.
+
+/// `design()` with `n` inverters `c0..c{n-1}` in a chain in the top module.
+fn big(n: usize) -> Fixture {
+    let mut fx = design();
+    let inv = fx.cell("INV");
+    let top = fx.top;
+    fx.edit(|t| {
+        let nets: Vec<_> = (0..=n)
+            .map(|i| t.add_net(&format!("w{i}"), top).unwrap())
+            .collect();
+        for i in 0..n {
+            leaf(
+                t,
+                top,
+                &format!("c{i}"),
+                inv,
+                &[("A", nets[i]), ("Y", nets[i + 1])],
+            );
+        }
+    });
+    fx
+}
+
+/// An index that charges `cost` steps for every lookup the source answers, so that a test can
+/// spend the budget of a resolution with a few lookups.
+struct Costly<'a>(&'a dyn crate::source::ObjectIndex, Charge);
+
+/// What a lookup of [`Costly`] charges.
+#[derive(Clone, Copy)]
+enum Charge {
+    /// This many steps for every lookup.
+    Steps(u64),
+    /// The lookup leaves this many steps, whatever was left.
+    Leave(u64),
+}
+
+impl crate::source::ObjectIndex for Costly<'_> {
+    fn kinds(&self) -> crate::source::ObjKinds {
+        self.0.kinds()
+    }
+    fn find(
+        &self,
+        kind: crate::source::QueryKind,
+        p: &sc_text::glob::Pattern,
+        budget: &mut u64,
+    ) -> Result<Vec<ObjRef>, Diagnostic> {
+        let cost = match self.1 {
+            Charge::Leave(left) => {
+                let found = self.0.find(kind, p, budget)?;
+                *budget = (*budget).min(left);
+                return Ok(found);
+            }
+            Charge::Steps(cost) => cost,
+        };
+        let Some(left) = budget.checked_sub(cost) else {
+            return Err(Diagnostic::new(
+                LOOKUP_BUDGET,
+                format!("matching the pattern `{}` took more steps", p.as_str()),
+            ));
+        };
+        *budget = left;
+        self.0.find(kind, p, budget)
+    }
+    fn hier_pins(
+        &self,
+        p: &sc_text::glob::Pattern,
+        b: &mut u64,
+    ) -> Result<Vec<crate::source::HierPin>, Diagnostic> {
+        self.0.hier_pins(p, b)
+    }
+    fn hier_far(&self, h: &crate::source::HierPin) -> Result<crate::source::Far, String> {
+        self.0.hier_far(h)
+    }
+    fn name(&self, o: ObjRef) -> String {
+        self.0.name(o)
+    }
+    fn all_names(&self, o: ObjRef) -> Vec<String> {
+        self.0.all_names(o)
+    }
+    fn port_kind(&self, p: crate::source::SrcPin) -> Option<crate::source::PinKind> {
+        self.0.port_kind(p)
+    }
+    fn lib_cell(&self, c: u32) -> Option<sc_core::id::LibCellId> {
+        self.0.lib_cell(c)
+    }
+}
+
+/// The resolution with its log of the SDC `text` on `fx`, through an index that charges `cost`
+/// steps a lookup when it is given.
+fn run_logged(
+    fx: &Fixture,
+    text: &str,
+    cost: Option<Charge>,
+) -> Result<(Resolved, Vec<Diagnostic>, super::QueryLog), Vec<Diagnostic>> {
+    run_logged_cons(fx, &parse(&[("t.sdc", text)]), cost)
+}
+
+/// [`run_logged`] for constraints that are built.
 fn run_logged_cons(
     fx: &Fixture,
     cons: &Constraints,
+    cost: Option<Charge>,
 ) -> Result<(Resolved, Vec<Diagnostic>, super::QueryLog), Vec<Diagnostic>> {
     let snap = fx.snap();
     let src = NetlistSource::new(&snap).unwrap();
@@ -3849,7 +3948,181 @@ fn run_logged_cons(
         kinds: &kinds,
         topo: Some(&input),
     };
-    crate::cons::resolve_logged(cons, src.objects(), &g, &lib, None, clk)
+    match cost {
+        Some(c) => {
+            crate::cons::resolve_logged(cons, &Costly(src.objects(), c), &g, &lib, None, clk)
+        }
+        None => crate::cons::resolve_logged(cons, src.objects(), &g, &lib, None, clk),
+    }
+}
+
+/// A specification that an earlier command of the walk evaluated is replayed: its objects,
+/// the hierarchy pin numbers, the notes and the log are those of an evaluation. The reference
+/// is the same constraints with the repeats written so that no two specifications are equal
+/// (a `*` after a pattern adds no object here).
+#[test]
+fn a_replayed_specification_equals_its_evaluation() {
+    let fx = design();
+    // `*` after the pattern adds no object here, and makes the text of the specification another.
+    let line = |star: &str| {
+        format!(
+            "set_false_path -through [get_cells -hierarchical -filter {{full_name =~ u1*{star}}}]\n\
+             set_false_path -through [get_pins u1/p{star}]\n\
+             set_false_path -through [get_pins u1/q{star}]\n"
+        )
+    };
+    let same = format!("{U}{}{}{}", line(""), line(""), line(""));
+    let apart = format!("{U}{}{}{}", line(""), line("*"), line("**"));
+    let replayed = super::query::REPLAYED.load(std::sync::atomic::Ordering::Relaxed);
+    let (r, d, log) = run_logged(&fx, &same, None).unwrap();
+    // Two repeats of each of three specifications.
+    assert_eq!(
+        super::query::REPLAYED.load(std::sync::atomic::Ordering::Relaxed),
+        replayed + 6
+    );
+    let (want, dw, _) = run_logged(&fx, &apart, None).unwrap();
+    assert_eq!(r.exceptions.len(), 18);
+    assert_eq!(
+        d.iter()
+            .map(|x| (x.code().as_str().to_owned(), x.message.clone()))
+            .collect::<Vec<_>>(),
+        dw.iter()
+            .map(|x| (x.code().as_str().to_owned(), x.message.clone()))
+            .collect::<Vec<_>>()
+    );
+    // The hierarchy pins are numbered as they are interned: the repeats take the same ones.
+    let through = |r: &Resolved| {
+        r.exceptions
+            .iter()
+            .map(|e| {
+                e.through
+                    .iter()
+                    .map(|p| (p.pins.clone(), p.cells.clone(), p.cell_pins.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(through(&r), through(&want));
+    // The log is that of the first evaluation, as if each repeat had written it again.
+    let (_, _, once) = run_logged(&fx, &format!("{U}{}", line("")), None).unwrap();
+    assert_eq!(format!("{log:?}"), format!("{once:?}"));
+}
+
+/// A replay costs what evaluating the specification costs then: the lookups are in the memo,
+/// one step each. The budget runs out at the command it runs out at without replay.
+#[test]
+fn a_replay_charges_the_steps_of_an_evaluation_and_the_budget_ends_at_the_same_command() {
+    let fx = design();
+    let text = format!(
+        "{U}set_false_path -through [get_nets a]\n\
+         set_false_path -through [get_nets a]\n\
+         set_false_path -through [get_nets b]\n\
+         set_false_path -through [get_nets clkn]\n"
+    );
+    // A lookup costs half of the budget: the third distinct one runs it out.
+    let half = super::LOOKUP_STEPS / 2;
+    let fail = |fx: &Fixture| {
+        let d = run_logged(fx, &text, Some(Charge::Steps(half))).unwrap_err();
+        // Every command after the first that runs out is an error as well.
+        let hit = d
+            .iter()
+            .find(|x| x.code().as_str() == LOOKUP_BUDGET.as_str())
+            .unwrap();
+        span_text(&text, hit).to_owned()
+    };
+    assert_eq!(fail(&fx), "[get_nets clkn]");
+    // The replay charged the first evaluation's steps: the budget ends a command early.
+    let _on = super::fault::set(super::fault::Fault::ReplayColdCost);
+    assert_eq!(fail(&fx), "[get_nets b]");
+}
+
+/// A filter over a long list is judged in chunks: the same objects, notes and log at any
+/// thread count, and those a serial judgment keeps.
+#[test]
+fn a_filter_over_a_long_list_is_judged_in_chunks_with_the_result_of_a_serial_one() {
+    let fx = big(9_000);
+    let text = format!("{U}set_false_path -through [get_cells -filter {{full_name =~ c1*}}]\n");
+    let before = super::rel::CHUNKED.load(std::sync::atomic::Ordering::Relaxed);
+    let (r1, d1, l1) = sc_kernel::run_at(1, || run_logged(&fx, &text, None))
+        .unwrap()
+        .unwrap();
+    for threads in [8, 16] {
+        let (r, d, l) = sc_kernel::run_at(threads, || run_logged(&fx, &text, None))
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.first_difference(&r1), None, "{threads} threads");
+        assert_eq!(format!("{d:?}"), format!("{d1:?}"));
+        assert_eq!(format!("{l:?}"), format!("{l1:?}"), "{threads} threads");
+    }
+    // One filter judged in chunks in each of the three runs.
+    assert_eq!(
+        super::rel::CHUNKED.load(std::sync::atomic::Ordering::Relaxed),
+        before + 3
+    );
+    // c1, c10..c19, c100..c199 and c1000..c1999.
+    assert_eq!(r1.exceptions[0].through[0].cells.len(), 1111);
+}
+
+/// A filter whose steps pass the budget is the error of the serial loop, at the filter, though
+/// the chunks judged every object.
+#[test]
+fn a_filter_that_spends_the_budget_is_tim0107_at_the_filter_not_a_chunked_answer() {
+    let fx = big(9_000);
+    let text = format!("{U}set_false_path -through [get_cells -filter {{full_name =~ c1*}}]\n");
+    // The lookup of `*` leaves 500 steps: far too few for 9000 names.
+    let d = run_logged(&fx, &text, Some(Charge::Leave(500))).unwrap_err();
+    let hit = only(&d, LOOKUP_BUDGET.as_str());
+    assert!(
+        hit.message.contains("`full_name =~ c1*`"),
+        "{}",
+        hit.message
+    );
+    assert_eq!(
+        span_text(&text, &hit),
+        "[get_cells -filter {full_name =~ c1*}]"
+    );
+    // Chunks that judge with no budget and then ignore it keep their answer and the
+    // resolution passes.
+    let _on = super::fault::set(super::fault::Fault::ChunksIgnoreBudget);
+    let d = run_logged(&fx, &text, Some(Charge::Leave(500))).unwrap_err();
+    let first = d
+        .iter()
+        .find(|x| x.code().as_str() == LOOKUP_BUDGET.as_str())
+        .unwrap();
+    assert!(first.message.contains("`c1/A`"), "{}", first.message);
+}
+
+/// The chunks of a filter share the budget: a filter that runs out of steps stops the chunks
+/// after about the objects the budget pays for, not after the whole list, and the error is the
+/// one of the serial loop at the same place.
+#[test]
+fn the_chunks_of_a_filter_over_its_budget_stop_early_and_leave_the_error_where_it_was() {
+    let fx = big(9_000);
+    let text = format!("{U}set_false_path -through [get_cells -filter {{full_name =~ c1*}}]\n");
+    let judged = || super::rel::JUDGED.load(std::sync::atomic::Ordering::Relaxed);
+    let before = judged();
+    let d = sc_kernel::run_at(1, || run_logged(&fx, &text, Some(Charge::Leave(500))))
+        .unwrap()
+        .unwrap_err();
+    let hit = only(&d, LOOKUP_BUDGET.as_str());
+    assert_eq!(
+        span_text(&text, &hit),
+        "[get_cells -filter {full_name =~ c1*}]"
+    );
+    let first = hit.message.clone();
+    let chunked = judged() - before;
+    assert!(
+        chunked > 0 && chunked < 1_000,
+        "the chunks judged {chunked} of 9000 objects"
+    );
+    // With no shared budget every chunk judges its whole range before the serial loop reports.
+    let _on = super::fault::set(super::fault::Fault::ChunksUnbounded);
+    let before = judged();
+    let d = sc_kernel::run_at(1, || run_logged(&fx, &text, Some(Charge::Leave(500))))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(only(&d, LOOKUP_BUDGET.as_str()).message, first);
+    assert!(judged() - before >= 9_000, "{}", judged() - before);
 }
 
 /// The constraints of `text` with the row `pattern` of the flow, when there is one.
@@ -3887,6 +4160,45 @@ fn cell_index(fx: &Fixture, name: &str) -> u32 {
     }
 }
 
+/// The log of the resolution of `cons`, with every specification evaluated (`NoSpecMemo`) and
+/// with the replay of equal ones: the two logs are one.
+fn same_log_with_and_without_replay(fx: &Fixture, cons: &Constraints) -> super::QueryLog {
+    let reference = {
+        let _on = super::fault::set(super::fault::Fault::NoSpecMemo);
+        run_logged_cons(fx, cons, None).unwrap()
+    };
+    let replayed = super::query::REPLAYED.load(std::sync::atomic::Ordering::Relaxed);
+    let (r, d, log) = run_logged_cons(fx, cons, None).unwrap();
+    assert!(super::query::REPLAYED.load(std::sync::atomic::Ordering::Relaxed) > replayed);
+    assert_eq!(r.first_difference(&reference.0), None);
+    assert_eq!(format!("{d:?}"), format!("{:?}", reference.1));
+    assert_eq!(format!("{log:?}"), format!("{:?}", reference.2));
+    log
+}
+
+/// A filtered query that is repeated after one that joins a filtered query of its own leaves the
+/// log an evaluation leaves: a replay of a filtered specification writes down the groups of
+/// objects that wait for a filter as the first scope of an evaluation does.
+#[test]
+fn a_replayed_filtered_specification_writes_the_log_of_an_evaluation() {
+    let fx = with_flop();
+    let seq = "-filter {@is_sequential}";
+    let gate = cell_index(&fx, "u1/g");
+    // A filtered query that joins the filtered query of the first command: the fresh inner
+    // query writes down the pattern lookups of the outer one in full, the replay must too.
+    // (The same command both times: the key holds the kinds the command takes.)
+    let one = format!("set_disable_clock_gating_check [get_cells {seq} r*]\n");
+    let text = format!(
+        "{U}{one}set_disable_clock_gating_check [get_cells {seq} * [get_cells {seq} r*]]\n"
+    );
+    let cons = cons_with_row(&text, None);
+    let log = same_log_with_and_without_replay(&fx, &cons);
+    assert!(log.lists(ObjRef::Cell(gate)));
+    let _on = super::fault::set(super::fault::Fault::ReplayNoSettle);
+    let (_, _, log) = run_logged_cons(&fx, &cons, None).unwrap();
+    assert!(!log.lists(ObjRef::Cell(gate)));
+}
+
 /// A query that fails after its lookups made groups of objects to wait for a filter writes
 /// them down in full; the filter of a later query that keeps one of them does not decide which
 /// of them stay. The leftover is old: the groups waited for the next filtered scope or the end
@@ -3901,10 +4213,77 @@ fn a_failed_query_leaves_no_group_waiting_for_the_filter_of_another() {
          set_false_path -through [get_cells {seq} -of_objects [get_cells r_reg]]\n"
     );
     let cons = cons_with_row(&text, Some("x"));
-    let (_, _, log) = run_logged_cons(&fx, &cons).unwrap();
+    let (_, _, log) = run_logged_cons(&fx, &cons, None).unwrap();
     assert!(log.lists(ObjRef::Cell(gate)));
     // Removing the cell takes it out of a lookup that returned it: the resolution is built again.
     let _on = super::fault::set(super::fault::Fault::PendingLeftOnReturn);
-    let (_, _, log) = run_logged_cons(&fx, &cons).unwrap();
+    let (_, _, log) = run_logged_cons(&fx, &cons, None).unwrap();
     assert!(!log.lists(ObjRef::Cell(gate)));
+}
+
+/// A specification that came with a note, a row of the flow or a dropped pin is evaluated each
+/// time: its notes come with every command that has it.
+#[test]
+fn a_specification_with_notes_is_evaluated_each_time() {
+    use crate::codes::DECLARED_MISSING_POINTS;
+    let fx = design();
+    let line = "set_false_path -through [get_pins {u1/g/A u1/g/pad/SR}]\n";
+    let cons = cons_with_row(&format!("{U}{PORTS}{line}{line}"), Some("u1/g/pad/*"));
+    let libs = fx.snap().design.libs.clone();
+    let count = |out: Out, code: &str| {
+        let (_, d) = ok(out);
+        d.iter().filter(|x| x.code().as_str() == code).count()
+    };
+    let notes = |out: Out| count(out, QUERY_DECLARED_MISSING.as_str());
+    assert_eq!(notes(run_with(&fx, &cons, libs.as_deref())), 2);
+    assert_eq!(
+        count(
+            run_with(&fx, &cons, libs.as_deref()),
+            DECLARED_MISSING_POINTS.as_str()
+        ),
+        2
+    );
+    {
+        let _on = super::fault::set(super::fault::Fault::ReplayNoisy);
+        assert_eq!(notes(run_with(&fx, &cons, libs.as_deref())), 1);
+    }
+    // A kept pin that a constant drives: the warning comes with each command.
+    let fx = crossing_buffered(true);
+    let line = "set_false_path -through [get_pins {u_x/in u_x/out}]\n";
+    let cons = cons_with_row(&format!("{U}{line}{line}"), None);
+    let libs = fx.snap().design.libs.clone();
+    assert_eq!(
+        count(run_with(&fx, &cons, libs.as_deref()), PIN_CONSTANT.as_str()),
+        2
+    );
+    let _on = super::fault::set(super::fault::Fault::ReplayNoisy);
+    assert_eq!(
+        count(run_with(&fx, &cons, libs.as_deref()), PIN_CONSTANT.as_str()),
+        1
+    );
+}
+
+/// A replay that the budget that is left cannot pay is evaluated, and the evaluation is what
+/// runs out: the error is at the command of the repeat.
+#[test]
+fn a_replay_that_the_budget_cannot_pay_is_evaluated_and_runs_out_at_its_command() {
+    let fx = design();
+    let text =
+        format!("{U}set_false_path -through [get_nets a]\nset_false_path -through [get_nets a]\n");
+    // The first lookup leaves no step: the repeat costs one.
+    let d = run_logged(&fx, &text, Some(Charge::Leave(0))).unwrap_err();
+    let hit = d
+        .iter()
+        .find(|x| x.code().as_str() == LOOKUP_BUDGET.as_str())
+        .unwrap();
+    assert_eq!(span_text(&text, hit), "[get_nets a]");
+    assert_eq!(hit.locations.len(), 1);
+    let second = text.rfind("[get_nets a]").unwrap();
+    assert!(
+        matches!(&hit.locations[0], sc_api::diag::Location::Span { start, .. } if *start as usize == second),
+        "{hit:?}"
+    );
+    // A replay made without the steps passes.
+    let _on = super::fault::set(super::fault::Fault::ReplayUnpaid);
+    assert!(run_logged(&fx, &text, Some(Charge::Leave(0))).is_ok());
 }
