@@ -9,6 +9,12 @@
 //! is piecewise linear in the logarithm of the length between the anchors and constant beyond
 //! the first and the last one, so no decision flips at a bin edge.
 //!
+//! The numbers of the file are read with `serde_json` with `float_roundtrip` (set by the
+//! `Cargo.toml` of this crate): without it the parser can round a decimal one unit in the last
+//! place off, and a build in which another crate of the workspace turns the feature on reads
+//! other bits than one that does not, which a placement that weights nets by slack turns into
+//! another placement.
+//!
 //! The rows are data (`data/wire_c_<kit>.json`, written by `cargo xtask wire-fit`, with the
 //! runs each row was fitted on). The design page "Extraction" gives the decision and when to
 //! refit. The table is for the data nets only; the estimate of the clock nets never reads it.
@@ -205,6 +211,25 @@ mod tests {
         ] {
             let e = CTable::parse(text).unwrap_err();
             assert!(e.contains(want), "{e}");
+        }
+    }
+
+    /// The rows read from the text are the nearest numbers to it, as `str::parse` gives them.
+    #[test]
+    fn the_numbers_of_the_stored_table_are_read_to_the_nearest_value() {
+        let text = TABLES[0];
+        let t = CTable::parse(text).unwrap();
+        let of = |key: &str| -> Vec<f64> {
+            text.lines()
+                .filter_map(|l| l.trim().strip_prefix(&format!("\"{key}\": ")))
+                .map(|v| v.trim_end_matches(',').parse::<f64>().unwrap())
+                .collect()
+        };
+        let (anchors, rates) = (of("anchor_um"), of("c_ff_per_um"));
+        assert_eq!(anchors.len(), t.rows.len());
+        for ((r, a), c) in t.rows.iter().zip(anchors).zip(rates) {
+            assert_eq!(r.anchor_um.to_bits(), a.to_bits());
+            assert_eq!(r.c_ff_per_um.to_bits(), c.to_bits());
         }
     }
 
