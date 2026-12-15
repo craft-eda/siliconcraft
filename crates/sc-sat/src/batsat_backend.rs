@@ -59,6 +59,8 @@ pub struct BatSolver {
     next_eligible: Vec<u32>,
     /// The variables that existed at the last restriction.
     known: u32,
+    /// The literals of the clause in hand, kept between calls of `add_clause`.
+    clause: Vec<BLit>,
 }
 
 impl Default for BatSolver {
@@ -105,6 +107,7 @@ impl BatSolver {
             in_eligible: Vec::new(),
             next_eligible: Vec::new(),
             known: 0,
+            clause: Vec::new(),
         }
     }
 }
@@ -127,8 +130,11 @@ impl SatSolver for BatSolver {
     }
 
     fn add_clause(&mut self, lits: &[Lit]) {
-        let mut clause: Vec<BLit> = lits.iter().map(|&l| to_b(&mut self.inner, l)).collect();
+        let mut clause = std::mem::take(&mut self.clause);
+        clause.clear();
+        clause.extend(lits.iter().map(|&l| to_b(&mut self.inner, l)));
         self.inner.add_clause_reuse(&mut clause);
+        self.clause = clause;
     }
 
     fn solve(

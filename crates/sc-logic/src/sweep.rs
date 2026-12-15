@@ -388,13 +388,14 @@ impl Cnf {
                 stack.pop();
                 continue;
             };
-            let missing: Vec<u32> = f
-                .iter()
-                .map(|l| l.node())
-                .filter(|&n| self.known(n).is_none())
-                .collect();
-            if !missing.is_empty() {
-                stack.extend(missing);
+            // the operands without a variable go on the stack in operand order
+            let before = stack.len();
+            for l in f {
+                if self.known(l.node()).is_none() {
+                    stack.push(l.node());
+                }
+            }
+            if stack.len() != before {
                 continue;
             }
             let lit = |s: &Cnf, l: LocalLit| {
