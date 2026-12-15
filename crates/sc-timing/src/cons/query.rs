@@ -22,6 +22,7 @@ use sc_text::glob::Pattern;
 
 use super::Cx;
 use super::clocks::lib_kind;
+use super::fault::fault;
 use super::units::span;
 use crate::codes::{
     CLOCK_FILTER_DEFINES, CONNECTIVITY_REQUIRED, KIND_UNSUPPORTED, LIBS_REQUIRED,
@@ -824,8 +825,25 @@ impl Cx<'_> {
         None
     }
 
-    #[allow(clippy::too_many_lines, reason = "one step for each part of a query")]
+    /// One query. A query that ends in failure after its lookups made groups of objects to wait
+    /// for its filter (a later part of it failed, or a pattern did) has no filter to say which
+    /// of them it keeps: they are written down in full, as the next scope of a filter would.
     fn query(&mut self, q: &Query, file: u32, what: &str, tiers: &[&[Want]]) -> Option<Vec<Obj>> {
+        let out = self.query_evaluated(q, file, what, tiers);
+        if out.is_none() && !fault!(PendingLeftOnReturn) {
+            self.src.settle(None);
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_lines, reason = "one step for each part of a query")]
+    fn query_evaluated(
+        &mut self,
+        q: &Query,
+        file: u32,
+        what: &str,
+        tiers: &[&[Want]],
+    ) -> Option<Vec<Obj>> {
         self.declared = false;
         self.const_left.clear();
         if q.regexp || q.nocase {

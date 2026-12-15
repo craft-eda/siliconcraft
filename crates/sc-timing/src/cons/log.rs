@@ -520,6 +520,10 @@ impl<'a> Recording<'a> {
 
     /// The log of the lookups so far, which the view then starts anew.
     pub(super) fn take_log(&self) -> QueryLog {
+        // What no filter has settled is in the log in full.
+        if !fault!(PendingLeftAtEnd) {
+            self.settle(None);
+        }
         std::mem::take(&mut *self.log())
     }
 
@@ -827,5 +831,30 @@ mod tests {
         let log = rec.take_log();
         assert_eq!(log.sizes().1, 2);
         assert_eq!(log.guards(), 1);
+    }
+
+    /// The objects of a lookup that waits for the filter of its query when the walk ends (no
+    /// filter ran after it) are in the log taken at the end, in full.
+    #[test]
+    fn the_log_taken_at_the_end_holds_the_groups_no_filter_settled() {
+        let inner = Many(10);
+        let rec = Recording::new(&inner, None);
+        let mut budget = u64::MAX;
+        rec.begin_guard("full_name =~ a*");
+        let hits = rec
+            .find(QueryKind::Cell, &Pattern::parse("*"), &mut budget)
+            .unwrap();
+        rec.end_guard(hits.is_empty());
+        let log = rec.take_log();
+        assert!(log.lists(ObjRef::Cell(3)));
+        assert_eq!(log.sizes().1, 10);
+        let rec = Recording::new(&inner, None);
+        rec.begin_guard("full_name =~ a*");
+        let hits = rec
+            .find(QueryKind::Cell, &Pattern::parse("*"), &mut budget)
+            .unwrap();
+        rec.end_guard(hits.is_empty());
+        let _on = crate::cons::fault::set(crate::cons::fault::Fault::PendingLeftAtEnd);
+        assert_eq!(rec.take_log().sizes().1, 0);
     }
 }

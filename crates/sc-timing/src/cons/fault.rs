@@ -62,6 +62,10 @@ mod imp {
         /// A guarded lookup that kept no object holds none of its objects as found (they are
         /// its only ones: removing them empties the lookup).
         FilteredAllDropped,
+        /// A query that fails leaves the groups of its lookups pending.
+        PendingLeftOnReturn,
+        /// The log taken at the end of a walk leaves the groups still pending out.
+        PendingLeftAtEnd,
     }
 
     static ON: AtomicU32 = AtomicU32::new(0);

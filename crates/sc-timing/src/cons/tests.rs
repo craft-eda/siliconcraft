@@ -3832,3 +3832,79 @@ fn the_sinks_a_recorded_pin_lists_are_names_of_the_log() {
     let _on = super::fault::set(super::fault::Fault::FarNamesUnlogged);
     assert!(!log().names_hit(&added(Pin, &["gq/A"]), &mut seen));
 }
+
+/// The log of the resolution of `cons` on `fx` (with the connectivity).
+fn run_logged_cons(
+    fx: &Fixture,
+    cons: &Constraints,
+) -> Result<(Resolved, Vec<Diagnostic>, super::QueryLog), Vec<Diagnostic>> {
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let (g, _) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
+    let kinds = pin_kinds(&input, &g);
+    let clk = ClockCx {
+        names: src.names(),
+        kinds: &kinds,
+        topo: Some(&input),
+    };
+    crate::cons::resolve_logged(cons, src.objects(), &g, &lib, None, clk)
+}
+
+/// The constraints of `text` with the row `pattern` of the flow, when there is one.
+fn cons_with_row(text: &str, row: Option<&str>) -> Constraints {
+    let mut c = parse(&[("t.sdc", text)]);
+    if let Some(pattern) = row {
+        c.cmds.push(sc_db::constraints::Constraint {
+            file: 0,
+            at: sc_db::constraints::SrcSpan { start: 0, end: 0 },
+            cmd: sc_db::constraints::Cmd::KnownMissing {
+                pattern: pattern.to_owned(),
+                reason: "inside the pad".to_owned(),
+            },
+        });
+    }
+    c
+}
+
+/// The index of the cell `name` of `fx` in the source.
+fn cell_index(fx: &Fixture, name: &str) -> u32 {
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let mut budget = u64::MAX;
+    let found = src
+        .objects()
+        .find(
+            crate::source::QueryKind::Cell,
+            &sc_text::glob::Pattern::parse(name),
+            &mut budget,
+        )
+        .unwrap();
+    match found[..] {
+        [ObjRef::Cell(c)] => c,
+        _ => panic!("{name} is not one cell"),
+    }
+}
+
+/// A query that fails after its lookups made groups of objects to wait for a filter writes
+/// them down in full; the filter of a later query that keeps one of them does not decide which
+/// of them stay. The leftover is old: the groups waited for the next filtered scope or the end
+/// of the walk.
+#[test]
+fn a_failed_query_leaves_no_group_waiting_for_the_filter_of_another() {
+    let fx = with_flop();
+    let seq = "-filter {@is_sequential}";
+    let gate = cell_index(&fx, "u1/g");
+    let text = format!(
+        "{U}set_false_path -through [get_cells {seq} * [get_cells x]]\n\
+         set_false_path -through [get_cells {seq} -of_objects [get_cells r_reg]]\n"
+    );
+    let cons = cons_with_row(&text, Some("x"));
+    let (_, _, log) = run_logged_cons(&fx, &cons).unwrap();
+    assert!(log.lists(ObjRef::Cell(gate)));
+    // Removing the cell takes it out of a lookup that returned it: the resolution is built again.
+    let _on = super::fault::set(super::fault::Fault::PendingLeftOnReturn);
+    let (_, _, log) = run_logged_cons(&fx, &cons).unwrap();
+    assert!(!log.lists(ObjRef::Cell(gate)));
+}

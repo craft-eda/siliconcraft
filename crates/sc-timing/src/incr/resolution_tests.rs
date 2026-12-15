@@ -475,3 +475,25 @@ fn a_register_an_edit_adds_is_found_by_the_register_filter() {
     let objs = t.src.as_netlist().unwrap().edit_objects_full(i);
     assert!(!hit(&objs));
 }
+
+/// A query that fails before its filter (`x` is declared missing) leaves no group of its
+/// lookups waiting for the filter of a later query: the cells of `*` are logged in full, so
+/// the removal of one of them builds the resolution again, though the later filter dropped it.
+#[test]
+fn a_failed_query_does_not_hand_its_lookups_to_a_later_filter() {
+    let sdc = "set_false_path -through [get_cells -filter \"@is_sequential\" * [get_cells x]]\n\
+               set_false_path -through [get_cells -filter \"@is_sequential\" -of_objects [get_cells f1]]\n";
+    let rebuilds = || {
+        let (mut db, _) = chain();
+        insert_buffer(&mut db, "b1", &[("g3", "A")]);
+        add_sdc_rows(&mut db, sdc, &["x"]);
+        let mut t = timer(&db, &knobs(0.125, 1.0));
+        remove_buf(&mut db, "b1");
+        t.sync_db(&db, &Job::new(None)).unwrap();
+        assert_fresh(&mut t, &db);
+        t.incr_stats().rebuilds_resolution
+    };
+    assert_eq!(rebuilds(), 1);
+    let _on = set(Fault::PendingLeftOnReturn);
+    assert_eq!(rebuilds(), 0);
+}
