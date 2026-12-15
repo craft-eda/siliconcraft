@@ -2418,6 +2418,135 @@ fn an_insertion_on_the_net_of_a_pad_builds_again_and_equals_a_fresh_timer() {
     assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
 }
 
+/// An inverter inserted before the input of a pad cell reconnects the cell, and its net, which
+/// the pad keeps, is not edited: the edit is patched, a second one too, undone and patched
+/// again, and the timer equals a fresh one (`timing.check_full` compares the graphs).
+#[test]
+fn an_insertion_before_the_input_of_a_pad_is_patched_and_equals_a_fresh_timer() {
+    let mut db = pad_db();
+    let mut t = pad_timer(&db, false, "none");
+    insert_inverter(&mut db, "u_i1", "n_a", ("u_pad", "A"), "n_i1");
+    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
+    let mut f = pad_timer(&db, false, "none");
+    assert_eq!(graph_order(t.graph()), graph_order(f.graph()));
+    assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
+    db.undo().unwrap();
+    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    assert_eq!(t.incr_stats().rebuilds, 0);
+    let mut f = pad_timer(&db, false, "none");
+    assert_eq!(graph_order(t.graph()), graph_order(f.graph()));
+    assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
+    insert_inverter(&mut db, "u_i2", "n_a", ("u_pad", "A"), "n_i2");
+    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    assert_eq!(t.incr_stats().rebuilds, 0);
+    let mut f = pad_timer(&db, false, "none");
+    assert_eq!(graph_order(t.graph()), graph_order(f.graph()));
+    assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
+}
+
+/// The design of `pad_db` with a second reader of the net of the pad, and the pin of the pad
+/// moved to a net of its own: the net of the pad loses a pin of the pad.
+fn move_pad_pin_off_its_net(db: &mut sc_db::Db, t: &mut Timer) -> Result<(), String> {
+    let io = pin_of(db, "u_pad", "IO");
+    let top = db.snapshot().design.top.unwrap();
+    let mut x = db.begin();
+    let n = x.add_net("n_alone", top).unwrap();
+    x.connect(io, Some(n)).unwrap();
+    let _ = x.commit("move the pin");
+    t.sync_db(db, &sc_kernel::Job::new(None))
+        .map_err(|e| format!("{e:?}"))
+}
+
+/// A pin of the pad cell that leaves the net of the pad builds the timer again: the split of
+/// the net has the pin. The timer equals a fresh one.
+#[test]
+fn a_pad_pin_that_leaves_its_net_builds_again_and_equals_a_fresh_timer() {
+    let mut db = pad_db_with(&[("io2", PortDir::Output, "n_io")], "n_io");
+    let mut t = pad_timer(&db, false, "none");
+    move_pad_pin_off_its_net(&mut db, &mut t).unwrap();
+    assert_eq!(t.incr_stats().rebuilds, 1);
+    let mut f = pad_timer(&db, false, "none");
+    assert_eq!(graph_order(t.graph()), graph_order(f.graph()));
+    assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
+}
+
+/// The same with the rule for the pins that moved off a net dropped: the timer keeps the split
+/// of the net and `timing.check_full` finds it.
+#[test]
+fn a_pad_pin_that_leaves_its_net_is_a_hit_of_the_moved_pins() {
+    let mut db = pad_db_with(&[("io2", PortDir::Output, "n_io")], "n_io");
+    let mut t = pad_timer(&db, false, "none");
+    let _on = crate::cons::fault::set(crate::cons::fault::Fault::PadNetMovedDropped);
+    let e = move_pad_pin_off_its_net(&mut db, &mut t).unwrap_err();
+    assert!(e.contains("TIM0603"), "{e}");
+}
+
+/// A plain cell that drives the net of a pad (`u_i1`, with the pad on its output) is removed.
+fn remove_the_driver_of_a_pad_net(t: &mut Timer, db: &mut sc_db::Db) -> Result<(), String> {
+    let and = named_inst(db, "u_i1");
+    let mut x = db.begin();
+    x.delete_inst(and).unwrap();
+    let _ = x.commit("remove the driver");
+    t.sync_db(db, &sc_kernel::Job::new(None))
+        .map_err(|e| format!("{e:?}"))
+}
+
+/// The timer of `pad_db` with an inverter in front of `u_cap/D` and the pad cell moved onto its output.
+fn pad_on_the_net_of_a_cell() -> (sc_db::Db, Timer) {
+    let mut db = pad_db();
+    insert_inverter(&mut db, "u_i1", "n_q1", ("u_cap", "D"), "n_i1");
+    let (io, n_i1) = (pin_of(&db, "u_pad", "IO"), net_named(&db, "n_i1"));
+    let mut x = db.begin();
+    x.connect(io, Some(n_i1)).unwrap();
+    let _ = x.commit("reconnect");
+    let t = pad_timer(&db, false, "none");
+    assert_ne!(t.graph().shadows.len(), 0);
+    (db, t)
+}
+
+/// The cell that drives the net of a pad is removed: the net has no pad pin as a sink any more,
+/// so only the pins of the removed cell show the split. The timer builds again and equals a
+/// fresh one.
+#[test]
+fn removing_the_driver_of_a_pad_net_builds_again_and_equals_a_fresh_timer() {
+    let (mut db, mut t) = pad_on_the_net_of_a_cell();
+    remove_the_driver_of_a_pad_net(&mut t, &mut db).unwrap();
+    assert_eq!(t.incr_stats().rebuilds, 1);
+    let site = crate::incr::why::TopoSite::PadNetChangedOld;
+    let at = crate::incr::why::TopoSite::ALL
+        .iter()
+        .position(|&x| x == site)
+        .unwrap();
+    assert_eq!(t.incr_stats().topology_sites[at], 1);
+    let f = pad_timer(&db, false, "none");
+    assert_eq!(graph_order(t.graph()), graph_order(f.graph()));
+}
+
+/// The same with the rule for the pins of removed cells dropped: `timing.check_full` finds the
+/// split that stayed.
+#[test]
+fn removing_the_driver_of_a_pad_net_is_a_hit_of_the_removed_pins() {
+    let (mut db, mut t) = pad_on_the_net_of_a_cell();
+    let _on = crate::cons::fault::set(crate::cons::fault::Fault::PadNetRemovedDropped);
+    let r = remove_the_driver_of_a_pad_net(&mut t, &mut db);
+    let e = r.unwrap_err();
+    assert!(e.contains("TIM0603"), "{e}");
+}
+
+/// With the fault `PadNetsAllPins`, every net of every pin of a reconnected cell, it builds the timer again at an
+/// insertion before the input of a pad: the edit is no longer patched.
+#[test]
+fn a_pad_cell_reconnected_is_a_hit_of_all_its_pins_with_the_fault() {
+    let mut db = pad_db();
+    let mut t = pad_timer(&db, false, "none");
+    let _on = crate::cons::fault::set(crate::cons::fault::Fault::PadNetsAllPins);
+    insert_inverter(&mut db, "u_i1", "n_a", ("u_pad", "A"), "n_i1");
+    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    assert_eq!(t.incr_stats().rebuilds, 1);
+}
+
 type GraphOrder = (Vec<(u32, u32, bool)>, Vec<Vec<(u32, u32, bool)>>);
 
 /// The vertices of a graph in the order of a pass, each as its source pin, whether it stands for

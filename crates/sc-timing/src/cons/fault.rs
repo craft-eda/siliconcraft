@@ -84,6 +84,13 @@ mod imp {
         PendingLeftOnReturn,
         /// The log taken at the end of a walk leaves the groups still pending out.
         PendingLeftAtEnd,
+        /// The check of a pad net reads the old nets of all pins of a reconnected cell, not of
+        /// the pins that moved.
+        PadNetsAllPins,
+        /// The check of a pad net does not read the old nets of the pins that moved.
+        PadNetMovedDropped,
+        /// The check of a pad net does not read the old nets of the pins of removed cells.
+        PadNetRemovedDropped,
     }
 
     static ON: AtomicU32 = AtomicU32::new(0);

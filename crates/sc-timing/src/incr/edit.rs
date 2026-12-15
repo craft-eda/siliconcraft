@@ -891,6 +891,9 @@ impl Timer {
         // In the old numbering of the flat nets until the source is patched.
         let mut nets_old: BTreeSet<u32> = BTreeSet::new();
         let mut changed_old: BTreeSet<u32> = BTreeSet::new();
+        // The nets that a pin of a reconnected cell leaves (the old nets of the pins whose
+        // design net changed), for the nets of a pad.
+        let mut moved_old: BTreeSet<u32> = BTreeSet::new();
         // A reconnected pin, its design net before and its flat net before.
         let mut was: Vec<(SrcPin, Option<sc_core::id::NetId>, Option<u32>)> = Vec::new();
         let mut gone: Vec<u32> = Vec::new();
@@ -913,7 +916,11 @@ impl Timer {
             for &i in &topo.reconnected {
                 for p in old.pins_of(i) {
                     let pin = SrcPin(p.raw());
-                    was.push((pin, *old.pins.net.get(p.raw()), nl.net_of(pin)));
+                    let before = nl.net_of(pin);
+                    if *snap.design.pins.net.get(p.raw()) != *old.pins.net.get(p.raw()) {
+                        moved_old.extend(before);
+                    }
+                    was.push((pin, *old.pins.net.get(p.raw()), before));
                 }
             }
             for &i in &topo.removed {
@@ -971,15 +978,20 @@ impl Timer {
             return Ok(Patched::Rebuild(Rebuild::Resolution));
         }
         // A net with a bidirectional pin has a net of the split that copies its sinks: an edit
-        // of such a net builds again.
+        // of such a net builds again. A net of a pad that a reconnected cell keeps is not
+        // edited: only the nets whose pins change count (a pin that left one, a cell on it
+        // that goes), the nets that a pin joins are tested below (`PadNetFormed`).
         if !self.graph.pad_nets.is_empty() {
             let pad = |n: &u32| self.graph.split_nets_of(*n).next().is_some();
+            let all_pins = fault!(PadNetsAllPins);
             // The first source that has a net of a pad names the site.
             let site = if net_edit.dissolved.iter().any(pad) {
                 Some(TopoSite::PadNetDissolved)
-            } else if nets_old.iter().any(pad) {
+            } else if all_pins && nets_old.iter().any(pad) {
                 Some(TopoSite::PadNetNetsOld)
-            } else if changed_old.iter().any(pad) {
+            } else if (!fault!(PadNetRemovedDropped) && changed_old.iter().any(pad))
+                || (!fault!(PadNetMovedDropped) && moved_old.iter().any(pad))
+            {
                 Some(TopoSite::PadNetChangedOld)
             } else {
                 None
@@ -1320,6 +1332,7 @@ impl Timer {
             // and a bidirectional cell pin that a cell arc drives. The graph may have split no
             // pin so far, and the split of a fresh build differs.
             if !self.knobs.bidirect_inst_paths
+                && changed.contains(&n)
                 && np.driver.is_some_and(|d| {
                     let k = self.info[d as usize].kind;
                     k == PinKind::InOutPort || k.drives()
