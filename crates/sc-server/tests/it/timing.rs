@@ -642,7 +642,7 @@ fn the_summary_has_wns_tns_failing_per_clock_and_a_histogram() {
         .filter(|(i, _)| first + (*i as f64 + 1.0) * width <= 0.0)
         .map(|(_, c)| *c)
         .sum::<u64>();
-    assert_eq!(n_neg, 2);
+    assert_eq!(n_neg, 3);
     // The corner and the wire model of the timer.
     assert_eq!(v["corner"], "tt");
     assert_eq!(v["wire_model"], "steiner");

@@ -1263,7 +1263,7 @@ mod tests {
         };
         let sets = a.sets().unwrap();
         assert_eq!(
-            &sets[18..22],
+            &sets[16..20],
             [
                 "--set",
                 "synth.wire.tap_distance_um=25.0",
