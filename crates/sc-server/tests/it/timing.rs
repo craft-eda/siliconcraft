@@ -478,7 +478,8 @@ fn the_path_pages_are_what_a_session_gives_for_the_same_flags() {
         .map(|p| p["slack"].as_f64().unwrap())
         .collect();
     assert!(slacks.windows(2).all(|w| w[0] <= w[1]), "{slacks:?}");
-    assert_eq!(rows(&v)[0]["endpoint"], "u_f2/D");
+    // With the capacitance of the kit's table by net length the output port `z` is the worst.
+    assert_eq!(rows(&v)[0]["endpoint"], "z");
     assert!(slacks[0] < 0.0);
 }
 
@@ -597,8 +598,8 @@ fn the_summary_has_wns_tns_failing_per_clock_and_a_histogram() {
     let clk = &v["clocks"][0];
     assert_eq!(clk["name"], "clk");
     assert_eq!(clk["period"], 1000.0);
-    // The tables with the Steiner wires put two endpoints below zero (u_f2/D and one at about
-    // -70 ps); the worst path is the WNS.
+    // The tables with the Steiner wires and the capacitance of the kit's table put three
+    // endpoints below zero; the worst path is the WNS.
     let worst = run(
         &reg,
         "timing.paths",
@@ -610,7 +611,7 @@ fn the_summary_has_wns_tns_failing_per_clock_and_a_histogram() {
         clk["setup"]["wns"].as_f64().unwrap().to_bits(),
         wns.to_bits()
     );
-    assert_eq!(clk["setup"]["failing"], 2);
+    assert_eq!(clk["setup"]["failing"], 3);
     let tns = clk["setup"]["tns"].as_f64().unwrap();
     assert!(tns < wns && tns > 2.0 * wns, "{tns} {wns}");
     assert_eq!(clk["hold"]["failing"], 0);

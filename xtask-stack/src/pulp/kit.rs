@@ -1248,7 +1248,7 @@ mod tests {
         };
         let sets = c.sets().unwrap();
         assert_eq!(
-            &sets[16..20],
+            &sets[14..18],
             [
                 "--set",
                 r#"synth.wire.tap_master=["sky130_fd_sc_hd__tapvpwrvgnd_1"]"#,
