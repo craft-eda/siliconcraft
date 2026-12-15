@@ -214,6 +214,14 @@ pub struct Timer {
     pub(crate) place_at: Option<(u64, u64)>,
     /// The diagnostics of the last build.
     pub(crate) build_notes: Vec<Diagnostic>,
+    /// The notes of `build_notes` that the resolution made: the resolution's own, those of the
+    /// trace of the clock network and the through-clock-pin notes ([`resolution_notes`]).
+    pub(crate) notes_res: Range<usize>,
+    /// The index in `build_notes` at which the `UNCONSTRAINED` note is, or would be, put: after
+    /// the `TIED_ONLY` note ([`loose_note`]).
+    pub(crate) notes_loose: usize,
+    /// Whether `build_notes` holds the `UNCONSTRAINED` note, at `notes_loose`.
+    pub(crate) loose_noted: bool,
     /// The error of the last sync, when it failed; the readers return it until a sync works.
     pub(crate) failed: Option<Diagnostic>,
     /// The forward frontier outside the stages [`Timer::bring_partial`] computes is left pending
@@ -875,8 +883,6 @@ impl Timer {
         )
         .map_err(|ds| problems_error(cons, ds))?;
         drop(phase);
-        let res_notes = notes_of(&rd);
-        diags.extend(rd);
         drop(input);
 
         // The clock network, which also makes the waveforms of the generated clocks. Serial: one
@@ -890,9 +896,11 @@ impl Timer {
         {
             return Err(first_error(&cd));
         }
+        let res_notes = notes_of(&rd);
         let trace_notes = notes_of(&cd);
-        diags.extend(cd);
-        diags.extend(crate::cons::paths::through_clock_pins(&res, &clk));
+        let notes_start = diags.len();
+        diags.extend(resolution_notes(rd, cd, &res, &clk));
+        let notes_res = notes_start..diags.len();
         if let Some(d) = check_waveforms(&res).into_iter().next() {
             return Err(d);
         }
@@ -935,18 +943,7 @@ impl Timer {
             sc_kernel::map_range(nn, |n| net_load(&graph, &lib, &res, &info, n));
 
         // The I/O delays of each port.
-        let mut in_delays: BTreeMap<VertexId, Range<usize>> = BTreeMap::new();
-        let mut out_delays: BTreeMap<VertexId, Range<usize>> = BTreeMap::new();
-        for (i, d) in res.io_delays.iter().enumerate() {
-            let map = if d.dir == IoDir::Input {
-                &mut in_delays
-            } else {
-                &mut out_delays
-            };
-            map.entry(d.port)
-                .and_modify(|r| r.end = i + 1)
-                .or_insert(i..i + 1);
-        }
+        let (in_delays, out_delays) = io_delay_ranges(&res);
 
         // Endpoints, in vertex order.
         let endpoints = endpoints_of(&graph, &lib, &clk, &info);
@@ -986,15 +983,10 @@ impl Timer {
         let loose = sc_kernel::compact(endpoints.len(), |i| {
             !constrained[i] && !tied[endpoints[i].vertex.0 as usize]
         });
-        if !loose.is_empty() {
-            diags.push(Diagnostic::new(
-                UNCONSTRAINED,
-                format!(
-                    "{} endpoints have no capture clock and are not timed; first: {}",
-                    loose.len(),
-                    listed(&loose).join(", ")
-                ),
-            ));
+        let notes_loose = diags.len();
+        let loose_noted = !loose.is_empty();
+        if loose_noted {
+            diags.push(loose_note(loose.len(), &listed(&loose).join(", ")));
         }
 
         diags.extend(checks_not_done(&lib, &info, &graph, src.names()));
@@ -1254,6 +1246,9 @@ impl Timer {
             para_bound,
             place_at,
             build_notes: diags.clone(),
+            notes_res,
+            notes_loose,
+            loose_noted,
             failed: None,
             partial: false,
             walked: std::sync::atomic::AtomicU64::new(0),
@@ -1876,14 +1871,7 @@ impl Timer {
             ));
         }
         if !loose.is_empty() {
-            notes.push(Diagnostic::new(
-                UNCONSTRAINED,
-                format!(
-                    "{} endpoints have no capture clock and are not timed; first: {}",
-                    loose.len(),
-                    first_names(&loose)
-                ),
-            ));
+            notes.push(loose_note(loose.len(), &first_names(&loose)));
         }
         if !falsed.is_empty() {
             notes.push(Diagnostic::new(
@@ -2637,13 +2625,73 @@ pub(crate) fn constrained_of(
     tied: &[bool],
 ) -> Vec<bool> {
     sc_kernel::map_range(endpoints.len(), |i| {
-        let e = &endpoints[i];
-        !tied[e.vertex.0 as usize]
-            && (has_capture_clock(graph, clk, out_delays, e)
-                || (e.kind == EndKind::Output
-                    && !out_delays.contains_key(&e.vertex)
-                    && res.exc_index.max_may_end(e.vertex)))
+        constrained_at(graph, clk, out_delays, res, &endpoints[i], tied)
     })
+}
+
+/// Whether endpoint `e` is timed ([`constrained_of`] for one endpoint).
+pub(crate) fn constrained_at(
+    graph: &Graph,
+    clk: &ClockNet,
+    out_delays: &BTreeMap<VertexId, Range<usize>>,
+    res: &Resolved,
+    e: &Endpoint,
+    tied: &[bool],
+) -> bool {
+    !tied[e.vertex.0 as usize]
+        && (has_capture_clock(graph, clk, out_delays, e)
+            || (e.kind == EndKind::Output
+                && !out_delays.contains_key(&e.vertex)
+                && res.exc_index.max_may_end(e.vertex)))
+}
+
+/// The ranges of `res.io_delays` of each port, by direction: the input delays and the output
+/// delays. The delays of a port are next to each other, as the resolution sorts them.
+pub(crate) fn io_delay_ranges(
+    res: &Resolved,
+) -> (
+    BTreeMap<VertexId, Range<usize>>,
+    BTreeMap<VertexId, Range<usize>>,
+) {
+    let mut ins: BTreeMap<VertexId, Range<usize>> = BTreeMap::new();
+    let mut outs: BTreeMap<VertexId, Range<usize>> = BTreeMap::new();
+    for (i, d) in res.io_delays.iter().enumerate() {
+        let map = if d.dir == IoDir::Input {
+            &mut ins
+        } else {
+            &mut outs
+        };
+        map.entry(d.port)
+            .and_modify(|r| r.end = i + 1)
+            .or_insert(i..i + 1);
+    }
+    (ins, outs)
+}
+
+/// The notes of a timer build that the resolution made, in order: those of the resolution
+/// (`rd`), those of the trace of the clock network (`cd`) and the through-clock-pin notes of
+/// the exceptions.
+pub(crate) fn resolution_notes(
+    rd: Vec<Diagnostic>,
+    cd: Vec<Diagnostic>,
+    res: &Resolved,
+    clk: &ClockNet,
+) -> Vec<Diagnostic> {
+    let mut out = rd;
+    out.extend(cd);
+    out.extend(crate::cons::paths::through_clock_pins(res, clk));
+    out
+}
+
+/// The note `TIM0501` of `count` endpoints with no capture clock, naming `first`, the listed
+/// names. The build and the update of the values give it one text, from two sets: the build
+/// from the endpoints that are neither constrained nor tied, the update from the output ports
+/// with no output delay that a launch reaches.
+pub(crate) fn loose_note(count: usize, first: &str) -> Diagnostic {
+    Diagnostic::new(
+        UNCONSTRAINED,
+        format!("{count} endpoints have no capture clock and are not timed; first: {first}"),
+    )
 }
 
 /// The load the sinks of net `n` put on it: the input capacitances of the sink pins by edge,

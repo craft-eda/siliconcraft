@@ -42,6 +42,7 @@ use sc_kernel::{Job, for_chunks_mut};
 use crate::checks::flop::{CheckEnv, required_at};
 use crate::checks::latch::{Seeds, behind, changed, initial};
 use crate::codes::{CACHE_MISMATCH, GRAPH_MISMATCH, INCR_MISMATCH};
+use crate::cons::Resolved;
 use crate::delay::{ArcModel, DelayCalc, calc};
 use crate::graph::{ArcKind, NONE, Values};
 use crate::knobs::{TimingKnobs, WireKnobs};
@@ -249,6 +250,37 @@ fn same_rows(a: &[(usize, Arr)], b: &[(usize, Arr)]) -> bool {
 
 fn vid(v: usize) -> VertexId {
     VertexId(u32::try_from(v).unwrap_or(NONE))
+}
+
+/// The result of resolving the constraints again on the graph of a timer
+/// ([`Timer::resolve_again`]).
+pub(crate) struct Again {
+    /// The seeds of the case analysis as `(source pin, value)`, sorted.
+    #[allow(dead_code, reason = "read by the patch of a resolution hit")]
+    pub case_pins: Vec<(u32, bool)>,
+    /// The code and message of each diagnostic of the case analysis.
+    pub case_notes: Vec<(String, String)>,
+    pub res: Resolved,
+    /// The diagnostics of the resolution, and of the trace of the clock network.
+    pub res_diags: Vec<Diagnostic>,
+    pub trace_diags: Vec<Diagnostic>,
+    #[allow(dead_code, reason = "read by the patch of a resolution hit")]
+    pub qlog: crate::cons::QueryLog,
+}
+
+/// Constraints that do not resolve on the graph of a timer.
+pub(crate) struct Failed {
+    /// What failed, as the text of a `TIM0609`: the case analysis or the whole set, with its
+    /// first message.
+    pub what: String,
+    /// The diagnostics of the case analysis, when it passed.
+    pub case_notes: Option<Vec<(String, String)>>,
+}
+
+/// ` (message)` of the first diagnostic, or nothing.
+fn first_message(ds: &[Diagnostic]) -> String {
+    ds.first()
+        .map_or(String::new(), |d| format!(" ({})", d.message))
 }
 
 impl Timer {
@@ -2028,53 +2060,55 @@ impl Timer {
         Ok(())
     }
 
-    /// Resolves the constraints again on the graph of this timer and compares with what the
-    /// edits kept: the tables, and the diagnostics (code and message, in order) of the walk of
-    /// `set_case_analysis`, of the resolution and of the trace of the clock network.
+    /// Resolves the constraints again on the graph of this timer, as the build of a timer does
+    /// (the library of scenario 0, the connectivity of the source, the case analysis, the
+    /// resolution with its log of lookups, the trace of the clock network), charging `job`.
+    ///
+    /// The clock network of the trace is dropped: a caller compares the tables and the
+    /// diagnostics, never the network (a resolution that gives the same tables traces the same
+    /// network on the same graph).
     ///
     /// # Errors
-    /// `TIM0609` naming the first table or the diagnostics that differ; `TIM0108` without a
-    /// library set.
-    fn check_resolution(&self, snap: &Snapshot) -> Result<(), Diagnostic> {
+    /// `TIM0108` without a library set; the error of reading the connectivity of the source or
+    /// of the job (cancelled, over its budget). The outer `Ok` holds the constraints that do
+    /// not resolve on this graph as [`Failed`].
+    pub(crate) fn resolve_again(
+        &self,
+        snap: &Snapshot,
+        job: &Job,
+    ) -> Result<Result<Again, Failed>, Diagnostic> {
         use crate::timer::notes_of;
         let libs = snap.design.libs.clone().ok_or_else(|| {
             Diagnostic::new(crate::codes::NO_LIBRARY, "the design has no library set")
         })?;
         let kinds: Vec<crate::source::PinKind> = self.info.iter().map(|i| i.kind).collect();
+        let lib = &self.sv[0].lib;
         // The connectivity the queries with `-of_objects` and `-filter` read.
-        let topo = self
-            .src
-            .input(&self.sv[self.cur].lib, &sc_kernel::Job::new(None))
-            .ok();
-        let differs = |what: &str| {
-            Diagnostic::new(
-                crate::codes::RESOLUTION_KEPT,
-                format!("{what} of the resolved constraints differs from a global resolution"),
-            )
-        };
+        let topo = self.src.input(lib, job)?;
         let (_, cons) = crate::scenario::Views::of_design(&snap.design)?;
-        let lib = &self.sv[self.cur].lib;
-        match crate::cons::case_analysis(
+        let (seeds, case) = match crate::cons::case_analysis(
             &cons,
             self.src.objects(),
             &self.graph,
             lib,
             Some(&libs),
-            topo.as_ref(),
+            Some(&topo),
         ) {
-            Ok((_, notes)) => {
-                if notes_of(&notes) != self.case_notes {
-                    return Err(differs("the diagnostics of `set_case_analysis`"));
-                }
-            }
+            Ok(ok) => ok,
             Err(ds) => {
-                let why = ds
-                    .first()
-                    .map_or(String::new(), |d| format!(" ({})", d.message));
-                return Err(differs(&format!("the case analysis{why}")));
+                return Ok(Err(Failed {
+                    what: format!("the case analysis{}", first_message(&ds)),
+                    case_notes: None,
+                }));
             }
-        }
-        let (mut r, notes) = match crate::cons::resolve(
+        };
+        let case_notes = notes_of(&case);
+        let mut case_pins: Vec<(u32, bool)> = seeds
+            .iter()
+            .map(|&(v, b)| (self.graph.vertex_src[v.0 as usize].0, b))
+            .collect();
+        case_pins.sort_unstable();
+        let (mut res, res_diags, qlog) = match crate::cons::resolve_logged_in(
             &cons,
             self.src.objects(),
             &self.graph,
@@ -2083,29 +2117,143 @@ impl Timer {
             crate::cons::ClockCx {
                 names: self.src.names(),
                 kinds: &kinds,
-                topo: topo.as_ref(),
+                topo: Some(&topo),
             },
+            &job.live(),
         ) {
             Ok(x) => x,
             Err(ds) => {
-                let why = ds
-                    .first()
-                    .map_or(String::new(), |d| format!(" ({})", d.message));
-                return Err(differs(&format!("the whole set{why}")));
+                return Ok(Err(Failed {
+                    what: format!("the whole set{}", first_message(&ds)),
+                    case_notes: Some(case_notes),
+                }));
             }
         };
-        let (_, trace) =
-            crate::cons::clocks::trace(&self.graph, lib, &mut r, self.src.names(), &kinds);
-        if let Some(table) = r.first_difference(&self.res) {
+        let (_, trace_diags) =
+            crate::cons::clocks::trace(&self.graph, lib, &mut res, self.src.names(), &kinds);
+        Ok(Ok(Again {
+            case_pins,
+            case_notes,
+            res,
+            res_diags,
+            trace_diags,
+            qlog,
+        }))
+    }
+
+    /// Resolves the constraints again on the graph of this timer and compares with what the
+    /// edits kept: the tables, and the diagnostics (code and message, in order) of the walk of
+    /// `set_case_analysis`, of the resolution and of the trace of the clock network.
+    ///
+    /// # Errors
+    /// `TIM0609` naming the first table or the diagnostics that differ; `TIM0108` without a
+    /// library set; the errors of [`Timer::resolve_again`].
+    fn check_resolution(&self, snap: &Snapshot, job: &Job) -> Result<(), Diagnostic> {
+        use crate::timer::notes_of;
+        let differs = |what: &str| {
+            Diagnostic::new(
+                crate::codes::RESOLUTION_KEPT,
+                format!("{what} of the resolved constraints differs from a global resolution"),
+            )
+        };
+        let again = match self.resolve_again(snap, job)? {
+            Ok(a) => a,
+            Err(f) => {
+                if f.case_notes.is_some_and(|n| n != self.case_notes) {
+                    return Err(differs("the diagnostics of `set_case_analysis`"));
+                }
+                return Err(differs(&f.what));
+            }
+        };
+        if again.case_notes != self.case_notes {
+            return Err(differs("the diagnostics of `set_case_analysis`"));
+        }
+        if let Some(table) = again.res.first_difference(&self.res) {
             return Err(differs(&format!("the table `{table}`")));
         }
         // The diagnostics are part of the result: a note that appears or goes with a new name
         // is a change the tables do not show.
-        if notes_of(&notes) != self.res_notes {
+        if notes_of(&again.res_diags) != self.res_notes {
             return Err(differs("the diagnostics of the resolution"));
         }
-        if notes_of(&trace) != self.trace_notes {
+        if notes_of(&again.trace_diags) != self.trace_notes {
             return Err(differs("the diagnostics of the clock network"));
+        }
+        self.check_derived(&again)
+    }
+
+    /// Derives again from the resolution `again` (equal to the kept one) what the build derives
+    /// from it, with the functions of the build, and compares with what this timer holds: the
+    /// ranges of the I/O delays, the flags of the endpoints that are timed, the notes of the
+    /// resolution and the note of the endpoints with no capture clock (up to the names, which
+    /// follow the order of the endpoints). The clock network is the timer's own: the trace of
+    /// `again` dropped its network.
+    ///
+    /// # Errors
+    /// `TIM0613` naming the first table that differs.
+    fn check_derived(&self, again: &Again) -> Result<(), Diagnostic> {
+        use crate::timer::{
+            constrained_of, io_delay_ranges, loose_note, notes_of, resolution_notes,
+        };
+        let differs = |what: &str| {
+            Diagnostic::new(
+                crate::codes::DERIVED_MISMATCH,
+                format!("{what} of the timer differs from one derived again from the resolution"),
+            )
+        };
+        let (ins, outs) = io_delay_ranges(&again.res);
+        if ins != self.in_delays {
+            return Err(differs("the ranges of the input delays"));
+        }
+        if outs != self.out_delays {
+            return Err(differs("the ranges of the output delays"));
+        }
+        let tied: Vec<bool> = (0..self.graph.vertices())
+            .map(|v| {
+                self.tied
+                    .contains(VertexId(u32::try_from(v).unwrap_or(u32::MAX)))
+            })
+            .collect();
+        let constrained = constrained_of(
+            &self.graph,
+            &self.clk,
+            &outs,
+            &again.res,
+            &self.endpoints,
+            &tied,
+        );
+        if constrained != self.constrained {
+            return Err(differs(
+                "the flags of the endpoints that are timed (`constrained`)",
+            ));
+        }
+        let notes = resolution_notes(
+            again.res_diags.clone(),
+            again.trace_diags.clone(),
+            &again.res,
+            &self.clk,
+        );
+        let held = self.build_notes.get(self.notes_res.clone()).unwrap_or(&[]);
+        if notes_of(&notes) != notes_of(held) {
+            return Err(differs("the notes of the resolution"));
+        }
+        // The names follow the order of the endpoints, so the note is compared up to them.
+        let loose = (0..self.endpoints.len())
+            .filter(|&i| !constrained[i] && !tied[self.endpoints[i].vertex.0 as usize])
+            .count();
+        let held = self
+            .loose_noted
+            .then(|| self.build_notes.get(self.notes_loose))
+            .flatten();
+        let upto = |m: &str| m.split("; first:").next().unwrap_or(m).to_owned();
+        let derived = (loose > 0).then(|| loose_note(loose, ""));
+        let same = match (&derived, held) {
+            (None, None) => true,
+            (Some(d), Some(h)) => d.code() == h.code() && upto(&d.message) == upto(&h.message),
+            _ => false,
+        };
+        if !same {
+            return Err(differs("the note of the endpoints with no capture clock"));
         }
         Ok(())
     }
@@ -2117,11 +2265,11 @@ impl Timer {
     ///
     /// # Errors
     /// `TIM0609` when the kept resolution differs from the global one.
-    pub fn check_kept_resolution(&mut self, snap: &Snapshot) -> Result<(), Diagnostic> {
+    pub fn check_kept_resolution(&mut self, snap: &Snapshot, job: &Job) -> Result<(), Diagnostic> {
         if self.stats.resolution_kept <= self.kept_checked {
             return Ok(());
         }
-        self.check_resolution(snap)?;
+        self.check_resolution(snap, job)?;
         self.kept_checked = self.stats.resolution_kept;
         Ok(())
     }
@@ -2136,7 +2284,7 @@ impl Timer {
         para: &Estimator,
         job: &Job,
     ) -> Result<(), Diagnostic> {
-        self.check_resolution(snap)?;
+        self.check_resolution(snap, job)?;
         let mut fresh_para = para.fresh();
         let mut fresh = self.fresh(snap, placement, &mut fresh_para, job)?;
         fresh.update_full(job)?;

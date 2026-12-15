@@ -117,6 +117,60 @@ fn a_forced_keep_raises_tim0609() {
     assert!(e.message.contains("exceptions"), "{e:?}");
 }
 
+/// The cells of `set_dont_touch` are part of the resolution: a kept one that lacks a cell the
+/// global resolution marks is `TIM0609`, naming the table.
+#[test]
+fn a_kept_dont_touch_that_differs_is_tim0609() {
+    let (mut db, _) = chain();
+    add_sdc(&mut db, "set_dont_touch [get_cells g*]\n");
+    let mut t = timer(&db, &knobs(0.125, 1.0));
+    t.force_keep = true;
+    insert_buffer(&mut db, "g9", &[("g3", "A")]);
+    let e = t.sync_db(&db, &Job::new(None)).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0609", "{e:?}");
+    assert!(e.message.contains("dont_touch"), "{e:?}");
+}
+
+/// The derived tables of a timer (the flags of the endpoints that are timed, the ranges of the
+/// I/O delays, the notes the resolution made) are checked against the resolution: a stale one
+/// is `TIM0613`, naming the table.
+fn derived_check(damage: impl FnOnce(&mut crate::timer::Timer)) -> Result<(), String> {
+    let (mut db, _) = chain();
+    add_sdc(&mut db, "set_false_path -through [get_cells g*]\n");
+    let mut t = timer(&db, &knobs(0.125, 1.0));
+    t.check_resolution(&db.snapshot(), &Job::new(None))
+        .expect("a fresh timer is consistent");
+    damage(&mut t);
+    t.check_resolution(&db.snapshot(), &Job::new(None))
+        .map_err(|e| format!("{} {}", e.code().as_str(), e.message))
+}
+
+#[test]
+fn a_stale_constrained_flag_is_tim0613() {
+    let e = derived_check(|t| t.constrained[0] = !t.constrained[0]).unwrap_err();
+    assert!(e.starts_with("TIM0613") && e.contains("constrained"), "{e}");
+}
+
+#[test]
+fn a_stale_io_delay_range_is_tim0613() {
+    let e = derived_check(|t| {
+        let r = t.in_delays.values_mut().next().expect("an input delay");
+        r.end += 1;
+    })
+    .unwrap_err();
+    assert!(e.starts_with("TIM0613") && e.contains("input delay"), "{e}");
+}
+
+#[test]
+fn a_stale_resolution_note_is_tim0613() {
+    let e = derived_check(|t| {
+        let at = t.notes_res.start;
+        t.build_notes[at] = sc_api::diag::Diagnostic::new(crate::codes::UNCONSTRAINED, "x");
+    })
+    .unwrap_err();
+    assert!(e.starts_with("TIM0613") && e.contains("notes"), "{e}");
+}
+
 /// A fixed-seed run of random buffer insertions and removals, flops and connections under
 /// constraints of every form (patterns, patterns with a filter, a pattern that finds nothing
 /// and rows of the flow that declare it missing, `-of_objects` from a net, a pin and a cell,

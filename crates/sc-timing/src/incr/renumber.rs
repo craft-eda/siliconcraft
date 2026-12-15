@@ -297,18 +297,7 @@ impl Timer {
         }
         res.io_delays
             .sort_by_key(|d| (d.dir == sc_db::constraints::IoDir::Output, d.port));
-        self.in_delays.clear();
-        self.out_delays.clear();
-        for (i, d) in res.io_delays.iter().enumerate() {
-            let map = if d.dir == sc_db::constraints::IoDir::Input {
-                &mut self.in_delays
-            } else {
-                &mut self.out_delays
-            };
-            map.entry(d.port)
-                .and_modify(|r| r.end = i + 1)
-                .or_insert(i..i + 1);
-        }
+        (self.in_delays, self.out_delays) = crate::timer::io_delay_ranges(res);
         for p in &mut res.port_slew {
             p.port = vid(new_of, p.port);
         }

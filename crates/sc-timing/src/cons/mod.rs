@@ -735,6 +735,23 @@ impl Resolved {
     /// of the fields. `None` when they are equal.
     #[must_use]
     pub fn first_difference(&self, other: &Resolved) -> Option<&'static str> {
+        if let Some(t) = self.first_table_difference(other) {
+            return Some(t);
+        }
+        macro_rules! tables {
+            ($($f:ident),*) => {
+                $(if self.$f != other.$f { return Some(stringify!($f)); })*
+            };
+        }
+        tables!(drc, dont_touch, exceptions, exc_index);
+        None
+    }
+
+    /// The name of the first of the clock, port and constraint tables (`clocks` to `sense`, not
+    /// the design-rule limits and not the exceptions) of `self` that differs from that of
+    /// `other`, in the order of the fields.
+    #[must_use]
+    pub fn first_table_difference(&self, other: &Resolved) -> Option<&'static str> {
         macro_rules! tables {
             ($($f:ident),*) => {
                 $(if self.$f != other.$f { return Some(stringify!($f)); })*
@@ -753,10 +770,7 @@ impl Resolved {
             propagated,
             groups,
             ideal,
-            drc,
-            sense,
-            exceptions,
-            exc_index
+            sense
         );
         None
     }

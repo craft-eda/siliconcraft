@@ -560,7 +560,8 @@ impl sc_kernel::Analysis for Timing {
         let State::Placed(p) = &mut self.state else {
             return Ok(());
         };
-        p.timer.check_kept_resolution(&snap)
+        p.timer
+            .check_kept_resolution(&snap, &Timing::meter(&env.job))
     }
 }
 
