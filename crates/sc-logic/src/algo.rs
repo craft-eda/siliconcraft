@@ -884,7 +884,7 @@ fn replace_int<S: Edit + ?Sized>(s: &mut S, old: u32, new: LocalLit, update_leve
     if s.aux().log_replaced {
         s.aux_mut().replaced.push((old, new));
     }
-    let readers: Vec<u32> = s.fanouts(old).packed().to_vec();
+    let readers: Vec<u32> = s.fanouts(old).iter().map(Reader::pack).collect();
     for p in readers {
         let r = Reader::unpack(p);
         let fo = match r {
@@ -1054,7 +1054,7 @@ fn update_level_int<S: Storage + ?Sized>(s: &mut S) {
         let row = std::mem::take(&mut s.aux_mut().levels_a[at]);
         for id in row.into_iter().flatten() {
             s.aux_mut().mark_a[id as usize] = false;
-            let readers: Vec<u32> = s.fanouts(id).packed().to_vec();
+            let readers: Vec<u32> = s.fanouts(id).iter().map(Reader::pack).collect();
             for p in readers {
                 let Reader::Gate(fo) = Reader::unpack(p) else {
                     continue;

@@ -28,6 +28,7 @@
 use crate::net::{Gate, Kind};
 use crate::storage::Storage;
 use crate::strash::{Fold, StrashKey, fold_and, fold_xor};
+use sc_bit::fan::{FanIter, FanList};
 
 /// An edge: `node << 1 | complement`. A complemented edge inverts the signal it carries. Node 0 is
 /// the constant 0, so [`LocalLit::FALSE`] is literal 0 and [`LocalLit::TRUE`] literal 1, as in
@@ -204,58 +205,77 @@ impl Reader {
 }
 
 /// The readers of a node, in the order they were added: a view of the packed entries of the
-/// network that decodes as it is read.
+/// network that decodes as it is read. A long list may hold entries that are gone (marked, see
+/// [`sc_bit::fan::FanList`]): the view skips them.
 #[derive(Copy, Clone, Debug)]
-pub struct Readers<'a>(&'a [u32]);
+pub struct Readers<'a> {
+    raw: &'a [u32],
+    gone: Option<&'a [u64]>,
+    len: usize,
+}
 
 impl<'a> Readers<'a> {
     /// The view of packed entries ([`Reader::pack`]).
     #[must_use]
     #[inline]
     pub fn new(packed: &'a [u32]) -> Readers<'a> {
-        Readers(packed)
+        Readers {
+            raw: packed,
+            gone: None,
+            len: packed.len(),
+        }
+    }
+
+    /// The view of a list of the network.
+    #[must_use]
+    #[inline]
+    pub fn of(list: &'a FanList) -> Readers<'a> {
+        let (raw, gone) = list.raw();
+        Readers {
+            raw,
+            gone,
+            len: list.len(),
+        }
     }
 
     /// The number of readers.
     #[must_use]
     #[inline]
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.len
     }
 
     /// Whether there is no reader.
     #[must_use]
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.len == 0
     }
 
     /// The first reader.
     #[must_use]
     #[inline]
     pub fn first(&self) -> Option<Reader> {
-        self.0.first().map(|&p| Reader::unpack(p))
+        self.iter().next()
     }
 
     /// Reader `i`.
     #[must_use]
     #[inline]
     pub fn get(&self, i: usize) -> Option<Reader> {
-        self.0.get(i).map(|&p| Reader::unpack(p))
+        self.entries().get(i).map(Reader::unpack)
     }
 
     /// The readers in order.
     #[must_use]
     #[inline]
     pub fn iter(&self) -> ReadersIter<'a> {
-        ReadersIter(self.0.iter())
+        ReadersIter(self.entries())
     }
 
-    /// The packed entries ([`Reader::pack`]) as they are stored.
-    #[must_use]
     #[inline]
-    pub fn packed(&self) -> &'a [u32] {
-        self.0
+    fn entries(&self) -> FanIter<'a> {
+        FanIter::over(self.raw, self.gone, self.len)
     }
 
     /// The readers as a vector.
@@ -267,14 +287,14 @@ impl<'a> Readers<'a> {
 
 /// The readers of a node, decoded one by one ([`Readers::iter`], `for r in readers`).
 #[derive(Clone, Debug)]
-pub struct ReadersIter<'a>(std::slice::Iter<'a, u32>);
+pub struct ReadersIter<'a>(FanIter<'a>);
 
 impl Iterator for ReadersIter<'_> {
     type Item = Reader;
 
     #[inline]
     fn next(&mut self) -> Option<Reader> {
-        self.0.next().map(|&p| Reader::unpack(p))
+        self.0.next().map(Reader::unpack)
     }
 
     #[inline]
@@ -291,7 +311,7 @@ impl<'a> IntoIterator for &Readers<'a> {
 
     #[inline]
     fn into_iter(self) -> ReadersIter<'a> {
-        ReadersIter(self.0.iter())
+        self.iter()
     }
 }
 
@@ -301,7 +321,7 @@ impl<'a> IntoIterator for Readers<'a> {
 
     #[inline]
     fn into_iter(self) -> ReadersIter<'a> {
-        ReadersIter(self.0.iter())
+        self.iter()
     }
 }
 

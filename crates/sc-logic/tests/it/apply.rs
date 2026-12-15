@@ -107,8 +107,8 @@ fn pick(ir: &BitIr, m: BModuleId, rng: &mut Rng, k: usize) -> Vec<(u32, u32)> {
         let rd: Vec<u32> = body
             .readers(old)
             .iter()
-            .filter(|&&p| p & 1 == 0)
-            .map(|&p| p >> 1)
+            .filter(|&p| p & 1 == 0)
+            .map(|p| p >> 1)
             .collect();
         let clash = v
             .iter()

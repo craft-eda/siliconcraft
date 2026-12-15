@@ -151,8 +151,8 @@ fn random_batch(rng: &mut Rng, b: &BitBody<&mut BitIr>, k: usize, with_made: boo
         let readers: Vec<u32> = b
             .readers(old)
             .iter()
-            .filter(|&&p| p & 1 == 0)
-            .map(|&p| p >> 1)
+            .filter(|&p| p & 1 == 0)
+            .map(|p| p >> 1)
             .collect();
         let bad = readers.iter().any(|&g| {
             let f = and_view(b, g);
@@ -933,8 +933,8 @@ fn a_parallel_commit_that_fails_has_written_nothing_and_fails_like_the_serial_on
 fn gate_readers(b: &BitBody<&mut BitIr>, n: u32) -> Vec<u32> {
     b.readers(n)
         .iter()
-        .filter(|&&p| p & 1 == 0)
-        .map(|&p| p >> 1)
+        .filter(|&p| p & 1 == 0)
+        .map(|p| p >> 1)
         .collect()
 }
 

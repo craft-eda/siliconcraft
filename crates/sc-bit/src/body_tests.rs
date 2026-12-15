@@ -78,7 +78,7 @@ fn a_row_dead_at_open_is_dead_in_the_session() {
     ir.kill_node(extra.node()).unwrap();
     let (body, _) = BitBody::open(&mut ir, m, &Serial).unwrap();
     assert_eq!(body.view(5), View::State(State::Dead));
-    assert!(body.readers(1).iter().all(|&p| p != pack_gate(5)));
+    assert!(body.readers(1).iter().all(|p| p != pack_gate(5)));
 }
 
 #[test]

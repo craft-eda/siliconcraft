@@ -525,7 +525,7 @@ impl<B: BorrowMut<BitIr>> Network for BitNet<B> {
 impl<B: BorrowMut<BitIr>> Fanouts for BitNet<B> {
     #[inline]
     fn fanouts(&self, node: u32) -> Readers<'_> {
-        Readers::new(self.body.readers(node))
+        Readers::of(self.body.readers(node))
     }
 
     #[inline]

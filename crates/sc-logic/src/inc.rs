@@ -230,7 +230,7 @@ impl Network for IncAig {
 impl Fanouts for IncAig {
     #[inline]
     fn fanouts(&self, node: u32) -> Readers<'_> {
-        Readers::new(&self.fanouts[node as usize])
+        Readers::of(&self.fanouts[node as usize])
     }
 
     #[inline]
@@ -368,7 +368,7 @@ impl Storage for IncAig {
                 other => other,
             };
             let list = std::mem::take(&mut old_fan[o]);
-            for &p in &*list {
+            for p in &list {
                 match Reader::unpack(p) {
                     Reader::Gate(g) if new_of[g as usize] != u32::MAX => {
                         self.fanouts[n as usize].push(Reader::Gate(new_of[g as usize]).pack());

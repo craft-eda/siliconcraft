@@ -1373,7 +1373,7 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
     pub(crate) fn rebuilt_readers(&self) -> Vec<Vec<u32>> {
         build_readers(&Serial, &self.ops, &self.drv)
             .iter()
-            .map(|f| f.to_vec())
+            .map(FanList::to_vec)
             .collect()
     }
 
@@ -1927,7 +1927,7 @@ impl<B: BorrowMut<BitIr>> BitBody<B, Readers> {
     /// The readers of `l`, packed ([`pack_gate`], [`pack_slot`]), in order.
     #[must_use]
     #[inline]
-    pub fn readers(&self, l: u32) -> &[u32] {
+    pub fn readers(&self, l: u32) -> &FanList {
         &self.fan[l as usize]
     }
 
@@ -2010,7 +2010,7 @@ impl<B: BorrowMut<BitIr>> BitBody<B, Readers> {
                 v[nw] = self.tags.get(o as u32);
             }
             let list = std::mem::take(&mut old_fan[o]);
-            for &p in &*list {
+            for p in &list {
                 if p & 1 == 0 {
                     let g = new_of[(p >> 1) as usize];
                     if g != u32::MAX {

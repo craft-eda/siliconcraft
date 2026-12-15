@@ -405,13 +405,7 @@ impl<B: BorrowMut<BitIr> + Sync> BitNet<B> {
             return;
         }
         Storage::note_replace(self, g, target);
-        let slots: Vec<u32> = self
-            .body
-            .readers(g)
-            .iter()
-            .copied()
-            .filter(|p| p & 1 == 1)
-            .collect();
+        let slots: Vec<u32> = self.body.readers(g).iter().filter(|p| p & 1 == 1).collect();
         for p in slots {
             let Reader::Out(slot) = Reader::unpack(p) else {
                 continue;

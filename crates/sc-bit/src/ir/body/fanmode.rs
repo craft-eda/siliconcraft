@@ -2,7 +2,8 @@
 //! [`Counts`].
 //!
 //! - `Readers` keeps the ordered reader list of every node ([`crate::fan::FanList`], 40 bytes a
-//!   node and a heap vector for the long lists). `BitNet` of `sc-logic` wraps it: the algorithms
+//!   node, a heap vector for the long lists and, for a list of 512 entries or more, the bits of
+//!   the entries that are gone). `BitNet` of `sc-logic` wraps it: the algorithms
 //!   of the mutable AIG walk the readers of a node.
 //! - `Counts` keeps one counter for each node, the references on it: its gate readers (one for
 //!   each operand), its slot readers and its role references (4 bytes a node, counted in parallel
