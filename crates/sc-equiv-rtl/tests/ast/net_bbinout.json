@@ -340,7 +340,8 @@
 "definitionKind": "Module",
 "defaultLifetime": "Static",
 "unconnectedDrive": "None",
-"cellDefine": false
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
 },
 {
 "name": "net_bbinout_ram",
@@ -353,7 +354,8 @@
 "definitionKind": "Module",
 "defaultLifetime": "Static",
 "unconnectedDrive": "None",
-"cellDefine": false
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
 }
 ]
 }

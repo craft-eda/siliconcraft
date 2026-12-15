@@ -857,7 +857,8 @@
 "definitionKind": "Module",
 "defaultLifetime": "Static",
 "unconnectedDrive": "None",
-"cellDefine": false
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
 },
 {
 "name": "hier_defmix_x_leaf",
@@ -870,7 +871,8 @@
 "definitionKind": "Module",
 "defaultLifetime": "Static",
 "unconnectedDrive": "None",
-"cellDefine": false
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
 },
 {
 "name": "hier_defmix_x_src",
@@ -883,7 +885,8 @@
 "definitionKind": "Module",
 "defaultLifetime": "Static",
 "unconnectedDrive": "None",
-"cellDefine": false
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
 }
 ]
 }

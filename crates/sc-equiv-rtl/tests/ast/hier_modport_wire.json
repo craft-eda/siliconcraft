@@ -612,7 +612,8 @@
 "definitionKind": "Module",
 "defaultLifetime": "Static",
 "unconnectedDrive": "None",
-"cellDefine": false
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
 },
 {
 "name": "hier_modport_wire_bus",
@@ -625,7 +626,8 @@
 "definitionKind": "Interface",
 "defaultLifetime": "Static",
 "unconnectedDrive": "None",
-"cellDefine": false
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
 },
 {
 "name": "hier_modport_wire_cons",
@@ -638,7 +640,8 @@
 "definitionKind": "Module",
 "defaultLifetime": "Static",
 "unconnectedDrive": "None",
-"cellDefine": false
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
 },
 {
 "name": "hier_modport_wire_prod",
@@ -651,7 +654,8 @@
 "definitionKind": "Module",
 "defaultLifetime": "Static",
 "unconnectedDrive": "None",
-"cellDefine": false
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
 }
 ]
 }

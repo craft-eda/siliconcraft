@@ -544,7 +544,8 @@
 "definitionKind": "Module",
 "defaultLifetime": "Static",
 "unconnectedDrive": "None",
-"cellDefine": false
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
 },
 {
 "name": "hier_modport_init_never_bus",
@@ -557,7 +558,8 @@
 "definitionKind": "Interface",
 "defaultLifetime": "Static",
 "unconnectedDrive": "None",
-"cellDefine": false
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
 },
 {
 "name": "hier_modport_init_never_cons",
@@ -570,7 +572,8 @@
 "definitionKind": "Module",
 "defaultLifetime": "Static",
 "unconnectedDrive": "None",
-"cellDefine": false
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
 },
 {
 "name": "hier_modport_init_never_prod",
@@ -583,7 +586,8 @@
 "definitionKind": "Module",
 "defaultLifetime": "Static",
 "unconnectedDrive": "None",
-"cellDefine": false
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
 }
 ]
 }

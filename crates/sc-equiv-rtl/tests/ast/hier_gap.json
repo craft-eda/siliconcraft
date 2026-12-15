@@ -1,343 +1,291 @@
 {
-  "design": {
-    "name": "$root",
-    "kind": "Root",
-    "addr": 1,
-    "members": [
-      {
-        "name": "",
-        "kind": "CompilationUnit",
-        "addr": 2
-      },
-      {
-        "name": "hier_gap",
-        "kind": "Instance",
-        "source_file": "hier_gap.sv",
-        "source_line": 2,
-        "source_column": 8,
-        "addr": 3,
-        "body": {
-          "name": "hier_gap",
-          "kind": "InstanceBody",
-          "source_file": "hier_gap.sv",
-          "source_line": 2,
-          "source_column": 8,
-          "addr": 4,
-          "members": [
-            {
-              "name": "a",
-              "kind": "Port",
-              "source_file": "hier_gap.sv",
-              "source_line": 2,
-              "source_column": 30,
-              "addr": 5,
-              "type": {
-                "name": "logic",
-                "kind": "ScalarType",
-                "addr": 6,
-                "isSigned": false
-              },
-              "direction": "In",
-              "internalSymbol": "7 a"
-            },
-            {
-              "name": "a",
-              "kind": "Net",
-              "source_file": "hier_gap.sv",
-              "source_line": 2,
-              "source_column": 30,
-              "addr": 7,
-              "type": {
-                "name": "logic",
-                "kind": "ScalarType",
-                "addr": 6,
-                "isSigned": false
-              },
-              "netType": {
-                "name": "wire",
-                "kind": "NetType",
-                "addr": 8,
-                "type": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                }
-              }
-            },
-            {
-              "name": "o",
-              "kind": "Port",
-              "source_file": "hier_gap.sv",
-              "source_line": 2,
-              "source_column": 50,
-              "addr": 9,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 10,
-                "elementType": {
-                  "name": "bit",
-                  "kind": "ScalarType",
-                  "addr": 11,
-                  "isSigned": false
-                },
-                "range": "[1:0]"
-              },
-              "direction": "Out",
-              "internalSymbol": "12 o"
-            },
-            {
-              "name": "o",
-              "kind": "Variable",
-              "source_file": "hier_gap.sv",
-              "source_line": 2,
-              "source_column": 50,
-              "addr": 12,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 10,
-                "elementType": {
-                  "name": "bit",
-                  "kind": "ScalarType",
-                  "addr": 11,
-                  "isSigned": false
-                },
-                "range": "[1:0]"
-              },
-              "lifetime": "Static"
-            },
-            {
-              "name": "w",
-              "kind": "Variable",
-              "source_file": "hier_gap.sv",
-              "source_line": 3,
-              "source_column": 15,
-              "addr": 13,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 14,
-                "elementType": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                },
-                "range": "[1:0]"
-              },
-              "lifetime": "Static"
-            },
-            {
-              "name": "",
-              "kind": "ContinuousAssign",
-              "source_file": "hier_gap.sv",
-              "source_line": 4,
-              "source_column": 10,
-              "addr": 15,
-              "assignment": {
-                "source_file_start": "hier_gap.sv",
-                "source_file_end": "hier_gap.sv",
-                "source_line_start": 4,
-                "source_line_end": 4,
-                "source_column_start": 10,
-                "source_column_end": 18,
-                "kind": "Assignment",
-                "type": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                },
-                "left": {
-                  "source_file_start": "hier_gap.sv",
-                  "source_file_end": "hier_gap.sv",
-                  "source_line_start": 4,
-                  "source_line_end": 4,
-                  "source_column_start": 10,
-                  "source_column_end": 14,
-                  "kind": "ElementSelect",
-                  "type": {
-                    "name": "logic",
-                    "kind": "ScalarType",
-                    "addr": 6,
-                    "isSigned": false
-                  },
-                  "value": {
-                    "source_file_start": "hier_gap.sv",
-                    "source_file_end": "hier_gap.sv",
-                    "source_line_start": 4,
-                    "source_line_end": 4,
-                    "source_column_start": 10,
-                    "source_column_end": 11,
-                    "kind": "NamedValue",
-                    "type": {
-                      "name": "",
-                      "kind": "PackedArrayType",
-                      "addr": 14,
-                      "elementType": {
-                        "name": "logic",
-                        "kind": "ScalarType",
-                        "addr": 6,
-                        "isSigned": false
-                      },
-                      "range": "[1:0]"
-                    },
-                    "symbol": "13 w"
-                  },
-                  "selector": {
-                    "source_file_start": "hier_gap.sv",
-                    "source_file_end": "hier_gap.sv",
-                    "source_line_start": 4,
-                    "source_line_end": 4,
-                    "source_column_start": 12,
-                    "source_column_end": 13,
-                    "kind": "IntegerLiteral",
-                    "type": {
-                      "name": "int",
-                      "kind": "PredefinedIntegerType",
-                      "addr": 16
-                    },
-                    "value": "0",
-                    "constant": "0"
-                  }
-                },
-                "right": {
-                  "source_file_start": "hier_gap.sv",
-                  "source_file_end": "hier_gap.sv",
-                  "source_line_start": 4,
-                  "source_line_end": 4,
-                  "source_column_start": 17,
-                  "source_column_end": 18,
-                  "kind": "NamedValue",
-                  "type": {
-                    "name": "logic",
-                    "kind": "ScalarType",
-                    "addr": 6,
-                    "isSigned": false
-                  },
-                  "symbol": "7 a"
-                },
-                "isNonBlocking": false
-              }
-            },
-            {
-              "name": "",
-              "kind": "ContinuousAssign",
-              "source_file": "hier_gap.sv",
-              "source_line": 5,
-              "source_column": 10,
-              "addr": 17,
-              "assignment": {
-                "source_file_start": "hier_gap.sv",
-                "source_file_end": "hier_gap.sv",
-                "source_line_start": 5,
-                "source_line_end": 5,
-                "source_column_start": 10,
-                "source_column_end": 15,
-                "kind": "Assignment",
-                "type": {
-                  "name": "",
-                  "kind": "PackedArrayType",
-                  "addr": 10,
-                  "elementType": {
-                    "name": "bit",
-                    "kind": "ScalarType",
-                    "addr": 11,
-                    "isSigned": false
-                  },
-                  "range": "[1:0]"
-                },
-                "left": {
-                  "source_file_start": "hier_gap.sv",
-                  "source_file_end": "hier_gap.sv",
-                  "source_line_start": 5,
-                  "source_line_end": 5,
-                  "source_column_start": 10,
-                  "source_column_end": 11,
-                  "kind": "NamedValue",
-                  "type": {
-                    "name": "",
-                    "kind": "PackedArrayType",
-                    "addr": 10,
-                    "elementType": {
-                      "name": "bit",
-                      "kind": "ScalarType",
-                      "addr": 11,
-                      "isSigned": false
-                    },
-                    "range": "[1:0]"
-                  },
-                  "symbol": "12 o"
-                },
-                "right": {
-                  "source_file_start": "hier_gap.sv",
-                  "source_file_end": "hier_gap.sv",
-                  "source_line_start": 5,
-                  "source_line_end": 5,
-                  "source_column_start": 14,
-                  "source_column_end": 15,
-                  "kind": "Conversion",
-                  "type": {
-                    "name": "",
-                    "kind": "PackedArrayType",
-                    "addr": 10,
-                    "elementType": {
-                      "name": "bit",
-                      "kind": "ScalarType",
-                      "addr": 11,
-                      "isSigned": false
-                    },
-                    "range": "[1:0]"
-                  },
-                  "operand": {
-                    "source_file_start": "hier_gap.sv",
-                    "source_file_end": "hier_gap.sv",
-                    "source_line_start": 5,
-                    "source_line_end": 5,
-                    "source_column_start": 14,
-                    "source_column_end": 15,
-                    "kind": "NamedValue",
-                    "type": {
-                      "name": "",
-                      "kind": "PackedArrayType",
-                      "addr": 14,
-                      "elementType": {
-                        "name": "logic",
-                        "kind": "ScalarType",
-                        "addr": 6,
-                        "isSigned": false
-                      },
-                      "range": "[1:0]"
-                    },
-                    "symbol": "13 w"
-                  }
-                },
-                "isNonBlocking": false
-              }
-            }
-          ],
-          "definition": "18 hier_gap"
-        },
-        "connections": [
-        ]
-      }
-    ]
-  },
-  "definitions": [
-    {
-      "name": "hier_gap",
-      "kind": "Definition",
-      "source_file": "hier_gap.sv",
-      "source_line": 2,
-      "source_column": 8,
-      "addr": 18,
-      "defaultNetType": "8 wire",
-      "definitionKind": "Module",
-      "defaultLifetime": "Static",
-      "unconnectedDrive": "None",
-      "cellDefine": false
-    }
-  ]
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "hier_gap",
+"kind": "Instance",
+"source_file": "hier_gap.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "hier_gap",
+"kind": "InstanceBody",
+"source_file": "hier_gap.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "a",
+"kind": "Port",
+"source_file": "hier_gap.sv",
+"source_line": 2,
+"source_column": 30,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "hier_gap.sv",
+"source_line": 2,
+"source_column": 30,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "o",
+"kind": "Port",
+"source_file": "hier_gap.sv",
+"source_line": 2,
+"source_column": 50,
+"addr": 9,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 11,
+"isSigned": false
+},
+"range": "[1:0]"
+},
+"direction": "Out",
+"internalSymbol": "12 o"
+},
+{
+"name": "o",
+"kind": "Variable",
+"source_file": "hier_gap.sv",
+"source_line": 2,
+"source_column": 50,
+"addr": 12,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"lifetime": "Static"
+},
+{
+"name": "w",
+"kind": "Variable",
+"source_file": "hier_gap.sv",
+"source_line": 3,
+"source_column": 15,
+"addr": 13,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 14,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[1:0]"
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "hier_gap.sv",
+"source_line": 4,
+"source_column": 10,
+"addr": 15,
+"assignment": {
+"source_file_start": "hier_gap.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 10,
+"source_column_end": 18,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "hier_gap.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 10,
+"source_column_end": 14,
+"kind": "ElementSelect",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"value": {
+"source_file_start": "hier_gap.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 14
+},
+"symbol": "13 w"
+},
+"selector": {
+"source_file_start": "hier_gap.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 12,
+"source_column_end": 13,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 16,
+"isSigned": true
+},
+"value": "0",
+"constant": "0"
+}
+},
+"right": {
+"source_file_start": "hier_gap.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 17,
+"source_column_end": 18,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 a"
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "hier_gap.sv",
+"source_line": 5,
+"source_column": 10,
+"addr": 17,
+"assignment": {
+"source_file_start": "hier_gap.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 10,
+"source_column_end": 15,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"left": {
+"source_file_start": "hier_gap.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "12 o"
+},
+"right": {
+"source_file_start": "hier_gap.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"operand": {
+"source_file_start": "hier_gap.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 14
+},
+"symbol": "13 w"
+}
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "18 hier_gap"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "hier_gap",
+"kind": "Definition",
+"source_file": "hier_gap.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 18,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+}
+]
 }

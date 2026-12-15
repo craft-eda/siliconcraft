@@ -378,7 +378,8 @@
 "definitionKind": "Module",
 "defaultLifetime": "Static",
 "unconnectedDrive": "None",
-"cellDefine": false
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
 },
 {
 "name": "hier_modport_nomp_bus",
@@ -391,7 +392,8 @@
 "definitionKind": "Interface",
 "defaultLifetime": "Static",
 "unconnectedDrive": "None",
-"cellDefine": false
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
 },
 {
 "name": "hier_modport_nomp_leaf",
@@ -404,7 +406,8 @@
 "definitionKind": "Module",
 "defaultLifetime": "Static",
 "unconnectedDrive": "None",
-"cellDefine": false
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
 }
 ]
 }

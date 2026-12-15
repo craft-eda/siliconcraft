@@ -1,549 +1,430 @@
 {
-  "design": {
-    "name": "$root",
-    "kind": "Root",
-    "addr": 1,
-    "members": [
-      {
-        "name": "",
-        "kind": "CompilationUnit",
-        "addr": 2
-      },
-      {
-        "name": "hier_twostate",
-        "kind": "Instance",
-        "source_file": "hier_twostate.sv",
-        "source_line": 2,
-        "source_column": 8,
-        "addr": 3,
-        "body": {
-          "name": "hier_twostate",
-          "kind": "InstanceBody",
-          "source_file": "hier_twostate.sv",
-          "source_line": 2,
-          "source_column": 8,
-          "addr": 4,
-          "members": [
-            {
-              "name": "a",
-              "kind": "Port",
-              "source_file": "hier_twostate.sv",
-              "source_line": 2,
-              "source_column": 35,
-              "addr": 5,
-              "type": {
-                "name": "logic",
-                "kind": "ScalarType",
-                "addr": 6,
-                "isSigned": false
-              },
-              "direction": "In",
-              "internalSymbol": "7 a"
-            },
-            {
-              "name": "a",
-              "kind": "Net",
-              "source_file": "hier_twostate.sv",
-              "source_line": 2,
-              "source_column": 35,
-              "addr": 7,
-              "type": {
-                "name": "logic",
-                "kind": "ScalarType",
-                "addr": 6,
-                "isSigned": false
-              },
-              "netType": {
-                "name": "wire",
-                "kind": "NetType",
-                "addr": 8,
-                "type": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                }
-              }
-            },
-            {
-              "name": "o",
-              "kind": "Port",
-              "source_file": "hier_twostate.sv",
-              "source_line": 2,
-              "source_column": 55,
-              "addr": 9,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 10,
-                "elementType": {
-                  "name": "bit",
-                  "kind": "ScalarType",
-                  "addr": 11,
-                  "isSigned": false
-                },
-                "range": "[1:0]"
-              },
-              "direction": "Out",
-              "internalSymbol": "12 o"
-            },
-            {
-              "name": "o",
-              "kind": "Variable",
-              "source_file": "hier_twostate.sv",
-              "source_line": 2,
-              "source_column": 55,
-              "addr": 12,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 10,
-                "elementType": {
-                  "name": "bit",
-                  "kind": "ScalarType",
-                  "addr": 11,
-                  "isSigned": false
-                },
-                "range": "[1:0]"
-              },
-              "lifetime": "Static"
-            },
-            {
-              "name": "p",
-              "kind": "Port",
-              "source_file": "hier_twostate.sv",
-              "source_line": 2,
-              "source_column": 75,
-              "addr": 13,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 10,
-                "elementType": {
-                  "name": "bit",
-                  "kind": "ScalarType",
-                  "addr": 11,
-                  "isSigned": false
-                },
-                "range": "[1:0]"
-              },
-              "direction": "Out",
-              "internalSymbol": "14 p"
-            },
-            {
-              "name": "p",
-              "kind": "Variable",
-              "source_file": "hier_twostate.sv",
-              "source_line": 2,
-              "source_column": 75,
-              "addr": 14,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 10,
-                "elementType": {
-                  "name": "bit",
-                  "kind": "ScalarType",
-                  "addr": 11,
-                  "isSigned": false
-                },
-                "range": "[1:0]"
-              },
-              "lifetime": "Static"
-            },
-            {
-              "name": "y",
-              "kind": "Variable",
-              "source_file": "hier_twostate.sv",
-              "source_line": 3,
-              "source_column": 13,
-              "addr": 15,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 10,
-                "elementType": {
-                  "name": "bit",
-                  "kind": "ScalarType",
-                  "addr": 11,
-                  "isSigned": false
-                },
-                "range": "[1:0]"
-              },
-              "lifetime": "Static"
-            },
-            {
-              "name": "",
-              "kind": "ContinuousAssign",
-              "source_file": "hier_twostate.sv",
-              "source_line": 4,
-              "source_column": 10,
-              "addr": 16,
-              "assignment": {
-                "source_file_start": "hier_twostate.sv",
-                "source_file_end": "hier_twostate.sv",
-                "source_line_start": 4,
-                "source_line_end": 4,
-                "source_column_start": 10,
-                "source_column_end": 18,
-                "kind": "Assignment",
-                "type": {
-                  "name": "bit",
-                  "kind": "ScalarType",
-                  "addr": 11,
-                  "isSigned": false
-                },
-                "left": {
-                  "source_file_start": "hier_twostate.sv",
-                  "source_file_end": "hier_twostate.sv",
-                  "source_line_start": 4,
-                  "source_line_end": 4,
-                  "source_column_start": 10,
-                  "source_column_end": 14,
-                  "kind": "ElementSelect",
-                  "type": {
-                    "name": "bit",
-                    "kind": "ScalarType",
-                    "addr": 11,
-                    "isSigned": false
-                  },
-                  "value": {
-                    "source_file_start": "hier_twostate.sv",
-                    "source_file_end": "hier_twostate.sv",
-                    "source_line_start": 4,
-                    "source_line_end": 4,
-                    "source_column_start": 10,
-                    "source_column_end": 11,
-                    "kind": "NamedValue",
-                    "type": {
-                      "name": "",
-                      "kind": "PackedArrayType",
-                      "addr": 10,
-                      "elementType": {
-                        "name": "bit",
-                        "kind": "ScalarType",
-                        "addr": 11,
-                        "isSigned": false
-                      },
-                      "range": "[1:0]"
-                    },
-                    "symbol": "15 y"
-                  },
-                  "selector": {
-                    "source_file_start": "hier_twostate.sv",
-                    "source_file_end": "hier_twostate.sv",
-                    "source_line_start": 4,
-                    "source_line_end": 4,
-                    "source_column_start": 12,
-                    "source_column_end": 13,
-                    "kind": "IntegerLiteral",
-                    "type": {
-                      "name": "int",
-                      "kind": "PredefinedIntegerType",
-                      "addr": 17
-                    },
-                    "value": "0",
-                    "constant": "0"
-                  }
-                },
-                "right": {
-                  "source_file_start": "hier_twostate.sv",
-                  "source_file_end": "hier_twostate.sv",
-                  "source_line_start": 4,
-                  "source_line_end": 4,
-                  "source_column_start": 17,
-                  "source_column_end": 18,
-                  "kind": "Conversion",
-                  "type": {
-                    "name": "bit",
-                    "kind": "ScalarType",
-                    "addr": 11,
-                    "isSigned": false
-                  },
-                  "operand": {
-                    "source_file_start": "hier_twostate.sv",
-                    "source_file_end": "hier_twostate.sv",
-                    "source_line_start": 4,
-                    "source_line_end": 4,
-                    "source_column_start": 17,
-                    "source_column_end": 18,
-                    "kind": "NamedValue",
-                    "type": {
-                      "name": "logic",
-                      "kind": "ScalarType",
-                      "addr": 6,
-                      "isSigned": false
-                    },
-                    "symbol": "7 a"
-                  }
-                },
-                "isNonBlocking": false
-              }
-            },
-            {
-              "name": "",
-              "kind": "ContinuousAssign",
-              "source_file": "hier_twostate.sv",
-              "source_line": 5,
-              "source_column": 10,
-              "addr": 18,
-              "assignment": {
-                "source_file_start": "hier_twostate.sv",
-                "source_file_end": "hier_twostate.sv",
-                "source_line_start": 5,
-                "source_line_end": 5,
-                "source_column_start": 10,
-                "source_column_end": 15,
-                "kind": "Assignment",
-                "type": {
-                  "name": "",
-                  "kind": "PackedArrayType",
-                  "addr": 10,
-                  "elementType": {
-                    "name": "bit",
-                    "kind": "ScalarType",
-                    "addr": 11,
-                    "isSigned": false
-                  },
-                  "range": "[1:0]"
-                },
-                "left": {
-                  "source_file_start": "hier_twostate.sv",
-                  "source_file_end": "hier_twostate.sv",
-                  "source_line_start": 5,
-                  "source_line_end": 5,
-                  "source_column_start": 10,
-                  "source_column_end": 11,
-                  "kind": "NamedValue",
-                  "type": {
-                    "name": "",
-                    "kind": "PackedArrayType",
-                    "addr": 10,
-                    "elementType": {
-                      "name": "bit",
-                      "kind": "ScalarType",
-                      "addr": 11,
-                      "isSigned": false
-                    },
-                    "range": "[1:0]"
-                  },
-                  "symbol": "12 o"
-                },
-                "right": {
-                  "source_file_start": "hier_twostate.sv",
-                  "source_file_end": "hier_twostate.sv",
-                  "source_line_start": 5,
-                  "source_line_end": 5,
-                  "source_column_start": 14,
-                  "source_column_end": 15,
-                  "kind": "NamedValue",
-                  "type": {
-                    "name": "",
-                    "kind": "PackedArrayType",
-                    "addr": 10,
-                    "elementType": {
-                      "name": "bit",
-                      "kind": "ScalarType",
-                      "addr": 11,
-                      "isSigned": false
-                    },
-                    "range": "[1:0]"
-                  },
-                  "symbol": "15 y"
-                },
-                "isNonBlocking": false
-              }
-            },
-            {
-              "name": "w",
-              "kind": "Net",
-              "source_file": "hier_twostate.sv",
-              "source_line": 6,
-              "source_column": 14,
-              "addr": 19,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 20,
-                "elementType": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                },
-                "range": "[1:0]"
-              },
-              "initializer": {
-                "source_file_start": "hier_twostate.sv",
-                "source_file_end": "hier_twostate.sv",
-                "source_line_start": 6,
-                "source_line_end": 6,
-                "source_column_start": 18,
-                "source_column_end": 19,
-                "kind": "Conversion",
-                "type": {
-                  "name": "",
-                  "kind": "PackedArrayType",
-                  "addr": 20,
-                  "elementType": {
-                    "name": "logic",
-                    "kind": "ScalarType",
-                    "addr": 6,
-                    "isSigned": false
-                  },
-                  "range": "[1:0]"
-                },
-                "operand": {
-                  "source_file_start": "hier_twostate.sv",
-                  "source_file_end": "hier_twostate.sv",
-                  "source_line_start": 6,
-                  "source_line_end": 6,
-                  "source_column_start": 18,
-                  "source_column_end": 19,
-                  "kind": "NamedValue",
-                  "type": {
-                    "name": "",
-                    "kind": "PackedArrayType",
-                    "addr": 10,
-                    "elementType": {
-                      "name": "bit",
-                      "kind": "ScalarType",
-                      "addr": 11,
-                      "isSigned": false
-                    },
-                    "range": "[1:0]"
-                  },
-                  "symbol": "15 y"
-                }
-              },
-              "netType": {
-                "name": "wire",
-                "kind": "NetType",
-                "addr": 8,
-                "type": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 6,
-                  "isSigned": false
-                }
-              }
-            },
-            {
-              "name": "",
-              "kind": "ContinuousAssign",
-              "source_file": "hier_twostate.sv",
-              "source_line": 7,
-              "source_column": 10,
-              "addr": 21,
-              "assignment": {
-                "source_file_start": "hier_twostate.sv",
-                "source_file_end": "hier_twostate.sv",
-                "source_line_start": 7,
-                "source_line_end": 7,
-                "source_column_start": 10,
-                "source_column_end": 15,
-                "kind": "Assignment",
-                "type": {
-                  "name": "",
-                  "kind": "PackedArrayType",
-                  "addr": 10,
-                  "elementType": {
-                    "name": "bit",
-                    "kind": "ScalarType",
-                    "addr": 11,
-                    "isSigned": false
-                  },
-                  "range": "[1:0]"
-                },
-                "left": {
-                  "source_file_start": "hier_twostate.sv",
-                  "source_file_end": "hier_twostate.sv",
-                  "source_line_start": 7,
-                  "source_line_end": 7,
-                  "source_column_start": 10,
-                  "source_column_end": 11,
-                  "kind": "NamedValue",
-                  "type": {
-                    "name": "",
-                    "kind": "PackedArrayType",
-                    "addr": 10,
-                    "elementType": {
-                      "name": "bit",
-                      "kind": "ScalarType",
-                      "addr": 11,
-                      "isSigned": false
-                    },
-                    "range": "[1:0]"
-                  },
-                  "symbol": "14 p"
-                },
-                "right": {
-                  "source_file_start": "hier_twostate.sv",
-                  "source_file_end": "hier_twostate.sv",
-                  "source_line_start": 7,
-                  "source_line_end": 7,
-                  "source_column_start": 14,
-                  "source_column_end": 15,
-                  "kind": "Conversion",
-                  "type": {
-                    "name": "",
-                    "kind": "PackedArrayType",
-                    "addr": 10,
-                    "elementType": {
-                      "name": "bit",
-                      "kind": "ScalarType",
-                      "addr": 11,
-                      "isSigned": false
-                    },
-                    "range": "[1:0]"
-                  },
-                  "operand": {
-                    "source_file_start": "hier_twostate.sv",
-                    "source_file_end": "hier_twostate.sv",
-                    "source_line_start": 7,
-                    "source_line_end": 7,
-                    "source_column_start": 14,
-                    "source_column_end": 15,
-                    "kind": "NamedValue",
-                    "type": {
-                      "name": "",
-                      "kind": "PackedArrayType",
-                      "addr": 20,
-                      "elementType": {
-                        "name": "logic",
-                        "kind": "ScalarType",
-                        "addr": 6,
-                        "isSigned": false
-                      },
-                      "range": "[1:0]"
-                    },
-                    "symbol": "19 w"
-                  }
-                },
-                "isNonBlocking": false
-              }
-            }
-          ],
-          "definition": "22 hier_twostate"
-        },
-        "connections": [
-        ]
-      }
-    ]
-  },
-  "definitions": [
-    {
-      "name": "hier_twostate",
-      "kind": "Definition",
-      "source_file": "hier_twostate.sv",
-      "source_line": 2,
-      "source_column": 8,
-      "addr": 22,
-      "defaultNetType": "8 wire",
-      "definitionKind": "Module",
-      "defaultLifetime": "Static",
-      "unconnectedDrive": "None",
-      "cellDefine": false
-    }
-  ]
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "hier_twostate",
+"kind": "Instance",
+"source_file": "hier_twostate.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "hier_twostate",
+"kind": "InstanceBody",
+"source_file": "hier_twostate.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "a",
+"kind": "Port",
+"source_file": "hier_twostate.sv",
+"source_line": 2,
+"source_column": 35,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "hier_twostate.sv",
+"source_line": 2,
+"source_column": 35,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "o",
+"kind": "Port",
+"source_file": "hier_twostate.sv",
+"source_line": 2,
+"source_column": 55,
+"addr": 9,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 11,
+"isSigned": false
+},
+"range": "[1:0]"
+},
+"direction": "Out",
+"internalSymbol": "12 o"
+},
+{
+"name": "o",
+"kind": "Variable",
+"source_file": "hier_twostate.sv",
+"source_line": 2,
+"source_column": 55,
+"addr": 12,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"lifetime": "Static"
+},
+{
+"name": "p",
+"kind": "Port",
+"source_file": "hier_twostate.sv",
+"source_line": 2,
+"source_column": 75,
+"addr": 13,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"direction": "Out",
+"internalSymbol": "14 p"
+},
+{
+"name": "p",
+"kind": "Variable",
+"source_file": "hier_twostate.sv",
+"source_line": 2,
+"source_column": 75,
+"addr": 14,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"lifetime": "Static"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "hier_twostate.sv",
+"source_line": 3,
+"source_column": 13,
+"addr": 15,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "hier_twostate.sv",
+"source_line": 4,
+"source_column": 10,
+"addr": 16,
+"assignment": {
+"source_file_start": "hier_twostate.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 10,
+"source_column_end": 18,
+"kind": "Assignment",
+"type": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 11
+},
+"left": {
+"source_file_start": "hier_twostate.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 10,
+"source_column_end": 14,
+"kind": "ElementSelect",
+"type": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 11
+},
+"value": {
+"source_file_start": "hier_twostate.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "15 y"
+},
+"selector": {
+"source_file_start": "hier_twostate.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 12,
+"source_column_end": 13,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 17,
+"isSigned": true
+},
+"value": "0",
+"constant": "0"
+}
+},
+"right": {
+"source_file_start": "hier_twostate.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 17,
+"source_column_end": 18,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 11
+},
+"operand": {
+"source_file_start": "hier_twostate.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 17,
+"source_column_end": 18,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 a"
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "hier_twostate.sv",
+"source_line": 5,
+"source_column": 10,
+"addr": 18,
+"assignment": {
+"source_file_start": "hier_twostate.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 10,
+"source_column_end": 15,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"left": {
+"source_file_start": "hier_twostate.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "12 o"
+},
+"right": {
+"source_file_start": "hier_twostate.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "15 y"
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "w",
+"kind": "Net",
+"source_file": "hier_twostate.sv",
+"source_line": 6,
+"source_column": 14,
+"addr": 19,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 20,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[1:0]"
+},
+"initializer": {
+"source_file_start": "hier_twostate.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 18,
+"source_column_end": 19,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 20
+},
+"operand": {
+"source_file_start": "hier_twostate.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 18,
+"source_column_end": 19,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "15 y"
+}
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "hier_twostate.sv",
+"source_line": 7,
+"source_column": 10,
+"addr": 21,
+"assignment": {
+"source_file_start": "hier_twostate.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 10,
+"source_column_end": 15,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"left": {
+"source_file_start": "hier_twostate.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "14 p"
+},
+"right": {
+"source_file_start": "hier_twostate.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"operand": {
+"source_file_start": "hier_twostate.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 20
+},
+"symbol": "19 w"
+}
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "22 hier_twostate"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "hier_twostate",
+"kind": "Definition",
+"source_file": "hier_twostate.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 22,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+}
+]
 }

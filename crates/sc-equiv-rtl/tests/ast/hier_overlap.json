@@ -1,465 +1,380 @@
 {
-  "design": {
-    "name": "$root",
-    "kind": "Root",
-    "addr": 1,
-    "members": [
-      {
-        "name": "",
-        "kind": "CompilationUnit",
-        "addr": 2
-      },
-      {
-        "name": "hier_overlap",
-        "kind": "Instance",
-        "source_file": "hier_overlap.sv",
-        "source_line": 2,
-        "source_column": 8,
-        "addr": 3,
-        "body": {
-          "name": "hier_overlap",
-          "kind": "InstanceBody",
-          "source_file": "hier_overlap.sv",
-          "source_line": 2,
-          "source_column": 8,
-          "addr": 4,
-          "members": [
-            {
-              "name": "a",
-              "kind": "Port",
-              "source_file": "hier_overlap.sv",
-              "source_line": 2,
-              "source_column": 40,
-              "addr": 5,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 6,
-                "elementType": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 7,
-                  "isSigned": false
-                },
-                "range": "[2:0]"
-              },
-              "direction": "In",
-              "internalSymbol": "8 a"
-            },
-            {
-              "name": "a",
-              "kind": "Net",
-              "source_file": "hier_overlap.sv",
-              "source_line": 2,
-              "source_column": 40,
-              "addr": 8,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 6,
-                "elementType": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 7,
-                  "isSigned": false
-                },
-                "range": "[2:0]"
-              },
-              "netType": {
-                "name": "wire",
-                "kind": "NetType",
-                "addr": 9,
-                "type": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 7,
-                  "isSigned": false
-                }
-              }
-            },
-            {
-              "name": "b",
-              "kind": "Port",
-              "source_file": "hier_overlap.sv",
-              "source_line": 2,
-              "source_column": 61,
-              "addr": 10,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 11,
-                "elementType": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 7,
-                  "isSigned": false
-                },
-                "range": "[1:0]"
-              },
-              "direction": "In",
-              "internalSymbol": "12 b"
-            },
-            {
-              "name": "b",
-              "kind": "Net",
-              "source_file": "hier_overlap.sv",
-              "source_line": 2,
-              "source_column": 61,
-              "addr": 12,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 11,
-                "elementType": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 7,
-                  "isSigned": false
-                },
-                "range": "[1:0]"
-              },
-              "netType": {
-                "name": "wire",
-                "kind": "NetType",
-                "addr": 9,
-                "type": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 7,
-                  "isSigned": false
-                }
-              }
-            },
-            {
-              "name": "y",
-              "kind": "Port",
-              "source_file": "hier_overlap.sv",
-              "source_line": 2,
-              "source_column": 82,
-              "addr": 13,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 14,
-                "elementType": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 7,
-                  "isSigned": false
-                },
-                "range": "[3:0]"
-              },
-              "direction": "Out",
-              "internalSymbol": "15 y"
-            },
-            {
-              "name": "y",
-              "kind": "Net",
-              "source_file": "hier_overlap.sv",
-              "source_line": 2,
-              "source_column": 82,
-              "addr": 15,
-              "type": {
-                "name": "",
-                "kind": "PackedArrayType",
-                "addr": 14,
-                "elementType": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 7,
-                  "isSigned": false
-                },
-                "range": "[3:0]"
-              },
-              "netType": {
-                "name": "wire",
-                "kind": "NetType",
-                "addr": 9,
-                "type": {
-                  "name": "logic",
-                  "kind": "ScalarType",
-                  "addr": 7,
-                  "isSigned": false
-                }
-              }
-            },
-            {
-              "name": "",
-              "kind": "ContinuousAssign",
-              "source_file": "hier_overlap.sv",
-              "source_line": 3,
-              "source_column": 10,
-              "addr": 16,
-              "assignment": {
-                "source_file_start": "hier_overlap.sv",
-                "source_file_end": "hier_overlap.sv",
-                "source_line_start": 3,
-                "source_line_end": 3,
-                "source_column_start": 10,
-                "source_column_end": 20,
-                "kind": "Assignment",
-                "type": {
-                  "name": "",
-                  "kind": "PackedArrayType",
-                  "addr": 17,
-                  "elementType": {
-                    "name": "logic",
-                    "kind": "ScalarType",
-                    "addr": 7,
-                    "isSigned": false
-                  },
-                  "range": "[3:1]"
-                },
-                "left": {
-                  "source_file_start": "hier_overlap.sv",
-                  "source_file_end": "hier_overlap.sv",
-                  "source_line_start": 3,
-                  "source_line_end": 3,
-                  "source_column_start": 10,
-                  "source_column_end": 16,
-                  "kind": "RangeSelect",
-                  "type": {
-                    "name": "",
-                    "kind": "PackedArrayType",
-                    "addr": 17,
-                    "elementType": {
-                      "name": "logic",
-                      "kind": "ScalarType",
-                      "addr": 7,
-                      "isSigned": false
-                    },
-                    "range": "[3:1]"
-                  },
-                  "selectionKind": "Simple",
-                  "value": {
-                    "source_file_start": "hier_overlap.sv",
-                    "source_file_end": "hier_overlap.sv",
-                    "source_line_start": 3,
-                    "source_line_end": 3,
-                    "source_column_start": 10,
-                    "source_column_end": 11,
-                    "kind": "NamedValue",
-                    "type": {
-                      "name": "",
-                      "kind": "PackedArrayType",
-                      "addr": 14,
-                      "elementType": {
-                        "name": "logic",
-                        "kind": "ScalarType",
-                        "addr": 7,
-                        "isSigned": false
-                      },
-                      "range": "[3:0]"
-                    },
-                    "symbol": "15 y"
-                  },
-                  "left": {
-                    "source_file_start": "hier_overlap.sv",
-                    "source_file_end": "hier_overlap.sv",
-                    "source_line_start": 3,
-                    "source_line_end": 3,
-                    "source_column_start": 12,
-                    "source_column_end": 13,
-                    "kind": "IntegerLiteral",
-                    "type": {
-                      "name": "int",
-                      "kind": "PredefinedIntegerType",
-                      "addr": 18
-                    },
-                    "value": "3",
-                    "constant": "3"
-                  },
-                  "right": {
-                    "source_file_start": "hier_overlap.sv",
-                    "source_file_end": "hier_overlap.sv",
-                    "source_line_start": 3,
-                    "source_line_end": 3,
-                    "source_column_start": 14,
-                    "source_column_end": 15,
-                    "kind": "IntegerLiteral",
-                    "type": {
-                      "name": "int",
-                      "kind": "PredefinedIntegerType",
-                      "addr": 18
-                    },
-                    "value": "1",
-                    "constant": "1"
-                  }
-                },
-                "right": {
-                  "source_file_start": "hier_overlap.sv",
-                  "source_file_end": "hier_overlap.sv",
-                  "source_line_start": 3,
-                  "source_line_end": 3,
-                  "source_column_start": 19,
-                  "source_column_end": 20,
-                  "kind": "NamedValue",
-                  "type": {
-                    "name": "",
-                    "kind": "PackedArrayType",
-                    "addr": 6,
-                    "elementType": {
-                      "name": "logic",
-                      "kind": "ScalarType",
-                      "addr": 7,
-                      "isSigned": false
-                    },
-                    "range": "[2:0]"
-                  },
-                  "symbol": "8 a"
-                },
-                "isNonBlocking": false
-              }
-            },
-            {
-              "name": "",
-              "kind": "ContinuousAssign",
-              "source_file": "hier_overlap.sv",
-              "source_line": 4,
-              "source_column": 10,
-              "addr": 19,
-              "assignment": {
-                "source_file_start": "hier_overlap.sv",
-                "source_file_end": "hier_overlap.sv",
-                "source_line_start": 4,
-                "source_line_end": 4,
-                "source_column_start": 10,
-                "source_column_end": 20,
-                "kind": "Assignment",
-                "type": {
-                  "name": "",
-                  "kind": "PackedArrayType",
-                  "addr": 20,
-                  "elementType": {
-                    "name": "logic",
-                    "kind": "ScalarType",
-                    "addr": 7,
-                    "isSigned": false
-                  },
-                  "range": "[1:0]"
-                },
-                "left": {
-                  "source_file_start": "hier_overlap.sv",
-                  "source_file_end": "hier_overlap.sv",
-                  "source_line_start": 4,
-                  "source_line_end": 4,
-                  "source_column_start": 10,
-                  "source_column_end": 16,
-                  "kind": "RangeSelect",
-                  "type": {
-                    "name": "",
-                    "kind": "PackedArrayType",
-                    "addr": 20,
-                    "elementType": {
-                      "name": "logic",
-                      "kind": "ScalarType",
-                      "addr": 7,
-                      "isSigned": false
-                    },
-                    "range": "[1:0]"
-                  },
-                  "selectionKind": "Simple",
-                  "value": {
-                    "source_file_start": "hier_overlap.sv",
-                    "source_file_end": "hier_overlap.sv",
-                    "source_line_start": 4,
-                    "source_line_end": 4,
-                    "source_column_start": 10,
-                    "source_column_end": 11,
-                    "kind": "NamedValue",
-                    "type": {
-                      "name": "",
-                      "kind": "PackedArrayType",
-                      "addr": 14,
-                      "elementType": {
-                        "name": "logic",
-                        "kind": "ScalarType",
-                        "addr": 7,
-                        "isSigned": false
-                      },
-                      "range": "[3:0]"
-                    },
-                    "symbol": "15 y"
-                  },
-                  "left": {
-                    "source_file_start": "hier_overlap.sv",
-                    "source_file_end": "hier_overlap.sv",
-                    "source_line_start": 4,
-                    "source_line_end": 4,
-                    "source_column_start": 12,
-                    "source_column_end": 13,
-                    "kind": "IntegerLiteral",
-                    "type": {
-                      "name": "int",
-                      "kind": "PredefinedIntegerType",
-                      "addr": 18
-                    },
-                    "value": "1",
-                    "constant": "1"
-                  },
-                  "right": {
-                    "source_file_start": "hier_overlap.sv",
-                    "source_file_end": "hier_overlap.sv",
-                    "source_line_start": 4,
-                    "source_line_end": 4,
-                    "source_column_start": 14,
-                    "source_column_end": 15,
-                    "kind": "IntegerLiteral",
-                    "type": {
-                      "name": "int",
-                      "kind": "PredefinedIntegerType",
-                      "addr": 18
-                    },
-                    "value": "0",
-                    "constant": "0"
-                  }
-                },
-                "right": {
-                  "source_file_start": "hier_overlap.sv",
-                  "source_file_end": "hier_overlap.sv",
-                  "source_line_start": 4,
-                  "source_line_end": 4,
-                  "source_column_start": 19,
-                  "source_column_end": 20,
-                  "kind": "NamedValue",
-                  "type": {
-                    "name": "",
-                    "kind": "PackedArrayType",
-                    "addr": 11,
-                    "elementType": {
-                      "name": "logic",
-                      "kind": "ScalarType",
-                      "addr": 7,
-                      "isSigned": false
-                    },
-                    "range": "[1:0]"
-                  },
-                  "symbol": "12 b"
-                },
-                "isNonBlocking": false
-              }
-            }
-          ],
-          "definition": "21 hier_overlap"
-        },
-        "connections": [
-        ]
-      }
-    ]
-  },
-  "definitions": [
-    {
-      "name": "hier_overlap",
-      "kind": "Definition",
-      "source_file": "hier_overlap.sv",
-      "source_line": 2,
-      "source_column": 8,
-      "addr": 21,
-      "defaultNetType": "9 wire",
-      "definitionKind": "Module",
-      "defaultLifetime": "Static",
-      "unconnectedDrive": "None",
-      "cellDefine": false
-    }
-  ]
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "hier_overlap",
+"kind": "Instance",
+"source_file": "hier_overlap.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "hier_overlap",
+"kind": "InstanceBody",
+"source_file": "hier_overlap.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "a",
+"kind": "Port",
+"source_file": "hier_overlap.sv",
+"source_line": 2,
+"source_column": 40,
+"addr": 5,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7,
+"isSigned": false
+},
+"range": "[2:0]"
+},
+"direction": "In",
+"internalSymbol": "8 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "hier_overlap.sv",
+"source_line": 2,
+"source_column": 40,
+"addr": 8,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+}
+}
+},
+{
+"name": "b",
+"kind": "Port",
+"source_file": "hier_overlap.sv",
+"source_line": 2,
+"source_column": 61,
+"addr": 10,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"range": "[1:0]"
+},
+"direction": "In",
+"internalSymbol": "12 b"
+},
+{
+"name": "b",
+"kind": "Net",
+"source_file": "hier_overlap.sv",
+"source_line": 2,
+"source_column": 61,
+"addr": 12,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 9
+}
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "hier_overlap.sv",
+"source_line": 2,
+"source_column": 82,
+"addr": 13,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 14,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"range": "[3:0]"
+},
+"direction": "Out",
+"internalSymbol": "15 y"
+},
+{
+"name": "y",
+"kind": "Net",
+"source_file": "hier_overlap.sv",
+"source_line": 2,
+"source_column": 82,
+"addr": 15,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 14
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 9
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "hier_overlap.sv",
+"source_line": 3,
+"source_column": 10,
+"addr": 16,
+"assignment": {
+"source_file_start": "hier_overlap.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 10,
+"source_column_end": 20,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 17,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"range": "[3:1]"
+},
+"left": {
+"source_file_start": "hier_overlap.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 10,
+"source_column_end": 16,
+"kind": "RangeSelect",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 17
+},
+"selectionKind": "Simple",
+"value": {
+"source_file_start": "hier_overlap.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 14
+},
+"symbol": "15 y"
+},
+"left": {
+"source_file_start": "hier_overlap.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 12,
+"source_column_end": 13,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 18,
+"isSigned": true
+},
+"value": "3",
+"constant": "3"
+},
+"right": {
+"source_file_start": "hier_overlap.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 18
+},
+"value": "1",
+"constant": "1"
+}
+},
+"right": {
+"source_file_start": "hier_overlap.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 19,
+"source_column_end": 20,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 a"
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "hier_overlap.sv",
+"source_line": 4,
+"source_column": 10,
+"addr": 19,
+"assignment": {
+"source_file_start": "hier_overlap.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 10,
+"source_column_end": 20,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 20,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"range": "[1:0]"
+},
+"left": {
+"source_file_start": "hier_overlap.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 10,
+"source_column_end": 16,
+"kind": "RangeSelect",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 20
+},
+"selectionKind": "Simple",
+"value": {
+"source_file_start": "hier_overlap.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 14
+},
+"symbol": "15 y"
+},
+"left": {
+"source_file_start": "hier_overlap.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 12,
+"source_column_end": 13,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 18
+},
+"value": "1",
+"constant": "1"
+},
+"right": {
+"source_file_start": "hier_overlap.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 18
+},
+"value": "0",
+"constant": "0"
+}
+},
+"right": {
+"source_file_start": "hier_overlap.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 19,
+"source_column_end": 20,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"symbol": "12 b"
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "21 hier_overlap"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "hier_overlap",
+"kind": "Definition",
+"source_file": "hier_overlap.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 21,
+"defaultNetType": "9 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+}
+]
 }
