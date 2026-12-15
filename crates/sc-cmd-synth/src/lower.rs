@@ -350,7 +350,7 @@ impl Command<Ctx> for LowerCmd {
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["lower", "commit"])
-        .with_optional_phases(&["memory_map", "retype_array_reg", "sroa", "ff_extract", "expand_array_get", "r4", "expand_shiftx", "csa_merge", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "pins", "inline_plan", "inline_build", "inline_check_sides", "inline_check_cones", "scans", "scan", "plan", "apply", "structure", "specs", "build_web", "sweep", "units"])
+        .with_optional_phases(&["memory_map", "retype_array_reg", "sroa", "ff_extract", "expand_array_get", "r4", "expand_shiftx", "csa_merge", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "pins", "inline_plan", "inline_build", "inline_check_sides", "inline_check_hash", "inline_check_cones", "scans", "scan", "plan", "apply", "structure", "specs", "build_web", "sweep", "units"])
         .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
@@ -680,7 +680,9 @@ impl Command<Ctx> for LowerCmd {
         if plan.has(Inline::META.name) {
             subject.tops = tops_in(&subject.ir, word, Some(&tops_rec));
             subject.kept = applied_in(&subject.ir, word, Some(&tops_rec));
-            run_pass(&mut ctx.env, &mut inline, &mut subject, &InlineRefinement)?;
+            let check = InlineRefinement::default();
+            run_pass(&mut ctx.env, &mut inline, &mut subject, &check)?;
+            check.emit_metrics(&mut ctx.env);
             // Nothing to copy: the record says that the copy ran, so the check makes the same
             // (empty) copy.
             let copy_mode = if inline.out.copied.is_empty() || hier.mode != "flat" {

@@ -369,6 +369,8 @@ fn the_step_reports_its_phases_and_progress() {
             "-inline_build",
             "+inline_check_sides",
             "-inline_check_sides",
+            "+inline_check_hash",
+            "-inline_check_hash",
             "+inline_check_cones",
             "-inline_check_cones",
             "+commit",

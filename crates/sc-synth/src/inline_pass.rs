@@ -156,7 +156,13 @@ impl Inline {
         "SYN1002", "SYN1003", "SYN1004", "SYN1005", "SYN1006", "SYN1007", "SYN1008", "SYN1009",
         "SYN1011", "SYN1012", "SYN1013", "SYN1014", "SYN1015", "SYN1016", "SYN1019",
     ])
-    .with_phases(&["inline_plan", "inline_build", "inline_check_sides", "inline_check_cones"])
+    .with_phases(&[
+        "inline_plan",
+        "inline_build",
+        "inline_check_sides",
+        "inline_check_hash",
+        "inline_check_cones",
+    ])
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",

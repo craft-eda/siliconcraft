@@ -1361,7 +1361,7 @@ fn inline_pass(
         },
         ..Inline::default()
     };
-    run_pass(env, &mut pass, subject, &InlineRefinement)?;
+    run_pass(env, &mut pass, subject, &InlineRefinement::default())?;
     Ok(())
 }
 

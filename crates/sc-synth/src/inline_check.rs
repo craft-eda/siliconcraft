@@ -11,8 +11,9 @@
 //! buffer of the copy (`BitIr::pin_cell_of`) reads as the wire it is and is no cut point. Every
 //! cut point of the hierarchy must be in the copy, and the copy has no other.
 //!
-//! The values at the cut points are simulated with `sc-sim` on the patterns of
-//! `sc_check::patterns::keyed`, 64 to a word, `patterns` of the knob `synth.self_check_patterns`.
+//! The values at the cut points are proved by a structural hash (the hash phase below) or else
+//! simulated with `sc-sim` on the patterns of `sc_check::patterns::keyed`, 64 to a word,
+//! `patterns` of the knob `synth.self_check_patterns`.
 //! The sources are free values keyed by name: the inputs of the top, the outputs of registers and
 //! of fixed cells. The graph of a cut point is built on demand, one occurrence of a module at a
 //! time, from the cut point back to its sources, crossing instance ports by an explicit stack:
@@ -20,6 +21,21 @@
 //! the instance, an input port of the callee reads the input of the instance in the parent. A
 //! loop between sibling instances that is no loop of bits has no cycle in this walk. A loop of
 //! bits is a difference of its own.
+//!
+//! Hash phase first (`prove`): each pair of values is hashed on both sides by the structure of
+//! its cone (a gate is the mix of its kind and the hashes of its inputs, an instance output
+//! and an input port of a callee are the hash of the driver they read, a source is the hash of
+//! its flat name; `HashCone`), with the constants and the equal operands folded as the copy has
+//! them folded (`hv_and`, `hv_xor`), and the complement a flag of the hash. Two cones with one hash are one term over the same free values,
+//! so the pair counts as proved. The risk is a collision of the hashes of two different cones: 2^-64
+//! for each pair of values, so the cone pairs x 2^-64 for the check (the mix is fixed
+//! and not cryptographic). The other pairs, and the pairs whose walk fails (a loop of bits), go
+//! to the simulation below unchanged: a structure that differs with the function the same
+//! passes there, a function that differs is found there. The step counts both kinds of pair as
+//! the metrics `synth.lower.inline_check.hash_proved` and `.simulated`, and the phases are
+//! `inline_check_hash` and `inline_check_cones`. The memos of the hash are not shared between
+//! occurrences of a module: a source is keyed by its flat name, so the hash of a cone differs
+//! by occurrence.
 //!
 //! Cut points are sorted and joined by a hash key, not by text (`name_key`): the hash of the
 //! scope of the name (the text before its last separator), then the hash of the whole name, 64
@@ -57,6 +73,7 @@
 //! the threads. The check runs only with `run.self_check`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BInstId, BModuleId, BitIr, BitPortDir, CellId, Lit, NodeId, NodeKind, SetReset};
@@ -115,6 +132,8 @@ struct Occ {
     /// The occurrence of the parent and the instance in it, `NO_PARENT` for the top.
     parent: u32,
     inst: u32,
+    /// The state of the hash of the names of the sources of the occurrence (`key_state`).
+    key_state: u64,
     /// The occurrences of the instances of the module, by instance, ascending.
     kids: Vec<(u32, u32)>,
 }
@@ -301,15 +320,34 @@ fn flat(scope: &str, local: &str) -> String {
     hier_name::object_parts(scope, local).concat()
 }
 
-/// The hash of the name of a source, from its pieces.
-fn key_of(pieces: &[&str]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for p in pieces {
-        for b in p.bytes() {
-            h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3);
-        }
+/// FNV-1a over `bytes`, continued from the state `h`.
+fn fnv(mut h: u64, bytes: &[u8]) -> u64 {
+    for b in bytes {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01B3);
     }
     h
+}
+
+/// FNV-1a over the decimal text of `n`, continued from the state `h`, without making the text.
+fn fnv_decimal(h: u64, mut n: u32) -> u64 {
+    let mut digits = [0u8; 10];
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + u8::try_from(n % 10).unwrap_or(0);
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    fnv(h, &digits[at..])
+}
+
+/// The state of the hash of the flat name of an object of the occurrence at `path`, after the
+/// path and its separator: the name of a source goes on from there.
+fn key_state(path: &str) -> u64 {
+    let h = fnv(0xcbf2_9ce4_8422_2325, path.as_bytes());
+    if path.is_empty() { h } else { fnv(h, b"/") }
 }
 
 impl<'a> Side<'a> {
@@ -327,6 +365,7 @@ impl<'a> Side<'a> {
             occs: vec![Occ {
                 module: top,
                 path: String::new(),
+                key_state: key_state(""),
                 parent: NO_PARENT,
                 inst: NO_PARENT,
                 kids: Vec::new(),
@@ -351,6 +390,10 @@ impl<'a> Side<'a> {
                     .map(|(j, c)| (c.inst, u32::try_from(s.occs.len() + j).unwrap_or(u32::MAX)))
                     .collect();
                 s.occs.extend(kids);
+            }
+            if s.occs.len() >= 1 << 31 {
+                // The key of a memo slot holds the occurrence in 31 bits.
+                return Err("the hierarchy has 2^31 occurrences or more".into());
             }
             level = start..s.occs.len();
             depth += 1;
@@ -627,9 +670,11 @@ fn children_of(
                 ir.module_name(module)
             ));
         }
+        let path = flat(&occs[o].path, ir.str(ir.inst_name(i)));
         out.push(Occ {
             module: ir.inst_callee(i),
-            path: flat(&occs[o].path, ir.str(ir.inst_name(i))),
+            key_state: key_state(&path),
+            path,
             parent: u32::try_from(o).unwrap_or(u32::MAX),
             inst: i.raw(),
             kids: Vec::new(),
@@ -703,6 +748,22 @@ fn flip(e: Edge, c: bool) -> Edge {
     if c { not(e) } else { e }
 }
 
+/// The key of the free value of a source: the hash of its flat name. The two sides share it, so
+/// a source is one value on both.
+fn source_key(side: &Side<'_>, o: u32, n: NodeId) -> u64 {
+    // The hash of the pieces of the flat name, from the state after the path of the occurrence.
+    let mut h = side.occs[o as usize].key_state;
+    if let Some((name, bit)) = side.ir.leaf_label(n) {
+        h = fnv(h, name.as_bytes());
+        h = fnv(h, b"#");
+        h = fnv_decimal(h, bit);
+    } else {
+        h = fnv(h, b"?");
+        h = fnv_decimal(h, n.raw());
+    }
+    h
+}
+
 impl<'a, 'b> Cone<'a, 'b> {
     fn new(side: &'b Side<'a>) -> Self {
         Cone {
@@ -715,14 +776,7 @@ impl<'a, 'b> Cone<'a, 'b> {
     }
 
     fn source(&mut self, o: u32, n: NodeId) -> Result<Edge, Fail> {
-        let ir = self.side.ir;
-        let path = &self.side.occs[o as usize].path;
-        let local = match ir.leaf_label(n) {
-            Some((name, bit)) => format!("{name}#{bit}"),
-            None => format!("?{}", n.raw()),
-        };
-        let parts = hier_name::object_parts(path, &local);
-        let key = key_of(&parts);
+        let key = source_key(self.side, o, n);
         if let Some(&id) = self.sources.get(&key) {
             return Ok(Edge::new(id, false));
         }
@@ -846,6 +900,424 @@ impl<'a, 'b> Cone<'a, 'b> {
     }
 }
 
+/// The structural hash of a value: a fixed 64-bit mix of what the value is made of. Two values
+/// with one hash are the one term over the same free sources, up to a collision of 2^-64 for a
+/// pair (the mix is not a cryptographic hash; it is fixed, so the answer is the same in every
+/// run).
+fn mix(a: u64, b: u64) -> u64 {
+    let mut x = (a ^ b.rotate_left(29)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x ^= x >> 32;
+    x = x.wrapping_mul(0xD6E8_FEB8_6659_FD93);
+    x ^ (x >> 29)
+}
+
+/// The tags of the kinds of node in a hash.
+const H_AND: u64 = 0x01;
+const H_XOR: u64 = 0x02;
+const H_ZERO: u64 = 0x03;
+const H_SRC: u64 = 0x04;
+const H_NEG: u64 = 0x05;
+
+/// The hash of a value: the hash of its node and whether it is complemented. A complement is a
+/// flag and not a part of the hash, so two complements cancel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Hv {
+    h: u64,
+    neg: bool,
+}
+
+impl Hv {
+    fn flip(self, c: bool) -> Hv {
+        Hv {
+            neg: self.neg ^ c,
+            ..self
+        }
+    }
+
+    /// The code of a value as an operand.
+    fn code(self) -> u64 {
+        mix(mix(self.h, H_NEG), u64::from(self.neg))
+    }
+}
+
+fn zero() -> Hv {
+    Hv {
+        h: mix(H_ZERO, 0),
+        neg: false,
+    }
+}
+
+/// The hash of the AND of two values, in the normal form of the constants: `x & 0` is 0,
+/// `x & 1` is `x`, `x & x` is `x` and `x & ~x` is 0, and the operands are in the order of their
+/// codes, as AND commutes. The copy of the pass `inline` has these folded where a port is a
+/// constant, so the hierarchy is hashed the same way.
+fn hv_and(left: Hv, right: Hv) -> Hv {
+    let zero = zero();
+    if left == zero || right == zero || (left.h == right.h && left.neg != right.neg) {
+        return zero;
+    }
+    if left == zero.flip(true) || left == right {
+        return right;
+    }
+    if right == zero.flip(true) {
+        return left;
+    }
+    let (lo, hi) = (left.code().min(right.code()), left.code().max(right.code()));
+    Hv {
+        h: mix(mix(H_AND, lo), hi).min(IN_PROGRESS - 1),
+        neg: false,
+    }
+}
+
+/// The hash of the XOR of two values: a constant operand folds into the complement, equal
+/// operands give a constant, and the complements of the operands are one flag of the result.
+fn hv_xor(left: Hv, right: Hv) -> Hv {
+    let zero = zero();
+    if left.h == zero.h {
+        return right.flip(left.neg);
+    }
+    if right.h == zero.h {
+        return left.flip(right.neg);
+    }
+    if left.h == right.h {
+        return zero.flip(left.neg != right.neg);
+    }
+    Hv {
+        h: mix(mix(H_XOR, left.h.min(right.h)), left.h.max(right.h)).min(IN_PROGRESS - 1),
+        neg: left.neg ^ right.neg,
+    }
+}
+
+/// The most hashes that the memo of a `HashCone` holds. A walk that would pass it stops and its
+/// pair goes to the simulation, so the bound is real and not "the limit plus one cone". A slot is
+/// 16 bytes and the table is kept at most half full, so the table has at most 2^21 slots
+/// (32 MiB), 48 MiB while it grows (the old table is live then), and the stack and the list of
+/// wanted nodes hold at most two entries of 8 bytes for each node of the memo (16 MiB): a
+/// `HashCone` is at most 64 MiB, a unit holds two (one for each side) and the check holds one
+/// unit for each thread. A unit starts its memo again after the cut point that took it to half
+/// of the limit, so a cone of up to half the limit is hashed with room.
+const HASH_ENTRIES: usize = 1 << 20;
+
+/// The hash of a node that the walk has entered and not finished. A real hash is never it.
+const IN_PROGRESS: u64 = u64::MAX;
+
+/// The slot that is free.
+const FREE: u64 = u64::MAX;
+
+/// The bit of a slot key that holds the complement of the value.
+const NEG_BIT: u64 = 1 << 63;
+
+/// A table of the hashes of the nodes `(occurrence, node)` of one side: open addressing on one
+/// array, so a lookup is a few instructions and no allocation. Only looked up, never iterated:
+/// no output depends on its order.
+struct HashMemo {
+    /// The key of a slot is `occurrence << 32 | node` (the occurrence is below 2^31) with the
+    /// complement of the value in its top bit; `FREE` for a free slot.
+    slots: Vec<(u64, u64)>,
+    len: usize,
+}
+
+impl HashMemo {
+    fn new() -> Self {
+        HashMemo {
+            slots: vec![(FREE, 0); 1 << 10],
+            len: 0,
+        }
+    }
+
+    fn key(o: u32, raw: u32) -> u64 {
+        (u64::from(o) << 32) | u64::from(raw)
+    }
+
+    fn at(&self, key: u64) -> usize {
+        let mask = self.slots.len() - 1;
+        // The top bits of the product: every bit of the key reaches them.
+        let shift = 64 - self.slots.len().trailing_zeros();
+        let mut i = usize::try_from(key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> shift).unwrap_or(0);
+        while self.slots[i].0 != FREE && self.slots[i].0 & !NEG_BIT != key {
+            i = (i + 1) & mask;
+        }
+        i
+    }
+
+    fn get(&self, o: u32, raw: u32) -> Option<Hv> {
+        let key = Self::key(o, raw);
+        let slot = self.slots[self.at(key)];
+        (slot.0 != FREE).then_some(Hv {
+            h: slot.1,
+            neg: slot.0 & NEG_BIT != 0,
+        })
+    }
+
+    fn set(&mut self, o: u32, raw: u32, v: Hv) {
+        if (self.len + 1) * 2 > self.slots.len() {
+            let bigger = vec![(FREE, 0); self.slots.len() * 2];
+            let old = std::mem::replace(&mut self.slots, bigger);
+            for slot in old.into_iter().filter(|s| s.0 != FREE) {
+                let i = self.at(slot.0 & !NEG_BIT);
+                self.slots[i] = slot;
+            }
+        }
+        let key = Self::key(o, raw);
+        let i = self.at(key);
+        if self.slots[i].0 == FREE {
+            self.len += 1;
+        }
+        self.slots[i] = (key | if v.neg { NEG_BIT } else { 0 }, v.h);
+    }
+}
+
+/// What one step of the hash walk gives.
+enum Step {
+    /// The hash of the node.
+    Value(Hv),
+    /// The nodes it reads have no hash yet.
+    Wait,
+    /// The walk cannot say.
+    Fail,
+}
+
+/// The structural hash of the cones of one side, the walk of `Cone` without a graph: an
+/// instance output and an input port of a callee are the hash of the driver they read, a source
+/// is the hash of its flat name, a gate is the hash of its kind and the hashes of its inputs
+/// (`hv_and`, `hv_xor`).
+struct HashCone<'a, 'b> {
+    side: &'b Side<'a>,
+    memo: HashMemo,
+    /// The nodes still to do and the nodes a step wants, kept between walks.
+    stack: Vec<(u32, u32)>,
+    want: Vec<(u32, u32)>,
+}
+
+impl<'a, 'b> HashCone<'a, 'b> {
+    fn new(side: &'b Side<'a>) -> Self {
+        HashCone {
+            side,
+            memo: HashMemo::new(),
+            stack: Vec::new(),
+            want: Vec::new(),
+        }
+    }
+
+    /// The hash of the literal `l` of occurrence `o`. `None` when the walk cannot say (a loop of
+    /// bits, a missing instance or port): the pair is then left to the simulation.
+    fn lit(&mut self, o: u32, l: Lit) -> Option<Hv> {
+        let h = self.node(o, l.node());
+        if h.is_none() || self.memo.len >= HASH_ENTRIES / 2 {
+            // After a failure the table holds nodes that were entered and not finished.
+            self.memo = HashMemo::new();
+        }
+        Some(h?.flip(l.is_compl()))
+    }
+
+    /// The hash of a node: a walk on an explicit stack. A node is entered (marked
+    /// `IN_PROGRESS`) when its inputs are wanted and finished when they have hashes; a wanted
+    /// node that is entered and not finished is a loop.
+    fn node(&mut self, o0: u32, root: NodeId) -> Option<Hv> {
+        let mut stack = std::mem::take(&mut self.stack);
+        let mut want = std::mem::take(&mut self.want);
+        stack.clear();
+        stack.push((o0, root.raw()));
+        let mut failed = false;
+        let open = |h: Option<Hv>| h.is_some_and(|h| h.h == IN_PROGRESS);
+        while let Some(&(o, raw)) = stack.last() {
+            let seen = self.memo.get(o, raw);
+            if seen.is_some() && !open(seen) {
+                stack.pop();
+                continue;
+            }
+            want.clear();
+            if self.memo.len + 1 >= HASH_ENTRIES {
+                // A cone that does not fit: the pair is left to the simulation.
+                failed = true;
+                break;
+            }
+            match self.step(o, raw, &mut want) {
+                Step::Value(h) => {
+                    self.memo.set(o, raw, h);
+                    stack.pop();
+                }
+                Step::Wait if seen.is_none() => {
+                    let progress = Hv {
+                        h: IN_PROGRESS,
+                        neg: false,
+                    };
+                    self.memo.set(o, raw, progress);
+                    if want.iter().any(|t| open(self.memo.get(t.0, t.1))) {
+                        failed = true;
+                        break;
+                    }
+                    stack.extend(want.iter().copied());
+                }
+                // Entered before and its inputs are still open: a loop.
+                Step::Wait | Step::Fail => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        let result = if failed {
+            None
+        } else {
+            self.memo.get(o0, root.raw())
+        };
+        self.stack = stack;
+        self.want = want;
+        result
+    }
+
+    /// The hash of node `raw` when every node it reads has one; else the missing ones are added
+    /// to `want`.
+    fn step(&mut self, o: u32, raw: u32, want: &mut Vec<(u32, u32)>) -> Step {
+        let side = self.side;
+        let ir = side.ir;
+        let node = NodeId::new(raw);
+        let memo = &self.memo;
+        let mut alias = |t: (u32, u32), c: bool| match memo.get(t.0, t.1) {
+            Some(h) if h.h != IN_PROGRESS => Some(h.flip(c)),
+            _ => {
+                want.push(t);
+                None
+            }
+        };
+        if raw == 0 {
+            return Step::Value(zero());
+        }
+        let kind = ir.node_kind(node);
+        let got = match kind {
+            NodeKind::And | NodeKind::Xor => {
+                let [fa, fb] = ir.fanins(node);
+                let ha = alias((o, fa.node().raw()), fa.is_compl());
+                let hb = alias((o, fb.node().raw()), fb.is_compl());
+                match (ha, hb) {
+                    (Some(x), Some(y)) => Some(if kind == NodeKind::And {
+                        hv_and(x, y)
+                    } else {
+                        hv_xor(x, y)
+                    }),
+                    _ => None,
+                }
+            }
+            NodeKind::InstOut => {
+                let [i, k] = ir.fanins(node).map(Lit::raw);
+                let kids = &side.occs[o as usize].kids;
+                let Some(child) = kids
+                    .binary_search_by_key(&i, |c| c.0)
+                    .ok()
+                    .map(|j| kids[j].1)
+                else {
+                    return Step::Fail;
+                };
+                let callee = side.occs[child as usize].module;
+                let Some(d) = side.ports[&callee.raw()].outs.get(k as usize).copied() else {
+                    return Step::Fail;
+                };
+                alias((child, d.node().raw()), d.is_compl())
+            }
+            NodeKind::CellOut
+                if ir
+                    .pin_cell_of(CellId::new(ir.fanins(node)[0].raw()))
+                    .is_some() =>
+            {
+                let input = ir.cell_inputs(CellId::new(ir.fanins(node)[0].raw()))[0];
+                alias((o, input.node().raw()), input.is_compl())
+            }
+            _ => {
+                let occ = &side.occs[o as usize];
+                let port = side.ports[&occ.module.raw()].ins.get(&raw).copied();
+                match (port, occ.parent) {
+                    (Some((k, c)), p) if p != NO_PARENT => {
+                        let lit = ir.inst_inputs(BInstId::new(occ.inst))[k as usize];
+                        alias((p, lit.node().raw()), lit.is_compl() ^ c)
+                    }
+                    _ => Some(Hv {
+                        h: mix(H_SRC, source_key(side, o, node)).min(IN_PROGRESS - 1),
+                        neg: false,
+                    }),
+                }
+            }
+        };
+        got.map_or(Step::Wait, Step::Value)
+    }
+}
+
+/// What the hash phase leaves for `compare`.
+struct Hashed {
+    /// The pairs that are not proved, in the order of the pairs: the pairs of values whose
+    /// hashes differ (or whose walk failed) and the pairs that hold no value, which `compare`
+    /// handles in key order, so the report is in the order of the pairs as before.
+    rest: Vec<(usize, usize)>,
+    /// The pairs of values with equal hashes, which count as proved.
+    proved: usize,
+    /// The pairs of values left to the simulation.
+    simulated: usize,
+}
+
+/// The hash phase of one unit: the pairs that are left and the counts of proved and simulated
+/// pairs of values.
+fn prove_unit(
+    before: &Side<'_>,
+    after: &Side<'_>,
+    pairs: &[(usize, usize)],
+) -> (Vec<(usize, usize)>, usize, usize) {
+    let (mut cb, mut ca) = (HashCone::new(before), HashCone::new(after));
+    let mut rest = Vec::new();
+    let (mut proved, mut simulated) = (0, 0);
+    for &(b, a) in pairs {
+        let (ib, ia) = (&before.items[b], &after.items[a]);
+        if let (What::Val(l1), What::Val(l2)) = (&ib.what, &ia.what) {
+            match (cb.lit(ib.occ, *l1), ca.lit(ia.occ, *l2)) {
+                (Some(x), Some(y)) if x == y => proved += 1,
+                _ => {
+                    simulated += 1;
+                    rest.push((b, a));
+                }
+            }
+        } else {
+            rest.push((b, a));
+        }
+    }
+    (rest, proved, simulated)
+}
+
+/// The hash phase: the pairs of values whose cones have one structural hash on both sides are
+/// proved, the others are left for the simulation (`compare`). Parallel in units cut by the cost
+/// of the pairs, as `compare`; the answer does not depend on the thread count. Memory: for
+/// each running unit the two memos of `HASH_ENTRIES` (see there); in all the pairs that are
+/// left, 16 bytes each, at most the pairs of the design.
+fn prove(
+    sb: &Side<'_>,
+    sa: &Side<'_>,
+    pairs: &[(usize, usize)],
+    job: &sc_kernel::Job,
+    tune: Tune,
+) -> Result<Hashed, Diagnostic> {
+    let costs = pair_costs(sb, pairs);
+    let units: Vec<(&[(usize, usize)], u64)> = split(&costs, tune)
+        .into_iter()
+        .map(|r| (&pairs[r.clone()], costs[r].iter().sum()))
+        .collect();
+    let made = sc_kernel::try_map_costed(
+        &units,
+        |u| u.1,
+        |_, u| {
+            job.check()?;
+            Ok(prove_unit(sb, sa, u.0))
+        },
+    )?;
+    let mut out = Hashed {
+        rest: Vec::new(),
+        proved: 0,
+        simulated: 0,
+    };
+    for (rest, proved, simulated) in made {
+        out.rest.extend(rest);
+        out.proved += proved;
+        out.simulated += simulated;
+    }
+    Ok(out)
+}
+
 /// The two graphs of a unit have their values here.
 struct Sim {
     graph: sc_sim::Graph,
@@ -936,6 +1408,42 @@ impl Found {
     fn diff(&mut self, d: Diff) {
         if self.diffs.len() < MAX_LISTED {
             self.diffs.push(d);
+        }
+    }
+}
+
+impl Found {
+    /// Compares a pair that holds no value: the descriptions, the region tags, or two cut points
+    /// of different kinds. `at` is the pair `(hierarchy, copy)`.
+    fn text_pair(
+        &mut self,
+        before: &Side<'_>,
+        after: &Side<'_>,
+        at: (usize, usize),
+        new_from: u32,
+    ) {
+        let (b, a) = at;
+        let (ib, ia) = (&before.items[b], &after.items[a]);
+        match (&ib.what, &ia.what) {
+            (What::Props(x), What::Props(y)) => {
+                if x != y {
+                    self.diff(Diff::Props(b, a));
+                }
+            }
+            (What::Tag(old), What::Tag(new)) => match (old, new) {
+                (None, None) => {}
+                (Some(old), Some(new)) if *new < new_from => {
+                    if old != new {
+                        self.diff(plain(b, old.to_string(), new.to_string()));
+                    }
+                }
+                (Some(old), Some(new)) => {
+                    self.tags
+                        .insert((before.occs[ib.occ as usize].path.clone(), *old, *new));
+                }
+                (old, new) => self.diff(plain(b, format!("{old:?}"), format!("{new:?}"))),
+            },
+            _ => self.diff(plain(b, "a different cut point".into(), "-".into())),
         }
     }
 }
@@ -1121,35 +1629,42 @@ fn unit(
                     flush(full, &mut found, name, (seed, words));
                 }
             }
-            (What::Props(x), What::Props(y)) => {
-                if x != y {
-                    found.diff(Diff::Props(b, a));
-                }
-            }
-            (What::Tag(old), What::Tag(new)) => match (old, new) {
-                (None, None) => {}
-                (Some(old), Some(new)) if *new < new_from => {
-                    if old != new {
-                        found.diff(plain(b, old.to_string(), new.to_string()));
-                    }
-                }
-                (Some(old), Some(new)) => {
-                    found
-                        .tags
-                        .insert((before.occs[ib.occ as usize].path.clone(), *old, *new));
-                }
-                (old, new) => found.diff(plain(b, format!("{old:?}"), format!("{new:?}"))),
-            },
-            _ => found.diff(plain(b, "a different cut point".into(), "-".into())),
+            _ => found.text_pair(before, after, (b, a), new_from),
         }
     }
     flush(batch, &mut found, name, (seed, words));
     found
 }
 
-/// The check of the pass `inline`: the hierarchy against the copy.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct InlineRefinement;
+/// The check of the pass `inline`: the hierarchy against the copy. It counts, for the metrics of
+/// the step, the pairs of values that the structural hash proved and the pairs that the
+/// simulation compared.
+#[derive(Debug, Default)]
+pub struct InlineRefinement {
+    proved: AtomicU64,
+    simulated: AtomicU64,
+    /// Whether the check made its two counts.
+    ran: AtomicBool,
+}
+
+impl InlineRefinement {
+    /// Records the counts of the last check as the metrics of the step.
+    pub fn emit_metrics(&self, env: &mut Env) {
+        if !self.ran.load(Ordering::Relaxed) {
+            return;
+        }
+        for (name, count) in [
+            ("hash_proved", &self.proved),
+            ("simulated", &self.simulated),
+        ] {
+            let v = count.load(Ordering::Relaxed);
+            // Counts are exact in a float up to 2^53.
+            #[allow(clippy::cast_precision_loss)]
+            env.events
+                .metric(None, &format!("synth.lower.inline_check.{name}"), v as f64);
+        }
+    }
+}
 
 impl Check<BitSubject> for InlineRefinement {
     type Evidence = ();
@@ -1181,13 +1696,30 @@ impl Check<BitSubject> for InlineRefinement {
         };
         let (pairs, lone) = join_pairs(&sb, &sa)?;
         drop(sides);
-        let _cones = env.live.phase("inline_check_cones");
         let words = patterns.div_ceil(64).clamp(1, MAX_WORDS);
         let seed = env.rng(sc_kernel::TaskKey(2)).next_u64();
         let new_from = before.regions.len();
+        let hashed = {
+            let _hash = env.live.phase("inline_check_hash");
+            prove(&sb, &sa, &pairs, &env.job, Tune::default())?
+        };
+        drop(pairs);
+        let _cones = env.live.phase("inline_check_cones");
         let run = (seed, words, new_from);
-        let (found, _) = compare(&sb, &sa, &pairs, &name, run, &env.job, Tune::default())?;
-        report(&name, &sb, &sa, lone, found)
+        let (all, _) = compare(
+            &sb,
+            &sa,
+            &hashed.rest,
+            &name,
+            run,
+            &env.job,
+            Tune::default(),
+        )?;
+        self.proved.store(hashed.proved as u64, Ordering::Relaxed);
+        self.simulated
+            .store(hashed.simulated as u64, Ordering::Relaxed);
+        self.ran.store(true, Ordering::Relaxed);
+        report(&name, &sb, &sa, lone, all)
     }
 }
 
@@ -1789,6 +2321,267 @@ mod tests {
         assert_eq!(out.len(), 1, "{out:?}");
         assert_eq!(out[0].what, "out4");
         assert_eq!(sb.clashes().unwrap().len(), 0);
+    }
+
+    /// What the check makes of a design and its copy.
+    struct Outcome {
+        /// The reported differences.
+        out: Vec<Mismatch>,
+        /// The pairs of values proved by the hash and the pairs left to the simulation.
+        proved: usize,
+        simulated: usize,
+        /// The pairs of values of the two designs.
+        values: usize,
+    }
+
+    fn phases_of(before: &BitIr, after: &BitIr) -> Outcome {
+        let (sb, sa) = (
+            Side::new(before, top_of(before)).unwrap(),
+            Side::new(after, top_of(after)).unwrap(),
+        );
+        let (pairs, lone) = join_pairs(&sb, &sa).unwrap();
+        let values = pairs
+            .iter()
+            .filter(|(b, _)| matches!(sb.items[*b].what, What::Val(_)))
+            .count();
+        let job = sc_kernel::Job::default();
+        let hashed = prove(&sb, &sa, &pairs, &job, SPLIT).unwrap();
+        let (found, _) = compare(&sb, &sa, &hashed.rest, "top", (7, 1, 0), &job, SPLIT).unwrap();
+        let out = report("top", &sb, &sa, lone, found).unwrap();
+        Outcome {
+            out,
+            proved: hashed.proved,
+            simulated: hashed.simulated,
+            values,
+        }
+    }
+
+    /// What the check makes of a design and its copy: the reported differences, the pairs of
+    /// values proved by the hash and the pairs left to the simulation.
+    fn both_phases(before: &str, after: &str) -> (Vec<Mismatch>, usize, usize) {
+        let mut db = sc_db::Db::new();
+        let mut txn = db.begin();
+        let before = sc_bit::text::parse(before, "b", &mut txn).unwrap();
+        let after = sc_bit::text::parse(after, "a", &mut txn).unwrap();
+        let o = phases_of(&before, &after);
+        (o.out, o.proved, o.simulated)
+    }
+
+    /// A leaf that is the OR of its two inputs, as the AND of the complements.
+    const OR_BY_AND: &str = "module \"leaf\" {\n  %1 = input \"a\" 0\n  %2 = input \"b\" 0\n  %3 = and ~%1, ~%2\n  output \"y\" 0 ~%3\n}\n";
+    /// The same function as xor, and, xor: another structure.
+    const OR_BY_XOR: &str = "module \"leaf\" {\n  %1 = input \"a\" 0\n  %2 = input \"b\" 0\n  %3 = xor %1, %2\n  %4 = and %1, %2\n  %5 = xor %3, %4\n  output \"y\" 0 %5\n}\n";
+
+    fn or_design(leaf: &str, n: usize) -> String {
+        let insts: Vec<String> = (0..n)
+            .map(|i| format!("  %{} = inst \"leaf\" \"u{i}\" (%1, %2)\n", i + 3))
+            .collect();
+        let outs: Vec<String> = (0..n)
+            .map(|i| format!("  output \"o{i}\" 0 %{}\n", i + 3))
+            .collect();
+        format!(
+            "sc.bit 1\n{leaf}module \"top\" {{\n  %1 = input \"x\" 0\n  %2 = input \"y\" 0\n{}{}}}\n",
+            insts.concat(),
+            outs.concat()
+        )
+    }
+
+    #[test]
+    fn a_verbatim_copy_is_proved_by_the_hash_and_nothing_is_simulated() {
+        let (out, proved, simulated) = both_phases(&outputs(40, None), &outputs(40, None));
+        assert_eq!(out.len(), 0, "{out:?}");
+        // The 40 outputs and the 40 instance inputs.
+        assert_eq!((proved, simulated), (80, 0));
+    }
+
+    #[test]
+    fn an_equal_function_of_another_structure_is_simulated_and_passes() {
+        let (out, proved, simulated) =
+            both_phases(&or_design(OR_BY_AND, 20), &or_design(OR_BY_XOR, 20));
+        assert_eq!(out.len(), 0, "{out:?}");
+        // The 20 outputs read the other structure; the 40 instance inputs are the same.
+        assert_eq!((proved, simulated), (40, 20));
+    }
+
+    #[test]
+    fn a_different_function_is_found_after_the_hash() {
+        let (out, proved, simulated) = both_phases(&outputs(40, None), &outputs(40, Some(17)));
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].what, "out17");
+        // The output of the odd leaf is the one pair that the hash leaves.
+        assert_eq!((proved, simulated), (79, 1));
+    }
+
+    #[test]
+    fn the_decimal_hash_is_the_hash_of_the_text() {
+        for n in [0u32, 7, 10, 99, 100, 4_294_967_295] {
+            assert_eq!(fnv_decimal(5, n), fnv(5, n.to_string().as_bytes()), "{n}");
+        }
+    }
+
+    #[test]
+    fn the_hash_folds_constants_and_equal_operands() {
+        let (x, y) = (Hv { h: 10, neg: false }, Hv { h: 20, neg: false });
+        let (zero, one) = (zero(), zero().flip(true));
+        assert!(hv_and(x, zero) == zero && hv_and(zero, x) == zero);
+        assert!(hv_and(x, one) == x && hv_and(one, x) == x);
+        assert!(hv_and(x, x) == x && hv_and(x, x.flip(true)) == zero);
+        assert!(hv_and(x, y) == hv_and(y, x));
+        assert!(hv_xor(x, zero) == x && hv_xor(x, one) == x.flip(true));
+        assert!(hv_xor(x, x) == zero && hv_xor(x, x.flip(true)) == one);
+        assert!(hv_xor(x.flip(true), y) == hv_xor(x, y.flip(true)));
+        assert!(hv_xor(x.flip(true), y) == hv_xor(x, y).flip(true));
+        // Different operands, different hashes.
+        assert!(hv_and(x, y) != hv_xor(x, y) && hv_and(x, y.flip(true)) != hv_and(x, y));
+    }
+
+    /// A hierarchy of two levels with gates and a register: the top holds two `mid`, each holds
+    /// two `leaf`, and the ports are crossed and complemented on the way.
+    const TWO_LEVELS: &str = "sc.bit 1
+module \"leaf\" {
+  %1 = input \"a\" 0
+  %2 = input \"b\" 0
+  %3 = and %1, %2
+  %4 = dff \"q\" clk %1 d %3
+  %5 = xor %3, %4
+  output \"y\" 0 ~%5
+}
+module \"mid\" {
+  %1 = input \"a\" 0
+  %2 = input \"b\" 0
+  %3 = inst \"leaf\" \"l0\" (%1, ~%2)
+  %4 = inst \"leaf\" \"l1\" (%2, %1)
+  %5 = and ~%3, %4
+  output \"y\" 0 %5
+}
+module \"top\" {
+  %1 = input \"x\" 0
+  %2 = input \"y\" 0
+  %3 = inst \"mid\" \"m0\" (%1, %2)
+  %4 = inst \"mid\" \"m1\" (%2, ~%1)
+  %5 = xor %3, %4
+  output \"o\" 0 %5
+}
+";
+
+    /// The design of `TWO_LEVELS` and its copy made by the pass `inline`.
+    fn real_copy(text: &str) -> (BitIr, BitIr) {
+        use sc_pass::Pass;
+        let mut db = sc_db::Db::new();
+        let mut txn = db.begin();
+        let ir = sc_bit::text::parse(text, "b", &mut txn).unwrap();
+        let mut subject = BitSubject {
+            tops: ir.roots(),
+            ir: ir.clone(),
+            regions: sc_db::DpRegionTable::default(),
+            libs: None,
+            kept: Vec::new(),
+        };
+        let mut env = Env::default();
+        crate::inline_pass::Inline::default()
+            .run(&mut subject, &mut env)
+            .unwrap();
+        (ir, subject.ir)
+    }
+
+    #[test]
+    fn the_real_copy_of_a_hierarchy_is_proved_by_the_hash_and_nothing_is_simulated() {
+        let (before, after) = real_copy(TWO_LEVELS);
+        let o = phases_of(&before, &after);
+        assert_eq!(o.out.len(), 0, "{:?}", o.out);
+        assert!(o.values >= 8, "{}", o.values);
+        assert_eq!((o.proved, o.simulated), (o.values, 0));
+    }
+
+    /// A leaf whose output is its input through a gate, and a top that reads it through the
+    /// output port, the input port or a boundary cell; `flip` complements that one hop.
+    fn hop(kind: &str, flip: bool) -> String {
+        let n = if flip { "~" } else { "" };
+        match kind {
+            // The driver of the output port of the callee.
+            "output" => format!(
+                "sc.bit 1\nmodule \"leaf\" {{\n  %1 = input \"a\" 0\n  %2 = and %1, %1\n  output \"y\" 0 {n}%2\n}}\nmodule \"top\" {{\n  %1 = input \"x\" 0\n  %2 = inst \"leaf\" \"u\" (%1)\n  output \"o\" 0 %2\n}}\n"
+            ),
+            // The literal that the instance binds to the input port.
+            "input" => format!(
+                "sc.bit 1\nmodule \"leaf\" {{\n  %1 = input \"a\" 0\n  %2 = and %1, %1\n  output \"y\" 0 %2\n}}\nmodule \"top\" {{\n  %1 = input \"x\" 0\n  %2 = inst \"leaf\" \"u\" ({n}%1)\n  output \"o\" 0 %2\n}}\n"
+            ),
+            // The input of a boundary cell that reads as a wire.
+            _ => format!(
+                "sc.bit 1\nmodule \"top\" {{\n  %1 = input \"x\" 0\n  %2 = fixed lib 0 \"b\" (0 {n}%1) -> (1) pin \"p\" scalar in\n  output \"o\" 0 %2\n}}\n"
+            ),
+        }
+    }
+
+    #[test]
+    fn a_complement_at_a_hop_is_a_difference_and_no_proof() {
+        for kind in ["output", "input", "cell"] {
+            let (out, proved, simulated) = both_phases(&hop(kind, false), &hop(kind, true));
+            // The output, and for the input hop the pin of the instance too.
+            assert!(out.iter().any(|m| m.what == "out0"), "{kind}: {out:?}");
+            assert!(out.len() <= 2, "{kind}: {out:?}");
+            assert!(simulated >= 1, "{kind}: {proved} proved");
+            // The same design with no flip is proved.
+            let (out, _, simulated) = both_phases(&hop(kind, false), &hop(kind, false));
+            assert_eq!((out.len(), simulated), (0, 0), "{kind}");
+        }
+    }
+
+    /// Instances `p`, `q`, `r` of a leaf that read each other in a ring (the text refuses a loop,
+    /// so the ring is closed on the rows), and an instance `s` of the same leaf of the two
+    /// inputs, which the loop does not reach and which shares the sources `x` and `y`.
+    fn ring(txn: &mut sc_db::Txn<'_>) -> BitIr {
+        let text = "sc.bit 1\nmodule \"leaf\" {\n  %1 = input \"a\" 0\n  %2 = input \"b\" 0\n  %3 = and %1, %2\n  output \"y\" 0 %3\n}\nmodule \"top\" {\n  %1 = input \"x\" 0\n  %2 = input \"y\" 0\n  %3 = inst \"leaf\" \"p\" (%1, %2)\n  %4 = inst \"leaf\" \"q\" (%2, %3)\n  %5 = inst \"leaf\" \"r\" (%1, %4)\n  %6 = inst \"leaf\" \"s\" (%1, %2)\n  output \"o0\" 0 %4\n  output \"o1\" 0 %6\n}\n";
+        let mut ir = sc_bit::text::parse(text, "b", txn).unwrap();
+        let top = top_of(&ir);
+        let insts = ir.insts_of(top);
+        let outs: Vec<NodeId> = ir
+            .nodes_of(top)
+            .into_iter()
+            .filter(|n| ir.node_kind(*n) == NodeKind::InstOut)
+            .collect();
+        // `p` reads the output of `r`.
+        ir.set_inst_input(insts[0], 1, Lit::new(outs[2], false))
+            .unwrap();
+        ir
+    }
+
+    #[test]
+    fn a_loop_of_bits_is_simulated_and_reported_and_the_next_pair_is_still_proved() {
+        let mut db = sc_db::Db::new();
+        let mut txn = db.begin();
+        let (before, after) = (ring(&mut txn), ring(&mut txn));
+        let o = phases_of(&before, &after);
+        // The cut points of the ring are left to the simulation, which finds the loop; the
+        // cone of `s` and the other cut points are proved.
+        assert!(o.simulated >= 1, "{} {}", o.proved, o.simulated);
+        assert!(o.proved >= 1, "{} {}", o.proved, o.simulated);
+        assert!(
+            o.out.iter().any(|m| m.before.contains("a loop of bits")),
+            "{:?}",
+            o.out
+        );
+        assert!(o.out.iter().all(|m| m.what != "out1"), "{:?}", o.out);
+    }
+
+    #[test]
+    fn the_hash_phase_leaves_the_same_pairs_at_any_thread_count() {
+        let mut db = sc_db::Db::new();
+        let mut txn = db.begin();
+        let before = sc_bit::text::parse(&outputs(300, None), "b", &mut txn).unwrap();
+        let after = sc_bit::text::parse(&outputs(300, Some(123)), "a", &mut txn).unwrap();
+        let (sb, sa) = (
+            Side::new(&before, top_of(&before)).unwrap(),
+            Side::new(&after, top_of(&after)).unwrap(),
+        );
+        let (pairs, _) = join_pairs(&sb, &sa).unwrap();
+        let job = sc_kernel::Job::default();
+        let (rest, proved, simulated) = determinism_check(|| {
+            let h = prove(&sb, &sa, &pairs, &job, SPLIT).unwrap();
+            (h.rest, h.proved, h.simulated)
+        });
+        assert_eq!((proved, simulated), (599, 1));
+        assert_eq!(rest.len(), 1);
     }
 
     #[test]
