@@ -75,9 +75,7 @@ sc-word = { path = "../crates/sc-word", features = ["testing"] }
 sc-worker = { path = "../crates/sc-worker" }
 schemars = { version = "1.2.3", features = ["preserve_order"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { workspace = true, features = [
-  "float_roundtrip",
-] } # recorded bench results must read back exactly
+serde_json = { workspace = true }
 sha2 = "0.11.0"
 tempfile = "3.27.0"
 toml = "1.1.7"

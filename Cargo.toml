@@ -93,7 +93,7 @@ default-members = [
 
 [workspace.dependencies]
 # One feature set for every crate, so test and release builds hash the same bytes.
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip"] }
 # Pure-Rust ln and pow at an exact version, so fits give the same bits on every host.
 libm = { version = "=0.2.16", default-features = false }
 # AIGER 1.9 reader and writer for the equivalence checker (0BSD).
