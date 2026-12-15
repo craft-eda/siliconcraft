@@ -24,10 +24,17 @@
 //! **Memory.** ABC bounds the cuts of a network that it does not edit with the fanout counts of
 //! the nodes (`fDrop`, `Cut_NodeTryDroppingCuts`, `cutApi.c`): a node frees its cuts when every
 //! reader has made its own. The bank keeps for each gate the number of readers that have no set
-//! yet; a set is freed when that count is 0 and the node is below the first site of the wave (its
-//! decision is made). A gate that an edit makes, or whose operands an edit sets, is a reader of
-//! its fanins without a set. The sets held are the sets of the walk's frontier (the nodes with a
-//! reader above the walk), not of the body.
+//! yet; a set is freed when that count is 0 and the node is more than [`FREE_LAG`] ids below the
+//! first site of the wave (its decision is made). A gate that an edit makes, or whose operands an
+//! edit sets, is a reader of its fanins without a set.
+//!
+//! The sets held are the sets of the frontier of the walk (the nodes with a reader above the
+//! walk) and the sets of the last [`FREE_LAG`] ids behind it. The bound is the frontier plus
+//! 2^20 sets of at most 250 cuts of 20 bytes each, 5.2 GB, and what a body holds is far below it
+//! (1.46 M sets at the peak on `xiangshan.minimal`, 16.0 M gates). The lag exists because a gate
+//! that an edit makes reads the sets of its fanins, and a set that was freed is made again with
+//! every set below it that was freed too; the arrays of the bank are 19 bytes for each id (reader
+//! count 4, the fanins counted 8, visit stamp 4, seen, stale and how the set was lost 1 each).
 //!
 //! **Cost.** The sets of a wave are made in parallel, one task for each node of a level
 //! (`sc_kernel::try_map`) once a level has 16 nodes or more; the walk that finds the nodes to make
@@ -91,6 +98,13 @@ pub struct BankStats {
     pub freed: u64,
     /// Sets dropped because an edit took the node out of the table.
     pub dropped: u64,
+    /// Sets made again for a node that held no set and whose set was last freed. A node that was
+    /// freed and then marked stale is counted here, not under `made_stale`.
+    pub made_after_free: u64,
+    /// Sets made again for a node whose set an edit dropped.
+    pub made_after_drop: u64,
+    /// Sets made again for a node that still held its set, marked stale by an edit.
+    pub made_stale: u64,
     /// Readers looked at by the marks of the stale sets (the readers of every node marked and of
     /// every node an edit set or made).
     pub scanned: u64,
@@ -122,6 +136,18 @@ pub struct BankFaults {
     pub keep_stale: bool,
 }
 
+/// The set of the node was freed.
+const LOST_FREED: u8 = 1;
+/// The set of the node was dropped by an edit.
+const LOST_DROPPED: u8 = 2;
+
+/// How many ids below the first site of a wave a set stays when no reader needs it any more: the
+/// sets of the last 2^20 gates behind the walk are held besides the frontier. The value is on the
+/// plateau of the measurements on the design page (a lag of 2^19, 2^20 and 2^21 make 7.6 M, 7.5 M
+/// and 7.2 M sets on `snitch_cluster.default`, against 10.9 M with none, and hold 0.9 M, 1.4 M
+/// and 2.5 M sets at the peak).
+pub const FREE_LAG: u32 = 1 << 20;
+
 /// The marker of a gate that is not counted on a fanin.
 const NONE: [u32; 2] = [u32::MAX; 2];
 
@@ -145,6 +171,10 @@ pub struct Bank<T: CutSets> {
     /// The visit stamp of the walk that finds the nodes to make.
     stamp_of: Vec<u32>,
     stamp: u32,
+    /// The ids behind the walk below which a set is freed ([`FREE_LAG`]).
+    free_lag: u32,
+    /// For each node whose set is gone, how it went: [`LOST_FREED`] or [`LOST_DROPPED`].
+    lost: Vec<u8>,
     /// The nodes whose count fell to 0, lowest first.
     freeable: BinaryHeap<Reverse<u32>>,
     stats: BankStats,
@@ -178,10 +208,18 @@ impl<T: CutSets> Bank<T> {
             stale: vec![false; n],
             stamp_of: vec![0; n],
             stamp: 0,
+            free_lag: FREE_LAG,
+            lost: vec![0; n],
             freeable: BinaryHeap::new(),
             stats: BankStats::default(),
             faults: BankFaults::default(),
         }
+    }
+
+    /// The lag of the frees ([`FREE_LAG`]): a test sets 0 to free the sets as soon as the frontier
+    /// of the walk leaves them.
+    pub fn set_free_lag(&mut self, lag: u32) {
+        self.free_lag = lag;
     }
 
     /// The bank with the faults of a test.
@@ -196,6 +234,7 @@ impl<T: CutSets> Bank<T> {
             self.seen.resize(n, false);
             self.stale.resize(n, false);
             self.stamp_of.resize(n, 0);
+            self.lost.resize(n, 0);
         }
     }
 
@@ -211,6 +250,7 @@ impl<T: CutSets> Bank<T> {
         for &n in gone {
             if self.sets.has(n) && !self.faults.keep_gone {
                 self.sets.forget(n);
+                self.lost[n as usize] = LOST_DROPPED;
                 self.stats.dropped += 1;
                 self.stats.held -= 1;
             }
@@ -282,7 +322,8 @@ impl<T: CutSets> Bank<T> {
 
     /// Makes the sets the `sites` of a wave need and do not have, exactly from the sets of their
     /// fanins, down to the sets that exist; a missing set of a fanin is made the same way. The
-    /// nodes below the lowest site whose readers all have a set are freed first.
+    /// nodes more than [`FREE_LAG`] ids below the lowest site whose readers all have a set are
+    /// freed first.
     ///
     /// # Errors
     /// The error of the parallel map.
@@ -290,8 +331,9 @@ impl<T: CutSets> Bank<T> {
         self.fit(aig.num_ids() as usize);
         let first = sites.iter().copied().min().unwrap_or(0);
         self.walk = self.walk.max(first);
+        let free_below = first.saturating_sub(self.free_lag);
         while let Some(&Reverse(n)) = self.freeable.peek() {
-            if n >= first {
+            if n >= free_below {
                 break;
             }
             self.freeable.pop();
@@ -313,6 +355,7 @@ impl<T: CutSets> Bank<T> {
     fn free_if_unread(&mut self, n: u32) {
         if self.unmade[n as usize] == 0 && !self.faults.never_free && self.sets.has(n) {
             self.sets.forget(n);
+            self.lost[n as usize] = LOST_FREED;
             self.stats.freed += 1;
             self.stats.held -= 1;
         }
@@ -393,7 +436,8 @@ impl<T: CutSets> Bank<T> {
 
     /// Stores the set of `n`: each fanin has one reader less without a set.
     fn stored(&mut self, n: u32, set: T::Set) {
-        if !self.sets.has(n) {
+        let had = self.sets.has(n);
+        if !had {
             self.stats.held += 1;
         }
         self.stale[n as usize] = false;
@@ -401,7 +445,13 @@ impl<T: CutSets> Bank<T> {
         self.stats.made += 1;
         if std::mem::replace(&mut self.seen[n as usize], true) {
             self.stats.made_again += 1;
+            match (had, self.lost[n as usize]) {
+                (true, _) => self.stats.made_stale += 1,
+                (false, LOST_DROPPED) => self.stats.made_after_drop += 1,
+                (false, _) => self.stats.made_after_free += 1,
+            }
         }
+        self.lost[n as usize] = 0;
         self.uncount(n);
         if self.unmade[n as usize] == 0 {
             self.freeable.push(Reverse(n));

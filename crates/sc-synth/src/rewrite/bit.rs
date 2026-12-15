@@ -458,6 +458,16 @@ impl<'a> BitTarget<'a> {
         self
     }
 
+    /// The target with the lag of the frees of its cut bank set ([`CutBank::set_free_lag`]); a
+    /// target without a bank is as it was.
+    #[must_use]
+    pub fn with_free_lag(mut self, lag: u32) -> BitTarget<'a> {
+        if let Some(bank) = &mut self.bank {
+            bank.set_free_lag(lag);
+        }
+        self
+    }
+
     /// The cut sets of the session, when [`BitTarget::with_cut_bank`] made them.
     #[must_use]
     pub fn cut_bank(&self) -> Option<&CutBank> {

@@ -677,6 +677,20 @@ pub struct StepReport {
     pub refused_at_splice: u64,
     /// The cuts the host's decisions skipped for a leaf that was no longer alive.
     pub cuts_bad: u64,
+    /// The cut sets the bank made (0 for a command with no bank).
+    pub cut_sets_made: u64,
+    /// The cut sets made for a node that had had one before.
+    pub cut_sets_made_again: u64,
+    /// Of those, for a node whose set had been freed.
+    pub cut_sets_made_after_free: u64,
+    /// Of those, for a node whose set an edit had dropped.
+    pub cut_sets_made_after_drop: u64,
+    /// Of those, for a node that held a stale set.
+    pub cut_sets_made_stale: u64,
+    /// The cut sets the bank freed.
+    pub cut_sets_freed: u64,
+    /// The most cut sets the bank held at any time.
+    pub cut_sets_held_peak: u64,
     /// The units of `dc2` (0 for another command).
     pub units: u64,
     /// The gates of the largest unit of `dc2`: the serial unit of the command.
@@ -685,6 +699,19 @@ pub struct StepReport {
     pub unit_gates: u64,
     /// The units of `dc2` that an earlier write made stale and a later round ran again.
     pub units_retried: u64,
+}
+
+impl StepReport {
+    /// Adds the counters of a cut bank at the end of a round.
+    pub fn add_bank(&mut self, st: sc_logic::cut_bank::BankStats) {
+        self.cut_sets_made += st.made;
+        self.cut_sets_made_again += st.made_again;
+        self.cut_sets_made_after_free += st.made_after_free;
+        self.cut_sets_made_after_drop += st.made_after_drop;
+        self.cut_sets_made_stale += st.made_stale;
+        self.cut_sets_freed += st.freed;
+        self.cut_sets_held_peak = self.cut_sets_held_peak.max(st.held_peak);
+    }
 }
 
 /// The frozen class of each region of module `m` that has roles, as (region tag, class) ascending
@@ -965,6 +992,9 @@ impl LogicCommand {
         rep.conflicts += out.conflicts as u64;
         rep.cycles += out.cycles as u64;
         rep.refused_at_splice += out.refused_at_splice as u64;
+        if let Some(bank) = target.cut_bank() {
+            rep.add_bank(bank.stats());
+        }
         target.into_checked_net().map_err(first)
     }
 

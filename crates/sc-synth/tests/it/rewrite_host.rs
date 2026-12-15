@@ -140,6 +140,54 @@ fn round(ir: &mut BitIr, m: BModuleId, wave: usize) -> RoundOut<u32> {
     o
 }
 
+/// One round of the host with the lag of the frees of the cut bank given: the printed body and
+/// what the bank freed and made again.
+fn round_with_lag(ir: &BitIr, m: BModuleId, lag: u32) -> (String, u64, u64) {
+    let mut ir = ir.clone();
+    let mut t = BitTarget::open(&mut ir, m, BitCfg::default(), &[]).unwrap();
+    t.net_mut().start_reverse_levels();
+    let mut t = t.without_cuts().with_cut_bank().with_free_lag(lag);
+    let g = RewriteGen::new(RewriteParams::default());
+    run_round(
+        &mut t,
+        &g,
+        &Live::none(),
+        None,
+        &RoundCfg { claim_wave: 16 },
+    )
+    .unwrap();
+    let stats = t.cut_bank().unwrap().stats();
+    t.finish().unwrap();
+    (text(&ir), stats.freed, stats.made_after_free)
+}
+
+/// The lag of the frees is a policy of memory: the result is the same with none, a short lag and
+/// no frees at all. A short lag frees some sets and holds some back, and makes fewer sets again
+/// than none.
+#[test]
+fn the_lag_of_the_frees_does_not_change_the_result() {
+    let (mut freed_short, mut freed_none, mut again_short, mut again_none) = (0, 0, 0, 0);
+    for seed in [2u64, 7, 11] {
+        let (ir, m, _) = random_module(seed, 12, 900, 8);
+        let (text_none, freed_0, again_0) = round_with_lag(&ir, m, 0);
+        let (text_short, freed_8, again_8) = round_with_lag(&ir, m, 8);
+        let (text_all, freed_max, _) = round_with_lag(&ir, m, u32::MAX);
+        assert_eq!(text_short, text_none, "seed {seed}: a lag of 8");
+        assert_eq!(text_all, text_none, "seed {seed}: no frees");
+        assert_eq!(freed_max, 0, "seed {seed}: nothing is freed within the lag");
+        freed_none += freed_0;
+        freed_short += freed_8;
+        again_none += again_0;
+        again_short += again_8;
+    }
+    assert!(
+        freed_short > 0,
+        "a lag of 8 frees nothing: the test checks nothing"
+    );
+    assert!(freed_short < freed_none, "a lag of 8 holds no set back");
+    assert!(again_short <= again_none);
+}
+
 /// Decisions of one wave that meet (one frees or reads what the other frees) are not applied
 /// together: the one with the lower gain is made again in a later wave on the session the first
 /// left. On these modules the order of the gains is the order of the ids, so the result is the
@@ -409,4 +457,42 @@ fn a_replacement_by_an_existing_gate_leaves_no_cut_that_names_it_in_use() {
     assert_eq!(o.spliced, 1, "the root is replaced by the gate that exists");
     t.finish().unwrap();
     assert_eq!(truth(&ir, m), want);
+}
+
+/// The counters of a bank land in the fields of the step report that carry their names.
+#[test]
+fn the_bank_counters_are_added_to_the_step_report_under_their_names() {
+    let st = sc_logic::cut_bank::BankStats {
+        made: 1,
+        made_again: 2,
+        made_after_free: 3,
+        made_after_drop: 4,
+        made_stale: 5,
+        freed: 6,
+        held_peak: 7,
+        ..sc_logic::cut_bank::BankStats::default()
+    };
+    let mut rep = StepReport::default();
+    rep.add_bank(st);
+    rep.add_bank(sc_logic::cut_bank::BankStats { held_peak: 4, ..st });
+    assert_eq!(
+        (
+            rep.cut_sets_made,
+            rep.cut_sets_made_again,
+            rep.cut_sets_made_after_free,
+            rep.cut_sets_made_after_drop,
+            rep.cut_sets_made_stale,
+            rep.cut_sets_freed,
+            rep.cut_sets_held_peak
+        ),
+        (2, 4, 6, 8, 10, 12, 7)
+    );
+    // a real run reports sets
+    let (ir, _, _) = random_module(7, 12, 900, 8);
+    let (_, rep) = run_host(&ir, ScriptCommand::Rewrite);
+    assert!(rep.cut_sets_made > 0 && rep.cut_sets_held_peak > 0);
+    assert_eq!(
+        rep.cut_sets_made_again,
+        rep.cut_sets_made_after_free + rep.cut_sets_made_after_drop + rep.cut_sets_made_stale
+    );
 }

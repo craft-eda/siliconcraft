@@ -90,12 +90,13 @@ fn record(ctx: &mut Ctx, out: &LogicOptimisation) {
     }
 }
 
-/// The counts of the commands of the pipeline, summed, as metrics `synth.logic_opt.<name>`; the
-/// largest unit of `dc2` is the largest of its passes.
-fn record_steps(ctx: &mut Ctx, steps: &[StepReport]) {
+/// The counts of the commands of the pipeline as metrics `synth.logic_opt.<name>`: summed, except
+/// the largest unit of `dc2` and the most cut sets the bank held, which are the largest of the
+/// passes.
+fn step_counts(steps: &[StepReport]) -> [(&'static str, u64); 20] {
     let sum = |f: fn(&StepReport) -> u64| steps.iter().map(f).sum::<u64>();
-    let largest = steps.iter().map(|s| s.largest_unit).max().unwrap_or(0);
-    let counts: [(&str, u64); 13] = [
+    let largest = |f: fn(&StepReport) -> u64| steps.iter().map(f).max().unwrap_or(0);
+    [
         ("rows_dropped", sum(|s| s.rows_dropped)),
         ("rows_moved", sum(|s| s.rows_moved)),
         ("roles_dropped", sum(|s| s.roles_dropped)),
@@ -105,12 +106,28 @@ fn record_steps(ctx: &mut Ctx, steps: &[StepReport]) {
         ("conflicts", sum(|s| s.conflicts)),
         ("cycles", sum(|s| s.cycles)),
         ("cuts_bad", sum(|s| s.cuts_bad)),
+        ("cut_sets_made", sum(|s| s.cut_sets_made)),
+        ("cut_sets_made_again", sum(|s| s.cut_sets_made_again)),
+        (
+            "cut_sets_made_after_free",
+            sum(|s| s.cut_sets_made_after_free),
+        ),
+        (
+            "cut_sets_made_after_drop",
+            sum(|s| s.cut_sets_made_after_drop),
+        ),
+        ("cut_sets_made_stale", sum(|s| s.cut_sets_made_stale)),
+        ("cut_sets_freed", sum(|s| s.cut_sets_freed)),
+        ("cut_sets_held_peak", largest(|s| s.cut_sets_held_peak)),
         ("units", sum(|s| s.units)),
-        ("largest_unit", largest),
+        ("largest_unit", largest(|s| s.largest_unit)),
         ("unit_gates", sum(|s| s.unit_gates)),
         ("units_retried", sum(|s| s.units_retried)),
-    ];
-    for (name, v) in counts {
+    ]
+}
+
+fn record_steps(ctx: &mut Ctx, steps: &[StepReport]) {
+    for (name, v) in step_counts(steps) {
         // exact below 2^53, far above any count of a run
         #[allow(clippy::cast_precision_loss, reason = "counts below 2^53")]
         let v = v as f64;
@@ -292,5 +309,41 @@ impl Command<Ctx> for LogicOptCmd {
         }
         let _ = t.commit("synth.logic_opt");
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each cut-set count of a step report has its own value, so a metric that reads another field
+    /// or is missing differs; the sums add the steps and the two maxima take the larger.
+    #[test]
+    fn the_cut_set_metrics_are_wired_to_their_fields() {
+        let step = |k: u64| StepReport {
+            cut_sets_made: 10 * k + 1,
+            cut_sets_made_again: 10 * k + 2,
+            cut_sets_made_after_free: 10 * k + 3,
+            cut_sets_made_after_drop: 10 * k + 4,
+            cut_sets_made_stale: 10 * k + 5,
+            cut_sets_freed: 10 * k + 6,
+            cut_sets_held_peak: 10 * k + 7,
+            largest_unit: 10 * k + 8,
+            ..StepReport::default()
+        };
+        let counts = step_counts(&[step(1), step(3)]);
+        let get = |name: &str| counts.iter().find(|(n, _)| *n == name).map(|&(_, v)| v);
+        assert_eq!(get("cut_sets_made"), Some(11 + 31));
+        assert_eq!(get("cut_sets_made_again"), Some(12 + 32));
+        assert_eq!(get("cut_sets_made_after_free"), Some(13 + 33));
+        assert_eq!(get("cut_sets_made_after_drop"), Some(14 + 34));
+        assert_eq!(get("cut_sets_made_stale"), Some(15 + 35));
+        assert_eq!(get("cut_sets_freed"), Some(16 + 36));
+        assert_eq!(
+            get("cut_sets_held_peak"),
+            Some(37),
+            "the largest of the steps"
+        );
+        assert_eq!(get("largest_unit"), Some(38), "the largest of the steps");
     }
 }
