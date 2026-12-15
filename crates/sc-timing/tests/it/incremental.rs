@@ -2248,7 +2248,7 @@ fn check_topology(
         .unwrap();
         let s = one.stats;
         prop_assert!(
-            s.rebuilds_resolution >= 1 && s.rebuilds_clock_network >= 1,
+            s.rebuilds_resolution + s.resolution_patched >= 1 && s.rebuilds_clock_network >= 1,
             "{s:?}"
         );
         // Both forced undos happened.

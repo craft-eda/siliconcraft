@@ -85,3 +85,32 @@ fn a_sync_that_rebuilds_records_a_rebuild_phase_and_a_patch_does_not() {
         "{paths:?}"
     );
 }
+
+/// A hit of the log that is patched records the phases of the second resolution and of the
+/// marks under `patch_res`, in order, and no `rebuild`.
+#[test]
+fn a_patched_hit_records_the_patch_res_phases() {
+    let (mut db, _) = chain();
+    super::edit::tests::add_sdc_rows(&mut db, "set_false_path -through [get_cells g*]\n", &[]);
+    let mut t = super::edit::tests::timer(&db, &knobs(0.125, 1.0));
+    let log = PhaseLog::default();
+    log.record(|| {
+        let (job, live) = job_in("c", &["open"]);
+        let _open = live.phase("open");
+        insert_buffer(&mut db, "g9", &[("g3", "A")]);
+        t.sync_db(&db, &job).unwrap();
+    });
+    let paths = log.paths();
+    assert!(!paths.iter().any(|p| p.contains("rebuild")), "{paths:?}");
+    let at = |p: &str| {
+        paths
+            .iter()
+            .position(|x| x == &format!("open/patch_res/{p}"))
+            .unwrap_or_else(|| panic!("no phase open/patch_res/{p} in {paths:?}"))
+    };
+    let order: Vec<usize> = ["input", "case", "resolve", "trace", "diff", "mark"]
+        .iter()
+        .map(|p| at(p))
+        .collect();
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{paths:?}");
+}

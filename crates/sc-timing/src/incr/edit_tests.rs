@@ -28,9 +28,36 @@ pub(crate) fn knobs(spare: f64, rebuild: f64) -> TimingKnobs {
 /// Adds the SDC `text` as a second file, with the rows of the flow that declare the patterns
 /// `missing` missing.
 pub(crate) fn add_sdc_rows(db: &mut Db, text: &str, missing: &[&str]) {
+    add_sdc_rows_as(db, text, missing, false);
+}
+
+/// [`add_sdc_rows`]; with `ports` every `get_pins -of_objects` that is the whole list of an
+/// object of a `set_max_delay -to` or a `set_load` asks for the ports instead: the resolver
+/// takes `get_ports -of_objects` (`cons::rel`), which the SDC reader does not parse.
+pub(crate) fn add_sdc_rows_as(db: &mut Db, text: &str, missing: &[&str], ports: bool) {
+    use sc_db::constraints::{Cmd, ObjSpec, QueryKind};
     let mut x = db.begin();
     let text = format!("set_units -time ps -capacitance fF\n{text}");
     let mut cmds = common::sdc(&text, "x.sdc");
+    if ports {
+        let to_ports = |specs: &mut Vec<ObjSpec>| {
+            for spec in specs {
+                if let ObjSpec::Query(q) = spec
+                    && q.kind == QueryKind::Pins
+                    && !q.of_objects.is_empty()
+                {
+                    q.kind = QueryKind::Ports;
+                }
+            }
+        };
+        for c in &mut cmds {
+            match &mut c.cmd {
+                Cmd::SetMaxDelay { path, .. } => to_ports(&mut path.to),
+                Cmd::SetLoad { objects, .. } => to_ports(objects),
+                _ => {}
+            }
+        }
+    }
     for m in missing {
         cmds.push(sc_db::constraints::Constraint {
             file: 0,
@@ -438,7 +465,7 @@ fn buffer_on_a_clock_net_rebuilds() {
 /// A new pin that a `-through` list matches changes the points of the exception: the timer
 /// builds again.
 #[test]
-fn a_new_pin_in_a_through_list_rebuilds() {
+fn a_new_pin_in_a_through_list_is_patched() {
     let (mut db, _) = chain();
     let mut x = db.begin();
     let sdc = "set_units -time ps -capacitance fF\n\
@@ -450,7 +477,11 @@ fn a_new_pin_in_a_through_list_rebuilds() {
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
     t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
-    assert_eq!((s.rebuilds, s.rebuilds_resolution), (1, 1), "{s:?}");
+    assert_eq!(
+        (s.rebuilds, s.rebuilds_resolution, s.resolution_patched),
+        (0, 0, 1),
+        "{s:?}"
+    );
     assert_fresh(&mut t, &db);
 }
 
@@ -1212,8 +1243,8 @@ fn chain_flattened() -> Db {
 
 /// A sink that a pass moves behind a buffer: the far side of the recorded pin `u/o` is then the
 /// input of the buffer, which a fresh timer reads too. The net the buffer drives is a net the
-/// resolution read, so the incremental sync builds the resolution again, and the removal of
-/// the buffer (an undo) takes the sink back.
+/// resolution read, so the incremental sync resolves again and patches the resolution, and the
+/// removal of the buffer (an undo) takes the sink back.
 #[test]
 fn a_sink_that_moves_behind_a_buffer_is_followed_by_the_incremental_sync() {
     let mut db = chain_flattened();
@@ -1222,7 +1253,11 @@ fn a_sink_that_moves_behind_a_buffer_is_followed_by_the_incremental_sync() {
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
     t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
-    assert_eq!((s.rebuilds, s.rebuilds_resolution), (1, 1), "{s:?}");
+    assert_eq!(
+        (s.rebuilds, s.rebuilds_resolution, s.resolution_patched),
+        (0, 0, 1),
+        "{s:?}"
+    );
     assert_fresh(&mut t, &db);
     db.undo().unwrap();
     t.sync_db(&db, &Job::new(None)).unwrap();

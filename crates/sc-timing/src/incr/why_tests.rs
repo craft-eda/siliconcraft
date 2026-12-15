@@ -33,8 +33,8 @@ fn site(s: &IncrStats, c: TopoSite) -> u64 {
     s.topology_sites[c as usize]
 }
 
-/// The names are one per counter, in the order of the discriminants, and the rows of the
-/// metrics carry each of them.
+/// The names are one per counter, in the order of the discriminants, and a name that starts
+/// with `full_after_` is one of the causes that a rebuild leaves.
 #[test]
 fn the_counter_names_are_unique_and_follow_the_discriminants() {
     for (i, c) in FullCause::ALL.iter().enumerate() {
@@ -145,8 +145,8 @@ fn a_full_run_after_a_rebuild_names_the_rebuild() {
     assert_eq!(t.incr_stats().rebuilds_before_read, 1);
 }
 
-/// The synced timer after a hit of a `-through` pattern by a new cell: the resolution of the
-/// old and the new timer differ in the two pins of the new cell only.
+/// The synced timer after a hit of a `-through` pattern by a new cell: the old and the new
+/// resolution differ in the two pins of the new cell only, and the patch counts it.
 #[test]
 fn a_resolution_hit_counts_what_the_two_resolutions_differ_in() {
     let (mut db, _) = chain();
@@ -155,7 +155,11 @@ fn a_resolution_hit_counts_what_the_two_resolutions_differ_in() {
     insert_buffer(&mut db, "g9", &[("g3", "A")]);
     t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
-    assert_eq!((s.rebuilds, s.rebuilds_resolution), (1, 1), "{s:?}");
+    assert_eq!(
+        (s.rebuilds, s.rebuilds_resolution, s.resolution_patched),
+        (0, 0, 1),
+        "{s:?}"
+    );
     assert_eq!(
         (
             s.resolution_hits,
@@ -178,9 +182,9 @@ fn a_resolution_hit_counts_what_the_two_resolutions_differ_in() {
         (4, 0, 0),
         "{s:?}"
     );
-    assert_eq!(full(&s, FullCause::AfterResolution), 0);
+    // No rebuild: no full run follows one.
     t.update(&Job::new(None)).unwrap();
-    assert_eq!(full(&t.incr_stats(), FullCause::AfterResolution), 1);
+    assert_eq!(full(&t.incr_stats(), FullCause::AfterResolution), 0);
 }
 
 /// An exception whose list found nothing is dropped; a cell that its pattern then matches
@@ -218,27 +222,6 @@ fn a_new_case_value_makes_the_seeds_differ() {
     );
 }
 
-/// Tables of two numberings compare by pin: equal records under a mapping are equal, a record
-/// on another pin is not, and a text that holds no vertex is left as it is.
-#[test]
-fn tables_compare_by_pin_identity() {
-    use super::why::tests_support::{canon_for_test, canon_set_for_test};
-    use crate::types::VertexId;
-    let id = |v: u32| v + 100;
-    let other = |v: u32| if v == 7 { 107 } else { v + 100 };
-    assert_eq!(canon_for_test(&(VertexId(3), 1.5), &id), "(Pin(103), 1.5)");
-    let a = canon_set_for_test(&[(VertexId(7), 1u8), (VertexId(2), 0)], &|v| v);
-    let b = canon_set_for_test(&[(VertexId(2), 0u8), (VertexId(7), 1)], &|v| v);
-    assert_eq!(a, b, "order of the records does not matter");
-    let c = canon_set_for_test(&[(VertexId(7), 1u8), (VertexId(3), 0)], &|v| v);
-    assert_ne!(a, c, "another pin differs");
-    // The same pin under two numberings is equal.
-    assert_eq!(
-        canon_for_test(&VertexId(7), &other),
-        canon_for_test(&VertexId(1007 - 1000), &|v| v + 100)
-    );
-}
-
 /// The sites of the rebuilds the chain reaches, each counted under its own name.
 #[test]
 fn topology_rebuilds_are_counted_by_site() {
@@ -267,4 +250,52 @@ fn topology_rebuilds_are_counted_by_site() {
     assert_eq!(s.rebuilds_topology, 1, "{s:?}");
     assert_eq!(s.topology_sites.iter().sum::<u64>(), 1, "{s:?}");
     assert_eq!(site(&s, TopoSite::PortEndpointFlip), 1, "{s:?}");
+}
+
+/// The statistics of a timer of `chain` after `edit`, one sync.
+fn after(edit: impl FnOnce(&mut Db)) -> IncrStats {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &knobs(0.125, 1.0));
+    edit(&mut db);
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    t.incr_stats()
+}
+
+/// One rebuild at exactly the site `which`, and no other.
+fn only_site(s: &IncrStats, which: TopoSite) {
+    assert_eq!(site(s, which), 1, "{which:?}: {s:?}");
+    assert_eq!(s.topology_sites.iter().sum::<u64>(), 1, "{which:?}: {s:?}");
+    assert_eq!(s.rebuilds, 1, "{which:?}: {s:?}");
+}
+
+/// More sites that the chain reaches: a register that comes and a port of
+/// the top module. (A net with two drivers is an error of the build, and a cell of another shape
+/// has other pins in the chain: neither is counted.)
+#[test]
+fn more_topology_rebuilds_are_counted_by_site() {
+    use sc_db::{MasterRef, PortDir};
+    let cell = |n: &str| MasterRef::LibCell(common::sky130().cell(n).unwrap());
+    // A register is not a plain cell.
+    only_site(
+        &after(|db| {
+            let mut t = db.begin();
+            let top = t.design().top.unwrap();
+            let f = t
+                .add_inst("f9", top, cell("sky130_fd_sc_hd__dfxtp_1"))
+                .unwrap();
+            let _ = t.add_pin(f, "CLK").unwrap();
+            let _ = t.commit("register");
+        }),
+        TopoSite::InstNotPlain,
+    );
+    // A port of the top module.
+    only_site(
+        &after(|db| {
+            let mut t = db.begin();
+            let top = t.design().top.unwrap();
+            let _ = t.add_port(top, "extra", None, PortDir::Input).unwrap();
+            let _ = t.commit("port");
+        }),
+        TopoSite::TopPort,
+    );
 }

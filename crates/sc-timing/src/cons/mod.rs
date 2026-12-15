@@ -752,29 +752,48 @@ impl Resolved {
     /// `other`, in the order of the fields.
     #[must_use]
     pub fn first_table_difference(&self, other: &Resolved) -> Option<&'static str> {
-        macro_rules! tables {
-            ($($f:ident),*) => {
-                $(if self.$f != other.$f { return Some(stringify!($f)); })*
-            };
-        }
-        tables!(
-            clocks,
-            clock_sources,
-            io_delays,
-            port_slew,
-            port_drive,
-            out_load,
-            uncertainty,
-            latency,
-            io_latency,
-            propagated,
-            groups,
-            ideal,
-            sense
-        );
-        None
+        self.table_differences(other).first().copied()
     }
 }
+
+/// The tables that [`Resolved::table_differences`] compares and their names, made from one list.
+macro_rules! compared_tables {
+    ($($f:ident),*) => {
+        /// The names of the tables [`Resolved::table_differences`] compares, in the order of
+        /// the fields.
+        pub const TABLES: &[&str] = &[$(stringify!($f)),*];
+
+        impl Resolved {
+            /// The names of all the tables [`Resolved::first_table_difference`] looks at that
+            /// differ, in the order of the fields.
+            #[must_use]
+            pub fn table_differences(&self, other: &Resolved) -> Vec<&'static str> {
+                let mut out = Vec::new();
+                $(if self.$f != other.$f { out.push(stringify!($f)); })*
+                out
+            }
+        }
+    };
+}
+
+compared_tables!(
+    clocks,
+    clock_sources,
+    io_delays,
+    port_slew,
+    port_drive,
+    out_load,
+    uncertainty,
+    latency,
+    io_latency,
+    propagated,
+    groups,
+    ideal,
+    sense
+);
+
+/// The names of the port tables among those of [`Resolved::table_differences`].
+pub const PORT_TABLES: [&str; 4] = ["io_delays", "port_slew", "port_drive", "out_load"];
 
 impl Cx<'_> {
     fn loc_of(&self, k: &Constraint) -> sc_api::diag::Location {

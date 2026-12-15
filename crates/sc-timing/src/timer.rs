@@ -126,21 +126,23 @@ pub struct Timer {
     pub(crate) res_notes: Vec<(String, String)>,
     /// The same for the walk of `set_case_analysis`.
     pub(crate) case_notes: Vec<(String, String)>,
-    /// The seeds of the case analysis as `(source pin, value)`, sorted: what the resolution
-    /// that built this timer read of `set_case_analysis`, to compare with a later one by pin.
-    pub(crate) case_pins: Vec<(u32, bool)>,
+    /// The seeds of the case analysis as `(vertex, value)`, sorted: what the resolution that
+    /// built this timer read of `set_case_analysis`, to compare with a later one on the graph
+    /// of the timer. Vertex IDs survive a topology patch, source pins do not (the pins of the
+    /// top ports are numbered after the pins of the cells), and a renumbering follows them.
+    pub(crate) case_pins: Vec<(VertexId, bool)>,
     /// Why the values are stale, while they are (`incr::why`); read by the next full run.
     pub(crate) stale_cause: crate::incr::why::FullCause,
     /// The cause the caller of the next full run names, taken by it.
     pub(crate) run_cause: Option<crate::incr::why::FullCause>,
-    /// The source pins of the vertices the topology edit of the sync in progress created, sorted
-    /// (`incr::why`, only for the counters of a resolution hit); empty outside such a sync.
-    pub(crate) edit_fresh: Vec<u32>,
-    /// The same for the trace of the clock network.
+    /// The same for the trace of the clock network .
     pub(crate) trace_notes: Vec<(String, String)>,
     /// The number of kept resolutions that a fresh resolution has compared with so far
     /// ([`Timer::check_kept_resolution`]).
     pub(crate) kept_checked: u64,
+    /// The number of patched resolutions that a fresh build has been compared with so far
+    /// ([`Timer::check_patched`]).
+    pub(crate) patch_checked: u64,
     /// Tests: keep the resolution after a topology edit whatever the log says.
     #[cfg(test)]
     pub(crate) force_keep: bool,
@@ -854,10 +856,7 @@ impl Timer {
             }
         };
         let case_notes = notes_of(&sd);
-        let mut case_pins: Vec<(u32, bool)> = seeds
-            .iter()
-            .map(|&(v, b)| (graph.vertex_src[v.0 as usize].0, b))
-            .collect();
+        let mut case_pins: Vec<(VertexId, bool)> = seeds.clone();
         case_pins.sort_unstable();
         diags.extend(sd);
         diags.extend(constant_notes(
@@ -951,15 +950,8 @@ impl Timer {
         // without a capture clock neither (`TIM0501`).
         let tied = crate::constants::tied_vertices(&graph, &clk);
         // The endpoints of a note are found in parallel; only the listed ones get a name.
-        let listed = |eps: &[u32]| -> Vec<String> {
-            eps.iter()
-                .take(LISTED)
-                .map(|&i| {
-                    let v = endpoints[i as usize].vertex.0 as usize;
-                    format!("`{}`", src.names().pin(graph.vertex_src[v]))
-                })
-                .collect()
-        };
+        let listed =
+            |eps: &[u32]| -> Vec<String> { listed_endpoints(src.names(), &graph, &endpoints, eps) };
         let tied_eps =
             sc_kernel::compact(endpoints.len(), |i| tied[endpoints[i].vertex.0 as usize]);
         if !tied_eps.is_empty() {
@@ -1199,9 +1191,9 @@ impl Timer {
             case_pins,
             stale_cause: crate::incr::why::FullCause::FirstBuild,
             run_cause: None,
-            edit_fresh: Vec::new(),
             trace_notes,
             kept_checked: 0,
+            patch_checked: 0,
             #[cfg(test)]
             force_keep: false,
             clk,
@@ -1972,7 +1964,9 @@ impl Timer {
     }
 
     /// The diagnostics of the last build of the graph and the constraints: by
-    /// [`Timer::new`], or by a [`Timer::sync`] that had to build again.
+    /// [`Timer::new`], or by a [`Timer::sync`] that had to build again. A sync that patched a
+    /// resolution (`incr::patch_res`) refreshes only the notes the resolution made and the note
+    /// of the endpoints with no capture clock; the others are those of the build.
     #[must_use]
     pub fn build_notes(&self) -> &[Diagnostic] {
         &self.build_notes
@@ -2625,8 +2619,31 @@ pub(crate) fn constrained_of(
     tied: &[bool],
 ) -> Vec<bool> {
     sc_kernel::map_range(endpoints.len(), |i| {
-        constrained_at(graph, clk, out_delays, res, &endpoints[i], tied)
+        constrained_at(
+            graph,
+            clk,
+            out_delays,
+            res,
+            &endpoints[i],
+            tied[endpoints[i].vertex.0 as usize],
+        )
     })
+}
+
+/// The names of the first [`LISTED`] of the endpoints `eps` (indices), as a note lists them.
+pub(crate) fn listed_endpoints(
+    names: &dyn crate::source::Names,
+    graph: &Graph,
+    endpoints: &[Endpoint],
+    eps: &[u32],
+) -> Vec<String> {
+    eps.iter()
+        .take(LISTED)
+        .map(|&i| {
+            let v = endpoints[i as usize].vertex.0 as usize;
+            format!("`{}`", names.pin(graph.vertex_src[v]))
+        })
+        .collect()
 }
 
 /// Whether endpoint `e` is timed ([`constrained_of`] for one endpoint).
@@ -2636,9 +2653,9 @@ pub(crate) fn constrained_at(
     out_delays: &BTreeMap<VertexId, Range<usize>>,
     res: &Resolved,
     e: &Endpoint,
-    tied: &[bool],
+    tied: bool,
 ) -> bool {
-    !tied[e.vertex.0 as usize]
+    !tied
         && (has_capture_clock(graph, clk, out_delays, e)
             || (e.kind == EndKind::Output
                 && !out_delays.contains_key(&e.vertex)

@@ -269,6 +269,10 @@ impl Timer {
         self.clk.launches = permute_bits(&self.clk.launches, old_of);
         self.clk.ideal_net = permute_bits(&self.clk.ideal_net, old_of);
 
+        for (v, _) in &mut self.case_pins {
+            *v = vid(new_of, *v);
+        }
+        self.case_pins.sort_unstable();
         // The resolved constraints.
         let res = &mut self.res;
         for (v, _) in &mut res.clock_sources {

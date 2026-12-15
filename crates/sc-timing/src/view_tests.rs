@@ -927,4 +927,88 @@ mod placed_reads {
         assert_eq!(step(true), ["TIM0609"]);
         assert_eq!(step(false), Vec::<String>::new());
     }
+
+    /// A step that patched a resolution is checked in full at its end (`run.self_check`): the
+    /// values of the patched timer against a fresh build. A patch that leaves a value stale (the
+    /// rule that marks the endpoints of a `-to` list is off) fails the step with `TIM0601`; the
+    /// same patch with the rule on, or with the knob off, gives no diagnostic. The last read of
+    /// the step may leave work pending (a second edit that `placed` synced and nobody read, the
+    /// partial mode): the check brings the timer up to date first, so it never finds a value
+    /// stale that the next reader would have computed.
+    #[test]
+    fn run_self_check_fails_the_step_on_a_patched_resolution_with_wrong_values() {
+        use crate::cons::fault::{Fault, set};
+        use crate::incr::patch_tests::{CELLS_OF_G5, false_path, fixture, join_input_net};
+
+        #[derive(Clone, Copy)]
+        enum Last {
+            Placed,
+            /// A second edit after the one that patched, synced by `placed` on the same lease
+            /// and not read: its marks stay pending.
+            SecondEdit,
+            /// The partial mode with the required times pending.
+            Partial,
+        }
+        let step = |on: bool, fault: Option<Fault>, last: Last| -> Vec<String> {
+            let mut db = fixture();
+            crate::incr::edit::tests::add_sdc_rows(&mut db, &false_path(CELLS_OF_G5, "-to"), &[]);
+            let mut an = Analyses::new();
+            let mut env = super::env();
+            env.knobs.insert(
+                "run.self_check".to_owned(),
+                sc_api::knob::KnobValue::Bool(on),
+            );
+            env.knobs.insert(
+                "timing.wire".into(),
+                sc_api::knob::KnobValue::Str("none".into()),
+            );
+            env.knobs.mark_given("timing.wire");
+            let key = TimingKey::of(&env).unwrap();
+            let rules = Rules {
+                fanout_fallback: None,
+                margin: LimitMargin::of_percent(0.0, 0.0),
+            };
+            let mut l = an.lease::<Timing>(&db, &mut env, (), key.clone()).unwrap();
+            let snap = db.snapshot();
+            l.placed(&db, &DesignPlacement::of(db.id(), &snap), rules, &env.job)
+                .unwrap();
+            an.give_back(&db, l);
+            let _fault = fault.map(set);
+            join_input_net(&mut db);
+            an.begin_step(&db);
+            let mut l = an.lease::<Timing>(&db, &mut env, (), key.clone()).unwrap();
+            for edit in 0..2 {
+                if edit == 1 {
+                    if !matches!(last, Last::SecondEdit) {
+                        break;
+                    }
+                    crate::incr::edit::tests::insert_buffer(&mut db, "b2", &[("g2", "A")]);
+                }
+                let snap = db.snapshot();
+                let at = DesignPlacement::of(db.id(), &snap);
+                let (p, _) = l.placed(&db, &at, rules, &env.job).unwrap();
+                if matches!(last, Last::Partial) {
+                    p.timer()
+                        .bring_partial(&[], &[], 0, u32::MAX, &env.job)
+                        .unwrap();
+                }
+            }
+            an.give_back(&db, l);
+            an.finish_step(&db, &mut env)
+                .iter()
+                .map(|d| d.code().as_str().to_owned())
+                .collect()
+        };
+        for last in [Last::Placed, Last::SecondEdit, Last::Partial] {
+            assert_eq!(step(true, None, last), Vec::<String>::new());
+        }
+        assert_eq!(
+            step(true, Some(Fault::PatchToUnmarked), Last::Placed),
+            ["TIM0601"]
+        );
+        assert_eq!(
+            step(false, Some(Fault::PatchToUnmarked), Last::Placed),
+            Vec::<String>::new()
+        );
+    }
 }

@@ -73,6 +73,9 @@ pub(crate) mod latch_fast;
 pub(crate) mod latch_reach;
 #[cfg(test)]
 mod local_tests;
+pub(crate) mod patch_res;
+#[cfg(test)]
+pub(crate) mod patch_tests;
 #[cfg(test)]
 mod phase_tests;
 pub(crate) mod renumber;
@@ -151,6 +154,13 @@ pub struct IncrStats {
     /// Of those: the resolved constraints were kept without resolving them again, since no
     /// name, removed object or touched net of the edit is in the log of the queries.
     pub resolution_kept: u64,
+    /// Syncs that patched a topology edit into the graph and then found that the edit hit the
+    /// log of the queries of the resolved constraints, resolved them again on the patched
+    /// graph and patched in what differs (`incr::patch_res`). A hit that builds the timer again
+    /// is `rebuilds_resolution` instead.
+    pub resolution_patched: u64,
+    /// The vertices, endpoints and data pins of latches those patches marked.
+    pub patch_marks: u64,
     /// Of those: the clock network was kept without a trace, since no pin of a touched net is
     /// a member of it or reaches a clock pin.
     pub clock_kept: u64,
@@ -205,23 +215,24 @@ pub struct IncrStats {
     pub full_by_cause: [u64; FullCause::COUNT],
     /// Topology rebuilds by the site that asked for them, indexed by `TopoSite as usize`.
     pub topology_sites: [u64; TopoSite::COUNT],
-    /// Rebuilds that a resolution hit caused (`Rebuild::Resolution`).
+    /// Topology edits that hit the log of the queries of the resolved constraints, patched or
+    /// followed by a rebuild (`Rebuild::Resolution`): the resolution was resolved again on the
+    /// patched graph and compared with the old one (`incr::patch_res`).
     pub resolution_hits: u64,
     /// Of those: the exceptions of the old and the new resolution have the same shape (count,
     /// kind, check, edge, order, place, `-through` lists, which lists are empty, clocks of `-to`).
     pub hit_shape_equal: u64,
     /// Of those: the clock tables are equal (clocks, their sources, latencies, uncertainty,
-    /// propagated, groups, ideal sources and sense), by source pin.
+    /// propagated, groups, ideal sources and sense).
     pub hit_clocks_equal: u64,
-    /// Of those: the port tables are equal (I/O delays, slews, driving cells and loads), by
-    /// source pin.
+    /// Of those: the port tables are equal (I/O delays, slews, driving cells and loads).
     pub hit_ports_equal: u64,
     /// Of those: the case analysis seeds are equal.
     pub hit_case_equal: u64,
-    /// Vertices in the difference of the point sets that exist in one graph only (the edit made
-    /// or removed them), summed over the hits.
+    /// Vertices in the difference of the point sets that the edit made or removed, summed over
+    /// the hits.
     pub hit_diff_fresh: u64,
-    /// Vertices in the difference of the point sets that exist in both graphs, summed over the
+    /// Vertices in the difference of the point sets that the edit did not make, summed over the
     /// hits.
     pub hit_diff_existing: u64,
     /// Hits whose difference holds an existing vertex with tag slots.
@@ -255,16 +266,14 @@ fn vid(v: usize) -> VertexId {
 /// The result of resolving the constraints again on the graph of a timer
 /// ([`Timer::resolve_again`]).
 pub(crate) struct Again {
-    /// The seeds of the case analysis as `(source pin, value)`, sorted.
-    #[allow(dead_code, reason = "read by the patch of a resolution hit")]
-    pub case_pins: Vec<(u32, bool)>,
+    /// The seeds of the case analysis as `(vertex, value)`, sorted.
+    pub case_pins: Vec<(VertexId, bool)>,
     /// The code and message of each diagnostic of the case analysis.
     pub case_notes: Vec<(String, String)>,
     pub res: Resolved,
     /// The diagnostics of the resolution, and of the trace of the clock network.
     pub res_diags: Vec<Diagnostic>,
     pub trace_diags: Vec<Diagnostic>,
-    #[allow(dead_code, reason = "read by the patch of a resolution hit")]
     pub qlog: crate::cons::QueryLog,
 }
 
@@ -1649,16 +1658,20 @@ impl Timer {
         let _phase = job.live().phase("rebuild");
         let t = self.fresh(snap, placement, para, job)?;
         let mut stats = self.stats;
-        // No read since the last rebuild: its full run is paid for nothing.
-        if self.stale_cause.is_rebuild() && self.sv.iter().any(|st| st.stale) {
+        // No read since the last rebuild: its full run is paid for nothing. The cause is one
+        // value for all scenarios: a rebuild makes every scenario stale at once and only a
+        // read of one clears it, so the rebuild counts when every scenario is still stale.
+        if self.stale_cause.is_rebuild() && self.sv.iter().all(|st| st.stale) {
             stats.rebuilds_before_read += 1;
         }
-        // The comparison costs one pass over the lists of the two resolutions, and only for a hit.
-        if why == Rebuild::Resolution {
-            self.resolution_diff(&t).add_to(&mut stats);
-        }
+        // The resolution of a fresh build has nothing a check could compare with.
+        let checked = (
+            stats.resolution_kept + stats.resolution_patched,
+            stats.resolution_patched,
+        );
         *self = t;
         self.stats = stats;
+        (self.kept_checked, self.patch_checked) = checked;
         self.stats.rebuilds += 1;
         self.stale_cause = FullCause::after(why);
         Ok(())
@@ -2083,9 +2096,13 @@ impl Timer {
         })?;
         let kinds: Vec<crate::source::PinKind> = self.info.iter().map(|i| i.kind).collect();
         let lib = &self.sv[0].lib;
+        let live = job.live();
         // The connectivity the queries with `-of_objects` and `-filter` read.
+        let phase = live.phase("input");
         let topo = self.src.input(lib, job)?;
         let (_, cons) = crate::scenario::Views::of_design(&snap.design)?;
+        drop(phase);
+        let phase = live.phase("case");
         let (seeds, case) = match crate::cons::case_analysis(
             &cons,
             self.src.objects(),
@@ -2102,12 +2119,11 @@ impl Timer {
                 }));
             }
         };
+        drop(phase);
         let case_notes = notes_of(&case);
-        let mut case_pins: Vec<(u32, bool)> = seeds
-            .iter()
-            .map(|&(v, b)| (self.graph.vertex_src[v.0 as usize].0, b))
-            .collect();
+        let mut case_pins: Vec<(VertexId, bool)> = seeds;
         case_pins.sort_unstable();
+        let phase = live.phase("resolve");
         let (mut res, res_diags, qlog) = match crate::cons::resolve_logged_in(
             &cons,
             self.src.objects(),
@@ -2119,7 +2135,7 @@ impl Timer {
                 kinds: &kinds,
                 topo: Some(&topo),
             },
-            &job.live(),
+            &live,
         ) {
             Ok(x) => x,
             Err(ds) => {
@@ -2129,6 +2145,8 @@ impl Timer {
                 }));
             }
         };
+        drop(phase);
+        let _phase = live.phase("trace");
         let (_, trace_diags) =
             crate::cons::clocks::trace(&self.graph, lib, &mut res, self.src.names(), &kinds);
         Ok(Ok(Again {
@@ -2258,19 +2276,54 @@ impl Timer {
         Ok(())
     }
 
-    /// The check of the resolutions that edits kept, once for all of them (`run.self_check`):
-    /// when some edit since the last check kept the resolution, one global resolution is
-    /// compared with it (`Timer::check_resolution`). The timer must be up to date with
-    /// `snap`.
+    /// The check of the resolutions that edits kept or patched, once for all of them
+    /// (`run.self_check`): when some edit since the last check kept or patched the resolution,
+    /// one global resolution is compared with it (`Timer::check_resolution`). The timer must
+    /// be up to date with `snap`. A step that patched a resolution takes
+    /// [`Timer::check_patched`] instead, which includes this check.
     ///
     /// # Errors
-    /// `TIM0609` when the kept resolution differs from the global one.
+    /// `TIM0609` when the kept resolution differs from the global one, `TIM0613` when a table
+    /// derived from it does.
     pub fn check_kept_resolution(&mut self, snap: &Snapshot, job: &Job) -> Result<(), Diagnostic> {
-        if self.stats.resolution_kept <= self.kept_checked {
+        let done = self.stats.resolution_kept + self.stats.resolution_patched;
+        if done <= self.kept_checked {
             return Ok(());
         }
         self.check_resolution(snap, job)?;
-        self.kept_checked = self.stats.resolution_kept;
+        self.kept_checked = done;
+        Ok(())
+    }
+
+    /// The check at the end of a step (`run.self_check`) for a timer that is up to date with
+    /// `snap` and `placement`: when an edit since the last check patched a resolution
+    /// (`incr::patch_res`), a fresh build and a full update of the same design are compared
+    /// with every value, arc delay and net cache (`Timer::check_full`, which includes the
+    /// resolution check), after the partial mode ends and the pending propagation is run (the
+    /// values the next reader gets); otherwise [`Timer::check_kept_resolution`]. One resolution
+    /// check in either case. The marks of what was checked are kept across a rebuild, which leaves
+    /// nothing to check.
+    ///
+    /// # Errors
+    /// `TIM0601`, `TIM0602`, `TIM0603`, `TIM0609` or `TIM0613`.
+    pub fn check_patched(
+        &mut self,
+        snap: &Snapshot,
+        placement: &dyn PlacementView,
+        para: &Estimator,
+        job: &Job,
+    ) -> Result<(), Diagnostic> {
+        let patched = self.stats.resolution_patched;
+        if patched <= self.patch_checked {
+            return self.check_kept_resolution(snap, job);
+        }
+        // The last read of the step may have left work pending (a forward-only read, the
+        // partial mode, a sync nobody read): the check compares what the next reader gets.
+        self.end_partial(job)?;
+        self.update(job)?;
+        self.check_full(snap, placement, para, job)?;
+        self.patch_checked = patched;
+        self.kept_checked = self.stats.resolution_kept + patched;
         Ok(())
     }
 

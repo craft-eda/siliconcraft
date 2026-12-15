@@ -11,7 +11,7 @@ use sc_db::Db;
 use sc_kernel::Job;
 
 use super::edit::tests::{add_sdc_rows, assert_fresh, insert_buffer, knobs, remove_buf, timer};
-use super::tests::{chain, chain_with, common};
+use super::tests::{chain, chain_with, common, hits};
 use crate::cons::fault::{Fault, set};
 
 /// Adds the SDC `text` as a second file.
@@ -35,13 +35,19 @@ fn after_buffer(text: &str, name: &str, sink: (&str, &str)) -> super::IncrStats 
     t.incr_stats()
 }
 
-/// A buffer whose name a `-through` pattern matches builds the resolution again; one that no
-/// pattern matches keeps it.
+/// A buffer whose name a `-through` pattern matches is a hit: the resolution is resolved again
+/// and the two pins of the buffer are patched into the lists, with no rebuild; one that no
+/// pattern matches keeps the resolution with no second resolution.
 #[test]
-fn a_buffer_name_matching_a_through_pattern_rebuilds() {
+fn a_buffer_name_matching_a_through_pattern_is_patched() {
     let sdc = "set_false_path -through [get_cells g*]\n";
     let s = after_buffer(sdc, "g9", ("g3", "A"));
-    assert_eq!((s.rebuilds, s.rebuilds_resolution), (1, 1), "{s:?}");
+    assert_eq!(
+        (s.rebuilds, s.rebuilds_resolution, s.resolution_patched),
+        (0, 0, 1),
+        "{s:?}"
+    );
+    assert!(s.hit_diff_fresh > 0 && s.hit_existing_slotted == 0, "{s:?}");
     let s = after_buffer(sdc, "b1", ("g3", "A"));
     assert_eq!(
         (s.rebuilds, s.topology, s.resolution_kept),
@@ -50,14 +56,18 @@ fn a_buffer_name_matching_a_through_pattern_rebuilds() {
     );
 }
 
-/// A touched net in `-through [get_nets]` builds the resolution again; an edit on another net
-/// keeps it.
+/// A touched net in `-through [get_nets]` is a hit that is patched; an edit on another net
+/// keeps the resolution.
 #[test]
-fn a_touched_net_in_a_through_list_rebuilds() {
+fn a_touched_net_in_a_through_list_is_patched() {
     let sdc = "set_false_path -through [get_nets n2]\n";
     // `n2` is the net of `f1/D`: the input of the buffer is on it.
     let s = after_buffer(sdc, "b1", ("f1", "D"));
-    assert_eq!((s.rebuilds, s.rebuilds_resolution), (1, 1), "{s:?}");
+    assert_eq!(
+        (s.rebuilds, s.rebuilds_resolution, s.resolution_patched),
+        (0, 0, 1),
+        "{s:?}"
+    );
     // `g3/A` is on `n1`.
     let s = after_buffer(sdc, "b1", ("g3", "A"));
     assert_eq!(
@@ -67,12 +77,18 @@ fn a_touched_net_in_a_through_list_rebuilds() {
     );
 }
 
-/// A net of `set_ideal_network` that an edit touches builds the resolution again.
+/// A net of `set_ideal_network` that an edit touches changes the clock network, and the timer
+/// is built again for that (the rule of the clock network comes before the resolution is
+/// resolved again).
 #[test]
 fn a_touched_ideal_network_net_rebuilds() {
     let sdc = "set_ideal_network -no_propagate [get_nets n1]\n";
     let s = after_buffer(sdc, "b1", ("g3", "A"));
-    assert_eq!((s.rebuilds, s.rebuilds_resolution), (1, 1), "{s:?}");
+    assert_eq!(
+        (s.rebuilds, s.rebuilds_clock_network, s.resolution_hits),
+        (1, 1, 0),
+        "{s:?}"
+    );
     let s = after_buffer(sdc, "b1", ("f1", "D"));
     assert_eq!(
         (s.rebuilds, s.topology, s.resolution_kept),
@@ -179,7 +195,16 @@ fn a_stale_resolution_note_is_tim0613() {
 #[test]
 fn random_buffer_edits_keep_or_rebuild_the_resolution_soundly() {
     let (s, _) = random_run().unwrap();
-    assert!(s.resolution_kept > 0 && s.rebuilds_resolution > 0, "{s:?}");
+    assert!(
+        s.resolution_kept > 0 && s.resolution_patched > 0 && s.rebuilds_resolution > 0,
+        "{s:?}"
+    );
+    // The same with lists of `-from`, `-to` and `-through` by `-of_objects`.
+    let (s, _) = lists_run().unwrap();
+    assert!(
+        s.resolution_kept > 0 && s.resolution_patched > 0 && s.rebuilds_resolution > 0,
+        "{s:?}"
+    );
 }
 
 /// Each fault of a rule of the read sets that the flat run reaches fails the run with `TIM0609`
@@ -261,11 +286,30 @@ fn connect_pin(db: &mut Db, inst: &str, pin: &str, net: Option<&str>) {
 /// flops; the statistics and the resolved constraints at the end. An error is the error of a
 /// sync.
 fn random_run() -> Result<(super::IncrStats, String), String> {
+    random_run_with("")
+}
+
+/// The constraints of the run with lists made by `-of_objects` from `-from`, `-to` and
+/// `-through`, for the patch of the resolution: the registers and cells of the net `n4` (the
+/// net of `f1/Q`, which the edits of the run reach through `g6`), a `-hold` exception and
+/// `set_dont_touch` on the cells of `n1`, which the buffers of the run join.
+const LISTS: &str = "set_false_path -from [get_cells -of_objects [get_nets n4]]\n\
+     set_false_path -to [get_cells -of_objects [get_nets n4]]\n\
+     set_false_path -hold -from [get_ports in0] -to [get_cells -of_objects [get_nets n4]]\n\
+     set_multicycle_path 2 -setup -through [get_pins -leaf -filter {@pin_direction == out} \
+         -of_objects [get_cells -of_objects [get_nets n4]]]\n\
+     set_dont_touch [get_cells -of_objects [get_nets n1]]\n";
+
+/// [`random_run`] with the lists of [`LISTS`] added to the constraints.
+fn lists_run() -> Result<(super::IncrStats, String), String> {
+    random_run_with(LISTS)
+}
+
+fn random_run_with(extra: &str) -> Result<(super::IncrStats, String), String> {
     let (mut db, _) = chain();
     add_loose_inverter(&mut db, "g5", false);
     add_loose_inverter(&mut db, "g6", true);
-    add_sdc_rows(
-        &mut db,
+    let mut sdc = String::from(
         "set_false_path -through [get_cells g?]\n\
          set_multicycle_path 2 -through [get_nets n3]\n\
          set_false_path -hold -through [get_pins {g3*/A g1/Y}]\n\
@@ -280,6 +324,11 @@ fn random_run() -> Result<(super::IncrStats, String), String> {
          set_false_path -through [get_nets -of_objects [get_cells g6]]\n\
          set_false_path -through [get_cells -of_objects \
              [get_nets -of_objects [get_pins g1/Y]]]\n",
+    );
+    sdc.push_str(extra);
+    add_sdc_rows(
+        &mut db,
+        &sdc,
         &["zq*", "get_cells*", "get_pins*", "get_nets*"],
     );
     let mut t = timer(&db, &knobs(0.125, 1.0));
@@ -337,7 +386,8 @@ fn random_run() -> Result<(super::IncrStats, String), String> {
 /// Whether the resolution was judged to hold after the edit `edit` of a checked timer of
 /// `chain` with the constraints `text` (and the rows `missing`): `Ok(true)` when it was kept,
 /// or when another reason built the timer again (a new register has check arcs); `Ok(false)`
-/// when the resolution was built again; the code of the error of a sync.
+/// when the edit hit the log of the queries (the resolution was resolved again, and patched or
+/// built again); the code of the error of a sync.
 fn kept_after(text: &str, missing: &[&str], edit: impl FnOnce(&mut Db)) -> Result<bool, String> {
     let (mut db, _) = chain();
     add_sdc_rows(&mut db, text, missing);
@@ -345,7 +395,7 @@ fn kept_after(text: &str, missing: &[&str], edit: impl FnOnce(&mut Db)) -> Resul
     edit(&mut db);
     t.sync_db(&db, &Job::new(None))
         .map_err(|e| e.code().as_str().to_owned())?;
-    Ok(t.incr_stats().rebuilds_resolution == 0)
+    Ok(hits(&t.incr_stats()) == 0)
 }
 
 /// Adds the flop `name` (`dfxtp_1`) with its clock on `n_clk`, its data on net `n1` and its
@@ -545,9 +595,42 @@ fn a_failed_query_does_not_hand_its_lookups_to_a_later_filter() {
         remove_buf(&mut db, "b1");
         t.sync_db(&db, &Job::new(None)).unwrap();
         assert_fresh(&mut t, &db);
-        t.incr_stats().rebuilds_resolution
+        hits(&t.incr_stats())
     };
     assert_eq!(rebuilds(), 1);
     let _on = set(Fault::PendingLeftOnReturn);
     assert_eq!(rebuilds(), 0);
+}
+
+/// The hooks of the patch that the random run reaches change its result or fail it: the marks
+/// of a `-through` list, the notes the resolution makes, the records of `set_dont_touch` and the
+/// shape of the exceptions. The others are not reached by it and have their tests in
+/// `patch_tests`: its `-from` and `-to` lists change only by cells that are not registers and
+/// it has no latch, no maximum delay on a port (the flags of the endpoints and the port tables
+/// do not change), no case value that an edit changes and no net that a lookup of a name makes.
+#[test]
+fn the_patch_hooks_the_flat_run_reaches_are_seen() {
+    let base = lists_run().unwrap();
+    for f in [
+        Fault::PatchThroughUnmarked,
+        Fault::PatchNotesKept,
+        Fault::PatchDontTouchKept,
+        Fault::PatchShapeIgnored,
+    ] {
+        let _on = set(f);
+        match lists_run() {
+            Err(e) => assert!(e.starts_with("TIM06"), "{f:?} failed with {e}"),
+            Ok(r) => assert!(r != base, "{f:?} left the run as it was"),
+        }
+    }
+}
+
+/// A hook that depends on the number of threads makes the run differ between them: the
+/// comparison of `the_local_check_is_identical_at_any_thread_count` can fail.
+#[test]
+fn the_thread_count_comparison_can_fail() {
+    let one = sc_kernel::run_at(1, || random_run().unwrap()).unwrap();
+    let _on = set(Fault::PatchMarksLostAtManyThreads);
+    let many = sc_kernel::run_at(8, || random_run().unwrap()).unwrap();
+    assert!(many != one, "the run did not change with the threads");
 }

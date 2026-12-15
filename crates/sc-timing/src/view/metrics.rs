@@ -51,6 +51,12 @@ pub fn record_rows(
             was.rebuilds_resolution,
             is.rebuilds_resolution,
         ),
+        (
+            "resolution_patched",
+            was.resolution_patched,
+            is.resolution_patched,
+        ),
+        ("patch_marks", was.patch_marks, is.patch_marks),
         ("renumbers", was.renumbers, is.renumbers),
         ("topology_patched", was.topology, is.topology),
         ("ports_patched", was.ports_patched, is.ports_patched),

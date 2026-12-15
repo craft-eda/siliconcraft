@@ -23,6 +23,11 @@ const SDC: &str = "set_units -time ps -capacitance fF\n\
                    set_output_delay 150 -clock clk [get_ports out*]\n\
                    set_load 10 [get_ports out*]\n";
 
+/// The edits of a run that hit the log of the queries of the resolution, patched or built again.
+pub(crate) fn hits(s: &super::IncrStats) -> u64 {
+    s.rebuilds_resolution + s.resolution_patched
+}
+
 /// `in0 -> g1 (inv) -> n1`; `n1 -> g2 (buf) -> f1/D`, `n1 -> g3 (inv) -> out0`;
 /// `f1/Q -> out1`. Returns the database and the flop.
 pub(crate) fn chain() -> (Db, InstId) {

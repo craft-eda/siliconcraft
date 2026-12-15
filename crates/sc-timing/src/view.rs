@@ -540,11 +540,13 @@ impl sc_kernel::Analysis for Timing {
         }
     }
 
-    /// With `run.self_check` on, the placed timer checks the resolutions that its edits kept:
-    /// one global resolution of the constraints, compared with the kept one
+    /// With `run.self_check` on, the placed timer checks the resolutions that its edits kept or
+    /// patched: one global resolution of the constraints, compared with the kept one
     /// ([`Timer::check_kept_resolution`]), once at the end of the step, and only when an edit
-    /// kept one since the last check. The timer is brought to the design as the step left it
-    /// first; a timer that must be built again has no kept resolution.
+    /// kept or patched one since the last check; when an edit patched one, the whole check of a
+    /// fresh build against the timer ([`Timer::check_patched`]) instead. The timer is brought
+    /// to the design as the step left it first; a timer that must be built again has no kept
+    /// resolution.
     fn end_step(&mut self, db: &Db, env: &mut Env) -> Result<(), Diagnostic> {
         if !self.key.self_check || self.key.per_call {
             return Ok(());
@@ -560,8 +562,9 @@ impl sc_kernel::Analysis for Timing {
         let State::Placed(p) = &mut self.state else {
             return Ok(());
         };
+        let at = DesignPlacement::of(db.id(), &snap);
         p.timer
-            .check_kept_resolution(&snap, &Timing::meter(&env.job))
+            .check_patched(&snap, &at, &p.para, &Timing::meter(&env.job))
     }
 }
 

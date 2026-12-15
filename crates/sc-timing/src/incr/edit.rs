@@ -973,8 +973,12 @@ impl Timer {
             }
         }
         delta.objs.extend(nl.edit_net_objects(&net_edit));
-        // A dissolved net that a lookup returned, or that is a constant, in the old numbering.
-        if self.listed_net(&net_edit.dissolved) {
+        // A dissolved net that a lookup returned, in the old numbering (the flat nets are
+        // numbered again below): the resolution is a hit, as for any other name or net of the
+        // edit. The graph patch reads the resolution only for the ideal networks (`walk_pins`)
+        // and the size of the exception index, so it goes on.
+        let dissolved_hit = self.listed_net(&net_edit.dissolved);
+        if dissolved_hit && fault!(PatchDissolvedRebuilds) {
             return Ok(Patched::Rebuild(Rebuild::Resolution));
         }
         // A net with a bidirectional pin has a net of the split that copies its sinks: an edit
@@ -1489,9 +1493,26 @@ impl Timer {
             fanin: &fanin_changed,
             moved: &moved,
         };
-        if let Some(why) = self.kept(&delta, &nets, &touched, job)? {
+        let hit = self.resolution_changed(&delta, &nets) || dissolved_hit;
+        if let Some(why) = self.kept(&delta, &touched, job)? {
             return Ok(Patched::Rebuild(why));
         }
+        // A hit resolves the constraints again on the patched graph: the exceptions that
+        // differ only in the pins of their lists are patched in (`incr::patch_res`), anything
+        // else builds the timer again. The vertices the edit made are for the counters.
+        let patch = if hit {
+            let mut fresh = touched.fresh.to_vec();
+            fresh.sort_unstable();
+            match self.plan_resolution(snap, &fresh, job)? {
+                super::patch_res::Resolve::Rebuild => {
+                    return Ok(Patched::Rebuild(Rebuild::Resolution));
+                }
+                super::patch_res::Resolve::Patch(p) => Some(p),
+            }
+        } else {
+            self.stats.resolution_kept += 1;
+            None
+        };
 
         // The frontier: its levels may have changed.
         for s in 0..self.sv.len() {
@@ -1518,6 +1539,9 @@ impl Timer {
                     st.latch_start.extend(starts.iter().copied());
                 }
             }
+        }
+        if let Some(p) = patch {
+            self.apply_resolution(*p, job)?;
         }
         self.stats.topology += 1;
         if !topo.boundary.is_empty() {
@@ -1703,11 +1727,12 @@ impl Timer {
         })
     }
 
-    /// Why the patched graph cannot keep the timer: the clock network, the resolved
-    /// constraints, the endpoints or the constant reach of an endpoint are not those the
-    /// graph gives now. `None` when they are.
+    /// Why the patched graph cannot keep the timer: the clock network, the endpoints or the
+    /// constant reach of an endpoint are not those the graph gives now. `None` when they are.
+    /// The resolved constraints are not judged here: `resolution_changed` says whether the
+    /// edit hit the log of their queries, and a hit is resolved again (`plan_resolution`).
     ///
-    /// The work is the edit's: its names (`resolution_changed`), the pins of the changed nets
+    /// The work is the edit's: the pins of the changed nets
     /// and the pins that moved (`walk_pins`: the clock rule and the output ports), and the forward cone of the vertices whose
     /// fan-in or level changed as far as the flag of constant reach changes (`tied`, computed
     /// by `constants::tied_at`, the rule of the full function for one vertex). The cone is
@@ -1719,22 +1744,9 @@ impl Timer {
     fn kept(
         &mut self,
         delta: &Delta,
-        nets: &BTreeSet<u32>,
         t: &Touched<'_>,
         job: &Job,
     ) -> Result<Option<Rebuild>, Diagnostic> {
-        if self.resolution_changed(delta, nets) {
-            // The vertices the edit made, for the counters of the hit (`incr::why`): the work
-            // is the edit's.
-            let g = &self.graph;
-            self.edit_fresh = t
-                .fresh
-                .iter()
-                .map(|&v| g.vertex_src[v as usize].0)
-                .collect();
-            self.edit_fresh.sort_unstable();
-            return Ok(Some(Rebuild::Resolution));
-        }
         job.charge(delta.objs.len() as u64)?;
         if let Some(why) = self.walk_pins(t, job)? {
             return Ok(Some(why));
@@ -1775,7 +1787,6 @@ impl Timer {
             };
             self.stats.flags_recomputed += self.reach.update(&probe, &edit, job)?;
         }
-        self.stats.resolution_kept += 1;
         Ok(None)
     }
 

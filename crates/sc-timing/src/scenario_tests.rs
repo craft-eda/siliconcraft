@@ -352,6 +352,58 @@ fn sync_updates_every_scenario() {
     }
 }
 
+/// A patched resolution marks the endpoints of every scenario: a register that joins a `-to`
+/// list and one that leaves it, with no edit of their data pins, are checked again in the
+/// second scenario too.
+#[test]
+fn a_patched_resolution_marks_every_scenario() {
+    use crate::cons::fault::{Fault, set};
+    let run = |fault: Option<Fault>| -> Result<u64, String> {
+        let mut db = design(scaled("tt", 1.0));
+        add_sdc(&mut db, "default");
+        crate::incr::edit::tests::add_sdc_rows(
+            &mut db,
+            "set_false_path -to [get_cells -of_objects \\
+             [get_nets -of_objects [get_pins u_inv/A]]]\n",
+            &[],
+        );
+        add_corner(&mut db, "ff", 0.5);
+        declare(
+            &mut db,
+            vec![def("typ", "tt", true, true), def("fast", "ff", true, true)],
+        );
+        let k = TimingKnobs {
+            check_full: true,
+            ..k()
+        };
+        let mut t = new_timer(&db, &k).unwrap();
+        observe(&mut t, 0);
+        observe(&mut t, 1);
+        let out =
+            crate::incr::edit::tests::net(&db, crate::incr::edit::tests::pin(&db, "u_ff2", "Q"));
+        let inv_a = crate::incr::edit::tests::pin(&db, "u_inv", "A");
+        let mut x = db.begin();
+        x.connect(inv_a, Some(out)).unwrap();
+        let _ = x.commit("rewire");
+        let _on = fault.map(set);
+        t.sync_db(&db, &Job::new(None))
+            .map_err(|e| format!("{} {}", e.code().as_str(), e.message))?;
+        let s = t.incr_stats();
+        let mut fresh = new_timer(&db, &k).unwrap();
+        for sc in [0, 1] {
+            assert_eq!(
+                observe(&mut t, sc),
+                observe(&mut fresh, sc),
+                "scenario {sc}"
+            );
+        }
+        Ok(s.resolution_patched)
+    };
+    assert_eq!(run(None).unwrap(), 1);
+    let e = run(Some(Fault::PatchFirstScenarioOnly)).unwrap_err();
+    assert!(e.starts_with("TIM060"), "{e}");
+}
+
 /// What a reader sees of scenario `s` at some pins, as bits: the slews, the slacks and the
 /// endpoint slacks. The slot layout of an incremental update differs from a fresh one, so the
 /// arrays are not compared here.

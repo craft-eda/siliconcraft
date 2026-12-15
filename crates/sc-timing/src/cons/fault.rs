@@ -91,6 +91,40 @@ mod imp {
         PadNetMovedDropped,
         /// The check of a pad net does not read the old nets of the pins of removed cells.
         PadNetRemovedDropped,
+        /// A dissolved net that a lookup returned builds the resolution again.
+        PatchDissolvedRebuilds,
+        /// A resolution whose case analysis differs is patched in.
+        PatchCaseIgnored,
+        /// A resolution whose exceptions have another shape is patched in.
+        PatchShapeIgnored,
+        /// The vertices that join or leave a `-through` list are not marked.
+        PatchThroughUnmarked,
+        /// The vertices that join or leave a `-from` list are marked, but not the ends of the
+        /// cut arcs that start there.
+        PatchFromPinOnly,
+        /// The endpoints that join or leave a `-to` list are not checked again.
+        PatchToUnmarked,
+        /// The endpoints of a `-to` list of a tracked exception (with a `-from` or
+        /// `-through`) are not checked again: only the exceptions that the index of `-to` pins
+        /// holds are.
+        PatchToTrackedDropped,
+        /// The latches that join or leave a `-to` list are not settled again.
+        PatchLatchUnsettled,
+        /// The flags of the endpoints that are timed are not computed again.
+        PatchConstrainedKept,
+        /// A resolution whose port tables differ is patched in.
+        PatchPortsIgnored,
+        /// The notes of the resolution are not spliced into the notes of the build.
+        PatchNotesKept,
+        /// The log of the queries of the old resolution is kept.
+        PatchLogKept,
+        /// The `set_dont_touch` records of the old resolution are kept.
+        PatchDontTouchKept,
+        /// The marks of `-through` lists are dropped when more than one thread runs (a test
+        /// that the comparison between thread counts can fail).
+        PatchMarksLostAtManyThreads,
+        /// The marks go to the first scenario only.
+        PatchFirstScenarioOnly,
     }
 
     static ON: AtomicU32 = AtomicU32::new(0);
