@@ -115,7 +115,7 @@ fn the_names_of_the_flat_body_are_the_path_of_the_occurrence_and_the_name_in_its
     let occ = occurrences_of(&plan, &ir);
     let flat_names = names(&flat, flat_top(&flat));
     let inputs = sc_synth::HoldInputs::default();
-    let base = GoldBase::new(
+    let base = GoldBase::new_naming(
         flat,
         &inputs,
         &[],
@@ -136,4 +136,38 @@ fn the_names_of_the_flat_body_are_the_path_of_the_occurrence_and_the_name_in_its
         }
     }
     assert!(seen >= 4, "{seen}");
+}
+
+#[test]
+fn the_record_names_of_a_hierarchical_golden_side_are_the_same_after_its_ir_is_dropped() {
+    // `GoldBase` keeps no Bit IR: the labels come from its own flop tables and the paths from
+    // the walk made in `new`. The expected pairs are what the walk over the IR gave before
+    // (labels of the flops in their module, one pair for each occurrence), flops created in an
+    // order that is not the order of their labels (q, p, s, s2).
+    let (ir, _top) = design();
+    let base = GoldBase::new_naming(
+        ir,
+        &sc_synth::HoldInputs::default(),
+        &[],
+        Some(sc_synth::Placement::Shared(
+            std::collections::BTreeMap::default(),
+        )),
+    )
+    .unwrap();
+    assert!(base.names_registers());
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(
+        base.record_names("leaf", false, "q", "p"),
+        [pair("u1/q", "u1/p"), pair("u2/q", "u2/p")]
+    );
+    assert_eq!(
+        base.record_names("leaf", false, "s2", ""),
+        [pair("u1/s2", ""), pair("u2/s2", "")]
+    );
+    assert_eq!(base.flat_names("leaf", "s"), ["u1/s", "u2/s"]);
+    // A name that is no live flop (an input, a missing name) has no names.
+    let none: Vec<(String, String)> = Vec::new();
+    assert_eq!(base.record_names("leaf", false, "d", ""), none);
+    assert_eq!(base.record_names("leaf", false, "q", "nope"), none);
+    assert_eq!(base.record_names("nomod", false, "q", ""), none);
 }

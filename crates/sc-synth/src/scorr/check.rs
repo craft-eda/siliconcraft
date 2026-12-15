@@ -284,8 +284,8 @@ pub(crate) fn seq_golden(
             let key = (m.raw(), node.raw());
             let label = format!(
                 "{}.{}",
-                base.ir().module_name(m),
-                base.ir().leaf_label(node).map_or("?", |l| l.0)
+                base.module_name(m),
+                base.label(m, node).unwrap_or("?")
             );
             if let Some(first) = items.get(&key) {
                 errors.push(Diagnostic::new(

@@ -70,7 +70,7 @@ pub(super) fn golden_side(ctx: &mut Ctx, inputs: &HoldInputs) -> Result<GoldenSi
     )
     .map_err(first)?;
     Ok(GoldenSide {
-        base: Arc::new(GoldBase::new(g.bit, inputs, &g.kept, g.occurrences)?),
+        base: Arc::new(GoldBase::new_naming(g.bit, inputs, &g.kept, g.occurrences)?),
         trees: g.trees,
         notes: g.notes,
     })

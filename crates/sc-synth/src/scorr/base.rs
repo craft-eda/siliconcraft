@@ -563,25 +563,115 @@ impl ModBase {
 /// The golden side as the lowering made it: the Bit IR before the hold step, before any relation
 /// and before any removal, on which the base of every relation is asked (module doc). The
 /// names of its flops are the keys of the record.
+///
+/// The Bit IR is dropped when `new` has built what it needs: the models, the base contexts, the
+/// flop names (`FlopNames`, one text arena for each module), the module names and, for
+/// [`GoldBase::new_naming`], the occurrence paths. Memory: `GoldBase` holds the models and, for
+/// each live flop, its label bytes plus 16 bytes (offset 8, node 4 and node-order index 4); the
+/// table of a module is sized by its own flops. The module names are one string for each
+/// module. The occurrence paths (`prefixes`, `new_naming` only) are one string for each
+/// occurrence of each module (one for each module of a flat body), joined paths and so sized by
+/// the occurrences, not by the cells. Nothing is kept of the gate rows, the port tables or the
+/// name pools of the Bit IR.
 pub struct GoldBase {
-    ir: BitIr,
     modules: BTreeMap<String, BModuleId>,
-    names: HashMap<u32, Vec<(String, NodeId)>>,
+    module_names: BTreeMap<u32, String>,
+    names: HashMap<u32, FlopNames>,
     per: HashMap<u32, ModBase>,
     occ: Option<Placement>,
     flat_module: Option<BModuleId>,
     kept: Vec<BModuleId>,
     inputs: crate::seq_constprop::HoldInputs,
-    /// The flat path of each occurrence of each module of `ir`, each followed by `/`, made on
-    /// the first [`GoldBase::record_names`] that needs it.
-    prefixes: std::sync::OnceLock<BTreeMap<BModuleId, Vec<String>>>,
+    /// The flat path of each occurrence of each module of the golden side, each followed by
+    /// `/`; `None` when the base was made by [`GoldBase::new`] (the record is never named) or has
+    /// no placement (`occ` is `None`).
+    prefixes: Option<BTreeMap<BModuleId, Vec<String>>>,
+}
+
+/// The live flops of one module with their labels: the labels are in one text arena, in the
+/// order of the labels (so a flop is found by name by binary search), and `by_node` lists the
+/// flops by node (so a label is found by node by binary search). 16 bytes and the label bytes
+/// for each flop, no allocation for each flop.
+struct FlopNames {
+    text: String,
+    /// `off[i]..off[i + 1]` is the label `i` in `text`.
+    off: Vec<usize>,
+    /// The flop of label `i`.
+    nodes: Vec<NodeId>,
+    /// The labels, sorted by the node of the flop.
+    by_node: Vec<u32>,
+}
+
+impl FlopNames {
+    /// The live flops of `m` in `ir`, sorted by label (ties keep the order of the nodes).
+    fn of(ir: &BitIr, m: BModuleId) -> FlopNames {
+        // The labels are borrowed from `ir`: the sort allocates no string for a flop.
+        let mut flops: Vec<(&str, NodeId)> = ir
+            .nodes_of(m)
+            .into_iter()
+            .filter(|&n| ir.is_alive(n) && ir.node_kind(n) == sc_bit::NodeKind::Dff)
+            .filter_map(|n| ir.leaf_label(n).map(|(l, _)| (l, n)))
+            .collect();
+        if flops.len() >= 16_384 {
+            sc_kernel::sort_by(&mut flops, |a, b| a.0.cmp(b.0));
+        } else {
+            flops.sort_by(|a, b| a.0.cmp(b.0));
+        }
+        let mut text = String::new();
+        let mut off = Vec::with_capacity(flops.len() + 1);
+        let mut nodes = Vec::with_capacity(flops.len());
+        for &(l, n) in &flops {
+            off.push(text.len());
+            text.push_str(l);
+            nodes.push(n);
+        }
+        off.push(text.len());
+        let mut by_node: Vec<u32> = (0u32..).take(nodes.len()).collect();
+        by_node.sort_unstable_by_key(|&i| nodes[i as usize].raw());
+        FlopNames {
+            text,
+            off,
+            nodes,
+            by_node,
+        }
+    }
+
+    fn label_at(&self, i: usize) -> &str {
+        &self.text[self.off[i]..self.off[i + 1]]
+    }
+
+    /// The flop with the label `name`; the last one when several flops of the module have it
+    /// (what `slice::binary_search_by` finds on a run of equal keys).
+    fn flop(&self, name: &str) -> Option<NodeId> {
+        // The first label above `name`; the flop before it has the label when it equals `name`.
+        let (mut lo, mut hi) = (0, self.nodes.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.label_at(mid) > name {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        let i = lo.checked_sub(1)?;
+        (self.label_at(i) == name).then(|| self.nodes[i])
+    }
+
+    /// The label of the flop `n`.
+    fn label(&self, n: NodeId) -> Option<&str> {
+        let k = self
+            .by_node
+            .binary_search_by_key(&n.raw(), |&i| self.nodes[i as usize].raw())
+            .ok()?;
+        Some(self.label_at(self.by_node[k] as usize))
+    }
 }
 
 /// The flat path of every occurrence of every module of `ir`, each followed by `/` (empty for a
 /// root), by module: the walk of `sc_db::occurrence` from each root (a module that no live
 /// instance names). On the copy of `hier.mode = shared` an instance of a boundary is named by its
 /// path in the parent, so the joined names are the flat path. One table of the occurrences of
-/// modules (not of cells), made once per golden side and only when the record names a register.
+/// modules (not of cells), made once by [`GoldBase::new_naming`] and kept for the step.
 fn occurrence_prefixes(ir: &BitIr) -> BTreeMap<BModuleId, Vec<String>> {
     let mut out: BTreeMap<BModuleId, Vec<String>> = BTreeMap::new();
     for root in ir.roots() {
@@ -613,19 +703,24 @@ impl std::fmt::Debug for GoldBase {
 }
 
 impl GoldBase {
-    /// Whether the record can name the registers of this golden side: it is the flat body
-    /// (`hier.mode = flat`) or the modules of `hier.mode = shared`, whose occurrence paths are
-    /// known. A golden side of the modules as lowered and nothing more (`GoldMode::Held`) names
+    /// Whether the record can name the registers of this golden side: it was made by
+    /// [`GoldBase::new_naming`] and is the flat body (`hier.mode = flat`) or the modules of
+    /// `hier.mode = shared`, whose occurrence paths are known. A golden side of the modules as
+    /// lowered and nothing more (`GoldMode::Held`), and a base made by [`GoldBase::new`], name
     /// none.
     #[must_use]
     pub fn names_registers(&self) -> bool {
-        self.occ.is_some()
+        self.prefixes.is_some()
     }
 
     /// The base of `ir`. `occ` says where the registers of a recorded module are: the
     /// occurrences of the modules in the flat body when `ir` is one (`hier.mode = flat`), or
     /// the occurrences that the shared copy put into each parent (`hier.mode = shared`); `kept`
     /// are the keep boundaries (never swept).
+    ///
+    /// This base asks the questions of the check and never names a register for the record
+    /// ([`GoldBase::record_names`] and [`GoldBase::flat_names`] give nothing): no occurrence
+    /// paths are made.
     ///
     /// # Errors
     /// The errors of the job.
@@ -635,25 +730,36 @@ impl GoldBase {
         kept: &[BModuleId],
         occ: Option<Placement>,
     ) -> Result<GoldBase, Diagnostic> {
+        Self::build(ir, inputs, kept, occ, false)
+    }
+
+    /// [`GoldBase::new`] that also makes the flat path of each occurrence of each module (when
+    /// `occ` is given), so that the record can name registers ([`GoldBase::record_names`]).
+    ///
+    /// # Errors
+    /// The errors of the job.
+    pub fn new_naming(
+        ir: BitIr,
+        inputs: &crate::seq_constprop::HoldInputs,
+        kept: &[BModuleId],
+        occ: Option<Placement>,
+    ) -> Result<GoldBase, Diagnostic> {
+        Self::build(ir, inputs, kept, occ, true)
+    }
+
+    fn build(
+        ir: BitIr,
+        inputs: &crate::seq_constprop::HoldInputs,
+        kept: &[BModuleId],
+        occ: Option<Placement>,
+        naming: bool,
+    ) -> Result<GoldBase, Diagnostic> {
         let facts = crate::seq_constprop::facts::Facts::compute(&ir, inputs, kept);
         let mods = ir.modules();
         let flat_module =
             (matches!(occ, Some(Placement::Flat(_))) && mods.len() == 1).then(|| mods[0]);
         let built = try_map(&mods, |_, &m| {
-            let mut names: Vec<(String, NodeId)> = Vec::new();
-            for n in ir.nodes_of(m) {
-                if ir.is_alive(n)
-                    && ir.node_kind(n) == sc_bit::NodeKind::Dff
-                    && let Some((name, _)) = ir.leaf_label(n)
-                {
-                    names.push((name.to_owned(), n));
-                }
-            }
-            if names.len() >= 16_384 {
-                sc_kernel::sort_by(&mut names, |a, b| a.0.cmp(&b.0));
-            } else {
-                names.sort_by(|a, b| a.0.cmp(&b.0));
-            }
+            let names = FlopNames::of(&ir, m);
             let model = Model::new(&ir, m);
             let ctx = model.as_ref().map_or_else(BaseCtx::default, |x| {
                 BaseCtx::new(inputs, &facts, &ir, m, x)
@@ -677,8 +783,14 @@ impl GoldBase {
             .iter()
             .map(|&m| (ir.module_name(m).to_owned(), m))
             .collect();
+        let module_names = mods
+            .iter()
+            .map(|&m| (m.raw(), ir.module_name(m).to_owned()))
+            .collect();
+        let prefixes = (naming && occ.is_some()).then(|| occurrence_prefixes(&ir));
+        drop(ir);
         Ok(GoldBase {
-            ir,
+            module_names,
             modules,
             names,
             per,
@@ -686,7 +798,7 @@ impl GoldBase {
             flat_module,
             kept: kept.to_vec(),
             inputs: inputs.clone(),
-            prefixes: std::sync::OnceLock::new(),
+            prefixes,
         })
     }
 
@@ -695,15 +807,19 @@ impl GoldBase {
         &self.inputs
     }
 
-    pub(crate) fn ir(&self) -> &BitIr {
-        &self.ir
+    /// The name of module `m` of the golden side (empty for a module it does not have).
+    pub(crate) fn module_name(&self, m: BModuleId) -> &str {
+        self.module_names.get(&m.raw()).map_or("", String::as_str)
+    }
+
+    /// The label of the live flop `n` of module `m`.
+    pub(crate) fn label(&self, m: BModuleId, n: NodeId) -> Option<&str> {
+        self.names.get(&m.raw())?.label(n)
     }
 
     /// The flop `name` of module `m`.
     pub(crate) fn flop(&self, m: BModuleId, name: &str) -> Option<NodeId> {
-        let list = self.names.get(&m.raw())?;
-        let i = list.binary_search_by(|(s, _)| s.as_str().cmp(name)).ok()?;
-        Some(list[i].1)
+        self.names.get(&m.raw())?.flop(name)
     }
 
     /// Simulation hash key of `reg` at step `N` (from its first occurrence), or `None` when
@@ -736,7 +852,7 @@ impl GoldBase {
         let Some(r) = model.reg_index(node) else {
             return Ok(None);
         };
-        let Some(sim) = mb.sim(self.ir.module_name(gm), gm.raw())? else {
+        let Some(sim) = mb.sim(self.module_name(gm), gm.raw())? else {
             return Ok(None);
         };
         Ok(sim.key(r as usize, flip))
@@ -775,7 +891,7 @@ impl GoldBase {
                 continue;
             };
             if mb
-                .sim(self.ir.module_name(gm), gm.raw())?
+                .sim(self.module_name(gm), gm.raw())?
                 .is_some_and(|sim| sim.fails(r as usize, Rel::Eq { rep: q, inv }))
             {
                 return Ok(true);
@@ -807,7 +923,7 @@ impl GoldBase {
         reg: &str,
         rep: &str,
     ) -> Vec<(String, String)> {
-        if self.occ.is_none() {
+        if !self.names_registers() {
             return Vec::new();
         }
         self.name_pairs(module, flat_row, reg, rep)
@@ -823,13 +939,15 @@ impl GoldBase {
         reg: &str,
         rep: &str,
     ) -> Vec<(String, String)> {
-        let label = |n: NodeId| self.ir.leaf_label(n).map(|l| l.0.to_owned());
+        let Some(prefixes) = self.prefixes.as_ref() else {
+            return Vec::new();
+        };
         let Ok(ts) = self.targets(module, flat_row, reg, rep) else {
             return Vec::new();
         };
-        let prefixes = self.prefixes.get_or_init(|| occurrence_prefixes(&self.ir));
         let mut out = Vec::new();
         for (m, n, r) in ts {
+            let label = |n: NodeId| self.label(m, n).map(str::to_owned);
             let (Some(a), b) = (label(n), r.map(label)) else {
                 continue;
             };
@@ -1016,7 +1134,7 @@ impl GoldBase {
                 let frozen = vec![false; rel.len()];
                 let any_active = rel.iter().any(|x| *x != Rel::Keep);
                 let sim = if mb.ctx.steps > 0 && any_active {
-                    mb.sim(self.ir.module_name(BModuleId::new(m)), m)?
+                    mb.sim(self.module_name(BModuleId::new(m)), m)?
                 } else {
                     None
                 };
@@ -1067,7 +1185,7 @@ mod tests {
     use sc_kernel::Job;
     use sc_sat::Budget;
 
-    use super::{BaseCtx, BaseSim, failing_with};
+    use super::{BaseCtx, BaseSim, FlopNames, GoldBase, failing_with};
     use crate::scorr::induct::Rel;
     use crate::scorr::model::Model;
 
@@ -1167,5 +1285,76 @@ mod tests {
         assert_eq!(err.code(), crate::codes::SYN1119);
         assert_eq!(err.severity(), sc_api::diag::Severity::Error);
         assert!(err.message.contains("top"), "{}", err.message);
+    }
+
+    /// A module `top` with the flops `names` in this order, all loading `x`, and the input `x`.
+    fn flops(
+        names: &[&str],
+    ) -> (
+        BitIr,
+        sc_bit::BModuleId,
+        Vec<sc_bit::NodeId>,
+        sc_bit::NodeId,
+    ) {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let clk = ir.add_input(m, "clk", 0).unwrap();
+        let x = ir.add_input(m, "x", 0).unwrap();
+        let mut nodes = Vec::new();
+        for (k, name) in names.iter().enumerate() {
+            let (_, q) = ir
+                .dff(
+                    m,
+                    DffSpec {
+                        clk,
+                        d: x,
+                        en: None,
+                        async_ctrl: None,
+                        sync_ctrl: None,
+                    },
+                    name,
+                    None,
+                )
+                .unwrap();
+            ir.add_output(m, &format!("o{k}"), 0, q).unwrap();
+            nodes.push(q.node());
+        }
+        (ir, m, nodes, x.node())
+    }
+
+    #[test]
+    fn flop_names_find_the_last_of_equal_labels_like_the_slice_search() {
+        // Three flops with one label: `slice::binary_search_by` of the list sorted by label
+        // answered with the last one, and the record keys are resolved the same way.
+        let (ir, m, nodes, _) = flops(&["b", "a", "a", "c", "a"]);
+        let names = FlopNames::of(&ir, m);
+        assert_eq!(names.flop("a"), Some(nodes[4]));
+        assert_eq!(names.flop("b"), Some(nodes[0]));
+        assert_eq!(names.flop("c"), Some(nodes[3]));
+        assert_eq!(names.flop("0"), None);
+        assert_eq!(names.flop("ab"), None);
+        assert_eq!(names.flop("z"), None);
+        // The labels of the nodes come back by node.
+        for (n, l) in nodes.iter().zip(["b", "a", "a", "c", "a"]) {
+            assert_eq!(names.label(*n), Some(l));
+        }
+    }
+
+    #[test]
+    fn a_node_that_is_no_flop_has_no_label() {
+        let (ir, m, nodes, x) = flops(&["p", "q"]);
+        let names = FlopNames::of(&ir, m);
+        // An input has a label in the Bit IR, but the table lists flops only.
+        assert!(ir.leaf_label(x).is_some());
+        assert_eq!(names.label(x), None);
+        assert_eq!(names.label(sc_bit::NodeId::new(0)), None);
+        assert_eq!(names.label(nodes[0]), Some("p"));
+        let base =
+            GoldBase::new(ir, &crate::seq_constprop::HoldInputs::default(), &[], None).unwrap();
+        assert_eq!(base.label(m, x), None);
+        assert_eq!(base.label(m, nodes[1]), Some("q"));
+        assert_eq!(base.module_name(m), "top");
+        assert_eq!(base.module_name(sc_bit::BModuleId::new(9)), "");
+        assert!(!base.names_registers());
     }
 }
