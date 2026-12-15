@@ -2,7 +2,6 @@
 //! of each topology rebuild and, for a rebuild that a resolution hit caused, what the old and the
 //! new resolution differ in. Counters only: nothing here changes a decision.
 
-use std::collections::BTreeSet;
 use std::fmt::{Debug, Write};
 
 use super::IncrStats;
@@ -302,7 +301,7 @@ fn canon_set<T: Debug>(v: &[T], pin: &dyn Fn(u32) -> u32) -> Vec<String> {
 /// payload, the check, the edge, the order, the place, the number of `-through` lists with their
 /// edges, whether it is tracked, and per list (`-from`, each `-through`, `-to`) whether its
 /// pins, cells and clocks are each empty, with the clocks of `-to` equal.
-fn same_shape(a: &Exception, b: &Exception) -> bool {
+pub(crate) fn same_shape(a: &Exception, b: &Exception) -> bool {
     let empties = |p: &PointSet| (p.pins.is_empty(), p.cells.is_empty(), p.clocks.is_empty());
     a.kind == b.kind
         && a.check == b.check
@@ -321,17 +320,113 @@ fn same_shape(a: &Exception, b: &Exception) -> bool {
             .all(|(x, y)| empties(x) == empties(y))
 }
 
-/// The pins (source pin IDs) of a list: its pins and the pins its cells stand for, sorted.
-fn pins_of(p: &PointSet, pin: &dyn Fn(u32) -> u32) -> Vec<u32> {
+/// The keys of a list: its pins and the pins its cells stand for, each mapped by `key`, sorted
+/// and without repeats.
+fn keys_of(p: &PointSet, key: &dyn Fn(u32) -> u32) -> Vec<u32> {
     let mut v: Vec<u32> = p
         .pins
         .iter()
         .chain(&p.cell_pins)
-        .map(|&VertexId(v)| pin(v))
+        .map(|&VertexId(v)| key(v))
         .collect();
     v.sort_unstable();
     v.dedup();
     v
+}
+
+/// One list of an exception.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum List {
+    From,
+    /// The `-through` list of this index.
+    Through(u32),
+    To,
+}
+
+/// How one list of one exception differs between two resolutions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ListDiff {
+    /// The index of the exception in both lists of exceptions.
+    pub exc: usize,
+    pub list: List,
+    /// The keys in the list of exactly one of the two, ascending.
+    pub keys: Vec<u32>,
+    /// The clock lists of the two differ.
+    pub clocks_differ: bool,
+}
+
+/// The lists of the exceptions of `a` and `b` that differ, in exception order (and `-from`,
+/// `-through`, `-to` within one). A key is what `ka` and `kb` make of a vertex of the resolution
+/// they belong to (the source pin to compare two numberings, the vertex itself, `same_keys`,
+/// to compare two resolutions of one graph; the equal-list fast path holds only then). The
+/// pairs of exceptions with a different number of `-through` lists, and the exceptions past the
+/// shorter list, are skipped: the caller compares the shapes.
+///
+/// Parallel per exception, results in exception order. The part of one exception is serial:
+/// the sort and the merge of each of its lists, linear in the list. Only an exception with a
+/// list of the order of the design is a long tail, and the fast path leaves out the lists that
+/// did not change.
+pub(crate) fn list_diffs(
+    before: &[Exception],
+    after: &[Exception],
+    ka: &(dyn Fn(u32) -> u32 + Sync),
+    kb: &(dyn Fn(u32) -> u32 + Sync),
+    same_keys: bool,
+) -> Vec<ListDiff> {
+    let count = before.len().min(after.len());
+    let per: Vec<Vec<ListDiff>> = sc_kernel::map_range(count, |i| {
+        let (old, new) = (&before[i], &after[i]);
+        let mut out = Vec::new();
+        if old.through.len() != new.through.len() {
+            return out;
+        }
+        let lists = std::iter::once((List::From, &old.from, &new.from))
+            .chain(
+                old.through
+                    .iter()
+                    .zip(&new.through)
+                    .enumerate()
+                    .map(|(k, (p, q))| (List::Through(u32::try_from(k).unwrap_or(u32::MAX)), p, q)),
+            )
+            .chain(std::iter::once((List::To, &old.to, &new.to)));
+        for (list, p, q) in lists {
+            let clocks_differ = p.clocks != q.clocks;
+            let keys = if same_keys && p.pins == q.pins && p.cell_pins == q.cell_pins {
+                Vec::new()
+            } else {
+                symmetric_difference(&keys_of(p, ka), &keys_of(q, kb))
+            };
+            if clocks_differ || !keys.is_empty() {
+                out.push(ListDiff {
+                    exc: i,
+                    list,
+                    keys,
+                    clocks_differ,
+                });
+            }
+        }
+        out
+    });
+    per.into_iter().flatten().collect()
+}
+
+/// Adds the keys of `diffs` to the counts of `d`: a key for which `is_fresh` holds (the edit
+/// made or removed the vertex, or it is in one graph only) as fresh, any other as existing,
+/// and `existing_slotted` when `slotted` holds for some existing key.
+pub(crate) fn count_hit(
+    diffs: &[ListDiff],
+    is_fresh: impl Fn(u32) -> bool,
+    slotted: impl Fn(u32) -> bool,
+    d: &mut HitDiff,
+) {
+    for key in diffs.iter().flat_map(|l| &l.keys) {
+        if is_fresh(*key) {
+            d.fresh += 1;
+        } else {
+            d.existing += 1;
+            d.existing_slotted |= slotted(*key);
+        }
+    }
 }
 
 impl Timer {
@@ -389,27 +484,17 @@ impl Timer {
         };
         d.ports_equal = ports(self, &pin_old) == ports(new, &pin_new);
         let in_graph = |t: &Timer, id: u32| t.graph.vertex(SrcPin(id));
-        for (x, y) in a.exceptions.iter().zip(&b.exceptions) {
-            if x.through.len() != y.through.len() {
-                continue;
-            }
-            let lists = std::iter::once((&x.from, &y.from))
-                .chain(x.through.iter().zip(&y.through))
-                .chain(std::iter::once((&x.to, &y.to)));
-            for (p, q) in lists {
-                let (old, new_pins) = (pins_of(p, &pin_old), pins_of(q, &pin_new));
-                for id in symmetric_difference(&old, &new_pins) {
-                    let made = self.edit_fresh.binary_search(&id).is_ok();
-                    match (in_graph(self, id), in_graph(new, id)) {
-                        (Some(v), Some(_)) if !made => {
-                            d.existing += 1;
-                            d.existing_slotted |= self.holds_slots(v);
-                        }
-                        _ => d.fresh += 1,
-                    }
-                }
-            }
-        }
+        let diffs = list_diffs(&a.exceptions, &b.exceptions, &pin_old, &pin_new, false);
+        count_hit(
+            &diffs,
+            |id| {
+                self.edit_fresh.binary_search(&id).is_ok()
+                    || in_graph(self, id).is_none()
+                    || in_graph(new, id).is_none()
+            },
+            |id| in_graph(self, id).is_some_and(|v| self.holds_slots(v)),
+            &mut d,
+        );
         d
     }
 
@@ -421,11 +506,30 @@ impl Timer {
     }
 }
 
-/// The elements in exactly one of two sorted lists without repeats, in ascending order.
+/// The elements in exactly one of two sorted lists without repeats, in ascending order: a
+/// merge, linear in the lists.
 fn symmetric_difference(a: &[u32], b: &[u32]) -> Vec<u32> {
-    let (sa, sb): (BTreeSet<u32>, BTreeSet<u32>) =
-        (a.iter().copied().collect(), b.iter().copied().collect());
-    sa.symmetric_difference(&sb).copied().collect()
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => {
+                out.push(a[i]);
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                out.push(b[j]);
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
+    out
 }
 
 /// The helpers of the tests of the counters.
