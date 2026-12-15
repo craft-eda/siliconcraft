@@ -557,6 +557,8 @@ fn estimator_entries_are_compared_by_bits() {
         clock_unit: Ok(u),
         dbu_per_um: 1000.0,
         knobs: sc_steiner::SteinerKnobs::new(0, 0.3),
+        c_table: None,
+        c_note: None,
     };
     // Driver and sink at one point: no wire, an Elmore delay of exactly 0.
     let spec = NetSpec {

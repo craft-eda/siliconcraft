@@ -12,6 +12,7 @@
 //!
 //! The design page "Delay calculation" gives the decisions and their evidence.
 
+pub mod c_table;
 pub mod cache;
 pub mod ceff;
 pub mod elmore;

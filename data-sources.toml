@@ -129,6 +129,13 @@ source = "two-domain test design (README.md in the folder)"
 how = "hand-written gate-level Verilog and UPF; the cells are names of sky130_fd_sc_hd cells, no library text is copied"
 
 [[data]]
+path = "crates/sc-timing/data/wire_c_*.json"
+origin = "generated"
+licence = "Apache-2.0"
+source = "the capacitance per um of signal wires by Steiner length, fitted to the extraction (route.extract with the OpenRCX rules of the platform) of routed corpus runs; each row lists its runs with design and commit"
+how = "`cargo xtask wire-fit --run DESIGN:COMMIT:FOLDER ... --steiner-c-ff-per-um V --library NAME --extraction TEXT --out FILE`"
+
+[[data]]
 path = "crates/sc-timing/testdata/**"
 origin = "generated"
 licence = "Apache-2.0"

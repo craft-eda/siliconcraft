@@ -52,7 +52,12 @@ pub fn net_parasitics(
     pins: Vec<VertexId>,
 ) -> Result<NetParasitics, Diagnostic> {
     let tree = net_tree(env, spec)?;
-    let rc = RcTree::build(&tree, env.unit_of(spec.clock_unit)?, env.dbu_per_um, &[]);
+    let rc = RcTree::build(
+        &tree,
+        &env.unit_for_tree(spec.clock_unit, &tree)?,
+        env.dbu_per_um,
+        &[],
+    );
     let source = match &spec.stored {
         None => RcState::Estimated,
         Some(stored) if wire_of_rc(spec, stored).is_ok() => RcState::Stored,

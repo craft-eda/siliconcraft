@@ -91,6 +91,9 @@ pub const WAVE_SLEW_BELOW: Code = Code::note("TIM0439");
 pub const WAVE_SLEW_ABOVE: Code = Code::note("TIM0440");
 /// Nets whose continuation of the slew axis is no waveform: timed with the effective capacitance model.
 pub const WAVE_SLEW_EXTRAPOLATION: Code = Code::note("TIM0441");
+/// The kit of the library has no table of the wire capacitance by net length: signal wires take
+/// the mean of the routing layers.
+pub const WIRE_C_NO_TABLE: Code = Code::note("TIM0442");
 
 /// A module has more than one instance, so the flat netlist is not unique.
 pub const SHARED_MODULE: Code = Code::error("TIM0101");
@@ -1193,6 +1196,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "In correlate mode an input slew outside the input slew axis of the waveform is read by the linear continuation of the end cell of the table. For these nets the continuation gives times at the levels that are not increasing with the level, so it is no waveform and is not used: the driver is timed with the effective capacitance model of the tables. The slew alone is tested first, at the end cell of the load axis, so this code names the slew whatever the load. The message gives the count of nets and names the first three. It is given once at the end of an update. Severity: note.",
     },
     CodeInfo {
+        code: WIRE_C_NO_TABLE,
+        summary: "no table of the wire capacitance by net length for this kit, signal wires take the layer mean",
+        explanation: "The capacitance per um of a signal wire of a placed net is read from a table by the Steiner length of the net, one table per kit (the library whose name starts with the name of the table). This library has none, and `wire.signal_c_ff_per_um` is not set, so the signal wires take the mean capacitance of the routing layers in use (`wire.signal_layer_range`), a flat value that does not depend on the length. The message names the library and the value. Set `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um` to choose the value, or `wire.signal_c_table = none` to take the layer mean on purpose. A table of the kit is made by `cargo xtask wire-fit`. It is given once at the build of a timer with Steiner wires. Severity: note.",
+    },
+    CodeInfo {
         code: WAVE_NO_CONVERGE,
         summary: "driver waveform solve did not converge, timed with the effective capacitance model",
         explanation: "In correlate mode the solve of the driver waveform on the pi of the net iterates the effective capacitance of each piece of the output swing, and then the cumulative effective capacitance that the delay is read at, until each changes by no more than a thousandth between trials or rounds, within a most number of trials of a piece and of rounds of the delay. For these nets one of them did not reach that within the most, or a capacitance or a time of the iteration was not finite or not positive (the example then reads no usable iterate). The driver is timed with the effective capacitance model of the tables. The message gives the count of nets and names the first three with the relative residual. It is given once at the end of an update. Severity: note.",
@@ -2237,7 +2245,7 @@ mod tests {
                 "TIM0414", "TIM0415", "TIM0416", "TIM0417", "TIM0418", "TIM0419", "TIM0420",
                 "TIM0421", "TIM0422", "TIM0423", "TIM0424", "TIM0425", "TIM0426", "TIM0427",
                 "TIM0428", "TIM0429", "TIM0430", "TIM0431", "TIM0432", "TIM0434", "TIM0435",
-                "TIM0436", "TIM0437", "TIM0438", "TIM0439", "TIM0440", "TIM0441", "TIM0501",
+                "TIM0436", "TIM0437", "TIM0438", "TIM0439", "TIM0440", "TIM0441", "TIM0442", "TIM0501",
                 "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509",
                 "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0516",
                 "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607",

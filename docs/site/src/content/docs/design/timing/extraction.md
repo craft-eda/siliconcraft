@@ -71,16 +71,36 @@ Agreement with OpenRCX shows that the extraction is consistent with its tables a
 
 ### Decision
 
-The corpus flow on sky130 estimates signal wires with 0.224 fF per um (`flow_wire_signal` of `bench/reference/synth.toml`). The resistance of signal wires (0.00120565 kOhm per um) and both values of the clock estimate (0.000166281 kOhm per um, 0.214962 fF per um) are the platform values of [@orfs-sky130hd-setrc]. The platform rows `wire_signal` and `wire_clock` stay what the reference tools read, so `bench place-eval` and the other comparisons with OpenROAD keep one RC on both sides. The value 0.224 is ours: it is fitted to routed extraction and is 1.30 times the 0.172375 fF per um of met1 in the platform script, the extracted capacitance per um of the nets on the worst paths. It is the value at which the full flows of ibex.full, ibex.minimal and cv32e40p.default end with no violating endpoint on the extracted networks; the pooled capacitance over all data nets, 0.216, leaves 106 on ibex.full.
+A placed signal net takes its capacitance per um from a table of the kit by its own Steiner length (`sc_timing::wire::c_table`, data in `crates/sc-timing/data/wire_c_<kit>.json`). The rate is piecewise linear in the logarithm of the length between the anchors (the length-weighted mean Steiner length of each bin) and constant beyond the first and the last, so no decision flips at a bin edge. A lookup is one search over the five rows of the table: constant time per net. Every placed estimate reads it through `ParaEnv::unit_at` (the Steiner tree of the timer, the hypothetical net of a move or a stage, the strip bound, the trees of the SPEF writer), so the timer, the repair and the buffering see the same wire. A net split by a buffer is two nets and each part takes the rate of its own length. The table is for data nets: a net of the clock network never reads it and keeps the clock unit RC. The resistance is the layer mean as before.
 
-The model is a flat unit RC per class of net, with no dependence on the length or the layer of the net.
+The knobs: `wire.signal_c_table` is `auto` (the table of the library when its name starts with the name of a stored table) or `none`. An explicit `wire.signal_c_ff_per_um` (with its resistance) or a `wire.signal_layer_range` is the choice of the user and the table does not replace it. A kit with no table and no explicit value takes the layer mean and the timer says so (`TIM0442`). The corpus flow on sky130 still sets 0.224 fF per um explicitly (`flow_wire_signal` of `bench/reference/synth.toml`), which therefore wins over the table. The resistance of signal wires (0.00120565 kOhm per um) and both values of the clock estimate (0.000166281 kOhm per um, 0.214962 fF per um) are the platform values of [@orfs-sky130hd-setrc]; the platform rows `wire_signal` and `wire_clock` stay what the reference tools read.
+
+The sky130 table is fitted on ibex.minimal and cv32e40p.default (the two runs whose per-net extraction is kept), commit 7d1109742, extraction with the OpenRCX rules of the platform; each row of the file lists the nets, the Steiner length and the extracted capacitance of each run:
+
+| Steiner length, um | anchor, um | fF per um |
+|---|---|---|
+| below 10 | 5.8 | 0.1737 |
+| 10 to 30 | 18.4 | 0.1876 |
+| 30 to 100 | 64.3 | 0.2033 |
+| 100 to 300 | 189.1 | 0.2107 |
+| above 300 | 585.4 | 0.2146 |
+
+The rows agree with the per-design rates in the table below (ibex.full has the same shape, 0.183 to 0.222). The decision between the table and a flat 0.224 is by the full flows of the three designs; it is made on those numbers, not on the fit.
+
+#### When to refit
+
+`cargo xtask wire-fit --run DESIGN:COMMIT:FOLDER ... --steiner-c-ff-per-um V --library NAME --extraction TEXT --out FILE` reads the per-net Steiner and extracted capacitance and the clock flag of routed runs, bins the data nets by Steiner length (edges 10, 30, 100 and 300 um by default), and writes the rows with the runs they were pooled from. Refit when the table no longer describes the extraction of the routed nets:
+
+- the router changes (detours change the routed length over the Steiner length),
+- the density or the placement style of the corpus changes (the length distribution and the layers used change),
+- a new kit, with its own table (the file name and `library` name the kit).
 
 ### Published practice
 
 No published procedure for calibrating the unit RC of a placement-stage estimate to routed extraction was found. What the decision rests on:
 
-- The platform practice is one unit RC per class of net, set by a script from a layer: met1 for signal wires and met3 for the clock [@orfs-sky130hd-setrc]. The decision keeps that form and changes a value.
-- A statistical estimate per net class predicts one net badly [@gopalakrishnan02], and a table by length bin is fitted from a placement of the same design [@puri02]. The fit therefore takes the sum over many nets (the total capacitance per unit of length) and is judged by the timing the optimiser sees, not by the error per net. The per-bin table is not built here.
+- The platform practice is one unit RC per class of net, set by a script from a layer: met1 for signal wires and met3 for the clock [@orfs-sky130hd-setrc]. The flat value of the corpus flow keeps that form and changes a value; the table adds the length.
+- A statistical estimate per net class predicts one net badly [@gopalakrishnan02], and a table by length bin is fitted from a placement of the same design [@puri02]. The fit therefore takes the sum over many nets (the total capacitance per unit of length) and is judged by the timing the optimiser sees, not by the error per net. The per-bin table is the one above, fitted on sums over many nets.
 
 ### Fit
 
@@ -93,7 +113,7 @@ Inputs: the routed designs of the corpus flow on sky130 (`bench corpus pnr`), ex
 | cv32e40p.default | 20 541 | 801 325 | 164 842 | 0.2057 | 1.036 | 0.00207 |
 | pooled | 229 981 | 12 426 359 | 2 679 472 | 0.2156 | 1.043 | |
 
-Two criteria give the value. The total extracted capacitance over the total Steiner length of the data nets, pooled over the three designs, is 0.2156 fF per um (1.25 times the platform value); the pool is dominated by ibex.full (89 percent of the length). The nets of the 10 worst paths of ibex.full carry about 1.30 times the platform value (0.224), because the long nets, which carry the worst paths, have the higher rate. The decision takes the second, because the optimiser works on the worst paths and the flows below close only with it. The rate rises with the net length (fF per um of Steiner length, ibex.full, ibex.minimal, cv32e40p.default):
+Two criteria give the value. The total extracted capacitance over the total Steiner length of the data nets, pooled over the three designs, is 0.2156 fF per um (1.25 times the platform value); the pool is dominated by ibex.full (89 percent of the length). The nets of the 10 worst paths of ibex.full carry about 1.30 times the platform value (0.224), because the long nets, which carry the worst paths, have the higher rate. The flat value of the corpus flow takes the second, because the optimiser works on the worst paths and the flows below close only with it. The rate rises with the net length (fF per um of Steiner length, ibex.full, ibex.minimal, cv32e40p.default):
 
 | Steiner length, um | ibex.full | ibex.minimal | cv32e40p.default |
 |---|---|---|---|

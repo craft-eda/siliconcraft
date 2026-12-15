@@ -38,6 +38,7 @@ mod targetsize;
 mod testcache;
 mod trailers;
 mod vendor;
+pub mod wire_fit;
 mod workflows;
 mod worktree;
 
@@ -219,6 +220,9 @@ pub enum Command {
     /// Check that every stored data file has a row with its source and licence in
     /// `data-sources.toml`, and print the counts by licence and the open rows.
     DataSources,
+    /// Fit the table of the signal wire capacitance per um by Steiner length
+    /// (`crates/sc-timing/data`) to the extraction of routed runs, with the source of each row.
+    WireFit(wire_fit::Options),
     /// Sync GitHub labels with `.github/labels.tsv`.
     Labels {
         /// Also delete labels that are not in the file.
@@ -452,6 +456,7 @@ fn run_command(cli: Cli) -> Result<()> {
         } => run_build_time(target_dir, runs, only, out, record),
         Command::Ratchet { bless } => ratchet::run(&workspace_root(), bless),
         Command::DataSources => datasources::run(&workspace_root()),
+        Command::WireFit(options) => wire_fit::run(&options),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
         Command::Runner { action } => runner::run(&action),
         Command::Bot { action } => bot::run(&action),

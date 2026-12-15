@@ -177,6 +177,12 @@ sc_api::knobs! {
         signal_r_kohm_per_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
         /// Capacitance of signal nets in fF per um; see `wire.signal_r_kohm_per_um`.
         signal_c_ff_per_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
+        /// The capacitance per um of signal nets by their Steiner length from the table of the
+        /// kit: `auto` reads the table of the library when it has one (a note, `TIM0442`, when
+        /// it has none), `none` takes the layer mean on purpose. An explicit
+        /// `wire.signal_c_ff_per_um` or a `wire.signal_layer_range` is the user's choice and
+        /// is never replaced by the table. Clock nets never read it. Proposed.
+        signal_c_table: String = "auto", one_of("auto", "none"), proposed, experimental, semantic;
         /// Resistance of the nets of the clock network in kOhm per um, instead of the layer
         /// average; -1 is unset. Both this and `wire.clock_c_ff_per_um` are set or neither,
         /// and a value excludes `wire.clock_layer_range`. Proposed.

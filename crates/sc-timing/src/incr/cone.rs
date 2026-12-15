@@ -730,10 +730,9 @@ impl Timer {
         // The overlay times both nets of the move with the signal unit RC, which is not what a
         // committed buffer on a data-carrying clock net would get.
         if self.clk.is_member(VertexId(driver))
-            && self
-                .wire_ctx
-                .as_ref()
-                .is_some_and(|c| !matches!(&c.clock_unit, Ok(u) if *u == c.unit))
+            && self.wire_ctx.as_ref().is_some_and(|c| {
+                c.c_table.is_some() || !matches!(&c.clock_unit, Ok(u) if *u == c.unit)
+            })
         {
             return Err(bad(format!(
                 "net `{net_name}` is on the clock network and its unit RC (`wire.clock_layer_range` \

@@ -24,6 +24,7 @@ use sc_core::geom::Point;
 use sc_steiner::{Lut, SteinerKnobs, Tree, steiner};
 
 use crate::types::Rf;
+use crate::wire::c_table::CTable;
 use crate::wire::elmore::{RcTree, elmore};
 use crate::wire::pi::{Pi, pi_model};
 use crate::wire::unit_rc::UnitRc;
@@ -73,6 +74,11 @@ pub struct WireCtx {
     pub dbu_per_um: f64,
     /// The tree builder parameters.
     pub knobs: SteinerKnobs,
+    /// The table of the capacitance per um of signal nets by Steiner length, when the kit has
+    /// one and no explicit value or layer range replaces it.
+    pub c_table: Option<&'static CTable>,
+    /// The note (`TIM0442`) of a kit with no table, given by the timer at its build.
+    pub c_note: Option<Diagnostic>,
 }
 
 impl WireCtx {
@@ -84,6 +90,7 @@ impl WireCtx {
             clock_unit: &self.clock_unit,
             dbu_per_um: self.dbu_per_um,
             knobs: self.knobs,
+            c_table: self.c_table,
             lut,
         }
     }
@@ -100,6 +107,8 @@ pub struct ParaEnv<'a> {
     pub dbu_per_um: f64,
     /// The tree builder parameters.
     pub knobs: SteinerKnobs,
+    /// The table of the signal capacitance by Steiner length, if any.
+    pub c_table: Option<&'static CTable>,
     /// The FLUTE tables.
     pub lut: &'a Lut,
 }
@@ -116,6 +125,39 @@ impl ParaEnv<'_> {
         } else {
             Ok(self.unit)
         }
+    }
+
+    /// The unit RC of a net of Steiner length `length_um`: the clock unit for a clock net
+    /// (`clock`, never the table), else the signal unit with the capacitance of the table at
+    /// that length in both directions, when there is a table. One lookup, whatever the design.
+    ///
+    /// # Errors
+    /// As [`ParaEnv::unit_of`].
+    pub fn unit_at(&self, clock: bool, length_um: f64) -> Result<UnitRc, Diagnostic> {
+        let unit = *self.unit_of(clock)?;
+        Ok(match self.c_table {
+            Some(t) if !clock => {
+                let c = t.rate(length_um);
+                UnitRc {
+                    h: (unit.h.0, c),
+                    v: (unit.v.0, c),
+                }
+            }
+            _ => unit,
+        })
+    }
+
+    /// [`ParaEnv::unit_at`] for the net of `tree`, at its length.
+    ///
+    /// # Errors
+    /// As [`ParaEnv::unit_of`].
+    pub fn unit_for_tree(&self, clock: bool, tree: &Tree) -> Result<UnitRc, Diagnostic> {
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "a length in DBU, far below 2^52"
+        )]
+        let um = tree.length() as f64 / self.dbu_per_um;
+        self.unit_at(clock, um)
     }
 }
 
@@ -175,11 +217,35 @@ pub fn wire_ctx(
         (None, None) => Ok(unit),
         (None, Some(l)) => UnitRc::from_layers(&l),
     };
+    // The table of the kit is the default of signal wires. An explicit RC is the user's choice
+    // and wins, with no note; so is `none`. A layer range chooses the layers of the mean and
+    // wins over the table too, but a kit with no table still says it takes the mean.
+    let (c_table, c_note) = if signal.is_some() || wire.signal_c_table == "none" {
+        (None, None)
+    } else {
+        match CTable::for_library(&first.name)? {
+            Some(t) => (signal_range.is_none().then_some(t), None),
+            None => (
+                None,
+                Some(Diagnostic::new(
+                    crate::codes::WIRE_C_NO_TABLE,
+                    format!(
+                        "library `{}` has no table of the wire capacitance by net length; \
+                         signal wires take the mean of the routing layers, {:.4} fF per um \
+                         horizontal and {:.4} vertical",
+                        first.name, unit.h.1, unit.v.1
+                    ),
+                )),
+            ),
+        }
+    };
     Ok(WireCtx {
         unit,
         clock_unit,
         dbu_per_um: f64::from(first.dbu_per_micron),
         knobs: crate::wire::steiner_knobs(knobs),
+        c_table,
+        c_note,
     })
 }
 
@@ -204,7 +270,7 @@ pub fn wire_of_spec(
     let tree = net_tree(env, spec)?;
     Ok(wire_of_tree(
         env,
-        env.unit_of(spec.clock_unit)?,
+        &env.unit_for_tree(spec.clock_unit, &tree)?,
         &tree,
         &spec.sink_caps,
     ))
@@ -421,7 +487,8 @@ pub fn bounded_wire(
     spec: &NetSpec,
 ) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
     let strips = strips_of(env, spec)?;
-    let unit = env.unit_of(spec.clock_unit)?;
+    // The strip length bounds the Steiner length of the net, so it reads the table.
+    let unit = env.unit_at(spec.clock_unit, strips.length())?;
     // Every part of the strip tree takes the larger unit RC of the two directions: only the
     // whole length is a bound of the minimum tree's, not its split between the directions.
     let (r, c) = (unit.h.0.max(unit.v.0), unit.h.1.max(unit.v.1));
@@ -572,6 +639,9 @@ pub(crate) fn wire_of_tree(
     }
     (NetWire::new(pi, el), fallbacks)
 }
+
+#[cfg(test)]
+mod c_table_tests;
 
 #[cfg(test)]
 mod tests {

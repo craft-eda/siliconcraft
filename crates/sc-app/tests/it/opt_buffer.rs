@@ -91,6 +91,8 @@ pub(super) fn setup_with(
         KnobValue::List(vec!["met2".into()]),
     );
     set(&mut c, "timing.hfn.threshold", KnobValue::Int(threshold));
+    // The cases are pinned on the layer mean, not on the table of the kit.
+    set(&mut c, "wire.signal_c_table", KnobValue::Str("none".into()));
     let (v, s) = (dir.join("d.v"), dir.join("d.sdc"));
     std::fs::write(&v, verilog).unwrap();
     std::fs::write(&s, format!("{SDC}{sdc}")).unwrap();

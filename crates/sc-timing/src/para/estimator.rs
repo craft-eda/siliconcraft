@@ -733,7 +733,7 @@ impl Estimator {
             } else if let Some(t) = &tree {
                 Ok(wire_of_tree(
                     env,
-                    env.unit_of(spec.clock_unit)?,
+                    &env.unit_for_tree(spec.clock_unit, t)?,
                     t,
                     &spec.sink_caps,
                 ))

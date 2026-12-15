@@ -1727,9 +1727,9 @@ guide = "timing/extraction#calibration-against-routed-results"
 name = "Calibrated per-layer RC scaling to routed results"
 need = "RC tables fitted to global-route results; calibrate unrouted RC against one global route with a per-length-bin, per-layer scale table"
 reference = "est set_layer_rc"
-status = "planned"
-issues = [61, 32]
-note = "Own design. The sky130 corpus flow takes one signal capacitance per um fitted to routed extraction; the per-length, per-layer scale table is not built."
+status = "in-progress"
+issues = [61, 32, 1671]
+note = "Own design. The timer reads the capacitance per um of a placed signal net from a table of the kit by the Steiner length of the net, smooth between bins; the table is fitted to routed extraction by `cargo xtask wire-fit` and stored with the source of each row. The sky130 kit has one; a kit without one takes the layer mean with a note. The per-layer scale is not built."
 
 [[capability]]
 guide = "timing/extraction#extraction-from-routed-shapes"

@@ -1,0 +1,133 @@
+{
+  "library": "sky130_fd_sc_hd",
+  "unit": "fF per um of Steiner length, data nets",
+  "extraction": "bench corpus pnr routed to zero violations, route.extract with the OpenRCX rules of the sky130hd platform (crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules)",
+  "steiner_c_ff_per_um": 0.172375,
+  "rows": [
+    {
+      "lo_um": 0.0,
+      "hi_um": 10.0,
+      "anchor_um": 5.815410319606153,
+      "c_ff_per_um": 0.1736753729681054,
+      "nets": 19259.0,
+      "steiner_um": 88093.00701377881,
+      "extracted_c_ff": 15299.58584899996,
+      "runs": [
+        {
+          "design": "ibex.minimal",
+          "commit": "7d1109742",
+          "nets": 7079.0,
+          "steiner_um": 35354.727460478694,
+          "extracted_c_ff": 6311.341894000007
+        },
+        {
+          "design": "cv32e40p.default",
+          "commit": "7d1109742",
+          "nets": 12180.0,
+          "steiner_um": 52738.27955330012,
+          "extracted_c_ff": 8988.243954999953
+        }
+      ]
+    },
+    {
+      "lo_um": 10.0,
+      "hi_um": 30.0,
+      "anchor_um": 18.374331296317134,
+      "c_ff_per_um": 0.18763261673486717,
+      "nets": 6917.0,
+      "steiner_um": 115132.50231182034,
+      "extracted_c_ff": 21602.612679999995,
+      "runs": [
+        {
+          "design": "ibex.minimal",
+          "commit": "7d1109742",
+          "nets": 2938.0,
+          "steiner_um": 47830.153090645465,
+          "extracted_c_ff": 9091.539421
+        },
+        {
+          "design": "cv32e40p.default",
+          "commit": "7d1109742",
+          "nets": 3979.0,
+          "steiner_um": 67302.34922117488,
+          "extracted_c_ff": 12511.073258999995
+        }
+      ]
+    },
+    {
+      "lo_um": 30.0,
+      "hi_um": 100.0,
+      "anchor_um": 64.30580813548838,
+      "c_ff_per_um": 0.2032917656881351,
+      "nets": 3822.0,
+      "steiner_um": 218325.7950746919,
+      "extracted_c_ff": 44383.836376000065,
+      "runs": [
+        {
+          "design": "ibex.minimal",
+          "commit": "7d1109742",
+          "nets": 1665.0,
+          "steiner_um": 97647.32001160269,
+          "extracted_c_ff": 19875.66952100002
+        },
+        {
+          "design": "cv32e40p.default",
+          "commit": "7d1109742",
+          "nets": 2157.0,
+          "steiner_um": 120678.47506308922,
+          "extracted_c_ff": 24508.16685500004
+        }
+      ]
+    },
+    {
+      "lo_um": 100.0,
+      "hi_um": 300.0,
+      "anchor_um": 189.04691410964807,
+      "c_ff_per_um": 0.21066283638380223,
+      "nets": 2952.0,
+      "steiner_um": 507263.0690413341,
+      "extracted_c_ff": 106861.47691699993,
+      "runs": [
+        {
+          "design": "ibex.minimal",
+          "commit": "7d1109742",
+          "nets": 1271.0,
+          "steiner_um": 219481.1208992025,
+          "extracted_c_ff": 46472.918816000034
+        },
+        {
+          "design": "cv32e40p.default",
+          "commit": "7d1109742",
+          "nets": 1681.0,
+          "steiner_um": 287781.9481421316,
+          "extracted_c_ff": 60388.5581009999
+        }
+      ]
+    },
+    {
+      "lo_um": 300.0,
+      "hi_um": null,
+      "anchor_um": 585.3640060387596,
+      "c_ff_per_um": 0.2145500814799386,
+      "nets": 908.0,
+      "steiner_um": 442807.313102248,
+      "extracted_c_ff": 95004.345106,
+      "runs": [
+        {
+          "design": "ibex.minimal",
+          "commit": "7d1109742",
+          "nets": 364.0,
+          "steiner_um": 169983.14701667873,
+          "extracted_c_ff": 36558.82015499997
+        },
+        {
+          "design": "cv32e40p.default",
+          "commit": "7d1109742",
+          "nets": 544.0,
+          "steiner_um": 272824.16608556925,
+          "extracted_c_ff": 58445.52495100003
+        }
+      ]
+    }
+  ]
+}

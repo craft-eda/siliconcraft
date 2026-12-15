@@ -48,7 +48,6 @@ pub fn hypothetical_net_of(
     drv: &HypoPin,
     sinks: &[HypoPin],
 ) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
-    let unit = env.unit_of(clock)?;
     let pins: Vec<NetPin> = std::iter::once(drv)
         .chain(sinks)
         .map(|p| NetPin {
@@ -61,5 +60,6 @@ pub fn hypothetical_net_of(
     let located: Vec<(Point, u32)> = located_pins(name, &pins)?;
     let tree = steiner(&located, &env.knobs, env.lut);
     let caps = Rf::ALL.map(|rf| sinks.iter().map(|s| s.cap[rf.idx()]).collect());
-    Ok(wire_of_tree(env, unit, &tree, &caps))
+    let unit = env.unit_for_tree(clock, &tree)?;
+    Ok(wire_of_tree(env, &unit, &tree, &caps))
 }

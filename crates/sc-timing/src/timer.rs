@@ -1126,6 +1126,7 @@ impl Timer {
             require_placed(any_placed(&graph, &*src, &Placed::of(placement)))?;
             let lut = Lut::load()?;
             let ctx = crate::para::wire_ctx(libs, knobs, wire)?;
+            diags.extend(ctx.c_note.clone());
             let w = WireIn {
                 graph: &graph,
                 lib: &lib,

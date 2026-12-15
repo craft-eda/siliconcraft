@@ -25,6 +25,7 @@ mod stage_nets;
 mod wave_measure;
 mod wave_residual_measure;
 mod wave_sink_measure;
+mod wire_c_table;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build
 /// was cloned for a new worktree (`cargo xtask ci` checks that tests do not use it).

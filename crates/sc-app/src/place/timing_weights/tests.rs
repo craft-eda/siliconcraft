@@ -60,6 +60,11 @@ fn new_ctx() -> Ctx {
         "place.global.target_density".to_owned(),
         KnobValue::Float(1.0),
     );
+    // The golden numbers are those of the layer mean, not of the table of the kit.
+    ctx.env.knobs.insert(
+        "wire.signal_c_table".to_owned(),
+        KnobValue::Str("none".into()),
+    );
     // Each test turns timing-driven placement on itself, which is the default.
     ctx.env
         .knobs
@@ -251,7 +256,7 @@ fn weigher_schedule_hand_values() {
             &m,
             &knobs,
             &TimingKnobs::default(),
-            &WireKnobs::default(),
+            &layer_mean(),
             &job,
         )
         .unwrap()
@@ -419,7 +424,7 @@ fn one_update(sdc_text: &str, weight_max: f64) -> (Vec<(String, f64)>, Vec<super
         &m,
         &knobs,
         &TimingKnobs::default(),
-        &WireKnobs::default(),
+        &layer_mean(),
         &job,
     )
     .unwrap();
@@ -464,7 +469,7 @@ fn updates_are_numbered_with_the_iterations_before_the_descent() {
         &m,
         &knobs,
         &TimingKnobs::default(),
-        &WireKnobs::default(),
+        &layer_mean(),
         &job,
     )
     .unwrap();
@@ -485,6 +490,14 @@ fn loose_sdc() -> String {
             "-period 1000 -waveform {0 500}",
             "-period 10000 -waveform {0 5000}",
         )
+}
+
+/// The wire knobs of the golden numbers: the layer mean, not the table of the kit.
+fn layer_mean() -> WireKnobs {
+    WireKnobs {
+        signal_c_table: "none".to_owned(),
+        ..WireKnobs::default()
+    }
 }
 
 fn close(a: f64, b: f64) -> bool {
@@ -853,7 +866,7 @@ fn assert_pin_locations(ctx: &Ctx) -> usize {
         &m,
         &knobs,
         &TimingKnobs::default(),
-        &WireKnobs::default(),
+        &layer_mean(),
         &job,
     )
     .unwrap();
@@ -940,7 +953,7 @@ fn an_update_after_a_move_equals_a_fresh_timer() {
             m,
             &knobs,
             &TimingKnobs::default(),
-            &WireKnobs::default(),
+            &layer_mean(),
             &job,
         )
         .unwrap()
@@ -1267,8 +1280,7 @@ fn full_update_equals_the_incremental_update() {
             grain,
             ..TimingKnobs::default()
         };
-        let mut w =
-            TimerWeigher::new(&snap, &m, &knobs, &timing, &WireKnobs::default(), &job).unwrap();
+        let mut w = TimerWeigher::new(&snap, &m, &knobs, &timing, &layer_mean(), &job).unwrap();
         w.incremental = incremental;
         let mut rec = Recording {
             inner: &mut w,

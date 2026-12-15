@@ -132,7 +132,7 @@ pub(super) fn flow_util(
     .concat()
 }
 
-pub(super) const CELLS: &str = "\"cts.cells\" = [\"sky130_fd_sc_hd__clkbuf_4\", \"sky130_fd_sc_hd__clkbuf_8\", \"sky130_fd_sc_hd__clkbuf_16\"]\n\"cts.max_slew_ps\" = 400.0\n\"place.global.target_density\" = 1.0\n";
+pub(super) const CELLS: &str = "\"cts.cells\" = [\"sky130_fd_sc_hd__clkbuf_4\", \"sky130_fd_sc_hd__clkbuf_8\", \"sky130_fd_sc_hd__clkbuf_16\"]\n\"cts.max_slew_ps\" = 400.0\n\"place.global.target_density\" = 1.0\n\"wire.signal_c_table\" = \"none\"\n";
 
 /// Runs the flow; the session, whether it passed and the sink.
 pub(super) fn run(text: &str) -> (Session, bool, Memory) {

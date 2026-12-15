@@ -108,6 +108,8 @@ fn start_u(
     let reg = registry();
     let mut c = ctx(&reg, None, true);
     knob(&mut c, "timing.wire", KnobValue::Str("steiner".into()));
+    // The cases are pinned on the layer mean, not on the table of the kit.
+    knob(&mut c, "wire.signal_c_table", KnobValue::Str("none".into()));
     knob(
         &mut c,
         "timing.delay_calc",

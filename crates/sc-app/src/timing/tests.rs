@@ -708,6 +708,11 @@ fn spef_session(reg: &Registry, dir: &std::path::Path, place: bool) -> Ctx {
     {
         ctx.env.knobs.insert(d.name, d.default);
     }
+    // The hand values of the SPEF test are those of the layer mean.
+    ctx.env.knobs.insert(
+        "wire.signal_c_table".to_owned(),
+        KnobValue::Str("none".into()),
+    );
     let p = json!({
         "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
         "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
@@ -803,6 +808,12 @@ fn read_spef(text: &str) -> Vec<ReadNet> {
 /// design is unchanged and a second run writes the same bytes.
 #[test]
 fn write_spef_matches_timer_trees() {
+    fn layer_mean() -> WireKnobs {
+        WireKnobs {
+            signal_c_table: "none".to_owned(),
+            ..WireKnobs::default()
+        }
+    }
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = spef_session(&reg, dir.path(), true);
@@ -836,8 +847,7 @@ fn write_spef_matches_timer_trees() {
     };
     let snap = ctx.db.snapshot();
     let (t, _) =
-        sc_timing::Timer::new(&snap, &k, &WireKnobs::default(), &sc_kernel::Job::new(None))
-            .unwrap();
+        sc_timing::Timer::new(&snap, &k, &layer_mean(), &sc_kernel::Job::new(None)).unwrap();
     let placed = sc_db::DesignPlacement::new(&snap);
     let p = t.net_parasitics(&placed).unwrap().unwrap();
     assert_eq!(p.nets.len(), 7);
