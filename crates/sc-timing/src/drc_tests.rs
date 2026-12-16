@@ -351,6 +351,37 @@ fn fanout_limit_from_sdc_else_liberty_default_else_a_note() {
 }
 
 #[test]
+fn the_fanout_fallback_applies_only_where_no_other_limit_does() {
+    let run = |libs: LibSet, sdc: &str| {
+        let mut t = timer_of(&fanout(libs, 3), sdc);
+        t.set_fanout_fallback(Some(2.0));
+        t.drc_ready(crate::types::Scenario(0))
+            .unwrap()
+            .design_rules(DrcNets::All)
+    };
+    // No other limit: every driver with a fanout load (g0/Y, three s*/Y and the port) gets the
+    // fallback and is counted; only g0/Y is over it.
+    let r = run(libs_edit(|_| {}), "");
+    assert_eq!(r.fallback_fanout_limits, r.checked[2]);
+    assert_eq!(r.fallback_fanout_limits, 5);
+    let f = of(&r, DrcClass::Fanout);
+    assert_eq!(
+        (f[0].value, f[0].limit, f[0].source),
+        (3.0, 2.0, LimitSource::Fallback)
+    );
+    // An SDC limit wins over the fallback: no violation and nothing counted.
+    let r = run(libs_edit(|_| {}), "set_max_fanout 5 [current_design]\n");
+    assert_eq!(r.fallback_fanout_limits, 0);
+    assert!(of(&r, DrcClass::Fanout).is_empty());
+    // So does the Liberty default.
+    let libs = limit_pins(|l| l.design_rules.max_fanout = Some(10.0));
+    let r = run(libs, "");
+    // Only the input port has no library pin, so it alone takes the fallback.
+    assert_eq!(r.fallback_fanout_limits, 1);
+    assert!(of(&r, DrcClass::Fanout).is_empty());
+}
+
+#[test]
 fn an_ideal_net_is_skipped_and_counted() {
     let snap = fanout(libs_edit(|_| {}), 2);
     let sdc = "set_max_transition 1 [current_design]\n\

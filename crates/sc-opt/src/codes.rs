@@ -228,6 +228,8 @@ pub const PHASE_PARAM_UNUSED: Code = Code::error("OPT0133");
 pub const LOGICAL_NO_REPAIR: Code = Code::warning("OPT0134");
 /// The incremental forward clamp of `repair_design` differed from a fresh rebuild (`run.self_check`).
 pub const DRV_CLAMP_CHECK: Code = Code::error("OPT0135");
+/// Drivers got the fallback fanout limit.
+pub const DRV_FALLBACK_FANOUT: Code = Code::note("OPT0139");
 
 /// Nets still break a limit at the end of the design-rule repair and no move is left.
 pub const DRV_LEFT_OVER: Code = Code::warning("OPT0137");
@@ -724,6 +726,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The summary of the design-rule repair: the nets it repaired, the buffers it inserted, the drivers it resized, the nets it left, by reason (a load in another module of the net, a marked object), with the first net of each, and the violations of slew, capacitance and fanout by the timer before and after. Severity: note.",
     },
     CodeInfo {
+        code: DRV_FALLBACK_FANOUT,
+        summary: "drivers got the fallback fanout limit",
+        explanation: "The design-rule repair gives a driver that has no fanout limit from the constraints (`set_max_fanout`) or the library (`max_fanout`, `default_max_fanout`) a fallback limit: `opt.max_fanout` when it is above 0, else the built-in backstop of 50. The message gives the count of such drivers at the start of the run, the value and its source. Set `set_max_fanout` or `opt.max_fanout` to choose the limit. Severity: note.",
+    },
+    CodeInfo {
         code: PHASE_NO_PASS,
         summary: "optimisation phase with no pass",
         explanation: "`optimize` was asked for a phase (by `phases` or by the preset of its `stage`) that has no pass yet, so it changed nothing for that phase. The message names the phase. Leave the phase out of `phases`, or use a `stage` whose preset does not name it. Severity: warning.",
@@ -780,6 +787,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 97);
+        assert_eq!(CODES.len(), 98);
     }
 }

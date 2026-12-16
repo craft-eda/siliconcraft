@@ -232,6 +232,9 @@ pub struct DrcReport {
     pub checked: [u64; 3],
     /// The driver pins with no fanout limit.
     pub no_fanout_limit: u64,
+    /// The driver pins checked against the fallback fanout limit of the caller
+    /// ([`LimitSource::Fallback`]).
+    pub fallback_fanout_limits: u64,
     /// The nets of ideal networks that were skipped.
     pub ideal_nets: u64,
     /// The constant nets (tied nets and tie cell outputs) that were skipped.
@@ -1072,6 +1075,7 @@ impl Timer {
         match nl.fanout {
             Some((limit, source)) => {
                 rep.checked[class_ix(DrcClass::Fanout)] += 1;
+                rep.fallback_fanout_limits += u64::from(source == LimitSource::Fallback);
                 let (value, assumed) = self.fanout_load(n);
                 rep.assumed_fanout_loads += assumed;
                 if value > limit {

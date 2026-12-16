@@ -69,6 +69,8 @@ pub enum DrvFault {
     PortNoFloor,
     /// A driver with no fanout limit has none, not the backstop (`drv.no_backstop`).
     NoBackstop,
+    /// The note of the fallback fanout limit is not given (`drv.no_fallback_note`).
+    NoFallbackNote,
     /// The nets on the input pins of a resized driver are not repaired again
     /// (`drv.no_requeue`).
     NoRequeue,
@@ -451,6 +453,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "drv.tristate_tree",
     "drv.port_no_floor",
     "drv.no_backstop",
+    "drv.no_fallback_note",
     "drv.no_requeue",
     "drv.cross_no_reuse",
     "drv.cross_reuse_any",

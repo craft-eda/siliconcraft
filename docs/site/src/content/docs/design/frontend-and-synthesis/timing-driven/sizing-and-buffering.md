@@ -78,7 +78,7 @@ After the trees the stage repairs the violations that are left with the pass `re
 
 The margins, the fanout limit and the buffer list are those of the knobs `opt.buffer.slew_margin`, `opt.buffer.cap_margin`, `opt.max_fanout` and `opt.buffers`; with no `opt.max_fanout` a driver with no limit of its own gets the fanout backstop of the pass. The result of the stage has the violations before and after, the drivers resized, the nets edited, the buffers inserted and the area added; the notes are those of the pass.
 
-**Fanout limit.** The limit of a driver is `set_max_fanout`, else the Liberty `max_fanout`, else `opt.max_fanout`, else the backstop of the pass. The trees also keep every stage within `opt.max_fanout`.
+**Fanout limit.** The limit of a driver is `set_max_fanout`, else the Liberty `max_fanout`, else `opt.max_fanout`, else the backstop of the pass (50). The repair gives one note (`OPT0139`) with the count of drivers that took that fallback at the start, its value and its source, so the limit is never silent. The trees also keep every stage within `opt.max_fanout`.
 
 **What is ours.** The use of the trial overlay as the placement of the pass and the one timer build after the trees. The repair itself is the published one.
 

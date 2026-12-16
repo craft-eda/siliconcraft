@@ -64,7 +64,8 @@ use super::read::DrcBasis;
 use crate::buffering::place_changed::emit_moves;
 use crate::buffers::{Buf, buffer_set, usable_buffers};
 use crate::codes::{
-    DRV_LEFT_LATE, DRV_LEFT_OVER, DRV_LIMIT_BELOW_BUFFER, DRV_NO_PROGRESS, DRV_SUMMARY, SKIP_SHAPE,
+    DRV_FALLBACK_FANOUT, DRV_LEFT_LATE, DRV_LEFT_OVER, DRV_LIMIT_BELOW_BUFFER, DRV_NO_PROGRESS,
+    DRV_SUMMARY, SKIP_SHAPE,
 };
 use crate::hier_state::HierState;
 use crate::hooks::{DrvFault, armed};
@@ -117,6 +118,8 @@ pub struct DrvOutcome {
     pub start: Counts,
     /// The violations at the end.
     pub end: Counts,
+    /// The drivers at the start whose fanout limit is the fallback limit.
+    pub fallback_drivers: u64,
     /// The nets that got an edit.
     pub nets: u64,
     /// The buffers inserted.
@@ -251,7 +254,7 @@ impl RepairDesign {
     .with_knobs(&["opt", "timing", "wire", "run.self_check"])
     .with_codes(&[
         "OPT0004", "OPT0025", "OPT0026", "OPT0027", "OPT0028", "OPT0044", "OPT0117", "OPT0119", "OPT0128", "OPT0129",
-        "OPT0130", "OPT0135",
+        "OPT0130", "OPT0135", "OPT0139",
     ])
     .with_phases(&["repair", "rules", "read", "edit", "sync", "update", "clamp", "verify"])
     .with_facts(
@@ -293,6 +296,7 @@ enum Kind {
 /// What the start reads.
 struct Start {
     counts: Counts,
+    fallback_drivers: u64,
     work: BTreeMap<u32, BTreeSet<NetId>>,
     bufs: Vec<Buf>,
     tgt: [f64; 2],
@@ -582,6 +586,7 @@ impl<'a> Drv<'a> {
             let marks = hier.marks(|| drc.timer().dont_touch());
             Ok(Start {
                 counts,
+                fallback_drivers: rep.fallback_fanout_limits,
                 work,
                 bufs,
                 tgt,
@@ -606,6 +611,7 @@ impl<'a> Drv<'a> {
     fn run(mut self) -> Result<Done, Diagnostic> {
         let st = self.start()?;
         self.out.start = st.counts;
+        self.out.fallback_drivers = st.fallback_drivers;
         self.bufs = st.bufs;
         self.tgt = st.tgt;
         self.marks = st.marks;
@@ -1275,6 +1281,21 @@ impl<'a> Drv<'a> {
                 self.out.left_shape
             );
             self.env.emit(Diagnostic::new(SKIP_SHAPE, msg));
+        }
+        if self.out.fallback_drivers > 0
+            && !armed(DrvFault::NoFallbackNote)
+            && let Some(limit) = self.pass.rules.fanout_fallback
+        {
+            let source = if self.pass.backstop {
+                "the built-in backstop (`opt.max_fanout` is 0)"
+            } else {
+                "`opt.max_fanout`"
+            };
+            let msg = format!(
+                "{} drivers have no fanout limit from the constraints or the library; they get {} from {}",
+                self.out.fallback_drivers, limit, source
+            );
+            self.env.emit(Diagnostic::new(DRV_FALLBACK_FANOUT, msg));
         }
         let first =
             |id: Option<NetId>| id.map_or_else(String::new, |i| format!(" (first `{}`)", name(i)));
