@@ -205,29 +205,44 @@ fn an_injected_source_with_one_running_task_adds_the_interval() {
 fn a_serial_phase_counts_every_interval_between_its_samples() {
     // The sampler is a fake that sees one running task and notes when it was called. The loop
     // takes the time of an interval end just before the call and sleeps after it, so call k-1
-    // comes before the end of interval k and call 0 after the end of interval 0. The counted
-    // intervals are contiguous, and interval n-2 is counted before the phase can close, so their
-    // sum is at least the span from call 0 to call n-3, however loaded the machine is, and never
-    // more than the wall time.
+    // comes before the end of interval k. The sampler also calls while only the step is open,
+    // before the phase opens and after it closes, so the bound uses only the calls made while
+    // the phase is open: from the first call after the phase opened (`first`) to the calls seen
+    // before it closes (`seen`). The counted intervals are contiguous, the phase opened before
+    // call `first`, and interval seen-2 is counted before call seen-1, so before the phase
+    // closes. Their sum is at least the span from call `first` to call seen-3, however loaded
+    // the machine is, and never more than the wall time.
     let calls: Arc<Mutex<Vec<Instant>>> = Arc::default();
-    let seen = Arc::clone(&calls);
+    let pushed = Arc::clone(&calls);
     let rec = Recorder::new(Some(Box::new(move || {
-        seen.lock().unwrap().push(Instant::now());
+        pushed.lock().unwrap().push(Instant::now());
         Some(1)
     })));
+    let mut window = None;
     let r = record(&rec, || {
         let _s = info_span!("step", path = "s1").entered();
-        let _a = info_span!("phase", name = "serial").entered();
-        // Stay open until the sampler has looked a dozen times.
-        while calls.lock().unwrap().len() < 12 {
+        let a = info_span!("phase", name = "serial").entered();
+        let opened = Instant::now();
+        let before = calls.lock().unwrap().len();
+        // Stay open until the sampler has looked a dozen times since the phase opened.
+        let seen = loop {
+            let n = calls.lock().unwrap().len();
+            if n >= before + 12 {
+                break n;
+            }
             std::thread::sleep(Duration::from_millis(1));
-        }
+        };
+        drop(a);
+        window = Some((opened, seen));
     });
+    let (opened, seen) = window.unwrap();
     let a = row(&r, "s1", "serial");
     let calls = calls.lock().unwrap();
-    let span = calls[calls.len() - 3]
-        .duration_since(calls[0])
-        .as_secs_f64();
+    // A call counted in `before` may still have been made after `opened`; the bound needs the
+    // first call made after it.
+    let first = (0..seen).find(|&i| calls[i] >= opened).unwrap();
+    assert!(seen >= first + 3, "calls {seen}, first {first}");
+    let span = calls[seen - 3].duration_since(calls[first]).as_secs_f64();
     let one = a.one_thread_s.unwrap();
     assert!(one >= span, "one thread {one}, counted span {span}");
     assert!(one <= a.wall_s, "one thread {one}, wall {}", a.wall_s);
