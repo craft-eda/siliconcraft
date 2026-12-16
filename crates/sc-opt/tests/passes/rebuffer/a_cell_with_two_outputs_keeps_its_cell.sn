@@ -1,4 +1,5 @@
 # RUN: netlist(rebuffer{wire="steiner",delay_calc="correlate"})
+# MUTATE: rebuffer.two_outputs_resized
 sc.netlist 1
 liberty ../../libs/sky130.lib
 tech_lef ../../libs/sky130.tlef

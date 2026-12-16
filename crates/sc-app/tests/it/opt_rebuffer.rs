@@ -187,7 +187,13 @@ fn weak(n: usize) -> String {
 }
 
 fn weak_placed(dir: &Path, n: usize) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
-    let (reg, mut c) = start(dir, &weak(n), &sdc_marked(0.2, "d", ""), 0.02);
+    weak_placed_with(dir, n, &sdc_marked(0.2, "d", ""))
+}
+
+/// [`weak_placed`] with the constraints `sdc` (the driver is not marked in `sdc` when the test
+/// is about the choice of its cell).
+fn weak_placed_with(dir: &Path, n: usize, sdc: &str) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    let (reg, mut c) = start(dir, &weak(n), sdc, 0.02);
     let mut at: Vec<(String, i32, i32)> = vec![("d".to_owned(), 5, 5), ("f0".to_owned(), 90, 90)];
     for i in 1..n {
         at.push((format!("f{i}"), 6 + (i as i32 % 8), 6 + (i as i32 / 8)));
@@ -195,6 +201,28 @@ fn weak_placed(dir: &Path, n: usize) -> (std::sync::Arc<sc_app::Registry>, Ctx) 
     let at: Vec<(&str, i32, i32)> = at.iter().map(|(n, x, y)| (n.as_str(), *x, *y)).collect();
     put(&mut c, &at);
     (reg, c)
+}
+
+/// The driver is not marked: it gets another cell together with its tree, the step counts it
+/// and the slack of the far sink gains.
+#[test]
+fn a_weak_driver_gets_a_larger_cell_with_its_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = weak_placed_with(dir.path(), 40, &sdc(0.2, ""));
+    let before = slack(&reg, &mut c, "f0/D");
+    let was = {
+        let d = c.db.snapshot().design;
+        cell_of(&d, inst(&d, "d"))
+    };
+    let out = rebuffer(&reg, &mut c, 1);
+    let m = codes(&mut c);
+    let after = slack(&reg, &mut c, "f0/D");
+    assert_eq!(out["drivers_resized"], 1, "{out} {m:?}");
+    assert_eq!(out["first_resized"], "d", "{out}");
+    assert!(m.iter().any(|(code, _)| code == "OPT0140"), "{m:?}");
+    let d = c.db.snapshot().design;
+    assert_ne!(cell_of(&d, inst(&d, "d")), was, "{out}");
+    assert!(after > before, "before {before} after {after}: {out}");
 }
 
 #[test]

@@ -308,6 +308,11 @@ struct InPin {
     front: Option<(LibCellId, u16)>,
     /// The other loads of the net in front.
     sides: Vec<VertexId>,
+    /// The net in front, an index of the timer's nets.
+    front_net: u32,
+    /// The driver of that net when it is a pin of a cell, and the pins of its loads: what a
+    /// change of the capacitance of this input leaves pending in the timer.
+    front_edit: Option<(PinId, Vec<PinId>)>,
 }
 
 /// A cell that may stand for the driver, read in the parallel part.
@@ -375,6 +380,8 @@ struct Faults {
     side_ignored: bool,
     marked_resized: bool,
     no_cheapest: bool,
+    two_outputs: bool,
+    base_slack_ignored: bool,
 }
 
 impl Faults {
@@ -391,6 +398,8 @@ impl Faults {
             side_ignored: armed(RebufferFault::SideLoadsIgnored),
             marked_resized: armed(RebufferFault::DriverMarkedResized),
             no_cheapest: armed(RebufferFault::NoCheapest),
+            two_outputs: armed(RebufferFault::TwoOutputsResized),
+            base_slack_ignored: armed(RebufferFault::BaseSlackIgnored),
         }
     }
 }
@@ -624,7 +633,17 @@ fn input_pins(env: &Env<'_>, inst: InstId, cur: &sc_db::library::Master) -> Opti
             .map(|s| s.vertex)
             .filter(|&v| v.0 != lp.vertex)
             .collect();
+        let front_edit = env.tm.timer().vertex_pin(nl.driver).map(|d| {
+            let loads = nl
+                .sinks
+                .iter()
+                .filter_map(|s| env.tm.timer().vertex_pin(s.vertex))
+                .collect();
+            (d, loads)
+        });
         inputs.push(InPin {
+            front_net: flat,
+            front_edit,
             vertex: VertexId(lp.vertex),
             lib_pin: lp.lib_pin,
             cap_ff: pin_cap(cur, &cur.pins.get(usize::from(lp.lib_pin))?.name),
@@ -661,7 +680,7 @@ fn size_in(
         .into_iter()
         .filter(|&p| env.hier.pin_drives(d, p) == Some(true) && d.pins.net.get(p.raw()).is_some())
         .count();
-    if outputs > 1 {
+    if outputs > 1 && !env.faults.two_outputs {
         return None;
     }
     let libs = env.libs;
@@ -713,6 +732,24 @@ fn size_in(
         cells,
         inputs,
     })
+}
+
+/// Of the resizes of one level that grow the input of a cell on one net in front, the first in
+/// net order stays and the others keep their cell and their tree: each plan saw only its own
+/// growth, so two together would slow the net in front by more than either was checked for.
+fn drop_sibling_growth(planned: &mut [Planned]) {
+    let mut order: Vec<usize> = (0..planned.len()).collect();
+    order.sort_by_key(|&i| planned[i].plan.root_net);
+    let mut grown: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    for i in order {
+        let pl = &mut planned[i].plan;
+        if let (Some(_), Some((net, g))) = (pl.driver, pl.front_growth)
+            && g > 0.0
+            && !grown.insert(net)
+        {
+            pl.keep_old();
+        }
+    }
 }
 
 /// The flat net of a root, `None` when the root is no longer a vertex of the graph.
@@ -1347,7 +1384,7 @@ fn body(
         drop(read);
         // 3. The plans, in parallel, largest first.
         let plan_phase = ctx.env.live.phase("plan");
-        let planned: Vec<Planned> = {
+        let mut planned: Vec<Planned> = {
             let g = Ready::guard(tm, &ctx.env.job)?;
             let tmr = Ready::of(&g);
             let inputs = tmr.driver_inputs();
@@ -1403,6 +1440,7 @@ fn body(
                             (
                                 cur.pins[usize::from(i.lib_pin)].name.as_str(),
                                 Front {
+                                    net: i.front_net,
                                     from_cap_ff: i.cap_ff,
                                     r_prev,
                                     sides: sides.clone(),
@@ -1432,6 +1470,7 @@ fn body(
                             no_charge: setup.faults.no_charge,
                             side_ignored: setup.faults.side_ignored,
                             no_cheapest: setup.faults.no_cheapest,
+                            base_slack_ignored: setup.faults.base_slack_ignored,
                         }
                     });
                     let case = Case {
@@ -1497,6 +1536,7 @@ fn body(
             )?
         };
         drop(plan_phase);
+        drop_sibling_growth(&mut planned);
         // The records of the level, in root order.
         let d = &snap.design;
         let mut ordered: Vec<&Planned> = planned.iter().collect();
@@ -1676,6 +1716,16 @@ fn body(
             if pl.plan.pick != Pick::Old || pl.plan.driver.is_some() {
                 edited_roots.push(p.root.id);
                 edited_leaves.extend(p.leaves.iter().map(|l| l.pin));
+            }
+            // A resize changes the pin capacitance of every input of the cell, so each net in
+            // front has a load that changed: its driver is a start and its loads are stops.
+            if pl.plan.driver.is_some() {
+                for i in p.size.iter().flat_map(|z| &z.inputs) {
+                    if let Some((d, loads)) = &i.front_edit {
+                        edited_roots.push(RootId::Pin(*d));
+                        edited_leaves.extend(loads.iter().copied());
+                    }
+                }
             }
         }
         let edited = row.buffers_out > 0 || row.buffers_in > 0 || row.resized > 0;
@@ -2062,5 +2112,70 @@ mod tests {
         skip_or_fail(&mut out, &mut first, &mut blocked, &d, Why::NoRequired).unwrap();
         skip_or_fail(&mut out, &mut first, &mut blocked, &d, Why::Segments).unwrap();
         assert_eq!((out.skipped.no_required, out.skipped.segments), (1, 1));
+    }
+
+    fn plan_of(net: u32, grow: Option<(u32, f64)>) -> Planned {
+        use sc_buffer::tree::TreeEval;
+        let eval = TreeEval {
+            q_root: 0.0,
+            d_drv_ps: 0.0,
+            area_sites: 0,
+            crit_ps: 0.0,
+        };
+        Planned {
+            plan: NetPlan {
+                root_net: NetId::new(net),
+                root_pin: PinId::new(net),
+                pick: Pick::Cheapest,
+                strip: RemovePlan::default(),
+                build: crate::BufferPlan::default(),
+                old: eval,
+                best: None,
+                dp_q: None,
+                rec: None,
+                cheapest: None,
+                driver: grow.map(|_| LibCellId::new(1)),
+                front_growth: grow,
+                slack_best: 0.0,
+                relax: 0.0,
+                dp_floor: None,
+                work: 0,
+                candidates: 0,
+                old_buffers: 0,
+                capped: false,
+            },
+            slack_old: 0.0,
+            over_cap: false,
+            latch: false,
+        }
+    }
+
+    /// Of two roots of one level whose drivers grow an input on one net in front the first in net
+    /// order keeps its resize, the second keeps its cell and its tree; a driver that shrinks, a
+    /// driver on another net in front and a plan with no resize are left as they are.
+    #[test]
+    fn the_second_resize_that_grows_one_net_in_front_is_dropped() {
+        // Net order 1, 2, 3, 4, 5; the plans are in another order.
+        let mut planned = vec![
+            plan_of(4, Some((7, 3.0))),
+            plan_of(2, Some((7, 5.0))),
+            plan_of(3, Some((8, 2.0))),
+            plan_of(1, Some((7, -4.0))),
+            plan_of(5, None),
+        ];
+        drop_sibling_growth(&mut planned);
+        let kept: Vec<(u32, bool)> = planned
+            .iter()
+            .map(|p| (p.plan.root_net.raw(), p.plan.driver.is_some()))
+            .collect();
+        // Net 2 grows net 7 first; net 4 grows it too and is dropped; net 3 grows net 8; net 1
+        // shrinks net 7; net 5 has no resize.
+        assert_eq!(
+            kept,
+            [(4, false), (2, true), (3, true), (1, true), (5, false)]
+        );
+        assert_eq!(planned[0].plan.pick, Pick::Old);
+        assert_eq!(planned[0].plan.front_growth, None);
+        assert_eq!(planned[1].plan.pick, Pick::Cheapest);
     }
 }

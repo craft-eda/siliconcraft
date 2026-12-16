@@ -16,14 +16,16 @@ use sc_db::{Db, DesignPlacement, MasterRef, Snapshot};
 use sc_kernel::Job;
 use sc_libbuild::netlist_text::NetlistText;
 use sc_timing::stage::StageWire;
-use sc_timing::{Estimator, Scenario, Timer, TimingKnobs, WireKnobs};
+use sc_timing::{El, Estimator, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
 
-const CASE: &str = "tests/passes/rebuffer/a_tree_that_is_already_good_is_kept.sn";
+const CASE: &str = "a_tree_that_is_already_good_is_kept.sn";
+/// A driver with a cell in front of it and a second load on the net between them.
+const FRONT_CASE: &str = "a_resize_that_slows_a_load_in_front_is_refused.sn";
 
-/// The pass case without its comment lines, as a netlist text.
-fn load() -> NetlistText {
+/// The pass case `case` without its comment lines, as a netlist text.
+fn load(case: &str) -> NetlistText {
     let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-    let path = Path::new(&root).join(CASE);
+    let path = Path::new(&root).join("tests/passes/rebuffer").join(case);
     let dir = path.parent().unwrap().to_owned();
     let sn = std::fs::read_to_string(&path).unwrap();
     let text: String = sn
@@ -32,7 +34,7 @@ fn load() -> NetlistText {
         .collect::<Vec<_>>()
         .join("\n")
         + "\n";
-    NetlistText::read(&text, "a_tree_that_is_already_good_is_kept.sn", &dir).unwrap()
+    NetlistText::read(&text, case, &dir).unwrap()
 }
 
 fn inst_named(snap: &Snapshot, name: &str) -> InstId {
@@ -140,7 +142,7 @@ fn q_tree(tm: &mut Timer, t: &StageTree) -> f64 {
 
 #[test]
 fn a_tree_timed_with_a_swapped_driver_cell_agrees_with_the_timer_after_the_resize() {
-    let mut nt = load();
+    let mut nt = load(CASE);
     let mut wk = WireKnobs::default();
     if let Some((r, c)) = nt.wire_rc() {
         wk.signal_r_kohm_per_um = r;
@@ -194,10 +196,10 @@ fn a_tree_timed_with_a_swapped_driver_cell_agrees_with_the_timer_after_the_resiz
             (q_swapped - q_after).abs() < 0.15 * change,
             "{to_name}: swapped {q_swapped}, after {q_after}"
         );
-        // The timers see the same change, less the slew in front, which the larger pin also
-        // slows (under a ps here), at the arrival of the arrival at the data pin of a flop (the setup time
-        // of the flop reads the slew there, which the tree leaves out, so the arrival is
-        // compared, not the slack).
+        // The timers see the same change at the arrival at the data pin of a flop, less the slew
+        // in front, which the larger pin also slows (under a ps here). The setup time of the
+        // flop reads the slew at its pin, which the tree leaves out, so the arrival is compared,
+        // not the slack.
         let arr = |t: &mut Timer, snap: &Snapshot, i: &str, p: &str| {
             let v = t.pin_vertex(pin_named(snap, i, p)).unwrap();
             t.arrival(v, Scenario(0))
@@ -223,4 +225,76 @@ fn a_tree_timed_with_a_swapped_driver_cell_agrees_with_the_timer_after_the_resiz
         );
         assert!(change > 1.0, "{to_name} changes the delay");
     }
+}
+
+/// The slack of the output of the cell in front of a resized driver, read after the partial
+/// update the level loop makes, against a timer built after the resize. The load of the net in
+/// front changed, so the stage of its driver is an edit: without it among the starts of the
+/// update, the slack read there is that of the old pin capacitance.
+#[test]
+fn the_stage_in_front_of_a_resized_driver_is_updated_with_it() {
+    let mut nt = load(FRONT_CASE);
+    let mut wk = WireKnobs::default();
+    if let Some((r, c)) = nt.wire_rc() {
+        wk.signal_r_kohm_per_um = r;
+        wk.signal_c_ff_per_um = c;
+    }
+    let db = nt.db_mut();
+    let snap = db.snapshot();
+    let libs = snap.design.libs.as_deref().unwrap().clone();
+    let big = libs.cell("sky130_fd_sc_hd__inv_4").unwrap();
+    let d = inst_named(&snap, "d");
+    let job = Job::new(None);
+    let slack_of = |t: &mut Timer, snap: &Snapshot, i: &str, p: &str| {
+        let v = t.pin_vertex(pin_named(snap, i, p)).unwrap();
+        let s = t.slack_stored(v, Scenario(0), El::Late).unwrap().unwrap();
+        s[0].min(s[1])
+    };
+    // The reference: a timer built on the design after the resize.
+    let mut db2 = db.fork();
+    let mut txn = db2.begin();
+    txn.set_master(d, MasterRef::LibCell(big)).unwrap();
+    let _ = txn.commit("resize");
+    let snap2 = db2.snapshot();
+    let mut para2 = Estimator::new();
+    let mut fresh = timer(&db2, &mut para2, &wk);
+    let want = slack_of(&mut fresh, &snap2, "u0", "Y");
+    // The partial update after the same resize on a timer that was up to date before it.
+    let run = |with_front: bool| {
+        let mut db3 = db.fork();
+        let mut para = Estimator::new();
+        let mut tm = timer(&db3, &mut para, &wk);
+        let before = slack_of(&mut tm, &snap, "u0", "Y");
+        let mut txn = db3.begin();
+        txn.set_master(d, MasterRef::LibCell(big)).unwrap();
+        let _ = txn.commit("resize");
+        let snap3 = db3.snapshot();
+        let at = DesignPlacement::of(db3.id(), &snap3);
+        tm.sync(&db3, &at, &mut para, &job).unwrap();
+        let v = |t: &Timer, i: &str, p: &str| t.pin_vertex(pin_named(&snap3, i, p)).unwrap();
+        let mut starts: Vec<VertexId> = vec![v(&tm, "d", "Y")];
+        let mut stops: Vec<VertexId> = (0..16).map(|k| v(&tm, &format!("f{k}"), "D")).collect();
+        if with_front {
+            starts.push(v(&tm, "u0", "Y"));
+            stops.push(v(&tm, "d", "A"));
+            stops.push(v(&tm, "g", "A"));
+        }
+        tm.bring_partial(&starts, &stops, 3, 0, &sc_timing::Timing::meter(&job))
+            .unwrap();
+        (before, slack_of(&mut tm, &snap3, "u0", "Y"))
+    };
+    let (before, with_front) = run(true);
+    let (_, without) = run(false);
+    assert!(
+        (before - want).abs() > 1.0,
+        "the resize changes the slack in front: {before} to {want}"
+    );
+    assert!(
+        (with_front - want).abs() < 0.01,
+        "partial {with_front}, rebuild {want}"
+    );
+    assert!(
+        (without - want).abs() > 1.0,
+        "without the front among the starts the slack there stays stale: {without}, rebuild {want}"
+    );
 }

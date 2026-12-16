@@ -270,6 +270,9 @@ pub struct SizeCell {
 /// The stage in front of the driver, on the path pin: what a larger input capacitance slows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Front {
+    /// The net in front, an index of the timer's nets: two resizes that grow the input of a
+    /// cell on one net in front are one level's siblings.
+    pub net: u32,
     /// The capacitance of the path pin on the current cell in fF.
     pub from_cap_ff: f64,
     /// The drive resistance of the cell in front in ps per fF.
@@ -301,6 +304,8 @@ pub struct Sizing {
     pub side_ignored: bool,
     /// The fault `rebuffer.no_cheapest`.
     pub no_cheapest: bool,
+    /// The fault `rebuffer.base_slack_ignored`.
+    pub base_slack_ignored: bool,
 }
 
 /// What the strip of a tree reads from the design.
@@ -353,6 +358,9 @@ pub struct NetPlan {
     pub cheapest: Option<TreeEval>,
     /// The cell the driver gets, `None` when it keeps its own.
     pub driver: Option<LibCellId>,
+    /// The net in front of the driver and the delay in ps its larger input pin adds to it, for
+    /// the driver cell of [`NetPlan::driver`] (zero or negative for a cell that does not grow).
+    pub front_growth: Option<(u32, f64)>,
     /// The slack of the root with the tree of the timing pass, in the slack frame.
     pub slack_best: f64,
     /// The relaxation in ps.
@@ -639,6 +647,24 @@ pub fn plan_net(case: &Case<'_>, strip: &Strip<'_>) -> Result<NetPlan, Diagnosti
 }
 
 impl NetPlan {
+    /// Takes the cell and the tree that [`choose_driver`] picked, if it picked any.
+    fn take_driver(&mut self, case: &Case<'_>, picked: Option<(LibCellId, Pick)>) {
+        if let Some((cell, pick)) = picked {
+            self.driver = Some(cell);
+            self.pick = pick;
+            self.front_growth = front_growth(case, cell);
+        }
+    }
+
+    /// The plan with no edit: the old tree and the cell the driver has.
+    pub fn keep_old(&mut self) {
+        self.pick = Pick::Old;
+        self.driver = None;
+        self.front_growth = None;
+        self.strip = RemovePlan::default();
+        self.build = BufferPlan::default();
+    }
+
     /// The plan that keeps the old tree of `case`, evaluated as `old`: nothing planned yet.
     fn keep(case: &Case<'_>, old: TreeEval) -> NetPlan {
         NetPlan {
@@ -653,6 +679,7 @@ impl NetPlan {
             rec: None,
             cheapest: None,
             driver: None,
+            front_growth: None,
             slack_best: case.slack_old,
             relax: 0.0,
             dp_floor: None,
@@ -715,8 +742,7 @@ pub fn plan_net_with(
         top.crit_ps,
     );
     plan.best = Some(best);
-    // The floor is in the model of the dynamic program, from its own timing pass, raised by
-    // what the old tree has over the timing tree in the evaluation.
+    // The floor is in the model of the program, raised by what the old tree has over the best.
     let floor = sol_best.q + (top.q_root - best.q_root) - plan.relax;
     plan.dp_floor = Some(floor);
     let rec_in = recover_in(case, &sol_best, (&old, &best), plan.relax, floor)?;
@@ -737,8 +763,7 @@ pub fn plan_net_with(
     };
     plan.rec = rec.as_ref().map(|r| r.3);
     plan.pick = choose_with(&old, &best, plan.rec.as_ref(), plan.relax, case.always_new);
-    // The driver cell is chosen with the tree among the trees that stand: the old one, the
-    // timing and recovery trees, and the tree of least width.
+    // The driver cell is chosen with the tree among the old, timing, recovery and least trees.
     let mut pick_driver: Option<(LibCellId, Pick)> = None;
     let mut cheap: Option<Built> = None;
     if let Some(sz) = case.sizing.as_ref().filter(|z| !z.cells.is_empty()) {
@@ -769,10 +794,7 @@ pub fn plan_net_with(
         };
         pick_driver = driver_pick(case, sz, &plan, &trees);
     }
-    if let Some((cell, pick)) = pick_driver {
-        plan.driver = Some(cell);
-        plan.pick = pick;
-    }
+    plan.take_driver(case, pick_driver);
     plan.build = match (plan.pick, rec, cheap) {
         (Pick::Old, _, _) | (Pick::Rec, None, _) | (Pick::Cheapest, _, None) => {
             BufferPlan::default()
@@ -826,6 +848,14 @@ fn recover_in(
         q_res_ps: relax * RECOVER_RES_SHARE,
         c_res_ff: relax * RECOVER_RES_SHARE * RECOVER_C_PER_PS,
     })
+}
+
+/// The net in front of the driver and the delay in ps that the input pin of `cell` adds to it.
+fn front_growth(case: &Case<'_>, cell: LibCellId) -> Option<(u32, f64)> {
+    let sz = case.sizing.as_ref()?;
+    let f = sz.front.as_ref()?;
+    let c = sz.cells.iter().find(|c| c.cell == cell)?;
+    Some((f.net, f.r_prev * (c.from_cap_ff - f.from_cap_ff)))
 }
 
 /// A tree as the plan of a root keeps it: its edit, its stages, the limits of the sinks of its
@@ -1029,7 +1059,11 @@ fn choose_driver(
     let mut best_slack = case.slack_old + b.eval.q_root - old_q;
     // A new cell must keep the slack of the pair that the keep rule chose, not only the relaxed
     // target: the recovery of area does not give slack away through the driver.
-    let target = target.max(best_slack);
+    let target = if sz.base_slack_ignored {
+        target
+    } else {
+        target.max(best_slack)
+    };
     let min_area = offers
         .iter()
         .map(|o| o.eval.area_sites as f64)

@@ -136,6 +136,8 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "rebuffer.side_loads_ignored" => RebufferFault::SideLoadsIgnored.into(),
         "rebuffer.driver_marked_resized" => RebufferFault::DriverMarkedResized.into(),
         "rebuffer.no_cheapest" => RebufferFault::NoCheapest.into(),
+        "rebuffer.two_outputs_resized" => RebufferFault::TwoOutputsResized.into(),
+        "rebuffer.base_slack_ignored" => RebufferFault::BaseSlackIgnored.into(),
         "hold.largest_buffer" => HoldFault::LargestBuffer.into(),
         "hold.driver_placed" => HoldFault::DriverPlaced.into(),
         "hold.no_setup_room" => HoldFault::NoSetupRoom.into(),

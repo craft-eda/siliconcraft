@@ -184,6 +184,11 @@ pub enum RebufferFault {
     /// The tree of least area, with no more buffers than it needs, is not offered with the
     /// driver cells (`rebuffer.no_cheapest`).
     NoCheapest,
+    /// A cell that drives two nets may be resized (`rebuffer.two_outputs_resized`).
+    TwoOutputsResized,
+    /// A new driver cell need only meet the relaxed target, not keep the slack of the pair the
+    /// keep rule chose (`rebuffer.base_slack_ignored`).
+    BaseSlackIgnored,
 }
 /// A fault of the hold repair (pass `repair_hold`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -510,6 +515,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "rebuffer.side_loads_ignored",
     "rebuffer.driver_marked_resized",
     "rebuffer.no_cheapest",
+    "rebuffer.two_outputs_resized",
+    "rebuffer.base_slack_ignored",
     "hold.largest_buffer",
     "hold.driver_placed",
     "hold.no_setup_room",
@@ -560,7 +567,7 @@ mod bit_tests {
             (phase, phase),
             (
                 Fault::Rebuffer(RebufferFault::FailAfterSecondLevel),
-                Fault::Rebuffer(RebufferFault::NoCheapest),
+                Fault::Rebuffer(RebufferFault::BaseSlackIgnored),
             ),
             (
                 Fault::Hold(HoldFault::LargestBuffer),
@@ -619,9 +626,9 @@ impl TreesFault {
 
 #[cfg(feature = "testing")]
 impl RebufferFault {
-    /// The number of variants: the last one plus one. A variant added after `NoCheapest`
+    /// The number of variants: the last one plus one. A variant added after `BaseSlackIgnored`
     /// changes this line.
-    const COUNT: u8 = RebufferFault::NoCheapest as u8 + 1;
+    const COUNT: u8 = RebufferFault::BaseSlackIgnored as u8 + 1;
 }
 
 #[cfg(feature = "testing")]
