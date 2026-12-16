@@ -128,7 +128,8 @@ fn flow(dir: &Path) -> String {
         &sdc,
         "create_clock -name clk -period 0.2 [get_ports clk]\n\
          set_input_delay 0.1 -clock clk [get_ports a]\n\
-         set_input_transition 0.02 [get_ports a]\n",
+         set_input_transition 0.02 [get_ports a]\n\
+         set_dont_touch [get_cells d*]\n",
     )
     .unwrap();
     let mut text = String::from(

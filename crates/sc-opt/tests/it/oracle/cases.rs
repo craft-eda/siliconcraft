@@ -91,7 +91,7 @@ fn kept(
 ) -> StageTree {
     match p.pick {
         Pick::Old => old.clone(),
-        Pick::Best | Pick::Rec => plan_stage_tree(
+        Pick::Best | Pick::Rec | Pick::Cheapest => plan_stage_tree(
             net,
             &p.build,
             p.root_net,

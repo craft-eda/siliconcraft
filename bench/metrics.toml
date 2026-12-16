@@ -15449,6 +15449,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "rebuffer_coarse.drivers_resized"
+stage = "placement"
+label = "rebuffer_coarse: drivers resized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "rebuffer_coarse.area_delta_um2"
 stage = "placement"
 label = "rebuffer_coarse: area delta"
@@ -15610,6 +15618,14 @@ better = "none"
 key = "rebuffer_final.buffers_in"
 stage = "placement"
 label = "rebuffer_final: buffers in"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "rebuffer_final.drivers_resized"
+stage = "placement"
+label = "rebuffer_final: drivers resized"
 unit = ""
 digits = 0
 better = "none"

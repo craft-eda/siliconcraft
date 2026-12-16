@@ -45,11 +45,12 @@
 use std::collections::BTreeSet;
 
 use sc_api::diag::Diagnostic;
+use sc_buffer::StageSink;
 use sc_buffer::tree::{BufStage, Load, RootStage, StageTree, TreeEval, TreeSink, evaluate};
 use sc_buffer::vg::{Extra, Node, Out, Recover, Shape, Solution, Source, Vg};
 use sc_buffer::{BufferCell, BuildKnobs, Src, StageModel, Term};
 use sc_core::geom::Point;
-use sc_core::id::{InstId, ModuleId, NetId, PinId};
+use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PinId};
 use sc_db::InstOrigin;
 use sc_steiner::Lut;
 
@@ -228,6 +229,78 @@ pub struct Case<'a> {
     pub isolate: bool,
     /// The fault `rebuffer.always_new`, read once on the caller: the old tree never competes.
     pub always_new: bool,
+    /// The limits of the sinks of the root stage of [`Case::old`], in its order.
+    pub old_limits: Vec<SinkLimit>,
+    /// The driver cells to choose from with the tree, `None` for a root that keeps its cell (a
+    /// port, a marked driver, a cell with no other size).
+    pub sizing: Option<Sizing>,
+}
+
+/// What a sink of the stage of the driver demands of the driver cell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SinkLimit {
+    /// The transition limit of the pin in ps (`f64::INFINITY` for none).
+    pub max_trans: f64,
+    /// The `fanout_load` of the pin.
+    pub fanout: f64,
+}
+
+/// A cell that may stand for the driver of a root.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SizeCell {
+    /// The cell.
+    pub cell: LibCellId,
+    /// Its output pin: the pin of the driver's output pin by name.
+    pub out_pin: u16,
+    /// Where its output pin is when it stands for the driver at the place of the driver.
+    pub out_at: Point,
+    /// Its area less that of the current cell, in placement sites (fractional: the width of a
+    /// cell is not asked to be whole).
+    pub d_sites: f64,
+    /// The capacitance limit of the output pin in fF (`f64::INFINITY` for none).
+    pub max_cap_ff: f64,
+    /// The fanout limit in `fanout_load` units.
+    pub max_fanout: f64,
+    /// The transition limit of the output pin in ps.
+    pub max_trans_ps: f64,
+    /// The capacitance in fF of the pin of the path (by name) on this cell; NaN for no such pin.
+    pub from_cap_ff: f64,
+}
+
+/// The stage in front of the driver, on the path pin: what a larger input capacitance slows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Front {
+    /// The capacitance of the path pin on the current cell in fF.
+    pub from_cap_ff: f64,
+    /// The drive resistance of the cell in front in ps per fF.
+    pub r_prev: f64,
+    /// The stored slacks in ps of the other loads of the net in front.
+    pub sides: Vec<f64>,
+}
+
+/// The choice of the driver cell with the tree (`sizeDriverWithTree` of the published
+/// resizer): the cells in order of area, the current one left out.
+#[derive(Clone, Debug, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag for each test fault"
+)]
+pub struct Sizing {
+    /// The driver instance.
+    pub inst: InstId,
+    /// The other cells that fit, ascending by area (stable on the order of the list).
+    pub cells: Vec<SizeCell>,
+    /// The stage in front, `None` when the driver has no path pin (a register) or the net in
+    /// front has no driving cell.
+    pub front: Option<Front>,
+    /// The fault `rebuffer.driver_max_slack`.
+    pub max_slack: bool,
+    /// The fault `rebuffer.no_upstream_charge`.
+    pub no_charge: bool,
+    /// The fault `rebuffer.side_loads_ignored`.
+    pub side_ignored: bool,
+    /// The fault `rebuffer.no_cheapest`.
+    pub no_cheapest: bool,
 }
 
 /// What the strip of a tree reads from the design.
@@ -249,6 +322,8 @@ pub enum Pick {
     Best,
     /// The tree of the recovery pass.
     Rec,
+    /// The tree of least width with the required time of no floor, offered with the driver cells.
+    Cheapest,
 }
 
 /// The plan of one root.
@@ -274,6 +349,10 @@ pub struct NetPlan {
     pub dp_q: Option<f64>,
     /// The tree of the recovery pass, `None` when it found none.
     pub rec: Option<TreeEval>,
+    /// The tree of least width, `None` when it was not made.
+    pub cheapest: Option<TreeEval>,
+    /// The cell the driver gets, `None` when it keeps its own.
+    pub driver: Option<LibCellId>,
     /// The slack of the root with the tree of the timing pass, in the slack frame.
     pub slack_best: f64,
     /// The relaxation in ps.
@@ -401,17 +480,21 @@ fn strip_of(case: &Case<'_>, strip: &Strip<'_>) -> Result<RemovePlan, Diagnostic
 /// A solution of the dynamic program as the edit that builds it and as a tree of stages. The
 /// leaves that stay on the root net need no move; a buffer gets one new net, the same index as
 /// the buffer.
-fn lower(sol: &Solution, case: &Case<'_>) -> (BufferPlan, StageTree) {
+fn lower(sol: &Solution, case: &Case<'_>) -> (BufferPlan, StageTree, Vec<SinkLimit>) {
     let mut plan = BufferPlan {
         net: Some(case.root_net),
         ..BufferPlan::default()
     };
     let mut bufs: Vec<BufStage> = Vec::new();
     let mut root_sinks: Vec<TreeSink> = Vec::new();
+    let mut root_limits: Vec<SinkLimit> = Vec::new();
     let mut stack: Vec<(u32, Option<u32>)> = vec![(sol.root, None)];
     while let Some((n, dest)) = stack.pop() {
-        let mut put = |bufs: &mut Vec<BufStage>, s: TreeSink| match dest {
-            None => root_sinks.push(s),
+        let mut put = |bufs: &mut Vec<BufStage>, s: TreeSink, lim: SinkLimit| match dest {
+            None => {
+                root_sinks.push(s);
+                root_limits.push(lim);
+            }
             Some(d) => bufs[d as usize].sinks.push(s),
         };
         match sol.arena[n as usize] {
@@ -423,6 +506,10 @@ fn lower(sol: &Solution, case: &Case<'_>) -> (BufferPlan, StageTree) {
                         at: t.at,
                         cap_ff: t.cap_ff,
                         load: Load::Leaf { q_ps: t.q_ps },
+                    },
+                    SinkLimit {
+                        max_trans: t.max_trans,
+                        fanout: t.fanout,
                     },
                 );
                 if let (Some(d), Src::Pin(pin)) = (dest, t.src) {
@@ -457,6 +544,10 @@ fn lower(sol: &Solution, case: &Case<'_>) -> (BufferPlan, StageTree) {
                         cap_ff: cell.in_cap_ff,
                         load: Load::Buf(j),
                     },
+                    SinkLimit {
+                        max_trans: cell.in_max_trans,
+                        fanout: cell.in_fanout,
+                    },
                 );
                 bufs.push(BufStage {
                     cell: cell.cell,
@@ -470,7 +561,7 @@ fn lower(sol: &Solution, case: &Case<'_>) -> (BufferPlan, StageTree) {
     }
     let mut root = case.root.clone();
     root.sinks = root_sinks;
-    (plan, StageTree { root, bufs })
+    (plan, StageTree { root, bufs }, root_limits)
 }
 
 /// The most work units of the area recovery of one net. A net past it keeps the tree of the
@@ -560,6 +651,8 @@ impl NetPlan {
             best: None,
             dp_q: None,
             rec: None,
+            cheapest: None,
+            driver: None,
             slack_best: case.slack_old,
             relax: 0.0,
             dp_floor: None,
@@ -611,8 +704,7 @@ pub fn plan_net_with(
     let Some(sol_best) = timing.sol else {
         return Ok(plan);
     };
-    let (best_plan, best_tree) = lower(&widen(&sol_best), case);
-    let best = evaluate(case.model, &best_tree)?;
+    let (best_plan, best_tree, best_lim, best) = built(&widen(&sol_best), case)?;
     plan.dp_q = Some(sol_best.q);
     plan.slack_best = case.slack_old + best.q_root - old.q_root;
     // The relaxation and the floor are measured from the faster of the old and the timing tree.
@@ -627,7 +719,90 @@ pub fn plan_net_with(
     // what the old tree has over the timing tree in the evaluation.
     let floor = sol_best.q + (top.q_root - best.q_root) - plan.relax;
     plan.dp_floor = Some(floor);
-    let rec_in = Recover {
+    let rec_in = recover_in(case, &sol_best, (&old, &best), plan.relax, floor)?;
+    let skipped = timing.work >= skip_work;
+    // A floor above the timing tree of the program has no solution: the recovery cannot win.
+    let futile = floor > sol_best.q;
+    let recovered = if skipped || futile {
+        Out::default()
+    } else {
+        vg.solve_recover(case.source, &shape, terms, &extra, &rec_in)?
+    };
+    plan.work += recovered.work;
+    plan.capped = skipped || (recovered.sol.is_none() && recovered.work > RECOVER_WORK_CAP);
+    plan.candidates += recovered.candidates;
+    let rec = match recovered.sol {
+        Some(sol) => Some(built(&widen(&sol), case)?),
+        None => None,
+    };
+    plan.rec = rec.as_ref().map(|r| r.3);
+    plan.pick = choose_with(&old, &best, plan.rec.as_ref(), plan.relax, case.always_new);
+    // The driver cell is chosen with the tree among the trees that stand: the old one, the
+    // timing and recovery trees, and the tree of least width.
+    let mut pick_driver: Option<(LibCellId, Pick)> = None;
+    let mut cheap: Option<Built> = None;
+    if let Some(sz) = case.sizing.as_ref().filter(|z| !z.cells.is_empty()) {
+        let base_sites = match plan.pick {
+            Pick::Old | Pick::Cheapest => old.area_sites,
+            Pick::Best => best.area_sites,
+            Pick::Rec => plan.rec.map_or(best.area_sites, |r| r.area_sites),
+        };
+        if base_sites > 0 && !skipped && !sz.no_cheapest {
+            let all_in = Recover {
+                floor: CHEAPEST_FLOOR,
+                ..rec_in
+            };
+            let found = vg.solve_recover(case.source, &shape, terms, &extra, &all_in)?;
+            plan.work += found.work;
+            plan.candidates += found.candidates;
+            if let Some(sol) = found.sol {
+                let b = built(&widen(&sol), case)?;
+                plan.cheapest = Some(b.3);
+                cheap = Some(b);
+            }
+        }
+        let trees = Trees {
+            old,
+            best: (&best_tree, &best_lim, best),
+            rec: rec.as_ref(),
+            cheap: cheap.as_ref(),
+        };
+        pick_driver = driver_pick(case, sz, &plan, &trees);
+    }
+    if let Some((cell, pick)) = pick_driver {
+        plan.driver = Some(cell);
+        plan.pick = pick;
+    }
+    plan.build = match (plan.pick, rec, cheap) {
+        (Pick::Old, _, _) | (Pick::Rec, None, _) | (Pick::Cheapest, _, None) => {
+            BufferPlan::default()
+        }
+        (Pick::Best, _, _) => best_plan,
+        (Pick::Rec, Some((p, ..)), _) | (Pick::Cheapest, _, Some((p, ..))) => p,
+    };
+    if plan.pick != Pick::Old {
+        plan.strip = strip_of(case, strip)?;
+    }
+    Ok(plan)
+}
+
+/// A solution lowered to its edit and stages, and evaluated.
+fn built(sol: &Solution, case: &Case<'_>) -> Result<Built, Diagnostic> {
+    let (plan, tree, limits) = lower(sol, case);
+    let eval = evaluate(case.model, &tree)?;
+    Ok((plan, tree, limits, eval))
+}
+
+/// The input of the recovery pass at `floor`: the width bound is that of the timing tree `sol_best`
+/// (and of the old tree when it meets the floor), `trees` is the old tree and the timing tree.
+fn recover_in(
+    case: &Case<'_>,
+    sol_best: &Solution,
+    trees: (&TreeEval, &TreeEval),
+    relax: f64,
+    floor: f64,
+) -> Result<Recover, Diagnostic> {
+    Ok(Recover {
         floor,
         // A port stage has the slope of its drive, not of the driving cell: no bound.
         r_min: match case.source {
@@ -644,40 +819,250 @@ pub fn plan_net_with(
                 .iter()
                 .map(|&(_, b)| u64::from(case.buffers[b as usize].width_sites))
                 .sum(),
-            &old,
-            &best,
-            plan.relax,
+            trees.0,
+            trees.1,
+            relax,
         )),
-        q_res_ps: plan.relax * RECOVER_RES_SHARE,
-        c_res_ff: plan.relax * RECOVER_RES_SHARE * RECOVER_C_PER_PS,
-    };
-    let skipped = timing.work >= skip_work;
-    // A floor above the timing tree of the program has no solution: the recovery cannot win.
-    let futile = floor > sol_best.q;
-    let recovered = if skipped || futile {
-        Out::default()
-    } else {
-        vg.solve_recover(case.source, &shape, terms, &extra, &rec_in)?
-    };
-    plan.work += recovered.work;
-    plan.capped = skipped || (recovered.sol.is_none() && recovered.work > RECOVER_WORK_CAP);
-    plan.candidates += recovered.candidates;
-    let rec = match recovered.sol {
-        Some(s) => {
-            let (p, t) = lower(&widen(&s), case);
-            Some((p, evaluate(case.model, &t)?))
+        q_res_ps: relax * RECOVER_RES_SHARE,
+        c_res_ff: relax * RECOVER_RES_SHARE * RECOVER_C_PER_PS,
+    })
+}
+
+/// A tree as the plan of a root keeps it: its edit, its stages, the limits of the sinks of its
+/// root stage and its evaluation.
+type Built = (BufferPlan, StageTree, Vec<SinkLimit>, TreeEval);
+
+/// The trees that compete for the driver cell.
+struct Trees<'a> {
+    old: TreeEval,
+    best: (&'a StageTree, &'a [SinkLimit], TreeEval),
+    rec: Option<&'a Built>,
+    cheap: Option<&'a Built>,
+}
+
+/// The cell and the tree [`choose_driver`] picks among `trees` for the root of `case`, `None` when
+/// the driver keeps its cell. The target is the floor of the keep rule in the slack frame.
+fn driver_pick(
+    case: &Case<'_>,
+    sz: &Sizing,
+    plan: &NetPlan,
+    trees: &Trees<'_>,
+) -> Option<(LibCellId, Pick)> {
+    let mut offers: Vec<Offer<'_>> = Vec::new();
+    for (pick, b) in [(Pick::Cheapest, trees.cheap), (Pick::Rec, trees.rec)] {
+        if let Some((_, t, l, e)) = b {
+            offers.push(Offer {
+                pick,
+                tree: t.clone(),
+                limits: l,
+                eval: *e,
+            });
         }
-        None => None,
-    };
-    plan.rec = rec.as_ref().map(|r| r.1);
-    plan.pick = choose_with(&old, &best, plan.rec.as_ref(), plan.relax, case.always_new);
-    plan.build = match (plan.pick, rec) {
-        (Pick::Old, _) | (Pick::Rec, None) => BufferPlan::default(),
-        (Pick::Best, _) => best_plan,
-        (Pick::Rec, Some((p, _))) => p,
-    };
-    if plan.pick != Pick::Old {
-        plan.strip = strip_of(case, strip)?;
     }
-    Ok(plan)
+    let (bt, bl, be) = trees.best;
+    offers.push(Offer {
+        pick: Pick::Best,
+        tree: bt.clone(),
+        limits: bl,
+        eval: be,
+    });
+    if !case.always_new {
+        offers.push(Offer {
+            pick: Pick::Old,
+            tree: case.old.clone(),
+            limits: &case.old_limits,
+            eval: trees.old,
+        });
+    }
+    let old_q = trees.old.q_root;
+    let target = case.slack_old + (reference(&trees.old, &be).q_root - plan.relax) - old_q;
+    choose_driver(case, sz, &mut offers, plan.pick, target, old_q)
+}
+
+/// The floor of the tree of least width, in ps: below every required time, so the recovery gives
+/// the least width that meets the limits at any speed (`recoverArea` with `-INF` as the target).
+const CHEAPEST_FLOOR: f64 = -1.0e12;
+
+/// The least slack gain in ps that makes a driver cell of the same area worth a resize (the
+/// equal-area gain of the published resizer, 1 ps), which costs an update of the stage in front.
+const EQUAL_AREA_MIN_GAIN_PS: f64 = 1.0;
+
+/// A tree of the competition for the driver cell.
+struct Offer<'a> {
+    pick: Pick,
+    tree: StageTree,
+    limits: &'a [SinkLimit],
+    eval: TreeEval,
+}
+
+/// The slack of the root in the slack frame with `offer` driven by `cell`, `None` when the cell
+/// breaks a limit with it (`slackWithDriverCell`): the tree is timed with the driver cell by
+/// the stage model, the capacitance, fanout and transition limits of the new output pin and the
+/// limits of the sinks of the stage must hold, and the larger input capacitance of the path
+/// pin is charged to the stage in front (its drive resistance times the change).
+fn slack_with(
+    case: &Case<'_>,
+    sz: &Sizing,
+    offer: &mut Offer<'_>,
+    cell: &SizeCell,
+    old_q: f64,
+) -> Option<f64> {
+    let was = (
+        offer.tree.root.cell,
+        offer.tree.root.out_pin,
+        offer.tree.root.at,
+    );
+    offer.tree.root.cell = cell.cell;
+    offer.tree.root.out_pin = cell.out_pin;
+    offer.tree.root.at = cell.out_at;
+    let out = timed_with(case, offer.limits, &offer.tree, cell);
+    (
+        offer.tree.root.cell,
+        offer.tree.root.out_pin,
+        offer.tree.root.at,
+    ) = was;
+    let q = out?;
+    let charge = match (&sz.front, sz.no_charge) {
+        (Some(f), false) if cell.from_cap_ff.is_finite() => {
+            f.r_prev * (cell.from_cap_ff - f.from_cap_ff)
+        }
+        _ => 0.0,
+    };
+    Some(case.slack_old + q - old_q - charge)
+}
+
+/// The required time at the driver input of `tree`, with its root cell already swapped to
+/// `cell`, `None` when a limit of the cell or of a sink of the stage fails.
+fn timed_with(
+    case: &Case<'_>,
+    limits: &[SinkLimit],
+    tree: &StageTree,
+    cell: &SizeCell,
+) -> Option<f64> {
+    let sinks: Vec<StageSink> = tree
+        .root
+        .sinks
+        .iter()
+        .map(|s| StageSink {
+            at: s.at,
+            cap_ff: s.cap_ff,
+            pin: None,
+        })
+        .collect();
+    let d = case
+        .model
+        .driver_stage_detail(
+            cell.cell,
+            cell.out_pin,
+            tree.root.driver,
+            tree.root.at,
+            &sinks,
+        )
+        .ok()?;
+    let worst = |v: &[f64]| {
+        v.iter()
+            .copied()
+            .filter(|x| !x.is_nan())
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    if worst(&d.load_ff) > cell.max_cap_ff || worst(&d.out_slew_ps) > cell.max_trans_ps {
+        return None;
+    }
+    if limits.iter().map(|l| l.fanout).sum::<f64>() > cell.max_fanout {
+        return None;
+    }
+    for edge in &d.sink {
+        for (w, l) in edge.iter().zip(limits) {
+            if !w.slew_ps.is_nan() && w.slew_ps > l.max_trans {
+                return None;
+            }
+        }
+    }
+    evaluate(case.model, tree).ok().map(|e| e.q_root)
+}
+
+/// Whether the other loads of the net in front stay above `limit` when the path pin of the
+/// driver grows to the capacitance it has on `cell` (`upstreamSideLoadsOk`): a load whose stored
+/// slack, less the added delay of the stage in front, falls below `limit` and below itself.
+fn side_loads_ok(sz: &Sizing, cell: &SizeCell, limit: f64) -> bool {
+    if sz.side_ignored {
+        return true;
+    }
+    let Some(f) = &sz.front else {
+        return true;
+    };
+    if !cell.from_cap_ff.is_finite() {
+        return true;
+    }
+    let delta = f.r_prev * (cell.from_cap_ff - f.from_cap_ff);
+    if delta <= 0.0 {
+        return true;
+    }
+    f.sides.iter().all(|&s| {
+        let after = s - delta;
+        !(after < s && after < limit)
+    })
+}
+
+/// The tree and the driver cell together (`chooseTreeAndDriver`): the pair of least area (the
+/// tree width plus the area the cell adds) whose slack meets `target`; an equal area wins with
+/// more slack by [`EQUAL_AREA_MIN_GAIN_PS`]. The current cell with the tree of `base` is the
+/// pair to beat (the keep rule of [`choose`] has chosen it); the cells follow in order of area,
+/// and the search stops where even the narrowest tree cannot match the best area. A cell
+/// that would win must keep the other loads in front above `target` ([`side_loads_ok`]).
+/// `None` when the driver keeps its cell.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "widths in sites are far below 2^52"
+)]
+fn choose_driver(
+    case: &Case<'_>,
+    sz: &Sizing,
+    offers: &mut [Offer<'_>],
+    base: Pick,
+    target: f64,
+    old_q: f64,
+) -> Option<(LibCellId, Pick)> {
+    const EPS: f64 = 1e-9;
+    let b = offers.iter().find(|o| o.pick == base)?;
+    let mut best_area = b.eval.area_sites as f64;
+    let mut best_slack = case.slack_old + b.eval.q_root - old_q;
+    let min_area = offers
+        .iter()
+        .map(|o| o.eval.area_sites as f64)
+        .fold(f64::INFINITY, f64::min);
+    let mut won: Option<(LibCellId, Pick)> = None;
+    for cell in &sz.cells {
+        if !sz.max_slack && min_area + cell.d_sites > best_area + EPS {
+            break;
+        }
+        let mut side: Option<bool> = None;
+        for o in offers.iter_mut() {
+            let area = o.eval.area_sites as f64 + cell.d_sites;
+            if !sz.max_slack && area > best_area + EPS {
+                continue;
+            }
+            let Some(slack) = slack_with(case, sz, o, cell, old_q) else {
+                continue;
+            };
+            if slack < target {
+                continue;
+            }
+            let wins = if sz.max_slack {
+                slack > best_slack
+            } else {
+                area < best_area - EPS || slack > best_slack + EQUAL_AREA_MIN_GAIN_PS
+            };
+            if !wins {
+                continue;
+            }
+            if !*side.get_or_insert_with(|| side_loads_ok(sz, cell, target)) {
+                break;
+            }
+            best_area = area;
+            best_slack = slack;
+            won = Some((cell.cell, o.pick));
+        }
+    }
+    won
 }

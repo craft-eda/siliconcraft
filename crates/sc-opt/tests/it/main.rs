@@ -29,6 +29,7 @@ mod netlist_host;
 mod oracle;
 mod punch;
 mod rebuffer;
+mod rebuffer_driver;
 mod rebuffer_faults_threads;
 mod remove;
 mod repair_design_threads;

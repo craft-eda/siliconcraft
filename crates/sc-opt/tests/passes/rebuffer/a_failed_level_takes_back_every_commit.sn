@@ -24,6 +24,7 @@ wire_rc 0.02 0.1
 sdc create_clock -name clk -period 0.2 [get_ports clk]
 sdc set_input_delay 0.1 -clock clk [get_ports a]
 sdc set_input_transition 0.02 [get_ports a]
+sdc set_dont_touch [get_cells *]
 die 0 0 100000 100000
 pin clk 0 10000
 pin a 0 50000
@@ -109,6 +110,7 @@ endmodule
 # CHECK-NEXT: sdc create_clock -name clk -period 0.2 [get_ports clk]
 # CHECK-NEXT: sdc set_input_delay 0.1 -clock clk [get_ports a]
 # CHECK-NEXT: sdc set_input_transition 0.02 [get_ports a]
+# CHECK-NEXT: sdc set_dont_touch [get_cells *]
 # CHECK-NEXT: die 0 0 100000 100000
 # CHECK-NEXT: pin clk 0 10000
 # CHECK-NEXT: pin a 0 50000

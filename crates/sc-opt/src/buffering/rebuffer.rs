@@ -43,14 +43,19 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::codes::{
     REBUFFER_DISAGREE, REBUFFER_DONE, REBUFFER_NO_SITES, REBUFFER_OUT_PORT, REBUFFER_PORT_NO_DRIVE,
-    SKIP_BUFFER_SITES, SKIP_CLOCK, SKIP_CONSTANT, SKIP_FIXED, SKIP_GUARDED, SKIP_IDEAL, SKIP_MULTI,
-    SKIP_NO_VERTEX, SKIP_PORT_ENTRY, SKIP_SEGMENTS, SKIP_SHAPE, SKIP_TRISTATE,
+    REBUFFER_RESIZED, SKIP_BUFFER_SITES, SKIP_CLOCK, SKIP_CONSTANT, SKIP_FIXED, SKIP_GUARDED,
+    SKIP_IDEAL, SKIP_MULTI, SKIP_NO_VERTEX, SKIP_PORT_ENTRY, SKIP_SEGMENTS, SKIP_SHAPE,
+    SKIP_TRISTATE,
 };
-use crate::rebuffer::{Case, NetPlan, Pick, SinkRef, Strip, Walk, plan_net, walk};
+use crate::engine::moves::swappable;
+use crate::rebuffer::{
+    Case, Front, NetPlan, Pick, SinkLimit, SinkRef, SizeCell, Sizing, Strip, Walk, plan_net, walk,
+};
 use crate::remove::{self, Guard, RemovePlan, Scope};
 use crate::{Entry, Hier, HierDelta, Names, OptBufferKnobs, OptKnobs, site_widths, usable_buffers};
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs as _;
+use sc_buffer::Sizes;
 use sc_buffer::choose::{fast_buffers, target_slew};
 use sc_buffer::tree::{BufStage, Load, RootStage, StageTree, TreeSink};
 use sc_buffer::vg::Source as VgSource;
@@ -93,6 +98,8 @@ pub struct LevelRow {
     pub buffers_out: u64,
     /// The buffers put in.
     pub buffers_in: u64,
+    /// The drivers that got another cell.
+    pub resized: u64,
 }
 
 /// The nets and trees left out, by reason.
@@ -177,6 +184,10 @@ pub struct RebufferOut {
     pub buffers_in: u64,
     /// The buffers put in, by library cell.
     pub by_cell: BTreeMap<String, u64>,
+    /// The drivers that got another cell with their tree.
+    pub drivers_resized: u64,
+    /// The first of them by net, as the name of the instance.
+    pub first_resized: Option<String>,
     /// The change of the buffer area in um^2.
     pub area_delta_um2: f64,
     /// The change of the buffer width in placement sites.
@@ -280,6 +291,42 @@ struct BufData {
     out_at: Point,
     /// The width in placement sites.
     sites: u32,
+    /// The transition limit of the input pin in ps.
+    max_trans: f64,
+    /// The `fanout_load` of the input pin.
+    fanout: f64,
+}
+
+/// An input pin of a driver that may be the pin of the path: what the stage in front of it is.
+struct InPin {
+    vertex: VertexId,
+    /// The pin on the current cell.
+    lib_pin: u16,
+    /// The capacitance of the pin on the current cell in fF.
+    cap_ff: f64,
+    /// The cell and output pin that drive the net in front, `None` for a port.
+    front: Option<(LibCellId, u16)>,
+    /// The other loads of the net in front.
+    sides: Vec<VertexId>,
+}
+
+/// A cell that may stand for the driver, read in the parallel part.
+struct CellIn {
+    cell: LibCellId,
+    out_pin: u16,
+    out_at: Point,
+    d_sites: f64,
+    max_cap_ff: f64,
+    max_fanout: f64,
+    max_trans_ps: f64,
+}
+
+/// The driver of a root that may change its cell.
+struct SizeIn {
+    inst: InstId,
+    cells: Vec<CellIn>,
+    /// The inputs that can be the pin of the path; empty for a register.
+    inputs: Vec<InPin>,
 }
 
 /// A root with its tree, read from the timer.
@@ -291,6 +338,7 @@ struct Prepared {
     leaves: Vec<LeafData>,
     bufs: Vec<BufData>,
     latch: bool,
+    size: Option<SizeIn>,
 }
 
 /// What the preparation of a net reads.
@@ -302,6 +350,9 @@ struct Env<'a> {
     members: &'a [InstId],
     at: &'a dyn PlacementView,
     libs: &'a LibSet,
+    swap_groups: &'a Sizes,
+    /// The area of one core site in um^2.
+    site_um2: f64,
     faults: Faults,
 }
 
@@ -319,6 +370,11 @@ struct Faults {
     clock: bool,
     dp_exclusive: bool,
     always_new: bool,
+    max_slack: bool,
+    no_charge: bool,
+    side_ignored: bool,
+    marked_resized: bool,
+    no_cheapest: bool,
 }
 
 impl Faults {
@@ -330,6 +386,11 @@ impl Faults {
             clock: armed(RebufferFault::ClockNetTaken),
             dp_exclusive: armed(RebufferFault::DpSinksExclusive),
             always_new: armed(RebufferFault::AlwaysNew),
+            max_slack: armed(RebufferFault::DriverMaxSlack),
+            no_charge: armed(RebufferFault::NoUpstreamCharge),
+            side_ignored: armed(RebufferFault::SideLoadsIgnored),
+            marked_resized: armed(RebufferFault::DriverMarkedResized),
+            no_cheapest: armed(RebufferFault::NoCheapest),
         }
     }
 }
@@ -509,8 +570,11 @@ fn prepare(env: &Env<'_>, flat: u32, inner: bool) -> Result<Prepared, Why> {
             in_at: a.at.ok_or_else(|| unplaced("a buffer input"))?,
             in_cap: a.cap_ff,
             out_at: z.at.ok_or_else(|| unplaced("a buffer output"))?,
+            max_trans: limit.get(&i.raw()).copied().unwrap_or(inf),
+            fanout: a.fanout_load.unwrap_or(1.0),
         });
     }
+    let size = size_in(env, &job, &root);
     Ok(Prepared {
         job,
         root_net,
@@ -519,6 +583,125 @@ fn prepare(env: &Env<'_>, flat: u32, inner: bool) -> Result<Prepared, Why> {
         leaves,
         bufs,
         latch,
+        size,
+    })
+}
+
+/// The capacitance of the pin `name` of `m` in fF, the larger edge as the timer reads it; NaN
+/// for a cell with no such pin.
+fn pin_cap(m: &sc_db::library::Master, name: &str) -> f64 {
+    m.pins
+        .iter()
+        .find(|p| p.name == name)
+        .map_or(f64::NAN, |p| {
+            p.rise_cap_ff
+                .unwrap_or(p.cap_ff)
+                .max(p.fall_cap_ff.unwrap_or(p.cap_ff))
+        })
+}
+
+/// The inputs of the driver `inst` of cell `cur` that have a net with a vertex of the timer, each
+/// with what the stage in front of it is.
+fn input_pins(env: &Env<'_>, inst: InstId, cur: &sc_db::library::Master) -> Option<Vec<InPin>> {
+    let d = env.source.design;
+    let mut inputs: Vec<InPin> = Vec::new();
+    for p in d.pins_of(inst) {
+        if env.hier.pin_drives(d, p) != Some(false) {
+            continue;
+        }
+        let Some(lp) = env.tm.leaf_pin(SC, p, env.at) else {
+            continue;
+        };
+        let Some(flat) = env.tm.timer().vertex_net(VertexId(lp.vertex)) else {
+            continue;
+        };
+        let Some(nl) = env.tm.net_limits(env.ix, flat) else {
+            continue;
+        };
+        let sides = nl
+            .sinks
+            .iter()
+            .map(|s| s.vertex)
+            .filter(|&v| v.0 != lp.vertex)
+            .collect();
+        inputs.push(InPin {
+            vertex: VertexId(lp.vertex),
+            lib_pin: lp.lib_pin,
+            cap_ff: pin_cap(cur, &cur.pins.get(usize::from(lp.lib_pin))?.name),
+            front: env.tm.timer().vertex_cell_pin(nl.driver),
+            sides,
+        });
+    }
+    Some(inputs)
+}
+
+/// The cells that may stand for the driver of `root` and the inputs that may be the pin of its
+/// path, `None` for a root that keeps its cell: a port, a driver that `set_dont_touch` marks, a
+/// driver that is no cell of the library, or a cell with no other size.
+fn size_in(
+    env: &Env<'_>,
+    job: &crate::buffering::source::NetJob,
+    root: &RootInfo,
+) -> Option<SizeIn> {
+    let RootId::Pin(pin) = root.id else {
+        return None;
+    };
+    let d = env.source.design;
+    let inst = *d.pins.inst.get(pin.raw());
+    if env.source.dont_touch.inst(inst) && !env.faults.marked_resized {
+        return None;
+    }
+    if !matches!(*d.insts.master.get(inst.raw()), sc_db::MasterRef::LibCell(c) if c == root.cell) {
+        return None;
+    }
+    let libs = env.libs;
+    let place = env.at.inst_place(inst)?;
+    let cur = libs.master(root.cell);
+    let cur_area = cur.area_um2?;
+    if !(env.site_um2.is_finite() && env.site_um2 > 0.0) {
+        return None;
+    }
+    let out_name = &cur.pins.get(usize::from(root.out_pin))?.name;
+    let mut cells: Vec<CellIn> = Vec::new();
+    for c in swappable(libs, env.swap_groups, root.cell) {
+        if c == root.cell {
+            continue;
+        }
+        let m = libs.master(c);
+        let Some(area) = m.area_um2 else { continue };
+        let Some(op) = m
+            .pins
+            .iter()
+            .position(|p| &p.name == out_name)
+            .and_then(|i| u16::try_from(i).ok())
+        else {
+            continue;
+        };
+        let l = env.tm.driver_limits(&job.limits, c, op);
+        cells.push(CellIn {
+            cell: c,
+            out_pin: op,
+            out_at: sc_timing::stage::pin_at(m, usize::from(op), place.at, place.orient)
+                .unwrap_or(root.at),
+            d_sites: (area - cur_area) / env.site_um2,
+            max_cap_ff: l.max_cap.unwrap_or(f64::INFINITY),
+            max_fanout: l.max_fanout.unwrap_or(f64::INFINITY),
+            max_trans_ps: l.max_transition.unwrap_or(f64::INFINITY),
+        });
+    }
+    if cells.is_empty() {
+        return None;
+    }
+    cells.sort_by(|a, b| a.d_sites.total_cmp(&b.d_sites));
+    let inputs = if cur.seq.is_none() {
+        input_pins(env, inst, cur)?
+    } else {
+        Vec::new()
+    };
+    Some(SizeIn {
+        inst,
+        cells,
+        inputs,
     })
 }
 
@@ -563,6 +746,49 @@ enum Seed {
 struct Times {
     slack_old: f64,
     q: Vec<f64>,
+    /// The input of the driver the path comes through (an index of `SizeIn::inputs`) with the
+    /// stored slacks of the other loads of the net in front; `None` for a register, a port in
+    /// front, or an input with no arrival.
+    front: Option<(usize, Vec<f64>)>,
+}
+
+/// The path input of a driver and the slacks of the other loads in front of it: the input with
+/// the latest arrival, as read from the stored values (serial: the timer is read with `&mut`).
+fn read_front(
+    tm: &mut sc_timing::Timer,
+    sz: &SizeIn,
+) -> Result<Option<(usize, Vec<f64>)>, Diagnostic> {
+    let mut best: Option<(usize, f64)> = None;
+    for (k, i) in sz.inputs.iter().enumerate() {
+        let mut at = f64::NEG_INFINITY;
+        for (_, a) in tm.arrival_stored(i.vertex, SC)? {
+            for rf in Rf::ALL {
+                let v = a[El::Late.idx()][rf.idx()];
+                if v.is_finite() {
+                    at = at.max(v);
+                }
+            }
+        }
+        if at.is_finite() && best.is_none_or(|(_, b)| at > b) {
+            best = Some((k, at));
+        }
+    }
+    let Some((k, _)) = best else {
+        return Ok(None);
+    };
+    if sz.inputs[k].front.is_none() {
+        return Ok(None);
+    }
+    let mut sides = Vec::new();
+    for &v in &sz.inputs[k].sides {
+        if let Some(sl) = tm.slack_stored(v, SC, El::Late)? {
+            let m = sl[0].min(sl[1]);
+            if m.is_finite() {
+                sides.push(m);
+            }
+        }
+    }
+    Ok(Some((k, sides)))
 }
 
 /// The slack and the required times of the leaves in the frame of the arrival at the root
@@ -607,7 +833,18 @@ fn read_times(tm: &mut sc_timing::Timer, p: &Prepared) -> Result<Option<Times>, 
             q.push(Q_FREE);
         }
     }
-    Ok(any.then_some(Times { slack_old, q }))
+    if !any {
+        return Ok(None);
+    }
+    let front = match &p.size {
+        Some(sz) if !sz.inputs.is_empty() => read_front(tm, sz)?,
+        _ => None,
+    };
+    Ok(Some(Times {
+        slack_old,
+        q,
+        front,
+    }))
 }
 
 /// What the plans of a command read besides the timer.
@@ -786,6 +1023,10 @@ fn body(
         },
     )?;
     let dp_sinks = u32::try_from(bk.dp_sinks).unwrap_or(u32::MAX);
+    // The cells that may stand for a driver (`synth.dont_use` leaves some out) and the area of
+    // one site, which turns an area difference into the unit of the tree widths.
+    let swap_groups = Sizes::new(libs, |n| dont_use.matches(n));
+    let site_um2 = crate::engine::read::site_area(libs, "").unwrap_or(f64::NAN);
 
     // The setup and the roots, from the timer on the placement as it is.
     let timing = ctx.env.live.phase("timing");
@@ -912,6 +1153,8 @@ fn body(
             members: &members,
             at: &committed,
             libs,
+            swap_groups: &swap_groups,
+            site_um2,
             faults: setup.faults,
         };
         let nets: Vec<u32> = (0..tmr.net_count()).collect();
@@ -1059,6 +1302,8 @@ fn body(
                 members: &members,
                 at: &committed,
                 libs,
+                swap_groups: &swap_groups,
+                site_um2,
                 faults: setup.faults,
             };
             try_map_costed(
@@ -1125,6 +1370,60 @@ fn body(
                         })
                         .collect();
                     let old = old_tree(p, &t.q);
+                    let old_limits: Vec<SinkLimit> = p.walk.stages[0]
+                        .iter()
+                        .map(|&k| match k {
+                            SinkRef::Leaf(i) => SinkLimit {
+                                max_trans: p.leaves[i as usize].max_trans,
+                                fanout: p.leaves[i as usize].fanout,
+                            },
+                            SinkRef::Buf(j) => SinkLimit {
+                                max_trans: p.bufs[j as usize].max_trans,
+                                fanout: p.bufs[j as usize].fanout,
+                            },
+                        })
+                        .collect();
+                    let sizing = p.size.as_ref().map(|sz| {
+                        let cur = libs.master(p.root.cell);
+                        let path = t.front.as_ref().map(|(k, sides)| {
+                            let i = &sz.inputs[*k];
+                            let r_prev = i
+                                .front
+                                .map_or(0.0, |(c, o)| model.drive_resistance_pin(c, o, None));
+                            (
+                                cur.pins[usize::from(i.lib_pin)].name.as_str(),
+                                Front {
+                                    from_cap_ff: i.cap_ff,
+                                    r_prev,
+                                    sides: sides.clone(),
+                                },
+                            )
+                        });
+                        Sizing {
+                            inst: sz.inst,
+                            cells: sz
+                                .cells
+                                .iter()
+                                .map(|c| SizeCell {
+                                    cell: c.cell,
+                                    out_pin: c.out_pin,
+                                    out_at: c.out_at,
+                                    d_sites: c.d_sites,
+                                    max_cap_ff: c.max_cap_ff,
+                                    max_fanout: c.max_fanout,
+                                    max_trans_ps: c.max_trans_ps,
+                                    from_cap_ff: path
+                                        .as_ref()
+                                        .map_or(f64::NAN, |(n, _)| pin_cap(libs.master(c.cell), n)),
+                                })
+                                .collect(),
+                            front: path.map(|(_, f)| f),
+                            max_slack: setup.faults.max_slack,
+                            no_charge: setup.faults.no_charge,
+                            side_ignored: setup.faults.side_ignored,
+                            no_cheapest: setup.faults.no_cheapest,
+                        }
+                    });
                     let case = Case {
                         root_net: p.root_net,
                         root_pin: match p.root.id {
@@ -1153,6 +1452,8 @@ fn body(
                         in_slew_ps: Some(setup.slew_ps),
                         isolate: setup.isolate,
                         always_new: setup.faults.always_new,
+                        old_limits,
+                        sizing,
                     };
                     let over_cap = p.root.port.is_none()
                         && model
@@ -1220,6 +1521,7 @@ fn body(
                 Pick::Old => None,
                 Pick::Best => pl.best,
                 Pick::Rec => pl.rec,
+                Pick::Cheapest => pl.cheapest,
             };
             match chosen {
                 None => row.kept += 1,
@@ -1289,16 +1591,36 @@ fn body(
             .filter(|p| !p.plan.build.buffers.is_empty())
             .map(|p| p.plan.build.clone())
             .collect();
-        if !plans.is_empty() {
+        // The drivers that change their cell with their tree, in net order.
+        let mut resizes: Vec<(NetId, crate::ResizePlan)> = work
+            .iter()
+            .zip(&planned)
+            .filter_map(|((p, _), pl)| {
+                let to = pl.plan.driver?;
+                let inst = p.size.as_ref()?.inst;
+                Some((
+                    pl.plan.root_net,
+                    crate::ResizePlan {
+                        inst,
+                        from: p.root.cell,
+                        to,
+                    },
+                ))
+            })
+            .collect();
+        resizes.sort_by_key(|r| r.0);
+        let resizes: Vec<crate::ResizePlan> = resizes.into_iter().map(|r| r.1).collect();
+        if !plans.is_empty() || !resizes.is_empty() {
             let mut txn = ctx.db.begin();
-            let applied =
-                match apply_placed(&mut txn, libs, &mut names, &plans, &[], true, false, &marks) {
-                    Ok(a) => a,
-                    Err(e) => {
-                        drop(txn);
-                        return Err(e);
-                    }
-                };
+            let applied = match apply_placed(
+                &mut txn, libs, &mut names, &plans, &resizes, true, false, &marks,
+            ) {
+                Ok(a) => a,
+                Err(e) => {
+                    drop(txn);
+                    return Err(e);
+                }
+            };
             if let Err(e) = crate::buffering::verify_edit(ctx.env, &hier1, &txn) {
                 drop(txn);
                 return Err(e);
@@ -1316,6 +1638,23 @@ fn body(
                     out.area_delta_sites += i64::from(setup.widths[b]);
                 }
             }
+            for r in &resizes {
+                let (a, b) = (libs.master(r.from), libs.master(r.to));
+                out.area_delta_um2 += b.area_um2.unwrap_or(0.0) - a.area_um2.unwrap_or(0.0);
+                out.area_delta_sites += i64::from(sites_of(libs, r.to).unwrap_or(0))
+                    - i64::from(sites_of(libs, r.from).unwrap_or(0));
+            }
+            if let Some(r) = resizes.first() {
+                use sc_core::names::NameLookup as _;
+                out.first_resized.get_or_insert_with(|| {
+                    snap1
+                        .design
+                        .name(*snap1.design.insts.name.get(r.inst.raw()))
+                        .to_owned()
+                });
+            }
+            row.resized = resizes.len() as u64;
+            out.drivers_resized += row.resized;
         }
         hs.keep(hier1, snap1.epoch);
         drop(build_phase);
@@ -1324,12 +1663,12 @@ fn body(
         edited_roots.clear();
         edited_leaves.clear();
         for ((p, _), pl) in work.iter().zip(&planned) {
-            if pl.plan.pick != Pick::Old {
+            if pl.plan.pick != Pick::Old || pl.plan.driver.is_some() {
                 edited_roots.push(p.root.id);
                 edited_leaves.extend(p.leaves.iter().map(|l| l.pin));
             }
         }
-        let edited = row.buffers_out > 0 || row.buffers_in > 0;
+        let edited = row.buffers_out > 0 || row.buffers_in > 0 || row.resized > 0;
         out.levels.push(row);
         if edited {
             edited_levels += 1;
@@ -1582,6 +1921,16 @@ fn end_notes(
                  rebuffered",
                 s.no_sites,
                 named("no_sites")
+            ),
+        ));
+    }
+    if o.drivers_resized > 0 {
+        ctx.env.emit(Diagnostic::new(
+            REBUFFER_RESIZED,
+            format!(
+                "{} drivers got another cell with their buffer tree, such as `{}`",
+                o.drivers_resized,
+                o.first_resized.as_deref().unwrap_or("")
             ),
         ));
     }

@@ -335,6 +335,8 @@ pub fn plan_with_old(
         in_slew_ps: Some(SLEW_PS),
         isolate: true,
         always_new: false,
+        old_limits: Vec::new(),
+        sizing: None,
     };
     plan_net_with(
         &c,

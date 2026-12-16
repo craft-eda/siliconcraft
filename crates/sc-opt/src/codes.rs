@@ -229,6 +229,9 @@ pub const DRV_CLAMP_CHECK: Code = Code::error("OPT0135");
 /// Drivers got the fallback fanout limit.
 pub const DRV_FALLBACK_FANOUT: Code = Code::note("OPT0139");
 
+/// `rebuffer` gave drivers another cell with their tree.
+pub const REBUFFER_RESIZED: Code = Code::note("OPT0140");
+
 /// Nets still break a limit at the end of the design-rule repair and no move is left.
 pub const DRV_LEFT_OVER: Code = Code::warning("OPT0137");
 
@@ -746,6 +749,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "With `run.self_check` on, the incremental forward slew clamp state of `repair_design` differed from a fresh rebuild at a live vertex at or below the wave level bound. This is a bug in the tool, not in the input. Severity: error.",
     },
     CodeInfo {
+        code: REBUFFER_RESIZED,
+        summary: "drivers resized by rebuffer",
+        explanation: "`rebuffer` chooses the cell of a driver together with its buffer tree: a larger driver can make a tree with fewer buffers meet the floor, or a smaller one can do with the same slack, and the pair of least area that meets the slack target is kept, as long as the net in front of the driver stays above the target with the larger input capacitance. The message gives the number of drivers that got another cell and names the first by instance. Drivers that `set_dont_touch` marks, input ports and cells with no other size keep their cell. Severity: note.",
+    },
+    CodeInfo {
         code: DRV_LEFT_OVER,
         summary: "nets still break a limit after the design-rule repair",
         explanation: "The design-rule repair ends with nets that still break a slew, capacitance or fanout limit: it read each of them again after its edits and made no gain, so no move is left (the strongest cell of the size list and buffers on the wire do not meet the limit); a driver too weak for its input slews is the usual cause. The note OPT0130 counts the violations. Severity: warning.",
@@ -777,6 +785,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 97);
+        assert_eq!(CODES.len(), 98);
     }
 }

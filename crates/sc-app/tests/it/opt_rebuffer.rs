@@ -39,6 +39,15 @@ fn sdc(period: f64, extra: &str) -> String {
     )
 }
 
+/// [`sdc`] with the drivers `cells` marked: a test about the trees keeps the cell of its driver
+/// (the choice of the driver cell has its own pass cases).
+fn sdc_marked(period: f64, cells: &str, extra: &str) -> String {
+    sdc(
+        period,
+        &format!("set_dont_touch [get_cells {cells}]\n{extra}"),
+    )
+}
+
 fn knob(c: &mut Ctx, k: &str, v: KnobValue) {
     c.env.knobs.insert(k.to_owned(), v);
 }
@@ -178,7 +187,7 @@ fn weak(n: usize) -> String {
 }
 
 fn weak_placed(dir: &Path, n: usize) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
-    let (reg, mut c) = start(dir, &weak(n), &sdc(0.2, ""), 0.02);
+    let (reg, mut c) = start(dir, &weak(n), &sdc_marked(0.2, "d", ""), 0.02);
     let mut at: Vec<(String, i32, i32)> = vec![("d".to_owned(), 5, 5), ("f0".to_owned(), 90, 90)];
     for i in 1..n {
         at.push((format!("f{i}"), 6 + (i as i32 % 8), 6 + (i as i32 / 8)));
@@ -256,7 +265,7 @@ fn chains(n: usize) -> String {
 }
 
 fn chains_placed(dir: &Path, n: usize) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
-    let (reg, mut c) = start(dir, &chains(n), &sdc(0.2, ""), 0.02);
+    let (reg, mut c) = start(dir, &chains(n), &sdc_marked(0.2, "d*", ""), 0.02);
     let mut at: Vec<(String, i32, i32)> = Vec::new();
     for k in 0..n {
         let x = 5 + 12 * k as i32;
@@ -392,7 +401,7 @@ fn buffer_chain_placed(dir: &Path, extra: &str) -> (std::sync::Arc<sc_app::Regis
          {BUF} b2 (.A(w1), .X(w2));\n  {DFF} f0 (.CLK(clk), .D(w2), .Q(q0));\n  \
          {DFF} f1 (.CLK(clk), .D(w2), .Q(q1));\nendmodule\n"
     );
-    let (reg, mut c) = start(dir, &v, &sdc(0.2, extra), 0.02);
+    let (reg, mut c) = start(dir, &v, &sdc_marked(0.2, "u", extra), 0.02);
     put(
         &mut c,
         &[
@@ -620,7 +629,7 @@ fn empty_nets_are_deleted_once_at_the_end() {
         "module top (input clk, input a);\n  wire w0, w1, q0, q1;\n  {INV} u (.A(a), .Y(w0));\n  {BUF} b1 (.A(w0), .X(w1));\n  \
          {DFF} f0 (.CLK(clk), .D(w1), .Q(q0));\n  {DFF} f1 (.CLK(clk), .D(w1), .Q(q1));\nendmodule\n"
     );
-    let (reg, mut c) = start(dir.path(), &v, &sdc(0.2, ""), 0.02);
+    let (reg, mut c) = start(dir.path(), &v, &sdc_marked(0.2, "u", ""), 0.02);
     put(
         &mut c,
         &[("u", 4, 4), ("b1", 5, 5), ("f0", 90, 90), ("f1", 8, 8)],
@@ -679,7 +688,7 @@ fn an_error_in_a_later_level_restores_the_epoch() {
         .unwrap();
     }
     v.push_str("endmodule\n");
-    let (reg, mut c) = start(dir.path(), &v, &sdc(0.2, ""), 0.02);
+    let (reg, mut c) = start(dir.path(), &v, &sdc_marked(0.2, "d*", ""), 0.02);
     let mut at: Vec<(String, i32, i32)> = vec![
         ("d1".to_owned(), 5, 5),
         ("d2".to_owned(), 8, 8),

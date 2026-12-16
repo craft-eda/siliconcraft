@@ -170,6 +170,20 @@ pub enum RebufferFault {
     /// A tree with exactly `opt.buffer.dp_sinks` leaves counts as above the threshold
     /// (`rebuffer.dp_sinks_exclusive`).
     DpSinksExclusive,
+    /// The driver cell is chosen for the most slack, not the least area among the cells that
+    /// meet the target (`rebuffer.driver_max_slack`).
+    DriverMaxSlack,
+    /// The larger input capacitance of a resized driver is not charged to the stage in front
+    /// (`rebuffer.no_upstream_charge`).
+    NoUpstreamCharge,
+    /// The other loads of the net in front are not checked when a driver is resized
+    /// (`rebuffer.side_loads_ignored`).
+    SideLoadsIgnored,
+    /// A driver that `set_dont_touch` marks is resized (`rebuffer.driver_marked_resized`).
+    DriverMarkedResized,
+    /// The tree of least area, with no more buffers than it needs, is not offered with the
+    /// driver cells (`rebuffer.no_cheapest`).
+    NoCheapest,
 }
 /// A fault of the hold repair (pass `repair_hold`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -491,6 +505,11 @@ pub const MUTATION_NAMES: &[&str] = &[
     "rebuffer.port_no_drive_miscounted",
     "rebuffer.clock_net_taken",
     "rebuffer.dp_sinks_exclusive",
+    "rebuffer.driver_max_slack",
+    "rebuffer.no_upstream_charge",
+    "rebuffer.side_loads_ignored",
+    "rebuffer.driver_marked_resized",
+    "rebuffer.no_cheapest",
     "hold.largest_buffer",
     "hold.driver_placed",
     "hold.no_setup_room",
@@ -541,7 +560,7 @@ mod bit_tests {
             (phase, phase),
             (
                 Fault::Rebuffer(RebufferFault::FailAfterSecondLevel),
-                Fault::Rebuffer(RebufferFault::DpSinksExclusive),
+                Fault::Rebuffer(RebufferFault::NoCheapest),
             ),
             (
                 Fault::Hold(HoldFault::LargestBuffer),
@@ -600,9 +619,9 @@ impl TreesFault {
 
 #[cfg(feature = "testing")]
 impl RebufferFault {
-    /// The number of variants: the last one plus one. A variant added after `DpSinksExclusive`
+    /// The number of variants: the last one plus one. A variant added after `NoCheapest`
     /// changes this line.
-    const COUNT: u8 = RebufferFault::DpSinksExclusive as u8 + 1;
+    const COUNT: u8 = RebufferFault::NoCheapest as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

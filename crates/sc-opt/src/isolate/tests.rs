@@ -150,6 +150,8 @@ fn with_case<R>(terms: &[Term], f: impl FnOnce(&Case<'_>) -> R) -> R {
         in_slew_ps: Some(5.0),
         isolate: true,
         always_new: false,
+        old_limits: Vec::new(),
+        sizing: None,
     };
     f(&c)
 }

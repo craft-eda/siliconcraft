@@ -251,6 +251,8 @@ fn case<'a>(s: &'a Setup, model: &'a Lin, slack_old: f64) -> Case<'a> {
         in_slew_ps: Some(5.0),
         isolate: true,
         always_new: false,
+        old_limits: Vec::new(),
+        sizing: None,
     }
 }
 
@@ -518,6 +520,7 @@ fn a_net_above_dp_sinks_never_loses_more_than_the_relaxation_against_its_old_tre
         Pick::Old => p.old,
         Pick::Best => best,
         Pick::Rec => p.rec.unwrap(),
+        Pick::Cheapest => p.cheapest.unwrap(),
     };
     assert!(
         kept.q_root >= p.old.q_root - p.relax,
