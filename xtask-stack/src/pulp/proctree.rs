@@ -27,7 +27,15 @@
 //! The rusage counts every child the calling process ever waited for, so each measurement
 //! runs in a fresh process: the hidden `bench corpus measure`, or one test process under
 //! nextest.
-//! Process tree measurement requires Linux and returns an error on other platforms.
+//!
+//! On macOS there is no subreaper and no `/proc`. The scan reads the process list, the parents,
+//! the resident sets and the CPU times through `sysinfo` ([`Probe`]) instead. An orphan is
+//! re-parented to `launchd` and leaves the scan, so a process that outlives its parent after
+//! the command ended is not killed, and its CPU time is not in `cpu_s`; the command's own process
+//! group is still killed. The CPU limit is checked on the CPU time of the live processes only
+//! (macOS keeps no CPU time of the children a process waited for), so a tree reaches it later
+//! than on Linux by the time of the children that already ended; `cpu_s` and `max_rss_kib`
+//! still come from `getrusage` at the end. Other platforms return an error.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -41,6 +49,12 @@ use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 use std::os::unix::process::CommandExt as _;
+
+/// The unit of `ru_maxrss` per KiB: Linux gives KiB, macOS bytes (getrusage(2) of each).
+#[cfg(target_os = "macos")]
+const MAX_RSS_PER_KIB: u64 = 1024;
+#[cfg(not(target_os = "macos"))]
+const MAX_RSS_PER_KIB: u64 = 1;
 
 /// How long the harness keeps killing what is left after the measured process ended.
 const KILL_GRACE: Duration = Duration::from_secs(5);
@@ -139,10 +153,12 @@ pub(crate) fn descendants(root: u32, procs: &[(u32, u32)]) -> Vec<u32> {
 }
 
 /// Clock ticks per second of the times in `/proc/<pid>/stat` (`USER_HZ`, 100 on Linux).
+#[cfg(target_os = "linux")]
 const CLK_TCK: f64 = 100.0;
 
 /// The CPU seconds of `pid` and of the children it has waited for (`utime`, `stime`, `cutime`
 /// and `cstime` of `/proc/<pid>/stat`).
+#[cfg(target_os = "linux")]
 fn cpu_secs(pid: u32) -> f64 {
     let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
         return 0.0;
@@ -190,12 +206,90 @@ fn reap(main: u32, status: &mut Option<WaitStatus>) {
     }
 }
 
-/// Refuse measurement where child subreaping and `/proc` are unavailable.
+/// Refuse measurement where the process tree cannot be read (only Linux and macOS can).
 pub(crate) fn ensure_supported() -> Result<()> {
-    if !cfg!(target_os = "linux") {
-        bail!("process tree measurement requires Linux");
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        bail!("process tree measurement requires Linux or macOS");
     }
     Ok(())
+}
+
+/// One sample of the processes of the host: the process list with parents, and the resident
+/// set and CPU time of a process, all from the same refresh.
+#[cfg(target_os = "linux")]
+struct Probe;
+
+#[cfg(target_os = "linux")]
+impl Probe {
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "the macOS probe can fail to start; both have one signature"
+    )]
+    fn new() -> Result<Self> {
+        Ok(Probe)
+    }
+
+    /// `(pid, parent pid)` of every process, read now.
+    fn scan(&mut self) -> Vec<(u32, u32)> {
+        processes()
+    }
+
+    fn rss_kib(&self, p: u32) -> u64 {
+        rss_kib(p)
+    }
+
+    /// The CPU seconds of `p` and of the children it has waited for.
+    fn cpu_secs(&self, p: u32) -> f64 {
+        cpu_secs(p)
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct Probe {
+    sys: sysinfo::System,
+}
+
+#[cfg(target_os = "macos")]
+impl Probe {
+    fn new() -> Result<Self> {
+        Ok(Probe {
+            sys: sysinfo::System::new().context("cannot read the processes of the host")?,
+        })
+    }
+
+    /// `(pid, parent pid)` of every process; refreshes the memory and CPU time of all of them.
+    fn scan(&mut self) -> Vec<(u32, u32)> {
+        let kind = sysinfo::ProcessRefreshKind::nothing()
+            .with_memory()
+            .with_cpu();
+        self.sys
+            .refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, kind);
+        let mut out: Vec<(u32, u32)> = self
+            .sys
+            .processes()
+            .iter()
+            .filter_map(|(p, proc_)| Some((p.as_u32(), proc_.parent()?.as_u32())))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    fn rss_kib(&self, p: u32) -> u64 {
+        self.sys
+            .process(sysinfo::Pid::from_u32(p))
+            .map_or(0, |x| x.memory() / 1024)
+    }
+
+    /// The CPU seconds of `p` itself (macOS keeps none of its waited children).
+    fn cpu_secs(&self, p: u32) -> f64 {
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "milliseconds of a run: far below 2^53"
+        )]
+        self.sys
+            .process(sysinfo::Pid::from_u32(p))
+            .map_or(0.0, |x| x.accumulated_cpu_time() as f64 / 1e3)
+    }
 }
 
 /// One turn of the stop of a tree that passed a limit (`why`): a limit of time asks the
@@ -241,6 +335,7 @@ pub(crate) fn measure_tree(mut cmd: Command, log: &Path, lim: Limits) -> Result<
     #[cfg(target_os = "linux")]
     nix::sys::prctl::set_child_subreaper(true).context("PR_SET_CHILD_SUBREAPER")?;
     let me = std::process::id();
+    let mut probe = Probe::new()?;
     let file =
         std::fs::File::create(log).with_context(|| format!("cannot create {}", log.display()))?;
     cmd.stdout(file.try_clone()?)
@@ -266,7 +361,7 @@ pub(crate) fn measure_tree(mut cmd: Command, log: &Path, lim: Limits) -> Result<
             wall = Some(start.elapsed());
             stop_s = term_at.map(|t| t.elapsed().as_secs_f64());
         }
-        let tree = descendants(me, &processes());
+        let tree = descendants(me, &probe.scan());
         if status.is_some() {
             if tree.is_empty() {
                 break;
@@ -285,15 +380,14 @@ pub(crate) fn measure_tree(mut cmd: Command, log: &Path, lim: Limits) -> Result<
             std::thread::sleep(Duration::from_millis(10));
             continue;
         }
-        let rss: u64 = tree.iter().map(|p| rss_kib(*p)).sum();
+        let rss: u64 = tree.iter().map(|p| probe.rss_kib(*p)).sum();
         sampled = sampled.max(rss);
         if killed.is_none() {
             if start.elapsed() >= lim.timeout {
                 killed = Some(Killed::Timeout);
-            } else if lim
-                .cpu
-                .is_some_and(|c| tree.iter().map(|p| cpu_secs(*p)).sum::<f64>() >= c.as_secs_f64())
-            {
+            } else if lim.cpu.is_some_and(|c| {
+                tree.iter().map(|p| probe.cpu_secs(*p)).sum::<f64>() >= c.as_secs_f64()
+            }) {
                 killed = Some(Killed::CpuLimit);
             } else if rss > lim.cap_kib {
                 killed = Some(Killed::MemoryCap);
@@ -333,7 +427,7 @@ pub(crate) fn measure_tree(mut cmd: Command, log: &Path, lim: Limits) -> Result<
         exit_code,
         signal,
         wall_s: wall.unwrap_or_else(|| start.elapsed()).as_secs_f64(),
-        max_rss_kib: u64::try_from(usage.max_rss()).unwrap_or(0),
+        max_rss_kib: u64::try_from(usage.max_rss()).unwrap_or(0) / MAX_RSS_PER_KIB,
         cpu_s: secs(usage.user_time()) + secs(usage.system_time()),
         sampled_peak_kib: sampled,
         leftover,
@@ -358,7 +452,7 @@ pub(crate) fn run(argv: &[String], log: &Path, out: &Path, lim: Limits) -> Resul
 mod tests {
     use super::*;
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     #[test]
     fn unsupported_platform_does_not_start_or_create_a_log() {
         let tmp = tempfile::tempdir().unwrap();
@@ -367,12 +461,15 @@ mod tests {
         let mut cmd = Command::new("/usr/bin/touch");
         cmd.arg(&marker);
         let err = measure_tree(cmd, &log, lim(1, 1024)).unwrap_err();
-        assert_eq!(err.to_string(), "process tree measurement requires Linux");
+        assert_eq!(
+            err.to_string(),
+            "process tree measurement requires Linux or macOS"
+        );
         assert!(!marker.exists());
         assert!(!log.exists());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn sh(script: &str) -> Command {
         let mut c = Command::new("bash");
         c.arg("-c").arg(script);
@@ -393,7 +490,7 @@ mod tests {
         Path::new(&format!("/proc/{p}")).exists()
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn read_pid(path: &Path) -> u32 {
         for _ in 0..100 {
             if let Ok(t) = std::fs::read_to_string(path)
@@ -413,6 +510,26 @@ mod tests {
         rest.split_whitespace().nth(2).unwrap().parse().unwrap()
     }
 
+    /// Whether `p` still exists; an orphan is reaped by `launchd`, so wait a little for it.
+    #[cfg(target_os = "macos")]
+    fn alive(p: u32) -> bool {
+        for _ in 0..50 {
+            if kill(pid(p), None).is_err() {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+
+    #[cfg(target_os = "macos")]
+    fn pgid(p: u32) -> u32 {
+        nix::unistd::getpgid(Some(pid(p)))
+            .unwrap()
+            .as_raw()
+            .unsigned_abs()
+    }
+
     #[test]
     fn the_parent_pid_is_read_after_the_name() {
         assert_eq!(parent_of_stat("12 (a b) S 7 12 12 0"), Some(7));
@@ -428,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn a_normal_exit_gives_its_code_and_a_peak() {
         let tmp = tempfile::tempdir().unwrap();
         let m = measure_tree(
@@ -440,7 +557,8 @@ mod tests {
         assert_eq!(m.killed, None);
         assert_eq!(m.exit_code, Some(3));
         assert_eq!(m.signal, None);
-        assert!(m.max_rss_kib > 0, "{m:?}");
+        // A shell is a few MiB: in KiB well below 1 GiB, so a value in bytes fails here.
+        assert!(m.max_rss_kib > 0 && m.max_rss_kib < 1 << 20, "{m:?}");
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("log")).unwrap(),
             "hi\n"
@@ -449,7 +567,7 @@ mod tests {
 
     // The rusage covers every child of the process, so each measurement has its own test.
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn cpu_time_counts_the_work_of_the_tree() {
         let tmp = tempfile::tempdir().unwrap();
         let busy = measure_tree(
@@ -462,7 +580,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn the_cpu_limit_kills_a_busy_tree_and_not_a_sleeping_one() {
         let tmp = tempfile::tempdir().unwrap();
         let limit = Limits {
@@ -475,7 +593,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn the_cpu_limit_does_not_kill_a_waiting_tree() {
         let tmp = tempfile::tempdir().unwrap();
         let limit = Limits {
@@ -504,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn cpu_time_does_not_count_waiting() {
         let tmp = tempfile::tempdir().unwrap();
         let idle = measure_tree(sh("sleep 2"), &tmp.path().join("log"), lim(60, u64::MAX)).unwrap();
@@ -515,7 +633,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn a_child_killed_by_a_signal_is_reported_with_it() {
         let tmp = tempfile::tempdir().unwrap();
         let m = measure_tree(
@@ -530,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn the_timeout_kills_the_whole_tree_including_other_groups() {
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("pid");
@@ -554,7 +672,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn a_limit_of_time_sends_sigterm_first_and_the_command_ends_in_the_grace() {
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("kept");
@@ -575,7 +693,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn the_cpu_limit_sends_sigterm_first() {
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("kept");
@@ -595,7 +713,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn the_grandchild_really_is_in_another_group() {
         // The control for the test above: without the harness the job has its own group.
         let tmp = tempfile::tempdir().unwrap();
@@ -612,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn the_memory_cap_kills_the_tree() {
         let tmp = tempfile::tempdir().unwrap();
         let m = measure_tree(sh("sleep 60"), &tmp.path().join("log"), lim(30, 0)).unwrap();
@@ -635,5 +753,48 @@ mod tests {
         assert_eq!(m.leftover, 1);
         assert!(!alive(g), "orphan {g} survived");
         assert!(m.wall_s < 10.0, "{m:?}");
+    }
+
+    // macOS has no subreaper: an orphan that the command leaves behind goes to `launchd` and is
+    // not seen (the limit stated in the module documentation). This pins it, so a port that
+    // gains a way to see it changes the test with the documentation.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_orphan_left_after_a_normal_exit_leaves_the_scan_on_macos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join("pid");
+        let script = format!("sleep 60 & echo $! > {}; exit 0", f.display());
+        let m = measure_tree(sh(&script), &tmp.path().join("log"), lim(30, u64::MAX)).unwrap();
+        let g = read_pid(&f);
+        let was_alive = kill(pid(g), None).is_ok();
+        let _ = kill(pid(g), Signal::SIGKILL);
+        assert_eq!(
+            (m.killed, m.exit_code, m.leftover),
+            (None, Some(0), 0),
+            "{m:?}"
+        );
+        assert!(
+            was_alive,
+            "orphan {g} was killed, so the scan saw it: update the docs"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_probe_reads_this_process() {
+        let me = std::process::id();
+        let mut probe = Probe::new().unwrap();
+        // Spin so the process has used some CPU time.
+        std::hint::black_box((0..50_000_000u64).sum::<u64>());
+        let procs = probe.scan();
+        assert!(
+            procs.iter().any(|(p, _)| *p == me),
+            "this process is not in the scan"
+        );
+        assert!(probe.rss_kib(me) > 0);
+        let t = probe.cpu_secs(me);
+        assert!(t > 0.0 && t < 10_000.0, "{t}");
+        assert_eq!(probe.rss_kib(u32::MAX), 0);
+        assert_eq!(probe.cpu_secs(u32::MAX), 0.0);
     }
 }

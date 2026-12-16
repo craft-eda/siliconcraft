@@ -164,7 +164,7 @@ pub(crate) struct Skipped {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Machine {
-    /// The first 16 hex digits of the SHA-256 of `/etc/machine-id`.
+    /// The first 16 hex digits of the SHA-256 of `/etc/machine-id` (on macOS, of the host name).
     pub host_id: String,
     pub cpu_model: String,
     pub cores: u64,

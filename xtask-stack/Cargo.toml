@@ -83,6 +83,11 @@ xtask = { path = "../xtask" }
 # `bench upload` compresses the `.log` and `.json` files of the run folders (the version of `sc-tiles`).
 zstd = { version = "0.13.3", default-features = false }
 
+# The process tree of `bench corpus measure` on macOS, which has no `/proc`: process list,
+# parents, CPU time and resident sets, read in process (`src/pulp/proctree.rs`).
+[target.'cfg(target_os = "macos")'.dependencies]
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
+
 [dev-dependencies]
 sc-io = { path = "../crates/sc-io" }
 sc-logic = { path = "../crates/sc-logic", features = ["testing"] }
