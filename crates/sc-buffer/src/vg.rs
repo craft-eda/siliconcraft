@@ -112,7 +112,8 @@ use sc_steiner::{Lut, steiner};
 
 use crate::codes::BAD_DP_STAGE;
 use crate::stage::{
-    BufferCell, BuildKnobs, DriverIn, StageDetail, StageModel, StageSink, Term, WireHandle,
+    BufferCell, BuildKnobs, DriverIn, StageDetail, StageEst, StageModel, StageSink, Term,
+    WireHandle,
 };
 
 /// The most candidate points inside one edge.
@@ -916,6 +917,13 @@ fn given_up(run: &Run) -> Out {
     }
 }
 
+/// Whether the estimate `est` of a ranking is over a limit by `bound` times or more: the full
+/// rule is then not asked ([`StageModel::rank_over_estimate`]).
+fn est_far_over(est: &StageEst, max_cap: f64, max_trans: f64, bound: f64) -> bool {
+    let over = (est.load_ff / max_cap).max(est.worst_slew_ps / max_trans);
+    over >= bound
+}
+
 impl Vg<'_> {
     /// The comparison of the solutions: by required time in mode `full`, by cost otherwise.
     /// `prune_by_cost` false is the wrong prune, by required time in the cost mode.
@@ -974,10 +982,22 @@ impl Vg<'_> {
                 self.slew_of(b),
             )?,
         };
-        let est = d.est();
-        if est.load_ff <= k.share * b.out_max_cap
-            && est.worst_slew_ps <= k.share * b.out_max_trans.min(s.mt)
+        let (max_cap, max_trans) = (k.share * b.out_max_cap, k.share * b.out_max_trans.min(s.mt));
+        let mut est = d.est();
+        if (est.load_ff > max_cap || est.worst_slew_ps > max_trans)
+            && !est_far_over(&est, max_cap, max_trans, self.model.rank_over_estimate())
+            && let Some(exact) =
+                self.model
+                    .stage_exact_est(b.cell, b.out_at(at), &s.open, self.slew_of(b))?
         {
+            // The ranking over-estimates; the limits are the full rule's. The delay, and with it
+            // the required time, stay the ranking's, as for every other stage of the program.
+            est = StageEst {
+                delay_ps: est.delay_ps,
+                ..exact
+            };
+        }
+        if est.load_ff <= max_cap && est.worst_slew_ps <= max_trans {
             Ok(Some(stage_required(&d, &s.open_q)? - est.delay_ps))
         } else {
             Ok(None)

@@ -735,7 +735,17 @@ pub struct StageCalc<'a> {
     /// dynamic program) share one wire per candidate and take the closed-form rule
     /// ([`StageCalc::with_ranking`]); otherwise a stage is never on a shared wire.
     ranking: bool,
+    /// Whether the limits of a stage are judged by the rule of the timer
+    /// ([`StageCalc::with_exact_limits`], [`sc_buffer::StageModel::stage_exact_est`]).
+    exact_limits: bool,
 }
+
+/// The factor over a limit from which the ranking of [`StageCalc::with_exact_limits`] is final
+/// ([`sc_buffer::StageModel::rank_over_estimate`]). Measured on a design of 1268 nets with
+/// 143 million stages of the dynamic program: of the 41.6 million stages that the ranking put
+/// over a limit, the full rule let 3.8 million pass, all of them with the ranking under 1.5
+/// times the limit but 7 (under 2); none above.
+const RANK_OVER_ESTIMATE: f64 = 2.0;
 
 /// The input slews of the stage of a driver of the design: at each input pin of the driver's
 /// instance, the late slew the timer has there, else the transition limit the check applies
@@ -806,6 +816,7 @@ impl<'a> StageCalc<'a> {
             strip: None,
             el: El::Late,
             ranking: false,
+            exact_limits: false,
         })
     }
 
@@ -821,6 +832,7 @@ impl<'a> StageCalc<'a> {
             strip: None,
             el: El::Late,
             ranking: false,
+            exact_limits: false,
         }
     }
 
@@ -834,6 +846,20 @@ impl<'a> StageCalc<'a> {
     pub fn with_ranking(self) -> Self {
         StageCalc {
             ranking: true,
+            ..self
+        }
+    }
+
+    /// This calculation with the ranking rule of [`StageCalc::with_ranking`] for the delays and
+    /// the required times, and the rule of the timer for the limits of a stage: a stage that the
+    /// ranking puts over a limit is read again by [`StageCalc::stage_detail`]
+    /// ([`sc_buffer::StageModel::stage_exact_est`]), so the ranking never drops a stage that the
+    /// timer lets pass (the closed-form sink rule over-estimates the slew).
+    #[must_use]
+    pub fn with_exact_limits(self) -> Self {
+        StageCalc {
+            ranking: true,
+            exact_limits: true,
             ..self
         }
     }
@@ -1752,6 +1778,29 @@ impl sc_buffer::StageModel for StageCalc<'_> {
         }
     }
 
+    fn rank_over_estimate(&self) -> f64 {
+        if self.exact_limits {
+            RANK_OVER_ESTIMATE
+        } else {
+            f64::INFINITY
+        }
+    }
+
+    fn stage_exact_est(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<Option<sc_buffer::StageEst>, Diagnostic> {
+        if !self.exact_limits {
+            return Ok(None);
+        }
+        Ok(Some(
+            StageCalc::stage_detail(self, cell, at, sinks, in_slew_ps)?.est(),
+        ))
+    }
+
     fn driver_stage_detail(
         &self,
         cell: LibCellId,
@@ -1874,6 +1923,20 @@ impl sc_buffer::StageModel for PlacedStage<'_> {
         sc_buffer::StageModel::stage_detail_on(
             &self.calc, wire, wire_at, cell, at, sinks, in_slew_ps,
         )
+    }
+
+    fn rank_over_estimate(&self) -> f64 {
+        sc_buffer::StageModel::rank_over_estimate(&self.calc)
+    }
+
+    fn stage_exact_est(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<Option<sc_buffer::StageEst>, Diagnostic> {
+        sc_buffer::StageModel::stage_exact_est(&self.calc, cell, at, sinks, in_slew_ps)
     }
 
     fn driver_stage_detail(

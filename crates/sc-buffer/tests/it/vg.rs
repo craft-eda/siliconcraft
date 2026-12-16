@@ -1774,3 +1774,163 @@ fn the_stage_at_the_slew_0_is_made_for_the_solutions_that_survive_the_prune() {
         );
     }
 }
+
+/// A ranking model: its stage on a shared wire over-estimates the slew (as the closed-form sink
+/// rule does), and with `exact` it gives the estimate of the full rule for the limits.
+struct Ranked {
+    inner: Lin,
+    exact: bool,
+    bound: f64,
+    asked: std::sync::atomic::AtomicU64,
+}
+
+impl StageModel for Ranked {
+    fn stage_detail(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<StageDetail, Diagnostic> {
+        let d = self.inner.stage_detail(cell, at, sinks, in_slew_ps)?;
+        Ok(StageDetail::uniform(
+            d.load_ff[0],
+            d.delay_ps[0],
+            3.0 * d.out_slew_ps[0],
+            sinks.len(),
+        ))
+    }
+
+    fn stage_exact_est(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<Option<sc_buffer::StageEst>, Diagnostic> {
+        if !self.exact {
+            return Ok(None);
+        }
+        self.asked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(Some(
+            self.inner.stage_detail(cell, at, sinks, in_slew_ps)?.est(),
+        ))
+    }
+
+    fn driver_stage_detail(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        driver: u32,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageDetail, Diagnostic> {
+        self.inner
+            .driver_stage_detail(cell, out_pin, driver, at, sinks)
+    }
+
+    fn rank_over_estimate(&self) -> f64 {
+        self.bound
+    }
+
+    fn wire_rc(&self) -> (f64, f64) {
+        self.inner.wire_rc()
+    }
+}
+
+/// The cost that the program reaches on `case` with a model that over-estimates the slew of its
+/// stages, with and without the estimate of the full rule for the limits, and the number of
+/// stages for which it was asked.
+fn ranked_run(case: &Case, exact: bool, bound: f64) -> (Option<f64>, u64) {
+    let m = Ranked {
+        inner: Lin {
+            d0: vec![3.0, 1.0],
+            rc: (0.0, 0.0),
+        },
+        exact,
+        bound,
+        asked: std::sync::atomic::AtomicU64::new(0),
+    };
+    let bufs = [buf(0, 2.0, 3.0, 4.0), buf(1, 3.0, 5.0, 6.0)];
+    let k = knobs(false, case.step);
+    let lut = Lut::load().unwrap();
+    let shape = Shape::new(Point { x: 0, y: 0 }, &case.terms, &k, lut);
+    let vg = Vg {
+        model: &m,
+        buffers: &bufs,
+        knobs: &k,
+        prune_by_cost: true,
+        in_slew_ps: None,
+    };
+    let cost = vg
+        .solve(
+            Source::Driver(driver(2.0, f64::INFINITY)),
+            &shape,
+            &case.terms,
+            &Extra::default(),
+        )
+        .unwrap()
+        .sol
+        .map(|s| s.cost);
+    (cost, m.asked.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The limits are the full rule's: a ranking that over-estimates the slew puts stages over the
+/// limit that the full rule lets pass, and the estimate of the full rule takes the limit back.
+#[test]
+fn the_exact_estimate_decides_the_limits_where_the_ranking_over_estimates() {
+    let (mut exact_better, mut saved) = (0, 0);
+    for (i, c) in cases().iter().enumerate() {
+        let full = {
+            let m = Lin {
+                d0: vec![3.0, 1.0],
+                rc: (0.0, 0.0),
+            };
+            let bufs = [buf(0, 2.0, 3.0, 4.0), buf(1, 3.0, 5.0, 6.0)];
+            let k = knobs(false, c.step);
+            let shape = Shape::new(Point { x: 0, y: 0 }, &c.terms, &k, Lut::load().unwrap());
+            Vg {
+                model: &m,
+                buffers: &bufs,
+                knobs: &k,
+                prune_by_cost: true,
+                in_slew_ps: None,
+            }
+            .solve(
+                Source::Driver(driver(2.0, f64::INFINITY)),
+                &shape,
+                &c.terms,
+                &Extra::default(),
+            )
+            .unwrap()
+            .sol
+            .map(|s| s.cost)
+        };
+        let ((with, asked), (without, _)) = (
+            ranked_run(c, true, f64::INFINITY),
+            ranked_run(c, false, f64::INFINITY),
+        );
+        assert_eq!(with, full, "case {i}");
+        // A bound at 1.05 times the limit: the stages that the ranking puts further over are not
+        // asked for, and the answer is then at most as good as the one that asks for all.
+        let (bounded, bounded_asked) = ranked_run(c, true, 1.05);
+        assert!(bounded_asked <= asked, "case {i}");
+        assert!(
+            bounded.is_none_or(|b| full.is_some_and(|f| b >= f)),
+            "case {i}"
+        );
+        saved += usize::from(bounded_asked < asked);
+        if without.is_none_or(|w| full.is_some_and(|f| w > f)) {
+            exact_better += 1;
+        }
+    }
+    assert!(
+        saved >= 3,
+        "the bound saved the full rule in only {saved} cases"
+    );
+    assert!(
+        exact_better >= 3,
+        "the over-estimate cost only {exact_better} cases"
+    );
+}

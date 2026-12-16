@@ -1114,6 +1114,13 @@ fn trees(
             StageWire::of(logical || !tm.has_wire_model()),
         )?
         .with_inputs(&inputs);
+    // Mode `full` reads the delays and keeps the rule of the timer for them; the other modes
+    // read the limits only, which the ranking takes with the full rule behind it.
+    let model = if t.bk.mode == "full" {
+        model
+    } else {
+        model.with_exact_limits()
+    };
     let bknobs = t.knobs(tm.dbu_per_um(), by_slack);
     let classify = ctx.env.live.phase("classify");
     // The nets that get a tree, in net order.

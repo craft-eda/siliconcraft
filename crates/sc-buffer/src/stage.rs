@@ -245,6 +245,34 @@ pub trait StageModel: Sync {
         self.stage_detail(cell, at, sinks, in_slew_ps)
     }
 
+    /// The estimate of the stage by the full rule of the model, for a model whose
+    /// [`StageModel::stage_detail_on`] is a ranking: the caller reads it where the ranking puts a
+    /// stage over a limit, so that a limit is decided by the full rule and the ranking only
+    /// orders the stages. `None` for a model that has no ranking (the default): its
+    /// `stage_detail_on` is the full rule already.
+    ///
+    /// # Errors
+    /// What the timer reports (a pin without a location).
+    fn stage_exact_est(
+        &self,
+        _cell: LibCellId,
+        _at: Point,
+        _sinks: &[StageSink],
+        _in_slew_ps: f64,
+    ) -> Result<Option<StageEst>, Diagnostic> {
+        Ok(None)
+    }
+
+    /// For a model with [`StageModel::stage_exact_est`]: the factor over a limit (the larger of
+    /// the load and the slew over its limit) from which the ranking is taken as final, so that
+    /// the full rule is not asked for a stage that the ranking puts far over. A calibrated
+    /// bound, not a proof: the closed-form rule over-estimates the slew, and no stage that the
+    /// full rule lets pass was seen above it. Infinite (the default): the full rule decides
+    /// every stage over a limit.
+    fn rank_over_estimate(&self) -> f64 {
+        f64::INFINITY
+    }
+
     /// The detail of the stage of the driver of the net: the cell `cell` (any cell) driving
     /// `sinks` from its output pin `out_pin` at `at`. `driver` is the model's handle of the
     /// driver pin ([`DriverIn::pin`]), from which the model takes the input slews.
