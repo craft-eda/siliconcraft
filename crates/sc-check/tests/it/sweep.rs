@@ -2568,3 +2568,79 @@ fn a_check_whose_outputs_are_all_hashed_skips_the_sweep() {
     assert_eq!(r.rounds, 0, "{r:?}");
     assert_eq!(solver.stats().calls, 0, "{r:?}");
 }
+
+// ---- the second check and the escalation allowance ----
+
+fn adders_at_budget_zero(escalation: u64) -> sc_check::CheckReport {
+    let a = adder(Adder::Ripple, None);
+    let b = adder(Adder::Sklansky, None);
+    let o = CheckOpts {
+        budget: Budget::conflicts(0),
+        escalation,
+        members: MEMBER_TRIES,
+        local: true,
+        ..opts()
+    };
+    run(&a, &b, &o)
+}
+
+#[test]
+fn a_spent_allowance_skips_the_second_check_and_leaves_the_outputs_open() {
+    // At budget 0 the first rung of the escalation asks 2 conflicts a call; an allowance of 1
+    // cannot pay it, so the second check does not run: it is counted, and the outputs stay
+    // undecided (never equal).
+    let r = adders_at_budget_zero(1);
+    assert_eq!(r.second_skipped, 1, "{r:?}");
+    assert!(
+        r.outputs.iter().any(|x| x.1 == OutStatus::Undecided),
+        "{r:?}"
+    );
+    assert!(
+        r.outputs
+            .iter()
+            .all(|x| !matches!(x.1, OutStatus::Differs(_))),
+        "{r:?}"
+    );
+    assert!(r.exhausted);
+}
+
+#[test]
+fn an_allowance_that_is_off_or_left_runs_the_second_check() {
+    // Escalation 0 is off, not spent: the second check runs and asks the open outputs again.
+    let off = adders_at_budget_zero(0);
+    assert_eq!(off.second_skipped, 0, "{off:?}");
+    // The skipped check is the one that the run of the same check with the allowance off
+    // does more of: the solver is asked more by the run that does not skip.
+    let calls = |escalation: u64| {
+        let a = adder(Adder::Ripple, None);
+        let b = adder(Adder::Sklansky, None);
+        let o = CheckOpts {
+            budget: Budget::conflicts(0),
+            escalation,
+            members: MEMBER_TRIES,
+            local: true,
+            ..opts()
+        };
+        let pairs = paired(&a, &b);
+        let mut solver = BatSolver::new();
+        check_comb(
+            (&a.0, a.1),
+            (&b.0, b.1),
+            &pairs,
+            &o,
+            &mut solver,
+            &Job::default(),
+        )
+        .unwrap();
+        solver.stats().calls
+    };
+    assert!(calls(0) > calls(1), "{} {}", calls(0), calls(1));
+    // An allowance that is left after the first check pays the first rung (2 conflicts here): at 20 conflicts
+    // the second check is skipped, at 30 it runs and asks the solver more.
+    let (spent, left) = (adders_at_budget_zero(20), adders_at_budget_zero(30));
+    assert_eq!((spent.second_skipped, left.second_skipped), (1, 0));
+    assert!(calls(30) > calls(20), "{} {}", calls(30), calls(20));
+    // A large allowance decides every output, and nothing is skipped.
+    let all = adders_at_budget_zero(1_000_000);
+    assert!(all.all_equal() && all.second_skipped == 0, "{all:?}");
+}

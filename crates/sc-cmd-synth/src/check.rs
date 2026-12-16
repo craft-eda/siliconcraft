@@ -373,6 +373,7 @@ synth.check -label check
             ("gated_registers", out.gated_registers as f64),
             ("outputs_proved", out.outputs_proved as f64),
             ("outputs_unproved", out.outputs_unproved as f64),
+            ("second_skipped", checked.second_skipped as f64),
             ("relations_assumed", out.relations_assumed as f64),
             ("outputs_different", out.outputs_different as f64),
             ("contents", f64::from(out.contents)),

@@ -2551,6 +2551,9 @@ pub(crate) struct Compared {
     pub duplicated: u64,
     /// The outputs that the check left open within its budgets: neither proved nor different.
     pub unproved: u64,
+    /// The second checks of the units that were not run because the escalation allowance left
+    /// could not pay one round of escalation (`CheckReport::second_skipped`).
+    pub second_skipped: u64,
     /// The recorded relations that the check assumed because its budget and escalation left
     /// them open (`SYN1112`, `SYN1122`); the check is no proof of them, and they are not outputs.
     pub assumed: u64,
@@ -3538,6 +3541,7 @@ pub(crate) fn compare_netlist(
             Err(e) => e,
             Ok(p) => match reports.next() {
                 Some(Ok(rep)) => {
+                    done.second_skipped += u64::from(rep.second_skipped);
                     let name = imp.module_name(p.im).to_owned();
                     // A member compared with its survivor names both.
                     let label = if members.contains_key(gold.module_name(p.gm)) {

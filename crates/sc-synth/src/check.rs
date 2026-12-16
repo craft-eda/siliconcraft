@@ -83,6 +83,9 @@ pub struct Checked {
     /// The outputs left open within the budgets (`CHK0002`, `SYN0543`): neither proved nor
     /// different.
     pub unproved: u64,
+    /// The second checks of the units that were not run because the escalation allowance left
+    /// could not pay one round of escalation: their open outputs stay open.
+    pub second_skipped: u64,
     /// The recorded relations of the register correspondence that the budgets and the
     /// escalation left open (`SYN1112`, `SYN1122`): assumed as the pass has them, so the check
     /// is no proof of them. Not outputs, and not in `unproved`.
@@ -149,6 +152,7 @@ impl PartialEq for Checked {
             == (o.units, o.largest_unit, o.duplicated, o.nodes)
             && (self.held, self.hold_rounds, self.unproved, self.assumed)
                 == (o.held, o.hold_rounds, o.unproved, o.assumed)
+            && self.second_skipped == o.second_skipped
             && self.held_test_ports == o.held_test_ports
             && notes(self) == notes(o)
     }
@@ -779,6 +783,7 @@ fn check_golden_mode(
         // open: the netlist side is built by the same code, so it is counted with the outputs
         // that are not proved.
         unproved: c.unproved + golden_open,
+        second_skipped: c.second_skipped,
         assumed: c.assumed,
         held_test_ports: c.held_ports,
         trees,

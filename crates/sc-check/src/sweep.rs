@@ -123,6 +123,10 @@ pub struct CheckReport {
     /// before refuted against every member it asked, after their counterexamples split the
     /// classes.
     pub rounds: u32,
+    /// The second checks of [`CheckOpts::local`] that were not run (0 or 1 for one check, summed
+    /// over units by the caller) because the escalation allowance left could not pay one round
+    /// of escalation (the rule is in the design page `equivalence`).
+    pub second_skipped: u32,
 }
 
 /// When a check gives up instead of spending the budget on the rest. A stop only turns work
@@ -1268,6 +1272,7 @@ pub fn check_simulated(
         stopped: false,
         hashed: 0,
         rounds: 0,
+        second_skipped: 0,
     })
 }
 
@@ -1351,6 +1356,10 @@ fn run(
     if report.stopped || !opts.local || report.outputs.iter().all(|o| o.1 != OutStatus::Undecided) {
         return Ok(report);
     }
+    if !second_check_fits(opts, left) {
+        report.second_skipped = 1;
+        return Ok(report);
+    }
     let plain = CheckOpts {
         local: false,
         members: 1,
@@ -1359,6 +1368,26 @@ fn run(
     let again = check_once(a, b, pairs, (&plain, stop, &[]), &mut left, solver, job)?;
     take_second(&mut report, again);
     Ok(report)
+}
+
+/// Whether the second check of [`CheckOpts::local`] runs, given the escalation allowance `left`
+/// after the first check: it must pay for one round of escalation, the first rung of the ladder
+/// (the budget of a call doubled once, the rung the escalation of the second check starts on).
+/// An allowance that cannot is spent: the second check would ask its outputs once at the budget
+/// of a call and could not escalate any of them, which is the work the first check's
+/// escalation already showed to be too small for these outputs. An allowance of 0 in `opts`
+/// means the escalation is off, not spent, and the second check runs.
+///
+/// Soundness: skipping the second check only leaves outputs `Undecided`, never makes one
+/// `Equal`; a difference that only the second check would have found stays `Undecided`, the
+/// same class as any other open output (a warning, never a failure).
+fn second_check_fits(opts: &CheckOpts, left: u64) -> bool {
+    if opts.escalation == 0 {
+        return true;
+    }
+    let mut rung = Ladder::new(opts.budget.conflicts.unwrap_or(0).max(1), left);
+    rung.double();
+    rung.fits(1)
 }
 
 /// Gives each output that `first` leaves undecided the answer of `second`, adds the merges of
@@ -1704,6 +1733,7 @@ fn check_once(
             stopped: false,
             hashed,
             rounds: 0,
+            second_skipped: 0,
         });
     }
     let mut classes = Classes::new(
@@ -1994,6 +2024,7 @@ fn check_once(
         stopped,
         hashed,
         rounds,
+        second_skipped: 0,
     })
 }
 
@@ -2876,6 +2907,7 @@ mod tests {
             stopped: false,
             hashed: 0,
             rounds: 1,
+            second_skipped: 0,
         };
         let second = CheckReport {
             outputs: vec![
@@ -2889,6 +2921,7 @@ mod tests {
             stopped: false,
             hashed: 0,
             rounds: 1,
+            second_skipped: 0,
         };
         take_second(&mut first, second);
         // An answer of the first check stays; the open ones take the answers of the second.
@@ -2913,6 +2946,7 @@ mod tests {
             stopped: false,
             hashed: 0,
             rounds: 1,
+            second_skipped: 0,
         };
         take_second(
             &mut open,
@@ -2924,6 +2958,7 @@ mod tests {
                 stopped: false,
                 hashed: 0,
                 rounds: 1,
+                second_skipped: 0,
             },
         );
         assert!(open.exhausted);
