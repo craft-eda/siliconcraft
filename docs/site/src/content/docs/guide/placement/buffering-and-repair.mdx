@@ -79,20 +79,20 @@ note[APP1316]: before: 558 slew and 30 fanout violations
 note[PLC0605]: 1 changed cells needed a window of twice the width
 note[PLC0605]: 4 changed cells needed a window of twice the width
 note[PLC0608]: 3 changed cells were still over the limit or without room on the grown window and went to the nearest free site
-note[OPT0044]: 122 of 206 cells the repair inserted or resized moved to the nearest free sites: median 1.4 um, largest 9.5 um (`g568`)
-warning[OPT0138]: 3 nets were within their limits when the repair read them and an edit after it moved them over, first `n9`
+note[OPT0044]: 122 of 207 cells the repair inserted or resized moved to the nearest free sites: median 1.4 um, largest 9.5 um (`g568`)
+warning[OPT0138]: 2 nets were within their limits when the repair read them and an edit after it moved them over, first `n9`
 warning[OPT0137]: 1 nets still break a limit and no move is left, first `n321`
-note[OPT0130]: repaired 143 nets over 13 levels: 90 buffers, 116 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 558 -> 12, capacitance 0 -> 0, fanout 30 -> 0
+note[OPT0130]: repaired 143 nets over 15 levels: 90 buffers, 117 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 558 -> 5, capacitance 0 -> 0, fanout 30 -> 0
 ✓ drc.after
-warning[TIM0708]: 12 pins above their transition limit; worst: `g501/A` (rise edge) value 323.9320199489 ps, limit 250 ps (sdc_design)
-note[APP1316]: after: 12 slew and 0 fanout violations
-✓ legal  place.hpwl.dbu 15 641 642.50  place.violations.truncated 0
-note[PLC0113]: HPWL 0.015642 m, 1.3243 m/mm2 of core, mean net 18.91 um, utilisation with taps 0.5941
+warning[TIM0708]: 5 pins above their transition limit; worst: `g501/A` (rise edge) value 323.9320199489 ps, limit 250 ps (sdc_design)
+note[APP1316]: after: 5 slew and 0 fanout violations
+✓ legal  place.hpwl.dbu 15 641 685  place.violations.truncated 0
+note[PLC0113]: HPWL 0.015642 m, 1.3243 m/mm2 of core, mean net 18.91 um, utilisation with taps 0.5943
 note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
 20 repeated diagnostics not shown; all are in the run record
 ```
 
-Before the repair the unit has 558 slew and 30 fanout violations. The repair works on 143 nets over 13 levels, puts in 90 buffers and resizes 116 cells, and the check after it finds 12 slew pins over the limit and no fanout violation. The wire grows: the legal result has an HPWL of 15.6 mm, more than the placement it started from, because the limits asked for here are tight and every buffer tree adds wire.
+Before the repair the unit has 558 slew and 30 fanout violations. The repair works on 143 nets over 15 levels, puts in 90 buffers and resizes 117 cells, and the check after it finds 5 slew pins over the limit and no fanout violation. The wire grows: the legal result has an HPWL of 15.6 mm, more than the placement it started from, because the limits asked for here are tight and every buffer tree adds wire.
 
 The repair names what it leaves: the warning `OPT0137` counts nets it read and has no move for (here a weak gate whose slew no larger size or buffer lowers), and `OPT0138` counts nets that were within their limits when it read them and that an edit made after that, or the placement of the new cells, moved over the limit. The note `OPT0130` of the repair says what it did and what is left. Its counts are those of `timing.drc`, and the note names the limits it counted with. The cells that the repair adds are not on a site; `-legalize_changed true` moves them to the nearest free sites, and the notes `OPT0044` and `PLC0605` say how far. `optimize -phases design_rules` also takes the limits of the library into account when it runs without such a file.
 

@@ -324,6 +324,8 @@ struct Drv<'a> {
     left_module: BTreeSet<NetId>,
     left_guard: BTreeSet<NetId>,
     left_shape: BTreeSet<NetId>,
+    /// The buffers the waves inserted.
+    new_bufs: Vec<InstId>,
     bufs: Vec<Buf>,
     tgt: [f64; 2],
     marks: DontTouch,
@@ -496,6 +498,7 @@ impl<'a> Drv<'a> {
             left_module: BTreeSet::new(),
             left_guard: BTreeSet::new(),
             left_shape: BTreeSet::new(),
+            new_bufs: Vec::new(),
             bufs: Vec::new(),
             tgt: [0.0; 2],
             marks: DontTouch::default(),
@@ -624,7 +627,31 @@ impl<'a> Drv<'a> {
         // and an edit below it moved it over (a buffer gave its loads another slew, a legalised
         // cell moved its wire). The published repair does not read it again either: a resize to
         // fix it loads the nets in front of it, which then break their limits in turn.
-        let (end, left) = self.leftover()?;
+        let (mut end, mut left) = self.leftover()?;
+        // The nets of the repeaters the repair made are its own: a repeater that the placement of
+        // the new cells left over its limit is sized and cut again, until its net meets it or the
+        // moves are spent.
+        let mut tried = tried;
+        loop {
+            let reps: BTreeSet<NetId> =
+                self.out_nets(&self.new_bufs.clone())?.into_iter().collect();
+            let mut again: BTreeMap<u32, BTreeSet<NetId>> = BTreeMap::new();
+            for (n, l) in &left.nets {
+                if reps.contains(n) && !tried.contains(n) {
+                    again.entry(*l).or_default().insert(*n);
+                }
+            }
+            if again.is_empty() {
+                break;
+            }
+            tried.extend(again.values().flatten().copied());
+            let before = end.total();
+            self.waves(&mut again)?;
+            (end, left) = self.leftover()?;
+            if end.total() >= before {
+                break;
+            }
+        }
         for (n, _) in left.nets.iter().filter(|(n, _)| tried.contains(n)) {
             self.out.left_over += 1;
             self.first_left_over = self.first_left_over.or(Some(*n));
@@ -1063,6 +1090,7 @@ impl<'a> Drv<'a> {
         self.out.resizes += applied.resizes.len() as u64;
         self.out.syncs += 1;
         let buffers: Vec<InstId> = applied.buffers.iter().map(|b| b.0).collect();
+        self.new_bufs.extend(buffers.iter().copied());
         let resized: Vec<InstId> = applied.resizes.iter().map(|r| r.inst).collect();
         self.place_on_overlay(&applied);
         let mut moved_neighbours: Vec<InstId> = Vec::new();
