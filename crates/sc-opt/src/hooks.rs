@@ -93,6 +93,10 @@ pub enum DrvFault {
     DriverCapForRepeaters,
     /// A net with a terminal of no known direction is planned like any other (`drv.bidir_moves`).
     BidirMoves,
+    /// The nets moved over a limit by a later edit are not named (`drv.no_left_late`).
+    NoLeftLate,
+    /// The nets left over after their edit are not named (`drv.no_left_over`).
+    NoLeftOver,
 }
 
 /// A fault of the tree step (pass `buffer_trees`).
@@ -454,6 +458,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "drv.clamp_no_update",
     "drv.driver_cap_for_repeaters",
     "drv.bidir_moves",
+    "drv.no_left_late",
+    "drv.no_left_over",
     "engine.bidir_moves",
     "engine.bidir_clone",
     "engine.bidir_split",
@@ -574,9 +580,9 @@ impl EngineFault {
 
 #[cfg(feature = "testing")]
 impl DrvFault {
-    /// The number of variants: the last one plus one. A variant added after `BidirMoves` changes
+    /// The number of variants: the last one plus one. A variant added after `NoLeftOver` changes
     /// this line.
-    const COUNT: u8 = DrvFault::BidirMoves as u8 + 1;
+    const COUNT: u8 = DrvFault::NoLeftOver as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

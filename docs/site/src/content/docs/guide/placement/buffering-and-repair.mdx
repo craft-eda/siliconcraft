@@ -80,7 +80,9 @@ note[PLC0605]: 1 changed cells needed a window of twice the width
 note[PLC0605]: 4 changed cells needed a window of twice the width
 note[PLC0608]: 3 changed cells were still over the limit or without room on the grown window and went to the nearest free site
 note[OPT0044]: 121 of 206 cells the repair inserted or resized moved to the nearest free sites: median 1.4 um, largest 9.5 um (`g567`)
-note[OPT0130]: repaired 144 nets over 13 levels: 89 buffers, 117 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 558 -> 5, capacitance 0 -> 0, fanout 30 -> 1 (counted as `timing.drc` counts, with 50 as the fanout limit of a driver with none, the transition limits scaled by 1 and the capacitance limits by 1)
+warning[OPT0137]: 2 nets were within their limits when the repair read them and an edit after it moved them over, first `n9`
+warning[OPT0136]: 2 nets still break a limit and no move is left, first `q`
+note[OPT0130]: repaired 144 nets over 13 levels: 89 buffers, 117 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 558 -> 5, capacitance 0 -> 0, fanout 30 -> 1
 ✓ drc.after
 warning[TIM0708]: 5 pins above their transition limit; worst: `g501/A` (rise edge) value 323.9320199489 ps, limit 250 ps (sdc_design)
 warning[TIM0710]: 1 nets above their fanout limit; worst: `q_reg[24]/Q` value 7, limit 6 (sdc_design)
@@ -93,7 +95,7 @@ note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire
 
 Before the repair the unit has 558 slew and 30 fanout violations. The repair works on 144 nets over 13 levels, puts in 89 buffers and resizes 117 cells, and the check after it finds 5 slew violations and one fanout violation. The wire grows: the legal result has an HPWL of 15.6 mm, more than the placement it started from, because the limits asked for here are tight and every buffer tree adds wire.
 
-The note `OPT0130` of the repair says what it did and what is left. Its counts are those of `timing.drc`, and the note names the limits it counted with. The cells that the repair adds are not on a site; `-legalize_changed true` moves them to the nearest free sites, and the notes `OPT0044` and `PLC0605` say how far. `optimize -phases design_rules` also takes the limits of the library into account when it runs without such a file.
+The repair names what it leaves: the warning `OPT0136` counts nets it read and has no move for (here the output port of a register that counts as a load, and a weak gate whose slew no larger size or buffer lowers), and `OPT0137` counts nets that an edit made after the repair read them moved over a limit. The note `OPT0130` of the repair says what it did and what is left. Its counts are those of `timing.drc`, and the note names the limits it counted with. The cells that the repair adds are not on a site; `-legalize_changed true` moves them to the nearest free sites, and the notes `OPT0044` and `PLC0605` say how far. `optimize -phases design_rules` also takes the limits of the library into account when it runs without such a file.
 
 **Buffering in synthesis.** The stage `buffer` of `synthesize` does the same before any floorplan, on a trial placement ([Coarse placement](/guide/placement/global-placement/#coarse-placement)): it builds the buffer trees of the high-fanout nets and repairs the design rules there. It runs with `-buffering full`. The default of `synthesize` is `full`; the kit scripts use `logical`, which builds the trees from the logic only and needs no placement. The trial needs the layers of the I/O pins and the site:
 

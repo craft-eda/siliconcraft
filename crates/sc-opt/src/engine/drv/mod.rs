@@ -26,6 +26,10 @@
 //! outputs is resized once in a wave, for the first of its nets; the other net reads the new
 //! cell in the next wave.
 //!
+//! The waves end with a check of the design. What still breaks a limit is named: a net the
+//! waves read has no move left (`OPT0136`); a net they did not read was moved over its limit by
+//! an edit below it (`OPT0137`).
+//!
 //! Serial parts, each inherently ordered or small against the work around it: the levels (a
 //! level reads what the level above left); the apply and the sync of each sub-wave; the first
 //! check of the design (`design_rules`, parallel inside the timer) and the walk over its records,
@@ -59,7 +63,9 @@ use super::moves::TARGET_LOAD_FACTOR;
 use super::read::DrcBasis;
 use crate::buffering::place_changed::emit_moves;
 use crate::buffers::{Buf, buffer_set, usable_buffers};
-use crate::codes::{DRV_LIMIT_BELOW_BUFFER, DRV_NO_PROGRESS, DRV_SUMMARY, SKIP_SHAPE};
+use crate::codes::{
+    DRV_LEFT_LATE, DRV_LEFT_OVER, DRV_LIMIT_BELOW_BUFFER, DRV_NO_PROGRESS, DRV_SUMMARY, SKIP_SHAPE,
+};
 use crate::hier_state::HierState;
 use crate::hooks::{DrvFault, armed};
 use crate::knobs::{OptBufferKnobs, OptKnobs, OptRepairDesignKnobs};
@@ -90,6 +96,20 @@ pub struct Counts {
     pub fanout: u64,
 }
 
+impl Counts {
+    /// The violations of every class.
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        self.slew + self.cap + self.fanout
+    }
+}
+
+/// The nets that break a limit at the end, with their level.
+#[derive(Default)]
+struct Left {
+    nets: Vec<(NetId, u32)>,
+}
+
 /// What a run did.
 #[derive(Clone, Debug, Default)]
 pub struct DrvOutcome {
@@ -112,6 +132,10 @@ pub struct DrvOutcome {
     /// The fresh builds of the forward clamp that `run.self_check` compared the kept values
     /// with: one at the end of the run, none with the check off or with no clamp to compare.
     pub clamp_checks: u64,
+    /// The nets the waves read that still break a limit at the end: no move is left.
+    pub left_over: u64,
+    /// The nets the waves did not read that break a limit at the end: an edit moved them over.
+    pub left_late: u64,
     /// The segments the walk gave up.
     pub stalls: u64,
     /// The limits below what the strongest buffer meets.
@@ -306,6 +330,8 @@ struct Drv<'a> {
     params: Option<Params>,
     first_stall: Option<(NetId, wire::Stall)>,
     first_below: Option<(NetId, f64, f64)>,
+    first_left_over: Option<NetId>,
+    first_left_late: Option<NetId>,
     clamp: Option<ClampState>,
     no_clamp_propagate: bool,
     clamp_no_update: bool,
@@ -475,6 +501,8 @@ impl<'a> Drv<'a> {
             params: None,
             first_stall: None,
             first_below: None,
+            first_left_over: None,
+            first_left_late: None,
             clamp: None,
             no_clamp_propagate: armed(DrvFault::NoClampPropagate),
             clamp_no_update: armed(DrvFault::ClampNoUpdate),
@@ -588,31 +616,23 @@ impl<'a> Drv<'a> {
             faults: self.faults,
         });
         let mut work = st.work;
-        {
-            let _p = self.env.live.clone().phase("repair");
-            // Waves pop in non-increasing level order and requeues only enter strictly lower levels
-            // (`l < lvl`), so `ClampState` updates never need to propagate above the wave's `max_lvl`.
-            let mut prev_lvl: Option<u32> = None;
-            while let Some((lvl, set)) = work.pop_last() {
-                debug_assert!(
-                    prev_lvl.is_none_or(|prev| lvl <= prev),
-                    "waves must pop in non-increasing level order: {lvl} after {prev_lvl:?}"
-                );
-                prev_lvl = Some(lvl);
-                self.out.levels += 1;
-                let nets: Vec<NetId> = set.into_iter().collect();
-                let groups: Vec<Vec<NetId>> = if self.pass.serial {
-                    nets.iter().map(|&n| vec![n]).collect()
-                } else {
-                    vec![nets]
-                };
-                for mut g in groups {
-                    self.level(lvl, &mut g, &mut work)?;
-                }
-                self.record_timer();
-            }
+        let tried: BTreeSet<NetId> = work.values().flatten().copied().collect();
+        self.waves(&mut work)?;
+        // A last check of the design: what still breaks a limit is named. A net the waves read
+        // has no move left; a net they did not read was within its limits when its level came
+        // and an edit below it moved it over (a buffer gave its loads another slew, a legalised
+        // cell moved its wire). The published repair does not read it again either: a resize to
+        // fix it loads the nets in front of it, which then break their limits in turn.
+        let (end, left) = self.leftover()?;
+        for (n, _) in left.nets.iter().filter(|(n, _)| tried.contains(n)) {
+            self.out.left_over += 1;
+            self.first_left_over = self.first_left_over.or(Some(*n));
         }
-        self.out.end = self.count()?;
+        for (n, _) in left.nets.iter().filter(|(n, _)| !tried.contains(n)) {
+            self.out.left_late += 1;
+            self.first_left_late = self.first_left_late.or(Some(*n));
+        }
+        self.out.end = end;
         self.out.nets = self.repaired.len() as u64;
         self.out.forward_evals = self.clamp.as_ref().map_or(0, |c| c.evals);
         if self.check {
@@ -649,9 +669,41 @@ impl<'a> Drv<'a> {
         Ok((out, timing, hier, placer, overlay))
     }
 
-    fn count(&mut self) -> Result<Counts, Diagnostic> {
+    /// Walks the levels of `work` from the highest, each one in three sub-waves.
+    fn waves(&mut self, work: &mut BTreeMap<u32, BTreeSet<NetId>>) -> Result<(), Diagnostic> {
+        let _p = self.env.live.clone().phase("repair");
+        // Waves pop in non-increasing level order and requeues only enter strictly lower levels
+        // (`l < lvl`), so `ClampState` updates never need to propagate above the wave's `max_lvl`.
+        let mut prev_lvl: Option<u32> = None;
+        while let Some((lvl, set)) = work.pop_last() {
+            debug_assert!(
+                prev_lvl.is_none_or(|prev| lvl <= prev),
+                "waves must pop in non-increasing level order: {lvl} after {prev_lvl:?}"
+            );
+            prev_lvl = Some(lvl);
+            self.out.levels += 1;
+            let nets: Vec<NetId> = set.into_iter().collect();
+            let groups: Vec<Vec<NetId>> = if self.pass.serial {
+                nets.iter().map(|&n| vec![n]).collect()
+            } else {
+                vec![nets]
+            };
+            for mut g in groups {
+                self.level(lvl, &mut g, work)?;
+            }
+            self.record_timer();
+        }
+        Ok(())
+    }
+
+    /// The violations of the design as it is, and the nets that break one.
+    fn leftover(&mut self) -> Result<(Counts, Left), Diagnostic> {
         let _rules = self.env.live.clone().phase("rules");
         let snap = self.db.snapshot();
+        let design = &snap.design;
+        let Some(libs) = design.libs.as_deref() else {
+            return Ok((Counts::default(), Left::default()));
+        };
         let committed = DesignPlacement::of(self.db.id(), &snap);
         let at: &dyn PlacementView = match &self.overlay {
             Some(o) => o,
@@ -666,6 +718,8 @@ impl<'a> Drv<'a> {
             self.pass.rules,
             |tr| tr.end_partial(&meter),
         )?;
+        let fallback = self.pass.rules.fanout_fallback;
+        let max_length = self.params.as_ref().map_or(0, |p| p.max_length);
         with_drc_ready_at(
             &mut self.timing,
             self.db,
@@ -675,11 +729,20 @@ impl<'a> Drv<'a> {
             |drc| {
                 let rep = drc.design_rules(DrcNets::All);
                 let count = |c: DrcClass| rep.of(c).count() as u64;
-                Ok(Counts {
+                let counts = Counts {
                     slew: count(DrcClass::Transition),
                     cap: count(DrcClass::Capacitance),
                     fanout: count(DrcClass::Fanout),
-                })
+                };
+                let basis = DrcBasis::new(*drc, design, libs, at, fallback);
+                let rd = basis.reader();
+                let calc = basis.model()?;
+                let work = collect_start_work(drc, design, &rep.records, &rd, &calc, max_length);
+                let mut left = Left::default();
+                for (l, nets) in &work {
+                    left.nets.extend(nets.iter().map(|&n| (n, *l)));
+                }
+                Ok((counts, left))
             },
         )
     }
@@ -1154,6 +1217,28 @@ impl<'a> Drv<'a> {
                 best
             );
             self.env.emit(Diagnostic::new(DRV_LIMIT_BELOW_BUFFER, msg));
+        }
+        if let Some(id) = self
+            .first_left_late
+            .filter(|_| !armed(DrvFault::NoLeftLate))
+        {
+            let msg = format!(
+                "{} nets were within their limits when the repair read them and an edit after it moved them over, first `{}`",
+                self.out.left_late,
+                name(id)
+            );
+            self.env.emit(Diagnostic::new(DRV_LEFT_LATE, msg));
+        }
+        if let Some(id) = self
+            .first_left_over
+            .filter(|_| !armed(DrvFault::NoLeftOver))
+        {
+            let msg = format!(
+                "{} nets still break a limit and no move is left, first `{}`",
+                self.out.left_over,
+                name(id)
+            );
+            self.env.emit(Diagnostic::new(DRV_LEFT_OVER, msg));
         }
         if self.out.left_shape > 0 {
             let msg = format!(

@@ -229,6 +229,12 @@ pub const LOGICAL_NO_REPAIR: Code = Code::warning("OPT0134");
 /// The incremental forward clamp of `repair_design` differed from a fresh rebuild (`run.self_check`).
 pub const DRV_CLAMP_CHECK: Code = Code::error("OPT0135");
 
+/// Nets still break a limit at the end of the design-rule repair and no move is left.
+pub const DRV_LEFT_OVER: Code = Code::warning("OPT0136");
+
+/// Nets were moved over a limit by an edit made after the design-rule repair read them.
+pub const DRV_LEFT_LATE: Code = Code::warning("OPT0137");
+
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -742,6 +748,16 @@ pub const CODES: &[CodeInfo] = &[
         summary: "forward clamp self-check mismatch",
         explanation: "With `run.self_check` on, the incremental forward slew clamp state of `repair_design` differed from a fresh rebuild at a live vertex at or below the wave level bound. This is a bug in the tool, not in the input. Severity: error.",
     },
+    CodeInfo {
+        code: DRV_LEFT_OVER,
+        summary: "nets still break a limit after the design-rule repair",
+        explanation: "The design-rule repair ends with nets that still break a slew, capacitance or fanout limit: it read each of them again after its edits and made no gain, so no move is left (the strongest cell of the size list and buffers on the wire do not meet the limit); a driver too weak for its input slews is the usual cause. The note OPT0130 counts the violations. Severity: warning.",
+    },
+    CodeInfo {
+        code: DRV_LEFT_LATE,
+        summary: "nets moved over a limit after the design-rule repair read them",
+        explanation: "The design-rule repair reads the nets from the outputs to the inputs. These nets were within their limits when it read them and break one at the end: an edit made after it (a buffer that gave their loads another slew, a legalised cell that moved a wire) moved them over. The repair does not read them again, as the published repair does not: a resize to fix one loads the nets in front of it. Severity: warning.",
+    },
 ];
 
 #[cfg(test)]
@@ -764,6 +780,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 95);
+        assert_eq!(CODES.len(), 97);
     }
 }
