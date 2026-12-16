@@ -325,7 +325,7 @@ pub trait AigOps: Storage {
         let (levels, rlevel, max) = reverse_levels_of(&*self);
         let aux = self.aux_mut();
         aux.level = levels;
-        aux.rlevel = rlevel;
+        aux.rlevel = crate::storage::Lazy::from_vec(rlevel);
         aux.level_max = max;
         aux.reverse = true;
         aux.levels_a.clear();
@@ -691,10 +691,27 @@ pub trait Edit: AigOps {
         marks: &[u32],
         set_outputs: bool,
     ) {
+        self.finish_rebuild_with(first, |n| image[n as usize], pins, marks, set_outputs);
+    }
+
+    /// [`Edit::finish_rebuild_outputs`] with the image of a node given by a function, for a
+    /// caller that keeps it in a form of its own (balance keeps one `u32` for each node); the
+    /// function is dropped before the renumbering.
+    ///
+    /// # Panics
+    /// When `set_outputs` and the driver of an output has no image.
+    fn finish_rebuild_with<I: Fn(u32) -> Option<LocalLit>>(
+        &mut self,
+        first: u32,
+        image: I,
+        pins: &[u32],
+        marks: &[u32],
+        set_outputs: bool,
+    ) {
         if set_outputs {
             for k in 0..self.num_outputs() {
                 let d = self.output(k);
-                let Some(img) = image[d.node() as usize] else {
+                let Some(img) = image(d.node()) else {
                     panic!("the driver of output {k}, node {}, has no image", d.node());
                 };
                 self.set_output(OutSlot(k), img.not_if(d.is_compl()));
@@ -702,13 +719,15 @@ pub trait Edit: AigOps {
         }
         if !self.aux().faults.rebuild_roles_not_moved {
             for &p in pins {
-                if let Some(img) = image[p as usize]
+                if let Some(img) = image(p)
                     && img != LocalLit::new(p, false)
                 {
                     self.note_replace(p, img);
                 }
             }
         }
+        // an image that owns its array frees it before the renumbering allocates
+        drop(image);
         self.commit_rebuild(first, marks);
     }
 

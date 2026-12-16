@@ -31,6 +31,8 @@ mod graft;
 mod pin_cells;
 mod units;
 mod uses;
+#[cfg(test)]
+pub(crate) use body::IN_PLACE_PERMUTES;
 pub use body::{
     Applied, ApplyFaults, Batch, BitBody, BodyBytes, Committed, Counts, FanMode, NewGate, NodeMap,
     Opened, PassView, Readers, State, View,

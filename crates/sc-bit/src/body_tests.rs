@@ -14,7 +14,7 @@ use crate::fan::{pack_gate, pack_slot};
 use crate::flat::{Par, Serial};
 use crate::flat_par_tests::Threads;
 use crate::hash::Key;
-use crate::ir::{OpenFaults, OpenState};
+use crate::ir::{IN_PLACE_PERMUTES, OpenFaults, OpenState};
 use crate::verify::verify;
 use crate::verify_tests::regions;
 use crate::*;
@@ -1536,4 +1536,88 @@ fn reader_retain_keeps_the_order_of_the_entries_it_keeps_in_short_and_long_lists
     assert_eq!(body.readers(l), want.as_slice());
     body.reader_retain(l, |_| false);
     assert_eq!(body.readers(l), &[] as &[u32]);
+}
+
+/// A renumbering that drops some gates and moves the others down (no node moves up), for seed
+/// `seed`: the numbering that takes the in-place path of `permute`. With `gaps` a kept gate keeps
+/// its id and the bound stays, so the slots of the dropped gates stay below the bound unused.
+fn compacting_numbering(n: u32, first: u32, seed: u64, gaps: bool) -> (Vec<u32>, u32) {
+    let mut s = seed;
+    let mut next = first;
+    let new_of = (0..n)
+        .map(|l| {
+            s = s
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            if l < first {
+                l
+            } else if (s >> 33).is_multiple_of(4) {
+                u32::MAX
+            } else if gaps {
+                l
+            } else {
+                next += 1;
+                next - 1
+            }
+        })
+        .collect();
+    (new_of, if gaps { n } else { next })
+}
+
+#[test]
+fn the_in_place_permute_equals_the_copying_one() {
+    for seed in 0..12u64 {
+        let (ir0, m) = many_xor(300);
+        let mut a = ir0.clone();
+        let mut b = ir0;
+        let (mut ba, _) = BitBody::open(&mut a, m, &Serial).unwrap();
+        let (mut bb, _) = BitBody::open(&mut b, m, &Serial).unwrap();
+        // gates made in the session exercise the identities of the gates made
+        for body in [&mut ba, &mut bb] {
+            for k in 0..20u32 {
+                // nonzero tags make the tag column dense
+                body.push_gate(k % 3 == 0, [2 + 2 * (k % 5), 12 + 2 * (k / 5)], k % 2, 0);
+            }
+        }
+        assert_eq!(ba.open_state().tags, bb.open_state().tags);
+        assert!(ba.open_state().tags.iter().any(|&t| t != 0), "dense tags");
+        let first = 1 + ba.leaves().len() as u32;
+        let before = IN_PLACE_PERMUTES.with(std::cell::Cell::get);
+        // the first renumbering (with gaps below the bound) runs on the runs of the open, the second
+        // (compacting, so the arrays shrink) on a dense identity
+        let mut bound = ba.id_bound();
+        for round in 0..2u64 {
+            let (new_of, next) = compacting_numbering(bound, first, seed * 2 + round, round == 0);
+            ba.permute(&new_of, next);
+            bb.permute_copying(&new_of, next);
+            bound = next;
+            assert_eq!(
+                ba.open_state(),
+                bb.open_state(),
+                "seed {seed} round {round}"
+            );
+            assert_eq!(ba.id_bound(), bound);
+        }
+        // a gate made after the renumbering lands in the same place in both
+        for body in [&mut ba, &mut bb] {
+            body.push_gate(false, [2, 4], 1, 0);
+        }
+        assert_eq!(ba.open_state(), bb.open_state(), "seed {seed} after a push");
+        let taken = IN_PLACE_PERMUTES.with(std::cell::Cell::get) - before;
+        assert_eq!(taken, 2, "both renumberings of seed {seed} run in place");
+    }
+}
+
+#[test]
+fn two_reversals_restore_the_session_through_the_copying_path() {
+    let (mut ir, m) = many_xor(100);
+    let (mut body, _) = BitBody::open(&mut ir, m, &Serial).unwrap();
+    let (new_of, n) = reverse_gates(&body);
+    body.permute(&new_of, n);
+    let (new_of, n) = reverse_gates(&body);
+    // reversing twice is the identity on the operands and the readers
+    let before = body.open_state();
+    body.permute(&new_of, n);
+    body.permute(&new_of, n);
+    assert_eq!(body.open_state(), before);
 }

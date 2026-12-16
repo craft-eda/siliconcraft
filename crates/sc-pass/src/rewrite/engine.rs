@@ -5,7 +5,7 @@ use sc_kernel::try_map;
 
 use super::claims::{ClaimIndex, Footprint};
 use super::dirty::{Edits, dirty_nodes};
-use super::target::{Fail, Gain, Generator, Layout, Seeding, Target};
+use super::target::{Fail, Gain, Generator, Layout, Priority, Seeding, Target};
 
 /// The windows of a `Disjoint` wave, as a multiple of the thread count: enough that work
 /// stealing has many small tasks, few enough that a wave stays small.
@@ -54,6 +54,23 @@ struct Proposal<T: Target> {
     replacement: T::Replacement,
 }
 
+/// Puts the seeds in the order of the claims: priority first, then the site. A stable parallel
+/// sort of the kernel: the order does not depend on the thread count, and sites with the same
+/// priority and key keep the order the generator gave them. A generator that gives the seeds in
+/// that order already (one priority, sites ascending: every generator of the Bit IR) has nothing
+/// to sort, and the stable sort would give the same list, so the merge buffer is not made.
+/// Memory otherwise: the merge buffer of the sort, one entry for each seed.
+fn sort_claims<T: Target>(seeds: &mut [(T::Site, Priority)]) {
+    let claim_order =
+        |a: &(T::Site, Priority), b: &(T::Site, Priority)| b.1.cmp(&a.1).then(a.0.cmp(&b.0));
+    if !seeds
+        .windows(2)
+        .all(|w| claim_order(&w[0], &w[1]) != std::cmp::Ordering::Greater)
+    {
+        sc_kernel::sort_by(seeds, claim_order);
+    }
+}
+
 /// Runs one round of `g` on `t`. `dirty` is what the round before left (`None` seeds from the
 /// whole target). `live` takes the phases of the parallel parts.
 ///
@@ -69,17 +86,15 @@ pub fn run_round<T: Target + Sync, G: Generator<T>>(
     let mut seeds = g.seeds(target, dirty)?;
     let layout = g.layout();
     if layout == Layout::Claims {
-        // Priority first, then the site: the order of the claims. A stable parallel sort of the
-        // kernel: the order does not depend on the thread count, and sites with the same priority
-        // and key keep the order the generator gave them. Memory: the merge buffer of the sort,
-        // one entry for each seed.
-        sc_kernel::sort_by(&mut seeds, |a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        sort_claims::<T>(&mut seeds);
     }
     let per_wave = match layout {
         Layout::Disjoint => sc_kernel::threads().max(1) * WAVE_PER_THREAD,
         Layout::Claims => cfg.claim_wave.max(1),
     };
     let mut sites: Vec<T::Site> = seeds.iter().map(|s| s.0).collect();
+    // the priorities are not read again: free the seeds before the waves allocate
+    drop(seeds);
     let mut out = RoundOut {
         sites: sites.len(),
         windows: 0,

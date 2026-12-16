@@ -408,7 +408,10 @@ impl<B: BorrowMut<BitIr> + Sync> BitNet<B> {
     where
         B: Sync,
     {
-        self.body.commit()
+        // the per-node state is not read by the write: free it before the commit allocates
+        let BitNet { body, aux } = self;
+        drop(aux);
+        body.commit()
     }
 
     /// [`BitNet::commit_with`] and one compaction of the module ([`BitBody::commit_compact_with`]).
@@ -422,7 +425,10 @@ impl<B: BorrowMut<BitIr> + Sync> BitNet<B> {
     where
         B: Sync,
     {
-        self.body.commit_compact_with(par)
+        // the per-node state is not read by the write: free it before the commit allocates
+        let BitNet { body, aux } = self;
+        drop(aux);
+        body.commit_compact_with(par)
     }
 
     /// [`BitNet::commit_compact_with`] with a hook on the cloned value between the write and the
@@ -438,7 +444,10 @@ impl<B: BorrowMut<BitIr> + Sync> BitNet<B> {
     where
         B: Sync,
     {
-        self.body.commit_compact_hooked(par, hook)
+        // the per-node state is not read by the write: free it before the commit allocates
+        let BitNet { body, aux } = self;
+        drop(aux);
+        body.commit_compact_hooked(par, hook)
     }
 
     /// [`BitNet::commit`] with the validation and the writes on `par` ([`BitBody::commit_with`]).
@@ -449,7 +458,10 @@ impl<B: BorrowMut<BitIr> + Sync> BitNet<B> {
     where
         B: Sync,
     {
-        self.body.commit_with(par)
+        // the per-node state is not read by the write: free it before the commit allocates
+        let BitNet { body, aux } = self;
+        drop(aux);
+        body.commit_with(par)
     }
 }
 

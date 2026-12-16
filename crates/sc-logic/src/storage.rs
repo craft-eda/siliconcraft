@@ -314,15 +314,15 @@ pub struct Faults {
 #[derive(Clone, Debug)]
 pub struct Aux {
     pub(crate) level: Vec<u32>,
-    pub(crate) rlevel: Vec<u32>,
+    pub(crate) rlevel: Lazy<u32>,
     /// The value of each node when all inputs are 0 (`fPhase`).
     pub(crate) phase: Vec<bool>,
     /// The traversal ids of the reference MFFC walks of the Aig package (tests only).
     #[cfg(any(test, feature = "testing"))]
     pub(crate) trav: Vec<u32>,
-    pub(crate) delta: Vec<i32>,
-    pub(crate) mark_a: Vec<bool>,
-    pub(crate) mark_b: Vec<bool>,
+    pub(crate) delta: Lazy<i32>,
+    pub(crate) mark_a: Lazy<bool>,
+    pub(crate) mark_b: Lazy<bool>,
     // worklists of `replace`
     pub(crate) levels_a: Vec<Vec<Option<u32>>>,
     pub(crate) levels_b: Vec<Vec<Option<u32>>>,
@@ -367,17 +367,109 @@ pub struct Aux {
     pub faults: Faults,
 }
 
+/// A per-node column that is allocated by the first write: a column nothing wrote reads as the
+/// default value of its type for every node and costs no memory. The passes that never use the
+/// column (balance never reads the reverse levels, the marks or the reference deltas) never pay
+/// the bytes for each node. `Index` of a node past the made part reads the default; `IndexMut`
+/// makes the column at the full node count.
+#[derive(Clone, Debug, Default)]
+pub struct Lazy<T> {
+    made: Vec<T>,
+    /// The number of nodes the column is for.
+    n: usize,
+    zero: T,
+}
+
+impl<T: Copy + Default> Lazy<T> {
+    /// A column of `n` nodes, none made.
+    #[must_use]
+    pub fn new(n: usize) -> Lazy<T> {
+        Lazy {
+            made: Vec::new(),
+            n,
+            zero: T::default(),
+        }
+    }
+
+    /// A made column with these values.
+    #[must_use]
+    pub fn from_vec(v: Vec<T>) -> Lazy<T> {
+        Lazy {
+            n: v.len(),
+            made: v,
+            zero: T::default(),
+        }
+    }
+
+    /// Whether a write has made the column.
+    #[must_use]
+    pub fn is_made(&self) -> bool {
+        !self.made.is_empty()
+    }
+
+    /// One more node, with the default value.
+    #[inline]
+    pub fn push(&mut self) {
+        self.n += 1;
+        if self.is_made() {
+            self.made.push(self.zero);
+        }
+    }
+
+    /// Room for `n` nodes at once.
+    pub fn grow_to(&mut self, n: usize) {
+        self.n = n;
+        if self.is_made() {
+            self.made.resize(n, self.zero);
+        }
+    }
+
+    /// The bytes of the column.
+    #[must_use]
+    pub fn footprint(&self) -> sc_bit::Bytes {
+        sc_bit::Bytes::of_vec(&self.made)
+    }
+}
+
+impl<T: Copy + Default> std::ops::Index<usize> for Lazy<T> {
+    type Output = T;
+    #[inline]
+    fn index(&self, i: usize) -> &T {
+        debug_assert!(
+            i < self.n,
+            "node {i} is past the {} nodes of the column",
+            self.n
+        );
+        self.made.get(i).unwrap_or(&self.zero)
+    }
+}
+
+impl<T: Copy + Default> std::ops::IndexMut<usize> for Lazy<T> {
+    #[inline]
+    fn index_mut(&mut self, i: usize) -> &mut T {
+        debug_assert!(
+            i < self.n,
+            "node {i} is past the {} nodes of the column",
+            self.n
+        );
+        if self.made.len() < self.n {
+            self.made.resize(self.n, self.zero);
+        }
+        &mut self.made[i]
+    }
+}
+
 impl Default for Aux {
     fn default() -> Aux {
         Aux {
             level: Vec::new(),
-            rlevel: Vec::new(),
+            rlevel: Lazy::default(),
             phase: Vec::new(),
             #[cfg(any(test, feature = "testing"))]
             trav: Vec::new(),
-            delta: Vec::new(),
-            mark_a: Vec::new(),
-            mark_b: Vec::new(),
+            delta: Lazy::default(),
+            mark_a: Lazy::default(),
+            mark_b: Lazy::default(),
             levels_a: Vec::new(),
             levels_b: Vec::new(),
             pops: 0,
@@ -409,11 +501,11 @@ impl Aux {
     pub fn footprint(&self) -> sc_bit::Bytes {
         use sc_bit::Bytes;
         let mut b = Bytes::of_vec(&self.level)
-            + Bytes::of_vec(&self.rlevel)
+            + self.rlevel.footprint()
             + Bytes::of_vec(&self.phase)
-            + Bytes::of_vec(&self.delta)
-            + Bytes::of_vec(&self.mark_a)
-            + Bytes::of_vec(&self.mark_b)
+            + self.delta.footprint()
+            + self.mark_a.footprint()
+            + self.mark_b.footprint()
             + Bytes::of_vec(&self.levels_a)
             + Bytes::of_vec(&self.levels_b)
             + Bytes::of_vec(&self.stack_old)
@@ -495,7 +587,7 @@ impl Aux {
             return;
         }
         let v = match r {
-            Reader::Gate(g) => self.rlevel.get(g as usize).copied().unwrap_or(0),
+            Reader::Gate(g) => self.rlevel[g as usize],
             Reader::Out(_) => 0,
         };
         self.reader_max_moved(of, None, v, add);
@@ -550,12 +642,12 @@ impl Aux {
     /// Makes room for `n` nodes at once, each at level 0 (a storage that opens on `n` nodes).
     pub fn grow_to(&mut self, n: usize) {
         self.level.resize(n, 0);
-        self.rlevel.resize(n, 0);
-        self.mark_a.resize(n, false);
-        self.mark_b.resize(n, false);
+        self.rlevel.grow_to(n);
+        self.mark_a.grow_to(n);
+        self.mark_b.grow_to(n);
         #[cfg(any(test, feature = "testing"))]
         self.trav.resize(n, 0);
-        self.delta.resize(n, 0);
+        self.delta.grow_to(n);
         self.phase.resize(n, false);
     }
 
@@ -565,12 +657,12 @@ impl Aux {
     #[inline]
     pub fn push(&mut self) {
         self.level.push(0);
-        self.rlevel.push(0);
-        self.mark_a.push(false);
-        self.mark_b.push(false);
+        self.rlevel.push();
+        self.mark_a.push();
+        self.mark_b.push();
         #[cfg(any(test, feature = "testing"))]
         self.trav.push(0);
-        self.delta.push(0);
+        self.delta.push();
         // the value of the node with all inputs 0: the constant 0 included
         self.phase.push(false);
     }
@@ -601,7 +693,11 @@ impl Aux {
             })
         };
         fresh.level = gather(&|o| self.level[o]);
-        fresh.rlevel = gather(&|o| self.rlevel[o]);
+        fresh.rlevel = if self.rlevel.is_made() {
+            Lazy::from_vec(gather(&|o| self.rlevel[o]))
+        } else {
+            Lazy::new(n)
+        };
         fresh.phase = sc_kernel::map_range(n, |nw| {
             let lost = skip_end && ((nw + 1) % sc_kernel::GRAIN == 0 || nw + 1 == n);
             old_of[nw] != u32::MAX && !lost && self.phase[old_of[nw] as usize]
@@ -611,9 +707,9 @@ impl Aux {
         {
             fresh.trav = vec![0; n];
         }
-        fresh.delta = vec![0; n];
-        fresh.mark_a = vec![false; n];
-        fresh.mark_b = vec![false; n];
+        fresh.delta = Lazy::new(n);
+        fresh.mark_a = Lazy::new(n);
+        fresh.mark_b = Lazy::new(n);
         fresh.level_max = self.level_max;
         fresh.faults = self.faults;
         if self.faults.frozen_not_moved {
@@ -863,5 +959,44 @@ pub trait Storage: Fanouts + Hashed + Sync {
             Reader::Gate(g) => self.aux().rlevel[g as usize],
             Reader::Out(_) => 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod lazy_tests {
+    use super::Lazy;
+
+    #[test]
+    fn an_unwritten_column_reads_zero_and_holds_no_memory() {
+        let mut c: Lazy<u32> = Lazy::new(0);
+        for _ in 0..100 {
+            c.push();
+        }
+        assert!(!c.is_made());
+        assert_eq!(c[99], 0);
+        assert_eq!(c.footprint().cap, 0);
+    }
+
+    #[test]
+    fn the_first_write_makes_the_column_at_the_full_count() {
+        let mut c: Lazy<i32> = Lazy::new(0);
+        c.grow_to(10);
+        c[3] -= 2;
+        assert!(c.is_made());
+        assert_eq!(c[3], -2);
+        assert_eq!(c[9], 0);
+        // a node pushed after the write is made too
+        c.push();
+        c[10] += 5;
+        assert_eq!((c[10], c[3]), (5, -2));
+    }
+
+    #[test]
+    fn grow_keeps_the_values() {
+        let mut c: Lazy<bool> = Lazy::new(4);
+        c[1] = true;
+        c.grow_to(8);
+        assert!(c[1]);
+        assert!(!c[7]);
     }
 }

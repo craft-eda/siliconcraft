@@ -67,8 +67,9 @@ trait Rebuild {
     /// copied over the images of its operands, never as the root of a supergate of its own.
     fn is_frozen(&self, node: u32) -> bool;
     fn outputs(&self) -> Vec<LocalLit>;
-    /// The readers of each node: gate operands and outputs, one per edge.
-    fn reads(&self) -> Vec<u32>;
+    /// The readers of each node: gate operands and outputs, one per edge. Handed over once: the
+    /// network keeps no copy.
+    fn reads(&mut self) -> Vec<u32>;
     fn and(&mut self, a: LocalLit, b: LocalLit, prov: Prov) -> LocalLit;
     fn xor(&mut self, a: LocalLit, b: LocalLit, prov: Prov) -> LocalLit;
     fn has_and(&self, a: LocalLit, b: LocalLit, tag: u32) -> Option<LocalLit>;
@@ -136,8 +137,8 @@ impl<S: Storage> Rebuild for InPlace<'_, S> {
     fn outputs(&self) -> Vec<LocalLit> {
         self.outs.clone()
     }
-    fn reads(&self) -> Vec<u32> {
-        self.reads.clone()
+    fn reads(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.reads)
     }
     fn and(&mut self, a: LocalLit, b: LocalLit, prov: Prov) -> LocalLit {
         self.s.and_prov(a, b, prov)
@@ -265,6 +266,8 @@ pub fn balance_in<S: Storage>(s: &mut S, params: BalanceParams) {
     let pin_roots = !s.aux().faults.rebuild_pins_not_roots;
     let mut net = InPlace::start(s);
     let (first, outs) = (net.first, net.outputs());
+    // the images are one `u32` for each node; the run and the network are gone before the
+    // renumbering allocates
     let image = {
         let mut run = Run::new(&mut net, params);
         for &o in &outs {
@@ -277,8 +280,22 @@ pub fn balance_in<S: Storage>(s: &mut S, params: BalanceParams) {
         }
         run.copy
     };
-    s.finish_rebuild(first, &image, &pins);
+    drop(net);
+    s.finish_rebuild_with(
+        first,
+        move |n| match image.get(n as usize) {
+            Some(&c) if c != NO_IMAGE => Some(LocalLit::from_raw(c)),
+            _ => None,
+        },
+        &pins,
+        &[],
+        true,
+    );
 }
+
+/// The entry of a node that has no image yet in [`Run::copy`] (no literal has this value: it
+/// would be node `2^31 - 1`, past the node limit).
+const NO_IMAGE: u32 = u32::MAX;
 
 /// A supergate waiting for the new literals of its leaves.
 struct Frame {
@@ -299,7 +316,7 @@ struct Run<'a, N: Rebuild> {
     reads: Vec<u32>,
     /// The literal of each node of the network that is read, in the one that is made, once it is
     /// done.
-    copy: Vec<Option<LocalLit>>,
+    copy: Vec<u32>,
     update_level: bool,
     /// Scratch of the leaf collection: the generation that visited a node and the polarity of the
     /// leaf.
@@ -311,10 +328,10 @@ struct Run<'a, N: Rebuild> {
 impl<'a, N: Rebuild> Run<'a, N> {
     fn new(net: &'a mut N, params: BalanceParams) -> Run<'a, N> {
         let n = net.num_nodes();
-        let mut copy = vec![None; n];
-        copy[0] = Some(LocalLit::FALSE);
+        let mut copy = vec![NO_IMAGE; n];
+        copy[0] = LocalLit::FALSE.raw();
         for i in 0..net.num_inputs() {
-            copy[net.input_node(i) as usize] = Some(net.input_lit(i));
+            copy[net.input_node(i) as usize] = net.input_lit(i).raw();
         }
         let reads = net.reads();
         Run {
@@ -331,14 +348,14 @@ impl<'a, N: Rebuild> Run<'a, N> {
     /// `Abc_NodeBalance_rec` without the recursion: the leaves of a supergate are done in order,
     /// each before the next, so the gates are made in the order of ABC.
     fn balance_from(&mut self, root: u32) {
-        if self.copy[root as usize].is_some() {
+        if self.copy[root as usize] != NO_IMAGE {
             return;
         }
         let mut stack: Vec<Frame> = Vec::new();
         match self.frame(root) {
             Ok(f) => stack.push(f),
             Err(l) => {
-                self.copy[root as usize] = Some(l);
+                self.copy[root as usize] = l.raw();
                 return;
             }
         }
@@ -347,18 +364,19 @@ impl<'a, N: Rebuild> Run<'a, N> {
             if next < len {
                 let leaf = stack[top].leaves[next];
                 let child = leaf.node();
-                if let Some(c) = self.copy[child as usize] {
-                    stack[top].leaves[next] = c.not_if(leaf.is_compl());
-                    stack[top].next += 1;
-                } else {
+                let c = self.copy[child as usize];
+                if c == NO_IMAGE {
                     match self.frame(child) {
                         Ok(f) => stack.push(f),
-                        Err(l) => self.copy[child as usize] = Some(l),
+                        Err(l) => self.copy[child as usize] = l.raw(),
                     }
+                } else {
+                    stack[top].leaves[next] = LocalLit::from_raw(c).not_if(leaf.is_compl());
+                    stack[top].next += 1;
                 }
             } else if let Some(f) = stack.pop() {
                 let l = self.finish(f.kind, f.prov, f.frozen, f.leaves);
-                self.copy[f.node as usize] = Some(l);
+                self.copy[f.node as usize] = l.raw();
             }
         }
     }

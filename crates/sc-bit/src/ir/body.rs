@@ -1809,7 +1809,16 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
 
     /// The table from the gates.
     fn rehash(&mut self) {
+        // the old table goes first and the new one is made at its final size, so the peak is
+        // one table and no growth step (a growing table holds the old and the new allocation)
+        self.table = HashTable::new();
+        let keys = self
+            .ops
+            .iter()
+            .filter(|e| e[0] < NOGATE && e[0] != e[1])
+            .count();
         let mut t = HashTable::new();
+        t.reserve(keys);
         for l in 1..self.ops.len() as u32 {
             if let Some(key) = gate_key(self.ops[l as usize], self.tags.get(l)) {
                 t.insert(key, l);
@@ -1957,12 +1966,35 @@ impl<B: BorrowMut<BitIr>> BitBody<B, Readers> {
     /// Slots stay as they are (a driver that read a dropped node reads the constant until it is
     /// set).
     pub fn permute(&mut self, new_of: &[u32], bound: u32) {
+        self.permute_with(new_of, bound, true);
+    }
+
+    /// The copying path of [`BitBody::permute`], whatever the numbering (the reference of the
+    /// tests of the in-place path).
+    #[cfg(test)]
+    pub(crate) fn permute_copying(&mut self, new_of: &[u32], bound: u32) {
+        self.permute_with(new_of, bound, false);
+    }
+
+    fn permute_with(&mut self, new_of: &[u32], bound: u32, allow_in_place: bool) {
         let n = bound as usize;
         let map = |l: u32| -> u32 {
             let nl = new_of[(l >> 1) as usize];
             if nl == u32::MAX { 0 } else { nl << 1 | (l & 1) }
         };
-        let old_ident = self.ident.to_dense(self.ops.len());
+        // In place: when no node moves up (`new_of[o] <= o`), node `o` is read before the slot
+        // of any later node is written, so the new arrays are the old ones and no second copy
+        // exists (the old reader lists alone are 40 bytes for each local id). Else the arrays
+        // are copied. Either way the lists, the entries and their order are the same.
+        let in_place = allow_in_place && moves_down_only(new_of, n, self.ops.len());
+        #[cfg(test)]
+        if in_place {
+            IN_PLACE_PERMUTES.with(|c| c.set(c.get() + 1));
+        }
+        let mut old_ident = match std::mem::replace(&mut self.ident, Ident::Dense(Vec::new())) {
+            Ident::Dense(v) => v,
+            runs @ Ident::Runs { .. } => runs.to_dense(self.ops.len()),
+        };
         let mut made_at = vec![
             u32::MAX;
             if self.scratch {
@@ -1971,55 +2003,68 @@ impl<B: BorrowMut<BitIr>> BitBody<B, Readers> {
                 self.n_made as usize
             }
         ];
-        let mut glob = vec![0u32; n];
-        let mut ops = vec![[NOGATE, LEAF]; n];
-        let mut fan = vec![FanList::default(); n];
-        let mut tags = match self.tags {
-            Tags::Flag => Tags::Flag,
-            Tags::Dense(_) => Tags::Dense(vec![0; n]),
-        };
+        let fresh = if in_place { 0 } else { n };
+        let mut glob = vec![0u32; fresh];
+        let mut ops = vec![[NOGATE, LEAF]; fresh];
+        let mut fan = vec![FanList::default(); fresh];
+        let mut old_ops = std::mem::take(&mut self.ops);
         let mut old_fan = std::mem::take(&mut self.fan);
+        let mut old_tags = std::mem::replace(&mut self.tags, Tags::Flag);
+        let mut tags = match old_tags {
+            Tags::Flag => Tags::Flag,
+            Tags::Dense(_) => Tags::Dense(vec![0; fresh]),
+        };
         for (o, &nw) in new_of.iter().enumerate() {
+            let id = old_ident[o];
+            let [a, b] = old_ops[o];
+            let tag = old_tags.get(o as u32);
+            let list = std::mem::take(&mut old_fan[o]);
+            if in_place {
+                // the slot is free for the next node that lands on it
+                old_ops[o] = [NOGATE, LEAF];
+                old_ident[o] = 0;
+                if let Tags::Dense(v) = &mut old_tags {
+                    v[o] = 0;
+                }
+            }
             if nw == u32::MAX {
                 if o != 0 && !self.scratch {
-                    self.dropped.push(old_ident[o]);
+                    self.dropped.push(id);
                 }
                 continue;
             }
             let nw = nw as usize;
-            glob[nw] = old_ident[o];
-            if !self.scratch && old_ident[o] & MADE != 0 {
-                made_at[(old_ident[o] & !MADE) as usize] = nw as u32;
+            if !self.scratch && id & MADE != 0 {
+                made_at[(id & !MADE) as usize] = nw as u32;
             }
-            let [a, b] = self.ops[o];
-            ops[nw] = if a == BUF {
-                [BUF, map(b)]
-            } else if a == NOGATE {
-                [a, b]
-            } else if a < b {
-                let (x, y) = (map(a), map(b));
-                [x.min(y), x.max(y)]
-            } else if a > b {
-                let (x, y) = (map(a), map(b));
-                [x.max(y), x.min(y)]
+            let e = renumbered([a, b], map);
+            let nl = renumbered_readers(&list, new_of);
+            drop(list);
+            if in_place {
+                old_ident[nw] = id;
+                old_ops[nw] = e;
+                old_fan[nw] = nl;
             } else {
-                let x = map(a);
-                [x, x]
-            };
-            if let Tags::Dense(v) = &mut tags {
-                v[nw] = self.tags.get(o as u32);
+                glob[nw] = id;
+                ops[nw] = e;
+                fan[nw] = nl;
             }
-            let list = std::mem::take(&mut old_fan[o]);
-            for p in &list {
-                if p & 1 == 0 {
-                    let g = new_of[(p >> 1) as usize];
-                    if g != u32::MAX {
-                        fan[nw].push(pack_gate(g));
-                    }
-                } else {
-                    fan[nw].push(p);
-                }
+            if let Tags::Dense(v) = if in_place { &mut old_tags } else { &mut tags } {
+                v[nw] = tag;
             }
+        }
+        if in_place {
+            if let Tags::Dense(v) = &mut old_tags {
+                v.resize(n, 0);
+            }
+            tags = old_tags;
+            // the ids from `n` up are gone
+            old_ident.resize(n, 0);
+            old_ops.resize(n, [NOGATE, LEAF]);
+            old_fan.resize(n, FanList::default());
+            (glob, ops, fan) = (old_ident, old_ops, old_fan);
+        } else {
+            drop((old_ident, old_ops, old_fan));
         }
         self.remap_lists(new_of);
         for d in &mut self.drv {
@@ -2135,6 +2180,59 @@ fn open_out_at<P: Par>(par: &P, slots: usize, leaves: usize) -> Vec<u32> {
     out_at
 }
 
+/// The operands `[a, b]` of a node after a renumbering with `map` on literals, in the order the
+/// rules of `ops` give (a buffer keeps its sentinel, a node that is no gate its words).
+fn renumbered([a, b]: [u32; 2], map: impl Fn(u32) -> u32) -> [u32; 2] {
+    if a == BUF {
+        [BUF, map(b)]
+    } else if a == NOGATE {
+        [a, b]
+    } else if a < b {
+        let (x, y) = (map(a), map(b));
+        [x.min(y), x.max(y)]
+    } else if a > b {
+        let (x, y) = (map(a), map(b));
+        [x.max(y), x.min(y)]
+    } else {
+        let x = map(a);
+        [x, x]
+    }
+}
+
+// The permutes of this thread that took the in-place path (the tests assert on it).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static IN_PLACE_PERMUTES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// A reader list after a renumbering: the entries of dropped gates leave, the rest keep their
+/// order.
+fn renumbered_readers(list: &FanList, new_of: &[u32]) -> FanList {
+    let mut nl = FanList::default();
+    for p in list {
+        if p & 1 == 0 {
+            let g = new_of[(p >> 1) as usize];
+            if g != u32::MAX {
+                nl.push(pack_gate(g));
+            }
+        } else {
+            nl.push(p);
+        }
+    }
+    nl
+}
+
+/// Whether a renumbering of a body of `len` ids to `n` ids moves no node up, names every id of
+/// the body and keeps every new id below `n`: then it can run in place ([`BitBody::permute`]).
+fn moves_down_only(new_of: &[u32], n: usize, len: usize) -> bool {
+    n <= len
+        && new_of.len() == len
+        && new_of
+            .iter()
+            .enumerate()
+            .all(|(o, &nw)| nw == u32::MAX || (nw as usize <= o && (nw as usize) < n))
+}
+
 /// The table key of the gate in `e` at local id `l`, none for a node that is not hashed: not a
 /// gate, or equal operands.
 #[inline]
@@ -2243,4 +2341,31 @@ fn foreign(row: u32) -> Diagnostic {
     bit0101(format!(
         "row {row} is read by a row of the module but is not in it"
     ))
+}
+
+#[cfg(test)]
+mod in_place_tests {
+    use super::moves_down_only;
+
+    #[test]
+    fn a_renumbering_that_only_moves_down_runs_in_place() {
+        assert!(moves_down_only(&[0, 1, u32::MAX, 2, 3], 4, 5));
+        assert!(moves_down_only(&[0, 1, 2], 3, 3));
+    }
+
+    #[test]
+    fn a_node_that_moves_up_takes_the_copying_path() {
+        assert!(!moves_down_only(&[0, 2, 1], 3, 3));
+    }
+
+    #[test]
+    fn a_numbering_shorter_than_the_body_takes_the_copying_path() {
+        assert!(!moves_down_only(&[0, 1, 2], 3, 5));
+    }
+
+    #[test]
+    fn a_new_id_at_or_above_the_bound_takes_the_copying_path() {
+        assert!(!moves_down_only(&[0, 1, 2], 2, 3));
+        assert!(!moves_down_only(&[0, 1, 2], 4, 3));
+    }
 }

@@ -42,37 +42,41 @@ Each command of the script (`expand_xor`, `balance`, `rewrite [-z]`, `refactor [
 - **Reference mode.** The serial reference mode of the ports is one session for the whole script (`script_in`), not a chain of passes. After a reopen the reader list of a node is built again in the order of the readers' ids, where one session keeps the order of the edits, and `Aux::ghosts` and the `abc_id` numbers of ABC are lost. The answer is the same: on every recorded row a command run after a commit, a compaction and a reopen gives the network, the outputs and the levels of the command run in the continuing session, and the sets of readers are equal; the chain of one session per command ends in a network isomorphic to the one-session run (`reopen_chain_equals_one_session_on_every_recorded_row` of `sc-logic`). The chain is a test and no parity claim: the order of a reader list can choose another node in a later command, so a row is compared by its answer and not node for node against ABC.
 - **Parallelism.** Flat is the only supported mode, so the stored body is one module and a pass is one session on it. The open, the commit and the compaction are parallel inside it and give the same IR text at 1, 8 and 16 threads (`the_result_is_the_same_text_at_any_thread_count`). The serial parts are the whole of `balance` (one walk over the network), the write back of `dc2` and its largest unit, the edit-sized refresh of the driver and, in `fraig`, the guided patterns of the simulation stage, the levels of the simulation graph and the application of each round (page "Bit optimisation", "What is serial"). A design with several modules (a hierarchical block) is done module after module: this is a stated departure from parallel by default, and its cost grows with the module count; the memory is that of the largest module.
 
-**Memory.** The peak of one pass follows the module the pass works on and not the design. Input: a seeded random XAG of 300000 gates (64 inputs, every gate live, 18,884 KiB resident as a stored value), `logic_command_peak` and `logic_command_parts` of `sc-synth` (ignored tests; the dev profile of the repository, which is optimised; memory does not depend on the profile; one process for each row, first run of the process; peak is `VmHWM` above the resident set before the part; load average of the box 10 to 11 over the last minute while measuring, 16 cores). Whole pass through the runner, in KiB above the start:
+**Memory.** The peak of one pass follows the module the pass works on and not the design. Input: a seeded random XAG of 300000 gates (64 inputs, every gate live, about 19,000 KiB resident as a stored value), `logic_command_peak` and `logic_command_parts` of `sc-synth` (ignored tests; the dev profile of the repository, which is optimised; memory does not depend on the profile; one process for each row, first run of the process; peak is `VmHWM` above the resident set before the part; load average of the box 3 to 12 over the last minute while measuring, 16 cores). Whole pass through the runner, in KiB above the start:
 
 | Command | Threads | Self-check | Peak | Times the module | Wall (s) | CPU (s) |
 | --- | --- | --- | --- | --- | --- | --- |
-| `rewrite` | 1 | on | 174,080 | 9.2 | 1.17 | 1.17 |
-| `rewrite` | 1 | off | 173,716 | 9.2 | 1.06 | 1.06 |
-| `rewrite` | 8 | on | 192,628 | 10.2 | 1.11 | 1.24 |
-| `rewrite` | 8 | off | 192,560 | 10.2 | 1.13 | 1.23 |
+| `rewrite` | 1 | on | 79,420 | 4.2 | 1.29 | 1.28 |
+| `rewrite` | 1 | off | 73,632 | 3.9 | 1.12 | 1.12 |
+| `rewrite` | 8 | on | 99,964 | 5.3 | 0.62 | 2.25 |
+| `rewrite` | 8 | off | 80,176 | 4.2 | 0.45 | 2.05 |
+| `balance` | 1 | on | 79,436 | 4.2 | 0.44 | 0.44 |
+| `balance` | 8 | on | 101,848 | 5.4 | 0.36 | 0.51 |
 
-The self-check changes the peak by less than 2 per cent. The parts, one process for each row, module of 17,916 KiB resident, peak above the resident set before the part (KiB):
+The self-check adds up to 1.0 times the module at 8 threads (its patterns and the copy of the result). The parts, one process for each row, module of about 18,000 KiB resident, peak above the resident set before the part (KiB):
 
-| Part | `rewrite`, 1 thread | `rewrite`, 8 |
-| --- | --- | --- |
-| session arrays (the open: ops, reader lists, table) | 54,508 | 57,756 |
-| the command | 122,188 | 136,956 |
-| the write of the commit | 1,088 | 1,024 |
-| the compaction (its lists) | 364 | 0 |
+| Part | `rewrite`, 1 thread | `rewrite`, 8 | `balance`, 1 | `balance`, 8 |
+| --- | --- | --- | --- | --- |
+| session arrays (the open: ops, reader lists, table) | 53,144 | 55,532 | 53,400 | 55,340 |
+| the command | 52,708 | 71,072 | 24,168 | 37,636 |
+| the write of the commit | 92 | 0 | 2,948 | 5,740 |
+| the compaction (its lists) | 16,632 | 22,220 | 27,096 | 25,732 |
 
-The session arrays are 3.0 times the module. `rewrite` adds its cut store and new gates (6.8 times the module), so the peak of the pass is the open and the command together; the write and the compaction come after the session's arrays are no longer all in use, and the allocator reuses their memory, which is why the parts do not add up. The copy that the runner keeps for the undo shares the columns until they are written: after the commit the resident set is 124,152 KiB above the start, and dropping the copy returns 4,584 KiB, the chunks that the commit wrote.
+The session arrays are 3.0 times the module. `rewrite` adds its cut store and new gates (2.9 times the module at one thread), `balance` 1.3 times, so the peak of the pass is the open and the command together. The write and the compaction run after the session is dropped: the commit frees every array of the session that the write does not read (the operands, identities, reader lists, table and logs) and the per-node state of the network (`Aux`) before it allocates, so they add to what is left of the pass and not to the whole session. The renumbering that ends a rebuild (`balance`) runs in place when no node moves up (the arrays of the session are rewritten where they stand, so no second copy of the reader lists and operands exists); it copies for a numbering that moves a node up. The per-node columns that `balance` never reads (reverse levels, marks, reference deltas of the network state) are made by the first write (`Lazy`), so a pass that does not use them holds none. The table of the gates is made at its final size. Evidence against the copying renumbering and the commit that keeps the session (the same input and box, the commit before the change): `balance` peaks at 113,032 KiB (6.0 times the module), `rewrite` at 86,992 KiB (4.6 times). The copy that the runner keeps for the undo shares the columns until they are written: after the commit the resident set is 73,672 KiB above the start (`rewrite`, 1 thread), and dropping the copy returns 4,520 KiB, the chunks that the commit wrote. The run time does not depend on these changes: `rewrite` takes 1.2 to 1.4 s at 1 thread and 0.6 s at 8 on the commit before, on the change and on the commits that came after it (six builds back to back, two rounds, load 7 to 14).
 
-The same pass on a small module of 20000 gates, alone and in a design that also holds the large module (`rewrite`; KiB; the design is 12,792 KiB alone and 29,052 KiB with the large module):
+A design, not a random network: `xiangshan.minimal` (22.7 million ids, sky130, the step `opt`, release build, `VmHWM` of the process, load average 4 to 30). At 8 threads the peak of the first `balance` is 6.81 GiB (7,142,028 KiB), where the copying renumbering and commit peak at 8.45 GiB (8,857,308 KiB); the peak of the step is 7.83 GiB (8,205,900 KiB), reached in `fraig`, against 8.45 GiB, and the resident set through the `rewrite` passes reaches 7.4 GiB against 7.7 GiB. At 1 thread the peak is 7.15 GiB (7,496,940 KiB) in 1,924 s wall and 1,933 s CPU; at 8 threads 1,779 s wall and 2,673 s CPU. The checkpoint of the step is byte for byte the same with the copying path, at 1 and at 8 threads (8,894,059 ANDs, area 33,000,060.92 um2).
+
+The same pass on a small module of 20000 gates, alone and in a design that also holds the large module (`rewrite`; KiB; the design is 12,140 KiB alone and 28,512 KiB with the large module):
 
 | Part | alone | with the large module |
 | --- | --- | --- |
-| session arrays | 6,804 | 7,212 |
-| the command | 9,284 | 9,252 |
-| the write of the commit | 1,088 | 1,092 |
-| the compaction | 320 | 936 |
-| copy for the undo returned | 320 | 1,604 |
+| session arrays | 7,284 | 8,172 |
+| the command | 5,264 | 5,360 |
+| the write of the commit | 600 | 1,484 |
+| the compaction | 1,120 | 1,256 |
+| copy for the undo returned | 256 | 1,604 |
 
-The peak follows the small module (about 7 MiB for the session) and not the design; the difference of 0.4 to 1.6 MiB is the column chunks that the rows of the small module share with the rows of the large one. The input is a random network, not a design.
+The peak follows the small module (about 7 MiB for the session) and not the design; the difference of about 1 MiB is the column chunks that the rows of the small module share with the rows of the large one. The input is a random network, not a design.
 
 ## Determinism
 

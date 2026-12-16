@@ -168,12 +168,7 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
         // write: a commit with compaction works on a clone of the value (the columns are shared
         // until written) and puts it in place only when the compaction has passed, so an error
         // of any check leaves the value as it was
-        let BitBody {
-            mut ir,
-            module,
-            base,
-            ..
-        } = self;
+        let (mut ir, module, base) = self.release();
         let plan = Writes {
             module,
             base,
@@ -211,6 +206,55 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
             },
             compacted,
         ))
+    }
+
+    /// Frees every array of the session that the write and the compaction do not read and
+    /// gives the IR, the module and the number of rows at open.
+    ///
+    /// Memory: the write and the compaction need only the IR, the module and the lists made by
+    /// the caller, so the session's own arrays (operands, identities, reader lists, table,
+    /// logs: tens of bytes for each local id) are freed here, before the write allocates. Every
+    /// field is named, so a field added to the session has to be placed here.
+    fn release(self) -> (B, BModuleId, u32) {
+        let BitBody {
+            ir,
+            module,
+            base,
+            ops,
+            ident,
+            limit: _,
+            tags,
+            n_made: _,
+            origins,
+            made_kind,
+            leaves,
+            fan,
+            slot_ir,
+            drv,
+            out_at,
+            slot_dirty,
+            touched,
+            died,
+            special,
+            ties,
+            pins,
+            table,
+            dropped,
+            dups,
+            replaced,
+            made_at,
+            edits: _,
+            scratch: _,
+            rows: _,
+            permuted: _,
+            full: _,
+            mode: _,
+        } = self;
+        drop((
+            ops, ident, tags, origins, made_kind, leaves, fan, slot_ir, drv, out_at, slot_dirty,
+            touched, died, special, ties, pins, table, dropped, dups, replaced, made_at,
+        ));
+        (ir, module, base)
     }
 
     /// Fails for a node that is still a buffer or floating at commit.
