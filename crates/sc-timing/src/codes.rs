@@ -53,6 +53,7 @@ pub const WIRE_BOUND: Code = Code::note("TIM0419");
 pub const DRIVER_WAVE: Code = Code::note("TIM0420");
 /// Nets are timed with the buffered-net model.
 pub const BUFFERED_NETS: Code = Code::note("TIM0421");
+pub const BUFFERED_NONE: Code = Code::note("TIM0443");
 /// Sinks behind a driver with no usable driver resistance: the driving point is the ramp.
 pub const DRIVE_RES: Code = Code::note("TIM0422");
 /// Nets have a stored RC network that is not a tree reaching all their pins.
@@ -1068,6 +1069,16 @@ pub const CODES: &[CodeInfo] = &[
                       slew at each sink of the model, with no wire model of their own. The \
                       message gives the count and the ten nets with the most sinks, in net \
                       order. One note per build. Severity: note.",
+    },
+    CodeInfo {
+        code: BUFFERED_NONE,
+        summary: "no net is selected for the buffered-net model",
+        explanation: "`timing.buffered` is on, but the model selects no net: for every net it is \
+                      offered, the delay of an optimal buffering is not below the delay of the \
+                      net as it is, and the net as it is breaks no limit of its driver. The \
+                      timing then equals that of `timing.buffered off`. The message gives the \
+                      number of nets offered (data nets with a driver and a sink, none in the \
+                      clock network). One note per build, instead of `TIM0421`. Severity: note.",
     },
     CodeInfo {
         code: BUFFERED_HOLD_NOT_TIMED,
@@ -2246,18 +2257,18 @@ mod tests {
                 "TIM0421", "TIM0422", "TIM0423", "TIM0424", "TIM0425", "TIM0426", "TIM0427",
                 "TIM0428", "TIM0429", "TIM0430", "TIM0431", "TIM0432", "TIM0434", "TIM0435",
                 "TIM0436", "TIM0437", "TIM0438", "TIM0439", "TIM0440", "TIM0441", "TIM0442",
-                "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508",
-                "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515",
-                "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606",
-                "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612", "TIM0613", "TIM0614",
-                "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707",
-                "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714",
-                "TIM0715", "TIM0716", "TIM0719", "TIM0720", "TIM0721", "TIM0722", "TIM0723",
-                "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729", "TIM0801",
-                "TIM0802", "TIM0803", "TIM0804", "TIM0805", "TIM0806", "TIM0807", "TIM0808",
-                "TIM0809", "TIM0810", "TIM0811", "TIM0812", "TIM0813", "TIM0814", "TIM0815",
-                "TIM0816", "TIM0817", "TIM0818", "TIM0819", "TIM0820", "TIM0821", "TIM0822",
-                "TIM0823", "TIM0824"
+                "TIM0443", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507",
+                "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514",
+                "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605",
+                "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612", "TIM0613",
+                "TIM0614", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706",
+                "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713",
+                "TIM0714", "TIM0715", "TIM0716", "TIM0719", "TIM0720", "TIM0721", "TIM0722",
+                "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729",
+                "TIM0801", "TIM0802", "TIM0803", "TIM0804", "TIM0805", "TIM0806", "TIM0807",
+                "TIM0808", "TIM0809", "TIM0810", "TIM0811", "TIM0812", "TIM0813", "TIM0814",
+                "TIM0815", "TIM0816", "TIM0817", "TIM0818", "TIM0819", "TIM0820", "TIM0821",
+                "TIM0822", "TIM0823", "TIM0824"
             ]
         );
     }

@@ -25,9 +25,9 @@ use crate::checks::latch::{
 };
 use crate::checks::{EndKind, Endpoint, Relations};
 use crate::codes::{
-    ARC_MODEL_BAD, BUFFERED_HOLD_NOT_TIMED, BUFFERED_NETS, CHECK_KIND_MISSING, CHECK_NOT_DONE,
-    EXC_STATES, FALSE_ONLY, GROUPS_ONLY, INPUT_DELAY_DROPPED, INVARIANT, LATCH_LOOP_CLIPPED,
-    LATCH_UNSETTLED, NO_LAUNCH, NO_LIBRARY, TIED_ONLY, UNCONSTRAINED,
+    ARC_MODEL_BAD, BUFFERED_HOLD_NOT_TIMED, BUFFERED_NETS, BUFFERED_NONE, CHECK_KIND_MISSING,
+    CHECK_NOT_DONE, EXC_STATES, FALSE_ONLY, GROUPS_ONLY, INPUT_DELAY_DROPPED, INVARIANT,
+    LATCH_LOOP_CLIPPED, LATCH_UNSETTLED, NO_LAUNCH, NO_LIBRARY, TIED_ONLY, UNCONSTRAINED,
 };
 use crate::cons::clocks::{ClockNet, check_waveforms, trace};
 use crate::cons::{ClockCx, Resolved};
@@ -1236,7 +1236,7 @@ impl Timer {
             None
         };
         if cfg.buffered.is_some() {
-            diags.push(buffered_note(&bufnets, &graph, src.names()));
+            diags.push(buffered_note(&bufnets, &graph, &clk, src.names()));
         }
 
         drop(phase);
@@ -2888,9 +2888,22 @@ fn rc_summary(
 fn buffered_note(
     bufnets: &BufTable,
     graph: &Graph,
+    clk: &ClockNet,
     names: &dyn crate::source::Names,
 ) -> Diagnostic {
     let nets = bufnets.nets();
+    if nets.is_empty() {
+        let offered = sc_kernel::compact(graph.nets.driver.len(), |n| {
+            crate::prop::wire::offered(graph, clk, u32::try_from(n).unwrap_or(u32::MAX))
+        })
+        .len();
+        return Diagnostic::new(
+            BUFFERED_NONE,
+            format!(
+                "no net is selected for the buffered-net model: of {offered} nets offered, none has a buffered delay below its delay as it is, and none breaks a limit of its driver as it is; the timing equals that of `timing.buffered off`"
+            ),
+        );
+    }
     let mut largest = nets.clone();
     // In parallel: the selected nets grow with the design.
     sc_kernel::sort_by_key(&mut largest, |&n| {
@@ -2908,15 +2921,11 @@ fn buffered_note(
             )
         })
         .collect();
-    let message = if listed.is_empty() {
-        "no net is timed with the buffered-net model".to_owned()
-    } else {
-        format!(
-            "{} nets are timed with the buffered-net model; the largest: {}",
-            nets.len(),
-            listed.join(", ")
-        )
-    };
+    let message = format!(
+        "{} nets are timed with the buffered-net model; the largest: {}",
+        nets.len(),
+        listed.join(", ")
+    );
     Diagnostic::new(BUFFERED_NETS, message)
 }
 

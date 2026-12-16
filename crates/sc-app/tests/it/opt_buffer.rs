@@ -886,7 +886,7 @@ fn timing_report_with_the_model_gives_its_note_and_counts_hold_as_not_timed() {
     let (d, metrics) = c.env.events.take_sorted();
     let code = |k: &str| d.iter().any(|x| x.2.code().as_str() == k);
     assert!(
-        code("TIM0421") && code("TIM0516") && !code("TIM0503"),
+        (code("TIM0421") || code("TIM0443")) && code("TIM0516") && !code("TIM0503"),
         "{d:?}"
     );
     let endpoints = out["endpoints"].as_f64().unwrap();

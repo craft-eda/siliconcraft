@@ -1410,6 +1410,30 @@ fn one_and_sixteen_threads_give_the_same_bits() {
     }
 }
 
+/// With the model on and no net selected, the build says so: the code `TIM0443` and the number of
+/// nets offered, never `TIM0421`.
+#[test]
+fn no_net_selected_is_a_note_with_the_nets_offered() {
+    let db = fan(3);
+    let m = Arc::new(Mock::new(100, 1));
+    let (t, _, notes) = on_db(&db, &mode("steiner"), &m);
+    assert!(t.buffered_nets().is_empty(), "no net is selected");
+    assert!(
+        notes.iter().all(|d| d.code().as_str() != "TIM0421"),
+        "{notes:?}"
+    );
+    let note = notes
+        .iter()
+        .find(|d| d.code().as_str() == "TIM0443")
+        .unwrap_or_else(|| panic!("{notes:?}"));
+    assert!(
+        note.message
+            .starts_with("no net is selected for the buffered-net model: of 8 nets offered, none"),
+        "{}",
+        note.message
+    );
+}
+
 /// With the model on but no net selected, values with a wire context and without one equal the
 /// model off for setup: the accessor is the only change.
 #[test]
