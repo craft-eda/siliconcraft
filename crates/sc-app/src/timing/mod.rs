@@ -124,11 +124,7 @@ pub(crate) fn timer_for_design_rules(ctx: &mut Ctx) -> Result<Timer, Diagnostic>
     timer_with(ctx, None, true)
 }
 
-fn timer_with(
-    ctx: &mut Ctx,
-    model: Option<&Buffered>,
-    tables: bool,
-) -> Result<Timer, Diagnostic> {
+fn timer_with(ctx: &mut Ctx, model: Option<&Buffered>, tables: bool) -> Result<Timer, Diagnostic> {
     ctx.env.backend("sta", &[Backend::Cpu])?;
     let mut knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
     if tables {

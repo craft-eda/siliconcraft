@@ -1268,9 +1268,10 @@ fn timing_drc_counts_the_transition_of_an_overloaded_driver_in_every_delay_mode(
     let tables = run(&reg, "timing.drc", &mut ctx, json!({})).unwrap();
     let n = tables["transition"]["violations"].as_u64().unwrap();
     assert!(n > 0, "{tables}");
-    ctx.env
-        .knobs
-        .insert("timing.delay_calc".to_owned(), KnobValue::Str("gain".into()));
+    ctx.env.knobs.insert(
+        "timing.delay_calc".to_owned(),
+        KnobValue::Str("gain".into()),
+    );
     let gain = run(&reg, "timing.drc", &mut ctx, json!({})).unwrap();
     assert_eq!(gain["transition"]["violations"], n, "{gain}");
     assert_eq!(gain["violations"], tables["violations"]);
