@@ -1890,6 +1890,12 @@ impl PlacedStage<'_> {
             ..self
         }
     }
+
+    /// [`StageCalc::drive_resistance_pin`]: the drive resistance of an output pin in ps per fF.
+    #[must_use]
+    pub fn drive_resistance_pin(&self, cell: LibCellId, out_pin: u16, out_rf: Option<Rf>) -> f64 {
+        self.calc.drive_resistance_pin(cell, out_pin, out_rf)
+    }
 }
 
 impl sc_buffer::StageModel for PlacedStage<'_> {
