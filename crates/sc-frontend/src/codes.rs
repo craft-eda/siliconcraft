@@ -1100,7 +1100,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_SANDBOX,
         summary: "worker cannot deny itself file access",
-        explanation: "The slang worker denies itself every file access before it parses the sources, so that an include cannot read the host. It uses Landlock, which needs Linux 5.13 or later with Landlock enabled. The worker does not run without it. The stderr tail names the reason. Severity: error.",
+        explanation: "The slang worker denies itself every file access before it parses the sources, so that an include cannot read the host. On Linux it uses Landlock, which needs Linux 5.13 or later with Landlock enabled; on macOS it uses the sandbox of the system (`sandbox_init`); other systems have neither. The worker does not run without it. The stderr tail names the reason. Severity: error.",
     },
     CodeInfo {
         code: INCLUDE_CHAIN,

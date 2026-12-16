@@ -298,7 +298,7 @@ int run(const std::string& requestPath, const std::string& outPath, bool astJson
 
     // From here on the worker cannot open any file. It does not run without the sandbox.
     if (std::string why = sc::denyFileAccess(); !why.empty()) {
-        std::cerr << "cannot deny file access (Landlock is needed): " << why << "\n";
+        std::cerr << "cannot deny file access (Landlock on Linux, the sandbox of macOS): " << why << "\n";
         return kExitNoSandbox;
     }
 

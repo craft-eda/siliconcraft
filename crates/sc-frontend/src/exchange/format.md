@@ -265,7 +265,7 @@ or `per_file`. `value` of a define is `null` when it has none. The worker is sta
 `--request bundle.json --out exchange.json`.
 
 The worker never reads the file system for RTL, and cannot: after it has read the request and
-opened its output it denies itself every file access (Landlock), and it exits with code 4 and
+opened its output it denies itself every file access (Landlock on Linux, `sandbox_init` on macOS), and it exits with code 4 and
 no exchange when the system does not allow that. An `include` is found in the request: the path
 is resolved against the directory of the including file and against each include directory, as
 slang does. slang does not normalise a spelling, so a spelling that names a file of the request

@@ -1,5 +1,7 @@
 #include "sandbox.h"
 
+#if defined(__linux__)
+
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -82,3 +84,48 @@ std::string denyFileAccess() {
 }
 
 } // namespace sc
+
+#elif defined(__APPLE__)
+
+#include <sandbox.h>
+
+namespace sc {
+
+namespace {
+
+// A profile of the macOS sandbox that allows nothing: every operation that the kernel checks
+// against the profile (opening, creating, removing or listing a path, executing, forking,
+// signalling another process, network, IPC lookups) is denied from now on. Reads, writes and
+// truncation of a descriptor that is already open are not checked again, so the output stays
+// usable.
+constexpr const char* kDenyAll = "(version 1)(deny default)";
+
+} // namespace
+
+std::string denyFileAccess() {
+    char* error = nullptr;
+    // `sandbox_init` is marked deprecated in the SDK but is the public entry point of the
+    // macOS sandbox (sandbox(7)); no replacement takes a profile.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    int rc = sandbox_init(kDenyAll, 0, &error);
+    if (rc != 0) {
+        std::string why = std::string("sandbox_init failed: ") + (error ? error : "unknown");
+        sandbox_free_error(error);
+        return why;
+    }
+#pragma clang diagnostic pop
+    return {};
+}
+
+} // namespace sc
+
+#else
+
+namespace sc {
+
+std::string denyFileAccess() { return "no file system sandbox on this system"; }
+
+} // namespace sc
+
+#endif

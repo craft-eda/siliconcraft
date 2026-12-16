@@ -399,7 +399,7 @@ need = "Isolation of third-party parsers"
 reference = "none"
 status = "done"
 issues = []
-note = "sc-worker with Landlock"
+note = "sc-worker with Landlock on Linux and the sandbox of the system on macOS"
 
 [[capability]]
 docs = "design/frontend-and-synthesis/word-ir"

@@ -24,6 +24,9 @@ set(SC_SLANG_PIN_FILE "${CMAKE_CURRENT_LIST_DIR}/../../nix/slang.json" CACHE FIL
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+# Neither the worker nor slang uses C++ modules. The scan of the sources for them runs
+# clang-scan-deps, which does not find the standard headers of the macOS toolchain of Nix.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()

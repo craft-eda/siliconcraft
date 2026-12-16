@@ -109,7 +109,11 @@
         # The manifest of the pinned workers: the slang worker, the GHDL worker and `yosys-abc`.
         sc-workers = pkgs.callPackage ./nix/sc-workers.nix {
           sc-slang-worker = self.packages.${pkgs.stdenv.hostPlatform.system}.sc-slang-worker;
-          sc-ghdl-worker = self.packages.${pkgs.stdenv.hostPlatform.system}.sc-ghdl-worker;
+          # GHDL has no build for macOS in nixpkgs: there the manifest has no `ghdl` entry.
+          sc-ghdl-worker =
+            if pkgs.lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.ghdl-mcode
+            then self.packages.${pkgs.stdenv.hostPlatform.system}.sc-ghdl-worker
+            else null;
           yosys = self.packages.${pkgs.stdenv.hostPlatform.system}.yosys;
         };
       });

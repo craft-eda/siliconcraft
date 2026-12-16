@@ -44,7 +44,7 @@ Everything that runs in its own process works in a plain build: reading and writ
 | Reading VHDL (`elaborate`) | needs Nix | the GHDL worker |
 | The equivalence check | needs Nix | the slang worker, CaDiCaL, lrat-trim and certifaiger |
 
-The macOS archive carries no worker. The `synth` shell of the flake provides every tool. Enter it with `nix develop .#synth` and the variables `SC_WORKERS` and `SC_EQUIV_TOOLS` point at the pinned tools; `siliconcraft` finds them there. A step that cannot find its tool fails with a diagnostic that names the variable. [Worker processes](/design/platform/worker-processes/) explains why the tools are pinned and run as separate processes.
+The macOS archive carries no worker. On macOS, `nix build .#sc-workers` builds the slang worker and its manifest (without GHDL, which nixpkgs does not build for macOS); set `SC_WORKERS` to its `workers.json` to read SystemVerilog. The `synth` shell, which also needs the equivalence tools, evaluates on Linux only. On Linux the `synth` shell of the flake provides every tool. Enter it with `nix develop .#synth` and the variables `SC_WORKERS` and `SC_EQUIV_TOOLS` point at the pinned tools; `siliconcraft` finds them there. A step that cannot find its tool fails with a diagnostic that names the variable. [Worker processes](/design/platform/worker-processes/) explains why the tools are pinned and run as separate processes.
 
 ## Agent worktrees
 
