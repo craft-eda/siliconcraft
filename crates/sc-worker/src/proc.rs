@@ -10,10 +10,12 @@
 //! parent links, not through the group: the children of a process are read from
 //! `/proc/<pid>/task/<tid>/children`, and from a scan of `/proc` where the kernel does not
 //! offer that file. Every process seen in the tree at a sample (and at the start) is held
-//! through a pidfd. A kill freezes the held processes with `SIGSTOP`, so none can start
+//! through a pidfd (a kernel without pidfds, such as 4.18, holds it by pid and start time, see
+//! `Hold`). A kill freezes the held processes with `SIGSTOP`, so none can start
 //! another process, then sends `SIGKILL` through the pidfds and to the group. The pidfds
 //! survive the exit of the parent, which reparents its children out of the tree, and they
-//! cannot name a process that reused a pid. A helper that is born and loses its parent
+//! cannot name a process that reused a pid; a held pid is signalled only while its start time
+//! still matches, and a frozen process cannot exit, so its pid stays its own. A helper that is born and loses its parent
 //! between two samples is not held: it dies only if it stayed in the group. The workspace
 //! forbids `unsafe`, so the child cannot be put in a session of its own (that needs a call
 //! between `fork` and `exec`), and a subreaper would take the statuses of other children
@@ -52,15 +54,64 @@ pub const MEMORY_POLL: Duration = Duration::from_millis(150);
 /// started while it froze the others.
 const FREEZE_ROUNDS: usize = 8;
 
+/// How a process of the tree is held.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+enum Hold {
+    /// By pidfd: it cannot name a process that reused the pid.
+    Fd(OwnedFd),
+    /// By pid and start time (field 22 of `/proc/<pid>/stat`), where the kernel has no
+    /// pidfds (before 5.3). The pid is signalled only while the start time still matches.
+    Pid(u64),
+}
+
+#[cfg(target_os = "linux")]
+impl Hold {
+    /// Holds `pid` by pidfd, else by pid and start time. `None` when it is gone.
+    fn of(pid: Pid) -> Option<Hold> {
+        match rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()) {
+            Ok(fd) => Some(Hold::Fd(fd)),
+            Err(rustix::io::Errno::SRCH) => None,
+            Err(_) => start_time(pid.as_raw_nonzero().get()).map(Hold::Pid),
+        }
+    }
+
+    /// Sends `sig`; false when the process is gone (or no longer the one that was held).
+    fn signal(&self, pid: i32, sig: Signal) -> bool {
+        match self {
+            Hold::Fd(fd) => !matches!(
+                rustix::process::pidfd_send_signal(fd, sig),
+                Err(rustix::io::Errno::SRCH)
+            ),
+            Hold::Pid(start) => {
+                let Some(raw) = Pid::from_raw(pid) else {
+                    return false;
+                };
+                start_time(pid) == Some(*start)
+                    && !matches!(
+                        rustix::process::kill_process(raw, sig),
+                        Err(rustix::io::Errno::SRCH)
+                    )
+            }
+        }
+    }
+}
+
+/// The start time of `pid` in clock ticks since boot, or `None` when it does not exist.
+#[cfg(target_os = "linux")]
+fn start_time(pid: i32) -> Option<u64> {
+    parse_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?).map(|s| s.start_time)
+}
+
 /// Owns a child process. Dropping it kills its process group and reaps the child, unless it
 /// already ended. On Linux it also kills the sampled tree. This covers early returns and panics.
 #[derive(Debug)]
 pub struct Process {
     child: Child,
     ended: bool,
-    /// The processes of the tree seen so far, by pid and pidfd.
+    /// The processes of the tree seen so far, by pid and how each is held.
     #[cfg(target_os = "linux")]
-    held: Vec<(i32, OwnedFd)>,
+    held: Vec<(i32, Hold)>,
 }
 
 impl Process {
@@ -147,24 +198,18 @@ impl Process {
                 continue;
             }
             if let Some(raw) = Pid::from_raw(*p)
-                && let Ok(fd) =
-                    rustix::process::pidfd_open(raw, rustix::process::PidfdFlags::empty())
+                && let Some(hold) = Hold::of(raw)
             {
-                self.held.push((*p, fd));
+                self.held.push((*p, hold));
             }
         }
         tree
     }
 
-    /// Sends `sig` through the pidfd of every held process and forgets those that are gone.
+    /// Sends `sig` to every held process and forgets those that are gone.
     #[cfg(target_os = "linux")]
     fn signal_held(&mut self, sig: Signal) {
-        self.held.retain(|(_, fd)| {
-            !matches!(
-                rustix::process::pidfd_send_signal(fd, sig),
-                Err(rustix::io::Errno::SRCH)
-            )
-        });
+        self.held.retain(|(p, hold)| hold.signal(*p, sig));
     }
 
     /// Freezes the held processes until no new one shows up, then kills them and the group.
@@ -176,10 +221,10 @@ impl Process {
         for _ in 0..FREEZE_ROUNDS {
             self.track();
             let mut any = false;
-            for (p, fd) in &self.held {
+            for (p, hold) in &self.held {
                 if !frozen.contains(p) {
                     any = true;
-                    let _ = rustix::process::pidfd_send_signal(fd, Signal::STOP);
+                    hold.signal(*p, Signal::STOP);
                     frozen.push(*p);
                 }
             }
@@ -439,6 +484,7 @@ struct Stat {
     ppid: i32,
     pgrp: i32,
     rss_pages: u64,
+    start_time: u64,
 }
 
 /// Parses a `/proc/<pid>/stat` line. The command name (field 2) may hold spaces and
@@ -452,6 +498,7 @@ fn parse_stat(stat: &str) -> Option<Stat> {
         ppid: f.get(1)?.parse().ok()?,
         pgrp: f.get(2)?.parse().ok()?,
         rss_pages: f.get(21)?.parse().ok()?,
+        start_time: f.get(19)?.parse().ok()?,
     })
 }
 
@@ -626,17 +673,36 @@ mod macos_tests {
 mod tests {
     use super::*;
 
+    /// A process held by pid and start time (no pidfd) is signalled while it is the same
+    /// process, and left alone when the start time differs (the pid was reused).
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_pid_hold_signals_only_the_same_process() {
+        let mut child = Command::new("sleep").arg("120").spawn().unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+        let start = start_time(pid).unwrap();
+        assert!(!Hold::Pid(start + 1).signal(pid, Signal::KILL));
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "a reused pid was signalled"
+        );
+        assert!(Hold::Pid(start).signal(pid, Signal::KILL));
+        child.wait().unwrap();
+        assert!(!Hold::Pid(start).signal(pid, Signal::KILL));
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
     fn stat_with_awkward_name() {
-        // Field 2 is `a) S 1 (b`; ppid 41 is field 4; pgrp 77 is field 5; rss 1234 is field 24.
+        // Field 2 is `a) S 1 (b`; ppid 41 is field 4; pgrp 77 is field 5; rss 1234 is field 24; start time 5 is field 22.
         let line = "42 (a) S 1 (b) S 41 77 77 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5 100 1234 0";
         assert_eq!(
             parse_stat(line),
             Some(Stat {
                 ppid: 41,
                 pgrp: 77,
-                rss_pages: 1234
+                rss_pages: 1234,
+                start_time: 5
             })
         );
     }
