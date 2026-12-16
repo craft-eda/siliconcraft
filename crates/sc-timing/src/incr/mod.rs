@@ -83,6 +83,8 @@ pub(crate) mod renumber;
 #[cfg(test)]
 mod resolution_tests;
 #[cfg(test)]
+mod stage_tests;
+#[cfg(test)]
 mod stores_tests;
 pub(crate) mod tag_levels;
 #[cfg(test)]
@@ -1254,42 +1256,7 @@ impl Timer {
         job: &Job,
     ) -> Result<(), Diagnostic> {
         self.sv[self.cur].clock_unread = false;
-        let stop: BTreeSet<u32> = stops.iter().map(|v| v.0).collect();
-        let mut stage: BTreeSet<u32> = BTreeSet::new();
-        // The hops left past a stop, per vertex: the most that any path to it leaves.
-        let mut left: BTreeMap<u32, u32> = BTreeMap::new();
-        let mut work: Vec<(u32, Option<u32>)> = starts
-            .iter()
-            .map(|v| (v.0, None))
-            .filter(|&(v, _)| self.graph.is_live(v))
-            .collect();
-        while let Some((v, l)) = work.pop() {
-            // `l` is the number of hops left when the path has passed a stop, else `None`.
-            let l = if stop.contains(&v) {
-                Some(l.map_or(beyond, |x| x.max(beyond)))
-            } else {
-                l
-            };
-            let fresh = stage.insert(v);
-            if let Some(x) = l {
-                let seen = left.get(&v).copied();
-                if !fresh && seen.is_some_and(|y| y >= x) {
-                    continue;
-                }
-                left.insert(v, x);
-                if x == 0 {
-                    continue;
-                }
-            } else if !fresh {
-                continue;
-            }
-            for a in self.graph.fanout.row(v as usize) {
-                let to = self.graph.arcs.to[a.0 as usize];
-                if self.graph.is_live(to) {
-                    work.push((to, l.map(|x| x - 1)));
-                }
-            }
-        }
+        let stage = stage_set(&self.graph, starts, stops, beyond);
         loop {
             // The pending vertices of the stage at its lowest level.
             let mut next: Option<u32> = None;
@@ -3138,4 +3105,57 @@ impl Timer {
             self.mark_bwd(self.graph.arcs.from[a]);
         }
     }
+}
+
+/// The vertices of the stage of an edit: reached from a start through the fan-out, and `beyond`
+/// hops of the fan-out past a stop. A start that a path past a stop reached first still
+/// expands without a limit, so adding a start never takes a vertex out of the stage.
+pub(crate) fn stage_set(
+    graph: &crate::graph::Graph,
+    starts: &[VertexId],
+    stops: &[VertexId],
+    beyond: u32,
+) -> BTreeSet<u32> {
+    let stop: BTreeSet<u32> = stops.iter().map(|v| v.0).collect();
+    let mut stage: BTreeSet<u32> = BTreeSet::new();
+    // The hops left past a stop, per vertex: the most that any path to it leaves.
+    let mut left: BTreeMap<u32, u32> = BTreeMap::new();
+    // The vertices expanded with no limit: the starts, and what is reached from them before a stop.
+    let mut open: BTreeSet<u32> = BTreeSet::new();
+    let mut work: Vec<(u32, Option<u32>)> = starts
+        .iter()
+        .map(|v| (v.0, None))
+        .filter(|&(v, _)| graph.is_live(v))
+        .collect();
+    while let Some((v, l)) = work.pop() {
+        // `l` is the number of hops left when the path has passed a stop, else `None`.
+        let l = if stop.contains(&v) {
+            Some(l.map_or(beyond, |x| x.max(beyond)))
+        } else {
+            l
+        };
+        stage.insert(v);
+        if let Some(x) = l {
+            // A vertex expanded with no limit has all its fan-out in the stage already.
+            let seen = left.get(&v).copied();
+            if open.contains(&v) || seen.is_some_and(|y| y >= x) {
+                continue;
+            }
+            left.insert(v, x);
+            if x == 0 {
+                continue;
+            }
+        } else if !open.insert(v) {
+            // Reached with no limit once: a vertex first reached within `beyond` of a stop
+            // (with a limit) still expands without one when it is a start.
+            continue;
+        }
+        for a in graph.fanout.row(v as usize) {
+            let to = graph.arcs.to[a.0 as usize];
+            if graph.is_live(to) {
+                work.push((to, l.map(|x| x - 1)));
+            }
+        }
+    }
+    stage
 }
