@@ -36,9 +36,12 @@
 //! every set below it that was freed too; the arrays of the bank are 19 bytes for each id (reader
 //! count 4, the fanins counted 8, visit stamp 4, seen, stale and how the set was lost 1 each).
 //!
-//! **Cost.** The sets of a wave are made in parallel, one task for each node of a level
-//! (`sc_kernel::try_map`) once a level has 16 nodes or more; the walk that finds the nodes to make
-//! is serial and costs the nodes made. A splice costs its edit and the marks above it.
+//! **Cost.** The sets of a wave are made in parallel, one task for each node of a round
+//! (`sc_kernel::try_map`) once a round has `PAR_ROUND` nodes or more; a round is the nodes whose
+//! fanins in the wave are all made by the rounds before (the depth in the graph of the nodes to
+//! make, not the level of the body, which is a few nodes wide for consecutive ids). The walk that
+//! finds the nodes to make is serial and costs the nodes made. A splice costs its edit and the
+//! marks above it.
 
 use crate::network::{LocalLit, Reader};
 use crate::storage::Storage;
@@ -110,6 +113,8 @@ pub struct BankStats {
     pub scanned: u64,
     /// Nodes marked stale.
     pub marked: u64,
+    /// Rounds of [`Bank::prepare`] that made sets (the depth of the graph of the nodes made).
+    pub rounds: u64,
     /// Sets held now.
     pub held: u64,
     /// The most sets held at any time.
@@ -134,6 +139,10 @@ pub struct BankFaults {
     pub never_free: bool,
     /// The nodes above an edit are not marked: a set above it is kept as it was.
     pub keep_stale: bool,
+    /// The sets are made in rounds of the level of the body, as the first bank did, and not in
+    /// rounds of the depth in the graph of the nodes to make (the result is the same, the rounds
+    /// are narrower).
+    pub global_rounds: bool,
 }
 
 /// The set of the node was freed.
@@ -147,6 +156,59 @@ const LOST_DROPPED: u8 = 2;
 /// and 7.2 M sets on `snitch_cluster.default`, against 10.9 M with none, and hold 0.9 M, 1.4 M
 /// and 2.5 M sets at the peak).
 pub const FREE_LAG: u32 = 1 << 20;
+
+/// The fewest gates of a round of [`Bank::make`] that run as a parallel map: a set costs tens of
+/// microseconds (a merge of two lists of cuts), so a few of them pay for the map.
+const PAR_ROUND: usize = 4;
+
+/// The gates of `needed` (ascending by (level, id)) in rounds by their local level, each round in
+/// the order of `needed`: a gate is in the round after the deepest fanin that is in `needed`.
+/// Work: one sort of the ids and one binary search for each fanin, so the cost is
+/// O(n log n) in the size of `needed` and the memory grows with the wave, not the design.
+fn local_rounds<S: Storage>(aig: &S, needed: &[u32]) -> Vec<Vec<u32>> {
+    let mut by_id: Vec<(u32, usize)> = needed.iter().copied().zip(0..).collect();
+    by_id.sort_unstable();
+    let mut local = vec![0usize; needed.len()];
+    let mut rounds: Vec<Vec<u32>> = Vec::new();
+    for (k, &n) in needed.iter().enumerate() {
+        let mut depth = 0;
+        if let Some((_, f)) = aig.cut_gate(n) {
+            for l in f {
+                if let Ok(at) = by_id.binary_search_by_key(&l.node(), |e| e.0) {
+                    let j = by_id[at].1;
+                    debug_assert!(
+                        j < k,
+                        "a gate reads a fanin of its own level or above: the levels are not kept"
+                    );
+                    depth = depth.max(local[j] + 1);
+                }
+            }
+        }
+        local[k] = depth;
+        if rounds.len() <= depth {
+            rounds.resize_with(depth + 1, Vec::new);
+        }
+        rounds[depth].push(n);
+    }
+    rounds
+}
+
+/// The gates of `needed` (ascending by (level, id)) in rounds by the level of the body: the
+/// rounds of the first bank, kept for the fault `global_rounds`.
+fn global_rounds<S: Storage>(aig: &S, needed: &[u32]) -> Vec<Vec<u32>> {
+    let mut rounds: Vec<Vec<u32>> = Vec::new();
+    let mut level = None;
+    for &n in needed {
+        if level != Some(aig.level(n)) {
+            level = Some(aig.level(n));
+            rounds.push(Vec::new());
+        }
+        if let Some(r) = rounds.last_mut() {
+            r.push(n);
+        }
+    }
+    rounds
+}
 
 /// The marker of a gate that is not counted on a fanin.
 const NONE: [u32; 2] = [u32::MAX; 2];
@@ -401,24 +463,23 @@ impl<T: CutSets> Bank<T> {
         needed
     }
 
-    /// Makes the sets of `needed` (by level, a gate reads only fanins of a lower level) and stores
-    /// them in order, so the bank does not depend on the thread count.
+    /// Makes the sets of `needed` and stores them. A set is made from the sets of its fanins only,
+    /// so the gates go in rounds by their depth in the graph of `needed` (the local level: 0 when
+    /// every fanin holds a set already, else one above the deepest fanin in `needed`), and the
+    /// gates of a round are independent. A wave of consecutive ids has a few gates for each global
+    /// level but most gates at local level 0, so this is the parallelism the global level lacks.
+    /// A round runs in parallel from [`PAR_ROUND`] gates; the sets are stored round by round in
+    /// the order of `needed`, and a set is a function of the sets of its fanins, so the bank does
+    /// not depend on the thread count or on the rounds.
     fn make<S: Storage>(&mut self, aig: &S, needed: &[u32]) -> Result<(), Diagnostic> {
-        let mut i = 0;
-        while i < needed.len() {
-            let level = aig.level(needed[i]);
-            let end = i + needed[i..]
-                .iter()
-                .take_while(|&&n| aig.level(n) == level)
-                .count();
-            let ids = &needed[i..end];
-            debug_assert!(
-                ids.iter().all(|&n| aig
-                    .cut_gate(n)
-                    .is_some_and(|(_, f)| f.iter().all(|l| aig.level(l.node()) < level))),
-                "a gate reads a fanin of its own level: the levels are not kept"
-            );
-            let made: Vec<Option<T::Set>> = if ids.len() < 16 {
+        let rounds = if self.faults.global_rounds {
+            global_rounds(aig, needed)
+        } else {
+            local_rounds(aig, needed)
+        };
+        for ids in &rounds {
+            self.stats.rounds += 1;
+            let made: Vec<Option<T::Set>> = if ids.len() < PAR_ROUND {
                 ids.iter().map(|&n| self.sets.compute_set(aig, n)).collect()
             } else {
                 let sets = &self.sets;
@@ -429,7 +490,6 @@ impl<T: CutSets> Bank<T> {
                     self.stored(n, set);
                 }
             }
-            i = end;
         }
         Ok(())
     }

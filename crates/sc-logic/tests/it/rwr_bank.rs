@@ -581,3 +581,63 @@ fn a_set_made_again_is_counted_as_after_a_free_or_after_a_drop() {
         (1, 0, 1, 0)
     );
 }
+
+/// 32 independent chains of 1 to 32 gates (the last gate of chain `c` is at level `c + 1`) and
+/// the last gate of each: the sets of the others are made first, then the sets of the 32 tops in
+/// one wave. The tops have 32 different levels but depend on nothing in the wave, so they are one
+/// round. Gives the rounds the wave of the tops took and the sets of the tops.
+fn rounds_of_the_tops(faults: BankFaults) -> (u64, Vec<Vec<Vec<u32>>>) {
+    let mut m = Mod::new(34);
+    let mut tops = Vec::new();
+    for c in 0..32u32 {
+        let mut x = m.input(c);
+        for j in 0..=c {
+            let b = m.input(32 + j % 2);
+            x = m.and(x, b);
+        }
+        tops.push(x.node());
+        m.add_output(x);
+    }
+    let net = m.net();
+    let mut bank = bank_of(&net);
+    bank.set_faults(faults);
+    let rest: Vec<u32> = gates(&net)
+        .into_iter()
+        .filter(|g| !tops.contains(g))
+        .collect();
+    for wave in rest.chunks(64) {
+        bank.prepare(&net, wave).unwrap();
+    }
+    let before = bank.stats();
+    bank.prepare(&net, &tops).unwrap();
+    let after = bank.stats();
+    assert_eq!(
+        after.made - before.made,
+        32,
+        "the sets of the tops are made"
+    );
+    let sets = tops
+        .iter()
+        .map(|&t| {
+            bank.get(t)
+                .unwrap()
+                .iter()
+                .map(|c| c.leaves().to_vec())
+                .collect()
+        })
+        .collect();
+    (after.rounds - before.rounds, sets)
+}
+
+#[test]
+fn the_sets_of_a_wave_are_made_in_rounds_of_their_own_depth() {
+    let (local, local_sets) = rounds_of_the_tops(BankFaults::default());
+    assert_eq!(local, 1);
+    let global = BankFaults {
+        global_rounds: true,
+        ..BankFaults::default()
+    };
+    let (rounds, global_sets) = rounds_of_the_tops(global);
+    assert_eq!(rounds, 32, "one round for each level");
+    assert_eq!(local_sets, global_sets, "the rounds do not change the sets");
+}

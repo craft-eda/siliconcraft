@@ -8,7 +8,8 @@
 //!
 //! **View.** A root sees its whole cone. The cut sets are one store ([`sc_logic::rwr::CutBank`],
 //! the cut manager of ABC's `rewrite` shared by its roots), made lazily: before a wave the bank
-//! makes the sets that the sites of the wave lack, down to the sets it holds, by level in parallel,
+//! makes the sets that the sites of the wave lack, down to the sets it holds, in rounds of
+//! independent nodes in parallel,
 //! and the decisions of the wave only read; after each splice the sets of the nodes the edit took
 //! out of the table are dropped and the sets above it are marked stale, made again from what is
 //! stale when a site reads them, so every set a decision reads is the one a fill of the body as it
@@ -41,7 +42,9 @@
 //! **Footprints.** A decision reads the leaves of its cut and writes its root and the MFFC above
 //! the leaves, so two decisions meet only when one frees what the other reads or frees.
 //!
-//! **Cost.** Parallel: the sets of a wave by level and the decisions (`sc_kernel::try_map`). Serial:
+//! **Cost.** Parallel: the sets of a wave by round of independent nodes (a chain of dependent
+//! nodes is serial, and consecutive ids are often one) and the decisions (`sc_kernel::try_map`).
+//! Serial:
 //! the seeds (one scan of the ids), the claims, the splices, the walk that finds the nodes whose
 //! sets are made (one visit for each node made) and the update of the store after each splice,
 //! each edit-sized. Memory: the session, the sets of the frontier of the walk (the nodes with a

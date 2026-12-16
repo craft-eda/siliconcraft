@@ -531,23 +531,42 @@ impl CutStore {
             let (s1, big1) = l1.split_at(small1);
             // One pair: false when the limit stops the node.
             let mut pair = |a: &Cut, b: &Cut| -> bool {
+                // The union has at least as many leaves as it has distinct bits in the
+                // signature, so more than `k` bits cannot merge: the answer `merge` gives
+                // (`None`), without the merge.
+                if (a.sign | b.sign).count_ones() as usize > k {
+                    return true;
+                }
                 let Some((merged, len)) = self.merge(a, b) else {
                     return true;
                 };
                 let merged = &merged[..len];
                 let mut cut = Cut::new(merged, 0);
-                // Filter: dominated by a cut of at most the same size, from 2 leaves up.
-                if list
-                    .iter()
-                    .any(|t| (2..=len).contains(&t.num_leaves()) && t.dominates(&cut))
-                {
-                    return true;
+                // Filter: dominated by a cut of at most the same size, from 2 leaves up. The
+                // list is ordered by size (the trivial cut first), so the scan ends at the first
+                // cut that is larger.
+                for t in &list {
+                    let n = t.num_leaves();
+                    if n > len {
+                        break;
+                    }
+                    if n >= 2 && t.dominates(&cut) {
+                        return true;
+                    }
                 }
-                // Remove the larger cuts this one dominates.
-                list.retain(|t| t.num_leaves() <= len || !cut.dominates(t));
-                cut.tt = Self::cut_table(kind, f[0], f[1], merged, a, b);
-                // Insert after the cuts of at most `len` leaves: the order of the buckets.
+                // Insert after the cuts of at most `len` leaves: the order of the buckets. Only
+                // the larger cuts, which come after that place, can be dominated by this one:
+                // remove those.
                 let at = list.partition_point(|t| t.num_leaves() <= len);
+                let mut kept = at;
+                for r in at..list.len() {
+                    if !cut.dominates(&list[r]) {
+                        list[kept] = list[r];
+                        kept += 1;
+                    }
+                }
+                list.truncate(kept);
+                cut.tt = Self::cut_table(kind, f[0], f[1], merged, a, b);
                 list.insert(at, cut);
                 if list.len() == self.params.limit {
                     hits += 1;
