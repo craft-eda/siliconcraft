@@ -344,6 +344,7 @@ fn zero_report() -> CheckReport {
         hashed: 0,
         rounds: 0,
         second_skipped: 0,
+        hints: sc_check::HintCounts::default(),
     }
 }
 
@@ -375,6 +376,7 @@ pub fn merge(
         sum.hashed = sum.hashed.saturating_add(rep.hashed);
         sum.rounds = sum.rounds.max(rep.rounds);
         sum.second_skipped = sum.second_skipped.saturating_add(rep.second_skipped);
+        sum.hints = sum.hints.plus(rep.hints);
         for (&o, r) in unit.iter().zip(rep.outputs) {
             if pairs.get(o).is_some_and(|p| p.a.0 != r.0) {
                 return Err("a report row is for another cut point than its output".to_owned());
@@ -477,6 +479,7 @@ mod tests {
             hashed: 0,
             rounds: 1,
             second_skipped: 0,
+            hints: sc_check::HintCounts::default(),
         }
     }
 

@@ -40,7 +40,7 @@ pub use knobs::CheckKnobs;
 pub use patterns::{Patterns, keyed, patterns};
 pub use sim::{ConeSim, Values, simulate};
 pub use sweep::{
-    CheckOpts, CheckReport, Hint, MEMBER_TRIES, OutStatus, PairIndex, Stop, check_comb,
+    CheckOpts, CheckReport, Hint, HintCounts, MEMBER_TRIES, OutStatus, PairIndex, Stop, check_comb,
     check_comb_hinted, check_comb_outputs, check_comb_stop, check_simulated,
 };
 

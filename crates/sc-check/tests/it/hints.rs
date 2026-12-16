@@ -13,8 +13,8 @@ use std::sync::Arc;
 use sc_bit::{BModuleId, BitIr, Lit};
 use sc_check::local::table_equal;
 use sc_check::{
-    CheckOpts, CheckReport, Encoder, Hint, LocalIndex, OutStatus, Pairs, Patterns, check_comb,
-    check_comb_hinted, comb_cut, id_key, pair, simulate,
+    CheckOpts, CheckReport, Encoder, Hint, HintCounts, LocalIndex, OutStatus, Pairs, Patterns,
+    check_comb, check_comb_hinted, comb_cut, id_key, pair, simulate,
 };
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget};
@@ -208,6 +208,16 @@ fn the_gates_inside_a_proved_cell_are_not_swept() {
     let r = hinted(sa, sb, &o, &hints);
     assert!(r.all_equal(), "{r:?}");
     assert_eq!(r.merged, 16, "{r:?}");
+    // Every hint is proved by its truth table, none needs the solver.
+    assert_eq!(
+        r.hints,
+        HintCounts {
+            given: 16,
+            proved_table: 16,
+            ..HintCounts::default()
+        },
+        "{r:?}"
+    );
     // Without hints the sweep merges the gates inside the cells too.
     let plain = hinted(
         sa,
@@ -244,6 +254,50 @@ fn a_wrong_hint_is_refuted_and_never_merged() {
     // The right hints decide the same.
     let right = [Hint { a: ya, b: yb }, Hint { a: za, b: zb }];
     assert!(hinted((&ira, ma), (&irb, mb), &opts(100_000), &right).all_equal());
+}
+
+#[test]
+fn the_counts_tell_a_proved_hint_from_a_refuted_one() {
+    // The sum and carry hints of the netlist form, and before them a wrong hint: the carry
+    // into bit 1 of the subject form against the carry into bit 3 of the netlist form. The
+    // wrong hint is asked first on its node and refuted by simulation; the right hints are
+    // proved by their truth tables.
+    let a = adder(8, false);
+    let b = adder(8, true);
+    let (sa, sb) = ((&a.ir, a.m), (&b.ir, b.m));
+    let mut hints = vec![Hint {
+        a: a.carries[0],
+        b: b.carries[2],
+    }];
+    hints.extend(
+        a.sums
+            .iter()
+            .zip(&b.sums)
+            .chain(a.carries.iter().zip(&b.carries))
+            .map(|(&a, &b)| Hint { a, b }),
+    );
+    let o = CheckOpts {
+        local: true,
+        members: sc_check::MEMBER_TRIES,
+        ..opts(0)
+    };
+    let r = hinted(sa, sb, &o, &hints);
+    assert!(r.all_equal(), "{r:?}");
+    assert_eq!(
+        r.hints,
+        HintCounts {
+            given: 17,
+            proved_table: 16,
+            proved_sat: 0,
+            refuted: 1,
+            open: 0,
+        },
+        "{r:?}"
+    );
+    // The same check with the wrong hint alone proves nothing by hint.
+    let w = hinted(sa, sb, &opts(100_000), &hints[..1]);
+    assert_eq!((w.hints.given, w.hints.refuted), (1, 1), "{w:?}");
+    assert_eq!(w.hints.proved_table + w.hints.proved_sat, 0, "{w:?}");
 }
 
 /// `p` and `q` are the ANDs of 16 inputs each, `y = p & q` and `z = p & !q`: all four are 0 on

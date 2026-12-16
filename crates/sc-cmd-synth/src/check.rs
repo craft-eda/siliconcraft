@@ -383,6 +383,11 @@ synth.check -label check
             ("trees_chained", checked.trees.chained as f64),
             ("macc_excluded", checked.trees.macc_excluded as f64),
             ("macc_proved_walk", checked.trees.macc_proved_walk as f64),
+            ("hints.given", checked.hints.given as f64),
+            ("hints.proved_table", checked.hints.proved_table as f64),
+            ("hints.proved_sat", checked.hints.proved_sat as f64),
+            ("hints.refuted", checked.hints.refuted as f64),
+            ("hints.open", checked.hints.open as f64),
         ];
         for (name, v) in counts {
             ctx.env

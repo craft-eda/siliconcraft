@@ -127,6 +127,43 @@ pub struct CheckReport {
     /// over units by the caller) because the escalation allowance left could not pay one round
     /// of escalation (the rule is in the design page `equivalence`).
     pub second_skipped: u32,
+    /// What became of the hints of the check.
+    pub hints: HintCounts,
+}
+
+/// What became of the hints of one check ([`Hint`]); the counts of the units add up.
+///
+/// Units with overlapping cones each count a hint of the overlap. A hint is asked only while its node is not merged yet and only when hashing has not decided
+/// every output, so `proved_table + proved_sat + refuted + open` can be less than `given`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HintCounts {
+    /// The hints of the cones of the check that name a gate of the second circuit and a node
+    /// of the first.
+    pub given: u64,
+    /// The hints proved without a solver call: equal truth tables over the cell inputs, or
+    /// literals that encode alike.
+    pub proved_table: u64,
+    /// The hints proved by an unsatisfiable solver call.
+    pub proved_sat: u64,
+    /// The hints refuted by simulation or by a solver counterexample.
+    pub refuted: u64,
+    /// The hints that the budget of a call left open at the first ask; the escalation asks them
+    /// again, and one it proves stays counted here.
+    pub open: u64,
+}
+
+impl HintCounts {
+    /// The sum of two counts.
+    #[must_use]
+    pub fn plus(self, o: HintCounts) -> HintCounts {
+        HintCounts {
+            given: self.given.saturating_add(o.given),
+            proved_table: self.proved_table.saturating_add(o.proved_table),
+            proved_sat: self.proved_sat.saturating_add(o.proved_sat),
+            refuted: self.refuted.saturating_add(o.refuted),
+            open: self.open.saturating_add(o.open),
+        }
+    }
 }
 
 /// When a check gives up instead of spending the budget on the rest. A stop only turns work
@@ -1273,6 +1310,7 @@ pub fn check_simulated(
         hashed: 0,
         rounds: 0,
         second_skipped: 0,
+        hints: HintCounts::default(),
     })
 }
 
@@ -1402,6 +1440,7 @@ fn take_second(first: &mut CheckReport, second: CheckReport) {
     first.merged += second.merged;
     first.hashed += second.hashed;
     first.rounds += second.rounds;
+    first.hints = first.hints.plus(second.hints);
     first.asked = first.asked.max(second.asked);
     first.stopped |= second.stopped;
     first.exhausted = second.exhausted || first.outputs.iter().any(|o| o.1 == OutStatus::Undecided);
@@ -1639,6 +1678,10 @@ fn check_once(
     let mut sat_calls = 0u32;
     let mut hinted = 0u32;
     let hint_table = HintTable::new(hints, &ix_a, &ix_b, irb);
+    let mut hint_counts = HintCounts {
+        given: hint_table.rows.len() as u64,
+        ..HintCounts::default()
+    };
     let mut rolling = RollingCex::new(
         pairs,
         &ix_a,
@@ -1699,6 +1742,7 @@ fn check_once(
             let h = ask_hints(&mut q, &hint_table, n)?;
             sat_calls += h.calls;
             exhausted |= h.exhausted;
+            hint_counts = hint_counts.plus(h.counts);
             open.extend(h.open);
             if h.merged {
                 merged += 1;
@@ -1734,6 +1778,7 @@ fn check_once(
             hashed,
             rounds: 0,
             second_skipped: 0,
+            hints: hint_counts,
         });
     }
     let mut classes = Classes::new(
@@ -2025,6 +2070,7 @@ fn check_once(
         hashed,
         rounds,
         second_skipped: 0,
+        hints: hint_counts,
     })
 }
 
@@ -2519,6 +2565,8 @@ struct Asked {
     exhausted: bool,
     /// The hints that the budget left open, for the escalation.
     open: Vec<Open>,
+    /// What became of the hints asked (`given` stays 0, the caller counts it).
+    counts: HintCounts,
 }
 
 /// Asks the hinted literals of node `n` of the second circuit in turn until one is proved
@@ -2537,11 +2585,13 @@ fn ask_hints(ask: &mut Ask<'_, '_, '_>, table: &HintTable, n: NodeId) -> Result<
         let c = ask.miter.enc.canon(l.node());
         let target = if l.is_compl() { c.not() } else { c };
         if first_difference(va, vb, l, Lit::new(n, false), pats.words()).is_some() {
+            out.counts.refuted += 1;
             continue;
         }
         if let Some(r) = ask.rolling.as_deref_mut()
             && !r.same((Side::A, l), (Side::B, Lit::new(n, false)))
         {
+            out.counts.refuted += 1;
             continue;
         }
         // Different tables prove nothing (the points can depend on each other), so they go to
@@ -2549,6 +2599,7 @@ fn ask_hints(ask: &mut Ask<'_, '_, '_>, table: &HintTable, n: NodeId) -> Result<
         if table_equal(ask.miter.irs, &ask.miter.enc, n, target, &|v| table.has(v)) == Some(true) {
             merge_proved(ask.miter, ask.solver, n, target);
             out.merged = true;
+            out.counts.proved_table += 1;
             return Ok(out);
         }
         ask.miter.restart_if_due(ask.solver);
@@ -2567,8 +2618,12 @@ fn ask_hints(ask: &mut Ask<'_, '_, '_>, table: &HintTable, n: NodeId) -> Result<
                 ask.budget,
                 ask.job,
             )? {
-                SatResult::Unsat(_) => merge(ask.solver, x, y),
+                SatResult::Unsat(_) => {
+                    merge(ask.solver, x, y);
+                    out.counts.proved_sat += 1;
+                }
                 SatResult::Sat(model) => {
+                    out.counts.refuted += 1;
                     if let Some(r) = ask.rolling.as_deref_mut() {
                         ask.miter.cone_witness(ask.pairs, &model, &mut pat);
                         let _ = r.try_add(&pat);
@@ -2577,6 +2632,7 @@ fn ask_hints(ask: &mut Ask<'_, '_, '_>, table: &HintTable, n: NodeId) -> Result<
                 }
                 SatResult::Exhausted => {
                     out.exhausted = true;
+                    out.counts.open += 1;
                     out.open.push(Open {
                         n,
                         flip: false,
@@ -2589,6 +2645,9 @@ fn ask_hints(ask: &mut Ask<'_, '_, '_>, table: &HintTable, n: NodeId) -> Result<
         ask.miter.enc.replace(n, target);
         ask.miter.enc.alias(n, x);
         out.merged = true;
+        if x == y {
+            out.counts.proved_table += 1;
+        }
         return Ok(out);
     }
     Ok(out)
@@ -2786,12 +2845,25 @@ mod tests {
         assert!(!open.merged && open.exhausted);
         assert_eq!(open.open.len(), 1);
         assert_eq!(
+            (
+                open.counts.open,
+                open.counts.proved_sat,
+                open.counts.refuted
+            ),
+            (1, 0, 0)
+        );
+        assert_eq!(
             (open.open[0].n, open.open[0].flip, open.open[0].ra),
             (b.2.node(), false, want)
         );
         // With a budget it is proved and merged, and nothing is left open.
         let proved = ask_with(100_000);
         assert!(proved.merged && proved.open.is_empty());
+        assert_eq!(
+            (proved.counts.proved_sat, proved.counts.open),
+            (1, 0),
+            "a proof by the solver"
+        );
     }
 
     #[test]
@@ -2886,6 +2958,8 @@ mod tests {
             (out.merged, out.calls)
         );
         assert_eq!(miter.enc.replacement(nb.node()), Some(ua));
+        // The tables differ, so the solver proved it: not counted as a table proof.
+        assert_eq!((out.counts.proved_table, out.counts.proved_sat), (0, 1));
     }
 
     #[test]
@@ -2908,6 +2982,7 @@ mod tests {
             hashed: 0,
             rounds: 1,
             second_skipped: 0,
+            hints: HintCounts::default(),
         };
         let second = CheckReport {
             outputs: vec![
@@ -2922,6 +2997,7 @@ mod tests {
             hashed: 0,
             rounds: 1,
             second_skipped: 0,
+            hints: HintCounts::default(),
         };
         take_second(&mut first, second);
         // An answer of the first check stays; the open ones take the answers of the second.
@@ -2947,6 +3023,7 @@ mod tests {
             hashed: 0,
             rounds: 1,
             second_skipped: 0,
+            hints: HintCounts::default(),
         };
         take_second(
             &mut open,
@@ -2959,6 +3036,7 @@ mod tests {
                 hashed: 0,
                 rounds: 1,
                 second_skipped: 0,
+                hints: HintCounts::default(),
             },
         );
         assert!(open.exhausted);

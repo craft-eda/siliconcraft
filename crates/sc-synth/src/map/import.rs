@@ -37,8 +37,8 @@ use std::sync::{Arc, Mutex};
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, BitPortDir, CellKind, DffSpec, Lit, NodeId, SetReset};
 use sc_check::{
-    CHK0001, CHK0002, CHK0101, CheckOpts, CheckReport, Cut, CutPoint, Hint, PairIndex, Pairs,
-    SeqPin, check_comb_outputs, comb_cut,
+    CHK0001, CHK0002, CHK0101, CheckOpts, CheckReport, Cut, CutPoint, Hint, HintCounts, PairIndex,
+    Pairs, SeqPin, check_comb_outputs, comb_cut,
 };
 use sc_core::hier_name;
 use sc_core::id::{DpRegionId, InstId, LibCellId, ModuleId, NetId};
@@ -2554,6 +2554,8 @@ pub(crate) struct Compared {
     /// The second checks of the units that were not run because the escalation allowance left
     /// could not pay one round of escalation (`CheckReport::second_skipped`).
     pub second_skipped: u64,
+    /// What became of the hints of the check units, summed.
+    pub hints: HintCounts,
     /// The recorded relations that the check assumed because its budget and escalation left
     /// them open (`SYN1112`, `SYN1122`); the check is no proof of them, and they are not outputs.
     pub assumed: u64,
@@ -3542,6 +3544,7 @@ pub(crate) fn compare_netlist(
             Ok(p) => match reports.next() {
                 Some(Ok(rep)) => {
                     done.second_skipped += u64::from(rep.second_skipped);
+                    done.hints = done.hints.plus(rep.hints);
                     let name = imp.module_name(p.im).to_owned();
                     // A member compared with its survivor names both.
                     let label = if members.contains_key(gold.module_name(p.gm)) {

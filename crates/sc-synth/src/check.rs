@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
-use sc_check::{CheckOpts, LocalIndex, comb_cut};
+use sc_check::{CheckOpts, HintCounts, LocalIndex, comb_cut};
 use sc_db::{Design, LibSet};
 use sc_kernel::Job;
 use sc_word::WordIr;
@@ -86,6 +86,8 @@ pub struct Checked {
     /// The second checks of the units that were not run because the escalation allowance left
     /// could not pay one round of escalation: their open outputs stay open.
     pub second_skipped: u64,
+    /// What became of the hints of the check units, summed (`golden_hints`).
+    pub hints: HintCounts,
     /// The recorded relations of the register correspondence that the budgets and the
     /// escalation left open (`SYN1112`, `SYN1122`): assumed as the pass has them, so the check
     /// is no proof of them. Not outputs, and not in `unproved`.
@@ -153,6 +155,7 @@ impl PartialEq for Checked {
             && (self.held, self.hold_rounds, self.unproved, self.assumed)
                 == (o.held, o.hold_rounds, o.unproved, o.assumed)
             && self.second_skipped == o.second_skipped
+            && self.hints == o.hints
             && self.held_test_ports == o.held_test_ports
             && notes(self) == notes(o)
     }
@@ -784,6 +787,7 @@ fn check_golden_mode(
         // that are not proved.
         unproved: c.unproved + golden_open,
         second_skipped: c.second_skipped,
+        hints: c.hints,
         assumed: c.assumed,
         held_test_ports: c.held_ports,
         trees,
