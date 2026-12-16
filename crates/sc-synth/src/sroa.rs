@@ -1229,9 +1229,7 @@ impl Sroa {
         "apply",
         "structure",
         "specs",
-        "build_web",
-        "sweep",
-        "units",
+        "pieces",
     ])
     .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
     .with_input_kinds(&["!array"])

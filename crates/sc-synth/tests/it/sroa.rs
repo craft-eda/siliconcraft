@@ -1155,24 +1155,20 @@ fn small_arrays_on_one_cone(count: u32, chain: u32) -> String {
 }
 
 #[test]
-fn many_small_arrays_on_one_cone_copy_no_more_than_the_cost_of_a_wave() {
+fn many_small_arrays_on_one_cone_copy_the_cone_once_for_each_piece() {
     // 32 webs of 2 bits each, and each web's cones reach the same 100 ops. Costed by register bits
-    // alone they are one wave of 32 copies of the chain on each side; costed by the cone they are
-    // cut into waves, and no wave holds more than its cost.
+    // alone, one copy would hold the chain of all 32 webs; each piece copies the chain once for
+    // itself, so the largest copy is that of one piece, not of the 32.
     let text = small_arrays_on_one_cone(32, 100);
-    let limit = 3000;
-    let check = SroaRefinement::with_hooks(RowHooks {
-        wave_cost: Some(limit),
-        ..RowHooks::default()
-    });
+    let check = SroaRefinement::default();
     run_with(&text, None, &check).unwrap();
     assert_eq!(check.take_rest().len(), 0);
     assert!(check.take_units() > 32);
     let peak = check.take_peak_copy();
     assert!(peak > 200, "the chain is copied: {peak}");
     assert!(
-        peak <= limit,
-        "a wave copied {peak} ops, its cost is {limit}"
+        peak <= 3000,
+        "a piece copied {peak} ops, its cone is about 200"
     );
 }
 
@@ -1278,10 +1274,46 @@ fn a_chained_masked_bitcast_write_is_checked_without_whole_array_aig() {
     assert_eq!(check.take_undecided(), 0);
     assert_eq!(check.take_solves(), 0);
     assert!(check.take_units() >= 7);
+    // The largest copy of one piece (its cost is above 16384 ops, the copy is not the whole array).
     let peak = check.take_peak_copy();
     assert!(peak > 0 && peak <= 16_384, "peak_copy={peak}");
     let d = fails(&text, SroaFault::SwapRows);
     assert_eq!(d.code().as_str(), "SYN1701");
+}
+
+/// The error of `text` under `fault` at `threads` threads, as code and message.
+fn error_at(text: &str, fault: SroaFault, threads: usize) -> (String, String) {
+    run_at(threads, || {
+        let d = fails(text, fault);
+        (d.code().as_str().to_owned(), d.message)
+    })
+    .unwrap()
+}
+
+#[test]
+fn the_first_error_of_many_pieces_is_the_one_of_the_lowest_piece_at_any_thread_count() {
+    // 32 webs, each its own piece, each wrong: the error names the first web whatever the order
+    // in which the threads finish the pieces (the dearest piece starts first).
+    let text = small_arrays_on_one_cone(32, 100);
+    let one = error_at(&text, SroaFault::SwapRows, 1);
+    assert_eq!(one.0, "SYN1701");
+    assert!(one.1.contains("register \"m0[0:1][1:0]\""), "{}", one.1);
+    for threads in [2, 4, 8] {
+        assert_eq!(
+            error_at(&text, SroaFault::SwapRows, threads),
+            one,
+            "{threads} threads"
+        );
+    }
+}
+
+#[test]
+fn pieces_of_one_large_web_give_the_same_error_at_one_and_four_threads() {
+    // One register cut into several heavy pieces: the verdicts come back in unit order.
+    let text = chained_bit_bitcast_writes(7, 64);
+    let one = error_at(&text, SroaFault::SwapRows, 1);
+    assert_eq!(one.0, "SYN1701");
+    assert_eq!(error_at(&text, SroaFault::SwapRows, 4), one);
 }
 
 #[test]

@@ -33,8 +33,8 @@
 //! back as the constant 0. Only the bits that stay get a call of their own, with the same
 //! budget (`take_solves` counts them). The sweep of one piece is serial, so that the answer does
 //! not depend on the thread count (the parallel sweep is the same only when no call stays
-//! open); the pieces of a wave sweep in parallel (phase `sweep`), so the work is one sweep for
-//! each piece plus the bits that stay. The sweep of a piece that cannot be taken (`SYN1724`)
+//! open); the pieces sweep in parallel (phase `pieces`), so the work is one sweep for each piece
+//! plus the bits that stay. The sweep of a piece that cannot be taken (`SYN1724`)
 //! proves nothing and leaves every bit to its own call. Fault `RowHooks::no_sweep`.
 //!
 //! The verdicts: unsatisfiable is proved; a model is replayed on the reference evaluator of the
@@ -56,25 +56,24 @@
 //!
 //! The units of a web are cut into pieces of at most `PIECE_MAX_UNITS` units and `PIECE_BITS`
 //! output bits, in unit order (a replaced `bitcast` of an array is one unit for each row, rows
-//! of all such values together). The pieces are taken in waves, in order, each wave at most
-//! `WAVE_COST` of weight or one piece. The weight of a piece (`piece_cost`) is an upper bound of
-//! the ops that its copy makes, found by the walk that the copy makes (`Side::needs`): each
-//! value, slice, row or stored value that a unit demands counts `DEMAND_OPS` ops and one more
-//! for each 64 bits that it holds (a read of a large array is one op with all its rows), and
-//! each unit adds `UNIT_OPS`; so the ops of the copies of a wave stay below its limit
-//! (`peak_copy` measures them) and the bits of its miter follow from the same count. A cone that
-//! several pieces read is copied once for each piece, so it counts for each
-//! piece. In a wave, the cones of all units of a piece are copied once into one pair of scratch
-//! modules and mitered once (one parallel task for each piece, `try_map_costed` costed by that
-//! count), so a node that several units of the piece read is copied once; then every unit of
-//! the wave is one parallel task on the miter of its piece, which walks the cone of each of
-//! its bads in turn (the bits of one row, or of one read of the whole array). The work is linear
-//! in the cones: the copies and the miters in the ops of the cones, the SAT calls in the cones
-//! of the units. The peak memory is the miters of one wave, at most `WAVE_COST` of weight or
-//! the largest piece (a fixed bound, not one that grows with the threads), plus one solver for
-//! the cone of one unit per thread. The verdicts are merged in piece and unit order, and the
-//! pieces and waves do not depend on the thread count, so the diagnostics and the counts are
-//! the same at any thread count.
+//! of all such values together). The pieces run as parallel tasks (`try_map_costed`, costed by
+//! `piece_cost`, the largest first). The weight of a piece is an upper bound of the ops that its
+//! copy makes, found by the walk that the copy makes (`Side::needs`): each value, slice, row or
+//! stored value that a unit demands counts `DEMAND_OPS` ops and one more for each 64 bits that
+//! it holds (a read of a large array is one op with all its rows), and each unit adds
+//! `UNIT_OPS` (`peak_copy` measures the ops of the largest copy). A cone that several pieces
+//! read is copied once for each piece, so it counts for each piece. One task copies the cones of
+//! all units of its piece once into one pair of scratch modules and miters them once, so a node
+//! that several units of the piece read is copied once; it sweeps the miter (serial, above);
+//! then each unit is one task of a nested costed map on that miter, which walks the cone of
+//! each of its bads in turn (the bits of one row, or of one read of the whole array), so a
+//! lone large piece uses every thread. The work is linear in the cones: the copies and the
+//! miters in the ops of the cones, the SAT calls in the cones of the units. The peak memory is
+//! at most the threads times the largest piece (its copy, miter and sweep session), plus one
+//! solver for the cone of one unit per thread. The verdicts are merged in piece and unit order
+//! and the first error is the one of the lowest piece (in a piece, its build, then its sweep,
+//! then its lowest unit); the pieces do not depend on the thread count, so the diagnostics and
+//! the counts are the same at any thread count.
 //!
 //! Before the proof, the copies of a free value that the pass made for rows are read by structure
 //! (`SYN1713`): the source is gone, and each copy is reached only through the then-arm of the
@@ -114,8 +113,6 @@ pub struct RowHooks {
     pub conflicts: Option<u64>,
     /// The replay of a model gives every input the value 0, so it confirms nothing.
     pub blind_replay: bool,
-    /// The cost of a wave, in place of the default `WAVE_COST`.
-    pub wave_cost: Option<u64>,
     /// The clauses of a call are not hashed (every gate of the model is a variable), so a unit
     /// that the hash decides by itself needs the search again.
     pub no_hash: bool,
@@ -182,8 +179,8 @@ impl SroaRefinement {
         self.units.swap(0, Ordering::SeqCst)
     }
 
-    /// The most ops that the scratch modules of one wave held at once in the last run, the
-    /// copies of the cones on both sides (the metric `synth.sroa.row_check.peak_copy`).
+    /// The most ops that the scratch modules of one piece held in the last run, the copies of the
+    /// cones on both sides (the metric `synth.sroa.row_check.peak_copy`).
     pub fn take_peak_copy(&self) -> u64 {
         self.peak_copy.swap(0, Ordering::SeqCst)
     }
@@ -2508,7 +2505,7 @@ fn cone_cost(side: &mut Side<'_>, roots: &[Demand]) -> Result<u64, Diagnostic> {
 const UNIT_OPS: u64 = 8;
 
 /// Most units of a piece. A piece is one miter and one serial sweep, so the units bound the work
-/// of the longest task of a wave; 64 rows of an array are a few thousand gates each.
+/// of the longest sweep; 64 rows of an array are a few thousand gates each.
 const PIECE_MAX_UNITS: usize = 64;
 
 /// Most output bits of the units of a piece (about 128 rows of 128 bits): the same bound by width,
@@ -2552,7 +2549,7 @@ fn piece_ranges(before: &WordIr, web: &WebEvidence, specs: &[Spec]) -> Vec<std::
     out
 }
 
-/// The cost of a piece (`(web, specs)` slice) for wave batching: the upper bound of the cone copies on both
+/// The cost of a piece (`(web, specs)` slice) for scheduling: the upper bound of the cone copies on both
 /// sides plus unit ops and unit register bits.
 fn piece_cost(
     (before, after, rows): (&WordIr, &WordIr, &Rows),
@@ -2606,28 +2603,6 @@ fn piece_cost(
         + UNIT_OPS * specs.len() as u64
         + bits
         + 1)
-}
-
-/// The cost of the pieces that one wave holds at once: the miters of a wave are alive together, so
-/// the peak memory of the check is that of one wave. A fixed number, so that the waves, and with
-/// them the first error, do not depend on the thread count.
-const WAVE_COST: u64 = 1 << 14;
-
-/// The pieces cut into waves in order, each at most `limit` or one piece.
-fn waves(costs: &[u64], limit: u64) -> Vec<std::ops::Range<usize>> {
-    let mut out = Vec::new();
-    let (mut start, mut cost) = (0usize, 0u64);
-    for (i, c) in costs.iter().copied().enumerate() {
-        if i > start && cost + c > limit {
-            out.push(start..i);
-            (start, cost) = (i, 0);
-        }
-        cost += c;
-    }
-    if start < costs.len() {
-        out.push(start..costs.len());
-    }
-    out
 }
 
 /// The cones of all units of one piece, copied once into the two scratch modules, and their miter.
@@ -2814,15 +2789,15 @@ pub(crate) fn sweep_bads(
 ///
 /// Serial inside one piece, by design: the sweep has one solver and one generator, so the answer
 /// does not depend on the thread count (the parallel sweep is the same only when no call stays
-/// open). The pieces of a wave sweep in parallel. The budget of a call is `conflicts`; the sweep
+/// open). The pieces sweep in parallel. The budget of a call is `conflicts`; the sweep
 /// takes at least 1, since its parameter is the `nBTLimit` of ABC, where 0 is no limit, and the
 /// merges that the hashing makes need no conflict.
 ///
 /// Memory: the miter graph and the cone of the bads (dense arrays over the cone, dropped before
 /// the sweep), the gate list handed to the sweep (8 bytes a gate) and the session of the sweep
 /// (its network, the rows of the simulation and the solver, a few hundred bytes a gate). At most
-/// min(threads, pieces of the wave) sweeps are alive at once, each of the size of the cone of the
-/// largest miter of the wave, on top of the copies of the wave (`WAVE_COST`, `peak_copy`).
+/// min(threads, pieces) sweeps are alive at once, each of the size of the cone of the largest
+/// miter, on top of the copy and miter of each of those pieces (`peak_copy`).
 ///
 /// A failure that is not the job (a network that does not fit, a simulation graph that is too
 /// large) proves nothing: every bit goes to its own call and `failed` says why.
@@ -3024,7 +2999,7 @@ impl SroaRefinement {
     }
 }
 
-/// What the waves of the check of `sroa` read.
+/// What the pieces of the check of `sroa` read.
 struct Run<'a> {
     before: &'a WordIr,
     after: &'a WordIr,
@@ -3032,90 +3007,68 @@ struct Run<'a> {
     webs: &'a [WebEvidence],
     specs: &'a [Vec<Spec>],
     pieces: &'a [(usize, std::ops::Range<usize>)],
-    costs: &'a [u64],
     repls: &'a BTreeMap<u32, Replaced<'a>>,
     budget: Budget,
     hooks: RowHooks,
     env: &'a Env,
 }
 
-impl Run<'_> {
-    /// The verdicts of the units of the pieces `wave`: the cones of each piece are copied, mitered
-    /// and swept once (in parallel across the pieces of the wave), then every unit of the wave is
-    /// one task on the miter of its piece.
-    fn wave(
-        &self,
-        wave: std::ops::Range<usize>,
-        owner: &SroaRefinement,
-    ) -> Result<Vec<Verdict>, Diagnostic> {
-        let ids: Vec<usize> = wave.clone().collect();
-        let repl_of = |w: &WebEvidence| &self.repls[&w.module.raw()];
-        let ph = self.env.live.phase("build_web");
-        let built = try_map_costed(
-            &ids,
-            |pi| self.costs[*pi],
-            |_, pi| {
-                let (wi, range) = &self.pieces[*pi];
-                let w = &self.webs[*wi];
-                build_web(
-                    self.before,
-                    self.after,
-                    self.rows,
-                    w,
-                    &self.specs[*wi][range.clone()],
-                    repl_of(w),
-                )
-            },
-        )?;
-        let copied: u64 = built
-            .iter()
-            .flatten()
-            .map(|b| u64::from(b.b.ir.op_count()) + u64::from(b.a.ir.op_count()))
-            .sum();
+/// What one piece gave: the verdicts of its units in unit order, and the module whose sweep
+/// proved nothing with the reason (`SYN1724`).
+type PieceOut<'a> = (Vec<Verdict>, Option<(&'a str, String)>);
+
+impl<'a> Run<'a> {
+    /// The verdicts of the units of piece `pi`: its cones are copied and mitered once, the miter
+    /// is swept once (serial), then each unit is one task of a costed map on that miter, so a
+    /// lone large piece still uses every thread. The first error is the one of the first of
+    /// build, sweep and units in that order, and of the lowest unit.
+    fn piece(&self, pi: usize, owner: &SroaRefinement) -> Result<PieceOut<'a>, Diagnostic> {
+        let (wi, range) = &self.pieces[pi];
+        let w = &self.webs[*wi];
+        let repl = &self.repls[&w.module.raw()];
+        let Some(mut built) = build_web(
+            self.before,
+            self.after,
+            self.rows,
+            w,
+            &self.specs[*wi][range.clone()],
+            repl,
+        )?
+        else {
+            return Ok((Vec::new(), None));
+        };
+        let copied = u64::from(built.b.ir.op_count()) + u64::from(built.a.ir.op_count());
         owner.peak_copy.fetch_max(copied, Ordering::SeqCst);
-        drop(ph);
-        let mut built = built;
+        let mut failed = None;
         if !self.hooks.no_sweep {
-            let _ph = self.env.live.phase("sweep");
             let conflicts = self.budget.conflicts.unwrap_or(u64::MAX);
-            let swept = try_map_costed(
-                &ids,
-                |pi| self.costs[*pi],
-                |j, _| {
-                    built[j]
-                        .as_ref()
-                        .map(|b| sweep_web(b, conflicts, &self.env.job))
-                        .transpose()
-                },
-            )?;
-            for (b, sw) in built.iter_mut().zip(swept) {
-                if let (Some(b), Some(sw)) = (b, sw) {
-                    b.proved = sw.proved;
-                    if let Some(why) = sw.failed {
-                        owner.note_sweep(b.b.module, &why);
-                    }
-                }
-            }
+            let swept = sweep_web(&built, conflicts, &self.env.job)?;
+            built.proved = swept.proved;
+            failed = swept.failed.map(|why| (built.b.module, why));
         }
-        let tasks: Vec<(usize, usize)> = built
-            .iter()
-            .enumerate()
-            .flat_map(|(j, b)| (0..b.as_ref().map_or(0, |b| b.units.len())).map(move |i| (j, i)))
-            .collect();
-        let _ph = self.env.live.phase("units");
-        try_map_costed(
-            &tasks,
-            |(j, i)| built[*j].as_ref().map_or(1, |b| b.cost[*i]),
-            |_, (j, i)| {
-                let Some(b) = &built[*j] else {
-                    return Ok(Verdict::default());
-                };
-                let (wi, _) = &self.pieces[wave.start + *j];
-                let name = &self.webs[*wi].name;
-                let ctx = (self.budget, &self.env.job, self.hooks);
-                check_unit(b, name, *i, ctx)
-            },
-        )
+        let units: Vec<usize> = (0..built.units.len()).collect();
+        let ctx = (self.budget, &self.env.job, self.hooks);
+        let verdicts = try_map_costed(
+            &units,
+            |i| built.cost[*i],
+            |_, i| check_unit(&built, &w.name, *i, ctx),
+        )?;
+        Ok((verdicts, failed))
+    }
+}
+
+impl SroaRefinement {
+    /// The verdicts of the pieces in piece order (the notes of their sweeps first, in the same
+    /// order).
+    fn merge(&self, done: Vec<PieceOut<'_>>) -> Vec<Verdict> {
+        let mut verdicts = Vec::new();
+        for (v, failed) in done {
+            if let Some((module, why)) = failed {
+                self.note_sweep(module, &why);
+            }
+            verdicts.extend(v);
+        }
+        verdicts
     }
 }
 
@@ -3184,9 +3137,7 @@ impl Check<WordSubject> for SroaRefinement {
             .enumerate()
             .map(|(wi, w)| unit_specs(&before.ir, &after.ir, w, &proofs[wi], repl_of(w)))
             .collect();
-        // Wave by wave: split large webs into bounded pieces, copy and miter each piece once (in
-        // parallel across the wave), then decide every unit of the wave on the miter of its piece.
-        let mut verdicts: Vec<Verdict> = Vec::new();
+        // Split large webs into bounded pieces; the pieces run in parallel, costed by `piece_cost`.
         let mut pieces: Vec<(usize, std::ops::Range<usize>)> = Vec::new();
         for (wi, w) in webs.iter().enumerate() {
             for r in piece_ranges(&before.ir, w, &specs[wi]) {
@@ -3212,7 +3163,6 @@ impl Check<WordSubject> for SroaRefinement {
             },
         )?;
         drop(ph);
-        let limit = hooks.wave_cost.unwrap_or(WAVE_COST);
         let run = Run {
             before: &before.ir,
             after: &after.ir,
@@ -3220,16 +3170,15 @@ impl Check<WordSubject> for SroaRefinement {
             webs,
             specs: &specs,
             pieces: &pieces,
-            costs: &costs,
             repls: &repls,
             budget,
             hooks,
             env,
         };
-        for wave in waves(&costs, limit) {
-            verdicts.extend(run.wave(wave, self)?);
-        }
-        self.report(verdicts);
+        let ph = env.live.phase("pieces");
+        let done = try_map_costed(&ids_all, |pi| costs[*pi], |_, pi| run.piece(*pi, self))?;
+        drop(ph);
+        self.report(self.merge(done));
         Ok(Vec::new())
     }
 }

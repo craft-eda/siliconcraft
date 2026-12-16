@@ -244,7 +244,7 @@ fn lower_phases(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The row check of `sroa` opens `structure`, `specs`, `build_web`, `sweep` and `units`, and the
+/// The row check of `sroa` opens `structure`, `specs` and `pieces`, and the
 /// pass opens `scan`, `plan` and `apply`: all of them are listed by the command.
 #[test]
 fn the_phases_of_sroa_and_its_row_check_are_listed_by_the_command() {
@@ -262,7 +262,7 @@ module \"top\" {
 }
 ";
     let phases = lower_phases(text);
-    for p in ["scan", "plan", "apply", "structure", "specs"] {
+    for p in ["scan", "plan", "apply", "structure", "specs", "pieces"] {
         assert!(phases.iter().any(|x| x.ends_with(p)), "{p} in {phases:?}");
     }
 }
