@@ -1027,6 +1027,9 @@ fn choose_driver(
     let b = offers.iter().find(|o| o.pick == base)?;
     let mut best_area = b.eval.area_sites as f64;
     let mut best_slack = case.slack_old + b.eval.q_root - old_q;
+    // A new cell must keep the slack of the pair that the keep rule chose, not only the relaxed
+    // target: the recovery of area does not give slack away through the driver.
+    let target = target.max(best_slack);
     let min_area = offers
         .iter()
         .map(|o| o.eval.area_sites as f64)
