@@ -4,7 +4,7 @@ title: Delay calculation
 
 ## Decision
 
-The timer reads cell delays from a packed library through one trait, `DelayCalc`, in one of two modes. The knob `timing.delay_calc` chooses the mode; the default is `correlate`. The stage `buffer` reads the tables whatever the knob says, and the design-rule columns of the corpus set `correlate` for `timing.drc`: gain mode puts an ideal tree on an overloaded driver, so a check in it cannot see a transition violation there (see "Design rules read the tables"). `timing.drc` itself follows the knob.
+The timer reads cell delays from a packed library through one trait, `DelayCalc`, in one of two modes. The knob `timing.delay_calc` chooses the mode; the default is `correlate`. The stage `buffer` and `timing.drc` read the tables whatever the knob says: gain mode puts an ideal tree on an overloaded driver, so a check in it cannot see a transition violation there (see "Design rules read the tables").
 
 | Mode | Cell delay and slew | Use |
 |---|---|---|
@@ -342,7 +342,7 @@ The capacitance lists do not change (`ibex.full` 1 / 2 / 0 on OpenROAD's wires, 
 
 ### Design rules read the tables
 
-Gain mode puts an ideal tree on a net above the gain target, so a check in gain mode cannot see the transition violation of an overloaded driver. `inv_1` of sky130 (`tt_025C_1v80`) driving 2, 4, 6, 8, 10 and 14 `inv_4` (18.8 to 131.7 fF, no wire): the tables give the rise slews 163, 315, 467, 619, 770 and 1073 ps.
+Gain mode puts an ideal tree on a net above the gain target, so a check in gain mode cannot see the transition violation of an overloaded driver. `timing.drc` therefore builds its timer in `correlate` mode whatever `timing.delay_calc` says, as the stage `buffer` does; a check that could report a clean design on violating transitions would be a wrong result. A test sets `gain` and an output load far above the fit range and counts the same transition violations as in `correlate`. `inv_1` of sky130 (`tt_025C_1v80`) driving 2, 4, 6, 8, 10 and 14 `inv_4` (18.8 to 131.7 fF, no wire): the tables give the rise slews 163, 315, 467, 619, 770 and 1073 ps.
 
 On `snitch_cluster.minimal` (sky130, corpus sweep of 2026-11-05, the trial placement that the stage `buffer` wrote as DEF, 1 318 288 cells) `timing.drc` on that placement gives (transition pins, capacitance drivers):
 

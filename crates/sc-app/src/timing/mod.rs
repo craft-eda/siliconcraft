@@ -67,7 +67,7 @@ pub(crate) fn timer(ctx: &mut Ctx) -> Result<TimerRef, Diagnostic> {
             ctx.env.emit(n.clone());
         }
     }
-    timer_with(ctx, model.as_ref().map(|m| &m.0)).map(TimerRef::Own)
+    timer_with(ctx, model.as_ref().map(|m| &m.0), false).map(TimerRef::Own)
 }
 
 /// The timer a command works on: one it built for the committed design, or the timer of the
@@ -114,12 +114,26 @@ fn busy(_: crate::served_timing::Busy) -> Diagnostic {
 /// [`timer`] without the buffered-net model, whatever `timing.buffered` is: for the design-rule
 /// check, which exists to check real nets.
 pub(crate) fn timer_without_model(ctx: &mut Ctx) -> Result<Timer, Diagnostic> {
-    timer_with(ctx, None)
+    timer_with(ctx, None, false)
 }
 
-fn timer_with(ctx: &mut Ctx, model: Option<&Buffered>) -> Result<Timer, Diagnostic> {
+/// [`timer_without_model`] that reads the Liberty tables whatever `timing.delay_calc` says: for
+/// the design-rule check, because the gain mode puts an ideal tree on an overloaded driver and
+/// cannot see its transition violation.
+pub(crate) fn timer_for_design_rules(ctx: &mut Ctx) -> Result<Timer, Diagnostic> {
+    timer_with(ctx, None, true)
+}
+
+fn timer_with(
+    ctx: &mut Ctx,
+    model: Option<&Buffered>,
+    tables: bool,
+) -> Result<Timer, Diagnostic> {
     ctx.env.backend("sta", &[Backend::Cpu])?;
-    let knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
+    let mut knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
+    if tables {
+        "correlate".clone_into(&mut knobs.delay_calc);
+    }
     let wire = WireKnobs::from_values(&ctx.env.knobs)?;
     let snap = ctx.db.snapshot();
     let build = ctx.env.live.phase("build");

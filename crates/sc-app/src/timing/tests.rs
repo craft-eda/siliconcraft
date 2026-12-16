@@ -1254,6 +1254,28 @@ fn timing_drc_is_equal_with_the_buffered_model_on_and_off() {
     assert!(plain["capacitance"]["violations"].as_u64().unwrap() > 0);
 }
 
+/// The check reads the Liberty tables whatever `timing.delay_calc` says: the gain mode puts an
+/// ideal tree on a driver far above its gain target and would show no transition violation.
+#[test]
+fn timing_drc_counts_the_transition_of_an_overloaded_driver_in_every_delay_mode() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let sdc = sdc_with(
+        dir.path(),
+        "set_load 3000 [get_ports y]\nset_max_transition 400 [current_design]",
+    );
+    let mut ctx = session_with(&reg, dir.path(), &sdc);
+    let tables = run(&reg, "timing.drc", &mut ctx, json!({})).unwrap();
+    let n = tables["transition"]["violations"].as_u64().unwrap();
+    assert!(n > 0, "{tables}");
+    ctx.env
+        .knobs
+        .insert("timing.delay_calc".to_owned(), KnobValue::Str("gain".into()));
+    let gain = run(&reg, "timing.drc", &mut ctx, json!({})).unwrap();
+    assert_eq!(gain["transition"]["violations"], n, "{gain}");
+    assert_eq!(gain["violations"], tables["violations"]);
+}
+
 /// The indices of the worst entries: the largest excess first, ties in index order, at most `cap`.
 #[test]
 fn drc_worst_first_orders_by_excess_and_ties_by_index() {
