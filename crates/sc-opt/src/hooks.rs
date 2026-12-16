@@ -95,6 +95,8 @@ pub enum DrvFault {
     BidirMoves,
     /// The nets moved over a limit by a later edit are not named (`drv.no_left_late`).
     NoLeftLate,
+    /// The loads that stay on the driver do not count against the fanout limit of the repeaters (`drv.port_load_free`).
+    PortLoadFree,
     /// The nets left over after their edit are not named (`drv.no_left_over`).
     NoLeftOver,
 }
@@ -459,6 +461,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "drv.driver_cap_for_repeaters",
     "drv.bidir_moves",
     "drv.no_left_late",
+    "drv.port_load_free",
     "drv.no_left_over",
     "engine.bidir_moves",
     "engine.bidir_clone",
@@ -580,9 +583,9 @@ impl EngineFault {
 
 #[cfg(feature = "testing")]
 impl DrvFault {
-    /// The number of variants: the last one plus one. A variant added after `NoLeftOver` changes
+    /// The number of variants: the last one plus one. A variant added after `PortLoadFree` changes
     /// this line.
-    const COUNT: u8 = DrvFault::NoLeftOver as u8 + 1;
+    const COUNT: u8 = DrvFault::PortLoadFree as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

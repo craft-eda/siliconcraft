@@ -92,6 +92,7 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "drv.bidir_moves" => DrvFault::BidirMoves.into(),
         "drv.driver_cap_for_repeaters" => DrvFault::DriverCapForRepeaters.into(),
         "drv.no_left_late" => DrvFault::NoLeftLate.into(),
+        "drv.port_load_free" => DrvFault::PortLoadFree.into(),
         "drv.no_left_over" => DrvFault::NoLeftOver.into(),
         "drv.resize_largest" => DrvFault::ResizeLargest.into(),
         "drv.resize_table_only" => DrvFault::ResizeTableOnly.into(),

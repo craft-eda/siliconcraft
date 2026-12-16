@@ -230,10 +230,10 @@ pub const LOGICAL_NO_REPAIR: Code = Code::warning("OPT0134");
 pub const DRV_CLAMP_CHECK: Code = Code::error("OPT0135");
 
 /// Nets still break a limit at the end of the design-rule repair and no move is left.
-pub const DRV_LEFT_OVER: Code = Code::warning("OPT0136");
+pub const DRV_LEFT_OVER: Code = Code::warning("OPT0137");
 
 /// Nets were moved over a limit by an edit made after the design-rule repair read them.
-pub const DRV_LEFT_LATE: Code = Code::warning("OPT0137");
+pub const DRV_LEFT_LATE: Code = Code::warning("OPT0138");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[

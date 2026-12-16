@@ -27,8 +27,8 @@
 //! cell in the next wave.
 //!
 //! The waves end with a check of the design. What still breaks a limit is named: a net the
-//! waves read has no move left (`OPT0136`); a net they did not read was moved over its limit by
-//! an edit below it (`OPT0137`).
+//! waves read has no move left (`OPT0137`); a net they did not read was moved over its limit by
+//! an edit below it (`OPT0138`).
 //!
 //! Serial parts, each inherently ordered or small against the work around it: the levels (a
 //! level reads what the level above left); the apply and the sync of each sub-wave; the first
@@ -470,6 +470,7 @@ impl<'a> Drv<'a> {
                 no_requeue: armed(DrvFault::NoRequeue),
                 no_dedupe: armed(DrvFault::NoDedupe),
                 port_no_fanout: armed(DrvFault::PortNoFanout),
+                port_load_free: armed(DrvFault::PortLoadFree),
                 resize_largest: armed(DrvFault::ResizeLargest),
                 resize_table_only: armed(DrvFault::ResizeTableOnly),
                 no_slew_cap: armed(DrvFault::NoSlewCap),

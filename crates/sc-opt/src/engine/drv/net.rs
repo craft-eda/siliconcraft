@@ -69,6 +69,8 @@ pub struct DrvFaults {
     pub no_dedupe: bool,
     /// An input port has no fanout limit.
     pub port_no_fanout: bool,
+    /// The loads that stay on the driver do not count against the repeater groups.
+    pub port_load_free: bool,
     /// The walk's faults.
     pub walk: Faults,
     /// The faults of the plan across modules.
@@ -494,6 +496,13 @@ pub fn plan_fanout(cx: &Cx<'_>, n: &Net, f: &Facts) -> Result<Planned, Diagnosti
         reason = "a limit in fanout loads, cut as the published code does"
     )]
     let max = limit as usize;
+    // The loads that stay on the driver (ports) count against the limit with the repeaters.
+    let kept = if cx.p.faults.port_load_free {
+        0
+    } else {
+        n.ns.sinks.len() - idx.len()
+    };
+    let max = max.saturating_sub(kept).max(1);
     let mut cells: Vec<LibCellId> = Vec::new();
     let fan = region::plan_with(n.at, &pts, max, cx.p.unit, cx.p.faults.region_flat, |_| {
         cells.push(low.cell);
