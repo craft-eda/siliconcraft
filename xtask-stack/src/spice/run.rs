@@ -1846,9 +1846,14 @@ fn only_picks(
 /// The CPU seconds of this process and its waited children.
 fn cpu_seconds() -> f64 {
     use nix::sys::resource::{UsageWho, getrusage};
+    use nix::sys::time::TimeValLike;
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "microseconds of a run: far below 2^53"
+    )]
     let t = |u: nix::sys::resource::Usage| {
         let (a, b) = (u.user_time(), u.system_time());
-        (a.tv_sec() + b.tv_sec()) as f64 + (a.tv_usec() + b.tv_usec()) as f64 * 1e-6
+        (a.num_microseconds() + b.num_microseconds()) as f64 * 1e-6
     };
     getrusage(UsageWho::RUSAGE_SELF).map_or(0.0, t)
         + getrusage(UsageWho::RUSAGE_CHILDREN).map_or(0.0, t)

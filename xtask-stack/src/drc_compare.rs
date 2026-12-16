@@ -431,8 +431,13 @@ pub(crate) struct Phase {
 
 fn cpu_now() -> f64 {
     use nix::sys::resource::{UsageWho, getrusage};
+    use nix::sys::time::TimeValLike;
     getrusage(UsageWho::RUSAGE_SELF).map_or(0.0, |u| {
-        let t = |v: nix::sys::time::TimeVal| v.tv_sec() as f64 + v.tv_usec() as f64 * 1e-6;
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "microseconds of a run: far below 2^53"
+        )]
+        let t = |v: nix::sys::time::TimeVal| v.num_microseconds() as f64 * 1e-6;
         t(u.user_time()) + t(u.system_time())
     })
 }
