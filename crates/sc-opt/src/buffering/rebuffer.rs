@@ -654,6 +654,16 @@ fn size_in(
     if !matches!(*d.insts.master.get(inst.raw()), sc_db::MasterRef::LibCell(c) if c == root.cell) {
         return None;
     }
+    // A cell that drives two nets is a root twice, with two plans for one resize: it keeps its
+    // cell (a resize changes the stage of both outputs).
+    let outputs = d
+        .pins_of(inst)
+        .into_iter()
+        .filter(|&p| env.hier.pin_drives(d, p) == Some(true) && d.pins.net.get(p.raw()).is_some())
+        .count();
+    if outputs > 1 {
+        return None;
+    }
     let libs = env.libs;
     let place = env.at.inst_place(inst)?;
     let cur = libs.master(root.cell);
