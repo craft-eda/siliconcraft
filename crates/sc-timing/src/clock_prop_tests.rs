@@ -492,16 +492,18 @@ fn a_move_in_the_clock_network_equals_a_fresh_timer() {
     assert_eq!(t.incr_stats().rebuilds, 0);
     assert_eq!(t.incr_stats().clock_updates, 1);
     let after = clock_at(&mut t, "u_ff2/CK", Rf::Rise, El::Late);
-    // The read after the edit ran one full update, for the edit of a net of a propagated clock.
+    // The sync refreshed the clock times and marked what changed: no full update ran for the
+    // edit of a net of a propagated clock.
     let by = t.incr_stats().full_by_cause;
     assert_eq!(
         (
             by[crate::incr::why::FullCause::FirstBuild as usize],
             by[crate::incr::why::FullCause::NetEdit as usize]
         ),
-        (1, 1),
+        (1, 0),
         "{by:?}"
     );
+    assert_eq!(t.incr_stats().clock_refreshes, 1);
     assert!(after > before, "{after} {before}");
     let (mut f, _) =
         Timer::from_db_committed(&db, &k, &crate::knobs::WireKnobs::default(), &job).unwrap();
@@ -818,8 +820,13 @@ fn notes_of(t: &mut Timer, code: &str) -> Vec<String> {
 
 /// [`placed_db`] for any design: every port placed at the left edge.
 fn placed_db_of(insts: Insts<'_>, ports: Ports<'_>) -> sc_db::Db {
+    placed_db_with(crate::timer::tests::libs(), insts, ports)
+}
+
+/// [`placed_db_of`] with the library set `libs`.
+fn placed_db_with(libs: sc_db::LibSet, insts: Insts<'_>, ports: Ports<'_>) -> sc_db::Db {
     use sc_core::geom::{Orient, Point, Rect};
-    let mut db = design_db(insts, ports);
+    let mut db = crate::timer::tests::design_db_in(libs, insts, ports);
     let mut x = db.begin();
     for k in 0..ports.len() {
         let pin = x
@@ -1146,8 +1153,11 @@ const ALONE_PINS: [&str; 3] = ["u_i2/Y", "u_ff2/CK", "u_ff1/CK"];
 /// After `edit` of the clock network the clock alone is brought up to date: the times at the
 /// pins of the network changed, equal those of a fresh full update bit for bit, and no full
 /// update runs; a second read while the data are still stale runs nothing; a read of a value
-/// then runs the full update.
-fn clock_alone_after(edit: impl FnOnce(&mut sc_db::Db)) {
+/// then runs the full update. With `stale` the values were stale before the edit (a bulk
+/// change of positions): the sync leaves the clock times out of date and the read of the clock
+/// alone runs the pre-pass. Without it the sync refreshes them and marks what changed: the
+/// read of the clock alone runs nothing, and no full update runs at all.
+fn clock_alone_after(stale: bool, edit: impl FnOnce(&mut sc_db::Db)) {
     use sc_core::geom::{Orient, Point, Rect};
     let libs = libs_inv2();
     let mut db = crate::timer::tests::design_db_in(libs, INSTS, PORTS);
@@ -1193,14 +1203,19 @@ fn clock_alone_after(edit: impl FnOnce(&mut sc_db::Db)) {
     let before = t
         .clock_pin_times(crate::types::Scenario(0), &pins, &job)
         .unwrap();
+    if stale {
+        t.locations_changed_db(&db).unwrap();
+    }
     edit(&mut db);
     t.sync_db(&db, &job).unwrap();
     let (runs, passes) = (t.full_runs, t.incr_stats().clock_passes);
+    assert_eq!(t.incr_stats().clock_refreshes, u64::from(!stale));
     let alone = t
         .clock_pin_times_alone(crate::types::Scenario(0), &pins, &job)
         .unwrap();
     assert_eq!(t.full_runs, runs, "a full update ran");
-    assert_eq!(t.incr_stats().clock_passes, passes + 1);
+    let one = u64::from(stale);
+    assert_eq!(t.incr_stats().clock_passes, passes + one);
     assert_eq!(alone.iter().filter(|x| x.is_some()).count(), 3);
     for (a, b) in alone.iter().zip(&before) {
         assert_ne!(
@@ -1220,7 +1235,7 @@ fn clock_alone_after(edit: impl FnOnce(&mut sc_db::Db)) {
     let again = t
         .clock_pin_times_alone(crate::types::Scenario(0), &pins, &job)
         .unwrap();
-    assert_eq!(t.incr_stats().clock_passes, passes + 1);
+    assert_eq!(t.incr_stats().clock_passes, passes + one);
     assert_eq!(times_bits(&again), times_bits(&full));
     // The data path is still to be updated: a slack query runs the full update.
     let v = at(&mut t, "u_ff2/D");
@@ -1229,7 +1244,7 @@ fn clock_alone_after(edit: impl FnOnce(&mut sc_db::Db)) {
         t.slack(v, SC, El::Late).unwrap(),
         f.slack(fv, SC, El::Late).unwrap()
     );
-    assert_eq!(t.full_runs, runs + 1);
+    assert_eq!(t.full_runs, runs + one);
 }
 
 /// The instance of `name`.
@@ -1244,36 +1259,46 @@ fn inst_named(db: &sc_db::Db, name: &str) -> sc_core::id::InstId {
 
 #[test]
 fn the_clock_alone_gives_the_times_of_a_full_update_after_a_move() {
-    clock_alone_after(|db| {
-        let i2 = inst_named(db, "u_i2");
-        let mut x = db.begin();
-        x.place(
-            i2,
-            sc_core::geom::Point { x: 200_000, y: 0 },
-            sc_core::geom::Orient::N,
-            sc_db::PlaceStatus::Placed,
-        )
+    for stale in [true, false] {
+        clock_alone_after(stale, move_u_i2);
+    }
+}
+
+/// The move of `u_i2` that the tests of the clock alone make.
+fn move_u_i2(db: &mut sc_db::Db) {
+    let i2 = inst_named(db, "u_i2");
+    let mut x = db.begin();
+    x.place(
+        i2,
+        sc_core::geom::Point { x: 200_000, y: 0 },
+        sc_core::geom::Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = x.commit("move");
+}
+
+/// The resize of `u_i2` to `INV2` that the tests of the clock alone make.
+fn resize_u_i2(db: &mut sc_db::Db) {
+    let i2 = inst_named(db, "u_i2");
+    let inv2 = db
+        .snapshot()
+        .design
+        .libs
+        .as_ref()
+        .unwrap()
+        .cell("INV2")
         .unwrap();
-        let _ = x.commit("move");
-    });
+    let mut x = db.begin();
+    x.set_master(i2, sc_db::MasterRef::LibCell(inv2)).unwrap();
+    let _ = x.commit("resize");
 }
 
 #[test]
 fn the_clock_alone_gives_the_times_of_a_full_update_after_a_resize() {
-    clock_alone_after(|db| {
-        let i2 = inst_named(db, "u_i2");
-        let inv2 = db
-            .snapshot()
-            .design
-            .libs
-            .as_ref()
-            .unwrap()
-            .cell("INV2")
-            .unwrap();
-        let mut x = db.begin();
-        x.set_master(i2, sc_db::MasterRef::LibCell(inv2)).unwrap();
-        let _ = x.commit("resize");
-    });
+    for stale in [true, false] {
+        clock_alone_after(stale, resize_u_i2);
+    }
 }
 
 /// The latencies as bits, so that NaN compares equal to NaN and `-0.0` differs from `0.0`.
@@ -1476,4 +1501,874 @@ fn an_unplaced_pin_stops_the_clock_network_timer_only_on_a_clock_net() {
     let e = clock_timer(&clock).map(|_| ()).unwrap_err();
     assert_eq!(e.code().as_str(), "TIM0401", "{e:?}");
     assert!(e.message.contains("clk"), "{}", e.message);
+}
+
+// The refresh of the clock times after an edit of a net of a propagated clock
+// (`incr::clock_diff`): the sync runs the pre-pass again and marks the readers of the entries
+// that changed, so no full update runs. Every sync runs with `timing.check_full`, which
+// compares the timer with a fresh build, the clock times included (`TIM0614`).
+
+use crate::cons::fault::{Fault, set};
+use crate::incr::why::FullCause;
+
+/// A database and its timer, with Steiner wires and `timing.check_full`.
+struct Rig {
+    db: sc_db::Db,
+    t: Timer,
+    k: TimingKnobs,
+}
+
+impl Rig {
+    fn new(libs: sc_db::LibSet, insts: Insts<'_>, ports: Ports<'_>, sdc: &str) -> Rig {
+        Rig::with(libs, insts, ports, sdc, true)
+    }
+
+    fn with(
+        libs: sc_db::LibSet,
+        insts: Insts<'_>,
+        ports: Ports<'_>,
+        sdc: &str,
+        check_full: bool,
+    ) -> Rig {
+        Rig::build(libs, insts, ports, sdc, check_full, "steiner")
+    }
+
+    fn build(
+        libs: sc_db::LibSet,
+        insts: Insts<'_>,
+        ports: Ports<'_>,
+        sdc: &str,
+        check_full: bool,
+        wire: &str,
+    ) -> Rig {
+        let mut db = placed_db_with(libs, insts, ports);
+        let k = TimingKnobs {
+            wire: wire.to_owned(),
+            check_full,
+            ..knobs()
+        };
+        let mut cons = db.begin();
+        cons.add_constraints(
+            "t.sdc",
+            "default",
+            crate::timer::tests::parse(&format!("{HEAD}{CLK_SLEW}{sdc}")).cmds,
+        )
+        .unwrap();
+        let _ = cons.commit("sdc");
+        let job = sc_kernel::Job::new(None);
+        let (mut t, _) =
+            Timer::from_db_committed(&db, &k, &crate::knobs::WireKnobs::default(), &job).unwrap();
+        t.update(&job).unwrap();
+        Rig { db, t, k }
+    }
+
+    /// Places the instance `name` at `x` (database units).
+    fn place(&mut self, name: &str, x: i32) {
+        let i = inst_named(&self.db, name);
+        let mut tx = self.db.begin();
+        tx.place(
+            i,
+            sc_core::geom::Point { x, y: 0 },
+            sc_core::geom::Orient::N,
+            sc_db::PlaceStatus::Placed,
+        )
+        .unwrap();
+        let _ = tx.commit("move");
+    }
+
+    /// Gives the instance `name` the cell `cell`.
+    fn resize(&mut self, name: &str, cell: &str) {
+        let i = inst_named(&self.db, name);
+        let c = self
+            .db
+            .snapshot()
+            .design
+            .libs
+            .as_ref()
+            .unwrap()
+            .cell(cell)
+            .unwrap();
+        let mut tx = self.db.begin();
+        tx.set_master(i, sc_db::MasterRef::LibCell(c)).unwrap();
+        let _ = tx.commit("resize");
+    }
+
+    /// The sync, with its error as `code message`.
+    fn sync(&mut self) -> Result<(), String> {
+        self.t
+            .sync_db(&self.db, &sc_kernel::Job::new(None))
+            .map_err(|e| format!("{} {}", e.code().as_str(), e.message))
+    }
+
+    /// A fresh timer of the database.
+    fn fresh(&self) -> Timer {
+        let job = sc_kernel::Job::new(None);
+        let (mut f, _) =
+            Timer::from_db_committed(&self.db, &self.k, &crate::knobs::WireKnobs::default(), &job)
+                .unwrap();
+        f.update(&job).unwrap();
+        f
+    }
+
+    /// The timer reads what a fresh one reads: the slack of every endpoint, the worst and total
+    /// negative slack against the scan of every endpoint, and the clock times at the pins.
+    fn assert_fresh(&mut self) {
+        let mut f = self.fresh();
+        for el in El::ALL {
+            let (kept, full) = (
+                self.t.wns_tns(SC, el).unwrap(),
+                self.t.wns_tns_full(SC, el).unwrap(),
+            );
+            assert_eq!(
+                (kept.0.map(f64::to_bits), kept.1.to_bits()),
+                (full.0.map(f64::to_bits), full.1.to_bits()),
+                "{el:?}: the kept figures differ from a scan"
+            );
+            let want = f.wns_tns(SC, el).unwrap();
+            assert_eq!(
+                (kept.0.map(f64::to_bits), kept.1.to_bits()),
+                (want.0.map(f64::to_bits), want.1.to_bits()),
+                "{el:?}: the figures differ from a fresh timer"
+            );
+        }
+        assert_eq!(self.t.clock_difference(&f, 0), None);
+    }
+}
+
+/// `INSTS` with `INV2` for a resize on the clock network.
+fn inv2_rig(sdc: &str) -> Rig {
+    Rig::new(
+        libs_inv2(),
+        INSTS,
+        PORTS,
+        &format!("{sdc}set_propagated_clock [get_clocks clk]\n"),
+    )
+}
+
+/// A resize in the propagated clock network is marked, not run in full: the clock pre-pass
+/// runs again, the entries that changed mark their readers, and the values equal a fresh
+/// timer's. Each rule that marks a reader has a hook that makes the check fail.
+#[test]
+fn a_resize_in_the_propagated_clock_network_is_marked_not_full() {
+    let mut r = inv2_rig("");
+    r.resize("u_i2", "INV2");
+    r.sync().unwrap();
+    let s = r.t.incr_stats();
+    assert_eq!(
+        (s.rebuilds, s.clock_updates, s.clock_refreshes),
+        (0, 1, 1),
+        "{s:?}"
+    );
+    assert!(s.clock_marks > 0, "{s:?}");
+    r.assert_fresh();
+    let by = r.t.incr_stats().full_by_cause;
+    assert_eq!(by[FullCause::NetEdit as usize], 0, "{by:?}");
+    assert_eq!(by[FullCause::ClockInsertion as usize], 0, "{by:?}");
+    // The rules for the launch, the ends of the checks and the starts are covered here by the
+    // ordinary propagation, which marks them when the slew of the member that drives them
+    // changes (it always does on this tree); they matter when a clock time moves and its slew
+    // does not, which no hand design here makes.
+    {
+        let f = Fault::ClockNoMember;
+        let mut r = inv2_rig("");
+        r.resize("u_i2", "INV2");
+        let _on = set(f);
+        let e = r.sync().expect_err("the hook left the sync as it was");
+        assert!(e.starts_with("TIM0601"), "{f:?}: {e}");
+    }
+}
+
+/// The edit of a clock net whose entries do not change (a flop of the same capacitance takes
+/// the place of one on the clock net) refreshes, marks nothing and equals a fresh timer's.
+#[test]
+fn an_edit_of_a_propagated_clock_net_with_no_change_of_the_clock_times_marks_nothing() {
+    let libs = crate::timer::tests::libs_edit(|l| {
+        let k = l.masters.iter().position(|m| m.name == "DFF").unwrap();
+        let mut m = l.masters[k].clone();
+        m.name = "DFF2".to_owned();
+        let at = l.masters.partition_point(|x| x.name.as_str() < "DFF2");
+        l.masters.insert(at, m);
+    });
+    let mut r = Rig::new(
+        libs,
+        INSTS,
+        PORTS,
+        "set_propagated_clock [get_clocks clk]\n",
+    );
+    r.resize("u_ff2", "DFF2");
+    r.sync().unwrap();
+    let s = r.t.incr_stats();
+    assert_eq!(
+        (s.rebuilds, s.clock_refreshes, s.clock_marks),
+        (0, 1, 0),
+        "{s:?}"
+    );
+    r.assert_fresh();
+}
+
+/// Two edits of the clock network and two syncs before one read, with `timing.check_full` off:
+/// the second sync pays no second pre-pass (the scenario goes stale for one full update at the
+/// read), and the read equals a fresh timer's. With a read between the two edits both are
+/// refreshed and marked.
+#[test]
+fn two_clock_edits_and_two_syncs_before_a_read_equal_a_fresh_timer() {
+    let rig = || {
+        Rig::with(
+            libs_inv2(),
+            INSTS,
+            PORTS,
+            "set_propagated_clock [get_clocks clk]\n",
+            false,
+        )
+    };
+    let mut r = rig();
+    r.resize("u_i2", "INV2");
+    r.sync().unwrap();
+    r.place("u_i1", 150_000);
+    r.sync().unwrap();
+    assert!(r.t.sv[0].stale, "the second edit left the scenario current");
+    r.assert_fresh();
+    let s = r.t.incr_stats();
+    assert_eq!((s.rebuilds, s.clock_refreshes), (0, 1), "{s:?}");
+    assert_eq!(s.full_by_cause[FullCause::NetEdit as usize], 1, "{s:?}");
+    let mut r = rig();
+    let job = sc_kernel::Job::new(None);
+    r.resize("u_i2", "INV2");
+    r.sync().unwrap();
+    r.t.update(&job).unwrap();
+    r.place("u_i1", 150_000);
+    r.sync().unwrap();
+    r.assert_fresh();
+    let s = r.t.incr_stats();
+    assert_eq!(
+        (
+            s.clock_refreshes,
+            s.full_by_cause[FullCause::NetEdit as usize]
+        ),
+        (2, 0),
+        "{s:?}"
+    );
+}
+
+/// A clock that starts as data (the data pin of `u_ff2` is on the clock net `n2`) starts at its
+/// propagated arrival: a resize of the inverter behind changes it, and the pin is marked.
+#[test]
+fn a_resize_on_a_net_a_clock_starts_as_data_from_marks_the_start() {
+    const STARTS: Insts<'static> = &[
+        ("u_i1", "INV", &[("A", "n_clk"), ("Y", "n1")]),
+        ("u_i2", "INV", &[("A", "n1"), ("Y", "n2")]),
+        ("u_ff1", "DFF", &[("CK", "n2"), ("D", "n_d"), ("Q", "n_q")]),
+        (
+            "u_ff2",
+            "DFF",
+            &[("CK", "n_clk"), ("D", "n2"), ("Q", "n_o")],
+        ),
+    ];
+    let sdc = "set_propagated_clock [get_clocks clk]\n";
+    let mut r = Rig::new(libs_inv2(), STARTS, PORTS, sdc);
+    r.resize("u_i2", "INV2");
+    r.sync().unwrap();
+    r.assert_fresh();
+}
+
+/// An output delay and an input delay that count from a reference pin on the clock network
+/// follow a resize that changes the clock there.
+#[test]
+fn a_delay_with_a_reference_pin_in_the_clock_network_follows_the_edit() {
+    let sdc = "set_propagated_clock [get_clocks clk]\n\
+               set_output_delay 100 -clock clk -reference_pin [get_pins u_ff2/CK] [get_ports dout]\n\
+               set_input_delay 100 -clock clk -reference_pin [get_pins u_ff1/CK] [get_ports din]\n";
+    let mut r = Rig::new(libs_inv2(), INSTS, PORTS, sdc);
+    r.resize("u_i2", "INV2");
+    r.sync().unwrap();
+    r.assert_fresh();
+    let mut r = Rig::new(libs_inv2(), INSTS, PORTS, sdc);
+    r.resize("u_i2", "INV2");
+    let _on = set(Fault::ClockNoIoRef);
+    let e = r.sync().unwrap_err();
+    assert!(e.starts_with("TIM0601"), "{e}");
+}
+
+/// A move of an inverter of the clock network, then a read: the same values as a fresh timer,
+/// the same at 1, 8 and 16 threads, and the statistics are the same.
+#[test]
+fn the_refresh_gives_the_same_values_and_counts_at_1_8_16_threads() {
+    let run = |threads| {
+        sc_kernel::run_at(threads, || {
+            let mut r = inv2_rig("");
+            r.resize("u_i2", "INV2");
+            r.sync().unwrap();
+            r.place("u_i1", 120_000);
+            r.sync().unwrap();
+            r.assert_fresh();
+            let mut out = Vec::new();
+            for name in ["u_ff1/CK", "u_ff2/CK", "u_ff2/D"] {
+                let v = at(&mut r.t, name);
+                out.extend(
+                    r.t.slew(v, SC)
+                        .unwrap()
+                        .iter()
+                        .flatten()
+                        .map(|x| x.to_bits()),
+                );
+            }
+            (out, r.t.incr_stats())
+        })
+        .unwrap()
+    };
+    let one = run(1);
+    assert!(one.1.clock_refreshes >= 2, "{:?}", one.1);
+    assert_eq!(one, run(8));
+    assert_eq!(one, run(16));
+}
+
+/// `run.self_check` at the end of a step (`Timer::check_patched`) compares a timer that
+/// refreshed its clock times with a fresh build: wrong marks (a hook on, `timing.check_full`
+/// off) fail it with `TIM0601`, a corrupted clock time with `TIM0614`, and it runs once for
+/// the refreshes it has checked.
+#[test]
+fn the_check_of_a_step_covers_the_clock_refreshes() {
+    let job = sc_kernel::Job::new(None);
+    let rig = || {
+        let mut r = Rig::with(
+            libs_inv2(),
+            INSTS,
+            PORTS,
+            "set_propagated_clock [get_clocks clk]\n",
+            false,
+        );
+        r.resize("u_i2", "INV2");
+        r
+    };
+    let mut r = rig();
+    r.sync().unwrap();
+    r.t.check_patched_db(&r.db, &job).unwrap();
+    // Corrupting a clock time after the check changes nothing until a refresh is counted again.
+    let k = r.t.sv[0]
+        .ct
+        .lat
+        .iter()
+        .position(|a| a[0][0].is_finite())
+        .unwrap();
+    r.t.sv[0].ct.lat[k][0][0] += 1.0;
+    r.t.check_patched_db(&r.db, &job).unwrap();
+    let mut r = rig();
+    r.sync().unwrap();
+    let k = r.t.sv[0]
+        .ct
+        .lat
+        .iter()
+        .position(|a| a[0][0].is_finite())
+        .unwrap();
+    r.t.sv[0].ct.lat[k][0][0] += 1.0;
+    let e = r.t.check_patched_db(&r.db, &job).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0614", "{e:?}");
+    assert!(e.message.contains("clock latency"), "{}", e.message);
+    let mut r = rig();
+    let _on = set(Fault::ClockNoMember);
+    r.sync().unwrap();
+    let e = r.t.check_patched_db(&r.db, &job).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0601", "{e:?}");
+}
+
+/// A move in a timer that is partial: the marks wait for the end of the partial mode, and the
+/// values equal a fresh timer's.
+#[test]
+fn a_clock_edit_in_the_partial_mode_ends_equal_to_a_fresh_timer() {
+    // The flat-slew library: only the refresh marks `u_ff1/Q` (the launch rule), since the
+    // resize touches the pins of `u_i2` and no slew moves.
+    let mut r = Rig::build(
+        libs_flat_slew(),
+        INSTS,
+        PORTS,
+        "set_propagated_clock [get_clocks clk]\nset_input_delay 0 -clock clk [get_ports din]\n",
+        false,
+        "none",
+    );
+    let job = sc_kernel::Job::new(None);
+    r.t.bring_partial(&[], &[], 0, u32::MAX, &job).unwrap();
+    r.resize("u_i2", "INV2");
+    r.sync().unwrap();
+    let q = at(&mut r.t, "u_ff1/Q").0;
+    assert!(
+        r.t.sv[0].pending.fwd.iter().any(|&(_, v)| v == q),
+        "the launch mark of the refresh is not pending"
+    );
+    r.t.end_partial(&job).unwrap();
+    r.t.update(&job).unwrap();
+    r.assert_fresh();
+}
+
+/// The edits that change the insertion delay of a generated clock (the master is propagated to
+/// the pin of the divider) make the values stale, with their own cause.
+#[test]
+fn an_edit_that_changes_the_insertion_of_a_generated_clock_runs_in_full_for_its_cause() {
+    let sdc = format!("{DIV_SDC}set_propagated_clock [get_clocks {{clk div}}]\n");
+    let mut r = Rig::new(libs_inv2(), DIV_INSTS, DIV_PORTS, &sdc);
+    r.resize("u_i2", "INV2");
+    r.sync().unwrap();
+    r.assert_fresh();
+    let s = r.t.incr_stats();
+    assert_eq!(s.clock_insertion, 1, "{s:?}");
+    assert_eq!(
+        s.full_by_cause[FullCause::ClockInsertion as usize],
+        1,
+        "{s:?}"
+    );
+    let mut r = Rig::new(libs_inv2(), DIV_INSTS, DIV_PORTS, &sdc);
+    r.resize("u_i2", "INV2");
+    let _on = set(Fault::ClockIgnoresInsertion);
+    let e = r.sync().unwrap_err();
+    assert!(e.starts_with("TIM06"), "{e}");
+}
+
+/// A buffer put on a net of the propagated clock builds the timer again (the clock network
+/// changes), and the rebuilt timer is a fresh one's.
+#[test]
+fn a_propagated_clock_net_buffered_equals_a_fresh_build() {
+    let mut r = inv2_rig("");
+    let inv =
+        r.db.snapshot()
+            .design
+            .libs
+            .as_ref()
+            .unwrap()
+            .cell("INV")
+            .unwrap();
+    let ck2 = {
+        let snap = r.db.snapshot();
+        let d = &snap.design;
+        let i = inst_named(&r.db, "u_ff2");
+        d.pins_of(i)
+            .into_iter()
+            .find(|p| r.db.name(*d.pins.port.get(p.raw())) == "CK")
+            .unwrap()
+    };
+    let n2 = {
+        let snap = r.db.snapshot();
+        let d = &snap.design;
+        (0..d.nets.len())
+            .map(sc_core::id::NetId::new)
+            .find(|&n| r.db.name(*d.nets.name.get(n.raw())) == "n2")
+            .unwrap()
+    };
+    let mut x = r.db.begin();
+    let top = x.design().top.unwrap();
+    let b = x
+        .add_inst("u_x", top, sc_db::MasterRef::LibCell(inv))
+        .unwrap();
+    let out = x.add_net("n_x", top).unwrap();
+    let a = x.add_pin(b, "A").unwrap();
+    x.connect(a, Some(n2)).unwrap();
+    let y = x.add_pin(b, "Y").unwrap();
+    x.connect(y, Some(out)).unwrap();
+    x.connect(ck2, Some(out)).unwrap();
+    x.place(
+        b,
+        sc_core::geom::Point { x: 20_000, y: 0 },
+        sc_core::geom::Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = x.commit("buffer");
+    r.sync().unwrap();
+    assert_eq!(r.t.incr_stats().rebuilds_clock_network, 1);
+    r.assert_fresh();
+}
+
+/// The readers of the clock times outside `prop::clock` are the files listed here, each with
+/// its mark rule (`incr::clock_diff`) or the reason it reads on demand.
+const CLOCK_READERS: &[(&str, &str)] = &[
+    (
+        "prop/fwd.rs",
+        "compute_vertex member and start, launch, timer_slews (the clock input behind a register): marked by the rules of `incr::clock_diff`, also read by the design-rule check (`drc.rs`) and the cone of a move (`incr/cone.rs`) on demand",
+    ),
+    (
+        "prop/mod.rs",
+        "the environment of the passes holds the clock times",
+    ),
+    (
+        "checks/flop.rs",
+        "required_at: the endpoints of the check arcs and the ports of the delays with a reference pin are marked",
+    ),
+    (
+        "checks/latch.rs",
+        "opening edges: the latches are settled again",
+    ),
+    (
+        "timer.rs",
+        "value_notes: the notes are made again; `clock_pin_arrival` reads on demand",
+    ),
+    ("path.rs", "reads on demand: the report of a path"),
+    (
+        "skew.rs",
+        "reads on demand: the latency and skew queries; the pre-pass of a stale scenario (`clock_pin_times_alone`)",
+    ),
+    ("sdf.rs", "reads on demand: the SDF writer"),
+    (
+        "scenario.rs",
+        "the state of a scenario holds the clock times",
+    ),
+    ("incr/clock_diff.rs", "this module"),
+    (
+        "incr/edit.rs",
+        "a topology edit renumbers the nets of what the pass found",
+    ),
+    (
+        "incr/mod.rs",
+        "the settle, the rebuilds and the comparison of `check_full`",
+    ),
+];
+
+/// Every file that reads the propagated clock times is listed in `CLOCK_READERS` with its mark
+/// rule or the reason it reads on demand: a new reader needs a rule in `incr::clock_diff`.
+#[test]
+fn every_reader_of_the_clock_times_has_a_mark_rule() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let src = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("src");
+    let mut files = Vec::new();
+    walk(&src, &mut files);
+    let mut found: Vec<String> = Vec::new();
+    for f in files {
+        let rel = f
+            .strip_prefix(&src)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.ends_with("tests.rs") || rel.starts_with("prop/clock.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&f).unwrap();
+        let reads = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .any(|l| {
+                [
+                    ".ct.",
+                    "env.ct",
+                    "clocks()",
+                    "ClockView",
+                    "ClockTimes",
+                    "sv[self.cur].ct",
+                    ".ct,",
+                ]
+                .iter()
+                .any(|p| l.contains(p))
+            });
+        if reads {
+            found.push(rel);
+        }
+    }
+    found.sort();
+    let mut want: Vec<String> = CLOCK_READERS.iter().map(|r| r.0.to_owned()).collect();
+    want.sort();
+    assert_eq!(
+        found, want,
+        "a reader of the clock times is new or gone: give it a mark rule (`incr::clock_diff`) and list it"
+    );
+}
+
+/// The library of the tests of a latency that moves alone: every `INV` has a slew of 20 ps
+/// whatever its input slew and load, so the slews of the clock network stay bit for bit the
+/// same when a resize moves only its delays; `INV2` has four times the input capacitance and a
+/// delay 30 ps longer.
+fn libs_flat_slew() -> sc_db::LibSet {
+    use crate::timer::tests::{delay_table, inv_d};
+    use sc_db::library::Nldm;
+    crate::timer::tests::libs_edit(|l| {
+        let flat = |extra: f64| {
+            std::sync::Arc::new(Nldm {
+                cell_rise: Some(delay_table(move |s, c| inv_d(true, s, c) + extra)),
+                cell_fall: Some(delay_table(move |s, c| inv_d(false, s, c) + extra)),
+                rise_transition: Some(delay_table(|_, _| 20.0)),
+                fall_transition: Some(delay_table(|_, _| 20.0)),
+                ..Nldm::default()
+            })
+        };
+        let k = l.masters.iter().position(|m| m.name == "INV").unwrap();
+        l.masters[k].arcs[0].tables = flat(0.0);
+        let mut m = l.masters[k].clone();
+        m.name = "INV2".to_owned();
+        for p in &mut m.pins {
+            p.cap_ff *= 4.0;
+            p.rise_cap_ff = p.rise_cap_ff.map(|c| c * 4.0);
+            p.fall_cap_ff = p.fall_cap_ff.map(|c| c * 4.0);
+        }
+        m.arcs[0].tables = flat(30.0);
+        let at = l.masters.partition_point(|x| x.name.as_str() < "INV2");
+        l.masters.insert(at, m);
+    })
+}
+
+/// A rig of the flat-slew library without wires, so that a resize of `u_i2` moves the clock
+/// latencies and no slew.
+fn flat_rig(insts: Insts<'_>, ports: Ports<'_>) -> Rig {
+    Rig::build(
+        libs_flat_slew(),
+        insts,
+        ports,
+        "set_propagated_clock [get_clocks clk]\n\
+         set_input_delay 0 -clock clk [get_ports din]\n",
+        true,
+        "none",
+    )
+}
+
+/// The hooked sync of the resize of `u_i2` fails the check with `TIM0601`; without the hook the
+/// timer equals a fresh one's.
+fn the_hook_is_needed(mk: &dyn Fn() -> Rig, cell: &str, f: Fault) {
+    let mut r = mk();
+    r.resize("u_i2", cell);
+    r.sync().unwrap();
+    r.assert_fresh();
+    let mut r = mk();
+    r.resize("u_i2", cell);
+    let _on = set(f);
+    let e = r
+        .sync()
+        .expect_err(&format!("{f:?} left the sync as it was"));
+    assert!(e.starts_with("TIM0601"), "{f:?}: {e}");
+}
+
+/// A resize that moves the latency at the clock pins and no slew: the flop that launches and
+/// the checks that read the clock pin are marked by their own rules, since no slew changes
+/// to mark them (`ClockNoLaunch`, `ClockNoEnds`).
+#[test]
+fn a_latency_that_moves_alone_is_marked_where_it_is_read() {
+    let mk = || flat_rig(INSTS, PORTS);
+    let mut r = mk();
+    let before: Vec<u64> = r.t.sv[0]
+        .ct
+        .slew
+        .iter()
+        .flatten()
+        .flatten()
+        .map(|x| x.to_bits())
+        .collect();
+    let lat: Vec<u64> = r.t.sv[0]
+        .ct
+        .lat
+        .iter()
+        .flatten()
+        .flatten()
+        .map(|x| x.to_bits())
+        .collect();
+    r.resize("u_i2", "INV2");
+    r.sync().unwrap();
+    let after: Vec<u64> = r.t.sv[0]
+        .ct
+        .slew
+        .iter()
+        .flatten()
+        .flatten()
+        .map(|x| x.to_bits())
+        .collect();
+    let lat2: Vec<u64> = r.t.sv[0]
+        .ct
+        .lat
+        .iter()
+        .flatten()
+        .flatten()
+        .map(|x| x.to_bits())
+        .collect();
+    assert_eq!(before, after, "the slews moved");
+    assert_ne!(lat, lat2, "the latencies did not move");
+    for f in [Fault::ClockNoLaunch, Fault::ClockNoEnds] {
+        the_hook_is_needed(&mk, "INV2", f);
+    }
+}
+
+/// A clock that starts as data at a pin: its arrival there moves with the latency alone.
+#[test]
+fn a_start_that_moves_with_the_latency_alone_is_marked() {
+    const STARTS: Insts<'static> = &[
+        ("u_i1", "INV", &[("A", "n_clk"), ("Y", "n1")]),
+        ("u_i2", "INV", &[("A", "n1"), ("Y", "n2")]),
+        ("u_ff1", "DFF", &[("CK", "n2"), ("D", "n_d"), ("Q", "n_q")]),
+        (
+            "u_ff2",
+            "DFF",
+            &[("CK", "n_clk"), ("D", "n2"), ("Q", "n_o")],
+        ),
+    ];
+    the_hook_is_needed(&|| flat_rig(STARTS, PORTS), "INV2", Fault::ClockNoStart);
+}
+
+/// A latch whose enable is behind the resized inverter opens at another time: the time
+/// borrowing runs again.
+#[test]
+fn a_latch_enable_behind_a_resized_clock_buffer_settles_again() {
+    const LATCH: Insts<'static> = &[
+        ("u_i1", "INV", &[("A", "n_clk"), ("Y", "n1")]),
+        ("u_i2", "INV", &[("A", "n1"), ("Y", "n2")]),
+        ("u_ff1", "DFF", &[("CK", "n2"), ("D", "n_d"), ("Q", "n_q")]),
+        ("u_l", "LAT", &[("D", "n_d"), ("G", "n2"), ("Q", "n_lq")]),
+        ("u_ff2", "DFF", &[("CK", "n2"), ("D", "n_lq"), ("Q", "n_o")]),
+    ];
+    the_hook_is_needed(&|| flat_rig(LATCH, PORTS), "INV2", Fault::ClockNoLatch);
+}
+
+/// With the waveform model the sinks of the net behind a register read the clock slew at its
+/// clock pin: the marks of the sinks (part of the launch rule, with no hook of its own)
+/// give a timer equal to a fresh one on a design with a wire behind the register. No test fails
+/// with only that branch removed: the output slew of the flop comes from the same waveform that
+/// shapes the net, so its bits move with the clock slew and the ordinary propagation marks the
+/// sinks.
+#[test]
+fn a_clock_slew_change_reaches_the_sinks_behind_the_register() {
+    use sc_db::library::{DriverWaves, WaveSource};
+    let mut libs = crate::timer::wave_model_tests::wave_libs_on(1.0, &[("INV", usize::MAX)], 0.0);
+    {
+        let slews = [0.0, 50.0, 200.0];
+        let loads = [1.0, 5.0, 50.0];
+        let levels = [0.1, 0.2, 0.3, 0.5, 0.65, 0.8, 0.9];
+        let (mut time, mut current) = (Vec::new(), Vec::new());
+        for s in slews {
+            for c in loads {
+                for v in levels {
+                    time.push(7.0 + 4.0 * c * v);
+                    current.push(1.0 / (4.0 * (1.0 + 0.04 * s * v)));
+                }
+            }
+        }
+        let w = DriverWaves {
+            slew: slews.to_vec(),
+            load: loads.to_vec(),
+            levels: levels.to_vec(),
+            time,
+            current,
+            reference: vec![0.0; 3],
+            swing: 1.0,
+            source: WaveSource::Ccs,
+        };
+        let l = std::sync::Arc::make_mut(&mut libs.libs[0].library);
+        let d = l.masters.iter().position(|m| m.name == "DFF").unwrap();
+        let t = std::sync::Arc::make_mut(&mut l.masters[d].arcs[0].tables);
+        t.rise_wave = Some(w.clone());
+        t.fall_wave = Some(w);
+        let k = l.masters.iter().position(|m| m.name == "INV").unwrap();
+        let mut m = l.masters[k].clone();
+        m.name = "INV2".to_owned();
+        for p in &mut m.pins {
+            p.cap_ff *= 4.0;
+            p.rise_cap_ff = p.rise_cap_ff.map(|c| c * 4.0);
+            p.fall_cap_ff = p.fall_cap_ff.map(|c| c * 4.0);
+        }
+        let at = l.masters.partition_point(|x| x.name.as_str() < "INV2");
+        l.masters.insert(at, m);
+    }
+    // The sink of the net behind the register is far from it, so that the net has a wire.
+    let mk = || {
+        let mut r = Rig::new(
+            libs.clone(),
+            INSTS,
+            PORTS,
+            "set_propagated_clock [get_clocks clk]\nset_input_delay 0 -clock clk [get_ports din]\n",
+        );
+        r.place("u_ff2", 150_000);
+        r.sync().unwrap();
+        r
+    };
+    let mut r = mk();
+    r.resize("u_i2", "INV2");
+    r.sync().unwrap();
+    r.assert_fresh();
+}
+
+/// A move of a clock inverter changes the wires of the clock nets and no pin of them is marked
+/// by the sync; the pass finds fallbacks of the waveform model at members (the hand library has
+/// no waveforms), and the notes equal a fresh timer's. `mark_nets` makes the notes again
+/// (a conservative refresh with no hook: no hand design changes a note through that flag alone).
+#[test]
+fn the_notes_of_the_clock_times_follow_an_edit() {
+    let mut r = inv2_rig("");
+    assert!(!r.t.sv[0].ct.found.is_empty(), "the pass found nothing");
+    r.place("u_i2", 200_000);
+    r.sync().unwrap();
+    r.assert_fresh();
+}
+
+/// A sync at a placement that moved a cell with no change of the database: nothing but the
+/// refresh of the clock times marks the design, and with a latch behind the clock net the time
+/// borrowing must run again for it.
+#[test]
+fn a_placement_only_sync_settles_the_latches_for_the_refresh() {
+    use sc_core::geom::{Orient, Point, Rect};
+    const LATCH: Insts<'static> = &[
+        ("u_i1", "INV", &[("A", "n_clk"), ("Y", "n1")]),
+        ("u_i2", "INV", &[("A", "n1"), ("Y", "n2")]),
+        ("u_ff1", "DFF", &[("CK", "n2"), ("D", "n_d"), ("Q", "n_q")]),
+        ("u_l", "LAT", &[("D", "n_q"), ("G", "n_clk"), ("Q", "n_lq")]),
+        (
+            "u_ff2",
+            "DFF",
+            &[("CK", "n_clk"), ("D", "n_lq"), ("Q", "n_o")],
+        ),
+    ];
+    let r = Rig::new(
+        crate::timer::tests::libs(),
+        LATCH,
+        PORTS,
+        "set_propagated_clock [get_clocks clk]\nset_input_delay 0 -clock clk [get_ports din]\n",
+    );
+    let db = r.db;
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let io: Vec<sc_db::overlay::OverlayPin> = (0..PORTS.len())
+        .map(|k| sc_db::overlay::OverlayPin {
+            port: sc_core::id::PortId::new(u32::try_from(k).unwrap()),
+            at: Point {
+                x: 0,
+                y: 3_000 * i32::try_from(k).unwrap(),
+            },
+            orient: Orient::N,
+            shape: Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
+            layer: None,
+        })
+        .collect();
+    let die = Rect::new(Point { x: 0, y: 0 }, Point { x: 1, y: 1 });
+    let mut ov = sc_db::PlacementOverlay::new(
+        die,
+        die,
+        Vec::new(),
+        io,
+        d.insts.len() as usize,
+        d.generation,
+    );
+    for i in 0..d.insts.len() {
+        ov.place(
+            sc_core::id::InstId::new(i),
+            Point {
+                x: *d.insts.x.get(i),
+                y: *d.insts.y.get(i),
+            },
+            *d.insts.orient.get(i),
+        );
+    }
+    let job = sc_kernel::Job::new(None);
+    let mut para = crate::para::Estimator::new();
+    let (mut t, _) = Timer::from_db(
+        &db,
+        &ov,
+        &mut para,
+        &r.k,
+        &crate::knobs::WireKnobs::default(),
+        &job,
+    )
+    .unwrap();
+    t.update(&job).unwrap();
+    let i2 = inst_named(&db, "u_i2");
+    ov.place(i2, Point { x: 200_000, y: 0 }, Orient::N);
+    t.sync(&db, &ov, &mut para, &job).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.clock_refreshes), (0, 1), "{s:?}");
 }

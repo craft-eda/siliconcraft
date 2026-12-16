@@ -101,6 +101,46 @@ impl ObjAttrs for EditObject {
     }
 }
 
+/// A lookup of the log that an object of an edit matched: what the lookup asks for, for the
+/// record of a hit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HitLookup {
+    /// The kind of object the lookup finds.
+    pub kind: QueryKind,
+    /// A lookup of hierarchy pins.
+    pub hier: bool,
+    /// The exact name or the pattern.
+    pub pattern: String,
+    /// The text of the filter that guards the lookup.
+    pub guard: Option<String>,
+}
+
+impl std::fmt::Display for HitLookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let hier = if self.hier { " hier" } else { "" };
+        write!(f, "{:?}{hier} `{}`", self.kind, self.pattern)?;
+        if let Some(g) = &self.guard {
+            write!(f, " filter `{g}`")?;
+        }
+        Ok(())
+    }
+}
+
+/// How the object specifications of a resolution were answered, summed over its walks: a
+/// measurement, not part of what a log says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpecCounts {
+    /// Keyed specifications evaluated (the first of each key in a walk).
+    pub keyed_evaluated: u64,
+    /// Keyed specifications answered again from the memo of the walk.
+    pub replayed: u64,
+    /// Specifications with no key (`-of_objects`, joined collections, clocks, registers, bare
+    /// names): evaluated each time.
+    pub unkeyed: u64,
+    /// Evaluated specifications whose result holds a hierarchy pin.
+    pub hier: u64,
+}
+
 /// A lookup of the log.
 #[derive(Clone, Debug)]
 struct Glob {
@@ -201,6 +241,13 @@ impl QueryLog {
     /// names in `visited`.
     #[must_use]
     pub fn names_hit(&self, o: &EditObject, visited: &mut u64) -> bool {
+        self.names_hit_which(o, visited).is_some()
+    }
+
+    /// [`QueryLog::names_hit`], and the first lookup that matched (exact names before
+    /// patterns, in the order of the names of the object).
+    #[must_use]
+    pub fn names_hit_which(&self, o: &EditObject, visited: &mut u64) -> Option<HitLookup> {
         // A pin of a module instance is found by a hierarchy pin lookup, and by a lookup of
         // pins that the log does not tell apart; a leaf pin by a lookup of leaf pins only.
         let looks: &[bool] = if o.hier { &[false, true] } else { &[false] };
@@ -209,13 +256,19 @@ impl QueryLog {
         } else {
             &o.names
         };
+        let guard_text = |g: Option<usize>| g.map(|g| self.guards[g].0.clone());
         for name in names {
             *visited += 1;
             for &h in looks {
                 if let Some(gs) = self.exact.get(&((o.kind, h), name.clone()))
-                    && gs.iter().any(|&g| self.guard_holds(g, o))
+                    && let Some(&g) = gs.iter().find(|&&g| self.guard_holds(g, o))
                 {
-                    return true;
+                    return Some(HitLookup {
+                        kind: o.kind,
+                        hier: h,
+                        pattern: name.clone(),
+                        guard: guard_text(g),
+                    });
                 }
             }
             let mut steps = NAME_STEPS;
@@ -225,11 +278,16 @@ impl QueryLog {
                 }
                 let m = g.pattern.matches(name, &mut steps);
                 if m.unwrap_or(true) && self.guard_holds(g.guard, o) {
-                    return true;
+                    return Some(HitLookup {
+                        kind: o.kind,
+                        hier: g.look.1,
+                        pattern: g.pattern.as_str().to_owned(),
+                        guard: guard_text(g.guard),
+                    });
                 }
             }
         }
-        false
+        None
     }
 
     /// Whether a lookup returned `obj`, or `obj` is an anchor of a query.
@@ -242,6 +300,17 @@ impl QueryLog {
     #[must_use]
     pub fn touches_net(&self, n: u32) -> bool {
         self.found.contains(&ObjRef::Net(n)) || self.read_nets.contains(&n)
+    }
+
+    /// Why the flat net `n` is in the log: a lookup returned it (`Some(true)`), only a query
+    /// read its pins (`Some(false)`), or neither (`None`).
+    #[must_use]
+    pub fn net_source(&self, n: u32) -> Option<bool> {
+        if self.found.contains(&ObjRef::Net(n)) {
+            Some(true)
+        } else {
+            self.read_nets.contains(&n).then_some(false)
+        }
     }
 
     /// Whether an object of `shifted` (pins that moved onto or off a net) or of `touched` (the
@@ -279,6 +348,44 @@ impl QueryLog {
             .into_iter()
             .filter_map(new)
             .collect();
+    }
+
+    /// Gives the ports the lookups returned or the queries anchored on their new numbers: the
+    /// source numbers a port as the number of pin rows plus its index, and an edit moved the
+    /// first port from `old_base` to `new_base`. One pass over the objects.
+    pub fn renumber_ports(&mut self, old_base: u32, new_base: u32) {
+        if old_base == new_base || fault!(PortsNotRenumbered) {
+            return;
+        }
+        let new = |o: ObjRef| match o {
+            ObjRef::Port(p) if p.0 >= old_base => {
+                ObjRef::Port(crate::source::SrcPin(p.0 - old_base + new_base))
+            }
+            other => other,
+        };
+        self.found = std::mem::take(&mut self.found)
+            .into_iter()
+            .map(new)
+            .collect();
+        self.anchors = std::mem::take(&mut self.anchors)
+            .into_iter()
+            .map(new)
+            .collect();
+    }
+
+    /// The numbers of the ports the log holds (as found or as anchors), ascending: for the
+    /// comparison of the log of a patched timer with that of a fresh one.
+    pub(crate) fn port_numbers(&self) -> Vec<u32> {
+        let all: BTreeSet<u32> = self
+            .found
+            .iter()
+            .chain(&self.anchors)
+            .filter_map(|o| match o {
+                ObjRef::Port(p) => Some(p.0),
+                _ => None,
+            })
+            .collect();
+        all.into_iter().collect()
     }
 
     /// The number of lookups and of objects the log holds, for its memory bound.
@@ -334,6 +441,8 @@ pub(super) struct Recording<'a> {
     /// answered, one step less than it spent. [`Recording::warm_cost`] turns the steps a
     /// stretch of work spent into the steps it spends when the memo has its lookups.
     cold_excess: std::sync::atomic::AtomicI64,
+    /// How the specifications were answered.
+    specs: Mutex<SpecCounts>,
 }
 
 impl<'a> Recording<'a> {
@@ -348,7 +457,24 @@ impl<'a> Recording<'a> {
             answers: Mutex::new(std::collections::HashMap::new()),
             hier_answers: Mutex::new(std::collections::HashMap::new()),
             cold_excess: std::sync::atomic::AtomicI64::new(0),
+            specs: Mutex::new(SpecCounts::default()),
         }
+    }
+
+    /// Counts one object specification: how it was answered.
+    pub(super) fn count_spec(&self, f: impl FnOnce(&mut SpecCounts)) {
+        f(&mut self
+            .specs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner));
+    }
+
+    /// How the specifications were answered so far.
+    pub(super) fn take_specs(&self) -> SpecCounts {
+        *self
+            .specs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The mark of the lookups the source has answered so far, for [`Recording::warm_cost`].

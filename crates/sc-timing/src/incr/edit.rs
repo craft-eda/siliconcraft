@@ -977,7 +977,8 @@ impl Timer {
         // numbered again below): the resolution is a hit, as for any other name or net of the
         // edit. The graph patch reads the resolution only for the ideal networks (`walk_pins`)
         // and the size of the exception index, so it goes on.
-        let dissolved_hit = self.listed_net(&net_edit.dissolved);
+        let dissolved_src = self.listed_net(&net_edit.dissolved);
+        let dissolved_hit = dissolved_src.is_some();
         if dissolved_hit && fault!(PatchDissolvedRebuilds) {
             return Ok(Patched::Rebuild(Rebuild::Resolution));
         }
@@ -1148,6 +1149,7 @@ impl Timer {
         // The ports follow the number of pin rows: up when pins were added, down when an undo
         // took pin rows away (their vertices are gone by now).
         if new_base != old_base {
+            self.qlog.renumber_ports(old_base, new_base);
             let g = &mut self.graph;
             if new_base > old_base {
                 let at = (old_base as usize).min(g.src_vertex.len());
@@ -1494,6 +1496,9 @@ impl Timer {
             moved: &moved,
         };
         let hit = self.resolution_changed(&delta, &nets) || dissolved_hit;
+        if hit {
+            self.note_hit(&delta, &nets, dissolved_src, job);
+        }
         if let Some(why) = self.kept(&delta, &touched, job)? {
             return Ok(Patched::Rebuild(why));
         }
@@ -1618,13 +1623,69 @@ impl Timer {
     }
 
     /// Whether a lookup of the resolution returned one of the flat nets `dissolved` (in the
-    /// numbering before the edit): its pins change, so the resolution may.
-    fn listed_net(&self, dissolved: &[u32]) -> bool {
+    /// numbering before the edit): its pins change, so the resolution may. `Some(true)` when a
+    /// lookup returned one, `Some(false)` when a query only read their pins.
+    fn listed_net(&self, dissolved: &[u32]) -> Option<bool> {
         #[cfg(test)]
         if self.force_keep {
-            return false;
+            return None;
         }
-        dissolved.iter().any(|&f| self.qlog.touches_net(f))
+        let mut read = false;
+        for &f in dissolved {
+            match self.qlog.net_source(f) {
+                Some(true) => return Some(true),
+                Some(false) => read = true,
+                None => {}
+            }
+        }
+        read.then_some(false)
+    }
+
+    /// Counts what made the edit a hit of the log, and sends one debug note of it (at most
+    /// `Live::NOTES` a step): the four rules of [`Timer::resolution_changed`] are all tried,
+    /// since a hit may be several at once (the work is the edit's objects and nets, as for the
+    /// rules, and only a hit pays it, as a hit pays a resolution). The first lookup that an
+    /// object of the edit matched is named: its kind, pattern and guard.
+    fn note_hit(
+        &mut self,
+        delta: &Delta,
+        nets: &BTreeSet<u32>,
+        dissolved: Option<bool>,
+        job: &Job,
+    ) {
+        let mut visited = 0;
+        let names = delta.objs.iter().find_map(|o| {
+            self.qlog
+                .names_hit_which(o, &mut visited)
+                .map(|l| (o.names.first().cloned().unwrap_or_default(), l))
+        });
+        let gone = delta.gone.iter().any(|&o| self.qlog.lists(o));
+        let kinds = nets
+            .iter()
+            .filter_map(|&n| self.qlog.net_source(n))
+            .chain(dissolved);
+        let (mut found, mut read) = (false, false);
+        for k in kinds {
+            if k {
+                found = true;
+            } else {
+                read = true;
+            }
+        }
+        let anchor = self.qlog.anchors_hit(&delta.shifted, &delta.touched);
+        let s = &mut self.stats;
+        s.hit_by_names += u64::from(names.is_some());
+        s.hit_by_gone += u64::from(gone);
+        s.hit_by_net_found += u64::from(found);
+        s.hit_by_net_read += u64::from(read && !found);
+        s.hit_by_anchor += u64::from(anchor);
+        let what = names.map_or_else(String::new, |(name, l)| format!("{name} by {l}"));
+        job.live().note(
+            "resolution hit",
+            &format!(
+                "names: [{what}]; gone: {gone}; net: found {found}, read {read}; anchor: {anchor}"
+            ),
+        );
     }
 
     /// Whether pin `p` is a member of the clock network, reaches a clock pin (`clk_reach`) or,

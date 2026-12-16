@@ -670,7 +670,8 @@ impl Timer {
     /// of the clock network made the clock times out of date, the clock pre-pass runs (the first
     /// step of a full update, which reads only the clock network) and the data arrivals stay
     /// stale for the next query that needs them; when the clock times are current (after a
-    /// pre-pass or a full update, with no clock edit since) nothing runs. The
+    /// pre-pass, a full update or the refresh of a sync of a scenario whose values are not
+    /// stale, `Timer::settle_clock_times`, with no clock edit since) nothing runs. The
     /// values are those of `clock_pin_times` bit for bit. For a caller that edits the clock
     /// network and reads only its times between the edits (`cts.refine`).
     ///

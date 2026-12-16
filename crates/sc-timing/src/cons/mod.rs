@@ -59,7 +59,7 @@ use clocks::ClockNet;
 use drc::LimitCmd;
 pub use drc::{DrcClass, DrcLimit, DrcScope};
 pub use ideal::IdealSource;
-pub use log::QueryLog;
+pub use log::{QueryLog, SpecCounts};
 pub use paths::{ExcIndex, ExcKind, Exception, PointSet, UNCLOCKED};
 use query::{Obj, Want};
 pub use query::{PinPatterns, pin_patterns};
@@ -658,7 +658,7 @@ pub fn resolve_logged(
     libs: Option<&LibSet>,
     clk: ClockCx<'_>,
 ) -> Result<(Resolved, Vec<Diagnostic>, QueryLog), Vec<Diagnostic>> {
-    resolve_logged_in(cons, src, g, lib, libs, clk, &Live::none())
+    resolve_logged_in(cons, src, g, lib, libs, clk, &Live::none()).map(|(r, d, l, _)| (r, d, l))
 }
 
 /// [`resolve_logged`] with the phases of the resolution on `live` (`Live::phase`): `topo` (the
@@ -678,7 +678,7 @@ pub fn resolve_logged_in(
     libs: Option<&LibSet>,
     clk: ClockCx<'_>,
     live: &Live,
-) -> Result<(Resolved, Vec<Diagnostic>, QueryLog), Vec<Diagnostic>> {
+) -> Result<(Resolved, Vec<Diagnostic>, QueryLog, log::SpecCounts), Vec<Diagnostic>> {
     let topo = live.phase("topo");
     let rec = log::Recording::new(src, clk.topo);
     drop(topo);
@@ -726,7 +726,8 @@ pub fn resolve_logged_in(
     if failed {
         Err(diags)
     } else {
-        Ok((r, diags, rec.take_log()))
+        let specs = rec.take_specs();
+        Ok((r, diags, rec.take_log(), specs))
     }
 }
 

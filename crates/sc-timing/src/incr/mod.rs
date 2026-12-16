@@ -58,6 +58,7 @@ use crate::types::{El, Rf, TagId, VertexId};
 use sc_steiner::Lut;
 use std::sync::Arc;
 
+pub(crate) mod clock_diff;
 pub mod cone;
 #[cfg(test)]
 mod cone_tests;
@@ -187,6 +188,15 @@ pub struct IncrStats {
     /// of a scenario stale (once per sync, not per scenario): a read of a value then runs a full update, a read of the clock alone
     /// (`Timer::clock_pin_times_alone`) the clock pre-pass.
     pub clock_updates: u64,
+    /// Refreshes of the clock times of a scenario that was not stale after such a sync
+    /// (`incr::clock_diff`): the clock pre-pass ran again, the entries were compared with the
+    /// old ones and the readers of the entries that changed were marked.
+    pub clock_refreshes: u64,
+    /// The vertices and endpoints those refreshes marked, summed over the scenarios.
+    pub clock_marks: u64,
+    /// Refreshes that found the insertion delay of a generated clock or which clocks are
+    /// propagated changed, and made the scenario stale instead (`FullCause::ClockInsertion`).
+    pub clock_insertion: u64,
     /// Clock pre-passes run alone by `Timer::clock_pin_times_alone`, the data arrivals left
     /// stale.
     pub clock_passes: u64,
@@ -229,6 +239,29 @@ pub struct IncrStats {
     pub hit_ports_equal: u64,
     /// Of those: the case analysis seeds are equal.
     pub hit_case_equal: u64,
+    /// Of the hits: an object the edit adds or removes is found by a lookup of the log (its
+    /// name matches a pattern and the guard holds). A hit may be of several kinds at once.
+    pub hit_by_names: u64,
+    /// Of the hits: an object the edit removes was returned by a lookup or is an anchor.
+    pub hit_by_gone: u64,
+    /// Of the hits: a net the edit touches was returned by a lookup.
+    pub hit_by_net_found: u64,
+    /// Of the hits: a net the edit touches was not returned by a lookup, but a query read its
+    /// pins.
+    pub hit_by_net_read: u64,
+    /// Of the hits: a pin that moved or a cell the edit added or connected otherwise is an
+    /// anchor of a query.
+    pub hit_by_anchor: u64,
+    /// Object specifications with a key that the resolutions of the hits evaluated (the first of
+    /// each key in a walk), summed over the walks of each.
+    pub specs_keyed_evaluated: u64,
+    /// Specifications those resolutions answered from the memo of the walk.
+    pub specs_replayed: u64,
+    /// Specifications with no key (`-of_objects`, joined collections, clocks, registers, bare
+    /// names), which are evaluated each time.
+    pub specs_unkeyed: u64,
+    /// Evaluated specifications whose result holds a hierarchy pin.
+    pub specs_hier: u64,
     /// Vertices in the difference of the point sets that the edit made or removed, summed over
     /// the hits.
     pub hit_diff_fresh: u64,
@@ -275,6 +308,8 @@ pub(crate) struct Again {
     pub res_diags: Vec<Diagnostic>,
     pub trace_diags: Vec<Diagnostic>,
     pub qlog: crate::cons::QueryLog,
+    /// How the resolution answered the object specifications.
+    pub specs: crate::cons::SpecCounts,
 }
 
 /// Constraints that do not resolve on the graph of a timer.
@@ -452,6 +487,9 @@ impl Timer {
                 }
                 if why.is_none() {
                     self.refresh_para(placement, para, job)?;
+                    // Before any value is read or compared: no reader sees clock times that are
+                    // out of date while the values are not stale.
+                    self.settle_clock_times(job)?;
                 }
                 if why.is_none() && self.knobs.check_full {
                     self.update(job)?;
@@ -670,6 +708,9 @@ impl Timer {
         }
         if self.partial {
             // The frontier past the level of `bring_partial` stays pending.
+            for st in &mut self.sv {
+                st.clock_unread = false;
+            }
             return Ok(());
         }
         for s in 0..self.sv.len() {
@@ -802,6 +843,7 @@ impl Timer {
         }
         self.failed.is_some()
             || st.stale
+            || st.clock_times == crate::timer::ClockTimesState::OutOfDate
             || !st.pending.fwd.is_empty()
             || st.pending.tag_check
             || (st.pending.latches && !self.latches.is_empty())
@@ -840,7 +882,10 @@ impl Timer {
             BTreeSet::new(),
             &BTreeSet::new(),
             Some((placement, para)),
-        )
+        )?;
+        // Every net moves: the full update of the values is cheaper than a refresh.
+        self.clock_dirty_to_stale();
+        Ok(())
     }
 
     /// What the syncs and incremental updates did so far.
@@ -893,7 +938,17 @@ impl Timer {
 
     /// The error of the last sync, when it failed: the state is then not of any epoch.
     pub(crate) fn usable(&self) -> Result<(), Diagnostic> {
-        self.failed.clone().map_or(Ok(()), Err)
+        let r = self.failed.clone().map_or(Ok(()), Err);
+        // The sync settles the clock times of every scenario that is not stale
+        // (`Timer::settle_clock_times`): no reader sees them out of date.
+        debug_assert!(
+            r.is_err()
+                || self.sv.iter().all(|st| {
+                    st.stale || st.clock_times == crate::timer::ClockTimesState::Current
+                }),
+            "clock times out of date in a scenario whose values are not stale"
+        );
+        r
     }
 
     /// Brings the arrivals and slews up to the level of `v`.
@@ -1168,6 +1223,7 @@ impl Timer {
 
     /// Computes the forward frontier below level `end`, a level at a time.
     fn forward_until(&mut self, end: u32, job: &Job) -> Result<(), Diagnostic> {
+        self.sv[self.cur].clock_unread = false;
         while let Some(&(level, _)) = self.sv[self.cur].pending.fwd.first() {
             if level >= end {
                 break;
@@ -1197,6 +1253,7 @@ impl Timer {
         beyond: u32,
         job: &Job,
     ) -> Result<(), Diagnostic> {
+        self.sv[self.cur].clock_unread = false;
         let stop: BTreeSet<u32> = stops.iter().map(|v| v.0).collect();
         let mut stage: BTreeSet<u32> = BTreeSet::new();
         // The hops left past a stop, per vertex: the most that any path to it leaves.
@@ -1669,9 +1726,12 @@ impl Timer {
             stats.resolution_kept + stats.resolution_patched,
             stats.resolution_patched,
         );
+        // The same for the clock refreshes: a fresh build has none.
+        let clock_checked = stats.clock_refreshes;
         *self = t;
         self.stats = stats;
         (self.kept_checked, self.patch_checked) = checked;
+        self.clock_checked = clock_checked;
         self.stats.rebuilds += 1;
         self.stale_cause = FullCause::after(why);
         Ok(())
@@ -1907,22 +1967,23 @@ impl Timer {
             let driver = self.graph.nets.driver[n as usize];
             // A net of the ideal clock network has no wire model, and its pins have the ideal
             // clock arrival whatever the net: nothing on it changes. A net of the network of a
-            // propagated clock changes the clock arrivals behind it: the clock times are out of
-            // date and the values stale, so the next read of a value runs a full update and the
-            // next read of the clock alone runs the clock pre-pass.
+            // propagated clock changes the clock times behind it: they are out of date, and
+            // the sync refreshes them once its edits are in (`Timer::settle_clock_times`): the
+            // pre-pass runs again, and the readers of the entries that changed are marked.
             if driver != NONE && self.clk.is_propagated(VertexId(driver)) {
-                // Counted once, however many scenarios the sync makes stale.
-                let mut made_stale = false;
+                // Counted once for the sync, and only when a scenario has values to keep.
+                if !self.clock_dirty && self.sv.iter().any(|st| !st.stale) {
+                    self.stats.clock_updates += 1;
+                }
+                self.clock_dirty = true;
+                // A conservative refresh of the notes, not a rule with a hook: the pins of a
+                // member net are not marked (`continue` below), and no test shows a note that
+                // changes through this flag alone.
                 for st in &mut self.sv {
                     st.clock_times = crate::timer::ClockTimesState::OutOfDate;
                     if !st.stale {
-                        st.stale = true;
-                        made_stale = true;
+                        st.pending.notes = true;
                     }
-                }
-                if made_stale {
-                    self.stale_cause = FullCause::NetEdit;
-                    self.stats.clock_updates += 1;
                 }
             }
             if driver != NONE && self.clk.is_ideal(VertexId(driver)) {
@@ -2124,7 +2185,7 @@ impl Timer {
         let mut case_pins: Vec<(VertexId, bool)> = seeds;
         case_pins.sort_unstable();
         let phase = live.phase("resolve");
-        let (mut res, res_diags, qlog) = match crate::cons::resolve_logged_in(
+        let (mut res, res_diags, qlog, specs) = match crate::cons::resolve_logged_in(
             &cons,
             self.src.objects(),
             &self.graph,
@@ -2156,6 +2217,7 @@ impl Timer {
             res_diags,
             trace_diags,
             qlog,
+            specs,
         }))
     }
 
@@ -2188,6 +2250,15 @@ impl Timer {
         }
         if let Some(table) = again.res.first_difference(&self.res) {
             return Err(differs(&format!("the table `{table}`")));
+        }
+        // The log of the queries is a table of the resolution too: the flat nets the lookups
+        // returned or the queries read, and the ports (numbered after the pin rows, which an
+        // edit that adds cells moves), of a resolution on this graph.
+        if again.qlog.nets().ne(self.qlog.nets()) {
+            return Err(differs("the nets the lookups returned"));
+        }
+        if again.qlog.port_numbers() != self.qlog.port_numbers() {
+            return Err(differs("the ports the lookups returned"));
         }
         // The diagnostics are part of the result: a note that appears or goes with a new name
         // is a change the tables do not show.
@@ -2314,7 +2385,8 @@ impl Timer {
         job: &Job,
     ) -> Result<(), Diagnostic> {
         let patched = self.stats.resolution_patched;
-        if patched <= self.patch_checked {
+        let refreshed = self.stats.clock_refreshes;
+        if patched <= self.patch_checked && refreshed <= self.clock_checked {
             return self.check_kept_resolution(snap, job);
         }
         // The last read of the step may have left work pending (a forward-only read, the
@@ -2323,6 +2395,7 @@ impl Timer {
         self.update(job)?;
         self.check_full(snap, placement, para, job)?;
         self.patch_checked = patched;
+        self.clock_checked = refreshed;
         self.kept_checked = self.stats.resolution_kept + patched;
         Ok(())
     }
@@ -2353,6 +2426,9 @@ impl Timer {
             }
             if let Some(m) = self.cache_difference(&fresh, s) {
                 return Err(Diagnostic::new(CACHE_MISMATCH, m));
+            }
+            if let Some(m) = self.clock_difference(&fresh, s) {
+                return Err(Diagnostic::new(crate::codes::CLOCK_MISMATCH, m));
             }
         }
         if let Some(nl) = self.src.as_netlist()
@@ -2813,13 +2889,6 @@ impl Timer {
                 return both("the fallbacks of the wire models".to_owned(), &fa, &fb);
             }
         }
-        let (qa, qb): (BTreeSet<_>, BTreeSet<_>) = (
-            self.qlog.nets().map(|n| root(self, n)).collect(),
-            full.qlog.nets().map(|n| root(full, n)).collect(),
-        );
-        if qa != qb {
-            return both("the nets the lookups returned".to_owned(), &qa, &qb);
-        }
         if let (Some(a), Some(b)) = (self.src.as_netlist(), full.src.as_netlist())
             && let Some(m) = a.cache_difference(b)
         {
@@ -2938,6 +3007,17 @@ impl Timer {
         let at = sc_db::DesignPlacement::of(db.id(), &snap);
         let mut p = self.take_para();
         let r = self.sync(db, &at, &mut p, job);
+        Self::put_para(p);
+        r
+    }
+
+    /// Tests: [`Timer::check_patched`] at the committed placement of `db`, with the estimator of
+    /// the timer.
+    pub(crate) fn check_patched_db(&mut self, db: &Db, job: &Job) -> Result<(), Diagnostic> {
+        let snap = db.snapshot();
+        let at = sc_db::DesignPlacement::of(db.id(), &snap);
+        let p = self.take_para();
+        let r = self.check_patched(&snap, &at, &p, job);
         Self::put_para(p);
         r
     }

@@ -19,8 +19,13 @@ use crate::types::VertexId;
 pub enum FullCause {
     /// The first read of a timer that was built, not rebuilt.
     FirstBuild,
-    /// An edit of a net in the network of a propagated clock made the values stale.
+    /// A bulk change of positions touched a net in the network of a propagated clock, or a second
+    /// edit of such a net came with no value read since the refresh of the first, and made the
+    /// values stale.
     NetEdit,
+    /// An edit of a net in the network of a propagated clock changed the insertion delay of a
+    /// generated clock or which clocks are propagated: every arrival of those clocks moves.
+    ClockInsertion,
     /// A vertex got other tag slots than it holds.
     TagSlot,
     /// The tag IDs left the order a full update gives them.
@@ -47,9 +52,10 @@ pub enum FullCause {
 
 impl FullCause {
     /// Every cause, in the order of the counters.
-    pub const ALL: [FullCause; 13] = [
+    pub const ALL: [FullCause; 14] = [
         FullCause::FirstBuild,
         FullCause::NetEdit,
+        FullCause::ClockInsertion,
         FullCause::TagSlot,
         FullCause::TagOrder,
         FullCause::CheckFull,
@@ -72,6 +78,7 @@ impl FullCause {
         match self {
             FullCause::FirstBuild => "full_first_build",
             FullCause::NetEdit => "full_net_edit",
+            FullCause::ClockInsertion => "full_clock_insertion",
             FullCause::TagSlot => "full_tag_slot",
             FullCause::TagOrder => "full_tag_order",
             FullCause::CheckFull => "full_check_full",

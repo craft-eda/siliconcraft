@@ -346,6 +346,8 @@ pub const BUFFERED_BUFFER_MOVE: Code = Code::error("TIM0612");
 /// A table or note a timer derives from its resolved constraints differs from the one derived
 /// again from the constraints resolved again.
 pub const DERIVED_MISMATCH: Code = Code::error("TIM0613");
+/// The clock times of an incrementally updated timer differ from those of a fresh build.
+pub const CLOCK_MISMATCH: Code = Code::error("TIM0614");
 
 /// A report directory or one of its files cannot be written.
 pub const REPORT_DIR: Code = Code::error("TIM0701");
@@ -1974,6 +1976,21 @@ pub const CODES: &[CodeInfo] = &[
                       with the message and the edits that led to it. Severity: error.",
     },
     CodeInfo {
+        code: CLOCK_MISMATCH,
+        summary: "clock times differ from a fresh build",
+        explanation: "The latency and slew of a propagated clock at the pins of its network, \
+                      the insertion delay of a generated clock, which clocks are propagated \
+                      and what the clock pass found at each member are made by the clock \
+                      pre-pass. With `timing.check_full` on, each incremental update is \
+                      followed by a fresh build of the same design, and these tables must \
+                      equal those of the fresh build bit for bit, entry by entry (matched by \
+                      pin, clock and polarity). The message names the first entry that \
+                      differs and gives both values. A clock time was kept that an edit of \
+                      the clock network should have changed. This is a bug in the timer; \
+                      report it with the message and the edits that led to it. Severity: \
+                      error.",
+    },
+    CodeInfo {
         code: MOVE_PROPAGATED_CLOCK,
         summary: "move on the network of a propagated clock",
         explanation: "The cone of a move does not run the clock pre-pass, so it cannot give the \
@@ -2224,14 +2241,15 @@ mod tests {
                 "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509",
                 "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0516",
                 "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607",
-                "TIM0609", "TIM0610", "TIM0611", "TIM0612", "TIM0613", "TIM0701", "TIM0702",
-                "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709",
-                "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716",
-                "TIM0719", "TIM0720", "TIM0721", "TIM0722", "TIM0723", "TIM0724", "TIM0725",
-                "TIM0726", "TIM0727", "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803",
-                "TIM0804", "TIM0805", "TIM0806", "TIM0807", "TIM0808", "TIM0809", "TIM0810",
-                "TIM0811", "TIM0812", "TIM0813", "TIM0814", "TIM0815", "TIM0816", "TIM0817",
-                "TIM0818", "TIM0819", "TIM0820", "TIM0821", "TIM0822", "TIM0823", "TIM0824"
+                "TIM0609", "TIM0610", "TIM0611", "TIM0612", "TIM0613", "TIM0614", "TIM0701",
+                "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708",
+                "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715",
+                "TIM0716", "TIM0719", "TIM0720", "TIM0721", "TIM0722", "TIM0723", "TIM0724",
+                "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729", "TIM0801", "TIM0802",
+                "TIM0803", "TIM0804", "TIM0805", "TIM0806", "TIM0807", "TIM0808", "TIM0809",
+                "TIM0810", "TIM0811", "TIM0812", "TIM0813", "TIM0814", "TIM0815", "TIM0816",
+                "TIM0817", "TIM0818", "TIM0819", "TIM0820", "TIM0821", "TIM0822", "TIM0823",
+                "TIM0824"
             ]
         );
     }

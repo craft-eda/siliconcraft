@@ -23,7 +23,7 @@ fn wave_libs(load_lo: f64) -> LibSet {
 /// The hand library with the waveform on the first `n` arcs of each master `(name, n)`. With
 /// `bend` not 0 the waveform is curved in a way that depends on the input slew (the shape of the
 /// driving point is then not the same for every input slew).
-fn wave_libs_on(load_lo: f64, on: &[(&str, usize)], bend: f64) -> LibSet {
+pub(crate) fn wave_libs_on(load_lo: f64, on: &[(&str, usize)], bend: f64) -> LibSet {
     wave_libs_slews(load_lo, on, bend, [0.0, 50.0, 200.0])
 }
 

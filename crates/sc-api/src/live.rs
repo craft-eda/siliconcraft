@@ -16,6 +16,8 @@
 //! - event target `sc::detail`: `kind`, `iter`, `labels` (joined with `,`, empty for none; a
 //!   label holds no comma), `n`, `v0`..`v11`; or `kind`, `bad = true` for a detail that did
 //!   not fit its kind.
+//! - event target `sc::note`, debug level: `what`, `text`; for measurement runs, at most
+//!   [`Live::NOTES`] a step ([`Live::note`]).
 //! - event target `sc::metric`: `seq`, `task` (-1 for none), `iter` (-1 for none), `name`,
 //!   `value`.
 //!
@@ -42,6 +44,8 @@ struct Inner {
     sent: Mutex<(&'static str, u64)>,
     /// The open phases, outermost first, with their spans.
     open: Mutex<Vec<(&'static str, Span)>>,
+    /// The notes sent so far ([`Live::note`]).
+    notes: std::sync::atomic::AtomicU32,
 }
 
 impl Inner {
@@ -159,6 +163,8 @@ pub const TIMER_PHASES: &[&str] = &[
     "wires",
     "scenarios",
     "delay",
+    "clock_refresh",
+    "pre_pass",
 ];
 
 impl Live {
@@ -191,8 +197,40 @@ impl Live {
                 units,
                 sent: Mutex::new(("", 0)),
                 open: Mutex::new(Vec::new()),
+                notes: std::sync::atomic::AtomicU32::new(0),
             })),
         }
+    }
+
+    /// The most notes of [`Live::note`] a step sends.
+    pub const NOTES: u32 = 64;
+
+    /// Sends one debug note `what: text` for a measurement run, in the innermost open phase,
+    /// when a subscriber records debug events of `sc::note`. At most [`Live::NOTES`] a step: the
+    /// later ones are dropped, so the stream stays bounded however long the step runs.
+    pub fn note(&self, what: &'static str, text: &str) {
+        let Some(inner) = &self.inner else { return };
+        if !tracing::enabled!(target: "sc::note", tracing::Level::DEBUG) {
+            return;
+        }
+        if inner
+            .notes
+            .try_update(
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+                |n| (n < Self::NOTES).then_some(n + 1),
+            )
+            .is_err()
+        {
+            return;
+        }
+        tracing::event!(
+            target: "sc::note",
+            parent: &inner.parent(),
+            tracing::Level::DEBUG,
+            what,
+            text
+        );
     }
 
     /// The `step` span, for the runner to enter around the work of the step so the spans

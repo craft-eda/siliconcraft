@@ -510,6 +510,89 @@ fn the_new_log_is_the_one_a_fresh_build_makes() {
     );
 }
 
+/// A port is numbered after the pin rows, so an edit that adds cells moves every port: the
+/// ports of the kept log (found by `get_ports`) take the numbers a fresh build gives them,
+/// after one edit and after a second one that is no hit either.
+#[test]
+fn an_edit_that_moves_the_ports_renumbers_those_of_the_log() {
+    let sdc = "set_false_path -through [get_ports in1]\n\
+               set_max_delay 900 -from [get_ports in0] -to [get_ports out1]\n";
+    let check = |fault: Option<Fault>| {
+        let mut db = fixture();
+        add_sdc_rows_as(&mut db, sdc, &[], false);
+        let mut t = timer(&db, &knobs(0.125, 1.0));
+        let before = t.qlog.port_numbers();
+        assert_ne!(before.len(), 0);
+        let _on = fault.map(set);
+        for (name, at) in [("b1", "g3"), ("b2", "g2")] {
+            insert_buffer(&mut db, name, &[(at, "A")]);
+            t.sync_db(&db, &Job::new(None)).map_err(|e| text(&e))?;
+            let s = t.incr_stats();
+            assert_eq!((s.rebuilds, s.resolution_patched), (0, 0), "{s:?}");
+        }
+        let fresh = timer(&db, &knobs(0.125, 1.0));
+        let (kept, fresh) = (t.qlog.port_numbers(), fresh.qlog.port_numbers());
+        if kept == fresh {
+            Ok(())
+        } else {
+            Err(format!("{kept:?} against {fresh:?}"))
+        }
+    };
+    check(None).unwrap();
+    // With the hook on, `check_full` of the sync is the first to see it (`TIM0609`).
+    let e = check(Some(Fault::PortsNotRenumbered)).unwrap_err();
+    assert!(
+        e.starts_with("TIM0609") && e.contains("the ports the lookups returned"),
+        "{e}"
+    );
+}
+
+/// A hit counts what made it one: a name the edit adds that a lookup finds (a pattern), or a
+/// net it touches that a lookup returned. Each hit is tried against every rule, and the
+/// specifications of its resolution are counted by how they were answered.
+#[test]
+fn a_hit_counts_the_rules_that_made_it_one_and_the_specs_of_its_resolution() {
+    let edit = |db: &mut Db| insert_buffer(db, "b1", &[("g3", "A")]);
+    // A new net named `b1_x` matches `b*_x`; no net that a lookup returned is touched, but the
+    // net `n3` is returned by `get_nets {n3 b*_x}` and the buffer sits on the net of `g3/A`.
+    let sdc = "set_false_path -through [get_cells -of_objects [get_nets {n3 b*_x}]]\n";
+    let s = patched(sdc, &["b*_x", "get_nets*"], edit);
+    assert_eq!(
+        (
+            s.resolution_hits,
+            s.hit_by_names,
+            s.hit_by_gone,
+            s.hit_by_anchor
+        ),
+        (1, 1, 0, 0),
+        "{s:?}"
+    );
+    // The net `n1` is returned by an exact lookup: the edit touches it, and no name it adds
+    // matches `n1`.
+    let s = patched("set_false_path -through [get_nets n1]\n", &[], edit);
+    assert_eq!(
+        (
+            s.resolution_hits,
+            s.hit_by_names,
+            s.hit_by_net_found,
+            s.hit_by_net_read
+        ),
+        (1, 0, 1, 0),
+        "{s:?}"
+    );
+    // The same specification twice in one walk is evaluated once and replayed after.
+    let s = patched(
+        "set_false_path -through [get_cells g*]\nset_false_path -from [get_cells g*]\n",
+        &["g*"],
+        |db| insert_buffer(db, "g9", &[("g3", "A")]),
+    );
+    assert!(
+        s.specs_keyed_evaluated >= 1 && s.specs_replayed >= 1,
+        "{s:?}"
+    );
+    assert_eq!(s.specs_hier, 0, "{s:?}");
+}
+
 /// The `set_dont_touch` objects of the new resolution are the ones the timer holds.
 #[test]
 fn a_patched_resolution_takes_the_new_dont_touch() {

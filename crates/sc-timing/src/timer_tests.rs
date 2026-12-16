@@ -99,7 +99,7 @@ fn grid(v1: TableVar, a1: &[f64], v2: TableVar, a2: &[f64], f: impl Fn(f64, f64)
     }
 }
 
-fn delay_table(f: impl Fn(f64, f64) -> f64) -> Table {
+pub(crate) fn delay_table(f: impl Fn(f64, f64) -> f64) -> Table {
     grid(
         TableVar::InputSlewPs,
         &SLEW_AXIS,

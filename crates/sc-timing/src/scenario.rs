@@ -251,6 +251,10 @@ pub(crate) struct ScenarioState {
     pub(crate) notes: Vec<Diagnostic>,
     pub(crate) path_notes: Vec<Diagnostic>,
     pub(crate) stale: bool,
+    /// The clock times were refreshed (`Timer::settle_clock_times`) and no value was read
+    /// since: a second refresh would pay a pre-pass for each edit, so it makes the scenario
+    /// stale instead.
+    pub(crate) clock_unread: bool,
     /// The full runs of this scenario so far.
     pub(crate) runs: u64,
     /// The comparison of the one move a sync saw committed, made when the update ends: of
@@ -287,6 +291,7 @@ impl ScenarioState {
             notes: Vec::new(),
             path_notes: Vec::new(),
             stale: true,
+            clock_unread: false,
             runs: 0,
             cone_check: None,
         }

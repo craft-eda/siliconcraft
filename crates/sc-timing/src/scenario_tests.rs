@@ -1538,9 +1538,9 @@ fn evaluate_refuses_a_cell_a_corner_lacks() {
     drop(db.begin());
 }
 
-/// A sync that makes the values of two scenarios stale counts one clock update, as for one.
-#[test]
-fn a_clock_update_counts_once_for_every_scenario() {
+/// Two scenarios of the clock design, the values of both read, then the clock inverter resized
+/// and its sync done.
+fn clock_edit_in_two_scenarios() -> (Db, Timer, u64) {
     let mut db = clock_design(scaled_z("tt", 1.0));
     let mut x = db.begin();
     x.add_corner("ff", "ff", scaled_z("ff", 0.5)).unwrap();
@@ -1566,8 +1566,63 @@ fn a_clock_update_counts_once_for_every_scenario() {
     let _ = x.commit("clock inverter");
     let before = t.incr_stats().clock_updates;
     t.sync_db(&db, &Job::new(None)).unwrap();
-    assert!(t.sv[0].stale && t.sv[1].stale, "both scenarios are stale");
+    (db, t, before)
+}
+
+/// A sync that edits a net of the clock in two scenarios counts one clock update, as for one,
+/// refreshes the clock times of both (no scenario is stale), and each reads what a fresh timer
+/// reads.
+#[test]
+fn a_clock_update_counts_once_for_every_scenario() {
+    let (db, mut t, before) = clock_edit_in_two_scenarios();
+    assert!(!t.sv[0].stale && !t.sv[1].stale, "a scenario is stale");
     assert_eq!(t.incr_stats().clock_updates - before, 1);
+    assert_eq!(t.incr_stats().clock_refreshes, 2);
+    let mut f = new_timer(&db, &k()).unwrap();
+    for s in [0, 1] {
+        assert_eq!(values(&mut t, s), values(&mut f, s), "scenario {s}");
+    }
+}
+
+/// Several edits of the clock with no value read between them cost one pre-pass for each
+/// scenario, not one for each edit and scenario: after the first refresh the scenarios go
+/// stale, and the read runs one full update. The values equal a fresh timer's.
+#[test]
+fn clock_edits_with_no_read_between_them_pay_one_pre_pass_for_each_scenario() {
+    let (mut db, mut t, _) = clock_edit_in_two_scenarios();
+    assert_eq!(t.incr_stats().clock_refreshes, 2);
+    for (inst, cell) in [("u_i2", "ZINV"), ("u_i2", "INV"), ("u_i1", "INV")] {
+        let to = db
+            .snapshot()
+            .design
+            .libs
+            .as_ref()
+            .unwrap()
+            .cell(cell)
+            .unwrap();
+        let i = crate::incr::edit::tests::inst(&db, inst);
+        let mut x = db.begin();
+        x.set_master(i, sc_db::MasterRef::LibCell(to)).unwrap();
+        let _ = x.commit("resize");
+        t.sync_db(&db, &Job::new(None)).unwrap();
+    }
+    assert_eq!(t.incr_stats().clock_refreshes, 2, "a pre-pass ran again");
+    assert!(t.sv[0].stale && t.sv[1].stale);
+    let mut f = new_timer(&db, &k()).unwrap();
+    for s in [0, 1] {
+        assert_eq!(values(&mut t, s), values(&mut f, s), "scenario {s}");
+    }
+}
+
+/// With the marks made in the first scenario only (a hook), the second one reads other values
+/// than a fresh timer.
+#[test]
+fn a_clock_refresh_marks_every_scenario() {
+    let _on = crate::cons::fault::set(crate::cons::fault::Fault::ClockFirstScenarioOnly);
+    let (db, mut t, _) = clock_edit_in_two_scenarios();
+    let mut f = new_timer(&db, &k()).unwrap();
+    assert_eq!(values(&mut t, 0), values(&mut f, 0));
+    assert_ne!(values(&mut t, 1), values(&mut f, 1));
 }
 
 // ---- latches in lockstep ----

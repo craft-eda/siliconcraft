@@ -84,6 +84,19 @@ impl Timer {
             HitDiff::default().add_to(&mut self.stats);
             return Ok(Resolve::Rebuild);
         };
+        let c = again.specs;
+        self.stats.specs_keyed_evaluated += c.keyed_evaluated;
+        self.stats.specs_replayed += c.replayed;
+        self.stats.specs_unkeyed += c.unkeyed;
+        self.stats.specs_hier += c.hier;
+        live.note(
+            "resolution specs",
+            &format!(
+                "keyed evaluated {}, replayed {}, unkeyed {}, hierarchy {} (nested specifications \
+                 count in their parent too; the time is in the phases of the resolution)",
+                c.keyed_evaluated, c.replayed, c.unkeyed, c.hier
+            ),
+        );
         let _phase = live.phase("diff");
         let (old, new) = (&self.res, &again.res);
         let shape_equal = old.exceptions.len() == new.exceptions.len()

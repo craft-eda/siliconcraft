@@ -9,8 +9,9 @@ use crate::incr::why::{FullCause, TopoSite};
 /// The work of the timer and of the estimator between two records, as the metrics
 /// `prefix.<name>` of `round`: deterministic counts, never time.
 ///
-/// The rows of the counters of the causes (`rebuilds_before_read`, the `resolution_hits` and
-/// `hit_*` rows, `full_*` by cause and the topology sites) are recorded only when they counted
+/// The rows of the counters of the causes (`rebuilds_before_read`, the `resolution_hits`,
+/// `hit_*` and `specs_*` rows, the `clock_*` rows of the refresh of the clock times, `full_*`
+/// by cause and the topology sites) are recorded only when they counted
 /// something since the last record: a zero row is a row that is not there. They number about
 /// fifty and a repair records them per wave and per sync, so a row of zeros costs the memory
 /// of the step's metrics buffer for nothing.
@@ -76,6 +77,18 @@ pub fn record_rows(
         ("nets_reused", para_was.nets_reused, para_is.nets_reused),
     ];
     // The counters of the causes: a row only for a record that counted one.
+    let causes = cause_rows(was, is);
+    let counted = causes.into_iter().filter(|&(_, old, new)| new > old);
+    for (name, old, new) in rows.into_iter().chain(counted) {
+        #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
+        let v = new.saturating_sub(old) as f64;
+        env.events
+            .metric(Some(round), &format!("{prefix}.{name}"), v);
+    }
+}
+
+/// The counters of the causes of two records: name, count before, count after.
+fn cause_rows<'a>(was: &IncrStats, is: &IncrStats) -> Vec<(&'a str, u64, u64)> {
     let mut causes: Vec<(&str, u64, u64)> = Vec::with_capacity(48);
     causes.extend([
         (
@@ -84,6 +97,26 @@ pub fn record_rows(
             is.rebuilds_before_read,
         ),
         ("resolution_hits", was.resolution_hits, is.resolution_hits),
+        ("clock_refreshes", was.clock_refreshes, is.clock_refreshes),
+        ("clock_marks", was.clock_marks, is.clock_marks),
+        ("clock_insertion", was.clock_insertion, is.clock_insertion),
+        ("hit_by_names", was.hit_by_names, is.hit_by_names),
+        ("hit_by_gone", was.hit_by_gone, is.hit_by_gone),
+        (
+            "hit_by_net_found",
+            was.hit_by_net_found,
+            is.hit_by_net_found,
+        ),
+        ("hit_by_net_read", was.hit_by_net_read, is.hit_by_net_read),
+        ("hit_by_anchor", was.hit_by_anchor, is.hit_by_anchor),
+        (
+            "specs_keyed_evaluated",
+            was.specs_keyed_evaluated,
+            is.specs_keyed_evaluated,
+        ),
+        ("specs_replayed", was.specs_replayed, is.specs_replayed),
+        ("specs_unkeyed", was.specs_unkeyed, is.specs_unkeyed),
+        ("specs_hier", was.specs_hier, is.specs_hier),
         ("hit_shape_equal", was.hit_shape_equal, is.hit_shape_equal),
         (
             "hit_clocks_equal",
@@ -112,13 +145,7 @@ pub fn record_rows(
         let i = site as usize;
         causes.push((site.name(), was.topology_sites[i], is.topology_sites[i]));
     }
-    let counted = causes.into_iter().filter(|&(_, old, new)| new > old);
-    for (name, old, new) in rows.into_iter().chain(counted) {
-        #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
-        let v = new.saturating_sub(old) as f64;
-        env.events
-            .metric(Some(round), &format!("{prefix}.{name}"), v);
-    }
+    causes
 }
 
 #[cfg(test)]

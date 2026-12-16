@@ -736,6 +736,7 @@ impl Cx<'_> {
                 self.const_left.clear();
                 #[cfg(test)]
                 REPLAYED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.src.count_spec(|c| c.replayed += 1);
                 return Some(done.found.clone());
             }
         }
@@ -743,6 +744,17 @@ impl Cx<'_> {
         let steps = self.budget;
         let quiet = (self.diags.len(), self.hit_rows.len(), self.dropped.clone());
         let found = self.objects_evaluated(spec, file, what, tiers);
+        let hier = found
+            .as_ref()
+            .is_some_and(|f| f.iter().any(|o| matches!(o, Obj::Hier(_))));
+        self.src.count_spec(|c| {
+            if key.is_some() {
+                c.keyed_evaluated += 1;
+            } else {
+                c.unkeyed += 1;
+            }
+            c.hier += u64::from(hier);
+        });
         if let (Some(key), Some(found)) = (key, &found)
             && (fault!(ReplayNoisy)
                 || (quiet == (self.diags.len(), self.hit_rows.len(), self.dropped.clone())

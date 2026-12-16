@@ -143,6 +143,13 @@ pub struct Timer {
     /// The number of patched resolutions that a fresh build has been compared with so far
     /// ([`Timer::check_patched`]).
     pub(crate) patch_checked: u64,
+    /// The number of clock refreshes that a fresh build has been compared with so far
+    /// ([`Timer::check_patched`]).
+    pub(crate) clock_checked: u64,
+    /// A net of the network of a propagated clock was edited since the last
+    /// [`Timer::settle_clock_times`]: some scenario that is not stale has clock times that are
+    /// out of date.
+    pub(crate) clock_dirty: bool,
     /// Tests: keep the resolution after a topology edit whatever the log says.
     #[cfg(test)]
     pub(crate) force_keep: bool,
@@ -871,7 +878,7 @@ impl Timer {
             topo: Some(&input),
         };
         let phase = live.phase("resolve");
-        let (mut res, rd, qlog) = crate::cons::resolve_logged_in(
+        let (mut res, rd, qlog, _) = crate::cons::resolve_logged_in(
             cons,
             src.objects(),
             &graph,
@@ -1194,6 +1201,8 @@ impl Timer {
             trace_notes,
             kept_checked: 0,
             patch_checked: 0,
+            clock_checked: 0,
+            clock_dirty: false,
             #[cfg(test)]
             force_keep: false,
             clk,
@@ -1504,6 +1513,7 @@ impl Timer {
             st.v_fallbacks = f.fallbacks;
             st.init = init;
             st.stale = false;
+            st.clock_unread = false;
             st.pending = Pending::default();
             self.make_notes();
         }
@@ -2957,4 +2967,4 @@ mod drc_tests;
 
 #[cfg(test)]
 #[path = "wave_model_tests.rs"]
-mod wave_model_tests;
+pub(crate) mod wave_model_tests;

@@ -118,6 +118,8 @@ mod imp {
         PatchNotesKept,
         /// The log of the queries of the old resolution is kept.
         PatchLogKept,
+        /// The ports of the query log keep their numbers when an edit moves the first port.
+        PortsNotRenumbered,
         /// The `set_dont_touch` records of the old resolution are kept.
         PatchDontTouchKept,
         /// The marks of `-through` lists are dropped when more than one thread runs (a test
@@ -125,6 +127,25 @@ mod imp {
         PatchMarksLostAtManyThreads,
         /// The marks go to the first scenario only.
         PatchFirstScenarioOnly,
+        /// A member whose clock time changed is not marked for the forward pass.
+        ClockNoMember,
+        /// A pin where a clock starts as data and whose clock time changed is not marked.
+        ClockNoStart,
+        /// The pins behind the clock-to-output arcs of a clock pin whose clock time changed are
+        /// not marked.
+        ClockNoLaunch,
+        /// The endpoints of the check arcs of a clock pin whose clock time changed are not
+        /// checked again.
+        ClockNoEnds,
+        /// The latches whose enable pin has another clock time are not settled again.
+        ClockNoLatch,
+        /// The ports of the I/O delays that refer to a pin whose clock time changed are not
+        /// marked.
+        ClockNoIoRef,
+        /// A change of the insertion delay of a generated clock is not seen.
+        ClockIgnoresInsertion,
+        /// The clock times are refreshed in the first scenario only.
+        ClockFirstScenarioOnly,
     }
 
     static ON: AtomicU32 = AtomicU32::new(0);
