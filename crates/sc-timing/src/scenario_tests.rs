@@ -1892,3 +1892,46 @@ fn a_clock_filter_finds_the_register_outputs_through_the_clocks_of_the_timer() {
     assert_eq!(v.len(), 1);
     assert_eq!(v[0].cells.len(), 3, "{v:?}");
 }
+
+/// The values of a timer made on a design with `pack` (when `Some`) or without.
+fn packed_values(db: &Db, pack: Option<&Arc<crate::SharedPack>>) -> Vec<Vec<u64>> {
+    let job = Job::new(None);
+    let snap = db.snapshot();
+    let (mut t, _) = match pack {
+        Some(p) => Timer::new_packed(&snap, &k(), &WireKnobs::default(), p, &job).unwrap(),
+        None => Timer::new(&snap, &k(), &WireKnobs::default(), &job).unwrap(),
+    };
+    values(&mut t, 0)
+}
+
+/// A pack of another library set, or for a first scenario in a corner other than 0, is not used:
+/// the timer packs for itself and has the values it has without a pack. The control is that the
+/// wrong pack would give other values.
+#[test]
+fn a_pack_of_another_set_or_corner_is_not_used() {
+    let job = Job::new(None);
+    // Another set: the design is on `tt`, the pack is of the same corner with slower tables.
+    let mut db = design(scaled("tt", 1.0));
+    add_sdc(&mut db, "default");
+    // The identity of a set is the digest of its files, so the slower set has another one.
+    let mut slower = scaled("tt", 2.0);
+    slower.libs.iter_mut().for_each(|l| l.digest[0] ^= 1);
+    let slow = Arc::new(crate::SharedPack::new(&slower, &job).unwrap());
+    let own = packed_values(&db, None);
+    assert_eq!(packed_values(&db, Some(&slow)), own);
+    let mut other = design(scaled("tt", 2.0));
+    add_sdc(&mut other, "default");
+    assert_ne!(packed_values(&other, None), own, "the control differs");
+    // The pack of the design's own set is used, with the same values.
+    let same = Arc::new(crate::SharedPack::new(&scaled("tt", 1.0), &job).unwrap());
+    assert_eq!(packed_values(&db, Some(&same)), own);
+    // The first scenario in corner 1: the pack of corner 0 must not serve it.
+    let mut two = design(scaled("tt", 1.0));
+    add_sdc(&mut two, "default");
+    add_corner(&mut two, "ff", 0.5);
+    declare(&mut two, vec![def("fast", "ff", true, true)]);
+    let base = Arc::new(crate::SharedPack::new(&scaled("tt", 1.0), &job).unwrap());
+    let want = packed_values(&two, None);
+    assert_eq!(packed_values(&two, Some(&base)), want);
+    assert_ne!(want, own, "the corners differ, so a wrong pack shows");
+}

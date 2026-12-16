@@ -179,6 +179,46 @@ fn everything(snap: &Snapshot, knobs: &TimingKnobs) -> Vec<u64> {
     bits
 }
 
+/// A timer made with a library packed beforehand has every value and the notes of a timer that
+/// packs for itself, in each delay mode the sharing applies to.
+#[test]
+fn a_timer_on_a_shared_packed_library_equals_one_that_packs() {
+    let snap = netlist(2_000, 5);
+    let libs = snap.design.libs.clone().unwrap();
+    let job = Job::new(None);
+    let pack = std::sync::Arc::new(sc_timing::SharedPack::new(&libs, &job).unwrap());
+    for mode in ["correlate", "gain"] {
+        let knobs = TimingKnobs {
+            delay_calc: mode.to_owned(),
+            wire: "none".to_owned(),
+            ..TimingKnobs::default()
+        };
+        let (mut own, own_notes) = Timer::new(&snap, &knobs, &WireKnobs::default(), &job).unwrap();
+        let (mut shared, shared_notes) =
+            Timer::new_packed(&snap, &knobs, &WireKnobs::default(), &pack, &job).unwrap();
+        assert_eq!(own_notes, shared_notes, "{mode}");
+        own.update_full(&job).unwrap();
+        shared.update_full(&job).unwrap();
+        let bits = |t: &mut Timer| -> Vec<u64> {
+            let mut v = Vec::new();
+            for x in 0..t.graph().vertices() {
+                let x = VertexId(u32::try_from(x).unwrap());
+                v.extend(t.slew(x, SC).unwrap().iter().flatten().map(|f| f.to_bits()));
+                for (_, a) in t.arrival(x, SC).unwrap() {
+                    v.extend(a.iter().flatten().map(|f| f.to_bits()));
+                }
+            }
+            let (w, tns) = t.wns_tns(SC, El::Late).unwrap();
+            v.push(w.unwrap().to_bits());
+            v.push(tns.to_bits());
+            v
+        };
+        let (a, b) = (bits(&mut own), bits(&mut shared));
+        assert!(a.len() > 1000, "{mode}: {} values", a.len());
+        assert_eq!(a, b, "{mode}");
+    }
+}
+
 /// One cell in ten a latch on 8000 cells: the time borrowing iteration, its rounds and every
 /// value do not depend on the thread count or the grain.
 #[test]

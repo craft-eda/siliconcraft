@@ -260,6 +260,9 @@ fn controls(
     Ok(c)
 }
 
+/// The most ranks of one structure that one task times after mapping it once (see the rank).
+const RANKS_PER_MAP: usize = 16;
+
 /// The architectures ranked for one region: the catalogue list of its width, the forced
 /// architecture when there is one, else the architecture the region has now, so a region moves
 /// only to an adder that beats the one it has under the same times. The ripple adder is never
@@ -540,12 +543,14 @@ impl Datapath<'_> {
         // The ranking: each candidate mapped as the flow maps and timed at the times.
         let rank = env.live.phase("rank");
         let opts = map_opts(&map, 2);
-        let Some(truth) = Truth::new(libs, &lib, &opts, &tk, &wk, None) else {
+        let Some(mut truth) = Truth::new(libs, &lib, &opts, &tk, &wk, None) else {
             return Err(Diagnostic::new(
                 SYN1406,
                 "the usable library has no inverter to drive the candidate adders",
             ));
         };
+        // The library is packed once, before the parallel ranks, and every timer of them shares it.
+        truth.prepare()?;
         // The architecture each region has now: the stored one, the canonical adder of the lowering
         // for a region the step has not touched.
         let mut base: Vec<AdderArch> = Vec::with_capacity(sites.len());
@@ -609,6 +614,7 @@ impl Datapath<'_> {
         // task order, and the rest take its result.
         let mut first: BTreeMap<truth::RankKey, usize> = BTreeMap::new();
         let mut run: Vec<usize> = Vec::new();
+        let mut run_keys: Vec<truth::RankKey> = Vec::new();
         let mut of_task: Vec<usize> = Vec::with_capacity(tasks.len());
         for (i, &(k, arch)) in tasks.iter().enumerate() {
             let (s, t, arrive) = spec_of(k);
@@ -622,31 +628,95 @@ impl Datapath<'_> {
                 load: &t.load,
             }
             .key(arch);
-            let slot = *first.entry(key).or_insert_with(|| {
-                run.push(i);
-                run.len() - 1
-            });
+            let slot = match first.entry(key) {
+                std::collections::btree_map::Entry::Occupied(o) => *o.get(),
+                std::collections::btree_map::Entry::Vacant(v) => {
+                    run.push(i);
+                    run_keys.push(v.key().clone());
+                    *v.insert(run.len() - 1)
+                }
+            };
             of_task.push(slot);
         }
         out.distinct = run.len() as u64;
-        let done = sc_kernel::try_map_costed(
-            &run,
-            |&i| sites[tasks[i].0].a.len() as u64,
-            |_, &i| {
-                let (k, arch) = tasks[i];
+        // The map of a candidate depends on its architecture, shape and outputs only (not on the
+        // times), and the ranks of a regular design have few of them (tens of structures for
+        // thousands of ranks). The ranks are grouped by structure and each group is cut into
+        // chunks of at most `RANKS_PER_MAP`: one task maps its structure once, times its ranks in
+        // order on forks of the map and drops it. A map costs about two timer builds (the
+        // profile of the step: the map 46 percent and the timer 24 percent of a rank of one map
+        // and one timer), so a chunk of 16 spends about 11 percent of its time on the map, and
+        // the maps of the step are 1/16 of the ranks, not as many as the ranks. Memory is the
+        // threads times one mapped adder (plus the timer of the rank being timed), whatever the
+        // number of structures, and the chunks are in the order of their first rank. The result
+        // of a rank does not depend on the chunking, the thread count or the cache. An error of
+        // the step is the first error of the first chunk that fails, which is the first of the
+        // input only when the chunks that precede it in the order of their first rank do not
+        // fail.
+        let mut by_struct: BTreeMap<&truth::StructKey, Vec<usize>> = BTreeMap::new();
+        for (r, key) in run_keys.iter().enumerate() {
+            by_struct.entry(key.structure()).or_default().push(r);
+        }
+        let mut chunks: Vec<Vec<usize>> = by_struct
+            .into_values()
+            .flat_map(|v| {
+                v.chunks(RANKS_PER_MAP)
+                    .map(<[usize]>::to_vec)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        chunks.sort_unstable_by_key(|c| c[0]);
+        let chunk_ranks = sc_kernel::try_map_costed(
+            &chunks,
+            |c| (sites[tasks[run[c[0]]].0].a.len() * (2 + c.len())) as u64,
+            |_, c| {
+                let spec_for = |i: usize| spec_of(tasks[i].0);
+                let (k, arch) = tasks[run[c[0]]];
                 let (s, t, arrive) = spec_of(k);
-                let spec = Spec {
-                    a: &s.a,
-                    b: &s.b,
-                    cin: s.cin,
-                    want: &s.want,
-                    arrive: &arrive,
-                    required: &t.required,
-                    load: &t.load,
+                let Some(mapped) = truth.map(
+                    arch,
+                    &Spec {
+                        a: &s.a,
+                        b: &s.b,
+                        cin: s.cin,
+                        want: &s.want,
+                        arrive: &arrive,
+                        required: &t.required,
+                        load: &t.load,
+                    },
+                )?
+                else {
+                    return Ok(vec![None; c.len()]);
                 };
-                truth.rank(arch, &spec)
+                c.iter()
+                    .map(|&r| {
+                        let i = run[r];
+                        let (s, t, arrive) = spec_for(i);
+                        truth
+                            .time(
+                                tasks[i].1,
+                                &mapped,
+                                &Spec {
+                                    a: &s.a,
+                                    b: &s.b,
+                                    cin: s.cin,
+                                    want: &s.want,
+                                    arrive: &arrive,
+                                    required: &t.required,
+                                    load: &t.load,
+                                },
+                            )
+                            .map(Some)
+                    })
+                    .collect::<Result<Vec<_>, Diagnostic>>()
             },
         )?;
+        let mut done: Vec<Option<(Fs, f64)>> = vec![None; run.len()];
+        for (c, ranks) in chunks.iter().zip(chunk_ranks) {
+            for (&r, rank) in c.iter().zip(ranks) {
+                done[r] = rank;
+            }
+        }
         let ranks: Vec<Option<(Fs, f64)>> = of_task.iter().map(|&s| done[s]).collect();
         drop(rank);
         // The choice of each region: the first of the candidates that none beats.

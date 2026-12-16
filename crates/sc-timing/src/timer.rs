@@ -376,6 +376,35 @@ pub(crate) struct Config {
     /// (`skew::ClockNetworkTimer`).
     pub(crate) clock_only: bool,
     pub(crate) limit_margin: crate::drc::LimitMargin,
+    /// A library packed once for many timers, used for the library of corner 0 when the delay
+    /// mode is not gain and the set of the design equals the packed one.
+    pub(crate) packed: Option<std::sync::Arc<SharedPack>>,
+}
+
+/// The packed library of a library set, made once and given to many timers of designs on that
+/// set ([`Timer::new_packed`]): the timer then skips the packing, which is the same call
+/// ([`PackedLib::build_with_job`]) with the same result. Read-only, so it is shared across threads.
+#[derive(Debug)]
+pub struct SharedPack {
+    /// The set that was packed: a timer uses the pack only for a design on an equal set.
+    libs: LibSet,
+    lib: std::sync::Arc<PackedLib>,
+    notes: Vec<Diagnostic>,
+}
+
+impl SharedPack {
+    /// Packs `libs`.
+    ///
+    /// # Errors
+    /// The errors of [`PackedLib::build_with_job`].
+    pub fn new(libs: &LibSet, job: &Job) -> Result<SharedPack, Diagnostic> {
+        let (lib, notes) = PackedLib::build_with_job(libs, job)?;
+        Ok(SharedPack {
+            libs: libs.clone(),
+            lib: std::sync::Arc::new(lib),
+            notes,
+        })
+    }
 }
 
 /// Whether every library cell of `d` has a place at `placement` (and there is one): the
@@ -485,6 +514,31 @@ impl Timer {
         )
     }
 
+    /// As [`Timer::new_buffered`] (without a buffered-net model) with the library packed once
+    /// in `packed`: the values of the timer are equal to those of [`Timer::new_buffered`]. It
+    /// is for many small timers over one library set. A timer in gain mode, in a corner other
+    /// than the first, or on a library set other than the packed one packs for itself.
+    ///
+    /// # Errors
+    /// As [`Timer::new`].
+    pub fn new_packed(
+        snap: &Snapshot,
+        knobs: &TimingKnobs,
+        wire: &WireKnobs,
+        packed: &std::sync::Arc<SharedPack>,
+        job: &Job,
+    ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
+        Timer::new_scoped_packed(
+            snap,
+            &DesignPlacement::new(snap),
+            &mut Estimator::new(),
+            (knobs, wire, None),
+            (false, ModeSel::Design),
+            Some(packed),
+            job,
+        )
+    }
+
     /// As [`Timer::new_buffered`], with the pin locations of `placement` (the committed
     /// placement, or a trial placement that the design does not hold, which needs no `placed`
     /// fact) and the wire models from `para`. The timer keeps neither: a later [`Timer::sync`]
@@ -540,8 +594,21 @@ impl Timer {
         snap: &Snapshot,
         placement: &dyn PlacementView,
         para: &mut Estimator,
+        knobs: (&TimingKnobs, &WireKnobs, Option<&Buffered>),
+        scope: (bool, ModeSel<'_>),
+        job: &Job,
+    ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
+        Timer::new_scoped_packed(snap, placement, para, knobs, scope, None, job)
+    }
+
+    /// [`Timer::new_scoped`] with a library packed beforehand.
+    pub(crate) fn new_scoped_packed(
+        snap: &Snapshot,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
         (knobs, wire, buffered): (&TimingKnobs, &WireKnobs, Option<&Buffered>),
         (clock_only, mode): (bool, ModeSel<'_>),
+        packed: Option<&std::sync::Arc<SharedPack>>,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         crate::build::checkpoint(Some(job), "timer.entry")?;
@@ -574,6 +641,7 @@ impl Timer {
                 fanout_fallback: None,
                 clock_only,
                 limit_margin: crate::drc::LimitMargin::NONE,
+                packed: packed.cloned(),
             },
             job,
         )?;
@@ -599,6 +667,7 @@ impl Timer {
             // A rebuild comes from an update, and only a timer with a data path has one.
             clock_only: false,
             limit_margin: self.limit_margin,
+            packed: None,
         }
     }
 
@@ -646,6 +715,7 @@ impl Timer {
                 fanout_fallback: None,
                 clock_only: false,
                 limit_margin: crate::drc::LimitMargin::NONE,
+                packed: None,
             },
             job,
         )
@@ -736,26 +806,39 @@ impl Timer {
         }
         let live = job.live();
         let phase = live.phase("pack");
-        let (mut lib, mut diags) = if corner0 == 0 {
-            PackedLib::build_with_job(libs, job)?
+        let (lib, mut diags) = if let Some(p) = cfg
+            .packed
+            .as_ref()
+            .filter(|p| corner0 == 0 && mode != DelayMode::Gain && p.libs == *libs)
+        {
+            // The library packed once for many timers: the same packing, not repeated.
+            let mut diags = p.notes.clone();
+            if mode == DelayMode::Correlate {
+                diags.extend(p.lib.wave_notes());
+            }
+            (p.lib.clone(), diags)
         } else {
-            PackedLib::build_corner(libs, &views.corners[corner0], job)?
+            let (mut lib, mut diags) = if corner0 == 0 {
+                PackedLib::build_with_job(libs, job)?
+            } else {
+                PackedLib::build_corner(libs, &views.corners[corner0], job)?
+            };
+            if mode == DelayMode::Gain {
+                diags.extend(lib.fit_fallback_note());
+            }
+            // Correlate mode reads the waves of the arcs: one note for each reason an arc has
+            // none (`TIM0425` to `TIM0428`).
+            if mode == DelayMode::Correlate {
+                diags.extend(lib.wave_notes());
+            }
+            if mode == DelayMode::Gain {
+                let (buffer, note) = reference_buffer(libs, "")?;
+                diags.extend(note);
+                lib.set_family_caps(libs);
+                lib.gain = Some(gain_model(libs, &lib, knobs.gain_target, buffer));
+            }
+            (std::sync::Arc::new(lib), diags)
         };
-        if mode == DelayMode::Gain {
-            diags.extend(lib.fit_fallback_note());
-        }
-        // Correlate mode reads the waves of the arcs: one note for each reason an arc has
-        // none (`TIM0425` to `TIM0428`).
-        if mode == DelayMode::Correlate {
-            diags.extend(lib.wave_notes());
-        }
-        if mode == DelayMode::Gain {
-            let (buffer, note) = reference_buffer(libs, "")?;
-            diags.extend(note);
-            lib.set_family_caps(libs);
-            lib.gain = Some(gain_model(libs, &lib, knobs.gain_target, buffer));
-        }
-        let lib = std::sync::Arc::new(lib);
         drop(phase);
         let phase = live.phase("graph");
         let input = src.input(&lib, job)?;

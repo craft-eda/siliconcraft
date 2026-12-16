@@ -71,6 +71,6 @@ pub use prop::wire::Buffered;
 pub use ready::{SlackFigures, TimingGuard, TimingReady};
 pub use regime::{Regime, regime};
 pub use source::TimingSource;
-pub use timer::Timer;
+pub use timer::{SharedPack, Timer};
 pub use types::{ArcId, ClockId, El, NetIdx, Rf, Scenario, TagId, VertexId};
 pub use view::{BoundaryTimes, Figures, GainView, PlacedView, Rules, Timing, TimingKey};

@@ -181,3 +181,44 @@ fn a_region_with_one_output_is_timed() {
         assert!(s < 5000.0 && area > 0.0, "{want:?}: slack {s} area {area}");
     }
 }
+
+#[test]
+fn a_candidate_mapped_once_ranks_as_one_mapped_for_each_profile() {
+    let truth = BenchTruth::new(
+        sky130(),
+        &sc_synth::DontUse::default(),
+        "sky130_fd_sc_hd__inv_1",
+    )
+    .unwrap();
+    let w = 16;
+    let profiles: Vec<Vec<(f64, f64)>> = ["flat", "late_msb", "late_lsb", "late_b"]
+        .iter()
+        .map(|p| (0..w).map(|i| arrival(p, i, w)).collect())
+        .collect();
+    for arch in AdderArch::pruned(w, 8) {
+        let once = truth
+            .slacks_mapped_once(arch, w, &profiles, 3000.0)
+            .unwrap();
+        assert_eq!(once.len(), profiles.len());
+        // The fork path (map, fork, constraints, shared pack) against the first version: the
+        // map, the constraints and the timer in one transaction.
+        let single = truth
+            .slacks_one_transaction(arch, w, &profiles, 3000.0)
+            .unwrap();
+        let bits = |v: &[(f64, f64)]| -> Vec<(u64, u64)> {
+            v.iter().map(|x| (x.0.to_bits(), x.1.to_bits())).collect()
+        };
+        assert_eq!(bits(&once), bits(&single), "{}", arch.name());
+        for (p, got) in profiles.iter().zip(&once) {
+            let (s, a) = truth.slack(arch, w, p, 3000.0).unwrap();
+            assert_eq!(
+                (s.to_bits(), a.to_bits()),
+                (got.0.to_bits(), got.1.to_bits()),
+                "{}",
+                arch.name()
+            );
+        }
+        // The profiles differ, so the sharing does not give one answer to all of them.
+        assert!(once.iter().any(|x| x.0.to_bits() != once[0].0.to_bits()));
+    }
+}
