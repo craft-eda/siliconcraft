@@ -240,8 +240,14 @@ pub(crate) fn propose(
                 to_seg: seg_k,
                 to_w: places[i].0.w,
             };
-            let g = sh.gain2(&[mv]);
             *evals += 1;
+            if !sh.bound.allows(&mv) {
+                // A place outside the bound: the assignment takes it only for a gain that
+                // outweighs it, and the proposal is dropped then.
+                gains[(i, k)] = -GAIN_MAX;
+                continue;
+            }
+            let g = sh.gain2(&[mv]);
             if !gain_in_range(g) {
                 return Ok(Outcome::Skipped);
             }

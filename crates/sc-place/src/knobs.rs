@@ -808,6 +808,14 @@ sc_api::knobs! {
         /// repair the corpus fronts grow on two designs and stay within 0.3 percent on the
         /// third (design page `detailed-placement`).
         timing: bool = true, any, measured("PULP corpus fronts of ibex.minimal, cvfpu.fp32_fma and serial_link.default, detailed-placement"), experimental, semantic;
+        /// The most a cell may move along x from its place at the start of `place.detailed`,
+        /// in row heights; 0 is no bound. Default 5: `DPO_MAX_DISPLACEMENT` of
+        /// OpenROAD-flow-scripts is `5 1`, which `improve_placement -max_displacement` takes
+        /// as row heights (design page `detailed-placement`).
+        max_displacement_x: i64 = 5, range(0, 1_000_000), literature("OpenROAD-flow-scripts flow/scripts/variables.yaml, DPO_MAX_DISPLACEMENT, default 5 1"), experimental, semantic;
+        /// The most a cell may move along y from its place at the start of `place.detailed`,
+        /// in row heights; 0 is no bound. Default 1, as `max_displacement_x`.
+        max_displacement_y: i64 = 1, range(0, 1_000_000), literature("OpenROAD-flow-scripts flow/scripts/variables.yaml, DPO_MAX_DISPLACEMENT, default 5 1"), experimental, semantic;
     }
 }
 
@@ -850,6 +858,12 @@ impl DpKnobs {
         }
         if !(2..=1_000_000_000).contains(&self.net_degree_max) {
             return bad("net_degree_max", self.net_degree_max.to_string());
+        }
+        if !(0..=1_000_000).contains(&self.max_displacement_x) {
+            return bad("max_displacement_x", self.max_displacement_x.to_string());
+        }
+        if !(0..=1_000_000).contains(&self.max_displacement_y) {
+            return bad("max_displacement_y", self.max_displacement_y.to_string());
         }
         if !(2..=4).contains(&self.window) {
             return bad("window", self.window.to_string());

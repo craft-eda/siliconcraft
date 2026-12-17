@@ -93,6 +93,9 @@ pub(crate) fn propose(
             if moves.is_empty() {
                 continue;
             }
+            if !sh.bound.allows_all(&moves) {
+                continue;
+            }
             let g = sh.gain2(&moves);
             if g > 0 && best.as_ref().is_none_or(|b| g > b.0) {
                 best = Some((g, moves));

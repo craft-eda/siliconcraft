@@ -59,6 +59,7 @@
     reason = "coordinates, segment ends and window cells"
 )]
 
+pub mod hooks;
 mod ism;
 mod reorder;
 mod swap;
@@ -410,8 +411,37 @@ pub(crate) struct Prop {
     pub claims: Vec<u32>,
 }
 
+/// The displacement bound of a run: no cell goes further from its place at the start of the
+/// run than `dx` along x or `dy` along y (DBU). The same for every pass and stage.
+#[derive(Copy, Clone)]
+pub(crate) struct Bound<'a> {
+    /// Where every object was at the start of the run.
+    pub start: &'a [Point],
+    pub dx: i64,
+    pub dy: i64,
+    /// Test fault: the bound is not applied.
+    pub ignore: bool,
+}
+
+impl Bound<'_> {
+    /// Whether `mv` leaves its cell inside the bound.
+    pub(crate) fn allows(&self, mv: &Move) -> bool {
+        let at = self.start[mv.obj as usize];
+        self.ignore
+            || ((i64::from(mv.to.x) - i64::from(at.x)).abs() <= self.dx
+                && (i64::from(mv.to.y) - i64::from(at.y)).abs() <= self.dy)
+    }
+
+    /// Whether every move of `moves` is inside the bound.
+    pub(crate) fn allows_all(&self, moves: &[Move]) -> bool {
+        moves.iter().all(|mv| self.allows(mv))
+    }
+}
+
 /// What the proposals of one pass read: the placement at the start of the pass.
 pub(crate) struct Sh<'a> {
+    /// The displacement bound against the placement at the start of the run.
+    pub bound: Bound<'a>,
     pub m: &'a PlaceModel,
     pub pos: &'a [Point],
     pub orient: &'a [Orient],
@@ -794,6 +824,7 @@ fn run_stage(
     knobs: &DpKnobs,
     stage: Stage,
     flags: &Flags<'_>,
+    bound: Bound<'_>,
     at: (&mut [Point], &mut [Orient]),
     undo: &mut Vec<(usize, Point, Orient)>,
 ) -> Result<Option<StageResult>, Diagnostic> {
@@ -810,6 +841,7 @@ fn run_stage(
     // The box of every net that is left out of the claims, once per stage.
     let boxes: Vec<Option<NetBox>> = {
         let tmp = Sh {
+            bound,
             m,
             pos: &*pos,
             orient: &*orient,
@@ -827,6 +859,7 @@ fn run_stage(
             .collect()
     };
     let sh = Sh {
+        bound,
         m,
         pos: &*pos,
         orient: &*orient,
@@ -899,6 +932,8 @@ fn run_stage(
             }
         }
     }
+    // The searches avoid a place outside the bound; this holds for every stage whatever they do.
+    props.retain(|p| bound.allows_all(&p.moves));
     let pin_visits = visits.load(Ordering::Relaxed);
     let proposed = props.len() as u64;
     let resources = (sites.total as usize)
@@ -1069,6 +1104,22 @@ pub fn detailed_weighted(
     } else {
         2.0
     };
+    let start = pos.clone();
+    let row = i64::from(m.rows.height);
+    let bound = Bound {
+        start: &start,
+        dx: if knobs.max_displacement_x == 0 {
+            i64::MAX
+        } else {
+            knobs.max_displacement_x.saturating_mul(row)
+        },
+        dy: if knobs.max_displacement_y == 0 {
+            i64::MAX
+        } else {
+            knobs.max_displacement_y.saturating_mul(row)
+        },
+        ignore: hooks::ignore_bound(),
+    };
     let (start_len, start_wire) = measure(&pos, &orient);
     let mut len = start_len;
     let mut wire = start_wire;
@@ -1096,6 +1147,7 @@ pub fn detailed_weighted(
                 knobs,
                 stage,
                 &flags,
+                bound,
                 (&mut pos[..], &mut orient[..]),
                 &mut undo,
             )?

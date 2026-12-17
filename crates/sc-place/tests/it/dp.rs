@@ -55,7 +55,11 @@ fn parts(cells: &[Cell], fixed: &[Fixed], nets: &[&[&str]], rows: &[(i32, u32)])
 }
 
 fn knobs(f: impl FnOnce(&mut DpKnobs)) -> DpKnobs {
-    let mut k = DpKnobs::default();
+    let mut k = DpKnobs {
+        max_displacement_x: 0,
+        max_displacement_y: 0,
+        ..DpKnobs::default()
+    };
     f(&mut k);
     k
 }
@@ -1324,4 +1328,86 @@ fn among_equal_gains_the_nearest_candidate_of_any_row_wins() {
     assert_eq!(at(&m, &pos, "b"), (60, 4));
     assert_eq!(stats.gain_dbu, 8.0);
     assert_legal(&m, &pos, &orient);
+}
+
+/// The case of `swap_hand_case_improves`: a and b swap over 25 DBU (6.25 rows of 4).
+fn swap_case() -> PlaceModel {
+    let p = parts(
+        &[("a", 2, 2, 0), ("c", 2, 14, 0), ("b", 2, 26, 0)],
+        &[
+            ("T1", 2, 4, 27, 40),
+            ("T2", 2, 4, 1, 40),
+            ("T3", 2, 4, 14, 40),
+        ],
+        &[&["a", "T1"], &["b", "T2"], &["c", "T3"]],
+        &[(0, 30)],
+    );
+    model(&design(&p)).0
+}
+
+fn swap_only(x: i64) -> DpKnobs {
+    knobs(|k| {
+        k.ism = false;
+        k.reorder = false;
+        k.rounds = 1;
+        k.max_displacement_x = x;
+    })
+}
+
+#[test]
+fn the_bound_keeps_a_swap_that_would_move_a_cell_past_it() {
+    let m = swap_case();
+    // 5 rows of 4 DBU are 20: the swap moves a by 25 and b by 24.
+    // The cells still move inside the bound (a shift into the space next to them), but
+    // none goes past it and the swap does not happen.
+    let (pos, orient, _) = run(&m, &swap_only(5));
+    assert_ne!(at(&m, &pos, "a"), (27, 0));
+    for (i, p) in pos.iter().enumerate() {
+        assert!((p.x - m.objs.at[i].x).abs() <= 20, "object {i}");
+    }
+    assert_legal(&m, &pos, &orient);
+    // 7 rows are 28: both fit.
+    let (pos, _, stats) = run(&m, &swap_only(7));
+    assert_eq!(at(&m, &pos, "a"), (27, 0));
+    assert_eq!(at(&m, &pos, "b"), (2, 0));
+    assert_eq!(stats.moves, 2);
+    // 0 is no bound.
+    let (pos, _, _) = run(&m, &swap_only(0));
+    assert_eq!(at(&m, &pos, "a"), (27, 0));
+}
+
+#[test]
+fn the_bound_is_against_the_start_of_the_run_over_all_passes() {
+    // Passes of a run never add up to more than the bound from the start.
+    let m = swap_case();
+    let k = knobs(|k| {
+        k.rounds = 10;
+        k.max_displacement_x = 3;
+        k.max_displacement_y = 1;
+    });
+    let (pos, _, _) = run(&m, &k);
+    for (i, p) in pos.iter().enumerate() {
+        if m.objs.movable[i] {
+            assert!((p.x - m.objs.at[i].x).abs() <= 12, "x of object {i}");
+            assert!((p.y - m.objs.at[i].y).abs() <= 4, "y of object {i}");
+        }
+    }
+}
+
+#[test]
+fn the_fault_that_ignores_the_bound_moves_the_cell_past_it() {
+    let m = swap_case();
+    let _armed = sc_place::dp::hooks::arm_ignore_bound();
+    let (pos, _, stats) = run(&m, &swap_only(5));
+    assert_eq!(at(&m, &pos, "a"), (27, 0));
+    assert_eq!(stats.moves, 2);
+}
+
+#[test]
+fn the_bound_gives_the_same_placement_at_any_thread_count() {
+    let m = swap_case();
+    let k = knobs(|k| k.max_displacement_x = 6);
+    let one = run_at(1, || run(&m, &k)).unwrap();
+    let eight = run_at(8, || run(&m, &k)).unwrap();
+    assert_eq!(one.0, eight.0);
 }

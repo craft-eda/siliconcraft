@@ -69,6 +69,9 @@ impl Search<'_> {
     fn consider(&mut self, moves: Vec<Move>) {
         self.local += 1;
         *self.evals += 1;
+        if !self.sh.bound.allows_all(&moves) {
+            return;
+        }
         let g = self.sh.gain2(&moves);
         if g <= 0 {
             return;
