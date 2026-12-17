@@ -40,6 +40,7 @@ pub(crate) mod sdc_overlay;
 pub(crate) mod set;
 pub(crate) mod signoff;
 pub(crate) mod slang_args;
+mod spread;
 pub(crate) mod stale;
 pub(crate) mod step_output;
 pub(crate) mod summary;
@@ -270,6 +271,17 @@ pub enum Action {
         /// (`pulp/epfl_best.rs`). Printed after each circuit; nothing is recorded.
         #[arg(long)]
         best: bool,
+    },
+    /// Prints, per design, the spread of the figures of runs that differ in one setting (for
+    /// example `--set run.seed=1..4`): the wirelength after each placement step, the setup
+    /// slack of our timer after legalisation, detailed placement and `repair_legal`, and the
+    /// judged slack, power and area, each as the smallest and largest value, their difference
+    /// (also in percent of the mean) and the sample standard deviation. The runs are folders
+    /// with a `rows.jsonl`, such files, or recorded result files.
+    Spread {
+        /// The runs, one folder or file each.
+        #[arg(value_name = "RUN", required = true)]
+        runs: Vec<PathBuf>,
     },
     /// Names the targets whose newest result is out of date: no result, a dirty one, a commit
     /// that is not on `--main`, or a change to the inputs of the sweeps since that commit.
@@ -981,6 +993,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         )
         .map(|_| ()),
         Action::Stale { force, main } => stale::run(root, main, *force),
+        Action::Spread { runs } => spread::run(runs),
         Action::SignoffLink { dir, top, lef } => signoff::run(dir, top, lef).map(|_| ()),
         Action::Profile {
             variant,

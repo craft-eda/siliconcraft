@@ -1539,3 +1539,31 @@ fn legalisation_with_another_scope_does_not_read_the_knob() {
     let (diags, _) = events(&mut ctx);
     assert!(diags.iter().all(|d| d.code().as_str() != "PLC0812"));
 }
+
+#[test]
+fn detailed_placement_reports_the_figures_of_its_timer_before_and_after() {
+    // The figures after the step are those of a timer built on the placement the step left,
+    // and the figures before are those of the timer on the legal placement it started from.
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path(), Some(&sdc(600)));
+    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap();
+    let (start, _) = weights_now(&ctx);
+    let start = start.unwrap();
+    let dp = run(&reg, "place.detailed", &mut ctx, json!({})).unwrap();
+    let (end, _) = weights_now(&ctx);
+    let end = end.unwrap();
+    assert!(dp["moves"].as_u64().unwrap() > 0, "{dp}");
+    let f = |k: &str, v: &str| dp[k][v].as_f64().unwrap();
+    assert!(close(f("timing", "wns_ps"), start.wns_ps), "{dp}");
+    assert!(close(f("timing", "tns_ps"), start.tns_ps), "{dp}");
+    assert!(close(f("timing_after", "wns_ps"), end.wns_ps), "{dp}");
+    assert!(close(f("timing_after", "tns_ps"), end.tns_ps), "{dp}");
+    assert!(f("timing", "tns_ps") <= f("timing", "wns_ps"), "{dp}");
+    assert_ne!(
+        f("timing_after", "wns_ps"),
+        f("timing", "wns_ps"),
+        "the step moved cells and the figure did not follow: {dp}"
+    );
+}

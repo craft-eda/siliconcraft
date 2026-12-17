@@ -5469,6 +5469,30 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "detailed.timing.tns_ps"
+stage = "placement"
+label = "detailed: timer TNS before"
+unit = "ps"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "detailed.timing_after.wns_ps"
+stage = "placement"
+label = "detailed: timer WNS after"
+unit = "ps"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "detailed.timing_after.tns_ps"
+stage = "placement"
+label = "detailed: timer TNS after"
+unit = "ps"
+digits = 0
+better = "none"
+
+[[metric]]
 key = "detailed.timing.weighted_nets"
 stage = "placement"
 label = "detailed: weighted nets"
@@ -5488,6 +5512,14 @@ better = "none"
 key = "legalize.timing.wns_ps"
 stage = "placement"
 label = "legalize: timer WNS before"
+unit = "ps"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize.timing.tns_ps"
+stage = "placement"
+label = "legalize: timer TNS before"
 unit = "ps"
 digits = 0
 better = "none"
@@ -5517,6 +5549,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "legalize_halo.timing.tns_ps"
+stage = "placement"
+label = "legalize_halo: timer TNS before"
+unit = "ps"
+digits = 0
+better = "none"
+
+[[metric]]
 key = "legalize_halo.timing.weighted_nets"
 stage = "placement"
 label = "legalize_halo: weighted nets"
@@ -5536,6 +5576,14 @@ better = "none"
 key = "legalize_new.timing.wns_ps"
 stage = "placement"
 label = "legalize_new: timer WNS before"
+unit = "ps"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize_new.timing.tns_ps"
+stage = "placement"
+label = "legalize_new: timer TNS before"
 unit = "ps"
 digits = 0
 better = "none"

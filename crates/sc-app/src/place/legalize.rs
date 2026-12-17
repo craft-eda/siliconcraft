@@ -260,6 +260,7 @@ place.legalize -scope all -label legalize
             hpwl_dbu: wire.dbu(),
             timing: weights.map(|w| super::detailed::StepTimingOut {
                 wns_ps: w.wns_ps,
+                tns_ps: w.tns_ps,
                 weighted_nets: w.weighted_nets,
                 weighted_cells: w.weighted_objs,
             }),

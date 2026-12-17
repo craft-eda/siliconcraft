@@ -45,6 +45,19 @@ pub struct PlaceDetailedOut {
     /// With `place.dp.timing`: what the timer of the step saw, absent when the run had no
     /// weights.
     pub timing: Option<StepTimingOut>,
+    /// With `place.dp.timing`: the worst and total negative setup slack of the same timer on the
+    /// placement the step leaves, absent when the run had no weights or no endpoint is
+    /// constrained.
+    pub timing_after: Option<StepFiguresOut>,
+}
+
+/// The setup figures of a timer at one placement.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct StepFiguresOut {
+    /// The worst setup slack in ps.
+    pub wns_ps: f64,
+    /// The total negative setup slack in ps.
+    pub tns_ps: f64,
 }
 
 /// What the timer of `place.legalize` or `place.detailed` saw before the step.
@@ -52,10 +65,60 @@ pub struct PlaceDetailedOut {
 pub struct StepTimingOut {
     /// The worst setup slack in ps, at the positions the step starts from.
     pub wns_ps: f64,
+    /// The total negative setup slack in ps, at the positions the step starts from.
+    pub tns_ps: f64,
     /// The nets with a weight above 1.
     pub weighted_nets: u64,
     /// The objects with a weight above 1.
     pub weighted_cells: u64,
+}
+
+/// The objects that moved, how many ended elsewhere, and the mean and largest distance.
+fn displacement(
+    model: &PlaceModel,
+    pos: &[sc_core::geom::Point],
+    orient: &[sc_core::geom::Orient],
+) -> (Vec<usize>, u64, f64, f64) {
+    let moved: Vec<usize> = (0..model.objs.len())
+        .filter(|&i| {
+            model.objs.movable[i]
+                && (pos[i] != model.objs.at[i] || orient[i] != model.objs.orient[i])
+        })
+        .collect();
+    // Serial: one step per moved cell, small against the pass that moved them.
+    let (mut cells_moved, mut total, mut max_disp) = (0u64, 0.0_f64, 0.0_f64);
+    for &i in &moved {
+        let dx = f64::from(pos[i].x) - f64::from(model.objs.at[i].x);
+        let dy = f64::from(pos[i].y) - f64::from(model.objs.at[i].y);
+        let d = dx.hypot(dy);
+        if d > 0.0 {
+            cells_moved += 1;
+            total += d;
+            max_disp = max_disp.max(d);
+        }
+    }
+    #[allow(clippy::cast_precision_loss, reason = "a count for reporting")]
+    let mean = if cells_moved > 0 {
+        total / cells_moved as f64
+    } else {
+        0.0
+    };
+    (moved, cells_moved, mean, max_disp)
+}
+
+/// The figures of the timer of the weights on the placement the step leaves.
+fn timer_after(
+    ctx: &mut Ctx,
+    t: &mut super::timing_weights::TimerWeigher,
+    model: &PlaceModel,
+    pos: &[sc_core::geom::Point],
+    orient: &[sc_core::geom::Orient],
+) -> Result<Option<StepFiguresOut>, Diagnostic> {
+    let _p = ctx.env.live.phase("timer");
+    Ok(match t.figures_at(model, pos, orient, &ctx.env.job)? {
+        (Some(wns_ps), tns_ps) => Some(StepFiguresOut { wns_ps, tns_ps }),
+        (None, _) => None,
+    })
 }
 
 struct PlaceDetailedCmd;
@@ -119,11 +182,18 @@ place.detailed -label detailed
             let _p = ctx.env.live.phase("model");
             PlaceModel::build(&snap, &ctx.env.job)?
         };
-        let weights = if knobs.timing {
-            super::timing_weights::step_weights_in(ctx, &snap, &model, &notes, "place.dp.timing")?
+        let kept = if knobs.timing {
+            super::timing_weights::step_weights_keep_in(
+                ctx,
+                &snap,
+                &model,
+                &notes,
+                "place.dp.timing",
+            )?
         } else {
             None
         };
+        let (weights, mut timer) = kept.unzip();
         for n in notes {
             ctx.env.emit(n);
         }
@@ -143,30 +213,7 @@ place.detailed -label detailed
         let wire = hpwl(&model, &pos, &orient);
         ctx.env.job.charge(model.net_count() as u64)?;
 
-        let moved: Vec<usize> = (0..model.objs.len())
-            .filter(|&i| {
-                model.objs.movable[i]
-                    && (pos[i] != model.objs.at[i] || orient[i] != model.objs.orient[i])
-            })
-            .collect();
-        // Serial: one step per moved cell, small against the pass that moved them.
-        let (mut cells_moved, mut total, mut max_disp) = (0u64, 0.0_f64, 0.0_f64);
-        for &i in &moved {
-            let dx = f64::from(pos[i].x) - f64::from(model.objs.at[i].x);
-            let dy = f64::from(pos[i].y) - f64::from(model.objs.at[i].y);
-            let d = dx.hypot(dy);
-            if d > 0.0 {
-                cells_moved += 1;
-                total += d;
-                max_disp = max_disp.max(d);
-            }
-        }
-        #[allow(clippy::cast_precision_loss, reason = "a count for reporting")]
-        let mean_disp_dbu = if cells_moved > 0 {
-            total / cells_moved as f64
-        } else {
-            0.0
-        };
+        let (moved, cells_moved, mean_disp_dbu, max_disp) = displacement(&model, &pos, &orient);
         if !moved.is_empty() {
             let _p = ctx.env.live.phase("commit");
             let mut t = ctx.db.begin();
@@ -187,6 +234,11 @@ place.detailed -label detailed
             let _ = t.commit("place.detailed");
         }
 
+        let timing_after = timer
+            .as_mut()
+            .map(|t| timer_after(ctx, t, &model, &pos, &orient))
+            .transpose()?
+            .flatten();
         let mut metric = |iter: Option<u32>, name: &str, v: f64| {
             ctx.env.events.metric(iter, name, v);
         };
@@ -206,9 +258,11 @@ place.detailed -label detailed
             weighted_gain_dbu: stats.weighted_gain_dbu,
             timing: weights.map(|w| StepTimingOut {
                 wns_ps: w.wns_ps,
+                tns_ps: w.tns_ps,
                 weighted_nets: w.weighted_nets,
                 weighted_cells: w.weighted_objs,
             }),
+            timing_after,
         })
     }
 }
@@ -400,7 +454,7 @@ mod tests {
                 // a goes from 2 to 27 and b from 26 to 2; c stays.
                 "cells_moved": 2, "mean_disp_dbu": 24.5, "max_disp_dbu": 25.0,
                 // No weights: the objective is the wirelength.
-                "weighted_gain_dbu": 49.0, "timing": null
+                "weighted_gain_dbu": 49.0, "timing": null, "timing_after": null
             })
         );
         assert_eq!(

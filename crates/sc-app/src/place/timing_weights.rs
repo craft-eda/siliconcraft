@@ -208,7 +208,13 @@ impl TimerWeigher {
             })
             .collect();
         let buf = Arc::new(PositionBuf::with_len(pins));
-        buf.replace(Self::locations(m, &m.objs.at, &slot_pin, pins));
+        buf.replace(Self::locations(
+            m,
+            &m.objs.at,
+            &m.objs.orient,
+            &slot_pin,
+            pins,
+        ));
         let src = PlacedSource {
             inner,
             buf: Arc::clone(&buf),
@@ -283,13 +289,14 @@ impl TimerWeigher {
     fn locations(
         m: &PlaceModel,
         at: &[Point],
+        orient: &[sc_core::geom::Orient],
         slot_pin: &[u32],
         pins: usize,
     ) -> Vec<Option<Point>> {
         let mut out = vec![None; pins];
         for (o, p) in at.iter().enumerate().take(m.objs.len()) {
             for &slot in m.obj_pins.row(o) {
-                let off = m.pin_off2(o, slot as usize, m.objs.orient[o]);
+                let off = m.pin_off2(o, slot as usize, orient[o]);
                 let f = |a: Dbu, d: i64| Dbu::try_from(i64::from(a) + d.div_euclid(2)).ok();
                 if let (Some(x), Some(y)) = (f(p.x, off[0]), f(p.y, off[1])) {
                     out[slot_pin[slot as usize] as usize] = Some(Point { x, y });
@@ -297,6 +304,29 @@ impl TimerWeigher {
             }
         }
         out
+    }
+
+    /// The worst setup slack and the total negative setup slack in ps at the positions `at` and
+    /// orientations `orient` of the objects of `m`: the positions are written into the buffer,
+    /// the wire models are built again and the values are updated in full. The timer, its
+    /// constraints and its wire model are those of the weights. `None` for the worst slack when
+    /// no endpoint is constrained.
+    ///
+    /// # Errors
+    /// The errors of the update.
+    pub(crate) fn figures_at(
+        &mut self,
+        m: &PlaceModel,
+        at: &[Point],
+        orient: &[sc_core::geom::Orient],
+        job: &Job,
+    ) -> Result<(Option<f64>, f64), Diagnostic> {
+        self.buf
+            .replace(Self::locations(m, at, orient, &self.slot_pin, self.pins));
+        self.timer
+            .locations_changed(&sc_db::DesignPlacement::new(&self.snap), &mut self.para)?;
+        self.timer.update_full(job)?;
+        self.timer.wns_tns(Scenario::WORST, El::Late)
     }
 
     /// The notes and warnings raised so far (the build, the first update, `PLC0802`), once.
@@ -421,8 +451,13 @@ impl TimerWeigher {
                 y: round_dbu(y[i]).unwrap_or(p.y),
             })
             .collect();
-        self.buf
-            .replace(Self::locations(m, &at, &self.slot_pin, self.pins));
+        self.buf.replace(Self::locations(
+            m,
+            &at,
+            &m.objs.orient,
+            &self.slot_pin,
+            self.pins,
+        ));
         let before = job.progress().done;
         self.timer
             .locations_changed(&sc_db::DesignPlacement::new(&self.snap), &mut self.para)?;
@@ -487,11 +522,16 @@ pub(crate) struct StepWeights {
     pub obj: Vec<i64>,
     /// The worst setup slack the timer saw, in ps.
     pub wns_ps: f64,
+    /// The total negative setup slack the timer saw, in ps.
+    pub tns_ps: f64,
     /// The nets with a weight above 1.
     pub weighted_nets: u64,
     /// The objects with a weight above 1.
     pub weighted_objs: u64,
 }
+
+/// The weights of a step and the timer that gave them.
+pub(crate) type KeptWeights = (StepWeights, TimerWeigher);
 
 /// `1 + c` in fixed point, `c` the criticality of `slack` against `wns` (`sc_place::criticality`;
 /// 0 for a slack that is not finite or not negative). The transform is the first update of
@@ -520,6 +560,7 @@ fn fixed_weight(slack: f64, wns: f64) -> u32 {
 ///
 /// # Errors
 /// The errors of the timer build and update.
+#[cfg(test)]
 pub(crate) fn step_weights(
     snap: &Snapshot,
     m: &PlaceModel,
@@ -528,6 +569,23 @@ pub(crate) fn step_weights(
     knob: &str,
     job: &Job,
 ) -> Result<(Option<StepWeights>, Vec<Diagnostic>), Diagnostic> {
+    let (w, notes) = step_weights_keep(snap, m, model_notes, knobs, knob, job)?;
+    Ok((w.map(|(w, _)| w), notes))
+}
+
+/// `step_weights` that gives the timer too, so that the step can time its result
+/// ([`TimerWeigher::figures_at`]).
+///
+/// # Errors
+/// As `step_weights`.
+pub(crate) fn step_weights_keep(
+    snap: &Snapshot,
+    m: &PlaceModel,
+    model_notes: &[Diagnostic],
+    knobs: &sc_api::knob::KnobValues,
+    knob: &str,
+    job: &Job,
+) -> Result<(Option<KeptWeights>, Vec<Diagnostic>), Diagnostic> {
     use sc_place::codes::{
         STEP_TIMING_NO_ENDPOINT, STEP_TIMING_NO_NEGATIVE_SLACK, STEP_TIMING_PORTS_UNPLACED,
         STEP_TIMING_UNCONSTRAINED,
@@ -566,7 +624,7 @@ pub(crate) fn step_weights(
         .collect();
     w.timer.update_full(job)?;
     notes.extend(w.timer.notes()?.iter().cloned());
-    let (wns, _) = w.timer.wns_tns(Scenario::WORST, El::Late)?;
+    let (wns, tns) = w.timer.wns_tns(Scenario::WORST, El::Late)?;
     let wns = match wns {
         Some(v) if v < 0.0 => v,
         Some(v) => {
@@ -616,21 +674,25 @@ pub(crate) fn step_weights(
     let weighted_nets = net.iter().filter(|&&v| v > one).count() as u64;
     let weighted_objs = obj.iter().filter(|&&v| v > i64::from(one)).count() as u64;
     Ok((
-        Some(StepWeights {
-            net,
-            obj,
-            wns_ps: wns,
-            weighted_nets,
-            weighted_objs,
-        }),
+        Some((
+            StepWeights {
+                net,
+                obj,
+                wns_ps: wns,
+                tns_ps: tns,
+                weighted_nets,
+                weighted_objs,
+            },
+            w,
+        )),
         notes,
     ))
 }
 
-/// [`step_weights`] for a command: in the optional phase `timer`, with its notes emitted.
+/// `step_weights` for a command: in the optional phase `timer`, with its notes emitted.
 ///
 /// # Errors
-/// As [`step_weights`].
+/// As `step_weights`.
 pub(crate) fn step_weights_in(
     ctx: &mut sc_kernel::Ctx,
     snap: &Snapshot,
@@ -638,8 +700,22 @@ pub(crate) fn step_weights_in(
     model_notes: &[Diagnostic],
     knob: &str,
 ) -> Result<Option<StepWeights>, Diagnostic> {
+    Ok(step_weights_keep_in(ctx, snap, m, model_notes, knob)?.map(|(w, _)| w))
+}
+
+/// [`step_weights_in`] that gives the timer too.
+///
+/// # Errors
+/// As `step_weights`.
+pub(crate) fn step_weights_keep_in(
+    ctx: &mut sc_kernel::Ctx,
+    snap: &Snapshot,
+    m: &PlaceModel,
+    model_notes: &[Diagnostic],
+    knob: &str,
+) -> Result<Option<KeptWeights>, Diagnostic> {
     let _p = ctx.env.live.phase("timer");
-    let (w, notes) = step_weights(snap, m, model_notes, &ctx.env.knobs, knob, &ctx.env.job)?;
+    let (w, notes) = step_weights_keep(snap, m, model_notes, &ctx.env.knobs, knob, &ctx.env.job)?;
     for n in notes {
         ctx.env.emit(n);
     }
