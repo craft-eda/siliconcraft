@@ -11,6 +11,7 @@ pub(crate) use elaborate::{load_average, physical_cores};
 pub(crate) mod arm_sets;
 pub(crate) mod arms;
 pub(crate) mod buffering;
+pub(crate) mod cpu_limits;
 pub(crate) mod die;
 pub(crate) mod endpoints;
 pub(crate) mod epfl;

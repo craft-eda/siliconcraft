@@ -1,0 +1,46 @@
+# CPU time limits of the synthesis sweep (`cargo xtask bench corpus synth`) for the PULP
+# variants whose flow costs more than the default limit, written by hand as corpus data
+# (`xtask-stack/src/pulp/cpu_limits.rs` reads this file; the rtl-bench corpus has the same rows in
+# `rtl-bench-overlay.toml`). A row is the measured CPU time of a stated run times a margin, with
+# the commit, day and load average of the run and the reason. The largest row of the selected
+# variants for the kit of the run is the limit of the run; `--cpu-limit` overrides it.
+
+[[cpu_limit]]
+variant = "snitch_cluster.default"
+kit = "sky130"
+measured_cpu_s = 6704
+margin_percent = 125
+commit = "58aa848c08"
+date = "2026-12-17"
+loadavg = "2.2/4.9"
+reason = "run 20261217T001159Z on a quiet host, one job, 8 threads: the whole flow with run.self_check costs about 6704 CPU s (check 2877, buffer 1686, opt 1029, map 547), above the default of 2200 s; audits of opt, map, buffer and check of 2026-12-16 found no step that grows faster than the design"
+
+[[cpu_limit]]
+variant = "snitch_cluster.default_latch"
+kit = "sky130"
+measured_cpu_s = 7536
+margin_percent = 125
+commit = "58aa848c08"
+date = "2026-12-17"
+loadavg = "2.2/4.9"
+reason = "run 20261217T001159Z on a quiet host, one job, 8 threads: the whole flow with run.self_check costs about 7536 CPU s (buffer 2949, check 2384, opt 1057, map 545), above the default of 2200 s; audits of opt, map, buffer and check of 2026-12-16 found no step that grows faster than the design"
+
+[[cpu_limit]]
+variant = "spatz.default"
+kit = "sky130"
+measured_cpu_s = 6178
+margin_percent = 125
+commit = "58aa848c08"
+date = "2026-12-17"
+loadavg = "2.2/4.9"
+reason = "run 20261217T001159Z on a quiet host, one job, 8 threads: the whole flow with run.self_check costs about 6178 CPU s (check 2540, buffer 2188, opt 409, map 379), above the default of 2200 s; audits of opt, map, buffer and check of 2026-12-16 found no step that grows faster than the design"
+
+[[cpu_limit]]
+variant = "redmule.default"
+kit = "sky130"
+measured_cpu_s = 15378
+margin_percent = 125
+commit = "58aa848c08"
+date = "2026-12-17"
+loadavg = "2.8/6.2"
+reason = "run 20261217T094423Z, one job, 8 threads, a build ran alongside during the first steps: the whole flow with run.self_check costs about 15378 CPU s (check 5630, buffer 4594, map 2738, datapath 784, opt 745) for 6.85M cells, above the default of 2200 s; audits of opt, map, buffer and check of 2026-12-16 found no step that grows faster than the design"

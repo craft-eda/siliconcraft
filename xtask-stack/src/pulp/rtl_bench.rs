@@ -16,6 +16,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
+use super::cpu_limits::{self, CpuLimit, OverlayCpuLimit};
 use super::filelist::{self, FileList};
 
 /// The periods file, read at build time so that the manifest is a function of the package and of
@@ -159,48 +160,6 @@ fn plain_name(n: &str) -> bool {
     !n.trim().is_empty() && !n.contains('/') && n != "." && n != ".."
 }
 
-/// The CPU time limit of a variant of the synthesis sweep for one kit: the measured CPU time of
-/// a stated run times a margin, with the source of the measurement.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OverlayCpuLimit {
-    pub variant: String,
-    /// The kit (`sky130` or `asap7`) the measurement is for.
-    pub kit: String,
-    /// The CPU time of the whole flow in that run, in whole seconds, rounded up.
-    pub measured_cpu_s: u64,
-    /// The margin on the measured time, in percent; at least 100.
-    pub margin_percent: u64,
-    /// The commit the measurement ran on.
-    pub commit: String,
-    /// The day of the measurement, `YYYY-MM-DD`.
-    pub date: String,
-    /// The 1-minute load average at the start and end of the run, `start/end`.
-    pub loadavg: String,
-    /// Why the default limit does not do.
-    pub reason: String,
-}
-
-/// A CPU time limit of a variant for one kit, as the manifest keeps it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct CpuLimit {
-    pub kit: String,
-    pub measured_cpu_s: u64,
-    pub margin_percent: u64,
-    pub commit: String,
-    pub date: String,
-    pub loadavg: String,
-    pub reason: String,
-}
-
-impl CpuLimit {
-    /// The limit: the measured CPU time times the margin, rounded up to a whole second.
-    pub(crate) fn cpu_s(&self) -> u64 {
-        (self.measured_cpu_s * self.margin_percent).div_ceil(100)
-    }
-}
-
 /// A command of a constraint file that the flow leaves out.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -277,8 +236,7 @@ pub(crate) struct SdcVariable {
     pub kit: Option<String>,
 }
 
-/// The kits a Tcl variable of the overlay can be for.
-const OVERLAY_KITS: [&str; 2] = ["sky130", "asap7"];
+use cpu_limits::KITS as OVERLAY_KITS;
 
 /// A define of the analysis of one variant.
 #[derive(Debug, Deserialize)]
@@ -411,26 +369,7 @@ impl Overlay {
                 bail!("rtl-bench-overlay.toml: {what} is listed twice");
             }
         }
-        let mut seen = BTreeSet::new();
-        for c in &o.cpu_limit {
-            let what = format!("CPU limit of {} for {}", c.variant, c.kit);
-            if !OVERLAY_KITS.contains(&c.kit.as_str()) {
-                bail!("rtl-bench-overlay.toml: {what}: the kit is not sky130 or asap7");
-            }
-            if c.reason.trim().is_empty() || c.commit.trim().is_empty() || c.date.trim().is_empty()
-            {
-                bail!("rtl-bench-overlay.toml: {what} has no reason, commit or date");
-            }
-            if c.measured_cpu_s == 0 {
-                bail!("rtl-bench-overlay.toml: {what}: the measured CPU time is not positive");
-            }
-            if c.margin_percent < 100 {
-                bail!("rtl-bench-overlay.toml: {what}: the margin is below 100 percent");
-            }
-            if !seen.insert((c.variant.as_str(), c.kit.as_str())) {
-                bail!("rtl-bench-overlay.toml: {what} is listed twice");
-            }
-        }
+        cpu_limits::check_rows("rtl-bench-overlay.toml", &o.cpu_limit)?;
         let mut seen = BTreeSet::new();
         for r in &o.replace {
             let what = format!("replacement of {} of {} for {}", r.module, r.variant, r.kit);
@@ -601,15 +540,7 @@ impl Overlay {
         }
         for c in &self.cpu_limit {
             let i = find(variants, &c.variant)?;
-            variants[i].cpu_limits.push(CpuLimit {
-                kit: c.kit.clone(),
-                measured_cpu_s: c.measured_cpu_s,
-                margin_percent: c.margin_percent,
-                commit: c.commit.clone(),
-                date: c.date.clone(),
-                loadavg: c.loadavg.clone(),
-                reason: c.reason.clone(),
-            });
+            variants[i].cpu_limits.push(c.into());
         }
         for r in &self.replace {
             let i = find(variants, &r.variant)?;
@@ -801,10 +732,7 @@ impl Variant {
     /// The CPU time limit of the synthesis sweep for `kit` (`sky130` or `asap7`), when the
     /// variant has a row for it.
     pub(crate) fn cpu_limit_for(&self, kit: &str) -> Option<u64> {
-        self.cpu_limits
-            .iter()
-            .find(|c| c.kit == kit)
-            .map(CpuLimit::cpu_s)
+        cpu_limits::limit_for(&self.cpu_limits, kit)
     }
 
     /// The modules that `kit` (`sky130` or `asap7`) builds from an adapter, in the order of the

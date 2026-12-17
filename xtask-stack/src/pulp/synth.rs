@@ -2765,6 +2765,13 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                 o.max_cells,
                 &o.max_size,
             )?;
+            let known = pulp.variant.iter().map(|v| v.id.as_str()).collect();
+            let limits = super::cpu_limits::pulp(&known)?;
+            data_limit = run
+                .iter()
+                .filter_map(|v| limits.get(&v.id))
+                .filter_map(|l| super::cpu_limits::limit_for(l, o.kit.technology()))
+                .max();
             (run.into_iter().cloned().collect(), skipped)
         }
         Corpus::RtlBench => {
