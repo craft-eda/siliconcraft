@@ -573,7 +573,7 @@ reference = "none"
 status = "done"
 issues = [1524]
 own = true
-note = "The decoded read of an array of 16 rows or more, made by `expand_array_get` with `frontend.array_marks` and `frontend.array_min_rows`, is one marked `onehot_mux` and a region with the row selects and data bits as boundary signals (`datapath.array_marks`); logic optimisation does not run its job. On by default."
+note = "The decoded read of an array of 16 rows or more, made by `expand_array_get` with `frontend.array_marks` and `frontend.array_min_rows`, and a `case` over constant labels of one index with that many arms, is one marked `onehot_mux` and a region with the row selects and data bits as boundary signals (`datapath.array_marks`); logic optimisation does not run its job. On by default."
 
 [[capability]]
 guide = "synthesis/elaboration#decoders-and-array-reads"

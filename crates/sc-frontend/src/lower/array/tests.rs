@@ -1085,6 +1085,8 @@ fn array_size_warning_rtl0212() {
     let opts = LowerOptions {
         array_warn_bits: 64,
         unroll_limit: 65536,
+        array_marks: true,
+        array_min_rows: 16,
     };
     let module = |n: i32| {
         let mut b = ExBuilder::new();
@@ -2316,6 +2318,8 @@ fn constant_table_size_warning_rtl0250() {
     let opts = LowerOptions {
         array_warn_bits: 32,
         unroll_limit: 65536,
+        array_marks: true,
+        array_min_rows: 16,
     };
     // 5 x 8 = 40 bits with a computed index.
     let ex = rom_read(&[1, 2, 3, 4, 5], (0, 4), false, Some((3, false)));
@@ -2332,6 +2336,8 @@ fn constant_table_size_warning_rtl0250() {
     let at = LowerOptions {
         array_warn_bits: 40,
         unroll_limit: 65536,
+        array_marks: true,
+        array_min_rows: 16,
     };
     let l = lowered_with(&ex, &at);
     assert!(of(&l.diags, &RTL0250).is_empty(), "{:#?}", l.diags);
@@ -2410,6 +2416,8 @@ fn constant_struct_table_with_an_array_member_warns() {
     let opts = LowerOptions {
         array_warn_bits: 16,
         unroll_limit: 65536,
+        array_marks: true,
+        array_min_rows: 16,
     };
     let mut b = ExBuilder::new();
     let t8 = b.bits(8, false, false);

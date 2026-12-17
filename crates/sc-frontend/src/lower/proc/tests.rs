@@ -1563,6 +1563,8 @@ fn limit(n: u64) -> LowerOptions {
     LowerOptions {
         array_warn_bits: 4096,
         unroll_limit: n,
+        array_marks: true,
+        array_min_rows: 16,
     }
 }
 
@@ -5953,4 +5955,124 @@ fn state_propagation_keeps_the_ir() {
         std::fs::write(path, &out).unwrap();
     }
     assert_eq!(blake3::hash(out.as_bytes()).to_hex().as_str(), DIGEST);
+}
+
+/// `case (idx)` over `rows` constant labels of a 5-bit index, each row giving input `d<k>` (or
+/// the constant `k + 1` when `consts`) to `y`, and 0 by default.
+fn table_case(rows: u32, consts: bool) -> Exchange {
+    table_case_with(rows, if consts { rows } else { 0 })
+}
+
+/// [`table_case`] where the first `consts` rows are constants and the others are inputs.
+fn table_case_with(rows: u32, consts: u32) -> Exchange {
+    let mut b = ExBuilder::new();
+    let (t8, t5) = (b.bits(8, false, false), b.bits(5, false, false));
+    let mut m = b.module("t");
+    let idx = m.input("idx", t5);
+    let data: Vec<u32> = (0..rows).map(|k| m.input(&format!("d{k}"), t8)).collect();
+    let y = m.output("y", t8);
+    let mut keys = Vec::new();
+    let mut bodies = Vec::new();
+    for k in 0..rows {
+        keys.push(kw(&mut m, 5, &format!("{k:x}")));
+        let r = if k < consts {
+            kw(&mut m, 8, &format!("{:x}", k + 1))
+        } else {
+            rd(&mut m, data[k as usize])
+        };
+        bodies.push(asg(&mut m, y, r));
+    }
+    let sel = rd(&mut m, idx);
+    let items: Vec<(&[u32], u32)> = (0..rows as usize)
+        .map(|k| (&keys[k..=k], bodies[k]))
+        .collect();
+    let zero = kw(&mut m, 8, "0");
+    let dflt = asg(&mut m, y, zero);
+    let body = stmt_case(&mut m, CaseKind::Case, Check::None, sel, &items, Some(dflt));
+    m.proc_comb(body);
+    m.done();
+    b.finish(&[0])
+}
+
+/// `case (idx)` over 20 labels where row `k` is bit `k` of one 32-bit input: a shifter, no rows.
+fn bit_table_case() -> Exchange {
+    let mut b = ExBuilder::new();
+    let (t1, t5, t32) = (
+        b.bits(1, false, false),
+        b.bits(5, false, false),
+        b.bits(32, false, false),
+    );
+    let mut m = b.module("t");
+    let idx = m.input("idx", t5);
+    let v = m.input("v", t32);
+    let y = m.output("y", t1);
+    let mut keys = Vec::new();
+    let mut bodies = Vec::new();
+    for k in 0..20u32 {
+        keys.push(kw(&mut m, 5, &format!("{k:x}")));
+        let r = bit(&mut m, v, 32, k);
+        bodies.push(asg(&mut m, y, r));
+    }
+    let sel = rd(&mut m, idx);
+    let items: Vec<(&[u32], u32)> = (0..20usize).map(|k| (&keys[k..=k], bodies[k])).collect();
+    let zero = kw(&mut m, 1, "0");
+    let dflt = asg(&mut m, y, zero);
+    let body = stmt_case(&mut m, CaseKind::Case, Check::None, sel, &items, Some(dflt));
+    m.proc_comb(body);
+    m.done();
+    b.finish(&[0])
+}
+
+#[test]
+fn a_table_of_bits_of_one_vector_has_no_array_mark() {
+    let l = lowered(&bit_table_case());
+    assert_eq!(l.diags, Vec::new());
+    assert_eq!(marked_reads(&l).1, 0, "{}", text(&l));
+}
+
+/// The `onehot_mux` ops of the top and how many carry the array mark.
+fn marked_reads(l: &Lowered) -> (usize, usize) {
+    let reads: Vec<_> =
+        l.ir.ops_of(l.tops[0])
+            .into_iter()
+            .filter(|o| l.ir.op_kind(*o) == OpKind::OnehotMux)
+            .collect();
+    let marked = reads.iter().filter(|o| l.ir.is_array_read(**o)).count();
+    (reads.len(), marked)
+}
+
+#[test]
+fn a_case_over_one_index_is_a_table_read_with_the_array_mark() {
+    // 20 distinct labels of one index with variable rows: one `onehot_mux`, marked.
+    let l = lowered(&table_case(20, false));
+    assert_eq!(l.diags, Vec::new());
+    assert_eq!(marked_reads(&l), (1, 1), "{}", text(&l));
+}
+
+#[test]
+fn a_table_of_constants_has_no_array_mark() {
+    let l = lowered(&table_case(20, true));
+    assert_eq!(marked_reads(&l).1, 0, "{}", text(&l));
+}
+
+#[test]
+fn a_table_with_one_variable_entry_has_no_array_mark() {
+    let l = lowered(&table_case_with(20, 19));
+    assert_eq!(marked_reads(&l).1, 0, "{}", text(&l));
+}
+
+#[test]
+fn a_case_below_the_row_threshold_has_no_array_mark() {
+    let l = lowered(&table_case(8, false));
+    assert_eq!(marked_reads(&l), (1, 0), "{}", text(&l));
+}
+
+#[test]
+fn the_array_marks_knob_off_leaves_a_table_read_unmarked() {
+    let opts = crate::lower::LowerOptions {
+        array_marks: false,
+        ..crate::lower::eval::OPTS
+    };
+    let l = crate::lower::lower(&table_case(20, false), &opts, None).unwrap();
+    assert_eq!(marked_reads(&l), (1, 0), "{}", text(&l));
 }

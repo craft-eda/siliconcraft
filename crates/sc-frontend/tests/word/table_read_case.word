@@ -1,0 +1,55 @@
+sc.word 1
+module "table_read_case" {
+  %0 = input "d0" : i8 loc "table_read_case.sv" 230..232
+  %1 = input "d1" : i8 loc "table_read_case.sv" 259..261
+  %2 = input "d2" : i8 loc "table_read_case.sv" 288..290
+  %3 = input "d3" : i8 loc "table_read_case.sv" 317..319
+  %4 = input "d4" : i8 loc "table_read_case.sv" 346..348
+  %5 = input "d5" : i8 loc "table_read_case.sv" 375..377
+  %6 = input "d6" : i8 loc "table_read_case.sv" 404..406
+  %7 = input "d7" : i8 loc "table_read_case.sv" 433..435
+  %8 = input "d8" : i8 loc "table_read_case.sv" 462..464
+  %9 = input "d9" : i8 loc "table_read_case.sv" 491..493
+  %10 = input "d10" : i8 loc "table_read_case.sv" 520..523
+  %11 = input "d11" : i8 loc "table_read_case.sv" 550..553
+  %12 = input "d12" : i8 loc "table_read_case.sv" 580..583
+  %13 = input "d13" : i8 loc "table_read_case.sv" 610..613
+  %14 = input "d14" : i8 loc "table_read_case.sv" 640..643
+  %15 = input "idx" : i4 loc "table_read_case.sv" 670..673
+  %16 = const 0x0 : i4 loc "table_read_case.sv" 729..1086
+  %17 = icmp eq %15, %16 : i1 loc "table_read_case.sv" 729..1086
+  %18 = const 0x1 : i4 loc "table_read_case.sv" 729..1086
+  %19 = icmp eq %15, %18 : i1 loc "table_read_case.sv" 729..1086
+  %20 = const 0x2 : i4 loc "table_read_case.sv" 729..1086
+  %21 = icmp eq %15, %20 : i1 loc "table_read_case.sv" 729..1086
+  %22 = const 0x3 : i4 loc "table_read_case.sv" 729..1086
+  %23 = icmp eq %15, %22 : i1 loc "table_read_case.sv" 729..1086
+  %24 = const 0x4 : i4 loc "table_read_case.sv" 729..1086
+  %25 = icmp eq %15, %24 : i1 loc "table_read_case.sv" 729..1086
+  %26 = const 0x5 : i4 loc "table_read_case.sv" 729..1086
+  %27 = icmp eq %15, %26 : i1 loc "table_read_case.sv" 729..1086
+  %28 = const 0x6 : i4 loc "table_read_case.sv" 729..1086
+  %29 = icmp eq %15, %28 : i1 loc "table_read_case.sv" 729..1086
+  %30 = const 0x7 : i4 loc "table_read_case.sv" 729..1086
+  %31 = icmp eq %15, %30 : i1 loc "table_read_case.sv" 729..1086
+  %32 = const 0x8 : i4 loc "table_read_case.sv" 729..1086
+  %33 = icmp eq %15, %32 : i1 loc "table_read_case.sv" 729..1086
+  %34 = const 0x9 : i4 loc "table_read_case.sv" 729..1086
+  %35 = icmp eq %15, %34 : i1 loc "table_read_case.sv" 729..1086
+  %36 = const 0xa : i4 loc "table_read_case.sv" 729..1086
+  %37 = icmp eq %15, %36 : i1 loc "table_read_case.sv" 729..1086
+  %38 = const 0xb : i4 loc "table_read_case.sv" 729..1086
+  %39 = icmp eq %15, %38 : i1 loc "table_read_case.sv" 729..1086
+  %40 = const 0xc : i4 loc "table_read_case.sv" 729..1086
+  %41 = icmp eq %15, %40 : i1 loc "table_read_case.sv" 729..1086
+  %42 = const 0xd : i4 loc "table_read_case.sv" 729..1086
+  %43 = icmp eq %15, %42 : i1 loc "table_read_case.sv" 729..1086
+  %44 = const 0xe : i4 loc "table_read_case.sv" 729..1086
+  %45 = icmp eq %15, %44 : i1 loc "table_read_case.sv" 729..1086
+  %46 = const 0x0 : i8 loc "table_read_case.sv" 1069..1073
+  %47 = or %17, %19, %21, %23, %25, %27, %29, %31, %33, %35, %37, %39, %41, %43, %45 : i1 loc "table_read_case.sv" 729..1086
+  %48 = not %47 : i1 loc "table_read_case.sv" 729..1086
+  %49 = concat %48, %45, %43, %41, %39, %37, %35, %33, %31, %29, %27, %25, %23, %21, %19, %17 : i16 loc "table_read_case.sv" 729..1086
+  %50 = onehot_mux array %49, %0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %46 : i8 loc "table_read_case.sv" 729..1086
+  output "y" %50 loc "table_read_case.sv" 700..701
+}

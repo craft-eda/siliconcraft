@@ -267,7 +267,7 @@ When an operator stays an operator and when it becomes gates.
 ### Decoders and array reads
 
 <GuideSection id="decoders-and-array-reads" written>
-A read of an unpacked array at a computed index, such as `regs[addr]`, becomes a decode of the index and a one-hot select of the rows. It does so when that is smaller than a tree of multiplexers. A read of an array of 16 rows or more is also marked, so that logic optimisation keeps its rows grouped and the mapper sees the select as one structure.
+A read of an unpacked array at a computed index, such as `regs[addr]`, becomes a decode of the index and a one-hot select of the rows. It does so when that is smaller than a tree of multiplexers. A read of an array of 16 rows or more is also marked, and so is a `case` over constant labels of one index that reads a table of that size, so that logic optimisation keeps its rows grouped and the mapper sees the select as one structure.
 
 The knobs:
 
