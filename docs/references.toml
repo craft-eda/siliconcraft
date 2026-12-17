@@ -4947,7 +4947,7 @@ note = "flow/scripts/util.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c
 authors = ["The OpenROAD Project"]
 title = "OpenROAD-flow-scripts: detailed placement script and variable DPO_MAX_DISPLACEMENT"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/eeab674a2d536987651b9409ca5a5002d3c259bf/flow/scripts/variables.yaml"
-note = "flow/scripts/variables.yaml at commit eeab674a2d536987651b9409ca5a5002d3c259bf: DPO_MAX_DISPLACEMENT, default 5 1, 'how far an instance can be moved when optimizing'; flow/scripts/detail_place.tcl calls improve_placement -max_displacement $::env(DPO_MAX_DISPLACEMENT) in the ENABLE_DPO branch."
+note = "flow/scripts/variables.yaml at commit eeab674a2d536987651b9409ca5a5002d3c259bf: DPO_MAX_DISPLACEMENT, default 5 1, 'how far an instance can be moved when optimizing'; flow/scripts/detail_place.tcl passes DPO_MAX_DISPLACEMENT to improve_placement -max_displacement in the ENABLE_DPO branch."
 
 [openroad-dpl-max-displacement]
 authors = ["The OpenROAD Project"]
