@@ -330,8 +330,11 @@ pub(crate) struct Judged {
     pub notes: Vec<String>,
 }
 
-/// What the power of the judge assumes: it is a stated default, not a measured activity.
-pub(crate) const POWER_ACTIVITY: &str = "report_power of the judge's timer on the placed DEF: no activity file and no set_power_activity, so the default input activity of the timer and its propagated activity, ideal clocks, placement parasitics";
+/// What the power of the judge assumes: it is a stated setting, not a measured activity.
+pub(crate) const POWER_ACTIVITY: &str = "report_power of the judge's timer on the placed DEF: no activity file; the input ports take the input defaults (0.1 transitions per cycle, duty 0.5), the output of every flop takes density 0.01 per ns (0.00001 per ps) and duty 0.5 (set_power_activity), so no activity is propagated through registers, and the rest is propagated through the combinational cells; ideal clocks, placement parasitics";
+
+/// The time unit of the commands of the judge (`set_cmd_units -time ps`) in ns.
+const JUDGE_TIME_UNIT_NS: f64 = 0.001;
 
 /// The files the judge reads.
 pub(crate) struct Judge {
@@ -398,13 +401,20 @@ impl Judge {
                 "set n 0\ncatch {{ set n [llength [get_property [get_clocks {c}] sources]] }}\nputs \"{MARK_GENCLK}{c} $n\""
             );
         }
+        // The activity is set, not propagated through the registers (that propagation does not
+        // converge and moves the total with one register of the netlist).
+        let power_setup = format!(
+            "{}{}",
+            crate::timing::correlate::input_activity_tcl(),
+            crate::timing::correlate::registers_tcl(JUDGE_TIME_UNIT_NS)
+        );
         // The violation counts, the violating pins of the slew and capacitance limits and the power of the placed design, with the same parasitics.
         let _ = writeln!(
             t,
             "if {{[catch {{ puts \"{MARK_DRV}[sta::max_slew_violation_count] [sta::max_capacitance_violation_count] [sta::max_fanout_violation_count]\" }} msg]}} {{ puts \"{MARK_DRV_ERR}$msg\" }}\n\
              if {{[catch {{ report_check_types -max_slew -max_capacitance -violators -digits 3 }} msg]}} {{ puts \"{MARK_DRV_ERR}$msg\" }}\n\
              puts \"{MARK_POWER_BEGIN}\"\n\
-             if {{[catch {{ report_power }} msg]}} {{ puts \"{MARK_POWER_ERR}$msg\" }}\n\
+             if {{[catch {{ {power_setup} report_power }} msg]}} {{ puts \"{MARK_POWER_ERR}$msg\" }}\n\
              puts \"{MARK_POWER_END}\""
         );
         let _ = writeln!(t, "puts \"{MARK_BEGIN}\"");
@@ -1391,6 +1401,31 @@ Path Type: max
         let paths = parse_paths(&format!("{slow}{full}")).unwrap();
         assert_eq!(achieved_period_ps(10000.0, &paths), Some(9500.0));
         assert_eq!(achieved_period_ps(10000.0, &paths[..1]), Some(6875.0));
+    }
+
+    #[test]
+    fn the_judge_sets_the_activity_of_inputs_and_registers_before_the_power_report() {
+        let j = Judge {
+            openroad: PathBuf::from("/x/openroad"),
+            files: crate::cts_compare::OrFiles {
+                lefs: vec![],
+                libertys: vec![],
+                set_rc: PathBuf::from("/x/setRC.tcl"),
+                time_unit_ns: 1.0,
+            },
+        };
+        let s = j.script(Path::new("/x/a.def"), Path::new("/x/a.sdc"), &[]);
+        let input = s.find("set_power_activity -input -activity 0.1 -duty 0.5");
+        let regs = s.find("set_power_activity -pins $sc_regs -density 0.00001 -duty 0.5");
+        let report = s.find("report_power }");
+        assert!(input.is_some() && regs.is_some() && report.is_some(), "{s}");
+        assert!(input < report && regs < report, "{s}");
+        assert!(
+            s.contains("all_registers -edge_triggered -output_pins"),
+            "{s}"
+        );
+        // The commands take ps: 0.01 per ns is 1e-5 per ps.
+        assert!(s.contains("-density 0.00001 -duty 0.5"), "{s}");
     }
 
     #[test]

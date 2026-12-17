@@ -36,7 +36,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use super::correlate::{INPUT_ACTIVITY, INPUT_DUTY, Script, ToolOut, parse_tool, plain, script};
+use super::correlate::{
+    FIXED_DENSITY, FIXED_DUTY, INPUT_ACTIVITY, INPUT_DUTY, Script, ToolOut, parse_tool, plain,
+    registers_tcl, script,
+};
 use super::extracted::{DESIGN, FLOW, LIMITS, TOP, setup_with};
 use super::power_regs::{Class, Cone, Driver, Flop, Registers, ours_rule, reference_rule};
 use super::power_saif;
@@ -44,11 +47,6 @@ use super::power_sim::{self, Plan};
 use super::power_sim_report::{self as sim_report, Side, Sim};
 use super::stats::quantile;
 use super::{Tools, run_sc_in, run_tcl};
-
-/// The density of the fixed activities of the two gated runs, in toggles per ns, and their
-/// duty.
-const FIXED_DENSITY: f64 = 0.01;
-const FIXED_DUTY: f64 = 0.5;
 
 /// The `nets_out` file of the registers run, relative to the work folder.
 const NETS_REGISTERS: &str = "out/nets_registers.tsv";
@@ -466,19 +464,6 @@ fn parse_instances(text: &str) -> Vec<[f64; 4]> {
 /// The Tcl of the uniform run: the activity of every net but the clock network.
 fn uniform_tcl() -> String {
     format!("set_power_activity -global -density {FIXED_DENSITY} -duty {FIXED_DUTY}\n")
-}
-
-/// The Tcl of the registers run: the output pins of the flops on a net. The pins no net carries
-/// are counted (`NOREGNET`): they take the register rule of each tool.
-fn registers_tcl() -> String {
-    format!(
-        "set sc_regs {{}}\nset sc_nonet 0\n\
-         foreach pin [all_registers -edge_triggered -output_pins] {{\n  \
-         if {{[get_nets -quiet -of_objects $pin] ne \"\"}} {{ lappend sc_regs $pin }} \
-         else {{ incr sc_nonet }}\n}}\n\
-         puts \"NOREGNET $sc_nonet\"\n\
-         set_power_activity -pins $sc_regs -density {FIXED_DENSITY} -duty {FIXED_DUTY}\n"
-    )
 }
 
 /// The activity list of `power.report`.
@@ -2268,7 +2253,7 @@ pub(super) fn run(t: &Tools, names: &[String], simulate_too: bool) -> Result<()>
         &plain_dir,
         "sta-power_registers",
         &our_spef,
-        &registers_tcl(),
+        &registers_tcl(1.0),
         &format!("{DUMP_ACTS}{DUMP_ALL}"),
     )?;
     let sta = parse_acts(&default_text)?;
@@ -2662,14 +2647,14 @@ mod tests {
             uniform_tcl(),
             "set_power_activity -global -density 0.01 -duty 0.5\n"
         );
-        let r = registers_tcl();
+        let r = registers_tcl(1.0);
         assert!(r.contains("all_registers -edge_triggered -output_pins"));
         assert!(r.ends_with("set_power_activity -pins $sc_regs -density 0.01 -duty 0.5\n"));
     }
 
     #[test]
     fn the_registers_tcl_counts_the_output_pins_no_net_carries() {
-        let r = registers_tcl();
+        let r = registers_tcl(1.0);
         assert!(r.contains("else { incr sc_nonet }"), "{r}");
         assert!(r.contains("puts \"NOREGNET $sc_nonet\""), "{r}");
     }

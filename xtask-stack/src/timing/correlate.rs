@@ -244,6 +244,32 @@ pub const INPUT_ACTIVITY: f64 = 0.1;
 /// The duty of such an input: the default of `power.input_duty`.
 pub const INPUT_DUTY: f64 = 0.5;
 
+/// The density of the fixed activities of the gated power runs and of the judge, in toggles per
+/// ns, and their duty.
+pub(crate) const FIXED_DENSITY: f64 = 0.01;
+pub(crate) const FIXED_DUTY: f64 = 0.5;
+
+/// The Tcl of the input defaults: the activity of an input port without a value of its own.
+pub(crate) fn input_activity_tcl() -> String {
+    format!("set_power_activity -input -activity {INPUT_ACTIVITY} -duty {INPUT_DUTY}\n")
+}
+
+/// The Tcl of the registers run: the output pins of the flops on a net. The pins no net carries
+/// are counted (`NOREGNET`): they take the register rule of each tool. `time_unit_ns` is the
+/// time unit of the commands of the tool in ns (1 for the library unit of the correlation runs,
+/// 0.001 for the judge, which sets `-time ps`): the density is per time unit.
+pub(crate) fn registers_tcl(time_unit_ns: f64) -> String {
+    let density = (FIXED_DENSITY * time_unit_ns * 1e12).round() / 1e12;
+    format!(
+        "set sc_regs {{}}\nset sc_nonet 0\n\
+         foreach pin [all_registers -edge_triggered -output_pins] {{\n  \
+         if {{[get_nets -quiet -of_objects $pin] ne \"\"}} {{ lappend sc_regs $pin }} \
+         else {{ incr sc_nonet }}\n}}\n\
+         puts \"NOREGNET $sc_nonet\"\n\
+         set_power_activity -pins $sc_regs -density {density} -duty {FIXED_DUTY}\n"
+    )
+}
+
 /// `UNITS <time scale> <capacitance scale> <power scale>`, then an `EP <pin> <slack>` line per endpoint
 /// (`sta::endpoints`, the late slack, worst of rise and fall): the print loop that
 /// `parse_tool` reads, at the end of [`script`].
@@ -333,10 +359,7 @@ pub fn script(s: &Script<'_>) -> String {
         );
     }
     if s.power {
-        let _ = writeln!(
-            t,
-            "set_power_activity -input -activity {INPUT_ACTIVITY} -duty {INPUT_DUTY}"
-        );
+        t.push_str(&input_activity_tcl());
         t.push_str(s.power_pre);
     }
     t.push_str(ENDPOINT_TAIL);
