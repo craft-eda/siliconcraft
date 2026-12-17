@@ -359,6 +359,18 @@ pub(super) fn check_case(worker: &Worker, case: &Case, fixture: &[u8]) -> Result
     if let Some(at) = first_difference(&first.json, &again.json) {
         failures.push(format!("{name}: two --ast-json runs differ at byte {at}"));
     }
+    // Under seccomp the mode writes the same bytes and ends the same way.
+    let seccomp = worker.ast_json_with(&case_bundle(case, false), &["--sandbox", "seccomp"])?;
+    if let Some(at) = first_difference(&first.json, &seccomp.json) {
+        failures.push(format!(
+            "{name}: the --ast-json run under seccomp differs at byte {at}"
+        ));
+    }
+    if first.exit != seccomp.exit || first.stderr != seccomp.stderr {
+        failures.push(format!(
+            "{name}: the --ast-json run under seccomp ends differently"
+        ));
+    }
     if first.exit != again.exit || first.stderr != again.stderr {
         failures.push(format!("{name}: two --ast-json runs end differently"));
     }

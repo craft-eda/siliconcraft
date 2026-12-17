@@ -20,15 +20,18 @@ in
 stdenv.mkDerivation {
   pname = "sc-slang-worker";
   inherit version;
+  # The root is `workers/`, so the build sees the sandbox it shares with the GHDL worker.
   src = lib.fileset.toSource {
-    root = ./.;
+    root = ./..;
     fileset = lib.fileset.unions [
       ./CMakeLists.txt
       ./check-astjson.cmake
       ./VERSION
       ./src
+      ../sandbox
     ];
   };
+  sourceRoot = "source/slang";
   nativeBuildInputs = [
     cmake
     ninja

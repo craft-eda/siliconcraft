@@ -1,13 +1,21 @@
 // sc-slang-worker: elaborates a request bundle with slang and writes a slang exchange.
 //
-//   sc-slang-worker --request bundle.json --out exchange.json
-//   sc-slang-worker --request bundle.json --ast-json ast.json
+//   sc-slang-worker --request bundle.json --out exchange.json [--sandbox-report sandbox.txt]
+//                   [--sandbox seccomp]
+//   sc-slang-worker --request bundle.json --ast-json ast.json [--sandbox-report sandbox.txt]
+//                   [--sandbox seccomp]
 //   sc-slang-worker --list-kinds
+//   sc-slang-worker --sandbox-probe [--sandbox seccomp]
 //   sc-slang-worker --version
 //
 // Exit 0 when the exchange is written (also when slang reports errors), 2 with a message on
 // standard error when the request is not valid, 1 on an internal error, 4 when the file
-// system sandbox cannot be set up.
+// system sandbox cannot be set up. `--sandbox-report` names a file that gets one line, the
+// sandbox in force (`landlock`, `seccomp` or `macos`). `--sandbox seccomp` uses seccomp also
+// where Landlock exists (the tests of the seccomp path).
+// `--sandbox-probe` applies the sandbox, does no job and checks that the calls it must deny
+// fail and the calls on an open descriptor work (`sandbox.h`); exit 0 when all do, 1 when one
+// does not, 4 without a sandbox. Only the tests use it.
 
 #include <algorithm>
 #include <cctype>
@@ -64,6 +72,8 @@ constexpr int kMaxReparses = 8;
 
 int usage() {
     std::cerr << "usage: sc-slang-worker --request bundle.json (--out exchange.json | --ast-json ast.json)\n"
+                 "                       [--sandbox-report sandbox.txt] [--sandbox seccomp]\n"
+                 "       sc-slang-worker --sandbox-probe [--sandbox seccomp]\n"
                  "       sc-slang-worker --list-kinds | --version\n";
     return kExitInvalid;
 }
@@ -267,7 +277,8 @@ bool leavesBundle(const std::string& spelling) {
 //
 // With `astJson` the same request is read and the same options are set, and the output is
 // slang's own AST JSON (`astjson.cpp`); the emitter is not called.
-int run(const std::string& requestPath, const std::string& outPath, bool astJson) {
+int run(const std::string& requestPath, const std::string& outPath, bool astJson,
+        const std::string& reportPath, sc::SandboxChoice sandbox) {
     // The output exists, empty, before anything else can fail, and stays open: the sandbox
     // below allows no new file.
     std::ofstream outFile(outPath, std::ios::binary | std::ios::trunc);
@@ -283,6 +294,15 @@ int run(const std::string& requestPath, const std::string& outPath, bool astJson
         std::cerr << "cannot open " << outPath << " again\n";
         return kExitInvalid;
     }
+    // The report of the sandbox is opened before the sandbox too.
+    std::ofstream report;
+    if (!reportPath.empty()) {
+        report.open(reportPath, std::ios::binary | std::ios::trunc);
+        if (!report) {
+            std::cerr << "cannot create " << reportPath << "\n";
+            return kExitInvalid;
+        }
+    }
     std::string bytes;
     if (!readFile(requestPath, bytes)) {
         std::cerr << "cannot read " << requestPath << "\n";
@@ -297,9 +317,19 @@ int run(const std::string& requestPath, const std::string& outPath, bool astJson
     }
 
     // From here on the worker cannot open any file. It does not run without the sandbox.
-    if (std::string why = sc::denyFileAccess(); !why.empty()) {
-        std::cerr << "cannot deny file access (Landlock on Linux, the sandbox of macOS): " << why << "\n";
+    std::string used;
+    if (std::string why = sc::denyFileAccess(sandbox, used); !why.empty()) {
+        std::cerr << "cannot deny file access (Landlock or seccomp on Linux, the sandbox of "
+                     "macOS): " << why << "\n";
         return kExitNoSandbox;
+    }
+    if (report.is_open()) {
+        report << used << "\n";
+        report.close();
+        if (!report) {
+            std::cerr << "cannot write " << reportPath << "\n";
+            return kExitInternal;
+        }
     }
 
     using namespace slang;
@@ -565,8 +595,9 @@ int run(const std::string& requestPath, const std::string& outPath, bool astJson
 } // namespace
 
 int main(int argc, char** argv) {
-    std::string request, out;
-    bool list = false, version = false, astJson = false;
+    std::string request, out, report;
+    bool list = false, version = false, probe = false, astJson = false;
+    sc::SandboxChoice sandbox = sc::SandboxChoice::LandlockFirst;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "--request" && i + 1 < argc) request = argv[++i];
@@ -574,7 +605,12 @@ int main(int argc, char** argv) {
         else if (a == "--ast-json" && i + 1 < argc) {
             out = argv[++i];
             astJson = true;
-        } else if (a == "--list-kinds") list = true;
+        } else if (a == "--sandbox-report" && i + 1 < argc) report = argv[++i];
+        else if (a == "--sandbox" && i + 1 < argc && std::string(argv[i + 1]) == "seccomp") {
+            sandbox = sc::SandboxChoice::SeccompOnly;
+            i++;
+        } else if (a == "--sandbox-probe") probe = true;
+        else if (a == "--list-kinds") list = true;
         else if (a == "--version") version = true;
         else return usage();
     }
@@ -587,8 +623,12 @@ int main(int argc, char** argv) {
             sc::listKinds(std::cout);
             return 0;
         }
+        if (probe) {
+            if (!request.empty() || !out.empty() || !report.empty()) return usage();
+            return sc::sandboxProbe(sandbox, std::cout);
+        }
         if (request.empty() || out.empty()) return usage();
-        return run(request, out, astJson);
+        return run(request, out, astJson, report, sandbox);
     } catch (const std::exception& e) {
         std::cerr << "internal error: " << e.what() << "\n";
         return kExitInternal;

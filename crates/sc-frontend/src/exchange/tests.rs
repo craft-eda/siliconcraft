@@ -9,6 +9,7 @@ use super::bundle::{BundleInput, Compat, CompilationUnit, SLANG_LIMITS, SlangOpt
 use super::model::*;
 use super::read::{read, read_limited, write};
 use crate::codes;
+use crate::sandbox::Sandbox;
 use crate::slang::{SlangExchange, SlangInput};
 
 fn err(bytes: &[u8]) -> Diagnostic {
@@ -2200,8 +2201,16 @@ fn bundle_is_canonical() {
     );
 }
 
-fn response_with(ex: &Exchange) -> Response {
+/// A response of a worker that ran under Landlock.
+fn landlock_response() -> Response {
     let mut r = Response::default();
+    r.files
+        .insert("sandbox.txt".to_owned(), b"landlock\n".to_vec());
+    r
+}
+
+fn response_with(ex: &Exchange) -> Response {
+    let mut r = landlock_response();
     r.files.insert("exchange.json".to_owned(), write(ex));
     r
 }
@@ -2211,17 +2220,121 @@ fn request_places_the_bundle() {
     let input = SlangInput {
         bundle: b"{}".to_vec(),
     };
-    let req = SlangExchange
+    let req = SlangExchange::default()
         .request(&input, Budgets { conflicts: 7 })
         .unwrap_or_else(|d| panic!("{}", d.message));
-    assert_eq!(SlangExchange.worker(), "slang");
+    assert_eq!(SlangExchange::default().worker(), "slang");
     assert_eq!(
         req.args,
-        ["--request", "bundle.json", "--out", "exchange.json"]
+        [
+            "--request",
+            "bundle.json",
+            "--out",
+            "exchange.json",
+            "--sandbox-report",
+            "sandbox.txt"
+        ]
     );
     assert_eq!(req.files, vec![("bundle.json".to_owned(), b"{}".to_vec())]);
-    assert_eq!(req.outputs, vec!["exchange.json".to_owned()]);
+    assert_eq!(
+        req.outputs,
+        vec!["exchange.json".to_owned(), "sandbox.txt".to_owned()]
+    );
     assert_eq!(req.stdin, Vec::<u8>::new());
+    // A test of the seccomp path asks the worker for it.
+    let req = SlangExchange {
+        sandbox: Sandbox::Seccomp,
+    }
+    .request(&input, Budgets { conflicts: 0 })
+    .unwrap_or_else(|d| panic!("{}", d.message));
+    assert_eq!(
+        req.args[4..],
+        ["--sandbox-report", "sandbox.txt", "--sandbox", "seccomp"]
+    );
+}
+
+#[test]
+fn a_run_under_seccomp_is_the_note_rtl0436_before_the_exchange_diags() {
+    let mut ex = base();
+    ex.diags.push(SlangDiag {
+        severity: DiagSeverity::Warning,
+        name: "unused-def".into(),
+        msg: "m".into(),
+        span: None,
+    });
+    let input = SlangInput { bundle: Vec::new() };
+    for (sandbox, why) in [
+        (Sandbox::Auto, "because Landlock is unavailable"),
+        (Sandbox::Seccomp, "because the job asked for seccomp"),
+    ] {
+        let mut resp = response_with(&ex);
+        resp.files
+            .insert("sandbox.txt".to_owned(), b"seccomp\n".to_vec());
+        let out = match (SlangExchange { sandbox }).response(&input, resp) {
+            Ok(Outcome::Done(o)) => o,
+            other => panic!("{other:?}"),
+        };
+        let codes: Vec<&str> = out.diags.iter().map(|d| d.code().as_str()).collect();
+        assert_eq!(codes, ["RTL0436", "RTL0402"]);
+        assert_eq!(out.diags[0].severity(), Severity::Note);
+        assert_eq!(
+            out.diags[0].message,
+            format!("the slang worker denied itself file access with seccomp, {why}")
+        );
+        assert_eq!(
+            out.diags[0].payload,
+            serde_json::json!({"worker": "slang", "sandbox": "seccomp"})
+        );
+    }
+    // Landlock and the sandbox of macOS are silent.
+    for word in ["landlock\n", "macos\n"] {
+        let mut resp = response_with(&ex);
+        resp.files
+            .insert("sandbox.txt".to_owned(), word.as_bytes().to_vec());
+        let out = match SlangExchange::default().response(&input, resp) {
+            Ok(Outcome::Done(o)) => o,
+            other => panic!("{other:?}"),
+        };
+        let codes: Vec<&str> = out.diags.iter().map(|d| d.code().as_str()).collect();
+        assert_eq!(codes, ["RTL0402"], "{word}");
+    }
+}
+
+#[test]
+fn an_unknown_sandbox_report_is_rtl0437() {
+    let input = SlangInput { bundle: Vec::new() };
+    let cases: [(Sandbox, &[u8], &str); 4] = [
+        (
+            Sandbox::Auto,
+            b"",
+            "the slang worker reported no known file sandbox: it wrote ``",
+        ),
+        (
+            Sandbox::Auto,
+            b"none\n",
+            "the slang worker reported no known file sandbox: it wrote `none`",
+        ),
+        (
+            Sandbox::Auto,
+            b"landlock",
+            "the slang worker reported no known file sandbox: it wrote `landlock`",
+        ),
+        (
+            Sandbox::Seccomp,
+            b"landlock\n",
+            "the slang worker reported another file sandbox than the seccomp the job asked for: it wrote `landlock`",
+        ),
+    ];
+    for (sandbox, report, msg) in cases {
+        let mut resp = response_with(&base());
+        resp.files.insert("sandbox.txt".to_owned(), report.to_vec());
+        let d = (SlangExchange { sandbox })
+            .response(&input, resp)
+            .err()
+            .unwrap_or_else(|| panic!("accepted {report:?}"));
+        assert_eq!(d.code().as_str(), "RTL0437");
+        assert_eq!(d.message, msg);
+    }
 }
 
 #[test]
@@ -2250,7 +2363,7 @@ fn response_maps_diags() {
         span: None,
     });
     let input = SlangInput { bundle: Vec::new() };
-    let out = match SlangExchange.response(&input, response_with(&ex)) {
+    let out = match SlangExchange::default().response(&input, response_with(&ex)) {
         Ok(Outcome::Done(o)) => o,
         other => panic!("{other:?}"),
     };
@@ -2291,7 +2404,7 @@ fn response_exit_code_is_rtl0110() {
         stderr: b"boom".to_vec(),
         ..Response::default()
     };
-    let d = SlangExchange
+    let d = SlangExchange::default()
         .response(&input, resp)
         .err()
         .unwrap_or_else(|| panic!("accepted"));
@@ -2309,7 +2422,7 @@ fn response_exit_code_is_rtl0110() {
         stderr: long,
         ..Response::default()
     };
-    let d = SlangExchange
+    let d = SlangExchange::default()
         .response(&input, resp)
         .err()
         .unwrap_or_else(|| panic!("accepted"));
@@ -2320,8 +2433,8 @@ fn response_exit_code_is_rtl0110() {
     );
     // Exit 0 without the file: the runner reports `WRK0104` first, so the exchange reads an
     // empty file.
-    let d = SlangExchange
-        .response(&input, Response::default())
+    let d = SlangExchange::default()
+        .response(&input, landlock_response())
         .err()
         .unwrap_or_else(|| panic!("accepted"));
     assert_eq!(d.code(), codes::EXCHANGE_INVALID);
@@ -2330,9 +2443,9 @@ fn response_exit_code_is_rtl0110() {
 #[test]
 fn response_passes_exchange_errors_through() {
     let input = SlangInput { bundle: Vec::new() };
-    let mut resp = Response::default();
+    let mut resp = landlock_response();
     resp.files.insert("exchange.json".to_owned(), b"{".to_vec());
-    let d = SlangExchange
+    let d = SlangExchange::default()
         .response(&input, resp)
         .err()
         .unwrap_or_else(|| panic!("accepted"));

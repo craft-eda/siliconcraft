@@ -118,7 +118,7 @@ equiv.netlist -top sel_reg \
             "EQV0001", "EQV0002", "EQV0003", "EQV0004", "EQV0005", "EQV0006",
             "EQV0007", "EQV0008", "EQV0009", "EQV0010", "EQV0011", "EQV0012", "EQV0013",
             "EQV0014", "EQV0015", "EQV0017", "EQV0020", "EQV0021", "EQV0022", "EQV0195",
-            "EQV0196", "RTL0011", "RTL0012",
+            "EQV0196", "RTL0011", "RTL0012", "RTL0436",
         ])
         .with_outputs(&["out_dir"])
         .with_plain_strings(&[
@@ -179,7 +179,10 @@ fn run_with(ctx: &mut Ctx, p: &NetlistParams, host: &dyn Host) -> Result<Checked
     for d in default_notes(&ctx.env.knobs) {
         ctx.env.emit(d);
     }
-    let ast = host.ast(ctx, &bundle)?;
+    let mut ast = host.ast(ctx, &bundle)?;
+    for d in std::mem::take(&mut ast.notes) {
+        ctx.env.emit(d);
+    }
     let runner = host.runner(ctx.env.job.clone())?;
     let job = NetlistJob {
         ast_json: ast.json,

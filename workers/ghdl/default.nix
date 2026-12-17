@@ -14,7 +14,15 @@ in
 stdenv.mkDerivation {
   pname = "sc-ghdl-worker";
   version = version;
-  src = ./src;
+  # The root is `workers/`, so the build sees the sandbox it shares with the slang worker.
+  src = lib.fileset.toSource {
+    root = ./..;
+    fileset = lib.fileset.unions [
+      ./src
+      ../sandbox
+    ];
+  };
+  sourceRoot = "source/ghdl/src";
   nativeBuildInputs = [ gnat ];
   buildInputs = [ ghdl-mcode ];
   dontConfigure = true;
@@ -42,12 +50,14 @@ stdenv.mkDerivation {
     done
     cxxFlags=(
       -std=c++20 -O2 -Wall -Wextra
+      -I../../sandbox
       "-DSC_WORKER_VERSION=\"${version}\""
       "-DSC_GHDL_PREFIX=\"${ghdl-mcode}\""
     )
     for f in *.cpp; do
       $CXX "''${cxxFlags[@]}" -c "$f" -o "''${f%.cpp}.o"
     done
+    $CXX "''${cxxFlags[@]}" -c ../../sandbox/sandbox.cpp -o sandbox.o
     adaLibDir=$(dirname $(${gnat}/bin/gcc -print-file-name=adalib/libgnat.so))
     $CXX *.o \
       -L${ghdl-mcode}/lib -Wl,-rpath,${ghdl-mcode}/lib \

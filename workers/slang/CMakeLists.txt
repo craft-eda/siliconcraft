@@ -79,8 +79,10 @@ endif()
 
 find_package(Threads REQUIRED)
 
+# The sandbox is shared with the GHDL worker (`workers/sandbox/`).
 set(worker_sources
-    src/emit.cpp src/json.cpp src/main.cpp src/request.cpp src/sandbox.cpp)
+    src/emit.cpp src/json.cpp src/main.cpp src/request.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../sandbox/sandbox.cpp)
 
 # The `--ast-json` mode is `astjson.o`. It must reference no symbol of the worker (namespace
 # `sc`): not the emitter, not the exchange writer, not the request reader. It can only reach
@@ -94,6 +96,7 @@ foreach(t sc-slang-worker sc_astjson)
   target_link_libraries(${t} PRIVATE slang::slang)
 endforeach()
 target_link_libraries(sc-slang-worker PRIVATE Threads::Threads)
+target_include_directories(sc-slang-worker PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sandbox)
 if(SC_STATIC_RUNTIME)
   target_link_options(sc-slang-worker PRIVATE -static-libstdc++ -static-libgcc)
 endif()

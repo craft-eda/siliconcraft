@@ -10,6 +10,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 pub(crate) mod ast;
+pub(crate) mod sandbox;
 use sc_frontend::exchange::bundle::{
     BundleInput, CompilationUnit, SLANG_LIMITS, SlangOptions, bundle,
 };
@@ -50,6 +51,11 @@ pub enum Action {
     /// bytes; require `--list-kinds` and `--version` to match their files. Needs
     /// `nix develop .#synth`.
     Check,
+    /// Run only the probes of the file sandbox of the slang and GHDL workers (they are also part
+    /// of `check`): under seccomp, asked for also where the kernel has Landlock, the workers
+    /// give the exchanges of the fixtures and the note `RTL0436`, and an include outside the
+    /// request is still `RTL0405`. Needs `nix develop .#synth`.
+    SandboxProbes,
     /// Run only the settings probes of the `--ast-json` mode and of the note of
     /// `translate_off` (they are also part of `check`): a worker that ignores a setting of the
     /// bundle fails. Needs `nix develop .#synth`.
@@ -93,6 +99,17 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         Action::Kinds => kinds(root),
         Action::Record { case } => record(root, case.as_deref()),
         Action::Check => check(root),
+        Action::SandboxProbes => {
+            let failures = sandbox::probes(root)?;
+            if failures.is_empty() {
+                println!("sandbox-probes: the workers run the same under seccomp and say so");
+                return Ok(());
+            }
+            for f in &failures {
+                eprintln!("sandbox-probes: {f}");
+            }
+            bail!("{} probes failed", failures.len())
+        }
         Action::AstProbes => {
             let failures = ast::probes(&Worker::from_env()?)?;
             if failures.is_empty() {
@@ -220,18 +237,28 @@ impl Worker {
 
     /// The exchange bytes for the request `bundle`.
     pub(crate) fn elaborate(&self, bundle: &[u8]) -> Result<Vec<u8>> {
-        self.write(bundle, "--out", "exchange.json")
+        self.write(bundle, "--out", "exchange.json", &[])
+    }
+
+    /// The exchange bytes for the request `bundle`, with the worker under seccomp also where
+    /// the kernel has Landlock.
+    pub(crate) fn elaborate_seccomp(&self, bundle: &[u8]) -> Result<Vec<u8>> {
+        self.write(bundle, "--out", "exchange.json", &["--sandbox", "seccomp"])
     }
 
     /// What the worker does in its `--ast-json` mode on the request `bundle`: the file, the exit
     /// code (0, or 3 with errors) and standard error.
     pub(crate) fn ast_json(&self, bundle: &[u8]) -> Result<ast::AstRun> {
+        self.ast_json_with(bundle, &[])
+    }
+
+    /// [`Worker::ast_json`] with the arguments `extra` after the usual ones.
+    pub(crate) fn ast_json_with(&self, bundle: &[u8], extra: &[&str]) -> Result<ast::AstRun> {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("bundle.json"), bundle)?;
-        let out = self.run(
-            dir.path(),
-            &["--request", "bundle.json", "--ast-json", "ast.json"],
-        )?;
+        let mut args = vec!["--request", "bundle.json", "--ast-json", "ast.json"];
+        args.extend_from_slice(extra);
+        let out = self.run(dir.path(), &args)?;
         Ok(ast::AstRun {
             json: std::fs::read(dir.path().join("ast.json")).unwrap_or_default(),
             exit: out.status.code().unwrap_or(-1),
@@ -239,14 +266,17 @@ impl Worker {
         })
     }
 
-    /// Runs the worker with the output flag `flag` and returns the file `file` it wrote.
-    fn write(&self, bundle: &[u8], flag: &str, file: &str) -> Result<Vec<u8>> {
+    /// Runs the worker with the output flag `flag` and the arguments `extra`, and returns the
+    /// file `file` it wrote.
+    fn write(&self, bundle: &[u8], flag: &str, file: &str, extra: &[&str]) -> Result<Vec<u8>> {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("bundle.json"), bundle)?;
         // A file that an include of `Cargo.toml` would find if the worker could read the
         // directory it runs in. The case `include_cwd_cargo` fails when the worker reads it.
         std::fs::write(dir.path().join("Cargo.toml"), "canary = true\n")?;
-        let out = self.run(dir.path(), &["--request", "bundle.json", flag, file])?;
+        let mut args = vec!["--request", "bundle.json", flag, file];
+        args.extend_from_slice(extra);
+        let out = self.run(dir.path(), &args)?;
         if !out.status.success() {
             bail!(
                 "the worker exited with {}: {}",
@@ -476,6 +506,14 @@ fn check(root: &Path) -> Result<()> {
         if let Some(at) = first_difference(&first, &second) {
             failures.push(format!("{}: two runs differ at byte {at}", case.name));
         }
+        // The worker under seccomp writes the same bytes as under Landlock.
+        let seccomp = worker.elaborate_seccomp(&case_bundle(&case, false))?;
+        if let Some(at) = first_difference(&first, &seccomp) {
+            failures.push(format!(
+                "{}: the run under seccomp differs at byte {at}",
+                case.name
+            ));
+        }
         let fixture = root.join(EXCHANGE_DIR).join(format!("{}.json", case.name));
         match std::fs::read(&fixture) {
             Ok(want) => {
@@ -502,6 +540,7 @@ fn check(root: &Path) -> Result<()> {
             }
         }
     }
+    failures.extend(sandbox::probes(root)?);
     failures.extend(ast::link_members_check()?);
     failures.extend(ast::probes(&worker)?);
     let (controlled, differences) = ast::driver_control(&worker, &load_cases(root, None)?)?;
@@ -526,7 +565,7 @@ fn check(root: &Path) -> Result<()> {
     }
     if failures.is_empty() {
         println!(
-            "check: {count} cases are stable, equal to the fixtures and independent of source order ({reversed_cases} with several files, run reversed); --ast-json is stable and agrees with the slang driver on {controlled} cases; kinds and version match"
+            "check: {count} cases are stable, equal to the fixtures, the same under seccomp and independent of source order ({reversed_cases} with several files, run reversed); --ast-json is stable and agrees with the slang driver on {controlled} cases; the sandbox probes pass; kinds and version match"
         );
         return Ok(());
     }

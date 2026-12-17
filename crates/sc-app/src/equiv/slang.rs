@@ -10,12 +10,14 @@ use sc_frontend::slang::ast_json;
 use sc_worker::WorkerEnv;
 
 /// The AST JSON of one bundle and the hash of the bundle that produced it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SlangAst {
     /// The bytes that slang's AST serializer wrote.
     pub json: Vec<u8>,
     /// `blake3:<hex>` of the bundle bytes the worker was given.
     pub bundle_hash: String,
+    /// The note of the file sandbox (`RTL0436`) when the worker ran under seccomp, else empty.
+    pub notes: Vec<Diagnostic>,
 }
 
 /// `blake3:<hex>` of the bytes of a bundle.
@@ -35,6 +37,7 @@ pub fn run(env: &WorkerEnv<'_>, bundle: &[u8]) -> Result<SlangAst, Diagnostic> {
     Ok(SlangAst {
         json: done.json,
         bundle_hash: bundle_hash(bundle),
+        notes: done.diags,
     })
 }
 
@@ -57,7 +60,9 @@ mod tests {
             "#!/bin/sh\n\
             export PATH='{path}'\n\
             [ \"$1\" = --request ] && [ \"$2\" = bundle.json ] && [ \"$3\" = --ast-json ] || exit 2\n\
-            cp bundle.json \"$4\"\n"
+            [ \"$5 $6\" = \"--sandbox-report sandbox.txt\" ] || exit 2\n\
+            cp bundle.json \"$4\"\n\
+            echo landlock > sandbox.txt\n"
         )
     }
 

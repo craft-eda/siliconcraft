@@ -91,7 +91,7 @@ VHDL is read by its own worker process, and the release archives carry only the 
 
 The worker gets the files that `read` stored and nothing else: it cannot open a file of its own, so a file that an `` `include `` reaches but `-headers` does not list is not found. The design stores the relative paths you give, never a folder of the machine, so the same sources in another folder give the same design and the same step hashes. `elaborate` stores the request it sent to the worker in the design, so the equivalence check of the frontend reads exactly the same text later.
 
-A worker that fails stops the step with a `WRK` code and keeps its job folder in `work/` of the run directory. The design of the workers is on [Worker processes](/design/platform/worker-processes/).
+On Linux before 5.13 the worker shuts itself off from the files with another mechanism of the kernel, and the step says so in a note; the design reads the same. A worker that fails stops the step with a `WRK` code and keeps its job folder in `work/` of the run directory. The design of the workers is on [Worker processes](/design/platform/worker-processes/).
 </GuideSection>
 
 ## Ports and buses

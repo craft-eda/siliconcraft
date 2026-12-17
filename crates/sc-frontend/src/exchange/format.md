@@ -262,11 +262,14 @@ The worker reads a request in the same canonical form: `{"format":"sc-slang-requ
 "version":2,"unit","sources":[{"path","text"}],"headers":[{"path","text"}],"include_dirs",
 "defines":[{"name","value"}],"top","params":[{"name","value"}],"limits","options"}`. `unit` is `single`
 or `per_file`. `value` of a define is `null` when it has none. The worker is started with
-`--request bundle.json --out exchange.json`.
+`--request bundle.json --out exchange.json --sandbox-report sandbox.txt`.
 
 The worker never reads the file system for RTL, and cannot: after it has read the request and
-opened its output it denies itself every file access (Landlock on Linux, `sandbox_init` on macOS), and it exits with code 4 and
-no exchange when the system does not allow that. An `include` is found in the request: the path
+opened its output and the report it denies itself every file access (Landlock on Linux, a
+seccomp filter where the kernel has no Landlock, `sandbox_init` on macOS), writes the mechanism
+it used (`landlock`, `seccomp` or `macos`, one line) to the report, and exits with code 4 and
+no exchange when the system allows none. `--sandbox seccomp` makes it take seccomp also where
+the kernel has Landlock (the tests of that path). An `include` is found in the request: the path
 is resolved against the directory of the including file and against each include directory, as
 slang does. slang does not normalise a spelling, so a spelling that names a file of the request
 only after normalisation (`../inc/x.svh` from `inc/y.svh`) is registered under that spelling

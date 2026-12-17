@@ -27,7 +27,8 @@ fn manifest_and_recorded_job() {
     std::fs::write(
         &script,
         format!(
-            "#!/bin/sh\nexport PATH='{path}'\n[ \"$1 $2 $3 $4\" = \"--request bundle.json --out exchange.json\" ] || exit 2\n\
+            "#!/bin/sh\nexport PATH='{path}'\n[ \"$1 $2 $3 $4 $5 $6\" = \"--request bundle.json --out exchange.json --sandbox-report sandbox.txt\" ] || exit 2\n\
+             echo landlock > sandbox.txt\n\
              [ -s bundle.json ] || exit 2\ncp '{}' exchange.json\n",
             fixture.display()
         ),
@@ -75,7 +76,7 @@ fn manifest_and_recorded_job() {
     };
     let out = run(
         &env,
-        &SlangExchange,
+        &SlangExchange::default(),
         &input,
         Budgets { conflicts: 0 },
         "elaborate",
@@ -115,6 +116,13 @@ fn a_digest_that_does_not_match_is_refused() {
         },
     };
     let input = SlangInput { bundle: Vec::new() };
-    let err = run(&env, &SlangExchange, &input, Budgets { conflicts: 0 }, "t").unwrap_err();
+    let err = run(
+        &env,
+        &SlangExchange::default(),
+        &input,
+        Budgets { conflicts: 0 },
+        "t",
+    )
+    .unwrap_err();
     assert_eq!(err.code().as_str(), "WRK0003");
 }

@@ -43,6 +43,7 @@ pub mod knobs;
 pub mod lower;
 pub mod mixed;
 pub mod rtl;
+pub mod sandbox;
 pub mod slang;
 pub mod vhdl_constructs;
 

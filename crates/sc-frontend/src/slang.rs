@@ -16,6 +16,7 @@ use crate::exchange::bundle::SlangOptions;
 use crate::exchange::model::{DiagSeverity, Exchange};
 use crate::exchange::read::{read, too_large};
 use crate::rtl::{FileKind, Rtl};
+use crate::sandbox::{self, Sandbox};
 
 use sc_slang::{
     AST_JSON_FILE, EXCHANGE_FILE, MAX_AST_JSON_BYTES, RequestInput, WORKER, ast_json_request,
@@ -43,7 +44,10 @@ pub struct Elaborated {
 
 /// The kind of job that runs the slang worker.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct SlangExchange;
+pub struct SlangExchange {
+    /// The file sandbox that the worker may use.
+    pub sandbox: Sandbox,
+}
 
 impl sc_worker::Exchange for SlangExchange {
     type Input = SlangInput;
@@ -56,7 +60,9 @@ impl sc_worker::Exchange for SlangExchange {
 
     /// slang has no conflict budget; its limits are in the bundle, so `budgets` is ignored.
     fn request(&self, input: &SlangInput, _budgets: Budgets) -> Result<Request, Diagnostic> {
-        Ok(worker_request(&input.bundle, MAX_EXCHANGE_BYTES))
+        let mut req = worker_request(&input.bundle, MAX_EXCHANGE_BYTES);
+        sandbox::add(&mut req, self.sandbox);
+        Ok(req)
     }
 
     fn response(
@@ -80,6 +86,7 @@ impl sc_worker::Exchange for SlangExchange {
                 "slang worker failed",
             ));
         }
+        let note = sandbox::note("slang", self.sandbox, &resp)?;
         if let Some(size) = resp.too_large.get(EXCHANGE_FILE) {
             return Err(too_large(*size, MAX_EXCHANGE_BYTES));
         }
@@ -87,10 +94,9 @@ impl sc_worker::Exchange for SlangExchange {
         // wrote none, so an absent file is read as empty (`RTL0101`).
         let bytes = resp.files.get(EXCHANGE_FILE).map_or(&[][..], Vec::as_slice);
         let exchange = read(bytes)?;
-        let diags = exchange
-            .diags
-            .iter()
-            .map(|d| {
+        let diags = note
+            .into_iter()
+            .chain(exchange.diags.iter().map(|d| {
                 let code = match d.severity {
                     DiagSeverity::Error => error_code(&d.name),
                     DiagSeverity::Warning => warning_code(&d.name),
@@ -112,23 +118,28 @@ impl sc_worker::Exchange for SlangExchange {
                     });
                 }
                 diag
-            })
+            }))
             .collect();
         Ok(Outcome::Done(Elaborated { exchange, diags }))
     }
 }
 
 /// The answer of the worker in its `--ast-json` mode.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AstJson {
     /// The bytes that slang's own AST serializer wrote.
     pub json: Vec<u8>,
+    /// The note of the sandbox (`RTL0436`) when the worker ran under seccomp, else empty.
+    pub diags: Vec<Diagnostic>,
 }
 
 /// The kind of job that runs the slang worker in its `--ast-json` mode: the same bundle bytes
 /// as [`SlangExchange`], the output is slang's AST JSON and none of our exchange code runs.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct SlangAstJson;
+pub struct SlangAstJson {
+    /// The file sandbox that the worker may use.
+    pub sandbox: Sandbox,
+}
 
 impl sc_worker::Exchange for SlangAstJson {
     type Input = SlangInput;
@@ -141,7 +152,9 @@ impl sc_worker::Exchange for SlangAstJson {
 
     /// The bundle goes to the job directory unchanged; slang has no conflict budget.
     fn request(&self, input: &SlangInput, _budgets: Budgets) -> Result<Request, Diagnostic> {
-        Ok(ast_json_request(&input.bundle))
+        let mut req = ast_json_request(&input.bundle);
+        sandbox::add(&mut req, self.sandbox);
+        Ok(req)
     }
 
     fn response(
@@ -165,11 +178,14 @@ impl sc_worker::Exchange for SlangAstJson {
                 "slang worker failed",
             ));
         }
+        let diags = sandbox::note("slang", self.sandbox, &resp)?
+            .into_iter()
+            .collect();
         if let Some(size) = resp.too_large.get(AST_JSON_FILE) {
             return Err(too_large(*size, MAX_AST_JSON_BYTES));
         }
         let json = resp.files.get(AST_JSON_FILE).cloned().unwrap_or_default();
-        Ok(Outcome::Done(AstJson { json }))
+        Ok(Outcome::Done(AstJson { json, diags }))
     }
 }
 
@@ -177,7 +193,7 @@ impl sc_worker::Exchange for SlangAstJson {
 ///
 /// # Errors
 ///
-/// The diagnostic of the runner, `RTL0409` when the worker cannot deny itself file access, or
+/// The diagnostic of the runner, `RTL0437` when the worker cannot deny itself file access, or
 /// the failure code of the worker for any other non-zero exit.
 pub fn ast_json(env: &WorkerEnv<'_>, bundle: &[u8]) -> Result<AstJson, Diagnostic> {
     let input = SlangInput {
@@ -185,7 +201,7 @@ pub fn ast_json(env: &WorkerEnv<'_>, bundle: &[u8]) -> Result<AstJson, Diagnosti
     };
     match sc_worker::run(
         env,
-        &SlangAstJson,
+        &SlangAstJson::default(),
         &input,
         Budgets { conflicts: 0 },
         "ast-json",
@@ -288,9 +304,9 @@ pub fn request(
 /// # Errors
 ///
 /// Every diagnostic of the job when one is an error: the codes of the runner, `RTL0110` and
-/// the `RTL01xx` codes of the exchange as one diagnostic, `RTL0409` when the worker cannot
+/// the `RTL01xx` codes of the exchange as one diagnostic, `RTL0437` when the worker cannot
 /// deny itself file access, or the diagnostics of the exchange (`RTL0401` to `RTL0408` and
-/// `RTL0410`) when it holds an error.
+/// `RTL0410`) when it holds an error. A run under seccomp adds the note `RTL0436` first.
 pub fn elaborate(
     env: &WorkerEnv<'_>,
     rtl: &Rtl,
@@ -311,9 +327,29 @@ pub fn elaborate_bundle(
     env: &WorkerEnv<'_>,
     bytes: Vec<u8>,
 ) -> Result<Elaborated, Vec<Diagnostic>> {
+    elaborate_bundle_in(env, bytes, Sandbox::Auto)
+}
+
+/// [`elaborate_bundle`] with the file sandbox `sandbox`: the tests of the seccomp path ask for
+/// [`Sandbox::Seccomp`].
+///
+/// # Errors
+///
+/// As [`elaborate`].
+pub fn elaborate_bundle_in(
+    env: &WorkerEnv<'_>,
+    bytes: Vec<u8>,
+    sandbox: Sandbox,
+) -> Result<Elaborated, Vec<Diagnostic>> {
     let input = SlangInput { bundle: bytes };
     let budgets = Budgets { conflicts: 0 };
-    match sc_worker::run(env, &SlangExchange, &input, budgets, "elaborate") {
+    match sc_worker::run(
+        env,
+        &SlangExchange { sandbox },
+        &input,
+        budgets,
+        "elaborate",
+    ) {
         Err(d) => Err(vec![d]),
         Ok(Outcome::Done(done)) => {
             if done

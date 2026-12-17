@@ -16,12 +16,13 @@ use crate::exchange::MAX_EXCHANGE_BYTES;
 use crate::exchange::model::DiagSeverity;
 use crate::exchange::read::{read, too_large};
 use crate::rtl::Rtl;
+use crate::sandbox::{self, Sandbox};
 use crate::slang::Elaborated;
 
 /// How many bytes of the end of standard error a failure reports.
 const STDERR_TAIL: usize = 2048;
 
-/// Exit code of the worker when it cannot deny itself file access (Landlock).
+/// Exit code of the worker when it cannot deny itself file access (Landlock or seccomp).
 const EXIT_NO_SANDBOX: i32 = 4;
 
 /// The input of a VHDL elaboration: the canonical bytes of the GHDL request bundle.
@@ -33,7 +34,10 @@ pub struct GhdlInput {
 
 /// The kind of job that runs the GHDL worker.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct GhdlExchange;
+pub struct GhdlExchange {
+    /// The file sandbox that the worker may use.
+    pub sandbox: Sandbox,
+}
 
 impl sc_worker::Exchange for GhdlExchange {
     type Input = GhdlInput;
@@ -46,7 +50,9 @@ impl sc_worker::Exchange for GhdlExchange {
 
     /// GHDL has no conflict budget; its limits are in the bundle, so `budgets` is ignored.
     fn request(&self, input: &GhdlInput, _budgets: Budgets) -> Result<Request, Diagnostic> {
-        Ok(worker_request(&input.bundle, MAX_EXCHANGE_BYTES))
+        let mut req = worker_request(&input.bundle, MAX_EXCHANGE_BYTES);
+        sandbox::add(&mut req, self.sandbox);
+        Ok(req)
     }
 
     fn response(
@@ -70,15 +76,15 @@ impl sc_worker::Exchange for GhdlExchange {
                 "GHDL worker failed",
             ));
         }
+        let note = sandbox::note("GHDL", self.sandbox, &resp)?;
         if let Some(size) = resp.too_large.get(EXCHANGE_FILE) {
             return Err(too_large(*size, MAX_EXCHANGE_BYTES));
         }
         let bytes = resp.files.get(EXCHANGE_FILE).map_or(&[][..], Vec::as_slice);
         let exchange = read(bytes)?;
-        let diags = exchange
-            .diags
-            .iter()
-            .map(|d| {
+        let diags = note
+            .into_iter()
+            .chain(exchange.diags.iter().map(|d| {
                 let code = match d.severity {
                     DiagSeverity::Error => error_code(&d.name),
                     DiagSeverity::Warning => GHDL_WARNING,
@@ -99,7 +105,7 @@ impl sc_worker::Exchange for GhdlExchange {
                     });
                 }
                 diag
-            })
+            }))
             .collect();
         Ok(Outcome::Done(Elaborated { exchange, diags }))
     }
@@ -151,9 +157,9 @@ pub fn request(
 /// Elaborates `rtl` by running the pinned GHDL worker on the canonical request bundle.
 ///
 /// # Errors
-/// The diagnostic of the runner, `RTL0409` when Landlock is unavailable, `RTL0136` when
-/// the worker fails, an exchange check error (`RTL01xx`), or the diagnostics of the exchange
-/// when one is an error.
+/// The diagnostic of the runner, `RTL0437` when the worker cannot deny itself file access,
+/// `RTL0136` when the worker fails, an exchange check error (`RTL01xx`), or the diagnostics of
+/// the exchange when one is an error. A run under seccomp adds the note `RTL0436` first.
 pub fn elaborate(
     env: &WorkerEnv<'_>,
     rtl: &Rtl,
@@ -173,10 +179,23 @@ pub fn elaborate_bundle(
     env: &WorkerEnv<'_>,
     bundle: Vec<u8>,
 ) -> Result<Elaborated, Vec<Diagnostic>> {
+    elaborate_bundle_in(env, bundle, Sandbox::Auto)
+}
+
+/// [`elaborate_bundle`] with the file sandbox `sandbox`: the tests of the seccomp path ask for
+/// [`Sandbox::Seccomp`].
+///
+/// # Errors
+/// As [`elaborate`].
+pub fn elaborate_bundle_in(
+    env: &WorkerEnv<'_>,
+    bundle: Vec<u8>,
+    sandbox: Sandbox,
+) -> Result<Elaborated, Vec<Diagnostic>> {
     let input = GhdlInput { bundle };
     match sc_worker::run(
         env,
-        &GhdlExchange,
+        &GhdlExchange { sandbox },
         &input,
         Budgets { conflicts: 0 },
         "elaborate-vhdl",

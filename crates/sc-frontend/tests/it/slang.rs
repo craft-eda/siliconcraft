@@ -11,7 +11,8 @@ use sc_frontend::exchange::bundle::{CompilationUnit, SlangOptions};
 use sc_frontend::exchange::model::{DiagSeverity, Exchange, SlangDiag};
 use sc_frontend::exchange::{read, write};
 use sc_frontend::rtl::{Rtl, RtlInput};
-use sc_frontend::slang::{Elaborated, elaborate};
+use sc_frontend::sandbox::Sandbox;
+use sc_frontend::slang::{Elaborated, elaborate_bundle_in, request};
 use sc_kernel::Job;
 use sc_worker::{Limits, WorkerEnv, Workers};
 
@@ -47,6 +48,14 @@ fn rtl_with(header: Option<(&str, Vec<u8>)>) -> Rtl {
 }
 
 fn run(rtl: &Rtl, keep: &mut Option<tempfile::TempDir>) -> Result<Elaborated, Vec<Diagnostic>> {
+    run_in(rtl, keep, Sandbox::Auto)
+}
+
+fn run_in(
+    rtl: &Rtl,
+    keep: &mut Option<tempfile::TempDir>,
+    sandbox: Sandbox,
+) -> Result<Elaborated, Vec<Diagnostic>> {
     let dir = tempfile::tempdir().unwrap();
     let w = workers(dir.path());
     let scratch = dir.path().join("scratch");
@@ -60,13 +69,8 @@ fn run(rtl: &Rtl, keep: &mut Option<tempfile::TempDir>) -> Result<Elaborated, Ve
             hang_guard: Duration::from_secs(20),
         },
     };
-    let r = elaborate(
-        &env,
-        rtl,
-        &["top".to_owned()],
-        &[],
-        &SlangOptions::default(),
-    );
+    let bundle = request(rtl, &["top".to_owned()], &[], &SlangOptions::default());
+    let r = elaborate_bundle_in(&env, bundle, sandbox);
     *keep = Some(dir);
     r
 }
@@ -253,6 +257,18 @@ fn fake_wrong_argument_exits_2() {
         vec!["--request", "bundle.json"],
         vec![],
         vec!["--request", "bundle.json", "--out", "exchange.json", "x"],
+        // The runner always asks for the report of the sandbox.
+        vec!["--request", "bundle.json", "--out", "exchange.json"],
+        vec![
+            "--request",
+            "bundle.json",
+            "--out",
+            "exchange.json",
+            "--sandbox-report",
+            "sandbox.txt",
+            "--sandbox",
+            "landlock",
+        ],
     ] {
         let out = std::process::Command::new(BIN)
             .args(&args)
@@ -299,7 +315,7 @@ fn each_worker_diagnostic_has_its_own_code() {
 }
 
 #[test]
-fn a_worker_without_the_sandbox_is_rtl0409() {
+fn a_worker_without_the_sandbox_is_rtl0437() {
     let mut keep = None;
     let e = run(
         &rtl_with(Some(("sc-fake/mode", b"exit4".to_vec()))),
@@ -307,9 +323,82 @@ fn a_worker_without_the_sandbox_is_rtl0409() {
     )
     .unwrap_err();
     assert_eq!(e.len(), 1);
-    assert_eq!(e[0].code().as_str(), "RTL0409");
+    assert_eq!(e[0].code().as_str(), "RTL0437");
     assert_eq!(e[0].payload["exit"], 4);
-    assert!(e[0].message.contains("exit code 4"), "{}", e[0].message);
+    assert!(
+        e[0].message
+            .starts_with("slang worker cannot deny itself file access (exit code 4): "),
+        "{}",
+        e[0].message
+    );
+}
+
+/// The good exchange with the report of the sandbox `report`.
+fn with_report(report: &str) -> Rtl {
+    Rtl::new(RtlInput {
+        sources: vec![("a.sv".to_owned(), "module m; endmodule\n".to_owned())],
+        headers: [
+            (
+                "sc-fake/exchange.json".to_owned(),
+                String::from_utf8(write(&good_exchange())).unwrap(),
+            ),
+            ("sc-fake/sandbox".to_owned(), report.to_owned()),
+        ]
+        .into(),
+        include_dirs: Vec::new(),
+        defines: Vec::new(),
+        unit: CompilationUnit::Single,
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_worker_under_seccomp_gives_the_note_rtl0436() {
+    let mut keep = None;
+    let got = run(&with_report("seccomp\n"), &mut keep).unwrap();
+    assert_eq!(got.exchange, good_exchange());
+    assert_eq!(got.diags.len(), 1);
+    assert_eq!(got.diags[0].code().as_str(), "RTL0436");
+    assert_eq!(
+        got.diags[0].message,
+        "the slang worker denied itself file access with seccomp, because Landlock is unavailable"
+    );
+    // Under Landlock the run is silent.
+    let got = run(&with_report("landlock\n"), &mut keep).unwrap();
+    assert_eq!(got.diags, Vec::<Diagnostic>::new());
+}
+
+#[test]
+fn a_job_can_ask_for_seccomp() {
+    let mut keep = None;
+    let got = run_in(
+        &with_exchange(write(&good_exchange())),
+        &mut keep,
+        Sandbox::Seccomp,
+    )
+    .unwrap();
+    assert_eq!(got.diags.len(), 1);
+    assert_eq!(got.diags[0].code().as_str(), "RTL0436");
+    assert_eq!(
+        got.diags[0].message,
+        "the slang worker denied itself file access with seccomp, because the job asked for seccomp"
+    );
+    // A worker that answers with Landlock to a job that asked for seccomp ignored the request.
+    let e = run_in(&with_report("landlock\n"), &mut keep, Sandbox::Seccomp).unwrap_err();
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0].code().as_str(), "RTL0437");
+}
+
+#[test]
+fn an_unknown_sandbox_report_is_rtl0437() {
+    let mut keep = None;
+    let e = run(&with_report("chroot\n"), &mut keep).unwrap_err();
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0].code().as_str(), "RTL0437");
+    assert_eq!(
+        e[0].message,
+        "the slang worker reported no known file sandbox: it wrote `chroot`"
+    );
 }
 
 fn bundle_json(rtl: &Rtl) -> serde_json::Value {
@@ -350,21 +439,28 @@ fn ast_json_request_carries_the_bundle_unchanged() {
     let input = sc_frontend::slang::SlangInput {
         bundle: bundle.clone(),
     };
-    let req = sc_frontend::slang::SlangAstJson
+    let req = sc_frontend::slang::SlangAstJson::default()
         .request(&input, Budgets { conflicts: 0 })
         .unwrap();
     assert_eq!(
         req.args,
-        ["--request", "bundle.json", "--ast-json", "ast.json"]
+        [
+            "--request",
+            "bundle.json",
+            "--ast-json",
+            "ast.json",
+            "--sandbox-report",
+            "sandbox.txt"
+        ]
     );
     assert_eq!(req.files, vec![("bundle.json".to_owned(), bundle)]);
-    assert_eq!(req.outputs, ["ast.json"]);
+    assert_eq!(req.outputs, ["ast.json", "sandbox.txt"]);
 }
 
 #[test]
 fn ast_json_errors_are_a_failure_with_the_diagnostics() {
     use sc_worker::{Exchange, Outcome, Response};
-    let ex = sc_frontend::slang::SlangAstJson;
+    let ex = sc_frontend::slang::SlangAstJson::default();
     let input = sc_frontend::slang::SlangInput { bundle: Vec::new() };
     let resp = Response {
         exit: 3,
@@ -376,11 +472,26 @@ fn ast_json_errors_are_a_failure_with_the_diagnostics() {
     assert!(d.message.contains("exit code 3"), "{}", d.message);
     assert!(d.message.contains("ExpectedToken"), "{}", d.message);
     assert!(d.message.contains("1 error"), "{}", d.message);
-    // A clean run answers with the file.
+    // A clean run answers with the file, silent under Landlock.
     let mut ok = Response::default();
     ok.files.insert("ast.json".to_owned(), b"{}".to_vec());
+    ok.files
+        .insert("sandbox.txt".to_owned(), b"landlock\n".to_vec());
+    match ex.response(&input, ok.clone()).unwrap() {
+        Outcome::Done(done) => {
+            assert_eq!(done.json, b"{}");
+            assert!(done.diags.is_empty(), "{:?}", done.diags);
+        }
+        Outcome::Exhausted(_) => panic!("exhausted"),
+    }
+    // Under seccomp the answer carries the note.
+    ok.files
+        .insert("sandbox.txt".to_owned(), b"seccomp\n".to_vec());
     match ex.response(&input, ok).unwrap() {
-        Outcome::Done(done) => assert_eq!(done.json, b"{}"),
+        Outcome::Done(done) => {
+            let codes: Vec<&str> = done.diags.iter().map(|d| d.code().as_str()).collect();
+            assert_eq!(codes, ["RTL0436"]);
+        }
         Outcome::Exhausted(_) => panic!("exhausted"),
     }
 }

@@ -390,7 +390,7 @@ need = "VHDL input"
 reference = "Yosys ghdl plugin (external)"
 status = "done"
 issues = []
-note = "Pinned GHDL worker (Landlock-sandboxed) elaborating IEEE 1076-2008 to canonical exchange v1 and lowering to Word IR, including mixed SystemVerilog and VHDL hierarchy."
+note = "Pinned GHDL worker (file access denied by Landlock, else seccomp) elaborating IEEE 1076-2008 to canonical exchange v1 and lowering to Word IR, including mixed SystemVerilog and VHDL hierarchy."
 
 [[capability]]
 guide = "synthesis/elaboration#the-frontend-worker"
@@ -399,7 +399,7 @@ need = "Isolation of third-party parsers"
 reference = "none"
 status = "done"
 issues = []
-note = "sc-worker with Landlock on Linux and the sandbox of the system on macOS"
+note = "sc-worker with Landlock on Linux, a seccomp filter where the kernel has no Landlock (with a note), and the sandbox of the system on macOS"
 
 [[capability]]
 docs = "design/frontend-and-synthesis/word-ir"

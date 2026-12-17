@@ -870,7 +870,7 @@ fn parameter_overrides_reach_the_worker_bundle() {
     std::fs::write(
         &probe,
         format!(
-            "#!/bin/sh\nexport PATH='{path}'\ngrep -o '\"params\":\\[[^]]*\\]' bundle.json >&2\n: > exchange.json\nexit 3\n"
+            "#!/bin/sh\nexport PATH='{path}'\ngrep -o '\"params\":\\[[^]]*\\]' bundle.json >&2\n: > exchange.json\n: > sandbox.txt\nexit 3\n"
         ),
     )
     .unwrap();
@@ -929,7 +929,7 @@ fn slang_option_knobs_reach_the_worker_bundle() {
     std::fs::write(
         &probe,
         format!(
-            "#!/bin/sh\nexport PATH='{path}'\ngrep -o '\"options\":{{[^}}]*}}' bundle.json >&2\ngrep -o '\"default_timescale\":\"[^\"]*\"' bundle.json >&2\n: > exchange.json\nexit 3\n"
+            "#!/bin/sh\nexport PATH='{path}'\ngrep -o '\"options\":{{[^}}]*}}' bundle.json >&2\ngrep -o '\"default_timescale\":\"[^\"]*\"' bundle.json >&2\n: > exchange.json\n: > sandbox.txt\nexit 3\n"
         ),
     )
     .unwrap();
@@ -1750,7 +1750,8 @@ fn elaborate_vhdl_through_standin_worker() {
         &script,
         format!(
             "#!/bin/sh\nexport PATH='{path}'\n\
-             [ \"$1 $2 $3 $4\" = \"--request bundle.json --out exchange.json\" ] || exit 2\n\
+             [ \"$1 $2 $3 $4 $5 $6\" = \"--request bundle.json --out exchange.json --sandbox-report sandbox.txt\" ] || exit 2\n\
+             echo landlock > sandbox.txt\n\
              grep -q '\"sc-ghdl-request\"' bundle.json || exit 2\n\
              cp '{fixture}' exchange.json\n"
         ),
@@ -1813,7 +1814,8 @@ fn elaborate_mixed_sv_and_vhdl_through_standin_workers() {
         &slang_script,
         format!(
             "#!/bin/sh\nexport PATH='{path}'\n\
-             [ \"$1 $2 $3 $4\" = \"--request bundle.json --out exchange.json\" ] || exit 2\n\
+             [ \"$1 $2 $3 $4 $5 $6\" = \"--request bundle.json --out exchange.json --sandbox-report sandbox.txt\" ] || exit 2\n\
+             echo landlock > sandbox.txt\n\
              if grep -q '\"top\":\\[\"library_cell\"\\]' bundle.json; then\n\
                cp '{ft}/exchange/library_cell.json' exchange.json\n\
              elif grep -q '\"top\":\\[\"ff_async_reset\"\\]' bundle.json; then\n\
@@ -1832,7 +1834,8 @@ fn elaborate_mixed_sv_and_vhdl_through_standin_workers() {
         &ghdl_script,
         format!(
             "#!/bin/sh\nexport PATH='{path}'\n\
-             [ \"$1 $2 $3 $4\" = \"--request bundle.json --out exchange.json\" ] || exit 2\n\
+             [ \"$1 $2 $3 $4 $5 $6\" = \"--request bundle.json --out exchange.json --sandbox-report sandbox.txt\" ] || exit 2\n\
+             echo landlock > sandbox.txt\n\
              if grep -q '\"top\":\\[\"nand2_x1\"\\]' bundle.json; then\n\
                cp '{ft}/mixed/nand2_x1.json' exchange.json\n\
              elif grep -q '\"top\":\\[\"buf_x1\"\\]' bundle.json; then\n\

@@ -103,6 +103,7 @@ equiv.frontend -top sel_reg -out_dir out/help/equiv -label check
             "EQV0001", "EQV0002", "EQV0003", "EQV0004", "EQV0005", "EQV0006",
             "EQV0007", "EQV0008", "EQV0009", "EQV0010", "EQV0011", "EQV0012", "EQV0013",
             "EQV0014", "EQV0015", "EQV0017", "EQV0018", "EQV0020", "EQV0021", "EQV0022",
+            "RTL0436",
         ])
         .with_outputs(&["out_dir"])
         .with_plain_strings(&["top"])
@@ -209,7 +210,10 @@ fn run_with(ctx: &mut Ctx, p: &FrontendParams, host: &dyn Host) -> Result<Checke
     for d in default_notes(&ctx.env.knobs) {
         ctx.env.emit(d);
     }
-    let ast = host.ast(ctx, &bundle)?;
+    let mut ast = host.ast(ctx, &bundle)?;
+    for d in std::mem::take(&mut ast.notes) {
+        ctx.env.emit(d);
+    }
     let runner = host.runner(ctx.env.job.clone())?;
     let job = FrontendJob {
         ast_json: ast.json,
@@ -331,6 +335,7 @@ pub(super) mod tests {
             Ok(SlangAst {
                 json: std::fs::read(p).unwrap(),
                 bundle_hash: super::super::slang::bundle_hash(bundle),
+                notes: Vec::new(),
             })
         }
 

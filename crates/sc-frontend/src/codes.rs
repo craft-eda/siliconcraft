@@ -276,8 +276,9 @@ pub const CELL_NO_PINS: Code = Code::error("RTL0406");
 pub const CELL_PARAMS: Code = Code::error("RTL0407");
 /// A node has no form in the exchange and no construct row.
 pub const WORKER_CANNOT: Code = Code::error("RTL0408");
-/// The worker cannot deny itself file access.
-pub const NO_SANDBOX: Code = Code::error("RTL0409");
+// `RTL0409` (the worker cannot deny itself file access, Landlock being the only mechanism on
+// Linux) is retired and never reused: a Linux worker without Landlock now uses seccomp, so the
+// error is `RTL0437` and a run under seccomp is the note `RTL0436`.
 /// A chain of includes is longer than the worker follows.
 pub const INCLUDE_CHAIN: Code = Code::error("RTL0410");
 /// Compat mode `vcs` is on.
@@ -330,6 +331,10 @@ pub const MIXED_PORT_SHAPE: Code = Code::error("RTL0433");
 pub const MIXED_CYCLE: Code = Code::error("RTL0434");
 /// A requested top module or entity in a mixed-language design was found in neither language.
 pub const MIXED_NO_TOP: Code = Code::error("RTL0435");
+/// A worker denied itself file access with seccomp, because Landlock is unavailable.
+pub const SECCOMP_SANDBOX: Code = Code::note("RTL0436");
+/// A worker cannot deny itself file access with any mechanism, or reports none that is known.
+pub const NO_SANDBOX: Code = Code::error("RTL0437");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -659,7 +664,7 @@ pub const CODES: &[CodeInfo] = &[
         code: SLANG_FAILED,
         summary: "slang worker failed",
         explanation: "The slang worker ended with a non-zero exit code other than 4 (which \
-                      is `RTL0409`). The message gives the exit code and the end of the \
+                      is `RTL0437`). The message gives the exit code and the end of the \
                       standard error text. A worker that ends with 0 and writes no exchange \
                       is the runner error `WRK0104`. Severity: error.",
     },
@@ -1098,11 +1103,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The worker met a node that has no form in the exchange and no row in the construct table, and writes this error instead of a node that it cannot fill. Each node that the worker checks this way (a void value as an operand, a replication count that is not a constant, a part select whose bounds are not constants, and the like) is one that slang reports as an error of its own first, so a design that slang accepts is not known to reach it. The message names the node. Report the case, since the table should then have a row for it. Severity: error.",
     },
     CodeInfo {
-        code: NO_SANDBOX,
-        summary: "worker cannot deny itself file access",
-        explanation: "The slang worker denies itself every file access before it parses the sources, so that an include cannot read the host. On Linux it uses Landlock, which needs Linux 5.13 or later with Landlock enabled; on macOS it uses the sandbox of the system (`sandbox_init`); other systems have neither. The worker does not run without it. The stderr tail names the reason. Severity: error.",
-    },
-    CodeInfo {
         code: INCLUDE_CHAIN,
         summary: "chain of includes is longer than the worker follows",
         explanation: "An `include` has a spelling that slang does not hold (such as `../inc/x.svh` from `inc/y.svh`), though it names a file of the request once normalised. The worker registers the file under that spelling and parses again, at most 8 times, one level of nested includes per parse. This include is on a level beyond that, so it is not followed and its text is missing from the design. The message names the path. Include the file by a spelling that needs no normalising (a name found through the include directories), or flatten the chain. Severity: error.",
@@ -1267,6 +1267,16 @@ pub const CODES: &[CodeInfo] = &[
         summary: "top module not found in mixed-language sources",
         explanation: "A top module or entity named in `elaborate` was not found in either the SystemVerilog/Verilog sources or the VHDL sources of a mixed-language design. Check the top name. Severity: error.",
     },
+    CodeInfo {
+        code: SECCOMP_SANDBOX,
+        summary: "worker denied itself file access with seccomp",
+        explanation: "The slang or GHDL worker denies itself every file access before it reads the sources, so that the result depends only on the files of the request. The kernel has no Landlock (before Linux 5.13, or Landlock is disabled), so the worker installed a seccomp filter instead: every system call that opens, creates, executes, removes, links, renames, truncates or probes a path, and every socket, fails with a permission error, and the files it opened before stay usable. The guarantee is the same as under Landlock, and the result is the same. A test of this path asks the worker for seccomp also where the kernel has Landlock, and the message then says so. The message names the worker. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_SANDBOX,
+        summary: "worker cannot deny itself file access",
+        explanation: "The slang or GHDL worker denies itself every file access before it reads the sources, so that an include cannot read the host, and it does not run without that. On Linux it uses Landlock, or a seccomp filter where the kernel has no Landlock; on macOS it uses the sandbox of the system (`sandbox_init`). It ended with exit code 4 because none of them could be set up (the end of standard error names the reason, such as a kernel without seccomp filters or an architecture other than x86_64 and aarch64), or it ended with 0 and its report of the sandbox names no mechanism that the runner knows, or not seccomp when the job asked for seccomp (the message quotes the report). Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1419,7 +1429,6 @@ mod tests {
             (CELL_NO_PINS, "error"),
             (CELL_PARAMS, "error"),
             (WORKER_CANNOT, "error"),
-            (NO_SANDBOX, "error"),
             (INCLUDE_CHAIN, "error"),
             (COMPAT_APPLIED, "note"),
             (USE_BEFORE_DECLARE, "note"),
@@ -1453,6 +1462,8 @@ mod tests {
             (MIXED_PORT_SHAPE, "error"),
             (MIXED_CYCLE, "error"),
             (MIXED_NO_TOP, "error"),
+            (SECCOMP_SANDBOX, "note"),
+            (NO_SANDBOX, "error"),
         ];
         for (code, sev) in want {
             let info = CODES

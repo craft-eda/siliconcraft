@@ -12,9 +12,10 @@ use sc_api::diag::{Diagnostic, Severity};
 use sc_db::Design;
 use sc_frontend::exchange::model::{DiagSeverity, Exchange, SlangDiag};
 use sc_frontend::exchange::{read, write};
-use sc_frontend::ghdl::{GhdlOptions, elaborate};
+use sc_frontend::ghdl::{GhdlOptions, elaborate_bundle_in, request};
 use sc_frontend::lower::{LowerOptions, lower};
 use sc_frontend::rtl::Rtl;
+use sc_frontend::sandbox::Sandbox;
 use sc_frontend::slang::Elaborated;
 use sc_frontend::vhdl_constructs::lookup_vhdl;
 use sc_kernel::Job;
@@ -256,6 +257,14 @@ fn run_fake(
     rtl: &Rtl,
     keep: &mut Option<tempfile::TempDir>,
 ) -> Result<Elaborated, Vec<Diagnostic>> {
+    run_fake_in(rtl, keep, Sandbox::Auto)
+}
+
+fn run_fake_in(
+    rtl: &Rtl,
+    keep: &mut Option<tempfile::TempDir>,
+    sandbox: Sandbox,
+) -> Result<Elaborated, Vec<Diagnostic>> {
     let dir = tempfile::tempdir().unwrap();
     let w = fake_workers(dir.path());
     let scratch = dir.path().join("scratch");
@@ -269,13 +278,8 @@ fn run_fake(
             hang_guard: Duration::from_secs(20),
         },
     };
-    let r = elaborate(
-        &env,
-        rtl,
-        &["counter".to_owned()],
-        &[],
-        &GhdlOptions::default(),
-    );
+    let bundle = request(rtl, &["counter".to_owned()], &[], &GhdlOptions::default());
+    let r = elaborate_bundle_in(&env, bundle, sandbox);
     *keep = Some(dir);
     r
 }
@@ -292,6 +296,54 @@ fn fake_ghdl_round_trips_counter_exchange() {
     .unwrap();
     assert_eq!(got.exchange, want);
     assert_eq!(got.diags, Vec::<Diagnostic>::new());
+}
+
+#[test]
+fn fake_ghdl_under_seccomp_gives_the_note_rtl0436() {
+    let bytes = fs::read(crate_dir().join("tests/vhdl_exchange/counter.json")).unwrap();
+    let rtl = |report: Option<&str>| {
+        let mut sources = vec![
+            (
+                "work".to_owned(),
+                "counter.vhd".to_owned(),
+                "entity counter is end;".to_owned(),
+            ),
+            (
+                "work".to_owned(),
+                "sc-fake/exchange.vhd".to_owned(),
+                String::from_utf8(bytes.clone()).unwrap(),
+            ),
+        ];
+        if let Some(r) = report {
+            sources.push((
+                "work".to_owned(),
+                "sc-fake/sandbox.vhd".to_owned(),
+                r.to_owned(),
+            ));
+        }
+        Rtl::new_vhdl(sources).unwrap()
+    };
+    let mut keep = None;
+    let got = run_fake(&rtl(Some("seccomp\n")), &mut keep).unwrap();
+    assert_eq!(got.diags.len(), 1);
+    assert_eq!(got.diags[0].code().as_str(), "RTL0436");
+    assert_eq!(
+        got.diags[0].message,
+        "the GHDL worker denied itself file access with seccomp, because Landlock is unavailable"
+    );
+    let got = run_fake_in(&rtl(None), &mut keep, Sandbox::Seccomp).unwrap();
+    assert_eq!(got.diags.len(), 1);
+    assert_eq!(
+        got.diags[0].message,
+        "the GHDL worker denied itself file access with seccomp, because the job asked for seccomp"
+    );
+    let e = run_fake(&rtl(Some("none\n")), &mut keep).unwrap_err();
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0].code().as_str(), "RTL0437");
+    assert_eq!(
+        e[0].message,
+        "the GHDL worker reported no known file sandbox: it wrote `none`"
+    );
 }
 
 #[test]
@@ -312,7 +364,14 @@ fn fake_ghdl_exit_codes_and_crash_map_to_expected_diagnostics() {
     )
     .unwrap_err();
     assert_eq!(e4.len(), 1);
-    assert_eq!(e4[0].code().as_str(), "RTL0409");
+    assert_eq!(e4[0].code().as_str(), "RTL0437");
+    assert!(
+        e4[0]
+            .message
+            .starts_with("GHDL worker cannot deny itself file access (exit 4)"),
+        "{}",
+        e4[0].message
+    );
 
     let ec = run_fake(
         &vhdl_rtl_with_control(Some(("sc-fake/mode.vhd", b"crash".to_vec()))),

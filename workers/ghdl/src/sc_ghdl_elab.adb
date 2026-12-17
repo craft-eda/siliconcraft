@@ -270,7 +270,7 @@ package body Sc_Ghdl_Elab is
    end Flush_Ghdl_Diagnostics;
 
    ---------------------------------------------------------------------------
-   --  Init & library preloading (runs before Landlock)
+   --  Init & library preloading (runs before the sandbox)
    ---------------------------------------------------------------------------
 
    procedure Preload_Unit (Lib : Iir_Library_Declaration; Name : String) is
@@ -348,7 +348,7 @@ package body Sc_Ghdl_Elab is
          return -3;
       end if;
 
-      --  Preload standard & IEEE packages before Landlock locks the filesystem.
+      --  Preload standard & IEEE packages before the sandbox locks the filesystem.
       Preload_Unit (Libraries.Std_Library, "textio");
       Preload_Unit (Libraries.Std_Library, "env");
 

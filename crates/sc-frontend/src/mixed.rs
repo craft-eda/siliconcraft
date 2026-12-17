@@ -123,7 +123,7 @@ pub fn elaborate(
                 &mut vhdl_queue,
                 true,
             );
-            all_diags.extend(elab.diags);
+            extend_once(&mut all_diags, elab.diags);
             fragments.push(Fragment {
                 lang: Lang::Sv,
                 exchange: elab.exchange,
@@ -138,7 +138,7 @@ pub fn elaborate(
             }
             let elab = ghdl::elaborate_bundle(env, bundle)?;
             discover_cross_targets(&elab.exchange, &sv_defs, &sv_done, &mut sv_queue, false);
-            all_diags.extend(elab.diags);
+            extend_once(&mut all_diags, elab.diags);
             fragments.push(Fragment {
                 lang: Lang::Vhdl,
                 exchange: elab.exchange,
@@ -154,6 +154,17 @@ pub fn elaborate(
             diags: all_diags,
         },
     ))
+}
+
+/// Appends `diags` to `all`, except a note of the file sandbox (`RTL0436`) that `all` holds
+/// already: each worker run under seccomp gives one, and one per worker says it.
+fn extend_once(all: &mut Vec<Diagnostic>, diags: Vec<Diagnostic>) {
+    for d in diags {
+        if d.code() == crate::codes::SECCOMP_SANDBOX && all.contains(&d) {
+            continue;
+        }
+        all.push(d);
+    }
 }
 
 /// Checks that no module/entity name is declared in both `SystemVerilog` and VHDL sources.
@@ -905,4 +916,31 @@ fn vhdl_tokens(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(who: &str) -> Diagnostic {
+        Diagnostic::new(
+            crate::codes::SECCOMP_SANDBOX,
+            format!(
+                "the {who} worker denied itself file access with seccomp, because Landlock is \
+                 unavailable"
+            ),
+        )
+    }
+
+    #[test]
+    fn the_seccomp_note_of_a_worker_is_kept_once_over_its_runs() {
+        let other = Diagnostic::new(crate::codes::MIXED_NO_TOP, "x".to_owned());
+        let mut all = Vec::new();
+        extend_once(&mut all, vec![note("slang"), other.clone()]);
+        extend_once(&mut all, vec![note("slang"), other.clone()]);
+        extend_once(&mut all, vec![note("GHDL")]);
+        extend_once(&mut all, vec![note("GHDL")]);
+        // Every other diagnostic stays, also when it repeats.
+        assert_eq!(all, vec![note("slang"), other.clone(), other, note("GHDL")]);
+    }
 }
