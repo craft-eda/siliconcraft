@@ -38,6 +38,7 @@ The tables hold netlist and placement data. Extensions hold the data of the laye
 13. [Crate layering](/design/platform/crate-layering/): which crates read file formats and which may depend on them.
 14. [Pass tests](/design/platform/pass-tests/): a pass tested on IR text, with CHECK lines, a function check and a mutation for each case.
 15. [Example kit](/design/platform/example-kit/): the files the user guide runs on, where each comes from and how the release builds them.
+16. [Build cache](/design/platform/build-cache/): builds of agent worktrees as batch jobs on a host pool, through the mbx cache of each host.
 
 ## Allocator
 

@@ -52,7 +52,38 @@ The macOS archive carries no worker. On macOS, `nix build .#sc-workers` builds t
 
 ## Build hosts
 
-The NAS and `dev` run agent worktrees and merges; `dev` also runs the GitHub runner. Each host has one sccache server, from the dev shell's sccache (the `nixpkgs` of `flake.lock`), as a user service. `RUSTC_WRAPPER` comes from the dev shell: a small wrapper that runs an incremental compilation (a workspace crate in the dev profile, which sccache cannot cache) with rustc directly and every other call through sccache, so incremental builds of several worktrees do not queue at the one server; a client that finds no server starts one itself (sccache has no setting against it), so the cache settings live in the sccache config file, which every server reads, and not only in the unit:
+Builds and tests of agent worktrees and merges run as batch jobs of the site scheduler (LSF), not on the host the agent works on. `cargo xtask lsf` submits a command of the checkout to a small pool of build hosts; the scheduler picks a free one:
+
+```sh
+cargo xtask lsf -- cargo xtask ci                        # print the job id and the log path
+cargo xtask lsf --wait -- cargo nextest run -p sc-db      # wait, print the end of the log, exit with the job
+cargo xtask lsf --shell synth --cores 32 --mem-gib 96 --wait -- cargo xtask ci --full
+```
+
+The job runs the command in the checkout inside `nix develop .#<shell>` (default `default`). The checkout and the log (`target/lsf/<name>.<job id>.log`) are on the shared file system; `TMPDIR`, the target folder (`<scratch>/target/<checkout name>-<hash>`) and the build cache are on the local disk of the host. A later job of the same checkout on the same host finds its target folder; on another host the build cache of that host restores what it has. `--wait` looks at the job every 30 seconds.
+
+The site values are local git config of the repository, never committed:
+
+```sh
+git config sc.lsf.profile /path/to/lsf/profile.lsf     # puts bsub on PATH, sets LSF_ENVDIR
+git config sc.lsf.hosts "host1 host2 host3 host4"      # the pool; the job may land on any of them
+git config sc.lsf.scratch /local/disk/<user>           # the same local folder on every pool host
+git config sc.lsf.setup /path/to/env.sh                # optional: sourced first, e.g. puts nix on PATH
+git config sc.lsf.queue <queue>                        # optional: unset means the default queue
+git config sc.lsf.cacheSize 300GiB                     # optional: the store budget of each host
+```
+
+The memory request is given in GiB and converted to the unit the site sets in `LSF_UNIT_FOR_LIMITS` of `$LSF_ENVDIR/lsf.conf`. The scratch folder must be on a local disk: mbx refuses a store or target folder on NFS, and its restores are copy-on-write clones on a file system that has them (XFS with reflink, btrfs, APFS). A pool host needs a few hundred GB free there for the store and the target folders.
+
+### Build cache
+
+The jobs build through mbx, a Cargo build cache ([Build cache](/design/platform/build-cache/) gives the choice and the measurements). The dev shell carries it (`nix/mbx.nix`). With `SILICONCRAFT_BUILD_CACHE=mbx`, which the job script sets, the shell puts the Cargo shim of mbx first on `PATH` and unsets the sccache wrapper, so every `cargo` of the run, nested shells included, goes through mbx; the shell prints one line that names mbx and the store. Any other value of the variable, or an mbx that does not run, ends the shell with an error, never with a silent fallback to sccache. Each host has one store (`<scratch>/mbx-store`), shared by all jobs on it; mbx keeps it under its budget by itself. `mbx cache stats`, `mbx stats` and `mbx gc --dry-run` inspect it, run on that host with `MBX_CACHE_DIR` set to the store.
+
+The same works on a workstation: `SILICONCRAFT_BUILD_CACHE=mbx nix develop`, with the store in `~/.cache/mbx` unless `MBX_CACHE_DIR` names another local folder.
+
+### GitHub runner host
+
+`dev` runs the GitHub runner. Its builds go through one sccache server, from the dev shell's sccache (the `nixpkgs` of `flake.lock`), as a user service. `RUSTC_WRAPPER` comes from the dev shell: a small wrapper that runs an incremental compilation (a workspace crate in the dev profile, which sccache cannot cache) with rustc directly and every other call through sccache; a client that finds no server starts one itself (sccache has no setting against it), so the cache settings live in the sccache config file, which every server reads, and not only in the unit:
 
 ```sh
 nix build --inputs-from . nixpkgs#sccache --out-link ~/.local/state/gcroots/sccache
@@ -61,12 +92,12 @@ nix build --inputs-from . nixpkgs#sccache --out-link ~/.local/state/gcroots/scca
 `~/.config/sccache/config`:
 
 ```toml
-# dev only: the registry folders of the user and of the runner, so that both share cache keys.
+# the registry folders of the user and of the runner, so that both share cache keys.
 basedirs = ["/home/<user>/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f", "/home/<user>/actions-runner-siliconcraft/cargo-home/registry/src/index.crates.io-1949cf8c6b5b557f"]
 
 [cache.disk]
 dir = "/home/<user>/.cache/sccache"
-size = 42949672960   # 40 GiB on dev, 50 GiB on the NAS
+size = 42949672960   # 40 GiB
 ```
 
 `~/.config/systemd/user/sccache.service`, enabled with `systemctl --user enable --now sccache.service`:
@@ -112,7 +143,7 @@ Every `cargo xtask ci` run measures its steps and prints a table at the end (als
 
 `cargo xtask merge [--dry-run] [--no-wait] <branch>...` lands agent branches. In a dedicated worktree (config `sc.mergeWorktree`, default `.claude/worktrees/merge`, so its `target/` stays warm) it cherry-picks the commits of each branch that are not upstream onto `origin/main` and drops a branch that conflicts. It runs `cargo xtask ci` (affected mode) once over the stack; on a failure it halves the batch to find the failing branches, drops them and lands the rest. If `origin/main` did not move, the head commit gets `[skip ci]` (CI passed on exactly the pushed tree) and is pushed, unless the batch changes docs inputs (the docs selection of `cargo xtask ci`): then `[skip ci]` is left out, one line says so, and the head commit gets the trailer `Local-CI: <tree hash of the head commit>` instead. If it moved, the stack is rebuilt and tested again, at most three times. The GitHub run of a push to `main` asks `cargo xtask local-ci` whether the head commit names its own tree: if so, it skips `cargo xtask ci` and builds and publishes the docs site; if not (a direct push, a cherry-pick, a hand edit), it runs the affected check as for any push. Manual runs and the nightly run are unchanged. Anyone who can push to `main` can write the trailer, so it saves a redundant run among trusted pushers and is not an access control (the nightly full run is the backstop). A clean main checkout is then fast-forwarded. Each landed or dropped branch gets one line, with the reason for a dropped one. Commit messages are kept as written, except that the head subject gets `[skip ci]`, or the head commit gets the `Local-CI` trailer. A branch with merge commits is dropped; rebase it first.
 
-After each run, landed or not, the merge trims `target/` of the merge worktree when it is larger than the limit (`--target-limit-gib`, default 150, on-disk bytes): it removes the incremental folders, which keeps every compiled unit, and the whole folder only if that is not enough (the next run then rebuilds from sccache). It prints one line with the sizes; `--keep-target` skips this. It always removes `target/doc` before the CI run.
+After each run, landed or not, the merge trims `target/` of the merge worktree when it is larger than the limit (`--target-limit-gib`, default 150, on-disk bytes): it removes the incremental folders, which keeps every compiled unit, and the whole folder only if that is not enough (the next run then restores from the build cache). It prints one line with the sizes; `--keep-target` skips this. It always removes `target/doc` before the CI run.
 
 Only one merge runs at a time, because all runs share the merge worktree. A run takes an exclusive lock on `sc-merge.lock` in the common git directory (shared by every worktree of the repository) and writes its branches, process id and start time (UTC) to `sc-merge.info` next to it. A second run prints `merge: waiting for the merge of <branches> (pid N, started hh:mm:ss UTC)` and blocks until the first ends; the operating system releases the lock when the process exits or crashes, so it never goes stale. `--no-wait` fails at once and names the holder. `cargo xtask merge --status` prints the holder, or `free`. Start a merge as a background run and wait for its completion notice; do not poll for it.
 

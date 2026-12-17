@@ -27,6 +27,7 @@ pub mod labels;
 mod layers;
 mod lints;
 mod local_ci;
+mod lsf;
 mod merge;
 mod names;
 mod ratchet;
@@ -243,6 +244,10 @@ pub enum Command {
         #[command(subcommand)]
         action: runner::Action,
     },
+    /// Run a command in a batch job (LSF) on the build host pool of the local git config
+    /// (`sc.lsf.*`), inside the dev shell, with the target folder and the mbx build cache on the
+    /// local disk of the host.
+    Lsf(lsf::Options),
     /// Agent worktrees: the Claude Code create and remove hooks.
     Worktree {
         #[command(subcommand)]
@@ -459,6 +464,7 @@ fn run_command(cli: Cli) -> Result<()> {
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
         Command::Runner { action } => runner::run(&action),
         Command::Bot { action } => bot::run(&action),
+        Command::Lsf(options) => lsf::run(&workspace_root(), &options),
         Command::Worktree { action } => worktree::run(&action),
         Command::ReleaseWorker { action } => release_worker(action),
         Command::ExampleKit { action } => kit::run(&workspace_root(), &action),

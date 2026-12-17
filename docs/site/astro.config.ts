@@ -114,6 +114,7 @@ export default defineConfig({
                 "design/platform/phase-recording",
                 "design/platform/flow-scripts",
                 "design/platform/scheduled-benchmarks",
+                "design/platform/build-cache",
                 "design/platform/example-kit",
               ],
             },
