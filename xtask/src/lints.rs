@@ -120,8 +120,8 @@ fn unnamed_tests(dir: &Path) -> Result<Vec<String>> {
 const COMPILED_MANIFEST_DIR: &str = concat!("env!(\"CARGO_", "MANIFEST_DIR\")");
 
 /// No Rust source in the workspace may use the compile-time manifest folder. A test binary
-/// cloned from another worktree keeps the folder compiled into it, so such a test would read
-/// (and bless) the files of the donor worktree. Tests read `CARGO_MANIFEST_DIR` at run time
+/// that the build cache restores from a build in another checkout keeps the folder compiled
+/// into it, so such a test would read (and bless) the files of that checkout. Tests read `CARGO_MANIFEST_DIR` at run time
 /// (`std::env::var`), which cargo and nextest set for the test process. There is no exception.
 pub fn manifest_dir(root: &Path) -> Result<()> {
     let mut hits = Vec::new();

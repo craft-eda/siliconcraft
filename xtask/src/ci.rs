@@ -448,7 +448,7 @@ fn view_bench() -> Result<()> {
 ///
 /// It sets no `CI` and no `CARGO_INCREMENTAL`. Cargo turns incremental compilation off when `CI`
 /// is set, and the different profile hash made the test run rebuild every workspace crate that
-/// the steps without it (`nextest list`, clippy, the donor, a build by hand) had built;
+/// the steps without it (`nextest list`, clippy, a build by hand) had built;
 /// `CARGO_INCREMENTAL=1` would keep it on, but sccache refuses to compile when it is set.
 fn test_env(icd: Option<&str>) -> Vec<(&str, &str)> {
     let mut env = vec![

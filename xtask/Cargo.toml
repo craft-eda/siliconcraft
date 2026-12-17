@@ -19,7 +19,5 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = "0.11.0"
 syn = { version = "2", features = ["full", "visit"] }
-filetime = "0.2.29"
-reflink-copy = "0.1.32"
 tempfile = "3.27.0"
 toml = "1.1.7"

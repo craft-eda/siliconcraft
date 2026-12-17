@@ -66,8 +66,7 @@ pub fn claim_target(root: &Path, target: &Path) -> Result<()> {
 /// another tree. `members` are the package names of the workspace.
 ///
 /// The file [`TARGET_OWNER`] in the folder names the canonical `root` of the tree that builds
-/// there. A folder inside `root` is that tree's (a clone from the donor copies the times of the
-/// files, so cargo rebuilds what differs), and its file is written again on every claim. A
+/// there. A folder inside `root` is that tree's, and its file is written again on every claim. A
 /// folder outside `root` is claimed when it names `root` or holds no build of a workspace crate
 /// yet; a folder that names another tree, or holds a build of a workspace crate and names no
 /// tree, is refused. The build of the driver `xtask` does not count: `cargo xtask` made it

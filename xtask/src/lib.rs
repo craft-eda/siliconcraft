@@ -18,7 +18,6 @@ pub mod cmd;
 mod conflict;
 #[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 pub mod datasources;
-mod donor;
 #[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 pub mod examples;
 #[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
@@ -244,8 +243,7 @@ pub enum Command {
         #[command(subcommand)]
         action: runner::Action,
     },
-    /// Agent worktrees: the Claude Code create and remove hooks, and the clone of the donor
-    /// build into a worktree.
+    /// Agent worktrees: the Claude Code create and remove hooks.
     Worktree {
         #[command(subcommand)]
         action: worktree::Action,
@@ -255,11 +253,6 @@ pub enum Command {
     ReleaseWorker {
         #[command(subcommand)]
         action: ReleaseWorker,
-    },
-    /// The donor worktree whose build new worktrees start from (git config `sc.targetDonor`).
-    Donor {
-        #[command(subcommand)]
-        action: donor::Action,
     },
     /// Generate, build or serve the documentation site in `docs/site`.
     #[command(disable_help_flag = true)]
@@ -467,7 +460,6 @@ fn run_command(cli: Cli) -> Result<()> {
         Command::Runner { action } => runner::run(&action),
         Command::Bot { action } => bot::run(&action),
         Command::Worktree { action } => worktree::run(&action),
-        Command::Donor { action } => donor::run(&action),
         Command::ReleaseWorker { action } => release_worker(action),
         Command::ExampleKit { action } => kit::run(&workspace_root(), &action),
         Command::Screenshots { only, out } => screenshots::run(&workspace_root(), only, out),

@@ -537,7 +537,7 @@ fn trim_target(wt: &Path, opts: &Options) -> Result<()> {
     if opts.keep_target || !target.is_dir() {
         return Ok(());
     }
-    if let Some(t) = targetsize::trim(&target, opts.target_limit, &[])? {
+    if let Some(t) = targetsize::trim(&target, opts.target_limit)? {
         println!(
             "{}",
             targetsize::describe("merge", &target, t, opts.target_limit)

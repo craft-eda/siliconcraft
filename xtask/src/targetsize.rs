@@ -1,9 +1,9 @@
-//! The size bound of `target/` folders: one rule for the merge worktree and the donor.
+//! The size bound of the `target/` folder of the merge worktree.
 //!
 //! Cargo never removes the artifacts of an older commit, so a `target/` that is built again and
-//! again only grows. A big donor makes every worktree clone slow (the worktree hook allows
-//! 300 s) and fills the metadata of the file system ("No space left on device"). After a removal the dependencies come from sccache; the workspace crates build
-//! incrementally, which sccache does not cache, so they compile again in full.
+//! again only grows and fills the file system ("No space left on device"). After a removal the
+//! dependencies come from the build cache; the workspace crates build incrementally, which the
+//! cache does not store, so they compile again in full.
 
 use std::fs;
 use std::path::Path;
@@ -75,13 +75,12 @@ fn incremental_dirs(target: &Path) -> Vec<std::path::PathBuf> {
 /// Brings `target` under `limit` bytes. First the `incremental` folders go: they are most of a
 /// grown `target/` (measured 69 of 107 GiB) and only cache the codegen of the workspace crates,
 /// so cargo still finds every compiled unit fresh and rebuilds only the crates that changed.
-/// If it is still above the limit, the folder goes (the entries named in `keep` stay; the donor
-/// keeps the lock file it holds; with none kept the folder itself goes). A missing folder or one
-/// at or below the limit is left alone.
+/// If it is still above the limit, the folder goes. A missing folder or one at or below the limit
+/// is left alone.
 ///
 /// # Errors
 /// The size cannot be read or an entry cannot be removed.
-pub fn trim(target: &Path, limit: u64, keep: &[&str]) -> Result<Option<Trimmed>> {
+pub fn trim(target: &Path, limit: u64) -> Result<Option<Trimmed>> {
     if !target.is_dir() {
         return Ok(None);
     }
@@ -96,26 +95,11 @@ pub fn trim(target: &Path, limit: u64, keep: &[&str]) -> Result<Option<Trimmed>>
     if !should_trim(after, limit, false) {
         return Ok(Some(Trimmed::Incremental { before, after }));
     }
-    if keep.is_empty() {
-        fs::remove_dir_all(target)?;
-        return Ok(Some(Trimmed::All { before }));
-    }
-    for e in fs::read_dir(target)? {
-        let e = e?;
-        if keep.iter().any(|k| e.file_name() == *k) {
-            continue;
-        }
-        let p = e.path();
-        if e.file_type()?.is_dir() {
-            fs::remove_dir_all(&p)?;
-        } else {
-            fs::remove_file(&p)?;
-        }
-    }
+    fs::remove_dir_all(target)?;
     Ok(Some(Trimmed::All { before }))
 }
 
-/// The one line that says what `trim` did, for `who` ("merge", "donor").
+/// The one line that says what `trim` did, for `who` ("merge").
 pub fn describe(who: &str, target: &Path, t: Trimmed, limit: u64) -> String {
     match t {
         Trimmed::Incremental { before, after } => format!(
@@ -171,7 +155,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fake_target(tmp.path());
         let t = tmp.path().join("target");
-        assert_eq!(trim(&t, GIB, &[]).unwrap(), None);
+        assert_eq!(trim(&t, GIB).unwrap(), None);
         assert!(t.join("debug/deps/big.rlib").exists());
     }
 
@@ -180,22 +164,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fake_target(tmp.path());
         let t = tmp.path().join("target");
-        let got = trim(&t, 1024, &[]).unwrap().unwrap();
+        let got = trim(&t, 1024).unwrap().unwrap();
         assert!(
             matches!(got, Trimmed::All { before } if before >= 64 * 1024),
             "{got:?}"
         );
         assert!(!t.exists());
-    }
-
-    #[test]
-    fn kept_entries_survive_and_the_rest_goes() {
-        let tmp = tempfile::tempdir().unwrap();
-        fake_target(tmp.path());
-        let t = tmp.path().join("target");
-        trim(&t, 1024, &[".lock"]).unwrap().unwrap();
-        assert!(t.join(".lock").exists());
-        assert!(!t.join("debug").exists());
     }
 
     #[test]
@@ -206,7 +180,7 @@ mod tests {
         let all = disk_size(&t).unwrap();
         // The limit sits between the size with and without the incremental folders.
         let limit = all - 200 * 1024;
-        let got = trim(&t, limit, &[]).unwrap().unwrap();
+        let got = trim(&t, limit).unwrap().unwrap();
         assert!(
             matches!(got, Trimmed::Incremental { before, after } if before == all && after < limit),
             "{got:?}"
@@ -226,6 +200,6 @@ mod tests {
     #[test]
     fn a_missing_folder_is_fine() {
         let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(trim(&tmp.path().join("none"), 0, &[]).unwrap(), None);
+        assert_eq!(trim(&tmp.path().join("none"), 0).unwrap(), None);
     }
 }

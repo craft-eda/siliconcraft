@@ -48,32 +48,7 @@ The macOS archive carries no worker. On macOS, `nix build .#sc-workers` builds t
 
 ## Agent worktrees
 
-`.claude/settings.json` sets the Claude Code `WorktreeCreate` and `WorktreeRemove` hooks to `cargo xtask worktree create` and `worktree remove`, run in the main checkout. Create fetches `origin/main` (ten seconds; the cached ref when that fails), adds `.claude/worktrees/<name>` on a new branch `worktree-<name>` at `origin/main` and prints the path. Remove keeps the worktree (it exits non-zero with one line) when it has uncommitted changes, untracked files that are not ignored, or ignored files under `.scratch/`; otherwise it deletes the worktree, and its `worktree-*` branch when `origin/main` contains it. The hooks build `xtask` in their own `.claude/xtask-target`, so they never wait for a build of the checkout. If the branch `worktree-<name>` exists, create fails with a message. Without the setup below the hooks still create worktrees from `origin/main`; they only skip the clone, and the first build compiles everything.
-
-A worktree starts with a finished build when it can clone the `target/` of a donor worktree. The clone is a copy-on-write copy, so `.claude/worktrees` and the donor must be on the same filesystem, one that supports it: btrfs, XFS with reflink, or APFS. It never falls back to a full copy; it prints one line and skips. After the clone, every tracked file that is identical in both trees gets the donor's modification time, because cargo rebuilds a crate whose source is newer than its build record. At the donor's commit `cargo build --workspace --all-targets` then compiles nothing; a few commits behind, only the changed crates. `cargo xtask ci` sets no `CI` for its test runs, which would turn incremental compilation off, so the clone, the donor and the tests use the same compiled crates.
-
-Setup, all optional:
-
-```sh
-ln -s /mnt/btrfs/worktrees .claude/worktrees    # a folder on a copy-on-write filesystem
-git worktree add --detach /mnt/btrfs/worktrees/donor origin/main
-(cd /mnt/btrfs/worktrees/donor && nix develop -c cargo build --workspace --all-targets)
-git config sc.targetDonor /mnt/btrfs/worktrees/donor
-cargo xtask donor install                       # keeps the donor at origin/main
-```
-
-`cargo xtask donor refresh` (what the timer runs every ten minutes at low priority) fetches (20 s limit), checks out a new `origin/main` in the clean donor and builds it (30 minute limit). When the donor `target/` is above 40 GiB, `refresh` empties it first, because cargo keeps the artifacts of every older commit. The build counts only when it is green: `target/.donor-built` names the built commit, so a failed build is retried at the next tick. A clone takes shared locks, so clones run side by side; while `refresh` runs or cargo builds in the donor, a clone finds the donor locked and skips. `cargo xtask worktree clone [path]` clones into a worktree made by hand. Before the fetch, whatever its outcome, `refresh` sweeps `/tmp`: `nix develop` gives each shell a `TMPDIR` `/tmp/nix-shell.XXXXXX` (nested shells nest inside it) that nothing removes when a run is killed. A top-level `nix-shell.*` folder is removed only when it belongs to the current user, no live process of the user has a `TMPDIR`, working directory or open file inside it, and nothing in it changed in the last 60 minutes. The folder of the refresh process itself is always kept. The sweep prints one line (`removed N folders, M bytes freed, K kept in use`), reports an error on one folder and goes on, and never follows symlinks. The driver has no `sc-*` dependency, so it builds in seconds before any clone.
-
-`cargo xtask donor install` writes the user units `siliconcraft-donor.service` and `.timer`. The service runs `nix` from its own `PATH`: the user and default Nix profiles, `/run/current-system/sw/bin` (NixOS) and the system folders. Install refuses when none of them holds `nix`, because the unit would then fail at every tick with exit 127 and the donor would stay at its old commit. After a change to the unit text, run `cargo xtask donor install` again on each host.
-
-`cargo xtask worktree create` warns when the donor build is more than one day behind the local `origin/main` (committer times, after its fetch), in one of two forms:
-
-```text
-worktree: warning: the donor <path> is stale: it built <commit> <age> ago, <n> commits and <time> behind origin/main; last refresh error: <error>; new worktrees build the difference
-worktree: warning: the donor <path> is stale: it has no finished build (HEAD <commit>), <n> commits and <time> behind origin/main; last refresh error: <error>; new worktrees build the difference
-```
-
-The built commit is the one in `target/.donor-built`; the second form names the donor `HEAD` when that file is missing or empty. `<age>` is the time since the build finished, `<n>` is `?` when the commit is unknown in the checkout, and `<time>` and `<age>` are whole hours below two days and whole days above. `<error>` is `siliconcraft-donor.service <result> at <end time>, last output: <line>` for a failed last run of the unit, from systemd (the line is the last one its processes wrote to the journal), and `none recorded` when the last run succeeded. The worktree is still created; its first build compiles what changed since the donor's commit.
+`.claude/settings.json` sets the Claude Code `WorktreeCreate` and `WorktreeRemove` hooks to `cargo xtask worktree create` and `worktree remove`, run in the main checkout. Create fetches `origin/main` (ten seconds; the cached ref when that fails), adds `.claude/worktrees/<name>` on a new branch `worktree-<name>` at `origin/main` and prints the path. Remove keeps the worktree (it exits non-zero with one line) when it has uncommitted changes, untracked files that are not ignored, or ignored files under `.scratch/`; otherwise it deletes the worktree, and its `worktree-*` branch when `origin/main` contains it. The hooks build `xtask` in their own `.claude/xtask-target`, so they never wait for a build of the checkout. If the branch `worktree-<name>` exists, create fails with a message.
 
 ## Build hosts
 
