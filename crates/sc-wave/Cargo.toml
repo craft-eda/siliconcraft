@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 sc-api = { path = "../sc-api" }
+sc-core = { path = "../sc-core" }
 # FST reader (BSD-3-Clause): a pinned copy with a read path that never panics and never
 # allocates by a number of the file, see third-party/fst-reader/UPSTREAM.md.
 fst-reader = { path = "../../third-party/fst-reader" }

@@ -140,7 +140,11 @@ fn flop_key(inst: &str) -> Option<Key> {
     if !reg_name::is_flop_path(&inst) {
         return None;
     }
-    reg_name::split(&inst.replace('/', "."))
+    reg_name::split(&sc_core::hier_name::respell(
+        sc_core::hier_name::Form::Flat,
+        sc_core::hier_name::Form::Sdc('.'),
+        &inst,
+    ))
 }
 
 /// What the trace holds for a stem with one index: the bits it has and the variable they are of.

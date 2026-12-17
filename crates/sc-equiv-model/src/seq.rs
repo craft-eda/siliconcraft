@@ -213,7 +213,10 @@ impl Flat {
         if p.is_empty() {
             "the top module".to_owned()
         } else {
-            format!("instance `{}`", p.trim_end_matches('/'))
+            format!(
+                "instance `{}`",
+                sc_core::hier_name::join(sc_core::hier_name::split(p).filter(|s| !s.is_empty()))
+            )
         }
     }
 
@@ -397,9 +400,10 @@ impl Flattener<'_> {
                 InstTarget::Module(c) => {
                     let cbase = self.alloc(*c);
                     let cpath = u32::try_from(self.flat.paths.len()).unwrap_or(u32::MAX);
-                    self.flat
-                        .paths
-                        .push(format!("{prefix}{}/", inst.name.as_flat()));
+                    self.flat.paths.push(sc_core::hier_name::scope_prefix(
+                        &prefix,
+                        inst.name.as_flat(),
+                    ));
                     let key = self.flat.path_keys[path as usize].concat(&inst.name);
                     self.flat.path_keys.push(key);
                     self.flat.path_mod.push(*c);

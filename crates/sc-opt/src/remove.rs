@@ -1001,10 +1001,9 @@ fn check(
     for (&pin, &prev) in &moved {
         let inst = *before.pins.inst.get(pin.raw());
         let label = || {
-            format!(
-                "{}/{}",
+            sc_core::hier_name::object(
                 before.name(*before.insts.name.get(inst.raw())),
-                before.name(*before.pins.port.get(pin.raw()))
+                before.name(*before.pins.port.get(pin.raw())),
             )
         };
         if deleted.contains(&inst) {

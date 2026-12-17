@@ -48,15 +48,15 @@ impl Scope {
     /// instance, `/a/b` below it.
     #[must_use]
     pub fn name_of(&self, path: &HierPath) -> String {
+        sc_core::hier_name::rooted(&self.relative_text(path))
+    }
+
+    /// The name of `path` below the design top instance, without the leading `/`: empty for the
+    /// top instance itself.
+    #[must_use]
+    pub fn relative_text(&self, path: &HierPath) -> String {
         let skip = self.top_instance.segments().count();
-        let mut out = String::from("/");
-        for (i, s) in path.segments().skip(skip).enumerate() {
-            if i > 0 {
-                out.push('/');
-            }
-            out.push_str(s);
-        }
-        out
+        sc_core::hier_name::join(path.segments().skip(skip))
     }
 
     /// The path, from the top of the design, of the name `text`: a leading `/` makes it
@@ -66,9 +66,11 @@ impl Scope {
     /// # Errors
     /// [`NameError`] if the name is not a hierarchical name.
     pub fn resolve(&self, text: &str) -> Result<HierPath, NameError> {
-        let (base, rest) = match text.strip_prefix('/') {
-            Some(rest) => (&self.top_instance, rest),
-            None => (&self.current, text),
+        let (base, rest) = if sc_core::hier_name::starts_with_sep(text) {
+            let rest = sc_core::hier_name::join(sc_core::hier_name::split(text).skip(1));
+            (&self.top_instance, rest)
+        } else {
+            (&self.current, text.to_owned())
         };
         if rest.is_empty() {
             return if text.is_empty() {
@@ -77,7 +79,7 @@ impl Scope {
                 Ok(base.clone())
             };
         }
-        let rel = parse_relative(rest)?;
+        let rel = parse_relative(&rest)?;
         Ok(base.concat(&rel))
     }
 
@@ -112,5 +114,9 @@ fn parse_relative(text: &str) -> Result<HierPath, NameError> {
     if parts.iter().any(String::is_empty) {
         return Err(NameError::EmptyPart);
     }
-    HierPath::parse(Form::Flat, &parts.join("/")).map_err(|_| NameError::EmptyPart)
+    HierPath::parse(
+        Form::Flat,
+        &sc_core::hier_name::join(parts.iter().map(String::as_str)),
+    )
+    .map_err(|_| NameError::EmptyPart)
 }

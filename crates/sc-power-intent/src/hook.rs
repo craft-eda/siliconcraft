@@ -97,14 +97,14 @@ fn lost(paths: &[HierPath], before: &DesignViewOf, after: &DesignViewOf) -> Vec<
         let segs: Vec<&str> = p.segments().collect();
         if ka < kb {
             out.push(format!(
-                "the power intent names `/{}`, and its scope `/{}` is not in the design any more",
-                p.as_flat(),
-                segs[..=ka].join("/")
+                "the power intent names `{}`, and its scope `{}` is not in the design any more",
+                sc_core::hier_name::rooted(p.as_flat()),
+                sc_core::hier_name::rooted(&sc_core::hier_name::join(segs[..=ka].iter().copied()))
             ));
         } else if ob & !oa != 0 {
             out.push(format!(
-                "the power intent names `/{}`, which is not in the design any more",
-                p.as_flat()
+                "the power intent names `{}`, which is not in the design any more",
+                sc_core::hier_name::rooted(p.as_flat())
             ));
         }
     }

@@ -333,7 +333,8 @@ fn validate(nets: &[SpefNet], name_map: bool) -> Result<(), Diagnostic> {
                     return Err(Diagnostic::new(
                         SPF0005,
                         format!(
-                            "the pin {inst:?}/{pin:?} in a capacitor or resistor of the net {:?} has the text of an internal node of a net",
+                            "the pin {} in a capacitor or resistor of the net {:?} has the text of an internal node of a net",
+                            sc_core::hier_name::object(&format!("{inst:?}"), &format!("{pin:?}")),
                             net.name
                         ),
                     ));
@@ -351,7 +352,8 @@ fn validate(nets: &[SpefNet], name_map: bool) -> Result<(), Diagnostic> {
                 return Err(Diagnostic::new(
                     SPF0005,
                     format!(
-                        "the pin {inst:?}/{pin:?} of the net {:?} has the text of an internal node of the net",
+                        "the pin {} of the net {:?} has the text of an internal node of the net",
+                        sc_core::hier_name::object(&format!("{inst:?}"), &format!("{pin:?}")),
                         net.name
                     ),
                 ));

@@ -34,14 +34,9 @@ fn push_inst<'a>(
     at: (&str, usize, char),
 ) {
     let (scope_norm, scope_segments, divider) = at;
-    let under = scope_norm.is_empty()
-        || norm == scope_norm
-        || (norm.starts_with(scope_norm) && norm.as_bytes().get(scope_norm.len()) == Some(&b'/'));
-    let rel = if scope_norm.is_empty() {
-        norm
-    } else {
-        norm.get(scope_norm.len() + 1..).unwrap_or("")
-    };
+    let below = sc_core::hier_name::below(scope_norm, norm);
+    let under = below.is_some();
+    let rel = below.unwrap_or("");
     let (rel_path, esc) = if under {
         (
             names::decode(rel),

@@ -16,7 +16,7 @@ pub fn fit_name(name: &str, width: f32, measure: &dyn Fn(&str) -> f32) -> String
         return name.to_owned();
     }
     let fits = |s: &str| measure(s) <= width;
-    let sep = name.rfind(['/', '.']);
+    let sep = name.rfind(|c| crate::hier_name::is_sep(c) || c == '.');
     if let Some(sep) = sep {
         let (prefix, rest) = name.split_at(sep);
         let starts: Vec<usize> = prefix.char_indices().map(|(at, _)| at).collect();

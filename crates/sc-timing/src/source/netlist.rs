@@ -868,7 +868,7 @@ impl NetlistSource {
                     continue;
                 };
                 let own = text(
-                    sc_core::hier_name::object_parts(rec.str(scope.path), rec.str(h.name)).concat(),
+                    sc_core::hier_name::object(rec.str(scope.path), rec.str(h.name)),
                     h.bit,
                 );
                 let (flat, bit) = rec.flat_key(i);
@@ -1064,8 +1064,8 @@ impl NetlistSource {
             Diagnostic::new(
                 PIN_NOT_IN_CELL,
                 format!(
-                    "pin `{}/{port}` {why} of cell `{}`",
-                    self.inst_name(inst),
+                    "pin `{}` {why} of cell `{}`",
+                    sc_core::hier_name::object(&self.inst_name(inst), port),
                     master.name
                 ),
             )
@@ -1483,7 +1483,7 @@ impl NetlistSource {
         nets: &mut Vec<u32>,
     ) -> Result<Vec<SrcPin>, String> {
         let gone = || format!("the sink pin `{text}` is gone");
-        let (cell, pin) = text.rsplit_once('/').ok_or_else(gone)?;
+        let (cell, pin) = sc_core::hier_name::split_pin(text).ok_or_else(gone)?;
         let net = self.removed_pin_net(cell, pin, bit).ok_or_else(gone)?;
         // The net of the removed pin, and the pins on it, are read.
         nets.push(net);

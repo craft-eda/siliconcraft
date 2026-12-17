@@ -379,7 +379,7 @@ pub fn annotate_wave(
     let scope_segments = if scope.is_empty() {
         0
     } else {
-        sc_saif::names::segments(scope, '/').count()
+        sc_saif::names::segments(scope, sc_core::hier_name::SEP).count()
     };
     let mut insts: Vec<Inst<'_>> = sc_kernel::map_range(starts.len(), |r| {
         let (k0, k1) = (

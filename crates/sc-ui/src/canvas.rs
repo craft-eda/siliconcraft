@@ -1192,7 +1192,7 @@ fn wrap(segs: &[&str], cut: bool, cols: usize, lines: usize) -> Option<Vec<Strin
     let mut len = cur.chars().count();
     for (i, seg) in segs.iter().enumerate() {
         let piece = if i + 1 < segs.len() {
-            format!("{seg}/")
+            sc_core::hier_name::prefix_of(seg)
         } else {
             (*seg).to_owned()
         };
@@ -1223,7 +1223,9 @@ fn choose(segs: &[&str], cols: usize, lines: usize) -> Option<(usize, Vec<String
 
 /// The label of a path in a space of `w` by `h` points, at the largest font in which it fits.
 fn layout(path: &str, w: f32, h: f32) -> Option<(Vec<String>, f32)> {
-    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let segs: Vec<&str> = sc_core::hier_name::split(path)
+        .filter(|s| !s.is_empty())
+        .collect();
     if segs.is_empty() {
         return None;
     }

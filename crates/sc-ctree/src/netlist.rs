@@ -58,10 +58,9 @@ pub fn obj_name(d: &Design, obj: Obj) -> String {
     match obj {
         Obj::Pin(p) if p.raw() < d.pins.len() => {
             let inst = *d.pins.inst.get(p.raw());
-            format!(
-                "{}/{}",
+            sc_core::hier_name::object(
                 d.name(*d.insts.name.get(inst.raw())),
-                d.name(*d.pins.port.get(p.raw()))
+                d.name(*d.pins.port.get(p.raw())),
             )
         }
         Obj::Port(p) if p.raw() < d.ports.len() => d.port_names(p.raw()).0,

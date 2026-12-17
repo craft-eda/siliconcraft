@@ -1196,7 +1196,7 @@ impl Imp<'_> {
                         ));
                     }
                     if self.flatten {
-                        let path = format!("{prefix}{iname}/");
+                        let path = sc_core::hier_name::scope_prefix(prefix, &iname);
                         let out = self.run_scope(cm, bm, &path, true)?;
                         for (key, ph) in out.inputs {
                             let net = pinmap.get(&key).copied().flatten();

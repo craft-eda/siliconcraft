@@ -171,7 +171,7 @@ pub fn scan_text(text: &str, in_test_dir: bool) -> Result<(bool, bool, usize, us
     ))
 }
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };

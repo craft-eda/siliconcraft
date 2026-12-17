@@ -1588,7 +1588,9 @@ impl Local<'_> {
     /// borrowed when the file spelled it so already.
     fn key_text(&self, divider: char) -> Cow<'_, str> {
         match self {
-            Local::Saif(l) if divider == '/' && !l.contains('\\') => Cow::Borrowed(l),
+            Local::Saif(l) if sc_core::hier_name::is_sep(divider) && !l.contains('\\') => {
+                Cow::Borrowed(l)
+            }
             Local::Saif(l) => Cow::Owned(names::normalised(l, divider)),
             Local::Wave { norm, .. } => Cow::Borrowed(norm),
         }
@@ -1784,31 +1786,25 @@ impl Matcher<'_> {
         } else {
             text
         };
-        if inst.rel_path.is_empty() {
-            ld.into_owned()
-        } else {
-            format!("{}/{ld}", inst.rel_path)
-        }
+        sc_core::hier_name::object(&inst.rel_path, &ld)
     }
 
     /// `base[index]` of a name that ends in a bus bit, in the form of the design: the instance
     /// path, the other segments of the name, the decoded base and the index without zeros.
     fn bus_key(inst: &Inst<'_>, local: &Local<'_>, divider: char) -> Option<String> {
         let ln = local.normalised(divider);
-        let bb = names::bus_bit(&ln, '/')?;
-        let last = names::segments(&ln, '/').last()?;
+        let bb = names::bus_bit(&ln, sc_core::hier_name::SEP)?;
+        let last = names::segments(&ln, sc_core::hier_name::SEP).last()?;
         let head = names::decode(&ln[..ln.len() - last.len()]);
-        let sep = if inst.rel_path.is_empty() { "" } else { "/" };
-        Some(format!(
-            "{}{sep}{head}{}[{}]",
-            inst.rel_path, bb.base, bb.index
-        ))
+        let [scope, sep, _] = sc_core::hier_name::object_parts(&inst.rel_path, "");
+        Some(format!("{scope}{sep}{head}{}[{}]", bb.base, bb.index))
     }
 
     /// The class of the rule that matched a `NET` entry by its name.
     fn name_label(&self, inst: &Inst<'_>, local: &Local<'_>, net: u32) -> Class {
         let escape = inst.esc || local.escaped();
-        let split = self.divider != '/' && (!inst.rel_path.is_empty() || local.split(self.divider));
+        let split = !sc_core::hier_name::is_sep(self.divider)
+            && (!inst.rel_path.is_empty() || local.split(self.divider));
         if escape {
             Class::Escape
         } else if split {
@@ -1825,9 +1821,7 @@ impl Matcher<'_> {
     /// Whether an instance above `rel_path` (the path below the scope) is a library cell of the
     /// netlist: the entries of an instance below a cell are inside the cell, whatever the depth.
     fn below_cell(&self, rel_path: &str) -> bool {
-        rel_path
-            .match_indices('/')
-            .any(|(at, _)| self.insts.get(&rel_path[..at]).is_some())
+        sc_core::hier_name::scopes(rel_path).any(|(scope, _)| self.insts.get(scope).is_some())
     }
 
     /// A name in or below a library cell of the netlist: an output pin of the cell gives its

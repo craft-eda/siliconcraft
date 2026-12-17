@@ -334,7 +334,7 @@ fn port_names(
     for t in list {
         let (base, part) = split_part(&t);
         if model {
-            if base.is_empty() || base.contains('/') {
+            if base.is_empty() || sc_core::hier_name::has_sep(base) {
                 let msg = format!(
                     "`{cmd}`: `{t}` of `{opt}` is not a simple name of a port; with `-model` only simple names are allowed (6.48)"
                 );
@@ -485,7 +485,7 @@ pub(super) fn set_port_attributes(interp: &mut I, argv: &[Value]) -> MoltResult 
         }
         if let Some(v) = ports {
             for w in words(h, cmd, "`-ports`", v)? {
-                if w.contains('/') && bad.is_none() {
+                if sc_core::hier_name::has_sep(&w) && bad.is_none() {
                     bad = Some(format!("`{w}` of `-ports`"));
                 }
             }

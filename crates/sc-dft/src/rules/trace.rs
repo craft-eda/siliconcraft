@@ -95,11 +95,7 @@ impl<'a, 'm> Tracer<'a, 'm> {
             None => base.to_owned(),
         };
         let p = &self.m.paths[mi];
-        if p.is_empty() {
-            local
-        } else {
-            format!("{p}/{local}")
-        }
+        sc_core::hier_name::object(p, &local)
     }
 
     /// The value of a net that is unknown after the propagation, asked of the solver once.
@@ -149,9 +145,11 @@ impl<'a, 'm> Tracer<'a, 'm> {
     /// The driver of a pin as text: `inst/pin`.
     fn driver_text(&self, mi: usize, inst: InstId, master: &Master, pix: u16) -> String {
         format!(
-            "`{}/{}`",
-            self.m.full_name(mi, inst),
-            master.pins[usize::from(pix)].name
+            "`{}`",
+            sc_core::hier_name::object(
+                &self.m.full_name(mi, inst),
+                &master.pins[usize::from(pix)].name
+            )
         )
     }
 

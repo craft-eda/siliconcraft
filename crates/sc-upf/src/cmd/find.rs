@@ -147,7 +147,9 @@ pub(super) fn find_objects(interp: &mut I, argv: &[Value]) -> MoltResult {
     let start: HierPath = if scope_text == "." {
         h.scope.current.clone()
     } else {
-        if scope_text.starts_with('/') || scope_text.split('/').any(|p| p == "..") {
+        if sc_core::hier_name::starts_with_sep(&scope_text)
+            || sc_core::hier_name::split(&scope_text).any(|p| p == "..")
+        {
             let msg = format!(
                 "`{cmd}`: the scope `{scope_text}` is not `.` or an instance below the current scope (6.31)"
             );
@@ -163,7 +165,7 @@ pub(super) fn find_objects(interp: &mut I, argv: &[Value]) -> MoltResult {
         abs
     };
     let skip = h.scope.current.segments().count();
-    let start_rel = start.segments().skip(skip).collect::<Vec<_>>().join("/");
+    let start_rel = sc_core::hier_name::join(start.segments().skip(skip));
     let q = Query {
         start,
         start_rel,

@@ -444,10 +444,8 @@ pub fn num_cell(ui: &mut Ui, text: &str) {
 /// Splits a hierarchical name at its last `/` into the path (with the slash) and the leaf.
 #[must_use]
 pub fn split_leaf(path: &str) -> (&str, &str) {
-    match path.rfind('/') {
-        Some(i) => path.split_at(i + 1),
-        None => ("", path),
-    }
+    let leaf = sc_core::hier_name::split_leaf(path).1;
+    path.split_at(path.len() - leaf.len())
 }
 
 /// `path` shortened to fit `max_width` as measured by `measure`, by path component: the whole
@@ -458,12 +456,12 @@ pub fn fit_name(path: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> St
     if measure(path) <= max_width {
         return path.to_owned();
     }
-    let parts: Vec<&str> = path.split('/').collect();
+    let parts: Vec<&str> = sc_core::hier_name::split(path).collect();
     let n = parts.len();
-    let tail = |k: usize| parts[n - k..].join("/");
+    let tail = |k: usize| sc_core::hier_name::join(parts[n - k..].iter().copied());
     if n > 2 {
         for k in (1..=n - 2).rev() {
-            let text = format!("{}/…/{}", parts[0], tail(k));
+            let text = sc_core::hier_name::join([parts[0], "…", &tail(k)]);
             if measure(&text) <= max_width {
                 return text;
             }
@@ -471,7 +469,7 @@ pub fn fit_name(path: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> St
     }
     if n > 1 {
         for k in (1..n).rev() {
-            let text = format!("…/{}", tail(k));
+            let text = sc_core::hier_name::object("…", &tail(k));
             if measure(&text) <= max_width {
                 return text;
             }

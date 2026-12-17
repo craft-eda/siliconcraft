@@ -123,7 +123,7 @@ fn cluster_labels(painter: &egui::Painter, rect: Rect, c: &Connected, style: Ove
             .centre
             .and_then(|p| crate::canvas::rect_of(rect, &c.cam, [p[0], p[1], p[0], p[1]]))
             .map_or_else(|| b.center(), |q| q.center());
-        let name = r.path.rsplit('/').next().unwrap_or(&r.path);
+        let name = sc_core::hier_name::split_leaf(&r.path).1;
         let w = painter
             .layout_no_wrap(name.to_owned(), mono(10.0), style.text)
             .size()

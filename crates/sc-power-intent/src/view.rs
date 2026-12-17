@@ -382,7 +382,9 @@ impl DesignViewOf {
                                     a = b.parent[a as usize];
                                 }
                                 chain.reverse();
-                                let at = format!("{}/{name}", chain.join("/"));
+                                let at = sc_core::hier_name::join(
+                                    chain.iter().copied().chain(std::iter::once(&*name)),
+                                );
                                 let (code, why) = if cyclic {
                                     (TOO_DEEP, "is the module of one of its parents")
                                 } else {

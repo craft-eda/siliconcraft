@@ -338,7 +338,7 @@ fn prefixes(d: &Design) -> Result<Vec<Vec<String>>, Error> {
         for &(child, inst) in &kids[m as usize] {
             let name = d.names.get(d.insts.name.get(inst).raw());
             for p in &mine {
-                out[child as usize].push(format!("{p}{name}/"));
+                out[child as usize].push(sc_core::hier_name::scope_prefix(p, name));
             }
             total += mine.len();
             if out[child as usize].len() > MAX_PREFIXES || total as u64 > MAX_KEYS {
@@ -385,9 +385,12 @@ fn name_bytes(d: &Design, kind: Kind, row: u32, out: &mut Vec<u8>) {
         Kind::Port => out.extend_from_slice(d.port_names(row).0.as_bytes()),
         Kind::Pin => {
             let inst = d.pins.inst.get(row).raw();
-            out.extend_from_slice(d.names.get(d.insts.name.get(inst).raw()).as_bytes());
-            out.push(b'/');
-            out.extend_from_slice(d.names.get(d.pins.port.get(row).raw()).as_bytes());
+            let name = d.names.get(d.insts.name.get(inst).raw());
+            for part in
+                sc_core::hier_name::object_parts(name, d.names.get(d.pins.port.get(row).raw()))
+            {
+                out.extend_from_slice(part.as_bytes());
+            }
         }
     }
 }

@@ -103,10 +103,27 @@ fn content_counts(design: &sc_db::Design) -> (u32, u64) {
     (u32::try_from(contents).unwrap_or(u32::MAX), occurrences)
 }
 
+/// The path of occurrence `o` for the message of a `CHK0001`: `<top>` for a top, else the
+/// instance path. A name that is no path segment (empty, or with a `/`) gives the names joined
+/// as they are, so the message always shows where the content is.
+fn first_at<M: Copy>(table: &sc_db::occurrence::Occurrences<M>, o: u32) -> String {
+    if table.parents()[o as usize] == sc_db::occurrence::NO_PARENT {
+        return "<top>".to_owned();
+    }
+    if let Ok(p) = table.path(o) {
+        return p.as_flat().to_owned();
+    }
+    let sep = sc_core::hier_name::SEP.to_string();
+    table
+        .joined(o, &sep)
+        .trim_end_matches(sc_core::hier_name::SEP)
+        .to_owned()
+}
+
 /// Names the content of each `CHK0001`: the module that differs, how many times it occurs and
 /// the path of its first occurrence, so a failure in a shared content is found in the design.
 fn name_contents(design: &sc_db::Design, diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
-    use sc_db::occurrence::{NO_PARENT, occurrence_counts, occurrences};
+    use sc_db::occurrence::{occurrence_counts, occurrences};
     let hier = design.hier();
     let mut table = None;
     let mut counts = None;
@@ -139,13 +156,7 @@ fn name_contents(design: &sc_db::Design, diags: Vec<Diagnostic>) -> Vec<Diagnost
                 .iter()
                 .position(|&x| x == m)
                 .and_then(|o| u32::try_from(o).ok())
-                .map(|o| {
-                    if table.parents()[o as usize] == NO_PARENT {
-                        "<top>".to_owned()
-                    } else {
-                        table.joined(o, "/").trim_end_matches('/').to_owned()
-                    }
-                })
+                .map(|o| first_at(table, o))
                 .unwrap_or_default();
             let message = format!(
                 "{} (content {name}: {n} occurrence{}, first at {first})",
@@ -395,5 +406,47 @@ synth.check -label check
                 .metric(None, &format!("synth.check.{name}"), v);
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_db::occurrence::{HierSource, occurrences};
+
+    use super::first_at;
+
+    /// A tree of modules `0 -> 1 -> 2`, with the instance names given.
+    struct Chain(&'static str, &'static str);
+
+    impl HierSource for Chain {
+        type Module = u32;
+
+        fn tops(&self) -> Vec<u32> {
+            vec![0]
+        }
+
+        fn instances(&self, m: u32) -> Vec<(&str, Option<u32>)> {
+            match m {
+                0 => vec![(self.0, Some(1))],
+                1 => vec![(self.1, Some(2))],
+                _ => Vec::new(),
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_occurrence_is_its_instance_path_or_top() {
+        let t = occurrences(&Chain("u", "v"));
+        assert_eq!(first_at(&t, 0), "<top>");
+        assert_eq!(first_at(&t, 2), "u/v");
+    }
+
+    #[test]
+    fn a_name_that_is_no_segment_still_gives_the_joined_text() {
+        // `a/b` is no segment, so there is no path; the message keeps the names as they are.
+        let t = occurrences(&Chain("a/b", "c"));
+        assert_eq!(first_at(&t, 2), "a/b/c");
+        let t = occurrences(&Chain("", "c"));
+        assert_eq!(first_at(&t, 2), "/c");
     }
 }

@@ -233,9 +233,9 @@ struct Found {
 
 /// The text of the handle of `path` with `handle` parts: the design top module first.
 fn handle_text(top: &str, path: &HierPath, handle: &[String]) -> String {
-    let mut out = format!("/{top}");
+    let mut out = sc_core::hier_name::rooted(top);
     if !path.is_root() {
-        out.push('/');
+        sc_core::hier_name::push_join(&mut out);
         out.push_str(path.as_flat());
     }
     for h in handle {
@@ -307,7 +307,7 @@ fn lookup(h: &mut Host, text: &str) -> Result<Found, Exception> {
         Some((b, c)) => (b, Some(c)),
         None => (text, None),
     };
-    if !base.starts_with('/') {
+    if !sc_core::hier_name::starts_with_sep(base) {
         return Err(bad(h, "does not start with `/`"));
     }
     let found = lookup_base(h, base, &top);
@@ -326,7 +326,7 @@ fn lookup(h: &mut Host, text: &str) -> Result<Found, Exception> {
 fn lookup_base(h: &Host, base: &str, top: &str) -> Option<Found> {
     // A power model: `/name`.
     let single = &base[1..];
-    if !single.contains(['/', '.']) && single != top {
+    if !(sc_core::hier_name::has_sep(single) || single.contains('.')) && single != top {
         let cmds = &h.model.commands;
         for rec in cmds {
             if let CommandKind::DefinePowerModel(d) = &rec.kind
@@ -353,7 +353,7 @@ fn lookup_base(h: &Host, base: &str, top: &str) -> Option<Found> {
         (HierPath::root(), Vec::new())
     } else {
         let rel = base.strip_prefix(&format!("/{top}"))?;
-        if !rel.starts_with('/') {
+        if !sc_core::hier_name::starts_with_sep(rel) {
             return None;
         }
         let r = crate::cmd::supply::ref_in(&Scope::root(top), rel).ok()?;
@@ -805,7 +805,6 @@ pub(super) fn query_upf(interp: &mut I, argv: &[Value]) -> MoltResult {
         .filter(|p| ds.iter().any(|d| d.name == *p));
     let mut results: Vec<String> = Vec::new();
     let cur = h.scope.current.clone();
-    let rooted = |h: &Host, p: &HierPath| h.scope.name_of(p);
     // The scopes to search, each with the prefix of its names.
     let mut starts: Vec<(HierPath, String, bool)> = Vec::new();
     let mut excludes: Vec<HierPath> = Vec::new();
@@ -815,8 +814,8 @@ pub(super) fn query_upf(interp: &mut I, argv: &[Value]) -> MoltResult {
         roots.sort();
         roots.dedup();
         for r in roots {
-            let rel = rooted(h, &r);
-            starts.push((r, rel.trim_start_matches('/').to_owned(), true));
+            let rel = h.scope.relative_text(&r);
+            starts.push((r, rel, true));
         }
     } else {
         let abs = if first == "." {
@@ -837,7 +836,7 @@ pub(super) fn query_upf(interp: &mut I, argv: &[Value]) -> MoltResult {
             return Err(h.raise(code, &msg));
         }
         let skip = cur.segments().count();
-        let rel = abs.segments().skip(skip).collect::<Vec<_>>().join("/");
+        let rel = sc_core::hier_name::join(abs.segments().skip(skip));
         starts.push((abs, rel, false));
     }
     if types.0 != 0 {
@@ -900,9 +899,7 @@ pub(super) fn query_upf(interp: &mut I, argv: &[Value]) -> MoltResult {
                 if ok {
                     let mut name = rel.clone();
                     for s in &below {
-                        if !name.is_empty() {
-                            name.push('/');
-                        }
+                        sc_core::hier_name::push_join(&mut name);
                         name.push_str(s);
                     }
                     results.push(if *rooted_names {
@@ -936,23 +933,27 @@ pub(super) fn query_upf(interp: &mut I, argv: &[Value]) -> MoltResult {
         }
         let cur_flat = cur.as_flat().to_owned();
         results.retain(|n| {
-            let abs = if let Some(rest) = n.strip_prefix('/') {
+            let abs = if sc_core::hier_name::starts_with_sep(n) {
                 // Rooted in the design top instance.
-                h.scope.top_instance.concat_flat(rest)
+                h.scope.top_instance.concat_flat(&sc_core::hier_name::join(
+                    sc_core::hier_name::split(n).skip(1),
+                ))
             } else if cur_flat.is_empty() {
                 n.clone()
             } else {
-                format!("{cur_flat}/{n}")
+                sc_core::hier_name::object(&cur_flat, n)
             };
             named.contains(&abs)
         });
     }
     if !excludes.is_empty() {
         results.retain(|n| {
-            let abs = h.scope.top_instance.concat_flat(n.trim_start_matches('/'));
+            let abs = h.scope.top_instance.concat_flat(&sc_core::hier_name::join(
+                sc_core::hier_name::split(n).skip_while(|s| s.is_empty()),
+            ));
             !excludes.iter().any(|e| {
                 let ef = e.as_flat();
-                abs == ef || abs.starts_with(&format!("{ef}/"))
+                abs == ef || (!ef.is_empty() && sc_core::hier_name::below(ef, &abs).is_some())
             })
         });
     }
@@ -974,12 +975,10 @@ trait ConcatFlat {
 impl ConcatFlat for HierPath {
     fn concat_flat(&self, rel: &str) -> String {
         let base = self.as_flat();
-        if base.is_empty() {
-            rel.to_owned()
-        } else if rel.is_empty() {
+        if rel.is_empty() {
             base.to_owned()
         } else {
-            format!("{base}/{rel}")
+            sc_core::hier_name::object(base, rel)
         }
     }
 }

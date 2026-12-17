@@ -13,12 +13,10 @@
 /// Appends the normalised form of one segment `seg` (a scope or variable name as the file
 /// spells it) to `out`, with `/` before it when `out` is not empty.
 pub fn push_segment(out: &mut String, seg: &str) {
-    if !out.is_empty() {
-        out.push('/');
-    }
+    sc_core::hier_name::push_join(out);
     let seg = seg.strip_prefix('\\').unwrap_or(seg);
     for c in seg.chars() {
-        if c == '/' || c == '\\' {
+        if sc_core::hier_name::is_sep(c) || c == '\\' {
             out.push('\\');
         }
         out.push(c);

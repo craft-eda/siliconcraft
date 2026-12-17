@@ -93,7 +93,7 @@ impl Pin {
     #[must_use]
     pub fn from_row(r: &PointRow) -> Pin {
         Pin {
-            label: format!("{}/{}", r.owner.name, r.pin.name),
+            label: sc_core::hier_name::object(&r.owner.name, &r.pin.name),
             owner_name: r.owner.name.clone(),
             name: r.pin.name.clone(),
             owner: r.owner.id,
@@ -674,7 +674,10 @@ impl NetClass {
 /// `vcc` and `power`.
 #[must_use]
 pub fn net_class(name: &str) -> Option<NetClass> {
-    let leaf = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let leaf = name
+        .rsplit(|c| sc_core::hier_name::is_sep(c) || c == '\\')
+        .next()
+        .unwrap_or(name);
     let mut class = None;
     for word in leaf
         .split(|c: char| !c.is_ascii_alphabetic())

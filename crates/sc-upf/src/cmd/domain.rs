@@ -682,7 +682,7 @@ pub(super) fn connect_logic_net(interp: &mut I, argv: &[Value]) -> MoltResult {
     };
     let mut ports: Vec<PortRef> = Vec::new();
     for w in words(h, cmd, "`-ports`", list)? {
-        let p = if w.contains('/') {
+        let p = if sc_core::hier_name::has_sep(&w) {
             let abs = match h.scope.resolve(&w) {
                 Ok(p) => p,
                 Err(e) => return Err(name_error(h, &w, &e)),

@@ -413,10 +413,9 @@ impl IoRules {
             return Err("has a bond side that is not north, south, east or west".to_owned());
         }
         if self.ring_nets.windows(2).any(|w| w[0].pin >= w[1].pin)
-            || self
-                .ring_nets
-                .iter()
-                .any(|r| r.pin.is_empty() || r.pin.contains('/') || r.net.is_empty())
+            || self.ring_nets.iter().any(|r| {
+                r.pin.is_empty() || sc_core::hier_name::has_sep(&r.pin) || r.net.is_empty()
+            })
         {
             return Err(
                 "has io_ring_nets entries that are not sorted by pin, repeat a pin, or have an empty or path pin or an empty net"
@@ -1506,7 +1505,7 @@ pub fn build(
     // io_ring_nets
     let mut ring_nets: Vec<RingNetRule> = Vec::new();
     for (pin, net) in file.io_ring_nets.iter().flatten() {
-        if pin.is_empty() || pin.contains('/') {
+        if pin.is_empty() || sc_core::hier_name::has_sep(pin) {
             return Err(bad(format!(
                 "io_ring_nets has the pin name {pin:?}; a pin name is not empty and has no path"
             )));

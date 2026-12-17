@@ -103,7 +103,7 @@ pub fn is_instance(name: &str) -> bool {
 /// A bracket before a dot belongs to the scope, so `g[1].c_reg[3]` is one.
 #[must_use]
 pub fn is_flop_path(path: &str) -> bool {
-    let last = path.rsplit('/').next().unwrap_or(path);
+    let last = crate::hier_name::split_leaf(path).1;
     let mut depth = 0u32;
     let mut cut = 0;
     for (i, c) in last.char_indices() {

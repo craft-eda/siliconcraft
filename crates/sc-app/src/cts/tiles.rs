@@ -246,7 +246,7 @@ pub fn tile(
     let mut aggs = Vec::new();
     let mut grids = Vec::new();
     for (k, tree) in rec.trees().iter().enumerate() {
-        aggs.push(model.cached(&format!("ctree-agg/{k}"), || {
+        aggs.push(model.cached(&format!("ctree-agg-{k}"), || {
             let mut lease = TimerModel::lease(Arc::clone(model)).map_err(|_| {
                 Diagnostic::new(
                     sc_cmd_base::codes::SERVED_TIMER_BUSY,
@@ -255,7 +255,7 @@ pub fn tile(
             })?;
             super::cut::build_agg(&mut lease, tree, job)
         })?);
-        grids.push(model.cached(&format!("ctree-grid/{k}"), || NodeGrid::new(tree))?);
+        grids.push(model.cached(&format!("ctree-grid-{k}"), || NodeGrid::new(tree))?);
     }
     // The nodes of a tile are numbered over the network of their tree, as the cut numbers them,
     // and a piece names the root tree of its network (the clock the layer toggles and selects).

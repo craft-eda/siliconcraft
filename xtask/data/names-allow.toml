@@ -1,0 +1,339 @@
+# Files with a `/` that is no instance path. Checked by `cargo xtask ci` (src/names.rs). An entry
+# has the file, the kind, the exact number of sites and the reason. One site more or fewer fails.
+# An entry that allows nothing is an error.
+
+[[allow]]
+path = "crates/sc-app/src/equiv/cert_real.rs"
+kind = "file-system path"
+count = 1
+reason = "a path of a test input folder"
+
+[[allow]]
+path = "crates/sc-app/src/equiv/dont_care_real.rs"
+kind = "file-system path"
+count = 2
+reason = "paths of a test input folder"
+
+[[allow]]
+path = "crates/sc-app/src/equiv/hold_real.rs"
+kind = "file-system path"
+count = 2
+reason = "paths of test input folders"
+
+[[allow]]
+path = "crates/sc-app/src/script/glob.rs"
+kind = "file-system path"
+count = 3
+reason = "the script glob joins and splits folder paths"
+
+[[allow]]
+path = "crates/sc-cli/src/tui/complete.rs"
+kind = "file-system path"
+count = 1
+reason = "completes a file name"
+
+[[allow]]
+path = "crates/sc-cmd-synth/src/rtl.rs"
+kind = "file-system path"
+count = 1
+reason = "the logical path of a source file under a root"
+
+[[allow]]
+path = "crates/sc-equiv-cert/src/certifaiger.rs"
+kind = "file-system path"
+count = 1
+reason = "scrubs host paths out of a message"
+
+[[allow]]
+path = "crates/sc-equiv/src/run.rs"
+kind = "file-system path"
+count = 1
+reason = "the path `cex/<n>` of a counterexample file in the message"
+
+[[allow]]
+path = "crates/sc-frontend/src/rtl.rs"
+kind = "file-system path"
+count = 4
+reason = "checks and splits the path of a source file"
+
+[[allow]]
+path = "crates/sc-ui/src/session.rs"
+kind = "file-system path"
+count = 2
+reason = "the socket path in a run folder"
+
+[[allow]]
+path = "crates/sc-worker/src/proc.rs"
+kind = "file-system path"
+count = 4
+reason = "paths under /proc"
+
+[[allow]]
+path = "crates/sc-worker/src/run.rs"
+kind = "file-system path"
+count = 1
+reason = "removes a folder prefix from a message"
+
+[[allow]]
+path = "crates/sc-app/src/phases.rs"
+kind = "step name"
+count = 1
+reason = "joins the phase names of a step into its record path"
+
+[[allow]]
+path = "crates/sc-bookshelf/src/read.rs"
+kind = "text syntax"
+count = 1
+reason = "the `/FIXED` flag of the Bookshelf format"
+
+[[allow]]
+path = "crates/sc-cli/src/tui/draw.rs"
+kind = "not a path"
+count = 2
+reason = "the step counter `k/n` of the progress line (a fraction)"
+
+[[allow]]
+path = "crates/sc-cli/src/tui/probe.rs"
+kind = "text syntax"
+count = 1
+reason = "the `rgb:r/g/b` colour reply of a terminal (xterm control sequence)"
+
+[[allow]]
+path = "crates/sc-craft-adapter/src/docking.rs"
+kind = "text syntax"
+count = 2
+reason = "JSON pointer paths (RFC 6901) of a layout document"
+
+[[allow]]
+path = "crates/sc-def/src/model.rs"
+kind = "text syntax"
+count = 1
+reason = "the default DIVIDERCHAR of DEF"
+
+[[allow]]
+path = "crates/sc-equiv/src/verdict.rs"
+kind = "not a path"
+count = 1
+reason = "a fraction `n/d` of a limit in a message"
+
+[[allow]]
+path = "crates/sc-floorplan/src/pdn/check.rs"
+kind = "not a path"
+count = 1
+reason = "a ratio in a message"
+
+[[allow]]
+path = "crates/sc-floorplan/src/tracks.rs"
+kind = "not a path"
+count = 1
+reason = "offset and pitch fractions in a message"
+
+[[allow]]
+path = "crates/sc-frontend/src/constructs.rs"
+kind = "text syntax"
+count = 1
+reason = "the division operator `/` of SystemVerilog in the construct table"
+
+[[allow]]
+path = "crates/sc-frontend/src/mixed.rs"
+kind = "text syntax"
+count = 4
+reason = "the comment syntax of Verilog"
+
+[[allow]]
+path = "crates/sc-gds/src/layermap.rs"
+kind = "text syntax"
+count = 3
+reason = "the `layer/datatype` pairs of a layer map and the labels of its entries"
+
+[[allow]]
+path = "crates/sc-lef/src/model.rs"
+kind = "text syntax"
+count = 1
+reason = "the default DIVIDERCHAR of LEF"
+
+[[allow]]
+path = "crates/sc-saif/src/read.rs"
+kind = "text syntax"
+count = 6
+reason = "the comment syntax and the divider names of SAIF"
+
+[[allow]]
+path = "crates/sc-sdc/src/eval.rs"
+kind = "text syntax"
+count = 3
+reason = "the division operator of SDC expressions"
+
+[[allow]]
+path = "crates/sc-sdc/src/scope.rs"
+kind = "text syntax"
+count = 2
+reason = "the hierarchy separators of SDC (`set_hierarchy_separator`)"
+
+[[allow]]
+path = "crates/sc-spef/src/read.rs"
+kind = "text syntax"
+count = 4
+reason = "the comment syntax of SPEF"
+
+[[allow]]
+path = "crates/sc-timing/src/knobs.rs"
+kind = "text syntax"
+count = 2
+reason = "the default and the choices of the SDC hierarchy divider knob"
+
+[[allow]]
+path = "crates/sc-timing/src/sdf.rs"
+kind = "text syntax"
+count = 1
+reason = "the divider characters of SDF"
+
+[[allow]]
+path = "crates/sc-upf/src/cmd/domain.rs"
+kind = "text syntax"
+count = 8
+reason = "UPF names (IEEE 1801): the leading `/` of a rooted name in messages and handles, and the escape and divider rules of the name parser"
+
+[[allow]]
+path = "crates/sc-upf/src/cmd/power_model.rs"
+kind = "text syntax"
+count = 2
+reason = "UPF names (IEEE 1801): the leading `/` of a rooted name in messages and handles, and the escape and divider rules of the name parser"
+
+[[allow]]
+path = "crates/sc-upf/src/cmd/query.rs"
+kind = "text syntax"
+count = 5
+reason = "UPF names (IEEE 1801): the leading `/` of a rooted name in messages and handles, and the escape and divider rules of the name parser"
+
+[[allow]]
+path = "crates/sc-upf/src/cmd/scope.rs"
+kind = "text syntax"
+count = 1
+reason = "UPF names (IEEE 1801): the leading `/` of a rooted name in messages and handles, and the escape and divider rules of the name parser"
+
+[[allow]]
+path = "crates/sc-upf/src/cmd/state.rs"
+kind = "text syntax"
+count = 2
+reason = "UPF names (IEEE 1801): the leading `/` of a rooted name in messages and handles, and the escape and divider rules of the name parser"
+
+[[allow]]
+path = "crates/sc-upf/src/cmd/strategy.rs"
+kind = "text syntax"
+count = 1
+reason = "UPF names (IEEE 1801): the leading `/` of a rooted name in messages and handles, and the escape and divider rules of the name parser"
+
+[[allow]]
+path = "crates/sc-upf/src/cmd/supply.rs"
+kind = "text syntax"
+count = 6
+reason = "UPF names (IEEE 1801): the leading `/` of a rooted name in messages and handles, and the escape and divider rules of the name parser"
+
+[[allow]]
+path = "crates/sc-upf/src/cmd/switch.rs"
+kind = "text syntax"
+count = 8
+reason = "UPF names (IEEE 1801): the leading `/` of a rooted name in messages and handles, and the escape and divider rules of the name parser"
+
+[[allow]]
+path = "crates/sc-upf/src/load.rs"
+kind = "text syntax"
+count = 3
+reason = "UPF names (IEEE 1801): the leading `/` of a rooted name in messages and handles, and the escape and divider rules of the name parser"
+
+[[allow]]
+path = "crates/sc-upf/src/model/supply.rs"
+kind = "text syntax"
+count = 1
+reason = "UPF names (IEEE 1801): the leading `/` of a rooted name in messages and handles, and the escape and divider rules of the name parser"
+
+[[allow]]
+path = "crates/sc-upf/src/resolve.rs"
+kind = "text syntax"
+count = 1
+reason = "UPF names (IEEE 1801): the leading `/` of a rooted name in messages and handles, and the escape and divider rules of the name parser"
+
+[[allow]]
+path = "crates/sc-upf/src/scope.rs"
+kind = "text syntax"
+count = 2
+reason = "UPF names (IEEE 1801): the leading `/` of a rooted name in messages and handles, and the escape and divider rules of the name parser"
+
+[[allow]]
+path = "crates/sc-verilog/src/scan.rs"
+kind = "text syntax"
+count = 5
+reason = "the comment syntax of Verilog"
+
+[[allow]]
+path = "crates/sc-server/src/api.rs"
+kind = "url"
+count = 1
+reason = "splits the path of a request URL"
+
+[[allow]]
+path = "crates/sc-tiles/src/bin/tile-route.rs"
+kind = "url"
+count = 2
+reason = "builds tile request URLs"
+
+[[allow]]
+path = "crates/sc-tiles/src/http.rs"
+kind = "url"
+count = 1
+reason = "the address of a tile server"
+
+[[allow]]
+path = "crates/sc-ui/src/client.rs"
+kind = "url"
+count = 1
+reason = "builds a request URL"
+
+[[allow]]
+path = "crates/sc-ui/src/ctree/wire.rs"
+kind = "url"
+count = 1
+reason = "a `ctree:` reference of the viewer protocol"
+
+[[allow]]
+path = "crates/sc-ui/src/drc/mod.rs"
+kind = "url"
+count = 2
+reason = "`marker:` references and their suffix test in the viewer protocol"
+
+[[allow]]
+path = "crates/sc-ui/src/drc/wire.rs"
+kind = "url"
+count = 3
+reason = "request URLs and `marker:` references of the viewer protocol"
+
+[[allow]]
+path = "crates/sc-ui/src/hier/wire.rs"
+kind = "url"
+count = 1
+reason = "builds a request URL"
+
+[[allow]]
+path = "crates/sc-ui/src/routemap.rs"
+kind = "url"
+count = 2
+reason = "builds request URLs"
+
+[[allow]]
+path = "crates/sc-ui/src/tiles/source.rs"
+kind = "url"
+count = 3
+reason = "builds tile request URLs"
+
+[[allow]]
+path = "crates/sc-ui/src/timing/wire.rs"
+kind = "url"
+count = 3
+reason = "builds request URLs"
+
+[[allow]]
+path = "crates/sc-app/src/cts/build.rs"
+kind = "not a path"
+count = 1
+reason = "a pair of counts `a/b` (a fraction) in a message"

@@ -1516,9 +1516,8 @@ impl<'a> FlatPlan<'a> {
                 let si = l.stop_out.partition_point(|&p| p <= k) - 1;
                 let i = BInstId::new(l.insts[l.stops[si].k as usize]);
                 format!(
-                    "{}/{} output {} (instance)",
-                    top(o),
-                    src.str(src.inst_name(i)),
+                    "{} output {} (instance)",
+                    sc_core::hier_name::object(&top(o), src.str(src.inst_name(i))),
                     k - l.stop_out[si]
                 )
             } else {
@@ -1526,9 +1525,8 @@ impl<'a> FlatPlan<'a> {
                 let ci = l.cell_out.partition_point(|&p| p <= k) - 1;
                 let c = CellId::new(l.cells[ci]);
                 format!(
-                    "{}/{} output {} ({} cell)",
-                    top(o),
-                    src.str(src.cell_name(c)),
+                    "{} output {} ({} cell)",
+                    sc_core::hier_name::object(&top(o), src.str(src.cell_name(c))),
                     k - l.cell_out[ci],
                     cell_kind_name(src.cell_kind(c))
                 )

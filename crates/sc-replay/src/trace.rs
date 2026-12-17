@@ -62,7 +62,14 @@ pub fn read_trace(wave: &Wave, scope: &str) -> Result<Trace, Diagnostic> {
     let prefix = if scope.is_empty() {
         String::new()
     } else {
-        format!("{}.", scope.replace('/', "."))
+        format!(
+            "{}.",
+            sc_core::hier_name::respell(
+                sc_core::hier_name::Form::Flat,
+                sc_core::hier_name::Form::Sdc('.'),
+                scope,
+            )
+        )
     };
     let mut t = Trace::default();
     let mut counted: Vec<usize> = Vec::new();

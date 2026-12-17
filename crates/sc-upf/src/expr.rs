@@ -725,7 +725,7 @@ impl Parser<'_> {
         })?;
         Ok(Name {
             target,
-            simple: !dot_slash && !body.contains('/'),
+            simple: !dot_slash && !sc_core::hier_name::has_sep(body),
             selects: Vec::new(),
         })
     }

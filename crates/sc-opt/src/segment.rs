@@ -547,9 +547,11 @@ impl NetSegments {
             let label = |i: InstId| {
                 let module = *d.insts.parent.get(i.raw());
                 format!(
-                    "`{}/{}`",
-                    d.name(*d.modules.name.get(module.raw())),
-                    d.name(*d.insts.name.get(i.raw()))
+                    "`{}`",
+                    sc_core::hier_name::object(
+                        d.name(*d.modules.name.get(module.raw())),
+                        d.name(*d.insts.name.get(i.raw()))
+                    )
                 )
             };
             let (Some(a), Some(b)) = (parent_inst[m], second[m]) else {

@@ -183,7 +183,7 @@ fn pattern(text: &str) -> Option<String> {
 /// The path of a node as the panel shows it: from the first child, with a leading `/`.
 #[must_use]
 pub fn shown_path(path: &str) -> String {
-    format!("/{path}")
+    sc_core::hier_name::rooted(path)
 }
 
 /// The model of the hierarchy browser.
@@ -1456,7 +1456,7 @@ impl Hier {
             return None;
         }
         let top = self.top.as_ref().map_or("top", |t| t.name.as_str());
-        let leaf = |p: &str| p.rsplit('/').next().unwrap_or(p).to_owned();
+        let leaf = |p: &str| sc_core::hier_name::split_leaf(p).1.to_owned();
         if let (true, Some(d)) = (fit, self.colour_depth()) {
             // The legend gives the shares with one decimal at every size, as the mock-up does.
             let shares = |s: f64| format!("{s:.1}%");
@@ -1476,9 +1476,9 @@ impl Hier {
             .iter()
             .filter(|r| r.bbox.as_ref().is_none_or(meets))
             .map(|r| {
-                let label = match r.path.rsplit_once('/') {
-                    Some((_, l)) => format!("…/{l}"),
-                    None => r.path.clone(),
+                let label = match sc_core::hier_name::split_leaf(&r.path) {
+                    (Some(_), l) => sc_core::hier_name::object("…", l),
+                    (None, _) => r.path.clone(),
                 };
                 (r.slot, label, group(r.cells))
             })

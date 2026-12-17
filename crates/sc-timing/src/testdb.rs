@@ -67,8 +67,16 @@ impl Toy {
     /// An inverter `name`: input `name/A` (pin 0), output `name/Y` (pin 1).
     pub(crate) fn inv(&mut self, name: &str) -> (SrcPin, SrcPin) {
         let c = self.cell(vec![(0, 1, LINE)]);
-        let a = self.add_pin(&format!("{name}/A"), PinKind::CellIn, Some((c, 0)));
-        let y = self.add_pin(&format!("{name}/Y"), PinKind::CellOut, Some((c, 1)));
+        let a = self.add_pin(
+            &sc_core::hier_name::object(name, "A"),
+            PinKind::CellIn,
+            Some((c, 0)),
+        );
+        let y = self.add_pin(
+            &sc_core::hier_name::object(name, "Y"),
+            PinKind::CellOut,
+            Some((c, 1)),
+        );
         (a, y)
     }
 

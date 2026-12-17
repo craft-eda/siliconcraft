@@ -326,7 +326,7 @@ impl Frame<'_> {
             if kl::vis_button(ui, c.vis, id.with("vis"), state, "Visible").clicked() {
                 self.acts.push(Act::HierVisible(r.node, r.hidden));
             }
-            let nested = r.path.matches('/').count() > 0;
+            let nested = sc_core::hier_name::has_sep(&r.path);
             let indent = if nested { 14.0 } else { 0.0 };
             let swatch = Rect::from_min_max(
                 Pos2::new(c.swatch.min.x + indent, c.swatch.min.y),
@@ -336,16 +336,17 @@ impl Frame<'_> {
             draw_sw_dim(ui, swatch, pattern::SIDE, &sw, r.hidden);
             let name =
                 Rect::from_min_max(Pos2::new(c.name.min.x + indent, c.name.min.y), c.name.max);
-            let shown = crate::kit::table::fit_name(&format!("/{}", r.path), name.width(), |s| {
-                ui.painter()
-                    .layout_no_wrap(s.to_owned(), mono(11.0), t.text)
-                    .size()
-                    .x
-            });
-            let (dim, bright) = match shown.rfind('/') {
-                Some(i) => shown.split_at(i + 1),
-                None => ("", shown.as_str()),
-            };
+            let shown = crate::kit::table::fit_name(
+                &sc_core::hier_name::rooted(&r.path),
+                name.width(),
+                |s| {
+                    ui.painter()
+                        .layout_no_wrap(s.to_owned(), mono(11.0), t.text)
+                        .size()
+                        .x
+                },
+            );
+            let (dim, bright) = crate::kit::table::split_leaf(&shown);
             let (dim_col, main_col) = if r.hidden {
                 (t.text_dim, t.text_dim)
             } else {

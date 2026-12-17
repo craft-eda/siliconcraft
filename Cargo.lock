@@ -5870,6 +5870,7 @@ name = "sc-saif"
 version = "0.0.0"
 dependencies = [
  "sc-api",
+ "sc-core",
  "sc-format",
 ]
 
@@ -5969,6 +5970,7 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "sc-api",
+ "sc-core",
  "sc-format",
  "zstd",
 ]
@@ -6180,6 +6182,7 @@ dependencies = [
  "fst-reader",
  "rayon",
  "sc-api",
+ "sc-core",
 ]
 
 [[package]]

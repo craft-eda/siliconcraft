@@ -322,9 +322,11 @@ fn owner_name(d: &sc_db::Design, o: sc_drc::Owner) -> String {
         sc_drc::Owner::FloatingPower => "(unconnected power pins)".to_owned(),
         sc_drc::Owner::FloatingGround => "(unconnected ground pins)".to_owned(),
         sc_drc::Owner::Pin(i, p) if i == u32::MAX => format!("(I/O pin {p})"),
-        sc_drc::Owner::Pin(i, p) => format!("{}/pin#{p}", d.names.get(d.insts.name.get(i).raw())),
+        sc_drc::Owner::Pin(i, p) => {
+            sc_core::hier_name::object(d.names.get(d.insts.name.get(i).raw()), &format!("pin#{p}"))
+        }
         sc_drc::Owner::Obstruction(i) => {
-            format!("{}/OBS", d.names.get(d.insts.name.get(i).raw()))
+            sc_core::hier_name::object(d.names.get(d.insts.name.get(i).raw()), "OBS")
         }
         sc_drc::Owner::Blockage(b) => format!("(blockage {b})"),
     }

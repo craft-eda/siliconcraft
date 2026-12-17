@@ -927,7 +927,7 @@ fn aggregates(
     let tree = std::sync::Arc::clone(&rec.trees()[k as usize]);
     let job = ctx.env.job.clone();
     match crate::timing::served_model(ctx) {
-        Some(m) => m.cached(&format!("ctree-agg/{k}"), || {
+        Some(m) => m.cached(&format!("ctree-agg-{k}"), || {
             build_agg(&mut *t, &tree, &job)
         }),
         None => build_agg(&mut *t, &tree, &job).map(std::sync::Arc::new),

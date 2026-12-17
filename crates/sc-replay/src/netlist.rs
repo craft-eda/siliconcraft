@@ -199,12 +199,11 @@ impl<'a> Netlist<'a> {
         unknown_pins.n = unknown.len();
         for &p in unknown.iter().take(FIRST) {
             let inst = inst_of_row[design.pins.inst.get(p).index()] as usize;
-            unknown_pins.first.push(format!(
-                "{}/{}",
+            unknown_pins.first.push(sc_core::hier_name::object(
                 design
                     .names
                     .get(design.insts.name.get(insts[inst].row).raw()),
-                design.names.get(design.pins.port.get(p).raw())
+                design.names.get(design.pins.port.get(p).raw()),
             ));
         }
         drop(target);

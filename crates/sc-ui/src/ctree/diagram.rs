@@ -1048,7 +1048,7 @@ pub fn can_toggle(cut: &Cut, n: u32) -> bool {
 #[must_use]
 pub fn short_name(n: &CutNode) -> String {
     n.instance()
-        .map(|i| i.rsplit('/').next().unwrap_or(i).to_owned())
+        .map(|i| sc_core::hier_name::split_leaf(i).1.to_owned())
         .or_else(|| n.pin.clone())
         .unwrap_or_else(|| format!("node {}", n.node))
 }
@@ -1294,23 +1294,21 @@ fn pin_candidates(pin: &str) -> Vec<String> {
 /// A path cut to its last `keep` parts with an ellipsis in front.
 #[must_use]
 pub fn trim_path(p: &str, keep: usize) -> String {
-    let parts: Vec<&str> = p.split('/').collect();
+    let parts: Vec<&str> = sc_core::hier_name::split(p).collect();
     if parts.len() <= keep {
         p.to_owned()
     } else {
-        format!("…/{}", parts[parts.len() - keep..].join("/"))
+        sc_core::hier_name::object(
+            "…",
+            &sc_core::hier_name::join(parts[parts.len() - keep..].iter().copied()),
+        )
     }
 }
 
 /// A pin name cut to its last three path parts with an ellipsis in front.
 #[must_use]
 pub fn trim_pin(p: &str) -> String {
-    let parts: Vec<&str> = p.split('/').collect();
-    if parts.len() <= 3 {
-        p.to_owned()
-    } else {
-        format!("…/{}", parts[parts.len() - 3..].join("/"))
-    }
+    trim_path(p, 3)
 }
 
 /// The bin width of the histogram in ps.

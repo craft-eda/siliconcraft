@@ -293,7 +293,7 @@ impl PinIndex {
         for (i, t) in patterns.iter().enumerate() {
             if let Some(last) = t.strip_prefix("*/")
                 && !last.is_empty()
-                && !last.contains(['*', '?', '\\', '/'])
+                && !(last.contains(['*', '?', '\\']) || sc_core::hier_name::has_sep(last))
             {
                 ix.last_levels.insert(last.to_owned());
                 ix.pats.push(sc_text::glob::Pattern::parse(t));
@@ -311,7 +311,7 @@ impl PinIndex {
     /// Whether some pin below the scope `path` can match: a prefix of the scope text is the
     /// start of a pattern, or a pattern starts with the scope text.
     fn scope_ok(&self, path: &str) -> bool {
-        let dir = format!("{path}/");
+        let dir = sc_core::hier_name::prefix_of(path);
         if self
             .by_lit
             .range(dir.clone()..)
@@ -334,8 +334,7 @@ impl PinIndex {
         if self.over() {
             return false;
         }
-        let mut found = pin
-            .rsplit_once('/')
+        let mut found = sc_core::hier_name::split_pin(pin)
             .is_some_and(|(_, last)| self.last_levels.contains(last));
         for &l in &self.lens {
             if l > pin.len() || !pin.is_char_boundary(l) {

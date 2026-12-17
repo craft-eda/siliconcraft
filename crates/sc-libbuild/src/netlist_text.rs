@@ -422,7 +422,7 @@ fn inst_paths(d: &sc_db::Design) -> Vec<(String, InstId)> {
             match *d.insts.master.get(id.raw()) {
                 sc_db::MasterRef::Module(sub) => {
                     if uses.get(&sub.raw()) == Some(&1) {
-                        stack.push((sub, format!("{path}/")));
+                        stack.push((sub, sc_core::hier_name::prefix_of(&path)));
                     }
                 }
                 sc_db::MasterRef::LibCell(_) => out.push((path, id)),

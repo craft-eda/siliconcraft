@@ -14,8 +14,8 @@ use anyhow::{Context, Result};
 use crate::affected::{self, Selection};
 use crate::citimes::{self, Kind};
 use crate::{
-    cache, cmd, conflict, examples, layers, lints, ratchet, stack, testcache, trailers, vendor,
-    workflows, workspace_root,
+    cache, cmd, conflict, examples, layers, lints, names, ratchet, stack, testcache, trailers,
+    vendor, workflows, workspace_root,
 };
 
 /// The fixed seed of property tests in CI.
@@ -96,6 +96,7 @@ fn repo_text_checks(root: &Path) -> Result<()> {
     crate::datasources::ci_check(root)?;
     trailers::check(root)?;
     vendor::check(root)?;
+    names::check(root)?;
     workflows::check(root)
 }
 

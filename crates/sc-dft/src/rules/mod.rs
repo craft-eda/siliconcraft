@@ -766,13 +766,7 @@ fn run(
         let names: Vec<String> = list
             .iter()
             .take(SHOWN)
-            .map(|e| {
-                if e.0.is_empty() {
-                    e.1.clone()
-                } else {
-                    format!("{}/{}", e.0, e.1)
-                }
-            })
+            .map(|e| sc_core::hier_name::object(&e.0, &e.1))
             .collect();
         let shown = names
             .iter()

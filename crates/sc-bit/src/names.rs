@@ -48,7 +48,7 @@ pub fn name_key_in<'a>(
     // A path or a name with an empty segment gives no key.
     let base = HierPath::parse(Form::Flat, path).ok();
     let prefix = match &base {
-        Some(b) if !b.is_root() => format!("{}/", b.as_flat()),
+        Some(b) if !b.is_root() => sc_core::hier_name::prefix_of(b.as_flat()),
         _ => String::new(),
     };
     // A tri-state port node is named by the port it drives.

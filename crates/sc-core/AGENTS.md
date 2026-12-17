@@ -14,4 +14,4 @@ Layer 0, see `xtask/layers.toml`. Owns the types every crate shares: typed IDs (
 - IDs are plain `u32` newtypes made by `define_id!`.
 - Stored coordinates are integer DBU. Floating point lives only in `units.rs`.
 - The serde and schemars impls and the fuzzy matcher stay behind their features, so a plain build has only `blake3`.
-- Instance paths are built and parsed only through `hier_name`; other crates are being moved to it (#1406). `HierPath` is the only key type for an instance path and has no constructor from a raw string except `HierPath::parse`.
+- Instance paths are built and parsed only through `hier_name`; `cargo xtask ci` fails on a literal `/` join or split of a path outside it (`xtask/src/names.rs`). The text helpers (`join`, `push_join`, `below`, `object`, `rooted`, `prefix_of`, `SEP`, ...) are for unchecked text such as patterns, messages and UPF names. `HierPath` is the only key type for an instance path and has no constructor from a raw string except `HierPath::parse`.

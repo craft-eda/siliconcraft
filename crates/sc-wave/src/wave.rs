@@ -495,12 +495,11 @@ impl Wave {
         if path.is_empty() {
             return Ok((0..self.vars.len()).collect());
         }
-        let prefix = format!("{path}/");
         let (mut file, mut norm) = (String::new(), String::new());
         let inside: Vec<bool> = (0..self.scopes.len())
             .map(|i| {
                 self.scope_paths(u32::try_from(i).unwrap_or(ROOT), &mut file, &mut norm);
-                norm == path || norm.starts_with(&prefix)
+                sc_core::hier_name::below(path, &norm).is_some()
             })
             .collect();
         let found = (0..self.scopes.len()).any(|i| {

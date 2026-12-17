@@ -582,7 +582,14 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
     let prefix = if p.scope.is_empty() {
         String::new()
     } else {
-        format!("{}.", p.scope.replace('/', "."))
+        format!(
+            "{}.",
+            sc_core::hier_name::respell(
+                sc_core::hier_name::Form::Flat,
+                sc_core::hier_name::Form::Sdc('.'),
+                p.scope,
+            )
+        )
     };
     let want = format!("{prefix}{}", p.clock);
     let scope_vars = wave.select_scope(p.scope)?;

@@ -321,3 +321,40 @@ fn an_escaped_scope_or_leaf_is_one_segment() {
     assert_eq!(p.object(leaf), name);
     assert_eq!(p.join(seg(leaf).unwrap()).as_flat(), name);
 }
+
+#[test]
+fn below_is_the_scope_test_of_whole_segments() {
+    use sc_core::hier_name::below;
+    assert_eq!(below("", "a/b"), Some("a/b"));
+    assert_eq!(below("a", "a"), Some(""));
+    assert_eq!(below("a", "a/b/c"), Some("b/c"));
+    assert_eq!(below("a/b", "a/bc"), None);
+    assert_eq!(below("a/b", "a"), None);
+    assert_eq!(below("a", "b/a"), None);
+    // A trailing separator is an empty segment below the scope.
+    assert_eq!(below("a", "a/"), Some(""));
+    assert_eq!(below("a/", "a/b"), None);
+}
+
+#[test]
+fn text_helpers_join_and_split_at_the_separator() {
+    use sc_core::hier_name::{SEP, join, object, prefix_of, push_join, rooted, scope_prefix};
+    assert_eq!(SEP, '/');
+    assert_eq!(join(["a", "b", "c"]), "a/b/c");
+    assert_eq!(join(["", "a"]), "/a");
+    assert_eq!(join([]), "");
+    let mut out = String::new();
+    push_join(&mut out);
+    assert_eq!(out, "");
+    out.push('a');
+    push_join(&mut out);
+    assert_eq!(out, "a/");
+    assert_eq!(object("", "x"), "x");
+    assert_eq!(object("a/b", "x"), "a/b/x");
+    assert_eq!(rooted("a/b"), "/a/b");
+    assert_eq!(rooted(""), "/");
+    assert_eq!(prefix_of("a/b"), "a/b/");
+    assert_eq!(prefix_of(""), "/");
+    assert_eq!(scope_prefix("a/", "b"), "a/b/");
+    assert_eq!(scope_prefix("", "b"), "b/");
+}

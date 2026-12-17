@@ -519,9 +519,11 @@ fn merge_collinear(wires: Vec<Wire>) -> Vec<Wire> {
 fn pin_name(d: &Design, pin: PinId) -> String {
     let inst = d.pins.inst.get(pin.raw()).raw();
     format!(
-        "pin {}/{}",
-        d.names.get(d.insts.name.get(inst).raw()),
-        d.names.get(d.pins.port.get(pin.raw()).raw())
+        "pin {}",
+        sc_core::hier_name::object(
+            d.names.get(d.insts.name.get(inst).raw()),
+            d.names.get(d.pins.port.get(pin.raw()).raw())
+        )
     )
 }
 

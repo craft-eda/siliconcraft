@@ -346,8 +346,9 @@ fn fnv_decimal(h: u64, mut n: u32) -> u64 {
 /// The state of the hash of the flat name of an object of the occurrence at `path`, after the
 /// path and its separator: the name of a source goes on from there.
 fn key_state(path: &str) -> u64 {
-    let h = fnv(0xcbf2_9ce4_8422_2325, path.as_bytes());
-    if path.is_empty() { h } else { fnv(h, b"/") }
+    sc_core::hier_name::object_parts(path, "")
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |h, part| fnv(h, part.as_bytes()))
 }
 
 impl<'a> Side<'a> {

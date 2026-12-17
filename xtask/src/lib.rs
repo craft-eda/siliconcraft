@@ -29,6 +29,7 @@ mod layers;
 mod lints;
 mod local_ci;
 mod merge;
+mod names;
 mod ratchet;
 mod release;
 mod runner;

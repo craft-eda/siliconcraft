@@ -22,8 +22,9 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::sync::Arc;
 
-/// The separator of the flat form. Private: every other crate goes through this module.
-const SEP: char = '/';
+/// The separator of the flat form. A crate that needs the character as a value (a divider that
+/// it hands to a reader) takes it from here, never from a literal.
+pub const SEP: char = '/';
 /// [`SEP`] as text.
 const SEP_STR: &str = "/";
 
@@ -364,6 +365,12 @@ pub fn object_parts<'a>(scope: &'a str, local: &'a str) -> [&'a str; 3] {
     [scope, if scope.is_empty() { "" } else { SEP_STR }, local]
 }
 
+/// The flat name of `local` in the scope with the flat path `scope`: [`object_parts`] joined.
+#[must_use]
+pub fn object(scope: &str, local: &str) -> String {
+    object_parts(scope, local).concat()
+}
+
 /// The local name of the boundary buffer on the port bit `port[bit]` of a scope that a constraint
 /// names (`bit` is `None` for a scalar port): `port[bit]$pin`, or `port$pin`. The flat name of the
 /// cell is [`object_parts`] of the scope path and this name. This is the one place that makes it.
@@ -381,6 +388,66 @@ pub fn boundary_pin_local(port: &str, bit: Option<u32>) -> String {
 #[must_use]
 pub fn scope_prefix_parts<'a>(parent: &'a str, name: &'a str) -> [&'a str; 3] {
     [parent, name, SEP_STR]
+}
+
+/// The part of the flat text `path` below the scope `scope`: `Some("")` for the scope itself,
+/// `Some(rest)` when `path` is `scope`, the separator and `rest`, `None` outside the scope. The
+/// empty scope (the top) holds every path. A scope is a whole number of segments, so `a/bc` is
+/// not below `a/b`. Unchecked text, as [`split`]. This is the one scope test.
+#[must_use]
+pub fn below<'a>(scope: &str, path: &'a str) -> Option<&'a str> {
+    if scope.is_empty() {
+        return Some(path);
+    }
+    let rest = path.strip_prefix(scope)?;
+    if rest.is_empty() {
+        Some(rest)
+    } else {
+        rest.strip_prefix(SEP)
+    }
+}
+
+/// Appends the separator to `out` unless `out` is empty: the step before the next segment of a
+/// text that is built piece by piece. Unchecked text.
+pub fn push_join(out: &mut String) {
+    if !out.is_empty() {
+        out.push(SEP);
+    }
+}
+
+/// The flat text of the pieces `segs`, joined by the separator, an empty piece included. The
+/// empty list gives the empty text. Unchecked text, as [`split`]: it is for a piece list that is
+/// not a path (a pattern, a message), a checked path is built with [`HierPath::parse`] and
+/// [`HierPath::join`].
+#[must_use]
+pub fn join<'a>(segs: impl IntoIterator<Item = &'a str>) -> String {
+    let mut out = String::new();
+    // `Flat` does not check the pieces, so this cannot fail.
+    let _ = render(Form::Flat, segs.into_iter().map(Seg), &mut out);
+    out
+}
+
+/// The rooted name of the flat path `flat`: the separator and `flat`. Unchecked text.
+#[must_use]
+pub fn rooted(flat: &str) -> String {
+    let mut out = String::with_capacity(1 + flat.len());
+    out.push(SEP);
+    out.push_str(flat);
+    out
+}
+
+/// The prefix of every name below the scope with the flat path `scope`: `scope` and the
+/// separator (`""` is the top and has the prefix `/`). Unchecked text.
+#[must_use]
+pub fn prefix_of(scope: &str) -> String {
+    scope_prefix(scope, "")
+}
+
+/// The prefix of every name below the instance `name` of the scope with the prefix `parent`
+/// (see [`scope_prefix_parts`]), as text.
+#[must_use]
+pub fn scope_prefix(parent: &str, name: &str) -> String {
+    scope_prefix_parts(parent, name).concat()
 }
 
 /// Appends the flat pin text `inst/pin` to `out`. An empty `inst_flat` (the root) gives the

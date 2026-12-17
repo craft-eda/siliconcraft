@@ -208,11 +208,7 @@ impl<'a> Model<'a> {
                 None => String::new(),
                 Some((p, inst)) => {
                     let name = sc_core::names::NameLookup::name(d, *d.insts.name.get(inst.raw()));
-                    if paths[p].is_empty() {
-                        name.to_owned()
-                    } else {
-                        format!("{}/{name}", paths[p])
-                    }
+                    sc_core::hier_name::object(&paths[p], name)
                 }
             });
         }
@@ -315,12 +311,7 @@ impl<'a> Model<'a> {
 
     /// `path/name` of an instance of the module row `mi`.
     pub(crate) fn full_name(&self, mi: usize, inst: InstId) -> String {
-        let p = &self.paths[mi];
-        if p.is_empty() {
-            self.inst_name(inst).to_owned()
-        } else {
-            format!("{p}/{}", self.inst_name(inst))
-        }
+        sc_core::hier_name::object(&self.paths[mi], self.inst_name(inst))
     }
 
     /// The key of a pin on an instance of a module: its port name and bit.

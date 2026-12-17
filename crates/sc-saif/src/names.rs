@@ -81,9 +81,7 @@ pub fn segments(raw: &str, divider: char) -> impl Iterator<Item = &str> {
 /// `out`, with `/` before it when `out` is not empty.
 pub fn push_normalised(out: &mut String, raw: &str, divider: char) {
     for seg in segments(raw, divider) {
-        if !out.is_empty() {
-            out.push('/');
-        }
+        sc_core::hier_name::push_join(out);
         let mut chars = seg.chars();
         while let Some(c) = chars.next() {
             let c = if c == '\\' {
@@ -94,7 +92,7 @@ pub fn push_normalised(out: &mut String, raw: &str, divider: char) {
             } else {
                 c
             };
-            if c == '/' || c == '\\' {
+            if sc_core::hier_name::is_sep(c) || c == '\\' {
                 out.push('\\');
             }
             out.push(c);

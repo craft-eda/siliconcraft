@@ -1220,7 +1220,7 @@ impl<'a> Parser<'a> {
                 };
                 out.push(n);
             } else if c == self.h.divider {
-                out.push('/');
+                out.push(sc_core::hier_name::SEP);
             } else {
                 out.push(c);
             }

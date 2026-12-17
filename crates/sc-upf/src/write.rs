@@ -161,13 +161,22 @@ fn esc(seg: &str) -> String {
 
 /// The rooted name of a path: `/` for the design top instance, `/a/b` below it.
 fn abs(p: &HierPath) -> String {
-    let mut out = String::from("/");
-    for (i, s) in p.segments().enumerate() {
-        if i > 0 {
-            out.push('/');
-        }
-        out.push_str(&esc(s));
+    let mut name = String::new();
+    for s in p.segments() {
+        sc_core::hier_name::push_join(&mut name);
+        name.push_str(&esc(s));
     }
+    sc_core::hier_name::rooted(&name)
+}
+
+/// The rooted name of the member `name` (already escaped) of the instance `p`: `/name` for the
+/// design top instance, `/a/b/name` below it.
+fn abs_member(p: &HierPath, name: &str) -> String {
+    let mut out = abs(p);
+    if !p.is_root() {
+        sc_core::hier_name::push_join(&mut out);
+    }
+    out.push_str(name);
     out
 }
 
@@ -1142,7 +1151,7 @@ fn logic_connection_text(x: &LogicConnection, _scope: &HierPath) -> String {
             if p.of_scope {
                 esc(&p.pin)
             } else {
-                format!("{}/{}", abs(&p.instance).trim_end_matches('/'), esc(&p.pin))
+                abs_member(&p.instance, &esc(&p.pin))
             }
         })
         .collect();
@@ -2210,11 +2219,7 @@ fn port_attr_text(a: &PortAttr) -> R<Option<String>> {
         (AttrTarget::Instance(i), PortSel::All) => {
             let _ = write!(c, " -elements {}", word(&list(&[abs(i)])));
             if !a.except.is_empty() {
-                let ex: Vec<String> = a
-                    .except
-                    .iter()
-                    .map(|p| format!("{}/{}", abs(i).trim_end_matches('/'), esc(p)))
-                    .collect();
+                let ex: Vec<String> = a.except.iter().map(|p| abs_member(i, &esc(p))).collect();
                 let _ = write!(c, " -exclude_ports {}", word(&list(&ex)));
             }
         }
@@ -2222,11 +2227,9 @@ fn port_attr_text(a: &PortAttr) -> R<Option<String>> {
             let _ = write!(
                 c,
                 " -ports {}",
-                word(&list(&[format!(
-                    "{}/{}{}",
-                    abs(i).trim_end_matches('/'),
-                    esc(port),
-                    part.as_deref().unwrap_or("")
+                word(&list(&[abs_member(
+                    i,
+                    &format!("{}{}", esc(port), part.as_deref().unwrap_or("")),
                 )]))
             );
         }

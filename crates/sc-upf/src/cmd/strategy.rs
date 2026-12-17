@@ -318,7 +318,7 @@ pub(super) fn element(
         Some(c) => c,
         None if retention
             && part.is_none()
-            && !text.contains('/')
+            && !sc_core::hier_name::has_sep(text)
             && h.strategy.lists.contains(&path) =>
         {
             Granularity::List
@@ -577,7 +577,11 @@ fn legacy_nets(
     // The `#` cannot be written in a simple name of UPF, so no other command makes this name.
     let set_name = format!(
         "legacy#{}#{name}#{what}_nets",
-        domain.as_flat().replace('/', "#")
+        sc_core::hier_name::respell(
+            sc_core::hier_name::Form::Flat,
+            sc_core::hier_name::Form::Sdc('#'),
+            domain.as_flat(),
+        )
     );
     let Ok(leaf) = seg(&set_name) else {
         let msg = format!("`{cmd}`: `{name}` is not a simple name");
