@@ -220,6 +220,10 @@ pub(crate) fn ensure_supported() -> Result<()> {
 struct Probe;
 
 #[cfg(target_os = "linux")]
+#[allow(
+    clippy::unused_self,
+    reason = "/proc is read anew on every call; the macOS probe keeps its refresh in self"
+)]
 impl Probe {
     #[allow(
         clippy::unnecessary_wraps,
