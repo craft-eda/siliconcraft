@@ -434,6 +434,8 @@ mod tests {
         // No parameters, and an unknown one is refused.
         assert!(cmd.params_schema().get("required").is_none());
         let (mut ctx, _dir) = swap_design(&reg);
+        set(&mut ctx, "place.dp.max_displacement_x", KnobValue::Int(0));
+        set(&mut ctx, "place.dp.max_displacement_y", KnobValue::Int(0));
         let e = run(&reg, "place.detailed", &mut ctx, json!({"rounds": 3})).unwrap_err();
         assert_eq!(e.code().as_str(), "API0001");
 
@@ -486,6 +488,9 @@ mod tests {
     fn the_default_knobs_run_to_a_fixed_point() {
         let reg = standard();
         let (mut ctx, _dir) = swap_design(&reg);
+        // The swaps of this design are longer than the default bound.
+        set(&mut ctx, "place.dp.max_displacement_x", KnobValue::Int(0));
+        set(&mut ctx, "place.dp.max_displacement_y", KnobValue::Int(0));
         let out = run(&reg, "place.detailed", &mut ctx, json!({})).unwrap();
         // Matching puts a and b in each other's places (gain 48, a and b are 2 wide like c);
         // global swap then shifts each one site to its terminal (gain 2); a second pass finds
