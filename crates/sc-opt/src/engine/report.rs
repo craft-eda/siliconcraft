@@ -9,8 +9,10 @@ pub enum Stop {
     Clean,
     /// Every endpoint below the margin was tried; some may stay below it.
     Done,
-    /// The fix rate stayed below its threshold at two checks in a row.
-    FixRate,
+    /// The best state did not improve for the patience of the phase (`OPT0140`).
+    Patience,
+    /// The phase made its most passes (`OPT0142`).
+    Budget,
 }
 
 /// The setup figures at one state, exact.

@@ -107,9 +107,10 @@ pub enum Stop {
     /// No family has a move at any stage of the critical range (setup), or the hold repair
     /// found no move or no gain.
     NoGain,
-    /// The fix rate of the total negative slack stayed below its threshold at two checks in a
-    /// row.
-    FixRate,
+    /// The setup repair found no better state for its patience (`OPT0140`).
+    Patience,
+    /// The setup repair made its most passes (`OPT0142`).
+    Budget,
     /// The round limit of the phase `hold`.
     RoundLimit,
 }

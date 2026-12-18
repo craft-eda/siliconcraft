@@ -122,8 +122,12 @@ pub const HOLD_ROUND_NO_GAIN: Code = Code::note("OPT0062");
 pub const ENDPOINT_STUCK: Code = Code::note("OPT0125");
 /// No driver of the worst path of an endpoint has a move.
 pub const ENDPOINT_NO_MOVE: Code = Code::note("OPT0126");
-/// A phase stopped on the fix rate.
-pub const FIX_RATE_STOP: Code = Code::note("OPT0127");
+// `OPT0127` (a phase stopped on the fix rate of the total negative slack) is retired and never
+// reused: the setup repair stops by `OPT0140` and `OPT0142`.
+/// A phase of the setup repair stopped: its best state did not improve for its patience.
+pub const PATIENCE_STOP: Code = Code::note("OPT0140");
+/// A phase of the setup repair stopped at its most passes.
+pub const PASS_BUDGET_STOP: Code = Code::warning("OPT0142");
 /// Going back to the best state of the engine failed.
 pub const BACK_FAILED: Code = Code::error("OPT0123");
 /// The hold repair found no move.
@@ -253,9 +257,14 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "No driver on the worst path of an endpoint has a move: the stage is clock, fixed, not described, or no move of the sequence applies or is legal. The endpoint is left. The message gives the count of such endpoints and the first. Severity: note.",
     },
     CodeInfo {
-        code: FIX_RATE_STOP,
-        summary: "setup repair stopped on the fix rate",
-        explanation: "After 1000 passes the total negative slack improved by less than the threshold share of its start over 100 passes, at two checks in a row. The threshold starts at 0.0001 and doubles every 1000 passes. The phase ends. The message gives the pass and the rate. Severity: note.",
+        code: PATIENCE_STOP,
+        summary: "setup repair stopped: no better state for its patience",
+        explanation: "A phase of the setup repair keeps its best state: the highest worst slack, then the highest total negative slack, then, at a total of 0, the highest total of the slacks below the margin, read at each checkpoint. It stopped because `opt.repair_timing.patience` passes in a row gave no better one. The message gives the phase, the pass, the patience and the best figures. Severity: note.",
+    },
+    CodeInfo {
+        code: PASS_BUDGET_STOP,
+        summary: "setup repair stopped at its most passes",
+        explanation: "A phase of the setup repair made `opt.repair_timing.max_passes` passes while it still found better states within its patience, and stopped. Endpoints below the margin may be left that more passes would repair. The message gives the phase, the passes and the best figures. Severity: warning.",
     },
     CodeInfo {
         code: BACK_FAILED,
@@ -792,6 +801,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 99);
+        assert_eq!(CODES.len(), 100);
     }
 }

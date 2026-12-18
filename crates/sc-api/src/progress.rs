@@ -275,8 +275,13 @@ const TIMING_REPAIR_ITER: Kind = Kind {
             class: StopClass::GaveUp,
         },
         Stop {
-            code: "fix_rate",
-            text: "the fall of the total negative slack stayed below its rate at two checks in a row",
+            code: "patience",
+            text: "no better state for the patience of the phase",
+            class: StopClass::GaveUp,
+        },
+        Stop {
+            code: "budget",
+            text: "the most passes of the phase",
             class: StopClass::GaveUp,
         },
         Stop {

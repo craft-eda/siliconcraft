@@ -81,10 +81,23 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of `opt.repair_timing`.
     pub struct OptRepairTimingKnobs in "opt.repair_timing" {
-        /// Endpoints with a setup slack below this value in ps are violating: every setup repair
-        /// step goes on after the worst slack reaches zero until no endpoint is below it. 0 is
-        /// no margin, the default of the setup margin of the published command.
+        /// The slack in ps that every endpoint of a setup repair step is repaired to: the
+        /// endpoints below it are walked worst first, each until its slack reaches it, and once
+        /// no slack is below zero the stop rule judges progress by the sum of the slacks below
+        /// it. It acts from the first
+        /// pass, but an endpoint is only worked past zero when the repair brings it there, so a
+        /// run whose endpoints all stay below zero gives the result of no margin. 0 is no
+        /// margin, the default of the setup margin of the published command.
         setup_margin: f64 = 0.0, range(0.0, 1.0e12), literature("openroad repair_setup -setup_margin default"), experimental, semantic;
+        /// The passes a phase of the setup repair may make without improving its best state
+        /// (the worst slack, then the total negative slack, then the total below the margin)
+        /// before it stops (`OPT0140`): the stop of a search after a number of iterations
+        /// without an improvement of the best solution. The default is the 1000 passes the
+        /// published search makes before its own stop may act.
+        patience: i64 = 1000, range(1, 100_000_000), literature("hertz-tabu (the rule); openroad-rsz-setup-code (1000: no stop before pass 1000, terminateProgress)"), experimental, semantic;
+        /// The most passes of one phase of the setup repair (`OPT0142`): a bound on the work, in
+        /// passes, whatever the progress.
+        max_passes: i64 = 20_000, range(1, 100_000_000), proposed, experimental, semantic;
         /// The most rounds of the phase `hold` of `optimize` (its `max_rounds` default).
         hold_rounds: i64 = 40, range(1, 100_000), proposed, experimental, semantic;
         /// How far in ps an endpoint may end below its floor in the do-no-harm guards of the phase

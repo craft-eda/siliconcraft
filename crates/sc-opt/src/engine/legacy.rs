@@ -10,10 +10,11 @@
 //! is better is a checkpoint (the journal is released and a new one opened); one that is not
 //! stays while at most 50 in a row are not better, then the journal is taken back to the last
 //! checkpoint and the endpoint is left. The first endpoint follows the worst endpoint of the
-//! design. Every 100 passes the total negative slack is read, and the phase stops at the fix
-//! rate (twice in a row ends it). The last gasp then runs the same walk with the sequence
-//! Vt swap, size-up-match, size up and pin swap, at most 10 passes per endpoint, and takes a pass only when neither the
-//! worst slack nor the total negative slack falls.
+//! design. Each phase keeps its best state (the worst slack, then the total negative slack, then
+//! the total below the margin, read at each checkpoint) and stops when that has not improved for its patience
+//! or at its most passes \[@hertz-tabu\]. The last gasp then runs the same walk with the
+//! sequence Vt swap, size-up-match, size up and pin swap, at most 10 passes per endpoint, and
+//! takes a pass only when neither the worst slack nor the total negative slack falls.
 //!
 //! Serial, as the published search is: each pass reads the state the previous one left, so the
 //! chain of passes is inherently ordered. The parallel parts are inside the timer sync and the
@@ -24,7 +25,8 @@
 //! (`PassPlacer`) before the sync, because the flow judges on a legal placement; slacks compare
 //! exactly in fixed point, not within a relative tolerance; the load of a driver is the
 //! timer's (pins and wire) in the gate delay; the drivers of a latch segment are not ranked;
-//! clock buffers are found by name; a buffer on a net with a port is not taken out.
+//! clock buffers are found by name; a buffer on a net with a port is not taken out; the stop
+//! of a phase is the patience on its best state, not the fix rate of the total negative slack.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -52,7 +54,9 @@ use super::read::{Basis, Read, edges, pins};
 use super::report::{Fig, LeftOut, MoveCount, PassRow, Phase, StepReport, Stop, Verdict};
 use super::vt::{VtMap, better_drive, vt_equiv};
 use crate::buffers::buffer_set;
-use crate::codes::{BACK_FAILED, ENDPOINT_NO_MOVE, ENDPOINT_STUCK, FIX_RATE_STOP};
+use crate::codes::{
+    BACK_FAILED, ENDPOINT_NO_MOVE, ENDPOINT_STUCK, PASS_BUDGET_STOP, PATIENCE_STOP,
+};
 use crate::hier_state::HierState;
 use crate::hooks::{EngineFault, armed};
 use crate::names::Names;
@@ -67,14 +71,27 @@ pub const DECREASING_MAX: u32 = 50;
 pub const MAX_PASSES: u32 = 10_000;
 /// The passes at one endpoint in the last gasp.
 pub const LAST_GASP_PASSES: u32 = 10;
-/// The passes between two reads of the total negative slack (`opto_small_interval_`).
-pub const SMALL_INTERVAL: u64 = 100;
-/// The passes between two doublings of the threshold (`opto_large_interval_`).
-pub const LARGE_INTERVAL: u64 = 1000;
-/// The first pass at which the fix rate may stop the phase.
-pub const FIX_RATE_AFTER: u64 = 1000;
-/// The start of the fix-rate threshold (`inc_fix_rate_threshold_`).
-pub const FIX_RATE_START: f64 = 0.0001;
+
+/// The stop rule of a phase \[@hertz-tabu\]: a phase stops after `patience` passes in a row
+/// that did not improve its best state, or after `max_passes` passes. Both count work, never
+/// time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StopRule {
+    /// The passes without a better best state that end a phase (`opt.repair_timing.patience`).
+    pub patience: u64,
+    /// The most passes of a phase (`opt.repair_timing.max_passes`).
+    pub max_passes: u64,
+}
+
+/// The state a phase judges its progress by, exact at `TNS_SCALE`: the worst slack, the total
+/// negative slack and, when that total is 0, the total of the slacks below the margin (0
+/// otherwise, and at margin 0).
+pub type Best = (Option<i64>, i64, i64);
+
+/// A time in ps as the shortest text that reads back to it, `-0` as `0`.
+fn ps(v: f64) -> String {
+    format!("{}", v + 0.0)
+}
 
 fn exact_max(w: Option<i64>) -> i64 {
     w.unwrap_or(i64::MAX)
@@ -107,32 +124,30 @@ pub fn last_gasp_better(
         && (armed(EngineFault::GaspWnsOnly) || tns >= prev_tns)
 }
 
-/// The threshold of the fix rate after pass `iteration`: it doubles every [`LARGE_INTERVAL`].
+/// Whether the state `now` is better than the best state of the phase: a greater worst slack;
+/// at an equal one a greater total negative slack; at equal totals a greater total below the
+/// margin. The worst slack comes first, as it is the objective of the step; the totals only
+/// break a tie.
 #[must_use]
-pub fn threshold_at(iteration: u64, threshold: f64) -> f64 {
-    if iteration.is_multiple_of(LARGE_INTERVAL) {
-        threshold * 2.0
-    } else {
-        threshold
+pub fn improves(now: Best, best: Best) -> bool {
+    let (w, bw) = (exact_max(now.0), exact_max(best.0));
+    if armed(EngineFault::ProgressWnsOnly) {
+        return w > bw;
     }
+    (w, now.1, now.2) > (bw, best.1, best.2)
 }
 
-/// The fix rate of the last [`SMALL_INTERVAL`] passes: the share of the total negative slack at
-/// the start of the phase that they removed.
+/// Why a phase stops before its next pass, after `passes` passes of which the last `idle` did
+/// not improve its best state: the most passes first, then the patience.
 #[must_use]
-#[allow(
-    clippy::cast_precision_loss,
-    reason = "a total in fixed point, compared as a share"
-)]
-pub fn fix_rate(prev_tns: i64, curr_tns: i64, initial_tns: i64) -> f64 {
-    (prev_tns - curr_tns) as f64 / initial_tns as f64
-}
-
-/// Whether the phase stops at pass `iteration`: after [`FIX_RATE_AFTER`] passes, when the fix
-/// rate is below the threshold.
-#[must_use]
-pub fn fix_rate_stops(iteration: u64, rate: f64, threshold: f64) -> bool {
-    iteration > FIX_RATE_AFTER && rate < threshold
+pub fn stop_before(passes: u64, idle: u64, rule: StopRule) -> Option<Stop> {
+    if passes >= rule.max_passes && !armed(EngineFault::NoPassBudget) {
+        Some(Stop::Budget)
+    } else if idle >= rule.patience && !armed(EngineFault::NoPatience) {
+        Some(Stop::Patience)
+    } else {
+        None
+    }
 }
 
 /// What a step reads besides the database and the timer.
@@ -153,6 +168,8 @@ pub struct SearchCfg<'a> {
     pub check: bool,
     /// The label of the commits and the prefix of the metrics of the step.
     pub label: &'static str,
+    /// When a phase stops.
+    pub stop: StopRule,
     /// The clock nets and the objects the constraints name, which no buffer removal touches.
     pub remove_guard: &'a crate::remove::Guard,
 }
@@ -241,12 +258,16 @@ struct Endpoint {
 
 /// The counters of one phase.
 struct Phased {
-    iteration: u64,
-    initial_tns: i64,
+    /// The passes of the phase.
+    passes: u64,
+    /// The passes since the best state last improved.
+    idle: u64,
+    /// The best state of the phase.
+    best: Best,
+    /// Why the phase stopped before it walked every endpoint.
+    stopped: Option<Stop>,
+    /// The total negative slack the last gasp judges by.
     prev_tns: i64,
-    threshold: f64,
-    prev_termination: bool,
-    two_terminations: bool,
     end_index: u32,
     stuck: u64,
     no_move: u64,
@@ -405,18 +426,19 @@ impl<'a> Search<'a> {
         {
             let _p = live.phase("repair");
             let mut c = self.begin_phase()?;
-            let initial = c.initial_tns;
             self.stop = self
                 .phase(Phase::Legacy, &mut c, live)
                 .map_err(|mut d| d.remove(0))?;
-            let passes = c.iteration;
+            // The last gasp has a patience and a most passes of its own. Its patience stop is
+            // its usual end (its passes take nothing back); its most passes and a clean end
+            // are the stop of the step.
             let mut c = self.begin_phase()?;
-            c.initial_tns = initial;
-            // The count of passes goes on, as the published last gasp starts at the count the
-            // main phase ended at.
-            c.iteration = passes;
-            self.phase(Phase::LastGasp, &mut c, live)
+            let gasp = self
+                .phase(Phase::LastGasp, &mut c, live)
                 .map_err(|mut d| d.remove(0))?;
+            if matches!(gasp, Stop::Budget | Stop::Clean) {
+                self.stop = gasp;
+            }
             self.crit_vt_swap(live).map_err(|mut d| d.remove(0))?;
         }
         self.finish()
@@ -424,13 +446,13 @@ impl<'a> Search<'a> {
 
     fn begin_phase(&mut self) -> Result<Phased, Diagnostic> {
         let (_, tns) = self.figures_now()?;
+        let best = self.best_now()?;
         Ok(Phased {
-            iteration: 0,
-            initial_tns: tns.1,
+            passes: 0,
+            idle: 0,
+            best,
+            stopped: None,
             prev_tns: tns.1,
-            threshold: FIX_RATE_START,
-            prev_termination: false,
-            two_terminations: false,
             end_index: 0,
             stuck: 0,
             no_move: 0,
@@ -450,6 +472,24 @@ impl<'a> Search<'a> {
             })
         })?;
         Ok((f, (f.wns, f.tns)))
+    }
+
+    /// The state the stop rule judges by: the worst slack and the total negative slack, kept by
+    /// the timer, so the read costs nothing in the size of the design; only when that total is
+    /// 0 and the margin is positive, the sum over the endpoints between zero and the margin, the
+    /// endpoints the step still works on.
+    fn best_now(&mut self) -> Result<Best, Diagnostic> {
+        let margin_ps = self.cfg.margin_ps();
+        let margin = self.cfg.margin_fs > 0;
+        with_ready(&mut self.timing, self.db, self.env, self.cfg.rules, |tr| {
+            let (w, t) = tr.wns_tns_fixed(El::Late)?;
+            let below = if margin && t == 0 {
+                tr.slack_figures(margin_ps)?.0.tns
+            } else {
+                0
+            };
+            Ok((w, t, below))
+        })
     }
 
     /// The endpoints below the margin, worst first, ties by the key of the pin: their key and
@@ -596,40 +636,56 @@ impl<'a> Search<'a> {
         Ok(())
     }
 
-    /// The fix-rate check of pass `c.iteration` (`terminateProgress`).
-    fn terminate(&mut self, c: &mut Phased) -> Result<bool, Diagnostic> {
-        c.threshold = threshold_at(c.iteration, c.threshold);
-        if !c.iteration.is_multiple_of(SMALL_INTERVAL) {
-            return Ok(false);
-        }
-        let (_, (_, curr)) = self.figures_now()?;
-        if self.cfg.margin_fs > 0 && (c.initial_tns >= 0 || curr >= 0) {
-            c.prev_tns = curr;
-            return Ok(false);
-        }
-        let rate = fix_rate(c.prev_tns, curr, c.initial_tns);
-        c.prev_tns = curr;
-        if fix_rate_stops(c.iteration, rate, c.threshold) {
-            self.env.emit(Diagnostic::new(
-                FIX_RATE_STOP,
+    /// The stop rule before a pass: whether the phase stops, with its note; otherwise the pass
+    /// is counted.
+    fn out_of_work(&mut self, ph: Phase, c: &mut Phased) -> bool {
+        let Some(why) = stop_before(c.passes, c.idle, self.cfg.stop) else {
+            c.passes += 1;
+            c.idle += 1;
+            return false;
+        };
+        let phase = match ph {
+            Phase::LastGasp => "the last gasp",
+            Phase::Legacy | Phase::CritVtSwap => "the main phase",
+        };
+        let best = format!(
+            "worst slack {} ps, total negative slack {} ps, total below the margin {} ps",
+            c.best
+                .0
+                .map_or_else(|| "none".to_owned(), |w| ps(TNS_SCALE.to_f64(w))),
+            ps(TNS_SCALE.to_f64(c.best.1)),
+            ps(TNS_SCALE.to_f64(c.best.2))
+        );
+        self.env.emit(match why {
+            Stop::Budget => Diagnostic::new(
+                PASS_BUDGET_STOP,
                 format!(
-                    "stopped at pass {} on a fix rate of {:.4}% below {:.4}%",
-                    c.iteration,
-                    rate * 100.0,
-                    c.threshold * 100.0
+                    "{phase} stopped at its most passes, {}; best: {best}",
+                    c.passes
                 ),
-            ));
-            return Ok(true);
-        }
-        Ok(false)
+            ),
+            _ => Diagnostic::new(
+                PATIENCE_STOP,
+                format!(
+                    "{phase} stopped after pass {}: {} passes in a row gave no better state; \
+                     best: {best}",
+                    c.passes, c.idle
+                ),
+            ),
+        });
+        c.stopped = Some(why);
+        true
     }
 
-    fn record_termination(c: &mut Phased) {
-        if c.prev_termination {
-            c.two_terminations = true;
-        } else {
-            c.prev_termination = true;
+    /// A checkpoint of the phase: the best state moves up when this one is better, and the
+    /// count of passes without progress starts again.
+    fn progress(&mut self, c: &mut Phased) -> Result<(), Diagnostic> {
+        let now = self.best_now()?;
+        if improves(now, c.best) {
+            c.best = now;
+            c.idle = 0;
         }
+        Ok(())
     }
 
     fn phase(&mut self, ph: Phase, c: &mut Phased, live: &Live) -> Result<Stop, Fail> {
@@ -649,9 +705,6 @@ impl<'a> Search<'a> {
         let mut gasp_prev_worst = first_worst;
         let mut stop = Stop::Done;
         for (key, hint) in ends {
-            if ph == Phase::LastGasp && c.two_terminations {
-                break;
-            }
             let mut st = self.begin_endpoint(key, hint, c).map_err(one)?;
             match ph {
                 Phase::Legacy => self.repair_endpoint(&mut st, c, live)?,
@@ -660,8 +713,8 @@ impl<'a> Search<'a> {
                 }
                 Phase::CritVtSwap => {}
             }
-            if c.two_terminations {
-                stop = Stop::FixRate;
+            if let Some(why) = c.stopped {
+                stop = why;
                 break;
             }
         }
@@ -688,7 +741,7 @@ impl<'a> Search<'a> {
                 ),
             ));
         }
-        if stop != Stop::FixRate && self.violating().map_err(one)?.is_empty() {
+        if self.violating().map_err(one)?.is_empty() {
             stop = Stop::Clean;
         }
         c.stop = stop;
@@ -712,17 +765,13 @@ impl<'a> Search<'a> {
     ) -> Result<(), Fail> {
         let one = |d: Diagnostic| vec![d];
         while st.pass <= MAX_PASSES {
-            c.iteration += 1;
-            if self.terminate(c).map_err(one)? {
-                Self::record_termination(c);
-                self.restore(live).map_err(one)?;
-                break;
-            }
-            if c.iteration.is_multiple_of(SMALL_INTERVAL) {
-                c.prev_termination = false;
-            }
+            // An endpoint at the margin costs no pass.
             if st.end_slack >= self.margin {
                 self.finish_endpoint(st, live).map_err(one)?;
+                break;
+            }
+            if self.out_of_work(Phase::Legacy, c) {
+                self.restore(live).map_err(one)?;
                 break;
             }
             let before = self.figures_now().map_err(one)?.0;
@@ -749,6 +798,7 @@ impl<'a> Search<'a> {
                 st.prev_worst = st.worst;
                 st.decreasing = 0;
                 self.checkpoint().map_err(one)?;
+                self.progress(c).map_err(one)?;
             } else {
                 st.decreasing += 1;
                 if st.decreasing > DECREASING_MAX {
@@ -795,16 +845,11 @@ impl<'a> Search<'a> {
     ) -> Result<(), Fail> {
         let one = |d: Diagnostic| vec![d];
         while st.pass <= LAST_GASP_PASSES {
-            c.iteration += 1;
-            if self.terminate(c).map_err(one)? {
-                Self::record_termination(c);
+            if st.end_slack >= self.margin {
                 self.accept().map_err(one)?;
                 break;
             }
-            if c.iteration.is_multiple_of(SMALL_INTERVAL) {
-                c.prev_termination = false;
-            }
-            if st.end_slack >= self.margin {
+            if self.out_of_work(Phase::LastGasp, c) {
                 self.accept().map_err(one)?;
                 break;
             }
@@ -836,9 +881,11 @@ impl<'a> Search<'a> {
             c.prev_tns = after.tns;
             if st.end_slack >= self.margin {
                 self.accept().map_err(one)?;
+                self.progress(c).map_err(one)?;
                 break;
             }
             self.checkpoint().map_err(one)?;
+            self.progress(c).map_err(one)?;
             if c.end_index == 1
                 && let Some((k, ei)) = self.worst_endpoint().map_err(one)?
             {
@@ -1745,14 +1792,29 @@ mod tests {
     }
 
     #[test]
-    fn the_fix_rate_stops_after_1000_passes_below_the_threshold_that_doubles() {
-        assert!(!fix_rate_stops(1000, 0.0, FIX_RATE_START));
-        assert!(fix_rate_stops(1100, 0.00005, FIX_RATE_START));
-        assert!(!fix_rate_stops(1100, 0.0002, FIX_RATE_START));
-        let t = threshold_at(2000, threshold_at(1000, FIX_RATE_START));
-        assert!((t - 0.0004).abs() < 1e-12);
-        assert!(fix_rate_stops(2100, 0.0003, t));
-        assert!((threshold_at(1999, FIX_RATE_START) - FIX_RATE_START).abs() < 1e-15);
-        assert!((fix_rate(-100, -90, -100) - 0.1).abs() < 1e-12);
+    fn the_best_state_rises_by_the_worst_slack_then_by_the_totals() {
+        assert!(improves((Some(11), -50, 0), (Some(10), -10, 0)));
+        assert!(improves((Some(10), -9, 0), (Some(10), -10, 0)));
+        assert!(!improves((Some(10), -10, 0), (Some(10), -10, 0)));
+        // The total rises while the worst slack falls: no progress.
+        assert!(!improves((Some(9), 0, 0), (Some(10), -10, 0)));
+        // At no negative slack, the total below the margin decides.
+        assert!(improves((Some(10), 0, -4), (Some(10), 0, -5)));
+        assert!(!improves((Some(10), 0, -6), (Some(10), 0, -5)));
+        // No timed endpoint is the highest worst slack.
+        assert!(improves((None, 0, 0), (Some(10), 0, 0)));
+    }
+
+    #[test]
+    fn a_phase_stops_at_its_most_passes_then_at_its_patience() {
+        let rule = StopRule {
+            patience: 3,
+            max_passes: 10,
+        };
+        assert_eq!(stop_before(0, 0, rule), None);
+        assert_eq!(stop_before(9, 2, rule), None);
+        assert_eq!(stop_before(9, 3, rule), Some(Stop::Patience));
+        assert_eq!(stop_before(10, 0, rule), Some(Stop::Budget));
+        assert_eq!(stop_before(10, 3, rule), Some(Stop::Budget));
     }
 }

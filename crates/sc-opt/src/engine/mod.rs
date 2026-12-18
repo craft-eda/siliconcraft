@@ -28,7 +28,9 @@ pub mod vt;
 
 pub use apply::{Applied, ApplyCx, apply, free};
 pub use family::Edit;
-pub use legacy::{Changes, Search, SearchCfg, better, fig_of, last_gasp_better};
+pub use legacy::{
+    Changes, Search, SearchCfg, StopRule, better, fig_of, improves, last_gasp_better, stop_before,
+};
 pub use moves::{LAST_GASP, LEGACY, MoveKind};
 pub use pass::{Outcome, RepairSetup};
 pub use report::{Fig, LeftOut, MoveCount, PassRow, Phase, StepReport, Stop, Verdict};

@@ -34,6 +34,13 @@ pub enum EngineFault {
     BidirClone,
     /// The split moves a net with a terminal of no known direction (`engine.bidir_split`).
     BidirSplit,
+    /// The best state of a phase rises by the worst slack alone, so a pass that raises only
+    /// the total is no progress (`engine.progress_wns_only`).
+    ProgressWnsOnly,
+    /// A phase has no most passes (`engine.no_pass_budget`).
+    NoPassBudget,
+    /// A phase has no patience: it goes on without progress (`engine.no_patience`).
+    NoPatience,
 }
 
 /// A fault of the design-rule repair (pass `repair_design`).
@@ -494,6 +501,9 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.bidir_moves",
     "engine.bidir_clone",
     "engine.bidir_split",
+    "engine.progress_wns_only",
+    "engine.no_pass_budget",
+    "engine.no_patience",
     "remap.corrupt_splices",
     "trees.threshold_exclusive",
     "trees.corner_placed",
@@ -558,7 +568,7 @@ mod bit_tests {
             (edit, edit),
             (
                 Fault::Engine(EngineFault::WnsOnly),
-                Fault::Engine(EngineFault::BidirSplit),
+                Fault::Engine(EngineFault::NoPatience),
             ),
             (
                 Fault::Drv(DrvFault::NoClamp),
@@ -613,9 +623,9 @@ impl EditFault {
 
 #[cfg(feature = "testing")]
 impl EngineFault {
-    /// The number of variants: the last one plus one. A variant added after `BidirSplit` changes
+    /// The number of variants: the last one plus one. A variant added after `NoPatience` changes
     /// this line.
-    const COUNT: u8 = EngineFault::BidirSplit as u8 + 1;
+    const COUNT: u8 = EngineFault::NoPatience as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

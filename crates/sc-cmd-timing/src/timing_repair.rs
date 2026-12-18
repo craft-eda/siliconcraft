@@ -39,7 +39,8 @@ pub(crate) struct RepairTimingParams {
 fn stop_code(stop: EngineStop) -> &'static str {
     match stop {
         EngineStop::Clean => "met",
-        EngineStop::FixRate => "fix_rate",
+        EngineStop::Patience => "patience",
+        EngineStop::Budget => "budget",
         EngineStop::Done => "no_move",
     }
 }
@@ -94,7 +95,8 @@ pub(crate) fn setup(
         area_delta_um2: changes.area_delta_um2,
         stop: match report.stop {
             EngineStop::Clean => Stop::Clean,
-            EngineStop::FixRate => Stop::FixRate,
+            EngineStop::Patience => Stop::Patience,
+            EngineStop::Budget => Stop::Budget,
             EngineStop::Done => Stop::NoGain,
         },
         left_out: LeftOut {
@@ -277,12 +279,18 @@ fn fp_um2(fp: i64, site_um2: f64) -> f64 {
 mod stop_tests {
     use super::*;
 
-    /// The fix-rate stop of the engine has its own code, which the rows of the kind declare.
+    /// Each stop of the engine has its own code, which the rows of the kind declare.
     #[test]
-    fn the_fix_rate_stop_has_its_own_code() {
-        assert_eq!(stop_code(EngineStop::FixRate), "fix_rate");
+    fn each_stop_of_the_engine_has_its_own_code() {
+        assert_eq!(stop_code(EngineStop::Patience), "patience");
+        assert_eq!(stop_code(EngineStop::Budget), "budget");
         assert_eq!(stop_code(EngineStop::Clean), "met");
         assert_eq!(stop_code(EngineStop::Done), "no_move");
-        assert_eq!(serde_json::to_value(Stop::FixRate).unwrap(), "fix_rate");
+        assert_eq!(serde_json::to_value(Stop::Patience).unwrap(), "patience");
+        assert_eq!(serde_json::to_value(Stop::Budget).unwrap(), "budget");
+        let kind = sc_api::progress::kind("timing_repair.iter").expect("the kind");
+        for s in [EngineStop::Patience, EngineStop::Budget] {
+            assert!(kind.stops.iter().any(|k| k.code == stop_code(s)), "{s:?}");
+        }
     }
 }

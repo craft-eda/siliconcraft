@@ -14,7 +14,7 @@ use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::NetlistSubject;
 use sc_timing::Rules;
 
-use super::legacy::{Changes, Search, SearchCfg};
+use super::legacy::{Changes, Search, SearchCfg, StopRule};
 use super::report::StepReport;
 
 /// What a run of the pass did: its report and the changes it made. Before a run, and for a run
@@ -42,6 +42,8 @@ pub struct RepairSetup {
     pub legalize: bool,
     /// The margin: the slack an endpoint is repaired to, in fs.
     pub margin_fs: i64,
+    /// When a phase stops: its patience and its most passes.
+    pub stop: StopRule,
     /// The label of the commits and the prefix of the metrics.
     pub label: &'static str,
     /// The clock nets and the objects the constraints name, which no buffer removal touches.
@@ -107,6 +109,11 @@ impl RepairSetup {
             buffers,
             legalize,
             margin_fs,
+            // The range of both knobs starts at 1, so the magnitude is the value.
+            stop: StopRule {
+                patience: rk.patience.unsigned_abs(),
+                max_passes: rk.max_passes.unsigned_abs(),
+            },
             label,
             out: Outcome::default(),
         })
@@ -123,7 +130,7 @@ impl RepairSetup {
     )
     .with_parts(&[Fact::Netlist, Fact::Placed], &[Fact::Netlist])
     .with_knobs(&["opt", "timing", "wire", "run.self_check"])
-    .with_codes(&["OPT0004", "OPT0117", "OPT0119", "OPT0123", "OPT0125", "OPT0126", "OPT0127"])
+    .with_codes(&["OPT0004", "OPT0117", "OPT0119", "OPT0123", "OPT0125", "OPT0126", "OPT0140", "OPT0142"])
     .with_phases(&["repair"])
     .with_facts(
         &[Fact::Library, Fact::Netlist, Fact::Constraints, Fact::Placed],
@@ -156,6 +163,7 @@ impl Pass<NetlistSubject> for RepairSetup {
             legalize: self.legalize,
             check,
             label: self.label,
+            stop: self.stop,
             remove_guard: &self.remove_guard,
         };
         let r =

@@ -238,6 +238,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | NLDM | Non-linear delay model: Liberty lookup tables of delay and slew against input slew and load. | `sc_timing::delay::nldm` |
 | Path class | The kind of endpoints a summary row counts: register to register, input to register, register to output, input to output. An endpoint is counted in every class it has a path in, with its worst slack there. | `sc_timing::path::PathClass` |
 | Path group | A set of paths reported together with one worst slack. Today the group is the capture clock. | `sc_timing::path::PathGroup` |
+| Patience | The passes a phase of the setup repair may make without improving its best state (the worst slack, then the total negative slack, then the total below the margin) before it stops: the stop of a local search after a number of iterations without an improvement of its best solution. `opt.repair_timing.patience`. | `sc_opt::engine::StopRule` |
 | PDK | Process design kit. | |
 | Pi model | A reduced load of a net: a capacitor `C2` at the driver, a resistor `R` and a capacitor `C1` behind it, matching the first three terms of the driving-point admittance (O'Brien and Savarino, 1989). | `sc_timing::wire::pi` |
 | Power domain | A set of instances treated as one group for power management; they usually share a primary supply set. UPF `create_power_domain` makes one. | |
