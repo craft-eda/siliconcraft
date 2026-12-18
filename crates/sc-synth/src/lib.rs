@@ -62,6 +62,7 @@ pub use passes::runner_codes;
 pub mod canonicalize;
 pub mod dce;
 pub mod expand_xor;
+pub mod flatten;
 pub mod gvn;
 pub mod legalize_dff;
 pub mod port_constants;
@@ -115,6 +116,7 @@ pub use ff_extract::{
     ProofBudget, Taken, Unproven, ff_extract, has_unknown, holds::verify_holds, registers_of,
     take_controls_among, take_controls_faulted, take_controls_with, verify_controls,
 };
+pub use flatten::flatten_design;
 pub use gvn::{Gvn, NumberingCounts, gvn};
 pub use inline::PinFault;
 pub use inline_check::InlineRefinement;

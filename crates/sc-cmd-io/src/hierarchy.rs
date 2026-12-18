@@ -82,26 +82,8 @@ design.flatten -label flatten
     }
 
     fn run(&self, ctx: &mut Ctx, _: DesignFlattenParams) -> Result<DesignFlattened, Diagnostic> {
-        let before = ctx.db.snapshot();
-        let mut t = ctx.db.begin();
         // The walks to the sinks behind the pins of the kept scopes run on all threads.
-        let f = sc_db::flatten_with(&mut t, &sc_core::work::Probe::off(), &|n, walk| {
-            sc_kernel::map_range(n, walk)
-        })
-        .map_err(Diagnostic::from)?;
-        if f.scopes > 0 {
-            // A power intent record whose names would not resolve refuses the step; the
-            // design stays as it was.
-            sc_power_intent::check_change(&before.design, t.design())?;
-            // The notes of the transaction hooks (a name of the power intent record that
-            // flatten could not follow).
-            for n in t.commit("design.flatten").notes {
-                ctx.env.emit(n);
-            }
-        }
-        if !f.merged.is_empty() {
-            ctx.env.emit(sc_db::merged_note(&f.merged));
-        }
+        let f = sc_synth::flatten_design(&mut ctx.db, &mut ctx.env)?;
         Ok(DesignFlattened {
             merged_nets: u32::try_from(f.merged.len()).unwrap_or(u32::MAX),
             scopes: f.scopes,
