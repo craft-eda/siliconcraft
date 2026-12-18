@@ -285,8 +285,9 @@ fn rows_are_signals(cx: &Cx<'_>, rows: &[ValueId]) -> bool {
 /// `frontend.array_min_rows` arms, all of them but the last `index == constant` of the same
 /// index with distinct constants, the last one being the else (`not(or(..))`) or a label. A merge on
 /// such hits reads a table, the same as the decoded read of an unpacked array with a computed
-/// index, and takes its mark (`frontend.array_marks`); `pick_value` gives it to a run of bits only when no
-/// arm but the last (the else) is a signal and the signals are distinct (`rows_are_signals`).
+/// index, and takes its mark (`frontend.array_marks`); `pick_value` gives it to a run of bits only
+/// when every arm but the last (the else) is a signal and the signals are distinct
+/// (`rows_are_signals`).
 fn is_table_read(cx: &Cx<'_>, hits: &[ValueId]) -> bool {
     let opts = cx.opts;
     let Some((_, rows)) = hits.split_last() else {
