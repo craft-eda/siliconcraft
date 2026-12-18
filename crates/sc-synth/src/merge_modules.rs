@@ -8,8 +8,8 @@
 //! parents are compared as if they held the first module of the group. The modules that stay
 //! shared are then the boundaries of the run (`shared::shared_boundaries`: the blocks, and each
 //! content whose gates that a copy would duplicate, times its occurrences less one, reach
-//! `hier.share_min_gates`) and are left in [`BitSubject::kept`]: no constant or equality
-//! crosses their ports.
+//! `hier.share_min_gates`) and are left in [`BitSubject::kept`]: the copy of the instances stops at them
+//! (the facts of the ports reach them as they reach any module).
 //!
 //! The pass edits the Bit IR only. The datapath regions that only merged modules used are
 //! listed in [`MergeOut::retired`] for the caller to dissolve in its transaction.
@@ -89,6 +89,9 @@ pub struct MergeOut {
     /// The Word IR module names that are boundaries: each boundary and every module merged
     /// into one (`Tops::applied` is made from them).
     pub applied: BTreeSet<String>,
+    /// Each module that the merge joined into another, with the survivor, by name (the names
+    /// before the merge), sorted by the merged module.
+    pub groups: Vec<(String, String)>,
     /// The distinct contents after the merge.
     pub contents: u32,
     /// The occurrences of all modules below the tops.
@@ -218,6 +221,11 @@ impl Pass<BitSubject> for MergeModules<'_> {
         self.out = MergeOut {
             retired: report.retired_regions.clone(),
             applied: boundary_names(&names, &kept, &report.members),
+            groups: report
+                .members
+                .iter()
+                .filter_map(|(m, v)| Some((names.get(m)?.clone(), names.get(v)?.clone())))
+                .collect(),
             contents: report.contents,
             occurrences: report.occurrences,
         };

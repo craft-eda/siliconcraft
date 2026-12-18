@@ -342,6 +342,10 @@ impl PinIndex {
     /// Whether some pin below the scope `path` can match: a prefix of the scope text is the
     /// start of a pattern, or a pattern starts with the scope text.
     fn scope_ok(&self, path: &str) -> bool {
+        // A pattern `*/name` has no literal prefix: it can match a pin of any scope.
+        if !self.last_levels.is_empty() {
+            return true;
+        }
         let dir = sc_core::hier_name::prefix_of(path);
         if self
             .by_lit
@@ -422,6 +426,170 @@ pub fn find_pins(
         ));
     }
     Ok(found)
+}
+
+/// The port bits of the instances of the modules `kept` that a pin pattern of the constraints
+/// matches, as the bits that take no fact ([`pin_keep`] gives them for the scopes the copy
+/// dissolves). The instance tree below `top` is walked level by level, the instances of one
+/// level in parallel by block; an instance of a kept module is matched at every occurrence
+/// (its path is the path of the occurrence), and a bit named at any occurrence is sealed for the
+/// whole module, since the module is one definition. No buffer is made: the port is a real
+/// port of an instance that stays. An `inout` bit is left out. With no pattern or no kept module
+/// nothing is walked.
+///
+/// Cost: only the instances on a path to a kept module are visited (a module with no kept
+/// module below it is not entered), and an instance is entered only when a pattern can match a
+/// pin at or below its scope (`PinIndex::scope_ok`, the literal prefixes of the patterns). With
+/// patterns that start with a wildcard every such instance is visited once. The budget counts
+/// the glob steps of the matches that are made, so it follows the matching work. Memory: one
+/// level of the walk (a path and a module for each occurrence of the level).
+///
+/// # Errors
+/// `SYN1019` when the matching spent more than `budget` steps.
+pub fn surviving_pin_keep(
+    ir: &BitIr,
+    top: BModuleId,
+    kept: &[BModuleId],
+    patterns: &[String],
+    budget: u64,
+) -> Result<crate::specialise::PinKeep, Diagnostic> {
+    use sc_core::hier_name::{self, HierPath};
+    let mut keep = crate::specialise::PinKeep::new();
+    if patterns.is_empty() || kept.is_empty() {
+        return Ok(keep);
+    }
+    let ix = PinIndex::new(patterns, budget);
+    let kept: BTreeSet<BModuleId> = kept.iter().copied().collect();
+    let reaches = modules_reaching(ir, top, &kept);
+    let mut frontier: Vec<(BModuleId, HierPath)> = vec![(top, HierPath::root())];
+    while !frontier.is_empty() && !ix.over() {
+        const BLOCK: usize = 64;
+        let blocks: Vec<&[(BModuleId, HierPath)]> = frontier.chunks(BLOCK).collect();
+        let parts = KernelPar.map(blocks.len(), |b| {
+            let mut next = Vec::new();
+            let mut bits = Vec::new();
+            let mut locals: std::collections::BTreeMap<BModuleId, Vec<(String, bool, usize)>> =
+                std::collections::BTreeMap::new();
+            for (m, path) in blocks[b] {
+                for i in ir.insts_of(*m) {
+                    let Ok(seg) = hier_name::seg(ir.str(ir.inst_name(i))) else {
+                        continue;
+                    };
+                    let c = ir.inst_callee(i);
+                    // Nothing below this instance is kept: no pin of a kept instance there.
+                    if !reaches.contains(&c) {
+                        continue;
+                    }
+                    let here = path.join(seg);
+                    // No pattern can match a pin at or below this scope.
+                    if !ix.scope_ok(here.as_flat()) {
+                        continue;
+                    }
+                    if kept.contains(&c) {
+                        let ports = locals.entry(c).or_insert_with(|| port_locals(ir, c));
+                        for (local, out, ord) in ports.iter() {
+                            let pin = hier_name::object_parts(here.as_flat(), local).concat();
+                            if ix.pin_ok(&pin) {
+                                bits.push((c, *out, *ord));
+                            }
+                        }
+                    }
+                    next.push((c, here));
+                }
+            }
+            (next, bits)
+        });
+        frontier = Vec::new();
+        for (next, bits) in parts {
+            frontier.extend(next);
+            keep.extend(bits);
+        }
+    }
+    if ix.over() {
+        return Err(Diagnostic::new(
+            SYN1019,
+            format!(
+                "matching {} pin patterns against the ports of the scopes took more than the budget of {budget} steps",
+                patterns.len()
+            ),
+        ));
+    }
+    Ok(keep)
+}
+
+/// The modules that are in `kept` or instantiate, at any depth, a module of `kept`, among those
+/// below `top`. One walk of the definition graph (each module once, not each occurrence).
+fn modules_reaching(ir: &BitIr, top: BModuleId, kept: &BTreeSet<BModuleId>) -> BTreeSet<BModuleId> {
+    // The definition graph below `top`, parents by callee, then the closure upwards from `kept`.
+    let mut parents: std::collections::BTreeMap<BModuleId, Vec<BModuleId>> =
+        std::collections::BTreeMap::new();
+    let mut seen: BTreeSet<BModuleId> = BTreeSet::new();
+    let mut stack = vec![top];
+    seen.insert(top);
+    while let Some(m) = stack.pop() {
+        for i in ir.insts_of(m) {
+            let c = ir.inst_callee(i);
+            parents.entry(c).or_default().push(m);
+            if seen.insert(c) {
+                stack.push(c);
+            }
+        }
+    }
+    let mut reach: BTreeSet<BModuleId> =
+        kept.iter().copied().filter(|m| seen.contains(m)).collect();
+    let mut up: Vec<BModuleId> = reach.iter().copied().collect();
+    while let Some(m) = up.pop() {
+        for &p in parents.get(&m).map_or(&[][..], Vec::as_slice) {
+            if reach.insert(p) {
+                up.push(p);
+            }
+        }
+    }
+    reach
+}
+
+/// The input and output bits of module `m` as a pin names them (`port` for a scalar port,
+/// `port[bit]` otherwise, as `FlatPlan::pin_matches` writes them): the local name, whether the
+/// bit is an output and its place among the inputs or the outputs of the module.
+fn port_locals(ir: &BitIr, m: BModuleId) -> Vec<(String, bool, usize)> {
+    use sc_bit::BitPortDir;
+    let ports: Vec<_> = ir
+        .ports_of(m)
+        .into_iter()
+        .map(|p| ir.port_info(p))
+        .collect();
+    let mut groups: std::collections::BTreeMap<u32, (u32, u32, bool)> =
+        std::collections::BTreeMap::new();
+    for p in &ports {
+        let g = groups.entry(p.name.raw()).or_insert((0, 0, false));
+        g.0 += 1;
+        g.1 = g.1.max(p.bit);
+        g.2 |= p.vector;
+    }
+    let (mut ins, mut outs) = (0usize, 0usize);
+    ports
+        .iter()
+        .filter_map(|p| {
+            let g = groups.get(&p.name.raw())?;
+            let name = ir.str(p.name);
+            let local = if g.0 == 1 && g.1 == 0 && !g.2 {
+                name.to_owned()
+            } else {
+                format!("{name}[{}]", p.bit)
+            };
+            match p.dir {
+                BitPortDir::In => {
+                    ins += 1;
+                    Some((local, false, ins - 1))
+                }
+                BitPortDir::Out => {
+                    outs += 1;
+                    Some((local, true, outs - 1))
+                }
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// The `inout` bits that a pin pattern matched, one warning for each: no buffer can stand on a

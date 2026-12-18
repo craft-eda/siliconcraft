@@ -2315,7 +2315,7 @@ pub fn check_netlist_units(
     compare_netlist(
         gold,
         design,
-        (opts, cover, &[], None),
+        (opts, cover, Boundaries::default(), None),
         unit_cost,
         job,
         Pass::Map,
@@ -2699,7 +2699,6 @@ fn drop_unread(
         }
         e.1.push(n);
     }
-    by_module.retain(|_, (registers, _)| *registers > 0);
     let all: Vec<sc_bit::NodeId> = by_module.values().flat_map(|(_, v)| v.clone()).collect();
     // The netlist modules behind each module of the Word IR side: the namesake and the copies
     // of it (the `uniquify` stage of `synthesize`). An instance of a copy is an instance of its origin, so the
@@ -3251,6 +3250,15 @@ fn check_all(
     Ok((out, stats))
 }
 
+/// The modules the comparison treats as boundaries: the ones the stage `lower` applied (the
+/// golden side keeps their members apart), and the sealed ones, whose port bits a constraint names
+/// (the walk of unread nodes does not cross them).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Boundaries<'a> {
+    pub(crate) applied: &'a [BModuleId],
+    pub(crate) sealed: &'a [BModuleId],
+}
+
 /// [`check_netlist`] for either pass. With [`Pass::Check`] a register that only one side has
 /// is `SYN0530`, and outputs that are not decided are reported together: a `CHK0002` warning
 /// for each, counted and summed up by `SYN0542` or `SYN0543`; none of them fails the check.
@@ -3261,10 +3269,10 @@ fn check_all(
 pub(crate) fn compare_netlist(
     gold: &BitIr,
     design: &Design,
-    (opts, cover, applied, hold): (
+    (opts, cover, Boundaries { applied, sealed }, hold): (
         &CheckOpts,
         Option<&LitNets>,
-        &[BModuleId],
+        Boundaries<'_>,
         Option<&crate::seq_constprop::HoldCheck<'_>>,
     ),
     unit_cost: u64,
@@ -3434,7 +3442,7 @@ pub(crate) fn compare_netlist(
     let mut blanked = Blanked::new();
     if pass == Pass::Check {
         let top_name = imp.module_name(imp_top).to_owned();
-        let boundaries = applied;
+        let boundaries = sealed;
         let unread_span = tracing::info_span!("phase", name = "drop_unread").entered();
         done.unread = drop_unread(
             &mut gold,

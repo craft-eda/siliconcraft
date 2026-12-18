@@ -691,6 +691,14 @@ digits = 1
 better = "none"
 
 [[metric]]
+key = "lower.pin_kept_bits"
+stage = "synth"
+label = "lower: input bits tied to one constant at every occurrence and kept out by a named pin"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "clock_gate.gates"
 stage = "synth"
 label = "clock_gate: clock gates made"

@@ -1,0 +1,26 @@
+# RUN: bit(port_constants{pins=["*/b"]})
+# MUTATE: port_constants.kept_bit_takes_fact
+sc.bit 1
+module "leaf" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = and %1, %2
+  output "y" 0 %3
+}
+module "top" {
+  %1 = input "x" 0
+  %2 = inst "leaf" "u" (%1, ~%0)
+  output "o" 0 %2
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "leaf" {
+# CHECK-NEXT:   %1 = input "a" 0
+# CHECK-NEXT:   %2 = input "b" 0
+# CHECK-NEXT:   %3 = and %1, %2
+# CHECK-NEXT:   output "y" 0 %3
+# CHECK-NEXT: }
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "x" 0
+# CHECK-NEXT:   %2 = inst "leaf" "u" (%1, ~%0)
+# CHECK-NEXT:   output "o" 0 %2
+# CHECK-NEXT: }

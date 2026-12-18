@@ -33,6 +33,31 @@ pub static TOPS: ExtensionDef = ExtensionDef {
             doc: "What the stage `lower` did with the pass `csa_merge`: one row (no row in a design that holds none), 0 when the pass was not in the pipeline of the stage; else 1 plus 2 when the pattern set `trees` was on plus 4 when `exact_extensions` was on. `synth.check` and the stage `dce` read it to run the same merge on the golden side.",
         },
         SectionDoc {
+            name: "tops.fact_code",
+            kind: ElemKind::U32,
+            doc: "The input facts that the stage `lower` applied to a module that the netlist keeps shared, one row for each, parallel to `tops.fact_module` and `tops.fact_with`: `position * 4 + kind`, the position counted among the input bits of the module, and kind 0 for the constant 0, 1 for the constant 1, 2 for the same literal as the input bit in `tops.fact_with`, 3 for its complement. The golden side of `synth.check` applies these facts and no other to the modules of `tops.group_member` and their survivors, then reads each premise again from the result, so a row selects a fact and never justifies it. Ascending by (module, code, with).",
+        },
+        SectionDoc {
+            name: "tops.fact_module",
+            kind: ElemKind::U32,
+            doc: "The Word IR module of each input fact, a survivor of a merged group; parallel to `tops.fact_code`.",
+        },
+        SectionDoc {
+            name: "tops.fact_with",
+            kind: ElemKind::U32,
+            doc: "The input bit that kinds 2 and 3 of `tops.fact_code` name (0 for a constant); parallel to `tops.fact_code`.",
+        },
+        SectionDoc {
+            name: "tops.group_member",
+            kind: ElemKind::U32,
+            doc: "The Word IR module that the merge of equal modules joined into another, one row for each; parallel to `tops.group_survivor`. The netlist has the survivor only, so the golden side applies to a member the input facts that the netlist applied to its survivor. Strictly ascending.",
+        },
+        SectionDoc {
+            name: "tops.group_survivor",
+            kind: ElemKind::U32,
+            doc: "The Word IR module that each module of `tops.group_member` was merged into.",
+        },
+        SectionDoc {
             name: "tops.module",
             kind: ElemKind::U32,
             doc: "The Word IR module of each top; strictly ascending.",
@@ -66,6 +91,11 @@ pub struct Tops {
     pin_module: Column<u32>,
     pin_code: Column<u32>,
     pin_files: Column<u32>,
+    group_member: Column<u32>,
+    group_survivor: Column<u32>,
+    fact_module: Column<u32>,
+    fact_code: Column<u32>,
+    fact_with: Column<u32>,
 }
 
 /// What the stage `lower` did with the pass `csa_merge` (see [`Tops::csa`]).
@@ -150,6 +180,11 @@ impl Tops {
         s.pin_module = Column::default();
         s.pin_code = Column::default();
         s.pin_files = Column::default();
+        s.group_member = Column::default();
+        s.group_survivor = Column::default();
+        s.fact_module = Column::default();
+        s.fact_code = Column::default();
+        s.fact_with = Column::default();
         for m in sorted {
             s.applied.push(m);
         }
@@ -192,6 +227,101 @@ impl Tops {
             s.pin_code.push(c);
         }
         s
+    }
+
+    /// `self` with the groups of the merge of equal modules: (member, survivor) rows of Word IR
+    /// modules, see the section `tops.group_member`. Put in order here.
+    #[must_use]
+    pub fn with_groups(&self, rows: &[(u32, u32)]) -> Tops {
+        let mut sorted = rows.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let mut s = self.clone();
+        s.group_member = Column::default();
+        s.group_survivor = Column::default();
+        for (m, v) in sorted {
+            s.group_member.push(m);
+            s.group_survivor.push(v);
+        }
+        s
+    }
+
+    /// `self` with the input facts that the stage `lower` applied to the survivors of the
+    /// groups: Word IR module and fact, see the section `tops.fact_code`. Put in order here.
+    #[must_use]
+    pub fn with_facts(&self, rows: &[(u32, crate::specialise::PortFact)]) -> Tops {
+        let mut coded: Vec<(u32, u32, u32)> = rows
+            .iter()
+            .filter_map(|&(m, f)| {
+                let (code, with) = match f {
+                    crate::specialise::PortFact::Tied { index, value } => (
+                        u32::try_from(index)
+                            .ok()?
+                            .checked_mul(4)?
+                            .checked_add(u32::from(value))?,
+                        0,
+                    ),
+                    crate::specialise::PortFact::Equal { index, with, flip } => (
+                        u32::try_from(index)
+                            .ok()?
+                            .checked_mul(4)?
+                            .checked_add(2 + u32::from(flip))?,
+                        u32::try_from(with).ok()?,
+                    ),
+                };
+                Some((m, code, with))
+            })
+            .collect();
+        coded.sort_unstable();
+        coded.dedup();
+        let mut s = self.clone();
+        s.fact_module = Column::default();
+        s.fact_code = Column::default();
+        s.fact_with = Column::default();
+        for (m, c, w) in coded {
+            s.fact_module.push(m);
+            s.fact_code.push(c);
+            s.fact_with.push(w);
+        }
+        s
+    }
+
+    /// The merged modules as (member, survivor) rows of Word IR modules, ascending by member.
+    #[must_use]
+    pub fn groups(&self) -> Vec<(u32, u32)> {
+        self.group_member
+            .iter()
+            .copied()
+            .zip(self.group_survivor.iter().copied())
+            .collect()
+    }
+
+    /// The input facts as (Word IR module, fact) rows.
+    #[must_use]
+    pub fn facts(&self) -> Vec<(u32, crate::specialise::PortFact)> {
+        use crate::specialise::PortFact;
+        (0..self.fact_module.len())
+            .map(|k| {
+                let (m, c, w) = (
+                    *self.fact_module.get(k),
+                    *self.fact_code.get(k),
+                    *self.fact_with.get(k) as usize,
+                );
+                let index = (c >> 2) as usize;
+                let f = match c & 3 {
+                    0 | 1 => PortFact::Tied {
+                        index,
+                        value: c & 1 == 1,
+                    },
+                    k => PortFact::Equal {
+                        index,
+                        with: w,
+                        flip: k == 3,
+                    },
+                };
+                (m, f)
+            })
+            .collect()
     }
 
     /// `self` with the number of constraint files that were stored when the stage `lower` looked
@@ -258,7 +388,33 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         pin_module: r.column("tops.pin_module", Some::<u32>)?,
         pin_code: r.column("tops.pin_code", Some::<u32>)?,
         pin_files: r.column("tops.pin_files", Some::<u32>)?,
+        group_member: r.column("tops.group_member", Some::<u32>)?,
+        group_survivor: r.column("tops.group_survivor", Some::<u32>)?,
+        fact_module: r.column("tops.fact_module", Some::<u32>)?,
+        fact_code: r.column("tops.fact_code", Some::<u32>)?,
+        fact_with: r.column("tops.fact_with", Some::<u32>)?,
     };
+    if s.group_member.len() != s.group_survivor.len() {
+        return Err(r.malformed("tops.group_survivor", "not as long as tops.group_member"));
+    }
+    if (1..s.group_member.len()).any(|k| s.group_member.get(k - 1) >= s.group_member.get(k)) {
+        return Err(r.malformed("tops.group_member", "the modules do not ascend strictly"));
+    }
+    if s.fact_module.len() != s.fact_code.len() || s.fact_with.len() != s.fact_code.len() {
+        return Err(r.malformed(
+            "tops.fact_code",
+            "not as long as tops.fact_module and tops.fact_with",
+        ));
+    }
+    if (1..s.fact_module.len()).any(|k| {
+        (
+            s.fact_module.get(k - 1),
+            s.fact_code.get(k - 1),
+            s.fact_with.get(k - 1),
+        ) >= (s.fact_module.get(k), s.fact_code.get(k), s.fact_with.get(k))
+    }) {
+        return Err(r.malformed("tops.fact_code", "the facts do not ascend strictly"));
+    }
     if s.pin_files.len() > 1 {
         return Err(r.malformed("tops.pin_files", "no row, or one row"));
     }
@@ -295,6 +451,11 @@ impl Extension for Tops {
             RawSection::pod("tops.applied", ElemKind::U32, &self.applied),
             RawSection::pod("tops.copied", ElemKind::U32, &self.copied),
             RawSection::pod("tops.csa", ElemKind::U32, &self.csa),
+            RawSection::pod("tops.fact_code", ElemKind::U32, &self.fact_code),
+            RawSection::pod("tops.fact_module", ElemKind::U32, &self.fact_module),
+            RawSection::pod("tops.fact_with", ElemKind::U32, &self.fact_with),
+            RawSection::pod("tops.group_member", ElemKind::U32, &self.group_member),
+            RawSection::pod("tops.group_survivor", ElemKind::U32, &self.group_survivor),
             RawSection::pod("tops.module", ElemKind::U32, &self.module),
             RawSection::pod("tops.pin_code", ElemKind::U32, &self.pin_code),
             RawSection::pod("tops.pin_files", ElemKind::U32, &self.pin_files),
@@ -316,6 +477,11 @@ impl Extension for Tops {
                 && self.pin_module.iter().eq(o.pin_module.iter())
                 && self.pin_code.iter().eq(o.pin_code.iter())
                 && self.pin_files.iter().eq(o.pin_files.iter())
+                && self.group_member.iter().eq(o.group_member.iter())
+                && self.group_survivor.iter().eq(o.group_survivor.iter())
+                && self.fact_module.iter().eq(o.fact_module.iter())
+                && self.fact_code.iter().eq(o.fact_code.iter())
+                && self.fact_with.iter().eq(o.fact_with.iter())
         })
     }
 
@@ -407,12 +573,104 @@ pub fn pins_in(
         .into_iter()
         .map(|m| (bit.module_name(m), m))
         .collect();
-    rows.into_iter()
+    // A module that the merge joined into a survivor has the pins of the survivor: the golden
+    // side never merges, and a bit that a constraint names at any occurrence is kept for the
+    // whole group.
+    let groups = tops.groups();
+    let mut all: Vec<(u32, u32)> = rows.clone();
+    for &(member, survivor) in &groups {
+        all.extend(
+            rows.iter()
+                .filter(|(w, _)| *w == survivor)
+                .map(|&(_, c)| (member, c)),
+        );
+    }
+    all.into_iter()
         .filter_map(|(w, c)| {
             let m = *by_name.get(names.get(&w)?)?;
             Some((m, c & 1 == 1, (c >> 1) as usize))
         })
         .collect()
+}
+
+/// The input facts that the golden side applies to the modules that the merge of equal modules
+/// joined (see `tops.fact_code`): every member and survivor of a group, found by name in `bit`,
+/// takes the facts that the netlist applied to the survivor, and no other. Empty without groups.
+#[must_use]
+pub fn selected_in(
+    bit: &sc_bit::BitIr,
+    word: &sc_word::WordIr,
+    tops: Option<&Tops>,
+) -> crate::specialise::Selected {
+    let mut out = crate::specialise::Selected::new();
+    let Some(tops) = tops else {
+        return out;
+    };
+    let groups = tops.groups();
+    if groups.is_empty() {
+        return out;
+    }
+    let names: std::collections::BTreeMap<u32, &str> = word
+        .modules()
+        .into_iter()
+        .map(|m| (m.raw(), word.module_name(m)))
+        .collect();
+    let by_name: std::collections::BTreeMap<&str, sc_bit::BModuleId> = bit
+        .modules()
+        .into_iter()
+        .map(|m| (bit.module_name(m), m))
+        .collect();
+    let mut facts: std::collections::BTreeMap<u32, Vec<crate::specialise::PortFact>> =
+        std::collections::BTreeMap::new();
+    for (m, f) in tops.facts() {
+        facts.entry(m).or_default().push(f);
+    }
+    for (member, survivor) in groups {
+        let mine = facts.get(&survivor).cloned().unwrap_or_default();
+        for w in [member, survivor] {
+            if let Some(&m) = names.get(&w).and_then(|n| by_name.get(n)) {
+                out.insert(m, mine.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The modules of `bit` that the walk of unread nodes does not cross: the modules with a port
+/// bit that a constraint names ([`pins_in`]), so the pin keeps its meaning at every occurrence,
+/// and the members and survivors of the groups of merged modules. The netlist holds the
+/// survivor of a group and the golden side each member, so a walk across the group would be
+/// made on two different trees and could free a different set of nodes. Ascending.
+#[must_use]
+pub fn sealed_in(
+    bit: &sc_bit::BitIr,
+    word: &sc_word::WordIr,
+    tops: Option<&Tops>,
+) -> Vec<sc_bit::BModuleId> {
+    let mut set: std::collections::BTreeSet<sc_bit::BModuleId> = pins_in(bit, word, tops)
+        .into_iter()
+        .map(|(m, _, _)| m)
+        .collect();
+    if let Some(tops) = tops {
+        let names: std::collections::BTreeMap<u32, &str> = word
+            .modules()
+            .into_iter()
+            .map(|m| (m.raw(), word.module_name(m)))
+            .collect();
+        let by_name: std::collections::BTreeMap<&str, sc_bit::BModuleId> = bit
+            .modules()
+            .into_iter()
+            .map(|m| (bit.module_name(m), m))
+            .collect();
+        for (member, survivor) in tops.groups() {
+            set.extend(
+                [member, survivor]
+                    .iter()
+                    .filter_map(|w| names.get(w).and_then(|n| by_name.get(n)).copied()),
+            );
+        }
+    }
+    set.into_iter().collect()
 }
 
 /// The rows of [`Tops::with_pins`] for the kept port bits `keep`: the Word IR module of each

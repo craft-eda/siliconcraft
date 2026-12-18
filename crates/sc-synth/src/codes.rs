@@ -82,8 +82,6 @@ pub const SYN0132: Code = Code::note("SYN0132");
 pub const SYN0133: Code = Code::error("SYN0133");
 /// Modules with equal content were merged after the lowering.
 pub const SYN0134: Code = Code::note("SYN0134");
-/// Input bits tied to one constant at every occurrence of a shared module are not used.
-pub const SYN0135: Code = Code::note("SYN0135");
 /// A module that stands for merged modules is not a boundary.
 pub const SYN0136: Code = Code::error("SYN0136");
 /// The split of the hold entries of a `onehot_mux` changed what a module shows.
@@ -93,6 +91,8 @@ pub const SYN0137: Code = Code::error("SYN0137");
 pub const SYN0138: Code = Code::note("SYN0138");
 /// A flop keeps an enable or a synchronous control that no usable flop carries.
 pub const SYN0139: Code = Code::error("SYN0139");
+/// Input bits tied to one constant at every occurrence are not used because a constraint names them.
+pub const SYN0140: Code = Code::note("SYN0140");
 /// The design has no Bit IR to optimise.
 pub const SYN0206: Code = Code::error("SYN0206");
 /// The design has no library set to price the logic optimisation with.
@@ -802,11 +802,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "After the lowering, Bit IR modules with equal content are merged, so the later passes work once for each distinct content. Two modules have equal content when every field a pass reads is equal (logic, names, ports in order, library cells and the instances below them by content); a module of another parameter set with different logic is a different content. The message gives the number of modules merged, and for each definition (found by the parameter-set and copy links of the hierarchy record, never from the module name) the number of distinct contents and the number of occurrences in the design. One note for the design. Severity: note.",
     },
     CodeInfo {
-        code: SYN0135,
-        summary: "constants at the inputs of a shared module are not used",
-        explanation: "With `hier.mode = shared` a module that stays shared (a block, a module that more than one place uses and whose content saves `hier.share_min_gates` gates or more, or a module with a tri-state or `inout` port) is a boundary: no constant or equality crosses its ports. This note counts, for one such module, the input bits that every occurrence ties to the same constant, so the module keeps the logic that the constant would fold, and names the first of them. The count is read from the instance pins after the propagation: the bits that every instance of the module connects to the same constant. One note for each module with such bits. Severity: note.",
-    },
-    CodeInfo {
         code: SYN0137,
         summary: "the split of the hold entries of a onehot_mux changed what the module shows",
         explanation: "Before it takes the controls, `ff_extract` splits the entry of a `onehot_mux` that is the register output off the data of the register, `mux(bit, q, onehot_mux(rest))`. The split is an equality: the value of every op that something reads is the same, `undef` bits included, so it is not a refinement of an `undef`. The pass checks it on random patterns, with all zeros and all ones, by the reference evaluator on the module before and after: the outputs, the operands of the latches, clock gates and instances, the next state of every register and the asynchronous reset signal and value. The message names the value and the pattern. The fault is in the pass, not in the design; the Word IR is left as it was. Severity: error.",
@@ -815,6 +810,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0139,
         summary: "a flop keeps a control that no usable flop carries",
         explanation: "After the pass `legalize_dff`, every enable and every constant synchronous control that is left on a flop is carried by a usable flop of the library (an enable pin together with the asynchronous controls of the flop, a synchronous reset for a 0 bit, a synchronous set for a 1 bit), or the enable stays for clock gating (`synth.clock_gating.enable`). The check of the pass found a flop that keeps another control. The message names the module, the flop and the control. The fault is in the pass, not in the design. A pipeline that leaves `legalize_dff` out raises nothing: the mapping builds a control that no flop carries as logic in front of the data pin (the ladder of the register builds), after the logic optimisation. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0140,
+        summary: "constants at the inputs of a module are not used because a constraint names the pins",
+        explanation: "A constraint can name a pin of an instance, and a pin that a constraint names keeps its meaning at every occurrence of its module: no fact of the ports is applied to the bit. This note counts, for one module, the input bits that every occurrence ties to the same constant and that a constraint names, so the module keeps the logic that the constant would fold, and names the first of them. The count is read from the instance pins after the propagation. One note for each module with such bits. Severity: note.",
     },
     CodeInfo {
         code: SYN0138,

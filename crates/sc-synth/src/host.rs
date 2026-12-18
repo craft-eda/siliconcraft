@@ -31,7 +31,7 @@
 //!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts` and
 //!   `max_candidates` (the knobs `synth.clock_gating.*`); `rewrite` and `refactor` take `zeros`, `resub` takes `k` and `n`, `fraig` takes `conflicts`; `balance` and `dc2` take none. Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
-//!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `strash.<fault>`, `expand_xor.<fault>`, `balance.<fault>`, `rewrite.<fault>`, `refactor.<fault>`, `resub.<fault>`, `fraig.<fault>`, `dc2.<fault>`, `resource_share.<fault>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value`,
+//!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `strash.<fault>`, `expand_xor.<fault>`, `balance.<fault>`, `rewrite.<fault>`, `refactor.<fault>`, `resub.<fault>`, `fraig.<fault>`, `dc2.<fault>`, `resource_share.<fault>`, `dce.read_register`, `dce.ignore_keep`, `dce.read_at_one_instance`, `dce.register_filter`, `insert_ties.wrong_value`,
 //!   `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held` and `ff_extract.onehot_join_cond`). The pass tests run a case against a mutation and must see
 //!   it fail; no command reads one.
 //! - Cost. One run reads the text, runs the passes one after the other (each in parallel inside)
@@ -201,6 +201,8 @@ impl Mutation {
             "dce" => match rest {
                 "read_register" => Some(Mutation::Dce(DceFault::ReadRegister)),
                 "ignore_keep" => Some(Mutation::Dce(DceFault::IgnoreKeep)),
+                "read_at_one_instance" => Some(Mutation::Dce(DceFault::ReadAtOneInstance)),
+                "register_filter" => Some(Mutation::Dce(DceFault::RegisterFilter)),
                 _ => None,
             },
             "lower" => match rest {
@@ -257,7 +259,7 @@ impl Mutation {
             Diagnostic::new(
                 SYN1506,
                 format!(
-                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `csa_merge.<fault>`, `sroa.<fault>`, `memory_map.<fault>`, `legalize_dff.<fault>`, `inline.<fault>`, `port_constants.<fault>`, `merge_modules.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held`, `ff_extract.onehot_join_cond`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits`, `lower.freeze_keeps_open_bits`, `lower.macc_sign_dropped`, `lower.macc_baugh_wooley_sign_positive`, `lower.macc_sub_pow_noop`, `lower.macc_shift_ignored`, `lower.macc_constant_dropped` or `lower.macc_csd_sign_flipped`"
+                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `dce.read_at_one_instance`, `dce.register_filter`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `csa_merge.<fault>`, `sroa.<fault>`, `memory_map.<fault>`, `legalize_dff.<fault>`, `inline.<fault>`, `port_constants.<fault>`, `merge_modules.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held`, `ff_extract.onehot_join_cond`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits`, `lower.freeze_keeps_open_bits`, `lower.macc_sign_dropped`, `lower.macc_baugh_wooley_sign_positive`, `lower.macc_sub_pow_noop`, `lower.macc_shift_ignored`, `lower.macc_constant_dropped` or `lower.macc_csd_sign_flipped`"
                 ),
             )
         })
@@ -278,6 +280,8 @@ impl Mutation {
             Mutation::Facts(r) => format!("facts.{}", r.name()),
             Mutation::Dce(DceFault::ReadRegister) => "dce.read_register".to_owned(),
             Mutation::Dce(DceFault::IgnoreKeep) => "dce.ignore_keep".to_owned(),
+            Mutation::Dce(DceFault::ReadAtOneInstance) => "dce.read_at_one_instance".to_owned(),
+            Mutation::Dce(DceFault::RegisterFilter) => "dce.register_filter".to_owned(),
             Mutation::Ties(TieFault::WrongValue) => "insert_ties.wrong_value".to_owned(),
             Mutation::Ties(TieFault::SkipLoad) => "insert_ties.skip_load".to_owned(),
             Mutation::Lower(CastFault::None) => "lower.none".to_owned(),
@@ -363,6 +367,8 @@ impl Mutation {
         v.extend(MergeFault::ALL.iter().map(|f| Mutation::Merge(*f)));
         v.push(Mutation::Dce(DceFault::ReadRegister));
         v.push(Mutation::Dce(DceFault::IgnoreKeep));
+        v.push(Mutation::Dce(DceFault::ReadAtOneInstance));
+        v.push(Mutation::Dce(DceFault::RegisterFilter));
         v.push(Mutation::Ties(TieFault::WrongValue));
         v.push(Mutation::Ties(TieFault::SkipLoad));
         v.extend(ControlFault::ALL.iter().map(|f| Mutation::FfExtract(*f)));
@@ -1336,11 +1342,25 @@ fn host_pins(
         Some(libs),
         &patterns,
         true,
-        &[],
+        &subject.kept,
         &lib,
         PIN_MATCH_STEPS,
     )?
     .map(Arc::new))
+}
+
+/// The port bits of the instances of the boundaries of `subject` that the option `pins` of `spec`
+/// names (no buffer is made): the bits that take no fact.
+fn host_surviving_pins(
+    subject: &BitSubject,
+    spec: &PassSpec,
+) -> Result<crate::specialise::PinKeep, Diagnostic> {
+    let patterns = pin_patterns(spec)?;
+    if patterns.is_empty() || subject.kept.is_empty() {
+        return Ok(crate::specialise::PinKeep::new());
+    }
+    let top = crate::inline::single_top(&subject.ir.roots())?;
+    crate::inline::surviving_pin_keep(&subject.ir, top, &subject.kept, &patterns, PIN_MATCH_STEPS)
 }
 
 /// Runs the inline of the stage `lower` on the Bit IR of `subject`, whose one root is the top.
@@ -1374,9 +1394,11 @@ fn port_constants_pass(
     libs: Option<&Arc<LibSet>>,
 ) -> Result<(), Diagnostic> {
     let pins = host_pins(subject, spec, env, libs)?;
+    let mut keep = pins.map(|p| p.keep.clone()).unwrap_or_default();
+    keep.extend(host_surviving_pins(subject, spec)?);
     subject.tops = subject.ir.roots();
     let mut pass = PortConstants {
-        keep: pins.map(|p| p.keep.clone()).unwrap_or_default(),
+        keep,
         fault: match mutation {
             Some(Mutation::PortFacts(f)) => Some(f),
             _ => None,
@@ -1478,6 +1500,9 @@ fn bit_segment(
             if let Some(Mutation::Dce(f)) = mutation {
                 pass.fault = Some(f);
             }
+            // The stage `dce` seals only the modules with a port bit that a constraint names; a
+            // case has no constraints, so the walk crosses every boundary.
+            subject.kept = Vec::new();
             run_pass(env, &mut pass, subject, &BitRefinement)?;
         }
     }

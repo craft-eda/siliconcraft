@@ -42,7 +42,7 @@ fn the_list_of_mutations_is_every_name_once() {
             + sc_word::NumberFault::ALL.len()
             + sc_word::NarrowRule::ALL.len()
             + sc_word::FactRule::ALL.len()
-            + 2
+            + 4
             + 2
             + 9
             + sc_synth::ControlFault::ALL.len()

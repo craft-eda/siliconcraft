@@ -138,7 +138,15 @@ fn bit_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
     let gating = has_pass(&case.run, "clock_gating");
     let legalize = has_pass(&case.run, "legalize_dff");
     let inline = has_pass(&case.run, "inline");
-    let libs = (gating || legalize || inline || has_pass(&case.run, "logic_opt")).then(lib_set);
+    // A pass that names pins (`pins=[..]`) needs the library for the buffer of a pin.
+    let pinned = case.run.contains("pins=");
+    let libs = (gating
+        || legalize
+        || inline
+        || pinned
+        || has_pass(&case.run, "logic_opt")
+        || case.input.contains(" lib "))
+    .then(lib_set);
     let IrText::Bit(text) =
         run_text(IrText::Bit(text), &case.run, mutation, libs).map_err(|d| failure(&d))?
     else {
@@ -148,8 +156,13 @@ fn bit_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
             bad_request: true,
         });
     };
+    // The function check lays the module out as one body, which refuses a tri-state port: a case
+    // with one (it reads a value only through that port) is checked by its `CHECK` lines.
+    let tri_state = case.input.contains("\ntri \"") || case.input.contains("\n  tri \"");
     Ok(Outcome {
-        function: if inline && !has_pass(&case.run, "merge_modules") {
+        function: if tri_state {
+            Ok(())
+        } else if inline && !has_pass(&case.run, "merge_modules") {
             // The inline makes one module of the tree: it is compared with the plain copy. After
             // a merge it keeps the instances of the shared modules, so the tree is compared below.
             inline_same_function(&before.ir, &text.ir)

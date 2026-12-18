@@ -61,6 +61,13 @@ pub struct HoldCheck<'a> {
     /// `hier.mode = flat`, those of the shared copy with `shared`): the register correspondence
     /// step expands the recorded rows of a module over them.
     pub occurrences: Option<&'a crate::scorr::check::Placement>,
+    /// The port bits that a constraint names, as modules of the golden Bit IR of this check
+    /// (`GoldenBit::pins`: the record of the stage `lower`, by module name).
+    pub pins: &'a crate::specialise::PinKeep,
+    /// The facts that the golden side gives the modules of a merged group, by module of that
+    /// Bit IR (`GoldenBit::selected`). Empty without groups: a pure flat run takes the facts of
+    /// each module's own instances, as the netlist does.
+    pub selected: &'a crate::specialise::Selected,
 }
 
 /// What the hold step did.
@@ -234,7 +241,18 @@ pub(crate) fn hold_golden(
     if proven.is_empty() {
         return Ok(held);
     }
-    substitute_checked(gold, &proven, (hc.tops, kept), opts, job, true)?;
+    substitute_checked(
+        gold,
+        &proven,
+        hc.tops,
+        crate::specialise::FactScope {
+            pins: hc.pins,
+            selected: hc.selected,
+        },
+        opts,
+        job,
+        true,
+    )?;
     held.registers = proven.len() as u64;
     held.replaced.clone_from(&proven);
     for m in gold.modules() {

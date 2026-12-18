@@ -341,7 +341,7 @@ fn undo_removes_the_block() {
 }
 
 #[test]
-fn a_constant_on_a_block_input_stays_a_port() {
+fn a_constant_on_a_block_input_folds_inside_and_the_port_stays() {
     // `child(a, de)`: `o1 = a & de`; `top` ties both inputs of two instances to 0.
     let reg = registry();
     for marked in [false, true] {
@@ -375,15 +375,23 @@ fn a_constant_on_a_block_input_stays_a_port() {
         }
         let kept = blocks_in(&ir, &c.db.snapshot().design);
         assert_eq!(kept.len(), usize::from(marked));
-        let gates = ir.nodes_of(child).len();
-        let got = propagate_port_constants(&mut ir, &[], &kept).unwrap();
-        // Without the block the constants fold the gate inside; with it the gate and the
-        // ports stay.
-        assert_eq!(got.ports(), if marked { 0 } else { 2 }, "marked {marked}");
-        if marked {
-            assert_eq!(ir.nodes_of(child).len(), gates);
-        }
-        assert_eq!(driver(&ir, child, "o1") == sc_bit::Lit::FALSE, !marked);
+        let got = propagate_port_constants(&mut ir, &[]).unwrap();
+        // A block keeps its scope, not unoptimised content: the constants that every instance
+        // ties fold the gate inside it, marked or not, and the two ports stay.
+        assert_eq!(got.ports(), 2, "marked {marked}");
+        assert_eq!(
+            driver(&ir, child, "o1"),
+            sc_bit::Lit::FALSE,
+            "marked {marked}"
+        );
+        assert_eq!(
+            ir.ports_of(child)
+                .into_iter()
+                .filter(|&p| ir.port_info(p).dir == sc_bit::BitPortDir::In)
+                .count(),
+            2,
+            "marked {marked}"
+        );
     }
 }
 

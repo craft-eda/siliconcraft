@@ -230,7 +230,7 @@ fn map_bit(bit: &BitIr) -> Db {
 /// The netlist of the stage `lower`, the stage `dce` with the hold constants and the stage `map`.
 fn mapped_hold(ir: &WordIr) -> Db {
     let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
-    propagate_port_constants(&mut l.bit, &[], &[]).unwrap();
+    propagate_port_constants(&mut l.bit, &[]).unwrap();
     let mut s = BitSubject {
         ir: l.bit,
         regions: DpRegionTable::default(),
@@ -253,7 +253,7 @@ fn mapped_hold(ir: &WordIr) -> Db {
 /// The netlist of the Word IR as it is.
 fn mapped_plain(ir: &WordIr) -> Db {
     let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
-    propagate_port_constants(&mut l.bit, &[], &[]).unwrap();
+    propagate_port_constants(&mut l.bit, &[]).unwrap();
     map_bit(&l.bit)
 }
 
@@ -467,7 +467,7 @@ fn enable_complement_ir() -> WordIr {
 /// has no flop with an enable and an asynchronous reset, the hold constants and the map.
 fn mapped_legalized(ir: &WordIr) -> Db {
     let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
-    propagate_port_constants(&mut l.bit, &[], &[]).unwrap();
+    propagate_port_constants(&mut l.bit, &[]).unwrap();
     let bit = crate::legalize_dff::legalized(l.bit, sc_synth::carriers(match_lib()));
     let mut s = BitSubject {
         ir: bit,

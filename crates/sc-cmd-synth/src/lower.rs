@@ -26,7 +26,9 @@ use sc_word::{UNDEF_RECORDS, UndefRecord, UndefRecords, WORD, WordIr};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::lower_inline::{Inlining, add_copy_regions, find_boundary_pins, finish_inline};
+use super::lower_inline::{
+    Inlining, add_copy_regions, find_boundary_pins, find_surviving_pins, finish_inline,
+};
 use super::rtl::contract;
 use super::scan_probe::{AreaCtx, ScanReport, probe};
 use sc_kernel::fail;
@@ -192,6 +194,45 @@ fn tops_record(
         .with_pin_files(u32::try_from(design.constraints.files.len()).unwrap_or(u32::MAX))
 }
 
+/// The Word IR modules of the groups of the merge: (member, survivor) rows, found by name. A name
+/// the Word IR lacks leaves its group out.
+fn group_rows(word: &WordIr, groups: &[(String, String)]) -> Vec<(u32, u32)> {
+    let ids: std::collections::BTreeMap<&str, u32> = word
+        .modules()
+        .into_iter()
+        .map(|m| (word.module_name(m), m.raw()))
+        .collect();
+    groups
+        .iter()
+        .filter_map(|(m, v)| Some((*ids.get(m.as_str())?, *ids.get(v.as_str())?)))
+        .collect()
+}
+
+/// The input facts that the propagation applied to the modules whose Word IR IDs are `survivors`,
+/// as (Word IR module, fact) rows.
+fn fact_rows(
+    bit: &BitIr,
+    word: &WordIr,
+    facts: &sc_synth::Selected,
+    survivors: &std::collections::BTreeSet<u32>,
+) -> Vec<(u32, sc_synth::PortFact)> {
+    let ids: std::collections::BTreeMap<&str, u32> = word
+        .modules()
+        .into_iter()
+        .map(|m| (word.module_name(m), m.raw()))
+        .collect();
+    facts
+        .iter()
+        .filter_map(|(&m, fs)| {
+            let w = *ids.get(bit.module_name(m))?;
+            survivors
+                .contains(&w)
+                .then(|| fs.iter().map(move |&f| (w, f)))
+        })
+        .flatten()
+        .collect()
+}
+
 /// What the passes of the stage made, for its commit.
 struct Made<'a> {
     /// The record of the applied boundaries, the pins and the copy.
@@ -327,7 +368,7 @@ impl Command<Ctx> for LowerCmd {
             "Lowers the Word IR of the design to the Bit IR: one module for each module that is not a library module, with the same name and one port per bit. A module is lowered after the modules it instantiates.\n\n\
             The rules: constants and `extract`, `concat`, `replicate`, `zext` and `sext` make no node. `and`, `or` and `xor` of any number of operands, and the reductions, are balanced trees. `mux` is `(s & t) | (!s & f)` per bit. `onehot_mux` is the OR of the data ANDed with their select bits. `undef` is 0 (`SYN0102`, one note per module), except that a `mux` takes the other arm at a bit where one arm is don't care (`SYN0129`, one note per module). A register is one named flop per bit, a latch one named latch per bit and a clock gate one named element. Every control of a register stays a control of its flops, whatever the library: the enable, the asynchronous reset to a constant and the synchronous reset to a constant; the pass `legalize_dff` of the stage `dce` puts into the data the controls that no usable flop carries. A synchronous reset to a value that is not a constant goes into the data. The name is the declared name of the bit, such as `q[5]`. An instance of a library cell is a fixed cell whose pins are named by their index in the master. A `tristate` that drives an output port is a tri-state port node on the smallest usable cell with a three-state output (`SYN0103` when there is none). Any other `tristate` is `SYN0105`. `add` of two operands, `sub` and `neg` are one Brent-Kung adder (`a - b` is `a + !b + 1`). `icmp` is an XOR and a balanced OR for equality and the carry of `a - b` for the orderings, with the overflow correction for the signed ones. `shl`, `shru` and `shrs` are a logarithmic barrel shifter, and an amount at or above the width gives 0, or the sign fill for `shrs`. `macc` (made by the pass `csa_merge` of each sum of three terms or more, or with a product), `add` of more than two operands and `mul` are a Dadda counter tree of full and half adders followed by the Brent-Kung adder; a product of two sign extensions is a Baugh-Wooley array and a constant factor is a sum of shifts by canonical signed digits. `divu`, `divs`, `modu` and `mods` are an extract or a shift for a power of two and a restoring array otherwise; a divisor that is the constant 0 gives 0 (`SYN0113`). An op without a rule is `SYN0101`. Every node carries the datapath region tag of its op.\n\n\
             After the lowering, constants are propagated across module boundaries (interprocedural constant propagation, Callahan et al. 1986): a constant that every instance of a module ties to the same input bit replaces the input node in the module, and an output bit of a module that is a constant makes the matching output of each instance a constant. Two input bits that every instance connects to the same literal (or to complements of one literal) become one signal in the module, and two output bits that a module drives with the same literal (or complements) become one signal at each instance. The gates a constant or an equality decides are folded and the facts that follow cross the next boundary, until nothing new is found. The ports and the instance connections do not change; an input bit that two instances tie to different values, or that one instance drives with a signal, is left alone. One note `SYN0120` for each module that got constant inputs, `SYN0121` for each that got constant instance outputs, `SYN0124` for equal inputs and `SYN0125` for equal instance outputs. A top (`elaborate` records them) gets no constants on its inputs. The pass checks itself, with `run.self_check`: the facts are read again from the result (`SYN0122`, `SYN0126` for an input equality, `SYN0127` for an output equality) and each changed module is compared by SAT (`sat.inproc_conflicts`) with the module before the pass with only those constants and equalities substituted, in the optional phase `propagation_check` (`SYN0122`, `SYN0123`). `synth.check` runs the same pass and the same checks on the lowered Word IR before it compares.\n\n\
-            With `hier.mode = shared` the modules with equal content are merged first, after the comparison with the Word IR and before the propagation (phase `merge`): two modules have equal content when every field a pass reads is equal, a top never merges and a block only with a module of its own definition, and a group of equal modules that the share rule copies into its parents is not merged, so each of its modules keeps the constants of its own instances; `SYN0134` is the note (merged modules, contents and occurrences). The modules that stay shared are the boundaries: the blocks, each module that more than one place uses and whose gates that a copy would duplicate (its own AND and XOR gates and those of the children that are no boundary) times its uses less one reach `hier.share_min_gates`, and each module with a tri-state or `inout` port. They are recorded as the applied boundaries, and no constant or equality crosses their ports in either direction; `SYN0135` counts, for each of them, the input bits that every occurrence ties to the same constant and that the module therefore keeps as logic. The datapath regions that only merged modules used end with the merge. The output then has `contents` and `occurrences`.\n\n\
+            With `hier.mode = shared` the modules with equal content are merged first, after the comparison with the Word IR and before the propagation (phase `merge`): two modules have equal content when every field a pass reads is equal, a top never merges and a block only with a module of its own definition, and a group of equal modules that the share rule copies into its parents is not merged, so each of its modules keeps the constants of its own instances; `SYN0134` is the note (merged modules, contents and occurrences). The modules that stay shared are the boundaries: the blocks, each module that more than one place uses and whose gates that a copy would duplicate (its own AND and XOR gates and those of the children that are no boundary) times its uses less one reach `hier.share_min_gates`, and each module with a tri-state or `inout` port. They are recorded as the applied boundaries. A boundary takes the facts that hold at every one of its occurrences like any module (a constant, equal or opposite inputs, constant or equal outputs); only a port bit that a constraint names takes none, at any occurrence of its module, and `SYN0140` counts, for each module, the input bits that every occurrence ties to the same constant and that a constraint names. The stage records the groups of merged modules and the input facts applied to each survivor (`tops.group_member`, `tops.fact_code`): the golden side of `synth.check` applies those and no other to each member. The datapath regions that only merged modules used end with the merge. The output then has `contents` and `occurrences`.\n\n\
             A block (`design.block`) is a kept scope under every `hier.mode`: the copy stops at the blocks as the shared copy does (the top and each block that has an instance get their body copied, the instances of the blocks stay). With `flat` the step records the flat copy, with the buffers of the hierarchy pins in the plan of the top.\n\n\
             The merge of equal modules, the propagation of the constants and the copy of the instances are the passes `merge_modules`, `port_constants` and `inline` of the pipeline of the stage; a `pipeline` that leaves one out skips it (no `inline`: nothing is copied and nothing is recorded as copied). The verifier of the propagated result runs whatever `run.self_check` says; the SAT comparison of the propagation follows the knob. The last part of the command copies the instances into their parents, in the same transaction, so one undo takes back the lowering and the copy together. With `hier.mode = flat` (the default) the Bit IR becomes one module, the top with every instance copied into it to any depth, plus each block below the top. The steps after it (the stage `dce`, the stage `logic_opt`, the stage `map`) see one body, so the logic optimisation works across the former module boundaries. The name of a register or fixed cell is the instance path, a `/` and its name in its module; the ports of the top stay. The copy carries the origin of every row (the occurrence it came from, as a scope of the flat module) and its datapath region tags: each region tag of each occurrence is a new region named by the instance path and the old name, so the region tags tell the occurrences apart. Under `hier.mode = shared` the command copies every instance except those of the boundaries: the top and each boundary that has an instance of a module that is no boundary get the partial copy, one plan for each parent content, built in parallel, and the instances of the boundaries stay as instances with the path in their name. The modules that nothing below the top names any more are retired. With no boundary below the top the shared mode takes the flat path, so its result is the flat result byte for byte. The output field `inline` has the counts: `inlined` is false when there is nothing to copy. The command records what it copied in `Tops` (`tops.copied`: the flat copy for `flat`, the shared copy for `shared`, also when there was nothing to copy); `synth.check` and the stage `dce` read the record to make the same copy of the golden side, and a record of the other `hier.mode` is `SYN1118` there.\n\n\
             The copy refuses, each case with its own code, what it cannot do correctly: no single top (`SYN1002`), a tri-state port in a module of the tree (`SYN1004`), pin counts that do not match (`SYN1005`), an input that no port binds or a node with no copy (`SYN1006`), two elements with one flat name (`SYN1007`), a `/` inside the name of an instance, or of a register or fixed cell below the top (`SYN1013`), a cell without outputs (`SYN1008`) and a loop through logic (`SYN1009`; a fixed cell reads the inputs of its functions and unclocked timing arcs with bidirectional pins cut at the boundary, every input when the view lacks arc data (`SYN1012` notes those cells), and `BIT0128` warns and cuts when a cycle crosses an uncharacterized cell with no timing arcs). Nothing is bound to the constant 0 silently. The copy goes through the verifier (`SYN0001`). The copy runs in parallel by block of rows and gives the same result at any thread count; the walk of the module tree, the flat names and the per-module row lists are serial. `synth.check` compares the netlist with the frozen design inlined by the same function.\n\n\
@@ -338,7 +379,7 @@ impl Command<Ctx> for LowerCmd {
             "SYN0001", "SYN0002", "SYN0005", "SYN0006", "SYN0101", "SYN0102", "SYN0103", "SYN0105",
             "SYN0106", "SYN0107", "SYN0108", "SYN0109", "SYN0110", "SYN0111", "SYN0113",
             "SYN0120", "SYN0121", "SYN0122", "SYN0123", "SYN0124", "SYN0125", "SYN0126", "SYN0127", "SYN0128",
-            "SYN0129", "SYN0134", "SYN0135", "SYN0136", "SYN0138",
+            "SYN0129", "SYN0134", "SYN0136", "SYN0138", "SYN0140",
             "WRD0140",
             "SYN0003", "SYN0004",
             "SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119", "SYN0137",
@@ -592,8 +633,9 @@ impl Command<Ctx> for LowerCmd {
         ctx.env.job.check()?;
         // The scope plan: with `hier.mode = shared` the modules of equal content become one
         // (after the comparison above, which is per lowered module) and the modules that stay
-        // shared are the boundaries that no fact crosses; otherwise the boundaries are the
-        // blocks of the design.
+        // shared are the boundaries that the copy of the instances keeps as instances; otherwise
+        // the boundaries are the blocks of the design. The facts of the ports reach them as they
+        // reach any module.
         let min_gates = u32::try_from(hier.share_min_gates).unwrap_or(u32::MAX);
         subject.tops = tops_in(&subject.ir, word, design.ext::<Tops>(&TOPS));
         let tops_before = subject.tops.clone();
@@ -641,7 +683,16 @@ impl Command<Ctx> for LowerCmd {
             &lib,
         )?
         .map(Arc::new);
-        let keep = pins.as_ref().map(|p| p.keep.clone()).unwrap_or_default();
+        // The port bits of the boundaries that stay, which a constraint names: no buffer, but no
+        // fact either (the whole module, whatever the occurrence).
+        let mut keep = pins.as_ref().map(|p| p.keep.clone()).unwrap_or_default();
+        keep.extend(find_surviving_pins(
+            &subject.ir,
+            &subject.tops,
+            design,
+            &kept,
+        )?);
+        let mut applied_facts = sc_synth::Selected::new();
         if plan.has(PortConstants::META.name) {
             let mut facts = PortConstants {
                 keep: keep.clone(),
@@ -653,6 +704,7 @@ impl Command<Ctx> for LowerCmd {
                 ctx.env.emit(d);
             }
             ran?;
+            applied_facts = facts.tied.port_facts();
         }
         // The verifier of the propagated result runs whatever `run.self_check` says; only the
         // SAT comparison of the propagation follows the knob.
@@ -660,11 +712,20 @@ impl Command<Ctx> for LowerCmd {
         refuse(ctx, report.diags, SYN0001)?;
         let mut tops_rec = tops_record(design, &subject.ir, word, &kept, applied.as_ref(), &keep)
             .with_csa(csa_rec);
-        if applied.is_some() {
-            let bits = port_meet_bits(&subject.ir, &tops_before, &kept);
+        // The merged modules and the input facts that the netlist applied to their survivors:
+        // the golden side never merges and applies these and no other (`tops.fact_code`).
+        let group_rows = group_rows(word, &merge.out.groups);
+        if !group_rows.is_empty() {
+            let survivors: std::collections::BTreeSet<u32> =
+                group_rows.iter().map(|&(_, v)| v).collect();
+            let rows = fact_rows(&subject.ir, word, &applied_facts, &survivors);
+            tops_rec = tops_rec.with_groups(&group_rows).with_facts(&rows);
+        }
+        if !keep.is_empty() {
+            let bits = port_meet_bits(&subject.ir, &tops_before, &keep);
             ctx.env.events.metric(
                 None,
-                "synth.lower.meet_bits",
+                "synth.lower.pin_kept_bits",
                 f64::from(u32::try_from(bits.len()).unwrap_or(u32::MAX)),
             );
             for d in meet_notes(&subject.ir, &bits) {

@@ -17,7 +17,7 @@ use sc_db::Db;
 use sc_kernel::Ctx;
 use sc_synth::shared::gates_of;
 use sc_synth::{TOPS, Tops};
-use sc_word::{Bits, OpKind, OpSpec, ValueId, WModuleId, WordIr};
+use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 use serde_json::{Value, json};
 
 fn registry() -> Arc<Registry> {
@@ -206,7 +206,7 @@ fn flat_mode_is_unchanged() {
     assert_eq!(out["modules"], 3, "{out}");
     assert!(out.get("contents").is_none() && out.get("occurrences").is_none());
     assert_eq!(notes(&mut c, "SYN0134"), Vec::<String>::new());
-    assert_eq!(notes(&mut c, "SYN0135"), Vec::<String>::new());
+    assert_eq!(notes(&mut c, "SYN0140"), Vec::<String>::new());
     let snap = c.db.snapshot();
     assert_eq!(
         snap.design.ext::<Tops>(&TOPS).unwrap().applied(),
@@ -246,26 +246,20 @@ fn shared_merges_and_reports_contents() {
 }
 
 #[test]
-fn no_constant_crosses_a_shared_port() {
+fn a_constant_that_every_instance_ties_is_applied_inside_a_shared_module() {
     let reg = registry();
-    // The leaf is a boundary: both instances tie `flush` to 0 and the leaf keeps its logic.
+    // The leaf is a boundary: both instances tie `flush` to 0, so the constant folds the mux
+    // inside the module that stays shared, and no note says that a fact was given up.
     let mut c = ctx(&reg, &shared(0));
     lower(&reg, &mut c).unwrap();
-    assert_eq!(gates(&bit(&c), "leaf"), 4);
-    let note = notes(&mut c, "SYN0135");
-    assert_eq!(note.len(), 1, "{note:?}");
-    assert!(
-        note[0].starts_with("module leaf: 1 input bit is tied"),
-        "{}",
-        note[0]
-    );
-    assert!(note[0].ends_with("flush[0]"), "{}", note[0]);
+    let folded = gates(&bit(&c), "leaf");
+    assert!(folded < 4, "the leaf keeps {folded} gates");
+    assert_eq!(notes(&mut c, "SYN0140"), Vec::<String>::new());
     // Not a boundary (too small): the constant folds the leaf, the copy puts the two folded
-    // leaves into the top and no note is made.
+    // leaves into the top.
     let mut c = ctx(&reg, &shared(1_000_000));
     lower(&reg, &mut c).unwrap();
-    assert_eq!(gates(&bit(&c), "top"), 4);
-    assert_eq!(notes(&mut c, "SYN0135"), Vec::<String>::new());
+    assert_eq!(gates(&bit(&c), "top"), 2 * folded);
 }
 
 #[test]
@@ -295,9 +289,32 @@ fn a_block_stays_shared_whatever_the_threshold() {
     let ir = bit(&c);
     // The two parameter sets of the block definition merge, and the survivor is a boundary.
     assert_eq!(ir.modules().len(), 2);
-    assert_eq!(gates(&ir, "leaf"), 4);
+    // A block keeps its scope, not unoptimised content: the constant that both instances tie
+    // folds the gates inside it.
+    assert!(gates(&ir, "leaf") < 4, "{}", gates(&ir, "leaf"));
     let snap = c.db.snapshot();
     assert_eq!(snap.design.ext::<Tops>(&TOPS).unwrap().applied(), [0, 1]);
+}
+
+/// A block under `hier.mode = flat` (the default) takes the facts that hold at every occurrence,
+/// as under `shared`: the meaning of a block does not depend on the mode. The sign-off of the
+/// netlist with the block as a module passes.
+#[test]
+fn a_block_under_flat_takes_the_facts_that_every_occurrence_ties() {
+    let reg = registry();
+    let mut c = ctx(&reg, &[]);
+    crate::synth_check::call(&reg, &mut c, "design.block", json!({"module": "leaf"})).unwrap();
+    lower(&reg, &mut c).unwrap();
+    let ir = bit(&c);
+    assert!(
+        ir.modules()
+            .into_iter()
+            .any(|m| ir.module_name(m) == "leaf"),
+        "the block stays a module"
+    );
+    assert!(gates(&ir, "leaf") < 4, "{}", gates(&ir, "leaf"));
+    steps(&reg, &mut c, &["map"]);
+    call(&reg, &mut c, "synth.check", json!({})).unwrap();
 }
 
 #[test]
@@ -330,7 +347,7 @@ fn modules_below_the_threshold_stay_apart_and_are_copied() {
     assert_eq!(gates(&bit(&c), "top"), 4);
     let note = notes(&mut c, "SYN0134");
     assert!(note[0].starts_with("0 modules merged"), "{note:?}");
-    assert_eq!(notes(&mut c, "SYN0135"), Vec::<String>::new());
+    assert_eq!(notes(&mut c, "SYN0140"), Vec::<String>::new());
     let snap = c.db.snapshot();
     assert_eq!(
         snap.design.ext::<Tops>(&TOPS).unwrap().applied(),
@@ -342,17 +359,17 @@ fn modules_below_the_threshold_stay_apart_and_are_copied() {
     assert_eq!(out["outputs_different"], 0, "{out}");
 }
 
-/// The stage `dce` after a shared lowering keeps the logic of the boundary: the constant
-/// of the instances is not used in the leaf, and the sweep with the golden side runs.
+/// The stage `dce` after a shared lowering: the constant that the instances tie is folded in the
+/// leaf, and the sweep with the golden side runs.
 #[test]
-fn remove_unread_keeps_the_logic_of_a_shared_leaf() {
+fn remove_unread_runs_on_the_folded_logic_of_a_shared_leaf() {
     let reg = registry();
     let mut c = ctx(&reg, &shared(0));
     lower(&reg, &mut c).unwrap();
     let run = |c: &mut Ctx, p: Value| crate::synth_check::stage(&reg, c, "dce", p).unwrap();
     let out = run(&mut c, json!({}));
     assert_eq!(out["registers_removed"], 0, "{out}");
-    assert_eq!(gates(&bit(&c), "leaf"), 4);
+    assert!(gates(&bit(&c), "leaf") < 4);
 }
 
 // ---- the copy that stops at boundaries ----
@@ -1084,6 +1101,30 @@ fn a_pin_that_a_constraint_names_stays_a_kept_buffer() {
     );
 }
 
+/// A pin of an instance of a shared module that a constraint names: its bit takes no fact at any
+/// occurrence of the module (here the constant that both instances tie), no buffer is made, and
+/// the note `SYN0140` says what was kept out.
+#[test]
+fn a_named_pin_of_a_shared_instance_keeps_its_constant_out_of_the_module() {
+    let reg = registry();
+    let mut c = ctx(&reg, &shared(0));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("d.sdc");
+    std::fs::write(&file, "set_false_path -through [get_pins u0/flush]\n").unwrap();
+    call(&reg, &mut c, "io.read_sdc", json!({"files": [file]})).unwrap();
+    let out = lower(&reg, &mut c).unwrap();
+    assert_eq!(out["inline"]["pins_kept"], 0, "{out}");
+    assert_eq!(gates(&bit(&c), "leaf"), 4, "the pin keeps the constant out");
+    let note = notes(&mut c, "SYN0140");
+    assert_eq!(note.len(), 1, "{note:?}");
+    assert!(note[0].ends_with("flush[0]"), "{}", note[0]);
+    // The pin is recorded once, for the survivor, and the golden side seals the whole group.
+    let tops = c.db.snapshot().design.ext::<Tops>(&TOPS).unwrap().clone();
+    assert_eq!(tops.pins().len(), 1, "{:?}", tops.pins());
+    steps(&reg, &mut c, &["map"]);
+    call(&reg, &mut c, "synth.check", json!({})).unwrap();
+}
+
 /// One bit of a vector port: the row of the record has its bit, the cell is named by it, the
 /// other bit has no buffer, and the SDC name `u0/y[1]` resolves to the buffer.
 #[test]
@@ -1278,10 +1319,11 @@ fn deep_like() -> (WordIr, WModuleId) {
     (ir, top)
 }
 
-/// The golden side of a shared lowering keeps both parameter sets of the boundary unspecialised,
-/// each with its full gate count, which is the count of the survivor in the implementation.
+/// The golden side of a shared lowering gives each member of a merged group the facts that the
+/// netlist applied to its survivor: both parameter sets of the boundary are folded as the one
+/// module in the netlist is.
 #[test]
-fn the_golden_side_keeps_every_member_unspecialised() {
+fn the_golden_side_gives_every_member_the_facts_of_its_survivor() {
     use sc_synth::{DatapathKnobs, DontUse, GoldMode, LowerOpts, MatchLib};
     let reg = registry();
     let mut c = ctx(&reg, &shared(0));
@@ -1305,36 +1347,334 @@ fn the_golden_side_keeps_every_member_unspecialised() {
         None,
     )
     .unwrap();
-    // Both members are boundaries; the netlist holds only the survivor, with 4 gates.
+    let netlist = gates(design.ext::<BitIr>(&BIT).unwrap(), "leaf");
+    assert!(netlist < 4, "the survivor keeps {netlist} gates");
     for name in ["leaf", "leaf_1"] {
-        assert_eq!(gates(&g.bit, name), 4, "golden {name}");
+        assert_eq!(gates(&g.bit, name), netlist, "golden {name}");
     }
-    assert_eq!(gates(design.ext::<BitIr>(&BIT).unwrap(), "leaf"), 4);
+    // The record: one group, one fact (the tied `flush` bit).
+    let tops = design.ext::<Tops>(&TOPS).unwrap();
+    assert_eq!(tops.groups().len(), 1, "{:?}", tops.groups());
+    assert_eq!(tops.facts().len(), 1, "{:?}", tops.facts());
 }
 
-/// With the rule that no constant crosses a shared port removed (the constants propagated into
-/// the boundary as the flat flow does), the netlist's leaf differs from the golden leaf, which
-/// keeps its logic: `synth.check` reports it.
+/// `design()` with the second instance of the leaf tying `flush` to an input: the group has no
+/// constant at every occurrence, though the first member's instance alone does.
+fn mixed_design() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let l0 = leaf(&mut ir, "leaf");
+    let l1 = leaf(&mut ir, "leaf_1");
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 2);
+    let b = input(&mut ir, top, "b", 2);
+    let f = input(&mut ir, top, "f", 1);
+    let zero = constant(&mut ir, top, 1, 0);
+    for (k, (callee, flush)) in [(l0, zero), (l1, f)].into_iter().enumerate() {
+        let name = format!("u{k}");
+        let u = ir
+            .add_op(
+                top,
+                OpSpec::Inst {
+                    callee,
+                    name: &name,
+                    args: &[a, b, flush],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let y = ValueId::new(ir.op_results(u).start);
+        let out = format!("y{k}");
+        ir.add_op(
+            top,
+            OpSpec::Output {
+                name: &out,
+                value: y,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    (ir, top)
+}
+
+/// A merged group whose members meet different contexts: the netlist applies nothing to the
+/// survivor, and the golden side applies nothing to either member (its own meet would fold the
+/// first member), so `synth.check` passes.
 #[test]
-fn the_rule_that_no_constant_crosses_a_shared_port_is_what_the_check_needs() {
+fn a_merged_group_with_different_contexts_passes_the_check() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &shared(0), mixed_design());
+    steps(&reg, &mut c, &["lower"]);
+    let tops = c.db.snapshot().design.ext::<Tops>(&TOPS).unwrap().clone();
+    assert_eq!(tops.groups().len(), 1);
+    assert!(tops.facts().is_empty(), "{:?}", tops.facts());
+    assert_eq!(gates(&bit(&c), "leaf"), 4);
+    steps(&reg, &mut c, &["map"]);
+    call(&reg, &mut c, "synth.check", json!({})).unwrap();
+}
+
+/// The register `h` of `top`: reset to 0 by `rst` (asynchronous, active high) and loading 0, so it
+/// only ever holds its reset value. Its output is the hold constant of the step `dce`.
+fn held_register(ir: &mut WordIr, top: WModuleId, clk: ValueId, rst: ValueId) -> ValueId {
+    let zero = constant(ir, top, 1, 0);
+    let h = ir
+        .add_op(
+            top,
+            OpSpec::Reg {
+                name: "h",
+                clk,
+                d: zero,
+                en: None,
+                reset: Some(Reset {
+                    kind: ResetKind::Async,
+                    signal: rst,
+                    value: zero,
+                }),
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ValueId::new(ir.op_results(h).start)
+}
+
+/// An instance `name` of `callee` with the arguments `args` whose result is the output `out`.
+fn instance(ir: &mut WordIr, top: WModuleId, callee: WModuleId, name: &str, args: &[ValueId]) {
+    let u = ir
+        .add_op(top, OpSpec::Inst { callee, name, args }, None, None)
+        .unwrap();
+    let y = ValueId::new(ir.op_results(u).start);
+    let out = format!("y_{name}");
+    ir.add_op(
+        top,
+        OpSpec::Output {
+            name: &out,
+            value: y,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+}
+
+/// `leaf` and `leaf_1` (equal content, one instance each): the first ties `flush` to 0, the
+/// second to the input `f`, so the merged group has no constant at every occurrence. `top` also
+/// holds a register at its reset value and reads it: the hold step proves it.
+fn held_mixed_design() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let l0 = leaf(&mut ir, "leaf");
+    let l1 = leaf(&mut ir, "leaf_1");
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 2);
+    let b = input(&mut ir, top, "b", 2);
+    let f = input(&mut ir, top, "f", 1);
+    let rst = input(&mut ir, top, "rst", 1);
+    let clk = input(&mut ir, top, "clk", 1);
+    let zero = constant(&mut ir, top, 1, 0);
+    let h = held_register(&mut ir, top, clk, rst);
+    ir.add_op(
+        top,
+        OpSpec::Output {
+            name: "q",
+            value: h,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    instance(&mut ir, top, l0, "u0", &[a, b, zero]);
+    instance(&mut ir, top, l1, "u1", &[a, b, f]);
+    (ir, top)
+}
+
+/// One `leaf` with two instances that tie `flush` to the held register of `top`: after the hold
+/// step both tie 0.
+fn held_shared_design() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let l0 = leaf(&mut ir, "leaf");
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 2);
+    let b = input(&mut ir, top, "b", 2);
+    let rst = input(&mut ir, top, "rst", 1);
+    let clk = input(&mut ir, top, "clk", 1);
+    let h = held_register(&mut ir, top, clk, rst);
+    instance(&mut ir, top, l0, "u0", &[a, b, h]);
+    instance(&mut ir, top, l0, "u1", &[a, b, h]);
+    (ir, top)
+}
+
+/// The knobs that make the hold step run: the reset and the clock of the designs above.
+fn hold_knobs() -> Vec<(&'static str, KnobValue)> {
+    let mut set: Vec<(&'static str, KnobValue)> = shared(0).into_iter().collect();
+    set.push((
+        "equiv.resets",
+        KnobValue::Map([("rst".to_owned(), "high".to_owned())].into()),
+    ));
+    set.push((
+        "equiv.clock",
+        KnobValue::List(vec!["clk".into(), "posedge".into()]),
+    ));
+    set
+}
+
+/// The hold step proves `h` and replaces it by its reset value, and the engine runs again on the
+/// constants. A merged group whose members meet different contexts must be treated by that run
+/// as the lowering treated it, on both sides: the golden side applies the record, not its own
+/// meet (which folds the first member), so `synth.check` passes.
+#[test]
+fn a_hold_constant_in_a_merged_group_with_different_contexts_passes_the_check() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &hold_knobs(), held_mixed_design());
+    steps(&reg, &mut c, &["lower", "dce"]);
+    // The hold step ran (the register is gone), and the group took no new fact.
+    assert_eq!(gates(&bit(&c), "leaf"), 4);
+    steps(&reg, &mut c, &["map"]);
+    call(&reg, &mut c, "synth.check", json!({})).unwrap();
+}
+
+/// A hold constant folds into a port bit of an instance of a shared module that no constraint
+/// names, and not into one that a constraint names: the pin keeps its meaning.
+#[test]
+fn a_hold_constant_does_not_fold_into_a_named_pin_of_a_shared_instance() {
+    let reg = registry();
+    // No constraint: both instances tie the hold constant, so the module folds `flush`.
+    let mut c = ctx_of(&reg, &hold_knobs(), held_shared_design());
+    steps(&reg, &mut c, &["lower", "dce"]);
+    let folded = gates(&bit(&c), "leaf");
+    assert!(folded < 4, "the hold constant did not reach the module");
+    // A constraint names the pin at one instance: the whole module keeps the bit.
+    let mut c = ctx_of(&reg, &hold_knobs(), held_shared_design());
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("d.sdc");
+    std::fs::write(&file, "set_false_path -through [get_pins u0/flush]\n").unwrap();
+    call(&reg, &mut c, "io.read_sdc", json!({"files": [file]})).unwrap();
+    steps(&reg, &mut c, &["lower", "dce"]);
+    assert_eq!(gates(&bit(&c), "leaf"), 4, "the named pin folded");
+    steps(&reg, &mut c, &["map"]);
+    call(&reg, &mut c, "synth.check", json!({})).unwrap();
+}
+
+/// `leaf` and `leaf_1` (equal content) with the outputs `y = a & b` and `z = a ^ b`; `top` has one
+/// instance of each, reads `y` of both, and reads `z` of the second only when `read_second`.
+fn unread_group_design(read_second: bool) -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let mut leaves = Vec::new();
+    for name in ["leaf", "leaf_1"] {
+        let m = ir.add_module(name).unwrap();
+        let a = input(&mut ir, m, "a", 2);
+        let b = input(&mut ir, m, "b", 2);
+        let y = nary(&mut ir, m, OpKind::And, &[a, b]);
+        let z = nary(&mut ir, m, OpKind::Xor, &[a, b]);
+        for (n, v) in [("y", y), ("z", z)] {
+            ir.add_op(m, OpSpec::Output { name: n, value: v }, None, None)
+                .unwrap();
+        }
+        leaves.push(m);
+    }
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 2);
+    let b = input(&mut ir, top, "b", 2);
+    for (k, callee) in leaves.into_iter().enumerate() {
+        let name = format!("u{k}");
+        let u = ir
+            .add_op(
+                top,
+                OpSpec::Inst {
+                    callee,
+                    name: &name,
+                    args: &[a, b],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        for (j, o) in ["y", "z"].into_iter().enumerate() {
+            if j == 1 && !(read_second && k == 1) {
+                continue;
+            }
+            let v = ValueId::new(ir.op_results(u).start + u32::try_from(j).unwrap());
+            let out = format!("{o}{k}");
+            ir.add_op(
+                top,
+                OpSpec::Output {
+                    name: &out,
+                    value: v,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        }
+    }
+    (ir, top)
+}
+
+/// The stage `dce` on a merged group whose output no instance reads: the netlist walks the one
+/// merged module and the golden side each member, so the walk does not cross the group, and
+/// `synth.check` passes.
+#[test]
+fn dce_on_a_merged_group_with_an_output_no_instance_reads_passes_the_check() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &shared(0), unread_group_design(false));
+    steps(&reg, &mut c, &["lower", "dce", "map"]);
+    call(&reg, &mut c, "synth.check", json!({})).unwrap();
+}
+
+/// The same with an output that only the second member's instance reads: the merged module is
+/// read through it, and the first member's golden copy must keep the logic too.
+#[test]
+fn dce_on_a_merged_group_with_an_output_one_instance_reads_passes_the_check() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &shared(0), unread_group_design(true));
+    steps(&reg, &mut c, &["lower", "dce", "map"]);
+    call(&reg, &mut c, "synth.check", json!({})).unwrap();
+}
+
+/// Replaces the record of `Tops` with `edit` of it.
+fn edit_tops(c: &mut Ctx, edit: impl FnOnce(&Tops) -> Tops) {
+    let tops = edit(c.db.snapshot().design.ext::<Tops>(&TOPS).unwrap());
+    let mut t = c.db.begin();
+    t.set_extension(Arc::new(tops)).unwrap();
+    let _ = t.commit("record");
+}
+
+/// The record is what makes the golden side fold the members as the netlist folds the survivor:
+/// without its facts the golden side keeps the logic that the netlist folded, and the check
+/// reports the difference.
+#[test]
+fn the_check_needs_the_recorded_facts() {
     let reg = registry();
     let mut c = ctx(&reg, &shared(0));
-    steps(&reg, &mut c, &["lower"]);
-    // The mutation: propagate with no boundary kept.
-    let snap = c.db.snapshot();
-    let design = &snap.design;
-    let mut ir = design.ext::<BitIr>(&BIT).unwrap().clone();
-    let word = design.ext::<WordIr>(&sc_word::WORD).unwrap();
-    let tops = sc_synth::specialise::tops_in(&ir, word, design.ext::<Tops>(&TOPS));
-    sc_synth::specialise::propagate_port_constants(&mut ir, &tops, &[]).unwrap();
-    drop(snap);
-    let mut t = c.db.begin();
-    t.set_extension(Arc::new(ir)).unwrap();
-    let _ = t.commit("mutation");
-    steps(&reg, &mut c, &["map"]);
+    steps(&reg, &mut c, &["lower", "map"]);
+    call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    edit_tops(&mut c, |t| t.with_facts(&[]));
     let e = call(&reg, &mut c, "synth.check", json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "CHK0001", "{}", e.message);
-    assert!(e.message.contains("module leaf"), "{}", e.message);
+}
+
+/// A recorded fact does not justify itself: a fact that does not hold at an instance of a member
+/// is refused by the premises that the golden side reads again.
+#[test]
+fn a_recorded_fact_that_does_not_hold_is_refused() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &shared(0), mixed_design());
+    steps(&reg, &mut c, &["lower", "map"]);
+    // The group claims that `flush` (input bit 4: `a` and `b` are two bits each) is 0 at every
+    // instance; the second member's instance ties it to the input `f`.
+    let survivor = c.db.snapshot().design.ext::<Tops>(&TOPS).unwrap().groups()[0].1;
+    edit_tops(&mut c, |t| {
+        t.with_facts(&[(
+            survivor,
+            sc_synth::PortFact::Tied {
+                index: 4,
+                value: false,
+            },
+        )])
+    });
+    let e = call(&reg, &mut c, "synth.check", json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0122", "{}", e.message);
 }
 
 /// The stage `lower` records what it copied and `synth.check` reads the record: a check in the other

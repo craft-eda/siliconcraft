@@ -2,7 +2,7 @@
 //!
 //! `run_proof` takes the claims R and the port hypotheses H of the rounds across modules, proves them with [`Prover`], replaces every proven register
 //! output by its constant (`BitIr::replace_uses_many`), then runs the constant propagation across
-//! the modules ([`propagate_port_constants_in`], with the modules that got constants as the ones
+//! the modules ([`propagate_port_constants_scoped`], with the modules that got constants as the ones
 //! whose gates with a constant fanin are folded) and checks it with `Propagated::verify_premises`,
 //! `Propagated::reference` and `check_propagation`: the folding is never trusted. The registers
 //! and the cones they kept alive are left for `Dce`.
@@ -26,7 +26,9 @@ use super::prove::{Dropped, Hyp, Proof, ProofSet, Prover};
 use super::rounds::{Options as RoundOptions, rounds};
 use crate::codes::{SYN0901, SYN0912, SYN0914};
 use crate::dce::BitSubject;
-use crate::specialise::{Propagated, check_propagation, propagate_port_constants_in};
+use crate::specialise::{
+    FactScope, Propagated, check_propagation, propagate_port_constants_scoped,
+};
 use sc_pass::{Check, Mismatch};
 
 /// Replaces the registers of `claims` by their constants in `ir` and propagates the constants
@@ -39,7 +41,7 @@ pub fn substitute(
     ir: &mut BitIr,
     claims: &[(BModuleId, NodeId, bool)],
     tops: &[BModuleId],
-    kept: &[BModuleId],
+    scope: FactScope<'_>,
 ) -> Result<(BitIr, Propagated), Diagnostic> {
     let pairs: Vec<(Lit, Lit)> = claims
         .iter()
@@ -60,7 +62,7 @@ pub fn substitute(
         .into_iter()
         .collect();
     let _span = tracing::info_span!("phase", name = "propagate").entered();
-    let tied = propagate_port_constants_in(ir, tops, kept, &modules)?;
+    let tied = propagate_port_constants_scoped(ir, tops, &modules, scope)?;
     Ok((before, tied))
 }
 
@@ -162,17 +164,18 @@ pub(super) fn houdini(job: &Job, p: HoudiniIn<'_>) -> Result<Proof, Diagnostic> 
 pub(crate) fn substitute_checked(
     ir: &mut BitIr,
     claims: &[(BModuleId, NodeId, bool)],
-    (tops, kept): (&[BModuleId], &[BModuleId]),
+    tops: &[BModuleId],
+    scope: FactScope<'_>,
     opts: &CheckOpts,
     job: &Job,
     checked: bool,
 ) -> Result<Propagated, Vec<Diagnostic>> {
-    let (subst, tied) = substitute(ir, claims, tops, kept).map_err(|d| vec![d])?;
+    let (subst, tied) = substitute(ir, claims, tops, scope).map_err(|d| vec![d])?;
     if !checked {
         return Ok(tied);
     }
     let span = tracing::info_span!("phase", name = "premises").entered();
-    tied.verify_premises(ir, tops, kept).map_err(|d| vec![d])?;
+    tied.verify_premises(ir, tops).map_err(|d| vec![d])?;
     drop(span);
     let span = tracing::info_span!("phase", name = "reference").entered();
     let reference = tied.reference_from(subst).map_err(|d| vec![d])?;
@@ -196,16 +199,18 @@ fn loop_filter(subject: &BitSubject) -> Result<(), Diagnostic> {
     found.map_or(Ok(()), Err)
 }
 
-/// Proves the claims and rewrites `subject`. The serial parts are the merge of the verdicts per
-/// round (see [`Prover`]) and the propagation (a worklist over replaced nodes, edit-sized).
-pub(super) fn run_proof(
-    h: &mut SeqConstprop,
-    subject: &mut BitSubject,
-    env: &mut Env,
-    opts: &CheckOpts,
-) -> Result<(), Diagnostic> {
-    h.proof = None;
-    // R and H of the rounds across modules, with the test hooks added.
+/// The first of `diags` as the error, the others emitted in order.
+fn first_and_emit_rest(env: &mut Env, mut diags: Vec<Diagnostic>) -> Diagnostic {
+    let first = diags.remove(0);
+    for d in diags {
+        env.emit(d);
+    }
+    first
+}
+
+/// R and H of the rounds across modules, with the test hooks added, as the set the prover starts
+/// from.
+fn start_set(h: &SeqConstprop) -> ProofSet {
     let claims: Vec<(BModuleId, NodeId, bool)> = h
         .claims
         .iter()
@@ -224,7 +229,19 @@ pub(super) fn run_proof(
         })
         .chain(h.extra_hyps.iter().copied())
         .collect();
-    let start = ProofSet::new(&claims, &hyps);
+    ProofSet::new(&claims, &hyps)
+}
+
+/// Proves the claims and rewrites `subject`. The serial parts are the merge of the verdicts per
+/// round (see [`Prover`]) and the propagation (a worklist over replaced nodes, edit-sized).
+pub(super) fn run_proof(
+    h: &mut SeqConstprop,
+    subject: &mut BitSubject,
+    env: &mut Env,
+    opts: &CheckOpts,
+) -> Result<(), Diagnostic> {
+    h.proof = None;
+    let start = start_set(h);
     if start.is_empty() {
         return Ok(());
     }
@@ -258,23 +275,20 @@ pub(super) fn run_proof(
     }
     let _rewrite_phase = env.live.phase("rewrite");
     let checked = crate::self_check_on(&env.knobs)?;
-    let tied = match substitute_checked(
+    let scope = FactScope {
+        pins: &h.inputs.pins,
+        selected: &h.inputs.selected,
+    };
+    let tied = substitute_checked(
         &mut subject.ir,
         &claims,
-        (&tops, &kept),
+        &tops,
+        scope,
         opts,
         &env.job,
         checked,
-    ) {
-        Ok(t) => t,
-        Err(mut diags) => {
-            let first = diags.remove(0);
-            for d in diags {
-                env.emit(d);
-            }
-            return Err(first);
-        }
-    };
+    )
+    .map_err(|diags| first_and_emit_rest(env, diags))?;
     let ir = &subject.ir;
     h.replaced = u32::try_from(claims.len()).unwrap_or(u32::MAX);
     h.folded = tied
@@ -348,9 +362,17 @@ impl Check<BitSubject> for HoldRefinement {
         let claims = set.all_claims();
         let mut expect = before.ir.clone();
         if !claims.is_empty() {
-            let (subst, tied) = substitute(&mut expect, &claims, tops, kept)?;
+            let (subst, tied) = substitute(
+                &mut expect,
+                &claims,
+                tops,
+                FactScope {
+                    pins: &self.inputs.pins,
+                    selected: &self.inputs.selected,
+                },
+            )?;
             let span = tracing::info_span!("phase", name = "premises").entered();
-            tied.verify_premises(&expect, tops, kept)?;
+            tied.verify_premises(&expect, tops)?;
             drop(span);
             let span = tracing::info_span!("phase", name = "reference").entered();
             let reference = tied.reference_from(subst)?;

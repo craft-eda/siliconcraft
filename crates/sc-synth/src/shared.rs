@@ -3,7 +3,7 @@
 //!
 //! After the lowering, `sc_bit::merge::merge_equal` makes one module of each distinct content.
 //! This module says what the merge may not join ([`merge_classes`]), which merged modules stay
-//! shared ([`shared_boundaries`]) and what no longer crosses their ports ([`port_meet_bits`]).
+//! shared ([`shared_boundaries`]) and which constants a named pin keeps out ([`port_meet_bits`]).
 //!
 //! Gates are counted as the stage `lower` counts them: the `And` and `Xor` nodes of a module
 //! ([`gates_of`]). A content stays shared when the gates that a copy into its parents would
@@ -13,7 +13,7 @@
 //! Cost and parallelism: the gates of the modules of a level of the definition graph are one
 //! parallel map on the pool of the kernel (every module comes after the modules it
 //! instantiates); the decisions of a level are one serial pass over its modules.
-//! [`port_meet_bits`] is one scan of the instances of the boundaries (serial, edit-sized next
+//! [`port_meet_bits`] is one scan of the instances of the modules with a named pin (serial, edit-sized next
 //! to the work around it). The results do not depend on the thread count.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +22,7 @@ use sc_api::diag::Diagnostic;
 use sc_bit::merge::MergeReport;
 use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeKind};
 
-use crate::codes::{SYN0134, SYN0135, SYN0136};
+use crate::codes::{SYN0134, SYN0136, SYN0140};
 
 /// The most definitions or bits a note names; the rest is counted.
 const NAMED: usize = 8;
@@ -336,21 +336,20 @@ pub fn apart_modules(
     apart
 }
 
-/// For each module of `boundaries` that is no top, the input bits (by position among its input
-/// bits, ascending) that every instance of it ties to the same constant: one entry for each
-/// bit, in module and bit order. `ir` is the Bit IR after the propagation with the boundaries
-/// kept, so these are the facts that the boundaries did not use. One scan of the instances of
-/// the boundaries; `ir` is not changed.
+/// For each module that is no top and has a bit in `pins`, the input bits of `pins` (by position
+/// among its input bits, ascending) that every instance ties to the same constant: one entry for
+/// each bit, in module and bit order. `ir` is the Bit IR after the propagation, so these are the
+/// facts that the pins kept out. One scan of the instances of the modules; `ir` is not changed.
 #[must_use]
 pub fn port_meet_bits(
     ir: &BitIr,
     tops: &[BModuleId],
-    boundaries: &[BModuleId],
+    pins: &crate::specialise::PinKeep,
 ) -> Vec<(BModuleId, u32)> {
-    let wanted: BTreeSet<BModuleId> = boundaries
+    let wanted: BTreeSet<BModuleId> = pins
         .iter()
-        .copied()
-        .filter(|m| !tops.contains(m))
+        .filter(|(m, out, _)| !out && !tops.contains(m))
+        .map(|&(m, _, _)| m)
         .collect();
     if wanted.is_empty() {
         return Vec::new();
@@ -386,7 +385,7 @@ pub fn port_meet_bits(
     let mut out = Vec::new();
     for (m, t) in ties {
         for (k, slot) in t.iter().enumerate() {
-            if slot.is_some() {
+            if slot.is_some() && pins.contains(&(m, false, k)) {
                 out.push((m, u32::try_from(k).unwrap_or(u32::MAX)));
             }
         }
@@ -407,7 +406,7 @@ fn input_name(ir: &BitIr, m: BModuleId, index: u32) -> String {
         )
 }
 
-/// The note `SYN0135` for each module of `bits` (see [`port_meet_bits`]): its count of input
+/// The note `SYN0140` for each module of `bits` (see [`port_meet_bits`]): its count of input
 /// bits and the names of the first of them.
 #[must_use]
 pub fn meet_notes(ir: &BitIr, bits: &[(BModuleId, u32)]) -> Vec<Diagnostic> {
@@ -432,9 +431,9 @@ pub fn meet_notes(ir: &BitIr, bits: &[(BModuleId, u32)]) -> Vec<Diagnostic> {
             String::new()
         };
         out.push(Diagnostic::new(
-            SYN0135,
+            SYN0140,
             format!(
-                "module {}: {} tied to the same constant at every occurrence, not used because the module is shared: {}{tail}",
+                "module {}: {} tied to the same constant at every occurrence, not used because a constraint names the pin: {}{tail}",
                 ir.module_name(m),
                 if group.len() == 1 {
                     "1 input bit is".to_owned()

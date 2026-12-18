@@ -645,7 +645,7 @@ need = "Hierarchy flattening and boundary optimisation; decide which hierarchy t
 reference = "Yosys flatten, hierarchy"
 status = "in-progress"
 issues = [104]
-note = "`design.flatten`, `design.block` and `lower` stage flatten or keep modules; the stage runs the passes `merge_modules`, `port_constants` and `inline` for it, each with IR-text cases and fault hooks; a block is a kept scope under every `hier.mode`; with `shared` a repeated content stays shared when its gates times its occurrences less one reach a threshold; the rule that decides which hierarchy to ungroup by cost and timing is not done."
+note = "`design.flatten`, `design.block` and `lower` stage flatten or keep modules; the stage runs the passes `merge_modules`, `port_constants` and `inline` for it, each with IR-text cases and fault hooks; a block is a kept scope under every `hier.mode`; constants, equal or opposite inputs and unread outputs that hold at every occurrence of a shared module or block are used inside it, except at port bits that a constraint names; with `shared` a repeated content stays shared when its gates times its occurrences less one reach a threshold; the rule that decides which hierarchy to ungroup by cost and timing is not done."
 
 [[capability]]
 guide = "synthesis/clock-gating#inferring-clock-gates"

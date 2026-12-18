@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
-use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
+use sc_bit::{BInstId, BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
 use sc_db::DpRegionTable;
 use sc_kernel::Env;
 
@@ -53,8 +53,10 @@ pub struct BitSubject {
     /// The modules that count as tops besides those nothing instantiates: their output port
     /// bits are read (`elaborate` records them, `tops_in`).
     pub tops: Vec<BModuleId>,
-    /// The kept modules (`applied_in`): boundaries of the unread walk. Their output port bits
-    /// are read and so are the pins of their instances, so no unread fact crosses them.
+    /// The kept modules: boundaries of the pass at hand. For [`Dce`] these are the sealed modules
+    /// (`sealed_in`: modules with a port bit that a constraint names): their output port bits are
+    /// read and so are the pins of their instances, so no unread fact crosses them. The other
+    /// passes read the boundaries of the lowering (`applied_in`).
     pub kept: Vec<BModuleId>,
 }
 
@@ -142,6 +144,12 @@ pub enum DceFault {
     ReadRegister,
     /// The keep flag is ignored: a kept register that nothing reads is removed.
     IgnoreKeep,
+    /// An output bit that one instance of a module reads and another does not counts as read
+    /// at none: its driver is removed, and the instance that reads it reads 0.
+    ReadAtOneInstance,
+    /// What the walk across the instance tree finds unread is removed only in a module that
+    /// loses a register that way (the rule before it covered every module).
+    RegisterFilter,
 }
 
 /// The pass that removes what nothing reads.
@@ -219,8 +227,14 @@ impl Pass<BitSubject> for Dce {
             &subject.ir,
             &subject.tops,
             &subject.kept,
-            self.fault != Some(DceFault::IgnoreKeep),
+            (
+                self.fault != Some(DceFault::IgnoreKeep),
+                self.fault == Some(DceFault::RegisterFilter),
+            ),
         )?;
+        if self.fault == Some(DceFault::ReadAtOneInstance) {
+            read_at_one_instance(&subject.ir, &mut unread);
+        }
         if self.fault == Some(DceFault::ReadRegister) {
             let victim = (0..subject.ir.node_count()).map(NodeId::new).find(|n| {
                 subject.ir.is_alive(*n) && subject.ir.node_kind(*n).is_seq() && !unread.contains(n)
@@ -294,14 +308,15 @@ pub fn kill_unread_among(
     Ok(dead.len())
 }
 
-/// The nodes the pass removes: what [`BitIr::unread_nodes`] finds, and, in a module in which the
-/// walk across the instance tree finds a register unread, everything that walk finds unread in
-/// that module.
+/// The nodes the pass removes: what [`BitIr::unread_nodes`] finds, and everything that the walk
+/// across the instance tree finds unread. A shared module is read when any instance of it reads
+/// the bit (the meet over its occurrences), so what is unread at every instance goes with its
+/// cone; the modules `kept` are sealed.
 fn unread_to_remove(
     ir: &BitIr,
     tops: &[BModuleId],
     kept: &[BModuleId],
-    use_keep: bool,
+    (use_keep, register_filter): (bool, bool),
 ) -> Result<Vec<NodeId>, Diagnostic> {
     let roots = if use_keep {
         crate::keep_mark::kept_roots(ir)
@@ -310,20 +325,66 @@ fn unread_to_remove(
     };
     let local = ir.unread_nodes_with_roots(&roots)?;
     let across = ir.unread_nodes_across_kept(&roots, tops, kept)?;
-    let mut with_register: BTreeSet<u32> = BTreeSet::new();
-    for &n in &across {
-        if ir.node_kind(n).is_seq()
-            && let Some(m) = ir.node_module(n)
-        {
-            with_register.insert(m.raw());
+    let mut out: BTreeSet<NodeId> = local.into_iter().collect();
+    if register_filter {
+        // The fault: only the modules in which the walk finds a register unread.
+        let with_register: BTreeSet<u32> = across
+            .iter()
+            .filter(|&&n| ir.node_kind(n).is_seq())
+            .filter_map(|&n| ir.node_module(n).map(BModuleId::raw))
+            .collect();
+        out.extend(across.into_iter().filter(|&n| {
+            ir.node_module(n)
+                .is_some_and(|m| with_register.contains(&m.raw()))
+        }));
+    } else {
+        out.extend(across);
+    }
+    Ok(out.into_iter().collect())
+}
+
+/// The fault [`DceFault::ReadAtOneInstance`]: the driver of an output bit that some instance
+/// of its module leaves unread (nothing in the parent reads that instance output) joins
+/// `unread`, though another instance reads it.
+fn read_at_one_instance(ir: &BitIr, unread: &mut Vec<NodeId>) {
+    let mut extra = BTreeSet::new();
+    for m in ir.modules() {
+        let mut read: BTreeSet<NodeId> = BTreeSet::new();
+        for n in ir.nodes_of(m) {
+            if matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor) {
+                read.extend(ir.fanins(n).map(Lit::node));
+            }
+        }
+        for i in ir.insts_of(m) {
+            read.extend(ir.inst_inputs(i).into_iter().map(Lit::node));
+        }
+        for p in ir.ports_of(m) {
+            let info = ir.port_info(p);
+            if info.dir == BitPortDir::Out {
+                read.insert(Lit::from_raw(info.driver).node());
+            }
+        }
+        for n in ir.nodes_of(m) {
+            if ir.node_kind(n) != NodeKind::InstOut || read.contains(&n) {
+                continue;
+            }
+            let [inst, pin] = ir.fanins(n).map(Lit::raw);
+            let callee = ir.inst_callee(BInstId::new(inst));
+            let driver = ir
+                .ports_of(callee)
+                .into_iter()
+                .map(|p| ir.port_info(p))
+                .filter(|p| p.dir == BitPortDir::Out)
+                .nth(pin as usize)
+                .map(|p| Lit::from_raw(p.driver).node());
+            if let Some(d) = driver {
+                extra.insert(d);
+            }
         }
     }
-    let mut out: BTreeSet<NodeId> = local.into_iter().collect();
-    out.extend(across.into_iter().filter(|&n| {
-        ir.node_module(n)
-            .is_some_and(|m| with_register.contains(&m.raw()))
-    }));
-    Ok(out.into_iter().collect())
+    unread.extend(extra);
+    unread.sort();
+    unread.dedup();
 }
 
 /// Connects to 0 what still reads a node of `dead` from outside the set: the instance inputs

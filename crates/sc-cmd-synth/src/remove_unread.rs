@@ -19,7 +19,7 @@ use sc_synth::{
     BitRefinement, BitSubject, ClockGateKnobs, Dce, DontUse, EQUIV_RECORD, EquivPortKnobs,
     EquivRecord, HoldInputs, LegalizeDff, LegalizeRefinement, MatchLib, RecordKind, RecordRow,
     RelationKind, RelationRow, SEQ_RELATIONS, Scorr, SeqConstprop, SeqRelations, SynthKnobs, TOPS,
-    Tops, applied_in, tops_in,
+    Tops, applied_in, pins_in, sealed_in, selected_in, tops_in,
 };
 use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;
@@ -246,8 +246,15 @@ fn legalize_step(ctx: &mut Ctx, subject: &mut BitSubject) -> Result<bool, Diagno
 }
 
 /// The hold step: the facts, the proof and the rewrite of `subject`, through the pass runner.
-fn hold_step(ctx: &mut Ctx, subject: &mut BitSubject) -> Result<HoldCounts, Diagnostic> {
-    let inputs = hold_inputs(&ctx.env.knobs)?;
+fn hold_step(
+    ctx: &mut Ctx,
+    subject: &mut BitSubject,
+    (pins, selected): (&sc_synth::PinKeep, &sc_synth::Selected),
+) -> Result<HoldCounts, Diagnostic> {
+    let mut inputs = hold_inputs(&ctx.env.knobs)?;
+    // The constants that replace registers never fold into a port bit that a constraint names.
+    inputs.pins.clone_from(pins);
+    inputs.selected.clone_from(selected);
     let check = CheckKnobs::from_values(&ctx.env.knobs)?;
     let sat = SatKnobs::from_values(&ctx.env.knobs)?;
     let opts = CheckOpts {
@@ -359,6 +366,8 @@ pub(super) fn hold_inputs(values: &sc_api::knob::KnobValues) -> Result<HoldInput
             .map(|(port, level)| (port.clone(), level != "low"))
             .collect(),
         clock,
+        pins: sc_synth::PinKeep::new(),
+        selected: sc_synth::Selected::new(),
         scorr: SynthKnobs::from_values(values)?.scorr,
         reset_steps: u32::try_from(k.reset_steps).unwrap_or(u32::MAX),
         skip_hold: !SynthKnobs::from_values(values)?.seq_constprop,
@@ -382,11 +391,11 @@ impl Command<Ctx> for RemoveUnreadCmd {
         )
         .with_description(
             "Removes the flops, latches and clock gates of the Bit IR whose output nothing reads, and the AND and XOR gates that fed only them. A node is read when an output port bit of a top, a cell input or a tri-state port node reaches it through the operands, clocks, enables, data and controls of nodes that are themselves read, and through the instance tree: an instance input is read when the callee reads the input bit, and an output bit of a callee is read when an instance output of it is read, in any module. A register that only feeds itself, or only other unread registers, is unread too, and so is a loop through a child that nothing outside reads. The walk is one pass over the design and is linear in its size.\n\n\
-            A module is shared by its instances, so a node of a callee is read when any instance reads it. A module that loses a register this way also loses the gates the walk finds unread in it; an output port bit that no instance reads and whose driver is removed is driven by 0, and an instance input that reads a removed node is connected to 0. The ports and instances stay. A module that loses no register loses only what nothing in it reads. A clock gate is removed only when nothing reads its output, which includes the clocks of the registers that are kept.\n\n\
+            A module is shared by its instances, so a node of a callee is read when any instance reads it. The gates the walk finds unread are removed in every module, with or without a register; an output port bit that no instance reads and whose driver is removed is driven by 0, and an instance input that reads a removed node is connected to 0. The ports and instances stay. The walk does not cross the modules with a port bit that a constraint names, nor the members and survivors of the groups of merged modules (the netlist holds one module for a group and the check one for each member): their output bits and the pins of their instances count as read. A clock gate is removed only when nothing reads its output, which includes the clocks of the registers that are kept.\n\n\
             The pass runs through the pass runner. With `run.self_check` on (it is off by default, and tests, CI and the benchmarks turn it on), the result is compared with the input: the nodes that are live before and dead after must be removable together from a copy of the input, by a scan of the rows that does not share the walk of the pass, and the copy must be equal to the result. The note `SYN0601` gives the register bits and gates removed for each module that lost a register bit; gates that nothing reads in a module without such a loss are removed without a note and counted in `gates_removed`. The result must also be unread in the walk across the instance tree run again on the input. A self-check that fails is `SYN0603` to `SYN0607`. `synth.check` accounts for the removed registers: it shows on the lowered Word IR that nothing reads them and leaves them out of the pairing. The self-check is a check of our own work; sign-off is the external checker.\n\n\
             The command first runs the pass `legalize_dff`: the enable and the synchronous reset or set to a constant of each register that no usable flop of the library carries go into the data of the flop, exactly (`next = rst ? v : en ? d : q`); the controls that a usable flop carries stay, the asynchronous controls always stay, and with `synth.clock_gating.enable` on every enable stays on its flop (a clock gate carries it), counted by the note `SYN0130` for each module with the bits that no library flop carries (a mapping builds those as logic in front of the data pin, after the logic optimisation). The check of the pass compares the next state of every flop with its controls unfolded, and finds a flop that keeps a control that no usable flop carries (`SYN0139`).
 
-            With `synth.seq_constprop` on, which is the default, the command first reads the reset and clock facts: which input bit of which module is, through instance pins and complements only, a port of the top listed in `equiv.resets` at its active level, or the port of `equiv.clock`. The meet over all instances decides, a kept module gets no fact on its inputs, and the trace ends at the ports of the modules that nothing instantiates. Then the claims of the fixpoint across modules and the constants it finds at module ports are proved with SAT within `sat.inproc_conflicts` conflicts a query (each register's exact next state is its reset value, with every claim and port constant substituted; an item that is not decided is dropped with the note `SYN0913` and the fixpoint runs again without it, a refuted one is the error `SYN0912`), every proven register is replaced by its constant, the constants are propagated across the modules (checked as in the stage `lower`) and the result is compared with the input by proving the final claims again (`SYN0914`); the registers and cones that nothing reads then go with the removal below. The note `SYN0901` gives the register bits replaced and the gates folded for each module. It raises the notes `SYN0903` (no reset listed), `SYN0904`, `SYN0909` and `SYN0910` (registers whose reset is not a listed port, comes from a synchroniser or enters through a kept boundary, by module) and the warnings `SYN0911` and `SYN0916` (a listed name that the top lacks).\n\n\
+            With `synth.seq_constprop` on, which is the default, the command first reads the reset and clock facts: which input bit of which module is, through instance pins and complements only, a port of the top listed in `equiv.resets` at its active level, or the port of `equiv.clock`. The meet over all instances decides, a kept module gets no reset or clock fact on its inputs, and the trace ends at the ports of the modules that nothing instantiates. Then the claims of the fixpoint across modules and the constants it finds at module ports are proved with SAT within `sat.inproc_conflicts` conflicts a query (each register's exact next state is its reset value, with every claim and port constant substituted; an item that is not decided is dropped with the note `SYN0913` and the fixpoint runs again without it, a refuted one is the error `SYN0912`), every proven register is replaced by its constant, the constants are propagated across the modules as in the stage `lower` (a port bit that a constraint names takes none, and a merged group takes only the facts that the stage recorded; checked as in the stage `lower`) and the result is compared with the input by proving the final claims again (`SYN0914`); the registers and cones that nothing reads then go with the removal below. The note `SYN0901` gives the register bits replaced and the gates folded for each module. It raises the notes `SYN0903` (no reset listed), `SYN0904`, `SYN0909` and `SYN0910` (registers whose reset is not a listed port, comes from a synchroniser or enters through a kept boundary, by module) and the warnings `SYN0911` and `SYN0916` (a listed name that the top lacks).\n\n\
             The output counts the register bits replaced by their reset constant (`registers_held`), the register bits removed because nothing reads them (`registers_unread`) and the gates the constants folded (`gates_folded`), beside the totals. The step runs on the body that the stage `lower` made: with `hier.mode = flat` the body is one module, so every instance is specialised by its own context, and what holds in one instance of a module and not in another is found; with `hier.mode = shared` it runs on the shared modules with the boundaries kept, so no fact crosses a boundary.\n\n\
             With `synth.scorr` on, which is the default, the command first makes the golden side as `synth.check` makes it: the frozen Word IR lowered again (`SYN1116` without one, `SYN0110` without a library set), the constants propagated, and the copy that the stage `lower` recorded made again (`SYN1118` when the record is of the other `hier.mode`). The register correspondence asks the base of each candidate there, and the facts the command proves are recorded for sign-off (`equiv_record`) by their flat names on that golden side, over every occurrence of their module; with the knob off they are not recorded and `SYN0608` says so.",
         )
@@ -427,6 +436,15 @@ impl Command<Ctx> for RemoveUnreadCmd {
         };
         // The body is the copy that the stage `lower` made: with `hier.mode = flat` the flat body,
         // with `shared` the shared modules with the boundaries (`applied_in`) kept.
+        // The port bits that a constraint names, from the record of the stage `lower`.
+        let pins = design
+            .ext::<WordIr>(&WORD)
+            .map(|w| pins_in(bit, w, design.ext::<Tops>(&TOPS)))
+            .unwrap_or_default();
+        let selected = design
+            .ext::<WordIr>(&WORD)
+            .map(|w| selected_in(bit, w, design.ext::<Tops>(&TOPS)))
+            .unwrap_or_default();
         let mut subject = BitSubject {
             ir: bit.clone(),
             regions: design.dp_regions.clone(),
@@ -452,7 +470,7 @@ impl Command<Ctx> for RemoveUnreadCmd {
         let held = if plan.has(SeqConstprop::META.name)
             && SynthKnobs::from_values(&ctx.env.knobs)?.seq_constprop
         {
-            hold_step(ctx, &mut subject)?
+            hold_step(ctx, &mut subject, (&pins, &selected))?
         } else {
             HoldCounts::default()
         };
@@ -494,6 +512,12 @@ impl Command<Ctx> for RemoveUnreadCmd {
         }
         let mut pass = Dce::default();
         if plan.has(Dce::META.name) {
+            // The walk of unread nodes crosses every boundary but the sealed modules (a port bit
+            // that a constraint names): a shared module is read when any occurrence reads it.
+            subject.kept = design
+                .ext::<WordIr>(&WORD)
+                .map(|w| sealed_in(bit, w, design.ext::<Tops>(&TOPS)))
+                .unwrap_or_default();
             run_pass(&mut ctx.env, &mut pass, &mut subject, &BitRefinement)?;
         }
         let out = UnreadRemoval {

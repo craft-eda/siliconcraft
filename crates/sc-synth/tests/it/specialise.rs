@@ -11,7 +11,10 @@ use sc_check::CheckOpts;
 use sc_kernel::Job;
 use sc_sat::Budget;
 use sc_synth::codes::{SYN0120, SYN0121, SYN0122, SYN0124, SYN0125, SYN0126, SYN0127};
-use sc_synth::{check_propagation, propagate_port_constants};
+use sc_synth::{
+    PinKeep, PortFact, Selected, check_propagation, propagate_port_constants,
+    propagate_port_constants_recorded,
+};
 
 /// The driver of the output port bit `name` of `m`.
 fn driver(ir: &BitIr, m: BModuleId, name: &str) -> Lit {
@@ -54,7 +57,7 @@ fn a_tied_input_folds_the_gates_it_decides() {
     let mut ir = BitIr::new();
     let (c, a) = child(&mut ir, "child");
     parent(&mut ir, c, &[Lit::FALSE, Lit::FALSE]);
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
     assert_eq!(got.ports(), 1);
     assert_eq!(got.gates(), 2);
     // a & 0 = 0, and 0 ^ a = a.
@@ -98,7 +101,7 @@ fn a_constant_output_reaches_the_gates_of_the_parent() {
     ir.add_output(top, "z", 0, z).unwrap();
     let root = ir.add_module("root");
     ir.inst(root, top, "t", &[Lit::TRUE]).unwrap();
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
     // p = 1 and a = 1 at the only instances: o = 1 & 0 = 0, y = 1 & 0 = 0, z = 1 ^ 0 = 1.
     assert_eq!(driver(&ir, top, "y"), Lit::FALSE);
     assert_eq!(driver(&ir, top, "z"), Lit::TRUE);
@@ -119,7 +122,7 @@ fn a_one_makes_the_and_a_copy() {
     let mut ir = BitIr::new();
     let (c, a) = child(&mut ir, "child");
     parent(&mut ir, c, &[Lit::TRUE]);
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
     assert_eq!((got.ports(), got.gates()), (1, 2));
     // a & 1 = a, and a ^ a = 0.
     assert_eq!(driver(&ir, c, "o1"), a);
@@ -132,7 +135,7 @@ fn instances_that_disagree_leave_the_module_alone() {
     let (c, _) = child(&mut ir, "child");
     parent(&mut ir, c, &[Lit::FALSE, Lit::TRUE]);
     let before = ir.clone();
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
     assert!(got.modules.is_empty() && got.notes(&ir).is_empty());
     assert!(ir.content_eq(&before));
 }
@@ -151,7 +154,7 @@ fn one_instance_with_a_signal_leaves_the_module_alone() {
     ir.inst(top, t, "t", &[r]).unwrap();
     ir.inst(top, u, "u", &[r]).unwrap();
     let before = ir.clone();
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
     assert_eq!(got.modules, Vec::new());
     assert!(ir.content_eq(&before));
 }
@@ -171,7 +174,7 @@ fn a_constant_goes_down_two_levels_and_through_gates() {
     let top = ir.add_module("top");
     let q = ir.add_input(top, "q", 0).unwrap();
     ir.inst(top, mid, "m", &[q, Lit::TRUE, Lit::TRUE]).unwrap();
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
     let names: Vec<(&str, u32, u32)> = got
         .modules
         .iter()
@@ -194,14 +197,14 @@ fn a_top_that_is_also_instantiated_keeps_its_logic() {
     let (drv, a) = child(&mut ir, "drv");
     let top = parent(&mut ir, drv, &[Lit::FALSE]);
     let before = ir.clone();
-    let got = propagate_port_constants(&mut ir, &[drv, top], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[drv, top]).unwrap();
     // `drv` keeps `a & de`; the outputs of its instance are not constants either.
     assert_ne!(driver(&ir, drv, "o1"), Lit::FALSE);
     assert_eq!(driver(&ir, drv, "o2"), driver(&before, drv, "o2"));
     assert_eq!(got.modules, Vec::new());
     assert_eq!(driver(&ir, drv, "o3"), a);
     // Without the record, the same design is specialised.
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
     assert_eq!(got.ports(), 1);
     assert_eq!(driver(&ir, drv, "o1"), Lit::FALSE);
 }
@@ -223,7 +226,7 @@ fn a_constant_goes_up_and_then_down_into_a_sibling() {
     let (_, ua) = ir.inst(top, a_mod, "u", &[p]).unwrap();
     let (_, ub) = ir.inst(top, b_mod, "v", &[ua[0], p]).unwrap();
     ir.add_output(top, "r", 0, ub[0]).unwrap();
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
     let names: Vec<(&str, u32, u32, u32)> = got
         .modules
         .iter()
@@ -249,7 +252,7 @@ fn complemented_ties_and_results() {
     ir.add_output(m, "o1", 0, g.not()).unwrap();
     ir.add_output(m, "o2", 0, h).unwrap();
     parent(&mut ir, m, &[Lit::FALSE.not()]);
-    propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    propagate_port_constants(&mut ir, &[]).unwrap();
     // de = 1: o1 = !a; o2 = !a ^ a = 1.
     assert_eq!(driver(&ir, m, "o1"), a.not());
     assert_eq!(driver(&ir, m, "o2"), Lit::TRUE);
@@ -288,9 +291,9 @@ fn the_self_check_accepts_the_pass_and_its_facts() {
     let mut ir = BitIr::new();
     let (m, _) = chain(&mut ir);
     let before = ir.clone();
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
     assert_eq!((got.ports(), got.gates()), (1, 1));
-    got.verify_premises(&ir, &[], &[]).unwrap();
+    got.verify_premises(&ir, &[]).unwrap();
     let reference = got.reference(&before).unwrap();
     // The reference only has the input replaced: the gate is not folded.
     assert_ne!(driver(&reference, m, "o"), driver(&ir, m, "o"));
@@ -303,7 +306,7 @@ fn the_self_check_finds_a_wrong_fold() {
     let mut ir = BitIr::new();
     let (m, n1) = chain(&mut ir);
     let before = ir.clone();
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
     let reference = got.reference(&before).unwrap();
     ir.set_fanin(n1, 0, Lit::TRUE).unwrap();
     let errs = check_propagation(&reference, &ir, &got, &opts(), &Job::default()).unwrap_err();
@@ -322,11 +325,11 @@ fn the_self_check_finds_a_wrong_fold() {
 fn the_premises_are_read_again_from_the_result() {
     let mut ir = BitIr::new();
     chain(&mut ir);
-    let mut got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
-    got.verify_premises(&ir, &[], &[]).unwrap();
+    let mut got = propagate_port_constants(&mut ir, &[]).unwrap();
+    got.verify_premises(&ir, &[]).unwrap();
     // A claim that the instance ties the bit to 0 does not hold.
     got.forced[0].value = false;
-    let e = got.verify_premises(&ir, &[], &[]).unwrap_err();
+    let e = got.verify_premises(&ir, &[]).unwrap_err();
     assert_eq!(*e.code(), SYN0122);
     assert!(
         e.message.contains("input bit 2 is not tied to 0"),
@@ -336,7 +339,7 @@ fn the_premises_are_read_again_from_the_result() {
     // A fact about another input bit than the node it names does not justify the node.
     let real = got.forced[0].node;
     got.forced[0].node = ir.nodes_of(ir.modules()[0])[0];
-    let e = got.verify_premises(&ir, &[], &[]).unwrap_err();
+    let e = got.verify_premises(&ir, &[]).unwrap_err();
     assert_eq!(*e.code(), SYN0122);
     assert!(
         e.message.contains("not the one its fact is about"),
@@ -347,7 +350,7 @@ fn the_premises_are_read_again_from_the_result() {
     // A module named as a top gets no constants.
     got.forced[0].value = true;
     let g = ir.modules()[0];
-    let e = got.verify_premises(&ir, &[g], &[]).unwrap_err();
+    let e = got.verify_premises(&ir, &[g]).unwrap_err();
     assert_eq!(*e.code(), SYN0122);
 }
 
@@ -357,7 +360,7 @@ fn a_module_that_nothing_instantiates_has_no_constants() {
     child(&mut ir, "child");
     let before = ir.clone();
     assert_eq!(
-        propagate_port_constants(&mut ir, &[], &[]).unwrap().modules,
+        propagate_port_constants(&mut ir, &[]).unwrap().modules,
         Vec::new()
     );
     assert!(ir.content_eq(&before));
@@ -395,7 +398,7 @@ fn two_inputs_that_every_instance_ties_alike_are_one_signal() {
     let (m, a, _) = and2(&mut ir, "g");
     twins(&mut ir, m, &[false, false]);
     let before = ir.clone();
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
     assert_eq!((got.equal_ports(), got.ports(), got.gates()), (1, 0, 2));
     // a & a = a, a ^ a = 0.
     assert_eq!(driver(&ir, m, "o"), a);
@@ -409,7 +412,7 @@ fn two_inputs_that_every_instance_ties_alike_are_one_signal() {
         notes[0].message,
         "module g: 1 input bit is equal to another input bit at every instance, 2 gates folded"
     );
-    got.verify_premises(&ir, &[], &[]).unwrap();
+    got.verify_premises(&ir, &[]).unwrap();
     let reference = got.reference(&before).unwrap();
     check_propagation(&reference, &ir, &got, &opts(), &Job::default()).unwrap();
 }
@@ -420,13 +423,13 @@ fn two_inputs_that_every_instance_ties_to_complements_are_complements() {
     let (m, a, _) = and2(&mut ir, "g");
     twins(&mut ir, m, &[true, true]);
     let before = ir.clone();
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
     assert_eq!(got.equal_ports(), 1);
     // a & !a = 0, a ^ !a = 1.
     assert_eq!(driver(&ir, m, "o"), Lit::FALSE);
     assert_eq!(driver(&ir, m, "x"), Lit::TRUE);
     assert_eq!(got.equated[0].to, a.not());
-    got.verify_premises(&ir, &[], &[]).unwrap();
+    got.verify_premises(&ir, &[]).unwrap();
     check_propagation(
         &got.reference(&before).unwrap(),
         &ir,
@@ -444,7 +447,7 @@ fn instances_that_disagree_on_an_equality_leave_the_module_alone() {
     // One instance ties the bits alike, the other to complements.
     twins(&mut ir, m, &[false, true]);
     let before = ir.clone();
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
     assert_eq!(got.equal_ports(), 0);
     assert!(ir.content_eq(&before));
 }
@@ -463,10 +466,10 @@ fn an_equality_goes_down_two_levels() {
     let r = ir.add_input(top, "r", 0).unwrap();
     ir.inst(top, mid, "m", &[r, r]).unwrap();
     let before = ir.clone();
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
     assert_eq!(got.equal_ports(), 2);
     assert_eq!(driver(&ir, leaf, "o"), a);
-    got.verify_premises(&ir, &[], &[]).unwrap();
+    got.verify_premises(&ir, &[]).unwrap();
     check_propagation(
         &got.reference(&before).unwrap(),
         &ir,
@@ -483,7 +486,7 @@ fn a_top_gets_no_equal_inputs() {
     let (m, _, _) = and2(&mut ir, "g");
     twins(&mut ir, m, &[false]);
     let before = ir.clone();
-    let got = propagate_port_constants(&mut ir, &[m], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[m]).unwrap();
     assert_eq!(got.equal_ports(), 0);
     assert!(ir.content_eq(&before));
 }
@@ -511,7 +514,7 @@ fn two_outputs_with_one_driver_are_one_signal_in_the_parent() {
     let mut ir = BitIr::new();
     let (_, t) = same_outputs(&mut ir, false);
     let before = ir.clone();
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
     assert_eq!((got.equal_outputs(), got.outputs()), (1, 0));
     assert_eq!(driver(&ir, t, "r"), Lit::FALSE);
     let notes = got.notes(&ir);
@@ -520,7 +523,7 @@ fn two_outputs_with_one_driver_are_one_signal_in_the_parent() {
         notes[0].message,
         "module top: 1 instance output is equal to another output of the same instance because the callee drives them alike, 1 gates folded"
     );
-    got.verify_premises(&ir, &[], &[]).unwrap();
+    got.verify_premises(&ir, &[]).unwrap();
     check_propagation(
         &got.reference(&before).unwrap(),
         &ir,
@@ -535,7 +538,7 @@ fn two_outputs_with_one_driver_are_one_signal_in_the_parent() {
 fn two_outputs_that_are_complements_fold_the_parent() {
     let mut ir = BitIr::new();
     let (_, t) = same_outputs(&mut ir, true);
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
     assert_eq!(got.equal_outputs(), 1);
     assert_eq!(driver(&ir, t, "r"), Lit::TRUE);
 }
@@ -546,12 +549,12 @@ fn a_fact_the_result_does_not_show_refuses_the_class() {
     let mut ir = BitIr::new();
     let (m, _, _) = and2(&mut ir, "g");
     let t = twins(&mut ir, m, &[false, false]);
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
-    got.verify_premises(&ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
+    got.verify_premises(&ir, &[]).unwrap();
     let u1 = ir.insts_of(t)[1];
     let p = ir.inst_inputs(u1)[0];
     ir.set_inst_input(u1, 1, p.not()).unwrap();
-    let e = got.verify_premises(&ir, &[], &[]).unwrap_err();
+    let e = got.verify_premises(&ir, &[]).unwrap_err();
     assert_eq!(*e.code(), SYN0126, "{e:?}");
     assert!(
         e.message
@@ -561,20 +564,20 @@ fn a_fact_the_result_does_not_show_refuses_the_class() {
     );
     // A module named as a top gets no equal inputs.
     ir.set_inst_input(u1, 1, p).unwrap();
-    let e = got.verify_premises(&ir, &[m], &[]).unwrap_err();
+    let e = got.verify_premises(&ir, &[m]).unwrap_err();
     assert_eq!(*e.code(), SYN0126);
     // Equal outputs: the callee drives the two outputs with different literals.
     let mut ir = BitIr::new();
     let (h, _) = same_outputs(&mut ir, false);
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
-    got.verify_premises(&ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
+    got.verify_premises(&ir, &[]).unwrap();
     let port = ir
         .ports_of(h)
         .into_iter()
         .find(|&p| ir.str(ir.port_info(p).name) == "o2")
         .unwrap();
     ir.set_port_driver(h, port, Lit::TRUE).unwrap();
-    let e = got.verify_premises(&ir, &[], &[]).unwrap_err();
+    let e = got.verify_premises(&ir, &[]).unwrap_err();
     assert_eq!(*e.code(), SYN0127, "{e:?}");
     assert!(
         e.message
@@ -594,7 +597,7 @@ fn one_net_on_both_inputs_of_a_single_instance_is_one_signal() {
     let p = ir.add_input(t, "p", 0).unwrap();
     let (_, outs) = ir.inst(t, m, "u", &[p, p]).unwrap();
     ir.add_output(t, "r", 0, outs[0]).unwrap();
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
     assert_eq!(got.equal_ports(), 1);
 }
 
@@ -616,8 +619,8 @@ fn an_output_equality_whose_driver_later_folds_to_a_constant_is_still_a_fact() {
     let r = ir.xor(t, outs[0], outs[1], None).unwrap();
     ir.add_output(t, "r", 0, r).unwrap();
     let before = ir.clone();
-    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
-    got.verify_premises(&ir, &[], &[]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
+    got.verify_premises(&ir, &[]).unwrap();
     check_propagation(
         &got.reference(&before).unwrap(),
         &ir,
@@ -635,10 +638,97 @@ fn an_equality_that_points_forward_is_refused() {
     let mut ir = BitIr::new();
     let (m, _, _) = and2(&mut ir, "g");
     twins(&mut ir, m, &[false, false]);
-    let mut got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let mut got = propagate_port_constants(&mut ir, &[]).unwrap();
     if let sc_synth::EqPremise::Inputs { index, with } = &mut got.equated[0].premise {
         std::mem::swap(index, with);
     }
-    let e = got.verify_premises(&ir, &[], &[]).unwrap_err();
+    let e = got.verify_premises(&ir, &[]).unwrap_err();
     assert_eq!(*e.code(), SYN0126, "{e:?}");
+}
+
+// ---- the facts of a merged group: the record and the golden side ---------------------------------
+
+#[test]
+fn the_facts_that_were_applied_are_listed_by_module_in_port_order() {
+    let mut ir = BitIr::new();
+    let (c, _) = child(&mut ir, "child");
+    parent(&mut ir, c, &[Lit::FALSE, Lit::FALSE]);
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
+    let facts = got.port_facts();
+    // Input bit 1 (`de`) is 0 at both instances; `a` is the signal `p`.
+    assert_eq!(
+        facts.get(&c).map(Vec::as_slice),
+        Some(
+            &[PortFact::Tied {
+                index: 1,
+                value: false
+            }][..]
+        ),
+        "{facts:?}"
+    );
+}
+
+#[test]
+fn the_golden_side_applies_the_recorded_facts_and_no_other() {
+    // Both inputs of the child are 0 at every instance, and only the first is recorded.
+    let mut ir = BitIr::new();
+    let c = ir.add_module("child");
+    let a = ir.add_input(c, "a", 0).unwrap();
+    let b = ir.add_input(c, "b", 0).unwrap();
+    let y = ir.xor(c, a, b, None).unwrap();
+    ir.add_output(c, "y", 0, y).unwrap();
+    let t = ir.add_module("top");
+    for k in 0..2 {
+        let (_, outs) = ir
+            .inst(t, c, &format!("u{k}"), &[Lit::FALSE, Lit::FALSE])
+            .unwrap();
+        ir.add_output(t, &format!("o{k}"), 0, outs[0]).unwrap();
+    }
+    let before = ir.clone();
+    let mut selected = Selected::new();
+    selected.insert(
+        c,
+        vec![PortFact::Tied {
+            index: 0,
+            value: false,
+        }],
+    );
+    let got = propagate_port_constants_recorded(&mut ir, &[], &PinKeep::new(), &selected).unwrap();
+    assert_eq!(got.ports(), 1, "only the recorded bit is applied");
+    got.verify_premises(&ir, &[]).unwrap();
+    // The unrecorded fact is not used: `y` is `b` now, not the constant.
+    assert_ne!(driver(&ir, c, "y"), Lit::FALSE);
+    // An empty record applies nothing, whatever the instances tie.
+    let mut ir2 = before;
+    let got = propagate_port_constants_recorded(&mut ir2, &[], &PinKeep::new(), &{
+        let mut s = Selected::new();
+        s.insert(c, Vec::new());
+        s
+    })
+    .unwrap();
+    assert_eq!(got.ports(), 0);
+}
+
+#[test]
+fn a_recorded_fact_that_an_instance_does_not_show_is_refused_by_the_premises() {
+    let mut ir = BitIr::new();
+    let (c, _) = child(&mut ir, "child");
+    // The second instance ties `de` to the signal `p`: no constant at every instance.
+    let t = ir.add_module("top");
+    let p = ir.add_input(t, "p", 0).unwrap();
+    for (k, tie) in [Lit::FALSE, p].into_iter().enumerate() {
+        let (_, outs) = ir.inst(t, c, &format!("u{k}"), &[p, tie]).unwrap();
+        ir.add_output(t, &format!("r{k}"), 0, outs[0]).unwrap();
+    }
+    let mut selected = Selected::new();
+    selected.insert(
+        c,
+        vec![PortFact::Tied {
+            index: 1,
+            value: false,
+        }],
+    );
+    let got = propagate_port_constants_recorded(&mut ir, &[], &PinKeep::new(), &selected).unwrap();
+    let e = got.verify_premises(&ir, &[]).unwrap_err();
+    assert_eq!(*e.code(), SYN0122, "{e:?}");
 }

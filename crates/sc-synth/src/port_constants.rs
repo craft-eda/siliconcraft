@@ -1,7 +1,7 @@
 //! The pass `port_constants` of the stage `lower`: the facts that cross module boundaries.
 //!
 //! [`PortConstants`] runs `propagate_port_constants_keeping` on the Bit IR of a [`BitSubject`]
-//! (`tops` and `kept` say which ports take no fact), reads the facts again from the result
+//! (`tops` and the pins say which ports take no fact), reads the facts again from the result
 //! (`SYN0122`, `SYN0126`, `SYN0127`) and reports the counts as metrics and the notes `SYN0120`,
 //! `SYN0121`, `SYN0124` and `SYN0125`. Its check ([`PropagationRefinement`]) compares each
 //! changed module with the module before the pass with only the facts substituted.
@@ -107,18 +107,13 @@ impl Pass<BitSubject> for PortConstants {
         } else {
             &self.keep
         };
-        let tied = propagate_port_constants_faulty(
-            &mut subject.ir,
-            &subject.tops,
-            &subject.kept,
-            keep,
-            self.fault,
-        )
-        .map_err(|d| fail_in(env, vec![d], "propagating the constants"))?;
+        let tied =
+            propagate_port_constants_faulty(&mut subject.ir, &subject.tops, keep, self.fault)
+                .map_err(|d| fail_in(env, vec![d], "propagating the constants"))?;
         // The facts are read again from the result: a self-check of the pass (no result rests
         // on it; the proofs that decide are the ones of `synth.check`), so it follows the knob.
         if crate::knobs::self_check_on(&env.knobs)? {
-            tied.verify_premises(&subject.ir, &subject.tops, &subject.kept)
+            tied.verify_premises(&subject.ir, &subject.tops)
                 .map_err(|d| fail_in(env, vec![d], "checking the constant propagation"))?;
         }
         for (name, v) in [

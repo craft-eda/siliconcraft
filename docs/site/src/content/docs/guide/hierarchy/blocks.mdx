@@ -105,11 +105,11 @@ A module that the design uses more than once is a problem for steps that edit ce
 By default, `synthesize` works on one flat body: the stage `lower` inlines every module, and the logic optimisation then works across the old boundaries. The knob `hier.mode` chooses what happens to the modules:
 
 - `flat` (the default) inlines every module. Constants, equal signals and unread logic cross the old boundaries. The instance tree stays in the record.
-- `shared` merges the modules with equal content after the lowering and works once for each distinct content. A module that stays shared is a boundary: no constant or equality crosses its ports.
+- `shared` merges the modules with equal content after the lowering and works once for each distinct content. A module that stays shared is a boundary: the facts that hold at every one of its occurrences (a constant, equal inputs, a constant output) are used inside it, and the others are not. A port bit that a constraint names takes no fact.
 
 A repeated content stays shared when the gates that a copy into its parents would duplicate (its own and those of its children that are not shared themselves), times its occurrences less one, reach `hier.share_min_gates`; a content that saves less is copied into its parents. `siliconcraft help knob hier.mode` shows both knobs.
 
-To keep one module apart whatever its size, make it a block with `design.block -module <name>`, by the name of the module in the RTL, before `synthesize`. A block is not crossed: no constant or equality passes its ports, the optimisation works inside it as in any module, and `design.flatten` does not expand it. It stays one cell of the flat view, and its module with its inside stays in the design. A block stays a scope under both values of `hier.mode`.
+To keep one module apart whatever its size, make it a block with `design.block -module <name>`, by the name of the module in the RTL, before `synthesize`. A block is not dissolved: the optimisation works inside it as in any module (with the facts that hold at every occurrence), and `design.flatten` does not expand it. It stays one cell of the flat view, and its module with its inside stays in the design. A block stays a scope under both values of `hier.mode`.
 
 ```tcl write title="out/hier/block.tcl"
 lib.load -corner tt -sclib out/tt.sclib

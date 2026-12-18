@@ -164,6 +164,28 @@ pub(super) fn find_boundary_pins(
     )
 }
 
+/// The port bits of the instances of the boundaries `kept` that a constraint names: they take no
+/// fact of the ports (no buffer is made, the instances stay). A bit named at any occurrence is
+/// kept for the whole module.
+///
+/// # Errors
+/// `SYN1002` for a design with no single top (only when a constraint names a pin) and `SYN1019`
+/// when the matching ran over its budget.
+pub(super) fn find_surviving_pins(
+    bit: &BitIr,
+    tops: &[sc_bit::BModuleId],
+    design: &sc_db::Design,
+    kept: &[sc_bit::BModuleId],
+) -> Result<sc_synth::PinKeep, Diagnostic> {
+    let wanted = sc_timing::cons::pin_patterns(&design.constraints);
+    if wanted.patterns.is_empty() || kept.is_empty() {
+        return Ok(sc_synth::PinKeep::new());
+    }
+    let top = sc_synth::inline::single_top(tops)?;
+    let budget = LOOKUP_STEPS + LOOKUP_STEPS_PER_VERTEX * u64::from(bit.node_count());
+    sc_synth::inline::surviving_pin_keep(bit, top, kept, &wanted.patterns, budget)
+}
+
 /// Adds the regions of the copy that `out` lists to `t` (after the regions of the lowering and
 /// the merge are in it), then sets what the copy made: the regions whose boundary signals did
 /// not all come across are dissolved with their note, never kept half. `ir` is the Bit IR after

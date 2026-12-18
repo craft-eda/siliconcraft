@@ -1,0 +1,40 @@
+# RUN: bit(merge_modules{min_gates=1},dce)
+# MUTATE: dce.read_register
+sc.bit 1
+module "leaf" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = and %1, %2
+  %4 = xor %1, %2
+  output "y" 0 %3
+  output "z" 0 %4
+}
+module "top" {
+  %1 = input "x" 0
+  %2 = input "w" 0
+  %3, %4 = inst "leaf" "u" (%1, %2)
+  %5, %6 = inst "leaf" "v" (%2, %1)
+  %7 = dff "r" clk %4 d %1
+  output "o1" 0 %3
+  output "o2" 0 %5
+  output "q" 0 %7
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "leaf" {
+# CHECK-NEXT:   %1 = input "a" 0
+# CHECK-NEXT:   %2 = input "b" 0
+# CHECK-NEXT:   %3 = and %1, %2
+# CHECK-NEXT:   %4 = xor %1, %2
+# CHECK-NEXT:   output "y" 0 %3
+# CHECK-NEXT:   output "z" 0 %4
+# CHECK-NEXT: }
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "x" 0
+# CHECK-NEXT:   %2 = input "w" 0
+# CHECK-NEXT:   %3, %4 = inst "leaf" "u" (%1, %2)
+# CHECK-NEXT:   %5, %6 = inst "leaf" "v" (%2, %1)
+# CHECK-NEXT:   %7 = dff "r" clk %4 d %1
+# CHECK-NEXT:   output "o1" 0 %3
+# CHECK-NEXT:   output "o2" 0 %5
+# CHECK-NEXT:   output "q" 0 %7
+# CHECK-NEXT: }

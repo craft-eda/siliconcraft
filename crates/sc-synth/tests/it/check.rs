@@ -176,7 +176,7 @@ fn no_groups() -> MapOpts {
 pub(crate) fn mapped(ir: &WordIr) -> Db {
     let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
     // As the stage `lower` does: what the parents tell the modules is in the Bit IR that is mapped.
-    propagate_port_constants(&mut l.bit, &[], &[]).unwrap();
+    propagate_port_constants(&mut l.bit, &[]).unwrap();
     let mut db = new_db();
     let mut t = db.begin();
     map_design(&l.bit, match_lib(), libs(), &no_groups(), &mut t)
@@ -430,7 +430,7 @@ fn an_undecided_output_is_a_warning_and_a_count_and_not_a_failure() {
 /// The netlist that `ir` maps to, the Bit IR it was mapped from and the literal table.
 fn mapped_with_table(ir: &WordIr) -> (Db, BitIr, LitNets) {
     let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
-    propagate_port_constants(&mut l.bit, &[], &[]).unwrap();
+    propagate_port_constants(&mut l.bit, &[]).unwrap();
     let mut db = new_db();
     let mut t = db.begin();
     let out = map_design(&l.bit, match_lib(), libs(), &no_groups(), &mut t)
@@ -1955,13 +1955,52 @@ fn mapped_after_removal_keeping(ir: &WordIr, kept: &[&str]) -> Db {
         .into_iter()
         .filter(|&m| kept.contains(&l.bit.module_name(m)))
         .collect();
-    propagate_port_constants(&mut l.bit, &[], &kept).unwrap();
+    propagate_port_constants(&mut l.bit, &[]).unwrap();
     let mut s = BitSubject {
         ir: l.bit,
         regions: sc_db::DpRegionTable::default(),
         libs: None,
         tops: Vec::new(),
         kept,
+    };
+    let mut env = sc_kernel::Env::default();
+    for d in sc_synth::dev_knob_defs() {
+        env.knobs.insert(d.name, d.default);
+    }
+    env.step = "sweep".into();
+    run_pass(&mut env, &mut Dce::default(), &mut s, &BitRefinement)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    let mut db = new_db();
+    let mut t = db.begin();
+    map_design(&s.ir, match_lib(), libs(), &no_groups(), &mut t)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    let _ = t.commit("map");
+    db
+}
+
+/// [`mapped_after_removal`] with every input bit of the modules named `pinned` kept out of the
+/// propagation (the port bits a constraint names).
+fn mapped_after_removal_with_pins(ir: &WordIr, pinned: &[&str]) -> Db {
+    let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
+    let mut pins = sc_synth::PinKeep::new();
+    for m in l.bit.modules() {
+        if pinned.contains(&l.bit.module_name(m)) {
+            let n = l
+                .bit
+                .ports_of(m)
+                .into_iter()
+                .filter(|&p| l.bit.port_info(p).dir == sc_bit::BitPortDir::In)
+                .count();
+            pins.extend((0..n).map(|k| (m, false, k)));
+        }
+    }
+    sc_synth::propagate_port_constants_keeping(&mut l.bit, &[], &[], &pins).unwrap();
+    let mut s = BitSubject {
+        ir: l.bit,
+        regions: sc_db::DpRegionTable::default(),
+        libs: None,
+        tops: Vec::new(),
+        kept: Vec::new(),
     };
     let mut env = sc_kernel::Env::default();
     for d in sc_synth::dev_knob_defs() {
@@ -2051,14 +2090,47 @@ fn the_check_reads_the_block_boundary_the_pass_applied() {
     assert_eq!((c.registers, c.unread), (2, 0));
 }
 
+/// Records the modules `names` of `ir` as applied boundaries with a port bit that a constraint
+/// names, so the walk of unread nodes does not cross them.
+fn apply_sealed(db: &mut Db, ir: &WordIr, names: &[&str]) {
+    let ids: Vec<u32> = ir
+        .modules()
+        .into_iter()
+        .filter(|&m| names.contains(&ir.module_name(m)))
+        .map(sc_word::WModuleId::raw)
+        .collect();
+    // The first four input bits of each module (the modules here have no more).
+    let pins: Vec<(u32, u32)> = ids
+        .iter()
+        .flat_map(|&m| (0..4).map(move |k| (m, k * 2)))
+        .collect();
+    let mut t = db.begin();
+    t.set_extension(std::sync::Arc::new(
+        sc_synth::Tops::new(&[]).with_applied(&ids).with_pins(&pins),
+    ))
+    .unwrap();
+    let _ = t.commit("applied");
+}
+
 #[test]
-fn a_netlist_that_dropped_registers_behind_an_applied_boundary_is_syn0530() {
+fn a_netlist_that_dropped_registers_behind_a_sealed_boundary_is_syn0530() {
+    let ir = tree_ir(true, Use::Dangling);
+    let mut db = mapped_after_removal(&ir);
+    apply_sealed(&mut db, &ir, &["leaf"]);
+    let snap = db.snapshot();
+    let errs = check(&ir, &snap.design, 200_000).unwrap_err();
+    assert!(errs.iter().any(|e| *e.code() == SYN0530), "{errs:?}");
+}
+
+#[test]
+fn a_netlist_that_dropped_registers_behind_an_applied_boundary_passes_the_check() {
+    // No constraint names a pin of the boundary: the walk crosses it, as in the pass.
     let ir = tree_ir(true, Use::Dangling);
     let mut db = mapped_after_removal(&ir);
     apply_kept(&mut db, &ir, &["leaf"]);
     let snap = db.snapshot();
-    let errs = check(&ir, &snap.design, 200_000).unwrap_err();
-    assert!(errs.iter().any(|e| *e.code() == SYN0530), "{errs:?}");
+    let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!((c.registers, c.unread), (0, 2));
 }
 
 #[test]
@@ -2106,22 +2178,37 @@ fn tied_ir() -> WordIr {
 }
 
 #[test]
-fn the_check_propagates_across_an_unkept_boundary_and_not_an_applied_one() {
+fn the_check_propagates_across_an_applied_boundary_as_the_lowering_does() {
     let ir = tied_ir();
-    // Made with the boundary: the leaf keeps its gate. The check must not fold it either.
+    // Made with the boundary: the constant folds the leaf, and so does the check.
     let mut db = mapped_after_removal_keeping(&ir, &["leaf"]);
     apply_kept(&mut db, &ir, &["leaf"]);
     let snap = db.snapshot();
     check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
-    // The same netlist against a check that applied no boundary differs in `leaf`.
+    // With no boundary applied it is the same netlist and the same verdict.
     let db = mapped_after_removal_keeping(&ir, &["leaf"]);
     let snap = db.snapshot();
-    let errs = check(&ir, &snap.design, 200_000).unwrap_err();
-    assert!(errs.iter().any(|e| e.message.contains("leaf")), "{errs:?}");
-    // Unkept both ways passes.
+    check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
     let db = mapped_after_removal(&ir);
     let snap = db.snapshot();
     check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+}
+
+#[test]
+fn a_named_pin_keeps_a_constant_out_of_the_module_in_the_check_too() {
+    // The pass made the netlist with the pin kept (the leaf keeps its gate); the check reads the
+    // pin from the record and does not fold the leaf either.
+    let ir = tied_ir();
+    let mut db = mapped_after_removal_with_pins(&ir, &["leaf"]);
+    apply_sealed(&mut db, &ir, &["leaf"]);
+    let snap = db.snapshot();
+    check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    // A check that does not know the pin folds the leaf and differs in it.
+    let mut db = mapped_after_removal_with_pins(&ir, &["leaf"]);
+    apply_kept(&mut db, &ir, &["leaf"]);
+    let snap = db.snapshot();
+    let errs = check(&ir, &snap.design, 200_000).unwrap_err();
+    assert!(errs.iter().any(|e| e.message.contains("leaf")), "{errs:?}");
 }
 
 fn check_flat(golden: &WordIr, d: &Design) -> Result<Checked, Vec<Diagnostic>> {

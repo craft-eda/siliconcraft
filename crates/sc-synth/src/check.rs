@@ -43,7 +43,7 @@ pub fn check_opts(
 }
 
 use crate::lower::{LowerOpts, Lowered, lower};
-use crate::map::import::{Pass, compare_netlist};
+use crate::map::import::{Boundaries, Pass, compare_netlist};
 use crate::map::units::UNIT_COST;
 use crate::matchlib::MatchLib;
 use crate::progress::CheckProgress;
@@ -431,6 +431,15 @@ pub struct GoldenBit {
     /// The proofs of the checks of the golden passes that the budget did not decide (`SYN1719`,
     /// `SYN1720`). The netlist side is built by the same code, so each leaves the verdict open.
     pub open: u64,
+    /// The port bits that a constraint names, as modules of `bit` (the golden Bit IR as the
+    /// propagation saw it, before the copy of the instances; the copy rewrites bodies and
+    /// retires modules but never renumbers one, so the IDs are those of `bit`). A module that
+    /// the copy dissolved has no instance left and its entries are never read.
+    pub pins: crate::specialise::PinKeep,
+    /// The facts that the golden side gives the modules of a merged group, by module of `bit`
+    /// (empty without groups, so a pure flat run applies no record and every module takes the
+    /// facts of its own instances, as the netlist does).
+    pub selected: crate::specialise::Selected,
 }
 
 /// Merges the trees of `snapshot` with `csa_merge`, proves each root against it, and lowers the
@@ -542,6 +551,15 @@ fn lower_golden(
     Ok((lowered, trees, notes, open))
 }
 
+/// What the propagation on the golden side used: the tops, the boundaries, the port bits that a
+/// constraint names and the facts of the merged groups.
+struct GoldenFacts {
+    tops: Vec<sc_bit::BModuleId>,
+    kept: Vec<sc_bit::BModuleId>,
+    pins: crate::specialise::PinKeep,
+    selected: crate::specialise::Selected,
+}
+
 /// The propagation of the constants across the ports on the lowered golden side, as the stage
 /// `lower` makes it, with its check. Gives the tops and the keep boundaries it used.
 fn propagate_golden(
@@ -550,7 +568,7 @@ fn propagate_golden(
     design: &Design,
     job: &Job,
     check: Option<&CheckOpts>,
-) -> Result<(Vec<sc_bit::BModuleId>, Vec<sc_bit::BModuleId>), Vec<Diagnostic>> {
+) -> Result<GoldenFacts, Vec<Diagnostic>> {
     let record = design.ext::<crate::tops::Tops>(&crate::tops::TOPS);
     let tops = crate::specialise::tops_in(bit, golden, record);
     let kept = crate::tops::applied_in(bit, golden, record);
@@ -558,11 +576,15 @@ fn propagate_golden(
     // The port bits that carry a boundary pin take no fact: the record of the stage `lower` says
     // which, and the golden side never derives them again from the constraints.
     let pins = crate::tops::pins_in(bit, golden, record);
-    let tied = crate::specialise::propagate_port_constants_keeping(bit, &tops, &kept, &[], &pins)
+    // The modules that the netlist merged take the facts that it applied to their survivor and no
+    // other; the others take the facts that hold at every one of their instances.
+    let selected = crate::tops::selected_in(bit, golden, record);
+    let tied = crate::specialise::propagate_port_constants_recorded(bit, &tops, &pins, &selected)
         .map_err(|d| vec![d])?;
+    // The record selects facts and never justifies them: the premises are read again from the
+    // result whatever the caller asks of the comparison.
+    tied.verify_premises(bit, &tops).map_err(|d| vec![d])?;
     if let (Some(opts), Some(before)) = (check, before) {
-        tied.verify_premises(bit, &tops, &kept)
-            .map_err(|d| vec![d])?;
         crate::specialise::check_propagation(
             &tied.reference(&before).map_err(|d| vec![d])?,
             bit,
@@ -571,7 +593,12 @@ fn propagate_golden(
             job,
         )?;
     }
-    Ok((tops, kept))
+    Ok(GoldenFacts {
+        tops,
+        kept,
+        pins,
+        selected,
+    })
 }
 
 /// The body of `check_golden_mode` that makes the golden side. The register correspondence
@@ -600,7 +627,12 @@ pub fn golden_bit(
     // module with only those constants substituted.
     drop(lower_span);
     let propagate_span = tracing::info_span!("phase", name = "golden_propagate").entered();
-    let (tops, kept) = propagate_golden(&mut lowered.bit, golden, design, job, check)?;
+    let GoldenFacts {
+        tops,
+        kept,
+        pins,
+        selected,
+    } = propagate_golden(&mut lowered.bit, golden, design, job, check)?;
     drop(propagate_span);
     let inline_span = tracing::info_span!("phase", name = "golden_inline").entered();
     let mut occurrences: Option<crate::scorr::check::Placement> = None;
@@ -668,6 +700,8 @@ pub fn golden_bit(
         trees,
         notes,
         open,
+        pins,
+        selected,
     })
 }
 
@@ -742,6 +776,8 @@ fn check_golden_mode(
         trees,
         notes: tree_notes,
         open: golden_open,
+        pins,
+        selected,
     } = golden_bit(
         golden,
         design,
@@ -754,6 +790,12 @@ fn check_golden_mode(
         Some(opts),
     )?;
     let lowered = LoweredBit { bit };
+    // The modules with a named port bit: the walk of unread nodes does not cross them.
+    let sealed = crate::tops::sealed_in(
+        &lowered.bit,
+        golden,
+        design.ext::<crate::tops::Tops>(&crate::tops::TOPS),
+    );
     let hints_span = tracing::info_span!("phase", name = "golden_hints").entered();
     let hints = subject.map(|(s, t)| golden_hints(&lowered.bit, s, t));
     drop(hints_span);
@@ -763,11 +805,21 @@ fn check_golden_mode(
         tops: &tops,
         extra,
         occurrences: occurrences.as_ref(),
+        pins: &pins,
+        selected: &selected,
     });
     let c = compare_netlist(
         &lowered.bit,
         design,
-        (opts, hints.as_ref(), &kept, hold_check.as_ref()),
+        (
+            opts,
+            hints.as_ref(),
+            Boundaries {
+                applied: &kept,
+                sealed: &sealed,
+            },
+            hold_check.as_ref(),
+        ),
         unit_cost,
         job,
         Pass::Check,
