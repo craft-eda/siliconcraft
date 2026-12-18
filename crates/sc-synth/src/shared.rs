@@ -6,13 +6,15 @@
 //! shared ([`shared_boundaries`]) and what no longer crosses their ports ([`port_meet_bits`]).
 //!
 //! Gates are counted as the stage `lower` counts them: the `And` and `Xor` nodes of a module
-//! ([`gates_of`]).
+//! ([`gates_of`]). A content stays shared when the gates that a copy into its parents would
+//! duplicate, times its occurrences less one, reach `hier.share_min_gates` ([`ShareRule`],
+//! [`share_plan`]); a child that stays shared is not duplicated.
 //!
-//! Cost and parallelism: the gate count runs through the pool of the kernel, one task per
-//! module that more than one place uses; the rest of the boundary set is one scan of the
-//! modules, and so does the count of gates for the classes. [`port_meet_bits`] is one scan of
-//! the instances of the boundaries (serial, edit-sized next to the work around it). The results
-//! do not depend on the thread count.
+//! Cost and parallelism: the gates of the modules of a level of the definition graph are one
+//! parallel map on the pool of the kernel (every module comes after the modules it
+//! instantiates); the decisions of a level are one serial pass over its modules.
+//! [`port_meet_bits`] is one scan of the instances of the boundaries (serial, edit-sized next
+//! to the work around it). The results do not depend on the thread count.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -48,19 +50,9 @@ pub fn occurrences_below(ir: &BitIr) -> BTreeMap<BModuleId, u64> {
 /// - a class for each block definition (`blocks`), in name order from 1, so the modules of one
 ///   definition may merge with each other and never with a module of another definition or a
 ///   module that is no block;
-/// - a class of its own for each other module with fewer than `min_gates` gates
-///   ([`gates_of`], counted before the merge), so a small module never merges;
-/// - class 0 for the rest.
-///
-/// So every merged group has two or more occurrences and at least `min_gates` gates, or is a
-/// block: it is a boundary of [`shared_boundaries`].
+/// - class 0 for the rest. Which modules of one class are kept apart is [`apart_modules`].
 #[must_use]
-pub fn merge_classes(
-    ir: &BitIr,
-    design: &sc_db::Design,
-    roots: &[BModuleId],
-    min_gates: u32,
-) -> Vec<u32> {
+pub fn merge_classes(ir: &BitIr, design: &sc_db::Design, roots: &[BModuleId]) -> Vec<u32> {
     let modules = ir.modules();
     let len = modules.iter().map(|m| m.index() + 1).max().unwrap_or(0);
     let mut keys: BTreeMap<String, u32> = BTreeMap::new();
@@ -81,23 +73,15 @@ pub fn merge_classes(
     }
     let block_of =
         |n: &str| -> Option<u32> { keys.get(hier.map_or(n, |h| h.definition(n))).copied() };
-    let gates: Vec<u32> = sc_kernel::rows::map_range(modules.len(), |i| gates_of(ir, modules[i]));
     let is_root: BTreeSet<BModuleId> = roots.iter().copied().collect();
     let mut class = vec![0u32; len];
     let mut next = u32::try_from(keys.len()).unwrap_or(u32::MAX);
-    let mut own = || {
-        next = next.saturating_add(1);
-        next
-    };
-    for (k, &m) in modules.iter().enumerate() {
+    for &m in &modules {
         class[m.index()] = if is_root.contains(&m) {
-            own()
-        } else if let Some(c) = block_of(ir.module_name(m)) {
-            c
-        } else if gates[k] < min_gates {
-            own()
+            next = next.saturating_add(1);
+            next
         } else {
-            0
+            block_of(ir.module_name(m)).unwrap_or(0)
         };
     }
     class
@@ -164,34 +148,192 @@ fn has_tri(ir: &BitIr, m: BModuleId) -> bool {
     !ir.tris_of(m).is_empty() || !ir.inouts_of(m).is_empty()
 }
 
-/// The modules that stay shared: the `blocks`, each module with more than one occurrence (in
-/// `counts`) and at least `min_gates` gates ([`gates_of`]), and each module with a tri-state or
-/// `inout` port (the copy refuses those). Ascending, without repeats.
+/// The AND and XOR gates of every live module ([`gates_of`]), by module ID (a dead module has
+/// 0). One parallel map over the modules; a pass run computes it once and hands it to
+/// [`apart_modules`] and [`shared_boundaries`].
+#[must_use]
+pub fn own_gates(ir: &BitIr) -> Vec<u64> {
+    let mods = ir.modules();
+    let len = mods.iter().map(|m| m.index() + 1).max().unwrap_or(0);
+    let mut own = vec![0u64; len];
+    let done: Vec<u64> =
+        sc_kernel::rows::map_range(mods.len(), |k| u64::from(gates_of(ir, mods[k])));
+    for (m, g) in mods.iter().zip(done) {
+        own[m.index()] = g;
+    }
+    own
+}
+
+/// What decides that a repeated content stays shared: copying it into its parents would
+/// duplicate its gates once for each occurrence but one, and it stays shared when that reaches
+/// `min_gates` (`hier.share_min_gates`). The gates that a copy duplicates are the module's own
+/// and those of the children that are no boundary; a child that is a boundary stays an
+/// instance and is not copied. The flags are the test-only faults of the pass
+/// `merge_modules`, one for each part of the rule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShareRule {
+    /// `hier.share_min_gates`.
+    pub min_gates: u32,
+    /// A test-only break of one part of the rule; none in every flow.
+    pub fault: Option<RuleBreak>,
+}
+
+/// A test-only break of the share rule, by part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuleBreak {
+    /// The gates of the module alone, not of the gates that a copy duplicates.
+    OwnGatesOnly,
+    /// Every occurrence counts, not every occurrence but one.
+    EveryOccurrence,
+    /// The threshold is not applied.
+    NoThreshold,
+    /// The content of a child that is a boundary counts as copied.
+    BoundaryChildrenCount,
+}
+
+impl ShareRule {
+    /// The rule of `hier.share_min_gates`, without a fault.
+    #[must_use]
+    pub fn new(min_gates: u32) -> Self {
+        ShareRule {
+            min_gates,
+            fault: None,
+        }
+    }
+
+    /// The rule with a fault.
+    #[must_use]
+    pub fn with_break(self, fault: Option<RuleBreak>) -> Self {
+        ShareRule { fault, ..self }
+    }
+
+    /// Whether a module with `own` gates of its own and `copied` gates that a copy duplicates
+    /// (its own and the children that stay no instance) used `occ` times stays shared. One
+    /// place uses it: it is not repeated.
+    #[must_use]
+    pub fn keeps(&self, own: u64, copied: u64, occ: u64) -> bool {
+        if occ <= 1 {
+            return false;
+        }
+        let gates = if self.fault == Some(RuleBreak::OwnGatesOnly) {
+            own
+        } else {
+            copied
+        };
+        let times = if self.fault == Some(RuleBreak::EveryOccurrence) {
+            occ
+        } else {
+            occ - 1
+        };
+        self.fault == Some(RuleBreak::NoThreshold)
+            || gates.saturating_mul(times) >= u64::from(self.min_gates)
+    }
+}
+
+/// The share plan: which modules stay shared, by module ID.
+///
+/// `group` says which modules are one content (a group id for each module ID; modules of one
+/// group have equal content, so the same height on the definition graph): the occurrences of a
+/// group are the sum of the `counts` of its members, and the group stays or goes as a whole. A
+/// group stays when it holds a block (`blocks`) or a module with a tri-state or `inout` port,
+/// or when `rule` keeps it for the gates that a copy would duplicate: the own gates of the
+/// module (`own`) and those of each child that does not stay, once for each instance.
+///
+/// The decision of a module reads the decisions of its children, so the modules go by level of
+/// the definition graph, children first. Within a level the gates of the modules are one
+/// parallel map and the groups are decided in one serial pass over the level's modules (a map
+/// lookup each, so the serial part is the module count). The result does not depend on the
+/// thread count. Memory: two vectors of one entry for each module.
+#[must_use]
+pub fn share_plan(
+    ir: &BitIr,
+    (own, group): (&[u64], &[u32]),
+    (blocks, counts): (&[BModuleId], &BTreeMap<BModuleId, u64>),
+    rule: ShareRule,
+) -> Vec<bool> {
+    let blocks: BTreeSet<BModuleId> = blocks.iter().copied().collect();
+    let mut stays = vec![false; own.len()];
+    let mut copied = vec![0u64; own.len()];
+    for level in ir.modules_by_depth() {
+        let gates: Vec<u64> = sc_kernel::rows::map_range(level.len(), |k| {
+            let m = level[k];
+            ir.insts_of(m).into_iter().fold(own[m.index()], |acc, i| {
+                let c = ir.inst_callee(i).index();
+                if stays[c] && rule.fault != Some(RuleBreak::BoundaryChildrenCount) {
+                    acc
+                } else {
+                    acc.saturating_add(copied[c])
+                }
+            })
+        });
+        let mut by_group: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        for (k, m) in level.iter().enumerate() {
+            copied[m.index()] = gates[k];
+            by_group.entry(group[m.index()]).or_default().push(k);
+        }
+        for members in by_group.values() {
+            let first = level[members[0]];
+            let occ = members.iter().fold(0u64, |acc, &k| {
+                acc.saturating_add(counts.get(&level[k]).copied().unwrap_or(0))
+            });
+            let keep = members
+                .iter()
+                .any(|&k| blocks.contains(&level[k]) || has_tri(ir, level[k]))
+                || rule.keeps(own[first.index()], copied[first.index()], occ);
+            for &k in members {
+                stays[level[k].index()] = keep;
+            }
+        }
+    }
+    stays
+}
+
+/// The modules that stay shared after the merge: the share plan with each module a group of
+/// its own ([`share_plan`]). Ascending, without repeats.
 #[must_use]
 pub fn shared_boundaries(
     ir: &BitIr,
-    blocks: &[BModuleId],
-    counts: &BTreeMap<BModuleId, u64>,
-    min_gates: u32,
+    own: &[u64],
+    (blocks, counts): (&[BModuleId], &BTreeMap<BModuleId, u64>),
+    rule: ShareRule,
 ) -> Vec<BModuleId> {
-    let mut out: BTreeSet<BModuleId> = blocks.iter().copied().collect();
-    let mut many: Vec<BModuleId> = Vec::new();
+    let alone: Vec<u32> = (0..u32::try_from(own.len()).unwrap_or(u32::MAX)).collect();
+    let stays = share_plan(ir, (own, &alone), (blocks, counts), rule);
+    ir.modules()
+        .into_iter()
+        .filter(|m| stays[m.index()])
+        .collect()
+}
+
+/// The modules that the merge keeps apart: the members of each group of equal content (the
+/// same class and content digest, `digests`) that the share plan does not keep ([`share_plan`]).
+/// `counts` are the occurrences before the merge; the merge keeps the occurrences of a content,
+/// so the sum over the members is the occurrences of the merged module. A module that is alone
+/// in its group is never apart.
+#[must_use]
+pub fn apart_modules(
+    ir: &BitIr,
+    (own, class): (&[u64], &[u32]),
+    digests: &sc_bit::ModuleDigests,
+    (blocks, counts): (&[BModuleId], &BTreeMap<BModuleId, u64>),
+    rule: ShareRule,
+) -> Vec<bool> {
+    let mut ids: BTreeMap<(u32, [u8; 32]), u32> = BTreeMap::new();
+    let mut group = vec![0u32; own.len()];
+    let mut size: BTreeMap<u32, u32> = BTreeMap::new();
     for m in ir.modules() {
-        if has_tri(ir, m) {
-            out.insert(m);
-        } else if counts.get(&m).copied().unwrap_or(0) > 1 && !out.contains(&m) {
-            many.push(m);
-        }
+        let c = class.get(m.index()).copied().unwrap_or(0);
+        let next = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+        let g = *ids.entry((c, digests.content[m.index()])).or_insert(next);
+        group[m.index()] = g;
+        *size.entry(g).or_default() += 1;
     }
-    let big: Vec<bool> =
-        sc_kernel::rows::map_range(many.len(), |i| gates_of(ir, many[i]) >= min_gates);
-    out.extend(
-        many.into_iter()
-            .zip(big)
-            .filter(|(_, b)| *b)
-            .map(|(m, _)| m),
-    );
-    out.into_iter().collect()
+    let stays = share_plan(ir, (own, &group), (blocks, counts), rule);
+    let mut apart = vec![false; own.len()];
+    for m in ir.modules() {
+        apart[m.index()] = !stays[m.index()] && size[&group[m.index()]] > 1;
+    }
+    apart
 }
 
 /// For each module of `boundaries` that is no top, the input bits (by position among its input
@@ -370,6 +512,69 @@ mod tests {
         m
     }
 
+    #[test]
+    fn a_content_stays_shared_when_the_gates_it_saves_reach_the_threshold() {
+        let rule = ShareRule::new(10);
+        // 5 gates used 3 times save 10: shared. Used twice they save 5: copied.
+        assert!(rule.keeps(5, 5, 3));
+        assert!(!rule.keeps(5, 5, 2));
+        // One place uses it: nothing is repeated, whatever the threshold.
+        assert!(!ShareRule::new(0).keeps(100, 100, 1));
+        // The content counts, not the module alone: a wrapper with no gate of its own.
+        assert!(rule.keeps(0, 10, 2));
+        assert!(!rule.keeps(0, 9, 2));
+        // The threshold 0 shares every repeated module.
+        assert!(ShareRule::new(0).keeps(0, 0, 2));
+    }
+
+    /// `top` holds two `mid`, each holds two `leaf` of one gate and a gate of its own.
+    fn tree() -> (BitIr, [BModuleId; 3]) {
+        let mut ir = BitIr::new();
+        let leaf = gate_module(&mut ir, "leaf", false);
+        let mid = ir.add_module("mid");
+        let in_a = ir.add_input(mid, "a", 0).unwrap();
+        let in_b = ir.add_input(mid, "b", 0).unwrap();
+        let (_, o1) = ir.inst(mid, leaf, "u0", &[in_a, in_b]).unwrap();
+        let (_, o2) = ir.inst(mid, leaf, "u1", &[in_b, o1[0]]).unwrap();
+        let xr = ir.xor(mid, o1[0], o2[0], None).unwrap();
+        ir.add_output(mid, "y", 0, xr).unwrap();
+        let top = ir.add_module("top");
+        let inp = ir.add_input(top, "x", 0).unwrap();
+        let (_, o) = ir.inst(top, mid, "m0", &[inp, inp]).unwrap();
+        let (_, p) = ir.inst(top, mid, "m1", &[inp, o[0]]).unwrap();
+        let both = ir.xor(top, o[0], p[0], None).unwrap();
+        ir.add_output(top, "y", 0, both).unwrap();
+        (ir, [leaf, mid, top])
+    }
+
+    /// A child that stays shared is not duplicated by a copy, so it does not count for its
+    /// parent: the `leaf` (4 uses of one gate) saves 3 and stays; the `mid` copies one gate of
+    /// its own, saves 1 and goes. With the content of the boundary child counted the `mid`
+    /// would save 3 and stay.
+    #[test]
+    fn a_boundary_child_is_not_counted_for_its_parent() {
+        let (ir, [leaf, mid, top]) = tree();
+        let counts = ir.occurrence_counts();
+        assert_eq!(counts[&leaf], 4);
+        let own = own_gates(&ir);
+        let alone: Vec<u32> = (0..u32::try_from(own.len()).unwrap()).collect();
+        let plan = |rule| share_plan(&ir, (&own, &alone), (&[], &counts), rule);
+        let stays = plan(ShareRule::new(3));
+        assert_eq!(
+            [stays[leaf.index()], stays[mid.index()], stays[top.index()]],
+            [true, false, false]
+        );
+        let counted = plan(ShareRule::new(3).with_break(Some(RuleBreak::BoundaryChildrenCount)));
+        assert!(counted[mid.index()]);
+        // The same at any thread count.
+        let at = |n| sc_kernel::run_at(n, || plan(ShareRule::new(3))).unwrap();
+        assert_eq!(at(1), at(4));
+        assert_eq!(
+            shared_boundaries(&ir, &own, (&[], &counts), ShareRule::new(3)),
+            vec![leaf]
+        );
+    }
+
     /// The modules of a block definition share one class, whether they are content copies or
     /// other parameter sets of it; another definition and a module that is no block do not. A
     /// class only allows a merge: two parameter sets with different content stay two modules.
@@ -389,7 +594,7 @@ mod tests {
         t.set_extension(std::sync::Arc::new(rec)).unwrap();
         let _ = t.commit("record");
         let snap = db.snapshot();
-        let class = merge_classes(&ir, &snap.design, &[], 0);
+        let class = merge_classes(&ir, &snap.design, &[]);
         let of = |m: BModuleId| class[m.index()];
         assert_eq!(of(leaf), of(set));
         assert_eq!(of(leaf), of(copy));

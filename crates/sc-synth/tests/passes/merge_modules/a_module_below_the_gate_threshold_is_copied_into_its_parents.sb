@@ -1,4 +1,4 @@
-# RUN: bit(merge_modules{min_gates=5})
+# RUN: bit(merge_modules{min_gates=5},inline)
 # MUTATE: merge_modules.gate_threshold_ignored
 sc.bit 1
 module "m1" {
@@ -22,23 +22,11 @@ module "top" {
   output "o2" 0 %4
 }
 # CHECK: sc.bit 1
-# CHECK-NEXT: module "m1" {
-# CHECK-NEXT:   %1 = input "a" 0
-# CHECK-NEXT:   %2 = input "b" 0
-# CHECK-NEXT:   %3 = and %1, %2
-# CHECK-NEXT:   output "y" 0 %3
-# CHECK-NEXT: }
-# CHECK-NEXT: module "m2" {
-# CHECK-NEXT:   %1 = input "a" 0
-# CHECK-NEXT:   %2 = input "b" 0
-# CHECK-NEXT:   %3 = and %1, %2
-# CHECK-NEXT:   output "y" 0 %3
-# CHECK-NEXT: }
-# CHECK-NEXT: module "top" {
+# CHECK-NEXT: module "top" scopes 3 {
 # CHECK-NEXT:   %1 = input "x1" 0
 # CHECK-NEXT:   %2 = input "x2" 0
-# CHECK-NEXT:   %3 = inst "m1" "u" (%1, %2)
-# CHECK-NEXT:   %4 = inst "m2" "v" (%1, %2)
+# CHECK-NEXT:   %3 = and %1, %2 scope 1
+# CHECK-NEXT:   %4 = and %1, %2 scope 2
 # CHECK-NEXT:   output "o1" 0 %3
 # CHECK-NEXT:   output "o2" 0 %4
 # CHECK-NEXT: }

@@ -613,30 +613,30 @@ pub fn golden_bit(
     } else {
         false
     };
-    let (tops, kept) = if shared_copy && !as_flat {
+    // The flat policy with blocks below the top copies the top only and keeps the blocks.
+    let flat_blocks = mode == GoldMode::Flat && !kept.is_empty() && {
+        let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
+        crate::inline::reaches_boundary(&lowered.bit, top, &kept)
+    };
+    let (tops, kept) = if (shared_copy && !as_flat) || flat_blocks {
         // The same partial copy as the stage `lower`: the instances of the boundaries stay.
         let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
         // The occurrences each plan puts into its parent, by the rule that names the copy.
         let mut copies = crate::scorr::check::Copies::new();
         let source = &lowered.bit;
-        let (bit, _) = crate::inline::copy_shared(source, top, &kept, Some(libs), |plan| {
+        let regions = |plan: &sc_bit::flat::FlatPlan<'_>| {
             crate::scorr::check::add_copies(plan, source, &mut copies);
             Ok((None, 0))
-        })
-        .map_err(|d| vec![d])?;
+        };
+        let (bit, _) = crate::inline::copy_shared(source, top, &kept, Some(libs), None, regions)
+            .map_err(|d| vec![d])?;
         lowered.bit = bit;
         occurrences = Some(crate::scorr::check::Placement::Shared(copies));
         (tops, kept)
     } else if mode == GoldMode::Flat || as_flat {
         let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
-        let plan = crate::inline::plan_flat(
-            &lowered.bit,
-            top,
-            if as_flat { &[] } else { &kept },
-            &[],
-            Some(libs),
-        )
-        .map_err(|d| vec![d])?;
+        let plan =
+            crate::inline::plan_flat(&lowered.bit, top, &[], Some(libs)).map_err(|d| vec![d])?;
         let one = crate::inline::build_flat(&plan, None).map_err(|d| vec![d])?;
         // The paths of the occurrences, by the rule that built the flat names (`plan.path`).
         occurrences = Some(crate::scorr::check::Placement::Flat(
@@ -720,7 +720,11 @@ fn check_golden_mode(
         let live = (0..design.modules.len())
             .filter(|&m| *design.modules.alive.get(m))
             .count();
-        if live > 1 {
+        // The blocks that the stage `lower` kept are modules of the netlist too.
+        let blocks = design
+            .ext::<crate::tops::Tops>(&crate::tops::TOPS)
+            .is_some_and(|t| !t.applied().is_empty());
+        if live > 1 && !blocks {
             return Err(vec![Diagnostic::new(
                 SYN1117,
                 format!(

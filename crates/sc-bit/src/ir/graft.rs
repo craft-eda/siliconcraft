@@ -297,6 +297,22 @@ impl BitIr {
                 self.set_scope_modules(m, &texts)?;
             }
         }
+        // The buffers of the hierarchy pins of the part: their cells carry the names, and the
+        // scopes of the part keep their numbers in the tree set above.
+        for (name, p) in part.pin_cells() {
+            let cell = self.intern(part.str(name));
+            let text = self.intern(part.pin_cell_port(p));
+            Arc::make_mut(&mut self.pin_cells).insert(
+                cell,
+                super::PinCell {
+                    scope: p.scope,
+                    port: text,
+                    bit: p.bit,
+                    scalar: p.scalar,
+                    output: p.output,
+                },
+            );
+        }
         for (r, ports) in part.arith_regions_of(pm) {
             let mapped: Vec<_> = ports
                 .iter()

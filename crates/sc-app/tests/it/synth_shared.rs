@@ -317,19 +317,29 @@ fn keep_is_no_longer_a_value() {
     );
 }
 
-/// A module below the threshold never merges: both parameter sets stay, and each folds the
-/// constant of its own instance.
+/// A group of equal content that saves less than the threshold is not merged: each module
+/// keeps the constants of its own instances, as in the flat copy, and the copy puts both into
+/// the top. The check compares the result.
 #[test]
-fn modules_below_the_threshold_do_not_merge() {
+fn modules_below_the_threshold_stay_apart_and_are_copied() {
     let reg = registry();
     let mut c = ctx(&reg, &shared(5));
     let out = lower(&reg, &mut c).unwrap();
-    assert_eq!(out["modules"], 3, "{out}");
-    assert_eq!(out["contents"], 3);
-    // Neither is a boundary: both fold their constant and are copied into the top.
+    assert_eq!(out["inline"]["modules_after"], 1, "{out}");
+    assert_eq!(live_names(&bit(&c)), ["top"]);
     assert_eq!(gates(&bit(&c), "top"), 4);
     let note = notes(&mut c, "SYN0134");
     assert!(note[0].starts_with("0 modules merged"), "{note:?}");
+    assert_eq!(notes(&mut c, "SYN0135"), Vec::<String>::new());
+    let snap = c.db.snapshot();
+    assert_eq!(
+        snap.design.ext::<Tops>(&TOPS).unwrap().applied(),
+        Vec::<u32>::new()
+    );
+    drop(snap);
+    steps(&reg, &mut c, &["map"]);
+    let out = call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    assert_eq!(out["outputs_different"], 0, "{out}");
 }
 
 /// The stage `dce` after a shared lowering keeps the logic of the boundary: the constant
@@ -1199,7 +1209,8 @@ fn two_parents() -> (WordIr, WModuleId) {
 #[test]
 fn a_block_holding_a_shared_content_and_a_plain_child_is_copied_in_two_plans() {
     let reg = registry();
-    let mut c = ctx_of(&reg, &shared(8), two_parents());
+    // `small` is used six times and saves too little at this threshold; `mid`, four times, saves enough.
+    let mut c = ctx_of(&reg, &shared(28), two_parents());
     call(&reg, &mut c, "design.block", json!({"module": "blk"})).unwrap();
     let regions_before = c.db.snapshot().design.dp_regions.len();
     let lowered = call(&reg, &mut c, "lower", json!({})).unwrap();
@@ -1708,18 +1719,178 @@ fn undo_of_lower_takes_back_the_inlining() {
     assert_eq!(snap.design.ext::<Tops>(&TOPS).unwrap().copied(), None);
 }
 
-/// A refusal of the copy leaves the design as it was: here a kept module below the top with
-/// `hier.mode = flat` (`SYN1003`).
+/// A block is a kept scope under the default policy: the copy stops at it and nothing is
+/// refused. Here the top holds nothing but blocks, so there is nothing to copy; the record is
+/// still the flat copy, and the check makes the same copy.
 #[test]
-fn a_refused_copy_leaves_the_design_as_it_was() {
+fn a_block_keeps_its_scope_under_the_default_policy() {
     let reg = registry();
     let mut c = ctx(&reg, &[]);
     call(&reg, &mut c, "design.block", json!({"module": "leaf"})).unwrap();
-    let before = c.db.snapshot().epoch;
-    let e = lower(&reg, &mut c).unwrap_err();
-    assert_eq!(e.code().as_str(), "SYN1003", "{}", e.message);
-    assert_eq!(c.db.snapshot().epoch, before);
-    assert!(c.db.snapshot().design.ext::<BitIr>(&BIT).is_none());
+    let out = lower(&reg, &mut c).unwrap();
+    assert_eq!(out["inline"]["modules_after"], 3, "{out}");
+    let names = live_names(&bit(&c));
+    assert!(
+        names.contains(&"top".to_owned()) && names.iter().any(|n| n.starts_with("leaf")),
+        "{names:?}"
+    );
+    let snap = c.db.snapshot();
+    assert_eq!(
+        snap.design.ext::<Tops>(&TOPS).unwrap().copied(),
+        Some(sc_synth::CopyMode::Flat)
+    );
+    drop(snap);
+    steps(&reg, &mut c, &["map"]);
+    let out = call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    assert_eq!(out["outputs_different"], 0, "{out}");
+}
+
+/// With the flat policy a block below the top stays an instance and the other instances are
+/// copied into the top as in the flat copy; the stage records the flat copy.
+#[test]
+fn flat_with_a_block_copies_the_top_and_keeps_the_block() {
+    let reg = registry();
+    let (word, top, _) = deep_design();
+    let mut c = ctx_of(&reg, &[], (word, top));
+    call(&reg, &mut c, "design.block", json!({"module": "small"})).unwrap();
+    let out = lower(&reg, &mut c).unwrap();
+    assert_eq!(out["inline"]["inlined"], true, "{out}");
+    // `wrap` and the two `mid`s are copied into the top; the `small` of each stays an instance.
+    let ir = bit(&c);
+    assert_eq!(live_names(&ir), ["small", "top"]);
+    assert_eq!(
+        inst_names(&ir, "top"),
+        [
+            ("w/m1/s".to_owned(), "small".to_owned()),
+            ("w/m2/s".to_owned(), "small".to_owned())
+        ]
+    );
+    let snap = c.db.snapshot();
+    assert_eq!(
+        snap.design.ext::<Tops>(&TOPS).unwrap().copied(),
+        Some(sc_synth::CopyMode::Flat)
+    );
+}
+
+/// The modules below a block are copied into it, as in the shared copy: the block `mid` keeps
+/// its instances in the top, and its own `small` is copied into it. The check compares both.
+#[test]
+fn flat_with_a_block_copies_the_modules_below_the_block_into_it() {
+    let reg = registry();
+    let (word, top, _) = deep_design();
+    let mut c = ctx_of(&reg, &[], (word, top));
+    call(&reg, &mut c, "design.block", json!({"module": "mid"})).unwrap();
+    lower(&reg, &mut c).unwrap();
+    let ir = bit(&c);
+    assert_eq!(live_names(&ir), ["mid", "top"]);
+    assert_eq!(inst_names(&ir, "mid"), []);
+    assert_eq!(
+        inst_names(&ir, "top"),
+        [
+            ("w/m1".to_owned(), "mid".to_owned()),
+            ("w/m2".to_owned(), "mid".to_owned())
+        ]
+    );
+    steps(&reg, &mut c, &["map"]);
+    let out = call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    assert_eq!(out["outputs_different"], 0, "{out}");
+}
+
+/// A block that is the top, or is not below it, changes nothing: the copy is the flat copy.
+#[test]
+fn a_block_at_the_top_changes_nothing() {
+    let reg = registry();
+    let mut c = ctx(&reg, &[]);
+    call(&reg, &mut c, "design.block", json!({"module": "top"})).unwrap();
+    let out = lower(&reg, &mut c).unwrap();
+    assert_eq!(out["inline"]["modules_after"], 1, "{out}");
+    assert_eq!(live_names(&bit(&c)), ["top"]);
+    let snap = c.db.snapshot();
+    assert_eq!(
+        snap.design.ext::<Tops>(&TOPS).unwrap().copied(),
+        Some(sc_synth::CopyMode::Flat)
+    );
+}
+
+/// A hierarchy pin that a constraint names outside the block keeps its buffer, as in the flat
+/// copy: the pin of `u0`, with the block `u1` kept next to it.
+#[test]
+fn flat_with_a_block_keeps_the_pin_buffer_outside_the_block() {
+    let reg = registry();
+    let (word, top, _) = deep_design();
+    let mut c = ctx_of(&reg, &[], (word, top));
+    read_sdc(
+        &reg,
+        &mut c,
+        "create_clock -name v -period 10\n\
+         set_false_path -through [get_pins w/m1/y]\n",
+    );
+    call(&reg, &mut c, "design.block", json!({"module": "small"})).unwrap();
+    steps(&reg, &mut c, &["lower", "map"]);
+    let names = cell_names(&c);
+    assert!(names.iter().any(|n| n == "w/m1/y$pin"), "{names:?}");
+    assert!(names.iter().any(|n| n == "w/m1/s"), "{names:?}");
+}
+
+/// The copy of the stage `lower` is what it recorded, never the blocks of the design now: a
+/// block made after the stage does not change the check.
+#[test]
+fn a_block_made_after_lower_does_not_change_the_check() {
+    let reg = registry();
+    let mut c = ctx(&reg, &[]);
+    steps(&reg, &mut c, &["lower", "map"]);
+    call(&reg, &mut c, "design.block", json!({"module": "leaf"})).unwrap();
+    let out = call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    assert_eq!(out["outputs_different"], 0, "{out}");
+}
+
+/// With the flat policy and a block the netlist has several modules, and the stage `map` writes
+/// the record of the dissolved scopes only for a netlist of one module: the record has none.
+#[test]
+fn flat_with_a_block_writes_no_scope_record_after_map() {
+    let reg = registry();
+    let (word, top, _) = deep_design();
+    let mut c = ctx_of(&reg, &[], (word, top));
+    call(&reg, &mut c, "design.block", json!({"module": "small"})).unwrap();
+    steps(&reg, &mut c, &["lower", "map"]);
+    let snap = c.db.snapshot();
+    assert!(sc_db::hierarchy::scoped(&snap.design).is_none());
+}
+
+/// The whole default `synthesize` under the flat policy with one block: the copy stops at the
+/// block, the check compares each module, and the written Verilog keeps the block as a module
+/// with its instances.
+#[test]
+fn a_block_goes_through_the_default_synthesize_check_and_writer() {
+    let reg = registry();
+    let (word, top, _) = deep_design();
+    let mut c = ctx_of(&reg, &[], (word, top));
+    for (k, v) in [
+        ("synth.wire.site", KnobValue::List(vec!["unithd".into()])),
+        (
+            "synth.wire.io_layers_horizontal",
+            KnobValue::List(vec!["met3".into()]),
+        ),
+        (
+            "synth.wire.io_layers_vertical",
+            KnobValue::List(vec!["met2".into()]),
+        ),
+    ] {
+        c.env.knobs.insert(k.to_owned(), v);
+    }
+    read_sdc(&reg, &mut c, "create_clock -name v -period 10\n");
+    call(&reg, &mut c, "design.block", json!({"module": "small"})).unwrap();
+    crate::synth_check::call(&reg, &mut c, "synthesize", json!({}))
+        .unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
+    let out = call(&reg, &mut c, "synth.check", json!({}))
+        .unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
+    assert_eq!(out["outputs_different"], 0, "{out}");
+    let v = verilog(&reg, &mut c);
+    assert!(
+        v.contains("module small") && v.contains("module top"),
+        "{v}"
+    );
+    assert!(v.contains(r"\small  \w/m1/s "), "{v}");
 }
 
 #[test]

@@ -1,0 +1,40 @@
+# RUN: bit(merge_modules{min_gates=5},inline)
+# MUTATE: merge_modules.every_occurrence_saves
+sc.bit 1
+module "tri1" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = and %1, %2
+  %4 = xor %1, %3
+  %5 = and %2, %4
+  output "y" 0 %5
+}
+module "tri2" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = and %1, %2
+  %4 = xor %1, %3
+  %5 = and %2, %4
+  output "y" 0 %5
+}
+module "top" {
+  %1 = input "x1" 0
+  %2 = input "x2" 0
+  %3 = inst "tri1" "u" (%1, %2)
+  %4 = inst "tri2" "v" (%1, %2)
+  output "o1" 0 %3
+  output "o2" 0 %4
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" scopes 3 {
+# CHECK-NEXT:   %1 = input "x1" 0
+# CHECK-NEXT:   %2 = input "x2" 0
+# CHECK-NEXT:   %3 = and %1, %2 scope 1
+# CHECK-NEXT:   %4 = xor %1, %3 scope 1
+# CHECK-NEXT:   %5 = and %2, %4 scope 1
+# CHECK-NEXT:   %6 = and %1, %2 scope 2
+# CHECK-NEXT:   %7 = xor %1, %6 scope 2
+# CHECK-NEXT:   %8 = and %2, %7 scope 2
+# CHECK-NEXT:   output "o1" 0 %5
+# CHECK-NEXT:   output "o2" 0 %8
+# CHECK-NEXT: }

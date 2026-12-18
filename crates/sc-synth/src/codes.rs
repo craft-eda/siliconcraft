@@ -375,8 +375,6 @@ pub const SYN1412: Code = Code::error("SYN1412");
 // makes the Bit IR it inlines.
 /// The design has no single top module to inline into.
 pub const SYN1002: Code = Code::error("SYN1002");
-/// A kept module is instantiated below the top.
-pub const SYN1003: Code = Code::error("SYN1003");
 /// A module below the top has a tri-state port.
 pub const SYN1004: Code = Code::error("SYN1004");
 /// An instance or cell has other pin counts than its module or its outputs.
@@ -806,7 +804,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0135,
         summary: "constants at the inputs of a shared module are not used",
-        explanation: "With `hier.mode = shared` a module that stays shared (a block, a module that more than one place uses and that has `hier.share_min_gates` gates or more, or a module with a tri-state or `inout` port) is a boundary: no constant or equality crosses its ports. This note counts, for one such module, the input bits that every occurrence ties to the same constant, so the module keeps the logic that the constant would fold, and names the first of them. The count is read from the instance pins after the propagation: the bits that every instance of the module connects to the same constant. One note for each module with such bits. Severity: note.",
+        explanation: "With `hier.mode = shared` a module that stays shared (a block, a module that more than one place uses and whose content saves `hier.share_min_gates` gates or more, or a module with a tri-state or `inout` port) is a boundary: no constant or equality crosses its ports. This note counts, for one such module, the input bits that every occurrence ties to the same constant, so the module keeps the logic that the constant would fold, and names the first of them. The count is read from the instance pins after the propagation: the bits that every instance of the module connects to the same constant. One note for each module with such bits. Severity: note.",
     },
     CodeInfo {
         code: SYN0137,
@@ -826,7 +824,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0136,
         summary: "a merged module is not a boundary",
-        explanation: "With `hier.mode = shared` only modules that stay shared boundaries may merge: the classes of the merge keep a module with fewer than `hier.share_min_gates` gates, and every top, out of any merge, so a merged module has two or more occurrences and enough gates to be a boundary. After the merge the stage `lower` checks this, because a fact that crossed the ports of a merged module that is no boundary could be right for some of the occurrences it stands for and wrong for the others. This is a fault of the merge or of the boundary set, not of the design; the command stops and the design is as it was. Report it with the design. Severity: error.",
+        explanation: "With `hier.mode = shared` only a content that stays shared may be merged: the merge keeps apart each module of a group of equal content that the share rule copies into its parents, and every top, so a merged module has two or more occurrences and saves enough gates to be a boundary. After the merge the stage `lower` checks this, because a module that is merged and then copied into its parents has lost the constants that each of its members could use, and a pipeline of the stage that leaves out the pass `inline` would leave it as a module. This is a fault of the merge or of the boundary set, not of the design; the command stops and the design is as it was. Report it with the design. Severity: error.",
     },
     CodeInfo {
         code: SYN0540,
@@ -1447,11 +1445,6 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1002,
         summary: "the design has no single top module to inline into",
         explanation: "The stage `lower` copies every instance into the one top module of the design (`elaborate` records the tops). The design has none or several, so there is no one body to make. The message gives the number of tops and names the `top` parameter of `elaborate`. The design is as it was. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN1003,
-        summary: "a kept module is instantiated below the top",
-        explanation: "The stage `lower` does not cross a keep boundary (`design.block`) and cannot leave a kept module as an instance, so it refuses the design. The message names the module. Remove the boundary, or use `hier.mode = shared`. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1004,

@@ -123,6 +123,86 @@ fn parents_merge_after_their_children() {
     check(&ir);
 }
 
+/// The children `a__1` and `a__2` stay apart, and the parents that hold one each merge as if
+/// they held the same child; the child that lost its last instance is retired, and the child
+/// that the survivor holds stays.
+#[test]
+fn parents_merge_over_children_that_stay_apart() {
+    let mut ir = BitIr::new();
+    let a1 = leaf(&mut ir, "a__1", false);
+    let a2 = leaf(&mut ir, "a__2", false);
+    let p1 = parent(&mut ir, "p__1", [a1, a1]);
+    let p2 = parent(&mut ir, "p__2", [a2, a2]);
+    let top = ir.add_module("top");
+    let x = ir.add_input(top, "x", 0).unwrap();
+    let (_, o1) = ir.inst(top, p1, "i1", &[x]).unwrap();
+    let (_, o2) = ir.inst(top, p2, "i2", &[x]).unwrap();
+    ir.add_output(top, "y", 0, o1[0]).unwrap();
+    ir.add_output(top, "z", 0, o2[0]).unwrap();
+    let d = ir.module_digests(&Serial, &dp());
+    let mut apart = vec![false; 5];
+    apart[a1.index()] = true;
+    apart[a2.index()] = true;
+    let report = sc_bit::merge::merge_equal_apart(&mut ir, &Serial, &dp(), (&[], &apart), &d);
+    // The children are not merged members; the second one is gone with the second parent.
+    assert_eq!(report.members, vec![(p2, p1)]);
+    assert_eq!(ir.modules(), vec![a1, p1, top]);
+    assert_eq!(callees(&ir, top), vec![p1, p1]);
+    check(&ir);
+}
+
+/// The parent that survives holds the second child, so the first child, which is the lowest of
+/// its class, is the one that loses its last instance. No live module without an instance may
+/// remain but the top.
+#[test]
+fn the_lowest_child_of_a_class_that_stays_apart_is_retired_when_the_survivor_holds_another() {
+    let mut ir = BitIr::new();
+    let a1 = leaf(&mut ir, "a__1", false);
+    let a2 = leaf(&mut ir, "a__2", false);
+    let p1 = parent(&mut ir, "p__1", [a2, a2]);
+    let p2 = parent(&mut ir, "p__2", [a1, a1]);
+    let top = ir.add_module("top");
+    let x = ir.add_input(top, "x", 0).unwrap();
+    let (_, o1) = ir.inst(top, p1, "i1", &[x]).unwrap();
+    let (_, o2) = ir.inst(top, p2, "i2", &[x]).unwrap();
+    ir.add_output(top, "y", 0, o1[0]).unwrap();
+    ir.add_output(top, "z", 0, o2[0]).unwrap();
+    let d = ir.module_digests(&Serial, &dp());
+    let mut apart = vec![false; 5];
+    apart[a1.index()] = true;
+    apart[a2.index()] = true;
+    let report = sc_bit::merge::merge_equal_apart(&mut ir, &Serial, &dp(), (&[], &apart), &d);
+    assert_eq!(report.members, vec![(p2, p1)]);
+    assert_eq!(ir.modules(), vec![a2, p1, top]);
+    assert_eq!(ir.roots(), vec![top]);
+    check(&ir);
+}
+
+/// Children that stay apart and are held by parents that differ keep their own modules.
+#[test]
+fn children_that_stay_apart_stay_when_their_parents_differ() {
+    let mut ir = BitIr::new();
+    let a1 = leaf(&mut ir, "a__1", false);
+    let a2 = leaf(&mut ir, "a__2", false);
+    let b = leaf(&mut ir, "b", true);
+    let p1 = parent(&mut ir, "p__1", [a1, a1]);
+    let p2 = parent(&mut ir, "p__2", [a2, b]);
+    let top = ir.add_module("top");
+    let x = ir.add_input(top, "x", 0).unwrap();
+    let (_, o1) = ir.inst(top, p1, "i1", &[x]).unwrap();
+    let (_, o2) = ir.inst(top, p2, "i2", &[x]).unwrap();
+    ir.add_output(top, "y", 0, o1[0]).unwrap();
+    ir.add_output(top, "z", 0, o2[0]).unwrap();
+    let d = ir.module_digests(&Serial, &dp());
+    let mut apart = vec![false; 8];
+    apart[a1.index()] = true;
+    apart[a2.index()] = true;
+    let report = sc_bit::merge::merge_equal_apart(&mut ir, &Serial, &dp(), (&[], &apart), &d);
+    assert_eq!(report.members, vec![]);
+    assert_eq!(ir.modules(), vec![a1, a2, b, p1, p2, top]);
+    check(&ir);
+}
+
 #[test]
 fn equal_digests_are_compared_in_full() {
     let mut ir = BitIr::new();

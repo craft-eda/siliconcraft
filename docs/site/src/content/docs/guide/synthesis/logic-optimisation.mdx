@@ -347,8 +347,8 @@ Keeping the link from netlist to network between passes.
 <GuideSection id="across-hierarchy" written>
 `hier.mode` decides what synthesis does with the module hierarchy:
 
-- `flat` (the default) copies every instance into the top at the end of the stage `lower`, so the logic optimisation and the mapper work across module boundaries. The netlist has one module.
-- `shared` merges the modules with equal content and keeps each module that is used more than once and has at least `hier.share_min_gates` gates as a module of its own. No constant crosses the ports of such a module, so its logic is right for every place it is used. The netlist keeps those modules.
+- `flat` (the default) copies every instance into the top at the end of the stage `lower`, so the logic optimisation and the mapper work across module boundaries. The netlist has one module, plus each block (`design.block`) below the top, which stays an instance.
+- `shared` merges the modules with equal content and keeps each module that is used more than once and whose gates that a copy would duplicate (its own and those of its children that are not shared themselves), times its uses less one, reach `hier.share_min_gates` as a module of its own; a group of equal modules that saves less is not merged. No constant crosses the ports of such a module, so its logic is right for every place it is used. The netlist keeps those modules.
 
 Set it with `knob set hier.mode shared` before `synthesize`, and give `synth.check` the same value, so it compares the netlist with a golden copy of the same shape. `flat` gives the smaller netlist; `shared` takes less time and memory on a design that uses one module many times. The measurements are on [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/#flat-view-hiermode--flat).
 

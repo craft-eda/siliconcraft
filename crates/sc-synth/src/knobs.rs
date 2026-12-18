@@ -109,11 +109,13 @@ sc_api::knobs! {
         /// lowering (the stage `lower`), keeps the modules that stay shared as boundaries (no
         /// constant crosses their ports) and works once for each distinct content.
         mode: String = "flat", one_of("flat", "shared"), proposed, experimental, semantic;
-        /// With `hier.mode = shared`: the fewest AND and XOR gates a merged module needs to
-        /// stay a shared boundary when more than one place in the design uses it. A smaller
-        /// module is copied into its parents. Blocks (`design.block`) and modules with a
-        /// tri-state or `inout` port are boundaries at any size. The value is provisional: the
-        /// measurement of shared synthesis sets it.
+        /// With `hier.mode = shared`: the fewest AND and XOR gates that sharing a repeated
+        /// content must save: the gates that a copy into its parents would duplicate (the
+        /// module's own and those of its children that are no boundary), times its occurrences
+        /// less one. A content that saves less is copied into its parents. Blocks
+        /// (`design.block`, kept under every mode) and modules with a tri-state or `inout`
+        /// port are boundaries at any size. The default mode, `flat`, shares nothing. The
+        /// value is provisional: the measurement of shared synthesis sets it.
         share_min_gates: i64 = 1000, range(0, 1_000_000_000), proposed, experimental, semantic;
     }
 }

@@ -753,7 +753,7 @@ mod tests {
     #[test]
     fn a_row_of_a_module_and_a_row_of_the_flat_body_for_one_register_are_a_duplicate() {
         let (ir, top) = two_level();
-        let plan = plan_flat(&ir, top, &[], &[], None).unwrap();
+        let plan = plan_flat(&ir, top, &[], None).unwrap();
         let flat = build_flat(&plan, None).unwrap();
         let occ = occurrences_of(&plan, &ir);
         let inputs = HoldInputs::default();

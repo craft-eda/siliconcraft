@@ -107,9 +107,9 @@ By default, `synthesize` works on one flat body: the stage `lower` inlines every
 - `flat` (the default) inlines every module. Constants, equal signals and unread logic cross the old boundaries. The instance tree stays in the record.
 - `shared` merges the modules with equal content after the lowering and works once for each distinct content. A module that stays shared is a boundary: no constant or equality crosses its ports.
 
-`hier.share_min_gates` is the smallest merged module, in AND and XOR gates, that stays shared; a smaller one is copied into its parents. `siliconcraft help knob hier.mode` shows both knobs.
+A repeated content stays shared when the gates that a copy into its parents would duplicate (its own and those of its children that are not shared themselves), times its occurrences less one, reach `hier.share_min_gates`; a content that saves less is copied into its parents. `siliconcraft help knob hier.mode` shows both knobs.
 
-To keep one module apart whatever its size, make it a block with `design.block -module <name>`, by the name of the module in the RTL, before `synthesize`. A block is not crossed: no constant or equality passes its ports, the optimisation works inside it as in any module, and `design.flatten` does not expand it. It stays one cell of the flat view, and its module with its inside stays in the design. A block needs `hier.mode` to be `shared`; with `flat`, a block below the top is an error at the stage `lower`.
+To keep one module apart whatever its size, make it a block with `design.block -module <name>`, by the name of the module in the RTL, before `synthesize`. A block is not crossed: no constant or equality passes its ports, the optimisation works inside it as in any module, and `design.flatten` does not expand it. It stays one cell of the flat view, and its module with its inside stays in the design. A block stays a scope under both values of `hier.mode`.
 
 ```tcl write title="out/hier/block.tcl"
 lib.load -corner tt -sclib out/tt.sclib

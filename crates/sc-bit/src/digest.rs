@@ -668,6 +668,14 @@ impl BitIr {
         RealTops(self).tops()
     }
 
+    /// The live modules by height on the definition graph (`sc_db::occurrence::by_depth`): level
+    /// 0 has the modules with no instance, and every module comes after all it instantiates.
+    /// Each level is in ascending module order.
+    #[must_use]
+    pub fn modules_by_depth(&self) -> Vec<Vec<BModuleId>> {
+        by_depth(&AllModules(self))
+    }
+
     /// The occurrences of every live module below the roots ([`BitIr::roots`]), from the
     /// definition graph (`sc_db::occurrence::occurrence_counts`, no walk of the occurrences).
     #[must_use]
@@ -806,6 +814,19 @@ impl BitIr {
         class: u32,
         m: BModuleId,
     ) -> Stream {
+        self.stream_seen(scopes, dp, class, m, &[])
+    }
+
+    /// [`BitIr::stream`] with each callee `c` replaced by `seen[c]` when that is a module (not
+    /// `u32::MAX`): a callee that stays apart from an equal module is compared as that module.
+    pub(crate) fn stream_seen(
+        &self,
+        scopes: &[Vec<u32>],
+        dp: &DpRegionTable,
+        class: u32,
+        m: BModuleId,
+        seen: &[u32],
+    ) -> Stream {
         let loc = Local::new(self, m, &scopes[m.index()], dp);
         let mut nodes: Vec<u32> = Vec::new();
         for c in 0..loc.chunks() {
@@ -818,7 +839,13 @@ impl BitIr {
             callees: self
                 .insts_of(m)
                 .into_iter()
-                .map(|i| self.inst_callee(i).raw())
+                .map(|i| {
+                    let c = self.inst_callee(i).raw();
+                    seen.get(c as usize)
+                        .copied()
+                        .filter(|&s| s != u32::MAX)
+                        .unwrap_or(c)
+                })
                 .collect(),
             nodes,
             tail,

@@ -31,7 +31,7 @@ fn patterns(p: &[&str]) -> Vec<String> {
 #[test]
 fn a_pattern_that_matches_an_inout_bit_is_a_warning_that_names_the_pin() {
     let (ir, top) = design();
-    let plan = plan_flat(&ir, top, &[], &[], None).unwrap();
+    let plan = plan_flat(&ir, top, &[], None).unwrap();
     let found = find_pins(&plan, &patterns(&["u/io", "u/y"]), 1 << 20).unwrap();
     assert_eq!(found.picks.len(), 1);
     let warnings = inout_warnings(&plan, &found);
@@ -56,7 +56,7 @@ fn a_library_without_a_usable_buffer_is_syn1015() {
 #[test]
 fn matching_over_the_budget_is_syn1019_and_within_it_is_not() {
     let (ir, top) = design();
-    let plan = plan_flat(&ir, top, &[], &[], None).unwrap();
+    let plan = plan_flat(&ir, top, &[], None).unwrap();
     let pats = patterns(&["u/*", "w/*"]);
     let e = find_pins(&plan, &pats, 1).expect_err("one step is too few");
     assert_eq!(e.code().as_str(), "SYN1019");

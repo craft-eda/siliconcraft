@@ -27,7 +27,7 @@ use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 use crate::codes::SYN1018;
 use crate::dce::BitSubject;
 use crate::inline::{
-    Copied, PinFault, arc_notes, build_flat, copy_shared, find_pins, hold_pins, inout_warnings,
+    Copied, PinFault, PinHold, arc_notes, build_flat, copy_shared, find_pins, inout_warnings,
     pin_buffer, pin_keep, plan_flat, reaches_boundary, single_top,
 };
 use crate::matchlib::MatchLib;
@@ -75,12 +75,7 @@ pub fn boundary_pins(
 ) -> Result<Option<BoundaryPins>, Diagnostic> {
     // The shared copy keeps the instances of its boundaries: they are the stops of the plan, so
     // only the pins of the scopes that the copy dissolves are looked at.
-    let (kept, stop) = if flat {
-        (kept, &[][..])
-    } else {
-        (&[][..], kept)
-    };
-    let plan = plan_flat(ir, top, kept, stop, libs)?;
+    let plan = plan_flat(ir, top, kept, libs)?;
     let found = find_pins(&plan, patterns, budget)?;
     for w in inout_warnings(&plan, &found) {
         env.emit(w);
@@ -133,8 +128,6 @@ pub struct InlineOut {
 /// The copy of the instances into their parents.
 #[derive(Default)]
 pub struct Inline {
-    /// `hier.mode = shared`: the instances of the modules in `BitSubject::kept` stay.
-    pub shared: bool,
     /// The hierarchy pins to keep as buffers (flat copy only).
     pub pins: Option<Arc<BoundaryPins>>,
     /// A fault for the tests; `None` in every flow.
@@ -153,7 +146,7 @@ impl Inline {
     .with_parts(&[Fact::Bit], &[Fact::Bit])
     .with_knobs(&["run.self_check", "synth", "hier"])
     .with_codes(&[
-        "SYN1002", "SYN1003", "SYN1004", "SYN1005", "SYN1006", "SYN1007", "SYN1008", "SYN1009",
+        "SYN1002", "SYN1004", "SYN1005", "SYN1006", "SYN1007", "SYN1008", "SYN1009",
         "SYN1011", "SYN1012", "SYN1013", "SYN1014", "SYN1015", "SYN1016", "SYN1019",
     ])
     .with_phases(&[
@@ -233,20 +226,27 @@ impl Pass<BitSubject> for Inline {
             None
         };
         let source = wrong.as_ref().unwrap_or(&subject.ir);
-        let shared = self.shared && reaches_boundary(source, top, &kept);
-        let (mut flat, copied) = if shared {
+        let reaches = reaches_boundary(source, top, &kept);
+        let pins = self
+            .pins
+            .as_deref()
+            .filter(|_| self.fault != Some(PinFault::BufferNotMade));
+        let hold = pins.map(|p| PinHold {
+            picks: &p.picks,
+            buffer: p.buffer,
+            wrong_side: self.fault == Some(PinFault::BufferOnTheWrongSide),
+        });
+        let (mut flat, copied) = if reaches {
+            // With a boundary below the top (a block, or a shared content) the copy keeps its
+            // instances. The flat policy puts the buffers of the hierarchy pins into the plan
+            // of the top; the shared policy has none (`SYN1018`).
             drop(phase);
             let _build = env.live.phase("inline_build");
-            copy_shared(source, top, &kept, libs, &mut take)?
+            copy_shared(source, top, &kept, libs, hold.as_ref(), &mut take)?
         } else {
-            let mut plan = plan_flat(source, top, &kept, &[], libs)?;
-            if let Some(p) = self.pins.as_deref()
-                && self.fault != Some(PinFault::BufferNotMade)
-            {
-                plan = hold_pins(plan, &p.picks, p.buffer, libs)?;
-                if self.fault == Some(PinFault::BufferOnTheWrongSide) {
-                    plan = plan.buffers_on_the_wrong_side();
-                }
+            let mut plan = plan_flat(source, top, &[], libs)?;
+            if let Some(h) = &hold {
+                plan = h.apply(plan, libs)?;
             }
             drop(phase);
             let _build = env.live.phase("inline_build");

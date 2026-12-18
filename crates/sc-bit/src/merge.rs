@@ -91,7 +91,23 @@ pub fn merge_equal(
     class: &[u32],
 ) -> MergeReport {
     let d = ir.module_digests(par, dp);
-    merge_with(ir, par, dp, class, &d, true)
+    merge_with(ir, par, dp, (class, &[]), &d, true)
+}
+
+/// [`merge_equal`] that keeps the modules marked in `apart` (indexed by module ID) as they are:
+/// they are compared and grouped like the others, but not merged. A parent that holds a module
+/// of a group that stays apart is compared as if it held the first module of the group, so two
+/// parents of equal content merge although each holds its own copy of the child. A module that
+/// stays apart and is left with no instance by the merge of its parents is retired. `d` are
+/// the digests of `ir` (`BitIr::module_digests`), which the caller needed for `apart`.
+pub fn merge_equal_apart(
+    ir: &mut BitIr,
+    par: &impl Par,
+    dp: &DpRegionTable,
+    (class, apart): (&[u32], &[bool]),
+    d: &ModuleDigests,
+) -> MergeReport {
+    merge_with(ir, par, dp, (class, apart), d, true)
 }
 
 /// [`merge_equal`] with every digest equal: the test hook that shows the full compare decides.
@@ -105,7 +121,7 @@ pub fn merge_equal_with_equal_digests(
     let mut d = ir.module_digests(par, dp);
     d.body.fill([0; 32]);
     d.content.fill([0; 32]);
-    merge_with(ir, par, dp, class, &d, true)
+    merge_with(ir, par, dp, (class, &[]), &d, true)
 }
 
 /// [`merge_equal`] with every digest equal and a compare that calls any two modules of one
@@ -122,7 +138,7 @@ pub fn merge_equal_with_wrong_compare(
     let mut d = ir.module_digests(par, dp);
     d.body.fill([0; 32]);
     d.content.fill([0; 32]);
-    merge_with(ir, par, dp, class, &d, false)
+    merge_with(ir, par, dp, (class, &[]), &d, false)
 }
 
 /// A group of at most this many members is classified inside one task, with the other small
@@ -142,7 +158,7 @@ fn classify(
     par: &impl Par,
     scopes: &[Vec<u32>],
     dp: &DpRegionTable,
-    (class, exact): (&[u32], bool),
+    (class, exact, seen): (&[u32], bool, &[u32]),
     group: &[BModuleId],
 ) -> Vec<Vec<BModuleId>> {
     if !exact {
@@ -150,7 +166,7 @@ fn classify(
     }
     let stream = |m: BModuleId| {
         let c = class.get(m.index()).copied().unwrap_or(0);
-        ir.stream(scopes, dp, c, m)
+        ir.stream_seen(scopes, dp, c, m, seen)
     };
     let mut classes: Vec<Vec<BModuleId>> = Vec::new();
     let mut reps: Vec<Stream> = Vec::new();
@@ -215,11 +231,14 @@ fn merge_with(
     ir: &mut BitIr,
     par: &impl Par,
     dp: &DpRegionTable,
-    class: &[u32],
+    (class, apart): (&[u32], &[bool]),
     d: &ModuleDigests,
     exact: bool,
 ) -> MergeReport {
     let scopes = scope_index(ir);
+    // For a module that stays apart from an equal one: the first module of its exact class.
+    let mut seen: Vec<u32> = vec![u32::MAX; ir.modules.alive.len() as usize];
+    let mut aliased: Vec<BModuleId> = Vec::new();
     let mut by_callee: Vec<Vec<u32>> = vec![Vec::new(); ir.modules.alive.len() as usize];
     for i in 0..ir.insts.alive.len() {
         if *ir.insts.alive.get(i)
@@ -243,7 +262,14 @@ fn merge_with(
                 .filter(|&g| gs[g].len() <= SMALL_GROUP)
                 .collect();
             let mut done = par.map(small.len(), |i| {
-                classify(view, &Serial, &scopes, dp, (class, exact), &gs[small[i]])
+                classify(
+                    view,
+                    &Serial,
+                    &scopes,
+                    dp,
+                    (class, exact, &seen),
+                    &gs[small[i]],
+                )
             });
             assert_eq!(
                 done.len(),
@@ -258,7 +284,7 @@ fn merge_with(
                         next_small.next();
                         small_done.next().unwrap_or_default()
                     } else {
-                        classify(view, par, &scopes, dp, (class, exact), &gs[g])
+                        classify(view, par, &scopes, dp, (class, exact, &seen), &gs[g])
                     }
                 })
                 .collect()
@@ -267,7 +293,17 @@ fn merge_with(
         for cs in classes {
             for c in cs {
                 let s = c[0];
+                // A module that stays apart can lose its last instance whichever of its
+                // class it was: the survivor of the parents may hold another member.
+                if apart.get(s.index()).copied().unwrap_or(false) {
+                    aliased.push(s);
+                }
                 for &m in &c[1..] {
+                    if apart.get(m.index()).copied().unwrap_or(false) {
+                        seen[m.index()] = s.raw();
+                        aliased.push(m);
+                        continue;
+                    }
                     regions_of(ir, dp, m, &mut candidates);
                     for (a, b) in ir.rows_of(m).ports.iter().zip(&ir.rows_of(s).ports) {
                         port_map.insert(*a, *b);
@@ -301,9 +337,27 @@ fn merge_with(
             }
         }
     }
+    retire_orphans(ir, dp, (&aliased, &by_callee), &mut candidates);
     let retired_regions = retired(ir, dp, candidates);
     members.sort();
     report(ir, merged, retired_regions, members)
+}
+
+/// Retires each module of `aliased` (modules that stayed apart, children before parents) that
+/// lost its last instance with the merge of its parents, and adds its regions to `candidates`.
+/// Going back over the list retires the parent before the child it holds.
+fn retire_orphans(
+    ir: &mut BitIr,
+    dp: &DpRegionTable,
+    (aliased, by_callee): (&[BModuleId], &[Vec<u32>]),
+    candidates: &mut BTreeSet<u32>,
+) {
+    for &m in aliased.iter().rev() {
+        if !by_callee[m.index()].iter().any(|&i| *ir.insts.alive.get(i)) {
+            regions_of(ir, dp, m, candidates);
+            ir.retire_module(m);
+        }
+    }
 }
 
 /// The candidate regions that no live row names any more, nor a region that one still names

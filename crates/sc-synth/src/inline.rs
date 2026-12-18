@@ -1,10 +1,10 @@
 //! The inline of flat synthesis (`hier.mode = flat`): the design as one body.
 //!
 //! [`plan_flat`] and [`build_flat`] are `sc_bit::flat::FlatPlan` behind the refusals of the step:
-//! a kept module below the top ([`SYN1003`]) and, as a code of its own, each case that the copy
-//! refuses ([`FlatRefusal`]). The copy runs on the pool of the kernel ([`KernelPar`]); its result
-//! does not depend on the number of threads. The stage `lower` and `synth.check` (which inlines
-//! the golden Bit IR) use the same copy, so both sides of the check are the same function.
+//! each case that the copy refuses, with a code of its own ([`FlatRefusal`]). The copy runs on
+//! the pool of the kernel ([`KernelPar`]); its result does not depend on the number of threads.
+//! The stage `lower` and `synth.check` (which inlines the golden Bit IR) use the same copy, so
+//! both sides of the check are the same function.
 //!
 //! The copy is parallel by block of rows, and carries the origin (the occurrence) and, when the
 //! caller gives the first id of the regions it created, the region tags; see `sc_bit::flat`
@@ -21,8 +21,8 @@ use sc_db::LibSet;
 pub use sc_logic::KernelPar;
 
 use crate::codes::{
-    SYN1002, SYN1003, SYN1004, SYN1005, SYN1006, SYN1007, SYN1008, SYN1009, SYN1011, SYN1012,
-    SYN1013, SYN1014, SYN1015, SYN1016, SYN1019,
+    SYN1002, SYN1004, SYN1005, SYN1006, SYN1007, SYN1008, SYN1009, SYN1011, SYN1012, SYN1013,
+    SYN1014, SYN1015, SYN1016, SYN1019,
 };
 
 /// The code of a refusal of the copy.
@@ -82,38 +82,21 @@ fn diag(e: FlatError) -> Diagnostic {
 
 /// The layout and checks of the copy of `top` of `ir`.
 ///
-/// `kept` are the keep boundaries (`applied_in`); one that is instantiated below `top` is
-/// refused, because the copy cannot leave it as an instance. A kept top is copied as any top.
-/// `stop` are the modules whose instances the copy keeps as instances (the boundaries of
-/// `hier.mode = shared`); nothing below them is walked, and no `SYN1003` applies to them. With
-/// an empty `stop` the copy has no instance.
+/// `stop` are the modules whose instances the copy keeps as instances (the boundaries of the
+/// shared copy); nothing below them is walked. With an empty `stop` the copy has no instance.
 /// `libs` gives the combinational arcs of the fixed cells to every loop check of the copy (an
 /// output reads the inputs that have an arc to it; without data it reads every input, see
 /// [`arc_notes`]).
 ///
 /// # Errors
-/// `SYN1003` for a kept module below the top; `SYN1004` to `SYN1009` for what the copy refuses;
-/// the diagnostic of a builder (for example `BIT0002`, the node limit) as it is.
+/// `SYN1004` to `SYN1009` for what the copy refuses; the diagnostic of a builder (for example
+/// `BIT0002`, the node limit) as it is.
 pub fn plan_flat<'a>(
     ir: &'a BitIr,
     top: BModuleId,
-    kept: &[BModuleId],
     stop: &[BModuleId],
     libs: Option<&LibSet>,
 ) -> Result<FlatPlan<'a>, Diagnostic> {
-    let tree = below(ir, top);
-    for &k in kept {
-        if tree.contains(&k.raw()) {
-            return Err(Diagnostic::new(
-                SYN1003,
-                format!(
-                    "the module {} is a keep boundary and is instantiated below the top {}",
-                    ir.module_name(k),
-                    ir.module_name(top)
-                ),
-            ));
-        }
-    }
     FlatPlan::new_with(ir, top, &KernelPar, libs, stop).map_err(diag)
 }
 
@@ -156,7 +139,8 @@ pub struct Copied {
 /// The shared copy of `top`: the top and each boundary below it ([`shared_parents`]) that has an
 /// instance outside `stop` get their body replaced by the partial copy that keeps the instances
 /// of the modules in `stop`; the modules that nothing below `top` instantiates any more are
-/// retired. A parent with nothing to copy is left as it is.
+/// retired. A parent with nothing to copy is left as it is. `with` puts the buffers of the
+/// hierarchy pins into the plan of the top (the flat policy with blocks).
 ///
 /// The parents go in waves of the number of threads, in ID order. For each wave the plans are
 /// made in parallel (each on its own module tree), `regions` is called for each plan of the wave
@@ -172,22 +156,69 @@ pub struct Copied {
 /// is laid out in both.
 ///
 /// # Errors
-/// As [`plan_flat`] without `SYN1003`, as [`build_flat`], the error of `regions`, and `BIT0105`
+/// As [`plan_flat`], as [`build_flat`], the error of `regions`, and `BIT0105`
 /// or `BIT0115` from the write-back.
 pub fn copy_shared(
     ir: &BitIr,
     top: BModuleId,
     stop: &[BModuleId],
     libs: Option<&LibSet>,
-    mut regions: impl FnMut(&FlatPlan<'_>) -> Result<(Option<u32>, u32), Diagnostic>,
+    with: Option<&PinHold<'_>>,
+    regions: impl FnMut(&FlatPlan<'_>) -> Result<(Option<u32>, u32), Diagnostic>,
 ) -> Result<(BitIr, Vec<Copied>), Diagnostic> {
     let parents = shared_parents(ir, top, stop);
+    copy_parents(ir, top, (&parents, stop), libs, with, regions)
+}
+
+/// The buffers of the hierarchy pins that a copy puts into the plan of the top: the picks, the
+/// buffer cell, and the test-only fault of the wrong side.
+pub struct PinHold<'a> {
+    /// The pins found in the plan of the top.
+    pub picks: &'a [PinPick],
+    /// The buffer put on each of them.
+    pub buffer: PinBuffer,
+    /// Test fault: the buffers are on the wrong side.
+    pub wrong_side: bool,
+}
+
+impl PinHold<'_> {
+    /// `plan` with the buffers put into it.
+    ///
+    /// # Errors
+    /// As [`hold_pins`].
+    pub fn apply<'p>(
+        &self,
+        plan: FlatPlan<'p>,
+        libs: Option<&LibSet>,
+    ) -> Result<FlatPlan<'p>, Diagnostic> {
+        let plan = hold_pins(plan, self.picks, self.buffer, libs)?;
+        Ok(if self.wrong_side {
+            plan.buffers_on_the_wrong_side()
+        } else {
+            plan
+        })
+    }
+}
+
+fn copy_parents(
+    ir: &BitIr,
+    top: BModuleId,
+    (parents, stop): (&[BModuleId], &[BModuleId]),
+    libs: Option<&LibSet>,
+    with: Option<&PinHold<'_>>,
+    mut regions: impl FnMut(&FlatPlan<'_>) -> Result<(Option<u32>, u32), Diagnostic>,
+) -> Result<(BitIr, Vec<Copied>), Diagnostic> {
     let wave = sc_kernel::threads().max(1);
     let mut out = ir.clone();
     let mut done = Vec::new();
     for chunk in parents.chunks(wave) {
         let made = KernelPar.map(chunk.len(), |k| {
-            FlatPlan::new_with(ir, chunk[k], &KernelPar, libs, stop).map_err(diag)
+            let plan = FlatPlan::new_with(ir, chunk[k], &KernelPar, libs, stop).map_err(diag)?;
+            // The pins were found in the plan of the top, so only that plan holds them.
+            match with {
+                Some(h) if chunk[k] == top => h.apply(plan, libs),
+                _ => Ok(plan),
+            }
         });
         // The plans before the first that fails, in parent order; that error comes after
         // every error of the parents before it, so it waits until they are built.
@@ -617,7 +648,8 @@ mod tests {
         place(&mut ir, top, p2, "b");
         let run = |threads: usize| {
             sc_kernel::run_at(threads, || {
-                let e = copy_shared(&ir, top, &[p1, p2], None, |_| Ok((None, 0))).unwrap_err();
+                let e =
+                    copy_shared(&ir, top, &[p1, p2], None, None, |_| Ok((None, 0))).unwrap_err();
                 (e.code().as_str().to_owned(), e.message)
             })
             .unwrap()
@@ -626,27 +658,5 @@ mod tests {
         assert_eq!(one.0, "SYN1007", "{one:?}");
         assert!(one.1.contains("u/q"), "{one:?}");
         assert_eq!(run(8), one);
-    }
-
-    #[test]
-    fn a_kept_module_below_the_top_is_named() {
-        let mut ir = BitIr::new();
-        let leaf = ir.add_module("leaf");
-        let a = ir.add_input(leaf, "a", 0).unwrap();
-        ir.add_output(leaf, "y", 0, a).unwrap();
-        let top = ir.add_module("top");
-        let x = ir.add_input(top, "x", 0).unwrap();
-        let (_, o) = ir.inst(top, leaf, "u", &[x]).unwrap();
-        ir.add_output(top, "y", 0, o[0]).unwrap();
-        assert!(build_flat(&plan_flat(&ir, top, &[], &[], None).unwrap(), None).is_ok());
-        // A kept top is copied as any top.
-        assert!(build_flat(&plan_flat(&ir, top, &[top], &[], None).unwrap(), None).is_ok());
-        let e = plan_flat(&ir, top, &[leaf], &[], None).err().unwrap();
-        assert_eq!(e.code().as_str(), "SYN1003");
-        assert!(
-            e.message.contains("leaf") && e.message.contains("top"),
-            "{}",
-            e.message
-        );
     }
 }

@@ -110,7 +110,7 @@ fn the_names_of_the_flat_body_are_the_path_of_the_occurrence_and_the_name_in_its
     // `occurrences_of` and `GoldBase::targets`; what it finds must be the names the flat body
     // has, and one for each occurrence.
     let (ir, top) = design();
-    let plan = plan_flat(&ir, top, &[], &[], None).unwrap();
+    let plan = plan_flat(&ir, top, &[], None).unwrap();
     let flat = build_flat(&plan, None).unwrap();
     let occ = occurrences_of(&plan, &ir);
     let flat_names = names(&flat, flat_top(&flat));

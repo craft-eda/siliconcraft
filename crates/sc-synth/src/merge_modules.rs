@@ -1,11 +1,15 @@
 //! The pass `merge_modules` of the stage `lower`: modules of equal content become one
 //! (`hier.mode = shared`).
 //!
-//! The classes (`shared::merge_classes`: a class for each top, each block definition and each
-//! module below `hier.share_min_gates` gates) say which modules may merge; the digest and the
-//! exact compare of `sc_bit::merge::merge_equal` decide which do. The modules that stay shared
-//! are then the boundaries of the run (`shared::shared_boundaries`) and are left in
-//! [`BitSubject::kept`]: no constant or equality crosses their ports.
+//! The classes (`shared::merge_classes`: a class for each top and each block definition) say
+//! which modules may merge; the digest and the exact compare of
+//! `sc_bit::merge::merge_equal_apart` decide which do. A group of equal content that the share
+//! rule copies into its parents (`shared::apart_modules`) is compared but not merged, and its
+//! parents are compared as if they held the first module of the group. The modules that stay
+//! shared are then the boundaries of the run (`shared::shared_boundaries`: the blocks, and each
+//! content whose gates that a copy would duplicate, times its occurrences less one, reach
+//! `hier.share_min_gates`) and are left in [`BitSubject::kept`]: no constant or equality
+//! crosses their ports.
 //!
 //! The pass edits the Bit IR only. The datapath regions that only merged modules used are
 //! listed in [`MergeOut::retired`] for the caller to dissolve in its transaction.
@@ -22,8 +26,8 @@ use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use crate::dce::BitSubject;
 use crate::inline::KernelPar;
 use crate::shared::{
-    boundary_names, check_merged_are_boundaries, merge_classes, occurrences_below, roots_of,
-    shared_boundaries, shared_note,
+    RuleBreak, ShareRule, apart_modules, boundary_names, check_merged_are_boundaries,
+    merge_classes, occurrences_below, own_gates, roots_of, shared_boundaries, shared_note,
 };
 use crate::tops::blocks_in;
 
@@ -33,13 +37,29 @@ pub enum MergeFault {
     /// Every module of one class merges, equal or not (needs the feature `testing`; without it
     /// the fault does nothing).
     UnequalMerged,
-    /// The gate threshold is not applied: a module with few gates merges too.
+    /// The gate threshold is not applied: every module with more than one occurrence stays
+    /// shared.
     GateThresholdIgnored,
+    /// The gates of a module alone count, not those of the content below it.
+    OwnGatesOnly,
+    /// Every occurrence counts as a saving, not every occurrence but one.
+    EveryOccurrenceSaves,
+    /// A group of equal content that the share rule copies into its parents is merged.
+    NonPayingMerged,
+    /// A child that stays shared counts as copied for its parent.
+    BoundaryChildrenCounted,
 }
 
 impl MergeFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [MergeFault; 2] = [MergeFault::UnequalMerged, MergeFault::GateThresholdIgnored];
+    pub const ALL: [MergeFault; 6] = [
+        MergeFault::UnequalMerged,
+        MergeFault::GateThresholdIgnored,
+        MergeFault::OwnGatesOnly,
+        MergeFault::EveryOccurrenceSaves,
+        MergeFault::NonPayingMerged,
+        MergeFault::BoundaryChildrenCounted,
+    ];
 
     /// The name of the fault, as a `MUTATE:` line writes it after `merge_modules.`.
     #[must_use]
@@ -47,6 +67,10 @@ impl MergeFault {
         match self {
             MergeFault::UnequalMerged => "unequal_merged",
             MergeFault::GateThresholdIgnored => "gate_threshold_ignored",
+            MergeFault::OwnGatesOnly => "own_gates_only",
+            MergeFault::EveryOccurrenceSaves => "every_occurrence_saves",
+            MergeFault::NonPayingMerged => "non_paying_merged",
+            MergeFault::BoundaryChildrenCounted => "boundary_children_counted",
         }
     }
 
@@ -75,7 +99,8 @@ pub struct MergeOut {
 pub struct MergeModules<'a> {
     /// The design: the blocks of its hierarchy record are the first classes.
     pub design: &'a sc_db::Design,
-    /// `hier.share_min_gates`: a module with fewer AND and XOR gates never merges.
+    /// `hier.share_min_gates`: a content stays shared when its gates times its occurrences less
+    /// one reach it.
     pub min_gates: u32,
     /// A fault for the tests; `None` in every flow.
     pub fault: Option<MergeFault>,
@@ -121,12 +146,32 @@ impl Pass<BitSubject> for MergeModules<'_> {
         env.job.check()?;
         let _merge = env.live.phase("merge");
         let roots = roots_of(&subject.ir, &subject.tops);
-        let gate = if self.fault == Some(MergeFault::GateThresholdIgnored) {
-            0
+        let class = merge_classes(&subject.ir, self.design, &roots);
+        let rule = ShareRule::new(self.min_gates).with_break(match self.fault {
+            Some(MergeFault::GateThresholdIgnored) => Some(RuleBreak::NoThreshold),
+            Some(MergeFault::OwnGatesOnly) => Some(RuleBreak::OwnGatesOnly),
+            Some(MergeFault::EveryOccurrenceSaves) => Some(RuleBreak::EveryOccurrence),
+            Some(MergeFault::BoundaryChildrenCounted) => Some(RuleBreak::BoundaryChildrenCount),
+            _ => None,
+        });
+        // A group of equal content that the share rule copies into its parents is not merged:
+        // each copy keeps the constants of its own instances. Its parents still compare equal
+        // when everything else is.
+        let digests = subject.ir.module_digests(&KernelPar, &subject.regions);
+        let own = own_gates(&subject.ir);
+        let apart = if self.fault == Some(MergeFault::NonPayingMerged) {
+            Vec::new()
         } else {
-            self.min_gates
+            let blocks = blocks_in(&subject.ir, self.design);
+            let counts = occurrences_below(&subject.ir);
+            apart_modules(
+                &subject.ir,
+                (&own, &class),
+                &digests,
+                (&blocks, &counts),
+                rule,
+            )
         };
-        let class = merge_classes(&subject.ir, self.design, &roots, gate);
         let names: BTreeMap<BModuleId, String> = subject
             .ir
             .modules()
@@ -142,11 +187,19 @@ impl Pass<BitSubject> for MergeModules<'_> {
                 regions,
                 &class,
             ),
-            _ => sc_bit::merge::merge_equal(&mut subject.ir, &KernelPar, regions, &class),
+            _ => sc_bit::merge::merge_equal_apart(
+                &mut subject.ir,
+                &KernelPar,
+                regions,
+                (&class, &apart),
+                &digests,
+            ),
         };
         let counts = occurrences_below(&subject.ir);
         let blocks = blocks_in(&subject.ir, self.design);
-        let kept = shared_boundaries(&subject.ir, &blocks, &counts, self.min_gates);
+        let kept = shared_boundaries(&subject.ir, &own, (&blocks, &counts), rule);
+        // Every merged module is a boundary; a pipeline without `inline` would leave one as a
+        // module that no pass copied.
         check_merged_are_boundaries(&subject.ir, &kept, &report.members)?;
         env.emit(shared_note(
             &report,

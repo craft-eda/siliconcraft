@@ -203,6 +203,6 @@ pub fn inline_flat(
     ir: &sc_bit::BitIr,
     top: sc_bit::BModuleId,
 ) -> Result<sc_bit::BitIr, sc_api::diag::Diagnostic> {
-    let plan = sc_synth::inline::plan_flat(ir, top, &[], &[], None)?;
+    let plan = sc_synth::inline::plan_flat(ir, top, &[], None)?;
     sc_synth::inline::build_flat(&plan, None)
 }

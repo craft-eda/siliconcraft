@@ -149,8 +149,9 @@ fn bit_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
         });
     };
     Ok(Outcome {
-        function: if inline {
-            // The inline makes one module of the tree: it is compared with the plain copy.
+        function: if inline && !has_pass(&case.run, "merge_modules") {
+            // The inline makes one module of the tree: it is compared with the plain copy. After
+            // a merge it keeps the instances of the shared modules, so the tree is compared below.
             inline_same_function(&before.ir, &text.ir)
         } else if has_pass(&case.run, "port_constants") || has_pass(&case.run, "merge_modules") {
             // The pass changes the modules of the tree, not what the tree computes: both sides
