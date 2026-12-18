@@ -24,6 +24,62 @@ pub fn port_bit_names(name: &str, bit: Option<i32>) -> (String, Option<String>) 
     }
 }
 
+/// The bus bit `<base><open><bit><close>` at the end of `text`, as the base and the bit. The bit
+/// is a decimal number in its one written form (an optional `-`, no leading zero, no `-0`), and
+/// the base is not empty: `a[3]` is bit 3 of `a`, `a[1][3]` is bit 3 of `a[1]`; `a[x]`, `a[]`,
+/// `[3]`, `a[3]b`, `a[03]` and `a[-0]` have no bus bit, so such a text keeps its one reading
+/// as a scalar. `text` is a name without escapes.
+#[must_use]
+pub fn split_bus_bit(text: &str, (open, close): (char, char)) -> Option<(&str, i32)> {
+    let head = text.strip_suffix(close)?;
+    let at = head.rfind(open)?;
+    let (base, digits) = (&head[..at], &head[at + open.len_utf8()..]);
+    let magnitude = digits.strip_prefix('-').unwrap_or(digits);
+    let canonical = if magnitude == "0" {
+        digits == "0"
+    } else {
+        !magnitude.starts_with('0')
+    };
+    if base.is_empty()
+        || magnitude.is_empty()
+        || !magnitude.bytes().all(|b| b.is_ascii_digit())
+        || !canonical
+    {
+        return None;
+    }
+    Some((base, digits.parse().ok()?))
+}
+
+/// The two readings of a name that one tool writes as a bus bit and another as a scalar whose
+/// name holds the bus delimiters (an escaped Verilog identifier such as `\a[3] `).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BusBitReadings<'a> {
+    /// The bus bit: the name of the bus and the bit.
+    pub bit: Option<(&'a str, i32)>,
+    /// The scalar: the whole text.
+    pub whole: std::borrow::Cow<'a, str>,
+}
+
+/// The readings of the name `name` with the bus bit `bit`, as the reader of a file split them,
+/// with the bus delimiters `bus` of the file. A name with a bit is that bit, or the scalar whose
+/// name is the name, the bit and the delimiters (`a`, 3 is also the scalar `a[3]`); a name
+/// without a bit is the scalar of that name, or the bus bit at its end ([`split_bus_bit`]:
+/// `a[3]` is also bit 3 of `a`). A lookup tries [`BusBitReadings::bit`] first, so a bus bit wins
+/// over a scalar of the same text.
+#[must_use]
+pub fn bus_bit_readings(name: &str, bit: Option<i32>, bus: (char, char)) -> BusBitReadings<'_> {
+    match bit {
+        Some(b) => BusBitReadings {
+            bit: Some((name, b)),
+            whole: std::borrow::Cow::Owned(format!("{name}{}{b}{}", bus.0, bus.1)),
+        },
+        None => BusBitReadings {
+            bit: split_bus_bit(name, bus),
+            whole: std::borrow::Cow::Borrowed(name),
+        },
+    }
+}
+
 /// Interns names. Text is stored verbatim, including escapes and bus bits.
 #[derive(Default, Debug)]
 pub struct NameInterner {
@@ -195,6 +251,39 @@ mod tests {
         assert_eq!(n.get(a), "\\a[0] ");
         assert_eq!(n.len(), 1);
         assert!(!n.is_empty());
+    }
+
+    #[test]
+    fn a_bus_bit_is_split_from_the_end_of_a_name() {
+        let b = ('[', ']');
+        assert_eq!(split_bus_bit("a[3]", b), Some(("a", 3)));
+        assert_eq!(split_bus_bit("a[1][3]", b), Some(("a[1]", 3)));
+        assert_eq!(split_bus_bit("g[1].q[-2]", b), Some(("g[1].q", -2)));
+        assert_eq!(split_bus_bit("a<7>", ('<', '>')), Some(("a", 7)));
+        assert_eq!(split_bus_bit("a[0]", b), Some(("a", 0)));
+        assert_eq!(split_bus_bit("a[10]", b), Some(("a", 10)));
+        for none in [
+            "a", "a[x]", "a[]", "[3]", "a[3]b", "a[-]", "a[3]]", "a<3>", "a[03]", "a[-0]", "a[00]",
+        ] {
+            assert_eq!(split_bus_bit(none, b), None, "{none}");
+        }
+        // A bit that does not fit 32 bits is no bit.
+        assert_eq!(split_bus_bit("a[99999999999]", b), None);
+    }
+
+    #[test]
+    fn a_name_reads_as_a_bus_bit_and_as_a_scalar() {
+        let b = ('[', ']');
+        let r = bus_bit_readings("x[1][req]", Some(10), b);
+        assert_eq!(r.bit, Some(("x[1][req]", 10)));
+        assert_eq!(r.whole, "x[1][req][10]");
+        let r = bus_bit_readings("x[1][req][10]", None, b);
+        assert_eq!(r.bit, Some(("x[1][req]", 10)));
+        assert_eq!(r.whole, "x[1][req][10]");
+        let r = bus_bit_readings("n1", None, b);
+        assert_eq!((r.bit, r.whole.as_ref()), (None, "n1"));
+        // The delimiters of the file make the scalar text.
+        assert_eq!(bus_bit_readings("w", Some(2), ('<', '>')).whole, "w<2>");
     }
 
     #[test]
