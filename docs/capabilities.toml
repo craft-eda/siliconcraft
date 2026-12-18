@@ -283,7 +283,7 @@ need = "Parasitics input for correlation"
 reference = "OpenSTA read_spef"
 status = "done"
 issues = [217]
-note = "`io.read_spef` stores one RC network per net; coupling capacitors are added to the ground capacitance; every construct of the OpenSTA grammar is classified"
+note = "`io.read_spef` stores one RC network per net; a net or port name is found as a bus bit or as a scalar of the whole text, whichever spelling the file uses; coupling capacitors are added to the ground capacitance; every construct of the OpenSTA grammar is classified"
 
 [[capability]]
 guide = "finishing/layout-output#delay-files"

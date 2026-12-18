@@ -15,6 +15,7 @@
 //! (one entry per net, instance and port of the top module) and per task the network of one
 //! net.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
@@ -22,6 +23,7 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::geom::Point;
 use sc_core::id::{InstId, NetId, PinId, PortId};
+use sc_core::names::bus_bit_readings;
 use sc_db::library::model::PinDirection;
 use sc_db::{Design, MasterRef, PortDir, RcNet, RcNode};
 use sc_format::IO0002;
@@ -31,8 +33,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::codes::{
-    SPEF_COUPLING_FOLDED, SPEF_KEPT, SPEF_NET_REFUSED, SPEF_NET_TWICE, SPEF_NET_UNKNOWN,
-    SPEF_NODE_UNKNOWN, SPEF_VALUE,
+    SPEF_COUPLING_FOLDED, SPEF_KEPT, SPEF_NET_OTHER_READING, SPEF_NET_REFUSED, SPEF_NET_TWICE,
+    SPEF_NET_UNKNOWN, SPEF_NODE_UNKNOWN, SPEF_VALUE,
 };
 use sc_kernel::fail;
 
@@ -67,19 +69,65 @@ pub(crate) struct SpefRead {
     pub kept: u64,
 }
 
+/// A name and a bus bit, the key of a net or port by name.
+type NameKey<'a> = (Cow<'a, str>, Option<i32>);
+
+/// The brackets the design writes a bus bit with (a Verilog bit select, and the scalar name of an
+/// escaped identifier such as `\a[3] `).
+const DESIGN_BUS: (char, char) = ('[', ']');
+
+/// The value of `map` for the name `name` with the bit `bit` of a file, in the readings of
+/// [`bus_bit_readings`]: the bus bit first, then the scalar of the whole text. Each reading is
+/// tried with the bus delimiter `bus` of the file and then with the brackets of the design, so
+/// `c\[0\]` is bit 0 of `c` and bit 10 of `x[1][req]` is the scalar `x[1][req][10]` also in a
+/// file whose delimiter is `< >`. Returns the value and the key that matched.
+fn by_readings<'n, T: Copy>(
+    map: &HashMap<NameKey<'_>, T>,
+    name: &'n str,
+    bit: Option<i32>,
+    bus: Option<(char, char)>,
+) -> Option<(T, NameKey<'n>)> {
+    let file = bus.filter(|&b| b != DESIGN_BUS);
+    let readings: Vec<_> = file
+        .into_iter()
+        .chain([DESIGN_BUS])
+        .map(|b| bus_bit_readings(name, bit, b))
+        .collect();
+    for r in &readings {
+        if let Some((base, k)) = r.bit
+            && let Some(&v) = map.get(&(Cow::Borrowed(base), Some(k)))
+        {
+            return Some((v, (Cow::Borrowed(base), Some(k))));
+        }
+    }
+    for r in readings {
+        if let Some(&v) = map.get(&(Cow::Borrowed(r.whole.as_ref()), None)) {
+            return Some((v, (r.whole, None)));
+        }
+    }
+    None
+}
+
 /// The nets, instances and ports of the top module of a design by name, for the lookups of one
 /// read. A SPEF names the flat design; a net or instance of a module below the top has a local
 /// name that is not the flat name, so only the top module is looked up (a name of a lower level
 /// is not in the design: `APP1429` or `APP1430`).
+///
+/// Nets and ports are found by [`by_readings`], so a name
+/// that one tool writes as a bus bit (`a[3]`) and another as a scalar with brackets (`a\[3\]`)
+/// finds the bus bit of the design and else the scalar of the whole text. Instance and pin
+/// names are compared as text without escapes, so `u\[3\]:A` and `u[3]:A` are one pin.
 struct Names<'a> {
     d: &'a Design,
-    nets: HashMap<(std::borrow::Cow<'a, str>, Option<i32>), NetId>,
-    insts: HashMap<std::borrow::Cow<'a, str>, InstId>,
-    ports: HashMap<String, PortId>,
+    nets: HashMap<NameKey<'a>, NetId>,
+    insts: HashMap<Cow<'a, str>, InstId>,
+    ports: HashMap<NameKey<'a>, PortId>,
+    /// The bus delimiter of the file; `None` for `:` and `.`, which split no bit.
+    bus: Option<(char, char)>,
 }
 
 impl<'a> Names<'a> {
-    fn new(d: &'a Design) -> Self {
+    fn new(d: &'a Design, bus: Option<(char, char)>) -> Self {
         let in_top = |m: sc_core::id::ModuleId| d.top.is_none_or(|t| t == m);
         let mut nets = HashMap::new();
         for i in 0..d.nets.len() {
@@ -99,7 +147,9 @@ impl<'a> Names<'a> {
         let mut ports = HashMap::new();
         if let Some(top) = d.top {
             for p in d.module_ports(top) {
-                ports.entry(d.port_names(p).0).or_insert(PortId::new(p));
+                let id = PortId::new(p);
+                let name = Cow::Borrowed(&**d.names.get(d.ports.name.get(p).raw()));
+                ports.entry((name, d.ports.bit_of(id))).or_insert(id);
             }
         }
         Self {
@@ -107,29 +157,49 @@ impl<'a> Names<'a> {
             nets,
             insts,
             ports,
+            bus,
         }
     }
 
-    /// The net of the design for a SPEF net: the net of its name and bit, or else the one net
-    /// that every port of its `*CONN` is on (a net named after its port in the design, and after
-    /// another net in the file). A net with no port, or with ports on different nets, has none.
-    fn net_of(&self, s: &SpefNet) -> Option<NetId> {
-        if let Some(&n) = self
-            .nets
-            .get(&(std::borrow::Cow::Borrowed(s.name.as_str()), s.bit))
-        {
-            return Some(n);
+    /// The port of the top module that the port name `name` of the file names.
+    fn port(&self, name: &str) -> Option<PortId> {
+        by_readings(&self.ports, name, None, self.bus).map(|(p, _)| p)
+    }
+
+    /// The net of the design for a SPEF net: the net of its name and bit (in either reading,
+    /// see [`by_readings`]), or else the one net that every port of its `*CONN` is on (a net
+    /// named after its port in the design, and after another net in the file). A net with no
+    /// port, or with ports on different nets, has none. The text is set when the net was found
+    /// in the other reading of its name than the file gives (`APP1469`), and says which.
+    fn net_of(&self, s: &SpefNet) -> Option<(NetId, Option<String>)> {
+        if let Some((n, (name, bit))) = by_readings(&self.nets, &s.name, s.bit, self.bus) {
+            let other = match (s.bit, bit) {
+                (Some(k), None) => {
+                    let (open, close) = self.bus.unwrap_or(DESIGN_BUS);
+                    Some(format!(
+                        "`{file}{open}{k}{close}`, bit {k} of `{file}` in the file, is the scalar \
+                         net `{name}`",
+                        file = s.name,
+                    ))
+                }
+                (None, Some(k)) => Some(format!(
+                    "`{}`, a scalar in the file, is bit {k} of the bus `{name}`",
+                    s.name
+                )),
+                _ => None,
+            };
+            return Some((n, other));
         }
         let mut found = None;
         for c in &s.conns {
             if let SpefConn::Port { name, .. } = c {
-                let net = self.d.ports.net_of(*self.ports.get(name)?)?;
+                let net = self.d.ports.net_of(self.port(name)?)?;
                 if *found.get_or_insert(net) != net {
                     return None;
                 }
             }
         }
-        found
+        found.map(|n| (n, None))
     }
 
     fn pin(&self, inst: &str, pin: &str) -> Option<PinId> {
@@ -200,13 +270,12 @@ fn network(
                 Key::Pin(p) => (Some(PinId::new(*p)), at_of(xy)),
                 Key::Port(name) => {
                     let port = names
-                        .ports
-                        .get(name)
+                        .port(name)
                         .ok_or_else(|| who(&format!("the port `{name}` is not in the design")))?;
-                    if d.ports.net_of(*port) != Some(net) {
+                    if d.ports.net_of(port) != Some(net) {
                         return Err(who(&format!("the port `{name}` is on another net")));
                     }
-                    (None, port_at(d, *port).unwrap_or_else(|| at_of(xy)))
+                    (None, port_at(d, port).unwrap_or_else(|| at_of(xy)))
                 }
                 Key::Internal(_) => (None, at_of(xy)),
             };
@@ -329,7 +398,7 @@ impl Command<Ctx> for ReadSpefCmd {
         .with_keeps_power_intent()
         .with_description(
             "Reads a SPEF file and stores one RC network for each of its nets, for an RC corner. The timer reads a stored network before its estimate, whatever `timing.wire` says, and `io.write_spef` writes it.\n\n\
-            Names are the names of the design: a net is its name and bit, an instance its name, a pin the name of its cell pin and a port the name of a port of the top module. The units of the file are converted to fF and kOhm. Pin capacitances are not in the networks (the timer takes them from the library). Coupling capacitors are added to the capacitance to ground of their node on the net that lists them, because the database stores no coupling (`APP1432` says so).\n\n\
+            Names are the names of the design: a net is its name and bit, an instance its name, a pin the name of its cell pin and a port the name of a port of the top module. A net or port name of the file is looked up as a bus bit first and then as a scalar whose name is the whole text, each with the bus delimiter of the header and then with `[ ]`, the brackets of the design: `a[3]` and `a\\[3\\]` are both bit 3 of the bus `a` of the design, or else the scalar `a[3]` (an escaped Verilog identifier), so when the design has both, the bus bit is taken. A net stored in the other reading than the file gives is counted by the note `APP1469`. Instance and pin names are compared without escapes, so `u\\[3\\]:A` and `u[3]:A` are one pin. The units of the file are converted to fF and kOhm. Pin capacitances are not in the networks (the timer takes them from the library). Coupling capacitors are added to the capacitance to ground of their node on the net that lists them, because the database stores no coupling (`APP1432` says so).\n\n\
             A net of the file that the design does not have by name or by the ports of its `*CONN` (`APP1429`; a net that the design names after its port is found by the port, if all its ports are on one net), a second net of the file that reaches the same net of the design (`APP1438`), a net with a pin or port that is not on that net of the design (`APP1430`), a value the database cannot store (`APP1431`) or a network the database refuses, an empty `*D_NET` or a resistor from a node to itself (`APP1435`), is left out with a warning that names the net and the reason, and the others are stored. A failed read stores nothing.\n\n\
             A read replaces the network of each net it stores and leaves the other nets of the RC corner as they are: the nets the file does not cover keep the network of `route.extract` or of an earlier read, and the timer uses it. The output gives their number as `kept`, and `APP1436` says so when it is not 0. Only the top module is looked up by name.\n\n\
             `rc_corner` defaults to the RC corner of the first corner of the design.",
@@ -353,7 +422,7 @@ io.read_spef -file out/help/extracted.spef -label read
             "SPF0101", "SPF0102", "SPF0103", "SPF0104", "SPF0105", "SPF0106", "SPF0107",
             "SPF0108", "SPF0109", "SPF0110", "SPF0111", "SPF0112", "SPF0113", "SPF0114",
             "SPF0115", "SPF0117", "SPF0118", "SPF0119", "SPF0120", "SPF0121", "APP1428",
-            "APP1429", "APP1430", "APP1431", "APP1432", "APP1435", "APP1436", "APP1438", "DB0221", "DB0222", "IO0002",
+            "APP1429", "APP1430", "APP1431", "APP1432", "APP1435", "APP1436", "APP1438", "APP1469", "DB0221", "DB0222", "IO0002",
         ])
         .with_plain_strings(&["rc_corner"])
         .with_undoable(true)
@@ -390,22 +459,23 @@ io.read_spef -file out/help/extracted.spef -label read
             })?,
         };
         let dbu_per_um = f64::from(d.libs.as_ref().map_or(1000, |l| l.dbu_per_micron()));
-        let names = Names::new(d);
+        let names = Names::new(d, spef.bus_delimiter);
         // One task per net, the costliest first; the results come back in the order of the file.
         let made = try_map_costed(
             &spef.nets,
             |s| (s.caps.len() + s.res.len() + s.conns.len()) as u64,
             |_, s| {
-                let Some(net) = names.net_of(s) else {
+                let Some((net, other)) = names.net_of(s) else {
                     let shown = s
                         .bit
                         .map_or_else(|| s.name.clone(), |b| format!("{}[{b}]", s.name));
                     return Ok(Err(Left::Unknown(shown)));
                 };
-                Ok(network(&names, net, s, dbu_per_um).map(|(rc, f)| (net, rc, f)))
+                Ok(network(&names, net, s, dbu_per_um).map(|(rc, f)| (net, rc, f, other)))
             },
         )?;
-        let (mut unknown, mut node, mut value, mut refused, mut twice) = (
+        let (mut unknown, mut node, mut value, mut refused, mut twice, mut other_reading) = (
+            Fold::default(),
             Fold::default(),
             Fold::default(),
             Fold::default(),
@@ -418,7 +488,7 @@ io.read_spef -file out/help/extracted.spef -label read
         let mut owner: HashMap<NetId, &str> = HashMap::new();
         for (r, s) in made.into_iter().zip(&spef.nets) {
             match r {
-                Ok((net, rc, f)) => {
+                Ok((net, rc, f, other)) => {
                     if let Some(first) = owner.get(&net) {
                         twice.add(format!(
                             "`{}` and `{first}` are one net of the design",
@@ -427,6 +497,9 @@ io.read_spef -file out/help/extracted.spef -label read
                         continue;
                     }
                     owner.insert(net, &s.name);
+                    if let Some(m) = other {
+                        other_reading.add(m);
+                    }
                     folded += f;
                     stored.push((net, rc));
                 }
@@ -462,6 +535,11 @@ io.read_spef -file out/help/extracted.spef -label read
                 SPEF_NET_TWICE,
                 &twice,
                 "nets of the file reach a net of the design that an earlier net has",
+            ),
+            (
+                SPEF_NET_OTHER_READING,
+                &other_reading,
+                "nets of the file are nets of the design in the other reading of their name",
             ),
         ] {
             if f.count > 0 {

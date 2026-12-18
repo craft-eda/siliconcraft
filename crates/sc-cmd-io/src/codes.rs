@@ -18,6 +18,9 @@ pub const SPEF_KEPT: Code = Code::note("APP1436");
 pub const SPEF_WRITE_UNUSABLE: Code = Code::note("APP1437");
 /// A second net of a SPEF file reaches a net of the design that an earlier net of the file has.
 pub const SPEF_NET_TWICE: Code = Code::warning("APP1438");
+/// A net of a SPEF file is a net of the design in the other reading of its name: a bus bit of
+/// the file is a scalar of the design, or a scalar of the file a bus bit.
+pub const SPEF_NET_OTHER_READING: Code = Code::note("APP1469");
 /// `io.write_sdc` names a mode the design does not have.
 pub const SDC_WRITE_MODE_UNKNOWN: Code = Code::error("APP1442");
 /// `io.write_sdc` on a design with several modes, without a mode.
@@ -71,6 +74,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SPEF_NET_TWICE,
         summary: "two SPEF nets reach one net of the design",
         explanation: "A net of the SPEF file is found in the design by its name, or by the ports of its `*CONN` when the design names that net after its port. A second net of the file reached the same net of the design, so `io.read_spef` keeps the first and leaves the second out. The message gives the number of such nets, and the first with the two names. Severity: warning.",
+    },
+    CodeInfo {
+        code: SPEF_NET_OTHER_READING,
+        summary: "SPEF net found in the other reading of its name",
+        explanation: "A name such as `a[3]` is bit 3 of a bus `a` or a scalar whose name is the whole text (an escaped Verilog identifier `\\a[3] `), and tools write it either way: one writes the bus bit `a[3]`, another the scalar `a\\[3\\]` with escaped brackets. `io.read_spef` looks a net up as the bus bit first and then as the scalar of the whole text, each with the bus delimiter of the header and then with `[ ]`, the brackets of the design. A net of the file that is stored on a net of the design in the other reading than the file gives (a bus bit of the file on a scalar of the design, or a scalar of the file on a bus bit) is counted here. When the design has both, the bus bit is taken, so a scalar of the file whose text is also a bus bit of the design is stored on the bus bit and counted. The message gives the number of such nets that were stored, and the first with both readings. Severity: note.",
     },
     CodeInfo {
         code: SDC_WRITE_MODE_UNKNOWN,

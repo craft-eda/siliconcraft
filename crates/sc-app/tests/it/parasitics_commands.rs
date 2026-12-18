@@ -709,6 +709,220 @@ fn read_spef_looks_up_the_top_module_only() {
     assert_eq!(Some(*d.nets.parent.get(net.raw())), d.top);
 }
 
+/// A netlist with scalars whose names hold brackets (escaped identifiers) next to buses: a
+/// scalar net `x[1][req][10]`, a bus `w`, a bus `amb` and a scalar `amb[1]`, a bus `z[1][req]`
+/// of one bit, a bus port `c` and a scalar port `c[0]`, a scalar port `p[2]` and an instance
+/// `u[3].g`.
+const BRACKETS_V: &str =
+    "module top (input a, input [1:0] c, input \\c[0] , input \\p[2] , output y);
+  wire \\x[1][req][10] ;
+  wire [3:0] w;
+  wire [3:0] amb;
+  wire \\amb[1] ;
+  wire [10:10] \\z[1][req] ;
+  wire o6, o7;
+  sky130_fd_sc_hd__buf_1 g0 (.A(a), .X(\\x[1][req][10] ));
+  sky130_fd_sc_hd__buf_1 g1 (.A(\\x[1][req][10] ), .X(w[1]));
+  sky130_fd_sc_hd__buf_1 g2 (.A(w[1]), .X(amb[1]));
+  sky130_fd_sc_hd__buf_1 g3 (.A(amb[1]), .X(\\amb[1] ));
+  sky130_fd_sc_hd__buf_1 g4 (.A(\\amb[1] ), .X(\\z[1][req] [10]));
+  sky130_fd_sc_hd__buf_1 \\u[3].g (.A(\\z[1][req] [10]), .X(y));
+  sky130_fd_sc_hd__buf_1 g5 (.A(c[0]), .X(o6));
+  sky130_fd_sc_hd__buf_1 g6 (.A(\\c[0] ), .X(o7));
+  sky130_fd_sc_hd__buf_1 g7 (.A(\\p[2] ), .X());
+endmodule
+";
+
+/// The design of [`BRACKETS_V`] with a library, and the file `x.spef` with `body` after a
+/// header with the bus delimiter `bus`.
+fn brackets(dir: &Path, bus: &str, body: &str) -> (Ctx, std::path::PathBuf) {
+    let reg = standard();
+    let mut ctx = new_ctx();
+    run(
+        &reg,
+        "lib.load",
+        &mut ctx,
+        json!({"corner": "tt", "sclib": [sclib(&reg)]}),
+    )
+    .unwrap();
+    let v = dir.join("b.v");
+    std::fs::write(&v, BRACKETS_V).unwrap();
+    run(&reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
+    let f = dir.join("x.spef");
+    let head = HEAD.replace("*BUS_DELIMITER [ ]", &format!("*BUS_DELIMITER {bus}"));
+    std::fs::write(&f, format!("{head}{body}")).unwrap();
+    let _ = ctx.env.events.take_sorted();
+    (ctx, f)
+}
+
+/// The nets of the design with a stored network in `tt`, as name and bit, sorted.
+fn stored_nets(ctx: &Ctx) -> Vec<(String, Option<i32>)> {
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let p = d.parasitics.iter().find(|p| p.rc_corner == "tt").unwrap();
+    let mut v: Vec<_> = p
+        .iter()
+        .map(|(n, _)| (d.net_name(n).into_owned(), d.nets.bit_of(n)))
+        .collect();
+    v.sort();
+    v
+}
+
+/// A net the file writes as a bus bit is the scalar of the whole text when the design has no
+/// such bit, and a net the file writes as a scalar with brackets is the bus bit when the design
+/// has it; a bus bit wins over a scalar of the same text, for nets and ports. Each net found in
+/// the other reading is counted by one note. Instance names are compared without escapes, so
+/// `u\[3\]\.g` and `u[3].g` name the same instance.
+#[test]
+fn read_spef_finds_a_net_by_the_bus_bit_and_by_the_scalar_of_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = r"*D_NET x[1][req][10] 1
+*CONN
+*I g0:X O
+*I g1:A I
+*CAP
+1 g0:X 1
+*END
+*D_NET w\[1\] 1
+*CONN
+*I g1:X O
+*I g2:A I
+*CAP
+1 g1:X 1
+*END
+*D_NET amb\[1\] 1
+*CONN
+*I g2:X O
+*I g3:A I
+*CAP
+1 g2:X 1
+*END
+*D_NET z\[1\]\[req\][10] 1
+*CONN
+*I g4:X O
+*I u\[3\]\.g:A I
+*CAP
+1 g4:X 1
+*END
+*D_NET y 1
+*CONN
+*P y O
+*I u[3].g:X O
+*CAP
+1 u[3].g:X 1
+*END
+*D_NET c\[0\] 1
+*CONN
+*P c[0] I
+*I g5:A I
+*CAP
+1 g5:A 1
+*END
+*D_NET p[2] 1
+*CONN
+*P p[2] I
+*I g7:A I
+*CAP
+1 g7:A 1
+*END
+";
+    let (mut ctx, f) = brackets(dir.path(), "[ ]", body);
+    let out = read_spef(&mut ctx, &f);
+    let all = diags(&mut ctx);
+    assert_eq!(
+        (out["stored"].as_u64(), out["skipped"].as_u64()),
+        (Some(7), Some(0)),
+        "{out} {all:?}"
+    );
+    assert!(of(&all, "APP1429").is_empty(), "{all:?}");
+    assert!(of(&all, "APP1430").is_empty(), "{all:?}");
+    assert_eq!(
+        of(&all, "APP1469"),
+        [
+            "5 nets of the file are nets of the design in the other reading of their name; \
+             the first: `x[1][req][10]`, bit 10 of `x[1][req]` in the file, is the scalar net \
+             `x[1][req][10]`"
+        ],
+        "{all:?}"
+    );
+    // `amb\[1\]` is the bus bit, not the scalar `amb[1]`; `c\[0\]` is the bit of the bus `c`
+    // and its port the bit of the bus port, not the scalar port `c[0]`.
+    let s = |n: &str, b: Option<i32>| (n.to_owned(), b);
+    assert_eq!(
+        stored_nets(&ctx),
+        [
+            s("amb", Some(1)),
+            s("c", Some(0)),
+            s("p[2]", None),
+            s("w", Some(1)),
+            s("x[1][req][10]", None),
+            s("y", None),
+            s("z[1][req]", Some(10)),
+        ]
+    );
+}
+
+/// The second reading of a scalar: the file writes `w\[1\]`, the design has the bus bit.
+#[test]
+fn read_spef_names_a_scalar_of_the_file_that_is_a_bus_bit() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = "*D_NET w\\[1\\] 1\n*CONN\n*I g1:X O\n*CAP\n1 g1:X 1\n*END\n";
+    let (mut ctx, f) = brackets(dir.path(), "[ ]", body);
+    let out = read_spef(&mut ctx, &f);
+    let all = diags(&mut ctx);
+    assert_eq!(out["stored"].as_u64(), Some(1), "{out} {all:?}");
+    assert_eq!(
+        of(&all, "APP1469"),
+        [
+            "1 nets of the file are nets of the design in the other reading of their name; \
+             the first: `w[1]`, a scalar in the file, is bit 1 of the bus `w`"
+        ],
+        "{all:?}"
+    );
+}
+
+/// The readings take the bus delimiter of the header and then the brackets of the design: with
+/// `< >`, `w<1>` is bit 1 of `w` and the port `c<1>` bit 1 of the bus port `c`, with no note;
+/// bit 10 of `x[1][req]` is the scalar `x[1][req][10]` of the design, and `c\[0\]` (net and
+/// port) is bit 0 of the bus `c`, each with the note.
+#[test]
+fn read_spef_reads_bus_bits_with_the_bus_delimiter_of_the_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = "*D_NET w<1> 1\n*CONN\n*I g1:X O\n*CAP\n1 g1:X 1\n*END\n\
+                *D_NET c<1> 1\n*CONN\n*P c<1> I\n*CAP\n1 c<1> 1\n*END\n\
+                *D_NET x[1][req]<10> 1\n*CONN\n*I g0:X O\n*CAP\n1 g0:X 1\n*END\n\
+                *D_NET c\\[0\\] 1\n*CONN\n*P c\\[0\\] I\n*I g5:A I\n*CAP\n1 g5:A 1\n*END\n";
+    let (mut ctx, f) = brackets(dir.path(), "< >", body);
+    let out = read_spef(&mut ctx, &f);
+    let all = diags(&mut ctx);
+    assert_eq!(
+        (out["stored"].as_u64(), out["skipped"].as_u64()),
+        (Some(4), Some(0)),
+        "{out} {all:?}"
+    );
+    assert!(of(&all, "APP1429").is_empty(), "{all:?}");
+    assert!(of(&all, "APP1430").is_empty(), "{all:?}");
+    assert_eq!(
+        of(&all, "APP1469"),
+        [
+            "2 nets of the file are nets of the design in the other reading of their name; \
+             the first: `x[1][req]<10>`, bit 10 of `x[1][req]` in the file, is the scalar net \
+             `x[1][req][10]`"
+        ],
+        "{all:?}"
+    );
+    let s = |n: &str, b: Option<i32>| (n.to_owned(), b);
+    assert_eq!(
+        stored_nets(&ctx),
+        [
+            s("c", Some(0)),
+            s("c", Some(1)),
+            s("w", Some(1)),
+            s("x[1][req][10]", None)
+        ]
+    );
+}
+
 /// A port of a stored net that no single node without a pin stands for is in `*CONN` and
 /// names no node; the output counts it. The net of a clock port is not timed (the clock network
 /// is ideal), so the timer does not reject it and the file has the stored network.
