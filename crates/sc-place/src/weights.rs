@@ -123,22 +123,83 @@ pub fn momentum(prev: &[f64], new: &[f64], alpha: f64) -> Vec<f64> {
         .collect()
 }
 
-/// The criticality momentum `c_mom` of each net (DP4-22 Eq. 8, p. 941; DP4-23 Eq. 8, p. 3378):
-/// 0 for every net when the worst slack `wns` is not negative, otherwise `max(0, s_e / wns)`.
-/// A net with no constrained path has the slack `INFINITY` (or NaN) and gets 0, as does a net
-/// with a non-negative slack.
+/// The criticality momentum `c_mom` of each net (DP4-22 Eq. 8, p. 941; DP4-23 Eq. 8, p. 3378),
+/// measured from the slack `t` (at most 0; see [`slack_threshold`]) instead of from 0: 0 for
+/// every net when the worst slack `wns` is not negative, otherwise
+/// `max(0, (t - s_e) / (t - wns))`. With `t = 0` this is Eq. 8, `max(0, s_e / wns)`, bit for
+/// bit (`0 - s` and `0 - wns` are exact). A net with no constrained path has the slack
+/// `INFINITY` (or NaN) and gets 0, as does a net with a slack of `t` or more. A threshold at or
+/// below the worst slack leaves no net critical.
 #[must_use]
-pub fn criticality(net_slack: &[f64], wns: f64) -> Vec<f64> {
+pub fn criticality(net_slack: &[f64], wns: f64, t: f64) -> Vec<f64> {
     net_slack
         .iter()
         .map(|&s| {
-            if wns >= 0.0 || !s.is_finite() {
+            if wns >= 0.0 || !s.is_finite() || s >= t || t <= wns {
                 0.0
             } else {
-                (s / wns).max(0.0)
+                ((t - s) / (t - wns)).max(0.0)
             }
         })
         .collect()
+}
+
+/// The slack from which [`criticality`] measures, for the worst `share` of the constrained
+/// nets (those with a finite slack; `share` from 0 to 1): with `n` such nets and
+/// `k = ceil(share n)`, it is `min(0, s_(k+1))`, the slack of the best net outside the worst `k`
+/// (ranked by slack), so at most `k` nets have a slack below it. When that slack is the worst
+/// slack itself (more than `k` nets tie at the worst, as the nets of one critical path do on a
+/// small design), it is the next slack above the worst instead (0 when there is none), so the
+/// tied worst nets are critical and no other: a share above 0 never leaves a violating design
+/// without a critical net. A share of 0 gives the worst slack, so no net is critical. With `k >= n` it is
+/// 0, Eq. 8 of DP4-22 (every net with a negative slack). The scale of the criticality is then the span from
+/// this slack to the worst one, as in the weight ramp of `OpenROAD` `gpl` (worst 10 percent of
+/// the constrained nets by default, design page `timing-driven-placement`), so a design whose
+/// target is out of reach weights its worst nets and not every net with a negative slack.
+/// The value is an order statistic, so ties and the order of the nets do not change it; it is
+/// found by selection on a copy (linear in the nets, small next to the timer update).
+#[must_use]
+pub fn slack_threshold(net_slack: &[f64], share: f64) -> f64 {
+    let mut finite: Vec<f64> = net_slack
+        .iter()
+        .copied()
+        .filter(|s| s.is_finite())
+        .collect();
+    let n = finite.len();
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a net count far below 2^53, and a share from 0 to 1"
+    )]
+    let k = {
+        // `ceil` of the product, where a product within rounding of a whole number is that
+        // number (0.07 * 100 is 7.000000000000001 in binary and is 7 nets, not 8).
+        let x = share.clamp(0.0, 1.0) * n as f64;
+        let whole = x.round();
+        if (x - whole).abs() <= 1e-9 * whole.max(1.0) {
+            whole as usize
+        } else {
+            x.ceil() as usize
+        }
+    };
+    if k >= n {
+        return 0.0;
+    }
+    let worst = finite.iter().copied().fold(f64::INFINITY, f64::min);
+    if k == 0 {
+        return worst.min(0.0);
+    }
+    let (_, kth, _) = finite.select_nth_unstable_by(k, f64::total_cmp);
+    if *kth > worst {
+        return kth.min(0.0);
+    }
+    let next = finite
+        .iter()
+        .copied()
+        .filter(|&s| s > worst)
+        .fold(f64::INFINITY, f64::min);
+    if next.is_finite() { next.min(0.0) } else { 0.0 }
 }
 
 /// The log-weight state of the momentum net weighting, one entry per net.
@@ -255,11 +316,117 @@ mod tests {
 
     #[test]
     fn criticality_is_the_clamped_slack_ratio() {
-        let c = criticality(&[-10.0, -5.0, 0.0, 3.0, f64::INFINITY, f64::NAN], -10.0);
+        let c = criticality(
+            &[-10.0, -5.0, 0.0, 3.0, f64::INFINITY, f64::NAN],
+            -10.0,
+            0.0,
+        );
         assert_eq!(c, [1.0, 0.5, 0.0, 0.0, 0.0, 0.0]);
         // No violation: everything is 0, whatever the net slacks.
-        assert_eq!(criticality(&[-1.0, 5.0], 0.0), [0.0, 0.0]);
-        assert_eq!(criticality(&[-1.0, 5.0], 2.0), [0.0, 0.0]);
+        assert_eq!(criticality(&[-1.0, 5.0], 0.0, 0.0), [0.0, 0.0]);
+        assert_eq!(criticality(&[-1.0, 5.0], 2.0, 0.0), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn threshold_zero_is_eq_8_bit_for_bit() {
+        // Slacks whose ratio is not exact in binary: the threshold form at t = 0 gives the
+        // bits of s / wns.
+        let s = [-0.3, -7.0 / 3.0, -1.0e-300, -123.456_789, -0.0];
+        let wns = -173.999_181_955_161_02;
+        let got = criticality(&s, wns, 0.0);
+        for (k, (&g, &s)) in got.iter().zip(&s).enumerate() {
+            assert_eq!(g.to_bits(), (s / wns).max(0.0).to_bits(), "net {k}");
+        }
+    }
+
+    #[test]
+    fn criticality_runs_from_the_threshold_to_the_worst_slack() {
+        // t = -60, wns = -100: (t - s) / (t - wns) is 1 at -100, 0.5 at -80, 0 from -60 up.
+        let c = criticality(
+            &[-100.0, -80.0, -60.0, -50.0, 5.0, f64::INFINITY],
+            -100.0,
+            -60.0,
+        );
+        assert_eq!(c, [1.0, 0.5, 0.0, 0.0, 0.0, 0.0]);
+        // A threshold at the worst slack leaves nothing critical (no division by zero).
+        assert_eq!(criticality(&[-100.0, -50.0], -100.0, -100.0), [0.0, 0.0]);
+        // Met timing: nothing, whatever the threshold.
+        assert_eq!(criticality(&[-1.0, 5.0], 0.0, -1.0), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn the_threshold_bounds_the_critical_nets() {
+        // Ten constrained nets, all late, one unconstrained.
+        let s = [
+            -10.0,
+            -9.0,
+            -8.0,
+            -7.0,
+            -6.0,
+            -5.0,
+            -4.0,
+            -3.0,
+            -2.0,
+            -1.0,
+            f64::INFINITY,
+        ];
+        // Share 0.3: k = 3, t = the 4th worst slack, -7: three nets below it.
+        assert_eq!(slack_threshold(&s, 0.3), -7.0);
+        // ceil: 0.25 of ten is 2.5, so k = 3 too.
+        assert_eq!(slack_threshold(&s, 0.25), -7.0);
+        // A product within rounding of a whole number is that number: 0.07 of 100 is 7 nets
+        // (7.000000000000001 in binary), so the threshold is the 8th worst slack, not the 9th.
+        let hundred: Vec<f64> = (0..100).map(|i| -100.0 + f64::from(i)).collect();
+        assert_eq!(slack_threshold(&hundred, 0.07), -93.0);
+        let crit = criticality(&s, -10.0, slack_threshold(&s, 0.3));
+        assert_eq!(crit.iter().filter(|&&c| c > 0.0).count(), 3);
+        // The order of the nets does not matter.
+        let mut r = s;
+        r.reverse();
+        assert_eq!(slack_threshold(&r, 0.3), -7.0);
+        // The whole share is Eq. 8: t = 0, every late net critical.
+        assert_eq!(slack_threshold(&s, 1.0), 0.0);
+        assert_eq!(
+            criticality(&s, -10.0, 0.0)
+                .iter()
+                .filter(|&&c| c > 0.0)
+                .count(),
+            10,
+            "every late net, down to -1 / -10 = 0.1; the unconstrained net is 0"
+        );
+        // A threshold above 0 is clamped to 0: only nets with a negative slack can be critical.
+        let met = [-2.0, -1.0, 3.0, 4.0, 5.0];
+        assert_eq!(slack_threshold(&met, 0.6), 0.0);
+        // Ties: the threshold is a value, so tied nets at it are all left out.
+        let tied = [-5.0, -3.0, -3.0, -3.0, -1.0];
+        assert_eq!(slack_threshold(&tied, 0.4), -3.0);
+        assert_eq!(
+            criticality(&tied, -5.0, -3.0)
+                .iter()
+                .filter(|&&c| c > 0.0)
+                .count(),
+            1
+        );
+        // Share 0 weights nothing; no constrained net gives 0.
+        assert_eq!(slack_threshold(&s, 0.0), -10.0);
+        assert_eq!(slack_threshold(&[f64::INFINITY], 0.1), 0.0);
+    }
+
+    #[test]
+    fn nets_tied_at_the_worst_slack_stay_critical() {
+        // Three nets of one path at the worst slack and a share of one net: the slack of the
+        // 2nd worst is the worst itself, so the threshold is the next slack above it, -2, and
+        // the three tied nets are critical with 1, the others not.
+        let s = [-5.0, -5.0, -2.0, -5.0, -1.0];
+        assert_eq!(slack_threshold(&s, 0.2), -2.0);
+        assert_eq!(
+            criticality(&s, -5.0, slack_threshold(&s, 0.2)),
+            [1.0, 1.0, 0.0, 1.0, 0.0]
+        );
+        // Every net at the worst slack: no slack above it, so the threshold is 0 (Eq. 8).
+        assert_eq!(slack_threshold(&[-5.0, -5.0], 0.5), 0.0);
+        // The next slack above is positive: clamped to 0.
+        assert_eq!(slack_threshold(&[-5.0, -5.0, 3.0], 0.3), 0.0);
     }
 
     #[test]
@@ -291,7 +458,7 @@ mod tests {
         w.update(-1.0, &[1.0, 0.0]);
         let (weights, state) = (w.weights(), w.clone());
         assert!((weights[0] - 4.0).abs() < 1e-12, "{weights:?}");
-        w.update(2.0, &criticality(&[-1.0, 5.0], 2.0));
+        w.update(2.0, &criticality(&[-1.0, 5.0], 2.0, 0.0));
         assert_eq!(w.weights(), weights);
         assert_eq!(w, state, "the velocity is unchanged too");
         // The next violation continues from the velocity of before: v = ln 2, log w = 3 ln 2.

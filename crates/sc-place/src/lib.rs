@@ -55,4 +55,6 @@ pub use lg::{FreeSites, LG_CHARGE_BATCH, LgStats, Scope, Window, legalize, legal
 pub use mixed::{MixedStats, MlgStats};
 pub use model::{ObjSrc, ObjTable, PinOrigin, PinRef, PlaceModel, PortPins, RowModel, Segment};
 pub use source::{ModelPlacement, ModelSource, SharedView};
-pub use weights::{MomentumWeights, NetWeigher, criticality, incident_weight, momentum, rank};
+pub use weights::{
+    MomentumWeights, NetWeigher, criticality, incident_weight, momentum, rank, slack_threshold,
+};

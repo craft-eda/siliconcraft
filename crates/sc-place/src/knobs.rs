@@ -923,6 +923,13 @@ sc_api::knobs! {
         /// +3.29 % against +11.00 %). Two designs, one seed: neighbouring values are within
         /// the spread. 1 keeps every weight at 1.
         weight_max: f64 = 3.0, range(1.0, 1.0e30), measured("ibex-small and cdc-fifo-gray, design page timing-driven-placement"), experimental, semantic;
+        /// The share of the constrained nets (those with a finite slack) that an update may
+        /// give a criticality: the worst ones by slack. The criticality of a net is measured
+        /// from the slack of the best net outside the share (at most 0) to the worst slack, so
+        /// a design whose target is out of reach weights its worst nets and not every net with
+        /// a negative slack. 1 is the criticality of DP4-22 Eq. 8 (from 0, every late net).
+        /// `OpenROAD` `gpl` weights the worst 10 percent (design page).
+        net_share: f64 = 1.0, range(0.0, 1.0), literature("DP4-22 Eq. 8, p. 941: every net with a negative slack"), experimental, semantic;
     }
 }
 

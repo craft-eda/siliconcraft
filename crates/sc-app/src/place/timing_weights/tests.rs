@@ -245,6 +245,7 @@ fn weigher_schedule_hand_values() {
             interval,
             alpha: 0.5,
             weight_max: 1000.0,
+            net_share: 1.0,
         };
         TimerWeigher::new(
             &snap,
@@ -399,7 +400,7 @@ fn missing_constraints_is_the_note_plc0807_and_an_untimed_run() {
 
 /// Places `small.v` (no timing), then the weights of one timing update on that placement.
 fn one_update(sdc_text: &str, weight_max: f64) -> (Vec<(String, f64)>, Vec<super::UpdateStat>) {
-    updates(sdc_text, weight_max, 1)
+    updates_share(sdc_text, weight_max, 1, 1.0)
 }
 
 /// As [`one_update`] with `count` updates at the same placement.
@@ -407,6 +408,25 @@ fn updates(
     sdc_text: &str,
     weight_max: f64,
     count: usize,
+) -> (Vec<(String, f64)>, Vec<super::UpdateStat>) {
+    updates_share(sdc_text, weight_max, count, 1.0)
+}
+
+/// [`one_update`] with `place.timing.net_share` at `net_share`.
+fn one_update_share(
+    sdc_text: &str,
+    weight_max: f64,
+    net_share: f64,
+) -> (Vec<(String, f64)>, Vec<super::UpdateStat>) {
+    updates_share(sdc_text, weight_max, 1, net_share)
+}
+
+/// `count` updates at the same placement with `place.timing.net_share` at `net_share`.
+fn updates_share(
+    sdc_text: &str,
+    weight_max: f64,
+    count: usize,
+    net_share: f64,
 ) -> (Vec<(String, f64)>, Vec<super::UpdateStat>) {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
@@ -422,6 +442,7 @@ fn updates(
         interval: 1,
         alpha: 0.5,
         weight_max,
+        net_share,
     };
     let mut w = TimerWeigher::new(
         &snap,
@@ -467,6 +488,7 @@ fn updates_are_numbered_with_the_iterations_before_the_descent() {
         interval: 1,
         alpha: 0.5,
         weight_max: 3.0,
+        net_share: 1.0,
     };
     let mut w = TimerWeigher::new(
         &snap,
@@ -556,6 +578,91 @@ fn weights_follow_the_slack_ratio() {
     }
     assert!(named.iter().all(|(_, w)| *w >= 1.0));
     assert_eq!(stats[0].weighted, 7);
+}
+
+#[test]
+fn a_share_measures_the_criticality_from_the_best_net_outside_it() {
+    // `sdc(600)` as in `weights_follow_the_slack_ratio`: y, m1 and q1 at the worst slack
+    // (-173.9992 ps), c, x1 and x2 at -145.5625 ps, one more net (q2) late by less, the others
+    // positive. The design has at most 16 constrained nets, so the share 0.25 is 3 or 4 nets: the
+    // threshold is the slack of the 4th or 5th worst net, -145.5625 ps, and only the three nets
+    // below it are critical, each with (t - s) / (t - wns) = 1 and the weight 2. With the whole
+    // share the path of c has the weight 1.8437 (`weights_follow_the_slack_ratio`).
+    let (named, stats) = one_update_share(&sdc(600), 1000.0, 0.25);
+    assert!(
+        close(stats[0].threshold, -145.562_455_056_823_75),
+        "{}",
+        stats[0].threshold
+    );
+    assert_eq!((stats[0].critical, stats[0].weighted), (3, 3));
+    let w = |n: &str| named.iter().find(|(m, _)| m == n).unwrap().1;
+    for n in ["y", "m1", "q1"] {
+        assert!(close(w(n), 2.0), "{n} {}", w(n));
+    }
+    for n in [
+        "c", "x1", "x2", "na", "nb", "nab", "q3", "m2", "z", "a", "b", "clk",
+    ] {
+        assert_eq!(w(n), 1.0, "{n}");
+    }
+    // The whole share measures from 0: the threshold is 0 and the seven nets of
+    // `weights_follow_the_slack_ratio` are critical.
+    let (_, all) = one_update_share(&sdc(600), 1000.0, 1.0);
+    assert_eq!((all[0].threshold, all[0].critical), (0.0, 7));
+}
+
+/// `small.sdc` with a clock of `period` ps.
+fn sdc_period(period: u32) -> String {
+    std::fs::read_to_string(testdata("small.sdc"))
+        .unwrap()
+        .replace(
+            "-period 1000 -waveform {0 500}",
+            &format!("-period {period} -waveform {{0 {}}}", period / 2),
+        )
+}
+
+/// A metric per update: the iteration and the value.
+type Series = Vec<(u32, f64)>;
+
+/// `place.global` on `small.v` with a clock of 100 ps, which no placement meets, a timing update
+/// at every iteration from the first and the share `net_share`: the critical and the weighted
+/// nets of each update.
+fn unmeetable(net_share: f64) -> (Series, Series, Series) {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path(), Some(&sdc_period(100)));
+    timing_on(&mut ctx, 1, 1);
+    knob(
+        &mut ctx,
+        "place.timing.net_share",
+        KnobValue::Float(net_share),
+    );
+    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    let (_, met) = events(&mut ctx);
+    (
+        series(&met, "place.timing.critical"),
+        series(&met, "place.timing.weighted"),
+        series(&met, "place.timing.wns"),
+    )
+}
+
+#[test]
+fn the_share_bounds_the_critical_nets_when_the_target_is_out_of_reach() {
+    // At 100 ps every update sees a negative worst slack. With the whole share every late net
+    // is critical at some update (more than 8); with the share 0.5 of at most 16 constrained
+    // nets no update makes more than 8 nets critical (the nets tied at the worst slack, which
+    // are always critical, are the nets of one path, fewer than 8), and fewer nets end up
+    // weighted.
+    let (crit_all, weighted_all, wns_all) = unmeetable(1.0);
+    let (crit, weighted, wns) = unmeetable(0.5);
+    assert!(wns.len() > 5 && wns_all.len() > 5, "{wns:?}");
+    assert!(wns.iter().chain(&wns_all).all(|w| w.1 < 0.0), "{wns:?}");
+    assert!(crit_all.iter().any(|c| c.1 > 8.0), "{crit_all:?}");
+    assert!(crit.iter().all(|c| c.1 >= 1.0 && c.1 <= 8.0), "{crit:?}");
+    let last = |v: &[(u32, f64)]| v.last().unwrap().1;
+    assert!(
+        last(&weighted) < last(&weighted_all),
+        "{weighted:?} {weighted_all:?}"
+    );
 }
 
 #[test]
@@ -942,6 +1049,7 @@ fn an_update_after_a_move_equals_a_fresh_timer() {
         interval: 1,
         alpha: 0.5,
         weight_max: 1000.0,
+        net_share: 1.0,
     };
     let make = |m: &PlaceModel| {
         TimerWeigher::new(
@@ -1078,9 +1186,13 @@ fn mixed_size_updates_per_phase() {
         [
             "place.timing.capped",
             "place.timing.cgp.capped",
+            "place.timing.cgp.critical",
+            "place.timing.cgp.threshold",
             "place.timing.cgp.tns",
             "place.timing.cgp.weighted",
             "place.timing.cgp.wns",
+            "place.timing.critical",
+            "place.timing.threshold",
             "place.timing.tns",
             "place.timing.weighted",
             "place.timing.wns",
@@ -1270,6 +1382,7 @@ fn full_update_equals_the_incremental_update() {
         interval: 15,
         alpha: 0.5,
         weight_max: 3.0,
+        net_share: 1.0,
     };
     let mut place = |incremental: bool, grain: i64| -> Placed {
         let timing = TimingKnobs {

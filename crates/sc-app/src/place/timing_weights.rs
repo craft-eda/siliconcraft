@@ -24,7 +24,9 @@ use sc_place::codes::{
     TIMING_PORTS_UNPLACED, TIMING_UNCONSTRAINED, TIMING_WIRE_OVERRIDDEN,
 };
 use sc_place::knobs::PlaceTimingKnobs;
-use sc_place::{MomentumWeights, NetWeigher, PinOrigin, PlaceModel, criticality, rank};
+use sc_place::{
+    MomentumWeights, NetWeigher, PinOrigin, PlaceModel, criticality, rank, slack_threshold,
+};
 use sc_timing::codes::NO_LIBRARY;
 use sc_timing::para::Placed;
 use sc_timing::source::netlist::NetlistSource;
@@ -133,6 +135,12 @@ pub(crate) struct UpdateStat {
     /// How well the weights rank the nets by criticality ([`sc_place::rank`]); `None`
     /// when no net is near criticality 1 or none near 0.5.
     pub rank: Option<f64>,
+    /// The number of nets this update gave a criticality above 0 (at most the share
+    /// `place.timing.net_share` of the constrained nets).
+    pub critical: usize,
+    /// The slack in ps the criticality of the update is measured from
+    /// ([`sc_place::slack_threshold`]).
+    pub threshold: f64,
 }
 
 /// A [`NetWeigher`] that times the placement every `interval` iterations from the first
@@ -154,6 +162,8 @@ pub(crate) struct TimerWeigher {
     net_vertex: Vec<u32>,
     state: MomentumWeights,
     weights: Vec<f64>,
+    /// `place.timing.net_share`.
+    share: f64,
     start: usize,
     start_overflow: f64,
     interval: usize,
@@ -270,6 +280,7 @@ impl TimerWeigher {
             net_vertex,
             state: MomentumWeights::new(m.net_count(), knobs.alpha, knobs.weight_max),
             weights: vec![1.0; m.net_count()],
+            share: knobs.net_share,
             start,
             start_overflow: knobs.start_overflow,
             interval,
@@ -373,10 +384,14 @@ impl TimerWeigher {
                     .metric(Some(it), &format!("{base}.weighted"), u.weighted as f64);
                 env.events
                     .metric(Some(it), &format!("{base}.capped"), u.capped as f64);
+                env.events
+                    .metric(Some(it), &format!("{base}.critical"), u.critical as f64);
             }
             if let Some(r) = u.rank {
                 env.events.metric(Some(it), &format!("{base}.rank"), r);
             }
+            env.events
+                .metric(Some(it), &format!("{base}.threshold"), u.threshold);
         }
         #[allow(clippy::cast_precision_loss, reason = "work units far below 2^53")]
         env.events
@@ -502,8 +517,9 @@ impl TimerWeigher {
                     .fold(f64::INFINITY, |a, &v| a.min(pin_slack[v as usize]))
             })
             .collect();
-        let c = criticality(&net_slack, wns);
-        self.state.update(wns, &c);
+        let threshold = slack_threshold(&net_slack, self.share);
+        let crit = criticality(&net_slack, wns, threshold);
+        self.state.update(wns, &crit);
         self.weights = self.state.weights();
         self.stats.push(UpdateStat {
             phase: self.phase.clone(),
@@ -512,7 +528,9 @@ impl TimerWeigher {
             tns,
             weighted: self.weights.iter().filter(|&&w| w > 1.0).count(),
             capped: self.state.capped(),
-            rank: rank(&self.weights, &c),
+            rank: rank(&self.weights, &crit),
+            critical: crit.iter().filter(|&&c| c > 0.0).count(),
+            threshold,
         });
         Ok(())
     }
@@ -547,7 +565,7 @@ pub(crate) type KeptWeights = (StepWeights, TimerWeigher);
 /// so it is never below the worst slack and `c` is at most 1; the clamp below only keeps the
 /// rounding inside `WEIGHT_ONE..=WEIGHT_MAX`.
 fn fixed_weight(slack: f64, wns: f64) -> u32 {
-    let c = criticality(&[slack], wns)[0];
+    let c = criticality(&[slack], wns, 0.0)[0];
     let one = f64::from(sc_place::WEIGHT_ONE);
     #[allow(
         clippy::cast_possible_truncation,

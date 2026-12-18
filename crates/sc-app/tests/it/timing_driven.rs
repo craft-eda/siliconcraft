@@ -293,6 +293,19 @@ fn flow_result(reg: &Registry, ctx: &mut Ctx) -> (f64, f64, f64, Vec<(u32, f64)>
         .filter(|m| m.name == "place.timing.wns")
         .map(|m| (m.iter.unwrap_or(0), m.value))
         .collect();
+    let last = |name: &str| m.iter().rfind(|m| m.name == name).map_or(0.0, |m| m.value);
+    let most = |name: &str| {
+        m.iter()
+            .filter(|m| m.name == name)
+            .map(|m| m.value)
+            .fold(0.0, f64::max)
+    };
+    println!(
+        "  nets weighted at the end {:.0}, most critical in one update {:.0}, capped at the end {:.0}",
+        last("place.timing.weighted"),
+        most("place.timing.critical"),
+        last("place.timing.capped")
+    );
     run(reg, "place.legalize", ctx, json!({"scope": "all"})).unwrap();
     run(reg, "place.detailed", ctx, json!({})).unwrap();
     let (_, m) = ctx.env.events.take_sorted();
@@ -333,16 +346,16 @@ fn flow_result(reg: &Registry, ctx: &mut Ctx) -> (f64, f64, f64, Vec<(u32, f64)>
 /// (`SC_TD_CELLS` and `SC_TD_PERIOD` are then ignored); the seconds of `place.global` are printed.
 ///
 /// `SC_TD_CELLS` (default 20000), `SC_TD_PERIOD` in ps (default 10000) and `SC_TD_CONFIGS`, a
-/// comma list of `start_iter:start_overflow:interval:weight_max:alpha` (default
-/// `1:0.5:15:3:0.5`, the defaults of the knobs). The first update and the number of updates
-/// are printed.
+/// comma list of `start_iter:start_overflow:interval:weight_max:alpha[:net_share]` (default
+/// `1:0.5:15:5:0.5:0.1`, the defaults of the knobs; `net_share` is the default when left out). The
+/// first update, the number of updates and the weighted, critical and capped nets are printed.
 #[test]
 #[ignore = "measurement; needs SC_SKY130_HD (nix develop)"]
 fn measure_timing_driven() {
     let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_owned());
     let cells: usize = env("SC_TD_CELLS", "20000").parse().unwrap();
     let period: u32 = env("SC_TD_PERIOD", "10000").parse().unwrap();
-    let configs = env("SC_TD_CONFIGS", "1:0.5:15:3:0.5");
+    let configs = env("SC_TD_CONFIGS", "1:0.5:15:5:0.5:0.1");
     let ms = Measure::from_env();
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
@@ -372,6 +385,13 @@ fn measure_timing_driven() {
             "place.timing.alpha",
             KnobValue::Float(f[4].parse().unwrap()),
         );
+        if let Some(share) = f.get(5) {
+            set(
+                &mut on,
+                "place.timing.net_share",
+                KnobValue::Float(share.parse().unwrap()),
+            );
+        }
         let (w1, t1, h1, s, i1) = flow_result(&reg, &mut on);
         println!(
             "on {c}: WNS {w1:.2} ps  TNS {t1:.1} ps  HPWL {h1:.0}  iters {i1}  ({} updates from {:?}; dWNS {:+.1}%  dTNS {:+.1}%  dHPWL {:+.2}%)",
