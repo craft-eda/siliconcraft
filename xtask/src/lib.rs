@@ -326,6 +326,11 @@ pub enum Command {
     /// that run in CI when none is named; Ibex needs `nix develop .#synth`.
     #[command(disable_help_flag = true)]
     ViewBench(Forward),
+    /// Fit the wire knobs of signal nets (rate and sink stub of the capacitance, rate or rate by
+    /// length and sink stub of the resistance) per net to a reference SPEF, and judge the fit on
+    /// results not used for it.
+    #[command(disable_help_flag = true)]
+    WireRcFit(Forward),
     /// The VMs of the gate and of the benchmark: create, delete, ask whether preempted, build the cache image.
     /// Runs in `xtask-cloud`; needs Google application default credentials.
     #[command(disable_help_flag = true)]
@@ -495,6 +500,7 @@ fn run_command(cli: Cli) -> Result<()> {
         Command::Bench(f) => stack::forward("bench", &f.args),
         Command::SatBudget(f) => stack::forward("sat-budget", &f.args),
         Command::SweepProbe(f) => stack::forward("sweep-probe", &f.args),
+        Command::WireRcFit(f) => stack::forward("wire-rc-fit", &f.args),
         Command::Sram(f) => stack::forward("sram", &f.args),
         Command::ViewBench(f) => stack::forward("view-bench", &f.args),
         Command::HierBench(f) => stack::forward("hier-bench", &f.args),
@@ -601,7 +607,7 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(line).is_ok(), "{line:?}");
         }
-        assert_eq!(forwarded().len(), 15, "{:?}", forwarded());
+        assert_eq!(forwarded().len(), 16, "{:?}", forwarded());
     }
 
     #[test]

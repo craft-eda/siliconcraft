@@ -69,7 +69,10 @@ mod tests {
         let rows = vec![vec![1.0, 0.0], vec![0.0, 1.0], vec![2.0, 5.0]];
         let y = [2.0, 3.0, 19.0];
         let x = lstsq(&rows, &y).unwrap();
-        assert!((x[0] - 2.0).abs() < 1e-12 && (x[1] - 3.0).abs() < 1e-12, "{x:?}");
+        assert!(
+            (x[0] - 2.0).abs() < 1e-12 && (x[1] - 3.0).abs() < 1e-12,
+            "{x:?}"
+        );
         let flat = vec![vec![1.0, 2.0], vec![2.0, 4.0]];
         assert!(lstsq(&flat, &[1.0, 2.0]).is_none());
     }

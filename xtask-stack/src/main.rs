@@ -68,6 +68,7 @@ mod timing;
 mod tree_bench;
 mod view_bench;
 mod view_client;
+mod wire_rc_fit;
 
 pub use xtask::{cmd, examples, labels, workspace_root};
 
@@ -179,6 +180,10 @@ enum Command {
     /// replay the camera route over an injected link, then check the gates G1 to G6. The designs
     /// that run in CI when none is named; Ibex needs `nix develop .#synth`.
     ViewBench(view_bench::Options),
+    /// Fit the wire knobs of signal nets (rate and sink stub of the capacitance, rate or rate by
+    /// length and sink stub of the resistance) per net to a reference SPEF, and judge the fit on
+    /// results not used for it.
+    WireRcFit(wire_rc_fit::Options),
 }
 
 #[allow(
@@ -217,6 +222,7 @@ fn main() -> Result<()> {
         Command::SweepProbe(options) => sweep_probe::run(&options),
         Command::Sram { action } => sram::run(&workspace_root(), &action),
         Command::ViewBench(options) => view_bench::run(&workspace_root(), &options),
+        Command::WireRcFit(options) => wire_rc_fit::run(&options),
     }
 }
 
