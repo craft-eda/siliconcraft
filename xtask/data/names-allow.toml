@@ -65,7 +65,7 @@ reason = "the socket path in a run folder"
 [[allow]]
 path = "crates/sc-worker/src/proc.rs"
 kind = "file-system path"
-count = 4
+count = 5
 reason = "paths under /proc"
 
 [[allow]]
