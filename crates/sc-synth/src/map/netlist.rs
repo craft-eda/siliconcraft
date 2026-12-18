@@ -28,7 +28,7 @@ use sc_bit::{
     TriId, TriPin,
 };
 use sc_core::hier_name::HierPath;
-use sc_core::id::{DpRegionId, InstId, LibCellId, ModuleId, NetId, PortId};
+use sc_core::id::{DpRegionId, InstId, LibCellId, ModuleId, NetId, PortId, ScopeId};
 use sc_db::hierarchy::NewBuffer;
 use sc_db::library::{FnVar, Function, Master, PinDirection, PinUse};
 use sc_db::{BusKind, HIER, HierRecord, LibSet, MasterRef, PortDir, Txn};
@@ -339,6 +339,7 @@ pub fn write(
         ids.insert(m.raw(), txn.add_module(ir.module_name(m)));
     }
     let mut stats = NetlistStats::default();
+    let mut scope_ids_of: BTreeMap<u32, Vec<ScopeId>> = BTreeMap::new();
     for &m in &modules {
         let Some((_, cover)) = covers.iter().find(|(c, _)| *c == m) else {
             return Err(Diagnostic::new(
@@ -346,7 +347,9 @@ pub fn write(
                 format!("module {} has no cover", ir.module_name(m)),
             ));
         };
+        let scope_ids = write_scopes(ir, m, ids[&m.raw()], txn)?;
         let mut w = Mw {
+            scope_ids: scope_ids.clone(),
             scope_paths: scope_paths(ir, m),
             ir,
             libs,
@@ -376,6 +379,7 @@ pub fn write(
             inst_pin_nets: BTreeMap::new(),
         };
         w.run(txn, &mut stats)?;
+        scope_ids_of.insert(m.raw(), scope_ids);
         // A wire of the cover carries the net of its driver: the delay map looks up the times
         // of a demanded literal by the literal, whatever implements it.
         let mut nets = w.nets.clone();
@@ -412,18 +416,22 @@ pub fn write(
         stats.modules += 1;
     }
     stats.lit_nets.modules.sort_by_key(|e| e.bit.raw());
-    // A body that the inline made from a hierarchy keeps the scopes it came from: the
-    // gates and elements are named by their scope path, and the record lists the scopes.
-    if let [m] = modules.as_slice()
-        && let Some(tree) = ir.scope_table(*m)
+    // A body that the inline made from a hierarchy keeps the scopes it came from: the objects
+    // are in the scopes written above, and the record is about the scopes of the top module.
+    let roots_bit = uninstantiated(ir);
+    if let [top_bit] = roots_bit.as_slice()
+        && ir.scope_table(*top_bit).is_some()
     {
         let rec = txn
             .design()
             .ext::<HierRecord>(&HIER)
             .cloned()
             .unwrap_or_default()
-            .with_scopes(&tree);
-        let mut rec = with_boundary_buffers(rec, ir);
+            .with_scopes_only();
+        let mut rec = match scope_ids_of.get(&top_bit.raw()) {
+            Some(ids) => with_boundary_buffers(rec, ir, ids),
+            None => rec,
+        };
         if let Some(files) = txn
             .design()
             .ext::<crate::Tops>(&crate::TOPS)
@@ -455,18 +463,57 @@ pub fn write(
     Ok(stats)
 }
 
+/// Writes the scopes of the scope table of module `m` of `ir` into the tree of the netlist module
+/// `owner`: one row for each scope but the first, which is the module itself. Returns the row of
+/// each scope of the table and the scope of each flat path.
+fn write_scopes(
+    ir: &BitIr,
+    m: BModuleId,
+    owner: ModuleId,
+    txn: &mut Txn<'_>,
+) -> Result<Vec<ScopeId>, Diagnostic> {
+    let Some(tree) = ir.scope_table(m) else {
+        return Ok(vec![ScopeId::ROOT]);
+    };
+    let mut ids: Vec<ScopeId> = Vec::with_capacity(tree.rows().len());
+    let mut seen: BTreeMap<u32, u32> = BTreeMap::new();
+    for (k, row) in tree.rows().iter().enumerate() {
+        if k == 0 {
+            ids.push(ScopeId::ROOT);
+            continue;
+        }
+        let n = seen.entry(row.parent).or_insert(0);
+        let seq = *n;
+        *n += 1;
+        let id = txn.add_scope(
+            ids[row.parent as usize],
+            owner,
+            &row.name,
+            &sc_db::ScopeInfo {
+                module: &row.module,
+                def: &row.module,
+                state: row.state,
+                before_cells: 0,
+                seq,
+            },
+        )?;
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
 /// `rec` with one row for each boundary buffer of `ir` (the table of the Bit IR, see
 /// [`BitIr::pin_cell_of`]): scope, port, bit, direction and the flat name of the cell, which the
 /// timer reads to give the pin `scope/port[bit]` as the output pin of the buffer. A scalar port
 /// has no bit (the flag of the table).
-fn with_boundary_buffers(rec: HierRecord, ir: &BitIr) -> HierRecord {
+fn with_boundary_buffers(rec: HierRecord, ir: &BitIr, scopes: &[ScopeId]) -> HierRecord {
     let rows: Vec<NewBuffer<'_>> = ir
         .pin_cells()
         .map(|(name, p)| {
             let cell = ir.str(name);
             let port = ir.pin_cell_port(p);
             NewBuffer {
-                scope: p.scope,
+                scope: scopes.get(p.scope as usize).map_or(0, |s| s.raw()),
                 port,
                 bit: (!p.scalar).then(|| i32::try_from(p.bit).ok()).flatten(),
                 output: p.output,
@@ -566,6 +613,9 @@ struct Mw<'a> {
     /// The instance path of each scope of the module (the scope tree of the inline), empty when
     /// the module has none: a gate is named by the path of the scope it comes from.
     scope_paths: Vec<HierPath>,
+    /// The row of the scope table of each scope of the module, by the number the Bit IR gives it
+    /// (the origin of its nodes), [`ScopeId::ROOT`] for scope 0.
+    scope_ids: Vec<ScopeId>,
     ir: &'a BitIr,
     libs: &'a LibSet,
     seq: &'a SeqMap,
@@ -795,10 +845,36 @@ impl Mw<'_> {
         }
     }
 
+    /// The scope an object lies in and its local name, from the scope number of its origin in
+    /// the Bit IR and the flat name the writer made for it (the path of that scope, then the
+    /// local name, possibly with a suffix that made it unique). A name that does not start with
+    /// the path of its origin scope is a local name of the module level.
+    fn place_at<'n>(&self, origin: u32, name: &'n str) -> (ScopeId, &'n str) {
+        let k = origin as usize;
+        if let (Some(&id), Some(path)) = (self.scope_ids.get(k), self.scope_paths.get(k))
+            && !id.is_root()
+            && let Some(local) = sc_core::hier_name::local_in(path.as_flat(), name)
+        {
+            return (id, local);
+        }
+        (ScopeId::ROOT, name)
+    }
+
     /// A net for a signal that no port names, under a free name.
     fn make_net(&mut self, txn: &mut Txn<'_>, name: &str) -> Result<NetId, Diagnostic> {
+        self.make_net_at(txn, 0, name)
+    }
+
+    /// [`Mw::make_net`] for a signal whose name has the path of the scope number `origin`.
+    fn make_net_at(
+        &mut self,
+        txn: &mut Txn<'_>,
+        origin: u32,
+        name: &str,
+    ) -> Result<NetId, Diagnostic> {
         let unique = self.names.free(name);
-        Ok(txn.add_net_bit(sc_db::ROOT_SCOPE, &unique, None, self.dm)?)
+        let (scope, local) = self.place_at(origin, &unique);
+        Ok(txn.add_net_bit(scope, local, None, self.dm)?)
     }
 
     /// The net of a port bit, named after the port (the name is reserved already).
@@ -808,7 +884,8 @@ impl Mw<'_> {
         name: &str,
         bit: Option<i32>,
     ) -> Result<NetId, Diagnostic> {
-        Ok(txn.add_net_bit(sc_db::ROOT_SCOPE, name, bit, self.dm)?)
+        // A port is at the level of its module, whatever its text looks like.
+        Ok(txn.add_net_bit(ScopeId::ROOT, name, bit, self.dm)?)
     }
 
     /// The nets of the input ports and of the tri-state ports.
@@ -848,9 +925,18 @@ impl Mw<'_> {
             let named = port_rows
                 .iter()
                 .find(|r| port_text(&r.name, r.bit) == w.name);
-            let net = match named {
-                Some(r) => self.make_port_net(txn, &r.name, r.bit)?,
-                None => self.make_net(txn, w.name)?,
+            let net = if let Some(r) = named {
+                self.make_port_net(txn, &r.name, r.bit)?
+            } else {
+                let origin = w.members.iter().find_map(|mem| match *mem {
+                    WireMember::CellPin { cell, .. } | WireMember::Load { cell, .. } => {
+                        Some(ir.cell_origin(cell))
+                    }
+                    WireMember::InstPin { inst, .. } => Some(ir.inst_origin(inst)),
+                    WireMember::Drive(n) => Some(ir.node_origin(n)),
+                    WireMember::Port(_) => None,
+                });
+                self.make_net_at(txn, origin.unwrap_or(0), w.name)?
             };
             for r in &port_rows {
                 txn.connect_port(r.port, Some(net))?;
@@ -882,6 +968,17 @@ impl Mw<'_> {
 
     /// The name of the net of a source node (a flop, latch, clock gate, cell output or instance
     /// output), or `None` for a node that is not a source.
+    /// The scope number of the origin of the source node `n`: that of its element, cell or
+    /// instance (0 for a node of no scope).
+    fn source_origin(&self, n: sc_bit::NodeId) -> u32 {
+        let ir = self.ir;
+        match ir.node_kind(n) {
+            NodeKind::CellOut => ir.cell_origin(CellId::new(ir.fanins(n).map(Lit::raw)[0])),
+            NodeKind::InstOut => ir.inst_origin(BInstId::new(ir.fanins(n).map(Lit::raw)[0])),
+            _ => ir.node_origin(n),
+        }
+    }
+
     fn source_name(&self, n: sc_bit::NodeId) -> Result<Option<String>, Diagnostic> {
         let ir = self.ir;
         let name = match ir.node_kind(n) {
@@ -930,7 +1027,7 @@ impl Mw<'_> {
                 continue;
             }
             if let Some(name) = self.source_name(n)? {
-                let net = self.make_net(txn, &name)?;
+                let net = self.make_net_at(txn, self.source_origin(n), &name)?;
                 self.nets.insert(lit.raw(), net);
             }
         }
@@ -1129,7 +1226,7 @@ impl Mw<'_> {
         name: &str,
         naming: CellName,
         cell: LibCellId,
-        region: Option<DpRegionId>,
+        (region, origin): (Option<DpRegionId>, u32),
         stats: &mut NetlistStats,
     ) -> Result<InstId, Diagnostic> {
         let name = match naming {
@@ -1137,7 +1234,8 @@ impl Mw<'_> {
             CellName::Free => self.names.free(name),
             CellName::Seq => self.names.free_seq(name),
         };
-        let inst = txn.add_inst(sc_db::ROOT_SCOPE, &name, self.dm, MasterRef::LibCell(cell))?;
+        let (scope, local) = self.place_at(origin, &name);
+        let inst = txn.add_inst(scope, local, self.dm, MasterRef::LibCell(cell))?;
         txn.set_inst_dp_region(inst, region)?;
         let master = self.libs.master(cell);
         stats.area_um2 += master.area_um2.unwrap_or(0.0);
@@ -1155,9 +1253,10 @@ impl Mw<'_> {
         for i in ir.insts_of(self.m) {
             let callee = ir.inst_callee(i);
             let name = ir.str(ir.inst_name(i)).to_owned();
+            let (scope, local) = self.place_at(ir.inst_origin(i), &name);
             let inst = txn.add_inst(
-                sc_db::ROOT_SCOPE,
-                &name,
+                scope,
+                local,
                 self.dm,
                 MasterRef::Module(self.ids[&callee.raw()]),
             )?;
@@ -1233,7 +1332,7 @@ impl Mw<'_> {
                 &name,
                 CellName::Reserved,
                 cell,
-                ir.cell_dp_region(c),
+                (ir.cell_dp_region(c), ir.cell_origin(c)),
                 stats,
             )?;
             // A buffer on a hierarchy pin that a constraint names is kept as it is: no later
@@ -1300,7 +1399,7 @@ impl Mw<'_> {
                 &sc_core::reg_name::make(&name),
                 CellName::Seq,
                 cell,
-                region,
+                (region, ir.node_origin(n)),
                 stats,
             )?;
             if ir.seq_info(seq).keep {
@@ -1345,7 +1444,7 @@ impl Mw<'_> {
                 if let Some(mb) = b.mux.as_ref().filter(|mb| mb.data_pin == p.pin) {
                     // The name the flop instance got, which a clash may have changed.
                     let reg = txn.design().inst_name(inst).into_owned();
-                    net = self.scan_mux(txn, &reg, mb, net, region, stats)?;
+                    net = self.scan_mux(txn, &reg, mb, net, (region, ir.node_origin(n)), stats)?;
                 }
                 self.pin(txn, inst, master, target, net)?;
             }
@@ -1368,13 +1467,20 @@ impl Mw<'_> {
         reg: &str,
         mb: &MuxBind,
         data: NetId,
-        region: Option<DpRegionId>,
+        (region, origin): (Option<DpRegionId>, u32),
         stats: &mut NetlistStats,
     ) -> Result<NetId, Diagnostic> {
         let name = format!("{reg}_scanmux");
-        let inst = self.add_cell(txn, &name, CellName::Free, mb.mux.cell, region, stats)?;
+        let inst = self.add_cell(
+            txn,
+            &name,
+            CellName::Free,
+            mb.mux.cell,
+            (region, origin),
+            stats,
+        )?;
         let master = self.libs.master(mb.mux.cell);
-        let out = self.make_net(txn, &format!("{reg}_scanmux_x"))?;
+        let out = self.make_net_at(txn, origin, &format!("{reg}_scanmux_x"))?;
         let zero = self.net(txn, Lit::FALSE, &format!("element {reg}"))?;
         let mut pins = vec![
             (mb.mux.lo, data),
@@ -1423,7 +1529,14 @@ impl Mw<'_> {
             // The cell takes the region tag of the root that decides the group.
             let region = self.ir.node_dp_region(g.deciding_root().node());
             let gate_name = name_in(&self.scope_paths, g.origin(self.ir), &format!("g{k}"));
-            let inst = self.add_cell(txn, &gate_name, CellName::Free, g.cell, region, stats)?;
+            let inst = self.add_cell(
+                txn,
+                &gate_name,
+                CellName::Free,
+                g.cell,
+                (region, g.origin(self.ir)),
+                stats,
+            )?;
             for root in g.roots() {
                 self.gate_insts.push((root, g.copy, inst));
             }
@@ -1464,7 +1577,7 @@ impl Mw<'_> {
                 &format!("{text}_tri"),
                 CellName::Free,
                 cell,
-                None,
+                (None, 0),
                 stats,
             )?;
             stats.tri_cells += 1;

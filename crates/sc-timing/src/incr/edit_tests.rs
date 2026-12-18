@@ -1130,21 +1130,9 @@ fn forward_partial_until_defers_overflow_renumber_until_end_partial() {
 /// `chain` with the cell `b1`, which a test adds later, recorded as the boundary buffer of the pin
 /// `u/y` of a dissolved scope, and a constraint that makes the resolution look up pins.
 fn chain_with_boundary_buffer() -> Db {
-    use sc_core::scope::{NO_PARENT, ScopeRow, ScopeState, ScopeTree};
     let (mut db, _) = chain();
-    let row = |parent, name: &str, state| ScopeRow {
-        parent,
-        name: name.to_owned(),
-        module: "sub".to_owned(),
-        state,
-    };
-    let tree = ScopeTree::new(vec![
-        row(NO_PARENT, "", ScopeState::Kept),
-        row(0, "u", ScopeState::Dissolved),
-    ])
-    .unwrap();
     let rec = sc_db::HierRecord::default()
-        .with_scopes(&tree)
+        .with_rooted(true)
         .with_buffers(&[sc_db::hierarchy::NewBuffer {
             scope: 1,
             port: "y",
@@ -1153,6 +1141,20 @@ fn chain_with_boundary_buffer() -> Db {
             cell: "b1",
         }]);
     let mut x = db.begin();
+    let top = x.design().top.unwrap();
+    x.add_scope(
+        sc_core::id::ScopeId::ROOT,
+        top,
+        "u",
+        &sc_db::ScopeInfo {
+            module: "sub",
+            def: "sub",
+            state: sc_core::scope::ScopeState::Dissolved,
+            before_cells: 0,
+            seq: 0,
+        },
+    )
+    .unwrap();
     x.set_extension(std::sync::Arc::new(rec)).unwrap();
     x.add_constraints(
         "t.sdc",

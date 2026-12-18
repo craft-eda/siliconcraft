@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use sc_core::geom::Rect;
-use sc_core::id::{InstId, IoPinId, LayerId, ModuleId, NameId, NetId, PinId, PortId, SegId};
+use sc_core::id::{
+    InstId, IoPinId, LayerId, ModuleId, NameId, NetId, PinId, PortId, ScopeId, SegId,
+};
 use sc_core::names::NameLookup;
 
 use crate::column::Column;
@@ -198,7 +200,8 @@ impl Design {
     /// Panics when `i` is not a row of the instance table.
     #[must_use]
     pub fn inst_name(&self, i: impl Row) -> Cow<'_, str> {
-        Cow::Borrowed(self.inst_local(i))
+        let i = i.row();
+        self.flat(*self.insts.scope.get(i), self.inst_local(i))
     }
 
     /// The stored name of instance `i`, for a key or a comparison of two rows of one database.
@@ -234,7 +237,17 @@ impl Design {
     /// Panics when `n` is not a row of the net table.
     #[must_use]
     pub fn net_name(&self, n: impl Row) -> Cow<'_, str> {
-        Cow::Borrowed(self.net_local(n))
+        let n = n.row();
+        self.flat(*self.nets.scope.get(n), self.net_local(n))
+    }
+
+    /// The flat name of an object that lies in `scope` and has the local name `local`: borrowed
+    /// at the root, else the path of the scope and the name joined.
+    fn flat<'a>(&'a self, scope: ScopeId, local: &'a str) -> Cow<'a, str> {
+        match self.scopes.path_of(scope) {
+            None => Cow::Borrowed(local),
+            Some(p) => Cow::Owned(sc_core::hier_name::object(self.name(p), local)),
+        }
     }
 }
 
@@ -437,6 +450,11 @@ impl Design {
             && col_eq(&asc.owner, &bsc.owner)
             && self.names_eq(other, &asc.name, &bsc.name, |_| true)
             && self.names_eq(other, &asc.path, &bsc.path, |_| true)
+            && self.names_eq(other, &asc.module, &bsc.module, |_| true)
+            && self.names_eq(other, &asc.def, &bsc.def, |_| true)
+            && col_eq(&asc.state, &bsc.state)
+            && col_eq(&asc.before_cells, &bsc.before_cells)
+            && col_eq(&asc.seq, &bsc.seq)
             && col_eq(&ap.alive, &bp.alive)
             && col_eq_live(&ap.bit, &bp.bit, &ap.alive)
             && col_eq(&ap.inst, &bp.inst)
@@ -799,8 +817,15 @@ mod tests {
         d.gcell_grid.push(TrackDir::X, 0, 3, 10);
         let (seg_a, seg_b) = (intern(&mut d, "s0"), intern(&mut d, "s1"));
         let path_b = intern(&mut d, "s0/s1");
-        let s1 = d.scopes.push(ScopeId::ROOT, seg_a, seg_a, ModuleId::new(0));
-        d.scopes.push(s1, seg_b, path_b, ModuleId::new(0));
+        let s1 = d.scopes.push(
+            ScopeId::ROOT,
+            seg_a,
+            seg_a,
+            ModuleId::new(0),
+            crate::tables::NO_INFO,
+        );
+        d.scopes
+            .push(s1, seg_b, path_b, ModuleId::new(0), crate::tables::NO_INFO);
         d
     }
 
@@ -942,6 +967,29 @@ mod tests {
                 }),
             ),
             (
+                "scopes.module",
+                Box::new(|d| {
+                    let i = d.scopes.name.get(1).raw();
+                    d.scopes.module.set(0, NameId::new(i));
+                }),
+            ),
+            (
+                "scopes.def",
+                Box::new(|d| {
+                    let i = d.scopes.name.get(1).raw();
+                    d.scopes.def.set(0, NameId::new(i));
+                }),
+            ),
+            (
+                "scopes.state",
+                Box::new(|d| d.scopes.state.set(0, sc_core::scope::ScopeState::Dissolved)),
+            ),
+            (
+                "scopes.before_cells",
+                Box::new(|d| d.scopes.before_cells.set(1, 3)),
+            ),
+            ("scopes.seq", Box::new(|d| d.scopes.seq.set(1, 2))),
+            (
                 "scopes.len",
                 Box::new(|d| {
                     d.scopes.push(
@@ -949,6 +997,7 @@ mod tests {
                         NameId::new(0),
                         NameId::new(0),
                         ModuleId::new(0),
+                        crate::tables::NO_INFO,
                     );
                 }),
             ),

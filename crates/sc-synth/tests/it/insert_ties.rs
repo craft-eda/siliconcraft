@@ -270,8 +270,23 @@ impl Built {
         let cell = self.libs.cell(cell).unwrap();
         let mut t = self.ctx.db.begin();
         let net = t.add_const_net(module, value).unwrap();
+        // A cell is made in the scope whose path its flat name starts with.
+        let d = t.design().clone();
+        let (scope, local) = sc_core::hier_name::scopes(name)
+            .find_map(|(prefix, local)| {
+                (0..d.scopes.len())
+                    .map(|i| sc_core::id::ScopeId::new(i + 1))
+                    .find(|&s| {
+                        d.scopes.owner_of(s) == Some(module)
+                            && d.scopes
+                                .path_of(s)
+                                .is_some_and(|p| sc_core::names::NameLookup::name(&d, p) == prefix)
+                    })
+                    .map(|s| (s, local))
+            })
+            .unwrap_or((sc_core::id::ScopeId::ROOT, name));
         let inst = t
-            .add_inst(sc_db::ROOT_SCOPE, name, module, MasterRef::LibCell(cell))
+            .add_inst(scope, local, module, MasterRef::LibCell(cell))
             .unwrap();
         let p = t.add_pin(inst, "A").unwrap();
         t.connect(p, Some(net)).unwrap();
@@ -986,35 +1001,21 @@ fn a_named_cell_that_a_dont_use_pattern_excludes_is_app0906_on_the_text_library(
     assert_eq!(out.unwrap_err().code().as_str(), "APP0906");
 }
 
-/// Sets a hierarchy record with the scopes `paths` (parents first) on the design.
+/// Adds the scopes `paths` (parents first) to the top module, and a hierarchy record about them.
 fn record_scopes(b: &mut Built, paths: &[&str]) {
-    let mut tb = sc_db::hierarchy::TreeBuilder::default();
-    let mut rows: Vec<&str> = vec![""];
-    rows.extend_from_slice(paths);
-    for path in &rows {
-        let parent = if path.is_empty() {
-            u32::MAX
-        } else {
-            let up = path.rsplit_once('/').map_or("", |(p, _)| p);
-            u32::try_from(rows.iter().position(|r| *r == up).unwrap()).unwrap()
-        };
-        let name = path.rsplit('/').next().unwrap();
-        let (path, name) = (tb.pool.id(path), tb.pool.id(name));
-        let module = tb.pool.id("");
-        tb.insts.push(sc_db::hierarchy::HInst {
-            path,
-            name,
-            parent,
-            module,
-            def: module,
-            before_cells: 0,
-            seq: 0,
-            state: sc_db::hierarchy::ScopeState::Kept,
-        });
-    }
-    let rec = sc_db::HierRecord::default().with_tree(tb.finish());
     let mut t = b.ctx.db.begin();
-    t.set_extension(Arc::new(rec)).unwrap();
+    let mut ids: std::collections::HashMap<&str, sc_core::id::ScopeId> =
+        std::collections::HashMap::new();
+    for path in paths {
+        let (up, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let parent = ids.get(up).copied().unwrap_or(sc_core::id::ScopeId::ROOT);
+        let id = t
+            .add_scope(parent, b.top, name, &sc_db::ScopeInfo::default())
+            .unwrap();
+        ids.insert(path, id);
+    }
+    t.set_extension(Arc::new(sc_db::HierRecord::default().with_rooted(true)))
+        .unwrap();
     let _ = t.commit("record");
 }
 

@@ -193,6 +193,25 @@ mod tests {
         assert_eq!(a.net(m).unwrap(), "sc_hfn5");
     }
 
+    /// A cell or net in a scope counts by its local name: the next name is free in the module,
+    /// whatever scope the number is in.
+    #[test]
+    fn a_local_name_in_a_scope_counts_in_the_module() {
+        use crate::{Db, MasterRef, ScopeInfo};
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let m = t.add_module("m");
+        let x = t.add_module("x");
+        let s = t
+            .add_scope(sc_core::id::ScopeId::ROOT, m, "u", &ScopeInfo::default())
+            .unwrap();
+        t.add_inst(s, "g5", m, MasterRef::Module(x)).unwrap();
+        t.add_net(s, "sc_hfn7", m).unwrap();
+        let mut names = Names::scan(t.design(), &[m]);
+        assert_eq!(names.inst(m).unwrap(), "g6");
+        assert_eq!(names.net(m).unwrap(), "sc_hfn8");
+    }
+
     #[test]
     fn merge_takes_the_maximum() {
         let m = ModuleId::new(0);

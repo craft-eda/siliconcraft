@@ -6,9 +6,10 @@
 //! name (`path/name`), and it sets the hierarchy record. The hook runs only when the hierarchy
 //! record of the design after the commit is a flat one that differs from the record before. It
 //! finds the instances the scan record names that were alive before and are dead after, reads
-//! the scope of each from the recorded hierarchy (the one scope that is of the module the cell
-//! was in; a module with several scopes is ambiguous and its cells are left), and finds the
-//! new instance by name among the rows the commit appended, and its pins by name. Nothing
+//! the scope of each from the recorded hierarchy (the one kept scope that is of the module the
+//! cell was in, and below it the copy of the scope of the module that the cell lay in; a module
+//! with several scopes is ambiguous and its cells are left), and finds the new instance by its
+//! scope and local name among the rows the commit appended, and its pins by name. Nothing
 //! else is followed: a deleted cell that is not a flatten stays named, and the next rule check
 //! reports it (`DFT0001`).
 //!
@@ -18,8 +19,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use sc_core::hier_name::{Form, HierPath};
-use sc_core::id::{InstId, PinId};
+use sc_core::id::{InstId, NameId, PinId, ScopeId};
 use sc_core::names::NameLookup;
 use sc_db::{Absorbed, CommitCx, HIER, HierRecord};
 
@@ -38,15 +38,23 @@ pub(crate) fn absorb(rec: &ScanRecord, cx: &CommitCx<'_>) -> Absorbed {
     }
     let (before, after) = (cx.before, cx.after);
     let mut moved: HashMap<InstId, InstId> = HashMap::new();
-    let mut added: Option<HashMap<std::borrow::Cow<'_, str>, InstId>> = None;
+    let mut added: Option<HashMap<(ScopeId, NameId), InstId>> = None;
     // The scope of each module that has exactly one, by module name: one pass over the scopes.
-    let mut scopes: HashMap<&str, Option<&str>> = HashMap::new();
-    for h in after_h.scopes() {
+    // Only the scopes of expanded instances count (kept ones): a dissolved scope inside a block
+    // names the module it was an instance of in the RTL, which may be the name of a real module.
+    let tops = sc_db::TopScopes::of(after);
+    let mut scopes: HashMap<&str, Option<ScopeId>> = HashMap::new();
+    for h in tops
+        .iter()
+        .skip(1)
+        .filter(|h| h.state == sc_db::hierarchy::ScopeState::Kept)
+    {
         scopes
-            .entry(after_h.str(h.module))
+            .entry(h.module)
             .and_modify(|e| *e = None)
-            .or_insert(Some(after_h.str(h.path)));
+            .or_insert(Some(h.id));
     }
+    let by_path = tops.by_path();
     for old in rec.insts() {
         if old.raw() >= before.insts.len()
             || !before.insts.is_alive(old)
@@ -59,22 +67,32 @@ pub(crate) fn absorb(rec: &ScanRecord, cx: &CommitCx<'_>) -> Absorbed {
             continue;
         }
         let module_name = before.name(*before.modules.name.get(module.raw()));
-        let Some(&Some(path)) = scopes.get(module_name) else {
+        let Some(&Some(scope)) = scopes.get(module_name) else {
             continue;
         };
-        let Ok(path) = HierPath::parse(Form::Flat, path) else {
-            continue;
+        // The cell lies in the scope of the expanded instance, or in the copy of the scope of its
+        // module that it lay in (its path inside the module joined to the path of the instance).
+        let inner = *before.insts.scope.get(old.raw());
+        let target = if inner.is_root() {
+            scope
+        } else {
+            let inside = before.scopes.path_of(inner).map_or("", |p| before.name(p));
+            let above = sc_db::hierarchy::scope_path(after, scope.raw()).unwrap_or("");
+            let path = sc_core::hier_name::object(above, inside);
+            match by_path.get(path.as_str()) {
+                Some(&t) => t,
+                None => continue,
+            }
         };
-        let local = before.inst_name(old);
-        let want = path.object(&local);
+        let local = before.inst_local_id(old);
         let table = added.get_or_insert_with(|| {
             (before.insts.len()..after.insts.len())
                 .map(InstId::new)
                 .filter(|&i| after.insts.is_alive(i))
-                .map(|i| (after.inst_name(i), i))
+                .map(|i| ((*after.insts.scope.get(i.raw()), after.inst_local_id(i)), i))
                 .collect()
         });
-        if let Some(&new) = table.get(want.as_str()) {
+        if let Some(&new) = table.get(&(target, local)) {
             moved.insert(old, new);
         }
     }

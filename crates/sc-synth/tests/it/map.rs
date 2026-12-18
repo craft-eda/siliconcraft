@@ -1777,6 +1777,7 @@ fn a_splice_deletes_a_cell_with_two_outputs_once_and_keeps_the_table_right() {
         &region,
         &[c, s],
         &rc,
+        &[],
         &mut next,
     )
     .unwrap();
@@ -1841,6 +1842,7 @@ fn a_splice_can_place_a_cell_with_two_outputs() {
         &region,
         &[c, s],
         &rc,
+        &[],
         &mut next,
     )
     .unwrap();
@@ -1983,6 +1985,7 @@ fn a_cover_with_a_copy_is_refused_by_a_splice() {
         &region,
         &[c, s],
         &rc,
+        &[],
         &mut next,
     )
     .unwrap_err();
@@ -2137,20 +2140,26 @@ fn a_body_with_a_scope_tree_names_its_gates_by_scope_and_records_the_scopes() {
         "{names:?}"
     );
     let rec = d.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
-    let paths: Vec<&str> = rec.scopes().iter().map(|h| rec.str(h.path)).collect();
+    let tops = sc_db::TopScopes::of(d);
+    let paths: Vec<&str> = tops.iter().map(|h| h.path).collect();
     assert_eq!(paths, ["", "u1", "u1/v"]);
-    let parents: Vec<u32> = rec.scopes().iter().map(|h| h.parent).collect();
+    let parents: Vec<u32> = tops
+        .iter()
+        .map(|h| {
+            if h.id.is_root() {
+                u32::MAX
+            } else {
+                h.parent.raw()
+            }
+        })
+        .collect();
     assert_eq!(parents, [u32::MAX, 0, 1]);
     // Each scope has the module it was an instance of, and the definition is that module.
-    let modules: Vec<(&str, &str)> = rec
-        .scopes()
-        .iter()
-        .map(|h| (rec.str(h.module), rec.str(h.def)))
-        .collect();
+    let modules: Vec<(&str, &str)> = tops.iter().map(|h| (h.module, h.def)).collect();
     assert_eq!(modules, [("top", "top"), ("mid", "mid"), ("leaf", "leaf")]);
-    assert!(rec.validate().is_ok());
+    assert!(rec.validate().is_ok() && rec.validate_against(d).is_ok());
     // The top is kept; every scope the inline took out is dissolved.
-    let states: Vec<_> = rec.scopes().iter().map(|h| h.state).collect();
+    let states: Vec<_> = tops.iter().map(|h| h.state).collect();
     assert_eq!(
         states,
         [
@@ -2172,6 +2181,165 @@ fn a_body_with_a_scope_tree_names_its_gates_by_scope_and_records_the_scopes() {
             .ext::<sc_db::HierRecord>(&sc_db::HIER)
             .is_none()
     );
+}
+
+/// The scopes inside a module that stays are rows of the scope table that the module owns: the
+/// instance `gen/u_leaf` of the module `blk` is the instance `u_leaf` in its scope `gen`, and a
+/// flatten that expands the two instances of `blk` copies the scope under each of them (the
+/// shape that `hier.mode = shared` makes of a boundary module with a dissolved scope).
+#[test]
+fn the_scopes_inside_a_module_are_written_and_a_flatten_copies_them() {
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let (a, b) = (input(&mut ir, leaf, "a", 0), input(&mut ir, leaf, "b", 0));
+    let y = ir.and(leaf, a, b, None).unwrap();
+    ir.add_output(leaf, "y", 0, y).unwrap();
+    let blk = ir.add_module("blk");
+    ir.set_module_scopes(blk, 2).unwrap();
+    ir.set_scope_tree(blk, &[u32::MAX, 0], &["", "gen"])
+        .unwrap();
+    ir.set_scope_modules(blk, &[Some("blk"), Some("inner")])
+        .unwrap();
+    let (p, q) = (input(&mut ir, blk, "p", 0), input(&mut ir, blk, "q", 0));
+    let (inst, outs) = ir.inst(blk, leaf, "gen/u_leaf", &[p, q]).unwrap();
+    ir.set_inst_origin(inst, 1).unwrap();
+    let z = ir.and(blk, outs[0], p.not(), None).unwrap();
+    ir.set_node_origin(z.node(), 1).unwrap();
+    ir.add_output(blk, "z", 0, z).unwrap();
+    let top = ir.add_module("top");
+    let (a, b) = (input(&mut ir, top, "a", 0), input(&mut ir, top, "b", 0));
+    for (k, name) in ["u1", "u2"].into_iter().enumerate() {
+        let (_, outs) = ir.inst(top, blk, name, &[a, b]).unwrap();
+        ir.add_output(top, "o", u32::try_from(k).unwrap(), outs[0])
+            .unwrap();
+    }
+    let (mut db, _) = mapped(&ir);
+    let d = db.snapshot().design;
+    // One scope, owned by `blk`, with the module it was an instance of.
+    assert_eq!(d.scopes.len(), 1);
+    let gen_scope = sc_core::id::ScopeId::new(1);
+    let blk_id = (0..d.modules.len())
+        .find(|&m| d.name(*d.modules.name.get(m)) == "blk")
+        .map(sc_core::id::ModuleId::new)
+        .unwrap();
+    assert_eq!(d.scopes.owner_of(gen_scope), Some(blk_id));
+    assert_eq!(d.name(d.scopes.path_of(gen_scope).unwrap()), "gen");
+    assert_eq!(
+        d.scopes.state_of(gen_scope),
+        sc_db::hierarchy::ScopeState::Dissolved
+    );
+    // The instance and the gate of the scope are in it, with local names.
+    let in_gen: Vec<(String, String)> = (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i) && *d.insts.scope.get(i) == gen_scope)
+        .map(|i| (d.inst_name(i).into_owned(), d.inst_local(i).to_owned()))
+        .collect();
+    assert!(
+        in_gen.contains(&("gen/u_leaf".to_owned(), "u_leaf".to_owned())),
+        "{in_gen:?}"
+    );
+    assert!(
+        in_gen
+            .iter()
+            .any(|(f, l)| f.starts_with("gen/g") && !l.contains('/'))
+    );
+    // The top has no tree of its own, so there is no record; the flatten makes one.
+    let mut t = db.begin();
+    sc_db::flatten(&mut t).unwrap();
+    let _ = t.commit("flatten");
+    let d = db.snapshot().design;
+    let paths: Vec<&str> = sc_db::TopScopes::of(&d).iter().map(|h| h.path).collect();
+    // `u_leaf` is an instance too, and its expansion is a scope of the copy of `gen`.
+    assert_eq!(
+        paths,
+        [
+            "",
+            "u1",
+            "u1/gen",
+            "u1/gen/u_leaf",
+            "u2",
+            "u2/gen",
+            "u2/gen/u_leaf"
+        ]
+    );
+    let names: Vec<String> = (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i))
+        .map(|i| d.inst_name(i).into_owned())
+        .collect();
+    for want in ["u1/gen/u_leaf/g0", "u2/gen/u_leaf/g0"] {
+        assert!(names.iter().any(|n| n == want), "{want}: {names:?}");
+    }
+}
+
+/// A port is at the level of its module, whatever its text looks like: a port `gen/x` is not
+/// the net `x` of the scope `gen`. The flat name `gen/x` would be that of an object of the
+/// scope, so the writer says so (`DB0024`) instead of putting the net in the scope.
+#[test]
+fn a_port_whose_text_reads_through_a_scope_is_not_put_in_it() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    ir.set_module_scopes(m, 2).unwrap();
+    ir.set_scope_tree(m, &[u32::MAX, 0], &["", "gen"]).unwrap();
+    ir.set_scope_modules(m, &[Some("m"), Some("inner")])
+        .unwrap();
+    let a = input(&mut ir, m, "gen/x", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let y = ir.and(m, a, b, None).unwrap();
+    ir.add_output(m, "y", 0, y).unwrap();
+    let (work, covers, seq) = pieces(&ir);
+    let mut db = new_db();
+    let mut t = db.begin();
+    let e = write(&work, &covers, &seq, libs(), &mut t).unwrap_err();
+    assert_eq!(e.code().as_str(), "DB0024", "{e:?}");
+    assert!(e.message.contains("gen/x"), "{}", e.message);
+}
+
+/// The record the map writes is about the scopes of the netlist it writes: rows that an earlier
+/// flatten or map left (a port, a pin, a net, a sink) go, and the record passes the loader's checks.
+#[test]
+fn the_map_replaces_the_rows_of_an_old_record() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    ir.set_module_scopes(m, 2).unwrap();
+    ir.set_scope_tree(m, &[u32::MAX, 0], &["", "gen"]).unwrap();
+    ir.set_scope_modules(m, &[Some("top"), Some("inner")])
+        .unwrap();
+    let (a, b) = (input(&mut ir, m, "a", 0), input(&mut ir, m, "b", 0));
+    let y = ir.and(m, a, b, None).unwrap();
+    ir.set_node_origin(y.node(), 1).unwrap();
+    ir.add_output(m, "y", 0, y).unwrap();
+    let (work, covers, seq) = pieces(&ir);
+    let mut db = new_db();
+    // A record with rows, as a flatten of an earlier design left it, and a block marker.
+    let mut t = db.begin();
+    let mut b = sc_db::hierarchy::TreeBuilder::default();
+    let name = b.pool.id("p");
+    b.ports.push(sc_db::hierarchy::HPort {
+        inst: 0,
+        name,
+        bit: None,
+        dir: 0,
+        local: None,
+    });
+    let old = sc_db::HierRecord::default()
+        .with_block("top")
+        .with_tree(b.finish());
+    t.set_extension(std::sync::Arc::new(old)).unwrap();
+    let _ = t.commit("old record");
+    let mut t = db.begin();
+    write(&work, &covers, &seq, libs(), &mut t).unwrap_or_else(|d| panic!("{d:#?}"));
+    let _ = t.commit("map");
+    let snap = db.snapshot();
+    let rec = sc_db::hierarchy::scoped(&snap.design).expect("the map writes a rooted record");
+    assert!(
+        rec.ports().is_empty() && rec.pins().is_empty() && rec.nets().is_empty(),
+        "{rec:?}"
+    );
+    assert!(rec.sinks().is_empty() && rec.buffers().is_empty());
+    // The markers stay.
+    assert!(rec.is_block("top"));
+    // And the record passes the checks of the checkpoint loader.
+    rec.validate().unwrap();
+    rec.validate_against(&snap.design).unwrap();
 }
 
 /// A body of four scopes (`u_a`, `u_a/inner`, `u_b` and the root) with many gates in each.
@@ -2220,10 +2388,10 @@ fn the_names_of_a_scoped_body_are_the_same_at_any_thread_count() {
             .map(|i| d.inst_name(i).into_owned())
             .collect();
         let rec = d.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
-        let paths: Vec<String> = rec
-            .scopes()
+        let _ = rec;
+        let paths: Vec<String> = sc_db::TopScopes::of(d)
             .iter()
-            .map(|h| rec.str(h.path).to_owned())
+            .map(|h| h.path.to_owned())
             .collect();
         (verilog_of(d), names, paths)
     };
@@ -2357,26 +2525,31 @@ fn the_map_and_the_flatten_write_the_same_tree_through_one_constructor() {
         .ext::<sc_db::HierRecord>(&sc_db::HIER)
         .unwrap();
 
-    let rows = |r: &sc_db::HierRecord| -> Vec<(String, String, u32, String, String, u32, u32)> {
-        r.scopes()
+    let rows = |d: &sc_db::Design| -> Vec<(String, String, u32, String, String, u32, u32)> {
+        sc_db::TopScopes::of(d)
             .iter()
             .map(|h| {
                 (
-                    r.str(h.path).to_owned(),
-                    r.str(h.name).to_owned(),
-                    h.parent,
-                    r.str(h.module).to_owned(),
-                    r.str(h.def).to_owned(),
+                    h.path.to_owned(),
+                    h.name.to_owned(),
+                    if h.id.is_root() {
+                        u32::MAX
+                    } else {
+                        h.parent.raw()
+                    },
+                    h.module.to_owned(),
+                    h.def.to_owned(),
                     h.before_cells,
                     h.seq,
                 )
             })
             .collect()
     };
-    assert_eq!(rows(from_map), rows(from_flatten));
-    let states = |r: &sc_db::HierRecord| -> Vec<sc_db::hierarchy::ScopeState> {
-        r.scopes().iter().map(|h| h.state).collect()
+    let _ = (from_map, from_flatten);
+    assert_eq!(rows(&mapped_snap.design), rows(&flat_snap.design));
+    let states = |d: &sc_db::Design| -> Vec<sc_db::hierarchy::ScopeState> {
+        sc_db::TopScopes::of(d).iter().map(|h| h.state).collect()
     };
-    assert_eq!(states(from_map), [Kept, Dissolved, Dissolved]);
-    assert_eq!(states(from_flatten), [Kept, Kept, Kept]);
+    assert_eq!(states(&mapped_snap.design), [Kept, Dissolved, Dissolved]);
+    assert_eq!(states(&flat_snap.design), [Kept, Kept, Kept]);
 }

@@ -907,6 +907,7 @@ fn remap_with(
         &r.region,
         &r.outputs,
         &cover,
+        &r.scope_ids,
         &mut next,
     )?;
     let created: Vec<InstId> = sp.created.iter().map(|c| c.0).collect();

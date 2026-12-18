@@ -518,8 +518,16 @@ fn scoped() -> (
     let mut t = w.db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
+    let core = t
+        .add_scope(
+            sc_core::id::ScopeId::ROOT,
+            top,
+            "u_core",
+            &sc_db::ScopeInfo::default(),
+        )
+        .unwrap();
     let input = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "u_core/a", top).unwrap();
+    let a = t.add_net(core, "a", top).unwrap();
     inst(
         &w.libs,
         &mut t,
@@ -538,23 +546,10 @@ fn scoped() -> (
             &[("A", a)],
         )
     });
-    let mut b = sc_db::hierarchy::TreeBuilder::default();
-    for (path, name, parent) in [("", "", u32::MAX), ("u_core", "u_core", 0)] {
-        let (path, name) = (b.pool.id(path), b.pool.id(name));
-        let module = b.pool.id("");
-        b.insts.push(sc_db::hierarchy::HInst {
-            path,
-            name,
-            parent,
-            module,
-            def: module,
-            before_cells: 0,
-            seq: 0,
-            state: sc_db::hierarchy::ScopeState::Kept,
-        });
-    }
-    let rec = sc_db::HierRecord::default().with_tree(b.finish());
-    t.set_extension(std::sync::Arc::new(rec)).unwrap();
+    t.set_extension(std::sync::Arc::new(
+        sc_db::HierRecord::default().with_rooted(true),
+    ))
+    .unwrap();
     let _ = t.commit("design");
     (w, top, a, sinks)
 }
@@ -617,6 +612,16 @@ fn buffer_name_for(scopes: &[&str], sinks: &[&str], order: &[usize]) -> String {
     let mut t = w.db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
+    let mut made: std::collections::HashMap<&str, sc_core::id::ScopeId> =
+        std::collections::HashMap::new();
+    for path in scopes {
+        let (up, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let parent = made.get(up).copied().unwrap_or(sc_core::id::ScopeId::ROOT);
+        let id = t
+            .add_scope(parent, top, name, &sc_db::ScopeInfo::default())
+            .unwrap();
+        made.insert(path, id);
+    }
     let input = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
     let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
     inst(
@@ -631,32 +636,10 @@ fn buffer_name_for(scopes: &[&str], sinks: &[&str], order: &[usize]) -> String {
         .iter()
         .map(|s| inst(&w.libs, &mut t, top, s, "INV1", &[("A", a)]))
         .collect();
-    let mut b = sc_db::hierarchy::TreeBuilder::default();
-    let mut rows: Vec<&str> = vec![""];
-    rows.extend_from_slice(scopes);
-    for path in &rows {
-        let parent = if path.is_empty() {
-            u32::MAX
-        } else {
-            let up = path.rsplit_once('/').map_or("", |(p, _)| p);
-            u32::try_from(rows.iter().position(|r| *r == up).unwrap()).unwrap()
-        };
-        let name = path.rsplit('/').next().unwrap();
-        let (path, name) = (b.pool.id(path), b.pool.id(name));
-        let module = b.pool.id("");
-        b.insts.push(sc_db::hierarchy::HInst {
-            path,
-            name,
-            parent,
-            module,
-            def: module,
-            before_cells: 0,
-            seq: 0,
-            state: sc_db::hierarchy::ScopeState::Kept,
-        });
-    }
-    let rec = sc_db::HierRecord::default().with_tree(b.finish());
-    t.set_extension(std::sync::Arc::new(rec)).unwrap();
+    t.set_extension(std::sync::Arc::new(
+        sc_db::HierRecord::default().with_rooted(true),
+    ))
+    .unwrap();
     let _ = t.commit("design");
     let snap = w.db.snapshot();
     let moves: Vec<PinMove> = order

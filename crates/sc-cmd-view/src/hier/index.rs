@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use sc_api::diag::Diagnostic;
 use sc_db::hierarchy::NONE;
 use sc_db::library::MasterClass;
-use sc_db::{Design, HierRecord, MasterRef, PlaceStatus};
+use sc_db::{Design, MasterRef, PlaceStatus};
 
 use super::cover::{Cover, Far};
 use crate::codes::{HIER_MALFORMED, HIER_NONE};
@@ -357,12 +357,7 @@ struct Chunk {
     runs: Vec<(u32, Stats)>,
 }
 
-fn read_chunk(
-    d: &Design,
-    index: &std::collections::HashMap<String, u32>,
-    lo: usize,
-    hi: usize,
-) -> Chunk {
+fn read_chunk(d: &Design, positions: &[u32], lo: usize, hi: usize) -> Chunk {
     let mut out = Chunk {
         cells: Vec::new(),
         row_node: Vec::with_capacity(hi - lo),
@@ -381,8 +376,11 @@ fn read_chunk(
             continue;
         };
         let m = libs.master(cell);
-        let name: &str = &d.inst_name(row);
-        let (node, _) = HierRecord::scope_of(index, name);
+        let at = positions
+            .get(d.insts.scope.get(row).index())
+            .copied()
+            .filter(|&p| p != u32::MAX);
+        let node = at.unwrap_or(0);
         out.row_node.push(node);
         let dbu = f64::from(libs.dbu_per_micron().max(1));
         let area = m
@@ -452,26 +450,30 @@ impl HierIndex {
     )]
     pub fn build_with(d: &Design, chunk: usize) -> Result<HierIndex, Diagnostic> {
         let chunk = chunk.max(1);
-        let rec = sc_db::hierarchy::scoped(d).ok_or_else(|| {
-            Diagnostic::new(
+        if sc_db::hierarchy::scoped(d).is_none() {
+            return Err(Diagnostic::new(
                 HIER_NONE,
                 "the design has no recorded hierarchy; run design.flatten first",
-            )
-        })?;
-        let insts = rec.scopes();
+            ));
+        }
+        let tops = sc_db::TopScopes::of(d);
+        let insts: Vec<sc_db::ScopeView<'_>> = tops.iter().collect();
         let n = insts.len();
         let bad = || Diagnostic::new(HIER_MALFORMED, "the recorded hierarchy is not a tree");
         let mut parent = Vec::with_capacity(n);
         let mut depth: Vec<u16> = Vec::with_capacity(n);
         for (i, h) in insts.iter().enumerate() {
-            parent.push(h.parent);
+            let up = if i == 0 {
+                NONE
+            } else {
+                tops.position(h.parent)
+                    .map_or(NONE, |p| u32::try_from(p).unwrap_or(NONE))
+            };
+            parent.push(up);
             if i == 0 {
-                if h.parent != NONE {
-                    return Err(bad());
-                }
                 depth.push(0);
             } else {
-                let p = h.parent as usize;
+                let p = up as usize;
                 if p >= i {
                     return Err(bad());
                 }
@@ -492,8 +494,8 @@ impl HierIndex {
             (c * MATCH_CHUNK..n.min((c + 1) * MATCH_CHUNK))
                 .map(|i| {
                     let h = &insts[i];
-                    let nm = if i == 0 { top } else { rec.str(h.name) };
-                    (lower(nm), lower(rec.str(h.module)))
+                    let nm = if i == 0 { top } else { h.name };
+                    (lower(nm), lower(h.module))
                 })
                 .collect::<Vec<_>>()
         });
@@ -503,11 +505,11 @@ impl HierIndex {
         let mut strs = Strs::default();
         let mut text: Vec<[u32; 5]> = Vec::with_capacity(n);
         for (i, (h, (nl, ml))) in insts.iter().zip(parts.into_iter().flatten()).enumerate() {
-            let nm = if i == 0 { top } else { rec.str(h.name) };
-            let md = rec.str(h.module);
+            let nm = if i == 0 { top } else { h.name };
+            let md = h.module;
             let a = strs.push(nm);
             let b = strs.push_once(md);
-            let c = strs.push(rec.str(h.path));
+            let c = strs.push(h.path);
             let a_lc = nl.map_or(a, |l| strs.push(&l));
             let b_lc = ml.map_or(b, |l| strs.push_once(&l));
             text.push([a, b, c, a_lc, b_lc]);
@@ -530,11 +532,17 @@ impl HierIndex {
             end[p] = end[p].max(end[i]);
         }
         // The cells.
-        let path_index = rec.path_index();
+        let positions = tops.positions();
+        let path_index: std::collections::HashMap<String, u32> = insts
+            .iter()
+            .enumerate()
+            .skip(1)
+            .map(|(k, h)| (h.path.to_owned(), u32::try_from(k).unwrap_or(NONE)))
+            .collect();
         let rows = d.insts.len() as usize;
         let starts: Vec<usize> = (0..rows).step_by(chunk).collect();
         let chunks = sc_kernel::try_map(&starts, |_, &lo| {
-            Ok(read_chunk(d, &path_index, lo, rows.min(lo + chunk)))
+            Ok(read_chunk(d, &positions, lo, rows.min(lo + chunk)))
         })?;
         let mut own = vec![Stats::default(); n];
         let mut row_node = Vec::with_capacity(rows);
@@ -1097,7 +1105,9 @@ impl HierIndex {
     /// path is the longest prefix of the name ending in `/`, or the top.
     #[must_use]
     pub fn node_of_name(&self, name: &str) -> u32 {
-        HierRecord::scope_of(&self.paths, name).0
+        sc_core::hier_name::scopes(name)
+            .find_map(|(scope, _)| self.paths.get(scope).copied())
+            .unwrap_or(0)
     }
 
     /// The placed cells, in instance row order.

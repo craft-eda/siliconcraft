@@ -288,8 +288,19 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
             .copied()
             .flatten()
             .map_or(crate::tables::NO_OWNER, ModuleId::new);
-        new.scopes
-            .push(*t.parent.get(i), *t.name.get(i), *t.path.get(i), owner);
+        new.scopes.push(
+            *t.parent.get(i),
+            *t.name.get(i),
+            *t.path.get(i),
+            owner,
+            (
+                *t.module.get(i),
+                *t.def.get(i),
+                *t.state.get(i),
+                *t.before_cells.get(i),
+                *t.seq.get(i),
+            ),
+        );
     }
     for i in (0..old.insts.len()).filter(|&i| im[i as usize].is_some()) {
         let t = &old.insts;
@@ -520,9 +531,15 @@ mod tests {
         let mut t = db.begin();
         let gone = t.add_module("gone");
         let kept = t.add_module("kept");
-        let s1 = t.add_scope(ScopeId::ROOT, gone, "a").unwrap();
-        let s2 = t.add_scope(ScopeId::ROOT, kept, "b").unwrap();
-        let s3 = t.add_scope(s2, kept, "c").unwrap();
+        let s1 = t
+            .add_scope(ScopeId::ROOT, gone, "a", &crate::ScopeInfo::default())
+            .unwrap();
+        let s2 = t
+            .add_scope(ScopeId::ROOT, kept, "b", &crate::ScopeInfo::default())
+            .unwrap();
+        let s3 = t
+            .add_scope(s2, kept, "c", &crate::ScopeInfo::default())
+            .unwrap();
         let cell = t.add_inst(s3, "g", kept, MasterRef::Module(kept)).unwrap();
         t.set_top(Some(kept)).unwrap();
         t.delete_modules(&[gone]).unwrap();

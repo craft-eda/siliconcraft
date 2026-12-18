@@ -365,6 +365,17 @@ pub fn object_parts<'a>(scope: &'a str, local: &'a str) -> [&'a str; 3] {
     [scope, if scope.is_empty() { "" } else { SEP_STR }, local]
 }
 
+/// The local part of the flat name `name` in the scope with the flat path `scope` (`""` is the
+/// top, whose local part is the whole name), `None` when `name` is not an object of that scope's
+/// level: the inverse of [`object`] for a scope that is known, with no search for a scope.
+#[must_use]
+pub fn local_in<'a>(scope: &str, name: &'a str) -> Option<&'a str> {
+    if scope.is_empty() {
+        return Some(name);
+    }
+    name.strip_prefix(scope)?.strip_prefix(SEP)
+}
+
 /// The flat name of `local` in the scope with the flat path `scope`: [`object_parts`] joined.
 #[must_use]
 pub fn object(scope: &str, local: &str) -> String {

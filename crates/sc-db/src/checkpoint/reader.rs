@@ -1051,10 +1051,16 @@ mod tests {
         let mut t = db.begin();
         let top = t.add_module("top");
         let other = t.add_module("other");
-        let a = t.add_scope(crate::ROOT_SCOPE, top, "a").unwrap();
-        let ab = t.add_scope(a, top, "b").unwrap();
-        t.add_scope(crate::ROOT_SCOPE, top, "c").unwrap();
-        t.add_scope(crate::ROOT_SCOPE, other, "t").unwrap();
+        let a = t
+            .add_scope(crate::ROOT_SCOPE, top, "a", &crate::ScopeInfo::default())
+            .unwrap();
+        let ab = t
+            .add_scope(a, top, "b", &crate::ScopeInfo::default())
+            .unwrap();
+        t.add_scope(crate::ROOT_SCOPE, top, "c", &crate::ScopeInfo::default())
+            .unwrap();
+        t.add_scope(crate::ROOT_SCOPE, other, "t", &crate::ScopeInfo::default())
+            .unwrap();
         t.add_inst(ab, "u", top, MasterRef::Module(top)).unwrap();
         t.add_net(a, "n", top).unwrap();
         t.add_const_net(top, true).unwrap();
@@ -1081,6 +1087,43 @@ mod tests {
             ),
             "a/b"
         );
+    }
+
+    /// A record whose row names the scope `t` of the module `other`, not one of the top module:
+    /// the checkpoint is written and does not load.
+    #[test]
+    fn a_record_row_in_a_scope_of_another_module_is_rejected() {
+        let mut db = scopes_db();
+        let mut b = crate::hierarchy::TreeBuilder {
+            rooted: true,
+            ..Default::default()
+        };
+        let name = b.pool.id("p");
+        b.ports.push(crate::hierarchy::HPort {
+            inst: 4,
+            name,
+            bit: None,
+            dir: 0,
+            local: None,
+        });
+        let mut t = db.begin();
+        t.set_extension(std::sync::Arc::new(
+            crate::HierRecord::default().with_tree(b.finish()),
+        ))
+        .unwrap();
+        let _ = t.commit("record");
+        let tmp = dir();
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("r.sccp")).unwrap();
+        let mut reg = SectionRegistry::core();
+        reg.register(&crate::hierarchy::HIER).unwrap();
+        let Err(err) = read_owned(&written.file, &reg) else {
+            panic!("the record names a scope of another module and loaded");
+        };
+        let CheckpointError::Malformed { what } = &err else {
+            panic!("{err:?}");
+        };
+        assert!(what.contains("hier.record"), "{what}");
+        assert_eq!(Diagnostic::from(err).code().as_str(), "DB0106");
     }
 
     #[test]
@@ -1142,6 +1185,17 @@ mod tests {
                 "scopes.path",
                 mutated(base(), "scopes.path", word(1, name_of("c"))),
             ),
+            // A state that is neither dissolved nor kept, and a module or definition that is
+            // not a name.
+            (
+                "scopes.state",
+                mutated(base(), "scopes.state", set(0, vec![2])),
+            ),
+            (
+                "scopes.module",
+                mutated(base(), "scopes.module", word(0, 9999)),
+            ),
+            ("scopes.def", mutated(base(), "scopes.def", word(1, 9999))),
             // Two scopes of one module with the path `a`.
             (
                 "scopes.path",

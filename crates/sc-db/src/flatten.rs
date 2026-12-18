@@ -45,7 +45,7 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_core::hier_name::{self, Form, HierPath, SegError};
-use sc_core::id::{DpRegionId, InstId, ModuleId, NetId, PinId, PortId};
+use sc_core::id::{DpRegionId, InstId, ModuleId, NetId, PinId, PortId, ScopeId};
 use sc_core::names::NameLookup;
 use sc_core::work::Probe;
 
@@ -54,7 +54,7 @@ use crate::design::Design;
 use crate::error::{DB0033, DbError};
 use crate::hier_walk::{self, Edge, Graph, Leaf, Sink};
 use crate::hierarchy::{
-    HBus, HNet, HPin, HPort, HSink, HierRecord, NONE, NewScope, TreeBuilder, blocks,
+    HBus, HNet, HPin, HPort, HSink, HierRecord, NONE, TopScopes, TreeBuilder, blocks,
 };
 use crate::join::Classes;
 use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir};
@@ -301,9 +301,14 @@ struct Scope {
     net_base: u32,
     before_cells: u32,
     seq: u32,
-    /// Row of the parent in the recorded tree, and the local name of the instance there.
-    rec_parent: u32,
+    /// For a scope below the top that an earlier flatten left as a cell: the scope that cell lay
+    /// in (a number of the scope table); the root for the first flatten.
+    old_parent: u32,
+    /// The name of the instance in its parent: the local name of the cell.
     rec_name: String,
+    /// The scope of the module of the parent in which the instance lies (the root for an instance
+    /// at the level of its module).
+    inner: ScopeId,
 }
 
 fn code_of(dir: PortDir) -> u8 {
@@ -330,12 +335,6 @@ fn bus_kind(code: u8) -> BusKind {
     }
 }
 
-/// True when a scope prefix of `name` (a prefix that ends before a separator) is one of `paths`,
-/// the flat texts of the instance paths.
-fn reads_as_path(paths: &HashSet<String>, name: &str) -> bool {
-    hier_name::scopes(name).any(|(prefix, _)| paths.contains(prefix))
-}
-
 /// True when the pieces, joined, are `full`. No text is built.
 fn parts_eq(parts: &[&str], full: &str) -> bool {
     let mut rest = full;
@@ -353,14 +352,13 @@ fn has_separator(name: &str) -> bool {
     matches!(hier_name::seg(name), Err(SegError::Separator { .. }))
 }
 
-/// A 64-bit FNV-1a hash of the flat name of `local` in `scope` and the bit, the same for any split
-/// of the text. It only decides whether the names are compared.
-fn name_hash(scope: &HierPath, local: &str, bit: Option<i32>) -> u64 {
+/// A 64-bit FNV-1a hash of the flat name of `local` in the scope with the flat text `scope` and
+/// the bit, the same for any split of the text. It only decides whether the names are compared.
+fn name_hash(scope: &str, local: &str, bit: Option<i32>) -> u64 {
     const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0100_0000_01b3;
     let mut h = BASIS;
-    let bytes = scope
-        .object_parts(local)
+    let bytes = hier_name::object_parts(scope, local)
         .into_iter()
         .flat_map(str::bytes)
         .chain(match bit {
@@ -428,8 +426,8 @@ pub fn flatten_with(
     let d = txn.design().clone();
     let top = d.top.ok_or(DbError::NoTop)?;
     let old = record_of(&d).cloned().unwrap_or_default();
-    let reflat = !old.scopes().is_empty();
-    let old_index = old.path_index();
+    let reflat = old.rooted();
+    let old_scopes = TopScopes::of(&d);
     let ix = Index::counted(&d, scan);
     let none: Vec<InstId> = Vec::new();
     let insts_of = |m: ModuleId| ix.insts.get(&m).unwrap_or(&none);
@@ -458,13 +456,13 @@ pub fn flatten_with(
     // recorded tree: the row of its parent, its local name and the cells before it.
     let mut again: HashMap<InstId, (u32, String, u32, u32)> = HashMap::new();
     let mut shift: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut old_seq: HashMap<usize, u32> = HashMap::new();
+    let mut old_seq: HashMap<u32, u32> = HashMap::new();
     if reflat {
         let mut seen: HashMap<u32, u32> = HashMap::new();
         let mut news: HashMap<u32, Vec<(u32, InstId)>> = HashMap::new();
         for &i in insts_of(top) {
-            let name = d.name(*d.insts.name.get(i.raw()));
-            let (s, local) = HierRecord::scope_of(&old_index, name);
+            let local = d.inst_local(i);
+            let s = d.insts.scope.get(i.raw()).raw();
             let at = seen.entry(s).or_insert(0);
             if expands(&mut is_kept, i).is_some() {
                 let gone = shift.entry(s).or_default();
@@ -480,9 +478,10 @@ pub fn flatten_with(
         // stays before it, one that came after stays after.
         for (parent, list) in &news {
             let mut items: Vec<(u32, u8, usize, u32)> = Vec::new();
-            for (j, h) in old.scopes().iter().enumerate() {
-                if h.parent == *parent {
-                    items.push((h.before_cells, 0, h.seq as usize, idx(j)));
+            for k in 1..old_scopes.len() {
+                let v = old_scopes.view(k);
+                if v.parent.raw() == *parent {
+                    items.push((v.before_cells, 0, v.seq as usize, v.id.raw()));
                 }
             }
             for &(p, i) in list {
@@ -491,7 +490,7 @@ pub fn flatten_with(
             items.sort_unstable();
             for (rank, &(_, kind, _, who)) in items.iter().enumerate() {
                 if kind == 0 {
-                    old_seq.insert(who as usize, idx(rank));
+                    old_seq.insert(who, idx(rank));
                 } else if let Some(e) = again.get_mut(&InstId::new(who)) {
                     e.3 = idx(rank);
                 }
@@ -505,21 +504,31 @@ pub fn flatten_with(
     let mut stack: Vec<(ModuleId, u32, Option<InstId>, u32, u32)> = vec![(top, NONE, None, 0, 0)];
     let mut next_base = 0_u32;
     let no_nets: Vec<NetId> = Vec::new();
-    let old_insts = idx(old.scopes().len());
     while let Some((m, parent, inst, before, seq)) = stack.pop() {
         let at = idx(scopes.len());
-        let (path, depth, rec_parent, rec_name, before, seq) = match inst {
-            None => (HierPath::root(), 0, NONE, String::new(), 0, 0),
+        let (path, depth, old_parent, rec_name, before, seq, inner) = match inst {
+            None => (HierPath::root(), 0, 0, String::new(), 0, 0, ScopeId::ROOT),
             Some(i) => {
                 let p = &scopes[parent as usize];
-                let name = d.name(*d.insts.name.get(i.raw()));
+                let name = d.inst_local(i);
                 if let Some((row, local, b, sq)) = again.get(&i) {
                     if has_separator(local) {
                         return Err(ambiguous_instance(&mod_name(m), name, "the top module"));
                     }
-                    // The name of an instance that an earlier flatten kept is itself a path.
-                    let path = kept_path(&mod_name(m), name)?;
-                    (path, p.depth + 1, *row, local.clone(), *b, *sq)
+                    // The cell lay in the scope `row`: its instance is a scope below it.
+                    let above = old_scopes
+                        .position(ScopeId::new(*row))
+                        .map_or("", |k| old_scopes.view(k).path);
+                    let path = kept_path(&mod_name(m), above, local)?;
+                    (
+                        path,
+                        p.depth + 1,
+                        *row,
+                        local.clone(),
+                        *b,
+                        *sq,
+                        ScopeId::ROOT,
+                    )
                 } else {
                     let seg = hier_name::seg(name).map_err(|e| match e {
                         SegError::Empty => empty_instance(&mod_name(m), name),
@@ -532,18 +541,29 @@ pub fn flatten_with(
                             ambiguous_instance(&mod_name(m), name, &scope)
                         }
                     })?;
-                    let row = if reflat {
-                        old_insts + parent - 1
-                    } else {
-                        parent
-                    };
+                    // An instance in a scope of its module is below the copy of that scope.
+                    let inner = *d.insts.scope.get(i.raw());
+                    let mut chain = Vec::new();
+                    let mut at_scope = inner;
+                    while !at_scope.is_root() {
+                        chain.push(at_scope);
+                        at_scope = d.scopes.parent_of(at_scope).unwrap_or(ScopeId::ROOT);
+                    }
+                    let mut path = p.path.clone();
+                    for &sid in chain.iter().rev() {
+                        let seg_name = d.scopes.name_of(sid).map_or("", |n| d.name(n));
+                        let part = hier_name::seg(seg_name)
+                            .map_err(|_| empty_instance(&mod_name(m), seg_name))?;
+                        path = path.join(part);
+                    }
                     (
-                        p.path.join(seg),
+                        path.join(seg),
                         p.depth + 1,
-                        row,
+                        0,
                         name.to_owned(),
                         before,
                         seq,
+                        inner,
                     )
                 }
             }
@@ -571,8 +591,9 @@ pub fn flatten_with(
             net_base: next_base,
             before_cells: before,
             seq,
-            rec_parent,
+            old_parent,
             rec_name,
+            inner,
         });
         next_base = u32::try_from(nets.len())
             .ok()
@@ -596,7 +617,7 @@ pub fn flatten_with(
     let g_name = |g: u32| {
         let sc = &scopes[scope_of(g)];
         let n = ix.nets[&sc.module][(g - sc.net_base) as usize];
-        sc.path.object(d.name(*d.nets.name.get(n.raw())))
+        sc.path.object(&d.net_name(n))
     };
 
     // Net classes.
@@ -684,45 +705,69 @@ pub fn flatten_with(
 
     // The plan: the new nets and the cells, with the checks.
     let top_nets = ix.nets.get(&top).unwrap_or(&no_nets);
-    let top_path = HierPath::root();
     let mut paths: HashSet<String> = scopes
         .iter()
         .skip(1)
         .map(|s| s.path.as_flat().to_owned())
         .collect();
-    paths.extend(old_index.keys().cloned());
+    paths.extend(old_scopes.iter().skip(1).map(|v| v.path.to_owned()));
+    // The flat text of the scope `inner` (a scope of the module of scope `s`, or the root) of the
+    // scopes below: the path of the instance and the path inside its module.
+    let inner_path = |inner: ScopeId| -> &str { d.scopes.path_of(inner).map_or("", |p| d.name(p)) };
+    for sc in &scopes {
+        for &inner in ix.scopes.get(&sc.module).map_or(&[][..], Vec::as_slice) {
+            paths.insert(hier_name::object(sc.path.as_flat(), inner_path(inner)));
+        }
+    }
+    let scope_text = |s: usize, inner: ScopeId| -> std::borrow::Cow<'_, str> {
+        if inner.is_root() {
+            std::borrow::Cow::Borrowed(scopes[s].path.as_flat())
+        } else {
+            std::borrow::Cow::Owned(hier_name::object(
+                scopes[s].path.as_flat(),
+                inner_path(inner),
+            ))
+        }
+    };
+    // A name with a separator that, in the scope with the flat text `text`, reads as a path
+    // through a scope: the flat name would be that of an object of the scope.
+    let reads = |text: &str, local: &str| -> bool {
+        hier_name::scopes(local).any(|(prefix, _)| paths.contains(&hier_name::object(text, prefix)))
+    };
     // The names the flat design will have, by hash: a copy of each name would make the plan as
     // large as the flat design (a hash that is seen twice is checked against the names).
     let mut seen_nets: HashSet<u64> = top_nets
         .iter()
         .map(|&n| {
             name_hash(
-                &top_path,
-                d.name(*d.nets.name.get(n.raw())),
+                &scope_text(0, *d.nets.scope.get(n.raw())),
+                d.net_local(n),
                 d.nets.bit_of(n),
             )
         })
         .collect();
     let mut seen_cells: HashSet<u64> = HashSet::new();
     for &i in insts_of(top) {
-        let name = d.name(*d.insts.name.get(i.raw()));
+        let name = d.inst_local(i);
         if expands(&mut is_kept, i).is_none() {
-            seen_cells.insert(name_hash(&top_path, name, None));
-            if !reflat && reads_as_path(&paths, name) {
+            seen_cells.insert(name_hash(
+                &scope_text(0, *d.insts.scope.get(i.raw())),
+                name,
+                None,
+            ));
+            if reads(&scope_text(0, *d.insts.scope.get(i.raw())), name) {
                 return Err(DbError::AmbiguousName(format!(
                     "cell `{name}` of the top module has a name that reads as a path into the hierarchy"
                 )));
             }
         }
     }
-    if !reflat {
-        for &n in top_nets {
-            let name = d.name(*d.nets.name.get(n.raw()));
-            if reads_as_path(&paths, name) {
-                return Err(DbError::AmbiguousName(format!(
-                    "net `{name}` of the top module has a name that reads as a path into the hierarchy"
-                )));
-            }
+    for &n in top_nets {
+        let name = d.net_local(n);
+        if reads(&scope_text(0, *d.nets.scope.get(n.raw())), name) {
+            return Err(DbError::AmbiguousName(format!(
+                "net `{name}` of the top module has a name that reads as a path into the hierarchy"
+            )));
         }
     }
     // The flat net of each class, by root. New nets are listed in ascending order of the
@@ -750,29 +795,24 @@ pub fn flatten_with(
                 flat_of[root as usize] = Some(n0);
                 continue;
             }
-            let local = d.name(*d.nets.name.get(n0.raw()));
-            if has_separator(local) {
-                return Err(DbError::AmbiguousName(format!(
-                    "net `{local}` in `{}` has a `/` in its name",
-                    sc0.path.as_flat()
-                )));
-            }
+            let local = d.net_local(n0);
             let bit = d.nets.bit_of(n0);
-            if !seen_nets.insert(name_hash(&sc0.path, local, bit)) {
-                let full = sc0.path.object(local);
-                let same = |p: &HierPath, l: &str, b: Option<i32>| {
-                    b == bit && parts_eq(&p.object_parts(l), &full)
+            let text = scope_text(best_scope, *d.nets.scope.get(n0.raw()));
+            if !seen_nets.insert(name_hash(&text, local, bit)) {
+                let full = hier_name::object(&text, local);
+                let same = |sc_text: &str, l: &str, b: Option<i32>| {
+                    b == bit && parts_eq(&hier_name::object_parts(sc_text, l), &full)
                 };
                 let twice = top_nets.iter().any(|&n| {
                     same(
-                        &top_path,
-                        d.name(*d.nets.name.get(n.raw())),
+                        &scope_text(0, *d.nets.scope.get(n.raw())),
+                        d.net_local(n),
                         d.nets.bit_of(n),
                     )
                 }) || new_nets.iter().any(|&(_, s, n)| {
                     same(
-                        &scopes[s as usize].path,
-                        d.name(*d.nets.name.get(n.raw())),
+                        &scope_text(s as usize, *d.nets.scope.get(n.raw())),
+                        d.net_local(n),
                         d.nets.bit_of(n),
                     )
                 });
@@ -781,6 +821,11 @@ pub fn flatten_with(
                         "two nets would be named `{full}`"
                     )));
                 }
+            }
+            if reads(&text, local) {
+                return Err(DbError::AmbiguousName(format!(
+                    "net `{local}` in the scope `{text}` has a name that reads as a path into the hierarchy"
+                )));
             }
             new_nets.push((root, idx(best_scope), n0));
         }
@@ -791,27 +836,28 @@ pub fn flatten_with(
             if expands(&mut is_kept, i).is_some() {
                 continue;
             }
-            let local = d.name(*d.insts.name.get(i.raw()));
-            if has_separator(local) {
-                return Err(DbError::AmbiguousName(format!(
-                    "cell `{local}` in `{}` has a `/` in its name",
-                    sc.path.as_flat()
-                )));
-            }
-            if !seen_cells.insert(name_hash(&sc.path, local, None)) {
-                let full = sc.path.object(local);
-                let same = |p: &HierPath, l: &str| parts_eq(&p.object_parts(l), &full);
+            let local = d.inst_local(i);
+            let text = scope_text(s, *d.insts.scope.get(i.raw()));
+            if !seen_cells.insert(name_hash(&text, local, None)) {
+                let full = hier_name::object(&text, local);
+                let same =
+                    |sc_text: &str, l: &str| parts_eq(&hier_name::object_parts(sc_text, l), &full);
                 let twice = insts_of(top).iter().any(|&j| {
                     expands(&mut is_kept, j).is_none()
-                        && same(&top_path, d.name(*d.insts.name.get(j.raw())))
-                }) || cell_plan
-                    .iter()
-                    .any(|&(t, j)| same(&scopes[t].path, d.name(*d.insts.name.get(j.raw()))));
+                        && same(&scope_text(0, *d.insts.scope.get(j.raw())), d.inst_local(j))
+                }) || cell_plan.iter().any(|&(t, j)| {
+                    same(&scope_text(t, *d.insts.scope.get(j.raw())), d.inst_local(j))
+                });
                 if twice {
                     return Err(DbError::AmbiguousName(format!(
                         "two cells would be named `{full}`"
                     )));
                 }
+            }
+            if reads(&text, local) {
+                return Err(DbError::AmbiguousName(format!(
+                    "cell `{local}` in the scope `{text}` has a name that reads as a path into the hierarchy"
+                )));
             }
             cell_plan.push((s, i));
         }
@@ -826,12 +872,12 @@ pub fn flatten_with(
         let mut old_local: HashMap<u32, OldLocal> = HashMap::new();
         for sc in scopes.iter().skip(1).filter(|sc| sc.parent == 0) {
             let Some(inst) = sc.inst else { continue };
-            let row = sc.rec_parent;
+            let row = sc.old_parent;
             let carried = old_local.entry(row).or_insert_with(|| {
                 let (r0, slice) = rows_of(old.nets(), |r| r.inst, row);
                 let mut m = HashMap::new();
                 for (k, r) in slice.iter().enumerate() {
-                    m.entry(old.flat_key(r0 + k))
+                    m.entry(old.flat_key(&d, r0 + k))
                         .or_insert((old.str(r.name).to_owned(), r.bit));
                 }
                 m
@@ -841,22 +887,21 @@ pub fn flatten_with(
                 let key = match *d.pins.net.get(pin.raw()) {
                     None => None,
                     Some(n) => {
-                        let flat = (
-                            d.name(*d.nets.name.get(n.raw())).to_owned(),
-                            d.nets.bit_of(n),
-                        );
+                        let flat = (d.net_name(n).into_owned(), d.nets.bit_of(n));
                         if let Some(l) = carried.get(&flat) {
                             Some(l.clone())
+                        } else if d.nets.scope.get(n.raw()).raw() == row {
+                            // A net added since, in the scope of the cell.
+                            Some((d.net_local(n).to_owned(), flat.1))
                         } else {
-                            let (s, local) = HierRecord::scope_of(&old_index, &flat.0);
-                            if s != row {
-                                return Err(DbError::ScopeNetUnnamed {
-                                    cell: d.name(*d.insts.name.get(inst.raw())).to_owned(),
-                                    net: flat.0,
-                                    scope: old.str(old.scopes()[row as usize].path).to_owned(),
-                                });
-                            }
-                            Some((local.to_owned(), flat.1))
+                            return Err(DbError::ScopeNetUnnamed {
+                                cell: d.inst_name(inst).into_owned(),
+                                net: flat.0,
+                                scope: old_scopes
+                                    .position(ScopeId::new(row))
+                                    .map_or("", |k| old_scopes.view(k).path)
+                                    .to_owned(),
+                            });
                         }
                     }
                 };
@@ -896,15 +941,82 @@ pub fn flatten_with(
         modules: u32::try_from(doomed.len()).map_err(|_| too_big("modules"))?,
         ..Flattened::default()
     };
+    // The scope of every instance, below the top: one row of the scope table of the top module
+    // each, and below each a copy of the scopes inside its module (the insides of a block that
+    // the map kept, dissolved).
+    let mut scope_ids: Vec<ScopeId> = vec![ScopeId::ROOT; scopes.len()];
+    // The copy of an inside scope of the module of scope `s`: (s, scope of the module) to the row.
+    let mut inside: HashMap<(usize, u32), ScopeId> = HashMap::new();
+    for (s, sc) in scopes.iter().enumerate().skip(1) {
+        let above = if sc.parent == 0 {
+            // An instance of the top lies in the scope of the top it was made in: the scope a
+            // cell that an earlier flatten left lay in, else its own scope column.
+            if sc.old_parent != 0 {
+                ScopeId::new(sc.old_parent)
+            } else {
+                sc.inner
+            }
+        } else if sc.inner.is_root() {
+            scope_ids[sc.parent as usize]
+        } else {
+            inside[&(sc.parent as usize, sc.inner.raw())]
+        };
+        let mname = mod_name(sc.module);
+        let def = old.definition(&mname).to_owned();
+        scope_ids[s] = txn.add_scope(
+            above,
+            top,
+            &sc.rec_name,
+            &crate::tables::ScopeInfo {
+                module: &mname,
+                def: &def,
+                state: ScopeState::Kept,
+                before_cells: sc.before_cells,
+                seq: sc.seq,
+            },
+        )?;
+        for &inner in ix.scopes.get(&sc.module).map_or(&[][..], Vec::as_slice) {
+            let parent = d.scopes.parent_of(inner).unwrap_or(ScopeId::ROOT);
+            let parent = if parent.is_root() {
+                scope_ids[s]
+            } else {
+                inside[&(s, parent.raw())]
+            };
+            let module = d.scopes.module_of(inner).map_or("", |n| d.name(n));
+            let def = d.scopes.def_of(inner).map_or("", |n| d.name(n));
+            let name = d.scopes.name_of(inner).map_or("", |n| d.name(n));
+            inside.insert(
+                (s, inner.raw()),
+                txn.add_scope(
+                    parent,
+                    top,
+                    name,
+                    &crate::tables::ScopeInfo {
+                        module,
+                        def,
+                        state: d.scopes.state_of(inner),
+                        before_cells: d.scopes.before_cells_of(inner),
+                        seq: d.scopes.seq_of(inner),
+                    },
+                )?,
+            );
+        }
+    }
+    // The scope in the top module of an object that lies in `inner` of the module of scope `s`.
+    let target = |s: usize, inner: ScopeId| {
+        if inner.is_root() {
+            scope_ids[s]
+        } else {
+            inside[&(s, inner.raw())]
+        }
+    };
     for &(root, v) in &const_roots {
         flat_of[root as usize] = Some(txn.add_const_net(top, v)?);
     }
     for &(root, scope, n0) in &new_nets {
-        let name = scopes[scope as usize]
-            .path
-            .object(d.name(*d.nets.name.get(n0.raw())));
+        let at = target(scope as usize, *d.nets.scope.get(n0.raw()));
         flat_of[root as usize] =
-            Some(txn.add_net_bit(crate::ROOT_SCOPE, &name, d.nets.bit_of(n0), top)?);
+            Some(txn.add_net_bit(at, d.net_local(n0), d.nets.bit_of(n0), top)?);
         out.nets += 1;
     }
     let unresolved = || DbError::HierInvariant("a net class has no flat net".to_owned());
@@ -914,12 +1026,12 @@ pub fn flatten_with(
     let mut superseded: Vec<DpRegionId> = Vec::new();
     for &(s, i) in &cell_plan {
         let sc = &scopes[s];
-        let local = d.name(*d.insts.name.get(i.raw()));
+        let local = d.inst_local(i);
         let master = *d.insts.master.get(i.raw());
         if matches!(master, MasterRef::Module(_)) {
             out.kept += 1;
         }
-        let cell = txn.add_inst(crate::ROOT_SCOPE, &sc.path.object(local), top, master)?;
+        let cell = txn.add_inst(target(s, *d.insts.scope.get(i.raw())), local, top, master)?;
         out.cells += 1;
         let status = *d.insts.status.get(i.raw());
         if status != PlaceStatus::Unplaced {
@@ -1003,8 +1115,7 @@ pub fn flatten_with(
     for &n in top_nets {
         let root = roots[net_pos[n.index()] as usize];
         if flat_of[root as usize] != Some(n) {
-            out.merged
-                .push(d.name(*d.nets.name.get(n.raw())).to_owned());
+            out.merged.push(d.net_name(n).into_owned());
         }
     }
 
@@ -1044,24 +1155,20 @@ pub fn flatten_with(
         }
         Graph::new(total as usize, &leaves, &edges, &top_ports)
     };
-    // The row of a scope of this flatten in the record.
-    let row_of_scope = |s: u32| match (s, reflat) {
-        (0, _) => 0,
-        (s, true) => old_insts + s - 1,
-        (s, false) => s,
-    };
     let sink_rows = |b: &mut TreeBuilder, pin_row: u32, sinks: Vec<Sink>| {
         for k in sinks {
             let h = match k {
                 Sink::Leaf(l) => {
-                    let name = d.name(*d.insts.name.get(l.inst));
-                    // A cell of the top module that an earlier flatten made has a flat name:
-                    // it is in the scope that name names, as the record names every cell.
-                    let (scope, local) = if l.scope == 0 && reflat {
-                        HierRecord::scope_of(&old_index, name)
+                    let name = d.inst_local(InstId::new(l.inst));
+                    // A cell of the top module that an earlier flatten made lies in a scope of
+                    // its own: the record names every cell by its scope and its local name.
+                    let inner = *d.insts.scope.get(l.inst);
+                    let scope = if l.scope == 0 {
+                        inner.raw()
                     } else {
-                        (row_of_scope(l.scope), name)
+                        target(l.scope as usize, inner).raw()
                     };
+                    let local = name;
                     HSink {
                         pin: pin_row,
                         scope,
@@ -1092,47 +1199,25 @@ pub fn flatten_with(
     } else {
         TreeBuilder::default()
     };
+    b.rooted = true;
     if reflat {
         // The instances of a parent that follow an expanded cell move up by one place for
         // each expanded cell before them.
-        for (j, h) in b.insts.iter_mut().enumerate() {
-            if let Some(&q) = old_seq.get(&j) {
-                h.seq = q;
-            }
-            if let Some(gone) = shift.get(&h.parent) {
-                let before = u32::try_from(gone.iter().filter(|&&p| p < h.before_cells).count())
-                    .unwrap_or(0);
-                h.before_cells -= before;
-            }
+        for k in 1..old_scopes.len() {
+            let v = old_scopes.view(k);
+            let seq = old_seq.get(&v.id.raw()).copied().unwrap_or(v.seq);
+            let before = shift.get(&v.parent.raw()).map_or(0, |gone| {
+                u32::try_from(gone.iter().filter(|&&p| p < v.before_cells).count()).unwrap_or(0)
+            });
+            txn.set_scope_place(v.id, v.before_cells - before, seq)?;
         }
     }
     let n0 = idx(b.nets.len());
     let row_of = |g: u32| n0 + (g - emit_base);
     let mut ext_key: HashMap<u32, (u32, Option<i32>)> = HashMap::new();
     for (s, sc) in scopes.iter().enumerate().skip(emit_from) {
-        let s_row = if reflat {
-            old_insts + idx(s) - 1
-        } else {
-            idx(s)
-        };
-        let mname = mod_name(sc.module);
-        let def = old.definition(&mname).to_owned();
-        b.push_scope(NewScope {
-            path: sc.path.as_flat(),
-            name: &sc.rec_name,
-            parent: sc.rec_parent,
-            module: &mname,
-            def: &def,
-            before_cells: sc.before_cells,
-            seq: sc.seq,
-            state: ScopeState::Kept,
-        });
-        let local = |b: &mut TreeBuilder, n: NetId| {
-            (
-                b.pool.id(d.name(*d.nets.name.get(n.raw()))),
-                d.nets.bit_of(n),
-            )
-        };
+        let s_row = scope_ids[s].raw();
+        let local = |b: &mut TreeBuilder, n: NetId| (b.pool.id(&d.net_name(n)), d.nets.bit_of(n));
         for &p in ix.ports.get(&sc.module).unwrap_or(&no_ports) {
             let h = HPort {
                 inst: s_row,
@@ -1181,7 +1266,7 @@ pub fn flatten_with(
                 } else {
                     let net = flat_of[root as usize].ok_or_else(unresolved)?;
                     let key = (
-                        b.pool.id(txn.name(*txn.design().nets.name.get(net.raw()))),
+                        b.pool.id(&txn.design().net_name(net)),
                         txn.design().nets.bit_of(net),
                     );
                     ext_key.insert(root, key);
@@ -1191,7 +1276,7 @@ pub fn flatten_with(
             };
             let h = HNet {
                 inst: s_row,
-                name: b.pool.id(d.name(*d.nets.name.get(n.raw()))),
+                name: b.pool.id(&d.net_name(n)),
                 bit: d.nets.bit_of(n),
                 constant: d.nets.constant_of(n),
                 rep,
@@ -1222,9 +1307,11 @@ pub fn flatten_with(
                 continue;
             };
             for pin in d.pins_of(i) {
+                // An instance that a flatten before expanded is a cell of the top: its parent is
+                // the top, and the cell lay in the scope `old_parent`.
                 pins_of.insert(
                     (
-                        sc.rec_parent,
+                        sc.old_parent,
                         sc.rec_name.as_str(),
                         d.name(*d.pins.port.get(pin.raw())),
                         d.pins.bit_of(pin),
@@ -1267,16 +1354,19 @@ pub fn flatten_with(
         txn.delete_inst(i)?;
     }
     txn.delete_modules(&doomed)?;
+    rec.validate_against(txn.design())
+        .map_err(DbError::HierInvariant)?;
     txn.set_extension(Arc::new(rec))?;
     Ok(out)
 }
 
-/// The path of an instance that an earlier flatten kept: its name is the flat path.
-fn kept_path(module: &str, name: &str) -> Result<HierPath, DbError> {
-    HierPath::parse(Form::Flat, name)
-        .ok()
-        .filter(|p| !p.is_root())
-        .ok_or_else(|| empty_instance(module, name))
+/// The path of an instance that an earlier flatten left as a cell: the path of the scope the
+/// cell lies in and its local name.
+fn kept_path(module: &str, scope_path: &str, local: &str) -> Result<HierPath, DbError> {
+    let seg = hier_name::seg(local).map_err(|_| empty_instance(module, local))?;
+    HierPath::parse(Form::Flat, scope_path)
+        .map(|p| p.join(seg))
+        .map_err(|_| empty_instance(module, local))
 }
 
 /// The error for an instance name that is empty or has an empty level.
@@ -1411,17 +1501,20 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
     let top = d.top.ok_or(DbError::NoTop)?;
     let rec = crate::hierarchy::scoped(d).ok_or(DbError::NoHierRecord)?;
     rec.validate().map_err(DbError::HierInvariant)?;
-    let insts = rec.scopes();
+    rec.validate_against(d).map_err(DbError::HierInvariant)?;
+    let tops = TopScopes::of(d);
+    let insts: Vec<crate::hierarchy::ScopeView<'_>> = tops.iter().collect();
     let n = insts.len();
-    let index = rec.path_index();
     let ix = Index::counted(d, scan);
     // A scope with no border cannot be written as a module.
     if let Some(h) = insts.iter().find(|h| h.state == ScopeState::Dissolved) {
         return Err(DbError::ScopeDissolved {
-            path: rec.str(h.path).to_owned(),
+            path: h.path.to_owned(),
             scopes: n,
         });
     }
+    // The position of the scope of an object, which the record names by its number.
+    let at = |scope: ScopeId| tops.position(scope).unwrap_or(0);
     let no_i: Vec<InstId> = Vec::new();
     let no_n: Vec<NetId> = Vec::new();
     let no_p: Vec<PortId> = Vec::new();
@@ -1432,19 +1525,18 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
     // The cells of the top module by scope.
     let mut cells: Vec<Vec<(InstId, &str)>> = vec![Vec::new(); n];
     for &i in ix.insts.get(&top).unwrap_or(&no_i) {
-        let (s, local) = HierRecord::scope_of(&index, d.name(*d.insts.name.get(i.raw())));
-        cells[s as usize].push((i, local));
+        cells[at(*d.insts.scope.get(i.raw()))].push((i, d.inst_local(i)));
     }
 
     // The nets of each scope: those the record lists, then the flat nets it does not know.
     let mut sn: Vec<ScopeNets> = (0..n).map(|_| ScopeNets::default()).collect();
     for (s, scope) in sn.iter_mut().enumerate() {
-        let (r0, slice) = rows_of(rec.nets(), |r| r.inst, idx(s));
+        let (r0, slice) = rows_of(rec.nets(), |r| r.inst, tops.id(s).raw());
         for (k, r) in slice.iter().enumerate() {
             let di = scope.defs.len();
             let name = rec.str(r.name).to_owned();
             scope.local.entry((name.clone(), r.bit)).or_insert(di);
-            scope.flat.entry(rec.flat_key(r0 + k)).or_insert(di);
+            scope.flat.entry(rec.flat_key(d, r0 + k)).or_insert(di);
             scope.defs.push(NetDef {
                 name,
                 bit: r.bit,
@@ -1453,11 +1545,11 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
         }
     }
     for &net in ix.nets.get(&top).unwrap_or(&no_n) {
-        let name = d.name(*d.nets.name.get(net.raw()));
+        let name = d.net_name(net);
         let bit = d.nets.bit_of(net);
-        let (s, local) = HierRecord::scope_of(&index, name);
-        let scope = &mut sn[s as usize];
-        let key = (name.to_owned(), bit);
+        let (s, local) = (at(*d.nets.scope.get(net.raw())), d.net_local(net));
+        let scope = &mut sn[s];
+        let key = (name.into_owned(), bit);
         if scope.flat.contains_key(&key) || scope.local.contains_key(&(local.to_owned(), bit)) {
             continue;
         }
@@ -1475,15 +1567,15 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
     let mut bodies: Vec<Body> = Vec::with_capacity(n);
     let mut kids: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (s, h) in insts.iter().enumerate().skip(1) {
-        kids[h.parent as usize].push(s);
+        kids[at(h.parent)].push(s);
     }
     for list in &mut kids {
         list.sort_by_key(|&k| (insts[k].before_cells, insts[k].seq));
     }
     for s in 0..n {
         let scope = &sn[s];
-        let su = idx(s);
-        let path = rec.str(insts[s].path);
+        let su = tops.id(s).raw();
+        let path = insts[s].path;
         let local_net = |k: (u32, Option<i32>), what: &str| {
             let key = (rec.str(k.0).to_owned(), k.1);
             scope.local.get(&key).copied().ok_or_else(|| {
@@ -1499,10 +1591,7 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
                 let net = match d.ports.net_of(p) {
                     None => None,
                     Some(nt) => {
-                        let key = (
-                            d.name(*d.nets.name.get(nt.raw())).to_owned(),
-                            d.nets.bit_of(nt),
-                        );
+                        let key = (d.net_name(nt).into_owned(), d.nets.bit_of(nt));
                         Some(scope.flat.get(&key).copied().ok_or_else(|| {
                             DbError::TopPortNetUnnamed {
                                 port: d.name(*d.ports.name.get(p.raw())).to_owned(),
@@ -1542,7 +1631,7 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
         let mut next_kid = 0;
         let kid_item = |k: usize| -> Result<Item, DbError> {
             let mut pins = Vec::new();
-            for p in rows_of(rec.pins(), |p| p.inst, idx(k)).1 {
+            for p in rows_of(rec.pins(), |p| p.inst, tops.id(k).raw()).1 {
                 let net = p
                     .local
                     .map(|l| local_net(l, "an instance pin"))
@@ -1566,13 +1655,10 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
                 let net = match *d.pins.net.get(pin.raw()) {
                     None => None,
                     Some(nt) => {
-                        let key = (
-                            d.name(*d.nets.name.get(nt.raw())).to_owned(),
-                            d.nets.bit_of(nt),
-                        );
+                        let key = (d.net_name(nt).into_owned(), d.nets.bit_of(nt));
                         Some(scope.flat.get(&key).copied().ok_or_else(|| {
                             DbError::ScopeNetUnnamed {
-                                cell: d.name(*d.insts.name.get(cell.raw())).to_owned(),
+                                cell: d.inst_name(cell).into_owned(),
                                 net: key.0.clone(),
                                 scope: path.to_owned(),
                             }
@@ -1651,7 +1737,7 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
                 }
                 Item::Kid { scope: k, pins } => {
                     put_u64(&mut h, 2);
-                    put_str(&mut h, rec.str(insts[*k].name));
+                    put_str(&mut h, insts[*k].name);
                     put_u64(&mut h, gid[*k] as u64);
                     put_u64(&mut h, u64::from(insts[*k].before_cells));
                     for (p, bit, o) in pins {
@@ -1665,7 +1751,7 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
         }
         let mut digest = [0_u8; 16];
         digest.copy_from_slice(&h.finalize().as_bytes()[..16]);
-        let key = (rec.str(insts[s].module).to_owned(), digest);
+        let key = (insts[s].module.to_owned(), digest);
         let fresh = group_of.len();
         gid[s] = *group_of.entry(key).or_insert(fresh);
     }
@@ -1680,7 +1766,7 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
     let mut taken: HashSet<String> = kept_mods.iter().map(|&m| module_name(m)).collect();
     taken.insert(top_name.clone());
     let mut reserved: HashSet<String> = taken.clone();
-    reserved.extend(insts.iter().map(|h| rec.str(h.module).to_owned()));
+    reserved.extend(insts.iter().map(|h| h.module.to_owned()));
     // Every name of a copy link is taken: a new copy never takes the name of an older one.
     for (c, o) in rec.origins().into_iter().chain(rec.parameter_sets()) {
         reserved.insert(c.to_owned());
@@ -1693,7 +1779,7 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
     group_rep.push(0);
     let mut plain: HashSet<&str> = HashSet::new();
     for s in 1..n {
-        let base = rec.str(insts[s].module);
+        let base = insts[s].module;
         if !group_name.contains_key(&gid[s])
             && !taken.contains(base)
             && !is_cell(base)
@@ -1707,7 +1793,7 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
         if group_name.contains_key(&gid[s]) {
             continue;
         }
-        let base = rec.str(insts[s].module);
+        let base = insts[s].module;
         let name = sc_core::copy_name::fresh_copy_name(base, &mut 1, |n| {
             reserved.contains(n) || is_cell(n)
         });
@@ -1770,7 +1856,7 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
                 Item::Kid { scope: k, pins } => {
                     let inst = t.add_inst(
                         crate::ROOT_SCOPE,
-                        rec.str(insts[*k].name),
+                        insts[*k].name,
                         m,
                         MasterRef::Module(mod_of_group[&gid[*k]]),
                     )?;
@@ -1786,7 +1872,7 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
                         d,
                         &kept_id,
                         *d.insts.master.get(inst.raw()),
-                        d.name(*d.insts.name.get(inst.raw())),
+                        &d.inst_name(*inst),
                     )?;
                     let ni = t.add_inst(crate::ROOT_SCOPE, local, m, master)?;
                     for (p, bit, o) in pins {
@@ -1842,10 +1928,11 @@ fn copy_module(
     new: ModuleId,
     kept_id: &HashMap<String, ModuleId>,
 ) -> Result<(), DbError> {
+    let scope_map = crate::uniquify::copy_scopes(t, d, ix, old, new)?;
     let mut net_map: HashMap<NetId, NetId> = HashMap::new();
     for &id in ix.nets.get(&old).map_or(&[][..], Vec::as_slice) {
         let copy = t.add_net_bit(
-            crate::ROOT_SCOPE,
+            scope_map[d.nets.scope.get(id.raw())],
             d.name(*d.nets.name.get(id.raw())),
             d.nets.bit_of(id),
             new,
@@ -1876,9 +1963,9 @@ fn copy_module(
         )?;
     }
     for &id in ix.insts.get(&old).map_or(&[][..], Vec::as_slice) {
-        let name = d.name(*d.insts.name.get(id.raw()));
+        let name = d.inst_local(id);
         let copy = t.add_inst(
-            crate::ROOT_SCOPE,
+            scope_map[d.insts.scope.get(id.raw())],
             name,
             new,
             master_of(d, kept_id, *d.insts.master.get(id.raw()), name)?,
@@ -1909,7 +1996,7 @@ mod tests {
     use crate::checkpoint::{CheckpointHash, read_owned, write};
     use crate::error::{DB0022, DB0023, DB0024};
     use crate::ext::{Extension, SectionRegistry};
-    use crate::hierarchy::{HIER, HInst, HNet, HPort, HierRecord, ScopeState, TreeBuilder};
+    use crate::hierarchy::{HIER, HNet, HPort, HierRecord, ScopeState, TopScopes, TreeBuilder};
 
     const G: MasterRef = MasterRef::LibCell(LibCellId::new(0));
     const H: MasterRef = MasterRef::LibCell(LibCellId::new(1));
@@ -2010,7 +2097,7 @@ mod tests {
         let mut db = build();
         let d = db.snapshot().design;
         let g = (0..d.insts.len())
-            .find(|&i| d.name(*d.insts.name.get(i)) == "g")
+            .find(|&i| d.inst_name(i) == "g")
             .map(InstId::new)
             .unwrap();
         let mut t = db.begin();
@@ -2022,7 +2109,7 @@ mod tests {
         for i in 0..d.insts.len() {
             let id = InstId::new(i);
             if d.insts.is_alive(id) && d.insts.origin_of(id) == crate::InstOrigin::Repair {
-                marked.push(d.name(*d.insts.name.get(i)).to_owned());
+                marked.push(d.inst_name(i).into_owned());
             }
         }
         marked.sort();
@@ -2036,7 +2123,7 @@ mod tests {
         let mut db = build();
         let d = db.snapshot().design;
         let g = (0..d.insts.len())
-            .find(|&i| d.name(*d.insts.name.get(i)) == "g")
+            .find(|&i| d.inst_name(i) == "g")
             .map(InstId::new)
             .unwrap();
         let mut t = db.begin();
@@ -2049,7 +2136,7 @@ mod tests {
         for i in 0..d.insts.len() {
             let id = InstId::new(i);
             if d.insts.is_alive(id) && d.insts.dp_region_of(id) == Some(r) {
-                tagged.push(d.name(*d.insts.name.get(i)).to_owned());
+                tagged.push(d.inst_name(i).into_owned());
             }
         }
         tagged.sort();
@@ -2066,7 +2153,7 @@ mod tests {
             let mut db = build();
             let d = db.snapshot().design;
             let g = (0..d.insts.len())
-                .find(|&i| d.name(*d.insts.name.get(i)) == "g")
+                .find(|&i| d.inst_name(i) == "g")
                 .map(InstId::new)
                 .unwrap();
             let leaf = *d.insts.parent.get(g.raw());
@@ -2106,9 +2193,7 @@ mod tests {
             let mut regions = Vec::new();
             for i in 0..d.insts.len() {
                 let id = InstId::new(i);
-                if !d.insts.is_alive(id)
-                    || d.name(*d.insts.name.get(i)).rsplit('/').next() != Some("g")
-                {
+                if !d.insts.is_alive(id) || d.inst_name(i).rsplit('/').next() != Some("g") {
                     continue;
                 }
                 let Some(ri) = d.insts.dp_region_of(id) else {
@@ -2149,7 +2234,7 @@ mod tests {
         let mut db = build();
         let d = db.snapshot().design;
         let g = (0..d.insts.len())
-            .find(|&i| d.name(*d.insts.name.get(i)) == "g")
+            .find(|&i| d.inst_name(i) == "g")
             .map(InstId::new)
             .unwrap();
         let mut t = db.begin();
@@ -2175,9 +2260,7 @@ mod tests {
         let d = db.snapshot().design;
         let mut sums = Vec::new();
         for i in (0..d.insts.len()).map(InstId::new) {
-            if !d.insts.is_alive(i)
-                || d.name(*d.insts.name.get(i.raw())).rsplit('/').next() != Some("g")
-            {
+            if !d.insts.is_alive(i) || d.inst_name(i).rsplit('/').next() != Some("g") {
                 continue;
             }
             let ri = d.insts.dp_region_of(i).unwrap();
@@ -2244,6 +2327,15 @@ mod tests {
         record_of(d).unwrap()
     }
 
+    /// The scope of the top module with the flat path `path`.
+    fn sc(d: &Design, path: &str) -> ScopeId {
+        TopScopes::of(d)
+            .iter()
+            .find(|h| h.path == path)
+            .unwrap_or_else(|| panic!("no scope `{path}`"))
+            .id
+    }
+
     /// Live cells of the top module as `name -> [(pin, net)]`.
     fn cells(d: &Design) -> BTreeMap<String, Vec<(String, String)>> {
         let top = d.top.unwrap();
@@ -2256,14 +2348,15 @@ mod tests {
                 .pins_of(InstId::new(i))
                 .into_iter()
                 .map(|p| {
-                    let net = d.pins.net.get(p.raw()).map_or_else(
-                        || "-".to_owned(),
-                        |n| d.name(*d.nets.name.get(n.raw())).to_owned(),
-                    );
+                    let net = d
+                        .pins
+                        .net
+                        .get(p.raw())
+                        .map_or_else(|| "-".to_owned(), |n| d.net_name(n).into_owned());
                     (d.name(*d.pins.port.get(p.raw())).to_owned(), net)
                 })
                 .collect();
-            out.insert(d.name(*d.insts.name.get(i)).to_owned(), pins);
+            out.insert(d.inst_name(i).into_owned(), pins);
         }
         out
     }
@@ -2321,7 +2414,7 @@ mod tests {
             })
             .unwrap();
         let n = d.ports.net_of(PortId::new(port)).unwrap();
-        assert_eq!(d.name(*d.nets.name.get(n.raw())), "in");
+        assert_eq!(d.net_name(n), "in");
     }
 
     #[test]
@@ -2330,15 +2423,14 @@ mod tests {
         flatten_db(&mut db).unwrap();
         let d = db.snapshot().design;
         let r = rec(&d);
-        let rows: Vec<(String, String, u32, String, u32)> = r
-            .scopes()
+        let rows: Vec<(String, String, u32, String, u32)> = TopScopes::of(&d)
             .iter()
             .map(|h| {
                 (
-                    r.str(h.path).to_owned(),
-                    r.str(h.module).to_owned(),
-                    h.parent,
-                    r.str(h.def).to_owned(),
+                    h.path.to_owned(),
+                    h.module.to_owned(),
+                    if h.id.is_root() { NONE } else { h.parent.raw() },
+                    h.def.to_owned(),
                     h.before_cells,
                 )
             })
@@ -2357,11 +2449,16 @@ mod tests {
                 want("m1/l0", "leaf", 3, 1),
             ]
         );
-        let index = r.path_index();
-        assert_eq!(HierRecord::scope_of(&index, "m0/l0/g"), (2, "g"));
-        assert_eq!(HierRecord::scope_of(&index, "m1/c"), (3, "c"));
-        assert_eq!(HierRecord::scope_of(&index, "top_g"), (0, "top_g"));
-        assert_eq!(r.path_of(&index, "m0/l0/g"), "m0/l0");
+        // A cell is in the scope its column says, with its local name.
+        let place = |flat: &str| {
+            let i = (0..d.insts.len())
+                .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == flat)
+                .unwrap();
+            (d.insts.scope.get(i).raw(), d.inst_local(i).to_owned())
+        };
+        assert_eq!(place("m0/l0/g"), (2, "g".to_owned()));
+        assert_eq!(place("m1/c"), (3, "c".to_owned()));
+        assert_eq!(place("top_g"), (0, "top_g".to_owned()));
         // The ports of `mid` are listed under both of its instances, with the bit and the bus.
         let mid_ports: Vec<_> = r
             .ports()
@@ -2504,11 +2601,15 @@ mod tests {
             .unwrap();
         t.add_inst(crate::ROOT_SCOPE, "a/b", leaf, G).unwrap();
         let _ = t.commit("slash");
-        let e = flatten_db(&mut db).unwrap_err();
-        let DbError::AmbiguousName(msg) = &e else {
-            panic!("{e:?}")
-        };
-        assert!(msg.contains("`a/b` in `m0/l0`"), "{msg}");
+        // A local name with a divider is a name: the cell lies in the scope `m0/l0` and its flat
+        // name is the path and the whole text.
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let at = (0..d.insts.len())
+            .find(|&i| d.inst_name(i) == "m0/l0/a/b")
+            .unwrap();
+        assert_eq!(d.insts.scope.get(at), &sc(&d, "m0/l0"));
+        assert_eq!(d.inst_local(at), "a/b");
     }
 
     fn clear(db: &mut Db) {
@@ -2555,15 +2656,11 @@ mod tests {
         assert_eq!(pin_net(&c, "m0/l0", "a"), "in");
         assert_eq!(pin_net(&c, "m0/l0", "y"), "m0/t");
         let idx = (0..d.insts.len())
-            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "m1/l0")
+            .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == "m1/l0")
             .unwrap();
         assert!(matches!(*d.insts.master.get(idx), MasterRef::Module(_)));
         // Only the expanded scopes are in the tree.
-        let paths: Vec<_> = rec(&d)
-            .scopes()
-            .iter()
-            .map(|h| rec(&d).str(h.path))
-            .collect();
+        let paths: Vec<_> = TopScopes::of(&d).iter().map(|h| h.path).collect();
         assert_eq!(paths, ["", "m0", "m1"]);
         assert_eq!(blocks(rec(&d)).collect::<Vec<_>>(), ["leaf"]);
     }
@@ -2590,9 +2687,7 @@ mod tests {
         let inst_in = |m: ModuleId, n: &str| {
             (0..d.insts.len())
                 .find(|&i| {
-                    *d.insts.alive.get(i)
-                        && *d.insts.parent.get(i) == m
-                        && d.name(*d.insts.name.get(i)) == n
+                    *d.insts.alive.get(i) && *d.insts.parent.get(i) == m && d.inst_name(i) == n
                 })
                 .map(InstId::new)
                 .unwrap()
@@ -2671,11 +2766,9 @@ mod tests {
         let _ = t.commit("uniquify");
         flatten_db(&mut db).unwrap();
         let d = db.snapshot().design;
-        let r = rec(&d);
-        let defs: Vec<(&str, &str)> = r
-            .scopes()
+        let defs: Vec<(&str, &str)> = TopScopes::of(&d)
             .iter()
-            .map(|h| (r.str(h.module), r.str(h.def)))
+            .map(|h| (h.module, h.def))
             .collect();
         // Copies are named `<def>_<k>`; each instance of a copy is linked to the original.
         assert_eq!(
@@ -2766,21 +2859,31 @@ mod tests {
         assert_eq!(dump(&back), dump(&original));
     }
 
-    /// The record of the scopes `top`, `u1` (a child of the top) with the given state of `u1`.
-    fn scopes_record(u1: ScopeState) -> HierRecord {
-        use sc_core::scope::{NO_PARENT, ScopeRow, ScopeTree};
-        let row = |parent, name: &str, module: &str, state| ScopeRow {
-            parent,
-            name: name.to_owned(),
-            module: module.to_owned(),
-            state,
-        };
-        let tree = ScopeTree::new(vec![
-            row(NO_PARENT, "", "top", ScopeState::Kept),
-            row(0, "m0", "mid", u1),
-        ])
+    /// A design with the top module `top`, the scope `m0` of module `mid` below it in the given
+    /// state, and the record that is about them (no row).
+    fn scopes_design(state: ScopeState) -> Design {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        t.add_module("mid");
+        t.set_top(Some(top)).unwrap();
+        t.add_scope(
+            crate::ROOT_SCOPE,
+            top,
+            "m0",
+            &crate::tables::ScopeInfo {
+                module: "mid",
+                def: "mid",
+                state,
+                before_cells: 0,
+                seq: 0,
+            },
+        )
         .unwrap();
-        HierRecord::default().with_scopes(&tree)
+        t.set_extension(Arc::new(HierRecord::default().with_rooted(true)))
+            .unwrap();
+        let _ = t.commit("scopes");
+        db.snapshot().design
     }
 
     #[test]
@@ -2789,16 +2892,12 @@ mod tests {
         let original = db.snapshot().design;
         flatten_db(&mut db).unwrap();
         let flat = db.snapshot().design;
-        let states: Vec<ScopeState> = rec(&flat).scopes().iter().map(|h| h.state).collect();
+        let states: Vec<ScopeState> = TopScopes::of(&flat).iter().map(|h| h.state).collect();
         assert!(states.len() > 1 && states.iter().all(|s| *s == ScopeState::Kept));
         // Every scope of the flatten has its border, so it is written back.
         assert_eq!(dump(&unflatten(&flat).unwrap()), dump(&original));
         // The same design with the scopes of an inlined body: no border to write.
-        let mut t = db.begin();
-        t.set_extension(Arc::new(scopes_record(ScopeState::Dissolved)))
-            .unwrap();
-        let _ = t.commit("scopes");
-        let e = unflatten(&db.snapshot().design).unwrap_err();
+        let e = unflatten(&scopes_design(ScopeState::Dissolved)).unwrap_err();
         assert_eq!(
             e,
             DbError::ScopeDissolved {
@@ -2816,28 +2915,21 @@ mod tests {
     }
 
     #[test]
-    fn the_state_of_a_scope_is_read_back_and_an_unknown_state_is_refused() {
-        let dissolved = scopes_record(ScopeState::Dissolved);
-        assert_eq!(dissolved.state_of(0), Some(ScopeState::Kept));
-        assert_eq!(dissolved.state_of(1), Some(ScopeState::Dissolved));
-        assert_eq!(dissolved.state_of(2), None);
+    fn the_state_of_a_scope_is_in_the_table_and_a_dissolved_scope_has_no_border_row() {
+        let d = scopes_design(ScopeState::Dissolved);
+        let dissolved = rec(&d).clone();
+        assert_eq!(
+            d.scopes.state_of(sc_core::id::ScopeId::ROOT),
+            ScopeState::Kept
+        );
+        assert_eq!(
+            d.scopes.state_of(sc_core::id::ScopeId::new(1)),
+            ScopeState::Dissolved
+        );
         let bytes = section_bytes(&dissolved);
         assert_eq!(&HierRecord::from_bytes(&bytes).unwrap(), &dissolved);
-        // The state of the last scope is the byte before the six empty row lists (ports,
-        // pins, nets, buses, boundary buffers, sinks) and the absent number of constraint
-        // files: 0 dissolved, 1 kept.
-        let at = bytes.len() - 8;
-        assert_eq!(bytes[at], 0);
-        let mut other = bytes.clone();
-        other[at] = 1;
-        assert_eq!(
-            HierRecord::from_bytes(&other).unwrap().state_of(1),
-            Some(ScopeState::Kept)
-        );
-        other[at] = 2;
-        let e = HierRecord::from_bytes(&other).unwrap_err();
-        assert!(e.starts_with("does not decode"), "{e}");
-        // A dissolved scope with a border row, and a dissolved top, are broken records.
+        assert_eq!(dissolved.validate_against(&d), Ok(()));
+        // A dissolved scope with a border row is a broken record.
         let mut b = TreeBuilder::from_tree(dissolved.tree());
         let s = b.pool.id("p");
         b.ports.push(HPort {
@@ -2847,18 +2939,36 @@ mod tests {
             dir: 0,
             local: None,
         });
-        let e = dissolved.with_tree(b.finish()).validate().unwrap_err();
+        let e = dissolved
+            .with_tree(b.finish())
+            .validate_against(&d)
+            .unwrap_err();
         assert_eq!(e, "a dissolved scope has a port, pin, net or bus row");
+        // A row of a scope that is not a scope of the top module.
         let mut b = TreeBuilder::from_tree(dissolved.tree());
-        b.insts[0].state = ScopeState::Dissolved;
-        let e = dissolved.with_tree(b.finish()).validate().unwrap_err();
-        assert_eq!(e, "the top scope is not kept");
+        let s = b.pool.id("p");
+        b.ports.push(HPort {
+            inst: 9,
+            name: s,
+            bit: None,
+            dir: 0,
+            local: None,
+        });
+        let e = dissolved
+            .with_tree(b.finish())
+            .validate_against(&d)
+            .unwrap_err();
+        assert_eq!(
+            e,
+            "a row names a scope that is not a scope of the top module"
+        );
     }
 
     #[test]
     fn boundary_buffers_are_rows_of_a_dissolved_scope_and_round_trip() {
         use crate::hierarchy::NewBuffer;
-        let dissolved = scopes_record(ScopeState::Dissolved);
+        let d = scopes_design(ScopeState::Dissolved);
+        let dissolved = rec(&d).clone();
         let row = |cell| NewBuffer {
             scope: 1,
             port: "y",
@@ -2876,15 +2986,18 @@ mod tests {
         assert_eq!((rec.str(b.name), b.bit, b.dir), ("y", Some(3), 1));
         assert_eq!(&HierRecord::from_bytes(&section_bytes(&rec)).unwrap(), &rec);
         // A kept scope has no buffer row: its pins are real.
-        let kept = scopes_record(ScopeState::Kept).with_buffers(&[row("m0/y[3]$pin")]);
+        let kept_design = scopes_design(ScopeState::Kept);
+        let kept = crate::hierarchy::scoped(&kept_design)
+            .unwrap()
+            .with_buffers(&[row("m0/y[3]$pin")]);
         assert_eq!(
-            kept.validate().unwrap_err(),
+            kept.validate_against(&kept_design).unwrap_err(),
             "a kept scope has a boundary buffer row"
         );
         // A row of a scope the tree does not have, and a direction that is no direction.
         let mut b = TreeBuilder::from_tree(rec.tree());
         b.buffers[0].inst = 9;
-        assert!(rec.with_tree(b.finish()).validate().is_err());
+        assert!(rec.with_tree(b.finish()).validate_against(&d).is_err());
         let mut b = TreeBuilder::from_tree(rec.tree());
         b.buffers[0].dir = 2;
         assert!(rec.with_tree(b.finish()).validate().is_err());
@@ -2917,19 +3030,18 @@ mod tests {
         flatten_db(&mut db).unwrap();
         let d = db.snapshot().design;
         let r = rec(&d);
-        let m0 = u32::try_from(
-            r.scopes()
-                .iter()
-                .position(|h| r.str(h.path) == "m0")
-                .unwrap(),
-        )
-        .unwrap();
+        let m0 = TopScopes::of(&d)
+            .iter()
+            .find(|h| h.path == "m0")
+            .unwrap()
+            .id
+            .raw();
         let ports: Vec<&str> = r.ports_of(m0).iter().map(|p| r.str(p.name)).collect();
         assert_eq!(ports, ["i", "o"]);
         assert!(r.ports_of(m0).iter().all(|p| p.inst == m0));
         assert!(!r.pins_of(m0).is_empty() && r.pins_of(m0).iter().all(|p| p.inst == m0));
         // A scope with no row of its own, and a row that is not a scope.
-        assert_eq!(scopes_record(ScopeState::Dissolved).pins_of(1), []);
+        assert_eq!(rec(&scopes_design(ScopeState::Dissolved)).pins_of(1), []);
         assert_eq!(r.pins_of(999), []);
     }
 
@@ -2968,36 +3080,24 @@ mod tests {
             let mut b = TreeBuilder::default();
             let s = b.pool.id("x");
             f(&mut b, s);
-            section_bytes(&HierRecord::default().with_tree(b.finish()))
-        };
-        let row = |s: u32, parent: u32| HInst {
-            path: s,
-            name: s,
-            parent,
-            module: s,
-            def: s,
-            before_cells: 0,
-            seq: 0,
-            state: ScopeState::Kept,
+            section_bytes(&HierRecord::default().with_tree(b.finish_unsorted()))
         };
         // A row that names a string outside the pool.
         let e = err(&record(&|b, s| {
-            b.insts.push(HInst {
-                def: s + 5,
-                ..row(s, NONE)
+            b.ports.push(HPort {
+                inst: 0,
+                name: s + 5,
+                bit: None,
+                dir: 0,
+                local: None,
             });
         }));
-        assert_eq!(e, "instance 0 names a string outside the pool");
-        // A parent that does not precede its child.
-        let e = err(&record(&|b, s| {
-            b.insts.push(row(s, NONE));
-            b.insts.push(row(s, 1));
-        }));
-        assert_eq!(e, "instance 1 has a parent that does not precede it");
+        assert_eq!(
+            e,
+            "a port is out of range or the ports are not grouped by instance"
+        );
         // Ports that are not grouped by instance.
         let e = err(&record(&|b, s| {
-            b.insts.push(row(s, NONE));
-            b.insts.push(row(s, 0));
             for inst in [1, 0] {
                 b.ports.push(HPort {
                     inst,
@@ -3014,7 +3114,6 @@ mod tests {
         );
         // A direction code that does not exist.
         let e = err(&record(&|b, s| {
-            b.insts.push(row(s, NONE));
             b.ports.push(HPort {
                 inst: 0,
                 name: s,
@@ -3029,7 +3128,6 @@ mod tests {
         );
         // A representative that is not its own representative.
         let e = err(&record(&|b, s| {
-            b.insts.push(row(s, NONE));
             let net = |rep| HNet {
                 inst: 0,
                 name: s,
@@ -3047,7 +3145,6 @@ mod tests {
         );
         // A net with no representative and no explicit name.
         let e = err(&record(&|b, s| {
-            b.insts.push(row(s, NONE));
             b.nets.push(HNet {
                 inst: 0,
                 name: s,
@@ -3096,18 +3193,23 @@ mod tests {
         assert_eq!(sorted(&d), sorted(&direct.snapshot().design));
         // The tree has the four levels, the new ones below the ones they were cells of.
         let r = rec(&d);
-        let rows: Vec<(String, u32, u32)> = r
-            .scopes()
+        let rows: Vec<(String, u32, u32)> = TopScopes::of(&d)
             .iter()
-            .map(|h| (r.str(h.path).to_owned(), h.parent, h.before_cells))
+            .map(|h| {
+                (
+                    h.path.to_owned(),
+                    if h.id.is_root() { NONE } else { h.parent.raw() },
+                    h.before_cells,
+                )
+            })
             .collect();
         assert_eq!(
             rows,
             [
                 (String::new(), NONE, 0),
                 ("m0".to_owned(), 0, 0),
-                ("m1".to_owned(), 0, 0),
                 ("m0/l0".to_owned(), 1, 1),
+                ("m1".to_owned(), 0, 0),
                 ("m1/l0".to_owned(), 2, 1),
             ]
         );
@@ -3202,21 +3304,21 @@ mod tests {
         // A buffer and its net inside `m1`, between the net `m1/t` and the cell `m1/c`.
         let mut t = db.begin();
         let top = t.design().top.unwrap();
-        let w = t.add_net(crate::ROOT_SCOPE, "m1/w", top).unwrap();
+        let w = t.add_net(sc(t.design(), "m1"), "w", top).unwrap();
         let d = t.design().clone();
         let net = |name: &str| {
             (0..d.nets.len())
-                .find(|&n| *d.nets.alive.get(n) && d.name(*d.nets.name.get(n)) == name)
+                .find(|&n| *d.nets.alive.get(n) && d.net_name(n) == name)
                 .map(NetId::new)
                 .unwrap()
         };
         let cell = |name: &str| {
             (0..d.insts.len())
-                .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == name)
+                .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == name)
                 .map(InstId::new)
                 .unwrap()
         };
-        let buf = t.add_inst(crate::ROOT_SCOPE, "m1/buf", top, G).unwrap();
+        let buf = t.add_inst(sc(&d, "m1"), "buf", top, G).unwrap();
         let p = t.add_pin(buf, "A").unwrap();
         t.connect(p, Some(net("m1/t"))).unwrap();
         let p = t.add_pin(buf, "Z").unwrap();
@@ -3257,7 +3359,7 @@ mod tests {
         flatten_db(&mut db).unwrap();
         let d = db.snapshot().design;
         let cell = (0..d.insts.len())
-            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "m1/l0/g")
+            .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == "m1/l0/g")
             .map(InstId::new)
             .unwrap();
         let mut t = db.begin();
@@ -3292,7 +3394,7 @@ mod tests {
         let top = t.design().top.unwrap();
         let d = t.design().clone();
         let x = (0..d.nets.len())
-            .find(|&n| *d.nets.alive.get(n) && d.name(*d.nets.name.get(n)) == "x")
+            .find(|&n| *d.nets.alive.get(n) && d.net_name(n) == "x")
             .map(NetId::new)
             .unwrap();
         let p = t.add_port(top, "en", None, PortDir::Input).unwrap();
@@ -3360,7 +3462,7 @@ mod tests {
         // same design otherwise.
         let mut t = db.begin();
         let g = (0..flat.insts.len())
-            .find(|&i| *flat.insts.alive.get(i) && flat.name(*flat.insts.name.get(i)) == "u2/g")
+            .find(|&i| *flat.insts.alive.get(i) && flat.inst_name(i) == "u2/g")
             .map(InstId::new)
             .unwrap();
         t.set_master(g, H).unwrap();
@@ -3515,13 +3617,13 @@ mod tests {
                 format!(
                     "{}={}",
                     flat.name(*flat.ports.name.get(i)),
-                    flat.name(*flat.nets.name.get(n.raw()))
+                    flat.net_name(n)
                 )
             })
             .collect();
         assert_eq!(ports, ["po=p", "qo=p"]);
         let q = (0..flat.nets.len())
-            .find(|&n| flat.name(*flat.nets.name.get(n)) == "q")
+            .find(|&n| flat.net_name(n) == "q")
             .unwrap();
         assert!(flat.net_pins().row(q as usize).is_empty(), "q has no pin");
         // The hierarchy still has both nets, and the instance keeps its two pins.
@@ -3615,7 +3717,7 @@ mod tests {
         let n = t.add_net(crate::ROOT_SCOPE, "late", top).unwrap();
         let d = t.design().clone();
         let cell = (0..d.insts.len())
-            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "m1/c")
+            .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == "m1/c")
             .unwrap();
         t.connect(d.pins_of(InstId::new(cell))[0], Some(n)).unwrap();
         let _ = t.commit("late");
@@ -3650,20 +3752,18 @@ mod tests {
             )
         );
         // A crafted record that fails its own checks.
-        let mut b = TreeBuilder::default();
+        let mut b = TreeBuilder {
+            rooted: true,
+            ..TreeBuilder::default()
+        };
         let s = b.pool.id("x");
-        for parent in [NONE, 1] {
-            b.insts.push(HInst {
-                path: s,
-                name: s,
-                parent,
-                module: s,
-                def: s,
-                before_cells: 0,
-                seq: 0,
-                state: ScopeState::Kept,
-            });
-        }
+        b.ports.push(HPort {
+            inst: 9,
+            name: s,
+            bit: None,
+            dir: 0,
+            local: None,
+        });
         let mut t = db.begin();
         t.set_extension(Arc::new(HierRecord::default().with_tree(b.finish())))
             .unwrap();
@@ -3674,7 +3774,7 @@ mod tests {
             (dg.code().as_str(), dg.message.as_str()),
             (
                 "DB0030",
-                "hierarchy invariant broken: instance 1 has a parent that does not precede it"
+                "hierarchy invariant broken: a row names a scope that is not a scope of the top module"
             )
         );
         // A cell that is an instance of the top module has no module to be written under.
@@ -3771,12 +3871,14 @@ mod tests {
         }
         assert_eq!(
             hex,
-            "010000000000150003746f7002696e036f75740178026d30036d69640169016f0174056d302f6c30026c30046c65616601610179026d31056d312f6c300167014105746f705f670163050000ffffffff0f010100000105050006060000010a0b010c0c0100010f0f000606000101100b030c0c0100010a0002000001020000030102010103010201070000010700010801020101080102020d0000010d00020e0001010e0003070000010700030801020101080102040d0000010d00040e0001010e000801070001020001080102010400020d00010700020e000109000307000104000308010201030102040d00010700040e000109000d0002000000000003010200010000040000020001070000000001080102000200010900000500020d00000000020e0000050003070000020003080102000100030900000a00040d00000200040e00000a00020108020200030802020000090002111200010013120001041112000202111200030114120004041112000500ffffffff0f0301020604111200070314120000"
+            "0100000000000c02696e036f757401780169016f0174016101790167014105746f705f670163010a00000000010000000101020101010102010300000103000104010201010401020206000001060002070001010700030300000103000304010201010401020406000001060004070001010700080103000100000104010201020002060001030002070001050003030001020003040102010101020406000103000407000105000d000000000000000101020001000002000002000103000000000104010200020001050000050002060000000002070000050003030000020003040102000100030500000a00040600000200040700000a0002010402020003040202000009000208090001000a09000104080900020208090003010b090004040809000500ffffffff0f010102060408090007030b090000"
         );
     }
 
+    /// The scope of an object is its column, never read from its name: a local name that
+    /// begins with the path of another scope stays in the scope it was made in.
     #[test]
-    fn a_net_or_cell_name_with_a_divider_in_a_block_is_refused_with_its_scope() {
+    fn a_name_that_looks_like_a_path_is_in_the_scope_its_column_says() {
         for (what, add) in [("net", true), ("cell", false)] {
             let mut db = build();
             let mut t = db.begin();
@@ -3785,31 +3887,393 @@ mod tests {
                 .find(|&m| d.name(*d.modules.name.get(m)) == "mid")
                 .map(ModuleId::new)
                 .unwrap();
+            // `mid` has the instance `l0`, so `m0/l0` is a scope of the flat design: a name `l0/q`
+            // in `m0` would read as a path through it and is refused, before any change.
             if add {
-                t.add_net(crate::ROOT_SCOPE, "p/q", mid).unwrap();
+                t.add_net(crate::ROOT_SCOPE, "l0/q", mid).unwrap();
             } else {
-                t.add_inst(crate::ROOT_SCOPE, "p/q", mid, G).unwrap();
+                t.add_inst(crate::ROOT_SCOPE, "l0/q", mid, G).unwrap();
             }
-            let _ = t.commit("slash");
-            let dg = Diagnostic::from(flatten_db(&mut db).unwrap_err());
-            assert_eq!(dg.code().as_str(), "DB0024");
+            let _ = t.commit("path-like");
+            let e = flatten_db(&mut db).unwrap_err();
             assert_eq!(
-                dg.message.as_str(),
-                format!("{what} `p/q` in `m0` has a `/` in its name")
+                Diagnostic::from(e.clone()).code().as_str(),
+                "DB0024",
+                "{what}"
+            );
+            assert!(e.to_string().contains("`l0/q`"), "{what}: {e}");
+            // A name that begins like a path that is no scope is read as it is.
+            let mut db = build();
+            let mut t = db.begin();
+            if add {
+                t.add_net(crate::ROOT_SCOPE, "zz/q", mid).unwrap();
+            } else {
+                t.add_inst(crate::ROOT_SCOPE, "zz/q", mid, G).unwrap();
+            }
+            let _ = t.commit("path-like");
+            flatten_db(&mut db).unwrap();
+            let d = db.snapshot().design;
+            let (m0, l0) = (sc(&d, "m0"), sc(&d, "m0/l0"));
+            let (scope, local, flat) = if add {
+                let n = (0..d.nets.len())
+                    .find(|&n| d.net_name(n) == "m0/zz/q")
+                    .unwrap_or_else(|| panic!("no flat {what}"));
+                (
+                    *d.nets.scope.get(n),
+                    d.net_local(n).to_owned(),
+                    d.net_name(n),
+                )
+            } else {
+                let i = (0..d.insts.len())
+                    .find(|&i| d.inst_name(i) == "m0/zz/q")
+                    .unwrap_or_else(|| panic!("no flat {what}"));
+                (
+                    *d.insts.scope.get(i),
+                    d.inst_local(i).to_owned(),
+                    d.inst_name(i),
+                )
+            };
+            assert_eq!(flat, "m0/zz/q");
+            assert_eq!((scope, local.as_str()), (m0, "zz/q"), "{what}");
+            assert_ne!(scope, l0, "{what}: not the scope the text names");
+            // And it is written back where it was, under the text it had.
+            let back = dump(&unflatten(&d).unwrap());
+            assert!(
+                back["mid"].iter().any(|l| l.contains("zz/q")),
+                "{what}: {back:?}"
             );
         }
     }
 
-    #[test]
-    fn scope_of_reads_generate_and_dotted_scope_names_as_one_segment() {
-        let mut index = HashMap::new();
-        for (i, p) in ["g[0].u", "a.b", "a.b/c"].into_iter().enumerate() {
-            index.insert(p.to_owned(), 1 + u32::try_from(i).unwrap());
+    /// `top` has `u1` and `u2` of `blk`. `blk` has the scopes `a` (dissolved, from the module `x`)
+    /// and `a/b`, a cell `c0` at its root, `c1` in `a` and `g` in `a/b`, and a net `n` in `a`.
+    fn forest() -> Db {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let blk = t.add_module("blk");
+        let info = |state, seq| crate::tables::ScopeInfo {
+            module: "x",
+            def: "x",
+            state,
+            before_cells: 0,
+            seq,
+        };
+        let a = t
+            .add_scope(crate::ROOT_SCOPE, blk, "a", &info(ScopeState::Dissolved, 0))
+            .unwrap();
+        let ab = t
+            .add_scope(a, blk, "b", &info(ScopeState::Dissolved, 0))
+            .unwrap();
+        let n = t.add_net(a, "n", blk).unwrap();
+        for (scope, name) in [(crate::ROOT_SCOPE, "c0"), (a, "c1"), (ab, "g")] {
+            let c = t.add_inst(scope, name, blk, G).unwrap();
+            let p = t.add_pin(c, "A").unwrap();
+            t.connect(p, Some(n)).unwrap();
         }
-        assert_eq!(HierRecord::scope_of(&index, "g[0].u/x"), (1, "x"));
-        assert_eq!(HierRecord::scope_of(&index, "a.b/x"), (2, "x"));
-        assert_eq!(HierRecord::scope_of(&index, "a.b/c/x"), (3, "x"));
-        assert_eq!(HierRecord::scope_of(&index, "a/x"), (0, "a/x"));
+        let top = t.add_module("top");
+        for name in ["u1", "u2"] {
+            t.add_inst(crate::ROOT_SCOPE, name, top, MasterRef::Module(blk))
+                .unwrap();
+        }
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("forest");
+        db
+    }
+
+    /// The scopes inside a module are copied under each instance that flatten expands, and the
+    /// cells and nets that lay in them lie in the copies.
+    #[test]
+    fn flatten_copies_the_scopes_inside_a_module_under_each_instance() {
+        let mut db = forest();
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let tops = TopScopes::of(&d);
+        let rows: Vec<(&str, &str, ScopeState)> =
+            tops.iter().map(|h| (h.path, h.module, h.state)).collect();
+        assert_eq!(
+            rows,
+            [
+                ("", "top", ScopeState::Kept),
+                ("u1", "blk", ScopeState::Kept),
+                ("u1/a", "x", ScopeState::Dissolved),
+                ("u1/a/b", "x", ScopeState::Dissolved),
+                ("u2", "blk", ScopeState::Kept),
+                ("u2/a", "x", ScopeState::Dissolved),
+                ("u2/a/b", "x", ScopeState::Dissolved),
+            ]
+        );
+        // The parent of each copy is the copy of the parent.
+        let parents: Vec<(&str, &str)> = tops
+            .iter()
+            .skip(1)
+            .map(|h| (h.path, d.scopes.path_of(h.parent).map_or("", |p| d.name(p))))
+            .collect();
+        assert_eq!(
+            parents,
+            [
+                ("u1", ""),
+                ("u1/a", "u1"),
+                ("u1/a/b", "u1/a"),
+                ("u2", ""),
+                ("u2/a", "u2"),
+                ("u2/a/b", "u2/a"),
+            ]
+        );
+        let place = |flat: &str| {
+            let i = (0..d.insts.len())
+                .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == flat)
+                .unwrap_or_else(|| panic!("no cell {flat}"));
+            (
+                d.scopes
+                    .path_of(*d.insts.scope.get(i))
+                    .map_or("", |p| d.name(p)),
+                d.inst_local(i).to_owned(),
+            )
+        };
+        assert_eq!(place("u1/c0"), ("u1", "c0".to_owned()));
+        assert_eq!(place("u1/a/c1"), ("u1/a", "c1".to_owned()));
+        assert_eq!(place("u2/a/b/g"), ("u2/a/b", "g".to_owned()));
+        // The net of `a` lies in the copy of `a`, under the name `u1/a/n`.
+        let n = (0..d.nets.len())
+            .find(|&n| d.net_name(n) == "u1/a/n")
+            .unwrap();
+        assert_eq!(d.net_local(n), "n");
+        assert_eq!(
+            d.scopes.path_of(*d.nets.scope.get(n)).map(|p| d.name(p)),
+            Some("u1/a")
+        );
+        // The record is about the scopes of the top module and holds no row for the dissolved ones.
+        assert_eq!(rec(&d).validate_against(&d), Ok(()));
+    }
+
+    /// A copy that `uniquify` makes has a copy of the scopes of its original, and the cells and nets
+    /// of the copy lie in them.
+    #[test]
+    fn uniquify_copies_the_scopes_of_a_module() {
+        let mut db = forest();
+        let mut t = db.begin();
+        crate::uniquify(&mut t).unwrap();
+        let _ = t.commit("uniquify");
+        let d = db.snapshot().design;
+        let owners: Vec<String> = (0..d.scopes.len())
+            .map(|i| {
+                let id = ScopeId::new(i + 1);
+                let owner = d.scopes.owner_of(id).unwrap();
+                format!(
+                    "{}:{}",
+                    d.name(*d.modules.name.get(owner.raw())),
+                    d.name(d.scopes.path_of(id).unwrap())
+                )
+            })
+            .collect();
+        assert_eq!(owners, ["blk:a", "blk:a/b", "blk_1:a", "blk_1:a/b"]);
+        // Every cell of a copy lies in a scope of the tree of its own module.
+        for i in 0..d.insts.len() {
+            let scope = *d.insts.scope.get(i);
+            if *d.insts.alive.get(i) && !scope.is_root() {
+                assert_eq!(d.scopes.owner_of(scope), Some(*d.insts.parent.get(i)));
+            }
+        }
+        // And the design flattens as before.
+        flatten_db(&mut db).unwrap();
+        let flat = db.snapshot().design;
+        assert!(
+            (0..flat.insts.len()).any(|i| flat.inst_name(i) == "u2/a/b/g"),
+            "{:?}",
+            (0..flat.insts.len())
+                .map(|i| flat.inst_name(i).into_owned())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// `blk(i)` has the scope `a` with the cell `c1` on its input `i`, `top` has `u1` of `blk`.
+    fn ported_block() -> Db {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let blk = t.add_module("blk");
+        let i = t.add_net(crate::ROOT_SCOPE, "i", blk).unwrap();
+        let p = t.add_port(blk, "i", None, PortDir::Input).unwrap();
+        t.connect_port(p, Some(i)).unwrap();
+        let a = t
+            .add_scope(
+                crate::ROOT_SCOPE,
+                blk,
+                "a",
+                &crate::tables::ScopeInfo {
+                    module: "x",
+                    def: "x",
+                    state: ScopeState::Dissolved,
+                    before_cells: 0,
+                    seq: 0,
+                },
+            )
+            .unwrap();
+        let c1 = t.add_inst(a, "c1", blk, G).unwrap();
+        let pin = t.add_pin(c1, "A").unwrap();
+        t.connect(pin, Some(i)).unwrap();
+        let top = t.add_module("top");
+        let n = t.add_net(crate::ROOT_SCOPE, "in", top).unwrap();
+        let u1 = t
+            .add_inst(crate::ROOT_SCOPE, "u1", top, MasterRef::Module(blk))
+            .unwrap();
+        let pin = t.add_pin(u1, "i").unwrap();
+        t.connect(pin, Some(n)).unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("ported");
+        db
+    }
+
+    /// The sink behind a pin of a block is the cell in the copy of the inside scope: `u1/a/c1`,
+    /// not a cell of the scope `u1`.
+    #[test]
+    fn a_sink_in_an_inside_scope_is_named_by_the_copy_of_that_scope() {
+        let mut db = ported_block();
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let r = rec(&d);
+        let sinks: Vec<String> = r
+            .sinks()
+            .iter()
+            .filter_map(|s| r.sink_cell(&d, s))
+            .collect();
+        assert_eq!(sinks, ["u1/a/c1"]);
+        assert_eq!(r.validate_against(&d), Ok(()));
+    }
+
+    /// Instances of a block that lie in scopes of the top (a map that kept two blocks under scopes
+    /// `w/m1` and `w/m2`, with no record yet) expand below those scopes, and the names say so.
+    #[test]
+    fn an_instance_in_a_top_scope_expands_below_that_scope() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let blk = t.add_module("blk");
+        t.add_inst(crate::ROOT_SCOPE, "c", blk, G).unwrap();
+        let top = t.add_module("top");
+        let info = crate::tables::ScopeInfo::default();
+        let w = t.add_scope(crate::ROOT_SCOPE, top, "w", &info).unwrap();
+        let m1 = t.add_scope(w, top, "m1", &info).unwrap();
+        let m2 = t.add_scope(w, top, "m2", &info).unwrap();
+        for scope in [m1, m2] {
+            t.add_inst(scope, "s", top, MasterRef::Module(blk)).unwrap();
+        }
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("top scopes");
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let names: Vec<String> = (0..d.insts.len())
+            .filter(|&i| *d.insts.alive.get(i))
+            .map(|i| d.inst_name(i).into_owned())
+            .collect();
+        assert_eq!(names, ["w/m1/s/c", "w/m2/s/c"]);
+        let paths: Vec<&str> = TopScopes::of(&d).iter().map(|h| h.path).collect();
+        assert_eq!(
+            paths,
+            ["", "w", "w/m1", "w/m1/s", "w/m2", "w/m2/s"],
+            "{paths:?}"
+        );
+    }
+
+    /// The top has a cell named like a path into the inside scope `a` of a block that the flatten
+    /// expands: the flat name would be that of a cell of the scope.
+    #[test]
+    fn a_top_cell_that_reads_through_an_inside_scope_is_db0024() {
+        let mut db = ported_block();
+        let mut t = db.begin();
+        let top = t.design().top.unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "u1/a/z", top, G).unwrap();
+        let _ = t.commit("odd");
+        let e = flatten_db(&mut db).unwrap_err();
+        assert_eq!(
+            Diagnostic::from(e.clone()).code().as_str(),
+            "DB0024",
+            "{e:?}"
+        );
+        assert!(e.to_string().contains("u1/a/z"), "{e}");
+    }
+
+    /// The scopes of the top in preorder, whatever the order of the table: `c` was made before the
+    /// child `b` of `a`.
+    #[test]
+    fn the_scopes_of_the_top_are_listed_in_preorder() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let info = crate::tables::ScopeInfo::default();
+        let a = t.add_scope(crate::ROOT_SCOPE, top, "a", &info).unwrap();
+        t.add_scope(crate::ROOT_SCOPE, top, "c", &info).unwrap();
+        t.add_scope(a, top, "b", &info).unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("scopes");
+        let d = db.snapshot().design;
+        let tops = TopScopes::of(&d);
+        let paths: Vec<&str> = tops.iter().map(|h| h.path).collect();
+        assert_eq!(paths, ["", "a", "a/b", "c"]);
+        assert_eq!(tops.position(ScopeId::new(3)), Some(2));
+        assert_eq!(tops.positions()[2], 3);
+    }
+
+    /// A record of the top module does not survive another top: the tree goes (the markers stay)
+    /// and the checkpoint written next loads.
+    #[test]
+    fn a_new_top_drops_the_tree_of_the_record() {
+        let mut db = ported_block();
+        flatten_db(&mut db).unwrap();
+        assert!(record_of(&db.snapshot().design).is_some());
+        let mut t = db.begin();
+        let other = t.add_module("other");
+        t.set_top(Some(other)).unwrap();
+        let _ = t.commit("top");
+        let d = db.snapshot().design;
+        assert!(crate::hierarchy::scoped(&d).is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let written = crate::checkpoint::write(
+            &db,
+            crate::checkpoint::CheckpointHash::root(b"top"),
+            "t",
+            sc_api::fact::FactSet::new(),
+            &dir.path().join("t.sccp"),
+        )
+        .unwrap();
+        let mut reg = crate::ext::SectionRegistry::core();
+        reg.register(&crate::hierarchy::HIER).unwrap();
+        let (loaded, _) = crate::checkpoint::read_owned(&written.file, &reg).unwrap();
+        assert!(loaded.snapshot().design.content_eq(&d));
+    }
+
+    /// The names the definition graph gets are those of the instances of modules (the flat name
+    /// from the scope), and a leaf cell keeps its local name: no flat name is built for it.
+    #[test]
+    fn the_definition_graph_names_module_instances_by_scope_and_leaf_cells_locally() {
+        use crate::occurrence::{DesignHier, HierSource};
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let sub = t.add_module("sub");
+        let top = t.add_module("top");
+        let a = t
+            .add_scope(
+                crate::ROOT_SCOPE,
+                top,
+                "a",
+                &crate::tables::ScopeInfo::default(),
+            )
+            .unwrap();
+        t.add_inst(a, "c", top, G).unwrap();
+        t.add_inst(a, "s", top, MasterRef::Module(sub)).unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("graph");
+        let d = db.snapshot().design;
+        let h = DesignHier::new(&d);
+        let mut got: Vec<(String, bool)> = h
+            .instances(top)
+            .into_iter()
+            .map(|(n, child)| (n.to_owned(), child.is_some()))
+            .collect();
+        got.sort();
+        assert_eq!(got, [("a/s".to_owned(), true), ("c".to_owned(), false)]);
     }
 
     #[test]
@@ -3843,7 +4307,7 @@ mod tests {
         );
         // The name of a kept instance that is expanded in a second flatten is a path.
         for name in ["", "a//b", "a/", "/a"] {
-            let dg = Diagnostic::from(kept_path("leaf", name).unwrap_err());
+            let dg = Diagnostic::from(kept_path("leaf", "", name).unwrap_err());
             assert_eq!(dg.code().as_str(), "DB0043", "{name}");
             assert_eq!(
                 dg.message.as_str(),
@@ -3852,7 +4316,10 @@ mod tests {
                 )
             );
         }
-        assert_eq!(kept_path("leaf", "g[0].u/v").unwrap().as_flat(), "g[0].u/v");
+        assert_eq!(
+            kept_path("leaf", "g[0].u", "v").unwrap().as_flat(),
+            "g[0].u/v"
+        );
     }
 
     #[test]
@@ -3993,51 +4460,67 @@ mod tests {
     #[test]
     fn two_flat_nets_with_one_name_are_refused() {
         let err = clash(|t, top| {
-            t.add_net(crate::ROOT_SCOPE, "o/u0/w", top).unwrap();
+            t.add_net(sc(t.design(), "o"), "u0/w", top).unwrap();
         })
         .unwrap_err();
-        assert_eq!(err.to_string(), "two nets would be named `o/u0/w`");
+        // The name `u0/w` in `o` reads as a path through the scope `o/u0` the flatten makes:
+        // the check before the first change refuses it, before the two names are compared.
+        assert_eq!(
+            err.to_string(),
+            "net `u0/w` of the top module has a name that reads as a path into the hierarchy"
+        );
     }
 
     #[test]
-    fn flat_nets_with_one_name_and_different_bits_are_no_clash() {
-        clash(|t, top| {
-            t.add_net_bit(crate::ROOT_SCOPE, "o/u0/w", Some(3), top)
+    fn a_net_that_reads_through_the_scope_of_an_expanded_cell_is_refused_even_for_another_bit() {
+        // The bits make the flat names differ, but the name `u0/w` in `o` still reads as a path
+        // through the scope `o/u0` that the second flatten makes.
+        let err = clash(|t, top| {
+            t.add_net_bit(sc(t.design(), "o"), "u0/w", Some(3), top)
                 .unwrap();
         })
-        .unwrap();
+        .unwrap_err();
+        assert_eq!(Diagnostic::from(err.clone()).code().as_str(), "DB0024");
+        // The message is the one of the check before the first change (`clash` has already
+        // asserted that the epoch is the same).
+        assert!(
+            err.to_string()
+                .starts_with("net `u0/w` of the top module has a name that reads as a path"),
+            "{err}"
+        );
     }
 
     #[test]
     fn two_flat_cells_with_one_name_are_refused() {
         let err = clash(|t, top| {
-            t.add_inst(crate::ROOT_SCOPE, "o/u0/g", top, G).unwrap();
+            t.add_inst(sc(t.design(), "o"), "u0/g", top, G).unwrap();
         })
         .unwrap_err();
-        assert_eq!(err.to_string(), "two cells would be named `o/u0/g`");
+        assert_eq!(
+            err.to_string(),
+            "cell `u0/g` of the top module has a name that reads as a path into the hierarchy"
+        );
     }
 
     #[test]
     fn name_hash_reads_the_joined_text_and_the_bit() {
         let path = |t: &str| HierPath::parse(Form::Flat, t).unwrap();
         let root = HierPath::root();
+        let root = root.as_flat();
         assert_eq!(
-            name_hash(&path("a/b"), "c", None),
-            name_hash(&path("a"), "b/c", None)
+            name_hash(path("a/b").as_flat(), "c", None),
+            name_hash(path("a").as_flat(), "b/c", None)
         );
         assert_eq!(
-            name_hash(&root, "a/b/c", Some(3)),
-            name_hash(&path("a"), "b/c", Some(3))
+            name_hash(root, "a/b/c", Some(3)),
+            name_hash(path("a").as_flat(), "b/c", Some(3))
         );
         assert_ne!(
-            name_hash(&root, "a/b/c", None),
-            name_hash(&root, "a/b/d", None)
+            name_hash(root, "a/b/c", None),
+            name_hash(root, "a/b/d", None)
         );
-        assert_ne!(name_hash(&root, "n", None), name_hash(&root, "n", Some(0)));
-        assert_ne!(
-            name_hash(&root, "n", Some(1)),
-            name_hash(&root, "n", Some(2))
-        );
+        assert_ne!(name_hash(root, "n", None), name_hash(root, "n", Some(0)));
+        assert_ne!(name_hash(root, "n", Some(1)), name_hash(root, "n", Some(2)));
     }
 
     #[test]
@@ -4184,16 +4667,11 @@ mod tests {
         let top = d.top.unwrap();
         let live: Vec<(String, Option<i32>)> = (0..d.nets.len())
             .filter(|&n| *d.nets.alive.get(n) && *d.nets.parent.get(n) == top)
-            .map(|n| {
-                (
-                    d.name(*d.nets.name.get(n)).to_owned(),
-                    d.nets.bit_of(NetId::new(n)),
-                )
-            })
+            .map(|n| (d.net_name(n).into_owned(), d.nets.bit_of(NetId::new(n))))
             .collect();
         assert_ne!(r.nets().len(), 0);
         for row in 0..r.nets().len() {
-            let key = r.flat_key(row);
+            let key = r.flat_key(d, row);
             assert!(
                 live.contains(&key),
                 "row {row}: {key:?} is no net of the flat design"
@@ -4271,17 +4749,18 @@ mod tests {
         let mut t = db.begin();
         let top = t.design().top.unwrap();
         let n = if create {
-            t.add_net(crate::ROOT_SCOPE, net, top).unwrap()
+            let (above, local) = net.rsplit_once('/').unwrap();
+            t.add_net(sc(t.design(), above), local, top).unwrap()
         } else {
             let d = t.design().clone();
             (0..d.nets.len())
-                .find(|&n| *d.nets.alive.get(n) && d.name(*d.nets.name.get(n)) == net)
+                .find(|&n| *d.nets.alive.get(n) && d.net_name(n) == net)
                 .map(NetId::new)
                 .unwrap()
         };
         let d = t.design().clone();
         let k = (0..d.insts.len())
-            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "u1/k")
+            .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == "u1/k")
             .map(InstId::new)
             .unwrap();
         let pin = d.pins_of(k)[0];
@@ -4327,7 +4806,7 @@ mod tests {
         let pins: Vec<(String, String)> = r
             .pins()
             .iter()
-            .filter(|p| r.str(r.scopes()[p.inst as usize].path) == "u1/k")
+            .filter(|p| sc_path(&d, p.inst) == "u1/k")
             .map(|p| {
                 (
                     r.str(p.name).to_owned(),
@@ -4439,13 +4918,13 @@ mod tests {
         // A buffer and its net inside `u`, then the kept cell is expanded.
         let mut t = db.begin();
         let top = t.design().top.unwrap();
-        let w = t.add_net(crate::ROOT_SCOPE, "u/w", top).unwrap();
+        let w = t.add_net(sc(t.design(), "u"), "w", top).unwrap();
         let d = t.design().clone();
         let q = (0..d.nets.len())
-            .find(|&n| *d.nets.alive.get(n) && d.name(*d.nets.name.get(n)) == "t")
+            .find(|&n| *d.nets.alive.get(n) && d.net_name(n) == "t")
             .map(NetId::new)
             .unwrap();
-        let buf = t.add_inst(crate::ROOT_SCOPE, "u/buf", top, G).unwrap();
+        let buf = t.add_inst(sc(&d, "u"), "buf", top, G).unwrap();
         for (pn, net) in [("A", q), ("Z", w)] {
             let pin = t.add_pin(buf, pn).unwrap();
             t.connect(pin, Some(net)).unwrap();
@@ -4500,7 +4979,7 @@ mod tests {
         // The user's `leaf_1` is gone from the design; the record still has it as a set of `leaf`.
         let mut t = db.begin();
         let c = (0..t.design().insts.len())
-            .find(|&i| t.design().name(*t.design().insts.name.get(i)) == "c")
+            .find(|&i| t.design().inst_name(i) == "c")
             .map(InstId::new)
             .unwrap();
         t.delete_inst(c).unwrap();
@@ -4513,7 +4992,7 @@ mod tests {
         flatten_db(&mut db).unwrap();
         let d = db.snapshot().design;
         let b = (0..d.insts.len())
-            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "b/g")
+            .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == "b/g")
             .map(InstId::new)
             .unwrap();
         let mut t = db.begin();
@@ -4534,7 +5013,7 @@ mod tests {
         flatten_db(&mut db).unwrap();
         let d = db.snapshot().design;
         let b = (0..d.insts.len())
-            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "b/g")
+            .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == "b/g")
             .map(InstId::new)
             .unwrap();
         let mut t = db.begin();
@@ -4559,7 +5038,7 @@ mod tests {
         let top = t.design().top.unwrap();
         let d = t.design().clone();
         let inner = (0..d.nets.len())
-            .find(|&n| *d.nets.alive.get(n) && d.name(*d.nets.name.get(n)) == "m1/t")
+            .find(|&n| *d.nets.alive.get(n) && d.net_name(n) == "m1/t")
             .map(NetId::new)
             .unwrap();
         let p = t.add_port(top, "px", None, PortDir::Input).unwrap();
@@ -4588,9 +5067,9 @@ mod tests {
         // `m0` gets a scalar net `a[1]`, `m1` gets bit 1 of the bus `a`: the scopes differ.
         let mut t = db.begin();
         let top = t.design().top.unwrap();
-        t.add_net(crate::ROOT_SCOPE, "m0/a[1]", top).unwrap();
-        t.add_net_bit(crate::ROOT_SCOPE, "m1/a", Some(1), top)
-            .unwrap();
+        let (m0, m1) = (sc(t.design(), "m0"), sc(t.design(), "m1"));
+        t.add_net(m0, "a[1]", top).unwrap();
+        t.add_net_bit(m1, "a", Some(1), top).unwrap();
         let _ = t.commit("nets");
         let h = unflatten(&db.snapshot().design).unwrap();
         assert_eq!(live_modules(&h), ["top", "mid", "leaf", "mid_1"]);
@@ -4621,12 +5100,12 @@ mod tests {
         let r = rec(d);
         let mut out = BTreeMap::new();
         for (row, p) in (0_u32..).zip(r.pins()) {
-            let scope = r.str(r.scopes()[p.inst as usize].path);
+            let scope = sc_path(d, p.inst);
             let bit = p.bit.map_or(String::new(), |b| format!("[{b}]"));
             let mut sinks: Vec<String> = r
                 .sinks_of(row)
                 .iter()
-                .map(|k| match r.sink_cell(k) {
+                .map(|k| match r.sink_cell(d, k) {
                     None => {
                         let bit = k.bit.map_or(String::new(), |b| format!("[{b}]"));
                         format!("port {}{bit}", r.str(k.name))
@@ -4638,6 +5117,11 @@ mod tests {
             out.insert(format!("{scope}/{}{bit}", r.str(p.name)), sinks);
         }
         out
+    }
+
+    /// The flat path of scope number `id`.
+    fn sc_path(d: &Design, id: u32) -> &str {
+        crate::hierarchy::scope_path(d, id).unwrap()
     }
 
     fn texts(v: &[&str]) -> Vec<String> {
@@ -4664,10 +5148,9 @@ mod tests {
         assert_eq!(port.len(), 1);
         assert_eq!((r.str(port[0].name), port[0].bit), ("out", Some(1)));
         let cell = r.sinks().iter().find(|k| k.cell != NONE).unwrap();
-        let scope = &r.scopes()[cell.scope as usize];
         assert_eq!(
-            r.sink_cell(cell).unwrap(),
-            format!("{}/{}", r.str(scope.path), r.str(cell.cell)).trim_start_matches('/')
+            r.sink_cell(&d, cell).unwrap(),
+            format!("{}/{}", sc_path(&d, cell.scope), r.str(cell.cell)).trim_start_matches('/')
         );
         assert!(!r.str(cell.cell).contains('/'));
         assert_eq!(m["m0/l0/a"], texts(&["m0/l0/g/A"]));
@@ -4754,12 +5237,9 @@ mod tests {
         let c = r
             .sinks()
             .iter()
-            .find(|k| r.sink_cell(k).as_deref() == Some("m0/c"))
+            .find(|k| r.sink_cell(&d, k).as_deref() == Some("m0/c"))
             .unwrap();
-        assert_eq!(
-            (r.str(r.scopes()[c.scope as usize].path), r.str(c.cell)),
-            ("m0", "c")
-        );
+        assert_eq!((sc_path(&d, c.scope), r.str(c.cell)), ("m0", "c"));
     }
 
     #[test]

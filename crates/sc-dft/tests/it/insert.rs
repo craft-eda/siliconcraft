@@ -1051,6 +1051,28 @@ fn two_instances_of_a_module_get_two_segments() {
     assert_eq!(a.cells_checked, 4);
 }
 
+/// A module that the design instantiates twice cannot get a scan cell of its own: the cell would
+/// be in both occurrences. The insertion says so and changes nothing.
+#[test]
+fn scan_into_a_module_with_two_occurrences_is_refused() {
+    let mut w = World::new();
+    w.nets(&["qa", "qb"]);
+    let a = leaf(&mut w, "leaf_a");
+    instance(&mut w, "ua", a, "clk", "d", "qa");
+    instance(&mut w, "ub", a, "clk", "d", "qb");
+    let epoch = w.db.snapshot().epoch;
+    let e = run(&mut w, &InsertOpts::default(), 1).unwrap_err();
+    // The rule check reports a module with two occurrences (`DB0225`), and the insertion refuses a
+    // design with a violation.
+    assert_eq!(e.code().as_str(), "DFT0033");
+    assert!(
+        e.message.contains("DB0225") && e.message.contains("`leaf_a`"),
+        "{}",
+        e.message
+    );
+    assert_eq!(w.db.snapshot().epoch, epoch);
+}
+
 /// A mid module `mid` with ports `clk`, `d`, `q` that holds two instances of `leaf`, in a row.
 fn mid(w: &mut World, leaf: ModuleId) -> ModuleId {
     let mut t = w.db.begin();

@@ -539,10 +539,14 @@ impl HierTiming {
     )]
     fn build(
         h: &sc_cmd_view::hier::HierIndex,
+        d: &sc_db::Design,
         t: &mut Timer,
         sc: Scenario,
     ) -> Result<HierTiming, Diagnostic> {
         let n = h.len() as usize;
+        // The node of the scope of each cell: the hierarchy index lists the scopes of the top in
+        // the order of `TopScopes`, so a node is the position of its scope.
+        let at = sc_db::TopScopes::of(d).positions();
         let mut sub = vec![[ScopeCheck::default(); 2]; n];
         for (k, el) in [El::Late, El::Early].into_iter().enumerate() {
             let slacks = t.endpoint_slacks(sc, el)?;
@@ -551,7 +555,18 @@ impl HierTiming {
             let nodes = sc_kernel::try_map(&starts, |_, &lo| {
                 Ok(slacks[lo..slacks.len().min(lo + ENDPOINT_CHUNK)]
                     .iter()
-                    .map(|(ei, _)| h.node_of_name(&timer.name(timer.endpoints()[*ei].vertex)))
+                    .map(|(ei, _)| {
+                        // The scope column of the cell of the endpoint; a port is the top.
+                        timer
+                            .vertex_pin(timer.endpoints()[*ei].vertex)
+                            .map_or(0, |p| {
+                                let inst = *d.pins.inst.get(p.raw());
+                                at.get(d.insts.scope.get(inst.raw()).index())
+                                    .copied()
+                                    .filter(|&k| k != u32::MAX)
+                                    .unwrap_or(0)
+                            })
+                    })
                     .collect::<Vec<u32>>())
             })?;
             for (node, (_, s)) in nodes.iter().flatten().zip(&slacks) {
@@ -597,8 +612,10 @@ fn scope_slack(
     let node = sc_cmd_view::inspect::hier_check(h, name)?;
     // The served cache holds the worst over the scenarios; a named scenario is made on its own.
     let sums = match super::served_model(ctx) {
-        Some(m) if cacheable => m.cached("hier-timing", || HierTiming::build(h, t, sc))?,
-        _ => std::sync::Arc::new(HierTiming::build(h, t, sc)?),
+        Some(m) if cacheable => {
+            m.cached("hier-timing", || HierTiming::build(h, &snap.design, t, sc))?
+        }
+        _ => std::sync::Arc::new(HierTiming::build(h, &snap.design, t, sc)?),
     };
     let [setup, hold] = sums.sub[node as usize];
     let no_edges = || EdgeSlacks {

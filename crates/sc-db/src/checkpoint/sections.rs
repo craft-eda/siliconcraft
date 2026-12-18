@@ -11,6 +11,7 @@ use sc_core::id::{
 };
 
 use sc_core::names::NameLookup;
+use sc_core::scope::ScopeState;
 
 use super::error::CheckpointError;
 use super::format::{CHUNK_ROWS, ElemKind};
@@ -628,6 +629,21 @@ pub const SECTIONS: &[SectionDoc] = &[
         "The distance between sites in each row. A vertical row has an X of 0. (0, 0) for a row of one site, which has no direction and no spacing; the reader rejects another value (DB0106).",
     ),
     sd(
+        "scopes.before_cells",
+        ElemKind::U32,
+        "How many cells of the parent scope precede each scope in the instance order of the parent, which keeps the order of the netlist when the hierarchy is written back.",
+    ),
+    sd(
+        "scopes.def",
+        ElemKind::U32,
+        "The definition of the module of each scope, as a name ID: the module itself when it is no copy.",
+    ),
+    sd(
+        "scopes.module",
+        ElemKind::U32,
+        "The module each scope is an instance of, as a name ID (the empty name when none is told).",
+    ),
+    sd(
         "scopes.name",
         ElemKind::U32,
         "The name of each scope, as a name ID: one path segment, the instance name in the parent scope.",
@@ -646,6 +662,16 @@ pub const SECTIONS: &[SectionDoc] = &[
         "scopes.path",
         ElemKind::U32,
         "The flat path of each scope inside its module, as a name ID: the path of the parent and the name joined with `/`. The reader checks that it is the join and that no two scopes of a module have one path.",
+    ),
+    sd(
+        "scopes.seq",
+        ElemKind::U32,
+        "The place of each scope among the scopes of its parent that have the same `scopes.before_cells`.",
+    ),
+    sd(
+        "scopes.state",
+        ElemKind::U8,
+        "What the hierarchy record holds of the border of each scope: 0 dissolved (no ports, pins or nets), 1 kept; the reader rejects another value (DB0106).",
     ),
     sd(
         "segs.a",
@@ -1630,6 +1656,9 @@ pub(crate) fn design_sections<'a>(
         col("rows.origin", I32x2, &rows.origin, pt),
         col("rows.site", U32, &rows.site, id),
         col("rows.step", I32x2, &rows.step, pt),
+        col("scopes.before_cells", U32, &scopes.before_cells, le),
+        col("scopes.def", U32, &scopes.def, id),
+        col("scopes.module", U32, &scopes.module, id),
         col("scopes.name", U32, &scopes.name, id),
         col("scopes.owner", U32, &scopes.owner, |c| {
             mapped(c, |m| m.raw())
@@ -1638,6 +1667,10 @@ pub(crate) fn design_sections<'a>(
             mapped(c, |s| s.raw())
         }),
         col("scopes.path", U32, &scopes.path, id),
+        col("scopes.seq", U32, &scopes.seq, le),
+        col("scopes.state", U8, &scopes.state, |c| {
+            mapped(c, |s| u8::from(*s == ScopeState::Kept))
+        }),
         col("segs.a", I32x2, &segs.a, pt),
         col("segs.alive", U8, &segs.alive, alive),
         col("segs.b", I32x2, &segs.b, pt),
@@ -2408,12 +2441,26 @@ fn load_scopes(r: &Reader, nn: u32, ml: u32) -> Result<ScopeTable, CheckpointErr
             (v < ml || v == u32::MAX).then(|| ModuleId::new(v))
         })?,
         parent: load(r, "scopes.parent", |v: u32| Some(ScopeId::new(v)))?,
+        module: id("scopes.module")?,
+        def: id("scopes.def")?,
+        state: load(r, "scopes.state", |v: u8| match v {
+            0 => Some(ScopeState::Dissolved),
+            1 => Some(ScopeState::Kept),
+            _ => None,
+        })?,
+        before_cells: load(r, "scopes.before_cells", Some::<u32>)?,
+        seq: load(r, "scopes.seq", Some::<u32>)?,
     };
     table_len(&[
         ("scopes.name", n),
         ("scopes.path", t.path.len()),
         ("scopes.owner", t.owner.len()),
         ("scopes.parent", t.parent.len()),
+        ("scopes.module", t.module.len()),
+        ("scopes.def", t.def.len()),
+        ("scopes.state", t.state.len()),
+        ("scopes.before_cells", t.before_cells.len()),
+        ("scopes.seq", t.seq.len()),
     ])?;
     Ok(t)
 }
@@ -3237,6 +3284,10 @@ pub(crate) fn to_design(r: &Reader, reg: &SectionRegistry) -> Result<Design, Che
         extensions,
     };
     check_scope_refs(&design)?;
+    if let Some(rec) = design.ext::<crate::HierRecord>(&crate::HIER) {
+        rec.validate_against(&design)
+            .map_err(|e| bad("hier.record", &e))?;
+    }
     check_logic_refs(&design)?;
     check_io_pin_refs(&design)?;
     check_physical_refs(&design)?;

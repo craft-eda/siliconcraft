@@ -279,10 +279,12 @@ pub fn inst(
     cell_name: &str,
     pins: &[(&str, NetId)],
 ) -> InstId {
+    // The cell lies in the scope of the module whose flat path its name starts with.
+    let (scope, local) = scope_of_name(t, module, name);
     let i = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
-            name,
+            scope,
+            local,
             module,
             MasterRef::LibCell(cell(libs, cell_name)),
         )
@@ -292,6 +294,29 @@ pub fn inst(
         t.connect(pin, Some(n)).unwrap();
     }
     i
+}
+
+/// The scope of `module` whose path is the longest prefix of the flat `name` and the rest of the
+/// name, the root and the whole name when there is none: a test builds a design by flat names.
+pub fn scope_of_name<'n>(
+    t: &Txn<'_>,
+    module: ModuleId,
+    name: &'n str,
+) -> (sc_core::id::ScopeId, &'n str) {
+    let d = t.design();
+    sc_core::hier_name::scopes(name)
+        .find_map(|(prefix, local)| {
+            (0..d.scopes.len())
+                .map(|i| sc_core::id::ScopeId::new(i + 1))
+                .find(|&s| {
+                    d.scopes.owner_of(s) == Some(module)
+                        && d.scopes
+                            .path_of(s)
+                            .is_some_and(|p| sc_core::names::NameLookup::name(d, p) == prefix)
+                })
+                .map(|s| (s, local))
+        })
+        .unwrap_or((sc_core::id::ScopeId::ROOT, name))
 }
 
 /// An instance of a module with its ports on nets.

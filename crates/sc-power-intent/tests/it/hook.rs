@@ -348,32 +348,20 @@ fn the_check_before_a_change_that_loses_nothing_passes() {
     sc_power_intent::check_change(&before.design, t.design()).unwrap();
 }
 
-/// The record of the scopes of an inlined body: the instances of `rec` and no port, pin, net or
-/// bus, as the stage `map` writes it for a body with a scope tree.
+/// The record of the scopes of an inlined body: no port, pin, net or bus, as the stage `map`
+/// writes it for a body with a scope tree (the scopes are rows of the scope table).
 fn scopes_only(rec: &sc_db::HierRecord) -> sc_db::HierRecord {
-    let mut b = sc_db::hierarchy::TreeBuilder::default();
-    for h in rec.scopes() {
-        let (path, name) = (b.pool.id(rec.str(h.path)), b.pool.id(rec.str(h.name)));
-        let (module, def) = (b.pool.id(rec.str(h.module)), b.pool.id(rec.str(h.def)));
-        b.insts.push(sc_db::hierarchy::HInst {
-            path,
-            name,
-            parent: h.parent,
-            module,
-            def,
-            before_cells: h.before_cells,
-            seq: h.seq,
-            state: h.state,
-        });
-    }
+    let b = sc_db::hierarchy::TreeBuilder {
+        rooted: true,
+        ..Default::default()
+    };
     rec.with_tree(b.finish())
 }
 
 /// A design that flat synthesis made: its record lists the scopes and nothing else. Every name
 /// of the power intent that the view reached through the full record is reached through the
 /// scopes (the cells keep their flat names `m0/l0/c0`, a scope has its cells and its module),
-/// so the change of the record gives no `PWI0004`; a scope that the new record lacks is
-/// `PWI0006`.
+/// so the change of the record gives no `PWI0004`.
 #[test]
 fn a_record_of_scopes_only_keeps_the_names_under_a_scope() {
     let (mut db, _dir, _f) = with_record();
@@ -403,31 +391,4 @@ fn a_record_of_scopes_only_keeps_the_names_under_a_scope() {
         .collect();
     assert_eq!(cells, ["c0", "c1"]);
     assert_eq!(v.module_of(l0), "leaf_m");
-    // The scope `m0/l0` left out of the record: its cells are named by the scope `m0` then,
-    // and the view fails.
-    let mut b = sc_db::hierarchy::TreeBuilder::default();
-    for h in full.scopes().iter().filter(|h| full.str(h.path) != "m0/l0") {
-        let (path, name) = (b.pool.id(full.str(h.path)), b.pool.id(full.str(h.name)));
-        let (module, def) = (b.pool.id(full.str(h.module)), b.pool.id(full.str(h.def)));
-        let parent = if h.parent == u32::MAX { h.parent } else { 0 };
-        b.insts.push(sc_db::hierarchy::HInst {
-            path,
-            name,
-            parent,
-            module,
-            def,
-            before_cells: 0,
-            seq: 0,
-            state: sc_db::hierarchy::ScopeState::Kept,
-        });
-    }
-    let mut t = db.begin();
-    t.set_extension(Arc::new(full.with_tree(b.finish())))
-        .unwrap();
-    let notes = t.commit("map").notes;
-    // The cells `m0/l0/c0` name a scope the record lacks: the view cannot be made, and the
-    // commit says so (`PWI0006`), it does not pass the names silently.
-    assert_eq!(notes.len(), 1, "{notes:#?}");
-    assert_eq!(notes[0].code().as_str(), "PWI0006");
-    assert_eq!(notes[0].severity(), Severity::Error);
 }

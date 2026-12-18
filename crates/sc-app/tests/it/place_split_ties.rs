@@ -673,33 +673,18 @@ fn a_split_tie_is_named_in_the_scope_of_its_load() {
             .unwrap();
         let hi = t.add_pin(tie, "HI").unwrap();
         t.connect(hi, Some(net)).unwrap();
-        for name in ["u_a/x/l0", r"gen\[0\]/l1"] {
-            let i = t.add_inst(sc_db::ROOT_SCOPE, name, top, flop).unwrap();
+        let root = sc_core::id::ScopeId::ROOT;
+        let info = sc_db::ScopeInfo::default();
+        let u_a = t.add_scope(root, top, "u_a", &info).unwrap();
+        let x = t.add_scope(u_a, top, "x", &info).unwrap();
+        let gen_scope = t.add_scope(root, top, r"gen\[0\]", &info).unwrap();
+        for (scope, name) in [(x, "l0"), (gen_scope, "l1")] {
+            let i = t.add_inst(scope, name, top, flop).unwrap();
             let p = t.add_pin(i, "D").unwrap();
             t.connect(p, Some(net)).unwrap();
         }
-        let mut b = sc_db::hierarchy::TreeBuilder::default();
-        for (path, name, parent) in [
-            ("", "", u32::MAX),
-            ("u_a", "u_a", 0),
-            ("u_a/x", "x", 1),
-            (r"gen\[0\]", r"gen\[0\]", 0),
-        ] {
-            let (path, name) = (b.pool.id(path), b.pool.id(name));
-            let module = b.pool.id("");
-            b.insts.push(sc_db::hierarchy::HInst {
-                path,
-                name,
-                parent,
-                module,
-                def: module,
-                before_cells: 0,
-                seq: 0,
-                state: sc_db::hierarchy::ScopeState::Kept,
-            });
-        }
-        let rec = sc_db::HierRecord::default().with_tree(b.finish());
-        t.set_extension(Arc::new(rec)).unwrap();
+        t.set_extension(Arc::new(sc_db::HierRecord::default().with_rooted(true)))
+            .unwrap();
         let _ = t.commit("scoped shared tie");
     }
     let out = call(&reg, &mut c, "place.split_ties", json!({})).unwrap();

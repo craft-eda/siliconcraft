@@ -308,6 +308,7 @@ impl Target for NetTarget<'_, '_> {
             &p.region.region,
             &p.region.outputs,
             &c,
+            &p.region.scope_ids,
             next,
         )
         .map_err(one)?;

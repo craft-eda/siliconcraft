@@ -10,8 +10,8 @@
 //! - A design with modules (a netlist as read, also after the `uniquify` stage of `synthesize`): the scopes of a
 //!   module share one table, built once per module.
 //! - A flattened design (the `hier` record holds a tree): the scopes are the instances of the
-//!   tree, with the cells of the flat top module split by the scope their name names
-//!   ([`HierRecord::scope_of`]), the nets and ports of each instance from the rows of the
+//!   tree, with the cells of the flat top module placed by the scope their column says
+//!   ([`sc_db::TopScopes`]), the nets and ports of each instance from the rows of the
 //!   record (a net that a boundary joined is still there under the name its scope gives), and
 //!   below every cell that has a module as its master (a kept instance) the hierarchy of that
 //!   module, which flatten did not expand.
@@ -286,6 +286,7 @@ impl DesignViewOf {
         let src = Source { d: design, libs };
         let top_name = design.name(*design.modules.name.get(top.raw())).to_owned();
         let flat = sc_db::hierarchy::scoped(design);
+        let tops = flat.map(|_| sc_db::TopScopes::of(design));
         let (tables, roots) = match flat {
             Some(rec) => flat_tables(&src, rec, top)?,
             None => module_tables(&src, None)?,
@@ -296,7 +297,7 @@ impl DesignViewOf {
             tables,
             cells: BTreeMap::new(),
         };
-        view.expand(&roots, &top_name, top, flat)?;
+        view.expand(&roots, &top_name, top, tops.as_ref())?;
         view.cells = used_cells(&src);
         Ok(view)
     }
@@ -308,7 +309,7 @@ impl DesignViewOf {
         roots: &Roots,
         top_name: &str,
         top: ModuleId,
-        flat: Option<&HierRecord>,
+        flat: Option<&sc_db::TopScopes<'_>>,
     ) -> Result<(), Vec<Diagnostic>> {
         let mut b = Build {
             scopes: Vec::new(),
@@ -317,20 +318,26 @@ impl DesignViewOf {
             depth: Vec::new(),
         };
         let mut frontier: Vec<u32> = Vec::new();
-        if let (Some(rec), Some(rows)) = (flat, &roots.rows) {
-            for (r, h) in rec.scopes().iter().enumerate() {
+        if let (Some(tops), Some(rows)) = (flat, &roots.rows) {
+            for (r, &table) in rows.iter().enumerate().take(tops.len()) {
+                let h = tops.view(r);
                 let (name, module) = if r == 0 {
                     (String::new(), top_name.to_owned())
                 } else {
-                    (rec.str(h.name).to_owned(), rec.str(h.module).to_owned())
+                    (h.name.to_owned(), h.module.to_owned())
                 };
                 b.scopes.push(ScopeRow {
                     name: name.into(),
                     module: module.into(),
                     children: Vec::new(),
-                    table: rows[r],
+                    table,
                 });
-                b.parent.push(if r == 0 { u32::MAX } else { h.parent });
+                b.parent.push(if r == 0 {
+                    u32::MAX
+                } else {
+                    tops.position(h.parent)
+                        .map_or(u32::MAX, |p| u32::try_from(p).unwrap_or(u32::MAX))
+                });
                 b.from_module.push(Some(top.raw()));
                 b.depth.push(0);
                 frontier.push(u32::try_from(r).unwrap_or(u32::MAX));
@@ -537,9 +544,14 @@ fn flat_tables(
     // its scopes are the rows, so its own table is not used.
     let (mut tables, _) = module_tables(src, Some(top))?;
     let base = tables.len();
-    let n = rec.scopes().len();
-    let index = rec.path_index();
-    // The cells of the flat top module, by the scope their name names.
+    let tops = sc_db::TopScopes::of(d);
+    let n = tops.len();
+    // The position of a scope the record names by its number, `u32::MAX` for none.
+    let at = |s: u32| {
+        tops.position(sc_core::id::ScopeId::new(s))
+            .map_or(u32::MAX, |p| u32::try_from(p).unwrap_or(u32::MAX))
+    };
+    // The cells of the flat top module, by the scope their column names.
     let cells = live_rows(
         d.insts.len(),
         |i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == top,
@@ -548,9 +560,11 @@ fn flat_tables(
     let mut split: Vec<(u32, u32, String)> = cells
         .par_iter()
         .map(|&(_, i)| {
-            let name = d.inst_name(i);
-            let (row, local) = HierRecord::scope_of(&index, &name);
-            (row, i, local.to_owned())
+            (
+                at(d.insts.scope.get(i).raw()),
+                i,
+                d.inst_local(i).to_owned(),
+            )
         })
         .collect();
     #[allow(
@@ -571,16 +585,16 @@ fn flat_tables(
         .filter_map(|(row, r)| r.ok().map(|x| (row, x)))
         .collect();
     // The child instances of the tree are instances of their parent.
-    let mut child_insts: Vec<(u32, (Name, Name, Kid))> = rec.scopes()[1..]
-        .par_iter()
-        .enumerate()
-        .map(|(k, h)| {
+    let mut child_insts: Vec<(u32, (Name, Name, Kid))> = (1..n)
+        .into_par_iter()
+        .map(|k| {
+            let h = tops.view(k);
             (
-                h.parent,
+                at(h.parent.raw()),
                 (
-                    rec.str(h.name).into(),
-                    rec.str(h.module).into(),
-                    Kid::Row(u32::try_from(k + 1).unwrap_or(u32::MAX)),
+                    h.name.into(),
+                    h.module.into(),
+                    Kid::Row(u32::try_from(k).unwrap_or(u32::MAX)),
                 ),
             )
         })
@@ -608,7 +622,7 @@ fn flat_tables(
     let mut net_rows: Vec<(u32, Name)> = (0..rec.nets().len())
         .into_par_iter()
         .filter(|&k| {
-            let (name, bit) = rec.flat_key(k);
+            let (name, bit) = rec.flat_key(d, k);
             name.is_empty()
                 || live
                     .binary_search(&(std::borrow::Cow::Borrowed(name.as_str()), bit))
@@ -616,15 +630,16 @@ fn flat_tables(
         })
         .filter_map(|k| {
             let h = &rec.nets()[k];
-            ((h.inst as usize) < n).then(|| (h.inst, rec.str(h.name).into()))
+            (at(h.inst) != u32::MAX).then(|| (at(h.inst), rec.str(h.name).into()))
         })
         .collect();
     let added: Vec<(u32, Name)> = top_nets
         .par_iter()
         .map(|&(_, i)| {
-            let name = d.net_name(i);
-            let (row, local) = HierRecord::scope_of(&index, &name);
-            (row, local.into())
+            (
+                at(d.nets.scope.get(i).raw()),
+                d.net_local(NetId::new(i)).into(),
+            )
         })
         .collect();
     net_rows.extend(added);
@@ -634,7 +649,7 @@ fn flat_tables(
     let mut port_rows: Vec<(u32, (Name, Option<Direction>))> = rec
         .ports()
         .par_iter()
-        .filter(|p| p.inst != 0 && (p.inst as usize) < n)
+        .filter(|p| p.inst != 0 && at(p.inst) != u32::MAX)
         .map(|p| {
             let dir = match p.dir {
                 0 => Some(Direction::In),
@@ -642,7 +657,7 @@ fn flat_tables(
                 2 => Some(Direction::Inout),
                 _ => None,
             };
-            (p.inst, (rec.str(p.name).into(), dir))
+            (at(p.inst), (rec.str(p.name).into(), dir))
         })
         .collect();
     let ports = live_rows(

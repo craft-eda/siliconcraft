@@ -278,6 +278,7 @@ impl HierDelta {
                 | Op::SetNetConstant { .. }
                 | Op::AddBus { .. }
                 | Op::AddScope { .. }
+                | Op::SetScopePlace { .. }
                 | Op::DeleteBus { .. }
                 | Op::SetTop { .. }
                 | Op::SetDie { .. }

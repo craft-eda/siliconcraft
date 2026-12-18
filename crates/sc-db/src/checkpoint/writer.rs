@@ -668,10 +668,20 @@ mod tests {
             .nets
             .push_bit(crate::ROOT_SCOPE, NameId::new(2), Some(1), top);
         design.nets.constant.set(n.raw(), Some(true));
-        let s1 = design
-            .scopes
-            .push(crate::ROOT_SCOPE, NameId::new(7), NameId::new(7), top);
-        let s2 = design.scopes.push(s1, NameId::new(8), NameId::new(9), top);
+        let s1 = design.scopes.push(
+            crate::ROOT_SCOPE,
+            NameId::new(7),
+            NameId::new(7),
+            top,
+            crate::tables::NO_INFO,
+        );
+        let s2 = design.scopes.push(
+            s1,
+            NameId::new(8),
+            NameId::new(9),
+            top,
+            crate::tables::NO_INFO,
+        );
         design.insts.scope.set(u0.raw(), s2);
         design.nets.scope.set(n.raw(), s1);
         design.pins.push_bit(u0, NameId::new(3), Some(1), Some(n));
@@ -811,7 +821,7 @@ mod tests {
         }
     }
 
-    const GOLDEN: &str = "88c6ee0d9969cd66b671ba8fe227830f9559bcbc2b5041d4004f6221c54b9283";
+    const GOLDEN: &str = "8218c4346d3b871b6d5f295d25e66aa6a3d9e66970d501d483331bd56ecc4273";
 
     #[test]
     fn golden_file_bytes() {

@@ -671,6 +671,9 @@ pub struct NetRegion {
     pub leaf_nets: Vec<NetId>,
     /// The net of each of `outputs`.
     pub output_nets: Vec<NetId>,
+    /// The scope table row of each scope of the module of `ir` (the scope tree of the region),
+    /// where a splice puts the cells of a cover.
+    pub scope_ids: Vec<sc_core::id::ScopeId>,
 }
 
 /// The leaf inputs of a region in creation order.
@@ -845,11 +848,10 @@ fn import_inner(
     // The scopes of the gates (by the path of their names) are the scopes of the scratch
     // module, so that the cells of a cover carry the scope of the root they are chosen for and
     // a splice can name them there. A region of gates with no scope has none.
-    let gate_names: Vec<std::borrow::Cow<'_, str>> = ids.iter().map(|&i| d.inst_name(i)).collect();
-    let scopes = ScopeSet::of_names(gate_names.iter().map(|n| &**n));
+    let scopes = ScopeSet::of_scopes(d, ids.iter().map(|&i| *d.insts.scope.get(i.raw())));
     let scope_of: Option<BTreeMap<u32, u32>> = scopes.is_scoped().then(|| {
         ids.iter()
-            .map(|&i| (i.raw(), scopes.index_of(&d.inst_name(i))))
+            .map(|&i| (i.raw(), scopes.index_of(*d.insts.scope.get(i.raw()))))
             .collect()
     });
     if scope_of.is_some() {
@@ -1054,6 +1056,7 @@ fn import_inner(
         outputs: outs.iter().map(|o| o.0).collect(),
         output_nets: outs.iter().map(|o| o.1).collect(),
         leaf_nets: leaf_pairs.iter().map(|p| p.1).collect(),
+        scope_ids: scopes.ids,
         ir,
         module: bm,
     })

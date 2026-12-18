@@ -352,7 +352,8 @@ pub fn module_levels_with_storage<E>(
         let MasterRef::Module(sub) = *d.insts.master.get(i) else {
             continue;
         };
-        let name = d.names.get(d.insts.name.get(i).raw());
+        let name_text = d.inst_name(i);
+        let name: &str = &name_text;
         if prefix[sub.index()].is_some() {
             match &mut shared {
                 None => {

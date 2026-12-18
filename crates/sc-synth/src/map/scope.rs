@@ -23,7 +23,6 @@ use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes};
 use super::engine::CoverInput;
 use super::engine::cuts::{CutRank, CutTimes, enumerate_timed_slots_with};
 use super::netlist::{check_outputs, gate_pins};
-use super::scopes::{name_in, scope_paths};
 use super::timed::DelayInputs;
 use crate::codes::{SYN0416, SYN0431, SYN0461, SYN0465, SYN0534};
 use crate::knobs::CRITICAL_RANGE_DEFAULT;
@@ -524,8 +523,8 @@ pub struct Spliced {
 /// one transaction: the region's instances are deleted, the outputs keep their nets (and IDs),
 /// the nets of the other region roots are reused for new internal signals, new gates and nets
 /// continue the names of the module from `next`, and the literal table is updated. A new cell
-/// is named in the scope of its deciding root (`<scope path>/g<k>`, from the scope tree of
-/// `ir`; the bare name when it has none), so the hierarchy record stays true. Instances
+/// lies in the scope of its deciding root (`scope_ids` gives the scope table row of each scope of
+/// the scope tree of `ir`; the root when it has none), so the hierarchy stays true. Instances
 /// outside the region are not touched.
 ///
 /// An output the cover drives with no gate of its own is driven by `buffer`.
@@ -548,10 +547,16 @@ pub fn splice(
     region: &Region,
     outputs: &[Lit],
     cover: &RegionCover,
+    scope_ids: &[sc_core::id::ScopeId],
     next: &mut u32,
 ) -> Result<Spliced, Diagnostic> {
     let dm = e.module;
-    let scopes = scope_paths(ir, e.bit);
+    let scope_at = |origin: u32| {
+        scope_ids
+            .get(origin as usize)
+            .copied()
+            .unwrap_or(sc_core::id::ScopeId::ROOT)
+    };
     if buffer.is_none() && !cover.feeds.is_empty() {
         return Err(no_buffer(
             txn.name(*txn.design().modules.name.get(dm.raw())),
@@ -632,8 +637,8 @@ pub fn splice(
         }
         let inst = txn
             .add_inst(
-                sc_db::ROOT_SCOPE,
-                &name_in(&scopes, g.origin(ir), &format!("g{next}")),
+                scope_at(g.origin(ir)),
+                &format!("g{next}"),
                 dm,
                 MasterRef::LibCell(g.cell),
             )
@@ -701,8 +706,8 @@ pub fn splice(
             let master = libs.master(buf);
             let inst = txn
                 .add_inst(
-                    sc_db::ROOT_SCOPE,
-                    &name_in(&scopes, ir.node_origin(out.node()), &format!("g{next}")),
+                    scope_at(ir.node_origin(out.node())),
+                    &format!("g{next}"),
                     dm,
                     MasterRef::LibCell(buf),
                 )

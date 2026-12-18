@@ -4,11 +4,10 @@
 //! wraps it to raise `OPT0026` for a module the plan did not announce.
 
 use std::ops::Range;
-use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::ModuleId;
-use sc_db::{Design, ScopeLookup};
+use sc_db::Design;
 
 use crate::codes::NOT_SCANNED;
 
@@ -17,7 +16,6 @@ use crate::codes::NOT_SCANNED;
 #[derive(Clone, Debug)]
 pub struct Names {
     names: sc_db::Names,
-    scopes: Option<Arc<ScopeLookup>>,
 }
 
 fn not_scanned(e: sc_db::NotScanned) -> Diagnostic {
@@ -36,17 +34,14 @@ impl Names {
     pub fn none() -> Names {
         Names {
             names: sc_db::Names::none(),
-            scopes: None,
         }
     }
 
     /// Scans `d` for the names of the modules in `touched` (any order, duplicates allowed).
     #[must_use]
     pub fn scan(d: &Design, touched: &[ModuleId]) -> Names {
-        let scopes = sc_db::hierarchy::scoped(d).map(|r| Arc::new(r.scope_lookup()));
         Names {
             names: sc_db::Names::scan(d, touched),
-            scopes,
         }
     }
 
@@ -71,11 +66,5 @@ impl Names {
     /// `OPT0026` when `m` was not in the `touched` list of [`Names::scan`].
     pub fn net(&mut self, m: ModuleId) -> Result<String, Diagnostic> {
         self.names.net(m).map_err(not_scanned)
-    }
-
-    /// The recorded scopes of the design this was scanned from, `None` for a design that is not
-    /// flat with a hierarchy record.
-    pub(crate) fn scopes(&self) -> Option<&ScopeLookup> {
-        self.scopes.as_deref()
     }
 }

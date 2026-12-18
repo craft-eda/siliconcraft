@@ -422,6 +422,9 @@ pub fn by_depth<S: HierSource>(s: &S) -> Vec<Vec<S::Module>> {
 pub struct DesignHier<'a> {
     d: &'a Design,
     by_module: Vec<Vec<u32>>,
+    /// The name inside its module of each instance that lies in a scope: the path of the scope
+    /// and its local name.
+    scoped: std::collections::BTreeMap<u32, String>,
 }
 
 impl<'a> DesignHier<'a> {
@@ -434,7 +437,19 @@ impl<'a> DesignHier<'a> {
                 by_module[d.insts.parent.get(i).index()].push(i);
             }
         }
-        Self { d, by_module }
+        let scoped = (0..d.insts.len())
+            .filter(|&i| {
+                d.insts.is_alive(InstId::new(i))
+                    && !d.insts.scope.get(i).is_root()
+                    && matches!(*d.insts.master.get(i), MasterRef::Module(_))
+            })
+            .map(|i| (i, d.inst_name(i).into_owned()))
+            .collect();
+        Self {
+            d,
+            by_module,
+            scoped,
+        }
     }
 }
 
@@ -449,7 +464,10 @@ impl HierSource for DesignHier<'_> {
         self.by_module[m.index()]
             .iter()
             .map(|&i| {
-                let name = &**self.d.names.get(self.d.insts.name.get(i).raw());
+                let name = self
+                    .scoped
+                    .get(&i)
+                    .map_or_else(|| self.d.inst_local(i), String::as_str);
                 let child = match *self.d.insts.master.get(i) {
                     MasterRef::Module(c) => Some(c),
                     MasterRef::LibCell(_) => None,

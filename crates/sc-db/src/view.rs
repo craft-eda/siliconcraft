@@ -30,13 +30,7 @@ fn bit(b: Option<i32>) -> String {
 /// The lines of every live module, by module name.
 #[must_use]
 pub fn view(d: &Design, opts: ViewOpts) -> BTreeMap<String, Vec<String>> {
-    let net_text = |n: NetId| {
-        format!(
-            "{}{}",
-            d.name(*d.nets.name.get(n.raw())),
-            bit(d.nets.bit_of(n))
-        )
-    };
+    let net_text = |n: NetId| format!("{}{}", d.net_name(n), bit(d.nets.bit_of(n)));
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for m in 0..d.modules.len() {
         if !*d.modules.alive.get(m) {
@@ -108,7 +102,7 @@ pub fn view(d: &Design, opts: ViewOpts) -> BTreeMap<String, Vec<String>> {
                     .collect();
                 lines.push(format!(
                     "inst {} {master} {}",
-                    d.name(*d.insts.name.get(i)),
+                    d.inst_name(i),
                     pins.join(",")
                 ));
             }

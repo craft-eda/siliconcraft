@@ -199,26 +199,42 @@ impl<'a> Txn<'a> {
         Ok(())
     }
 
-    /// A local name in the root scope that has a `/` must not read as a path through a scope of
-    /// the module: a cell in that scope would have the same flat name.
-    /// True when a root scope object of `module` has a name that reads through `path`.
+    /// The flat path of `scope`, empty for the root.
+    fn scope_text(&self, scope: ScopeId) -> String {
+        self.design
+            .scopes
+            .path_of(scope)
+            .map_or(String::new(), |p| self.db.name(p).to_owned())
+    }
+
+    /// True when an object of `module` has a local name that reads, from its scope, as a path
+    /// through the scope with the flat path `path`: it would have the flat name of an object
+    /// of that scope.
     fn reads_through(&mut self, module: ModuleId, path: &str) -> bool {
         if self.local_paths.is_none() {
             let d = &self.design;
             let mut set = std::collections::HashSet::new();
-            let mut add = |m: ModuleId, local: &str| {
+            let mut add = |m: ModuleId, scope: ScopeId, local: &str| {
+                if !sc_core::hier_name::has_sep(local) {
+                    return;
+                }
+                let text = d.scopes.path_of(scope).map_or("", |p| self.db.name(p));
                 for (prefix, _) in sc_core::hier_name::scopes(local) {
-                    set.insert((m, prefix.to_owned()));
+                    set.insert((m, sc_core::hier_name::object(text, prefix)));
                 }
             };
             for i in 0..d.insts.len() {
-                if d.insts.scope.get(i).is_root() && *d.insts.alive.get(i) {
-                    add(*d.insts.parent.get(i), d.inst_local(i));
+                if *d.insts.alive.get(i) {
+                    add(
+                        *d.insts.parent.get(i),
+                        *d.insts.scope.get(i),
+                        d.inst_local(i),
+                    );
                 }
             }
             for i in 0..d.nets.len() {
-                if d.nets.scope.get(i).is_root() && *d.nets.alive.get(i) {
-                    add(*d.nets.parent.get(i), d.net_local(i));
+                if *d.nets.alive.get(i) {
+                    add(*d.nets.parent.get(i), *d.nets.scope.get(i), d.net_local(i));
                 }
             }
             self.local_paths = Some(set);
@@ -228,32 +244,39 @@ impl<'a> Txn<'a> {
             .is_some_and(|s| s.contains(&(module, path.to_owned())))
     }
 
-    /// Notes the prefixes of a root scope name for [`Txn::reads_through`].
+    /// Notes the prefixes of the name of a new object for [`Txn::reads_through`].
     fn note_local(&mut self, scope: ScopeId, module: ModuleId, local: &str) {
-        if let Some(set) = self.local_paths.as_mut()
-            && scope.is_root()
-        {
-            for (prefix, _) in sc_core::hier_name::scopes(local) {
-                set.insert((module, prefix.to_owned()));
+        if self.local_paths.is_some() && sc_core::hier_name::has_sep(local) {
+            let text = self.scope_text(scope);
+            let add: Vec<String> = sc_core::hier_name::scopes(local)
+                .map(|(prefix, _)| sc_core::hier_name::object(&text, prefix))
+                .collect();
+            if let Some(set) = self.local_paths.as_mut() {
+                for p in add {
+                    set.insert((module, p));
+                }
             }
         }
     }
 
+    /// Refuses a local name that reads, from its scope, as a path through a scope of the module.
     fn check_flat_name(
         &self,
         scope: ScopeId,
         module: ModuleId,
         local: &str,
     ) -> Result<(), DbError> {
-        if !scope.is_root() || !sc_core::hier_name::has_sep(local) {
+        if !sc_core::hier_name::has_sep(local) {
             return Ok(());
         }
+        let text = self.scope_text(scope);
         for (prefix, _) in sc_core::hier_name::scopes(local) {
-            if let Some(id) = self.db.find_name(prefix)
+            let path = sc_core::hier_name::object(&text, prefix);
+            if let Some(id) = self.db.find_name(&path)
                 && self.design.scopes.has_path(module, id)
             {
                 return Err(DbError::AmbiguousName(format!(
-                    "the name `{local}` reads as a path through the scope `{prefix}` of module {module}"
+                    "the name `{local}` reads as a path through the scope `{path}` of module {module}"
                 )));
             }
         }
@@ -408,6 +431,7 @@ impl<'a> Txn<'a> {
         parent: ScopeId,
         owner: ModuleId,
         name: &str,
+        info: &crate::tables::ScopeInfo<'_>,
     ) -> Result<ScopeId, DbError> {
         self.check_module(owner)?;
         self.check_scope(parent, owner)?;
@@ -431,10 +455,18 @@ impl<'a> Txn<'a> {
         }
         if self.reads_through(owner, &path) {
             return Err(DbError::AmbiguousName(format!(
-                "the scope `{path}` of module {owner} has the path that the name of a cell or net at the top reads through"
+                "the scope `{path}` of module {owner} has the path that the name of a cell or net reads through"
             )));
         }
-        let id = self.design.scopes.push(parent, n, p, owner);
+        let module = self.intern(info.module);
+        let def = self.intern(info.def);
+        let id = self.design.scopes.push(
+            parent,
+            n,
+            p,
+            owner,
+            (module, def, info.state, info.before_cells, info.seq),
+        );
         self.log_netlist(
             |b| b.scopes += 1,
             || Op::AddScope {
@@ -445,6 +477,47 @@ impl<'a> Txn<'a> {
             },
         );
         Ok(id)
+    }
+
+    /// Sets where a scope comes among the cells and the scopes of its parent (`before_cells` and
+    /// `seq`, see [`crate::ScopeTable`]): a flatten that expands a cell takes it out of the count
+    /// of the scopes after it.
+    ///
+    /// # Errors
+    /// [`DbError::BadScope`] when `scope` is the root or not a row of the table.
+    pub fn set_scope_place(
+        &mut self,
+        scope: ScopeId,
+        before_cells: u32,
+        seq: u32,
+    ) -> Result<(), DbError> {
+        if scope.is_root() || !self.design.scopes.contains(scope) {
+            return Err(DbError::BadScope(format!(
+                "{scope} is not a row of the scope table"
+            )));
+        }
+        let prev = (
+            self.design.scopes.before_cells_of(scope),
+            self.design.scopes.seq_of(scope),
+        );
+        if prev == (before_cells, seq) {
+            return Ok(());
+        }
+        self.design
+            .scopes
+            .before_cells
+            .set(scope.raw() - 1, before_cells);
+        self.design.scopes.seq.set(scope.raw() - 1, seq);
+        self.log_netlist(
+            |b| b.edits += 1,
+            || Op::SetScopePlace {
+                scope,
+                before_cells,
+                seq,
+                prev,
+            },
+        );
+        Ok(())
     }
 
     /// Adds an instance in `scope` (the root for none). It starts unplaced.
@@ -1006,7 +1079,7 @@ impl<'a> Txn<'a> {
                     module: m,
                     why: format!(
                         "instance `{}` outside the deleted modules is an instance of it",
-                        d.name(*d.insts.name.get(i))
+                        d.inst_name(i)
                     ),
                 });
             }
@@ -3001,6 +3074,71 @@ mod tests {
         e.into().code().clone()
     }
 
+    /// The place of a scope among its siblings is a change of its own: it commits, is seen by the
+    /// next snapshot and goes back with `undo`.
+    #[test]
+    fn the_place_of_a_scope_commits_and_undoes() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let m = t.add_module("m");
+        let s = t
+            .add_scope(ScopeId::ROOT, m, "a", &crate::ScopeInfo::default())
+            .unwrap();
+        let _ = t.commit("scope");
+        let epoch = db.snapshot().epoch;
+        let mut t = db.begin();
+        t.set_scope_place(s, 3, 2).unwrap();
+        // The same place again is no change, and the root has no place.
+        t.set_scope_place(s, 3, 2).unwrap();
+        assert_eq!(
+            code(t.set_scope_place(ScopeId::ROOT, 1, 1).unwrap_err()).as_str(),
+            "DB0227"
+        );
+        let _ = t.commit("place");
+        let d = db.snapshot();
+        assert!(d.epoch > epoch, "the change was not committed");
+        assert_eq!(
+            (
+                d.design.scopes.before_cells_of(s),
+                d.design.scopes.seq_of(s)
+            ),
+            (3, 2)
+        );
+        db.undo().unwrap();
+        let d = db.snapshot().design;
+        assert_eq!((d.scopes.before_cells_of(s), d.scopes.seq_of(s)), (0, 0));
+    }
+
+    /// A local name that reads, from its scope, as a path through a scope of its module is the
+    /// flat name of an object of that scope, whatever scope the name is in and whichever of the
+    /// two is made first.
+    #[test]
+    fn a_name_in_a_scope_that_reads_through_a_scope_is_refused_in_both_orders() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let m = t.add_module("m");
+        let info = crate::ScopeInfo::default();
+        let m0 = t.add_scope(ScopeId::ROOT, m, "m0", &info).unwrap();
+        // The cell `l0/q` in `m0` has the flat name `m0/l0/q`.
+        t.add_inst(m0, "l0/q", m, MasterRef::Module(m)).unwrap();
+        // So the scope `m0/l0` is refused ...
+        let e = t.add_scope(m0, m, "l0", &info).unwrap_err();
+        assert_eq!(code(e).as_str(), "DB0024");
+        // ... and a scope that is there first refuses the name.
+        let b = t.add_scope(m0, m, "b", &info).unwrap();
+        let e = t.add_inst(m0, "b/z", m, MasterRef::Module(m)).unwrap_err();
+        assert_eq!(code(e).as_str(), "DB0024");
+        let e = t.add_net(m0, "b/n", m).unwrap_err();
+        assert_eq!(code(e).as_str(), "DB0024");
+        // A name in the scope `b` is not read through it.
+        t.add_inst(b, "z", m, MasterRef::Module(m)).unwrap();
+        // The root scope gets the same checks.
+        let e = t
+            .add_inst(ScopeId::ROOT, "m0/b/y", m, MasterRef::Module(m))
+            .unwrap_err();
+        assert_eq!(code(e).as_str(), "DB0024");
+    }
+
     #[test]
     #[allow(clippy::many_single_char_names, reason = "short names of a small test")]
     fn a_scope_has_a_path_and_an_object_lies_in_the_scope_of_its_module() {
@@ -3008,9 +3146,15 @@ mod tests {
         let mut t = db.begin();
         let m = t.add_module("m");
         let other = t.add_module("other");
-        let a = t.add_scope(ScopeId::ROOT, m, "a").unwrap();
-        let ab = t.add_scope(a, m, "b").unwrap();
-        let ta = t.add_scope(ScopeId::ROOT, other, "a").unwrap();
+        let a = t
+            .add_scope(ScopeId::ROOT, m, "a", &crate::ScopeInfo::default())
+            .unwrap();
+        let ab = t
+            .add_scope(a, m, "b", &crate::ScopeInfo::default())
+            .unwrap();
+        let ta = t
+            .add_scope(ScopeId::ROOT, other, "a", &crate::ScopeInfo::default())
+            .unwrap();
         // The same path in another module is another scope.
         assert_ne!(a, ta);
         let cell = t.add_inst(ab, "g1", m, MasterRef::Module(m)).unwrap();
@@ -3029,11 +3173,17 @@ mod tests {
         assert_eq!(code(e).as_str(), "DB0227");
         let e = t.add_net(ScopeId::new(99), "n", m).unwrap_err();
         assert_eq!(code(e).as_str(), "DB0227");
-        let e = t.add_scope(a, m, "b").unwrap_err();
+        let e = t
+            .add_scope(a, m, "b", &crate::ScopeInfo::default())
+            .unwrap_err();
         assert_eq!(code(e).as_str(), "DB0227");
-        let e = t.add_scope(ScopeId::ROOT, m, "p/q").unwrap_err();
+        let e = t
+            .add_scope(ScopeId::ROOT, m, "p/q", &crate::ScopeInfo::default())
+            .unwrap_err();
         assert_eq!(code(e).as_str(), "DB0227");
-        let e = t.add_scope(ta, m, "z").unwrap_err();
+        let e = t
+            .add_scope(ta, m, "z", &crate::ScopeInfo::default())
+            .unwrap_err();
         assert_eq!(code(e).as_str(), "DB0227");
         // A failed call leaves the scope table as it was.
         assert_eq!(t.design().scopes.len(), 3);
@@ -3044,7 +3194,9 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let m = t.add_module("m");
-        let a = t.add_scope(ScopeId::ROOT, m, "a").unwrap();
+        let a = t
+            .add_scope(ScopeId::ROOT, m, "a", &crate::ScopeInfo::default())
+            .unwrap();
         for name in ["<const0>", "<const1>"] {
             let e = t.add_net(a, name, m).unwrap_err();
             assert_eq!(code(e).as_str(), "DB0226");
@@ -3059,7 +3211,8 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let m = t.add_module("m");
-        t.add_scope(ScopeId::ROOT, m, "u1").unwrap();
+        t.add_scope(ScopeId::ROOT, m, "u1", &crate::ScopeInfo::default())
+            .unwrap();
         let e = t
             .add_inst(ScopeId::ROOT, "u1/g5", m, MasterRef::Module(m))
             .unwrap_err();
@@ -3079,17 +3232,25 @@ mod tests {
         );
         // The cell first, then the scope it reads through (also after other calls of the
         // same transaction).
-        let e = t.add_scope(ScopeId::ROOT, m, "u2").unwrap_err();
+        let e = t
+            .add_scope(ScopeId::ROOT, m, "u2", &crate::ScopeInfo::default())
+            .unwrap_err();
         assert_eq!(code(e).as_str(), "DB0024");
         let _ = t.commit("names");
         let mut t = db.begin();
-        let e = t.add_scope(ScopeId::ROOT, m, "u2").unwrap_err();
+        let e = t
+            .add_scope(ScopeId::ROOT, m, "u2", &crate::ScopeInfo::default())
+            .unwrap_err();
         assert_eq!(code(e).as_str(), "DB0024");
         // A scope deeper than the text is no clash: only prefixes of the name are.
-        t.add_scope(ScopeId::ROOT, m, "u3").unwrap();
+        t.add_scope(ScopeId::ROOT, m, "u3", &crate::ScopeInfo::default())
+            .unwrap();
         t.add_inst(ScopeId::ROOT, "u3x/g", m, MasterRef::Module(m))
             .unwrap();
-        assert!(t.add_scope(ScopeId::ROOT, m, "u3x").is_err());
+        assert!(
+            t.add_scope(ScopeId::ROOT, m, "u3x", &crate::ScopeInfo::default())
+                .is_err()
+        );
     }
 
     #[test]

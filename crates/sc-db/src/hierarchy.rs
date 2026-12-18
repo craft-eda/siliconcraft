@@ -4,8 +4,7 @@
 //! A [`HierRecord`] is the extension `hier` of the design. It holds no row IDs of the
 //! netlist: objects are named by their flat name (the path of instance names joined with `/`,
 //! then the local name), so compaction cannot invalidate it. A flat cell or net belongs to
-//! the scope whose path is the longest prefix of its name that ends in `/`
-//! ([`HierRecord::scope_of`]).
+//! the scope its `scope` column says ([`TopScopes`]), never to one read off its name.
 //!
 //! The record has two parts. The markers (the `blocks`, the copy links `origins`, the parameter-set links `sets` and the modules
 //! `guarded` by a block with more than one occurrence) exist before any flatten:
@@ -19,7 +18,6 @@ use std::sync::Arc;
 use sc_core::hier_name;
 use sc_core::id::DpRegionId;
 pub use sc_core::scope::ScopeState;
-use sc_core::scope::ScopeTree;
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
@@ -38,37 +36,11 @@ pub fn blocks(d: &HierRecord) -> impl Iterator<Item = &str> {
 /// scopes of an inlined body). The one test of "has a tree": a reader that takes scopes starts here.
 #[must_use]
 pub fn scoped(d: &crate::Design) -> Option<&HierRecord> {
-    d.ext::<HierRecord>(&HIER)
-        .filter(|r| !r.scopes().is_empty())
+    d.ext::<HierRecord>(&HIER).filter(|r| r.rooted())
 }
 
 /// Marks "no parent" and "no representative" in the stored rows.
 pub const NONE: u32 = u32::MAX;
-
-/// One logical instance of the tree, in depth-first order. Row 0 is the top module.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HInst {
-    /// String of the path: `""` for the top, `u1/u2` for a nested instance.
-    pub path: u32,
-    /// String of the instance name in its parent.
-    pub name: u32,
-    /// Row of the parent instance, [`NONE`] for the top.
-    pub parent: u32,
-    /// String of the name of the module the instance was of when it was flattened.
-    pub module: u32,
-    /// String of the name of the definition that module is a copy of (the module itself when
-    /// it is no copy).
-    pub def: u32,
-    /// How many cells of the parent precede this instance in the instance order of the
-    /// parent. It keeps the order of the netlist when the hierarchy is written back.
-    pub before_cells: u32,
-    /// The place of the instance among the instances of its parent that have the same
-    /// `before_cells`.
-    pub seq: u32,
-    /// What the record holds of the border of the scope: a kept scope has its ports, pins and
-    /// nets in the rows below, a dissolved one has none. The top is kept.
-    pub state: ScopeState,
-}
 
 /// A net as a scope names it: a string and a bit.
 pub type NetKey = (u32, Option<i32>);
@@ -170,7 +142,7 @@ pub struct HBuf {
 pub struct HSink {
     /// Row of the pin in [`HierRecord::pins`].
     pub pin: u32,
-    /// Row of the scope the cell is in, in [`HierRecord::scopes`]; 0 for a port of the top module.
+    /// Row of the scope the cell is in, in the scope table of the top module ([`TopScopes`]); 0 for a port of the top module.
     pub scope: u32,
     /// String of the local name of the cell in its scope, [`NONE`] for a port of the top module.
     pub cell: u32,
@@ -203,7 +175,9 @@ struct Markers {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tree {
     strings: Vec<String>,
-    insts: Vec<HInst>,
+    /// The design has the scopes of its top module (the scope table, rows of the top)
+    /// that the rows of this tree are about, even when the top has no scope below it.
+    rooted: bool,
     ports: Vec<HPort>,
     pins: Vec<HPin>,
     nets: Vec<HNet>,
@@ -301,8 +275,8 @@ impl Pool {
 pub struct TreeBuilder {
     /// The string pool.
     pub pool: Pool,
-    /// The instances.
-    pub insts: Vec<HInst>,
+    /// See [`Tree`]: the rows of the scopes of the top module are in the design.
+    pub rooted: bool,
     /// Ports.
     pub ports: Vec<HPort>,
     /// Pins.
@@ -317,27 +291,6 @@ pub struct TreeBuilder {
     pub sinks: Vec<HSink>,
     /// The number of constraint files when the pins were chosen, see [`HierRecord::pin_files`].
     pub pin_files: Option<u32>,
-}
-
-/// One scope for [`TreeBuilder::push_scope`].
-#[derive(Clone, Copy, Debug)]
-pub struct NewScope<'a> {
-    /// The flat text of the path, `""` for the top.
-    pub path: &'a str,
-    /// The instance name in the parent.
-    pub name: &'a str,
-    /// The row of the parent, [`NONE`] for the top.
-    pub parent: u32,
-    /// The module the scope is an instance of.
-    pub module: &'a str,
-    /// The definition that module is a copy of.
-    pub def: &'a str,
-    /// The cells of the parent that precede it.
-    pub before_cells: u32,
-    /// The place among the instances of the parent with the same `before_cells`.
-    pub seq: u32,
-    /// What the record holds of its border.
-    pub state: ScopeState,
 }
 
 /// One boundary buffer for [`HierRecord::with_buffers`].
@@ -356,29 +309,13 @@ pub struct NewBuffer<'a> {
 }
 
 impl TreeBuilder {
-    /// Adds a scope and returns its row. The one place that makes the rows of the instance
-    /// tree: the mapper ([`HierRecord::with_scopes`]) and `design.flatten` both come here.
-    pub fn push_scope(&mut self, s: NewScope<'_>) {
-        let h = HInst {
-            path: self.pool.id(s.path),
-            name: self.pool.id(s.name),
-            parent: s.parent,
-            module: self.pool.id(s.module),
-            def: self.pool.id(s.def),
-            before_cells: s.before_cells,
-            seq: s.seq,
-            state: s.state,
-        };
-        self.insts.push(h);
-    }
-
     /// A builder that holds the rows of `t`; its new rows go after them.
     #[must_use]
     #[doc(hidden)]
     pub fn from_tree(t: &Tree) -> TreeBuilder {
         TreeBuilder {
             pool: Pool::from_strings(t.strings.clone()),
-            insts: t.insts.clone(),
+            rooted: t.rooted,
             ports: t.ports.clone(),
             pins: t.pins.clone(),
             nets: t.nets.clone(),
@@ -391,10 +328,71 @@ impl TreeBuilder {
 
     /// Seals the rows.
     #[must_use]
-    pub fn finish(self) -> Tree {
+    pub fn finish(mut self) -> Tree {
+        self.group_rows();
+        self.into_tree()
+    }
+
+    /// [`TreeBuilder::finish`] with the rows as they were pushed: a crafted record for a test of
+    /// the reader.
+    #[cfg(test)]
+    pub(crate) fn finish_unsorted(self) -> Tree {
+        self.into_tree()
+    }
+
+    /// Groups the rows by the number of their scope, ascending, each group keeping its order.
+    fn group_rows(&mut self) {
+        // The rows are grouped by the number of their scope, ascending: a reader finds the rows
+        // of a scope by a search. A builder that walks the scopes in preorder (which is not the
+        // order of the numbers when scopes were added to a tree later) may push them in any
+        // order, so they are sorted here, each group keeping its order. The sinks name a pin by
+        // its row, so they follow the pins.
+        let mut order: Vec<u32> = (0..self.pins.len()).map(row_u32).collect();
+        if !non_decreasing(self.pins.iter().map(|p| p.inst)) {
+            order.sort_by_key(|&k| (self.pins[k as usize].inst, k));
+            let mut to = vec![0_u32; order.len()];
+            for (new, &old) in order.iter().enumerate() {
+                to[old as usize] = row_u32(new);
+            }
+            self.pins = order
+                .iter()
+                .map(|&k| self.pins[k as usize].clone())
+                .collect();
+            for k in &mut self.sinks {
+                if let Some(&n) = to.get(k.pin as usize) {
+                    k.pin = n;
+                }
+            }
+            self.sinks.sort_unstable();
+            self.sinks.dedup();
+        }
+        self.ports.sort_by_key(|p| p.inst);
+        if !non_decreasing(self.nets.iter().map(|n| n.inst)) {
+            let mut order: Vec<u32> = (0..self.nets.len()).map(row_u32).collect();
+            order.sort_by_key(|&k| (self.nets[k as usize].inst, k));
+            let mut to = vec![0_u32; order.len()];
+            for (new, &old) in order.iter().enumerate() {
+                to[old as usize] = row_u32(new);
+            }
+            self.nets = order
+                .iter()
+                .map(|&k| {
+                    let mut n = self.nets[k as usize].clone();
+                    if n.rep != NONE {
+                        n.rep = to.get(n.rep as usize).copied().unwrap_or(n.rep);
+                    }
+                    n
+                })
+                .collect();
+        }
+        self.buses.sort_by_key(|b| b.inst);
+        self.buffers.sort_by_key(|b| b.inst);
+    }
+
+    fn into_tree(self) -> Tree {
         Tree {
             strings: self.pool.strings,
-            insts: self.insts,
+            rooted: self.rooted,
             ports: self.ports,
             pins: self.pins,
             nets: self.nets,
@@ -489,45 +487,6 @@ impl Markers {
     }
 }
 
-/// A hierarchy record with its [`HierRecord::path_index`], for the lookups of an edit that names
-/// new cells.
-#[derive(Clone, Debug)]
-pub struct ScopeLookup {
-    rec: HierRecord,
-    index: HashMap<String, u32>,
-}
-
-impl ScopeLookup {
-    /// The common parent scope of the flat objects `names`: the longest path that is a prefix,
-    /// by segments, of the recorded scope of every name (see [`HierRecord::scope_of`]; a name in
-    /// an unrecorded scope counts as its nearest recorded ancestor). The root for no name, a
-    /// name at the top, or scopes with nothing in common.
-    #[must_use]
-    pub fn common_scope<'a>(
-        &self,
-        names: impl IntoIterator<Item = &'a str>,
-    ) -> hier_name::HierPath {
-        let mut common: Option<&str> = None;
-        for name in names {
-            let path = self.rec.path_of(&self.index, name);
-            common = Some(match common {
-                None => path,
-                Some(c) => {
-                    let n: usize = hier_name::split(c)
-                        .zip(hier_name::split(path))
-                        .take_while(|(a, b)| a == b)
-                        .map(|(a, _)| a.len() + 1)
-                        .sum();
-                    &c[..n.saturating_sub(1)]
-                }
-            });
-        }
-        common
-            .and_then(|c| hier_name::HierPath::parse(hier_name::Form::Flat, c).ok())
-            .unwrap_or_default()
-    }
-}
-
 impl HierRecord {
     /// The text of string `id` of the tree.
     ///
@@ -538,17 +497,12 @@ impl HierRecord {
         self.tree.str(id)
     }
 
-    /// The scopes of the tree in depth-first order. Row 0 is the top module. Empty when the
-    /// record holds markers only.
+    /// True when the record is about the scopes of the top module of the design: the rows of the
+    /// scope table that the top owns, which the design holds. A record that holds markers only is
+    /// not.
     #[must_use]
-    pub fn scopes(&self) -> &[HInst] {
-        &self.tree.insts
-    }
-
-    /// The state of scope `scope` (a row of [`HierRecord::scopes`]).
-    #[must_use]
-    pub fn state_of(&self, scope: u32) -> Option<ScopeState> {
-        self.tree.insts.get(scope as usize).map(|h| h.state)
+    pub fn rooted(&self) -> bool {
+        self.tree.rooted
     }
 
     /// The ports of the module of scope `scope`: empty for a dissolved scope.
@@ -618,33 +572,23 @@ impl HierRecord {
         self.with_tree(b.finish())
     }
 
-    /// The record with the scopes of `tree` in place of the tree and the same markers. The
-    /// scopes have no port, pin, net or bus rows; a kept scope other than the top gets its rows
-    /// from the caller, which extends the builder it takes from [`HierRecord::tree`].
+    /// The record of a design whose scopes are rows of the scope table and that has no border:
+    /// the same markers and an empty tree with [`HierRecord::rooted`] set. The rows the record
+    /// had (ports, pins, nets, buses, buffers, sinks of an earlier flatten or map) go.
     #[must_use]
-    pub fn with_scopes(&self, tree: &ScopeTree) -> HierRecord {
-        let mut b = TreeBuilder::default();
-        let mut seen: HashMap<u32, u32> = HashMap::new();
-        for (k, (row, path)) in tree.rows().iter().zip(tree.paths()).enumerate() {
-            let seq = if k == 0 {
-                0
-            } else {
-                let n = seen.entry(row.parent).or_insert(0);
-                let seq = *n;
-                *n += 1;
-                seq
-            };
-            b.push_scope(NewScope {
-                path: path.as_flat(),
-                name: if k == 0 { "" } else { &row.name },
-                parent: if k == 0 { NONE } else { row.parent },
-                module: &row.module,
-                def: &row.module,
-                before_cells: 0,
-                seq,
-                state: row.state,
-            });
-        }
+    pub fn with_scopes_only(&self) -> HierRecord {
+        let b = TreeBuilder {
+            rooted: true,
+            ..TreeBuilder::default()
+        };
+        self.with_tree(b.finish())
+    }
+
+    /// The record with the flag [`HierRecord::rooted`] set and the same rows and markers.
+    #[must_use]
+    pub fn with_rooted(&self, rooted: bool) -> HierRecord {
+        let mut b = TreeBuilder::from_tree(&self.tree);
+        b.rooted = rooted;
         self.with_tree(b.finish())
     }
 
@@ -669,11 +613,11 @@ impl HierRecord {
     /// The flat name of the cell of a sink, `None` for a port of the top module: the path of its
     /// scope and the local name, joined by the one rule of [`sc_core::hier_name`].
     #[must_use]
-    pub fn sink_cell(&self, s: &HSink) -> Option<String> {
+    pub fn sink_cell(&self, d: &crate::Design, s: &HSink) -> Option<String> {
         if s.cell == NONE {
             return None;
         }
-        let path = self.str(self.tree.insts.get(s.scope as usize)?.path);
+        let path = scope_path(d, s.scope)?;
         Some(sc_core::hier_name::object_parts(path, self.str(s.cell)).concat())
     }
 
@@ -730,7 +674,7 @@ impl HierRecord {
     /// The flat name of the net of row `row` of [`HierRecord::nets`]: derived from the
     /// representative row, see [`HNet`].
     #[must_use]
-    pub fn flat_key(&self, row: usize) -> (String, Option<i32>) {
+    pub fn flat_key(&self, d: &crate::Design, row: usize) -> (String, Option<i32>) {
         let t = &*self.tree;
         let mut r = &t.nets[row];
         if r.rep == NONE {
@@ -746,7 +690,7 @@ impl HierRecord {
         if let Some(v) = r.constant {
             return (format!("<const{}>", u8::from(v)), None);
         }
-        let path = t.str(t.insts[r.inst as usize].path);
+        let path = scope_path(d, r.inst).unwrap_or("");
         let local = t.str(r.name);
         (hier_name::object_parts(path, local).concat(), r.bit)
     }
@@ -933,53 +877,9 @@ impl HierRecord {
         }
     }
 
-    /// An index from the flat text of the instance path to the instance row, for
-    /// [`HierRecord::scope_of`]. The top has no entry. The keys are `HierPath::as_flat` text, so
-    /// a `&str` is looked up without allocating.
-    #[must_use]
-    pub fn path_index(&self) -> HashMap<String, u32> {
-        let t = &*self.tree;
-        let mut m = HashMap::with_capacity(t.insts.len());
-        for (i, h) in t.insts.iter().enumerate().skip(1) {
-            if let Ok(i) = u32::try_from(i) {
-                m.insert(t.str(h.path).to_owned(), i);
-            }
-        }
-        m
-    }
-
-    /// The scope of the flat object `name` and its local name: the instance whose path is
-    /// the longest scope prefix of `name` (see [`hier_name::scopes`]), or the top (row 0) when
-    /// there is none.
-    /// `index` comes from [`HierRecord::path_index`].
-    #[must_use]
-    pub fn scope_of<'a>(index: &HashMap<String, u32>, name: &'a str) -> (u32, &'a str) {
-        hier_name::scopes(name)
-            .find_map(|(scope, local)| index.get(scope).map(|&i| (i, local)))
-            .unwrap_or((0, name))
-    }
-
-    /// The path of the flat object `name`'s scope, `""` for the top.
-    #[must_use]
-    pub fn path_of<'a>(&self, index: &HashMap<String, u32>, name: &'a str) -> &'a str {
-        match HierRecord::scope_of(index, name) {
-            (0, _) => "",
-            // The scope text ends one separator before the local name.
-            (_, local) => &name[..name.len() - local.len() - 1],
-        }
-    }
-
-    /// The lookup of scopes by flat name of this record, built once and read by
-    /// [`ScopeLookup::common_scope`].
-    #[must_use]
-    pub fn scope_lookup(&self) -> ScopeLookup {
-        ScopeLookup {
-            index: self.path_index(),
-            rec: self.clone(),
-        }
-    }
-
-    /// Checks the references of the rows.
+    /// Checks the rows against the pool of the record and against each other: the strings, the
+    /// directions, the grouping of the rows by scope and the order of the rows. The scopes the
+    /// rows name are rows of the design, so the check of those is [`HierRecord::validate_against`].
     ///
     /// # Errors
     /// What is wrong, in words.
@@ -989,30 +889,10 @@ impl HierRecord {
         let n_str = b.strings.len();
         let s_ok = |s: u32| (s as usize) < n_str;
         let k_ok = |k: NetKey| s_ok(k.0);
-        let n = b.insts.len();
-        for (i, h) in b.insts.iter().enumerate() {
-            let parent_ok = if i == 0 {
-                h.parent == NONE
-            } else {
-                (h.parent as usize) < i
-            };
-            if !parent_ok {
-                return Err(format!(
-                    "instance {i} has a parent that does not precede it"
-                ));
-            }
-            if ![h.path, h.name, h.module, h.def].into_iter().all(s_ok) {
-                return Err(format!("instance {i} names a string outside the pool"));
-            }
-            if i == 0 && h.state != ScopeState::Kept {
-                return Err("the top scope is not kept".to_owned());
-            }
-        }
-        let inst_ok = |i: u32| (i as usize) < n;
         if !b
             .ports
             .iter()
-            .all(|p| inst_ok(p.inst) && s_ok(p.name) && p.dir <= 2 && p.local.is_none_or(k_ok))
+            .all(|p| s_ok(p.name) && p.dir <= 2 && p.local.is_none_or(k_ok))
             || !non_decreasing(b.ports.iter().map(|p| p.inst))
         {
             return Err(
@@ -1022,7 +902,7 @@ impl HierRecord {
         if !b
             .pins
             .iter()
-            .all(|p| inst_ok(p.inst) && s_ok(p.name) && p.local.is_none_or(k_ok))
+            .all(|p| s_ok(p.name) && p.local.is_none_or(k_ok))
             || !non_decreasing(b.pins.iter().map(|p| p.inst))
         {
             return Err("a pin is out of range or the pins are not grouped by instance".to_owned());
@@ -1038,27 +918,96 @@ impl HierRecord {
                     && r.ext.is_none()
             }
         };
-        if !b
-            .nets
-            .iter()
-            .all(|r| inst_ok(r.inst) && s_ok(r.name) && rep_ok(r))
+        if !b.nets.iter().all(|r| s_ok(r.name) && rep_ok(r))
             || !non_decreasing(b.nets.iter().map(|r| r.inst))
         {
             return Err("a net is out of range or the nets are not grouped by instance".to_owned());
         }
-        if !b
-            .buses
-            .iter()
-            .all(|x| inst_ok(x.inst) && s_ok(x.name) && x.kind <= 1)
+        if !b.buses.iter().all(|x| s_ok(x.name) && x.kind <= 1)
             || !non_decreasing(b.buses.iter().map(|x| x.inst))
         {
             return Err(
                 "a bus is out of range or the buses are not grouped by instance".to_owned(),
             );
         }
-        self.check_buffers()?;
-        self.check_sinks()?;
-        self.check_dissolved_have_no_border()
+        if !b
+            .buffers
+            .iter()
+            .all(|x| s_ok(x.name) && s_ok(x.cell) && x.dir <= 1)
+            || !non_decreasing(b.buffers.iter().map(|x| x.inst))
+        {
+            return Err(
+                "a boundary buffer is out of range or the buffers are not grouped by scope"
+                    .to_owned(),
+            );
+        }
+        // Within a scope the rows are sorted by cell name, each cell once: one lookup is a search.
+        if b.buffers.windows(2).any(|w| {
+            w[0].inst == w[1].inst && b.strings[w[0].cell as usize] >= b.strings[w[1].cell as usize]
+        }) {
+            return Err(
+                "the boundary buffers of a scope are not sorted by cell name and unique".to_owned(),
+            );
+        }
+        self.check_sinks()
+    }
+
+    /// Checks the scopes the rows name against the scope table of `d`: each is the top (0) or a
+    /// scope of the top module, the top is kept, only a dissolved scope has a boundary buffer
+    /// and a dissolved scope has no port, pin, net or bus row.
+    ///
+    /// # Errors
+    /// What is wrong, in words.
+    pub fn validate_against(&self, d: &crate::Design) -> Result<(), String> {
+        let b = &*self.tree;
+        if !b.rooted {
+            let any = !b.ports.is_empty()
+                || !b.pins.is_empty()
+                || !b.nets.is_empty()
+                || !b.buses.is_empty()
+                || !b.buffers.is_empty()
+                || !b.sinks.is_empty();
+            return if any {
+                Err("a record that is not rooted has rows".to_owned())
+            } else {
+                Ok(())
+            };
+        }
+        let in_top = |i: u32| {
+            i == 0
+                || (i <= d.scopes.len() && d.scopes.owner_of(sc_core::id::ScopeId::new(i)) == d.top)
+        };
+        let state = |i: u32| d.scopes.state_of(sc_core::id::ScopeId::new(i));
+        if !b.ports.iter().all(|p| in_top(p.inst))
+            || !b.pins.iter().all(|p| in_top(p.inst))
+            || !b.nets.iter().all(|r| in_top(r.inst))
+            || !b.buses.iter().all(|x| in_top(x.inst))
+            || !b.buffers.iter().all(|x| in_top(x.inst))
+        {
+            return Err("a row names a scope that is not a scope of the top module".to_owned());
+        }
+        if !b
+            .sinks
+            .iter()
+            .all(|x| (x.cell == NONE && x.scope == 0) || (x.cell != NONE && in_top(x.scope)))
+        {
+            return Err("a sink names a scope that is not a scope of the top module".to_owned());
+        }
+        if b.buffers
+            .iter()
+            .any(|x| state(x.inst) != ScopeState::Dissolved)
+        {
+            return Err("a kept scope has a boundary buffer row".to_owned());
+        }
+        let dissolved = |i: u32| state(i) == ScopeState::Dissolved;
+        if b.ports.iter().any(|p| dissolved(p.inst))
+            || b.pins.iter().any(|p| dissolved(p.inst))
+            || b.nets.iter().any(|r| dissolved(r.inst))
+            || b.buses.iter().any(|x| dissolved(x.inst))
+        {
+            return Err("a dissolved scope has a port, pin, net or bus row".to_owned());
+        }
+        Ok(())
     }
 
     /// The markers name strings of the pool and are sorted by name.
@@ -1098,73 +1047,18 @@ impl HierRecord {
         Ok(())
     }
 
-    /// The boundary buffer rows name a scope, strings and a direction of the record, are grouped
-    /// by scope, and belong to a dissolved scope.
-    fn check_buffers(&self) -> Result<(), String> {
-        let b = &*self.tree;
-        let n_str = b.strings.len();
-        let s_ok = |s: u32| (s as usize) < n_str;
-        let inst_ok = |i: u32| (i as usize) < b.insts.len();
-        if !b
-            .buffers
-            .iter()
-            .all(|x| inst_ok(x.inst) && s_ok(x.name) && s_ok(x.cell) && x.dir <= 1)
-            || !non_decreasing(b.buffers.iter().map(|x| x.inst))
-        {
-            return Err(
-                "a boundary buffer is out of range or the buffers are not grouped by scope"
-                    .to_owned(),
-            );
-        }
-        // Within a scope the rows are sorted by cell name, each cell once: one lookup is a search.
-        if b.buffers.windows(2).any(|w| {
-            w[0].inst == w[1].inst && b.strings[w[0].cell as usize] >= b.strings[w[1].cell as usize]
-        }) {
-            return Err(
-                "the boundary buffers of a scope are not sorted by cell name and unique".to_owned(),
-            );
-        }
-        if b.buffers
-            .iter()
-            .any(|x| b.insts[x.inst as usize].state != ScopeState::Dissolved)
-        {
-            return Err("a kept scope has a boundary buffer row".to_owned());
-        }
-        Ok(())
-    }
-
     /// The sink rows name a pin row and strings of the record, and are sorted without repeats.
     fn check_sinks(&self) -> Result<(), String> {
         let b = &*self.tree;
         let n_str = b.strings.len();
         let s_ok = |s: u32| (s as usize) < n_str;
         if !b.sinks.iter().all(|x| {
-            (x.pin as usize) < b.pins.len()
-                && s_ok(x.name)
-                && if x.cell == NONE {
-                    x.scope == 0
-                } else {
-                    s_ok(x.cell) && (x.scope as usize) < b.insts.len()
-                }
+            (x.pin as usize) < b.pins.len() && s_ok(x.name) && (x.cell == NONE || s_ok(x.cell))
         }) {
             return Err("a sink is out of range".to_owned());
         }
         if b.sinks.windows(2).any(|w| w[0] >= w[1]) {
             return Err("the sinks are not sorted and unique".to_owned());
-        }
-        Ok(())
-    }
-
-    /// A dissolved scope has no port, pin, net or bus row.
-    fn check_dissolved_have_no_border(&self) -> Result<(), String> {
-        let b = &*self.tree;
-        let dissolved = |i: u32| b.insts[i as usize].state == ScopeState::Dissolved;
-        if b.ports.iter().any(|p| dissolved(p.inst))
-            || b.pins.iter().any(|p| dissolved(p.inst))
-            || b.nets.iter().any(|r| dissolved(r.inst))
-            || b.buses.iter().any(|x| dissolved(x.inst))
-        {
-            return Err("a dissolved scope has a port, pin, net or bus row".to_owned());
         }
         Ok(())
     }
@@ -1214,7 +1108,24 @@ impl HierRecord {
     }
 }
 
+/// The flat path text of scope `scope` (a number of the scope table, 0 for the top), `None`
+/// when the table has no such scope.
+#[must_use]
+pub fn scope_path(d: &crate::Design, scope: u32) -> Option<&str> {
+    use sc_core::names::NameLookup;
+    let id = sc_core::id::ScopeId::new(scope);
+    if id.is_root() {
+        return Some("");
+    }
+    d.scopes.path_of(id).map(|p| d.name(p))
+}
+
 /// The rows of `rows` (grouped by instance, in instance order) that belong to instance `inst`.
+/// A row number as the record stores it.
+fn row_u32(k: usize) -> u32 {
+    u32::try_from(k).unwrap_or(u32::MAX)
+}
+
 fn rows_of_inst<T>(rows: &[T], inst: impl Fn(&T) -> u32, scope: u32) -> &[T] {
     let lo = rows.partition_point(|r| inst(r) < scope);
     let hi = rows.partition_point(|r| inst(r) <= scope);
@@ -1277,7 +1188,9 @@ impl Extension for HierRecord {
     }
 
     fn wants_absorb(&self) -> bool {
-        !self.markers.blocks.is_empty()
+        // A block needs its guarded set kept; a tree that names the scopes of the top module
+        // needs to go when the top changes.
+        !self.markers.blocks.is_empty() || *self.tree != Tree::default()
     }
 
     /// An instance of a module that is added, deleted or given another master can change how
@@ -1299,7 +1212,17 @@ impl Extension for HierRecord {
                 _ => false,
             })
         });
-        if !moves_a_module {
+        // The rows of the tree name the scopes of the top module: another top has none of them,
+        // so the tree goes (the markers stay) and the checkpoint written next loads.
+        let changes_top = cx.before.top != cx.after.top;
+        if changes_top && *self.tree != Tree::default() {
+            let new = self.with_tree(Tree::default());
+            return match crate::flatten::guard_update(cx.after, &new) {
+                Some(g) => Absorbed::Replace(Arc::new(g), Vec::new()),
+                None => Absorbed::Replace(Arc::new(new), Vec::new()),
+            };
+        }
+        if !moves_a_module || self.markers.blocks.is_empty() {
             return Absorbed::Keep;
         }
         match crate::flatten::guard_update(cx.after, self) {
@@ -1307,6 +1230,190 @@ impl Extension for HierRecord {
             None => Absorbed::Keep,
         }
     }
+}
+
+/// One scope of the top module, as the scope table of the design holds it.
+#[derive(Clone, Copy, Debug)]
+pub struct ScopeView<'a> {
+    /// The scope.
+    pub id: sc_core::id::ScopeId,
+    /// The flat path, `""` for the top.
+    pub path: &'a str,
+    /// The instance name in the parent, `""` for the top.
+    pub name: &'a str,
+    /// The parent scope, [`sc_core::id::ScopeId::ROOT`] for a scope at the top and for the top.
+    pub parent: sc_core::id::ScopeId,
+    /// The module the scope is an instance of (the top module for the top).
+    pub module: &'a str,
+    /// The definition of that module.
+    pub def: &'a str,
+    /// The cells of the parent that precede it.
+    pub before_cells: u32,
+    /// The place among the scopes of the parent with the same `before_cells`.
+    pub seq: u32,
+    /// What the record holds of its border.
+    pub state: ScopeState,
+}
+
+/// The scopes of the top module of a design in preorder: the top itself (scope 0) and
+/// every row of the scope table that the top module owns. The one list of the tree that
+/// `design.flatten` made or the map kept: the record names a scope by its number in the table,
+/// and the scopes of the other modules (the insides of blocks) are not in it.
+#[derive(Clone, Debug)]
+pub struct TopScopes<'a> {
+    d: &'a crate::Design,
+    /// The scope of each position; position 0 is the top.
+    ids: Vec<sc_core::id::ScopeId>,
+    /// The position of each scope by its number, `u32::MAX` for one that is not the top's.
+    pos: Vec<u32>,
+}
+
+impl<'a> TopScopes<'a> {
+    /// The scopes of the top module of `d`, in preorder: a scope, then each of its children
+    /// (in the order of the table) with their subtrees. Only the top when it has none, and none at
+    /// all when `d` has no top.
+    #[must_use]
+    pub fn of(d: &'a crate::Design) -> TopScopes<'a> {
+        let mut ids = Vec::new();
+        if let Some(top) = d.top {
+            // The children of each scope of the top module, by the number of the parent, in the
+            // order of the table (a dense list of the scopes of the top only).
+            let mut kids: std::collections::HashMap<u32, Vec<u32>> =
+                std::collections::HashMap::new();
+            for i in 0..d.scopes.len() {
+                if *d.scopes.owner.get(i) == top {
+                    let id = sc_core::id::ScopeId::new(i + 1);
+                    let parent = d.scopes.parent_of(id).map_or(0, sc_core::id::ScopeId::raw);
+                    kids.entry(parent).or_default().push(id.raw());
+                }
+            }
+            let mut stack: Vec<u32> = vec![0];
+            while let Some(s) = stack.pop() {
+                ids.push(sc_core::id::ScopeId::new(s));
+                if let Some(k) = kids.get(&s) {
+                    stack.extend(k.iter().rev());
+                }
+            }
+        }
+        let mut pos = vec![u32::MAX; d.scopes.len() as usize + 1];
+        for (k, id) in ids.iter().enumerate() {
+            pos[id.index()] = u32::try_from(k).unwrap_or(u32::MAX);
+        }
+        TopScopes { d, ids, pos }
+    }
+
+    /// The number of scopes, the top included.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    /// True when the design has no top.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    /// The scope at position `k`.
+    #[must_use]
+    pub fn id(&self, k: usize) -> sc_core::id::ScopeId {
+        self.ids[k]
+    }
+
+    /// The position of scope `id`, `None` when it is not a scope of the top module.
+    #[must_use]
+    pub fn position(&self, id: sc_core::id::ScopeId) -> Option<usize> {
+        self.pos
+            .get(id.index())
+            .filter(|&&k| k != u32::MAX)
+            .map(|&k| k as usize)
+    }
+
+    /// The scope at position `k`.
+    ///
+    /// # Panics
+    /// Panics when `k` is not a position.
+    #[must_use]
+    pub fn view(&self, k: usize) -> ScopeView<'a> {
+        use sc_core::names::NameLookup;
+        let d = self.d;
+        let id = self.ids[k];
+        let top_name = || d.top.map_or("", |t| d.name(*d.modules.name.get(t.raw())));
+        let text = |n: Option<sc_core::id::NameId>| n.map_or("", |n| d.name(n));
+        ScopeView {
+            id,
+            path: text(d.scopes.path_of(id)),
+            name: text(d.scopes.name_of(id)),
+            parent: d.scopes.parent_of(id).unwrap_or(sc_core::id::ScopeId::ROOT),
+            module: if id.is_root() {
+                top_name()
+            } else {
+                text(d.scopes.module_of(id))
+            },
+            def: if id.is_root() {
+                top_name()
+            } else {
+                text(d.scopes.def_of(id))
+            },
+            before_cells: d.scopes.before_cells_of(id),
+            seq: d.scopes.seq_of(id),
+            state: d.scopes.state_of(id),
+        }
+    }
+
+    /// The position of every scope of the table by its number (the root, 0, is position 0),
+    /// `u32::MAX` for a scope of another module: one array to look the position of the scope of
+    /// many objects up.
+    #[must_use]
+    pub fn positions(&self) -> Vec<u32> {
+        self.pos.clone()
+    }
+
+    /// The scopes in order.
+    pub fn iter(&self) -> impl Iterator<Item = ScopeView<'a>> + '_ {
+        (0..self.ids.len()).map(|k| self.view(k))
+    }
+
+    /// The scope of each flat path, the top excluded.
+    #[must_use]
+    pub fn by_path(&self) -> HashMap<&'a str, sc_core::id::ScopeId> {
+        self.iter().skip(1).map(|v| (v.path, v.id)).collect()
+    }
+}
+
+/// The common parent scope of `scopes`: the deepest scope that is the scope or an ancestor of
+/// each. The root (the top) for no scope or scopes with nothing in common.
+#[must_use]
+pub fn common_scope(
+    d: &crate::Design,
+    scopes: impl IntoIterator<Item = sc_core::id::ScopeId>,
+) -> sc_core::id::ScopeId {
+    use sc_core::id::ScopeId;
+    let chain = |mut s: ScopeId| {
+        let mut up = vec![s];
+        while let Some(p) = d.scopes.parent_of(s) {
+            up.push(p);
+            s = p;
+        }
+        up.reverse();
+        up
+    };
+    let mut common: Option<Vec<ScopeId>> = None;
+    for s in scopes {
+        let c = chain(s);
+        common = Some(match common {
+            None => c,
+            Some(prev) => prev
+                .iter()
+                .zip(&c)
+                .take_while(|(a, b)| a == b)
+                .map(|(a, _)| *a)
+                .collect(),
+        });
+    }
+    common
+        .and_then(|c| c.last().copied())
+        .unwrap_or(ScopeId::ROOT)
 }
 
 #[cfg(test)]

@@ -23,12 +23,11 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::geom::{Orient, Point};
-use sc_core::hier_name::HierPath;
 use sc_core::id::{InstId, IoPinId, LibCellId, ModuleId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
 use sc_db::dont_touch::DontTouch;
 use sc_db::library::PinDirection;
-use sc_db::{Design, HierRecord, LibSet, MasterRef, PlaceStatus, PortDir};
+use sc_db::{Design, LibSet, MasterRef, PlaceStatus, PortDir};
 use sc_kernel::{Ctx, try_map};
 use sc_synth::tie_output;
 use schemars::JsonSchema;
@@ -474,40 +473,31 @@ fn apply(
     let mut counters: BTreeMap<u32, u32> = BTreeMap::new();
     let mut made: BTreeSet<InstId> = BTreeSet::new();
     let mut added = 0u64;
-    let lookup = sc_db::hierarchy::scoped(d).map(HierRecord::scope_lookup);
     for tie in &plan.ties {
         // In a flat design with a record the cell and its net sit in the common parent scope of
         // its sinks (a port is at the top). A tie with no sink stays in the top scope.
-        let scope = match &lookup {
-            Some(lookup) => {
-                let sinks: Vec<std::borrow::Cow<'_, str>> = tie
-                    .sinks
-                    .iter()
-                    .map(|p| d.inst_name(*d.pins.inst.get(p.raw())))
-                    .chain(tie.ports.iter().map(|_| std::borrow::Cow::Borrowed("")))
-                    .collect();
-                lookup.common_scope(sinks.iter().map(|n| &**n))
-            }
-            _ => HierPath::root(),
-        };
+        let scope = sc_db::common_scope(
+            d,
+            tie.sinks
+                .iter()
+                .map(|p| *d.insts.scope.get(d.pins.inst.get(p.raw()).raw()))
+                .chain(tie.ports.iter().map(|_| sc_core::id::ScopeId::ROOT)),
+        );
+        let above = d.scopes.path_of(scope).map_or("", |p| d.name(p));
         let k = counters.entry(tie.module.raw()).or_insert(0);
         let (name, net_name) = loop {
-            let name = scope.object(&format!("{PREFIX}{k}"));
+            let name = format!("{PREFIX}{k}");
             let net_name = format!("{name}_net");
             *k += 1;
             let m = tie.module.raw();
-            if !used.contains(&(m, name.clone())) && !used.contains(&(m, net_name.clone())) {
+            let flat = |n: &str| sc_core::hier_name::object(above, n);
+            if !used.contains(&(m, flat(&name))) && !used.contains(&(m, flat(&net_name))) {
                 break (name, net_name);
             }
         };
-        let inst = t.add_inst(
-            sc_db::ROOT_SCOPE,
-            &name,
-            tie.module,
-            MasterRef::LibCell(tie.cell),
-        )?;
+        let inst = t.add_inst(scope, &name, tie.module, MasterRef::LibCell(tie.cell))?;
         let pin = t.add_pin(inst, &libs.master(tie.cell).pins[tie.pin].name)?;
-        let net = t.add_net(sc_db::ROOT_SCOPE, &net_name, tie.module)?;
+        let net = t.add_net(scope, &net_name, tie.module)?;
         t.connect(pin, Some(net))?;
         for &s in &tie.sinks {
             t.connect(s, Some(net))?;

@@ -719,12 +719,16 @@ fn hierarchical_patterns_find_the_same_cells_before_and_after_flatten() {
     assert_eq!(find(&after, QueryKind::Cell, "u1/g"), ["u1/g"]);
     assert_eq!(find(&after, QueryKind::Cell, "u2/*"), Vec::<String>::new());
     // The pattern resolves against the record: the cell belongs to the scope `u1`.
-    let rec = snap.design.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
-    let index = rec.path_index();
-    let (scope, local) = sc_db::HierRecord::scope_of(&index, "u1/g");
+    let d = &snap.design;
+    let cell = (0..d.insts.len())
+        .find(|&i| d.inst_name(i) == "u1/g")
+        .unwrap();
     assert_eq!(
-        (rec.str(rec.scopes()[scope as usize].path), local),
-        ("u1", "g")
+        (
+            sc_db::hierarchy::scope_path(d, d.insts.scope.get(cell).raw()),
+            d.inst_local(cell)
+        ),
+        (Some("u1"), "g")
     );
 }
 

@@ -105,6 +105,8 @@ pub(crate) struct Index {
     pub(crate) ports: HashMap<ModuleId, Vec<PortId>>,
     pub(crate) buses: HashMap<ModuleId, Vec<sc_core::id::BusId>>,
     pub(crate) insts: HashMap<ModuleId, Vec<InstId>>,
+    /// The scopes of the tree of each module, in the order of the scope table (parents first).
+    pub(crate) scopes: HashMap<ModuleId, Vec<sc_core::id::ScopeId>>,
 }
 
 impl Index {
@@ -139,8 +141,51 @@ impl Index {
                 .or_default()
                 .push(InstId::new(i));
         }
+        for i in crate::flatten::rows(d.scopes.len(), scan) {
+            ix.scopes
+                .entry(*d.scopes.owner.get(i))
+                .or_default()
+                .push(sc_core::id::ScopeId::new(i + 1));
+        }
         ix
     }
+}
+
+/// Copies the scopes of the tree of module `from` (of `d`) into the tree of module `to`, parents
+/// first, and returns the copy of each scope; the root is the copy of the root.
+pub(crate) fn copy_scopes(
+    txn: &mut Txn,
+    d: &Design,
+    ix: &Index,
+    from: ModuleId,
+    to: ModuleId,
+) -> Result<HashMap<sc_core::id::ScopeId, sc_core::id::ScopeId>, DbError> {
+    use sc_core::id::ScopeId;
+    let mut map: HashMap<ScopeId, ScopeId> = HashMap::new();
+    map.insert(ScopeId::ROOT, ScopeId::ROOT);
+    for &s in ix.scopes.get(&from).map_or(&[][..], Vec::as_slice) {
+        let parent = map[&d.scopes.parent_of(s).unwrap_or(ScopeId::ROOT)];
+        let text = |n: Option<sc_core::id::NameId>| n.map_or("", |n| txn.name(n)).to_owned();
+        let (name, module, def) = (
+            text(d.scopes.name_of(s)),
+            text(d.scopes.module_of(s)),
+            text(d.scopes.def_of(s)),
+        );
+        let copy = txn.add_scope(
+            parent,
+            to,
+            &name,
+            &crate::tables::ScopeInfo {
+                module: &module,
+                def: &def,
+                state: d.scopes.state_of(s),
+                before_cells: d.scopes.before_cells_of(s),
+                seq: d.scopes.seq_of(s),
+            },
+        )?;
+        map.insert(s, copy);
+    }
+    Ok(map)
 }
 
 struct State<'a> {
@@ -227,10 +272,12 @@ impl State<'_> {
         self.copies += 1;
         let new = txn.add_module(&name);
         let d = &self.d0;
+        let scope_map = copy_scopes(txn, d, &self.index, c, new)?;
         let mut net_map: HashMap<NetId, NetId> = HashMap::new();
         for &n in self.index.nets.get(&c).map_or(&[][..], Vec::as_slice) {
             let nm = txn.name(*d.nets.name.get(n.raw())).to_owned();
-            let copy = txn.add_net_bit(crate::ROOT_SCOPE, &nm, d.nets.bit_of(n), new)?;
+            let at = scope_map[d.nets.scope.get(n.raw())];
+            let copy = txn.add_net_bit(at, &nm, d.nets.bit_of(n), new)?;
             if let Some(v) = d.nets.constant_of(n) {
                 txn.set_net_constant(copy, Some(v))?;
             }
@@ -259,7 +306,8 @@ impl State<'_> {
         let mut regions: RegionCopies = HashMap::new();
         for &i in self.index.insts.get(&c).map_or(&[][..], Vec::as_slice) {
             let nm = txn.name(*d.insts.name.get(i.raw())).to_owned();
-            let copy = txn.add_inst(crate::ROOT_SCOPE, &nm, new, *d.insts.master.get(i.raw()))?;
+            let at = scope_map[d.insts.scope.get(i.raw())];
+            let copy = txn.add_inst(at, &nm, new, *d.insts.master.get(i.raw()))?;
             // A region with no record is a Word IR region: it stays shared, as it always did.
             if let Some(r) = d.insts.dp_region_of(i) {
                 let r2 = if d.dp_regions.record(r).is_some() {

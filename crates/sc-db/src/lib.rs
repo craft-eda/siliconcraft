@@ -67,7 +67,7 @@ pub use ext::{
 pub use flatten::{
     Flattened, clear_blocks, flatten, flatten_with, merged_note, set_block, unflatten, unflatten_db,
 };
-pub use hierarchy::{HIER, HierRecord, ScopeLookup, blocks};
+pub use hierarchy::{HIER, HierRecord, ScopeView, TopScopes, blocks, common_scope};
 pub use journal::{Dirty, Group, Op};
 pub use libset::{LibSet, LibSetError, LoadedLib};
 pub use names::{Names, NotScanned};
@@ -85,7 +85,8 @@ pub use scenarios::ScenarioDef;
 pub use tables::{
     BlockageKind, BlockageTable, BusKind, BusTable, DpRegionTable, GroupTable, InstOrigin,
     InstTable, IoPinTable, MasterRef, ModuleTable, NetTable, PinTable, PlaceStatus, PortDir,
-    PortTable, RegionKind, RegionRectTable, RegionTable, RowTable, SegTable, TrackDir, TrackTable,
+    PortTable, RegionKind, RegionRectTable, RegionTable, RowTable, ScopeInfo, ScopeTable, SegTable,
+    TrackDir, TrackTable,
 };
 pub use txn::Txn;
 pub use uniquify::{uniquify, uniquify_avoiding};

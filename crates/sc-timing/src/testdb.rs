@@ -311,12 +311,35 @@ pub(crate) fn leaf(
     cell: LibCellId,
     pins: &[(&str, NetId)],
 ) -> InstId {
+    let (scope, local) = scope_for(t, module, name);
     let i = t
-        .add_inst(sc_db::ROOT_SCOPE, name, module, MasterRef::LibCell(cell))
+        .add_inst(scope, local, module, MasterRef::LibCell(cell))
         .unwrap();
     for &(p, n) in pins {
         let pin = t.add_pin(i, p).unwrap();
         t.connect(pin, Some(n)).unwrap();
     }
     i
+}
+
+/// The scope of `module` whose path is the longest prefix of the flat `name`, and the rest of the
+/// name; the root and the whole name when there is none. A test builds a design by flat names.
+pub(crate) fn scope_for<'n>(
+    t: &Txn<'_>,
+    module: ModuleId,
+    name: &'n str,
+) -> (sc_core::id::ScopeId, &'n str) {
+    use sc_core::names::NameLookup;
+    let d = t.design();
+    sc_core::hier_name::scopes(name)
+        .find_map(|(prefix, local)| {
+            (0..d.scopes.len())
+                .map(|i| sc_core::id::ScopeId::new(i + 1))
+                .find(|&s| {
+                    d.scopes.owner_of(s) == Some(module)
+                        && d.scopes.path_of(s).is_some_and(|p| d.name(p) == prefix)
+                })
+                .map(|s| (s, local))
+        })
+        .unwrap_or((sc_core::id::ScopeId::ROOT, name))
 }

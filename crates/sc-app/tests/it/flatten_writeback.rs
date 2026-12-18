@@ -174,10 +174,9 @@ fn an_edited_flat_design_is_written_as_a_hierarchy_that_flattens_to_it() {
     let buf2 = MasterRef::LibCell(libs.cell("sky130_fd_sc_hd__buf_2").unwrap());
     let top = flat.top.unwrap();
     let mut t = c.db.begin();
-    let w = t.add_net(sc_db::ROOT_SCOPE, "p0/s1/w", top).unwrap();
-    let buf = t
-        .add_inst(sc_db::ROOT_SCOPE, "p0/s1/buf", top, buf1)
-        .unwrap();
+    let s1 = sc_db::TopScopes::of(&flat).by_path()["p0/s1"];
+    let w = t.add_net(s1, "w", top).unwrap();
+    let buf = t.add_inst(s1, "buf", top, buf1).unwrap();
     let pin = t.add_pin(buf, "A").unwrap();
     t.connect(pin, Some(find_net("p0/s1/n0"))).unwrap();
     let pin = t.add_pin(buf, "X").unwrap();
@@ -283,3 +282,73 @@ fn a_kept_block_is_written_as_it_is_and_the_scopes_around_it_come_back() {
     call(&reg, &mut back, "design.flatten", json!({})).unwrap();
     assert_eq!(view(&back.db.snapshot().design), view(&flat));
 }
+
+/// The blake3 hash of `text`: the bytes of the written Verilog are pinned by it. The values were
+/// taken from the writer before the scope of a cell was a column of the design, so a change of
+/// the bytes is a change of the written output.
+fn pinned(text: &str, want: &str) {
+    let got = blake3::hash(text.as_bytes()).to_hex().to_string();
+    assert_eq!(got, want, "the written Verilog changed:\n{text}");
+}
+
+fn write_v(reg: &Registry, c: &mut Ctx, hierarchy: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.v");
+    call(
+        reg,
+        c,
+        "io.write_verilog",
+        json!({"out": out, "hierarchy": hierarchy}),
+    )
+    .unwrap();
+    std::fs::read_to_string(out).unwrap()
+}
+
+/// A flattened design with a block: the stored and the recorded writer give the same bytes as
+/// before the scope was a column.
+#[test]
+fn the_bytes_of_a_flattened_design_with_a_block_are_pinned() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("hier.v");
+    std::fs::write(&src, HIER_V).unwrap();
+    let reg = registry();
+    let mut c = ctx(&reg);
+    call(&reg, &mut c, "io.read_verilog", json!({"files": [src]})).unwrap();
+    call(&reg, &mut c, "design.block", json!({"module": "stage"})).unwrap();
+    call(&reg, &mut c, "design.flatten", json!({})).unwrap();
+    pinned(&write_v(&reg, &mut c, "stored"), PIN_BLOCK_STORED);
+    pinned(&write_v(&reg, &mut c, "recorded"), PIN_BLOCK_RECORDED);
+}
+
+/// `io.write_verilog hierarchy=recorded` after a buffer is added inside a block.
+#[test]
+fn the_bytes_of_the_recorded_hierarchy_after_a_buffer_in_a_block_are_pinned() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("hier.v");
+    std::fs::write(&src, HIER_V).unwrap();
+    let reg = registry();
+    let mut c = read_flat(&reg, &src);
+    let flat = c.db.snapshot().design;
+    let libs = flat.libs.as_deref().unwrap();
+    let buf1 = MasterRef::LibCell(libs.cell("sky130_fd_sc_hd__buf_1").unwrap());
+    let top = flat.top.unwrap();
+    let net_in = (0..flat.nets.len())
+        .find(|&n| *flat.nets.alive.get(n) && flat.net_name(n) == "p0/s1/n0")
+        .map(NetId::new)
+        .unwrap();
+    let mut t = c.db.begin();
+    let at = sc_db::TopScopes::of(&flat).by_path()["p0/s1"];
+    let w = t.add_net(at, "w", top).unwrap();
+    let buf = t.add_inst(at, "buf", top, buf1).unwrap();
+    let pin = t.add_pin(buf, "A").unwrap();
+    t.connect(pin, Some(net_in)).unwrap();
+    let pin = t.add_pin(buf, "X").unwrap();
+    t.connect(pin, Some(w)).unwrap();
+    let _ = t.commit("buffer");
+    pinned(&write_v(&reg, &mut c, "recorded"), PIN_BUFFER_RECORDED);
+}
+
+const PIN_BLOCK_STORED: &str = "f55b9211c6de6b7e4d7744f50a0c3154d9e290bfef0f28bd1380c81792c742e3";
+const PIN_BLOCK_RECORDED: &str = "dd93cc5a2c03bc78e400cd6265ae523861fa75fc44e2ddb302a371c791b92c31";
+const PIN_BUFFER_RECORDED: &str =
+    "d715c18569868235e9739c92071b8cdd4521d1d4073121df14e0e8ff9aa5aa68";

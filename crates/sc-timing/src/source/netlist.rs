@@ -832,17 +832,14 @@ impl NetlistSource {
             let mut m = std::collections::HashMap::new();
             if let Some(rec) = sc_db::hierarchy::scoped(&self.d) {
                 for b in rec.buffers() {
-                    let Some(scope) = rec.scopes().get(b.inst as usize) else {
+                    let Some(path) = sc_db::hierarchy::scope_path(&self.d, b.inst) else {
                         continue;
                     };
                     let port = match b.bit {
                         Some(k) => format!("{}[{k}]", rec.str(b.name)),
                         None => rec.str(b.name).to_owned(),
                     };
-                    m.insert(
-                        rec.str(b.cell).to_owned(),
-                        super::join_pin(rec.str(scope.path), &port),
-                    );
+                    m.insert(rec.str(b.cell).to_owned(), super::join_pin(path, &port));
                 }
             }
             m
@@ -864,14 +861,11 @@ impl NetlistSource {
             let rows = rec.nets();
             let mut pending: Vec<(String, String)> = Vec::new();
             for (i, h) in rows.iter().enumerate() {
-                let Some(scope) = rec.scopes().get(h.inst as usize) else {
+                let Some(path) = sc_db::hierarchy::scope_path(&self.d, h.inst) else {
                     continue;
                 };
-                let own = text(
-                    sc_core::hier_name::object(rec.str(scope.path), rec.str(h.name)),
-                    h.bit,
-                );
-                let (flat, bit) = rec.flat_key(i);
+                let own = text(sc_core::hier_name::object(path, rec.str(h.name)), h.bit);
+                let (flat, bit) = rec.flat_key(&self.d, i);
                 let flat = text(flat, bit);
                 if own != flat {
                     pending.push((own, flat));
@@ -1250,22 +1244,38 @@ impl NetlistSource {
         // One row for each pin of an instance below the top, as the hierarchical design had: a
         // port that the parent leaves unconnected has none.
         for (row, p) in (0_u32..).zip(rec.pins()) {
-            let Some(inst) = rec.scopes().get(p.inst as usize) else {
+            let at = sc_core::id::ScopeId::new(p.inst);
+            if !self.d.scopes.contains(at) {
+                continue;
+            }
+            let Some(mut parent) = self.d.scopes.parent_of(at) else {
                 continue;
             };
-            if p.inst == 0 || inst.parent == sc_db::hierarchy::NONE {
+            // The nets of the record are those of the kept scopes and the top: the net of the
+            // pin is named in the nearest kept scope above (a dissolved scope has no rows).
+            while !parent.is_root()
+                && self.d.scopes.state_of(parent) != sc_db::hierarchy::ScopeState::Kept
+            {
+                parent = self
+                    .d
+                    .scopes
+                    .parent_of(parent)
+                    .unwrap_or(sc_core::id::ScopeId::ROOT);
+            }
+            if p.inst == 0 {
                 continue;
             }
             let Some(local) = p.local else { continue };
-            let Some(&net_row) = nets.get(&(inst.parent, local.0, local.1)) else {
+            let Some(&net_row) = nets.get(&(parent.raw(), local.0, local.1)) else {
                 continue;
             };
-            let (name, bit) = rec.flat_key(net_row);
+            let (name, bit) = rec.flat_key(&self.d, net_row);
             let key = bit.map_or_else(|| name.clone(), |b| format!("{name}[{b}]"));
             let Some(&flat) = by_name.get(&key) else {
                 continue;
             };
-            let mut pin = super::join_pin(rec.str(inst.path), rec.str(p.name));
+            let path = sc_db::hierarchy::scope_path(&self.d, p.inst).unwrap_or_default();
+            let mut pin = super::join_pin(path, rec.str(p.name));
             if let Some(b) = p.bit {
                 pin = format!("{pin}[{b}]");
             }
@@ -1346,7 +1356,7 @@ impl NetlistSource {
         let mut inner_nets: Vec<u32> = Vec::new();
         for s in rec.sinks_of(h.record) {
             let name = rec.str(s.name);
-            let Some(cell) = rec.sink_cell(s) else {
+            let Some(cell) = rec.sink_cell(&self.d, s) else {
                 // A port of the top module, named with its bit as a constraint writes it.
                 let text = s
                     .bit
@@ -1495,7 +1505,7 @@ impl NetlistSource {
                 continue;
             }
             for s in rec.sinks_of(row.record) {
-                if let Some(c) = rec.sink_cell(s) {
+                if let Some(c) = rec.sink_cell(&self.d, s) {
                     let t = super::join_pin(&c, rec.str(s.name));
                     others.extend(self.sink_leaf(&t, s.bit).map(|p| p.0));
                     names.push((QueryKind::Pin, false, t));
@@ -1928,15 +1938,23 @@ impl ObjectIndex for NetlistSource {
     }
 
     fn dissolved_pin_scope(&self, pattern: &Pattern) -> Option<String> {
-        let rec = sc_db::hierarchy::scoped(&self.d)?;
+        sc_db::hierarchy::scoped(&self.d)?;
         // The scope of the pin is the part of the pattern before its last separator, and it
         // must be written out: `u1/clk_o` and `u1/clk_*` name the scope `u1`, while `u*/clk_o`
         // and `u1/g*/CK` (a wildcard in a cell name) name no scope.
         let (scope, _) = sc_core::hier_name::split_leaf(pattern.as_str());
         let scope = Pattern::parse(scope?).literal()?;
-        let index = self.scope_index.get_or_init(|| rec.path_index());
+        let index = self.scope_index.get_or_init(|| {
+            sc_db::TopScopes::of(&self.d)
+                .by_path()
+                .into_iter()
+                .map(|(path, id)| (path.to_owned(), id.raw()))
+                .collect()
+        });
         let row = *index.get(scope.as_str())?;
-        (rec.state_of(row) == Some(sc_db::hierarchy::ScopeState::Dissolved)).then_some(scope)
+        (self.d.scopes.state_of(sc_core::id::ScopeId::new(row))
+            == sc_db::hierarchy::ScopeState::Dissolved)
+            .then_some(scope)
     }
 
     fn hier_far(&self, h: &HierPin) -> Result<Far, String> {

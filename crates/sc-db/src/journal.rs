@@ -40,6 +40,17 @@ pub enum Op {
         /// The new scope.
         id: ScopeId,
     },
+    /// `set_scope_place`.
+    SetScopePlace {
+        /// The scope.
+        scope: ScopeId,
+        /// The cells of the parent that precede it now.
+        before_cells: u32,
+        /// Its place among the scopes with the same `before_cells` now.
+        seq: u32,
+        /// The two numbers before.
+        prev: (u32, u32),
+    },
     /// `add_inst`.
     AddInst {
         /// The scope the instance lies in.
@@ -730,6 +741,7 @@ impl Group {
             match op {
                 Op::AddModule { .. }
                 | Op::AddScope { .. }
+                | Op::SetScopePlace { .. }
                 | Op::AddPort { .. }
                 | Op::AddBus { .. }
                 | Op::DeleteBus { .. }
@@ -1324,6 +1336,15 @@ pub(crate) mod invalidation_tests {
                 d!(topology: true, names: true),
             ),
             (Op::DeleteBus { bus }, d!(topology: true, names: true)),
+            (
+                Op::SetScopePlace {
+                    scope: ScopeId::new(1),
+                    before_cells: 1,
+                    seq: 0,
+                    prev: (0, 0),
+                },
+                d!(),
+            ),
             (
                 Op::AddScope {
                     parent: ScopeId::ROOT,

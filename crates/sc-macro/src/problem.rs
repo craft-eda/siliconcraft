@@ -15,7 +15,6 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::{Orient, Point, Rect, place_rect, sideways};
 use sc_core::id::InstId;
 use sc_core::units::DbuPerMicron;
-use sc_db::hierarchy::HierRecord;
 use sc_db::library::{MasterClass, PinUse};
 use sc_db::{MasterRef, PlaceStatus, Snapshot};
 use sc_kernel::{Env, Job};
@@ -273,33 +272,34 @@ impl Problem {
         let grid = libs.manufacturing_grid().max(1);
 
         // Scopes from the recorded hierarchy, or the top alone.
-        let (mut scopes, index) = match sc_db::hierarchy::scoped(d) {
-            Some(h) => {
-                let scopes: Vec<Scope> = h
-                    .scopes()
-                    .iter()
-                    .map(|i| Scope {
-                        path: h.str(i.path).to_owned(),
-                        parent: i.parent,
-                        cells: 0,
-                        area: 0,
-                    })
-                    .collect();
-                (scopes, Some(h.path_index()))
-            }
-            None => (
-                vec![Scope {
-                    path: String::new(),
-                    parent: NONE,
+        let tops = sc_db::hierarchy::scoped(d).map(|_| sc_db::TopScopes::of(d));
+        let mut scopes: Vec<Scope> = match &tops {
+            Some(t) => t
+                .iter()
+                .map(|v| Scope {
+                    path: v.path.to_owned(),
+                    parent: if v.id.is_root() {
+                        NONE
+                    } else {
+                        t.position(v.parent)
+                            .map_or(NONE, |p| u32::try_from(p).unwrap_or(NONE))
+                    },
                     cells: 0,
                     area: 0,
-                }],
-                None,
-            ),
+                })
+                .collect(),
+            None => vec![Scope {
+                path: String::new(),
+                parent: NONE,
+                cells: 0,
+                area: 0,
+            }],
         };
-        let scope_of = |name: &str| -> u32 {
-            index.as_ref().map_or(0, |ix: &HashMap<String, u32>| {
-                HierRecord::scope_of(ix, name).0
+        // The position of the scope an instance lies in, from the column of the instance.
+        let scope_of = |inst: sc_core::id::InstId| -> u32 {
+            tops.as_ref().map_or(0, |t| {
+                t.position(*d.insts.scope.get(inst.raw()))
+                    .map_or(0, |p| u32::try_from(p).unwrap_or(0))
             })
         };
 
@@ -314,7 +314,7 @@ impl Problem {
             let ObjSrc::Inst(inst) = objs.src[o] else {
                 continue;
             };
-            let s = scope_of(&objs.name[o]);
+            let s = scope_of(inst);
             *slot = s;
             let MasterRef::LibCell(c) = *d.insts.master.get(inst.raw()) else {
                 continue;

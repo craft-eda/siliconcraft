@@ -11,6 +11,7 @@ use sc_core::id::{
     BlockageId, BusId, DpRegionId, GroupId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NameId,
     NetId, PinId, PortId, RegionId, RowId, ScopeId, SegId, TrackId,
 };
+use sc_core::scope::ScopeState;
 
 use crate::column::Column;
 use crate::route_tables::{RouteKind, RouteShape, RouteStatus, Seg, SegForm};
@@ -130,6 +131,11 @@ pub enum TrackDir {
 fn bit_opt(raw: i32) -> Option<i32> {
     (raw != NO_BIT).then_some(raw)
 }
+
+/// The info of a scope that is told nothing: no module, kept, no place among the cells.
+#[cfg(test)]
+pub(crate) const NO_INFO: (NameId, NameId, ScopeState, u32, u32) =
+    (PAD_NAME, PAD_NAME, ScopeState::Kept, 0, 0);
 
 /// The owner of a scope whose module is gone (compaction drops the module rows): no module.
 pub(crate) const NO_OWNER: ModuleId = ModuleId::new(u32::MAX);
@@ -388,6 +394,46 @@ pub struct ScopeTable {
     pub path: Column<NameId>,
     /// The module whose tree the scope is in.
     pub owner: Column<ModuleId>,
+    /// The name of the module the scope is an instance of (empty when not told).
+    pub module: Column<NameId>,
+    /// The name of the definition that module is a copy of (the module itself when it is no
+    /// copy).
+    pub def: Column<NameId>,
+    /// What the record of the hierarchy holds of the border of the scope.
+    pub state: Column<ScopeState>,
+    /// How many cells of the parent precede the scope in the instance order of the parent: the
+    /// order of the netlist when the hierarchy is written back.
+    pub before_cells: Column<u32>,
+    /// The place of the scope among the scopes of its parent that have the same `before_cells`.
+    pub seq: Column<u32>,
+}
+
+/// What a new scope is besides its place in the tree: for `ScopeTable::push` and
+/// `Txn::add_scope`.
+#[derive(Clone, Copy, Debug)]
+pub struct ScopeInfo<'a> {
+    /// The module the scope is an instance of (the empty text when not told).
+    pub module: &'a str,
+    /// The definition that module is a copy of.
+    pub def: &'a str,
+    /// What the record holds of its border.
+    pub state: ScopeState,
+    /// The cells of the parent that precede it.
+    pub before_cells: u32,
+    /// The place among the scopes of the parent with the same `before_cells`.
+    pub seq: u32,
+}
+
+impl Default for ScopeInfo<'_> {
+    fn default() -> Self {
+        ScopeInfo {
+            module: "",
+            def: "",
+            state: ScopeState::Kept,
+            before_cells: 0,
+            seq: 0,
+        }
+    }
 }
 
 impl ScopeTable {
@@ -416,11 +462,59 @@ impl ScopeTable {
         name: NameId,
         path: NameId,
         owner: ModuleId,
+        info: (NameId, NameId, ScopeState, u32, u32),
     ) -> ScopeId {
         self.parent.push(parent);
         self.path.push(path);
         self.owner.push(owner);
+        self.module.push(info.0);
+        self.def.push(info.1);
+        self.state.push(info.2);
+        self.before_cells.push(info.3);
+        self.seq.push(info.4);
         ScopeId::new(self.name.push(name) + 1)
+    }
+
+    /// The name of the module the scope is an instance of, `None` for the root.
+    #[must_use]
+    pub fn module_of(&self, id: ScopeId) -> Option<NameId> {
+        (!id.is_root()).then(|| *self.module.get(id.raw() - 1))
+    }
+
+    /// The name of the definition of the module of the scope, `None` for the root.
+    #[must_use]
+    pub fn def_of(&self, id: ScopeId) -> Option<NameId> {
+        (!id.is_root()).then(|| *self.def.get(id.raw() - 1))
+    }
+
+    /// What the record holds of the border of a scope: the root is kept.
+    #[must_use]
+    pub fn state_of(&self, id: ScopeId) -> ScopeState {
+        if id.is_root() {
+            ScopeState::Kept
+        } else {
+            *self.state.get(id.raw() - 1)
+        }
+    }
+
+    /// The cells of the parent that precede the scope, 0 for the root.
+    #[must_use]
+    pub fn before_cells_of(&self, id: ScopeId) -> u32 {
+        if id.is_root() {
+            0
+        } else {
+            *self.before_cells.get(id.raw() - 1)
+        }
+    }
+
+    /// The place of the scope among the scopes of its parent with the same `before_cells`.
+    #[must_use]
+    pub fn seq_of(&self, id: ScopeId) -> u32 {
+        if id.is_root() {
+            0
+        } else {
+            *self.seq.get(id.raw() - 1)
+        }
     }
 
     /// True when `owner` has a scope with the flat path `path`.

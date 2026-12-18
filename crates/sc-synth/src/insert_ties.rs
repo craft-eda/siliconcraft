@@ -23,11 +23,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
-use sc_core::hier_name::HierPath;
 use sc_core::id::{LibCellId, ModuleId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
 use sc_db::library::Master;
-use sc_db::{Design, HierRecord, LibSet, MasterRef, PortDir};
+use sc_db::{Design, LibSet, MasterRef, PortDir};
 use sc_kernel::{Env, try_map_costed};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
@@ -763,7 +762,6 @@ fn apply(
     let mut used = used_names(d, &modules);
     let mut counters: BTreeMap<(u32, &str), u32> = BTreeMap::new();
     let mut emptied: BTreeSet<NetId> = BTreeSet::new();
-    let lookup = sc_db::hierarchy::scoped(d).map(HierRecord::scope_lookup);
     for g in &plan.groups {
         let names = used.entry(g.module.raw()).or_default();
         let stem = match g.outs.as_slice() {
@@ -771,6 +769,17 @@ fn apply(
             [_] => "tie_lo",
             _ => "tie_both",
         };
+        // In a flat design with a record the cell and its nets sit in the common parent scope of
+        // its loads (a port is at the top). A cell with no load stays in the top scope, as the
+        // cells of the scan chains do.
+        let scope = sc_db::common_scope(
+            d,
+            g.outs.iter().flat_map(|o| &o.loads).map(|l| match *l {
+                Load::Pin(p) => *d.insts.scope.get(d.pins.inst.get(p.raw()).raw()),
+                Load::Port(_) => sc_core::id::ScopeId::ROOT,
+            }),
+        );
+        let above = d.scopes.path_of(scope).map_or("", |p| d.name(p));
         let k = counters.entry((g.module.raw(), stem)).or_insert(0);
         let (inst_name, net_names) = loop {
             let inst_name = format!("{stem}_{k}");
@@ -784,40 +793,24 @@ fn apply(
                 })
                 .collect();
             *k += 1;
-            if !names.contains(&inst_name) && !net_names.iter().any(|n| names.contains(n)) {
+            let flat = |n: &str| sc_core::hier_name::object(above, n);
+            if !names.contains(&flat(&inst_name))
+                && !net_names.iter().any(|n| names.contains(&flat(n)))
+            {
                 break (inst_name, net_names);
             }
         };
-        names.insert(inst_name.clone());
-        names.extend(net_names.iter().cloned());
-        // In a flat design with a record the cell and its nets sit in the common parent scope of
-        // its loads (a port is at the top). A cell with no load stays in the top scope, as the
-        // cells of the scan chains do.
-        let scope = match &lookup {
-            Some(lookup) => {
-                let loads: Vec<std::borrow::Cow<'_, str>> = g
-                    .outs
-                    .iter()
-                    .flat_map(|o| &o.loads)
-                    .map(|l| match *l {
-                        Load::Pin(p) => d.inst_name(*d.pins.inst.get(p.raw())),
-                        Load::Port(_) => std::borrow::Cow::Borrowed(""),
-                    })
-                    .collect();
-                lookup.common_scope(loads.iter().map(|n| &**n))
-            }
-            _ => HierPath::root(),
-        };
-        let inst = t.add_inst(
-            sc_db::ROOT_SCOPE,
-            &scope.object(&inst_name),
-            g.module,
-            MasterRef::LibCell(g.cell),
-        )?;
+        names.insert(sc_core::hier_name::object(above, &inst_name));
+        names.extend(
+            net_names
+                .iter()
+                .map(|n| sc_core::hier_name::object(above, n)),
+        );
+        let inst = t.add_inst(scope, &inst_name, g.module, MasterRef::LibCell(g.cell))?;
         for (o, net_name) in g.outs.iter().zip(&net_names) {
             let pin_name = libs.master(g.cell).pins[o.pin].name.clone();
             let tie_pin = t.add_pin(inst, &pin_name)?;
-            let net = t.add_net(sc_db::ROOT_SCOPE, &scope.object(net_name), g.module)?;
+            let net = t.add_net(scope, net_name, g.module)?;
             t.connect(tie_pin, Some(net))?;
             for load in &o.loads {
                 match *load {

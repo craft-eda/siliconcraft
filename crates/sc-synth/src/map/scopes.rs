@@ -4,12 +4,15 @@
 //! The inline of `hier.mode = flat` keeps the instance tree as the scope tree of the body.
 //! Every name here is built and split through [`sc_core::hier_name`]: a path is a [`HierPath`],
 //! the name of an object of a scope is [`HierPath::object`], and the scope of a flat name is the
-//! scope part of [`hier_name::split_leaf`], so no code splits a name at a separator by hand.
+//! scope part of [`sc_core::hier_name::split_leaf`], so no code splits a name at a separator by hand.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use sc_bit::{BModuleId, BitIr};
-use sc_core::hier_name::{self, Form, HierPath};
+use sc_core::hier_name::HierPath;
+use sc_core::id::ScopeId;
+use sc_core::names::NameLookup;
+use sc_db::Design;
 
 /// The instance path of each scope of module `m`, from its scope tree: the root is scope 0.
 /// Empty when the module has no tree or a name of it is no path segment.
@@ -29,22 +32,12 @@ pub(super) fn name_in(paths: &[HierPath], scope: u32, local: &str) -> String {
     }
 }
 
-/// The scope of the flat name `name`: its path without the last segment, the root when the
-/// name has no scope or the scope is no path.
-#[must_use]
-pub(super) fn scope_of_name(name: &str) -> HierPath {
-    hier_name::split_leaf(name)
-        .0
-        .and_then(|s| HierPath::parse(Form::Flat, s).ok())
-        .unwrap_or_default()
-}
-
-/// The scopes that some names lie in, as a scope tree: scope 0 is the root, a scope comes
-/// after its parent, and the scopes are in the order of their paths.
+/// The scopes that some gates lie in, as a scope tree: scope 0 is the root, a scope comes after
+/// its parent, and the scopes are in the order of their numbers in the scope table.
 #[derive(Default)]
 pub(super) struct ScopeSet {
-    /// The path of each scope.
-    paths: Vec<HierPath>,
+    /// The scope table row of each scope, [`ScopeId::ROOT`] for scope 0.
+    pub ids: Vec<ScopeId>,
     /// The parent scope of each scope, `u32::MAX` for scope 0.
     pub parents: Vec<u32>,
     /// The instance name of each scope in its parent.
@@ -52,53 +45,48 @@ pub(super) struct ScopeSet {
 }
 
 impl ScopeSet {
-    /// The scopes of the instance names `names`, with every ancestor of each. Only the root
-    /// when no name has a scope.
-    pub fn of_names<'a>(names: impl Iterator<Item = &'a str>) -> ScopeSet {
-        let mut all: BTreeSet<HierPath> = BTreeSet::from([HierPath::root()]);
-        for n in names {
-            let mut p = scope_of_name(n);
-            while !p.is_root() && all.insert(p.clone()) {
-                match p.split_leaf() {
-                    Some((up, _)) => p = up,
-                    None => break,
-                }
+    /// The scopes of the table `d` that `lying` names, with every ancestor of each. Only the
+    /// root when no gate has a scope.
+    pub fn of_scopes(d: &Design, lying: impl Iterator<Item = ScopeId>) -> ScopeSet {
+        let mut all: BTreeSet<ScopeId> = BTreeSet::from([ScopeId::ROOT]);
+        for mut s in lying {
+            while !s.is_root() && all.insert(s) {
+                s = d.scopes.parent_of(s).unwrap_or(ScopeId::ROOT);
             }
         }
-        let paths: Vec<HierPath> = all.into_iter().collect();
-        let at: BTreeMap<&HierPath, u32> = paths
+        let ids: Vec<ScopeId> = all.into_iter().collect();
+        let at = |id: ScopeId| {
+            ids.binary_search(&id)
+                .map_or(0, |k| u32::try_from(k).unwrap_or(0))
+        };
+        let parents = ids
             .iter()
-            .enumerate()
-            .map(|(k, p)| (p, u32::try_from(k).unwrap_or(u32::MAX)))
+            .map(|&s| d.scopes.parent_of(s).map_or(u32::MAX, at))
             .collect();
-        let mut parents = Vec::with_capacity(paths.len());
-        let mut names = Vec::with_capacity(paths.len());
-        for p in &paths {
-            if let Some((up, leaf)) = p.split_leaf() {
-                parents.push(at.get(&up).copied().unwrap_or(0));
-                names.push(leaf.to_owned());
-            } else {
-                parents.push(u32::MAX);
-                names.push(String::new());
-            }
-        }
+        let names = ids
+            .iter()
+            .map(|&s| {
+                d.scopes
+                    .name_of(s)
+                    .map_or(String::new(), |n| d.name(n).to_owned())
+            })
+            .collect();
         ScopeSet {
-            paths,
+            ids,
             parents,
             names,
         }
     }
 
-    /// Whether some name lies in a scope below the root.
+    /// Whether some gate lies in a scope below the root.
     pub fn is_scoped(&self) -> bool {
-        self.paths.len() > 1
+        self.ids.len() > 1
     }
 
-    /// The scope of `name`: its index, 0 for a name with no scope of the set.
-    pub fn index_of(&self, name: &str) -> u32 {
-        let p = scope_of_name(name);
-        self.paths
-            .binary_search(&p)
+    /// The index of scope `id` in the set, 0 for the root and for a scope of none.
+    pub fn index_of(&self, id: ScopeId) -> u32 {
+        self.ids
+            .binary_search(&id)
             .map_or(0, |k| u32::try_from(k).unwrap_or(0))
     }
 }

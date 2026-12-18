@@ -2072,7 +2072,7 @@ fn scoped_with_an_rtl_cell() -> BitIr {
     let a = input(&mut ir, m, "a", 0);
     let b = input(&mut ir, m, "b", 0);
     let c = input(&mut ir, m, "c", 0);
-    let (_, o) = ir
+    let (fixed, o) = ir
         .fixed_cell(
             m,
             cell("and2_1"),
@@ -2082,6 +2082,8 @@ fn scoped_with_an_rtl_cell() -> BitIr {
             None,
         )
         .unwrap();
+    // The cell is in the scope `u0` (the inline gives a cell the origin of its scope).
+    ir.set_cell_origin(fixed, 1).unwrap();
     let x = ir.xor(m, o[0], c, None).unwrap();
     ir.set_node_origin(x.node(), 1).unwrap();
     ir.add_output(m, "y", 0, x).unwrap();

@@ -2272,6 +2272,96 @@ fn the_boundary_pins_of_a_flattened_design_give_the_same_timing() {
     }
 }
 
+/// [`crossing`] with the inverter inside a module `leaf2` that `sub` instantiates as `s2` in its
+/// scope `a`, then `design.flatten`: `u_x` is a scope with a border, `u_x/a` a dissolved scope
+/// inside it, and `u_x/a/s2` a scope with a border again.
+fn crossing_nested_flat() -> Fixture {
+    let mut fx = Fixture::new();
+    let inv = fx.cell("INV");
+    let top = fx.top;
+    fx.edit(|t| {
+        let leaf2 = t.add_module("leaf2");
+        let (li, lo) = (
+            t.add_net(sc_db::ROOT_SCOPE, "li", leaf2).unwrap(),
+            t.add_net(sc_db::ROOT_SCOPE, "lo", leaf2).unwrap(),
+        );
+        let p = t.add_port(leaf2, "in", None, PortDir::Input).unwrap();
+        t.connect_port(p, Some(li)).unwrap();
+        let p = t.add_port(leaf2, "out", None, PortDir::Output).unwrap();
+        t.connect_port(p, Some(lo)).unwrap();
+        leaf(t, leaf2, "c", inv, &[("A", li), ("Y", lo)]);
+        let sub = t.add_module("sub");
+        let m = t.add_net(sc_db::ROOT_SCOPE, "m", sub).unwrap();
+        let y = t.add_net(sc_db::ROOT_SCOPE, "y", sub).unwrap();
+        let p = t.add_port(sub, "in", None, PortDir::Input).unwrap();
+        t.connect_port(p, Some(m)).unwrap();
+        let p = t.add_port(sub, "out", None, PortDir::Output).unwrap();
+        t.connect_port(p, Some(y)).unwrap();
+        let a = t
+            .add_scope(
+                sc_core::id::ScopeId::ROOT,
+                sub,
+                "a",
+                &sc_db::ScopeInfo {
+                    module: "sub",
+                    def: "sub",
+                    state: sc_core::scope::ScopeState::Dissolved,
+                    before_cells: 0,
+                    seq: 0,
+                },
+            )
+            .unwrap();
+        let s2 = t.add_inst(a, "s2", sub, MasterRef::Module(leaf2)).unwrap();
+        for (port, net) in [("in", m), ("out", y)] {
+            let pin = t.add_pin(s2, port).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        let nets: Vec<_> = ["a", "n", "b", "c2"]
+            .iter()
+            .map(|n| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
+            .collect();
+        let (a, n, b, c2) = (nets[0], nets[1], nets[2], nets[3]);
+        for (name, dir, net) in [
+            ("i", PortDir::Input, a),
+            ("o1", PortDir::Output, b),
+            ("o2", PortDir::Output, c2),
+        ] {
+            let p = t.add_port(top, name, None, dir).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        leaf(t, top, "ga", inv, &[("A", a), ("Y", n)]);
+        leaf(t, top, "gb", inv, &[("A", n), ("Y", b)]);
+        let ux = t
+            .add_inst(sc_db::ROOT_SCOPE, "u_x", top, MasterRef::Module(sub))
+            .unwrap();
+        for (port, net) in [("in", n), ("out", c2)] {
+            let pin = t.add_pin(ux, port).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        sc_db::flatten::flatten(t).unwrap();
+    });
+    fx
+}
+
+/// The pins of a scope that lies below a dissolved scope are found: their nets are named in the
+/// nearest kept scope above, not in the dissolved one that has no rows.
+#[test]
+fn the_boundary_pins_below_a_dissolved_scope_are_found() {
+    let fx = crossing_nested_flat();
+    let through = |text: &str| {
+        let (r, _) = ok(run(&fx, &format!("{U}{text}")));
+        r.exceptions[0].through[0].pins.clone()
+    };
+    assert_eq!(
+        through("set_false_path -through [get_pins u_x/a/s2/in]\n"),
+        [vertex(&fx, "u_x/a/s2/c/A")]
+    );
+    assert_eq!(
+        through("set_false_path -through [get_pins u_x/a/s2/out]\n"),
+        [vertex(&fx, "o2")]
+    );
+}
+
 /// `top` with the input `i`, which the instance `u_x` of `sub` inverts onto the two output
 /// ports `p` and `q` of `sub` (one net `y` inside), each read by an inverter of `top`: `gp` to
 /// the output `op` and `gq` to the output `oq`.
@@ -2635,21 +2725,47 @@ fn crossing_dissolved() -> Fixture {
 /// [`crossing_dissolved`] whose record says that the stage `lower` saw `files` constraint files
 /// when it chose the pins to keep.
 fn crossing_dissolved_at(files: Option<u32>) -> Fixture {
-    use sc_core::scope::{NO_PARENT, ScopeRow, ScopeState, ScopeTree};
-    let mut fx = crossing_flat();
-    let row = |parent, name: &str, module: &str, state| ScopeRow {
-        parent,
-        name: name.to_owned(),
-        module: module.to_owned(),
-        state,
-    };
-    let tree = ScopeTree::new(vec![
-        row(NO_PARENT, "", "top", ScopeState::Kept),
-        row(0, "u_x", "sub", ScopeState::Dissolved),
-    ])
-    .unwrap();
+    let mut fx = Fixture::new();
+    let inv = fx.cell("INV");
+    let top = fx.top;
     fx.edit(|t| {
-        let rec = sc_db::HierRecord::default().with_scopes(&tree);
+        // The flat design of `crossing` with its scope `u_x` dissolved by the inline: the cell `c`
+        // lies in it, and no pin of it is left.
+        let ux = t
+            .add_scope(
+                sc_core::id::ScopeId::ROOT,
+                top,
+                "u_x",
+                &sc_db::ScopeInfo {
+                    module: "sub",
+                    def: "sub",
+                    state: sc_core::scope::ScopeState::Dissolved,
+                    before_cells: 0,
+                    seq: 0,
+                },
+            )
+            .unwrap();
+        let nets: Vec<_> = ["a", "n", "b", "c2"]
+            .iter()
+            .map(|n| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
+            .collect();
+        let (a, n, b, c2) = (nets[0], nets[1], nets[2], nets[3]);
+        for (name, dir, net) in [
+            ("i", PortDir::Input, a),
+            ("o1", PortDir::Output, b),
+            ("o2", PortDir::Output, c2),
+        ] {
+            let p = t.add_port(top, name, None, dir).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        leaf(t, top, "ga", inv, &[("A", a), ("Y", n)]);
+        leaf(t, top, "gb", inv, &[("A", n), ("Y", b)]);
+        let c = t.add_inst(ux, "c", top, MasterRef::LibCell(inv)).unwrap();
+        for (port, net) in [("A", n), ("Y", c2)] {
+            let pin = t.add_pin(c, port).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        let rec = sc_db::HierRecord::default().with_rooted(true);
         let rec = files.map_or(rec.clone(), |n| rec.with_pin_files(n));
         t.set_extension(std::sync::Arc::new(rec)).unwrap();
     });
@@ -2751,15 +2867,35 @@ fn a_pin_of_a_dissolved_scope_has_its_own_error() {
 /// the pin and the net, which are one object. With `tied` the net that drives the buffer of `in`
 /// is a constant.
 fn crossing_buffered(tied: bool) -> Fixture {
-    use sc_core::scope::{NO_PARENT, ScopeRow, ScopeState, ScopeTree};
     let mut fx = Fixture::new();
     let (inv, buf) = (fx.cell("INV"), fx.cell("BUF"));
     let top = fx.top;
     fx.edit(|t| {
-        let nets: Vec<_> = ["a", "n", "u_x/in", "y", "b", "u_x/out"]
-            .iter()
-            .map(|n| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
-            .collect();
+        let ux = t
+            .add_scope(
+                sc_core::id::ScopeId::ROOT,
+                top,
+                "u_x",
+                &sc_db::ScopeInfo {
+                    module: "sub",
+                    def: "sub",
+                    state: sc_core::scope::ScopeState::Dissolved,
+                    before_cells: 0,
+                    seq: 0,
+                },
+            )
+            .unwrap();
+        let nets: Vec<_> = [
+            (sc_core::id::ScopeId::ROOT, "a"),
+            (sc_core::id::ScopeId::ROOT, "n"),
+            (ux, "in"),
+            (sc_core::id::ScopeId::ROOT, "y"),
+            (sc_core::id::ScopeId::ROOT, "b"),
+            (ux, "out"),
+        ]
+        .iter()
+        .map(|&(s, n)| t.add_net(s, n, top).unwrap())
+        .collect();
         let (a, n, nm, y, b, c2) = (nets[0], nets[1], nets[2], nets[3], nets[4], nets[5]);
         for (name, dir, net) in [
             ("i", PortDir::Input, a),
@@ -2777,17 +2913,6 @@ fn crossing_buffered(tied: bool) -> Fixture {
         if tied {
             t.set_net_constant(n, Some(true)).unwrap();
         }
-        let row = |parent, name: &str, module: &str, state| ScopeRow {
-            parent,
-            name: name.to_owned(),
-            module: module.to_owned(),
-            state,
-        };
-        let tree = ScopeTree::new(vec![
-            row(NO_PARENT, "", "top", ScopeState::Kept),
-            row(0, "u_x", "sub", ScopeState::Dissolved),
-        ])
-        .unwrap();
         let rows = [("in", false, "u_x/in$pin"), ("out", true, "u_x/out$pin")].map(
             |(port, output, cell)| sc_db::hierarchy::NewBuffer {
                 scope: 1,
@@ -2799,7 +2924,7 @@ fn crossing_buffered(tied: bool) -> Fixture {
         );
         t.set_extension(std::sync::Arc::new(
             sc_db::HierRecord::default()
-                .with_scopes(&tree)
+                .with_rooted(true)
                 .with_buffers(&rows),
         ))
         .unwrap();

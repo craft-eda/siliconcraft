@@ -207,10 +207,9 @@ fn hierarchical_netlist_flattens_places_legally_and_writes_back() {
     assert!(metric(&sink, "check", "place.hpwl.dbu") > 0.0);
 
     // The record: the instance tree and the definition of each instance.
-    let rec = d.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
-    let paths: Vec<&str> = rec.scopes().iter().map(|h| rec.str(h.path)).collect();
+    let paths: Vec<&str> = sc_db::TopScopes::of(d).iter().map(|h| h.path).collect();
     assert_eq!(paths, ["", "p0", "p0/s0", "p0/s1", "p1", "p1/s0", "p1/s1"]);
-    let defs: Vec<&str> = rec.scopes().iter().map(|h| rec.str(h.def)).collect();
+    let defs: Vec<&str> = sc_db::TopScopes::of(d).iter().map(|h| h.def).collect();
     assert_eq!(
         defs,
         ["top", "pair", "stage", "stage", "pair", "stage", "stage"]

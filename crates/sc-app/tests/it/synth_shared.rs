@@ -955,15 +955,12 @@ fn a_pin_of_a_dissolved_scope_is_told_apart_from_a_name_that_matches_nothing() {
     };
     let mut c = ctx_of(&reg, &[], reg_design());
     steps(&reg, &mut c, &["lower", "map"]);
-    let rec =
+    assert_eq!(
         c.db.snapshot()
             .design
-            .ext::<sc_db::HierRecord>(&sc_db::HIER)
-            .unwrap()
-            .clone();
-    assert_eq!(
-        rec.state_of(1),
-        Some(sc_db::hierarchy::ScopeState::Dissolved)
+            .scopes
+            .state_of(sc_core::id::ScopeId::new(1)),
+        sc_db::hierarchy::ScopeState::Dissolved
     );
     let e = report(&mut c, &sdc("u0/y")).unwrap_err();
     assert_eq!(
@@ -1077,7 +1074,10 @@ fn a_pin_that_a_constraint_names_stays_a_kept_buffer() {
     let rec = snap.design.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
     assert_eq!(rec.buffers().len(), 1, "{:?}", rec.buffers());
     let b = &rec.buffers()[0];
-    assert_eq!(rec.str(rec.scopes()[b.inst as usize].path), "u0");
+    assert_eq!(
+        sc_db::hierarchy::scope_path(&snap.design, b.inst),
+        Some("u0")
+    );
     assert_eq!(
         (rec.str(b.name), b.bit, b.dir, rec.str(b.cell)),
         ("y", None, 1, "u0/y$pin")
@@ -1845,16 +1845,26 @@ fn a_block_made_after_lower_does_not_change_the_check() {
 }
 
 /// With the flat policy and a block the netlist has several modules, and the stage `map` writes
-/// the record of the dissolved scopes only for a netlist of one module: the record has none.
+/// the scopes that the copy dissolved (the top's own) and the record of them: the block stays one
+/// instance, so the scope `w/m1/s` of the instance of the block is not one.
 #[test]
-fn flat_with_a_block_writes_no_scope_record_after_map() {
+fn flat_with_a_block_writes_the_scopes_after_map() {
     let reg = registry();
     let (word, top, _) = deep_design();
     let mut c = ctx_of(&reg, &[], (word, top));
     call(&reg, &mut c, "design.block", json!({"module": "small"})).unwrap();
     steps(&reg, &mut c, &["lower", "map"]);
     let snap = c.db.snapshot();
-    assert!(sc_db::hierarchy::scoped(&snap.design).is_none());
+    let d = &snap.design;
+    assert!(sc_db::hierarchy::scoped(d).is_some());
+    let paths: Vec<&str> = sc_db::TopScopes::of(d).iter().map(|h| h.path).collect();
+    assert_eq!(paths, ["", "w", "w/m1", "w/m2"], "{paths:?}");
+    assert!(
+        sc_db::TopScopes::of(d)
+            .iter()
+            .skip(1)
+            .all(|h| h.state == sc_db::hierarchy::ScopeState::Dissolved)
+    );
 }
 
 /// The whole default `synthesize` under the flat policy with one block: the copy stops at the
@@ -1891,7 +1901,41 @@ fn a_block_goes_through_the_default_synthesize_check_and_writer() {
         "{v}"
     );
     assert!(v.contains(r"\small  \w/m1/s "), "{v}");
+    // The cells that the steps after the map add (buffers, ties) belong to the scope of the block
+    // they serve, so their names have its path (`w/m1/g<k>`), where they were top-level `g<k>`
+    // before a scope was a column of the design. The bytes are pinned to make that change plain.
+    assert_eq!(
+        blake3::hash(v.as_bytes()).to_hex().to_string(),
+        PIN_BLOCK_SYNTHESIZE,
+        "the written Verilog changed:\n{v}"
+    );
 }
+
+const PIN_BLOCK_SYNTHESIZE: &str =
+    "1b7912bbab1726e9afd0cda3e73c56125282ea49e04671e272da2e5030b5d9b3";
+
+/// The Verilog of a flat synthesis with scopes, without and with a block, in the bytes it had
+/// before the scope of a cell was a column.
+#[test]
+fn the_bytes_of_a_flat_body_with_scopes_are_pinned() {
+    let pinned = |text: &str, want: &str| {
+        let got = blake3::hash(text.as_bytes()).to_hex().to_string();
+        assert_eq!(got, want, "the written Verilog changed:\n{text}");
+    };
+    let reg = registry();
+    let (word, top, _) = deep_design();
+    let mut c = ctx_of(&reg, &[], (word, top));
+    steps(&reg, &mut c, &["lower", "map"]);
+    pinned(&verilog(&reg, &mut c), PIN_FLAT_BODY);
+    let (word, top, _) = deep_design();
+    let mut c = ctx_of(&reg, &[], (word, top));
+    call(&reg, &mut c, "design.block", json!({"module": "small"})).unwrap();
+    steps(&reg, &mut c, &["lower", "map"]);
+    pinned(&verilog(&reg, &mut c), PIN_FLAT_BLOCK);
+}
+
+const PIN_FLAT_BODY: &str = "b2f485f121e447e25319672a6dd0b0947d3c5992d55f6988642d5ba8ca190788";
+const PIN_FLAT_BLOCK: &str = "c5497b740aa76cb5311196b7eec81ee61f87d7fcdf47366c23f9448576b12ac7";
 
 #[test]
 fn flat_only_is_an_unknown_parameter() {
@@ -2420,14 +2464,10 @@ fn the_check_reads_the_buffer_of_a_kept_pin_as_a_buffer() {
             .unwrap()
     };
     let (input, output) = (net_of("A"), net_of("X"));
+    let (scope, local) = (*d.insts.scope.get(buf), d.inst_local(buf).to_owned());
     t.delete_inst(InstId::new(buf)).unwrap();
     let g = t
-        .add_inst(
-            sc_db::ROOT_SCOPE,
-            "u0/y$pin",
-            parent,
-            sc_db::MasterRef::LibCell(inv),
-        )
+        .add_inst(scope, &local, parent, sc_db::MasterRef::LibCell(inv))
         .unwrap();
     let a = t.add_pin(g, "A").unwrap();
     let y = t.add_pin(g, "Y").unwrap();

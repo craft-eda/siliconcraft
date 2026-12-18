@@ -1467,6 +1467,64 @@ mod tests {
         );
     }
 
+    /// A top module with the scope `h` and the cell `h/u1` in it, the way a flat design that a
+    /// flatten made has them.
+    fn scoped_netlist() -> Db {
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let top = txn.add_module("top");
+        txn.set_top(Some(top)).unwrap();
+        let buf = txn.design().libs.clone().unwrap().cell("BUF").unwrap();
+        let h = txn
+            .add_scope(sc_db::ROOT_SCOPE, top, "h", &sc_db::ScopeInfo::default())
+            .unwrap();
+        txn.add_inst(h, "u1", top, MasterRef::LibCell(buf)).unwrap();
+        let _ = txn.commit("netlist");
+        db
+    }
+
+    /// An existing component is found by its flat name, whatever scope it is in, and placed there.
+    #[test]
+    fn annotate_finds_a_cell_in_a_scope_by_its_flat_name() {
+        let mut db = scoped_netlist();
+        let src = body("COMPONENTS 1 ;\n - h/u1 BUF + PLACED ( 0 0 ) N ;\nEND COMPONENTS\n");
+        let (s, _) = annotate_with(&mut db, &src, opts()).unwrap();
+        assert_eq!((s.components, s.unplaced), (1, 0));
+        let d = db.snapshot().design;
+        assert_eq!(d.insts.len(), 1);
+        assert_eq!(*d.insts.status.get(0), PlaceStatus::Placed);
+        assert_eq!(d.inst_name(0), "h/u1");
+        assert_eq!(d.inst_local(0), "u1");
+    }
+
+    /// A new component is made at the level of its module with the whole text as its name, and the
+    /// reader never makes a scope from text: a name that reads through the scope `h` is `DB0024`.
+    #[test]
+    fn annotate_refuses_a_new_cell_that_reads_through_a_scope() {
+        let mut db = scoped_netlist();
+        let src = body(
+            "COMPONENTS 2 ;\n - h/u1 BUF + PLACED ( 0 0 ) N ;\n - h/tap1 TAPCELL + FIXED ( 0 0 ) N ;\nEND COMPONENTS\n",
+        );
+        // The database refuses in the middle of the changes, so the caller drops the transaction.
+        let mut txn = db.begin();
+        let e = load(&parse(&src), opts(), &mut txn).err().unwrap();
+        drop(txn);
+        assert_eq!(codes(&e), ["DB0024"]);
+        assert!(e[0].message.contains("`h/tap1`") && e[0].message.contains("scope `h`"));
+        // A name that reads through no scope is added at the level of the module.
+        let mut db = scoped_netlist();
+        let src = body(
+            "COMPONENTS 2 ;\n - h/u1 BUF + PLACED ( 0 0 ) N ;\n - g/tap1 TAPCELL + FIXED ( 0 0 ) N ;\nEND COMPONENTS\n",
+        );
+        annotate_with(&mut db, &src, opts()).unwrap();
+        let d = db.snapshot().design;
+        let new = (0..d.insts.len())
+            .find(|&i| d.inst_name(i) == "g/tap1")
+            .unwrap();
+        assert!(d.insts.scope.get(new).is_root());
+        assert_eq!(d.inst_local(new), "g/tap1");
+    }
+
     #[test]
     fn annotate_ignores_use_power_ground() {
         let rest = &format!(
