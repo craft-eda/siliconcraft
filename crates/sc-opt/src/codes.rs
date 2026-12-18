@@ -228,6 +228,8 @@ pub const LOGICAL_NO_REPAIR: Code = Code::warning("OPT0134");
 pub const DRV_CLAMP_CHECK: Code = Code::error("OPT0135");
 /// Drivers got the fallback fanout limit.
 pub const DRV_FALLBACK_FANOUT: Code = Code::note("OPT0139");
+/// A net of the trees has sinks with no required time: their clusters are sized by the limits.
+pub const UNTIMED_SINKS: Code = Code::note("OPT0141");
 
 /// `rebuffer` gave drivers another cell with their tree.
 pub const REBUFFER_RESIZED: Code = Code::note("OPT0140");
@@ -719,6 +721,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The summary of the design-rule repair: the nets it repaired, the buffers it inserted, the drivers it resized, the nets it left, by reason (a load in another module of the net, a marked object), with the first net of each, and the violations of slew, capacitance and fanout by the timer before and after. Severity: note.",
     },
     CodeInfo {
+        code: UNTIMED_SINKS,
+        summary: "sinks with no required time",
+        explanation: "The tree step found sinks of the net that no constrained setup or hold path reaches (the timer has no slack for them: an asynchronous pin whose recovery and removal checks have no launch, a pin behind a false path, a pin that reaches no endpoint). A cluster with none of the timed sinks of the net is sized by the capacitance, transition and fanout limits of the largest buffer, not by the gain `opt.fanout_gain`. The message names the net, the count of such sinks and of all its sinks, and the fanout bound of those clusters with its source: the limit of the largest buffer or `opt.max_fanout`, or, with neither, the backstop of the design-rule repair. Set `set_max_fanout` or `opt.max_fanout` to choose it. Severity: note.",
+    },
+    CodeInfo {
         code: DRV_FALLBACK_FANOUT,
         summary: "drivers got the fallback fanout limit",
         explanation: "The design-rule repair gives a driver that has no fanout limit from the constraints (`set_max_fanout`) or the library (`max_fanout`, `default_max_fanout`) a fallback limit: `opt.max_fanout` when it is above 0, else the built-in backstop of 50. The message gives the count of such drivers at the start of the run, the value and its source. Set `set_max_fanout` or `opt.max_fanout` to choose the limit. Severity: note.",
@@ -785,6 +792,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 98);
+        assert_eq!(CODES.len(), 99);
     }
 }

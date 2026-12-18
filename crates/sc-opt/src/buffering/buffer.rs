@@ -859,6 +859,7 @@ fn stale(
                 libs: tin.libs,
                 logical: tin.logical,
                 slacks: &[],
+                untimed: super::source::Untimed::default(),
                 root_stage: true,
                 dont_touch: &marks,
             };
@@ -954,17 +955,20 @@ impl TreeIn<'_> {
 /// that follows (`Source::classify`) only leaves out nets that cannot take one. Serial and linear
 /// in the nets of the design, a scan of one count per net.
 fn select_nets(tm: Ready<'_>, hk: &HfnKnobs) -> Vec<u32> {
-    let threshold = usize::try_from(hk.threshold).unwrap_or(usize::MAX);
     (0..tm.net_count())
-        .filter(|&n| {
-            let sinks = tm.net_sinks(n);
-            if armed(TreesFault::ThresholdExclusive) {
-                sinks > threshold
-            } else {
-                sinks >= threshold
-            }
-        })
+        .filter(|&n| at_threshold(tm.net_sinks(n), hk))
         .collect()
+}
+
+/// Whether a net of `sinks` load terminals is at `timing.hfn.threshold`: the rule of
+/// `select_nets`.
+fn at_threshold(sinks: usize, hk: &HfnKnobs) -> bool {
+    let threshold = usize::try_from(hk.threshold).unwrap_or(usize::MAX);
+    if armed(TreesFault::ThresholdExclusive) {
+        sinks > threshold
+    } else {
+        sinks >= threshold
+    }
 }
 
 /// A net that one stage of the largest allowed buffer cannot carry.
@@ -1076,10 +1080,34 @@ fn trees(
     // The required times of the sinks, in mode `full`.
     // `select = stage` reads no slack and no required time: the trees are built for the limits.
     let by_slack = t.select == Select::Threshold;
-    let slacks = if t.bk.mode == "full" && !logical && by_slack {
-        tm.pin_slack_all(sc_timing::Scenario::WORST, sc_timing::El::Late)?
+    // The sinks no required time reaches: no constrained path for setup or hold (an asynchronous
+    // pin whose recovery and removal checks have no launch, a false path, an endpoint with no
+    // check). A cluster of them is sized by the limits alone (`sc_buffer::Term::timed`). Read
+    // only when a net is at the threshold (the rule of `select_nets`): two backward passes of
+    // the timer, setup and hold; a sink reads its two slacks when its net is built.
+    let any_net = by_slack && (0..tm.net_count()).any(|n| at_threshold(tm.net_sinks(n), hk));
+    let (late, early) = if any_net {
+        (
+            tm.pin_slack_all(sc_timing::Scenario::WORST, sc_timing::El::Late)?,
+            tm.pin_slack_all(sc_timing::Scenario::WORST, sc_timing::El::Early)?,
+        )
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
+    };
+    // The faults are read here, on the caller, before any parallel work.
+    let untimed = if armed(TreesFault::UntimedByGain) {
+        super::source::Untimed::default()
+    } else {
+        super::source::Untimed {
+            late: &late,
+            early: &early,
+            all: armed(TreesFault::AllUntimed),
+        }
+    };
+    let slacks: &[f64] = if t.bk.mode == "full" && !logical && by_slack {
+        &late
+    } else {
+        &[]
     };
     drop(timing);
     let guard = Ready::guard(tm, &ctx.env.job)?;
@@ -1101,7 +1129,8 @@ fn trees(
         design,
         libs,
         logical,
-        slacks: &slacks,
+        slacks,
+        untimed,
         root_stage: t.select == Select::Stage && !armed(TreesFault::StageNoRoot),
         dont_touch: &marks,
     };
@@ -1224,6 +1253,24 @@ fn trees(
                 b.root_load_ff
             ),
         ));
+        // The sinks no required time reaches are named: their clusters are sized by the limits.
+        if b.untimed_sinks > 0 {
+            let (fo, backstop) = b.untimed_fanout;
+            let source = if backstop {
+                "the backstop of the design-rule repair: no limit from the library, the \
+                 constraints or `opt.max_fanout`"
+            } else {
+                "the limit of the largest buffer or `opt.max_fanout`"
+            };
+            ctx.env.emit(Diagnostic::new(
+                crate::codes::UNTIMED_SINKS,
+                format!(
+                    "net `{name}`: {} of {} sinks have no required time; their clusters are \
+                     sized by the design-rule limits, with a fanout of at most {fo} ({source})",
+                    b.untimed_sinks, b.sinks
+                ),
+            ));
+        }
         plans.push(plan);
     }
     skip_notes(ctx, &out.skipped);

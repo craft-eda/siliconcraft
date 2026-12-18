@@ -468,7 +468,8 @@ impl BufferCell {
 
     /// The terminal of the input pin of the cell placed at `at`: at its pin, with the
     /// capacitance, fanout load and transition limit of the pin and the required time `q_ps`.
-    /// Every buffer input that becomes a terminal is made here.
+    /// Every buffer input that becomes a terminal is made here. It is timed; a caller that knows
+    /// that no sink behind the buffer has a required time clears [`Term::timed`].
     #[must_use]
     pub fn input_term(&self, src: Src, at: Point, q_ps: f64) -> Term {
         Term {
@@ -478,6 +479,7 @@ impl BufferCell {
             fanout: self.in_fanout,
             max_trans: self.in_max_trans,
             q_ps,
+            timed: true,
             pts: None,
         }
     }
@@ -511,6 +513,11 @@ pub struct Term {
     /// mode `full`, else 0 (and `opt.buffer.mode` other than `full` ignores it). A pin with
     /// no constrained path has [`Q_FREE`].
     pub q_ps: f64,
+    /// Whether a required time of the timer reaches the terminal: a pin with a constrained path
+    /// (setup or hold), or a buffer input with such a pin behind it. A level sizes a cluster
+    /// with a timed member by the gain and the limits, one with no timed member by the limits
+    /// alone ([`crate::cluster::Cx::cap_limit_of`]). `true` where a caller does not know.
+    pub timed: bool,
     /// The pins the terminal stands for, at their own places, when it is the pin of a child
     /// segment: what that segment leaves on its input net. `None` for a pin or a buffer input,
     /// which is itself at `at`. The stage estimates use these places; ordering and centroids

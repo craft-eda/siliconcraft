@@ -159,6 +159,7 @@ fn term(i: u32, x: i32, y: i32, cap: f64, q: f64) -> Term {
         fanout: 1.0,
         max_trans: f64::INFINITY,
         q_ps: q,
+        timed: true,
         pts: None,
     }
 }

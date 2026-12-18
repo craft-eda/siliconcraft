@@ -20,6 +20,18 @@
 //! curve heuristic of \[@platzman89\] uses it for a tour, at the cost of one index per terminal
 //! and a sort. Equal places keep the terminal order, so the order is a function of the input.
 //!
+//! A cluster with a timed member (a terminal a required time reaches, [`Term::timed`]) is held
+//! to the gain as well; a cluster of untimed terminals only to the limits, since its delay meets
+//! no requirement: the largest cluster one stage of the largest buffer carries within them
+//! (the design-rule bound of a buffer tree of \[@alpert02\], without the delay objective). With
+//! no fanout limit from the library or `max_fanout` such a cluster takes the fallback of the
+//! design-rule repair ([`crate::FANOUT_BACKSTOP`]), which the gain does not replace there.
+//! Whether a member is timed only lowers the capacitance bound of a longer prefix, so the load
+//! that the bisection tests still grows with the prefix against a bound that can only fall. The
+//! fanout bound is tested only by the scan before the bisection, which stops at the first
+//! terminal over it; a timed member lifts the backstop there, as a timed cluster has never had
+//! it (its gain bound holds the load).
+//!
 //! The arrays of one level are sized by its terminals: the order, one cluster list and one
 //! scratch vector of sinks.
 
@@ -93,6 +105,17 @@ pub fn curve_order(terms: &[Term]) -> Vec<usize> {
     o.into_iter().map(|(_, i)| i).collect()
 }
 
+/// The fanout limit `lim` of a stage with no timed sink: `lim`, or [`crate::FANOUT_BACKSTOP`]
+/// when it is unbounded, the fallback the design-rule repair gives a driver with no limit.
+#[must_use]
+pub fn untimed_fanout(lim: f64) -> f64 {
+    if lim.is_finite() {
+        lim
+    } else {
+        crate::FANOUT_BACKSTOP
+    }
+}
+
 /// The first limit that a stage breaks, as `(value, limit)`.
 #[derive(Clone, Copy, Debug)]
 pub enum Over {
@@ -136,16 +159,41 @@ pub struct Cx<'a> {
 
 impl Cx<'_> {
     /// The load in fF that one stage of the largest buffer may drive: the share of its
-    /// capacitance limit, but not above its input capacitance times the gain.
+    /// capacitance limit, but not above its input capacitance times the gain. The bound of a
+    /// stage with a timed sink, [`Cx::cap_limit_of`] with `true`.
     #[must_use]
     pub fn cap_limit(&self) -> f64 {
-        (self.knobs.share * self.bmax.out_max_cap).min(self.bmax.in_cap_ff * self.knobs.gain)
+        self.cap_limit_of(true)
     }
 
-    /// The fanout load that one stage of the largest buffer may drive.
+    /// The load in fF that one stage of the largest buffer may drive: the share of its
+    /// capacitance limit, and for a stage with a `timed` sink not above its input capacitance
+    /// times the gain. A stage whose sinks have no required time is sized by the limit alone.
+    #[must_use]
+    pub fn cap_limit_of(&self, timed: bool) -> f64 {
+        let lim = self.knobs.share * self.bmax.out_max_cap;
+        if timed {
+            lim.min(self.bmax.in_cap_ff * self.knobs.gain)
+        } else {
+            lim
+        }
+    }
+
+    /// The fanout load that one stage of the largest buffer may drive. The bound of a stage with
+    /// a timed sink, [`Cx::fanout_limit_of`] with `true`.
     #[must_use]
     pub fn fanout_limit(&self) -> f64 {
-        self.knobs.share * self.bmax.out_max_fanout.min(self.knobs.max_fanout)
+        self.fanout_limit_of(true)
+    }
+
+    /// The fanout load that one stage of the largest buffer may drive: the share of the limit of
+    /// the buffer and of `max_fanout`; for a stage with no `timed` sink, which the gain does
+    /// not bound, the fallback of the design-rule repair ([`untimed_fanout`]) when neither gives
+    /// one.
+    #[must_use]
+    pub fn fanout_limit_of(&self, timed: bool) -> f64 {
+        let lim = self.bmax.out_max_fanout.min(self.knobs.max_fanout);
+        self.knobs.share * if timed { lim } else { untimed_fanout(lim) }
     }
 
     /// The slew in ps that the sinks of a stage may see, given the smallest transition limit of
@@ -170,9 +218,10 @@ impl Cx<'_> {
 
     /// The first limit that one stage of the largest buffer breaks for `terms` at their
     /// centroid, `None` when the stage carries them. The tests run in the order pin load,
-    /// fanout, load with the wire (which holds the effort bound, [`Cx::cap_limit`]), slew
-    /// \[@sutherland99, @alpert02\]. The one rule of the selection of the nets that need a tree
-    /// and of the builder (`Builder::check` with one stage on its input side).
+    /// fanout, load with the wire (which holds the effort bound, [`Cx::cap_limit_of`], when a
+    /// terminal is timed), slew \[@sutherland99, @alpert02\]. The one rule of the selection of
+    /// the nets that need a tree and of the builder (`Builder::check` with one stage on its input
+    /// side).
     ///
     /// # Errors
     /// What the stage model reports.
@@ -191,11 +240,13 @@ impl Cx<'_> {
                 .map(|t| t.max_trans)
                 .fold(f64::INFINITY, f64::min),
             at,
+            terms.iter().any(|t| t.timed),
         )
     }
 
     /// [`Cx::one_stage`] for the pin load `cap`, the fanout load `fanout` and the `sinks` with
-    /// the smallest sink transition limit `min_trans`, the stage placed at `entry`.
+    /// the smallest sink transition limit `min_trans`, the stage placed at `entry`; `timed`
+    /// when a sink has a required time (the gain bound, [`Cx::cap_limit_of`]).
     ///
     /// # Errors
     /// What the stage model reports.
@@ -206,8 +257,9 @@ impl Cx<'_> {
         sinks: &[StageSink],
         min_trans: f64,
         entry: Point,
+        timed: bool,
     ) -> Result<Option<Over>, Diagnostic> {
-        let (cap_lim, fo_lim) = (self.cap_limit(), self.fanout_limit());
+        let (cap_lim, fo_lim) = (self.cap_limit_of(timed), self.fanout_limit_of(timed));
         if cap > cap_lim {
             return Ok(Some(Over::PinCap(cap, cap_lim)));
         }
@@ -288,26 +340,32 @@ impl Cx<'_> {
             .iter()
             .map(|&i| terms[i].max_trans)
             .fold(f64::INFINITY, f64::min);
-        Ok(est.load_ff <= self.cap_limit() && est.worst_slew_ps <= self.trans_limit(min_trans))
+        let timed = members.iter().any(|&i| terms[i].timed);
+        Ok(est.load_ff <= self.cap_limit_of(timed)
+            && est.worst_slew_ps <= self.trans_limit(min_trans))
     }
 
-    /// Cuts `order` into clusters, in order: lists of indices of `terms`.
+    /// Cuts `order` into clusters, in order: lists of indices of `terms`. The capacitance bound of
+    /// a prefix is that of its members ([`Cx::cap_limit_of`]): the gain bound from its first
+    /// timed member on.
     ///
     /// # Errors
     /// What the stage model reports.
     pub fn cut(&self, terms: &[Term], order: &[usize]) -> Result<Vec<Vec<usize>>, Diagnostic> {
-        let (cap_lim, fo_lim) = (self.cap_limit(), self.fanout_limit());
         let mut out = Vec::new();
         let mut i = 0;
         while i < order.len() {
             // The cheap bound: pin capacitance and fanout alone (the wire only adds).
-            let (mut cap, mut fo) = (0.0, 0.0);
+            let (mut cap, mut fo, mut timed) = (0.0, 0.0, false);
             let mut j = i;
             while j < order.len() {
                 let t = &terms[order[j]];
+                let on = timed || t.timed;
+                let (cap_lim, fo_lim) = (self.cap_limit_of(on), self.fanout_limit_of(on));
                 if j > i && (cap + t.cap_ff > cap_lim || fo + t.fanout > fo_lim) {
                     break;
                 }
+                timed |= t.timed;
                 cap += t.cap_ff;
                 fo += t.fanout;
                 j += 1;

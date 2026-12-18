@@ -85,6 +85,7 @@ fn leaves(n: usize, q: impl Fn(usize) -> f64) -> Vec<Term> {
             fanout: 1.0,
             max_trans: f64::INFINITY,
             q_ps: q(i),
+            timed: true,
             pts: None,
         })
         .collect()

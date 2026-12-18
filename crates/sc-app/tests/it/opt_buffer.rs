@@ -27,6 +27,8 @@ const SDC: &str = "create_clock -name clk -period 10 [get_ports clk]\n\
 /// The cell library name of an inverter of strength 1.
 pub(super) const INV: &str = "sky130_fd_sc_hd__inv_1";
 pub(super) const BUF: &str = "sky130_fd_sc_hd__buf_1";
+/// The cell library name of a flop, for sinks that are timed.
+pub(super) const DFF: &str = "sky130_fd_sc_hd__dfxtp_1";
 
 pub(super) fn sinks(w: &str, tag: &str, n: usize) -> String {
     let mut s = String::new();
@@ -779,7 +781,13 @@ fn a_punch_over_ports_that_carry_one_signal_passes_synth_check() {
     let mut t = c.db.begin();
     t.set_extension(std::sync::Arc::new(golden)).unwrap();
     let _ = t.commit("golden");
-    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
+    // The sinks reach no endpoint, so they have no required time and their clusters would be
+    // sized by the limits alone, which leaves the ports little load and no punch. The case is
+    // about the punch: the fault reads them as timed, so the trees keep the gain bound.
+    let out = {
+        let _armed = sc_opt::hooks::arm(sc_opt::hooks::TreesFault::UntimedByGain);
+        call(&reg, &mut c, "buffer", json!({})).unwrap()
+    };
     assert_eq!(out["nets_buffered"], 1, "{out}");
     assert!(codes(&mut c).contains(&"OPT0032".to_owned()));
     let checked = super::synth_check::proved(

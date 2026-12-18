@@ -120,6 +120,8 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "trees.no_cell_place_check" => TreesFault::NoCellPlaceCheck.into(),
         "trees.no_port_place_check" => TreesFault::NoPortPlaceCheck.into(),
         "trees.mode_drc_runs" => TreesFault::ModeDrcRuns.into(),
+        "trees.untimed_by_gain" => TreesFault::UntimedByGain.into(),
+        "trees.all_untimed" => TreesFault::AllUntimed.into(),
         "remove.clock_goes" => RemoveFault::ClockGoes.into(),
         "remove.loop_is_root" => RemoveFault::LoopIsRoot.into(),
         "remove.not_plain_goes" => RemoveFault::NotPlainGoes.into(),

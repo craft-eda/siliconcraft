@@ -165,6 +165,7 @@ fn leaves(n: usize) -> Vec<Term> {
             } else {
                 100.0 + 40.0 * i as f64
             },
+            timed: true,
             pts: None,
         })
         .collect()

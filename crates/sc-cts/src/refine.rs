@@ -1303,6 +1303,23 @@ pub fn split(cx: &Cx<'_>, s: &SplitCx<'_>) -> Result<Vec<Split>, Diagnostic> {
     Ok(out.into_iter().flatten().collect())
 }
 
+/// The terminal of the child `c`, the `j`-th of its net, for the dynamic program of a split: its
+/// required time is the room below its subtree.
+fn kid_term(cx: &Cx<'_>, sub: &[[f64; 2]], j: usize, c: u32) -> Term {
+    let s = cx.sink(c, None);
+    let below = max2(sub[c as usize]) - max2(cx.meas.arr[c as usize]);
+    Term {
+        src: Src::Buf(u32::try_from(j).unwrap_or(u32::MAX)),
+        at: s.at,
+        cap_ff: s.cap_ff,
+        fanout: 1.0,
+        max_trans: cx.lim.max_slew_ps,
+        q_ps: if below.is_finite() { -below } else { 0.0 },
+        timed: true,
+        pts: None,
+    }
+}
+
 #[allow(clippy::too_many_arguments, reason = "the inputs of one net")]
 fn split_net(
     cx: &Cx<'_>,
@@ -1337,19 +1354,7 @@ fn split_net(
     let terms: Vec<Term> = kids
         .iter()
         .enumerate()
-        .map(|(j, &c)| {
-            let s = cx.sink(c, None);
-            let below = max2(sub[c as usize]) - max2(cx.meas.arr[c as usize]);
-            Term {
-                src: Src::Buf(u32::try_from(j).unwrap_or(u32::MAX)),
-                at: s.at,
-                cap_ff: s.cap_ff,
-                fanout: 1.0,
-                max_trans: cx.lim.max_slew_ps,
-                q_ps: if below.is_finite() { -below } else { 0.0 },
-                pts: None,
-            }
-        })
+        .map(|(j, &c)| kid_term(cx, sub, j, c))
         .collect();
     let shape = Shape::new(entry, &terms, knobs, lut);
     let source = Source::Driver(DriverIn {

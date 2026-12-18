@@ -252,6 +252,7 @@ pub fn random_net(r: &mut Rng, n: usize) -> Vec<Term> {
             fanout: 1.0,
             max_trans: f64::INFINITY,
             q_ps: r.range(0.0, 200.0),
+            timed: true,
             pts: None,
         })
         .collect()

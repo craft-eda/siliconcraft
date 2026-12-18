@@ -71,4 +71,12 @@ pub struct NetBuild {
     pub vg_work: u64,
     /// The candidate positions of the dynamic programs of the net.
     pub vg_candidates: u64,
+    /// The leaf sinks of the net, and those of them no required time reaches
+    /// (`sc_buffer::Term::timed`).
+    pub sinks: u64,
+    pub untimed_sinks: u64,
+    /// The fanout bound of a cluster of untimed terminals (`Cx::fanout_limit_of` before the
+    /// share), and whether it is the backstop of the repair (no limit from the largest buffer
+    /// or `opt.max_fanout`).
+    pub untimed_fanout: (f64, bool),
 }

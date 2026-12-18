@@ -17,6 +17,31 @@ use sc_timing::drc::{GenericLimits, NetKind, NetLimits};
 
 use super::drc_view::Ready;
 
+/// The slacks that tell a sink with no required time (`sc_buffer::Term::timed`): a vertex whose
+/// late and early slack are both unbounded, so no constrained setup or hold path reaches it.
+/// The default (empty) reads every sink as timed.
+#[derive(Clone, Copy, Default)]
+pub struct Untimed<'a> {
+    /// The late slack of every vertex (`Timer::pin_slack_all`).
+    pub late: &'a [f64],
+    /// The early slack of every vertex.
+    pub early: &'a [f64],
+    /// The fault `trees.all_untimed`: every sink reads as untimed.
+    pub all: bool,
+}
+
+impl Untimed<'_> {
+    /// Whether vertex `v` has a required time; a vertex the slices do not hold is timed.
+    #[must_use]
+    pub fn timed(&self, v: usize) -> bool {
+        if self.all {
+            return false;
+        }
+        let free = |s: &[f64]| s.get(v).is_some_and(|&x| x == f64::INFINITY);
+        !(free(self.late) && free(self.early))
+    }
+}
+
 /// Why a net gets no tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {
@@ -67,6 +92,8 @@ pub struct Source<'a> {
     pub logical: bool,
     /// The slack in ps of every vertex of the timer (mode `full`), else empty.
     pub slacks: &'a [f64],
+    /// The sinks no required time reaches (`select = threshold`).
+    pub untimed: Untimed<'a>,
     /// `select = stage`: the root also has to be one stage of the largest buffer, besides
     /// meeting the limits of its driver.
     pub root_stage: bool,
@@ -235,6 +262,7 @@ impl Source<'_> {
                 fanout,
                 max_trans: s.min_transition().unwrap_or(f64::INFINITY),
                 q_ps: sc_buffer::Q_FREE,
+                timed: true,
                 pts: None,
             });
         }
@@ -386,6 +414,7 @@ impl Source<'_> {
                         .slacks
                         .get(pin.vertex as usize)
                         .map_or(sc_buffer::Q_FREE, |s| s.min(sc_buffer::Q_FREE)),
+                    timed: self.untimed.timed(pin.vertex as usize),
                     pts: None,
                 });
             }

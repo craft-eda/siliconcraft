@@ -74,7 +74,7 @@ impl LogicalTrees {
         ("max_fanout", "opt.max_fanout"),
     ])
     .with_codes(&[
-        "OPT0090", "OPT0091", "APP1426", "OPT0001", "OPT0002", "DB0225", "OPT0004", "OPT0005",
+        "OPT0090", "OPT0091", "APP1426", "OPT0001", "OPT0002", "DB0225", "OPT0004", "OPT0005", "OPT0141",
         "OPT0010", "OPT0011", "OPT0012", "OPT0013", "OPT0015", "OPT0016", "OPT0017", "OPT0018",
         "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028", "OPT0031", "OPT0032", "OPT0039",
         "OPT0040", "OPT0088", "OPT0089", "KRN0002", "KRN0003",
@@ -173,7 +173,7 @@ impl BufferTrial {
         ("io_layers_vertical", "synth.wire.io_layers_vertical"),
     ])
     .with_codes(&[
-        "OPT0090", "OPT0091", "APP1426", "OPT0001", "OPT0002", "DB0225", "OPT0004", "OPT0005",
+        "OPT0090", "OPT0091", "APP1426", "OPT0001", "OPT0002", "DB0225", "OPT0004", "OPT0005", "OPT0141",
         "OPT0010", "OPT0011", "OPT0012",
         "OPT0013", "OPT0014", "OPT0015", "OPT0016", "OPT0017", "OPT0018", "OPT0020", "OPT0021",
         "OPT0022", "OPT0023", "OPT0024", "OPT0028", "OPT0029", "OPT0030", "OPT0031", "OPT0032",
@@ -245,7 +245,7 @@ impl BufferTrees {
         "kernel.backend.sta",
     ])
     .with_codes(&[
-        "OPT0001", "OPT0002", "DB0225", "OPT0004", "OPT0005", "OPT0010", "OPT0011", "OPT0012",
+        "OPT0001", "OPT0002", "DB0225", "OPT0004", "OPT0005", "OPT0141", "OPT0010", "OPT0011", "OPT0012",
         "OPT0013", "OPT0016", "OPT0017", "OPT0018", "OPT0021", "OPT0022",
         "OPT0023", "OPT0024", "OPT0028", "OPT0031", "OPT0032", "OPT0039", "OPT0040", "OPT0042",
         "OPT0071", "OPT0072", "OPT0073", "OPT0088", "OPT0090", "OPT0091", "APP1426", "TIM0419",

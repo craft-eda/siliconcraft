@@ -124,6 +124,12 @@ pub enum TreesFault {
     NoPortPlaceCheck,
     /// `opt.buffer.mode = drc` is accepted and builds trees (`trees.mode_drc_runs`).
     ModeDrcRuns,
+    /// A sink no required time reaches is read as timed, so its cluster is held to the gain
+    /// (`trees.untimed_by_gain`).
+    UntimedByGain,
+    /// Every sink is read as untimed, a sink with a required time too, so no cluster is held to
+    /// the gain (`trees.all_untimed`).
+    AllUntimed,
 }
 
 /// A fault of the removal of buffers (pass `remove_buffers`).
@@ -499,6 +505,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "trees.no_cell_place_check",
     "trees.no_port_place_check",
     "trees.mode_drc_runs",
+    "trees.untimed_by_gain",
+    "trees.all_untimed",
     "remove.clock_goes",
     "remove.loop_is_root",
     "remove.not_plain_goes",
@@ -558,7 +566,7 @@ mod bit_tests {
             ),
             (
                 Fault::Trees(TreesFault::ThresholdExclusive),
-                Fault::Trees(TreesFault::ModeDrcRuns),
+                Fault::Trees(TreesFault::AllUntimed),
             ),
             (
                 Fault::Remove(RemoveFault::FixedGoes),
@@ -619,9 +627,9 @@ impl DrvFault {
 
 #[cfg(feature = "testing")]
 impl TreesFault {
-    /// The number of variants: the last one plus one. A variant added after `ModeDrcRuns` changes
+    /// The number of variants: the last one plus one. A variant added after `AllUntimed` changes
     /// this line.
-    const COUNT: u8 = TreesFault::ModeDrcRuns as u8 + 1;
+    const COUNT: u8 = TreesFault::AllUntimed as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

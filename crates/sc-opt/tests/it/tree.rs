@@ -158,6 +158,7 @@ pub(crate) fn input_of<'a>(
                     fanout: 1.0,
                     max_trans: f64::INFINITY,
                     q_ps: 0.0,
+                    timed: true,
                     pts: None,
                 })
                 .collect(),
@@ -1162,6 +1163,7 @@ fn a_level_above_curve_terms_is_ordered_along_the_curve() {
         fanout: 1.0,
         max_trans: f64::INFINITY,
         q_ps: 0.0,
+        timed: true,
         pts: None,
     };
     // A 2 by 2 grid given in the order lower right, upper right, lower left, upper left, and a
@@ -1228,6 +1230,7 @@ fn measure_order() {
                 fanout: 1.0,
                 max_trans: f64::INFINITY,
                 q_ps: 0.0,
+                timed: true,
                 pts: None,
             })
             .collect();

@@ -11,13 +11,13 @@ use sc_api::event::Metric;
 use sc_api::knob::KnobValue;
 use serde_json::{Value, json};
 
-use super::opt_buffer::{BUF, INV, setup_with, sinks};
+use super::opt_buffer::{BUF, DFF, INV, setup_with};
 use super::synth_check::call;
 
 const INV4: &str = "sky130_fd_sc_hd__inv_4";
 const AND2: &str = "sky130_fd_sc_hd__and2_1";
 
-/// `child` drives one net onto 30 output ports, each with 40 sinks in `top`: the trees punch a
+/// `child` drives one net onto 30 output ports, each with 40 flops in `top`: the trees punch a
 /// port. `rep` (instances `r1` and `r2`) has an `inv_1` over 20 `inv_4` (upsized by the repair)
 /// whose input net has a capacitance limit (buffered inside `rep` by the repair). `b` is a case
 /// analysis input of an `and2` in `top`. Input port `p` drives 5 `inv_4` in `top`, above the
@@ -57,8 +57,15 @@ fn design() -> String {
         write!(v, ", .y{i}(w{i})").unwrap();
     }
     v.push_str(");\n");
+    // Flops, so the sinks are timed: their trees keep the gain bound and punch.
     for i in 0..ports {
-        v.push_str(&sinks(&format!("w{i}"), &format!("_{i}_"), 40));
+        for j in 0..40 {
+            writeln!(
+                v,
+                "  wire o_{i}_{j};\n  {DFF} s_{i}_{j} (.CLK(clk), .D(w{i}), .Q(o_{i}_{j}));"
+            )
+            .unwrap();
+        }
     }
     writeln!(
         v,

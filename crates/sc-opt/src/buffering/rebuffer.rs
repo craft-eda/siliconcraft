@@ -1189,6 +1189,7 @@ fn body(
             libs,
             logical: false,
             slacks: &[],
+            untimed: super::source::Untimed::default(),
             root_stage: false,
             dont_touch: &marks,
         };
@@ -1338,6 +1339,7 @@ fn body(
                 libs,
                 logical: false,
                 slacks: &[],
+                untimed: super::source::Untimed::default(),
                 root_stage: false,
                 dont_touch: &marks,
             };
@@ -1413,6 +1415,7 @@ fn body(
                             fanout: l.fanout,
                             max_trans: l.max_trans,
                             q_ps: q,
+                            timed: true,
                             pts: None,
                         })
                         .collect();

@@ -102,6 +102,9 @@ struct Fixed {
     max_trans: f64,
     /// The pins of the load at their places, `None` for one at `at` (see `Term::pts`).
     pts: Option<Arc<[StageSink]>>,
+    /// Whether a required time reaches the load (`Term::timed`): the load a child segment
+    /// exposes says so; an open output port counts as timed.
+    timed: bool,
 }
 
 impl Fixed {
@@ -139,6 +142,8 @@ struct Expo {
     fanout: f64,
     max_trans: f64,
     pts: Arc<[StageSink]>,
+    /// Whether a required time reaches a pin of the load (`Term::timed`).
+    timed: bool,
 }
 
 /// The terminals a solution leaves on its input net: unbuffered terminals and top buffers.
@@ -250,6 +255,19 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
         root_load_ff: b.root_load,
         vg_work: b.vg_work,
         vg_candidates: b.vg_candidates,
+        sinks: input.segments.iter().map(|s| s.sinks.len() as u64).sum(),
+        untimed_sinks: input
+            .segments
+            .iter()
+            .flat_map(|s| &s.sinks)
+            .filter(|t| !t.timed)
+            .count() as u64,
+        untimed_fanout: {
+            let lim = input.buffers[big]
+                .out_max_fanout
+                .min(input.knobs.max_fanout);
+            (sc_buffer::cluster::untimed_fanout(lim), !lim.is_finite())
+        },
     })
 }
 
@@ -311,6 +329,12 @@ fn run_builder<'a>(
 
 fn manhattan(a: Point, b: Point) -> i64 {
     (i64::from(a.x) - i64::from(b.x)).abs() + (i64::from(a.y) - i64::from(b.y)).abs()
+}
+
+/// Whether a stage over `terms` and the fixed loads `fixed` has a sink with a required time: a
+/// timed terminal or a timed fixed load (`Fixed::timed`).
+fn timed(terms: &[Term], fixed: &[Fixed]) -> bool {
+    fixed.iter().any(|f| f.timed) || terms.iter().any(|t| t.timed)
 }
 
 fn min_trans<'t>(it: impl IntoIterator<Item = &'t f64>) -> f64 {
@@ -393,7 +417,11 @@ impl Builder<'_> {
         } = top
         else {
             // One stage of the largest buffer: the rule of `Cx::one_stage`, shared with the
-            // selection of the nets that need a tree.
+            // selection of the nets that need a tree. The input side of a segment that is not
+            // driven by a cell keeps the gain bound whether its terminals are timed or not: what
+            // it leaves there is a load on a stage of the parent (or of the port), which may serve
+            // timed sinks, so it stays as small as before; the clusters below it are sized by
+            // their own terminals (`Cx::cut`).
             if terms.is_empty() && fixed.is_empty() {
                 let (cap_lim, fo_lim) = (self.cx.cap_limit(), self.cx.fanout_limit());
                 if cap > cap_lim {
@@ -402,9 +430,17 @@ impl Builder<'_> {
                 return Ok((fo > fo_lim).then_some(Over::Fanout(fo, fo_lim)));
             }
             let sinks = stage_sinks(terms, fixed);
-            return self.cx.stage_over(cap, fo, &sinks, mt, entry);
+            return self.cx.stage_over(cap, fo, &sinks, mt, entry, true);
         };
-        let (cap_lim, fo_lim) = (k.share * d_cap, k.share * d_fanout.min(k.max_fanout));
+        // A driver with no limit takes the fallback of the repair when no sink is timed, as a
+        // cluster of untimed terminals does (`Cx::fanout_limit_of`).
+        let drv_fo = d_fanout.min(k.max_fanout);
+        let drv_fo = if timed(terms, fixed) {
+            drv_fo
+        } else {
+            sc_buffer::cluster::untimed_fanout(drv_fo)
+        };
+        let (cap_lim, fo_lim) = (k.share * d_cap, k.share * drv_fo);
         if cap > cap_lim {
             return Ok(Some(Over::PinCap(cap, cap_lim)));
         }
@@ -429,7 +465,9 @@ impl Builder<'_> {
         }
         if self.input.root_stage {
             // Under `select = stage` the root also has to be one stage of the largest buffer.
-            return self.cx.stage_over(cap, fo, &sinks, mt, entry);
+            return self
+                .cx
+                .stage_over(cap, fo, &sinks, mt, entry, timed(terms, fixed));
         }
         Ok(None)
     }
@@ -527,12 +565,17 @@ impl Builder<'_> {
             0.0
         };
         let j = self.last_buffer();
-        Ok(cell.input_term(Src::Buf(j), at, q))
+        Ok(Term {
+            timed: members.iter().any(|t| t.timed),
+            ..cell.input_term(Src::Buf(j), at, q)
+        })
     }
 
     /// Writes the decisions of `sol` into the plan and returns the terminals left on the input
-    /// net: unbuffered terminals and the inputs of the top buffers.
+    /// net: unbuffered terminals and the inputs of the top buffers. A buffer input is untimed
+    /// when no terminal of `terms` is timed.
     fn apply_vg(&mut self, module: ModuleId, sol: &Solution, terms: &[Term]) -> (Vec<Term>, u32) {
+        let timed = terms.iter().any(|t| t.timed);
         let mut top = Vec::new();
         let mut deepest = 0_u32;
         let mut stack: Vec<(u32, Option<u32>, u32)> = vec![(sol.root, None, 0)];
@@ -560,7 +603,10 @@ impl Builder<'_> {
                         output: NetRef::New(net),
                     });
                     let j = self.last_buffer();
-                    let t = cell.input_term(Src::Buf(j), at, q);
+                    let t = Term {
+                        timed,
+                        ..cell.input_term(Src::Buf(j), at, q)
+                    };
                     match dest {
                         None => top.push(t),
                         Some(d) => self.attach(&t, NetRef::New(d)),
@@ -591,7 +637,9 @@ impl Builder<'_> {
         Ok(*self.step.get_or_init(|| step))
     }
 
-    /// Runs the dynamic program on `terms` entered at `entry`.
+    /// Runs the dynamic program on `terms` entered at `entry`. With no timed terminal its stage
+    /// at the entry is held to the limits only, as a cluster of untimed terminals
+    /// (`Cx::cap_limit_of`, `Cx::fanout_limit_of`).
     fn run_vg(
         &mut self,
         source: Source,
@@ -601,8 +649,24 @@ impl Builder<'_> {
     ) -> Result<Out, Diagnostic> {
         let input = self.input;
         let step = self.candidate_step()?;
+        let any_timed = terms.iter().any(|t| t.timed);
         let knobs = BuildKnobs {
             step_dbu: step,
+            gain: if any_timed {
+                input.knobs.gain
+            } else {
+                f64::INFINITY
+            },
+            // The backstop only when no buffer and no knob gives a limit, the rule of
+            // `Cx::fanout_limit_of`; a buffer with a limit of its own keeps it.
+            max_fanout: if any_timed
+                || input.knobs.max_fanout.is_finite()
+                || input.buffers.iter().any(|b| b.out_max_fanout.is_finite())
+            {
+                input.knobs.max_fanout
+            } else {
+                sc_buffer::FANOUT_BACKSTOP
+            },
             ..input.knobs
         };
         let shape = Shape::new(entry, terms, &knobs, self.cx.lut);
@@ -842,8 +906,8 @@ impl Builder<'_> {
         d >= 2 && before > d && after < before
     }
 
-    /// Whether `members` at `at` are one stage of the largest buffer by the gain and the limits
-    /// (`Cx::stage_over`, the rule of the selection of the nets).
+    /// Whether `members` at `at` are one stage of the largest buffer by the gain (when a member
+    /// is timed) and the limits (`Cx::stage_over`, the rule of the selection of the nets).
     fn one_stage(&self, at: Point, members: &[&Term]) -> Result<bool, Diagnostic> {
         let sinks = stage_sinks(members.iter().copied(), &[]);
         let over = self.cx.stage_over(
@@ -852,6 +916,7 @@ impl Builder<'_> {
             &sinks,
             min_trans(members.iter().map(|t| &t.max_trans)),
             at,
+            members.iter().any(|t| t.timed),
         )?;
         Ok(over.is_none())
     }
@@ -889,7 +954,10 @@ impl Builder<'_> {
             output: NetRef::Existing(net),
         });
         let j = self.last_buffer();
-        Ok(Ok(cell.input_term(Src::Buf(j), at, Q_FREE)))
+        Ok(Ok(Term {
+            timed: timed(&[], fixed),
+            ..cell.input_term(Src::Buf(j), at, Q_FREE)
+        }))
     }
 
     /// Port punching. The fixed ports of segment `s` put more on its net than one stage drives;
@@ -1037,6 +1105,7 @@ impl Builder<'_> {
             fanout: group.iter().map(|t| t.fanout).sum(),
             max_trans: min_trans(group.iter().map(|t| &t.max_trans)),
             q_ps: Q_FREE,
+            timed: group.iter().any(|t| t.timed),
             pts: Some(stage_sinks(&group, &[]).into()),
         };
         let buf = self.buffer_for(seg.module, &[&member], None)?;
@@ -1254,7 +1323,10 @@ impl Builder<'_> {
                 output: NetRef::New(out),
             });
             let j = self.last_buffer();
-            inputs[i].push(cell.input_term(Src::Buf(j), entry, Q_FREE));
+            inputs[i].push(Term {
+                timed: group.iter().any(|t| t.timed),
+                ..cell.input_term(Src::Buf(j), entry, Q_FREE)
+            });
         }
         for (i, ins) in inputs.into_iter().enumerate() {
             if ins.is_empty() {
@@ -1408,6 +1480,7 @@ impl Builder<'_> {
                     fanout: e.fanout,
                     max_trans: e.max_trans,
                     q_ps: Q_FREE,
+                    timed: e.timed,
                     pts: Some(e.pts.clone()),
                 });
             }
@@ -1425,6 +1498,7 @@ impl Builder<'_> {
                             fanout: e.fanout,
                             max_trans: e.max_trans,
                             pts: Some(e.pts.clone()),
+                            timed: e.timed,
                         });
                     }
                 }
@@ -1439,6 +1513,7 @@ impl Builder<'_> {
                             fanout,
                             max_trans: f64::INFINITY,
                             pts: None,
+                            timed: true,
                         });
                     }
                 }
@@ -1668,7 +1743,10 @@ impl Builder<'_> {
                         };
                         let bc = &input.buffers[bi];
                         let mut probe = terms.clone();
-                        probe.push(bc.input_term(Src::Buf(u32::MAX), entry_at, Q_FREE));
+                        probe.push(Term {
+                            timed: timed(&[], &fixed),
+                            ..bc.input_term(Src::Buf(u32::MAX), entry_at, Q_FREE)
+                        });
                         if self.fits(&probe, &[], top, entry_at)? {
                             mode_b = true;
                             break;
@@ -1757,6 +1835,7 @@ impl Builder<'_> {
                 fanout: fo_t,
                 max_trans: mt,
                 pts: stage_sinks(&terms, &[]).into(),
+                timed: timed(&terms, &[]),
             })
         } else if mode_b {
             let n_new = self.new_net(seg.module);
@@ -1793,6 +1872,7 @@ impl Builder<'_> {
                 fanout: fo_t + cell.in_fanout,
                 max_trans: mt.min(cell.in_max_trans),
                 pts: pts.into(),
+                timed: timed(&terms, &fixed),
             })
         } else {
             for t in &terms {
@@ -1814,6 +1894,7 @@ impl Builder<'_> {
                 fanout: fo_t + fixed.iter().map(|f| f.fanout).sum::<f64>(),
                 max_trans: mt.min(min_trans(fixed.iter().map(|f| &f.max_trans))),
                 pts: stage_sinks(&terms, &fixed).into(),
+                timed: timed(&terms, &fixed),
             })
         };
         if s == 0 {
