@@ -328,7 +328,7 @@ Every repair step of a point stops with the setup slack of our timer at or above
 
 #### Stop margin of the setup repair
 
-The setup repair stops when no endpoint is below `opt.repair_timing.setup_margin`. The default is 0, the default of the setup margin of the published command [@openroad-rsz-source]. A value above 0 makes the repair go on after the worst slack reaches zero, with the state of its phases (the endpoint, the endpoints given up, the best state) made new, so a run that never reaches zero is the run without a margin.
+The setup repair works every endpoint below `opt.repair_timing.setup_margin` up to it, and once no slack is below zero its stop rule judges progress by the sum of the slacks below it ([engine](/design/frontend-and-synthesis/timing-driven/engine/)). The default is 0, the default of the setup margin of the published command [@openroad-rsz-source]. The margin acts from the first pass: the endpoints between zero and the margin join the list, every endpoint is worked to the margin rather than to zero, and a pass that raises a slack below the margin is progress once no slack is below zero. The list is worked worst first and an endpoint goes past zero only when the repair brings it there, so a run whose endpoints all stay below zero gives the result of no margin; that is the meaning of the published margin, a target for each endpoint, not a tighter clock.
 
 What a margin covers is measured below, as evidence for a user who sets one.
 
