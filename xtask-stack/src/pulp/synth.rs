@@ -288,8 +288,8 @@ fn runs_in(mode: Buffering, modes: &[Buffering]) -> bool {
 /// The CPU time limit of a variant that has no `[[cpu_limit]]` row and no `--cpu-limit`, in s.
 pub(crate) const DEFAULT_CPU_LIMIT_S: u64 = 2200;
 
-/// The CPU time limit of a run: `--cpu-limit`, else the limit the data of the selected variants
-/// names, else the default.
+/// The CPU time limit of one variant: `--cpu-limit` (an override for every variant), else the
+/// `[[cpu_limit]]` row of the variant for the kit, else the default.
 pub(crate) fn resolve_cpu_limit(flag: Option<u64>, data: Option<u64>) -> u64 {
     flag.or(data).unwrap_or(DEFAULT_CPU_LIMIT_S)
 }
@@ -324,8 +324,8 @@ pub(crate) struct Options {
     pub variants: Vec<String>,
     pub max_cells: u64,
     pub max_size: String,
-    /// The CPU time limit of a variant, from `--cpu-limit`; the wall time limit is `WALL_FACTOR`
-    /// times it. `None`: the largest `[[cpu_limit]]` row of the selected variants for the kit
+    /// The CPU time limit of every selected variant, from `--cpu-limit`; the wall time limit is
+    /// `WALL_FACTOR` times it. `None`: each variant has its own `[[cpu_limit]]` row for the kit
     /// of the run, else `DEFAULT_CPU_LIMIT_S`.
     pub cpu_limit_s: Option<u64>,
     /// The memory cap of a step; `None`: the memory of the host divided by `jobs`.
@@ -604,6 +604,10 @@ pub(crate) struct Row {
     /// relative to the package root (rtl-bench only; empty: the flow read one empty file).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constraint_files: Vec<String>,
+    /// The CPU time limit of this variant in s (the wall time limit is `WALL_FACTOR` times it).
+    /// Absent: a file from before the field, which had one limit for the sweep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_limit_s: Option<u64>,
 }
 
 impl Row {
@@ -1185,7 +1189,10 @@ struct Env<'a> {
     buffering_kit: &'a BufferingKit,
     areas: &'a LibCells,
     o: &'a Options,
-    /// The CPU time limit of a variant, as the run resolved it.
+    /// The `[[cpu_limit]]` row of each variant for the kit, by variant id.
+    data_limits: &'a BTreeMap<String, u64>,
+    /// The CPU time limit of the variant that runs; `run_variant` sets it from `--cpu-limit`,
+    /// the row of the variant in `data_limits` or the default.
     cpu_limit_s: u64,
     mem_cap_mib: u64,
     /// The `OpenSTA` binary (`SC_OPENSTA`); `None`: its columns are not measured.
@@ -2473,7 +2480,17 @@ fn variant_sdc(env: &Env, v: &Variant, work: &Path) -> Result<PathBuf> {
     reason = "the setup, the steps, the timing and the row in one place"
 )]
 fn run_variant(env: &Env, v: &Variant) -> Row {
-    println!("{}: run ({} cells)", v.id, v.size);
+    let env = &Env {
+        cpu_limit_s: resolve_cpu_limit(env.o.cpu_limit_s, env.data_limits.get(&v.id).copied()),
+        ..*env
+    };
+    println!(
+        "{}: run ({} cells, CPU limit {} s, wall limit {} s)",
+        v.id,
+        v.size,
+        env.cpu_limit_s,
+        env.cpu_limit_s * WALL_FACTOR
+    );
     let load_start = load_average();
     let work = env.logs.join(&v.id);
     // The rtl-bench corpus has no clock period yet: its flow reads an empty constraint file.
@@ -2650,6 +2667,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             ),
         },
         constraint_files,
+        cpu_limit_s: Some(env.cpu_limit_s),
     }
 }
 
@@ -2749,8 +2767,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let text = read(&root.join(&manifest))?;
     let (pulp, rtl, epfl);
     let mut epfl_reference = None;
-    // The limit that the selected variants name for the kit, the largest of them.
-    let mut data_limit: Option<u64> = None;
+    // The `[[cpu_limit]]` row of each selected variant for the kit.
+    let mut data_limits: BTreeMap<String, u64> = BTreeMap::new();
     let (variants, skipped): (Vec<Variant>, Vec<Skipped>) = match o.corpus {
         Corpus::Pulp => {
             pulp = Manifest::parse(&text)?;
@@ -2768,11 +2786,13 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             )?;
             let known = pulp.variant.iter().map(|v| v.id.as_str()).collect();
             let limits = super::cpu_limits::pulp(&known)?;
-            data_limit = run
+            data_limits = run
                 .iter()
-                .filter_map(|v| limits.get(&v.id))
-                .filter_map(|l| super::cpu_limits::limit_for(l, o.kit.technology()))
-                .max();
+                .filter_map(|v| {
+                    let l = super::cpu_limits::limit_for(limits.get(&v.id)?, o.kit.technology())?;
+                    Some((v.id.clone(), l))
+                })
+                .collect();
             (run.into_iter().cloned().collect(), skipped)
         }
         Corpus::RtlBench => {
@@ -2789,10 +2809,10 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                 o.max_cells,
                 &o.max_size,
             )?;
-            data_limit = run
+            data_limits = run
                 .iter()
-                .filter_map(|v| v.cpu_limit_for(o.kit.technology()))
-                .max();
+                .filter_map(|v| Some((v.id.clone(), v.cpu_limit_for(o.kit.technology())?)))
+                .collect();
             (run.into_iter().map(pulp_shaped).collect(), skipped)
         }
         Corpus::Epfl => {
@@ -2841,8 +2861,14 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let exe = std::env::current_exe().context("the xtask binary")?;
     let machine = machine();
     let mem_cap_mib = resolve_mem_cap(machine.mem_total_mib, o.jobs, o.mem_cap_mib)?;
-    let cpu_limit_s = resolve_cpu_limit(o.cpu_limit_s, data_limit);
+    // The limit of the sweep file is the largest of the variants; each row names its own.
+    let cpu_limit_s = variants
+        .iter()
+        .map(|v| resolve_cpu_limit(o.cpu_limit_s, data_limits.get(&v.id).copied()))
+        .max()
+        .unwrap_or_else(|| resolve_cpu_limit(o.cpu_limit_s, None));
     let env = Env {
+        data_limits: &data_limits,
         cpu_limit_s,
         mem_cap_mib,
         root,
@@ -2976,6 +3002,101 @@ mod tests {
     use super::timing::ModeTiming;
     use super::*;
 
+    /// No `[[cpu_limit]]` rows.
+    static NO_LIMITS: BTreeMap<String, u64> = BTreeMap::new();
+
+    /// The CPU limit that each row of a sweep of two variants (`big.v` has a row of 6000 s,
+    /// `none.v` has none) names, with `--cpu-limit` as given. Both variants fail at setup (no
+    /// package), which still gives a row.
+    fn limits_of_a_sweep(flag: Option<u64>) -> Vec<(String, Option<u64>)> {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = tmp.path().join("pkg");
+        let logs = tmp.path().join("logs");
+        let o = Options {
+            corpus: Corpus::Pulp,
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: flag,
+            mem_cap_mib: Some(1024),
+            jobs: 1,
+            dry: true,
+            record: false,
+            summary: None,
+            to: None,
+            profile: None,
+            equiv: None,
+            kit: Kit::Sky130,
+            buffering: Buffering::Off,
+            threads: 8,
+            extra_sets: Vec::new(),
+            period_ps: None,
+            signoff: false,
+            keep_netlist: false,
+            windows: None,
+            abc_scripts: false,
+            best: false,
+        };
+        let areas = BTreeMap::new();
+        let data = BTreeMap::from([("big.v".to_owned(), 6000)]);
+        let env = Env {
+            cpu_limit_s: 1,
+            data_limits: &data,
+            root: tmp.path(),
+            exe: Path::new("/nonexistent/xtask"),
+            sc: Path::new("/nonexistent/siliconcraft"),
+            sclibs: &[],
+            libertys: &[],
+            pkg: &pkg,
+            logs: &logs,
+            dont_use: &[],
+            buffering_kit: &BufferingKit {
+                buffers: vec![],
+                site: String::new(),
+                io_layers: crate::pulp::kit::IoLayers::default(),
+                wire: crate::place_eval::WireRc::default(),
+                tap: None,
+                reference: None,
+                place_density: 0.6,
+            },
+            areas: &areas,
+            o: &o,
+            mem_cap_mib: 1024,
+            opensta: None,
+            job_pkg: None,
+        };
+        ["big.v", "none.v"]
+            .map(|id| {
+                (
+                    id.to_owned(),
+                    run_variant(&env, &broken_variant(id)).cpu_limit_s,
+                )
+            })
+            .to_vec()
+    }
+
+    #[test]
+    fn each_variant_of_a_sweep_has_its_own_cpu_limit() {
+        assert_eq!(
+            limits_of_a_sweep(None),
+            [
+                ("big.v".to_owned(), Some(6000)),
+                ("none.v".to_owned(), Some(DEFAULT_CPU_LIMIT_S))
+            ]
+        );
+    }
+
+    #[test]
+    fn the_cpu_limit_flag_overrides_every_row() {
+        assert_eq!(
+            limits_of_a_sweep(Some(50)),
+            [
+                ("big.v".to_owned(), Some(50)),
+                ("none.v".to_owned(), Some(50))
+            ]
+        );
+    }
+
     #[test]
     fn the_flag_beats_the_data_which_beats_the_default() {
         assert_eq!(resolve_cpu_limit(Some(10), Some(3000)), 10);
@@ -3054,6 +3175,7 @@ mod tests {
             clock_period_ps: None,
             period_source: None,
             constraint_files: Vec::new(),
+            cpu_limit_s: None,
         }
     }
 
@@ -3503,6 +3625,7 @@ mod tests {
         let areas = BTreeMap::new();
         let env = Env {
             cpu_limit_s: 10,
+            data_limits: &NO_LIMITS,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/siliconcraft"),
@@ -3622,6 +3745,7 @@ mod tests {
         };
         let mke = |o| Env {
             cpu_limit_s: 10,
+            data_limits: &NO_LIMITS,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/siliconcraft"),
@@ -3713,6 +3837,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let areas = BTreeMap::new();
         let env = Env {
             cpu_limit_s: 1000,
+            data_limits: &NO_LIMITS,
             root: tmp.path(),
             exe: &exe,
             sc: Path::new("/nonexistent/siliconcraft"),
@@ -4797,6 +4922,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let areas = BTreeMap::new();
         let env = Env {
             cpu_limit_s: 10,
+            data_limits: &NO_LIMITS,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/siliconcraft"),
@@ -4901,6 +5027,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let areas = BTreeMap::new();
         let env = Env {
             cpu_limit_s: 10,
+            data_limits: &NO_LIMITS,
             root: tmp,
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/siliconcraft"),
@@ -5215,6 +5342,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let areas = BTreeMap::new();
         let env = Env {
             cpu_limit_s: 10,
+            data_limits: &NO_LIMITS,
             root,
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/siliconcraft"),

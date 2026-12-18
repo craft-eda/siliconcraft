@@ -172,8 +172,8 @@ pub enum Action {
         max_size: String,
         /// The CPU time limit of one variant (the sum over its steps and their processes), in
         /// seconds. The step that reaches it is killed and recorded as `timeout`. The wall
-        /// time limit is 4 times this. Without it a variant has the limit of its `[[cpu_limit]]`
-        /// row of the overlay for the kit (the largest of the selected variants), else 2200 s,
+        /// time limit is 4 times this. Given, it applies to every selected variant. Without it a variant has the limit of its `[[cpu_limit]]`
+        /// row of the overlay for the kit, else 2200 s,
         /// which is above the 1800 s of earlier sweeps because the buffer step of the larger
         /// variants costs about 1300 CPU s.
         #[arg(long, value_name = "SECONDS")]
