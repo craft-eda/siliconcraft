@@ -554,7 +554,7 @@ mod bit_tests {
             ),
             (
                 Fault::Drv(DrvFault::NoClamp),
-                Fault::Drv(DrvFault::ClampNoUpdate),
+                Fault::Drv(DrvFault::NoLeftOver),
             ),
             (
                 Fault::Trees(TreesFault::ThresholdExclusive),
@@ -612,9 +612,9 @@ impl EngineFault {
 
 #[cfg(feature = "testing")]
 impl DrvFault {
-    /// The number of variants: the last one plus one. A variant added after `PortLoadFree` changes
+    /// The number of variants: the last one plus one. A variant added after `NoLeftOver` changes
     /// this line.
-    const COUNT: u8 = DrvFault::PortLoadFree as u8 + 1;
+    const COUNT: u8 = DrvFault::NoLeftOver as u8 + 1;
 }
 
 #[cfg(feature = "testing")]
