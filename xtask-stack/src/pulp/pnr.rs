@@ -6825,7 +6825,7 @@ mod tests {
                 "clock_gate",
                 "datapath",
                 "map",
-                "uniquify",
+                "expand",
                 "remap",
                 "ties",
                 "drc_before",
@@ -7524,7 +7524,7 @@ mod tests {
         );
         // The flow has the one area map and one `uniquify` stage.
         assert_eq!(text.matches("from = \"map\"").count(), 1, "{text}");
-        assert_eq!(text.matches("from = \"uniquify\"").count(), 1);
+        assert_eq!(text.matches("from = \"expand\"").count(), 1);
         let legal = |p: &str| {
             flow0["step"]
                 .as_array()
@@ -8826,11 +8826,11 @@ mod tests {
 
     #[test]
     fn the_remap_step_belongs_to_the_synthesis_stage_and_follows_uniquify() {
-        assert_eq!(stage_of("remap"), stage_of("uniquify"));
+        assert_eq!(stage_of("remap"), stage_of("expand"));
         assert_eq!(stage_of("remap"), Some("synth"));
         let steps = synth_steps(BufferOrder::Synthesis, false);
         let at = |k: &str| steps.iter().position(|(p, _)| *p == k).unwrap();
-        assert_eq!(at("remap"), at("uniquify") + 1);
+        assert_eq!(at("remap"), at("expand") + 1);
         assert_eq!(at("ties"), at("remap") + 1);
         assert_eq!(steps[at("remap")].1, "synthesize:remap");
     }
@@ -8886,7 +8886,7 @@ mod tests {
             ("clock_gate", "synthesize:clock_gating"),
             ("datapath", "synthesize:datapath"),
             ("map", "synthesize:map"),
-            ("uniquify", "synthesize:uniquify"),
+            ("expand", "synthesize:expand"),
             ("remap", "synthesize:remap"),
             ("ties", "synthesize:ties"),
             ("drc_before", "timing.drc"),
@@ -9714,7 +9714,7 @@ mod tests {
             crate::pulp::scan::on(&on),
         );
         // The insertion follows the uniquification, the hand-off the netlist.
-        let u = at(&v, "uniquify");
+        let u = at(&v, "expand");
         for (k, n) in ["dft_check", "dft_insert", "dft_check_after"]
             .iter()
             .enumerate()
@@ -9742,9 +9742,9 @@ mod tests {
             v[power + 1..].to_vec(),
             ["shift_sdc", "shift_scenarios", "timing_shift"]
         );
-        // The synthesis flow without a uniquification inserts after the map.
+        // The synthesis flow without buffering inserts after the stage `expand`.
         let off = crate::pulp::synth::steps_scan(crate::pulp::synth::Buffering::Off, true);
-        assert_eq!(at(&off, "dft_check"), at(&off, "map") + 1);
+        assert_eq!(at(&off, "dft_check"), at(&off, "expand") + 1);
         // Every step of the text has its command, and the steps that name a file or a mode
         // have their parameters.
         let mut fp = test_fp();

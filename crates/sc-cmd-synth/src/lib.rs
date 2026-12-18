@@ -9,6 +9,7 @@ pub mod codes;
 mod datapath;
 mod dft;
 pub mod elaborate;
+mod expand;
 mod golden_side;
 pub mod host;
 mod logic_opt;
@@ -33,7 +34,7 @@ pub use synthesize::window_meta;
 
 /// The meta of a stage of `synthesize` that has a body, by the id of its row of the contract table
 /// (the stage `lower`, the stage `dce`, the stage `logic_opt`, the stage `clock_gating`,
-/// The stage `datapath`, the stage `map`, the stage `uniquify`, the stage `ties`). The stages are not
+/// The stage `datapath`, the stage `map`, the stage `uniquify`, the stage `expand`, the stage `ties`). The stages are not
 /// commands; their metas carry the contract rows, the phases and the summary metrics.
 #[must_use]
 pub fn stage_meta(id: &str) -> Option<sc_api::command::CommandMeta> {
@@ -46,6 +47,7 @@ pub fn stage_meta(id: &str) -> Option<sc_api::command::CommandMeta> {
         "synth.datapath" => datapath::DatapathCmd.meta(),
         "synth.map" => map::MapCmd.meta(),
         "design.uniquify" => uniquify::UniquifyCmd.meta(),
+        "expand" => expand::ExpandCmd.meta(),
         "synth.insert_ties" => tie::InsertTiesCmd.meta(),
         _ => return None,
     })

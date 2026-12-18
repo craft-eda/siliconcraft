@@ -218,10 +218,10 @@ pub enum Action {
         #[arg(long, value_enum, default_value = "sky130")]
         kit: kit::Kit,
         /// What the flow does between the technology map and the check: `full` (default)
-        /// uniquifies the design and runs the stage `buffer` with a design-rule count
-        /// before and after, `logical` uniquifies the design and runs the stage `logical_trees` (the
-        /// trees of the nets that one stage of the largest buffer cannot carry, no trial
-        /// placement), `off` neither (the baseline of the cost of the copies).
+        /// runs the stage `buffer` with a design-rule count before and after, `logical` runs
+        /// the stage `logical_trees` (the trees of the nets that one stage of the largest
+        /// buffer cannot carry, no trial placement), `off` neither (the baseline of the cost of
+        /// the buffering). The stage `expand` runs in every mode.
         #[arg(long, value_enum, default_value_t = synth::DEFAULT_BUFFERING)]
         buffering: synth::Buffering,
         /// `run.threads` of every `siliconcraft run` of the flow. Default: the physical cores of the host
@@ -424,7 +424,7 @@ pub enum Action {
         #[arg(long, requires = "front_at")]
         all_out: bool,
         /// With `--front-at`: also keep the checkpoint folders `run-<step>` of these steps (comma
-        /// separated, for example `uniquify,remap`) beside the one of the last step, so
+        /// separated, for example `expand,remap`) beside the one of the last step, so
         /// `bench timing-correlate --predict` reads the netlists the synthesis decisions saw.
         #[arg(
             long,
@@ -1086,11 +1086,11 @@ mod keep_steps_tests {
 
     #[test]
     fn synthesis_steps_pass_and_others_are_named() {
-        let ok = ["uniquify".to_owned(), "remap".to_owned()];
+        let ok = ["expand".to_owned(), "remap".to_owned()];
         assert_eq!(checked_keep_steps(&ok).unwrap(), ok.to_vec());
         let err = checked_keep_steps(&["remapp".to_owned()])
             .unwrap_err()
             .to_string();
-        assert!(err.contains("remapp") && err.contains("uniquify"), "{err}");
+        assert!(err.contains("remapp") && err.contains("expand"), "{err}");
     }
 }

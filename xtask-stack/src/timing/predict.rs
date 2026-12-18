@@ -2,7 +2,7 @@
 //! predicts the placed result (plan `synth-wire-timing`, section 3).
 //!
 //! The prediction is the netlist of the step `remap` of a graded run (`bench corpus pnr
-//! --front-at`, which keeps that checkpoint with `--keep-steps uniquify,remap,repair`) timed by the
+//! --front-at`, which keeps that checkpoint with `--keep-steps expand,remap,repair`) timed by the
 //! timer under each candidate model: the cell rule (NLDM tables, or the fitted line of the gain
 //! mode), the wire (none, or the Steiner trees of the trial placement) and the buffer rule
 //! (none, the ideal tree of the gain mode, or the buffered-net model). The reference is the
@@ -79,7 +79,7 @@ fn every_design() -> impl Iterator<Item = (&'static str, u64)> {
 
 /// The steps of the flow whose checkpoints the runs keep for this bench: the netlist the
 /// timing remap starts from and the one it ends with.
-pub(crate) const KEEP: [&str; 3] = ["uniquify", "remap", "repair"];
+pub(crate) const KEEP: [&str; 3] = ["expand", "remap", "repair"];
 /// The last step of a `--front-at` run: the placed, legal result. A run that stopped earlier
 /// has no reference.
 /// The step whose checkpoint is the first placed netlist before the setup repair (the design
@@ -196,7 +196,7 @@ pub(crate) struct Run {
     /// The checkpoint of the first placed netlist before the setup repair, when the run kept it.
     pub placed: Option<PathBuf>,
     /// The checkpoint of the step before the timing remap, when the run kept it.
-    pub uniquify: Option<PathBuf>,
+    pub expand: Option<PathBuf>,
     /// The checkpoint of the last step that finished.
     pub reference: PathBuf,
     /// The step of the reference.
@@ -260,7 +260,7 @@ pub(crate) fn find_run(logs: &Path, variant: &str, ps: u64) -> Result<Run> {
         for step in steps {
             if let Some(reference) = checkpoint_in(&run, &step) {
                 return Ok(Run {
-                    uniquify: checkpoint_in(&run, "uniquify"),
+                    expand: checkpoint_in(&run, "expand"),
                     placed: checkpoint_in(&run, PLACED_STEP),
                     pred,
                     reference,
@@ -419,7 +419,7 @@ pub(crate) struct DesignRecord {
     pub candidates: BTreeMap<String, CandidateRecord>,
     /// The models that failed, with the reason.
     pub failed: BTreeMap<String, String>,
-    /// The drift of the required time of the sinks between the checkpoints of `uniquify` and
+    /// The drift of the required time of the sinks between the checkpoints of `expand` and
     /// `remap`, by model id (the models that read no wire).
     pub drift: BTreeMap<String, DriftRecord>,
     /// The same models against the first placed netlist, before the setup repair.
@@ -453,7 +453,7 @@ impl ShiftStat {
     }
 }
 
-/// The change of the required time of the sink pins that the checkpoints of `uniquify` and
+/// The change of the required time of the sink pins that the checkpoints of `expand` and
 /// `remap` share: every pin, the pins with nothing changed downstream, and the pins that read
 /// nothing that changed (the control: their shift must be 0).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -834,7 +834,7 @@ pub(crate) fn render(d: &DesignRecord) -> String {
     for (id, r) in &d.drift {
         let _ = writeln!(
             s,
-            "  required-time drift uniquify to remap, {id}: median / p95 / worst |shift| in ps (pins)"
+            "  required-time drift expand to remap, {id}: median / p95 / worst |shift| in ps (pins)"
         );
         for (what, g) in [
             ("all shared sinks", &r.all),
@@ -1171,7 +1171,7 @@ pub(crate) fn run(root: &Path, mode: &Mode) -> Result<()> {
         )?;
         same.failed.clone_from(&failed_same_dummy);
         rec.same_netlist = Some(Box::new(same));
-        if let Some(uniq) = &run.uniquify {
+        if let Some(uniq) = &run.expand {
             // The drift of the required time, with the models that need no placement.
             for m in MODELS.iter().filter(|m| m.placement == Placement::None) {
                 let id = m.id();
@@ -1368,7 +1368,7 @@ mod tests {
     fn find_run_takes_the_prediction_step_and_the_last_other_step() {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().join("ibex.minimal/front-at-8000");
-        tree(&base, &["uniquify", "remap", "repair", "front_grt"]);
+        tree(&base, &["expand", "remap", "repair", "front_grt"]);
         let r = find_run(tmp.path(), "ibex.minimal", 8000).unwrap();
         assert!(r.pred.ends_with("run-remap/checkpoints/remap.sckpt"));
         assert_eq!(r.reference_step, "front_grt");
@@ -1377,7 +1377,7 @@ mod tests {
                 .unwrap()
                 .ends_with("run-repair/checkpoints/repair.sckpt")
         );
-        assert!(r.uniquify.is_some());
+        assert!(r.expand.is_some());
         assert_eq!(r.sets, vec!["wire.signal_c_ff_per_um=0.172".to_owned()]);
     }
 
@@ -1389,7 +1389,7 @@ mod tests {
         let e = find_run(tmp.path(), "ibex.minimal", 8000)
             .unwrap_err()
             .to_string();
-        assert!(e.contains("--keep-steps uniquify,remap,repair"), "{e}");
+        assert!(e.contains("--keep-steps expand,remap,repair"), "{e}");
         let e = find_run(tmp.path(), "nothing", 8000)
             .unwrap_err()
             .to_string();

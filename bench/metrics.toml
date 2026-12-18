@@ -1233,9 +1233,49 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.copies"
+key = "expand.copies"
 stage = "synth"
-label = "uniquify: copies"
+label = "expand: copies of blocks"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "expand.scopes"
+stage = "synth"
+label = "expand: instances expanded"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "expand.cells"
+stage = "synth"
+label = "expand: cells moved into the top"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "expand.nets"
+stage = "synth"
+label = "expand: nets moved into the top"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "expand.kept"
+stage = "synth"
+label = "expand: block instances kept"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "expand.modules"
+stage = "synth"
+label = "expand: modules deleted"
 unit = ""
 digits = 0
 better = "none"
@@ -2602,226 +2642,226 @@ digits = 1
 better = "none"
 
 [[metric]]
-key = "uniquify.netlist.cells"
+key = "expand.netlist.cells"
 stage = "synth"
-label = "uniquify netlist: cells"
+label = "expand netlist: cells"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "uniquify.netlist.flops"
+key = "expand.netlist.flops"
 stage = "synth"
-label = "uniquify netlist: flops"
+label = "expand netlist: flops"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.netlist.latches"
+key = "expand.netlist.latches"
 stage = "synth"
-label = "uniquify netlist: latches"
+label = "expand netlist: latches"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.netlist.clock_gates"
+key = "expand.netlist.clock_gates"
 stage = "synth"
-label = "uniquify netlist: clock gates"
+label = "expand netlist: clock gates"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.netlist.area_um2"
+key = "expand.netlist.area_um2"
 stage = "synth"
-label = "uniquify netlist: area"
+label = "expand netlist: area"
 unit = "um2"
 digits = 1
 better = "lower"
 change = { pct = 0.5 }
 
 [[metric]]
-key = "uniquify.netlist.instance_pins"
+key = "expand.netlist.instance_pins"
 stage = "synth"
-label = "uniquify netlist: instance pins"
+label = "expand netlist: instance pins"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "uniquify.netlist.ports"
+key = "expand.netlist.ports"
 stage = "synth"
-label = "uniquify netlist: ports"
+label = "expand netlist: ports"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.netlist.nets"
+key = "expand.netlist.nets"
 stage = "synth"
-label = "uniquify netlist: nets"
+label = "expand netlist: nets"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "uniquify.netlist.logic_depth"
+key = "expand.netlist.logic_depth"
 stage = "synth"
-label = "uniquify netlist: logic depth, every cell a level"
+label = "expand netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "uniquify.netlist.logic_depth_no_repeaters"
+key = "expand.netlist.logic_depth_no_repeaters"
 stage = "synth"
-label = "uniquify netlist: logic depth, inverters and buffers not a level"
+label = "expand netlist: logic depth, inverters and buffers not a level"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "uniquify.netlist.dead_cells"
+key = "expand.netlist.dead_cells"
 stage = "synth"
-label = "uniquify netlist: cells nothing reads (module ports no instance reads count as unread)"
+label = "expand netlist: cells nothing reads (module ports no instance reads count as unread)"
 unit = ""
 digits = 0
 better = "lower"
 change = { abs = 1 }
 
 [[metric]]
-key = "uniquify.netlist.dead_area_um2"
+key = "expand.netlist.dead_area_um2"
 stage = "synth"
-label = "uniquify netlist: area of cells nothing reads (module ports no instance reads count as unread)"
+label = "expand netlist: area of cells nothing reads (module ports no instance reads count as unread)"
 unit = "um2"
 digits = 1
 better = "lower"
 change = { abs = 1 }
 
 [[metric]]
-key = "uniquify.netlist.classes.*.cells"
+key = "expand.netlist.classes.*.cells"
 stage = "synth"
-label = "uniquify netlist: class, cells"
+label = "expand netlist: class, cells"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.netlist.classes.*.area_um2"
+key = "expand.netlist.classes.*.area_um2"
 stage = "synth"
-label = "uniquify netlist: class, area"
+label = "expand netlist: class, area"
 unit = "um2"
 digits = 1
 better = "none"
 
 [[metric]]
-key = "uniquify.netlist.largest_fanout"
+key = "expand.netlist.largest_fanout"
 stage = "synth"
-label = "uniquify netlist: largest fanout"
+label = "expand netlist: largest fanout"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "uniquify.netlist.cell_mix.inverters"
+key = "expand.netlist.cell_mix.inverters"
 stage = "synth"
-label = "uniquify netlist: inverters"
+label = "expand netlist: inverters"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.netlist.cell_mix.buffers"
+key = "expand.netlist.cell_mix.buffers"
 stage = "synth"
-label = "uniquify netlist: buffers in the mix"
+label = "expand netlist: buffers in the mix"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.netlist.cell_mix.flops"
+key = "expand.netlist.cell_mix.flops"
 stage = "synth"
-label = "uniquify netlist: flops in the mix"
+label = "expand netlist: flops in the mix"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.netlist.cell_mix.other"
+key = "expand.netlist.cell_mix.other"
 stage = "synth"
-label = "uniquify netlist: other cells in the mix"
+label = "expand netlist: other cells in the mix"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.netlist.flop_area_share"
+key = "expand.netlist.flop_area_share"
 stage = "synth"
-label = "uniquify netlist: flop area share"
+label = "expand netlist: flop area share"
 unit = ""
 digits = 3
 better = "none"
 
 [[metric]]
-key = "uniquify.netlist.flop_array_cells"
+key = "expand.netlist.flop_array_cells"
 stage = "synth"
-label = "uniquify netlist: flops in arrays"
+label = "expand netlist: flops in arrays"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.netlist.flop_array_area_share"
+key = "expand.netlist.flop_array_area_share"
 stage = "synth"
-label = "uniquify netlist: flop array area share"
+label = "expand netlist: flop array area share"
 unit = ""
 digits = 3
 better = "none"
 
 [[metric]]
-key = "uniquify.netlist.array_memories"
+key = "expand.netlist.array_memories"
 stage = "synth"
-label = "uniquify netlist: memories in the read tree census"
+label = "expand netlist: memories in the read tree census"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.netlist.array_groupings_max"
+key = "expand.netlist.array_groupings_max"
 stage = "synth"
-label = "uniquify netlist: most row groupings of a memory"
+label = "expand netlist: most row groupings of a memory"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.netlist.array_shared_pairs_min"
+key = "expand.netlist.array_shared_pairs_min"
 stage = "synth"
-label = "uniquify netlist: fewest row sets shared by all bits"
+label = "expand netlist: fewest row sets shared by all bits"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.netlist.high_fanout_nets"
+key = "expand.netlist.high_fanout_nets"
 stage = "synth"
-label = "uniquify netlist: nets with fanout above 32"
+label = "expand netlist: nets with fanout above 32"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.netlist.high_fanout_net_share"
+key = "expand.netlist.high_fanout_net_share"
 stage = "synth"
-label = "uniquify netlist: share of nets with fanout above 32"
+label = "expand netlist: share of nets with fanout above 32"
 unit = ""
 digits = 3
 better = "none"

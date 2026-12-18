@@ -37,6 +37,7 @@ use super::map::{MapCmd, MapParams, Mapping};
 use super::remove_unread::{RemoveUnreadCmd, RemoveUnreadParams, UnreadRemoval};
 use super::tie::{InsertTiesCmd, InsertTiesParams, TiesInserted};
 use crate::dft::insert::{Inserted, ScanCmd};
+use crate::expand::{ExpandCmd, ExpandParams, Expanded};
 use crate::uniquify::{DesignUniquified, DesignUniquifyParams, UniquifyCmd};
 use sc_cmd_timing::{BufferCmd, BufferOut, LogicalTreesCmd, RemapTimingCmd};
 use sc_opt::remap::RemapTimingOut;
@@ -76,8 +77,11 @@ pub(crate) enum StageName {
     Datapath,
     /// The technology map.
     Map,
-    /// One copy of every module that is instantiated more than once.
+    /// One copy of every module that is instantiated more than once. It runs only when `from`
+    /// or `to` names it: the stage `expand` copies what its flatten leaves.
     Uniquify,
+    /// The shared content expanded into one flat netlist (`design.flatten`).
+    Expand,
     /// The scannable flops stitched into scan chains (`scan` on).
     Scan,
     /// The timing remap of the paths that limit the period.
@@ -92,7 +96,7 @@ pub(crate) enum StageName {
 
 impl StageName {
     /// Every stage, in run order.
-    const ALL: [StageName; 12] = [
+    const ALL: [StageName; 13] = [
         StageName::Lower,
         StageName::Dce,
         StageName::LogicOpt,
@@ -100,6 +104,7 @@ impl StageName {
         StageName::Datapath,
         StageName::Map,
         StageName::Uniquify,
+        StageName::Expand,
         StageName::Scan,
         StageName::Remap,
         StageName::Ties,
@@ -117,6 +122,7 @@ impl StageName {
             StageName::Datapath => "datapath",
             StageName::Map => "map",
             StageName::Uniquify => "uniquify",
+            StageName::Expand => "expand",
             StageName::Scan => "scan",
             StageName::Remap => "remap",
             StageName::Ties => "ties",
@@ -125,12 +131,13 @@ impl StageName {
         }
     }
 
-    /// True when the stage runs with `buffering`.
-    fn runs_with(self, buffering: Buffering, scan: bool) -> bool {
+    /// True when the stage runs with `buffering`. `named` is true when `from` or `to` names the
+    /// stage.
+    fn runs_with(self, buffering: Buffering, scan: bool, named: bool) -> bool {
         match self {
             StageName::Scan => scan,
-            // The scan chains need one copy of each module, whatever `buffering` is.
-            StageName::Uniquify => scan || buffering != Buffering::Off,
+            // Not in the default list: the stage `expand` leaves one instance of each module.
+            StageName::Uniquify => named,
             StageName::Remap => buffering != Buffering::Off,
             StageName::LogicalTrees => buffering == Buffering::Logical,
             StageName::Buffer => buffering == Buffering::Full,
@@ -148,6 +155,7 @@ impl StageName {
             StageName::Datapath => DatapathCmd.meta(),
             StageName::Map => MapCmd.meta(),
             StageName::Uniquify => UniquifyCmd.meta(),
+            StageName::Expand => ExpandCmd.meta(),
             StageName::Scan => ScanCmd.meta(),
             StageName::Remap => RemapTimingCmd.meta(),
             StageName::Ties => InsertTiesCmd.meta(),
@@ -173,7 +181,7 @@ pub(crate) struct SynthesizeParams {
     pub to: Option<StageName>,
     /// Make the netlist scan complete: the `map` stage maps the flops to scan cells (the
     /// test-ready mapping) and the stage `scan` stitches them into scan chains after the
-    /// `uniquify` stage. Not given: off.
+    /// `expand` stage. Not given: off.
     #[serde(default)]
     pub scan: bool,
     /// The names of the test ports for the stage `scan`. Not given: the default names (a note
@@ -221,6 +229,9 @@ pub(crate) struct Synthesis {
     /// `uniquify`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uniquify: Option<DesignUniquified>,
+    /// `expand`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expand: Option<Expanded>,
     /// `scan`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scan: Option<Inserted>,
@@ -277,6 +288,9 @@ fn run_stage(
         StageName::Map => out.map = Some(MapCmd.run(ctx, MapParams { scan })?),
         StageName::Uniquify => {
             out.uniquify = Some(UniquifyCmd.run(ctx, DesignUniquifyParams {})?);
+        }
+        StageName::Expand => {
+            out.expand = Some(ExpandCmd.run(ctx, ExpandParams {})?);
         }
         StageName::Scan => {
             // The pipeline of the step may leave the pass out; the stage did not run then.
@@ -362,7 +376,10 @@ fn plan(params: &SynthesizeParams) -> Result<Vec<StageName>, Diagnostic> {
     }
     let stages: Vec<StageName> = StageName::ALL
         .into_iter()
-        .filter(|s| *s >= from && *s <= to && s.runs_with(params.buffering, params.scan))
+        .filter(|s| {
+            let named = params.from == Some(*s) || params.to == Some(*s);
+            *s >= from && *s <= to && s.runs_with(params.buffering, params.scan, named)
+        })
         .collect();
     if stages.is_empty() {
         return Err(Diagnostic::new(
@@ -498,7 +515,7 @@ fn meta_of(stages: &[StageName]) -> CommandMeta {
     )
     .with_description(
         "Runs the default synthesis pipeline on the design: the Word IR is lowered to the Bit IR, the registers that hold a constant, are equal to another register or are not read are removed, the logic is optimized, clock gates are inserted, the architecture of every adder is chosen under the constraints, the logic is mapped to library cells, the timing remap runs on the paths that limit the period, tie cells replace the constant nets and, before any placement, buffer trees are built on a trial placement and the design rules are repaired.\n\n\
-        `buffering` chooses the end of the pipeline: `off` stops after the tie cells, `logical` builds the logical buffer trees and `full` (the default) runs the stage `buffer`, the buffering on a trial placement; `def_out` writes that placement to a DEF file. `from` and `to` run a part of the pipeline, for a flow that puts a step between two stages. With `scan` on the netlist is made scan complete: the map is test-ready (the flops map to scan cells) and the stage `scan` stitches the chains after `uniquify`; `scan_ports` names the test ports. The constraints (`io.read_sdc`) come before the command: the choice of the adders reads them.\n\n\
+        `buffering` chooses the end of the pipeline: `off` stops after the tie cells, `logical` builds the logical buffer trees and `full` (the default) runs the stage `buffer`, the buffering on a trial placement; `def_out` writes that placement to a DEF file. `from` and `to` run a part of the pipeline, for a flow that puts a step between two stages. With `scan` on the netlist is made scan complete: the map is test-ready (the flops map to scan cells) and the stage `scan` stitches the chains after `expand`; `scan_ports` names the test ports. The constraints (`io.read_sdc`) come before the command: the choice of the adders reads them.\n\n\
         Every stage is a pass or a pipeline of passes of the registered kinds; the knobs, the codes and the metrics are those of the stages. A stage that fails ends the command, and the design is as it was before the command.",
     )
     .with_examples(const { &[
@@ -611,7 +628,7 @@ mod tests {
                 ClockGating,
                 Datapath,
                 Map,
-                Uniquify,
+                Expand,
                 Remap,
                 Ties,
                 Buffer
@@ -628,7 +645,16 @@ mod tests {
         };
         assert_eq!(
             names(&off),
-            [Lower, Dce, LogicOpt, ClockGating, Datapath, Map, Ties]
+            [
+                Lower,
+                Dce,
+                LogicOpt,
+                ClockGating,
+                Datapath,
+                Map,
+                Expand,
+                Ties
+            ]
         );
         let logical = SynthesizeParams {
             buffering: Buffering::Logical,
@@ -643,7 +669,7 @@ mod tests {
                 ClockGating,
                 Datapath,
                 Map,
-                Uniquify,
+                Expand,
                 Remap,
                 Ties,
                 LogicalTrees
@@ -652,7 +678,7 @@ mod tests {
     }
 
     #[test]
-    fn scan_adds_its_stage_and_keeps_uniquify_with_buffering_off() {
+    fn scan_adds_its_stage_after_expand_with_buffering_off() {
         use StageName::*;
         let off = SynthesizeParams {
             buffering: Buffering::Off,
@@ -668,11 +694,43 @@ mod tests {
                 ClockGating,
                 Datapath,
                 Map,
-                Uniquify,
+                Expand,
                 Scan,
                 Ties
             ]
         );
+    }
+
+    /// `uniquify` is in no default list, whatever `buffering` and `scan` say; a window that
+    /// names it runs it before `expand`.
+    #[test]
+    fn uniquify_is_not_in_the_default_list() {
+        use StageName::*;
+        for buffering in [Buffering::Off, Buffering::Logical, Buffering::Full] {
+            for scan in [false, true] {
+                let p = SynthesizeParams {
+                    buffering,
+                    scan,
+                    ..SynthesizeParams::default()
+                };
+                let stages = names(&p);
+                assert!(!stages.contains(&Uniquify), "{buffering:?} scan {scan}");
+                let map = stages.iter().position(|s| *s == Map).unwrap();
+                assert_eq!(stages[map + 1], Expand);
+            }
+        }
+        let named = SynthesizeParams {
+            from: Some(Map),
+            to: Some(Expand),
+            ..SynthesizeParams::default()
+        };
+        assert_eq!(names(&named), [Map, Expand]);
+        let explicit = SynthesizeParams {
+            from: Some(Uniquify),
+            to: Some(Uniquify),
+            ..SynthesizeParams::default()
+        };
+        assert_eq!(names(&explicit), [Uniquify]);
     }
 
     #[test]
@@ -683,7 +741,7 @@ mod tests {
             to: Some(Ties),
             ..SynthesizeParams::default()
         };
-        assert_eq!(names(&part), [Map, Uniquify, Remap, Ties]);
+        assert_eq!(names(&part), [Map, Expand, Remap, Ties]);
         let bad = SynthesizeParams {
             from: Some(Ties),
             to: Some(Map),

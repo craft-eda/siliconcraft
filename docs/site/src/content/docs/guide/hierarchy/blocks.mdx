@@ -96,7 +96,7 @@ Each node has an `id` (the number that `hier:<id>` refers to), the instance `nam
 
 `view.select` and `view.colour` choose the hierarchies that the viewer highlights and colours. `view.select -pattern 'u_*' -op set` selects the nodes whose instance or module name matches, and the answer lists the selected nodes and the number of cells they hold. The workstation keeps the selection for its Hierarchy panel ([the workstation](/guide/working/gui/#the-workstation)); a script sees it for the call only.
 
-A module that the design uses more than once is a problem for steps that edit cells, since one cell is in two places. The stage `uniquify` of `synthesize` gives each use its own copy of the module and records the module each copy came from. `design.flatten` also expands a shared module once for each instance, so it does not need uniquify first. The [hierarchy record](/design/platform/hierarchy-record/) page explains how the record keeps the tree.
+A module that the design uses more than once is a problem for steps that edit cells, since one cell is in two places. The stage `expand` of `synthesize` expands the shared content after the map and, for a block that more than one instance uses, gives each use its own copy and records the module each copy came from (the stage `uniquify` does the copies and runs alone when a window names it). `design.flatten` also expands a shared module once for each instance, so it does not need uniquify first. The [hierarchy record](/design/platform/hierarchy-record/) page explains how the record keeps the tree.
 </GuideSection>
 
 ## Boundary optimisation and ungrouping

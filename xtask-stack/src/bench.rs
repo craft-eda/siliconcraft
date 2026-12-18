@@ -796,7 +796,7 @@ pub enum Suite {
         /// `ibex.minimal` (8000 ps), `cvfpu.fp32_fma` (20000 ps) and `serial_link.default` (3500 ps)
         /// timed under each candidate model, against the final netlist of the same run timed
         /// as the flow times it, matched by instance path and through buffers. Starts the runs
-        /// (`bench corpus pnr --front-at ... --keep-steps uniquify,remap`) when `--sweep` names
+        /// (`bench corpus pnr --front-at ... --keep-steps expand,remap`) when `--sweep` names
         /// none. `--design` picks designs from those three or from `ROLE_DESIGNS` (`cv32e40p.default`, `spi_host.default`, whose role-net error is the measurement of `datapath.timer_error`); `--record` writes
         /// `bench/results/timing-predict/`. Needs `nix develop .#ref`.
         #[arg(long, conflicts_with_all = ["stages", "power", "simulate", "rtl_trace", "set", "corners", "parasitics"])]
@@ -813,7 +813,7 @@ pub enum Suite {
         /// With `--placed`: also print the sizing model of `sc-size` (the fitted Liberty lines
         /// with continuous sizes, the Steiner trees of the timer) against the timer and the judge
         /// per stage and per endpoint on the final netlist, and against the timer on the netlist
-        /// of `repair` when the run kept it (`--keep-steps uniquify,remap,repair`).
+        /// of `repair` when the run kept it (`--keep-steps expand,remap,repair`).
         #[arg(long, requires = "placed")]
         bound: bool,
         /// With `--placed`: print the datapath regions of the final netlist instead of the

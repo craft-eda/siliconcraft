@@ -285,25 +285,32 @@ fn instances_of_a_module_count_every_time() {
     assert_eq!(sh.cell_mix.other, 0);
 }
 
-/// The scan chains need one copy of each module, so `scan` runs the stage `uniquify` with
-/// `buffering` off, which leaves it out otherwise.
+/// The stage `expand` runs with every `buffering` (and with `scan`), and the stage `uniquify` runs
+/// only when a window names it: a window of `uniquify` alone with `buffering` off still copies.
 #[test]
-fn scan_runs_uniquify_whatever_buffering_is() {
+fn expand_runs_with_every_buffering_and_uniquify_only_when_named() {
+    for mode in ["off", "logical", "full"] {
+        for scan in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (reg, mut ctx) = session(dir.path(), HIER);
+            let out = crate::synth_check::stage(
+                &reg,
+                &mut ctx,
+                "expand",
+                json!({"buffering": mode, "scan": scan}),
+            )
+            .unwrap();
+            assert!(out["scopes"].as_u64().unwrap() > 0, "{mode} {scan}: {out}");
+            assert_eq!(out["copies"], 0, "{mode} {scan}: {out}");
+        }
+    }
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut ctx) = session(dir.path(), HIER);
-    let e = crate::synth_check::stage(
-        &reg,
-        &mut ctx,
-        "uniquify",
-        json!({"buffering": "off", "scan": false}),
-    )
-    .unwrap_err();
-    assert_eq!(e.code().as_str(), "APP1461", "{e:?}");
     let out = crate::synth_check::stage(
         &reg,
         &mut ctx,
         "uniquify",
-        json!({"buffering": "off", "scan": true}),
+        json!({"buffering": "off", "scan": false}),
     )
     .unwrap();
     assert_eq!(out["copies"], 1, "{out}");

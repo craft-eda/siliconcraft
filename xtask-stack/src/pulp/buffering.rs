@@ -1,6 +1,6 @@
 //! The buffering columns of a synthesis row: the design-rule violations before and after
 //! the stage `buffer` in both wire views, the buffers and their area, and the size of the netlist
-//! that the stage `uniquify` makes.
+//! that the stage `expand` makes.
 //!
 //! The view without wires is the output of `timing.drc` (`timing.wire = none`) before and after
 //! the buffers. The view with the trial wires is the pair of counts that the stage `buffer` reports on
@@ -61,7 +61,7 @@ pub(crate) struct BufferingRow {
     /// The `OPT` diagnostics of the stage `buffer` by code, counted in its log.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub codes: BTreeMap<String, u64>,
-    /// Bytes and modules of the written netlist (the cost of the copies of the stage `uniquify`).
+    /// Bytes and modules of the written netlist (the cost of the copies of the stage `expand`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub netlist_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -285,7 +285,7 @@ mod tests {
         let r = assemble("full", &parts, None, None).unwrap();
         assert!(r.drc_before.trial.is_none() && r.drc_after.trial.is_none());
         assert!(r.buffer_area_percent.is_none());
-        let u = assemble("uniquify", &Parts::default(), None, Some((5, 1))).unwrap();
+        let u = assemble("expand", &Parts::default(), None, Some((5, 1))).unwrap();
         assert!(u.buffers.is_none() && u.codes.is_empty());
         let text = serde_json::to_string(&u).unwrap();
         assert!(

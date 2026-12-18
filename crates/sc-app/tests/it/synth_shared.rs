@@ -360,7 +360,7 @@ fn steps(reg: &Registry, c: &mut Ctx, ids: &[&str]) {
 fn call(reg: &Registry, c: &mut Ctx, id: &str, p: Value) -> Result<Value, Diagnostic> {
     if matches!(
         id,
-        "lower" | "datapath" | "dce" | "logic_opt" | "map" | "uniquify"
+        "lower" | "datapath" | "dce" | "logic_opt" | "map" | "uniquify" | "expand"
     ) {
         crate::synth_check::stage(reg, c, id, p)
     } else {
@@ -2989,4 +2989,167 @@ fn a_copy_never_takes_a_name_that_only_the_golden_copy_has() {
             "the copy of {origin} has a name of the golden copy"
         );
     }
+}
+
+/// The number of live modules of the design.
+fn live_modules(c: &Ctx) -> usize {
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    (0..d.modules.len())
+        .filter(|&m| *d.modules.alive.get(m))
+        .count()
+}
+
+/// The stage `expand` turns the shared netlist into one flat module, with the instance paths of
+/// the flat flow as names, and the timing reads it (#1549: no `DB0024` on the copied names).
+#[test]
+fn expand_makes_one_flat_module_that_timing_reads() {
+    let reg = registry();
+    let mut flat = ctx_of(&reg, &[], reg_design());
+    steps(&reg, &mut flat, &["lower", "map", "expand"]);
+    let mut c = ctx_of(&reg, &shared(0), reg_design());
+    steps(&reg, &mut c, &["lower", "map"]);
+    assert_eq!(live_modules(&c), 2, "the top and the shared module");
+    let out = call(&reg, &mut c, "expand", json!({})).unwrap();
+    assert_eq!(out["scopes"], 2, "{out}");
+    assert_eq!(out["copies"], 0, "{out}");
+    assert_eq!(live_modules(&c), 1);
+    assert_eq!(cell_names(&flat), cell_names(&c));
+    assert!(cell_names(&c).iter().any(|n| n.starts_with("u0/")));
+    read_sdc(
+        &reg,
+        &mut c,
+        "create_clock -name clk -period 10 [get_ports clk]\n",
+    );
+    report_summary(&reg, &mut c).unwrap();
+}
+
+/// With the flat default the stage has nothing to expand and changes nothing.
+#[test]
+fn expand_leaves_a_flat_netlist_as_it_is() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &[], reg_design());
+    steps(&reg, &mut c, &["lower", "map"]);
+    let before = c.db.snapshot().epoch;
+    let out = call(&reg, &mut c, "expand", json!({})).unwrap();
+    assert_eq!(out["scopes"], 0, "{out}");
+    assert_eq!(out["copies"], 0, "{out}");
+    assert_eq!(c.db.snapshot().epoch, before);
+}
+
+/// #1824: `synthesize` under `hier.mode = shared` on a module that two instances use runs the
+/// whole default flow (it was `DB0225` before the stage `expand`).
+#[test]
+fn synthesize_runs_on_a_module_used_twice_in_shared_mode() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &shared(0), reg_design());
+    for (k, v) in [
+        ("synth.wire.site", KnobValue::List(vec!["unithd".into()])),
+        (
+            "synth.wire.io_layers_horizontal",
+            KnobValue::List(vec!["met3".into()]),
+        ),
+        (
+            "synth.wire.io_layers_vertical",
+            KnobValue::List(vec!["met2".into()]),
+        ),
+    ] {
+        c.env.knobs.insert(k.to_owned(), v);
+    }
+    read_sdc(
+        &reg,
+        &mut c,
+        "create_clock -name clk -period 10 [get_ports clk]\n",
+    );
+    let out = crate::synth_check::call(&reg, &mut c, "synthesize", json!({}))
+        .unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
+    let stages: Vec<&str> = out["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        stages.contains(&"expand") && !stages.contains(&"uniquify"),
+        "{stages:?}"
+    );
+    assert_eq!(live_modules(&c), 1);
+    assert!(cell_names(&c).iter().any(|n| n.starts_with("u1/")));
+}
+
+/// `dadd` (a 16-bit adder) and a top with two instances of it, `u0` and `u1`.
+fn adder_twice_design() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("dadd").unwrap();
+    let a = input(&mut ir, m, "a", 16);
+    let b = input(&mut ir, m, "b", 16);
+    let y = nary(&mut ir, m, OpKind::Add, &[a, b]);
+    ir.add_op(
+        m,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 16);
+    let b = input(&mut ir, top, "b", 16);
+    for name in ["u0", "u1"] {
+        let u = ir
+            .add_op(
+                top,
+                OpSpec::Inst {
+                    callee: m,
+                    name,
+                    args: &[a, b],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let y = ValueId::new(ir.op_results(u).start);
+        let out = format!("s_{name}");
+        ir.add_op(
+            top,
+            OpSpec::Output {
+                name: &out,
+                value: y,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    (ir, top)
+}
+
+/// The trial map of the stage `datapath` holds the shared adder module twice; the timer needs one
+/// instance of each module, so the trial copies it first (`DB0225` without the copy). A site is
+/// timed in every copy and keeps the worst: only `u1` is critical here (its output must be ready
+/// 2 ps after the clock edge), and the region, which has the adder of `u0` as its first copy,
+/// leaves the smallest adder for a faster one. With only the first copy timed (`u0` has all the
+/// time there is) the region keeps the smallest adder, Brent-Kung.
+#[test]
+fn the_datapath_trial_times_a_shared_adder_module() {
+    let reg = registry();
+    let (ir, top) = adder_twice_design();
+    let mut c = ctx_of(&reg, &shared(0), (ir, top));
+    read_sdc(
+        &reg,
+        &mut c,
+        "create_clock -name v -period 4000\n\
+         set_input_delay 0 -clock v [get_ports {a* b*}]\n\
+         set_output_delay 0 -clock v [get_ports s_u0]\n\
+         set_output_delay 3998 -clock v [get_ports s_u1]\n",
+    );
+    steps(&reg, &mut c, &["lower"]);
+    let dp = call(&reg, &mut c, "datapath", json!({}))
+        .unwrap_or_else(|e| panic!("datapath: {} {}", e.code().as_str(), e.message));
+    let r = &dp["report"][0];
+    assert_eq!(r["base"], "brent_kung", "{dp}");
+    assert_ne!(r["chosen"], "brent_kung", "{dp}");
+    assert_eq!(r["status"], "chosen", "{dp}");
 }

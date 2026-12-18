@@ -41,7 +41,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYNTHESIZE_EMPTY,
         summary: "the window of `synthesize` holds no stage",
-        explanation: "`synthesize` runs the stages from `from` to `to` that the choice of `buffering` and of `scan` includes (the stage `scan` runs only with `scan` on, and the stage `uniquify` runs with `buffering` other than `off` or with `scan` on). The window holds none of them, for example `from` and `to` both name a stage that `buffering` leaves out, so nothing would run and the step would end without a result. The message names the window and `buffering`. Widen the window or change `buffering`. The design is as it was. Severity: error.",
+        explanation: "`synthesize` runs the stages from `from` to `to` that the choice of `buffering` and of `scan` includes (the stage `scan` runs only with `scan` on, and the stage `uniquify` runs only when `from` or `to` names it). The window holds none of them, for example `from` and `to` both name a stage that `buffering` leaves out, so nothing would run and the step would end without a result. The message names the window and `buffering`. Widen the window or change `buffering`. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYNTHESIZE_SCAN_OFF,

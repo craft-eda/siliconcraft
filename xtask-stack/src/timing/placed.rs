@@ -299,7 +299,7 @@ pub(crate) fn run(root: &Path, dir: &Path, bound: bool) -> Result<()> {
         match repair {
             Some(r) => super::bound::report("repair", &r, &scratch, &reader, None)?,
             None => println!(
-                "no repair checkpoint: run `bench corpus pnr --front-at` with `--keep-steps uniquify,remap,repair` to bound that netlist too"
+                "no repair checkpoint: run `bench corpus pnr --front-at` with `--keep-steps expand,remap,repair` to bound that netlist too"
             ),
         }
     }

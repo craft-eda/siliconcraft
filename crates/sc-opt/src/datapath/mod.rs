@@ -534,9 +534,14 @@ impl Datapath<'_> {
         let times = site_times(env, &mut first, &sites)?;
         // The netlist of the estimate and its timer go before the ranking: nothing reads them
         // again, and the rank (and a rebuilt copy of the Bit IR) need the memory.
-        let Trial { prov, fork, nets } = first;
+        let Trial {
+            prov,
+            fork,
+            nets,
+            copies,
+        } = first;
         an.discard(prov);
-        drop((fork, nets));
+        drop((fork, nets, copies));
         drop(estimate);
         out.trials = 1;
 

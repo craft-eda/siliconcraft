@@ -600,11 +600,11 @@ pub(crate) struct BufferingColumns {
     #[serde(skip_serializing_if = "Option::is_none")]
     buffer_max_rss_mib: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    uniquify_wall_s: Option<f64>,
+    expand_wall_s: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    uniquify_cpu_s: Option<f64>,
+    expand_cpu_s: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    uniquify_max_rss_mib: Option<u64>,
+    expand_max_rss_mib: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     netlist_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -616,7 +616,7 @@ fn buffering_columns(r: &synth::Row) -> BufferingColumns {
         return BufferingColumns::default();
     };
     let step = |name: &str| r.steps.iter().find(|s| s.step == name);
-    let (b, u) = (step("buffer"), step("uniquify"));
+    let (b, u) = (step("buffer"), step("expand"));
     let (bn, an) = (c.drc_before.no_wire, c.drc_after.no_wire);
     let (bt, at) = (c.drc_before.trial, c.drc_after.trial);
     BufferingColumns {
@@ -638,9 +638,9 @@ fn buffering_columns(r: &synth::Row) -> BufferingColumns {
         buffer_wall_s: b.map(|s| norm(s.wall_s)),
         buffer_cpu_s: b.map(|s| norm(s.cpu_s)),
         buffer_max_rss_mib: b.map(|s| s.max_rss_mib),
-        uniquify_wall_s: u.map(|s| norm(s.wall_s)),
-        uniquify_cpu_s: u.map(|s| norm(s.cpu_s)),
-        uniquify_max_rss_mib: u.map(|s| s.max_rss_mib),
+        expand_wall_s: u.map(|s| norm(s.wall_s)),
+        expand_cpu_s: u.map(|s| norm(s.cpu_s)),
+        expand_max_rss_mib: u.map(|s| s.max_rss_mib),
         netlist_bytes: c.netlist_bytes,
         netlist_modules: c.netlist_modules,
     }
@@ -2410,10 +2410,7 @@ stages = ["routing"]
                 "sampled_peak_mib": rss, "exit_code": 0, "signal": null, "first_error": null})
         };
         let mut with = synth_row_json("pulp/a", "ok", Some(1.0), 1.0, "0.5 0 0");
-        with["steps"] = json!([
-            step("uniquify", 1.5, 1.4, 40),
-            step("buffer", 9.0, 30.0, 700)
-        ]);
+        with["steps"] = json!([step("expand", 1.5, 1.4, 40), step("buffer", 9.0, 30.0, 700)]);
         with["buffering"] = json!({"mode": "full",
             "drc_before": {"no_wire": {"transition": 5, "capacitance": 4, "fanout": 0},
                            "trial": {"transition": 9, "capacitance": 8, "fanout": 0}},
@@ -2437,14 +2434,14 @@ stages = ["routing"]
         assert_eq!(r["buffer_wall_s"], 9.0);
         assert_eq!(r["buffer_cpu_s"], 30.0);
         assert_eq!(r["buffer_max_rss_mib"], 700);
-        assert_eq!(r["uniquify_cpu_s"], 1.4);
+        assert_eq!(r["expand_cpu_s"], 1.4);
         assert_eq!(r["netlist_modules"], 3);
         // Not measured: the key is absent, not zero.
         assert!(r.get("drc_after_trial_transition").is_none());
         for k in [
             "buffers",
             "drc_before_nowire_fanout",
-            "uniquify_wall_s",
+            "expand_wall_s",
             "netlist_bytes",
         ] {
             assert!(rows[1].get(k).is_none(), "{k}");

@@ -386,11 +386,15 @@ impl Registry {
 
     fn put(&self, step: &str, key: &str, v: f64, out: &mut Flat) -> Result<()> {
         match self.hit(key) {
+            // A step the flow does not have (one that an older recorded file has and a later
+            // flow dropped): what it has no entry for, or no stage for, is left out, so the
+            // row has no value for it.
+            None if pnr::stage_of(step).is_none() => {}
             None => bail!("the output leaf {key} of step {step} has no entry in {REGISTRY_FILE}"),
             Some(Hit::Ignored) => {}
             Some(Hit::Metric(i)) => {
                 if self.metrics[i].stage.is_none() && pnr::stage_of(step).is_none() {
-                    bail!("the step {step} of {key} is not a step of the flow: it has no stage");
+                    return Ok(());
                 }
                 if out
                     .values
@@ -679,6 +683,35 @@ host_bound = true
             max_rss_mib: 10.0,
             output_bytes: Some(2048.0),
         }
+    }
+
+    #[test]
+    fn a_step_the_flow_does_not_have_is_left_out_and_a_known_step_is_still_checked() {
+        let reg = Registry::parse(
+            r#"
+[[metric]]
+key = "expand.copies"
+stage = "synth"
+label = "copies"
+unit = ""
+digits = 0
+better = "none"
+"#,
+        )
+        .unwrap();
+        // An older file: a step the flow no longer has, with an output and a cost that the
+        // registry has no entry for. The row has no value for them.
+        let old = outs(json!({"gone_step": {"copies": 2}}));
+        let steps = [cost("gone_step", 1, 1.0, 1.0)];
+        let flat = reg.flatten(&old, &steps, 1).unwrap();
+        assert!(flat.is_empty(), "{flat:?}");
+        // The step of the current flow is there.
+        let new = outs(json!({"expand": {"copies": 2}}));
+        assert_eq!(reg.flatten(&new, &[], 1).unwrap()["expand.copies"], 2.0);
+        // A step of the flow with a leaf that has no entry is still refused.
+        let bad = outs(json!({"expand": {"surprise": 2}}));
+        let e = reg.flatten(&bad, &[], 1).unwrap_err().to_string();
+        assert!(e.contains("expand.surprise"), "{e}");
     }
 
     #[test]
@@ -1042,14 +1075,12 @@ better = "none"
                 ),
             ]
         );
-        // A step the flow does not have is an error that names it.
-        let e = r
+        // A step the flow does not have (one that an older recorded file has) is left out of
+        // the row; a page that lists it is an error that names it.
+        let m = r
             .flatten(&BTreeMap::new(), &[cost("nonesuch", 0, 1.0, 1.0)], 0)
-            .unwrap_err();
-        assert_eq!(
-            e.to_string(),
-            "the step nonesuch of cost.nonesuch.wall_s is not a step of the flow: it has no stage"
-        );
+            .unwrap();
+        assert!(m.is_empty(), "{m:?}");
         let names: BTreeSet<String> = ["nonesuch".to_owned()].into();
         let e = r.listed(&names, &[]).unwrap_err();
         assert!(

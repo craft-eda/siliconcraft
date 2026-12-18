@@ -29,6 +29,10 @@ pub(super) struct Trial {
     pub(super) prov: sc_kernel::Lease<Timing>,
     pub(super) fork: Db,
     pub(super) nets: LitNets,
+    /// The nets of the copies that the trial made of a module that several instances share
+    /// (`hier.mode = shared`), with the Bit IR module of the original. Empty for one instance
+    /// of each module.
+    pub(super) copies: Vec<ModuleNets>,
 }
 
 /// Maps `bit` with `opts` into a fork of `db` and times the netlist: the estimate.
@@ -53,6 +57,20 @@ pub(super) fn trial(
     };
     let _ = t.commit("synth.datapath trial");
     drop(map_phase);
+    // Under `hier.mode = shared` the trial holds a module that several instances share, and the
+    // timer needs one instance of each module. The first instance keeps the original module
+    // and its nets; every later instance gets a copy. A site is timed in the original and in
+    // each copy and keeps the worst of them (`site_times`). The fork is scratch: the design of
+    // the flow is not changed. A design of one module has nothing to copy.
+    let mut copies = Vec::new();
+    if live_modules(&fork) > 1 {
+        let mut t = fork.begin();
+        let made = sc_db::uniquify(&mut t).map_err(Diagnostic::from)?;
+        if made > 0 {
+            let _ = t.commit("synth.datapath trial uniquify");
+            copies = made_copy_nets(&fork, &mapped.stats.lit_nets);
+        }
+    }
     // The timing remap of the flow runs on the trial, so the times are those of the netlist that
     // the flow reaches and not of the first cover (which is slower by the rounds of the remap).
     let remap_phase = env.live.phase("trial_remap");
@@ -66,7 +84,71 @@ pub(super) fn trial(
     let key = sc_timing::TimingKey::of(env)?;
     let mut prov = an.lease::<Timing>(&fork, env, (), key)?;
     prov.gain(&fork, env)?;
-    Ok(Trial { prov, fork, nets })
+    Ok(Trial {
+        prov,
+        fork,
+        nets,
+        copies,
+    })
+}
+
+/// The number of live modules of `db`.
+fn live_modules(db: &Db) -> usize {
+    let snap = db.snapshot();
+    let d = &snap.design;
+    (0..d.modules.len())
+        .filter(|&m| *d.modules.alive.get(m))
+        .count()
+}
+
+/// The nets of each copy that `uniquify` made of a module of `nets`, in the table of the
+/// original: a net of the copy has the name and bit of the net it is a copy of.
+fn made_copy_nets(fork: &Db, nets: &LitNets) -> Vec<ModuleNets> {
+    use sc_core::names::NameLookup;
+    let snap = fork.snapshot();
+    let d = &snap.design;
+    let Some(rec) = d.ext::<sc_db::HierRecord>(&sc_db::HIER) else {
+        return Vec::new();
+    };
+    let key = |n: NetId| {
+        (
+            d.name(*d.nets.name.get(n.raw())).to_owned(),
+            d.nets.bit_of(n),
+        )
+    };
+    let mut out = Vec::new();
+    for m in (0..d.modules.len()).filter(|&m| *d.modules.alive.get(m)) {
+        let name = d.name(*d.modules.name.get(m));
+        let def = rec.definition(name);
+        if def == name {
+            continue;
+        }
+        let Some(orig) = nets
+            .modules
+            .iter()
+            .find(|e| d.name(*d.modules.name.get(e.module.raw())) == def)
+        else {
+            continue;
+        };
+        let mut by_key: BTreeMap<(String, Option<i32>), NetId> = BTreeMap::new();
+        for n in
+            (0..d.nets.len()).filter(|&n| *d.nets.alive.get(n) && d.nets.parent.get(n).raw() == m)
+        {
+            by_key.insert(key(NetId::new(n)), NetId::new(n));
+        }
+        let nets: Vec<(Lit, NetId)> = orig
+            .nets
+            .iter()
+            .filter_map(|&(l, n)| by_key.get(&key(n)).map(|&c| (l, c)))
+            .collect();
+        out.push(ModuleNets {
+            bit: orig.bit,
+            module: sc_core::id::ModuleId::new(m),
+            nets,
+            gates: Vec::new(),
+        });
+    }
+    out
 }
 
 /// The literal of `l` or of its complement that has a net in `e`.
@@ -120,7 +202,8 @@ pub(super) fn slack_in(
         .collect())
 }
 
-/// The times of every site from `trial`.
+/// The times of every site from `trial`: the worst over the original module and its copies
+/// (the latest arrival and load, the earliest required time, the least slack).
 pub(super) fn site_times(
     env: &Env,
     trial: &mut Trial,
@@ -138,72 +221,104 @@ pub(super) fn site_times(
             });
             continue;
         };
-        let mut leaf_nodes: Vec<u32> =
-            s.a.iter()
-                .chain(&s.b)
-                .chain(std::iter::once(&s.cin))
-                .map(|l| l.node().raw())
-                .filter(|n| *n != 0)
-                .collect();
-        leaf_nodes.sort_unstable();
-        leaf_nodes.dedup();
-        let inputs: Vec<Lit> = leaf_nodes
-            .iter()
-            .map(|&n| with_net(e, Lit::new(sc_bit::NodeId::new(n), false)))
-            .collect();
-        let outputs: Vec<Lit> = s.outs.iter().map(|&l| with_net(e, l)).collect();
-        // The remap replaces cells, so the tag of a region is not read from the cells: the
-        // times are those of the nets (the required time is the least of all the readers).
-        let leaf_nets: Vec<Option<NetId>> = inputs.iter().map(|&l| e.net(l)).collect();
-        let root_nets: Vec<Option<NetId>> = outputs.iter().map(|&l| e.net(l)).collect();
-        let b = trial.prov.gain(&trial.fork, env)?.boundary(
-            e.module,
-            &[],
-            &leaf_nets,
-            &root_nets,
-            &env.job,
-        )?;
-        let arrive = leaf_nodes
-            .iter()
-            .zip(&b.arrival)
-            .map(|(&n, &t)| {
-                (
-                    n,
-                    if t.is_nan() {
-                        0
-                    } else {
-                        fs_of_ps(t).unwrap_or(0)
-                    },
-                )
-            })
-            .collect();
-        let required = b
-            .required
-            .iter()
-            .map(|&r| {
-                if r.is_nan() || r.is_infinite() {
-                    FS_INF
-                } else {
-                    fs_of_ps(r).unwrap_or(FS_INF)
-                }
-            })
-            .collect();
-        let load = b
-            .load_ff
-            .iter()
-            .map(|&c| if c.is_nan() || c < 0.0 { 0.0 } else { c })
-            .collect();
-        let slack = slack_in(trial.prov.gain(&trial.fork, env)?, e, &outputs, &env.job)?;
-        let slack_ps = slack
-            .into_iter()
-            .filter(|v| !v.is_nan())
-            .fold(f64::INFINITY, f64::min);
-        out.push(Times {
-            arrive,
-            required,
-            load,
-            slack_ps,
-        });
+        let mut worst = site_in(env, &mut trial.prov, &trial.fork, s, e)?;
+        for c in trial.copies.iter().filter(|c| c.bit == s.module) {
+            let t = site_in(env, &mut trial.prov, &trial.fork, s, c)?;
+            worst = worst_of(worst, t);
+        }
+        out.push(worst);
     }
     Ok(out)
+}
+
+/// The worse of two times of one site.
+fn worst_of(a: Times, b: Times) -> Times {
+    let mut arrive = a.arrive;
+    for (n, t) in b.arrive {
+        let e = arrive.entry(n).or_insert(t);
+        *e = (*e).max(t);
+    }
+    Times {
+        arrive,
+        required: a
+            .required
+            .iter()
+            .zip(&b.required)
+            .map(|(x, y)| *x.min(y))
+            .collect(),
+        load: a.load.iter().zip(&b.load).map(|(x, y)| x.max(*y)).collect(),
+        slack_ps: a.slack_ps.min(b.slack_ps),
+    }
+}
+
+/// The times of site `s` in the module `e` of the trial.
+fn site_in(
+    env: &Env,
+    prov: &mut sc_kernel::Lease<Timing>,
+    fork: &Db,
+    s: &AdderSite,
+    e: &ModuleNets,
+) -> Result<Times, Diagnostic> {
+    let mut leaf_nodes: Vec<u32> =
+        s.a.iter()
+            .chain(&s.b)
+            .chain(std::iter::once(&s.cin))
+            .map(|l| l.node().raw())
+            .filter(|n| *n != 0)
+            .collect();
+    leaf_nodes.sort_unstable();
+    leaf_nodes.dedup();
+    let inputs: Vec<Lit> = leaf_nodes
+        .iter()
+        .map(|&n| with_net(e, Lit::new(sc_bit::NodeId::new(n), false)))
+        .collect();
+    let outputs: Vec<Lit> = s.outs.iter().map(|&l| with_net(e, l)).collect();
+    // The remap replaces cells, so the tag of a region is not read from the cells: the
+    // times are those of the nets (the required time is the least of all the readers).
+    let leaf_nets: Vec<Option<NetId>> = inputs.iter().map(|&l| e.net(l)).collect();
+    let root_nets: Vec<Option<NetId>> = outputs.iter().map(|&l| e.net(l)).collect();
+    let b = prov
+        .gain(fork, env)?
+        .boundary(e.module, &[], &leaf_nets, &root_nets, &env.job)?;
+    let arrive = leaf_nodes
+        .iter()
+        .zip(&b.arrival)
+        .map(|(&n, &t)| {
+            (
+                n,
+                if t.is_nan() {
+                    0
+                } else {
+                    fs_of_ps(t).unwrap_or(0)
+                },
+            )
+        })
+        .collect();
+    let required = b
+        .required
+        .iter()
+        .map(|&r| {
+            if r.is_nan() || r.is_infinite() {
+                FS_INF
+            } else {
+                fs_of_ps(r).unwrap_or(FS_INF)
+            }
+        })
+        .collect();
+    let load = b
+        .load_ff
+        .iter()
+        .map(|&c| if c.is_nan() || c < 0.0 { 0.0 } else { c })
+        .collect();
+    let slack = slack_in(prov.gain(fork, env)?, e, &outputs, &env.job)?;
+    let slack_ps = slack
+        .into_iter()
+        .filter(|v| !v.is_nan())
+        .fold(f64::INFINITY, f64::min);
+    Ok(Times {
+        arrive,
+        required,
+        load,
+        slack_ps,
+    })
 }

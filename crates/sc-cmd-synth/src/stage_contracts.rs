@@ -7,6 +7,7 @@ use sc_api::fact::{Fact, SYNTH_CONTRACTS};
 use crate::clock_gate::ClockGateCmd;
 use crate::datapath::DatapathCmd;
 use crate::dft::insert::ScanCmd;
+use crate::expand::ExpandCmd;
 use crate::logic_opt::LogicOptCmd;
 use crate::lower::LowerCmd;
 use crate::map::MapCmd;
@@ -156,6 +157,30 @@ fn uniquify_contract_and_knobs() {
     assert!(m.keeps_power_intent, "the copies keep the power intent");
     assert_eq!(m.knobs, ["synth.self_check_patterns", "run.self_check"]);
     assert_eq!(Uniquify::META.name, "uniquify");
+}
+
+#[test]
+fn expand_contract_and_knobs() {
+    let m = ExpandCmd.meta();
+    assert_eq!(m.id, "expand");
+    assert_eq!(m.requires, [Fact::Netlist]);
+    assert_eq!(m.provides, [] as [Fact; 0]);
+    assert_eq!(m.invalidates, LOST_BY_NEW_CELLS);
+    assert_eq!(m.kind, CommandKind::Mutation);
+    assert!(m.undoable);
+    assert!(
+        m.keeps_power_intent,
+        "the flatten and the copies keep the power intent"
+    );
+    assert_eq!(m.knobs, ["run.self_check"]);
+    // The diagnostics of the flatten (those of `design.flatten`) and the uniquify codes.
+    for code in [
+        "DB0023", "DB0024", "DB0029", "DB0030", "DB0032", "DB0033", "DB0043", "SYN1601", "SYN1602",
+        "SYN1603", "SYN1604", "SYN1607",
+    ] {
+        assert!(m.diagnostics.contains(&code), "{code}");
+    }
+    assert!(crate::stage_meta("expand").is_some());
 }
 
 #[test]

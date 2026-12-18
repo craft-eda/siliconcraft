@@ -4,7 +4,7 @@
 //! With the knob on, the flows add steps; with it off or absent they are what they were. The
 //! steps in order:
 //!
-//! - synthesis: `dft_check`, the stage `scan` (the stage `scan` of `synthesize`; with the variant on every stage step of `synthesize` runs with `scan`), `dft_check_after` after the stage `uniquify` (after
+//! - synthesis: `dft_check`, the stage `scan` (the stage `scan` of `synthesize`; with the variant on every stage step of `synthesize` runs with `scan`), `dft_check_after` after the stage `expand` (after
 //!   The stage `map` in a flow without it), then `dft_stil` and `dft_report` after the netlist (the
 //!   hand-off of the netlist, with no placement);
 //! - placement: `dft_reorder` and `dft_check_placed` after `pins_again`, before the repair;
@@ -250,12 +250,12 @@ pub(crate) fn note(scan: bool, lifted: bool) -> String {
 }
 
 /// The synthesis steps `steps` with the steps of the variant: the insertion after the
-/// uniquification (the map when there is none), the hand-off after the netlist.
+/// stage `expand` (the map when there is none), the hand-off after the netlist.
 pub(crate) fn in_synth(
     mut steps: Vec<(&'static str, &'static str)>,
 ) -> Vec<(&'static str, &'static str)> {
     let at = |s: &[(&str, &str)], name: &str| s.iter().position(|(p, _)| *p == name);
-    if let Some(k) = at(&steps, "uniquify").or_else(|| at(&steps, "map")) {
+    if let Some(k) = at(&steps, "expand").or_else(|| at(&steps, "map")) {
         steps.splice(k + 1..=k, INSERT);
     }
     if let Some(k) = at(&steps, HANDOFF_AFTER) {
