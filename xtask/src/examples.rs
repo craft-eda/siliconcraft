@@ -49,6 +49,8 @@
 //!   as a whole path prefix.
 //! - The value of `"input_hash"` becomes `"<hash>"`: it covers the tool build id, which
 //!   changes with every commit.
+//! - The line of `note[RTL0436]` is dropped: the slang worker says it uses seccomp on a host
+//!   whose kernel has no Landlock, so the line depends on the host, not on the example.
 //!
 //! The build id of `siliconcraft` must be known (`cargo xtask` builds it with the commit); output with
 //! `note[APP0302]` fails the check instead of being filtered.
@@ -155,6 +157,10 @@ fn replace_root(text: &str, root: &str) -> String {
 pub fn normalise(text: &str, root: &str) -> String {
     let mut out = String::new();
     for line in replace_root(text, root).lines() {
+        // The note of the seccomp sandbox depends on the kernel of the host (no Landlock).
+        if line.starts_with("note[RTL0436]: ") {
+            continue;
+        }
         if let Some(pos) = line.find("\"input_hash\": \"") {
             let comma = if line.trim_end().ends_with(',') {
                 ","
@@ -818,6 +824,12 @@ mod tests {
             normalise(t, "/r"),
             "in <root>/x\n  \"input_hash\": \"<hash>\",\nok\n"
         );
+    }
+
+    #[test]
+    fn normalise_drops_the_note_of_the_seccomp_sandbox_only() {
+        let t = "x\nnote[RTL0436]: the slang worker denied itself file access with seccomp\nnote[RTL0437]: y\n";
+        assert_eq!(normalise(t, "/r"), "x\nnote[RTL0437]: y\n");
     }
 
     #[test]
