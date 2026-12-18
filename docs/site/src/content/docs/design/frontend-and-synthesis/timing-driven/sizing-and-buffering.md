@@ -614,6 +614,23 @@ Evidence for the raised target: `ibex.minimal` (sky130, placed at 7800 ps, the c
 
 **What would change it.** A wrong result on a design where the model of a tree of stages and the timer differ by more than the slack the command gains (the model difference in the output), a second recovery pass that saves area, or the choice of leaves above `opt.buffer.dp_sinks` giving up too much.
 
+### Untimed sinks
+
+Inputs: `ibex.minimal` of the corpus (the RTL and the constraints `flow.sdc` of `bench corpus pnr`, period 13 ns, no input delay on the reset `rst_ni`), sky130 hd with the corpus knobs (`opt.buffers` `buf_1` to `buf_16`, `run.self_check` on), the default `synthesize` (the stage `buffer` with `select = threshold` at 1000 terminals), `design.flatten`, `floorplan.init` (utilisation 0.5), `place.global` (target density 0.6), `timing.report` with and without wires; 8 threads; the same build before and after, run back to back on one host (load 12 to 18).
+
+| | before | after |
+|---|---|---|
+| reset net `rst_ni` (1666 sinks, all untimed) | 188 buffers in 5 levels | 38 buffers in 2 levels |
+| buffers of the design | 521 | 371 |
+| cells | 11,287 | 11,137 |
+| cell area um² | 110,162 | 109,650 (-0.5 %) |
+| `place.global` HPWL | 517.2 | 504.5 (-2.5 %) |
+| WNS without wires | +2.22 ns | +2.22 ns |
+| WNS / TNS placed (Steiner) | -5.43 / -967 ns, 946 violators | -5.19 / -839 ns, 634 violators |
+| wall / CPU s, peak RSS | 13.2 / 50.8, 505 MB | 12.9 / 49.5, 557 MB |
+
+The logic is the same (equal slack without wires); the gain comes from the shorter wires of a tree with fewer, larger clusters. The peak memory grows by the two slack vectors of the timer. The flow of `bench corpus pnr` builds its trees with `select = stage` and is unchanged bit for bit (cells, HPWL, clock tree, routing).
+
 ### Buffer choice
 
 **Decision.** The buffer of a cluster is the one of least area whose stage meets the capacitance, worst slew and fanout limits at `opt.buffer.limit_share`. The gain target (load per input capacitance, `opt.fanout_gain`, the stage effort of [@sutherland99] and the per level gain target of [@rezvani03]) sizes the clusters, as the load the largest buffer may drive, and does not enter the choice. The dynamic program with least area as the objective picks by the same limits [@vanginneken90; @lillis96; @hu07]. No timing requirement applies to a design-rule step; a setup repair that follows would bring one.
@@ -650,6 +667,7 @@ Trial placement, repair column. The model counts the buffers of a whole net, the
 
 ## Revisit when
 
+- A flow times its reset (input delays on the reset port with recovery and removal checks, or `timing.preset_clear_arcs` on): its sinks are timed and keep the gain trees. A library with many untimed sinks of small capacitance that a timed sink joins: the fanout bound of such a mixed cluster is the gain bound alone, as before, and the repair takes what passes the backstop.
 - The scan of the object arrays in the placement of each pass of the phase `setup` of `optimize` shows in its run time on a design of millions of cells: a spatial index of the rows kept across passes makes the window placement and the scan for the neighbours the size of the windows. Dense rows that move the cells of a pass far: diffusion-based migration [@ren07] in place of the window.
 - The dynamic program on moderate nets wins on worst slack, total negative slack and area over the clustering: `opt.buffer.builder` defaults to `vg`. A faster merge of the solution sets is needed if the work of a large `dp_sinks` is too high.
 - Port punching and the pull leave the fixed loads of `OPT0024` nets over their limit on a design where the ports lead to segments that cannot move (cycles, ports that leave the design, input or far buffers on the way): a second grouping rule or a pin-level rebinding is needed.
