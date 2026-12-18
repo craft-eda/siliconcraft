@@ -130,6 +130,7 @@ fn model() -> Spef {
             ],
         },
         nets: vec![n1, n2],
+        bus_delimiter: Some(('[', ']')),
     }
 }
 
@@ -359,6 +360,20 @@ fn spf0107_delimiters() {
         10,
     );
     fails(&HEAD.replace("*DIVIDER /", "*DIVIDER ab"), "SPF0107", 8);
+}
+
+#[test]
+fn the_model_keeps_the_bus_delimiter_of_the_header() {
+    for (text, want) in [
+        ("[]", Some(('[', ']'))),
+        ("< >", Some(('<', '>'))),
+        ("{}", Some(('{', '}'))),
+        (":", None),
+        (".", None),
+    ] {
+        let (s, _) = ok(&HEAD.replace("*BUS_DELIMITER []", &format!("*BUS_DELIMITER {text}")));
+        assert_eq!(s.bus_delimiter, want, "{text}");
+    }
 }
 
 #[test]

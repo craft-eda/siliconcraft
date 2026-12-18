@@ -256,6 +256,7 @@ fn the_model_holds_header_and_nets() {
     let s = Spef {
         header: header(false),
         nets: vec![two_pin_net()],
+        bus_delimiter: Some(('[', ']')),
     };
     assert_eq!(
         write_spef_string(&s.header, &s.nets).unwrap(),

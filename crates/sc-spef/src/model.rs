@@ -134,4 +134,8 @@ pub struct Spef {
     pub header: SpefHeader,
     /// The nets, in file order.
     pub nets: Vec<SpefNet>,
+    /// The bus delimiter pair of the header the reader split the bus bits of net names with;
+    /// `None` for `:` and `.`, which split none. The writer always writes `[ ]`, so it does not
+    /// take this.
+    pub bus_delimiter: Option<(char, char)>,
 }

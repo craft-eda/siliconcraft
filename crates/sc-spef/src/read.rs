@@ -1544,6 +1544,7 @@ impl<'a> Parser<'a> {
                 ports: header_ports,
             },
             nets,
+            bus_delimiter: self.h.bus,
         }
     }
 }
