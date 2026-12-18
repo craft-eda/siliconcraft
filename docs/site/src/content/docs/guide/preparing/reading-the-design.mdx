@@ -86,7 +86,7 @@ siliconcraft run out/netlist/def.tcl --run-dir out/netlist-def --print-output 2>
 }
 ```
 
-`mode` says which mode ran, `components` how many components the file placed, and `unplaced` how many instances have no place. A net of the file whose connections differ from the netlist is an error; `-net_conflict file` takes the connections of the file instead. A failed read leaves the design as it was.
+`mode` says which mode ran, `components` how many components the file placed, and `unplaced` how many instances have no place. A net of the file whose connections differ from the netlist is an error; `-net_conflict file` takes the connections of the file instead. A file written by another tool may name rows by sites of that tool's own technology file; to time its placement anyway, add `-unknown_site skip`: those rows are not read, and the steps that need rows, such as legalisation, then refuse the design. A failed read leaves the design as it was.
 
 `io.write_def` writes the design as DEF, version 5.8 or 6.0 (`-def_version`, no default). `reports` in `steps.tcl` writes `out/counter.def` this way. The [DEF import](/design/formats-and-io/def-import/) page explains the two modes.
 </GuideSection>

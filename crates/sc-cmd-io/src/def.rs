@@ -32,6 +32,22 @@ pub(crate) struct ReadDefParams {
     /// connections of the file and warns with `DEF0144`.
     #[serde(default)]
     pub net_conflict: NetConflict,
+    /// What to do with a `ROW` that names a site the library set does not have. `error`
+    /// (default) fails with `DEF0108`; `skip` reads the file without such rows and notes their
+    /// count per site with `DEF0146`. The design may then have no row.
+    #[serde(default)]
+    pub unknown_site: UnknownSite,
+}
+
+/// What a read does with a row of a site the library set does not have.
+#[derive(Debug, Default, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UnknownSite {
+    /// The read fails (`DEF0108`).
+    #[default]
+    Error,
+    /// The row is not read (`DEF0146`).
+    Skip,
 }
 
 /// Which file decides when the nets of a DEF file and of the netlist disagree.
@@ -82,7 +98,8 @@ impl Command<Ctx> for ReadDefCmd {
             .with_description(
                 "Reads a DEF file like `io.read_def` and fails with `DEF0111` if an instance of the top module is not placed after the read. A failed read leaves the design as it was.\n\n\
                 Contracts are static, so the fact `placed` needs a command of its own: this one provides it, and `io.read_def` does not.\n\n\
-                Use it to start a flow from an existing placement, for example before `place.check` or `place.detailed`.",
+                Use it to start a flow from an existing placement, for example before `place.check` or `place.detailed`.\n\n\
+                `unknown_site = \"skip\"` reads a file whose rows name sites the library set does not have, such as the rows of a tool's own technology file: those rows are not read (note `DEF0146`). The read then succeeds without them, also with no row left; timing with placement-based wires needs no row, and a later step that needs rows, such as `place.legalize` or `place.check`, refuses the design with its own code (`PLC0001`).",
             )
             .with_examples(const { &[
                 Example::script(
@@ -93,7 +110,7 @@ io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
                 ),
             ]})
             .with_see_also(&["io.read_def", "place.check", "place.legalize"])
-            .with_diagnostics(&["DEF0111", "DEF0001", "DEF0101", "DEF0106", "DEF0107", "DEF0113", "DB0228"])
+            .with_diagnostics(&["DEF0111", "DEF0001", "DEF0101", "DEF0106", "DEF0107", "DEF0108", "DEF0146", "DEF0147", "DEF0113", "DB0228"])
             .with_undoable(true)
             .with_facts(
                 &[Fact::Library],
@@ -112,7 +129,8 @@ io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
             .with_description(
                 "Reads a DEF file into the design and uses the loaded libraries for the cells. Routing is not read.\n\n\
                 Without a netlist the file builds the netlist, the die, rows, tracks, I/O pins, blockages, regions, groups and the placement (build mode). With a flat netlist the file is checked against it and adds the same physical data (annotate mode). The result says which mode ran.\n\n\
-                Unplaced instances are allowed. Use `io.read_placed_def` when the flow needs every instance placed. A failed read leaves the design as it was.",
+                Unplaced instances are allowed. Use `io.read_placed_def` when the flow needs every instance placed. A failed read leaves the design as it was.\n\n\
+                A row that names a site the library set does not have fails the read (`DEF0108`); with `unknown_site = \"skip\"` such rows are not read and one note (`DEF0146`) counts them per site, so the design may end with a die and no row.",
             )
             .with_examples(const { &[
                 Example::script(
@@ -130,7 +148,7 @@ io.read_def -def crates/sc-io/testdata/def/sky130_flat.def -label def
                 ),
             ]})
             .with_see_also(&["io.read_placed_def", "io.write_def", "floorplan.init"])
-            .with_diagnostics(&["DEF0001", "DEF0101", "DEF0102", "DEF0103", "DEF0104", "DEF0144", "DEF0106", "DEF0107", "DEF0113", "DEF0121", "DB0228"])
+            .with_diagnostics(&["DEF0001", "DEF0101", "DEF0102", "DEF0103", "DEF0104", "DEF0144", "DEF0106", "DEF0107", "DEF0108", "DEF0146", "DEF0147", "DEF0113", "DEF0121", "DB0228"])
             .with_undoable(true)
             .with_facts(
                 &[Fact::Library],
@@ -151,6 +169,7 @@ io.read_def -def crates/sc-io/testdata/def/sky130_flat.def -label def
         let opts = LoadOptions {
             require_placed: self.placed,
             file_nets_win: matches!(p.net_conflict, NetConflict::File),
+            skip_unknown_site_rows: matches!(p.unknown_site, UnknownSite::Skip),
         };
         let mut t = ctx.db.begin();
         match def_io::load(&model, opts, &mut t) {

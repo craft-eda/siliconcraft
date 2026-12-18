@@ -20,6 +20,7 @@ use crate::Span;
 use crate::codes::{
     DEF0101, DEF0105, DEF0106, DEF0107, DEF0108, DEF0109, DEF0110, DEF0111, DEF0112, DEF0113,
     DEF0114, DEF0119, DEF0120, DEF0121, DEF0124, DEF0125, DEF0126, DEF0127, DEF0132, DEF0133,
+    DEF0146,
 };
 use crate::def::annotate::Annotation;
 use crate::def::model::{
@@ -47,6 +48,9 @@ pub struct LoadOptions {
     /// connectivity of the design, as when a flow reads the DEF into a database and does not
     /// link the netlist. A connection the netlist has no counterpart for is still `DEF0104`.
     pub file_nets_win: bool,
+    /// A `ROW` that names a site the library set does not have is skipped, and one note
+    /// (`DEF0146`) counts the skipped rows per site, instead of failing with `DEF0108`.
+    pub skip_unknown_site_rows: bool,
 }
 
 /// What a load did.
@@ -139,6 +143,8 @@ pub(super) struct Loader<'a> {
     pub(super) net_alias: HashMap<NetKey, NetKey>,
     /// `LoadOptions::file_nets_win`.
     pub(super) file_nets_win: bool,
+    /// `LoadOptions::skip_unknown_site_rows`.
+    pub(super) skip_unknown_site_rows: bool,
     /// Annotate mode with `file_nets_win`: the connections to move, each to its net of the file.
     pub(super) moves: Vec<(super::annotate::Conn, NetId)>,
     /// Annotate mode with `file_nets_win`: the connections no net of the file lists, which leave
@@ -292,9 +298,32 @@ impl Loader<'_> {
             None => None,
         };
         let mut names: HashMap<&str, Span> = HashMap::new();
+        // Skipped rows per site, in file order of the first one.
+        let mut skipped: Vec<(&str, usize)> = Vec::new();
         for r in &def.rows {
             keep!(self.check_dup(&mut names, &r.name.value, r.name.span, "ROW"));
+            if self.skips(r) {
+                match skipped.iter_mut().find(|(s, _)| *s == r.site.value) {
+                    Some((_, n)) => *n += 1,
+                    None => skipped.push((&r.site.value, 1)),
+                }
+                continue;
+            }
             keep!(self.row(r));
+        }
+        if let Some(first) = def.rows.iter().find(|r| self.skips(r)) {
+            let total: usize = skipped.iter().map(|(_, n)| n).sum();
+            let per_site: Vec<String> = skipped.iter().map(|(s, n)| format!("`{s}` {n}")).collect();
+            self.diags.push(
+                Diagnostic::new(
+                    DEF0146,
+                    format!(
+                        "{total} ROW statements name a site the library set does not have and are skipped: {}",
+                        per_site.join(", ")
+                    ),
+                )
+                .at(first.site.span.loc(self.file)),
+            );
         }
         for t in &def.tracks {
             for l in &t.layers {
@@ -459,6 +488,11 @@ impl Loader<'_> {
             return self.fail(DEF0114, span, format!("{what} `{name}` is declared twice"));
         }
         Ok(())
+    }
+
+    /// True when `r` names a site the library set does not have and the options skip it.
+    fn skips(&self, r: &crate::def::model::Row) -> bool {
+        self.skip_unknown_site_rows && self.libs.site(&r.site.value).is_none()
     }
 
     fn row(&mut self, r: &crate::def::model::Row) -> Step<()> {
@@ -814,6 +848,7 @@ fn load_with(
         group_steps,
         net_alias: HashMap::new(),
         file_nets_win: opts.file_nets_win,
+        skip_unknown_site_rows: opts.skip_unknown_site_rows,
         moves: Vec::new(),
         disconnects: Vec::new(),
     };
@@ -957,6 +992,9 @@ impl Loader<'_> {
             self.db(r, die.span)?;
         }
         for row in &def.rows {
+            if self.skips(row) {
+                continue;
+            }
             let span = row.name.span;
             let Some(site) = self.libs.site(&row.site.value) else {
                 return self.fail(DEF0108, row.site.span, "unknown site");
@@ -1379,6 +1417,7 @@ pub(in crate::def) mod tests {
         LoadOptions {
             require_placed: false,
             file_nets_win: false,
+            skip_unknown_site_rows: false,
         }
     }
 
@@ -1659,6 +1698,60 @@ pub(in crate::def) mod tests {
     }
 
     #[test]
+    fn rows_of_an_unknown_site_are_skipped_only_when_asked() {
+        let rows = "DIEAREA ( 0 0 ) ( 20000 10000 ) ;\nROW r0 core 0 0 N DO 10 BY 1 STEP 230 0 ;\nROW x1 nosite 0 2000 N DO 10 BY 1 STEP 230 0 ;\nROW x2 other 0 4000 N ;\nROW x3 nosite 0 6000 N ;\n";
+        let src = format!("{HEAD}{rows}END DESIGN\n");
+        // By default each such row is an error.
+        let e = load_err(&src);
+        assert_eq!(codes(&e), ["DEF0108", "DEF0108", "DEF0108"]);
+        assert_eq!(e[0].message, "site `nosite` is not in the library set");
+        // Asked for, the rows are skipped with one note that counts them per site.
+        let skip = LoadOptions {
+            skip_unknown_site_rows: true,
+            ..opts()
+        };
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let (_, diags) = load(&parse(&src), skip.clone(), &mut txn).unwrap();
+        let _ = txn.commit("def");
+        assert_eq!(codes(&diags), ["DEF0146"]);
+        assert_eq!(
+            diags[0].message,
+            "3 ROW statements name a site the library set does not have and are skipped: `nosite` 2, `other` 1"
+        );
+        let d = db.snapshot().design;
+        let names: Vec<&str> = (0..d.rows.len())
+            .map(|i| db.name(*d.rows.name.get(i)))
+            .collect();
+        assert_eq!(names, ["r0"]);
+        // A file whose rows all name unknown sites gives a design with a die and no row.
+        let src =
+            format!("{HEAD}DIEAREA ( 0 0 ) ( 20000 10000 ) ;\nROW x1 nosite 0 0 N ;\nEND DESIGN\n");
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let (_, diags) = load(&parse(&src), skip.clone(), &mut txn).unwrap();
+        let _ = txn.commit("def");
+        assert_eq!(codes(&diags), ["DEF0146"]);
+        let d = db.snapshot().design;
+        assert_eq!((d.rows.len(), d.die.is_some()), (0, true));
+        // A file with no ROW at all is still `DEF0107`.
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let src = format!("{HEAD}DIEAREA ( 0 0 ) ( 1 1 ) ;\nEND DESIGN\n");
+        let e = load(&parse(&src), skip, &mut txn).err().unwrap();
+        assert_eq!(codes(&e), ["DEF0107"]);
+    }
+
+    #[test]
+    fn an_escaped_divider_is_part_of_the_flat_name() {
+        let (db, _, _) = load_ok(&body(
+            "COMPONENTS 1 ;\n - u\\/a/x BUF + PLACED ( 0 0 ) N ;\nEND COMPONENTS\n",
+        ));
+        let d = db.snapshot().design;
+        assert_eq!(d.inst_name(0u32), "u/a/x");
+    }
+
+    #[test]
     fn no_library_set() {
         let mut db = Db::new();
         let mut txn = db.begin();
@@ -1851,6 +1944,7 @@ pub(in crate::def) mod tests {
             group_steps: MAX_GROUP_WORK,
             net_alias: HashMap::new(),
             file_nets_win: false,
+            skip_unknown_site_rows: false,
             moves: Vec::new(),
             disconnects: Vec::new(),
         };
@@ -1924,6 +2018,7 @@ pub(in crate::def) mod tests {
             group_steps: MAX_GROUP_WORK,
             net_alias: HashMap::new(),
             file_nets_win: false,
+            skip_unknown_site_rows: false,
             moves: Vec::new(),
             disconnects: Vec::new(),
         };
@@ -1945,6 +2040,7 @@ pub(in crate::def) mod tests {
         let o = LoadOptions {
             require_placed: true,
             file_nets_win: false,
+            skip_unknown_site_rows: false,
         };
         let e = load(&parse(&body(rest)), o, &mut txn).err().unwrap();
         assert_eq!(codes(&e), ["DEF0111"]);

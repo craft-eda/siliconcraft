@@ -114,6 +114,7 @@ mod tests {
             LoadOptions {
                 require_placed: true,
                 file_nets_win: false,
+                skip_unknown_site_rows: false,
             },
             &mut t,
         )

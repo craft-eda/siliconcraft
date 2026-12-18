@@ -87,6 +87,13 @@ pub const DEF0144: Code = Code::warning("DEF0144");
 /// A pin or port that two nets of the file list, with `net_conflict = "file"` (error).
 pub const DEF0145: Code = Code::error("DEF0145");
 
+/// Rows that name a site the library set does not have are skipped, with `unknown_site = "skip"`
+/// (note, one per file).
+pub const DEF0146: Code = Code::note("DEF0146");
+
+/// A pin name with a bus bit names a scalar port whose name is the whole text (note, folded).
+pub const DEF0147: Code = Code::note("DEF0147");
+
 /// A DEF `VIAS` entry that the database cannot hold.
 pub const DEF0139: Code = Code::error("DEF0139");
 
@@ -724,6 +731,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "With `net_conflict = \"file\"` the connections of the file are the connectivity of the design, but the file lists one component pin or I/O pin on two nets. The message names the pin and both nets. Nothing is read. Severity: error.",
     },
     CodeInfo {
+        code: DEF0146,
+        summary: "DEF rows of an unknown site skipped",
+        explanation: "With `unknown_site = \"skip\"` a `ROW` that names a site the library set does not have is not read, for example the rows of a file that a tool wrote with the sites of its own technology file. The message gives the number of such rows and the count for each site name, in file order. The rows of known sites are read; when no row is left the design has a die and no row, which timing with placement-based wires does not need and a step that needs rows refuses with its own code. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0147,
+        summary: "DEF pin bus bit names a scalar port",
+        explanation: "In annotate mode a `PINS` entry or a `( PIN name )` connection names a pin that ends in an unescaped bus bit, such as `a[3]`, and the netlist has no bit 3 of a bus port `a` but a scalar port whose name is the whole text (the escaped Verilog identifier `\\a[3] `). DEF writes the bus bit characters of such a name without an escape, so the pin is that scalar port. A bus port bit of that name and number is always taken first. A bit written with a leading zero (`a[03]`) is no bit: the name is the scalar of the file's own text. The note counts the `PINS` entries and the `( PIN name )` connections of `NETS`, each kind on its own. Severity: note.",
+    },
+    CodeInfo {
         code: DEF0139,
         summary: "DEF via definition that cannot be stored",
         explanation: "A `VIAS` entry has shapes on other than three layers, layers that are not a cut layer between two routing or masterslice layers, a name that is given twice or that a via of the library set has, or a value the database rejects. The message names the via. Severity: error.",
@@ -1265,6 +1282,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 145);
+        assert_eq!(CODES.len(), 147);
     }
 }

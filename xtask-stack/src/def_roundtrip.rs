@@ -470,6 +470,7 @@ fn load_db(libs: &LibSet, text: &str, what: &str) -> Result<Db> {
         LoadOptions {
             require_placed: true,
             file_nets_win: false,
+            skip_unknown_site_rows: false,
         },
         &mut txn,
     )

@@ -17,7 +17,7 @@ use sc_db::{Design, MasterRef, PlaceStatus, PortDir};
 use crate::Span;
 use crate::codes::{
     DEF0102, DEF0103, DEF0104, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123, DEF0128,
-    DEF0129, DEF0130, DEF0131, DEF0143, DEF0144, DEF0145,
+    DEF0129, DEF0130, DEF0131, DEF0143, DEF0144, DEF0145, DEF0147,
 };
 use crate::def::load::{Bail, DefSummary, Loader, Mode, NetKey, Plan, Step, count, key};
 use crate::def::model::{DefDir, NameBit, NetConn, NetUse, Placement};
@@ -80,6 +80,23 @@ impl Loader<'_> {
 
     pub(super) fn nl_key(&self, k: &NetKey) -> NetKey {
         (self.nl_name(&k.0), k.1)
+    }
+
+    /// The netlist key and the port of the pin name `k` of the file. A name that ends in an
+    /// unescaped bus bit (`a[3]`) is the bit 3 of the port `a`; when the netlist has no such bit
+    /// but a scalar port whose name is the whole text (an escaped identifier `\a[3] `), it is
+    /// that port (the third value is true; `annotate_pins` notes it with `DEF0147`). The bit of
+    /// a bus port is tried first.
+    fn port_key(&self, ann: &Annotation, k: &NetKey) -> Option<(NetKey, PortId, bool)> {
+        let nk = self.nl_key(k);
+        if let Some(&p) = ann.port_by_key.get(&nk) {
+            return Some((nk, p, false));
+        }
+        let bit = nk.1?;
+        let (open, close) = self.def.busbits;
+        let scalar = (format!("{}{open}{bit}{close}", nk.0), None);
+        let &p = ann.port_by_key.get(&scalar)?;
+        Some((scalar, p, true))
     }
 
     /// Checks the top module: the name of the design and that the netlist is flat.
@@ -278,8 +295,7 @@ impl Loader<'_> {
         let mut bad = false;
         for (i, p) in def.pins.iter().enumerate() {
             let k = key(&p.name.value);
-            let nk = self.nl_key(&k);
-            let Some(&port) = ann.port_by_key.get(&nk) else {
+            let Some((nk, port, whole)) = self.port_key(ann, &k) else {
                 let why = if p.special {
                     Some("SPECIAL")
                 } else if is_supply(p.use_.as_ref()) {
@@ -309,6 +325,15 @@ impl Loader<'_> {
                 }
                 continue;
             };
+            if whole {
+                self.note(
+                    DEF0147,
+                    "PINS",
+                    "bus bit",
+                    p.name.span,
+                    "a pin name that ends in a bus bit names a scalar port of the netlist with the whole text as its name",
+                );
+            }
             ann.pin_ix.insert(nk, i);
             let have = *nl.ports.dir.get(port.raw());
             let want = p.dir.map(|d| match d {
@@ -394,9 +419,9 @@ impl Loader<'_> {
                 if ann.skipped_pins.contains(&k) {
                     None
                 } else {
-                    Some(ann.port_by_key.get(&self.nl_key(&k)).map_or_else(
+                    Some(self.port_key(ann, &k).map_or_else(
                         || Conn::Other(format!("PIN {}", show(&p.value))),
-                        |&port| Conn::Port(port),
+                        |(_, port, _)| Conn::Port(port),
                     ))
                 }
             }
@@ -502,6 +527,22 @@ impl Loader<'_> {
                 .iter()
                 .map(|c| self.resolve(nl, ann, comp_ix, c))
                 .collect();
+            for c in &n.conns {
+                if let NetConn::Pin(p) = c {
+                    let k = key(&p.value);
+                    if !ann.skipped_pins.contains(&k)
+                        && self.port_key(ann, &k).is_some_and(|(_, _, whole)| whole)
+                    {
+                        self.note(
+                            DEF0147,
+                            "NETS",
+                            "bus bit",
+                            p.span,
+                            "a pin name that ends in a bus bit names a scalar port of the netlist with the whole text as its name",
+                        );
+                    }
+                }
+            }
             let want: HashSet<Conn> = conns.iter().flatten().cloned().collect();
             let k = self.nl_key(&key(&n.name.value));
             let Some(&id) = by_key.get(&k) else {
@@ -794,7 +835,7 @@ mod tests {
 
     use crate::codes::{
         DEF0102, DEF0103, DEF0104, DEF0112, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123,
-        DEF0126, DEF0128, DEF0129, DEF0130, DEF0143, DEF0144,
+        DEF0126, DEF0128, DEF0129, DEF0130, DEF0143, DEF0144, DEF0147,
     };
     use crate::def::load::tests::{NETLIST, body, codes, db_with_libs, has, opts, parse};
     use crate::def::load::{DefSummary, LoadOptions, Mode, load};
@@ -962,6 +1003,7 @@ mod tests {
         let mut db = netlist_db();
         let win = LoadOptions {
             file_nets_win: true,
+            skip_unknown_site_rows: false,
             ..opts()
         };
         let (_, d) = annotate_with(&mut db, &body(Y_ON_N3), win).unwrap();
@@ -994,6 +1036,7 @@ mod tests {
     fn win() -> LoadOptions {
         LoadOptions {
             file_nets_win: true,
+            skip_unknown_site_rows: false,
             ..opts()
         }
     }
@@ -1050,6 +1093,7 @@ mod tests {
         let mut db = netlist_db();
         let win = LoadOptions {
             file_nets_win: true,
+            skip_unknown_site_rows: false,
             ..opts()
         };
         let e = annotate_with(&mut db, &body(&rest), win).err().unwrap();
@@ -1130,6 +1174,62 @@ mod tests {
         let e = annotate_err(&body(rest));
         assert_eq!(codes(&e), ["DEF0118"]);
         assert_eq!(has(&e, &DEF0118), 1);
+    }
+
+    #[test]
+    fn a_pin_with_a_bus_bit_names_a_scalar_port_of_the_whole_text() {
+        // The netlist has a scalar port `q[3]` (an escaped identifier) and no bus `q`.
+        let mut db = netlist_db();
+        let mut txn = db.begin();
+        let top = txn.design().top.unwrap();
+        let n3 = (0..txn.design().nets.len())
+            .map(NetId::new)
+            .find(|&n| txn.design().net_name(n) == "n3")
+            .unwrap();
+        let q = txn.add_port(top, "q[3]", None, PortDir::Output).unwrap();
+        txn.connect_port(q, Some(n3)).unwrap();
+        let _ = txn.commit("q");
+        let pins = "PINS 3 ;\n - a + NET n1 + DIRECTION INPUT ;\n - y + NET n2 + DIRECTION OUTPUT ;\n - q[3] + NET n3 + DIRECTION OUTPUT + PLACED ( 700 0 ) N ;\nEND PINS\n";
+        let (_, diags) = annotate_with(&mut db, &body(pins), opts()).unwrap();
+        let n = notes(&diags, &DEF0147);
+        assert_eq!(n.len(), 1, "{diags:#?}");
+        assert!(n[0].message.contains("scalar port"), "{}", n[0].message);
+        // The I/O pin of the port takes the place of the file.
+        let d = db.snapshot().design;
+        let placed: Vec<PlaceStatus> = (0..d.io_pins.len())
+            .filter(|&i| *d.io_pins.port.get(i) == q)
+            .map(|i| *d.io_pins.status.get(i))
+            .collect();
+        assert_eq!(placed, [PlaceStatus::Placed]);
+    }
+
+    /// A `( PIN q[3] )` connection of `NETS` that names the scalar port `q[3]` is noted too,
+    /// apart from the `PINS` entry.
+    #[test]
+    fn a_net_connection_with_a_bus_bit_to_a_scalar_port_is_noted() {
+        let mut db = netlist_db();
+        let mut txn = db.begin();
+        let top = txn.design().top.unwrap();
+        let n3 = (0..txn.design().nets.len())
+            .map(NetId::new)
+            .find(|&n| txn.design().net_name(n) == "n3")
+            .unwrap();
+        let q = txn.add_port(top, "q[3]", None, PortDir::Output).unwrap();
+        txn.connect_port(q, Some(n3)).unwrap();
+        let _ = txn.commit("q");
+        let src = NETLIST
+            .replace(
+                "PINS 2 ;",
+                "PINS 3 ;\n - q[3] + NET n3 + DIRECTION OUTPUT ;",
+            )
+            .replace("- n3 ( u2 Y ) ;", "- n3 ( u2 Y ) ( PIN q[3] ) ;");
+        let (_, diags) = annotate_with(&mut db, &body(&src), opts()).unwrap();
+        let n = notes(&diags, &DEF0147);
+        assert_eq!(n.len(), 2, "{diags:#?}");
+        assert!(
+            n.iter().all(|d| d.message.contains("scalar port")),
+            "{n:#?}"
+        );
     }
 
     #[test]
@@ -1541,6 +1641,7 @@ mod tests {
         let placed = LoadOptions {
             require_placed: true,
             file_nets_win: false,
+            skip_unknown_site_rows: false,
         };
         let mut db = netlist_db();
         // u2 is missing from COMPONENTS: the annotate half of DEF0111.

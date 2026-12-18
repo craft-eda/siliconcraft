@@ -307,6 +307,54 @@ fn read_placed_def_sky130_build() {
     assert_eq!(r["unplaced"], 0);
 }
 
+/// A row of a site the library does not have fails the read unless `unknown_site = "skip"`; with
+/// it the design has no row, and the steps that need rows refuse it with their own code.
+#[test]
+fn rows_of_an_unknown_site_are_skipped_only_when_asked() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let text = flat_def(FLAT_COMPS, 5).replace("ROW r0 unithd", "ROW r0 othersite");
+    let def = write_file(dir.path(), "f.def", &text);
+    let mut ctx = flat_session(&reg, dir.path());
+    let e = run(&reg, "io.read_placed_def", &mut ctx, json!({"def": def})).unwrap_err();
+    assert_eq!(e.code().as_str(), "DEF0108");
+    assert!(e.message.contains("othersite"), "{}", e.message);
+    let _ = events(&mut ctx);
+    let r = run(
+        &reg,
+        "io.read_placed_def",
+        &mut ctx,
+        json!({"def": def, "unknown_site": "skip"}),
+    )
+    .unwrap();
+    assert_eq!(
+        (r["mode"].as_str(), r["unplaced"].as_u64()),
+        (Some("annotate"), Some(0))
+    );
+    let notes: Vec<Diagnostic> = events(&mut ctx)
+        .into_iter()
+        .filter(|d| d.code().as_str() == "DEF0146")
+        .collect();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        notes[0].message,
+        "1 ROW statements name a site the library set does not have and are skipped: `othersite` 1"
+    );
+    let d = ctx.db.snapshot().design;
+    assert_eq!((d.rows.len(), d.die.is_some()), (0, true));
+    // The placement steps read their knobs: every knob at its default.
+    for k in reg.knobs() {
+        ctx.env.knobs.insert(k.name.clone(), k.default.clone());
+    }
+    for (cmd, p) in [
+        ("place.legalize", json!({"scope": "all"})),
+        ("place.check", json!({"require": "legal"})),
+    ] {
+        let e = run(&reg, cmd, &mut ctx, p).unwrap_err();
+        assert_eq!(e.code().as_str(), "PLC0001", "{cmd}: {e:?}");
+    }
+}
+
 #[test]
 fn placed_def_rejects_unplaced() {
     let reg = standard();

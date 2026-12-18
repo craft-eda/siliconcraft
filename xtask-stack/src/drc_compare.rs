@@ -179,6 +179,7 @@ pub(crate) fn load(libs: &LibSet, text: &str) -> Result<Db> {
         LoadOptions {
             require_placed: false,
             file_nets_win: false,
+            skip_unknown_site_rows: false,
         },
         &mut txn,
     )

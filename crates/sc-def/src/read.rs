@@ -163,7 +163,10 @@ fn name_bit(raw: &[u8], bits: (char, char)) -> Result<NameBit, ()> {
             // `a[-0]` is a name of its own, not a second spelling of `a[0]`: no writer gives
             // the bit 0 a sign, and two nets would take one key. (The Verilog reader reads
             // `-0` as 0 in an index, but a DEF name is compared as written.)
-            if !(bit == 0 && digits.starts_with('-')) {
+            // A bit with a leading zero (`a[03]`) is not a bit either: a bit has one written
+            // form, as `sc_core::names::split_bus_bit` reads it, so the text is a scalar name
+            // (an escaped identifier `\a[03] `) and is looked up with the file's own text.
+            if bit.to_string() == digits {
                 return Ok(NameBit {
                     name: plain(j - 1),
                     bit: Some(bit),
@@ -2521,6 +2524,30 @@ END GROUPS
         assert_eq!(
             (n[3].name.value.name.as_str(), n[3].name.value.bit),
             ("d[-0]", None)
+        );
+    }
+
+    /// A bit has one written form: `e[03]` and `f[-01]` are scalar names, `g[0]` and `h[10]`
+    /// are bits.
+    #[test]
+    fn a_bus_bit_with_a_leading_zero_is_a_name() {
+        let (d, _) = ok(&def(
+            "NETS 4 ;\n - e[03] ;\n - f[-01] ;\n - g[0] ;\n - h[10] ;\nEND NETS\n",
+        ));
+        let got: Vec<(String, Option<i32>)> = d
+            .nets
+            .unwrap()
+            .iter()
+            .map(|n| (n.name.value.name.clone(), n.name.value.bit))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("e[03]".to_owned(), None),
+                ("f[-01]".to_owned(), None),
+                ("g".to_owned(), Some(0)),
+                ("h".to_owned(), Some(10)),
+            ]
         );
     }
 
