@@ -213,7 +213,7 @@ pub fn apply(
         let mut net_names: Vec<String> = Vec::with_capacity(plan.nets.len());
         for &m in &plan.nets {
             let name = names.net(m)?;
-            out.nets.push(txn.add_net(&name, m)?);
+            out.nets.push(txn.add_net(sc_db::ROOT_SCOPE, &name, m)?);
             net_names.push(name);
         }
         let resolve = |r: NetRef| -> Result<NetId, Diagnostic> {
@@ -253,7 +253,12 @@ pub fn apply(
                 .or_insert_with(|| buffer_scope(txn.design(), names, b.module, &plan.moves))
                 .as_ref();
             let name = format_buffer_name(names, b.module, scope)?;
-            let inst = txn.add_inst(&name, b.module, MasterRef::LibCell(b.cell))?;
+            let inst = txn.add_inst(
+                sc_db::ROOT_SCOPE,
+                &name,
+                b.module,
+                MasterRef::LibCell(b.cell),
+            )?;
             txn.set_inst_origin(inst, origin)?;
             let pin_in = txn.add_pin(inst, &input)?;
             let pin_out = txn.add_pin(inst, &output)?;

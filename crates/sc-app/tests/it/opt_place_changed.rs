@@ -100,8 +100,12 @@ fn insert(c: &mut Ctx, name: &str, sink_of: usize, where_: Point) -> InstId {
     let top = d.top.unwrap();
     let old: NetId = d.pins.net.get(sink.raw()).unwrap();
     let mut t = c.db.begin();
-    let net = t.add_net(&format!("{name}_n"), top).unwrap();
-    let i = t.add_inst(name, top, MasterRef::LibCell(cell)).unwrap();
+    let net = t
+        .add_net(sc_db::ROOT_SCOPE, &format!("{name}_n"), top)
+        .unwrap();
+    let i = t
+        .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell))
+        .unwrap();
     let a = t.add_pin(i, "A").unwrap();
     let x = t.add_pin(i, "X").unwrap();
     t.connect(a, Some(old)).unwrap();

@@ -203,7 +203,12 @@ fn design(insts: &[(&str, &str, &str)], dead: &str) -> Design {
     t.set_top(Some(ids["top"])).unwrap();
     for &(name, parent, master) in insts {
         let i = t
-            .add_inst(name, ids[parent], MasterRef::Module(ids[master]))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                name,
+                ids[parent],
+                MasterRef::Module(ids[master]),
+            )
             .unwrap();
         if name == dead {
             t.delete_inst(i).unwrap();

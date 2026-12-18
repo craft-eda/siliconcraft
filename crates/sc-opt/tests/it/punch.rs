@@ -213,8 +213,8 @@ fn manual(sp: &Spoil) -> Result<Verified, Diagnostic> {
     let hier = Hier::new(&before, &libs).unwrap();
     let mut t = u.w.db.begin();
     let module = if sp.on_top { u.top } else { u.m1 };
-    let m = t.add_net("sc_hfn0", module).unwrap();
-    let b = t.add_net("sc_hfn0", u.top).unwrap();
+    let m = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", module).unwrap();
+    let b = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", u.top).unwrap();
     let src = sp.from.unwrap_or(if sp.on_top { u.a } else { u.n1 });
     inst(&libs, &mut t, module, "g0", "BUF1", &[("A", src), ("X", m)]);
     let q = t.add_port(module, "sc_hfn0", None, sp.port_dir).unwrap();
@@ -319,8 +319,13 @@ fn a_guarded_module_refuses_the_port() {
     let mut u = two_ports(5);
     let mut t = u.w.db.begin();
     // A block that occurs twice is guarded: `m1` has the instance `c1` and now a second one.
-    t.add_inst("c2", u.top, sc_db::MasterRef::Module(u.m1))
-        .unwrap();
+    t.add_inst(
+        sc_db::ROOT_SCOPE,
+        "c2",
+        u.top,
+        sc_db::MasterRef::Module(u.m1),
+    )
+    .unwrap();
     set_block(&mut t, "m1").unwrap();
     let _ = t.commit("block");
     let libs = u.w.libs.clone();
@@ -374,10 +379,10 @@ fn ports_with_nothing_behind_them_get_no_new_port() {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let a1 = t.add_net("a1", top).unwrap();
-    let a2 = t.add_net("a2", top).unwrap();
-    let n1 = t.add_net("n1", m1).unwrap();
-    let i1 = t.add_net("i1", m1).unwrap();
+    let a1 = t.add_net(sc_db::ROOT_SCOPE, "a1", top).unwrap();
+    let a2 = t.add_net(sc_db::ROOT_SCOPE, "a2", top).unwrap();
+    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", m1).unwrap();
+    let i1 = t.add_net(sc_db::ROOT_SCOPE, "i1", m1).unwrap();
     for q in ["q1", "q2", "q4"] {
         port(&mut t, m1, q, PortDir::Output, n1);
     }
@@ -422,10 +427,10 @@ fn fixed_loads_over_a_stage_do_not_leave_the_sinks_unbuffered() {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let a1 = t.add_net("a1", top).unwrap();
-    let a2 = t.add_net("a2", top).unwrap();
-    let n1 = t.add_net("n1", m1).unwrap();
-    let i1 = t.add_net("i1", m1).unwrap();
+    let a1 = t.add_net(sc_db::ROOT_SCOPE, "a1", top).unwrap();
+    let a2 = t.add_net(sc_db::ROOT_SCOPE, "a2", top).unwrap();
+    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", m1).unwrap();
+    let i1 = t.add_net(sc_db::ROOT_SCOPE, "i1", m1).unwrap();
     for q in ["q1", "q2", "q4"] {
         port(&mut t, m1, q, PortDir::Output, n1);
     }
@@ -489,10 +494,13 @@ fn spread(dp_sinks: usize) -> Spread {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let i0 = t.add_net("in", top).unwrap();
-    let a = t.add_net("a", top).unwrap();
-    let (a1, a2) = (t.add_net("a1", top).unwrap(), t.add_net("a2", top).unwrap());
-    let n = t.add_net("n", m1).unwrap();
+    let i0 = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
+    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+    let (a1, a2) = (
+        t.add_net(sc_db::ROOT_SCOPE, "a1", top).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "a2", top).unwrap(),
+    );
+    let n = t.add_net(sc_db::ROOT_SCOPE, "n", m1).unwrap();
     port(&mut t, m1, "i", PortDir::Input, n);
     port(&mut t, m1, "q1", PortDir::Output, n);
     port(&mut t, m1, "q2", PortDir::Output, n);

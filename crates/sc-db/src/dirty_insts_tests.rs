@@ -127,7 +127,12 @@ fn run(
     let mut live = Vec::new();
     for k in 0..4 {
         let i = t
-            .add_inst(&format!("u{k}"), top, MasterRef::Module(masters[k % 3]))
+            .add_inst(
+                crate::ROOT_SCOPE,
+                &format!("u{k}"),
+                top,
+                MasterRef::Module(masters[k % 3]),
+            )
             .unwrap();
         live.push(i);
     }
@@ -176,6 +181,7 @@ fn run(
                         Edit::Add(m) => {
                             let i = t
                                 .add_inst(
+                                    crate::ROOT_SCOPE,
                                     &format!("u{next}"),
                                     top,
                                     MasterRef::Module(masters[usize::from(m)]),
@@ -262,10 +268,14 @@ fn an_undo_of_an_add_removes_and_an_undo_of_a_delete_adds() {
     let mut t = db.begin();
     let top = t.add_module("top");
     let m = t.add_module("m");
-    let a = t.add_inst("a", top, MasterRef::Module(m)).unwrap();
+    let a = t
+        .add_inst(crate::ROOT_SCOPE, "a", top, MasterRef::Module(m))
+        .unwrap();
     let _ = t.commit("start");
     let mut t = db.begin();
-    let b = t.add_inst("b", top, MasterRef::Module(m)).unwrap();
+    let b = t
+        .add_inst(crate::ROOT_SCOPE, "b", top, MasterRef::Module(m))
+        .unwrap();
     t.delete_inst(a).unwrap();
     let c = t.commit("g");
     assert_eq!(

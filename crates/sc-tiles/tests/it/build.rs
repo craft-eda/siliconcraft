@@ -144,12 +144,15 @@ pub(crate) fn design(die: Option<i32>, placed: &[Placed], unplaced: usize) -> sc
     t.set_top(Some(top)).unwrap();
     let master = MasterRef::LibCell(LibCellId::new(0));
     for (i, p) in placed.iter().enumerate() {
-        let inst = t.add_inst(&format!("u{i}"), top, master).unwrap();
+        let inst = t
+            .add_inst(sc_db::ROOT_SCOPE, &format!("u{i}"), top, master)
+            .unwrap();
         t.add_pin(inst, "A").unwrap();
         t.place(inst, p.at, p.orient, PlaceStatus::Placed).unwrap();
     }
     for i in 0..unplaced {
-        t.add_inst(&format!("x{i}"), top, master).unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, &format!("x{i}"), top, master)
+            .unwrap();
     }
     if let Some(d) = die {
         t.set_die(Some(Rect::new(Point { x: 0, y: 0 }, Point { x: d, y: d })))
@@ -409,6 +412,7 @@ fn neighbouring_tiles_of_a_level_share_one_representation() {
     for (i, (x, y, m)) in at.iter().enumerate() {
         let inst = t
             .add_inst(
+                sc_db::ROOT_SCOPE,
                 &format!("u{i}"),
                 top,
                 MasterRef::LibCell(LibCellId::new(*m)),
@@ -546,7 +550,12 @@ fn tiny_pin_is_an_exact_vector_at_zmax() {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let inst = t
-        .add_inst("u", top, MasterRef::LibCell(LibCellId::new(2)))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "u",
+            top,
+            MasterRef::LibCell(LibCellId::new(2)),
+        )
         .unwrap();
     let pin = t.add_pin(inst, "A").unwrap();
     t.place(

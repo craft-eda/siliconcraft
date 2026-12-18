@@ -5,7 +5,7 @@ use std::sync::Arc;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{
     BlockageId, BusId, DpRegionId, Epoch, GroupId, InstId, IoPinId, LayerId, ModuleId, NameId,
-    NetId, PinId, PortId, RegionId, RowId, SegId, TrackId,
+    NetId, PinId, PortId, RegionId, RowId, ScopeId, SegId, TrackId,
 };
 
 use crate::column::Column;
@@ -29,9 +29,22 @@ pub enum Op {
         /// The new module.
         id: ModuleId,
     },
+    /// `add_scope`.
+    AddScope {
+        /// The parent scope, [`ScopeId::ROOT`] for a scope at the top of the tree of its module.
+        parent: ScopeId,
+        /// The name (one path segment).
+        name: NameId,
+        /// The module whose tree the scope is in.
+        owner: ModuleId,
+        /// The new scope.
+        id: ScopeId,
+    },
     /// `add_inst`.
     AddInst {
-        /// The name.
+        /// The scope the instance lies in.
+        scope: ScopeId,
+        /// The (local) name.
         name: NameId,
         /// The parent module.
         parent: ModuleId,
@@ -43,7 +56,9 @@ pub enum Op {
     /// `add_net` and `add_net_bit`. `add_const_net` logs it, then `SetNetConstant`, when it
     /// makes the net.
     AddNet {
-        /// The name.
+        /// The scope the net lies in.
+        scope: ScopeId,
+        /// The (local) name.
         name: NameId,
         /// The bit index, or `None` for a scalar.
         bit: Option<i32>,
@@ -527,6 +542,8 @@ pub struct Bulk {
     pub connects: u64,
     /// Ports and buses added.
     pub ports: u64,
+    /// Scopes added.
+    pub scopes: u64,
     /// `set_master`, `set_net_constant` and `delete_inst` calls.
     pub edits: u64,
 }
@@ -543,6 +560,7 @@ impl Bulk {
             (self.pins, "pins"),
             (self.connects, "connections"),
             (self.ports, "ports and buses"),
+            (self.scopes, "scopes"),
             (self.edits, "edits"),
         ];
         let words: Vec<String> = parts
@@ -694,6 +712,7 @@ impl Group {
                     | Op::AddPort { .. }
                     | Op::DeletePort { .. }
                     | Op::AddBus { .. }
+                    | Op::AddScope { .. }
                     | Op::DeleteBus { .. }
                     | Op::AddRow { .. }
                     | Op::DeleteRow { .. }
@@ -710,6 +729,7 @@ impl Group {
             d.library |= matches!(op, Op::SetLibs { .. } | Op::AddCorner { .. });
             match op {
                 Op::AddModule { .. }
+                | Op::AddScope { .. }
                 | Op::AddPort { .. }
                 | Op::AddBus { .. }
                 | Op::DeleteBus { .. }
@@ -1198,6 +1218,7 @@ pub(crate) mod invalidation_tests {
             ),
             (
                 Op::AddInst {
+                    scope: ScopeId::ROOT,
                     name,
                     parent: m,
                     master,
@@ -1207,6 +1228,7 @@ pub(crate) mod invalidation_tests {
             ),
             (
                 Op::AddNet {
+                    scope: ScopeId::ROOT,
                     name,
                     bit: None,
                     parent: m,
@@ -1302,6 +1324,15 @@ pub(crate) mod invalidation_tests {
                 d!(topology: true, names: true),
             ),
             (Op::DeleteBus { bus }, d!(topology: true, names: true)),
+            (
+                Op::AddScope {
+                    parent: ScopeId::ROOT,
+                    name,
+                    owner: m,
+                    id: ScopeId::new(1),
+                },
+                d!(names: true),
+            ),
             (
                 Op::DeleteModules {
                     modules: Box::new(vec![m]),

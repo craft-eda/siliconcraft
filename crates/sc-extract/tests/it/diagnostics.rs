@@ -74,7 +74,9 @@ fn two_pins_of_one_net_without_a_point_are_both_named() {
             .iter()
             .map(|name| {
                 // Not placed: no point.
-                let inst = t.add_inst(name, top, MasterRef::LibCell(LONG)).unwrap();
+                let inst = t
+                    .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(LONG))
+                    .unwrap();
                 t.add_pin(inst, "a").unwrap()
             })
             .collect();

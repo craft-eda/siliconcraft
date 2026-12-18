@@ -1407,8 +1407,13 @@ after = "vdd0"
             .cell("sky130_fd_sc_hd__buf_1")
             .unwrap();
         let mut t = ctx.db.begin();
-        t.add_inst("vdd0", top, sc_db::MasterRef::LibCell(cell))
-            .unwrap();
+        t.add_inst(
+            sc_db::ROOT_SCOPE,
+            "vdd0",
+            top,
+            sc_db::MasterRef::LibCell(cell),
+        )
+        .unwrap();
         let _ = t.commit("a user instance");
     }
     fails(
@@ -1539,8 +1544,13 @@ fn a_user_instance_with_a_made_name_is_not_ours() {
         let old = sc_core::id::InstId::new(find(&ctx, "vdd0"));
         let mut t = ctx.db.begin();
         t.delete_inst(old).unwrap();
-        t.add_inst("vdd0", top, sc_db::MasterRef::LibCell(cell))
-            .unwrap();
+        t.add_inst(
+            sc_db::ROOT_SCOPE,
+            "vdd0",
+            top,
+            sc_db::MasterRef::LibCell(cell),
+        )
+        .unwrap();
         let _ = t.commit("a user instance");
     }
     fails(

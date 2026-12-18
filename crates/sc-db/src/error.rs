@@ -161,6 +161,10 @@ pub const DB0224: Code = Code::error("DB0224");
 
 /// Code `DB0225`: a module is instantiated more than once where one instance is needed.
 pub const DB0225: Code = Code::error("DB0225");
+/// Code `DB0226`: a constant net lies in a scope.
+pub const DB0226: Code = Code::error("DB0226");
+/// Code `DB0227`: a scope is not valid for the call.
+pub const DB0227: Code = Code::error("DB0227");
 
 /// Code `DB0301`: invalid extension definition.
 pub const DB0301: Code = Code::error("DB0301");
@@ -334,6 +338,15 @@ pub enum DbError {
         /// The net.
         net: sc_core::id::NetId,
     },
+    /// A constant net (`<const0>` or `<const1>`) was asked for in a scope.
+    #[error("the constant net `{name}` must lie at the level of its module, not in a scope")]
+    ConstNotRoot {
+        /// The name of the net.
+        name: String,
+    },
+    /// A scope row or a scope call that breaks a rule of the scope table.
+    #[error("{0}")]
+    BadScope(String),
     /// A net is listed twice in one set of RC networks.
     #[error("the net {net} is listed twice in the RC networks")]
     RcNetTwice {
@@ -574,6 +587,8 @@ impl DbError {
             DbError::BadRcNet { .. } => DB0222,
             DbError::CouplingNotStored { .. } => DB0223,
             DbError::RcNetTwice { .. } => DB0224,
+            DbError::ConstNotRoot { .. } => DB0226,
+            DbError::BadScope(_) => DB0227,
             DbError::CornerDiff { ref code, .. } => code.clone(),
             DbError::NoTop => DB0013,
             DbError::MibEdit { .. } => DB0021,
@@ -1043,6 +1058,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A step reads the design as one tree in which every module has one instance, so a net or a cell has one hierarchical name. A module has more than one instance, or an instance of it lies inside it, so its objects have more than one name. The step stops and changes nothing, except the DFT rule check, which reports it as a violation of its report and goes on. The message names the module, the number of its instances beyond the first and one of them. Run `design.flatten` to expand the modules, or `synthesize -from uniquify -to uniquify` to copy each shared module, and run the step again. Severity: error.",
     },
     CodeInfo {
+        code: DB0226,
+        summary: "constant net in a scope",
+        explanation: "A call asked for a constant net, `<const0>` or `<const1>`, in a scope. A constant net is one net of its module, so it lies at the level of the module itself and has no scope. The message names the net. The call had no effect. Pass the root scope for it. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0227,
+        summary: "scope not valid for the call",
+        explanation: "A call named a scope that is not a row of the scope table, or a scope that is not in the tree of the module of the object (every module has its own tree of scopes), or gave a scope a parent that is not the root or a scope of the same module, or a scope name that is not one path segment. The message says which. The call had no effect. Severity: error.",
+    },
+    CodeInfo {
         code: DB0301,
         summary: "invalid extension definition",
         explanation: "A crate registered an extension definition that breaks a rule of the section registry. The message names the rule: a name that is not lower-case segments joined by '.' (each segment is a lower-case letter followed by lower-case letters, digits and '_'; section names follow the same rule), a name that is already registered or is a core table prefix, a section that does not start with the extension name, sections that are unsorted or repeated, a section that a core table or another extension already owns, a string pool whose `.offsets` and `.bytes` sections do not come in pairs with the same prefix, or no sections at all. The registry is unchanged. This is a bug in the crate that defines the extension. Severity: error.",
@@ -1228,6 +1253,8 @@ mod tests {
             DbError::RcNetTwice {
                 net: sc_core::id::NetId::new(0),
             },
+            DbError::ConstNotRoot { name: "n".into() },
+            DbError::BadScope("s".into()),
             DbError::ScenarioLosesMode {
                 scenario: "s".into(),
                 mode: "m".into(),

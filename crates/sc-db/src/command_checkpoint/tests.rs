@@ -153,8 +153,11 @@ fn rejected_compaction_recovers_in_a_fresh_identity() {
     let mut db = Db::new();
     let top = add_module(&mut db, "top");
     let mut txn = db.begin();
-    let gone = txn.add_inst("gone", top, MasterRef::Module(top)).unwrap();
-    txn.add_inst("live", top, MasterRef::Module(top)).unwrap();
+    let gone = txn
+        .add_inst(crate::ROOT_SCOPE, "gone", top, MasterRef::Module(top))
+        .unwrap();
+    txn.add_inst(crate::ROOT_SCOPE, "live", top, MasterRef::Module(top))
+        .unwrap();
     let _ = txn.commit("instances");
     let mut txn = db.begin();
     txn.delete_inst(gone).unwrap();
@@ -183,7 +186,9 @@ fn rejected_compaction_recovers_in_a_fresh_identity() {
     db.redo().unwrap();
     db.undo().unwrap();
     let mut txn = db.begin();
-    let next = txn.add_inst("next", top, MasterRef::Module(top)).unwrap();
+    let next = txn
+        .add_inst(crate::ROOT_SCOPE, "next", top, MasterRef::Module(top))
+        .unwrap();
     assert_eq!(next.raw(), 2);
     let _ = txn.commit("next");
 }

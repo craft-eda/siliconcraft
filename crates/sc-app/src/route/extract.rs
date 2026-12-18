@@ -271,9 +271,13 @@ mod tests {
         let mut db = sc_db::Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let a = t.add_net_bit("addr", Some(3), top).unwrap();
-        let b = t.add_net_bit("addr", Some(4), top).unwrap();
-        let c = t.add_net("clk", top).unwrap();
+        let a = t
+            .add_net_bit(sc_db::ROOT_SCOPE, "addr", Some(3), top)
+            .unwrap();
+        let b = t
+            .add_net_bit(sc_db::ROOT_SCOPE, "addr", Some(4), top)
+            .unwrap();
+        let c = t.add_net(sc_db::ROOT_SCOPE, "clk", top).unwrap();
         let _ = t.commit("nets");
         let snap = db.snapshot();
         let mut one = sc_extract::Terms::default();

@@ -119,8 +119,12 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let a = t.add_inst("a", top, MasterRef::Module(top)).unwrap();
-        let b = t.add_inst("b", top, MasterRef::Module(top)).unwrap();
+        let a = t
+            .add_inst(crate::ROOT_SCOPE, "a", top, MasterRef::Module(top))
+            .unwrap();
+        let b = t
+            .add_inst(crate::ROOT_SCOPE, "b", top, MasterRef::Module(top))
+            .unwrap();
         let _ = t.commit("setup");
         let tag = db.snapshot().tag(b);
         let mut t = db.begin();

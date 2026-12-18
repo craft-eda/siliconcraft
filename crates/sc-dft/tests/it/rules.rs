@@ -551,9 +551,9 @@ fn hierarchy_is_followed_and_a_shared_module_is_an_error() {
     {
         let mut t = w.db.begin();
         sub = t.add_module("sub");
-        let c = t.add_net("c", sub).unwrap();
-        let dd = t.add_net("dd", sub).unwrap();
-        let q = t.add_net("q", sub).unwrap();
+        let c = t.add_net(sc_db::ROOT_SCOPE, "c", sub).unwrap();
+        let dd = t.add_net(sc_db::ROOT_SCOPE, "dd", sub).unwrap();
+        let q = t.add_net(sc_db::ROOT_SCOPE, "q", sub).unwrap();
         for (n, net, dir) in [
             ("c", c, PortDir::Input),
             ("dd", dd, PortDir::Input),
@@ -575,7 +575,9 @@ fn hierarchy_is_followed_and_a_shared_module_is_an_error() {
     let inst = |name: &str, q: &str, w: &mut World| {
         let (clk, d, qn) = (w.net("clk"), w.net("d"), w.net(q));
         let mut t = w.db.begin();
-        let i = t.add_inst(name, w.top, MasterRef::Module(sub)).unwrap();
+        let i = t
+            .add_inst(sc_db::ROOT_SCOPE, name, w.top, MasterRef::Module(sub))
+            .unwrap();
         for (p, n) in [("c", clk), ("dd", d), ("q", qn)] {
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(n)).unwrap();
@@ -675,9 +677,9 @@ fn scope_paths_follow_the_occurrence_walk_on_three_levels() {
     {
         let mut t = w.db.begin();
         leaf = t.add_module("leaf");
-        let c = t.add_net("c", leaf).unwrap();
-        let dd = t.add_net("dd", leaf).unwrap();
-        let q = t.add_net("q", leaf).unwrap();
+        let c = t.add_net(sc_db::ROOT_SCOPE, "c", leaf).unwrap();
+        let dd = t.add_net(sc_db::ROOT_SCOPE, "dd", leaf).unwrap();
+        let q = t.add_net(sc_db::ROOT_SCOPE, "q", leaf).unwrap();
         for (n, net, dir) in [
             ("c", c, PortDir::Input),
             ("dd", dd, PortDir::Input),
@@ -701,13 +703,15 @@ fn scope_paths_follow_the_occurrence_walk_on_three_levels() {
             ("q0", PortDir::Output),
             ("q1", PortDir::Output),
         ] {
-            let net = t.add_net(n, mid).unwrap();
+            let net = t.add_net(sc_db::ROOT_SCOPE, n, mid).unwrap();
             let p = t.add_port(mid, n, None, dir).unwrap();
             t.connect_port(p, Some(net)).unwrap();
             nets.push(net);
         }
         for (name, q) in [("l0", nets[2]), ("l1", nets[3])] {
-            let i = t.add_inst(name, mid, MasterRef::Module(leaf)).unwrap();
+            let i = t
+                .add_inst(sc_db::ROOT_SCOPE, name, mid, MasterRef::Module(leaf))
+                .unwrap();
             for (p, n) in [("c", nets[0]), ("dd", nets[1]), ("q", q)] {
                 let pin = t.add_pin(i, p).unwrap();
                 t.connect(pin, Some(n)).unwrap();
@@ -719,7 +723,9 @@ fn scope_paths_follow_the_occurrence_walk_on_three_levels() {
     {
         let (clk, d, x, y) = (w.net("clk"), w.net("d"), w.net("x"), w.net("y"));
         let mut t = w.db.begin();
-        let i = t.add_inst("u_mid", w.top, MasterRef::Module(mid)).unwrap();
+        let i = t
+            .add_inst(sc_db::ROOT_SCOPE, "u_mid", w.top, MasterRef::Module(mid))
+            .unwrap();
         for (p, n) in [("c", clk), ("dd", d), ("q0", x), ("q1", y)] {
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(n)).unwrap();
@@ -758,7 +764,7 @@ fn a_module_held_twice_sits_where_the_walk_meets_it_first() {
     let ports = |t: &mut Txn<'_>, m, names: [(&str, PortDir); 3]| {
         let mut nets = Vec::new();
         for (n, dir) in names {
-            let net = t.add_net(n, m).unwrap();
+            let net = t.add_net(sc_db::ROOT_SCOPE, n, m).unwrap();
             let p = t.add_port(m, n, None, dir).unwrap();
             t.connect_port(p, Some(net)).unwrap();
             nets.push(net);
@@ -792,7 +798,9 @@ fn a_module_held_twice_sits_where_the_walk_meets_it_first() {
         ],
     );
     let hold = |t: &mut Txn<'_>, name: &str, parent, master, pins: [(&str, NetId); 3]| {
-        let i = t.add_inst(name, parent, MasterRef::Module(master)).unwrap();
+        let i = t
+            .add_inst(sc_db::ROOT_SCOPE, name, parent, MasterRef::Module(master))
+            .unwrap();
         for (p, net) in pins {
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(net)).unwrap();
@@ -806,7 +814,9 @@ fn a_module_held_twice_sits_where_the_walk_meets_it_first() {
         [("c", xn[0]), ("dd", xn[1]), ("q", xn[2])],
     );
     let top = w.top;
-    let xi = t.add_inst("x", top, MasterRef::Module(xm)).unwrap();
+    let xi = t
+        .add_inst(sc_db::ROOT_SCOPE, "x", top, MasterRef::Module(xm))
+        .unwrap();
     for (p, net) in [("ck", clk), ("dd", d), ("q", nx)] {
         let pin = t.add_pin(xi, p).unwrap();
         t.connect(pin, Some(net)).unwrap();

@@ -53,7 +53,7 @@ pub(crate) fn chain_in(libs: sc_db::LibSet, floating: bool) -> ((Db, InstId), Op
     t.set_libs(libs).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let net = |t: &mut sc_db::Txn<'_>, n: &str| t.add_net(n, top).unwrap();
+    let net = |t: &mut sc_db::Txn<'_>, n: &str| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap();
     let nets: Vec<_> = ["n_clk", "n_in0", "n1", "n2", "n3", "n4"]
         .iter()
         .map(|n| net(&mut t, n))
@@ -74,7 +74,7 @@ pub(crate) fn chain_in(libs: sc_db::LibSet, floating: bool) -> ((Db, InstId), Op
         ("g3", inv, &[("A", 2), ("Y", 4)][..]),
         ("f1", dff, &[("CLK", 0), ("D", 3), ("Q", 5)][..]),
     ] {
-        let i = t.add_inst(name, top, master).unwrap();
+        let i = t.add_inst(sc_db::ROOT_SCOPE, name, top, master).unwrap();
         for &(p, n) in pins {
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(nets[n])).unwrap();
@@ -85,9 +85,9 @@ pub(crate) fn chain_in(libs: sc_db::LibSet, floating: bool) -> ((Db, InstId), Op
     }
     let mut g4 = None;
     if floating {
-        let i = t.add_inst("g4", top, inv).unwrap();
+        let i = t.add_inst(sc_db::ROOT_SCOPE, "g4", top, inv).unwrap();
         for (p, n) in [("A", "n_float"), ("Y", "n5")] {
-            let n = t.add_net(n, top).unwrap();
+            let n = t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap();
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(n)).unwrap();
         }

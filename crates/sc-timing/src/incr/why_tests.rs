@@ -281,7 +281,12 @@ fn more_topology_rebuilds_are_counted_by_site() {
             let mut t = db.begin();
             let top = t.design().top.unwrap();
             let f = t
-                .add_inst("f9", top, cell("sky130_fd_sc_hd__dfxtp_1"))
+                .add_inst(
+                    sc_db::ROOT_SCOPE,
+                    "f9",
+                    top,
+                    cell("sky130_fd_sc_hd__dfxtp_1"),
+                )
                 .unwrap();
             let _ = t.add_pin(f, "CLK").unwrap();
             let _ = t.commit("register");

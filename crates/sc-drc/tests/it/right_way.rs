@@ -208,7 +208,7 @@ fn design(
     let mut db = Db::new();
     let mut t = db.begin();
     let m = t.add_module("top");
-    let net = t.add_net("n", m).unwrap();
+    let net = t.add_net(sc_db::ROOT_SCOPE, "n", m).unwrap();
     t.set_die(die).unwrap();
     if let Some((start, count, step)) = tracks {
         t.add_track(LayerId::new(0), TrackDir::Y, start, count, step)

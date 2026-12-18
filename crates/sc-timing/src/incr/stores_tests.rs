@@ -516,7 +516,12 @@ fn a_move_that_marks_no_net_keeps_the_timer_at_the_placement() {
         let mut x = db.begin();
         let top = x.design().top.unwrap();
         let i = x
-            .add_inst("lone", top, sc_db::MasterRef::LibCell(inv))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                "lone",
+                top,
+                sc_db::MasterRef::LibCell(inv),
+            )
             .unwrap();
         let _ = x.commit("an instance with no pin");
         i

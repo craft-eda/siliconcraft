@@ -305,7 +305,9 @@ struct Fixture {
 
 fn leaf(t: &mut Txn<'_>, top: ModuleId, name: &str, cell: &str, pins: &[(&str, NetId)]) -> InstId {
     let c = t.design().libs.as_ref().unwrap().cell(cell).unwrap();
-    let i = t.add_inst(name, top, MasterRef::LibCell(c)).unwrap();
+    let i = t
+        .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(c))
+        .unwrap();
     for &(p, n) in pins {
         let pin = t.add_pin(i, p).unwrap();
         t.connect(pin, Some(n)).unwrap();
@@ -322,7 +324,7 @@ fn fixture() -> Fixture {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let net = |t: &mut Txn<'_>, name: &str, dir: Option<PortDir>| {
-        let n = t.add_net(name, top).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, name, top).unwrap();
         if let Some(d) = dir {
             let p = t.add_port(top, name, None, d).unwrap();
             t.connect_port(p, Some(n)).unwrap();
@@ -449,7 +451,7 @@ fn sync_patches_tables_without_rebuild() {
     let before = p.net_slack(&[n1, y], &env.job).unwrap();
     // Move the sink `u2/A` to a new net driven by a new buffer: the rows of `n1` change.
     let mut t = f.db.begin();
-    let nb = t.add_net("nb", f.top).unwrap();
+    let nb = t.add_net(sc_db::ROOT_SCOPE, "nb", f.top).unwrap();
     leaf(&mut t, f.top, "ub", "BUF", &[("A", n1), ("Y", nb)]);
     let pin = t.design().pins_of(f.insts[1])[0];
     t.connect(pin, Some(nb)).unwrap();
@@ -582,7 +584,7 @@ fn a_given_knob_the_regime_fixes_is_app1439_of_every_view() {
     assert_eq!(p.model_notes().len(), 1, "the regime notes alone");
     let mut t = f.db.begin();
     let top = f.top;
-    t.add_net("extra", top).unwrap();
+    t.add_net(sc_db::ROOT_SCOPE, "extra", top).unwrap();
     let _ = t.commit("edit");
     p.sync(&f.db, &e.job).unwrap();
     assert_eq!(fixes(p), want, "the notes survive a sync");
@@ -601,7 +603,7 @@ fn a_root_net_read_by_a_module_instance_has_the_sinks_behind_it() {
     t.set_top(Some(top)).unwrap();
     let sub = t.add_module("sub");
     let port = |t: &mut Txn<'_>, m: ModuleId, name: &str, dir: PortDir| {
-        let n = t.add_net(name, m).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, name, m).unwrap();
         let p = t.add_port(m, name, None, dir).unwrap();
         t.connect_port(p, Some(n)).unwrap();
         n
@@ -613,9 +615,11 @@ fn a_root_net_read_by_a_module_instance_has_the_sinks_behind_it() {
     port(&mut t, top, "b", PortDir::Input);
     port(&mut t, top, "clk", PortDir::Input);
     let y = port(&mut t, top, "y", PortDir::Output);
-    let n1 = t.add_net("n1", top).unwrap();
+    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap();
     let u1 = leaf(&mut t, top, "u1", "INV", &[("A", a), ("Y", n1)]);
-    let s = t.add_inst("s", top, MasterRef::Module(sub)).unwrap();
+    let s = t
+        .add_inst(sc_db::ROOT_SCOPE, "s", top, MasterRef::Module(sub))
+        .unwrap();
     for (pin, net) in [("i", n1), ("o", y)] {
         let q = t.add_pin(s, pin).unwrap();
         t.connect(q, Some(net)).unwrap();

@@ -89,7 +89,7 @@ impl Spec {
         let mut net = |t: &mut sc_db::Txn<'_>, n: &str| {
             *nets
                 .entry(n.to_owned())
-                .or_insert_with(|| t.add_net(n, top).unwrap())
+                .or_insert_with(|| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
         };
         for (name, dir, n, at) in &self.ports {
             let id = net(&mut t, n);
@@ -107,7 +107,9 @@ impl Spec {
         }
         for (name, cell, pins, at) in &self.insts {
             let id = libs.cell(cell).unwrap_or_else(|| panic!("no cell {cell}"));
-            let inst = t.add_inst(name, top, MasterRef::LibCell(id)).unwrap();
+            let inst = t
+                .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(id))
+                .unwrap();
             for (p, n) in pins {
                 let nid = net(&mut t, n);
                 let pin = t.add_pin(inst, p).unwrap();

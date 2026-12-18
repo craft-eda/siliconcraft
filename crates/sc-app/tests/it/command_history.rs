@@ -656,6 +656,7 @@ impl Command<Ctx> for GeometrySetup {
         let top = tx.add_module("top");
         tx.set_top(Some(top))?;
         let inst = tx.add_inst(
+            sc_db::ROOT_SCOPE,
             "u",
             top,
             sc_db::tables::MasterRef::LibCell(sc_core::id::LibCellId::new(0)),

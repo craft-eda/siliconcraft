@@ -446,15 +446,25 @@ mod tests {
         t.add_corner("ss", "rc_slow", lib("ss")).unwrap();
         let top = t.add_module("top");
         let u0 = t
-            .add_inst("u0", top, MasterRef::LibCell(LibCellId::new(1)))
+            .add_inst(
+                crate::ROOT_SCOPE,
+                "u0",
+                top,
+                MasterRef::LibCell(LibCellId::new(1)),
+            )
             .unwrap();
         let u1 = t
-            .add_inst("u1", top, MasterRef::LibCell(LibCellId::new(1)))
+            .add_inst(
+                crate::ROOT_SCOPE,
+                "u1",
+                top,
+                MasterRef::LibCell(LibCellId::new(1)),
+            )
             .unwrap();
         let n = [
-            t.add_net("n0", top).unwrap(),
-            t.add_net("n1", top).unwrap(),
-            t.add_net("n2", top).unwrap(),
+            t.add_net(crate::ROOT_SCOPE, "n0", top).unwrap(),
+            t.add_net(crate::ROOT_SCOPE, "n1", top).unwrap(),
+            t.add_net(crate::ROOT_SCOPE, "n2", top).unwrap(),
         ];
         let a = t.add_pin(u0, "a").unwrap();
         let c = t.add_pin(u0, "c").unwrap();
@@ -817,7 +827,12 @@ mod tests {
         let (mut db, f, _, _) = routed(tmp.path());
         let mut t = db.begin();
         let lone = t
-            .add_inst("lone", f.top, MasterRef::LibCell(LibCellId::new(1)))
+            .add_inst(
+                crate::ROOT_SCOPE,
+                "lone",
+                f.top,
+                MasterRef::LibCell(LibCellId::new(1)),
+            )
             .unwrap();
         let _ = t.commit("lone");
         let before = db.snapshot().design;
@@ -897,7 +912,10 @@ mod tests {
             let (mut db, f) = fixture(tmp.path());
             let mut t = db.begin();
             let nets: Vec<NetId> = (0..count)
-                .map(|i| t.add_net(&format!("m{i}"), f.top).unwrap())
+                .map(|i| {
+                    t.add_net(crate::ROOT_SCOPE, &format!("m{i}"), f.top)
+                        .unwrap()
+                })
                 .collect();
             let _ = t.commit("nets");
             let mut t = db.begin();
@@ -1086,9 +1104,14 @@ mod tests {
         let (mut db, f) = fixture(tmp.path());
         let mut t = db.begin();
         let u2 = t
-            .add_inst("u2", f.top, MasterRef::LibCell(LibCellId::new(1)))
+            .add_inst(
+                crate::ROOT_SCOPE,
+                "u2",
+                f.top,
+                MasterRef::LibCell(LibCellId::new(1)),
+            )
             .unwrap();
-        let n3 = t.add_net("n3", f.top).unwrap();
+        let n3 = t.add_net(crate::ROOT_SCOPE, "n3", f.top).unwrap();
         let d = t.add_pin(u2, "d").unwrap();
         t.connect(d, Some(n3)).unwrap();
         let _ = t.commit("more");

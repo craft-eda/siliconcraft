@@ -309,8 +309,10 @@ mod tests {
     fn commit_x(db: &mut Db) {
         let mut txn = db.begin();
         let top = txn.add_module("top");
-        let u0 = txn.add_inst("u0", top, MasterRef::Module(top)).unwrap();
-        let n = txn.add_net("n", top).unwrap();
+        let u0 = txn
+            .add_inst(crate::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
+            .unwrap();
+        let n = txn.add_net(crate::ROOT_SCOPE, "n", top).unwrap();
         let pin = txn.add_pin(u0, "a").unwrap();
         txn.connect(pin, Some(n)).unwrap();
         let _ = txn.commit("x");
@@ -342,7 +344,8 @@ mod tests {
         let _ = txn.commit("top");
         {
             let mut txn = db.begin();
-            txn.add_inst("tmp", top, MasterRef::Module(top)).unwrap();
+            txn.add_inst(crate::ROOT_SCOPE, "tmp", top, MasterRef::Module(top))
+                .unwrap();
         }
         let tmp = dir();
         let path = tmp.path().join("a.sccp");
@@ -518,7 +521,7 @@ mod tests {
         names.push(Arc::<str>::from("top"));
         let top = design.modules.push(NameId::new(0));
         for _ in 0..70_000 {
-            design.nets.push(NameId::new(0), top);
+            design.nets.push(crate::ROOT_SCOPE, NameId::new(0), top);
         }
         Db::from_parts(
             design,
@@ -637,18 +640,40 @@ mod tests {
     fn golden_db() -> Db {
         let mut design = Design::new();
         let mut names = Column::new();
-        for n in ["top", "u0", "n", "a", "core", "tt", "lib/g.sclib"] {
+        for n in [
+            "top",
+            "u0",
+            "n",
+            "a",
+            "core",
+            "tt",
+            "lib/g.sclib",
+            "s1",
+            "s2",
+            "s1/s2",
+        ] {
             names.push(Arc::<str>::from(n));
         }
         let top = design.modules.push(NameId::new(0));
-        let u0 = design
-            .insts
-            .push(NameId::new(1), top, MasterRef::Module(top));
+        let u0 = design.insts.push(
+            crate::ROOT_SCOPE,
+            NameId::new(1),
+            top,
+            MasterRef::Module(top),
+        );
         design
             .insts
             .place(u0, Point { x: 10, y: 20 }, Orient::N, PlaceStatus::Placed);
-        let n = design.nets.push_bit(NameId::new(2), Some(1), top);
+        let n = design
+            .nets
+            .push_bit(crate::ROOT_SCOPE, NameId::new(2), Some(1), top);
         design.nets.constant.set(n.raw(), Some(true));
+        let s1 = design
+            .scopes
+            .push(crate::ROOT_SCOPE, NameId::new(7), NameId::new(7), top);
+        let s2 = design.scopes.push(s1, NameId::new(8), NameId::new(9), top);
+        design.insts.scope.set(u0.raw(), s2);
+        design.nets.scope.set(n.raw(), s1);
         design.pins.push_bit(u0, NameId::new(3), Some(1), Some(n));
         design
             .ports
@@ -786,7 +811,7 @@ mod tests {
         }
     }
 
-    const GOLDEN: &str = "e0bf688b314737681bcc5e6c0e4eec5cbade0385c3a8d3e9acede3e0183a5a1a";
+    const GOLDEN: &str = "88c6ee0d9969cd66b671ba8fe227830f9559bcbc2b5041d4004f6221c54b9283";
 
     #[test]
     fn golden_file_bytes() {

@@ -99,9 +99,11 @@ fn names_skip_what_the_module_has_and_nets_are_scalar() {
     let mut f = flat();
     let mut t = f.w.db.begin();
     // `a[3]` is a bus bit; a net `g9` and an instance `sc_hfn4` share the namespace.
-    let bus = t.add_net_bit("a", Some(3), f.top).unwrap();
-    t.add_net("g9", f.top).unwrap();
-    t.add_net("sc_hfn1", f.top).unwrap();
+    let bus = t
+        .add_net_bit(sc_db::ROOT_SCOPE, "a", Some(3), f.top)
+        .unwrap();
+    t.add_net(sc_db::ROOT_SCOPE, "g9", f.top).unwrap();
+    t.add_net(sc_db::ROOT_SCOPE, "sc_hfn1", f.top).unwrap();
     let _ = crate::common::inst(&f.w.libs, &mut t, f.top, "sc_hfn4", "INV1", &[("A", bus)]);
     let _ = t.commit("names");
     let (plan, snap) = plain(&f, &[0]);
@@ -516,8 +518,8 @@ fn scoped() -> (
     let mut t = w.db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let input = t.add_net("in", top).unwrap();
-    let a = t.add_net("u_core/a", top).unwrap();
+    let input = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
+    let a = t.add_net(sc_db::ROOT_SCOPE, "u_core/a", top).unwrap();
     inst(
         &w.libs,
         &mut t,
@@ -615,8 +617,8 @@ fn buffer_name_for(scopes: &[&str], sinks: &[&str], order: &[usize]) -> String {
     let mut t = w.db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let input = t.add_net("in", top).unwrap();
-    let a = t.add_net("a", top).unwrap();
+    let input = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
+    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
     inst(
         &w.libs,
         &mut t,

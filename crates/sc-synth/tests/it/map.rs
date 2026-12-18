@@ -2344,9 +2344,9 @@ fn the_map_and_the_flatten_write_the_same_tree_through_one_constructor() {
     let leaf = t.add_module("leaf");
     let mid = t.add_module("mid");
     let top = t.add_module("top");
-    t.add_inst("v", mid, sc_db::MasterRef::Module(leaf))
+    t.add_inst(sc_db::ROOT_SCOPE, "v", mid, sc_db::MasterRef::Module(leaf))
         .unwrap();
-    t.add_inst("u1", top, sc_db::MasterRef::Module(mid))
+    t.add_inst(sc_db::ROOT_SCOPE, "u1", top, sc_db::MasterRef::Module(mid))
         .unwrap();
     t.set_top(Some(top)).unwrap();
     sc_db::flatten(&mut t).unwrap();

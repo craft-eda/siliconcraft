@@ -565,12 +565,14 @@ mod tests {
         let top = t.add_module("top");
         let sub = t.add_module("sub");
         t.set_top(Some(top)).unwrap();
-        let a = t.add_net("a", top).unwrap();
-        let n = t.add_net("n", sub).unwrap();
+        let a = t.add_net(crate::ROOT_SCOPE, "a", top).unwrap();
+        let n = t.add_net(crate::ROOT_SCOPE, "n", sub).unwrap();
         let p = t.add_port(sub, "p", None, PortDir::Input).unwrap();
         t.connect_port(p, Some(n)).unwrap();
         for name in instances {
-            let u = t.add_inst(name, top, MasterRef::Module(sub)).unwrap();
+            let u = t
+                .add_inst(crate::ROOT_SCOPE, name, top, MasterRef::Module(sub))
+                .unwrap();
             let pin = t.add_pin(u, "p").unwrap();
             t.connect(pin, Some(a)).unwrap();
         }
@@ -593,7 +595,9 @@ mod tests {
             ("y", mb, mc),
             ("z", ma, mc),
         ] {
-            let i = t.add_inst(name, parent, MasterRef::Module(master)).unwrap();
+            let i = t
+                .add_inst(crate::ROOT_SCOPE, name, parent, MasterRef::Module(master))
+                .unwrap();
             if name == "gone" {
                 t.delete_inst(i).unwrap();
             }
@@ -641,11 +645,13 @@ mod tests {
         let top = t.add_module("top");
         let sub = t.add_module("sub");
         t.set_top(Some(top)).unwrap();
-        let n = t.add_net("n", sub).unwrap();
-        let a = t.add_net("a", top).unwrap();
+        let n = t.add_net(crate::ROOT_SCOPE, "n", sub).unwrap();
+        let a = t.add_net(crate::ROOT_SCOPE, "a", top).unwrap();
         let p = t.add_port(sub, "p", None, PortDir::Input).unwrap();
         t.connect_port(p, Some(n)).unwrap();
-        let u = t.add_inst("u1", top, MasterRef::Module(sub)).unwrap();
+        let u = t
+            .add_inst(crate::ROOT_SCOPE, "u1", top, MasterRef::Module(sub))
+            .unwrap();
         let pin = t.add_pin(u, "p").unwrap();
         t.connect(pin, Some(a)).unwrap();
         let _ = t.commit("t");

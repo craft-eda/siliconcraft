@@ -208,9 +208,11 @@ impl Pass<NetlistSubject> for Toy {
                     .cell("sky130_fd_sc_hd__buf_1")
                     .unwrap();
                 let mut t = s.db_mut().begin();
-                let i = t.add_inst("g0", module, MasterRef::LibCell(cell)).unwrap();
+                let i = t
+                    .add_inst(sc_db::ROOT_SCOPE, "g0", module, MasterRef::LibCell(cell))
+                    .unwrap();
                 let pin = t.add_pin(i, "X").unwrap();
-                let net = t.add_net("dup_net", module).unwrap();
+                let net = t.add_net(sc_db::ROOT_SCOPE, "dup_net", module).unwrap();
                 t.connect(pin, Some(net)).unwrap();
                 let _ = t.commit("toy");
             }

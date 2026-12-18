@@ -171,7 +171,7 @@ fn the_shared_scan_out_cell_stays_last() {
     flops(&mut w, 6);
     {
         let mut t = w.db.begin();
-        let n = t.add_net("dout", w.top).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "dout", w.top).unwrap();
         let p = t.add_port(w.top, "dout", None, PortDir::Output).unwrap();
         t.connect_port(p, Some(n)).unwrap();
         let _ = t.commit("out");

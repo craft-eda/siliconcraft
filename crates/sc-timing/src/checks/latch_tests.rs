@@ -873,9 +873,9 @@ fn early_output_of_a_sky130_latch_takes_the_data_path() {
     t.set_libs(libs).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let ck = t.add_net("n_ck", top).unwrap();
-    let d = t.add_net("n_d", top).unwrap();
-    let q = t.add_net("n_q", top).unwrap();
+    let ck = t.add_net(sc_db::ROOT_SCOPE, "n_ck", top).unwrap();
+    let d = t.add_net(sc_db::ROOT_SCOPE, "n_d", top).unwrap();
+    let q = t.add_net(sc_db::ROOT_SCOPE, "n_q", top).unwrap();
     for (name, dir, n) in [
         ("ck", PortDir::Input, ck),
         ("din", PortDir::Input, d),
@@ -884,7 +884,9 @@ fn early_output_of_a_sky130_latch_takes_the_data_path() {
         let p = t.add_port(top, name, None, dir).unwrap();
         t.connect_port(p, Some(n)).unwrap();
     }
-    let i = t.add_inst("u_l", top, MasterRef::LibCell(latch)).unwrap();
+    let i = t
+        .add_inst(sc_db::ROOT_SCOPE, "u_l", top, MasterRef::LibCell(latch))
+        .unwrap();
     for (p, n) in [("GATE", ck), ("D", d), ("Q", q)] {
         let pin = t.add_pin(i, p).unwrap();
         t.connect(pin, Some(n)).unwrap();

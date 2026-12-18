@@ -135,10 +135,10 @@ mod tests {
         let mut txn = db.begin();
         let m = txn.add_module("top");
         let master = MasterRef::Module(m);
-        let i0 = txn.add_inst("u0", m, master).unwrap();
-        let i1 = txn.add_inst("u1", m, master).unwrap();
-        let n0 = txn.add_net("n0", m).unwrap();
-        let n1 = txn.add_net("n1", m).unwrap();
+        let i0 = txn.add_inst(sc_db::ROOT_SCOPE, "u0", m, master).unwrap();
+        let i1 = txn.add_inst(sc_db::ROOT_SCOPE, "u1", m, master).unwrap();
+        let n0 = txn.add_net(sc_db::ROOT_SCOPE, "n0", m).unwrap();
+        let n1 = txn.add_net(sc_db::ROOT_SCOPE, "n1", m).unwrap();
         let conn = |txn: &mut sc_db::Txn<'_>, inst, port: &str, net| {
             let p = txn.add_pin(inst, port).unwrap();
             txn.connect(p, net).unwrap();
@@ -148,7 +148,7 @@ mod tests {
         conn(&mut txn, i1, "a", Some(n0));
         conn(&mut txn, i1, "b", Some(n0));
         conn(&mut txn, i0, "c", None);
-        let dead = txn.add_inst("u2", m, master).unwrap();
+        let dead = txn.add_inst(sc_db::ROOT_SCOPE, "u2", m, master).unwrap();
         conn(&mut txn, dead, "a", Some(n1));
         conn(&mut txn, dead, "b", Some(n0));
         txn.delete_inst(dead).unwrap();

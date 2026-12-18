@@ -510,7 +510,8 @@ fn a_kept_instance_of_the_flat_top_module_is_a_module_that_contains_itself() {
         .map(sc_core::id::ModuleId::new)
         .find(|&m| sc_core::names::NameLookup::name(&d, *d.modules.name.get(m.raw())) == "blk")
         .unwrap();
-    t.add_inst("again", blk, MasterRef::Module(top)).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "again", blk, MasterRef::Module(top))
+        .unwrap();
     let _ = t.commit("edit");
     let snap = db.snapshot();
     let libs = snap.design.libs.clone().unwrap();

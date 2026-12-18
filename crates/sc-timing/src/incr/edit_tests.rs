@@ -121,8 +121,12 @@ pub(crate) fn insert_buffer_in(db: &mut Db, name: &str, sinks: &[(&str, &str)], 
         x.bulk();
     }
     let top = x.design().top.unwrap();
-    let b = x.add_inst(name, top, MasterRef::LibCell(buf)).unwrap();
-    let out = x.add_net(&format!("{name}_x"), top).unwrap();
+    let b = x
+        .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(buf))
+        .unwrap();
+    let out = x
+        .add_net(sc_db::ROOT_SCOPE, &format!("{name}_x"), top)
+        .unwrap();
     let a = x.add_pin(b, "A").unwrap();
     x.connect(a, Some(n)).unwrap();
     let y = x.add_pin(b, "X").unwrap();
@@ -374,7 +378,9 @@ fn renumbered_io_delays_keep_inputs_first() {
         ("io", sc_db::PortDir::Inout),
         ("in1", sc_db::PortDir::Input),
     ] {
-        let n = x.add_net(&format!("n_{name}"), top).unwrap();
+        let n = x
+            .add_net(sc_db::ROOT_SCOPE, &format!("n_{name}"), top)
+            .unwrap();
         let p = x.add_port(top, name, None, dir).unwrap();
         x.connect_port(p, Some(n)).unwrap();
     }
@@ -737,9 +743,9 @@ fn an_inout_sink_behind_an_inserted_buffer_is_sorted_again() {
     let top = fx.top;
     fx.edit(|t| {
         let (n0, n1, n2) = (
-            t.add_net("n0", top).unwrap(),
-            t.add_net("n1", top).unwrap(),
-            t.add_net("n2", top).unwrap(),
+            t.add_net(sc_db::ROOT_SCOPE, "n0", top).unwrap(),
+            t.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap(),
+            t.add_net(sc_db::ROOT_SCOPE, "n2", top).unwrap(),
         );
         let p = t.add_port(top, "in", None, sc_db::PortDir::Input).unwrap();
         t.connect_port(p, Some(n0)).unwrap();
@@ -761,8 +767,10 @@ fn an_inout_sink_behind_an_inserted_buffer_is_sorted_again() {
     let za = pin(&fx.db, "z", "A");
     let n0 = net(&fx.db, za);
     fx.edit(|t| {
-        let b = t.add_inst("b1", top, MasterRef::LibCell(buf)).unwrap();
-        let out = t.add_net("b1_y", top).unwrap();
+        let b = t
+            .add_inst(sc_db::ROOT_SCOPE, "b1", top, MasterRef::LibCell(buf))
+            .unwrap();
+        let out = t.add_net(sc_db::ROOT_SCOPE, "b1_y", top).unwrap();
         let pa = t.add_pin(b, "A").unwrap();
         t.connect(pa, Some(n0)).unwrap();
         let py = t.add_pin(b, "Y").unwrap();
@@ -788,9 +796,16 @@ fn undo_of_two_buffer_inserts_is_patched() {
     for (k, &p) in sinks.iter().enumerate() {
         let n = (*x.design().pins.net.get(p.raw())).unwrap();
         let b = x
-            .add_inst(&format!("b{k}"), top, MasterRef::LibCell(buf))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                &format!("b{k}"),
+                top,
+                MasterRef::LibCell(buf),
+            )
             .unwrap();
-        let out = x.add_net(&format!("b{k}_x"), top).unwrap();
+        let out = x
+            .add_net(sc_db::ROOT_SCOPE, &format!("b{k}_x"), top)
+            .unwrap();
         let a = x.add_pin(b, "A").unwrap();
         x.connect(a, Some(n)).unwrap();
         let y = x.add_pin(b, "X").unwrap();
@@ -818,7 +833,10 @@ fn a_net_driven_by_a_bidirectional_pin_keeps_the_lowest_as_driver() {
     let (buf, pad) = (fx.cell("BUF"), fx.cell("PAD"));
     let top = fx.top;
     fx.edit(|t| {
-        let (n1, n2) = (t.add_net("n1", top).unwrap(), t.add_net("n2", top).unwrap());
+        let (n1, n2) = (
+            t.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap(),
+            t.add_net(sc_db::ROOT_SCOPE, "n2", top).unwrap(),
+        );
         leaf(t, top, "p1", pad, &[("IO", n1)]);
         leaf(t, top, "p2", pad, &[("IO", n1)]);
         leaf(t, top, "s", buf, &[("A", n1), ("Y", n2)]);
@@ -838,8 +856,10 @@ fn a_net_driven_by_a_bidirectional_pin_keeps_the_lowest_as_driver() {
     let sa = pin(&fx.db, "s", "A");
     let n1 = net(&fx.db, sa);
     fx.edit(|t| {
-        let b = t.add_inst("b1", top, MasterRef::LibCell(buf)).unwrap();
-        let out = t.add_net("b1_y", top).unwrap();
+        let b = t
+            .add_inst(sc_db::ROOT_SCOPE, "b1", top, MasterRef::LibCell(buf))
+            .unwrap();
+        let out = t.add_net(sc_db::ROOT_SCOPE, "b1_y", top).unwrap();
         let pa = t.add_pin(b, "A").unwrap();
         t.connect(pa, Some(n1)).unwrap();
         let py = t.add_pin(b, "Y").unwrap();
@@ -865,7 +885,10 @@ fn a_bidirectional_port_drives_its_net_before_a_lower_pin_in_a_patch() {
     let (buf, pad) = (fx.cell("BUF"), fx.cell("PAD"));
     let top = fx.top;
     fx.edit(|t| {
-        let (n1, n2) = (t.add_net("n1", top).unwrap(), t.add_net("n2", top).unwrap());
+        let (n1, n2) = (
+            t.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap(),
+            t.add_net(sc_db::ROOT_SCOPE, "n2", top).unwrap(),
+        );
         leaf(t, top, "p1", pad, &[("IO", n1)]);
         leaf(t, top, "p2", pad, &[("IO", n1)]);
         leaf(t, top, "s", buf, &[("A", n1), ("Y", n2)]);
@@ -888,8 +911,10 @@ fn a_bidirectional_port_drives_its_net_before_a_lower_pin_in_a_patch() {
     let sa = pin(&fx.db, "s", "A");
     let n1 = net(&fx.db, sa);
     fx.edit(|t| {
-        let b = t.add_inst("b1", top, MasterRef::LibCell(buf)).unwrap();
-        let out = t.add_net("b1_y", top).unwrap();
+        let b = t
+            .add_inst(sc_db::ROOT_SCOPE, "b1", top, MasterRef::LibCell(buf))
+            .unwrap();
+        let out = t.add_net(sc_db::ROOT_SCOPE, "b1_y", top).unwrap();
         let pa = t.add_pin(b, "A").unwrap();
         t.connect(pa, Some(n1)).unwrap();
         let py = t.add_pin(b, "Y").unwrap();
@@ -1177,7 +1202,10 @@ fn chain_flattened() -> Db {
     let mut t = db.begin();
     t.set_libs(libs).unwrap();
     let sub = t.add_module("sub");
-    let (si, so) = (t.add_net("si", sub).unwrap(), t.add_net("so", sub).unwrap());
+    let (si, so) = (
+        t.add_net(sc_db::ROOT_SCOPE, "si", sub).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "so", sub).unwrap(),
+    );
     for (name, dir, n) in [
         ("i", sc_db::PortDir::Input, si),
         ("o", sc_db::PortDir::Output, so),
@@ -1185,7 +1213,7 @@ fn chain_flattened() -> Db {
         let p = t.add_port(sub, name, None, dir).unwrap();
         t.connect_port(p, Some(n)).unwrap();
     }
-    let c = t.add_inst("c", sub, inv).unwrap();
+    let c = t.add_inst(sc_db::ROOT_SCOPE, "c", sub, inv).unwrap();
     for (p, n) in [("A", si), ("Y", so)] {
         let pin = t.add_pin(c, p).unwrap();
         t.connect(pin, Some(n)).unwrap();
@@ -1196,7 +1224,7 @@ fn chain_flattened() -> Db {
     t.set_top(Some(top)).unwrap();
     let nets: Vec<_> = ["n_clk", "n_in0", "n1", "n3", "n4", "n5"]
         .iter()
-        .map(|n| t.add_net(n, top).unwrap())
+        .map(|n| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
         .collect();
     for (name, dir, n) in [
         ("clk", sc_db::PortDir::Input, 0),
@@ -1207,7 +1235,9 @@ fn chain_flattened() -> Db {
         let p = t.add_port(top, name, None, dir).unwrap();
         t.connect_port(p, Some(nets[n])).unwrap();
     }
-    let u = t.add_inst("u", top, MasterRef::Module(sub)).unwrap();
+    let u = t
+        .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::Module(sub))
+        .unwrap();
     for (p, n) in [("i", 1), ("o", 2)] {
         let pin = t.add_pin(u, p).unwrap();
         t.connect(pin, Some(nets[n])).unwrap();
@@ -1217,7 +1247,7 @@ fn chain_flattened() -> Db {
         ("g3", inv, &[("A", 2), ("Y", 4)][..]),
         ("f1", dff, &[("CLK", 0), ("D", 3), ("Q", 5)][..]),
     ] {
-        let i = t.add_inst(name, top, master).unwrap();
+        let i = t.add_inst(sc_db::ROOT_SCOPE, name, top, master).unwrap();
         for &(p, n) in pins {
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(nets[n])).unwrap();
@@ -1296,7 +1326,9 @@ fn a_cell_added_behind_a_buffer_of_a_recorded_pin_makes_it_stale_in_the_sync() {
     };
     let mut x = db.begin();
     let top = x.design().top.unwrap();
-    let gz = x.add_inst("gz", top, MasterRef::LibCell(inv)).unwrap();
+    let gz = x
+        .add_inst(sc_db::ROOT_SCOPE, "gz", top, MasterRef::LibCell(inv))
+        .unwrap();
     let a = x.add_pin(gz, "A").unwrap();
     x.connect(a, Some(w)).unwrap();
     x.place(gz, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)

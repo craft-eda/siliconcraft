@@ -850,9 +850,14 @@ fn a_buffer_stays_a_leaf_of_the_remap() {
     let net = d.pins.net.get(out_pin.raw()).unwrap();
     let top = *d.insts.parent.get(g.raw());
     let mut t = c.db.begin();
-    let o = t.add_net("buf_out", top).unwrap();
+    let o = t.add_net(sc_db::ROOT_SCOPE, "buf_out", top).unwrap();
     let b = t
-        .add_inst("buf0", top, sc_db::MasterRef::LibCell(buf))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "buf0",
+            top,
+            sc_db::MasterRef::LibCell(buf),
+        )
         .unwrap();
     for (pin, n) in [("A", net), ("X", o)] {
         let p = t.add_pin(b, pin).unwrap();

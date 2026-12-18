@@ -210,6 +210,24 @@ define_id!(
     NetId, "net"
 );
 define_id!(
+    /// Identifies a scope of the scope table of a design: an instance of the logical tree that a
+    /// netlist object lies in. `ScopeId::ROOT` (0) is no scope: the object is at the level of
+    /// its own module. The scope rows start at 1.
+    ScopeId, "scope"
+);
+
+impl ScopeId {
+    /// No scope: the level of the module itself.
+    pub const ROOT: ScopeId = ScopeId::new(0);
+
+    /// True for [`ScopeId::ROOT`].
+    #[must_use]
+    pub const fn is_root(self) -> bool {
+        self.raw() == 0
+    }
+}
+
+define_id!(
     /// Identifies a pin.
     PinId, "pin"
 );

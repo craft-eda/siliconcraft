@@ -864,9 +864,9 @@ fn a_renumbering_edit_equals_fresh_for_every_scenario() {
     let mut x = db.begin();
     let top = x.design().top.unwrap();
     let z = x
-        .add_inst("u_z", top, sc_db::MasterRef::LibCell(to))
+        .add_inst(sc_db::ROOT_SCOPE, "u_z", top, sc_db::MasterRef::LibCell(to))
         .unwrap();
-    let out = x.add_net("u_z_y", top).unwrap();
+    let out = x.add_net(sc_db::ROOT_SCOPE, "u_z_y", top).unwrap();
     let a = x.add_pin(z, "A").unwrap();
     x.connect(a, Some(n)).unwrap();
     let y = x.add_pin(z, "Y").unwrap();

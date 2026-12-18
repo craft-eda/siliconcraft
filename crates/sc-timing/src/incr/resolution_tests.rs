@@ -248,12 +248,14 @@ fn add_loose_inverter(db: &mut Db, name: &str, bare: bool) {
     let mut x = db.begin();
     let top = x.design().top.unwrap();
     let i = x
-        .add_inst(name, top, sc_db::MasterRef::LibCell(inv))
+        .add_inst(sc_db::ROOT_SCOPE, name, top, sc_db::MasterRef::LibCell(inv))
         .unwrap();
     x.add_pin(i, "A").unwrap();
     let y = x.add_pin(i, "Y").unwrap();
     if !bare {
-        let out = x.add_net(&format!("{name}_y"), top).unwrap();
+        let out = x
+            .add_net(sc_db::ROOT_SCOPE, &format!("{name}_y"), top)
+            .unwrap();
         x.connect(y, Some(out)).unwrap();
     }
     x.place(
@@ -414,9 +416,11 @@ fn add_flop(db: &mut Db, name: &str) {
     let mut x = db.begin();
     let top = x.design().top.unwrap();
     let f = x
-        .add_inst(name, top, sc_db::MasterRef::LibCell(dff))
+        .add_inst(sc_db::ROOT_SCOPE, name, top, sc_db::MasterRef::LibCell(dff))
         .unwrap();
-    let q = x.add_net(&format!("{name}_q"), top).unwrap();
+    let q = x
+        .add_net(sc_db::ROOT_SCOPE, &format!("{name}_q"), top)
+        .unwrap();
     for (pin, n) in [("CLK", clk), ("D", d), ("Q", q)] {
         let p = x.add_pin(f, pin).unwrap();
         x.connect(p, Some(n)).unwrap();

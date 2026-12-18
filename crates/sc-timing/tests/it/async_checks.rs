@@ -135,7 +135,7 @@ fn db() -> Db {
     .into_iter()
     .enumerate()
     {
-        let net = t.add_net(name, top).unwrap();
+        let net = t.add_net(sc_db::ROOT_SCOPE, name, top).unwrap();
         nets.insert(name, net);
         let p = t.add_port(top, name, None, dir).unwrap();
         t.connect_port(p, Some(net)).unwrap();
@@ -151,7 +151,12 @@ fn db() -> Db {
             .unwrap();
     }
     let inst = t
-        .add_inst("u", top, MasterRef::LibCell(libs.cell("DFFR").unwrap()))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "u",
+            top,
+            MasterRef::LibCell(libs.cell("DFFR").unwrap()),
+        )
         .unwrap();
     for (pin, net) in [("CLK", "clk"), ("D", "d"), ("RESET_B", "rst"), ("Q", "q")] {
         let p = t.add_pin(inst, pin).unwrap();

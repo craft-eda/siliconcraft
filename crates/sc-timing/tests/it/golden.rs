@@ -181,12 +181,17 @@ fn an_endpoint_slack_by_hand_from_table_values() {
     t.set_libs(libs.clone()).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let (na, ny) = (t.add_net("na", top).unwrap(), t.add_net("ny", top).unwrap());
+    let (na, ny) = (
+        t.add_net(sc_db::ROOT_SCOPE, "na", top).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "ny", top).unwrap(),
+    );
     for (name, dir, net) in [("a", PortDir::Input, na), ("y", PortDir::Output, ny)] {
         let p = t.add_port(top, name, None, dir).unwrap();
         t.connect_port(p, Some(net)).unwrap();
     }
-    let inst = t.add_inst("u", top, sc_db::MasterRef::LibCell(id)).unwrap();
+    let inst = t
+        .add_inst(sc_db::ROOT_SCOPE, "u", top, sc_db::MasterRef::LibCell(id))
+        .unwrap();
     for (pin, net) in [("A", na), ("Y", ny)] {
         let p = t.add_pin(inst, pin).unwrap();
         t.connect(p, Some(net)).unwrap();
@@ -245,7 +250,7 @@ fn the_drive_cell_adds_its_delay_at_the_load_over_its_delay_at_zero_load() {
     t.set_libs(libs.clone()).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let n = t.add_net("n", top).unwrap();
+    let n = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
     for (name, dir) in [("a", PortDir::Input), ("y", PortDir::Output)] {
         let p = t.add_port(top, name, None, dir).unwrap();
         t.connect_port(p, Some(n)).unwrap();

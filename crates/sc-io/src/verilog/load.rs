@@ -1414,7 +1414,7 @@ impl ModPlan<'_> {
             if self.lead[r] as usize != i {
                 continue;
             }
-            let id = txn.add_net_bit(self.bit_name[i], self.bit_idx[i], mid)?;
+            let id = txn.add_net_bit(sc_db::ROOT_SCOPE, self.bit_name[i], self.bit_idx[i], mid)?;
             sum.nets += 1;
             rows.net_of[r] = Some(id);
             if let Some(v) = self.constant[r] {
@@ -1446,7 +1446,7 @@ impl ModPlan<'_> {
                     })?),
                     Master::Lib(c) => MasterRef::LibCell(c),
                 };
-            let inst = txn.add_inst(m.text(ip.inst.name), mid, master)?;
+            let inst = txn.add_inst(sc_db::ROOT_SCOPE, m.text(ip.inst.name), mid, master)?;
             sum.insts += 1;
             let mut conns = ip.conns.iter().peekable();
             match ip.master {

@@ -500,9 +500,14 @@ fn apply(
                 break (name, net_name);
             }
         };
-        let inst = t.add_inst(&name, tie.module, MasterRef::LibCell(tie.cell))?;
+        let inst = t.add_inst(
+            sc_db::ROOT_SCOPE,
+            &name,
+            tie.module,
+            MasterRef::LibCell(tie.cell),
+        )?;
         let pin = t.add_pin(inst, &libs.master(tie.cell).pins[tie.pin].name)?;
-        let net = t.add_net(&net_name, tie.module)?;
+        let net = t.add_net(sc_db::ROOT_SCOPE, &net_name, tie.module)?;
         t.connect(pin, Some(net))?;
         for &s in &tie.sinks {
             t.connect(s, Some(net))?;

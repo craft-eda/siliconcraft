@@ -105,9 +105,13 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
-        let dead = t.add_inst("u1", top, MasterRef::Module(top)).unwrap();
-        t.add_inst("u2", top, MasterRef::Module(top)).unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
+            .unwrap();
+        let dead = t
+            .add_inst(sc_db::ROOT_SCOPE, "u1", top, MasterRef::Module(top))
+            .unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, "u2", top, MasterRef::Module(top))
+            .unwrap();
         t.delete_inst(dead).unwrap();
         let _ = t.commit("setup");
         Ctx::new(db)
@@ -180,8 +184,10 @@ mod tests {
         let mut t = ctx.db.begin();
         let leaf = t.add_module("leaf");
         let top = t.add_module("top");
-        t.add_inst("a", top, MasterRef::Module(leaf)).unwrap();
-        t.add_inst("b", top, MasterRef::Module(leaf)).unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, "a", top, MasterRef::Module(leaf))
+            .unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, "b", top, MasterRef::Module(leaf))
+            .unwrap();
         t.set_top(Some(top)).unwrap();
         let _ = t.commit("setup");
         let out = uniquify(&reg, &mut ctx).unwrap();

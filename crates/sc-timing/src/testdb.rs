@@ -311,7 +311,9 @@ pub(crate) fn leaf(
     cell: LibCellId,
     pins: &[(&str, NetId)],
 ) -> InstId {
-    let i = t.add_inst(name, module, MasterRef::LibCell(cell)).unwrap();
+    let i = t
+        .add_inst(sc_db::ROOT_SCOPE, name, module, MasterRef::LibCell(cell))
+        .unwrap();
     for &(p, n) in pins {
         let pin = t.add_pin(i, p).unwrap();
         t.connect(pin, Some(n)).unwrap();

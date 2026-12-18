@@ -792,7 +792,7 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let n = t.add_net("n", top).unwrap();
+        let n = t.add_net(crate::ROOT_SCOPE, "n", top).unwrap();
         let a = t
             .add_via_def("a", l(0), l(1), l(2), fixed_rect(), None)
             .unwrap();
@@ -861,8 +861,8 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let n0 = t.add_net("n0", top).unwrap();
-        let n1 = t.add_net("n1", top).unwrap();
+        let n0 = t.add_net(crate::ROOT_SCOPE, "n0", top).unwrap();
+        let n1 = t.add_net(crate::ROOT_SCOPE, "n1", top).unwrap();
         let gone = t
             .add_via_def("gone", l(0), l(1), l(2), fixed_rect(), None)
             .unwrap();

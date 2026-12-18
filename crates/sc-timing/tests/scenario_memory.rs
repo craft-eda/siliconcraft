@@ -39,7 +39,7 @@ fn chain(n: usize, scenarios: &[(&str, &str)]) -> Db {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let nets: Vec<_> = (0..=n)
-        .map(|k| t.add_net(&format!("n{k}"), top).unwrap())
+        .map(|k| t.add_net(sc_db::ROOT_SCOPE, &format!("n{k}"), top).unwrap())
         .collect();
     for (name, dir, net) in [
         ("i", PortDir::Input, nets[0]),
@@ -50,7 +50,12 @@ fn chain(n: usize, scenarios: &[(&str, &str)]) -> Db {
     }
     for k in 0..n {
         let u = t
-            .add_inst(&format!("u{k}"), top, MasterRef::LibCell(inv))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                &format!("u{k}"),
+                top,
+                MasterRef::LibCell(inv),
+            )
             .unwrap();
         for (pn, net) in [("A", nets[k]), ("Y", nets[k + 1])] {
             let pin = t.add_pin(u, pn).unwrap();

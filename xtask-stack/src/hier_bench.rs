@@ -449,8 +449,13 @@ fn generated(levels: usize, fanout: usize) -> Result<sc_db::Db> {
                 words[l % words.len()],
                 words[(l + 1) % words.len()]
             );
-            t.add_inst(&name, mods[l], sc_db::MasterRef::Module(mods[l + 1]))
-                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            t.add_inst(
+                sc_db::ROOT_SCOPE,
+                &name,
+                mods[l],
+                sc_db::MasterRef::Module(mods[l + 1]),
+            )
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
         }
     }
     let _ = t.commit("generated");

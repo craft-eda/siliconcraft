@@ -344,11 +344,11 @@ mod tests {
         let top = t.add_module("top");
         let leaf = t.add_module("DFF");
         t.set_top(Some(top)).unwrap();
-        let clk = t.add_net("clk", top).unwrap();
+        let clk = t.add_net(sc_db::ROOT_SCOPE, "clk", top).unwrap();
         let p_clk = t.add_port(top, "clk", None, PortDir::Input).unwrap();
         t.connect_port(p_clk, Some(clk)).unwrap();
         let cell = t
-            .add_inst("g[0].u/x", top, MasterRef::Module(leaf))
+            .add_inst(sc_db::ROOT_SCOPE, "g[0].u/x", top, MasterRef::Module(leaf))
             .unwrap();
         let ck = t.add_pin(cell, "CK").unwrap();
         t.connect(ck, Some(clk)).unwrap();

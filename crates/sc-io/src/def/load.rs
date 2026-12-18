@@ -872,7 +872,7 @@ impl Loader<'_> {
         // Nets and ports.
         let mut nets: Vec<NetId> = Vec::with_capacity(plan.nets.len());
         for (name, bit) in &plan.nets {
-            let r = txn.add_net_bit(name, *bit, top);
+            let r = txn.add_net_bit(sc_db::ROOT_SCOPE, name, *bit, top);
             nets.push(self.db(r, def.design.span)?);
         }
         let mut ports: Vec<(PortId, NetKey)> = Vec::new();
@@ -903,7 +903,12 @@ impl Loader<'_> {
         // Instances.
         let mut insts: Vec<InstId> = Vec::with_capacity(def.components.len());
         for (c, &(cell, base)) in def.components.iter().zip(&plan.comps) {
-            let r = txn.add_inst(&c.name.value, top, MasterRef::LibCell(cell));
+            let r = txn.add_inst(
+                sc_db::ROOT_SCOPE,
+                &c.name.value,
+                top,
+                MasterRef::LibCell(cell),
+            );
             let inst = self.db(r, c.name.span)?;
             for (k, mp) in libs.master(cell).pins.iter().enumerate() {
                 let r = txn.add_pin(inst, &mp.name);

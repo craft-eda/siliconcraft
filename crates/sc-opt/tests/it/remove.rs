@@ -285,7 +285,7 @@ fn a_tree_that_reaches_a_module_input_collapses_too() {
     // A module `m` with one input port, and its one instance on a leaf net of the tree.
     let mut t = f.w.db.begin();
     let m = t.add_module("m");
-    let inner = t.add_net("i", m).unwrap();
+    let inner = t.add_net(sc_db::ROOT_SCOPE, "i", m).unwrap();
     crate::common::port(&mut t, m, "a", PortDir::Input, inner);
     crate::common::sub(&mut t, f.top, "u", m, &[("a", leaf)]);
     let _ = t.commit("module");

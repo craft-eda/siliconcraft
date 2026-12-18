@@ -384,8 +384,10 @@ mod tests {
         let mut db = Db::new();
         let mut txn = db.begin();
         let top = txn.add_module("top");
-        let u0 = txn.add_inst("u0", top, MasterRef::Module(top)).unwrap();
-        let n = txn.add_net("n", top).unwrap();
+        let u0 = txn
+            .add_inst(crate::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
+            .unwrap();
+        let n = txn.add_net(crate::ROOT_SCOPE, "n", top).unwrap();
         let pin = txn.add_pin(u0, "a").unwrap();
         txn.connect(pin, Some(n)).unwrap();
         let _ = txn.commit("x");
@@ -402,7 +404,9 @@ mod tests {
         let top = design.modules.push(NameId::new(0));
         for i in 0..count {
             let name = NameId::new(i % u32::try_from(names.len()).unwrap());
-            design.insts.push(name, top, MasterRef::Module(top));
+            design
+                .insts
+                .push(crate::ROOT_SCOPE, name, top, MasterRef::Module(top));
         }
         let hwm = HighWater {
             modules: 1,
@@ -926,9 +930,9 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let a1 = t.add_net_bit("a", Some(1), top).unwrap();
-        let a0 = t.add_net_bit("a", Some(0), top).unwrap();
-        let y = t.add_net("y", top).unwrap();
+        let a1 = t.add_net_bit(crate::ROOT_SCOPE, "a", Some(1), top).unwrap();
+        let a0 = t.add_net_bit(crate::ROOT_SCOPE, "a", Some(0), top).unwrap();
+        let y = t.add_net(crate::ROOT_SCOPE, "y", top).unwrap();
         let p1 = t.add_port(top, "a", Some(1), PortDir::Input).unwrap();
         let p0 = t.add_port(top, "a", Some(0), PortDir::Input).unwrap();
         let py = t.add_port(top, "y", None, PortDir::Output).unwrap();
@@ -938,11 +942,13 @@ mod tests {
         t.connect_port(py, Some(y)).unwrap();
         t.add_bus(top, "a", 1, 0, BusKind::Port).unwrap();
         t.add_bus(top, "w", 0, 3, BusKind::Net).unwrap();
-        let u = t.add_inst("u", top, MasterRef::Module(top)).unwrap();
+        let u = t
+            .add_inst(crate::ROOT_SCOPE, "u", top, MasterRef::Module(top))
+            .unwrap();
         t.add_pin_bit(u, "a", Some(1)).unwrap();
         // A second module that only the crafted cases refer to.
         let spare = t.add_module("spare");
-        t.add_net("s", spare).unwrap();
+        t.add_net(crate::ROOT_SCOPE, "s", spare).unwrap();
         t.add_const_net(top, true).unwrap();
         t.set_net_constant(y, Some(false)).unwrap();
         t.set_top(Some(top)).unwrap();
@@ -1017,6 +1023,133 @@ mod tests {
             (
                 "design.top",
                 dead_spare(mutated(base(), "design.top", word(1))),
+            ),
+        ];
+        for (k, (want, secs)) in cases.into_iter().enumerate() {
+            let path = tmp.path().join(format!("c{k}.sccp"));
+            let written =
+                write_sections(&secs, hash(), "t", FactSet::new(), db.high_water(), &path).unwrap();
+            let err = read_owned(&written.file, &SectionRegistry::core())
+                .err()
+                .unwrap_or_else(|| panic!("{k} loaded"));
+            let CheckpointError::Malformed { what } = &err else {
+                panic!("{k}: {err:?}");
+            };
+            assert!(what.contains(want), "{k}: {what}");
+            assert_eq!(
+                Diagnostic::from(err).code().as_str(),
+                "DB0106",
+                "{k} {want}"
+            );
+        }
+    }
+
+    /// Module `top` with the scopes `a` (id 1), `a/b` (id 2) and `c` (id 3), module `other` with
+    /// the scope `t` (id 4), a live instance `u` in `a/b`, a net `n` in `a` and a constant net.
+    fn scopes_db() -> Db {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let other = t.add_module("other");
+        let a = t.add_scope(crate::ROOT_SCOPE, top, "a").unwrap();
+        let ab = t.add_scope(a, top, "b").unwrap();
+        t.add_scope(crate::ROOT_SCOPE, top, "c").unwrap();
+        t.add_scope(crate::ROOT_SCOPE, other, "t").unwrap();
+        t.add_inst(ab, "u", top, MasterRef::Module(top)).unwrap();
+        t.add_net(a, "n", top).unwrap();
+        t.add_const_net(top, true).unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("scopes");
+        db
+    }
+
+    #[test]
+    fn scopes_round_trip_checkpoint() {
+        let db = scopes_db();
+        let tmp = dir();
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("s.sccp")).unwrap();
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
+        let (a, b) = (db.snapshot().design, loaded.snapshot().design);
+        assert!(a.content_eq(&b));
+        assert_eq!(b.scopes.len(), 4);
+        assert_eq!(b.insts.scope.get(0).raw(), 2);
+        assert_eq!(b.nets.scope.get(0).raw(), 1);
+        assert_eq!(
+            sc_core::names::NameLookup::name(
+                &b,
+                b.scopes.path_of(sc_core::id::ScopeId::new(2)).unwrap()
+            ),
+            "a/b"
+        );
+    }
+
+    #[test]
+    fn crafted_scope_rejected() {
+        let db = scopes_db();
+        let snap = db.snapshot();
+        let tmp = dir();
+        let base = || design_sections(&snap.design, db.names_column()).unwrap();
+        let set = |i: usize, v: Vec<u8>| -> Mutate {
+            Box::new(move |mut b: Vec<u8>| {
+                b[i..i + v.len()].copy_from_slice(&v);
+                b
+            })
+        };
+        let word = |row: usize, v: u32| set(row * 4, v.to_le_bytes().to_vec());
+        let name_of = |text: &str| -> u32 {
+            (0..db.names_column().len())
+                .find(|&i| &**db.names_column().get(i) == text)
+                .unwrap()
+        };
+        let cases: Vec<(&str, Vec<RawSection<'_>>)> = vec![
+            // A scope that is not a row.
+            ("insts.scope", mutated(base(), "insts.scope", word(0, 99))),
+            ("nets.scope", mutated(base(), "nets.scope", word(0, 99))),
+            // A dead row is range checked too.
+            (
+                "insts.scope",
+                mutated(
+                    mutated(base(), "insts.alive", set(0, vec![0])),
+                    "insts.scope",
+                    word(0, 99),
+                ),
+            ),
+            // A live instance and a live net in the scope `t` of the module `other`.
+            ("insts.scope", mutated(base(), "insts.scope", word(0, 4))),
+            ("nets.scope", mutated(base(), "nets.scope", word(0, 4))),
+            // The constant net (net 1) in a scope of its module.
+            ("nets.scope", mutated(base(), "nets.scope", word(1, 1))),
+            // The owner is not a module.
+            ("scopes.owner", mutated(base(), "scopes.owner", word(0, 99))),
+            // A parent that does not come before its child, and a parent of another module.
+            (
+                "scopes.parent",
+                mutated(base(), "scopes.parent", word(0, 1)),
+            ),
+            (
+                "scopes.parent",
+                mutated(base(), "scopes.parent", word(3, 1)),
+            ),
+            // Out of range name and path.
+            ("scopes.name", mutated(base(), "scopes.name", word(0, 9999))),
+            ("scopes.path", mutated(base(), "scopes.path", word(0, 9999))),
+            // A name that is two segments, and a path that is not the join.
+            (
+                "scopes.name",
+                mutated(base(), "scopes.name", word(0, name_of("a/b"))),
+            ),
+            (
+                "scopes.path",
+                mutated(base(), "scopes.path", word(1, name_of("c"))),
+            ),
+            // Two scopes of one module with the path `a`.
+            (
+                "scopes.path",
+                mutated(
+                    mutated(base(), "scopes.name", word(2, name_of("a"))),
+                    "scopes.path",
+                    word(2, name_of("a")),
+                ),
             ),
         ];
         for (k, (want, secs)) in cases.into_iter().enumerate() {
@@ -1299,11 +1432,17 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let n0 = t.add_net("n0", top).unwrap();
-        let n1 = t.add_net("n1", top).unwrap();
-        let u0 = t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
-        let u1 = t.add_inst("u1", top, MasterRef::Module(top)).unwrap();
-        let u2 = t.add_inst("u2", top, MasterRef::Module(top)).unwrap();
+        let n0 = t.add_net(crate::ROOT_SCOPE, "n0", top).unwrap();
+        let n1 = t.add_net(crate::ROOT_SCOPE, "n1", top).unwrap();
+        let u0 = t
+            .add_inst(crate::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
+            .unwrap();
+        let u1 = t
+            .add_inst(crate::ROOT_SCOPE, "u1", top, MasterRef::Module(top))
+            .unwrap();
+        let u2 = t
+            .add_inst(crate::ROOT_SCOPE, "u2", top, MasterRef::Module(top))
+            .unwrap();
         let r = Rect::new(pt(0, 0), pt(40, 30));
         t.add_blockage(BlockageKind::Placement, r, 0.0, None)
             .unwrap();
@@ -1826,8 +1965,11 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
-        let u1 = t.add_inst("u1", top, MasterRef::Module(top)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
+            .unwrap();
+        let u1 = t
+            .add_inst(crate::ROOT_SCOPE, "u1", top, MasterRef::Module(top))
+            .unwrap();
         let r = t.add_dp_region("r");
         let gone = t.add_dp_region("gone");
         t.dissolve_dp_region(gone).unwrap();
@@ -1871,7 +2013,8 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
+            .unwrap();
         t.add_dp_region("r");
         let _ = t.commit("dp");
         let snap = db.snapshot();
@@ -1919,8 +2062,8 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let n0 = t.add_net("n0", top).unwrap();
-        let n1 = t.add_net("n1", top).unwrap();
+        let n0 = t.add_net(crate::ROOT_SCOPE, "n0", top).unwrap();
+        let n1 = t.add_net(crate::ROOT_SCOPE, "n1", top).unwrap();
         let outer = t.add_dp_region("mul");
         let sum = ArithRecord {
             kind: ArithKind::Sum,
@@ -2012,8 +2155,8 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let sel = t.add_net("sel", top).unwrap();
-        let q = t.add_net("q", top).unwrap();
+        let sel = t.add_net(crate::ROOT_SCOPE, "sel", top).unwrap();
+        let q = t.add_net(crate::ROOT_SCOPE, "q", top).unwrap();
         let rec = ArithRecord {
             kind: ArithKind::ArrayRead,
             width: 78,
@@ -2166,8 +2309,11 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
-        let u1 = t.add_inst("u1", top, MasterRef::Module(top)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
+            .unwrap();
+        let u1 = t
+            .add_inst(crate::ROOT_SCOPE, "u1", top, MasterRef::Module(top))
+            .unwrap();
         t.set_inst_origin(u1, crate::InstOrigin::Repair).unwrap();
         let _ = t.commit("origin");
         db
@@ -2333,7 +2479,9 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let i = t.add_inst("u", top, MasterRef::Module(top)).unwrap();
+        let i = t
+            .add_inst(crate::ROOT_SCOPE, "u", top, MasterRef::Module(top))
+            .unwrap();
         let p = t.add_pin(i, "a").unwrap();
         t.connect(p, None::<NetId>).unwrap();
         t.delete_inst(i).unwrap();
@@ -2364,12 +2512,17 @@ mod tests {
         t.set_libs(LibSet::load("tt", std::slice::from_ref(&a)).unwrap())
             .unwrap();
         let top = t.add_module("top");
-        t.add_inst("u0", top, MasterRef::LibCell(LibCellId::new(1)))
-            .unwrap();
+        t.add_inst(
+            crate::ROOT_SCOPE,
+            "u0",
+            top,
+            MasterRef::LibCell(LibCellId::new(1)),
+        )
+        .unwrap();
         t.add_track(LayerId::new(1), TrackDir::X, 0, 1, 1).unwrap();
         let pt = |x, y| sc_core::geom::Point { x, y };
         let r = sc_core::geom::Rect::new(pt(0, 0), pt(1, 1));
-        let net = t.add_net("n", top).unwrap();
+        let net = t.add_net(crate::ROOT_SCOPE, "n", top).unwrap();
         let port = t
             .add_port(top, "p", None, crate::tables::PortDir::Input)
             .unwrap();

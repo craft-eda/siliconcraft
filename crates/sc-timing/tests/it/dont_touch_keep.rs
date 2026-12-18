@@ -13,8 +13,12 @@ fn a_kept_instance_is_marked_and_a_plain_one_is_not() {
     let mut t = c.db.begin();
     let top = t.add_module("top");
     let leaf = t.add_module("leaf");
-    let kept = t.add_inst("kept", top, MasterRef::Module(leaf)).unwrap();
-    let plain = t.add_inst("plain", top, MasterRef::Module(leaf)).unwrap();
+    let kept = t
+        .add_inst(sc_db::ROOT_SCOPE, "kept", top, MasterRef::Module(leaf))
+        .unwrap();
+    let plain = t
+        .add_inst(sc_db::ROOT_SCOPE, "plain", top, MasterRef::Module(leaf))
+        .unwrap();
     t.set_inst_keep(kept, true).unwrap();
     let _ = t.commit("built");
     let marks = dont_touch_marks(&mut c).unwrap();

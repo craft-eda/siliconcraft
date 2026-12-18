@@ -274,7 +274,12 @@ fn with_pads(placed: &[Option<(Point, PlaceStatus)>]) -> Db {
     let pad = t.design().libs.as_ref().unwrap().cell("padc").unwrap();
     for (i, at) in placed.iter().enumerate() {
         let inst = t
-            .add_inst(&format!("pad{i}"), top, MasterRef::LibCell(pad))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                &format!("pad{i}"),
+                top,
+                MasterRef::LibCell(pad),
+            )
             .unwrap();
         if let Some((at, status)) = at {
             t.place(inst, *at, Orient::N, *status).unwrap();

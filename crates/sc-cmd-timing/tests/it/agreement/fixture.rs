@@ -164,7 +164,7 @@ impl Build<'_, '_> {
     fn net(&mut self) -> NetId {
         self.n_net += 1;
         self.t
-            .add_net(&format!("n{}", self.n_net), self.top)
+            .add_net(sc_db::ROOT_SCOPE, &format!("n{}", self.n_net), self.top)
             .unwrap()
     }
 
@@ -173,6 +173,7 @@ impl Build<'_, '_> {
         let i = self
             .t
             .add_inst(
+                sc_db::ROOT_SCOPE,
                 &format!("u{}", self.n_inst),
                 self.top,
                 MasterRef::LibCell(cell(cell_name)),
@@ -289,7 +290,7 @@ pub fn design(seed: u64) -> Db {
     t.set_libs(sky130().clone()).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let clk = t.add_net("clk", top).unwrap();
+    let clk = t.add_net(sc_db::ROOT_SCOPE, "clk", top).unwrap();
     let cp = t.add_port(top, "clk", None, PortDir::Input).unwrap();
     t.connect_port(cp, Some(clk)).unwrap();
     let mut b = Build {

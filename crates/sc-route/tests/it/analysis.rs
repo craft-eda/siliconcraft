@@ -162,8 +162,13 @@ fn case(n: usize) -> (Db, Vec<InstId>, Src) {
     let leaf = t.add_module("leaf");
     let insts: Vec<InstId> = (0..n)
         .map(|k| {
-            t.add_inst(&format!("u{k}"), top, MasterRef::Module(leaf))
-                .unwrap()
+            t.add_inst(
+                sc_db::ROOT_SCOPE,
+                &format!("u{k}"),
+                top,
+                MasterRef::Module(leaf),
+            )
+            .unwrap()
         })
         .collect();
     let _ = t.commit("setup");
@@ -249,7 +254,7 @@ fn an_added_net_or_an_unknown_net_means_every_net_and_a_new_floorplan_a_rebuild(
     let start = db.snapshot().epoch;
     let mut t = db.begin();
     let top = t.add_module("other");
-    let _ = t.add_net("n", top).unwrap();
+    let _ = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
     let _ = t.commit("net");
     let d = db.changes_since(start).unwrap();
     assert_eq!(change_of(&d, &db, &src), Change::All);

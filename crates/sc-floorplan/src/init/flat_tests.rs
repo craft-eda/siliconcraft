@@ -19,12 +19,22 @@ fn hierarchical(sub_cells: usize, h_count: usize) -> Db {
     let sub = t.add_module("sub");
     let top = t.design().top.unwrap();
     for k in 0..sub_cells {
-        t.add_inst(&format!("s{k}"), sub, MasterRef::LibCell(cell))
-            .unwrap();
+        t.add_inst(
+            sc_db::ROOT_SCOPE,
+            &format!("s{k}"),
+            sub,
+            MasterRef::LibCell(cell),
+        )
+        .unwrap();
     }
     for k in 0..h_count {
-        t.add_inst(&format!("h{k}"), top, MasterRef::Module(sub))
-            .unwrap();
+        t.add_inst(
+            sc_db::ROOT_SCOPE,
+            &format!("h{k}"),
+            top,
+            MasterRef::Module(sub),
+        )
+        .unwrap();
     }
     let _ = t.commit("sub");
     db
@@ -94,7 +104,8 @@ fn a_block_in_a_submodule_needs_the_macro_mode() {
     let mut t = db.begin();
     let blk = t.design().libs.as_ref().unwrap().cell("blk").unwrap();
     let sub = sc_core::id::ModuleId::new(t.design().modules.len() - 1);
-    t.add_inst("b", sub, MasterRef::LibCell(blk)).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "b", sub, MasterRef::LibCell(blk))
+        .unwrap();
     let _ = t.commit("blk");
     assert_eq!(code(flat_plan(&db, &params())).0, "FLP0005");
     let plan = flat_plan(&db, &movable()).unwrap();
@@ -248,7 +259,8 @@ fn oversized_or_unpackable_macros_grow_the_trial_core() {
         let mut t = db2.begin();
         let c4 = t.design().libs.as_ref().unwrap().cell("c4").unwrap();
         let top = t.design().top.unwrap();
-        t.add_inst("c0", top, MasterRef::LibCell(c4)).unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, "c0", top, MasterRef::LibCell(c4))
+            .unwrap();
         let _ = t.commit("cell");
     }
     let mut pr2 = movable();
@@ -361,7 +373,8 @@ fn blocks_pack_in_accounts_for_cell_area_and_n_fs_row_alternation_with_ports() {
         let mut t = db.begin();
         let c4 = t.design().libs.as_ref().unwrap().cell("c4").unwrap();
         let top = t.design().top.unwrap();
-        t.add_inst("std0", top, MasterRef::LibCell(c4)).unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, "std0", top, MasterRef::LibCell(c4))
+            .unwrap();
         let _ = t.commit("std");
     }
     let mk_block = |i| super::Block {

@@ -180,7 +180,7 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
             .unwrap();
         pin
     };
-    let clk_net = t.add_net("n_clk", top).unwrap();
+    let clk_net = t.add_net(sc_db::ROOT_SCOPE, "n_clk", top).unwrap();
     io.push(port(
         &mut t,
         "clk",
@@ -189,7 +189,7 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
         Point { x: 0, y: 0 },
     ));
     let lclk_net = if latches {
-        let n = t.add_net("n_lclk", top).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "n_lclk", top).unwrap();
         io.push(port(
             &mut t,
             "lclk",
@@ -202,7 +202,7 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
         clk_net
     };
     let gclk_net = if clocks {
-        let n = t.add_net("n_gclk", top).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "n_gclk", top).unwrap();
         io.push(port(
             &mut t,
             "gclk",
@@ -220,9 +220,16 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
         let mut prev = clk_net;
         for i in 0..3 {
             let inst = t
-                .add_inst(&format!("cb{i}"), top, MasterRef::LibCell(gate_ids[1]))
+                .add_inst(
+                    sc_db::ROOT_SCOPE,
+                    &format!("cb{i}"),
+                    top,
+                    MasterRef::LibCell(gate_ids[1]),
+                )
                 .unwrap();
-            let n = t.add_net(&format!("n_cb{i}"), top).unwrap();
+            let n = t
+                .add_net(sc_db::ROOT_SCOPE, &format!("n_cb{i}"), top)
+                .unwrap();
             for (p, net) in [("A", prev), ("X", n)] {
                 let pin = t.add_pin(inst, p).unwrap();
                 t.connect(pin, Some(net)).unwrap();
@@ -239,9 +246,13 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
     let mut nets = Vec::new();
     if clocks {
         // A tie cell whose constant outputs the gates may read.
-        let inst = t.add_inst("tie", top, MasterRef::LibCell(tie)).unwrap();
+        let inst = t
+            .add_inst(sc_db::ROOT_SCOPE, "tie", top, MasterRef::LibCell(tie))
+            .unwrap();
         for p in ["HI", "LO"] {
-            let n = t.add_net(&format!("n_{p}"), top).unwrap();
+            let n = t
+                .add_net(sc_db::ROOT_SCOPE, &format!("n_{p}"), top)
+                .unwrap();
             let pin = t.add_pin(inst, p).unwrap();
             t.connect(pin, Some(n)).unwrap();
             nets.push(n);
@@ -251,8 +262,10 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
     }
     // A divider flop whose output is the generated clock `rdiv`; gates may read it as data.
     let rdiv_net = if clocks {
-        let inst = t.add_inst("div", top, MasterRef::LibCell(flop)).unwrap();
-        let n = t.add_net("n_rdiv", top).unwrap();
+        let inst = t
+            .add_inst(sc_db::ROOT_SCOPE, "div", top, MasterRef::LibCell(flop))
+            .unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "n_rdiv", top).unwrap();
         for (p, net) in [("CLK", clk_net), ("D", nets[0]), ("Q", n)] {
             let pin = t.add_pin(inst, p).unwrap();
             t.connect(pin, Some(net)).unwrap();
@@ -265,7 +278,9 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
         clk_net
     };
     for i in 0..INPUTS {
-        let n = t.add_net(&format!("n_in{i}"), top).unwrap();
+        let n = t
+            .add_net(sc_db::ROOT_SCOPE, &format!("n_in{i}"), top)
+            .unwrap();
         let y = i32::try_from(i).unwrap() * (SIDE / 200);
         io.push(port(
             &mut t,
@@ -286,14 +301,19 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
         nets.drain(..2);
     }
     for i in 0..cells {
-        let out = t.add_net(&format!("n{i}"), top).unwrap();
+        let out = t.add_net(sc_db::ROOT_SCOPE, &format!("n{i}"), top).unwrap();
         let at = Point {
             x: i32::try_from(rng.below(2_000_000)).unwrap(),
             y: i32::try_from(rng.below(2_000_000)).unwrap(),
         };
         let inst = if latches && extra != Extra::Mixed && i % 10 == 4 {
             let inst = t
-                .add_inst(&format!("l{i}"), top, MasterRef::LibCell(latch))
+                .add_inst(
+                    sc_db::ROOT_SCOPE,
+                    &format!("l{i}"),
+                    top,
+                    MasterRef::LibCell(latch),
+                )
                 .unwrap();
             let d = nets[rng.below(nets.len())];
             for (p, n) in [("GATE", lclk_net), ("D", d), ("Q", out)] {
@@ -303,7 +323,12 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
             inst
         } else if i % 10 == 9 {
             let inst = t
-                .add_inst(&format!("f{i}"), top, MasterRef::LibCell(flop))
+                .add_inst(
+                    sc_db::ROOT_SCOPE,
+                    &format!("f{i}"),
+                    top,
+                    MasterRef::LibCell(flop),
+                )
                 .unwrap();
             let d = nets[rng.below(nets.len())];
             let ck = if clocks && i % 40 == 39 {
@@ -324,7 +349,12 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
         } else {
             let k = rng.below(GATES.len());
             let inst = t
-                .add_inst(&format!("g{i}"), top, MasterRef::LibCell(gate_ids[k]))
+                .add_inst(
+                    sc_db::ROOT_SCOPE,
+                    &format!("g{i}"),
+                    top,
+                    MasterRef::LibCell(gate_ids[k]),
+                )
                 .unwrap();
             for p in GATES[k].1 {
                 let n = nets[rng.below(nets.len())];
@@ -1177,14 +1207,17 @@ fn copies(n: usize) -> (Db, Vec<InstId>) {
     t.set_libs(libs.clone()).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let clk = t.add_net("n_clk", top).unwrap();
+    let clk = t.add_net(sc_db::ROOT_SCOPE, "n_clk", top).unwrap();
     let p = t.add_port(top, "clk", None, PortDir::Input).unwrap();
     t.connect_port(p, Some(clk)).unwrap();
     let mut bufs = Vec::new();
     for i in 0..n {
         let nets: Vec<_> = ["i", "a", "b", "o"]
             .iter()
-            .map(|x| t.add_net(&format!("{x}{i}"), top).unwrap())
+            .map(|x| {
+                t.add_net(sc_db::ROOT_SCOPE, &format!("{x}{i}"), top)
+                    .unwrap()
+            })
             .collect();
         for (name, dir, k) in [("in", PortDir::Input, 0), ("out", PortDir::Output, 3)] {
             let p = t.add_port(top, &format!("{name}{i}"), None, dir).unwrap();
@@ -1195,7 +1228,9 @@ fn copies(n: usize) -> (Db, Vec<InstId>) {
             ("g2", buf, vec![("A", nets[1]), ("X", nets[2])]),
             ("f", dff, vec![("CLK", clk), ("D", nets[2]), ("Q", nets[3])]),
         ] {
-            let inst = t.add_inst(&format!("{name}_{i}"), top, master).unwrap();
+            let inst = t
+                .add_inst(sc_db::ROOT_SCOPE, &format!("{name}_{i}"), top, master)
+                .unwrap();
             for (pin, net) in pins {
                 let pin = t.add_pin(inst, pin).unwrap();
                 t.connect(pin, Some(net)).unwrap();
@@ -1369,7 +1404,9 @@ fn compaction_forces_rebuild() {
     let inv = libs().cell("sky130_fd_sc_hd__inv_1").unwrap();
     let mut x = d.db.begin();
     let top = x.design().top.unwrap();
-    let dead = x.add_inst("dead", top, MasterRef::LibCell(inv)).unwrap();
+    let dead = x
+        .add_inst(sc_db::ROOT_SCOPE, "dead", top, MasterRef::LibCell(inv))
+        .unwrap();
     x.delete_inst(dead).unwrap();
     let _ = x.commit("dead");
     t.sync_db(&d.db, &Job::new(None)).unwrap();
@@ -1994,8 +2031,12 @@ fn insert_in(t: &mut sc_db::Txn<'_>, name: &str, p: PinId, at: u64) -> Option<In
     let n = (*t.design().pins.net.get(p.raw()))?;
     let top = t.design().top.unwrap();
     let buf = libs().cell("sky130_fd_sc_hd__buf_1").unwrap();
-    let inst = t.add_inst(name, top, MasterRef::LibCell(buf)).unwrap();
-    let out = t.add_net(&format!("n_{name}"), top).unwrap();
+    let inst = t
+        .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(buf))
+        .unwrap();
+    let out = t
+        .add_net(sc_db::ROOT_SCOPE, &format!("n_{name}"), top)
+        .unwrap();
     let pa = t.add_pin(inst, "A").unwrap();
     t.connect(pa, Some(n)).unwrap();
     let px = t.add_pin(inst, "X").unwrap();
@@ -2631,7 +2672,7 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
     };
     let top_nets = |t: &mut sc_db::Txn<'_>| -> Vec<NetId> {
         (0..INS + CHILDREN * 2 + TOP_GATES)
-            .map(|i| t.add_net(&format!("t{i}"), top).unwrap())
+            .map(|i| t.add_net(sc_db::ROOT_SCOPE, &format!("t{i}"), top).unwrap())
             .collect()
     };
     let mut tn = if child_first {
@@ -2644,7 +2685,9 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
     for k in 0..CHILDREN {
         let m = t.add_module(&format!("sub{k}"));
         let port_net = |t: &mut sc_db::Txn<'_>, name: &str, dir: PortDir| {
-            let n = t.add_net(&format!("{name}_n"), m).unwrap();
+            let n = t
+                .add_net(sc_db::ROOT_SCOPE, &format!("{name}_n"), m)
+                .unwrap();
             let p = t.add_port(m, name, None, dir).unwrap();
             t.connect_port(p, Some(n)).unwrap();
             n
@@ -2654,9 +2697,11 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
             .map(|i| port_net(&mut t, &format!("i{i}"), PortDir::Input))
             .collect();
         if case {
-            let i = t.add_inst("t0", m, MasterRef::LibCell(tie)).unwrap();
+            let i = t
+                .add_inst(sc_db::ROOT_SCOPE, "t0", m, MasterRef::LibCell(tie))
+                .unwrap();
             for p in ["HI", "LO"] {
-                let n = t.add_net(&format!("{p}_n"), m).unwrap();
+                let n = t.add_net(sc_db::ROOT_SCOPE, &format!("{p}_n"), m).unwrap();
                 let pin = t.add_pin(i, p).unwrap();
                 t.connect(pin, Some(n)).unwrap();
                 pool.push(n);
@@ -2665,10 +2710,15 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
                 .unwrap();
         }
         for g in 0..CHILD_GATES {
-            let out = t.add_net(&format!("n{g}"), m).unwrap();
+            let out = t.add_net(sc_db::ROOT_SCOPE, &format!("n{g}"), m).unwrap();
             if rng.below(6) == 0 {
                 let i = t
-                    .add_inst(&format!("f{g}"), m, MasterRef::LibCell(flop))
+                    .add_inst(
+                        sc_db::ROOT_SCOPE,
+                        &format!("f{g}"),
+                        m,
+                        MasterRef::LibCell(flop),
+                    )
                     .unwrap();
                 let d = pool[rng.below(pool.len())];
                 for (p, n) in [("CLK", ck), ("D", d), ("Q", out)] {
@@ -2680,7 +2730,12 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
             } else {
                 let c = rng.below(GATES.len());
                 let i = t
-                    .add_inst(&format!("g{g}"), m, MasterRef::LibCell(gate_ids[c]))
+                    .add_inst(
+                        sc_db::ROOT_SCOPE,
+                        &format!("g{g}"),
+                        m,
+                        MasterRef::LibCell(gate_ids[c]),
+                    )
                     .unwrap();
                 for p in GATES[c].1 {
                     let pin = t.add_pin(i, p).unwrap();
@@ -2726,21 +2781,26 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
         )
         .unwrap();
     };
-    let clk = t.add_net("clk_n", top).unwrap();
+    let clk = t.add_net(sc_db::ROOT_SCOPE, "clk_n", top).unwrap();
     io_port(&mut t, "clk", PortDir::Input, clk);
     for (i, &n) in tn.iter().take(INS).enumerate() {
         io_port(&mut t, &format!("in{i}"), PortDir::Input, n);
     }
     let mut pool: Vec<NetId> = tn[..INS].to_vec();
     if case {
-        let n = t.add_net("mode_n", top).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "mode_n", top).unwrap();
         io_port(&mut t, "mode", PortDir::Input, n);
         pool.push(n);
     }
     let mut next = INS;
     for (k, &m) in subs.iter().enumerate() {
         let u = t
-            .add_inst(&format!("u{k}"), top, MasterRef::Module(m))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                &format!("u{k}"),
+                top,
+                MasterRef::Module(m),
+            )
             .unwrap();
         let pin = t.add_pin(u, "ck").unwrap();
         t.connect(pin, Some(clk)).unwrap();
@@ -2758,7 +2818,12 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
     for g in 0..TOP_GATES {
         let c = rng.below(GATES.len());
         let i = t
-            .add_inst(&format!("h{g}"), top, MasterRef::LibCell(gate_ids[c]))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                &format!("h{g}"),
+                top,
+                MasterRef::LibCell(gate_ids[c]),
+            )
             .unwrap();
         for p in GATES[c].1 {
             let pin = t.add_pin(i, p).unwrap();
@@ -2772,12 +2837,14 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
             .unwrap();
     }
     if case {
-        let i = t.add_inst("hc", top, MasterRef::LibCell(and2)).unwrap();
+        let i = t
+            .add_inst(sc_db::ROOT_SCOPE, "hc", top, MasterRef::LibCell(and2))
+            .unwrap();
         for p in ["A", "B"] {
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(pool[rng.below(pool.len())])).unwrap();
         }
-        let n = t.add_net("hc_n", top).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "hc_n", top).unwrap();
         let pin = t.add_pin(i, "X").unwrap();
         t.connect(pin, Some(n)).unwrap();
         t.place(i, at(&mut rng), Orient::N, PlaceStatus::Placed)
@@ -2877,9 +2944,16 @@ fn hier_edit(
             *added += 1;
             let mut x = db.begin();
             let b = x
-                .add_inst(&format!("hb{added}"), m, MasterRef::LibCell(buf))
+                .add_inst(
+                    sc_db::ROOT_SCOPE,
+                    &format!("hb{added}"),
+                    m,
+                    MasterRef::LibCell(buf),
+                )
                 .unwrap();
-            let out = x.add_net(&format!("hb{added}_x"), m).unwrap();
+            let out = x
+                .add_net(sc_db::ROOT_SCOPE, &format!("hb{added}_x"), m)
+                .unwrap();
             let a = x.add_pin(b, "A").unwrap();
             x.connect(a, Some(n)).unwrap();
             let y = x.add_pin(b, "X").unwrap();

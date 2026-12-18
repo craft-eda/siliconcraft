@@ -250,7 +250,12 @@ fn design_with(f: impl FnOnce(&mut Txn<'_>, NetId)) -> Design {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let inst = t
-        .add_inst("u0", top, MasterRef::LibCell(LibCellId::new(0)))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "u0",
+            top,
+            MasterRef::LibCell(LibCellId::new(0)),
+        )
         .unwrap();
     t.add_pin(inst, "A").unwrap();
     t.place(
@@ -261,7 +266,7 @@ fn design_with(f: impl FnOnce(&mut Txn<'_>, NetId)) -> Design {
     )
     .unwrap();
     t.set_die(Some(rect(0, 0, 20_000, 20_000))).unwrap();
-    let net = t.add_net("n", top).unwrap();
+    let net = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
     f(&mut t, net);
     let _ = t.commit("d");
     db.snapshot().design
@@ -454,7 +459,7 @@ fn routing_without_a_library_builds_with_layers_named_by_index() {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     t.set_die(Some(rect(0, 0, 20_000, 20_000))).unwrap();
-    let net = t.add_net("n", top).unwrap();
+    let net = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
     t.add_seg(seg(net, 3, (1000, 1000), (3000, 1000), 140))
         .unwrap();
     t.add_seg(seg(net, 1, (1000, 2000), (3000, 2000), 140))
@@ -1452,7 +1457,7 @@ fn the_content_id_covers_the_database_units_per_micron() {
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
         t.set_die(Some(rect(0, 0, 20_000, 20_000))).unwrap();
-        let net = t.add_net("n", top).unwrap();
+        let net = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
         t.add_seg(seg(net, MET1, (1000, 1000), (3000, 1000), 140))
             .unwrap();
         let _ = t.commit("d");
@@ -1484,7 +1489,12 @@ fn block_masters_build_as_macros_and_stay_out_of_instances() {
     t.set_top(Some(top)).unwrap();
     for (name, cell, x) in [("u0", 0, 1000), ("m0", 1, 8000)] {
         let inst = t
-            .add_inst(name, top, MasterRef::LibCell(LibCellId::new(cell)))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                name,
+                top,
+                MasterRef::LibCell(LibCellId::new(cell)),
+            )
             .unwrap();
         t.place(inst, Point { x, y: 2000 }, Orient::N, PlaceStatus::Placed)
             .unwrap();
@@ -1518,7 +1528,12 @@ fn io_cells_build_as_a_layer_of_their_own() {
         .enumerate()
     {
         let inst = t
-            .add_inst(name, top, MasterRef::LibCell(LibCellId::new(i as u32)))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                name,
+                top,
+                MasterRef::LibCell(LibCellId::new(i as u32)),
+            )
             .unwrap();
         let x = 1000 + 5000 * i as i32;
         t.place(inst, Point { x, y: 2000 }, Orient::N, PlaceStatus::Placed)
@@ -1561,7 +1576,12 @@ fn macro_labels_exist_above_zmax() {
     t.set_top(Some(top)).unwrap();
     for (name, cell, x) in [("u0", 0, 1000), ("m0", 1, 8000)] {
         let inst = t
-            .add_inst(name, top, MasterRef::LibCell(LibCellId::new(cell)))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                name,
+                top,
+                MasterRef::LibCell(LibCellId::new(cell)),
+            )
             .unwrap();
         t.place(inst, Point { x, y: 2000 }, Orient::N, PlaceStatus::Placed)
             .unwrap();
@@ -1693,7 +1713,12 @@ fn a_macro_that_spans_tiles_is_named_in_every_tile_it_touches_at_every_level() {
     t.set_top(Some(top)).unwrap();
     for (name, cell, x) in [("u0", 0, 1000), ("m0", 1, 8000)] {
         let inst = t
-            .add_inst(name, top, MasterRef::LibCell(LibCellId::new(cell)))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                name,
+                top,
+                MasterRef::LibCell(LibCellId::new(cell)),
+            )
             .unwrap();
         t.place(inst, Point { x, y: 2000 }, Orient::N, PlaceStatus::Placed)
             .unwrap();
@@ -1740,7 +1765,12 @@ fn the_pins_of_a_macro_and_its_covering_obstruction_are_in_their_own_kinds() {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let inst = t
-        .add_inst("m0", top, MasterRef::LibCell(LibCellId::new(1)))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "m0",
+            top,
+            MasterRef::LibCell(LibCellId::new(1)),
+        )
         .unwrap();
     t.add_pin(inst, "P").unwrap();
     t.place(
@@ -1751,7 +1781,7 @@ fn the_pins_of_a_macro_and_its_covering_obstruction_are_in_their_own_kinds() {
     )
     .unwrap();
     t.set_die(Some(rect(0, 0, 20_000, 20_000))).unwrap();
-    let net = t.add_net("n", top).unwrap();
+    let net = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
     let _ = net;
     let _ = t.commit("d");
     let d = db.snapshot().design;

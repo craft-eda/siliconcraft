@@ -51,8 +51,13 @@ fn ctx_with(reg: &Registry, word: bool, db_modules: bool, uses: usize) -> Ctx {
         let leaf = t.add_module("leaf");
         let top = t.add_module("top");
         for k in 0..uses {
-            t.add_inst(&format!("u{k}"), top, MasterRef::Module(leaf))
-                .unwrap();
+            t.add_inst(
+                sc_db::ROOT_SCOPE,
+                &format!("u{k}"),
+                top,
+                MasterRef::Module(leaf),
+            )
+            .unwrap();
         }
         t.set_top(Some(top)).unwrap();
     }
@@ -109,7 +114,7 @@ fn leaf_id(c: &Ctx) -> ModuleId {
 fn edit_leaf(c: &mut Ctx) -> Result<(), sc_db::DbError> {
     let leaf = leaf_id(c);
     let mut t = c.db.begin();
-    t.add_net("w", leaf)?;
+    t.add_net(sc_db::ROOT_SCOPE, "w", leaf)?;
     let _ = t.commit("edit");
     Ok(())
 }
@@ -244,7 +249,7 @@ fn a_block_with_two_occurrences_guards_edits() {
     // The module above is not reached.
     let top = c.db.snapshot().design.top.unwrap();
     let mut t = c.db.begin();
-    t.add_net("free", top).unwrap();
+    t.add_net(sc_db::ROOT_SCOPE, "free", top).unwrap();
 }
 
 #[test]
@@ -263,7 +268,7 @@ fn edit_named(c: &mut Ctx, name: &str) -> Result<(), sc_db::DbError> {
         .map(ModuleId::new)
         .unwrap();
     let mut t = c.db.begin();
-    t.add_net("w", m)?;
+    t.add_net(sc_db::ROOT_SCOPE, "w", m)?;
     let _ = t.commit("edit");
     Ok(())
 }
@@ -278,7 +283,8 @@ fn two_parameter_sets_used_once_each_are_no_block_used_twice() {
     let top = c.db.snapshot().design.top.unwrap();
     let mut t = c.db.begin();
     let set = t.add_module("leaf_1");
-    t.add_inst("v0", top, MasterRef::Module(set)).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "v0", top, MasterRef::Module(set))
+        .unwrap();
     let rec = t
         .design()
         .ext::<HierRecord>(&HIER)
@@ -292,7 +298,8 @@ fn two_parameter_sets_used_once_each_are_no_block_used_twice() {
     edit_named(&mut c, "leaf_1").unwrap();
     // The set used twice is a block used twice: its module is guarded, the other is not.
     let mut t = c.db.begin();
-    t.add_inst("v1", top, MasterRef::Module(set)).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "v1", top, MasterRef::Module(set))
+        .unwrap();
     let _ = t.commit("a second instance of the set");
     let e = edit_named(&mut c, "leaf_1").unwrap_err();
     assert_eq!(Diagnostic::from(e).code().as_str(), "DB0021");
@@ -308,7 +315,9 @@ fn adding_a_second_instance_guards_the_block() {
     let top = c.db.snapshot().design.top.unwrap();
     let leaf = leaf_id(&c);
     let mut t = c.db.begin();
-    let second = t.add_inst("u1", top, MasterRef::Module(leaf)).unwrap();
+    let second = t
+        .add_inst(sc_db::ROOT_SCOPE, "u1", top, MasterRef::Module(leaf))
+        .unwrap();
     let _ = t.commit("second");
     let e = edit_leaf(&mut c).unwrap_err();
     assert_eq!(Diagnostic::from(e).code().as_str(), "DB0021");

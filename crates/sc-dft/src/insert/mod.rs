@@ -902,7 +902,7 @@ pub fn insert(
                 Ok((*id, net))
             }
             PortPlan::Create(name) => {
-                let net = ap.txn.add_net(name, top)?;
+                let net = ap.txn.add_net(sc_db::ROOT_SCOPE, name, top)?;
                 let port = ap.txn.add_port(top, name, None, dir)?;
                 ap.txn.connect_port(port, Some(net))?;
                 created.push(name.clone());
@@ -947,7 +947,9 @@ pub fn insert(
         // A gate of the test mode: no cell of the design to take a scope from, so it stays in
         // the top scope of the hierarchy record (bare `g<k>`).
         let name = ap.namer.inst(top)?;
-        let inst = ap.txn.add_inst(&name, top, MasterRef::LibCell(g.cell))?;
+        let inst = ap
+            .txn
+            .add_inst(sc_db::ROOT_SCOPE, &name, top, MasterRef::LibCell(g.cell))?;
         let master = libs.master(g.cell);
         for (ix, net) in [(g.a, se_net), (g.b, tm_net), (g.out, out)] {
             let pin = ap.txn.add_pin(inst, &master.pins[usize::from(ix)].name)?;
@@ -1033,7 +1035,9 @@ pub fn insert(
             // The multiplexer of the shared scan out port: no cell to take a scope from, so it
             // stays in the top scope of the hierarchy record (bare `g<k>`).
             let name = ap.namer.inst(top)?;
-            let inst = ap.txn.add_inst(&name, top, MasterRef::LibCell(mux.cell))?;
+            let inst =
+                ap.txn
+                    .add_inst(sc_db::ROOT_SCOPE, &name, top, MasterRef::LibCell(mux.cell))?;
             let pins: Vec<(u16, NetId)> = [
                 (mux.pins.hi, last),
                 (mux.pins.sel, select),
@@ -1135,7 +1139,9 @@ pub fn insert(
             // The gate of a reset net: the net has no one cell to take a scope from, so the gate
             // stays in the top scope of the hierarchy record (bare `g<k>`).
             let name = ap.namer.inst(m)?;
-            let inst = ap.txn.add_inst(&name, m, MasterRef::LibCell(g.cell))?;
+            let inst = ap
+                .txn
+                .add_inst(sc_db::ROOT_SCOPE, &name, m, MasterRef::LibCell(g.cell))?;
             let master = libs.master(g.cell);
             for (ix, net) in [(g.a, r.net), (g.b, t), (g.out, out)] {
                 let pin = ap.txn.add_pin(inst, &master.pins[usize::from(ix)].name)?;

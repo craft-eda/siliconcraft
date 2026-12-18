@@ -103,9 +103,14 @@ fn shared_tie(reg: &sc_app::Registry, c: &mut Ctx, flops: &[usize]) {
     let top = d.top.unwrap();
     let pins: Vec<PinId> = flops.iter().map(|&k| d_pin(d, k)).collect();
     let mut t = c.db.begin();
-    let net: NetId = t.add_net("tie_shared_net", top).unwrap();
+    let net: NetId = t.add_net(sc_db::ROOT_SCOPE, "tie_shared_net", top).unwrap();
     let i = t
-        .add_inst("tie_shared", top, MasterRef::LibCell(cell))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "tie_shared",
+            top,
+            MasterRef::LibCell(cell),
+        )
         .unwrap();
     let hi = t.add_pin(i, "HI").unwrap();
     t.connect(hi, Some(net)).unwrap();
@@ -327,9 +332,14 @@ fn an_unplaced_design_is_split_by_load_and_the_new_ties_stay_unplaced() {
                 .unwrap();
             }
         }
-        let net: NetId = t.add_net("tie_shared_net", top).unwrap();
+        let net: NetId = t.add_net(sc_db::ROOT_SCOPE, "tie_shared_net", top).unwrap();
         let i = t
-            .add_inst("tie_shared", top, MasterRef::LibCell(cell))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                "tie_shared",
+                top,
+                MasterRef::LibCell(cell),
+            )
             .unwrap();
         let hi = t.add_pin(i, "HI").unwrap();
         t.connect(hi, Some(net)).unwrap();
@@ -368,11 +378,16 @@ fn two_output_tie(reg: &sc_app::Registry, c: &mut Ctx, hi: &[usize], lo: &[usize
     let lo_pins: Vec<PinId> = lo.iter().map(|&k| d_pin(d, k)).collect();
     let mut t = c.db.begin();
     let i = t
-        .add_inst("tie_shared", top, MasterRef::LibCell(cell))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "tie_shared",
+            top,
+            MasterRef::LibCell(cell),
+        )
         .unwrap();
     for (pin, name, loads) in [("HI", "tie_hi_net", hi_pins), ("LO", "tie_lo_net", lo_pins)] {
         let p = t.add_pin(i, pin).unwrap();
-        let net = t.add_net(name, top).unwrap();
+        let net = t.add_net(sc_db::ROOT_SCOPE, name, top).unwrap();
         t.connect(p, Some(net)).unwrap();
         for l in loads {
             t.connect(l, Some(net)).unwrap();
@@ -457,9 +472,15 @@ fn names_in_use_are_skipped() {
         let cell = d.libs.as_deref().unwrap().cell(TIE).unwrap();
         let top = d.top.unwrap();
         let mut t = c.db.begin();
-        t.add_inst("tie_split_0", top, MasterRef::LibCell(cell))
+        t.add_inst(
+            sc_db::ROOT_SCOPE,
+            "tie_split_0",
+            top,
+            MasterRef::LibCell(cell),
+        )
+        .unwrap();
+        t.add_net(sc_db::ROOT_SCOPE, "tie_split_1_net", top)
             .unwrap();
-        t.add_net("tie_split_1_net", top).unwrap();
         let _ = t.commit("clash");
     }
     call(&reg, &mut c, "place.split_ties", json!({})).unwrap();
@@ -641,14 +662,19 @@ fn a_split_tie_is_named_in_the_scope_of_its_load() {
                 .unwrap();
             }
         }
-        let net: NetId = t.add_net("tie_shared_net", top).unwrap();
+        let net: NetId = t.add_net(sc_db::ROOT_SCOPE, "tie_shared_net", top).unwrap();
         let tie = t
-            .add_inst("tie_shared", top, MasterRef::LibCell(cell))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                "tie_shared",
+                top,
+                MasterRef::LibCell(cell),
+            )
             .unwrap();
         let hi = t.add_pin(tie, "HI").unwrap();
         t.connect(hi, Some(net)).unwrap();
         for name in ["u_a/x/l0", r"gen\[0\]/l1"] {
-            let i = t.add_inst(name, top, flop).unwrap();
+            let i = t.add_inst(sc_db::ROOT_SCOPE, name, top, flop).unwrap();
             let p = t.add_pin(i, "D").unwrap();
             t.connect(p, Some(net)).unwrap();
         }

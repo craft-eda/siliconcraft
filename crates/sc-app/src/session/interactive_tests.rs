@@ -351,8 +351,12 @@ mod tests {
                     for label in ["first", "middle", "last"] {
                         let mut tx = ctx.db.begin();
                         let module = tx.add_module(label);
-                        let inst =
-                            tx.add_inst(label, module, sc_db::tables::MasterRef::Module(module))?;
+                        let inst = tx.add_inst(
+                            sc_db::ROOT_SCOPE,
+                            label,
+                            module,
+                            sc_db::tables::MasterRef::Module(module),
+                        )?;
                         let x = match label {
                             "first" => 10,
                             "middle" => 20,

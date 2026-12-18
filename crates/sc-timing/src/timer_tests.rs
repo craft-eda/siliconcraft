@@ -582,7 +582,7 @@ pub(crate) fn design_db_in(libs: LibSet, insts: Insts<'_>, ports: Ports<'_>) -> 
     let mut net = |t: &mut sc_db::Txn<'_>, n: &str| {
         *nets
             .entry(n.to_owned())
-            .or_insert_with(|| t.add_net(n, top).unwrap())
+            .or_insert_with(|| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
     };
     for &(name, dir, n) in ports {
         let id = net(&mut t, n);
@@ -591,7 +591,9 @@ pub(crate) fn design_db_in(libs: LibSet, insts: Insts<'_>, ports: Ports<'_>) -> 
     }
     for (i, &(name, cell, pins)) in insts.iter().enumerate() {
         let id = cells.iter().find(|c| c.0 == cell).unwrap().1;
-        let inst = t.add_inst(name, top, MasterRef::LibCell(id)).unwrap();
+        let inst = t
+            .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(id))
+            .unwrap();
         for &(p, n) in pins {
             let nid = net(&mut t, n);
             let pin = t.add_pin(inst, p).unwrap();
@@ -1683,7 +1685,7 @@ fn bookshelf_snapshot() -> Snapshot {
     t.set_top(Some(top)).unwrap();
     let nets: Vec<_> = ["n0", "n1", "n2", "nclk"]
         .iter()
-        .map(|n| t.add_net(n, top).unwrap())
+        .map(|n| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
         .collect();
     for (name, dir, net) in [
         ("din", PortDir::Input, nets[0]),
@@ -1694,7 +1696,9 @@ fn bookshelf_snapshot() -> Snapshot {
         t.connect_port(p, Some(net)).unwrap();
     }
     for (name, a, y) in [("g1", nets[0], nets[1]), ("g2", nets[1], nets[2])] {
-        let i = t.add_inst(name, top, MasterRef::LibCell(g)).unwrap();
+        let i = t
+            .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(g))
+            .unwrap();
         for (p, n) in [("A", a), ("Y", y)] {
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(n)).unwrap();
@@ -1863,9 +1867,11 @@ fn steiner_wire_adds_delay_and_an_unplaced_design_is_refused() {
         t.set_libs(libs).unwrap();
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
-        let i = t.add_inst("u", top, MasterRef::LibCell(ids[1])).unwrap();
+        let i = t
+            .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(ids[1]))
+            .unwrap();
         for (p, n) in [("A", "n1"), ("Y", "n2")] {
-            let net = t.add_net(n, top).unwrap();
+            let net = t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap();
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(net)).unwrap();
         }

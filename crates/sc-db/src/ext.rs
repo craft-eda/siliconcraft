@@ -955,8 +955,11 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let u0 = t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
-        t.add_inst("u1", top, MasterRef::Module(top)).unwrap();
+        let u0 = t
+            .add_inst(crate::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
+            .unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "u1", top, MasterRef::Module(top))
+            .unwrap();
         t.add_dp_region("r0");
         t.add_dp_region("r1");
         t.set_extension(v.clone()).unwrap();
@@ -977,7 +980,9 @@ mod tests {
         let mut db = Db::new();
         let mut txn = db.begin();
         let top = txn.add_module("top");
-        let u0 = txn.add_inst("u0", top, MasterRef::Module(top)).unwrap();
+        let u0 = txn
+            .add_inst(crate::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
+            .unwrap();
         let r0 = txn.add_dp_region("r");
         let r1 = txn.add_dp_region("s");
         txn.set_inst_dp_region(u0, Some(r0)).unwrap();
@@ -1181,8 +1186,12 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let u0 = t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
-        let u1 = t.add_inst("u1", top, MasterRef::Module(top)).unwrap();
+        let u0 = t
+            .add_inst(crate::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
+            .unwrap();
+        let u1 = t
+            .add_inst(crate::ROOT_SCOPE, "u1", top, MasterRef::Module(top))
+            .unwrap();
         t.set_extension(Arc::new(Hooked {
             seen: 0,
             inst: u1.raw(),

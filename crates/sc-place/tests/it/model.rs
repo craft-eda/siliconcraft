@@ -277,7 +277,7 @@ fn shared_module_is_db0225() {
     let top = t.design().top.unwrap();
     let sub = t.add_module("sub");
     for name in ["u1", "u2"] {
-        t.add_inst(name, top, sc_db::MasterRef::Module(sub))
+        t.add_inst(sc_db::ROOT_SCOPE, name, top, sc_db::MasterRef::Module(sub))
             .unwrap();
     }
     let _ = t.commit("modules");
@@ -587,17 +587,17 @@ fn with_hierarchy(insts: &[&str]) -> sc_db::Db {
     let mut t = db.begin();
     let top = t.design().top.unwrap();
     let sub = t.add_module("sub");
-    let pn = t.add_net("pn", sub).unwrap();
+    let pn = t.add_net(sc_db::ROOT_SCOPE, "pn", sub).unwrap();
     let port = t.add_port(sub, "p", None, PortDir::Input).unwrap();
     t.connect_port(port, Some(pn)).unwrap();
-    let c = t.add_inst("c", sub, master).unwrap();
+    let c = t.add_inst(sc_db::ROOT_SCOPE, "c", sub, master).unwrap();
     let pin = t.add_pin(c, "p0").unwrap();
     t.connect(pin, Some(pn)).unwrap();
     t.place(c, Point { x: 30, y: 0 }, Orient::N, PlaceStatus::Placed)
         .unwrap();
     for name in insts {
         let u = t
-            .add_inst(name, top, sc_db::MasterRef::Module(sub))
+            .add_inst(sc_db::ROOT_SCOPE, name, top, sc_db::MasterRef::Module(sub))
             .unwrap();
         let pin = t.add_pin(u, "p").unwrap();
         t.connect(pin, Some(sc_core::id::NetId::new(0))).unwrap();
@@ -643,22 +643,32 @@ fn nested_uniquified_hierarchy_carries_the_path() {
     let top = t.design().top.unwrap();
     let inner = t.add_module("inner");
     let outer = t.add_module("outer");
-    let in_net = t.add_net("in_net", inner).unwrap();
+    let in_net = t.add_net(sc_db::ROOT_SCOPE, "in_net", inner).unwrap();
     let in_port = t.add_port(inner, "p", None, PortDir::Input).unwrap();
     t.connect_port(in_port, Some(in_net)).unwrap();
-    let c = t.add_inst("c", inner, master).unwrap();
+    let c = t.add_inst(sc_db::ROOT_SCOPE, "c", inner, master).unwrap();
     let pin = t.add_pin(c, "p0").unwrap();
     t.connect(pin, Some(in_net)).unwrap();
-    let out_net = t.add_net("out_net", outer).unwrap();
+    let out_net = t.add_net(sc_db::ROOT_SCOPE, "out_net", outer).unwrap();
     let out_port = t.add_port(outer, "q", None, PortDir::Input).unwrap();
     t.connect_port(out_port, Some(out_net)).unwrap();
     let v1 = t
-        .add_inst("v1", outer, sc_db::MasterRef::Module(inner))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "v1",
+            outer,
+            sc_db::MasterRef::Module(inner),
+        )
         .unwrap();
     let pin = t.add_pin(v1, "p").unwrap();
     t.connect(pin, Some(out_net)).unwrap();
     let u1 = t
-        .add_inst("u1", top, sc_db::MasterRef::Module(outer))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "u1",
+            top,
+            sc_db::MasterRef::Module(outer),
+        )
         .unwrap();
     let pin = t.add_pin(u1, "q").unwrap();
     t.connect(pin, Some(sc_core::id::NetId::new(0))).unwrap();
@@ -761,7 +771,7 @@ fn inserted_cells_are_where_a_new_build_has_them_and_their_removal_restores_the_
     let top = t.design().top.unwrap();
     let mut new = Vec::new();
     for (name, x) in [("c", 30), ("d", 34)] {
-        let c = t.add_inst(name, top, master).unwrap();
+        let c = t.add_inst(sc_db::ROOT_SCOPE, name, top, master).unwrap();
         let pin = t.add_pin(c, "p0").unwrap();
         t.connect(pin, Some(sc_core::id::NetId::new(0))).unwrap();
         t.place(c, Point { x, y: 0 }, Orient::N, PlaceStatus::Placed)

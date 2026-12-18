@@ -262,7 +262,9 @@ fn dag_design(libs: &LibSet, dag: &[Gate]) -> (Db, Vec<InstId>) {
     t.set_top(Some(top)).unwrap();
     let cell = |n: &str| libs.cell(&full(n)).unwrap();
     let put = |t: &mut Txn<'_>, name: &str, c: &str, pins: &[(&str, sc_core::id::NetId)]| {
-        let i = t.add_inst(name, top, MasterRef::LibCell(cell(c))).unwrap();
+        let i = t
+            .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell(c)))
+            .unwrap();
         for &(p, n) in pins {
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(n)).unwrap();
@@ -271,14 +273,18 @@ fn dag_design(libs: &LibSet, dag: &[Gate]) -> (Db, Vec<InstId>) {
     };
     let pi: Vec<_> = (0..PIS)
         .map(|p| {
-            let src = t.add_net(&format!("pi_in{p}"), top).unwrap();
-            let n = t.add_net(&format!("pi{p}"), top).unwrap();
+            let src = t
+                .add_net(sc_db::ROOT_SCOPE, &format!("pi_in{p}"), top)
+                .unwrap();
+            let n = t
+                .add_net(sc_db::ROOT_SCOPE, &format!("pi{p}"), top)
+                .unwrap();
             put(&mut t, &format!("d{p}"), PI_DRIVER, &[("A", src), ("Y", n)]);
             n
         })
         .collect();
     let outs: Vec<_> = (0..dag.len())
-        .map(|g| t.add_net(&format!("n{g}"), top).unwrap())
+        .map(|g| t.add_net(sc_db::ROOT_SCOPE, &format!("n{g}"), top).unwrap())
         .collect();
     let mut used = vec![false; dag.len()];
     let mut gates = Vec::new();
@@ -300,7 +306,7 @@ fn dag_design(libs: &LibSet, dag: &[Gate]) -> (Db, Vec<InstId>) {
     }
     for g in 0..dag.len() {
         if !used[g] {
-            let q = t.add_net(&format!("q{g}"), top).unwrap();
+            let q = t.add_net(sc_db::ROOT_SCOPE, &format!("q{g}"), top).unwrap();
             put(&mut t, &format!("r{g}"), FLOP, &[("D", outs[g]), ("Q", q)]);
         }
     }

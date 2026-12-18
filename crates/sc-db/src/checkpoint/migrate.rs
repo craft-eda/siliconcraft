@@ -187,7 +187,7 @@ mod tests {
         let mut db = Db::new();
         let mut txn = db.begin();
         let top = txn.add_module("top");
-        txn.add_net("n", top).unwrap();
+        txn.add_net(crate::ROOT_SCOPE, "n", top).unwrap();
         let _ = txn.commit("x");
         write(
             &db,
@@ -227,7 +227,8 @@ mod tests {
         let mut db = Db::new();
         let mut txn = db.begin();
         let top = txn.add_module("top");
-        txn.add_inst("u", top, MasterRef::Module(top)).unwrap();
+        txn.add_inst(crate::ROOT_SCOPE, "u", top, MasterRef::Module(top))
+            .unwrap();
         let _ = txn.commit("x");
         let snap = db.snapshot();
         let mut secs = design_sections(&snap.design, db.names_column()).unwrap();
@@ -384,8 +385,10 @@ mod tests {
         let mut db = Db::new();
         let mut txn = db.begin();
         let top = txn.add_module("top");
-        txn.add_net("n", top).unwrap();
-        let inst = txn.add_inst("u", top, MasterRef::Module(top)).unwrap();
+        txn.add_net(crate::ROOT_SCOPE, "n", top).unwrap();
+        let inst = txn
+            .add_inst(crate::ROOT_SCOPE, "u", top, MasterRef::Module(top))
+            .unwrap();
         txn.add_pin(inst, "a").unwrap();
         let _ = txn.commit("x");
         db

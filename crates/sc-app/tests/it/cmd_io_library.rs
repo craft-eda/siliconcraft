@@ -88,7 +88,8 @@ fn lib_load_sky130() {
     drop(snap);
     let mut t = ctx.db.begin();
     let top = t.add_module("top");
-    t.add_inst("u0", top, MasterRef::LibCell(cell)).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "u0", top, MasterRef::LibCell(cell))
+        .unwrap();
     let _ = t.commit("inst");
 }
 

@@ -450,7 +450,7 @@ fn fanout_named(n: usize, nand: &str, period: f64, sink: &str) -> Ctx {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let net = |t: &mut Txn<'_>, name: &str, port: Option<sc_db::PortDir>| -> NetId {
-        let x = t.add_net(name, top).unwrap();
+        let x = t.add_net(sc_db::ROOT_SCOPE, name, top).unwrap();
         if let Some(d) = port {
             let p = t.add_port(top, name, None, d).unwrap();
             t.connect_port(p, Some(x)).unwrap();
@@ -461,7 +461,9 @@ fn fanout_named(n: usize, nand: &str, period: f64, sink: &str) -> Ctx {
     let b = net(&mut t, "b", Some(sc_db::PortDir::Input));
     let m = net(&mut t, "m", None);
     let put = |t: &mut Txn<'_>, name: &str, c: &str, pins: &[(&str, NetId)]| {
-        let i = t.add_inst(name, top, MasterRef::LibCell(cell(c))).unwrap();
+        let i = t
+            .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell(c)))
+            .unwrap();
         for &(p, x) in pins {
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(x)).unwrap();
@@ -785,7 +787,7 @@ fn two_drivers_ctx_with(
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let net = |t: &mut Txn<'_>, name: &str, port: Option<sc_db::PortDir>| -> NetId {
-        let x = t.add_net(name, top).unwrap();
+        let x = t.add_net(sc_db::ROOT_SCOPE, name, top).unwrap();
         if let Some(d) = port {
             let p = t.add_port(top, name, None, d).unwrap();
             t.connect_port(p, Some(x)).unwrap();
@@ -798,7 +800,9 @@ fn two_drivers_ctx_with(
     let n1 = net(&mut t, "n1", None);
     let m = net(&mut t, "m", None);
     let put = |t: &mut Txn<'_>, name: &str, c: &str, pins: &[(&str, NetId)]| {
-        let i = t.add_inst(name, top, MasterRef::LibCell(cell(c))).unwrap();
+        let i = t
+            .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell(c)))
+            .unwrap();
         for &(p, x) in pins {
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(x)).unwrap();

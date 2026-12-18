@@ -39,11 +39,11 @@ fn world() -> Hier2 {
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
     let (a, net_w, net_o) = (
-        t.add_net("a", top).unwrap(),
-        t.add_net("w", top).unwrap(),
-        t.add_net("o", top).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "w", top).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "o", top).unwrap(),
     );
-    let n = t.add_net("n", m1).unwrap();
+    let n = t.add_net(sc_db::ROOT_SCOPE, "n", m1).unwrap();
     port(&mut t, m1, "p", PortDir::Input, n);
     inst(&w.libs, &mut t, top, "d", "INV1", &[("A", a), ("Y", net_w)]);
     inst(&w.libs, &mut t, top, "e", "INV1", &[("A", a), ("Y", net_o)]);
@@ -225,7 +225,7 @@ fn a_new_input_port_fed_by_another_driver_is_refused() {
     // A buffer of the edit reads `o` (driven by `e`) and drives a new net, which the new pin
     // now reads.
     let (top, libs) = (u.top, u.w.libs.clone());
-    let other = t.add_net("zz", top).unwrap();
+    let other = t.add_net(sc_db::ROOT_SCOPE, "zz", top).unwrap();
     inst(
         &libs,
         &mut t,

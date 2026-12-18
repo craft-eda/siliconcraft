@@ -229,7 +229,7 @@ fn bind_supplies(ctx: &mut Ctx, model: &def::Def) -> Result<(), Diagnostic> {
     let mut t = ctx.db.begin();
     let applied = (|| {
         for n in &plan.add_nets {
-            t.add_net(n, top)?;
+            t.add_net(sc_db::ROOT_SCOPE, n, top)?;
         }
         t.set_extension(std::sync::Arc::new(plan.data.clone()))?;
         Ok::<(), sc_db::DbError>(())

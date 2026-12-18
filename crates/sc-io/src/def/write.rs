@@ -1687,18 +1687,22 @@ END SCANCHAINS
             "PIN",
             "p%c",
         ] {
-            txn.add_net(n, top).unwrap();
+            txn.add_net(sc_db::ROOT_SCOPE, n, top).unwrap();
         }
         // A component named like the keyword of a connection.
         let buf = txn.design().libs.as_ref().unwrap().cell("BUF").unwrap();
-        let inst = txn.add_inst("PIN", top, MasterRef::LibCell(buf)).unwrap();
-        let net = txn.add_net("on_pin", top).unwrap();
+        let inst = txn
+            .add_inst(sc_db::ROOT_SCOPE, "PIN", top, MasterRef::LibCell(buf))
+            .unwrap();
+        let net = txn.add_net(sc_db::ROOT_SCOPE, "on_pin", top).unwrap();
         let a = txn.add_pin(inst, "A").unwrap();
         txn.add_pin(inst, "Y").unwrap();
         txn.connect(a, Some(net)).unwrap();
         let g = txn.add_group("gp", None).unwrap();
         txn.set_inst_group(inst, Some(g)).unwrap();
-        let star = txn.add_inst("s%r", top, MasterRef::LibCell(buf)).unwrap();
+        let star = txn
+            .add_inst(sc_db::ROOT_SCOPE, "s%r", top, MasterRef::LibCell(buf))
+            .unwrap();
         txn.add_pin(star, "A").unwrap();
         txn.add_pin(star, "Y").unwrap();
         txn.set_inst_group(star, Some(g)).unwrap();
@@ -1899,7 +1903,8 @@ END SCANCHAINS
         let mut db = build(RICH);
         let top = design(&db).top.unwrap();
         let mut txn = db.begin();
-        txn.add_inst("h", top, MasterRef::Module(top)).unwrap();
+        txn.add_inst(sc_db::ROOT_SCOPE, "h", top, MasterRef::Module(top))
+            .unwrap();
         let _ = txn.commit("h");
         assert_eq!(error(&db, Version::V5_8).code(), DEF0201);
     }
@@ -2059,7 +2064,7 @@ END SCANCHAINS
         // Names that cannot be written.
         for bad in ["a b", "a;b", "a\tb", "caf\u{e9}", ""] {
             let d = edit(&|t| {
-                t.add_net(bad, top).unwrap();
+                t.add_net(sc_db::ROOT_SCOPE, bad, top).unwrap();
             });
             assert_eq!(code(&d, Version::V5_8), DEF0203, "{bad:?}");
         }
@@ -2136,7 +2141,8 @@ END SCANCHAINS
         // Two components of one name.
         let d = edit(&|t| {
             let cell = t.design().libs.as_ref().unwrap().cell("BUF").unwrap();
-            t.add_inst("u1", top, MasterRef::LibCell(cell)).unwrap();
+            t.add_inst(sc_db::ROOT_SCOPE, "u1", top, MasterRef::LibCell(cell))
+                .unwrap();
         });
         assert_eq!(code(&d, Version::V5_8), DEF0208);
         // A port without a net.

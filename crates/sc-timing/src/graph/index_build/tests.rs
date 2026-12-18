@@ -100,7 +100,7 @@ fn sparse(dead: usize, live: usize, ports_only: bool) -> Snapshot {
     let top = fx.top;
     let cell = fx.cell("INV");
     fx.edit(|tx| {
-        let net = tx.add_net("n", top).unwrap();
+        let net = tx.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
         for i in 0..dead {
             let inst = leaf(tx, top, &format!("dead{i}"), cell, &[("A", net)]);
             tx.delete_inst(inst).unwrap();
@@ -110,7 +110,12 @@ fn sparse(dead: usize, live: usize, ports_only: bool) -> Snapshot {
                 leaf(tx, top, &format!("live{i}"), cell, &[("A", net)]);
             }
             let inst = tx
-                .add_inst("disconnected", top, sc_db::MasterRef::LibCell(cell))
+                .add_inst(
+                    sc_db::ROOT_SCOPE,
+                    "disconnected",
+                    top,
+                    sc_db::MasterRef::LibCell(cell),
+                )
                 .unwrap();
             tx.add_pin(inst, "Y").unwrap();
         }
@@ -135,20 +140,22 @@ fn hierarchy_preserves_leaf_ids_holes_and_ports_after_raw_pin_base() {
     let cell = fx.cell("INV");
     fx.edit(|t| {
         let sub = t.add_module("sub");
-        let n = t.add_net("n", sub).unwrap();
-        let m = t.add_net("m", sub).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "n", sub).unwrap();
+        let m = t.add_net(sc_db::ROOT_SCOPE, "m", sub).unwrap();
         let p = t.add_port(sub, "p", None, PortDir::Input).unwrap();
         let q = t.add_port(sub, "q", None, PortDir::Output).unwrap();
         t.connect_port(p, Some(n)).unwrap();
         t.connect_port(q, Some(m)).unwrap();
         leaf(t, sub, "g", cell, &[("A", n), ("Y", m)]);
-        let a = t.add_net("a", top).unwrap();
-        let b = t.add_net("b", top).unwrap();
+        let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+        let b = t.add_net(sc_db::ROOT_SCOPE, "b", top).unwrap();
         let i = t.add_port(top, "i", None, PortDir::Input).unwrap();
         let o = t.add_port(top, "o", None, PortDir::Output).unwrap();
         t.connect_port(i, Some(a)).unwrap();
         t.connect_port(o, Some(b)).unwrap();
-        let inst = t.add_inst("u", top, sc_db::MasterRef::Module(sub)).unwrap();
+        let inst = t
+            .add_inst(sc_db::ROOT_SCOPE, "u", top, sc_db::MasterRef::Module(sub))
+            .unwrap();
         for (name, net) in [("p", a), ("q", b)] {
             let p = t.add_pin(inst, name).unwrap();
             t.connect(p, Some(net)).unwrap();
@@ -219,7 +226,7 @@ fn prior_packed_and_source_failures_are_the_same_borrowed_diagnostic_without_adm
         let top = fx.top;
         let cell = fx.cell("INV");
         fx.edit(|tx| {
-            let n = tx.add_net("n", top).unwrap();
+            let n = tx.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
             leaf(tx, top, "bad", cell, &[("missing", n)]);
         });
         let mut snap = fx.snap();

@@ -374,7 +374,7 @@ fn shared_scan_out_gets_a_mux_on_scan_enable() {
     let f = flops(&mut w, 2);
     {
         let mut t = w.db.begin();
-        let n = t.add_net("dout", w.top).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "dout", w.top).unwrap();
         let p = t.add_port(w.top, "dout", None, PortDir::Output).unwrap();
         t.connect_port(p, Some(n)).unwrap();
         let _ = t.commit("out");
@@ -936,7 +936,7 @@ fn the_test_mode_is_the_select_of_a_shared_scan_out_when_asked() {
     flops(&mut w, 1);
     {
         let mut t = w.db.begin();
-        let n = t.add_net("dout", w.top).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "dout", w.top).unwrap();
         let p = t.add_port(w.top, "dout", None, PortDir::Output).unwrap();
         t.connect_port(p, Some(n)).unwrap();
         let _ = t.commit("out");
@@ -964,11 +964,11 @@ pub(crate) fn leaf(w: &mut World, name: &str) -> ModuleId {
         ("d", PortDir::Input),
         ("q", PortDir::Output),
     ] {
-        let n = t.add_net(p, m).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, p, m).unwrap();
         let port = t.add_port(m, p, None, dir).unwrap();
         t.connect_port(port, Some(n)).unwrap();
     }
-    let n0 = t.add_net("n0", m).unwrap();
+    let n0 = t.add_net(sc_db::ROOT_SCOPE, "n0", m).unwrap();
     let z = t.add_const_net(m, false).unwrap();
     let net = |t: &sc_db::Txn<'_>, n: &str| {
         let d = t.design();
@@ -1006,7 +1006,9 @@ pub(crate) fn instance(
 ) -> InstId {
     let (cn, dn, qn) = (w.net(clk), w.net(d), w.net(q));
     let mut t = w.db.begin();
-    let i = t.add_inst(name, w.top, MasterRef::Module(m)).unwrap();
+    let i = t
+        .add_inst(sc_db::ROOT_SCOPE, name, w.top, MasterRef::Module(m))
+        .unwrap();
     for (p, n) in [("clk", cn), ("d", dn), ("q", qn)] {
         let pin = t.add_pin(i, p).unwrap();
         t.connect(pin, Some(n)).unwrap();
@@ -1059,14 +1061,16 @@ fn mid(w: &mut World, leaf: ModuleId) -> ModuleId {
         ("d", PortDir::Input),
         ("q", PortDir::Output),
     ] {
-        let n = t.add_net(p, m).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, p, m).unwrap();
         let port = t.add_port(m, p, None, dir).unwrap();
         t.connect_port(port, Some(n)).unwrap();
         nets.push(n);
     }
-    let link = t.add_net("link", m).unwrap();
+    let link = t.add_net(sc_db::ROOT_SCOPE, "link", m).unwrap();
     for (name, d, q) in [("l0", nets[1], link), ("l1", link, nets[2])] {
-        let i = t.add_inst(name, m, MasterRef::Module(leaf)).unwrap();
+        let i = t
+            .add_inst(sc_db::ROOT_SCOPE, name, m, MasterRef::Module(leaf))
+            .unwrap();
         for (p, n) in [("clk", nets[0]), ("d", d), ("q", q)] {
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(n)).unwrap();
@@ -1282,7 +1286,7 @@ pub(crate) fn shared_world() -> (World, InsertOpts, Vec<InstId>) {
     let f = flops(&mut w, 3);
     {
         let mut t = w.db.begin();
-        let n = t.add_net("dout", w.top).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "dout", w.top).unwrap();
         let p = t.add_port(w.top, "dout", None, PortDir::Output).unwrap();
         t.connect_port(p, Some(n)).unwrap();
         let _ = t.commit("out");
@@ -1364,7 +1368,7 @@ fn bits_of_vector_ports_can_be_shared() {
             ("bus_i", 2, PortDir::Input),
             ("bus_o", 3, PortDir::Output),
         ] {
-            let n = t.add_net(name, w.top).unwrap();
+            let n = t.add_net(sc_db::ROOT_SCOPE, name, w.top).unwrap();
             let p = t.add_port(w.top, name, Some(bit), dir).unwrap();
             t.connect_port(p, Some(n)).unwrap();
         }

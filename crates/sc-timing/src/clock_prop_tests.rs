@@ -1955,9 +1955,14 @@ fn a_propagated_clock_net_buffered_equals_a_fresh_build() {
     let mut x = r.db.begin();
     let top = x.design().top.unwrap();
     let b = x
-        .add_inst("u_x", top, sc_db::MasterRef::LibCell(inv))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "u_x",
+            top,
+            sc_db::MasterRef::LibCell(inv),
+        )
         .unwrap();
-    let out = x.add_net("n_x", top).unwrap();
+    let out = x.add_net(sc_db::ROOT_SCOPE, "n_x", top).unwrap();
     let a = x.add_pin(b, "A").unwrap();
     x.connect(a, Some(n2)).unwrap();
     let y = x.add_pin(b, "Y").unwrap();

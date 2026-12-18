@@ -201,7 +201,9 @@ mod tests {
         let inv = sky130().cell("sky130_fd_sc_hd__inv_1").unwrap();
         let mut t = db.begin();
         t.delete_inst(old).unwrap();
-        let new = t.add_inst(name, top, MasterRef::LibCell(inv)).unwrap();
+        let new = t
+            .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(inv))
+            .unwrap();
         for (port, net) in &pins {
             let pin = t.add_pin(new, port).unwrap();
             t.connect(pin, Some(*net)).unwrap();

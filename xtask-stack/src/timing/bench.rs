@@ -353,8 +353,12 @@ fn apply(
             let c = libs.cell(cell).with_context(|| format!("no cell {cell}"))?;
             if let Some(n) = net {
                 let m = |e: sc_db::DbError| anyhow::anyhow!("{e:?}");
-                let buf = t.add_inst(name, top, MasterRef::LibCell(c)).map_err(m)?;
-                let out = t.add_net(&format!("n_{name}"), top).map_err(m)?;
+                let buf = t
+                    .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(c))
+                    .map_err(m)?;
+                let out = t
+                    .add_net(sc_db::ROOT_SCOPE, &format!("n_{name}"), top)
+                    .map_err(m)?;
                 let pa = t.add_pin(buf, "A").map_err(m)?;
                 t.connect(pa, Some(n)).map_err(m)?;
                 let px = t.add_pin(buf, "X").map_err(m)?;

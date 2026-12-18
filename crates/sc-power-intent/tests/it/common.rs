@@ -153,7 +153,7 @@ pub fn libset() -> LibSet {
 pub fn module(t: &mut Txn<'_>, name: &str, ports: &[(&str, PortDir)]) -> ModuleId {
     let m = t.add_module(name);
     for (n, dir) in ports {
-        let net = t.add_net(n, m).unwrap();
+        let net = t.add_net(sc_db::ROOT_SCOPE, n, m).unwrap();
         let p = t.add_port(m, n, None, *dir).unwrap();
         t.connect_port(p, Some(net)).unwrap();
     }
@@ -165,7 +165,7 @@ pub fn net(t: &mut Txn<'_>, m: ModuleId, name: &str) -> NetId {
     (0..d.nets.len())
         .map(NetId::new)
         .find(|&n| d.nets.is_alive(n) && *d.nets.parent.get(n.raw()) == m && d.net_name(n) == name)
-        .unwrap_or_else(|| t.add_net(name, m).unwrap())
+        .unwrap_or_else(|| t.add_net(sc_db::ROOT_SCOPE, name, m).unwrap())
 }
 
 /// A library cell instance with pins `(pin, net name)` of module `m`.
@@ -177,7 +177,9 @@ pub fn cell(
     pins: &[(&str, &str)],
 ) -> InstId {
     let c = t.design().libs.as_deref().unwrap().cell(cellname).unwrap();
-    let i = t.add_inst(name, m, MasterRef::LibCell(c)).unwrap();
+    let i = t
+        .add_inst(sc_db::ROOT_SCOPE, name, m, MasterRef::LibCell(c))
+        .unwrap();
     for (p, n) in pins {
         let nid = net(t, m, n);
         let pin = t.add_pin(i, p).unwrap();
@@ -196,7 +198,9 @@ pub fn sub(
     of: ModuleId,
     pins: &[(&str, &str)],
 ) -> InstId {
-    let i = t.add_inst(name, m, MasterRef::Module(of)).unwrap();
+    let i = t
+        .add_inst(sc_db::ROOT_SCOPE, name, m, MasterRef::Module(of))
+        .unwrap();
     for (p, n) in pins {
         let nid = net(t, m, n);
         let pin = t.add_pin(i, p).unwrap();

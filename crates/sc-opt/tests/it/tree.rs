@@ -125,8 +125,8 @@ fn star(n: usize) -> Star {
     let mut t = w.db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let i0 = t.add_net("in", top).unwrap();
-    let a = t.add_net("a", top).unwrap();
+    let i0 = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
+    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
     inst(&w.libs, &mut t, top, "g0", "INV1", &[("A", i0), ("Y", a)]);
     let sinks = (0..n)
         .map(|i| inst(&w.libs, &mut t, top, &format!("s{i}"), "INV1", &[("A", a)]))
@@ -427,9 +427,9 @@ fn up_big(n: usize) -> UpBig {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let a = t.add_net("a", top).unwrap();
-    let n1 = t.add_net("n1", m1).unwrap();
-    let i1 = t.add_net("i1", m1).unwrap();
+    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", m1).unwrap();
+    let i1 = t.add_net(sc_db::ROOT_SCOPE, "i1", m1).unwrap();
     port(&mut t, m1, "q", PortDir::Output, n1);
     let y = inst(&w.libs, &mut t, m1, "y", "INV1", &[("A", i1), ("Y", n1)]);
     let local = inst(&w.libs, &mut t, m1, "local", "INV1", &[("A", n1)]);
@@ -535,13 +535,16 @@ pub(crate) fn two_ports(sinks: usize) -> TwoPorts {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let (a, b2) = (t.add_net("a", top).unwrap(), t.add_net("b", top).unwrap());
-    let n1 = t.add_net("n1", m1).unwrap();
-    let i1 = t.add_net("i1", m1).unwrap();
+    let (a, b2) = (
+        t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "b", top).unwrap(),
+    );
+    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", m1).unwrap();
+    let i1 = t.add_net(sc_db::ROOT_SCOPE, "i1", m1).unwrap();
     port(&mut t, m1, "q1", PortDir::Output, n1);
     port(&mut t, m1, "q2", PortDir::Output, n1);
     let y = inst(&w.libs, &mut t, m1, "y", "INV1", &[("A", i1), ("Y", n1)]);
-    let other = t.add_net("other", m1).unwrap();
+    let other = t.add_net(sc_db::ROOT_SCOPE, "other", m1).unwrap();
     inst(&w.libs, &mut t, m1, "z", "INV1", &[("A", i1), ("Y", other)]);
     for i in 0..sinks {
         inst(&w.libs, &mut t, top, &format!("s{i}"), "INV1", &[("A", a)]);
@@ -573,9 +576,12 @@ fn fixed_port_boundaries_beyond_one_stage_are_opt0024() {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let (a, b2) = (t.add_net("a", top).unwrap(), t.add_net("b", top).unwrap());
-    let n1 = t.add_net("n1", m1).unwrap();
-    let i1 = t.add_net("i1", m1).unwrap();
+    let (a, b2) = (
+        t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "b", top).unwrap(),
+    );
+    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", m1).unwrap();
+    let i1 = t.add_net(sc_db::ROOT_SCOPE, "i1", m1).unwrap();
     port(&mut t, m1, "q1", PortDir::Output, n1);
     port(&mut t, m1, "q2", PortDir::Output, n1);
     inst(&w.libs, &mut t, m1, "y", "INV1", &[("A", i1), ("Y", n1)]);
@@ -623,10 +629,10 @@ fn a_middle_module_without_sinks_is_not_placed_at_the_corner() {
     let mid = t.add_module("mid");
     let gc = t.add_module("gc");
     t.set_top(Some(top)).unwrap();
-    let a = t.add_net("a", top).unwrap();
-    let nm = t.add_net("nm", mid).unwrap();
-    let ng = t.add_net("ng", gc).unwrap();
-    let ig = t.add_net("ig", gc).unwrap();
+    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+    let nm = t.add_net(sc_db::ROOT_SCOPE, "nm", mid).unwrap();
+    let ng = t.add_net(sc_db::ROOT_SCOPE, "ng", gc).unwrap();
+    let ig = t.add_net(sc_db::ROOT_SCOPE, "ig", gc).unwrap();
     port(&mut t, gc, "q", PortDir::Output, ng);
     port(&mut t, mid, "r", PortDir::Output, nm);
     inst(&w.libs, &mut t, gc, "y", "INV1", &[("A", ig), ("Y", ng)]);
@@ -1002,9 +1008,9 @@ fn a_long_wire_to_a_small_fixed_port_gets_repeaters() {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let a = t.add_net("a", top).unwrap();
-    let n1 = t.add_net("n1", m1).unwrap();
-    let i1 = t.add_net("i1", m1).unwrap();
+    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", m1).unwrap();
+    let i1 = t.add_net(sc_db::ROOT_SCOPE, "i1", m1).unwrap();
     port(&mut t, m1, "q", PortDir::Output, n1);
     inst(&w.libs, &mut t, m1, "y", "INV1", &[("A", i1), ("Y", n1)]);
     for i in 0..3 {

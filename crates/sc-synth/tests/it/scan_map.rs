@@ -351,7 +351,7 @@ fn hand(se_live: bool) -> Result<(BitIr, BModuleId), Vec<Diagnostic>> {
     let mut t: Txn<'_> = db.begin();
     let m: ModuleId = t.add_module("top");
     t.set_top(Some(m)).unwrap();
-    let net = |t: &mut Txn<'_>, name: &str| t.add_net(name, m).unwrap();
+    let net = |t: &mut Txn<'_>, name: &str| t.add_net(sc_db::ROOT_SCOPE, name, m).unwrap();
     let port = |t: &mut Txn<'_>, name: &str, dir, n| {
         let p = t.add_port(m, name, None, dir).unwrap();
         t.connect_port(p, Some(n)).unwrap();
@@ -368,7 +368,12 @@ fn hand(se_live: bool) -> Result<(BitIr, BModuleId), Vec<Diagnostic>> {
     port(&mut t, "q", PortDir::Output, q);
     let zero = t.add_const_net(m, false).unwrap();
     let i = t
-        .add_inst("q_reg", m, MasterRef::LibCell(cell("sdfxtp_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "q_reg",
+            m,
+            MasterRef::LibCell(cell("sdfxtp_1")),
+        )
         .unwrap();
     for (p, n) in [
         ("CLK", clk),

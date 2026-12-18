@@ -1229,7 +1229,7 @@ fn a_ring_net_is_no_signal_net_and_no_supply_net_of_the_other_polarity() {
     // A signal net of the top module named like the chip net `VDD`.
     let top = ctx.db.snapshot().design.top.unwrap();
     let mut tx = ctx.db.begin();
-    tx.add_net("VDD", top).unwrap();
+    tx.add_net(sc_db::ROOT_SCOPE, "VDD", top).unwrap();
     let _ = tx.commit("test net");
     let e = write_def_of(&mut ctx, &reg, dir.path()).unwrap_err();
     assert_eq!(e.code().as_str(), "FLP0131", "{}", e.message);
@@ -1432,6 +1432,7 @@ fn an_instance_with_the_name_of_a_cell_the_finish_makes_is_flp0106() {
     };
     let mut tx = ctx.db.begin();
     tx.add_inst(
+        sc_db::ROOT_SCOPE,
         "io_corner_bottom_right",
         top,
         sc_db::MasterRef::LibCell(lib_cell),

@@ -279,15 +279,30 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
     for i in (0..old.modules.len()).filter(|&i| mm[i as usize].is_some()) {
         new.modules.push(*old.modules.name.get(i));
     }
+    // The scopes keep their numbers: the rows of the hierarchy record and the columns of the
+    // objects name them. A scope of a module that is gone keeps its row, with no owner.
+    for i in 0..old.scopes.len() {
+        let t = &old.scopes;
+        let owner = mm
+            .get(t.owner.get(i).index())
+            .copied()
+            .flatten()
+            .map_or(crate::tables::NO_OWNER, ModuleId::new);
+        new.scopes
+            .push(*t.parent.get(i), *t.name.get(i), *t.path.get(i), owner);
+    }
     for i in (0..old.insts.len()).filter(|&i| im[i as usize].is_some()) {
         let t = &old.insts;
         let master = match *t.master.get(i) {
             MasterRef::Module(m) => MasterRef::Module(module(m)?),
             lib @ MasterRef::LibCell(_) => lib,
         };
-        let id = new
-            .insts
-            .push(*t.name.get(i), module(*t.parent.get(i))?, master);
+        let id = new.insts.push(
+            *t.scope.get(i),
+            *t.name.get(i),
+            module(*t.parent.get(i))?,
+            master,
+        );
         new.insts.place(
             id,
             sc_core::geom::Point {
@@ -310,6 +325,7 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
     for i in (0..old.nets.len()).filter(|&i| nm[i as usize].is_some()) {
         let t = &old.nets;
         let id = new.nets.push_bit(
+            *t.scope.get(i),
             *t.name.get(i),
             t.bit_of(NetId::new(i)),
             module(*t.parent.get(i))?,
@@ -424,10 +440,12 @@ mod tests {
     fn three(db: &mut Db) -> [InstId; 3] {
         let mut t = db.begin();
         let top = t.add_module("top");
-        let n = t.add_net("n", top).unwrap();
+        let n = t.add_net(crate::ROOT_SCOPE, "n", top).unwrap();
         let mut ids = [InstId::new(0); 3];
         for (k, name) in ["a", "b", "c"].into_iter().enumerate() {
-            let i = t.add_inst(name, top, MasterRef::Module(top)).unwrap();
+            let i = t
+                .add_inst(crate::ROOT_SCOPE, name, top, MasterRef::Module(top))
+                .unwrap();
             let p = t.add_pin(i, "z").unwrap();
             t.connect(p, Some(n)).unwrap();
             ids[k] = i;
@@ -492,6 +510,33 @@ mod tests {
         assert_eq!(before.design.generation, 0);
     }
 
+    /// The scopes keep their numbers through a compaction: the columns of the objects and the rows
+    /// of the hierarchy record name them. The owner follows the renumbered module, and the scope
+    /// of a module that is gone stays as a row with no owner.
+    #[test]
+    fn compact_keeps_the_scope_numbers_and_follows_the_owner() {
+        use sc_core::id::ScopeId;
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let gone = t.add_module("gone");
+        let kept = t.add_module("kept");
+        let s1 = t.add_scope(ScopeId::ROOT, gone, "a").unwrap();
+        let s2 = t.add_scope(ScopeId::ROOT, kept, "b").unwrap();
+        let s3 = t.add_scope(s2, kept, "c").unwrap();
+        let cell = t.add_inst(s3, "g", kept, MasterRef::Module(kept)).unwrap();
+        t.set_top(Some(kept)).unwrap();
+        t.delete_modules(&[gone]).unwrap();
+        let _ = t.commit("scopes");
+        db.compact().unwrap();
+        let d = db.snapshot().design;
+        assert_eq!(d.scopes.len(), 3);
+        assert_eq!(d.scopes.owner_of(s1), Some(crate::tables::NO_OWNER));
+        assert_eq!(d.scopes.owner_of(s2), Some(ModuleId::new(0)));
+        assert_eq!(d.scopes.parent_of(s3), Some(s2));
+        assert_eq!(*d.insts.scope.get(cell.raw()), s3);
+        assert_eq!(d.name(d.scopes.path_of(s3).unwrap()), "b/c");
+    }
+
     #[test]
     fn compact_keeps_constraints() {
         use crate::constraints::{Cmd, Constraint, SrcSpan};
@@ -524,7 +569,9 @@ mod tests {
         assert!(db.snapshot().epoch > old);
         let mut t = db.begin();
         let top = sc_core::id::ModuleId::new(0);
-        let i = t.add_inst("d", top, MasterRef::Module(top)).unwrap();
+        let i = t
+            .add_inst(crate::ROOT_SCOPE, "d", top, MasterRef::Module(top))
+            .unwrap();
         assert_eq!(i, InstId::new(2));
     }
 
@@ -536,12 +583,12 @@ mod tests {
             // A dropped transaction leaves a dead module and a dead net behind.
             let mut t = db.begin();
             let m = t.add_module("junk");
-            t.add_net("j", m).unwrap();
+            t.add_net(crate::ROOT_SCOPE, "j", m).unwrap();
         }
         let mut t = db.begin();
         let top = t.add_module("top");
-        let _ = t.add_net("a", top).unwrap();
-        let n1 = t.add_net("b", top).unwrap();
+        let _ = t.add_net(crate::ROOT_SCOPE, "a", top).unwrap();
+        let n1 = t.add_net(crate::ROOT_SCOPE, "b", top).unwrap();
         let pa = t.add_port(top, "a", None, PortDir::Input).unwrap();
         let pb = t.add_port(top, "b", Some(0), PortDir::Output).unwrap();
         t.connect_port(pb, Some(n1)).unwrap();
@@ -664,15 +711,21 @@ mod tests {
             // module and net IDs shift.
             let mut t = db.begin();
             let m = t.add_module("junk");
-            t.add_net("j", m).unwrap();
+            t.add_net(crate::ROOT_SCOPE, "j", m).unwrap();
         }
         let mut t = db.begin();
         let top = t.add_module("top");
-        let n0 = t.add_net("n0", top).unwrap();
-        let n1 = t.add_net("n1", top).unwrap();
-        let ua = t.add_inst("ua", top, MasterRef::Module(top)).unwrap();
-        let ub = t.add_inst("ub", top, MasterRef::Module(top)).unwrap();
-        let uc = t.add_inst("uc", top, MasterRef::Module(top)).unwrap();
+        let n0 = t.add_net(crate::ROOT_SCOPE, "n0", top).unwrap();
+        let n1 = t.add_net(crate::ROOT_SCOPE, "n1", top).unwrap();
+        let ua = t
+            .add_inst(crate::ROOT_SCOPE, "ua", top, MasterRef::Module(top))
+            .unwrap();
+        let ub = t
+            .add_inst(crate::ROOT_SCOPE, "ub", top, MasterRef::Module(top))
+            .unwrap();
+        let uc = t
+            .add_inst(crate::ROOT_SCOPE, "uc", top, MasterRef::Module(top))
+            .unwrap();
         let box_a = Rect::new(pt(0, 0), pt(4, 5));
         let box_b = Rect::new(pt(10, 10), pt(30, 20));
         let b0 = t
@@ -821,8 +874,8 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let dead = t.add_net("dead", top).unwrap();
-        let live = t.add_net("live", top).unwrap();
+        let dead = t.add_net(crate::ROOT_SCOPE, "dead", top).unwrap();
+        let live = t.add_net(crate::ROOT_SCOPE, "live", top).unwrap();
         let rec = ArithRecord {
             kind: ArithKind::Sum,
             width: 1,
@@ -878,8 +931,8 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let dead = t.add_net("dead", top).unwrap();
-        let live = t.add_net("live", top).unwrap();
+        let dead = t.add_net(crate::ROOT_SCOPE, "dead", top).unwrap();
+        let live = t.add_net(crate::ROOT_SCOPE, "live", top).unwrap();
         let s = t.add_dp_region_with(
             "top.sum0",
             ArithRecord {

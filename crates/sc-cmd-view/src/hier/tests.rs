@@ -132,22 +132,32 @@ fn flat(extra: usize) -> Db {
         t.add_module("C"),
     );
     t.set_top(Some(top)).unwrap();
-    t.add_inst("u0", top, buf).unwrap();
-    t.add_inst("alpha", top, MasterRef::Module(a)).unwrap();
-    t.add_inst("beta", top, MasterRef::Module(c)).unwrap();
-    t.add_inst("g[10]", top, MasterRef::Module(c)).unwrap();
-    t.add_inst("g[2]", top, MasterRef::Module(c)).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "u0", top, buf).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "alpha", top, MasterRef::Module(a))
+        .unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "beta", top, MasterRef::Module(c))
+        .unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "g[10]", top, MasterRef::Module(c))
+        .unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "g[2]", top, MasterRef::Module(c))
+        .unwrap();
     for i in 0..extra {
-        t.add_inst(&format!("m{i}"), top, MasterRef::Module(c))
-            .unwrap();
+        t.add_inst(
+            sc_db::ROOT_SCOPE,
+            &format!("m{i}"),
+            top,
+            MasterRef::Module(c),
+        )
+        .unwrap();
     }
-    t.add_inst("a1", a, buf).unwrap();
-    t.add_inst("a2", a, buf).unwrap();
-    t.add_inst("inner", a, MasterRef::Module(b)).unwrap();
-    t.add_inst("b1", b, buf).unwrap();
-    t.add_inst("b2", b, buf).unwrap();
-    t.add_inst("blk", b, blk).unwrap();
-    t.add_inst("c1", c, buf).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "a1", a, buf).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "a2", a, buf).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "inner", a, MasterRef::Module(b))
+        .unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "b1", b, buf).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "b2", b, buf).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "blk", b, blk).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "c1", c, buf).unwrap();
     let _ = t.commit("d");
     let mut t = db.begin();
     sc_db::flatten(&mut t).unwrap();
@@ -1534,8 +1544,9 @@ fn cva6_like() -> Fixture {
         ("csr_regfile_i", "csr_regfile"),
     ] {
         let m = t.add_module(module);
-        t.add_inst("c0", m, buf).unwrap();
-        t.add_inst(inst, top, MasterRef::Module(m)).unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, "c0", m, buf).unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, inst, top, MasterRef::Module(m))
+            .unwrap();
     }
     let _ = t.commit("d");
     let mut t = db.begin();

@@ -14,8 +14,13 @@ fn snapshot() -> sc_db::Snapshot {
     let sub = tx.add_module("sub");
     tx.set_top(Some(top))
         .unwrap_or_else(|e| panic!("fixture top: {e}"));
-    tx.add_inst("child", top, sc_db::MasterRef::Module(sub))
-        .unwrap_or_else(|e| panic!("fixture child: {e}"));
+    tx.add_inst(
+        sc_db::ROOT_SCOPE,
+        "child",
+        top,
+        sc_db::MasterRef::Module(sub),
+    )
+    .unwrap_or_else(|e| panic!("fixture child: {e}"));
     let _ = tx.commit("source admission");
     db.snapshot()
 }

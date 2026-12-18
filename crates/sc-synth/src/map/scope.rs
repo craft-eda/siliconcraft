@@ -592,7 +592,7 @@ pub fn splice(
                 NetId::new(n)
             } else {
                 let n = txn
-                    .add_net(&format!("n{next}"), dm)
+                    .add_net(sc_db::ROOT_SCOPE, &format!("n{next}"), dm)
                     .map_err(Diagnostic::from)?;
                 *next += 1;
                 n
@@ -632,6 +632,7 @@ pub fn splice(
         }
         let inst = txn
             .add_inst(
+                sc_db::ROOT_SCOPE,
                 &name_in(&scopes, g.origin(ir), &format!("g{next}")),
                 dm,
                 MasterRef::LibCell(g.cell),
@@ -700,6 +701,7 @@ pub fn splice(
             let master = libs.master(buf);
             let inst = txn
                 .add_inst(
+                    sc_db::ROOT_SCOPE,
                     &name_in(&scopes, ir.node_origin(out.node()), &format!("g{next}")),
                     dm,
                     MasterRef::LibCell(buf),

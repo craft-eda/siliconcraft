@@ -49,7 +49,7 @@ fn cased() -> Db {
     let n3 = net(&db, pin(&db, "g3", "Y"));
     let mut x = db.begin();
     let top = x.design().top.unwrap();
-    let mut new = |name: &str| x.add_net(name, top).unwrap();
+    let mut new = |name: &str| x.add_net(sc_db::ROOT_SCOPE, name, top).unwrap();
     let (mode, m, m2, mx, hi, n7, ncb) = (
         new("n_mode"),
         new("n_m"),
@@ -86,7 +86,9 @@ fn cased() -> Db {
         ),
     ];
     for (name, master, pins) in cells {
-        let i = x.add_inst(name, top, cell(master)).unwrap();
+        let i = x
+            .add_inst(sc_db::ROOT_SCOPE, name, top, cell(master))
+            .unwrap();
         for &(p, n) in pins {
             let pin = x.add_pin(i, p).unwrap();
             x.connect(pin, Some(n)).unwrap();
@@ -269,13 +271,18 @@ fn add_cells(db: &mut Db, cells: &[(&str, &str, &[PinOn<'_>])]) {
     let top = x.design().top.unwrap();
     for &(name, master, pins) in cells {
         let i = x
-            .add_inst(name, top, MasterRef::LibCell(libs.cell(master).unwrap()))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                name,
+                top,
+                MasterRef::LibCell(libs.cell(master).unwrap()),
+            )
             .unwrap();
         for &(p, n) in pins {
             let pin = x.add_pin(i, p).unwrap();
             let net = match n {
                 Some(Ok(n)) => Some(n),
-                Some(Err(name)) => Some(x.add_net(name, top).unwrap()),
+                Some(Err(name)) => Some(x.add_net(sc_db::ROOT_SCOPE, name, top).unwrap()),
                 None => None,
             };
             if net.is_some() {

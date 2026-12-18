@@ -721,7 +721,7 @@ impl Hand {
 }
 
 fn net(t: &mut Txn<'_>, m: ModuleId, name: &str) -> NetId {
-    t.add_net(name, m).unwrap()
+    t.add_net(sc_db::ROOT_SCOPE, name, m).unwrap()
 }
 
 fn port(t: &mut Txn<'_>, m: ModuleId, name: &str, dir: PortDir, n: Option<NetId>) {
@@ -731,7 +731,12 @@ fn port(t: &mut Txn<'_>, m: ModuleId, name: &str, dir: PortDir, n: Option<NetId>
 
 fn inst(t: &mut Txn<'_>, m: ModuleId, name: &str, cell_name: &str, pins: &[(&str, Option<NetId>)]) {
     let i = t
-        .add_inst(name, m, MasterRef::LibCell(cell(cell_name)))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            name,
+            m,
+            MasterRef::LibCell(cell(cell_name)),
+        )
         .unwrap();
     for (p, n) in pins {
         let pin = t.add_pin(i, p).unwrap();
@@ -923,7 +928,8 @@ fn a_module_that_instantiates_itself_is_syn0522() {
     let h = Hand::new(|t| {
         let m = t.add_module("top");
         t.set_top(Some(m)).unwrap();
-        t.add_inst("u", m, MasterRef::Module(m)).unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, "u", m, MasterRef::Module(m))
+            .unwrap();
     });
     assert_eq!(
         expect(h.import(false), &SYN0522),
@@ -1013,7 +1019,12 @@ fn replace_cell(db: &mut Db, name: &str, new_cell: &str, renames: &[(&str, &str)
         .collect();
     t.delete_inst(i).unwrap();
     let n = t
-        .add_inst(name, parent, MasterRef::LibCell(cell(new_cell)))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            name,
+            parent,
+            MasterRef::LibCell(cell(new_cell)),
+        )
         .unwrap();
     for (pin, net) in pins {
         let pin = renames
@@ -1800,7 +1811,9 @@ fn a_three_state_port_in_a_flattened_module_is_syn0524() {
         port(t, top, "a", PortDir::Input, Some(ta));
         port(t, top, "en", PortDir::Input, Some(ten));
         port(t, top, "y", PortDir::Output, Some(ty));
-        let u = t.add_inst("u", top, MasterRef::Module(child)).unwrap();
+        let u = t
+            .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::Module(child))
+            .unwrap();
         for (name, n) in [("a", ta), ("en", ten), ("z", ty)] {
             let p = t.add_pin_bit(u, name, None).unwrap();
             t.connect(p, Some(n)).unwrap();

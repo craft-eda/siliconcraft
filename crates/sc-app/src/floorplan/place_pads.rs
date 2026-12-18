@@ -137,7 +137,12 @@ floorplan.place_pads -require clean -label pads
             for c in &plan.creates {
                 let id = match c.inst {
                     Some(id) => id,
-                    None => tx.add_inst(&c.name, top_id, MasterRef::LibCell(c.cell))?,
+                    None => tx.add_inst(
+                        sc_db::ROOT_SCOPE,
+                        &c.name,
+                        top_id,
+                        MasterRef::LibCell(c.cell),
+                    )?,
                 };
                 tx.place(id, c.at, c.orient, PlaceStatus::Fixed)?;
             }

@@ -62,7 +62,7 @@ fn design(leaves: usize, nets: usize, subs: usize) -> Design {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let tn: Vec<NetId> = (0..nets)
-        .map(|i| t.add_net(&format!("n{i}"), top).unwrap())
+        .map(|i| t.add_net(sc_db::ROOT_SCOPE, &format!("n{i}"), top).unwrap())
         .collect();
     for i in 0..leaves {
         inst(
@@ -78,9 +78,9 @@ fn design(leaves: usize, nets: usize, subs: usize) -> Design {
     let mut insts = Vec::new();
     for j in 0..subs {
         let m = t.add_module(&format!("m{j}"));
-        let a = t.add_net("a", m).unwrap();
-        let b = t.add_net("b", m).unwrap();
-        let c = t.add_net("c", m).unwrap();
+        let a = t.add_net(sc_db::ROOT_SCOPE, "a", m).unwrap();
+        let b = t.add_net(sc_db::ROOT_SCOPE, "b", m).unwrap();
+        let c = t.add_net(sc_db::ROOT_SCOPE, "c", m).unwrap();
         let pi = t.add_port(m, "i", None, PortDir::Input).unwrap();
         t.connect_port(pi, Some(a)).unwrap();
         let pq = t.add_port(m, "q", None, PortDir::Output).unwrap();
@@ -164,7 +164,9 @@ fn random_commit(
                     ds.subs[rng.below(ds.subs.len())]
                 };
                 let nets = nets_of_module(t.design(), m);
-                let fresh = t.add_net(&format!("f{round}_{k}"), m).unwrap();
+                let fresh = t
+                    .add_net(sc_db::ROOT_SCOPE, &format!("f{round}_{k}"), m)
+                    .unwrap();
                 let a = nets[rng.below(nets.len())];
                 inst(
                     libs,
@@ -324,7 +326,7 @@ fn the_work_of_a_patch_follows_the_edits_not_the_design() {
             t.connect(p, Some(nets_top[(k as usize + 1) % nets_top.len()]))
                 .unwrap();
         }
-        let f = t.add_net("fresh", ds.top).unwrap();
+        let f = t.add_net(sc_db::ROOT_SCOPE, "fresh", ds.top).unwrap();
         inst(
             &libs,
             &mut t,
@@ -410,7 +412,7 @@ fn a_punched_port_and_its_undo_leave_a_patched_index_equal_to_a_fresh_one() {
     let mut t = ds.w.db.begin();
     let top_net = nets_of_module(t.design(), ds.top)[0];
     let m = ds.subs[0];
-    let n = t.add_net("p_n", m).unwrap();
+    let n = t.add_net(sc_db::ROOT_SCOPE, "p_n", m).unwrap();
     let q = t.add_port(m, "p", None, PortDir::Input).unwrap();
     t.connect_port(q, Some(n)).unwrap();
     let pp = t.add_pin(ds.sub_insts[0], "p").unwrap();

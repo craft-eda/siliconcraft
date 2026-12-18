@@ -12,7 +12,7 @@ fn missing_die_and_unplaced_are_reported_not_fatal() {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let cell = sc_db::MasterRef::LibCell(sc_core::id::LibCellId::new(0));
-    let placed = t.add_inst("p", top, cell).unwrap();
+    let placed = t.add_inst(sc_db::ROOT_SCOPE, "p", top, cell).unwrap();
     t.place(
         placed,
         Point { x: 100, y: 100 },
@@ -21,7 +21,8 @@ fn missing_die_and_unplaced_are_reported_not_fatal() {
     )
     .unwrap();
     for i in 0..3 {
-        t.add_inst(&format!("u{i}"), top, cell).unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, &format!("u{i}"), top, cell)
+            .unwrap();
     }
     // A row of a site the library does not have, and an empty row.
     t.add_row(

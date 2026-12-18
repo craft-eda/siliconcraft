@@ -598,8 +598,13 @@ fn flp0116_a_signal_pad_with_no_port() {
         snap.design.libs.as_deref().unwrap().cell("tpad").unwrap()
     };
     let mut tx = ctx.db.begin();
-    tx.add_inst("stray", top, sc_db::MasterRef::LibCell(cell))
-        .unwrap();
+    tx.add_inst(
+        sc_db::ROOT_SCOPE,
+        "stray",
+        top,
+        sc_db::MasterRef::LibCell(cell),
+    )
+    .unwrap();
     let _ = tx.commit("test stray");
     let e = clean(&mut ctx, &reg);
     let hit: Vec<_> = e.iter().filter(|x| x.0 == "FLP0116").collect();

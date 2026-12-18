@@ -274,7 +274,12 @@ finish.fillers -filler_masters {sky130_fd_sc_hd__fill_1 sky130_fd_sc_hd__fill_2 
         let applied = (|| {
             for (r, pl) in rows.iter().zip(&plans) {
                 for (name, m, x) in &pl.insts {
-                    let id = t.add_inst(name, top, MasterRef::LibCell(masters[*m].0.cell))?;
+                    let id = t.add_inst(
+                        sc_db::ROOT_SCOPE,
+                        name,
+                        top,
+                        MasterRef::LibCell(masters[*m].0.cell),
+                    )?;
                     t.place(
                         id,
                         Point {

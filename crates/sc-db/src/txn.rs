@@ -7,7 +7,8 @@ use sc_api::diag::{Diagnostic, ObjRef};
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{
     BlockageId, BusId, DpRegionId, GcellGridId, GroupId, InstId, IoPinId, LayerId, LibCellId,
-    ModuleId, NameId, NetId, PinId, PortId, RegionId, RowId, SegId, TrackId, ViaDefId, ViaId,
+    ModuleId, NameId, NetId, PinId, PortId, RegionId, RowId, ScopeId, SegId, TrackId, ViaDefId,
+    ViaId,
 };
 use sc_core::names::NameLookup;
 
@@ -46,6 +47,11 @@ pub struct Txn<'a> {
     const_nets: HashMap<(ModuleId, bool), NetId>,
     /// True once `const_nets` holds the nets that existed before the first call.
     const_indexed: bool,
+    /// The paths that a local name of the root scope reads through: for each instance or net
+    /// at the root scope whose name has a `/`, the module and every prefix of the name at a
+    /// separator. Filled by one pass over the rows on the first `add_scope`, then kept up to
+    /// date by `add_inst` and `add_net_bit`.
+    local_paths: Option<std::collections::HashSet<(ModuleId, String)>>,
     /// True while a call that moves hierarchy may edit guarded modules.
     guard_off: bool,
     /// The notes of the calls that dissolved datapath regions on their own (a deleted boundary
@@ -93,6 +99,7 @@ impl<'a> Txn<'a> {
             bulk: None,
             const_nets: HashMap::new(),
             const_indexed: false,
+            local_paths: None,
             guard_off: false,
             notes: Vec::new(),
             #[cfg(test)]
@@ -171,6 +178,86 @@ impl<'a> Txn<'a> {
         let id = self.db.intern(s);
         self.design.names = self.db.names_column().clone();
         id
+    }
+
+    /// `scope` is the root or a scope of the tree of `module`.
+    fn check_scope(&self, scope: ScopeId, module: ModuleId) -> Result<(), DbError> {
+        if scope.is_root() {
+            return Ok(());
+        }
+        let t = &self.design.scopes;
+        if !t.contains(scope) {
+            return Err(DbError::BadScope(format!(
+                "{scope} is not a row of the scope table"
+            )));
+        }
+        if t.owner_of(scope) != Some(module) {
+            return Err(DbError::BadScope(format!(
+                "{scope} is not in the tree of {module}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// A local name in the root scope that has a `/` must not read as a path through a scope of
+    /// the module: a cell in that scope would have the same flat name.
+    /// True when a root scope object of `module` has a name that reads through `path`.
+    fn reads_through(&mut self, module: ModuleId, path: &str) -> bool {
+        if self.local_paths.is_none() {
+            let d = &self.design;
+            let mut set = std::collections::HashSet::new();
+            let mut add = |m: ModuleId, local: &str| {
+                for (prefix, _) in sc_core::hier_name::scopes(local) {
+                    set.insert((m, prefix.to_owned()));
+                }
+            };
+            for i in 0..d.insts.len() {
+                if d.insts.scope.get(i).is_root() && *d.insts.alive.get(i) {
+                    add(*d.insts.parent.get(i), d.inst_local(i));
+                }
+            }
+            for i in 0..d.nets.len() {
+                if d.nets.scope.get(i).is_root() && *d.nets.alive.get(i) {
+                    add(*d.nets.parent.get(i), d.net_local(i));
+                }
+            }
+            self.local_paths = Some(set);
+        }
+        self.local_paths
+            .as_ref()
+            .is_some_and(|s| s.contains(&(module, path.to_owned())))
+    }
+
+    /// Notes the prefixes of a root scope name for [`Txn::reads_through`].
+    fn note_local(&mut self, scope: ScopeId, module: ModuleId, local: &str) {
+        if let Some(set) = self.local_paths.as_mut()
+            && scope.is_root()
+        {
+            for (prefix, _) in sc_core::hier_name::scopes(local) {
+                set.insert((module, prefix.to_owned()));
+            }
+        }
+    }
+
+    fn check_flat_name(
+        &self,
+        scope: ScopeId,
+        module: ModuleId,
+        local: &str,
+    ) -> Result<(), DbError> {
+        if !scope.is_root() || !sc_core::hier_name::has_sep(local) {
+            return Ok(());
+        }
+        for (prefix, _) in sc_core::hier_name::scopes(local) {
+            if let Some(id) = self.db.find_name(prefix)
+                && self.design.scopes.has_path(module, id)
+            {
+                return Err(DbError::AmbiguousName(format!(
+                    "the name `{local}` reads as a path through the scope `{prefix}` of module {module}"
+                )));
+            }
+        }
+        Ok(())
     }
 
     fn check_module(&self, id: ModuleId) -> Result<(), DbError> {
@@ -308,7 +395,63 @@ impl<'a> Txn<'a> {
         id
     }
 
-    /// Adds an instance. It starts unplaced.
+    /// Adds a scope: an instance of the logical tree that lies in the tree of module `owner`,
+    /// under `parent` (the root, or a scope of `owner`). `name` is one path segment; the flat
+    /// path of the scope is the path of `parent` and `name` joined.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `owner` is not a live module.
+    /// [`DbError::BadScope`] when `parent` is not the root or a scope of `owner`, `name` is not
+    /// one path segment, or `owner` already has a scope with that path.
+    pub fn add_scope(
+        &mut self,
+        parent: ScopeId,
+        owner: ModuleId,
+        name: &str,
+    ) -> Result<ScopeId, DbError> {
+        self.check_module(owner)?;
+        self.check_scope(parent, owner)?;
+        if let Err(why) = sc_core::hier_name::seg(name) {
+            return Err(DbError::BadScope(format!(
+                "scope name `{name}` is not one path segment: {why}"
+            )));
+        }
+        let parent_path = self
+            .design
+            .scopes
+            .path_of(parent)
+            .map_or(String::new(), |p| self.db.name(p).to_owned());
+        let path = sc_core::hier_name::object(&parent_path, name);
+        let n = self.intern(name);
+        let p = self.intern(&path);
+        if self.design.scopes.has_path(owner, p) {
+            return Err(DbError::BadScope(format!(
+                "module {owner} already has a scope with the path `{path}`"
+            )));
+        }
+        if self.reads_through(owner, &path) {
+            return Err(DbError::AmbiguousName(format!(
+                "the scope `{path}` of module {owner} has the path that the name of a cell or net at the top reads through"
+            )));
+        }
+        let id = self.design.scopes.push(parent, n, p, owner);
+        self.log_netlist(
+            |b| b.scopes += 1,
+            || Op::AddScope {
+                parent,
+                name: n,
+                owner,
+                id,
+            },
+        );
+        Ok(id)
+    }
+
+    /// Adds an instance in `scope` (the root for none). It starts unplaced.
+    ///
+    /// `name` is the local name, read verbatim: a text with a `/` in a scope that is the root is
+    /// a name, not a path. [`DbError::AmbiguousName`] when it would read as a path through a
+    /// scope of the module (the flat name of a cell in that scope is the same text).
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `parent`, or `master` that is a
@@ -317,6 +460,7 @@ impl<'a> Txn<'a> {
     /// every library cell while no library set is loaded.
     pub fn add_inst(
         &mut self,
+        scope: ScopeId,
         name: &str,
         parent: ModuleId,
         master: MasterRef,
@@ -326,16 +470,20 @@ impl<'a> Txn<'a> {
             MasterRef::Module(m) => self.check_module(m)?,
             MasterRef::LibCell(c) => self.check_lib_cell(c)?,
         }
+        self.check_scope(scope, parent)?;
+        self.check_flat_name(scope, parent, name)?;
         self.guard_module(parent)?;
         let n = self.intern(name);
         while self.design.insts.len() < self.db.hwm.insts {
             self.design.insts.push_tombstone();
         }
-        let id = self.design.insts.push(n, parent, master);
+        let id = self.design.insts.push(scope, n, parent, master);
+        self.note_local(scope, parent, name);
         self.db.hwm.insts = id.raw() + 1;
         self.log_netlist(
             |b| b.insts += 1,
             || Op::AddInst {
+                scope,
                 name: n,
                 parent,
                 master,
@@ -375,8 +523,13 @@ impl<'a> Txn<'a> {
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `parent` is not a live module.
-    pub fn add_net(&mut self, name: &str, parent: ModuleId) -> Result<NetId, DbError> {
-        self.add_net_bit(name, None, parent)
+    pub fn add_net(
+        &mut self,
+        scope: ScopeId,
+        name: &str,
+        parent: ModuleId,
+    ) -> Result<NetId, DbError> {
+        self.add_net_bit(scope, name, None, parent)
     }
 
     /// Adds a net that is bit `bit` of a bus, or a scalar net when `bit` is `None`.
@@ -386,18 +539,27 @@ impl<'a> Txn<'a> {
     /// [`DbError::BitRange`] when `bit` is `i32::MIN`.
     pub fn add_net_bit(
         &mut self,
+        scope: ScopeId,
         name: &str,
         bit: Option<i32>,
         parent: ModuleId,
     ) -> Result<NetId, DbError> {
         self.check_module(parent)?;
         check_bit(bit)?;
+        self.check_scope(scope, parent)?;
+        if !scope.is_root() && (name == "<const0>" || name == "<const1>") {
+            return Err(DbError::ConstNotRoot {
+                name: name.to_owned(),
+            });
+        }
+        self.check_flat_name(scope, parent, name)?;
         self.guard_module(parent)?;
         let n = self.intern(name);
         while self.design.nets.len() < self.db.hwm.nets {
             self.design.nets.push_tombstone();
         }
-        let id = self.design.nets.push_bit(n, bit, parent);
+        let id = self.design.nets.push_bit(scope, n, bit, parent);
+        self.note_local(scope, parent, name);
         self.db.hwm.nets = id.raw() + 1;
         if self.const_indexed && (name == "<const0>" || name == "<const1>") {
             self.const_nets
@@ -407,6 +569,7 @@ impl<'a> Txn<'a> {
         self.log_netlist(
             |b| b.nets += 1,
             || Op::AddNet {
+                scope,
                 name: n,
                 bit,
                 parent,
@@ -438,7 +601,11 @@ impl<'a> Txn<'a> {
             }
             return Ok(net);
         }
-        let net = self.add_net(if value { "<const1>" } else { "<const0>" }, parent)?;
+        let net = self.add_net(
+            ScopeId::ROOT,
+            if value { "<const1>" } else { "<const0>" },
+            parent,
+        )?;
         self.set_net_constant(net, Some(value))?;
         self.const_nets.insert((parent, value), net);
         Ok(net)
@@ -2410,7 +2577,7 @@ impl<'a> Txn<'a> {
 mod tests {
     use proptest::prelude::*;
     use sc_api::diag::{Code, Diagnostic, ObjRef};
-    use sc_core::id::{InstId, ModuleId, NetId, PinId, PortId};
+    use sc_core::id::{InstId, ModuleId, NetId, PinId, PortId, ScopeId};
     use sc_core::names::NameLookup;
 
     use crate::db::Db;
@@ -2433,7 +2600,7 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let inst = t.add_inst("inst", top, M(top)).unwrap();
+        let inst = t.add_inst(crate::ROOT_SCOPE, "inst", top, M(top)).unwrap();
         let port = t.add_port(top, "a", None, PortDir::Input).unwrap();
         t.set_top(Some(top)).unwrap();
         let io = t.add_io_pin(port).unwrap();
@@ -2525,7 +2692,7 @@ mod tests {
             let mut db = Db::new();
             let mut t = db.begin();
             let top = t.add_module("top");
-            let i = t.add_inst("i", top, M(top)).unwrap();
+            let i = t.add_inst(crate::ROOT_SCOPE, "i", top, M(top)).unwrap();
             t.place(i, at, orient, PlaceStatus::Unplaced).unwrap();
             let _ = t.commit("c");
             db.snapshot().design
@@ -2542,8 +2709,10 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let module = t.add_module("mod_a");
-        let inst = t.add_inst("inst_a", module, M(module)).unwrap();
-        let net = t.add_net("net_a", module).unwrap();
+        let inst = t
+            .add_inst(crate::ROOT_SCOPE, "inst_a", module, M(module))
+            .unwrap();
+        let net = t.add_net(crate::ROOT_SCOPE, "net_a", module).unwrap();
         let pin = t.add_pin(inst, "pin_a").unwrap();
         let port = t.add_port(module, "port_a", None, PortDir::Input).unwrap();
         let group = t.add_group("group_a", None).unwrap();
@@ -2646,8 +2815,8 @@ mod tests {
     fn build(db: &mut Db) -> (InstId, InstId, [PinId; 4]) {
         let mut t = db.begin();
         let top = t.add_module("top");
-        let u0 = t.add_inst("u0", top, M(top)).unwrap();
-        let u1 = t.add_inst("u1", top, M(top)).unwrap();
+        let u0 = t.add_inst(crate::ROOT_SCOPE, "u0", top, M(top)).unwrap();
+        let u1 = t.add_inst(crate::ROOT_SCOPE, "u1", top, M(top)).unwrap();
         let p0 = t.add_pin(u0, "a").unwrap();
         let p1 = t.add_pin(u1, "a").unwrap();
         let _ = t.commit("one");
@@ -2674,7 +2843,7 @@ mod tests {
         let mut db = Db::new();
         let (u0, u1, [p0, p1, p2, p3]) = build(&mut db);
         let mut t = db.begin();
-        let net = t.add_net("n", ModuleId::new(0)).unwrap();
+        let net = t.add_net(crate::ROOT_SCOPE, "n", ModuleId::new(0)).unwrap();
         t.connect(p2, Some(net)).unwrap();
         t.connect(p3, Some(net)).unwrap();
         t.connect(p0, None).unwrap();
@@ -2697,7 +2866,12 @@ mod tests {
         let (u0, u1, _) = build(&mut db);
         let mut t = db.begin();
         let u2 = t
-            .add_inst("u2", ModuleId::new(0), M(ModuleId::new(0)))
+            .add_inst(
+                crate::ROOT_SCOPE,
+                "u2",
+                ModuleId::new(0),
+                M(ModuleId::new(0)),
+            )
             .unwrap();
         t.add_pin(u2, "z").unwrap();
         t.delete_inst(u0).unwrap();
@@ -2723,8 +2897,8 @@ mod tests {
     fn logic(db: &mut Db) -> (ModuleId, NetId, NetId) {
         let mut t = db.begin();
         let top = t.add_module("top");
-        let n0 = t.add_net("n0", top).unwrap();
-        let n1 = t.add_net_bit("n", Some(1), top).unwrap();
+        let n0 = t.add_net(crate::ROOT_SCOPE, "n0", top).unwrap();
+        let n1 = t.add_net_bit(crate::ROOT_SCOPE, "n", Some(1), top).unwrap();
         let _ = t.commit("logic");
         (top, n0, n1)
     }
@@ -2737,7 +2911,9 @@ mod tests {
         let (top, n0, _) = logic(&mut db);
         let mut t = db.begin();
         assert_eq!(t.ops().unwrap().len(), 0);
-        let u0 = t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
+        let u0 = t
+            .add_inst(crate::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
+            .unwrap();
         let pin = t.add_pin(u0, "a").unwrap();
         t.connect(pin, Some(n0)).unwrap();
         t.place(
@@ -2773,10 +2949,12 @@ mod tests {
         let mut t = db.begin();
         t.bulk();
         let sub = t.add_module("sub");
-        let u0 = t.add_inst("u0", top, MasterRef::Module(sub)).unwrap();
+        let u0 = t
+            .add_inst(crate::ROOT_SCOPE, "u0", top, MasterRef::Module(sub))
+            .unwrap();
         let pin = t.add_pin(u0, "a").unwrap();
         t.connect(pin, Some(n0)).unwrap();
-        t.add_net("n2", top).unwrap();
+        t.add_net(crate::ROOT_SCOPE, "n2", top).unwrap();
         t.set_top(Some(top)).unwrap();
         let change = t.commit("bulk");
         let want = Bulk {
@@ -2810,7 +2988,7 @@ mod tests {
         assert!(db.snapshot().design.content_eq(&after.design));
         // The same calls outside a bulk transaction are one operation each.
         let mut t = db.begin();
-        t.add_net("n3", top).unwrap();
+        t.add_net(crate::ROOT_SCOPE, "n3", top).unwrap();
         let change = t.commit("one");
         assert!(!change.dirty.netlist);
         assert!(matches!(
@@ -2821,6 +2999,97 @@ mod tests {
 
     fn code<E: Into<Diagnostic>>(e: E) -> Code {
         e.into().code().clone()
+    }
+
+    #[test]
+    #[allow(clippy::many_single_char_names, reason = "short names of a small test")]
+    fn a_scope_has_a_path_and_an_object_lies_in_the_scope_of_its_module() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let m = t.add_module("m");
+        let other = t.add_module("other");
+        let a = t.add_scope(ScopeId::ROOT, m, "a").unwrap();
+        let ab = t.add_scope(a, m, "b").unwrap();
+        let ta = t.add_scope(ScopeId::ROOT, other, "a").unwrap();
+        // The same path in another module is another scope.
+        assert_ne!(a, ta);
+        let cell = t.add_inst(ab, "g1", m, MasterRef::Module(m)).unwrap();
+        // A name with a `/` in a scope is read verbatim: it is a local name.
+        let odd = t.add_inst(a, "x/y", m, MasterRef::Module(m)).unwrap();
+        let _ = t.commit("scopes");
+        let d = db.snapshot().design;
+        assert_eq!(d.scopes.owner_of(ab), Some(m));
+        assert_eq!(d.name(d.scopes.path_of(ab).unwrap()), "a/b");
+        assert_eq!(*d.insts.scope.get(cell.raw()), ab);
+        assert_eq!(d.inst_local(odd), "x/y");
+        assert_eq!(*d.insts.scope.get(odd.raw()), a);
+        // Another module's scope, an unknown scope, a repeated path and a bad name.
+        let mut t = db.begin();
+        let e = t.add_inst(ta, "g2", m, MasterRef::Module(m)).unwrap_err();
+        assert_eq!(code(e).as_str(), "DB0227");
+        let e = t.add_net(ScopeId::new(99), "n", m).unwrap_err();
+        assert_eq!(code(e).as_str(), "DB0227");
+        let e = t.add_scope(a, m, "b").unwrap_err();
+        assert_eq!(code(e).as_str(), "DB0227");
+        let e = t.add_scope(ScopeId::ROOT, m, "p/q").unwrap_err();
+        assert_eq!(code(e).as_str(), "DB0227");
+        let e = t.add_scope(ta, m, "z").unwrap_err();
+        assert_eq!(code(e).as_str(), "DB0227");
+        // A failed call leaves the scope table as it was.
+        assert_eq!(t.design().scopes.len(), 3);
+    }
+
+    #[test]
+    fn a_constant_net_lies_at_the_level_of_its_module() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let m = t.add_module("m");
+        let a = t.add_scope(ScopeId::ROOT, m, "a").unwrap();
+        for name in ["<const0>", "<const1>"] {
+            let e = t.add_net(a, name, m).unwrap_err();
+            assert_eq!(code(e).as_str(), "DB0226");
+        }
+        assert!(t.add_net(ScopeId::ROOT, "<const0>", m).is_ok());
+        assert!(t.add_net(a, "n", m).is_ok());
+    }
+
+    #[test]
+    fn a_flat_name_is_not_read_through_a_scope_in_either_order() {
+        // The scope first, then the cell whose name reads through it.
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let m = t.add_module("m");
+        t.add_scope(ScopeId::ROOT, m, "u1").unwrap();
+        let e = t
+            .add_inst(ScopeId::ROOT, "u1/g5", m, MasterRef::Module(m))
+            .unwrap_err();
+        assert_eq!(code(e).as_str(), "DB0024");
+        let e = t.add_net(ScopeId::ROOT, "u1/n", m).unwrap_err();
+        assert_eq!(code(e).as_str(), "DB0024");
+        // A name that reads through no scope of the module is a name, and so is the same text
+        // in another module.
+        let other = t.add_module("other");
+        assert!(
+            t.add_inst(ScopeId::ROOT, "u2/g5", m, MasterRef::Module(m))
+                .is_ok()
+        );
+        assert!(
+            t.add_inst(ScopeId::ROOT, "u1/g5", other, MasterRef::Module(m))
+                .is_ok()
+        );
+        // The cell first, then the scope it reads through (also after other calls of the
+        // same transaction).
+        let e = t.add_scope(ScopeId::ROOT, m, "u2").unwrap_err();
+        assert_eq!(code(e).as_str(), "DB0024");
+        let _ = t.commit("names");
+        let mut t = db.begin();
+        let e = t.add_scope(ScopeId::ROOT, m, "u2").unwrap_err();
+        assert_eq!(code(e).as_str(), "DB0024");
+        // A scope deeper than the text is no clash: only prefixes of the name are.
+        t.add_scope(ScopeId::ROOT, m, "u3").unwrap();
+        t.add_inst(ScopeId::ROOT, "u3x/g", m, MasterRef::Module(m))
+            .unwrap();
+        assert!(t.add_scope(ScopeId::ROOT, m, "u3x").is_err());
     }
 
     #[test]
@@ -2869,7 +3138,7 @@ mod tests {
         let m = t.add_module("m");
         let other = t.add_const_net(m, true).unwrap();
         // The index exists now. A plain net with a constant name is found, not duplicated.
-        let named = t.add_net("<const0>", m).unwrap();
+        let named = t.add_net(crate::ROOT_SCOPE, "<const0>", m).unwrap();
         assert_eq!(t.add_const_net(m, false).unwrap(), named);
         assert_eq!(t.design().nets.constant_of(named), Some(false));
         assert_eq!(t.add_const_net(m, true).unwrap(), other);
@@ -2924,8 +3193,10 @@ mod tests {
         let mut db = Db::new();
         let (top, _, _) = logic(&mut db);
         let mut t = db.begin();
-        let u = t.add_inst("u", top, M(top)).unwrap();
-        let e = t.add_net_bit("n", Some(i32::MIN), top).unwrap_err();
+        let u = t.add_inst(crate::ROOT_SCOPE, "u", top, M(top)).unwrap();
+        let e = t
+            .add_net_bit(crate::ROOT_SCOPE, "n", Some(i32::MIN), top)
+            .unwrap_err();
         assert_eq!(e, DbError::BitRange);
         assert_eq!(code(e), DB0008);
         assert_eq!(
@@ -2947,8 +3218,11 @@ mod tests {
         }
         assert!(t.ops.iter().all(|o| !matches!(o, Op::AddBus { .. })));
         assert!(t.ops.iter().all(|o| !matches!(o, Op::AddPort { .. })));
-        assert!(t.add_net_bit("n", Some(i32::MAX), top).is_ok());
-        assert!(t.add_net_bit("n", Some(-3), top).is_ok());
+        assert!(
+            t.add_net_bit(crate::ROOT_SCOPE, "n", Some(i32::MAX), top)
+                .is_ok()
+        );
+        assert!(t.add_net_bit(crate::ROOT_SCOPE, "n", Some(-3), top).is_ok());
     }
 
     #[test]
@@ -2956,7 +3230,7 @@ mod tests {
         let mut db = Db::new();
         let (top, n0, n1) = logic(&mut db);
         let mut txn = db.begin();
-        let unit = txn.add_inst("u", top, M(top)).unwrap();
+        let unit = txn.add_inst(crate::ROOT_SCOPE, "u", top, M(top)).unwrap();
         let pin_a = txn.add_pin_bit(unit, "a", Some(2)).unwrap();
         let pin_b = txn.add_pin(unit, "b").unwrap();
         let _ = txn.commit("pins");
@@ -2973,7 +3247,7 @@ mod tests {
         let (top, n0, _) = logic(&mut db);
         let mut t = db.begin();
         let other = t.add_module("other");
-        let foreign = t.add_net("f", other).unwrap();
+        let foreign = t.add_net(crate::ROOT_SCOPE, "f", other).unwrap();
         let p = t.add_port(top, "a", None, PortDir::Input).unwrap();
         t.design.nets.kill(n0);
         let e = t.connect_port(p, Some(n0)).unwrap_err();
@@ -3049,7 +3323,7 @@ mod tests {
         let mut t = db.begin();
         let a = t.add_module("a");
         let b = t.add_module("b");
-        let u = t.add_inst("u", a, M(a)).unwrap();
+        let u = t.add_inst(crate::ROOT_SCOPE, "u", a, M(a)).unwrap();
         let _ = t.commit("setup");
         let mut t = db.begin();
         t.set_master(u, M(b)).unwrap();
@@ -3073,7 +3347,9 @@ mod tests {
         let mut t = db.begin();
         let first = t.add_module("first");
         let second = t.add_module("second");
-        let inst = t.add_inst("inst", first, M(first)).unwrap();
+        let inst = t
+            .add_inst(crate::ROOT_SCOPE, "inst", first, M(first))
+            .unwrap();
         let region = t.add_dp_region("mul");
         t.set_inst_dp_region(inst, Some(region)).unwrap();
         let _ = t.commit("setup");
@@ -3088,7 +3364,7 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let a = t.add_module("a");
-        let u = t.add_inst("u", a, M(a)).unwrap();
+        let u = t.add_inst(crate::ROOT_SCOPE, "u", a, M(a)).unwrap();
         let cell = sc_core::id::LibCellId::new(0);
         // No library set is loaded, so every library cell is out of range.
         assert_eq!(
@@ -3104,8 +3380,8 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let a = t.add_module("a");
-        let u = t.add_inst("u", a, M(a)).unwrap();
-        let v = t.add_inst("v", a, M(a)).unwrap();
+        let u = t.add_inst(crate::ROOT_SCOPE, "u", a, M(a)).unwrap();
+        let v = t.add_inst(crate::ROOT_SCOPE, "v", a, M(a)).unwrap();
         t.delete_inst(v).unwrap();
         let _ = t.commit("setup");
         // A module added and undone leaves a dead row once another module is added.
@@ -3457,10 +3733,10 @@ mod tests {
         fn with_nets(db: &mut Db) -> ([NetId; 2], [InstId; 2]) {
             let mut t = db.begin();
             let top = t.add_module("top");
-            let n0 = t.add_net("n0", top).unwrap();
-            let n1 = t.add_net("n1", top).unwrap();
-            let u0 = t.add_inst("u0", top, M(top)).unwrap();
-            let u1 = t.add_inst("u1", top, M(top)).unwrap();
+            let n0 = t.add_net(crate::ROOT_SCOPE, "n0", top).unwrap();
+            let n1 = t.add_net(crate::ROOT_SCOPE, "n1", top).unwrap();
+            let u0 = t.add_inst(crate::ROOT_SCOPE, "u0", top, M(top)).unwrap();
+            let u1 = t.add_inst(crate::ROOT_SCOPE, "u1", top, M(top)).unwrap();
             t.add_port(top, "a", None, PortDir::Input).unwrap();
             t.set_top(Some(top)).unwrap();
             let _ = t.commit("setup");
@@ -3877,12 +4153,14 @@ mod tests {
             let mut t = db.begin();
             let sub = t.add_module("sub");
             let top = ModuleId::new(0);
-            let u2 = t.add_inst("u2", top, M(sub)).unwrap();
+            let u2 = t.add_inst(crate::ROOT_SCOPE, "u2", top, M(sub)).unwrap();
             t.set_master(u0, M(sub)).unwrap();
             t.place(u0, pt(12, 20), Orient::W, PlaceStatus::Placed)
                 .unwrap();
             t.set_top(Some(top)).unwrap();
-            let n2 = t.add_net_bit("bus", Some(0), top).unwrap();
+            let n2 = t
+                .add_net_bit(crate::ROOT_SCOPE, "bus", Some(0), top)
+                .unwrap();
             let pin = t.add_pin(u0, "a").unwrap();
             t.connect(pin, Some(n2)).unwrap();
             let port = t.add_port(top, "y", Some(0), PortDir::Output).unwrap();
@@ -4023,7 +4301,7 @@ mod tests {
             let mut db = Db::new();
             let mut t = db.begin();
             let top = t.add_module("top");
-            let u0 = t.add_inst("u0", top, M(top)).unwrap();
+            let u0 = t.add_inst(crate::ROOT_SCOPE, "u0", top, M(top)).unwrap();
             let _ = t.commit("insts");
             let mut t = db.begin();
             t.set_inst_origin(u0, InstOrigin::Netlist).unwrap();
@@ -4060,7 +4338,8 @@ mod tests {
         fn three(db: &mut Db) -> [InstId; 3] {
             let mut t = db.begin();
             let top = t.add_module("top");
-            let ids = ["u0", "u1", "u2"].map(|n| t.add_inst(n, top, M(top)).unwrap());
+            let ids =
+                ["u0", "u1", "u2"].map(|n| t.add_inst(crate::ROOT_SCOPE, n, top, M(top)).unwrap());
             let _ = t.commit("insts");
             ids
         }
@@ -4093,7 +4372,7 @@ mod tests {
             let mut db = Db::new();
             let mut t = db.begin();
             let top = t.add_module("top");
-            let n = t.add_net("n", top).unwrap();
+            let n = t.add_net(crate::ROOT_SCOPE, "n", top).unwrap();
             let _ = t.commit("net");
             let before = db.snapshot().design;
             let rec = ArithRecord {
@@ -4189,8 +4468,8 @@ mod tests {
             let mut db = Db::new();
             let mut t = db.begin();
             let top = t.add_module("top");
-            let gone = t.add_net("gone", top).unwrap();
-            let kept = t.add_net("kept", top).unwrap();
+            let gone = t.add_net(crate::ROOT_SCOPE, "gone", top).unwrap();
+            let kept = t.add_net(crate::ROOT_SCOPE, "kept", top).unwrap();
             let rec = ArithRecord {
                 kind: ArithKind::Add,
                 width: 1,
@@ -4228,7 +4507,7 @@ mod tests {
             let mut t = db.begin();
             let top = t.add_module("top");
             let leaf = t.add_module("leaf");
-            let n = t.add_net("n", leaf).unwrap();
+            let n = t.add_net(crate::ROOT_SCOPE, "n", leaf).unwrap();
             t.set_top(Some(top)).unwrap();
             let r = t.add_dp_region_with(
                 "r",
@@ -4256,7 +4535,7 @@ mod tests {
             let mut db = Db::new();
             let mut t = db.begin();
             let top = t.add_module("top");
-            let n = t.add_net("n", top).unwrap();
+            let n = t.add_net(crate::ROOT_SCOPE, "n", top).unwrap();
             let plain = ArithRecord {
                 kind: ArithKind::Sum,
                 width: 4,
@@ -4418,8 +4697,8 @@ mod tests {
             let mut txn = db.begin();
             let top = txn.add_module("top");
             let sub = txn.add_module("sub");
-            let u0 = txn.add_inst("u0", top, M(top)).unwrap();
-            let u1 = txn.add_inst("u1", sub, M(sub)).unwrap();
+            let u0 = txn.add_inst(crate::ROOT_SCOPE, "u0", top, M(top)).unwrap();
+            let u1 = txn.add_inst(crate::ROOT_SCOPE, "u1", sub, M(sub)).unwrap();
             let mac0 = txn.add_dp_region("mac_0");
             let mac1 = txn.add_dp_region("mac_1");
             let empty = txn.add_dp_region("none");
@@ -4633,8 +4912,8 @@ mod tests {
             let [u0, u1, u2] = three(&mut db_single);
             let mut t = db_single.begin();
             let m = *t.design().insts.parent.get(u0.raw());
-            let i3 = t.add_inst("i3", m, M(m)).unwrap();
-            let i4 = t.add_inst("i4", m, M(m)).unwrap();
+            let i3 = t.add_inst(crate::ROOT_SCOPE, "i3", m, M(m)).unwrap();
+            let i4 = t.add_inst(crate::ROOT_SCOPE, "i4", m, M(m)).unwrap();
             let mut regs = Vec::new();
             for k in 0..12 {
                 regs.push(t.add_dp_region(&format!("r{k}")));
@@ -4793,10 +5072,10 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let a = t.add_net("a", top).unwrap();
-        let b = t.add_net("b", top).unwrap();
-        let c = t.add_net("c", top).unwrap();
-        let u = t.add_inst("u", top, M(top)).unwrap();
+        let a = t.add_net(crate::ROOT_SCOPE, "a", top).unwrap();
+        let b = t.add_net(crate::ROOT_SCOPE, "b", top).unwrap();
+        let c = t.add_net(crate::ROOT_SCOPE, "c", top).unwrap();
+        let u = t.add_inst(crate::ROOT_SCOPE, "u", top, M(top)).unwrap();
         let p = t.add_pin(u, "A").unwrap();
         t.connect(p, Some(a)).unwrap();
         let port = t.add_port(top, "x", None, PortDir::Input).unwrap();
@@ -4847,8 +5126,8 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let a = t.add_net("a", top).unwrap();
-        let b = t.add_net("b", top).unwrap();
+        let a = t.add_net(crate::ROOT_SCOPE, "a", top).unwrap();
+        let b = t.add_net(crate::ROOT_SCOPE, "b", top).unwrap();
         let (l0, l1, l2) = (LayerId::new(0), LayerId::new(1), LayerId::new(2));
         let seg = t
             .add_seg(crate::Seg::wire(a, l1, pt(0, 0), pt(0, 8), 2))

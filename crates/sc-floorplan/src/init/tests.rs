@@ -162,8 +162,13 @@ pub(super) fn design_of(libs: LibSet, master: &str, cells: usize, ports: usize) 
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     for i in 0..cells {
-        t.add_inst(&format!("u{i}"), top, MasterRef::LibCell(cell))
-            .unwrap();
+        t.add_inst(
+            sc_db::ROOT_SCOPE,
+            &format!("u{i}"),
+            top,
+            MasterRef::LibCell(cell),
+        )
+        .unwrap();
     }
     for i in 0..ports {
         t.add_port(top, &format!("p{i}"), None, PortDir::Input)
@@ -324,8 +329,13 @@ pub(crate) fn design_on(lib: Library, cells: usize, ports: usize) -> Db {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     for i in 0..cells {
-        t.add_inst(&format!("u{i}"), top, MasterRef::LibCell(cell))
-            .unwrap();
+        t.add_inst(
+            sc_db::ROOT_SCOPE,
+            &format!("u{i}"),
+            top,
+            MasterRef::LibCell(cell),
+        )
+        .unwrap();
     }
     for i in 0..ports {
         t.add_port(top, &format!("p{i}"), None, PortDir::Input)
@@ -759,7 +769,8 @@ fn module_instance_is_flp0006() {
     let mut t = db.begin();
     let sub = t.add_module("sub");
     let top = t.design().top.unwrap();
-    t.add_inst("h", top, MasterRef::Module(sub)).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "h", top, MasterRef::Module(sub))
+        .unwrap();
     let _ = t.commit("sub");
     let (c, m) = code(plan(&db, &params()));
     assert_eq!(c, "FLP0006");
@@ -775,7 +786,8 @@ fn a_block_instance_is_flp0018_and_not_flp0006() {
     let mut t = db.begin();
     let sub = t.add_module("sub");
     let top = t.design().top.unwrap();
-    t.add_inst("h", top, MasterRef::Module(sub)).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "h", top, MasterRef::Module(sub))
+        .unwrap();
     sc_db::set_block(&mut t, "sub").unwrap();
     let _ = t.commit("sub");
     let (c, m) = code(plan(&db, &params()));
@@ -1037,8 +1049,13 @@ fn with_blocks(blocks: usize, estimated: bool) -> Db {
     let mut t = db.begin();
     let top = t.design().top.unwrap();
     for i in 0..blocks {
-        t.add_inst(&format!("m{i}"), top, MasterRef::LibCell(blk))
-            .unwrap();
+        t.add_inst(
+            sc_db::ROOT_SCOPE,
+            &format!("m{i}"),
+            top,
+            MasterRef::LibCell(blk),
+        )
+        .unwrap();
     }
     let _ = t.commit("blocks");
     db

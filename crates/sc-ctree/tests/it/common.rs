@@ -280,7 +280,7 @@ impl World {
         t.set_libs(libset()).unwrap();
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
-        let clk = t.add_net("clk", top).unwrap();
+        let clk = t.add_net(sc_db::ROOT_SCOPE, "clk", top).unwrap();
         let clk_port = t.add_port(top, "clk", None, PortDir::Input).unwrap();
         t.connect_port(clk_port, Some(clk)).unwrap();
         let _ = t.commit("world");
@@ -303,7 +303,9 @@ pub fn cell(
     at: (i32, i32),
 ) -> InstId {
     let c = t.design().libs.as_deref().unwrap().cell(cellname).unwrap();
-    let i = t.add_inst(name, top, MasterRef::LibCell(c)).unwrap();
+    let i = t
+        .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(c))
+        .unwrap();
     for (p, n) in pins {
         let pin = t.add_pin(i, p).unwrap();
         t.connect(pin, *n).unwrap();

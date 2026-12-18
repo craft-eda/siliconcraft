@@ -20,7 +20,12 @@ fn build(pins: u32) -> Db {
     let top = t.add_module("top");
     for i in 0..pins / PINS_PER_INST {
         let inst = t
-            .add_inst(&format!("u{i}"), top, MasterRef::Module(top))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                &format!("u{i}"),
+                top,
+                MasterRef::Module(top),
+            )
             .unwrap();
         for p in 0..PINS_PER_INST {
             t.add_pin(inst, &format!("p{p}")).unwrap();

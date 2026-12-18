@@ -64,17 +64,18 @@ fn netlist_with(cells: usize, seed: u64, sdc: &str, latches: bool) -> Snapshot {
     let gate_ids: Vec<_> = GATES.iter().map(|g| libs.cell(g.0).unwrap()).collect();
     let flop = libs.cell("sky130_fd_sc_hd__dfxtp_1").unwrap();
     let latch = libs.cell("sky130_fd_sc_hd__dlxtp_1").unwrap();
+    let root = sc_db::ROOT_SCOPE;
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libs).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let mut rng = Rng(seed);
-    let clk_net = t.add_net("n_clk", top).unwrap();
+    let clk_net = t.add_net(root, "n_clk", top).unwrap();
     let clk = t.add_port(top, "clk", None, PortDir::Input).unwrap();
     t.connect_port(clk, Some(clk_net)).unwrap();
     let lclk_net = if latches {
-        let n = t.add_net("n_lclk", top).unwrap();
+        let n = t.add_net(root, "n_lclk", top).unwrap();
         let p = t.add_port(top, "lclk", None, PortDir::Input).unwrap();
         t.connect_port(p, Some(n)).unwrap();
         n
@@ -83,7 +84,7 @@ fn netlist_with(cells: usize, seed: u64, sdc: &str, latches: bool) -> Snapshot {
     };
     let mut avail = Vec::new();
     for i in 0..200 {
-        let n = t.add_net(&format!("n_in{i}"), top).unwrap();
+        let n = t.add_net(root, &format!("n_in{i}"), top).unwrap();
         let p = t
             .add_port(top, &format!("in{i}"), None, PortDir::Input)
             .unwrap();
@@ -91,14 +92,14 @@ fn netlist_with(cells: usize, seed: u64, sdc: &str, latches: bool) -> Snapshot {
         avail.push(n);
     }
     for i in 0..cells {
-        let out = t.add_net(&format!("n{i}"), top).unwrap();
+        let out = t.add_net(root, &format!("n{i}"), top).unwrap();
         let at = Point {
             x: i32::try_from(rng.below(2_000_000)).unwrap(),
             y: i32::try_from(rng.below(2_000_000)).unwrap(),
         };
         let inst = if latches && i % 10 == 4 {
             let inst = t
-                .add_inst(&format!("l{i}"), top, MasterRef::LibCell(latch))
+                .add_inst(root, &format!("l{i}"), top, MasterRef::LibCell(latch))
                 .unwrap();
             let d = avail[rng.below(avail.len())];
             for (p, n) in [("GATE", lclk_net), ("D", d), ("Q", out)] {
@@ -108,7 +109,7 @@ fn netlist_with(cells: usize, seed: u64, sdc: &str, latches: bool) -> Snapshot {
             inst
         } else if i % 10 == 9 {
             let inst = t
-                .add_inst(&format!("f{i}"), top, MasterRef::LibCell(flop))
+                .add_inst(root, &format!("f{i}"), top, MasterRef::LibCell(flop))
                 .unwrap();
             let d = avail[rng.below(avail.len())];
             for (p, n) in [("CLK", clk_net), ("D", d), ("Q", out)] {
@@ -119,7 +120,7 @@ fn netlist_with(cells: usize, seed: u64, sdc: &str, latches: bool) -> Snapshot {
         } else {
             let k = rng.below(GATES.len());
             let inst = t
-                .add_inst(&format!("g{i}"), top, MasterRef::LibCell(gate_ids[k]))
+                .add_inst(root, &format!("g{i}"), top, MasterRef::LibCell(gate_ids[k]))
                 .unwrap();
             for p in GATES[k].1 {
                 let n = avail[rng.below(avail.len())];
@@ -574,16 +575,18 @@ fn big_fanout(sinks: usize) -> Snapshot {
     t.set_top(Some(top)).unwrap();
     let mut rng = Rng(2000);
     let mut ports = Vec::new();
-    let n_in = t.add_net("n_in", top).unwrap();
+    let n_in = t.add_net(sc_db::ROOT_SCOPE, "n_in", top).unwrap();
     let p = t.add_port(top, "in0", None, PortDir::Input).unwrap();
     t.connect_port(p, Some(n_in)).unwrap();
     ports.push(p);
-    let big = t.add_net("big", top).unwrap();
+    let big = t.add_net(sc_db::ROOT_SCOPE, "big", top).unwrap();
     let spot = |rng: &mut Rng| Point {
         x: i32::try_from(rng.below(2_000_000)).unwrap(),
         y: i32::try_from(rng.below(2_000_000)).unwrap(),
     };
-    let drv = t.add_inst("drv", top, MasterRef::LibCell(inv)).unwrap();
+    let drv = t
+        .add_inst(sc_db::ROOT_SCOPE, "drv", top, MasterRef::LibCell(inv))
+        .unwrap();
     for (p, n) in [("A", n_in), ("Y", big)] {
         let pin = t.add_pin(drv, p).unwrap();
         t.connect(pin, Some(n)).unwrap();
@@ -591,9 +594,16 @@ fn big_fanout(sinks: usize) -> Snapshot {
     t.place(drv, spot(&mut rng), Orient::N, PlaceStatus::Placed)
         .unwrap();
     for i in 0..sinks {
-        let out = t.add_net(&format!("n_out{i}"), top).unwrap();
+        let out = t
+            .add_net(sc_db::ROOT_SCOPE, &format!("n_out{i}"), top)
+            .unwrap();
         let s = t
-            .add_inst(&format!("s{i}"), top, MasterRef::LibCell(inv))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                &format!("s{i}"),
+                top,
+                MasterRef::LibCell(inv),
+            )
             .unwrap();
         for (p, n) in [("A", big), ("Y", out)] {
             let pin = t.add_pin(s, p).unwrap();

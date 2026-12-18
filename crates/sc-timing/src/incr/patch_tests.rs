@@ -49,7 +49,7 @@ pub(crate) fn fixture() -> Db {
         "n_clk", "n_in0", "n1", "n2", "n3", "n4", "n5", "n6", "n9", "n10", "n_l", "n_q2", "n_q3",
         "n_g5", "n_g6", "n_dummy", "n_in1", "n_q5", "n_q6",
     ] {
-        nets.insert(n, t.add_net(n, top).unwrap());
+        nets.insert(n, t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap());
     }
     for (name, dir, n) in [
         ("clk", PortDir::Input, "n_clk"),
@@ -107,7 +107,7 @@ pub(crate) fn fixture() -> Db {
         ("g6", buf, &[("A", "n10"), ("X", "n_g6")]),
     ];
     for (name, master, pins) in insts {
-        let i = t.add_inst(name, top, master).unwrap();
+        let i = t.add_inst(sc_db::ROOT_SCOPE, name, top, master).unwrap();
         for &(p, n) in pins {
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(nets[n])).unwrap();
@@ -998,8 +998,8 @@ fn a_resize_and_a_hit_in_one_commit_patch_like_a_fresh_timer() {
         let mut x = db.begin();
         x.set_master(g1, MasterRef::LibCell(inv2)).unwrap();
         let top = x.design().top.unwrap();
-        let b = x.add_inst("g9", top, buf).unwrap();
-        let out = x.add_net("g9_x", top).unwrap();
+        let b = x.add_inst(sc_db::ROOT_SCOPE, "g9", top, buf).unwrap();
+        let out = x.add_net(sc_db::ROOT_SCOPE, "g9_x", top).unwrap();
         let pa = x.add_pin(b, "A").unwrap();
         x.connect(pa, Some(n)).unwrap();
         let py = x.add_pin(b, "X").unwrap();

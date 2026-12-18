@@ -2030,28 +2030,32 @@ fn ringed_pad() -> sc_db::Db {
     t.set_top(Some(top)).unwrap();
     let ring = t.add_module("ring");
     let (ra, rp, ry) = (
-        t.add_net("ra", ring).unwrap(),
-        t.add_net("rp", ring).unwrap(),
-        t.add_net("ry", ring).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "ra", ring).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "rp", ring).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "ry", ring).unwrap(),
     );
     for (name, dir, net) in [("a", PortDir::Input, ra), ("pad", PortDir::Inout, rp)] {
         let p = t.add_port(ring, name, None, dir).unwrap();
         t.connect_port(p, Some(net)).unwrap();
     }
-    let u_pad = t.add_inst("u_pad", ring, MasterRef::LibCell(bio)).unwrap();
+    let u_pad = t
+        .add_inst(sc_db::ROOT_SCOPE, "u_pad", ring, MasterRef::LibCell(bio))
+        .unwrap();
     for (pin, net) in [("A", ra), ("IO", rp), ("Y", ry)] {
         let q = t.add_pin(u_pad, pin).unwrap();
         t.connect(q, Some(net)).unwrap();
     }
     let (nd, nio) = (
-        t.add_net("n_d", top).unwrap(),
-        t.add_net("n_io", top).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "n_d", top).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "n_io", top).unwrap(),
     );
     for (name, dir, net) in [("d", PortDir::Input, nd), ("io", PortDir::Inout, nio)] {
         let p = t.add_port(top, name, None, dir).unwrap();
         t.connect_port(p, Some(net)).unwrap();
     }
-    let ur = t.add_inst("u_ring", top, MasterRef::Module(ring)).unwrap();
+    let ur = t
+        .add_inst(sc_db::ROOT_SCOPE, "u_ring", top, MasterRef::Module(ring))
+        .unwrap();
     for (port, net) in [("a", nd), ("pad", nio)] {
         let q = t.add_pin(ur, port).unwrap();
         t.connect(q, Some(net)).unwrap();
@@ -2327,9 +2331,9 @@ fn insert_inverter(db: &mut sc_db::Db, name: &str, net: &str, sink: (&str, &str)
     let top = db.snapshot().design.top.unwrap();
     let mut x = db.begin();
     let b = x
-        .add_inst(name, top, sc_db::MasterRef::LibCell(inv))
+        .add_inst(sc_db::ROOT_SCOPE, name, top, sc_db::MasterRef::LibCell(inv))
         .unwrap();
-    let o = x.add_net(out, top).unwrap();
+    let o = x.add_net(sc_db::ROOT_SCOPE, out, top).unwrap();
     let a = x.add_pin(b, "A").unwrap();
     x.connect(a, Some(n)).unwrap();
     let y = x.add_pin(b, "Y").unwrap();
@@ -2452,7 +2456,7 @@ fn move_pad_pin_off_its_net(db: &mut sc_db::Db, t: &mut Timer) -> Result<(), Str
     let io = pin_of(db, "u_pad", "IO");
     let top = db.snapshot().design.top.unwrap();
     let mut x = db.begin();
-    let n = x.add_net("n_alone", top).unwrap();
+    let n = x.add_net(sc_db::ROOT_SCOPE, "n_alone", top).unwrap();
     x.connect(io, Some(n)).unwrap();
     let _ = x.commit("move the pin");
     t.sync_db(db, &sc_kernel::Job::new(None))

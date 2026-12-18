@@ -903,7 +903,8 @@ pub fn flatten_with(
         let name = scopes[scope as usize]
             .path
             .object(d.name(*d.nets.name.get(n0.raw())));
-        flat_of[root as usize] = Some(txn.add_net_bit(&name, d.nets.bit_of(n0), top)?);
+        flat_of[root as usize] =
+            Some(txn.add_net_bit(crate::ROOT_SCOPE, &name, d.nets.bit_of(n0), top)?);
         out.nets += 1;
     }
     let unresolved = || DbError::HierInvariant("a net class has no flat net".to_owned());
@@ -918,7 +919,7 @@ pub fn flatten_with(
         if matches!(master, MasterRef::Module(_)) {
             out.kept += 1;
         }
-        let cell = txn.add_inst(&sc.path.object(local), top, master)?;
+        let cell = txn.add_inst(crate::ROOT_SCOPE, &sc.path.object(local), top, master)?;
         out.cells += 1;
         let status = *d.insts.status.get(i.raw());
         if status != PlaceStatus::Unplaced {
@@ -1746,7 +1747,7 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
                     t.add_const_net(m, v)?
                 }
                 v => {
-                    let id = t.add_net_bit(&def.name, def.bit, m)?;
+                    let id = t.add_net_bit(crate::ROOT_SCOPE, &def.name, def.bit, m)?;
                     if v.is_some() {
                         t.set_net_constant(id, v)?;
                     }
@@ -1768,6 +1769,7 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
             match item {
                 Item::Kid { scope: k, pins } => {
                     let inst = t.add_inst(
+                        crate::ROOT_SCOPE,
                         rec.str(insts[*k].name),
                         m,
                         MasterRef::Module(mod_of_group[&gid[*k]]),
@@ -1786,7 +1788,7 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
                         *d.insts.master.get(inst.raw()),
                         d.name(*d.insts.name.get(inst.raw())),
                     )?;
-                    let ni = t.add_inst(local, m, master)?;
+                    let ni = t.add_inst(crate::ROOT_SCOPE, local, m, master)?;
                     for (p, bit, o) in pins {
                         let pin = t.add_pin_bit(ni, p, *bit)?;
                         if let Some(i) = o {
@@ -1842,7 +1844,12 @@ fn copy_module(
 ) -> Result<(), DbError> {
     let mut net_map: HashMap<NetId, NetId> = HashMap::new();
     for &id in ix.nets.get(&old).map_or(&[][..], Vec::as_slice) {
-        let copy = t.add_net_bit(d.name(*d.nets.name.get(id.raw())), d.nets.bit_of(id), new)?;
+        let copy = t.add_net_bit(
+            crate::ROOT_SCOPE,
+            d.name(*d.nets.name.get(id.raw())),
+            d.nets.bit_of(id),
+            new,
+        )?;
         if let Some(v) = d.nets.constant_of(id) {
             t.set_net_constant(copy, Some(v))?;
         }
@@ -1871,6 +1878,7 @@ fn copy_module(
     for &id in ix.insts.get(&old).map_or(&[][..], Vec::as_slice) {
         let name = d.name(*d.insts.name.get(id.raw()));
         let copy = t.add_inst(
+            crate::ROOT_SCOPE,
             name,
             new,
             master_of(d, kept_id, *d.insts.master.get(id.raw()), name)?,
@@ -1926,40 +1934,44 @@ mod tests {
         let mut t = db.begin();
         load_libs(&mut t);
         let leaf = t.add_module("leaf");
-        let a = t.add_net("a", leaf).unwrap();
-        let y = t.add_net("y", leaf).unwrap();
+        let a = t.add_net(crate::ROOT_SCOPE, "a", leaf).unwrap();
+        let y = t.add_net(crate::ROOT_SCOPE, "y", leaf).unwrap();
         for (n, net, dir) in [("a", a, PortDir::Input), ("y", y, PortDir::Output)] {
             let p = t.add_port(leaf, n, None, dir).unwrap();
             t.connect_port(p, Some(net)).unwrap();
         }
-        let g = t.add_inst("g", leaf, G).unwrap();
+        let g = t.add_inst(crate::ROOT_SCOPE, "g", leaf, G).unwrap();
         for (pn, net) in [("A", a), ("Z", y)] {
             let p = t.add_pin(g, pn).unwrap();
             t.connect(p, Some(net)).unwrap();
         }
         let mid = t.add_module("mid");
-        let i = t.add_net("i", mid).unwrap();
-        let o = t.add_net_bit("o", Some(1), mid).unwrap();
-        let tt = t.add_net("t", mid).unwrap();
+        let i = t.add_net(crate::ROOT_SCOPE, "i", mid).unwrap();
+        let o = t.add_net_bit(crate::ROOT_SCOPE, "o", Some(1), mid).unwrap();
+        let tt = t.add_net(crate::ROOT_SCOPE, "t", mid).unwrap();
         let p = t.add_port(mid, "i", None, PortDir::Input).unwrap();
         t.connect_port(p, Some(i)).unwrap();
         let p = t.add_port(mid, "o", Some(1), PortDir::Output).unwrap();
         t.connect_port(p, Some(o)).unwrap();
         t.add_bus(mid, "o", 1, 1, BusKind::Port).unwrap();
-        let c = t.add_inst("c", mid, G).unwrap();
+        let c = t.add_inst(crate::ROOT_SCOPE, "c", mid, G).unwrap();
         for (pn, net) in [("A", tt), ("Z", o)] {
             let p = t.add_pin(c, pn).unwrap();
             t.connect(p, Some(net)).unwrap();
         }
-        let l0 = t.add_inst("l0", mid, MasterRef::Module(leaf)).unwrap();
+        let l0 = t
+            .add_inst(crate::ROOT_SCOPE, "l0", mid, MasterRef::Module(leaf))
+            .unwrap();
         for (pn, net) in [("a", i), ("y", tt)] {
             let p = t.add_pin(l0, pn).unwrap();
             t.connect(p, Some(net)).unwrap();
         }
         let top = t.add_module("top");
-        let tin = t.add_net("in", top).unwrap();
-        let tout = t.add_net_bit("out", Some(1), top).unwrap();
-        let x = t.add_net("x", top).unwrap();
+        let tin = t.add_net(crate::ROOT_SCOPE, "in", top).unwrap();
+        let tout = t
+            .add_net_bit(crate::ROOT_SCOPE, "out", Some(1), top)
+            .unwrap();
+        let x = t.add_net(crate::ROOT_SCOPE, "x", top).unwrap();
         for (n, net, bit, dir) in [
             ("in", tin, None, PortDir::Input),
             ("out", tout, Some(1), PortDir::Output),
@@ -1968,13 +1980,15 @@ mod tests {
             t.connect_port(p, Some(net)).unwrap();
         }
         for (name, from, to) in [("m0", tin, x), ("m1", x, tout)] {
-            let m = t.add_inst(name, top, MasterRef::Module(mid)).unwrap();
+            let m = t
+                .add_inst(crate::ROOT_SCOPE, name, top, MasterRef::Module(mid))
+                .unwrap();
             let p = t.add_pin(m, "i").unwrap();
             t.connect(p, Some(from)).unwrap();
             let p = t.add_pin_bit(m, "o", Some(1)).unwrap();
             t.connect(p, Some(to)).unwrap();
         }
-        let tg = t.add_inst("top_g", top, G).unwrap();
+        let tg = t.add_inst(crate::ROOT_SCOPE, "top_g", top, G).unwrap();
         let p = t.add_pin(tg, "A").unwrap();
         t.connect(p, Some(x)).unwrap();
         t.set_top(Some(top)).unwrap();
@@ -2428,7 +2442,7 @@ mod tests {
         let mut t = db.begin();
         load_libs(&mut t);
         let top = t.add_module("top");
-        t.add_inst("g", top, G).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "g", top, G).unwrap();
         t.set_top(Some(top)).unwrap();
         let _ = t.commit("flat");
         let mut t = db.begin();
@@ -2442,8 +2456,10 @@ mod tests {
         let mut t = db.begin();
         let a = t.add_module("a");
         let b = t.add_module("b");
-        t.add_inst("ub", a, MasterRef::Module(b)).unwrap();
-        t.add_inst("ua", b, MasterRef::Module(a)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "ub", a, MasterRef::Module(b))
+            .unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "ua", b, MasterRef::Module(a))
+            .unwrap();
         t.set_top(Some(a)).unwrap();
         let _ = t.commit("cycle");
         let epoch = db.snapshot().epoch;
@@ -2465,7 +2481,7 @@ mod tests {
         let mut t = db.begin();
         let top = t.design().top.unwrap();
         // A top-level cell named like a cell inside `m0`, and a local name with a divider.
-        t.add_inst("m0/c", top, G).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "m0/c", top, G).unwrap();
         let _ = t.commit("clash");
         let epoch = db.snapshot().epoch;
         let e = flatten_db(&mut db).unwrap_err();
@@ -2486,7 +2502,7 @@ mod tests {
             .map(ModuleId::new)
             .find(|&m| t.name(*t.design().modules.name.get(m.raw())) == "leaf")
             .unwrap();
-        t.add_inst("a/b", leaf, G).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "a/b", leaf, G).unwrap();
         let _ = t.commit("slash");
         let e = flatten_db(&mut db).unwrap_err();
         let DbError::AmbiguousName(msg) = &e else {
@@ -2590,8 +2606,14 @@ mod tests {
         };
         {
             let mut t = db.begin();
-            assert_eq!(t.add_inst("extra", copy, G).unwrap_err(), want);
-            assert_eq!(code(t.add_net("w", copy).unwrap_err()), "DB0021");
+            assert_eq!(
+                t.add_inst(crate::ROOT_SCOPE, "extra", copy, G).unwrap_err(),
+                want
+            );
+            assert_eq!(
+                code(t.add_net(crate::ROOT_SCOPE, "w", copy).unwrap_err()),
+                "DB0021"
+            );
             let c = inst_in(copy, "c");
             assert_eq!(code(t.delete_inst(c).unwrap_err()), "DB0021");
             assert_eq!(code(t.set_master(c, G).unwrap_err()), "DB0021");
@@ -2618,10 +2640,13 @@ mod tests {
             );
             // The original is the same definition.
             let orig = module("mid");
-            assert_eq!(code(t.add_net("w", orig).unwrap_err()), "DB0021");
+            assert_eq!(
+                code(t.add_net(crate::ROOT_SCOPE, "w", orig).unwrap_err()),
+                "DB0021"
+            );
             // A module that is no copy of it is free.
             let top = module("top");
-            t.add_net("free", top).unwrap();
+            t.add_net(crate::ROOT_SCOPE, "free", top).unwrap();
             // Placement is not a logical edit.
             t.place(
                 c,
@@ -2635,7 +2660,7 @@ mod tests {
         // Clearing the marker lifts the refusal.
         clear(&mut db);
         let mut t = db.begin();
-        t.add_net("w", copy).unwrap();
+        t.add_net(crate::ROOT_SCOPE, "w", copy).unwrap();
     }
 
     #[test]
@@ -3145,7 +3170,7 @@ mod tests {
         // The module of the top is free.
         let mut t = db.begin();
         let top = d.top.unwrap();
-        t.add_net("free", top).unwrap();
+        t.add_net(crate::ROOT_SCOPE, "free", top).unwrap();
         drop(t);
         // Clearing the marker lifts the refusal everywhere.
         clear(&mut db);
@@ -3177,7 +3202,7 @@ mod tests {
         // A buffer and its net inside `m1`, between the net `m1/t` and the cell `m1/c`.
         let mut t = db.begin();
         let top = t.design().top.unwrap();
-        let w = t.add_net("m1/w", top).unwrap();
+        let w = t.add_net(crate::ROOT_SCOPE, "m1/w", top).unwrap();
         let d = t.design().clone();
         let net = |name: &str| {
             (0..d.nets.len())
@@ -3191,7 +3216,7 @@ mod tests {
                 .map(InstId::new)
                 .unwrap()
         };
-        let buf = t.add_inst("m1/buf", top, G).unwrap();
+        let buf = t.add_inst(crate::ROOT_SCOPE, "m1/buf", top, G).unwrap();
         let p = t.add_pin(buf, "A").unwrap();
         t.connect(p, Some(net("m1/t"))).unwrap();
         let p = t.add_pin(buf, "Z").unwrap();
@@ -3291,23 +3316,27 @@ mod tests {
         let mut t = db.begin();
         load_libs(&mut t);
         let leaf = t.add_module("leaf");
-        let a = t.add_net("a", leaf).unwrap();
+        let a = t.add_net(crate::ROOT_SCOPE, "a", leaf).unwrap();
         let p = t.add_port(leaf, "a", None, PortDir::Input).unwrap();
         t.connect_port(p, Some(a)).unwrap();
-        let g = t.add_inst("g", leaf, G).unwrap();
+        let g = t.add_inst(crate::ROOT_SCOPE, "g", leaf, G).unwrap();
         let pin = t.add_pin(g, "A").unwrap();
         t.connect(pin, Some(a)).unwrap();
         let kept = t.add_module("kept");
-        let ka = t.add_net("ka", kept).unwrap();
+        let ka = t.add_net(crate::ROOT_SCOPE, "ka", kept).unwrap();
         let p = t.add_port(kept, "ka", None, PortDir::Input).unwrap();
         t.connect_port(p, Some(ka)).unwrap();
-        let l = t.add_inst("l", kept, MasterRef::Module(leaf)).unwrap();
+        let l = t
+            .add_inst(crate::ROOT_SCOPE, "l", kept, MasterRef::Module(leaf))
+            .unwrap();
         let pin = t.add_pin(l, "a").unwrap();
         t.connect(pin, Some(ka)).unwrap();
         let top = t.add_module("top");
-        let s = t.add_net("s", top).unwrap();
+        let s = t.add_net(crate::ROOT_SCOPE, "s", top).unwrap();
         for (name, m, port) in [("u1", kept, "ka"), ("u2", leaf, "a")] {
-            let u = t.add_inst(name, top, MasterRef::Module(m)).unwrap();
+            let u = t
+                .add_inst(crate::ROOT_SCOPE, name, top, MasterRef::Module(m))
+                .unwrap();
             let pin = t.add_pin(u, port).unwrap();
             t.connect(pin, Some(s)).unwrap();
         }
@@ -3364,10 +3393,10 @@ mod tests {
         load_libs(&mut t);
         let leaf = t.add_module("leaf");
         let one = t.add_const_net(leaf, true).unwrap();
-        let q = t.add_net("q", leaf).unwrap();
+        let q = t.add_net(crate::ROOT_SCOPE, "q", leaf).unwrap();
         let p = t.add_port(leaf, "p", None, PortDir::Inout).unwrap();
         t.connect_port(p, Some(one)).unwrap();
-        let g = t.add_inst("g", leaf, G).unwrap();
+        let g = t.add_inst(crate::ROOT_SCOPE, "g", leaf, G).unwrap();
         for (pn, net) in [("A", one), ("Z", q)] {
             let pin = t.add_pin(g, pn).unwrap();
             t.connect(pin, Some(net)).unwrap();
@@ -3375,12 +3404,14 @@ mod tests {
         let top = t.add_module("top");
         let n = match top_value {
             Some(v) => t.add_const_net(top, v).unwrap(),
-            None => t.add_net("n", top).unwrap(),
+            None => t.add_net(crate::ROOT_SCOPE, "n", top).unwrap(),
         };
-        let u = t.add_inst("u", top, MasterRef::Module(leaf)).unwrap();
+        let u = t
+            .add_inst(crate::ROOT_SCOPE, "u", top, MasterRef::Module(leaf))
+            .unwrap();
         let pin = t.add_pin(u, "p").unwrap();
         t.connect(pin, Some(n)).unwrap();
-        let tg = t.add_inst("tg", top, G).unwrap();
+        let tg = t.add_inst(crate::ROOT_SCOPE, "tg", top, G).unwrap();
         let pin = t.add_pin(tg, "A").unwrap();
         t.connect(pin, Some(n)).unwrap();
         t.set_top(Some(top)).unwrap();
@@ -3434,24 +3465,26 @@ mod tests {
         let mut t = db.begin();
         load_libs(&mut t);
         let ft = t.add_module("ft");
-        let n = t.add_net("n", ft).unwrap();
+        let n = t.add_net(crate::ROOT_SCOPE, "n", ft).unwrap();
         for name in ["a", "b"] {
             let p = t.add_port(ft, name, None, PortDir::Inout).unwrap();
             t.connect_port(p, Some(n)).unwrap();
         }
         let top = t.add_module("top");
-        let p = t.add_net("p", top).unwrap();
-        let q = t.add_net("q", top).unwrap();
+        let p = t.add_net(crate::ROOT_SCOPE, "p", top).unwrap();
+        let q = t.add_net(crate::ROOT_SCOPE, "q", top).unwrap();
         for (name, net) in [("po", p), ("qo", q)] {
             let port = t.add_port(top, name, None, PortDir::Inout).unwrap();
             t.connect_port(port, Some(net)).unwrap();
         }
-        let u = t.add_inst("u", top, MasterRef::Module(ft)).unwrap();
+        let u = t
+            .add_inst(crate::ROOT_SCOPE, "u", top, MasterRef::Module(ft))
+            .unwrap();
         for (pn, net) in [("a", p), ("b", q)] {
             let pin = t.add_pin(u, pn).unwrap();
             t.connect(pin, Some(net)).unwrap();
         }
-        let g = t.add_inst("g", top, G).unwrap();
+        let g = t.add_inst(crate::ROOT_SCOPE, "g", top, G).unwrap();
         let pin = t.add_pin(g, "A").unwrap();
         t.connect(pin, Some(q)).unwrap();
         t.set_top(Some(top)).unwrap();
@@ -3515,26 +3548,32 @@ mod tests {
         let leaf = t.add_module("leaf");
         let mut nets = Vec::new();
         for bit in 0..3 {
-            let n = t.add_net_bit("v", Some(bit), leaf).unwrap();
+            let n = t
+                .add_net_bit(crate::ROOT_SCOPE, "v", Some(bit), leaf)
+                .unwrap();
             let p = t.add_port(leaf, "v", Some(bit), PortDir::Input).unwrap();
             t.connect_port(p, Some(n)).unwrap();
             nets.push(n);
         }
         t.add_bus(leaf, "v", 0, 2, BusKind::Port).unwrap();
-        let g = t.add_inst("g", leaf, G).unwrap();
+        let g = t.add_inst(crate::ROOT_SCOPE, "g", leaf, G).unwrap();
         let pin = t.add_pin(g, "A").unwrap();
         t.connect(pin, Some(nets[2])).unwrap();
         t.add_pin(g, "Z").unwrap();
         let top = t.add_module("top");
         let mut outer = Vec::new();
         for bit in 0..3 {
-            let n = t.add_net_bit("w", Some(bit), top).unwrap();
+            let n = t
+                .add_net_bit(crate::ROOT_SCOPE, "w", Some(bit), top)
+                .unwrap();
             let p = t.add_port(top, "w", Some(bit), PortDir::Input).unwrap();
             t.connect_port(p, Some(n)).unwrap();
             outer.push(n);
         }
         t.add_bus(top, "w", 0, 2, BusKind::Port).unwrap();
-        let u = t.add_inst("u", top, MasterRef::Module(leaf)).unwrap();
+        let u = t
+            .add_inst(crate::ROOT_SCOPE, "u", top, MasterRef::Module(leaf))
+            .unwrap();
         for (bit, n) in outer.iter().enumerate() {
             let pin = t
                 .add_pin_bit(u, "v", Some(i32::try_from(bit).unwrap()))
@@ -3573,7 +3612,7 @@ mod tests {
         // A net added to the top module and connected to a cell inside `m1`.
         let mut t = db.begin();
         let top = t.design().top.unwrap();
-        let n = t.add_net("late", top).unwrap();
+        let n = t.add_net(crate::ROOT_SCOPE, "late", top).unwrap();
         let d = t.design().clone();
         let cell = (0..d.insts.len())
             .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "m1/c")
@@ -3643,7 +3682,8 @@ mod tests {
         flatten_db(&mut db).unwrap();
         let mut t = db.begin();
         let top = t.design().top.unwrap();
-        t.add_inst("loop", top, MasterRef::Module(top)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "loop", top, MasterRef::Module(top))
+            .unwrap();
         let _ = t.commit("loop");
         let e = unflatten(&db.snapshot().design).unwrap_err();
         assert_eq!(
@@ -3682,7 +3722,8 @@ mod tests {
             .find(|&m| sub.name(*sub.modules.name.get(m)) == "leaf")
             .map(ModuleId::new)
             .unwrap();
-        t.add_inst("a/b", top, MasterRef::Module(leaf)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "a/b", top, MasterRef::Module(leaf))
+            .unwrap();
         let _ = t.commit("slash");
         let epoch = db.snapshot().epoch;
         let e = flatten_db(&mut db).unwrap_err();
@@ -3703,8 +3744,13 @@ mod tests {
                 .map(ModuleId::new)
                 .unwrap()
         };
-        t.add_inst("x/y", find("mid"), MasterRef::Module(find("leaf")))
-            .unwrap();
+        t.add_inst(
+            crate::ROOT_SCOPE,
+            "x/y",
+            find("mid"),
+            MasterRef::Module(find("leaf")),
+        )
+        .unwrap();
         let _ = t.commit("slash");
         let dg = Diagnostic::from(flatten_db(&mut db).unwrap_err());
         assert_eq!(
@@ -3740,9 +3786,9 @@ mod tests {
                 .map(ModuleId::new)
                 .unwrap();
             if add {
-                t.add_net("p/q", mid).unwrap();
+                t.add_net(crate::ROOT_SCOPE, "p/q", mid).unwrap();
             } else {
-                t.add_inst("p/q", mid, G).unwrap();
+                t.add_inst(crate::ROOT_SCOPE, "p/q", mid, G).unwrap();
             }
             let _ = t.commit("slash");
             let dg = Diagnostic::from(flatten_db(&mut db).unwrap_err());
@@ -3786,7 +3832,8 @@ mod tests {
                 .map(ModuleId::new)
                 .unwrap()
         };
-        t.add_inst("", top, MasterRef::Module(leaf)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "", top, MasterRef::Module(leaf))
+            .unwrap();
         let _ = t.commit("empty");
         let dg = Diagnostic::from(flatten_db(&mut db).unwrap_err());
         assert_eq!(dg.code().as_str(), "DB0043");
@@ -3837,19 +3884,25 @@ mod tests {
         let mut t = db.begin();
         load_libs(&mut t);
         let e = t.add_module("e");
-        t.add_inst("g", e, G).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "g", e, G).unwrap();
         let top = t.add_module("top");
-        t.add_inst("ue", top, MasterRef::Module(e)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "ue", top, MasterRef::Module(e))
+            .unwrap();
         for k in 0..n {
             let m = t.add_module(&format!("k{k}"));
-            let net = t.add_net("n", m).unwrap();
+            let net = t.add_net(crate::ROOT_SCOPE, "n", m).unwrap();
             let p = t.add_port(m, "p", None, PortDir::Input).unwrap();
             t.connect_port(p, Some(net)).unwrap();
-            let g = t.add_inst("g", m, G).unwrap();
+            let g = t.add_inst(crate::ROOT_SCOPE, "g", m, G).unwrap();
             let pin = t.add_pin(g, "A").unwrap();
             t.connect(pin, Some(net)).unwrap();
-            t.add_inst(&format!("u{k}"), top, MasterRef::Module(m))
-                .unwrap();
+            t.add_inst(
+                crate::ROOT_SCOPE,
+                &format!("u{k}"),
+                top,
+                MasterRef::Module(m),
+            )
+            .unwrap();
         }
         t.set_top(Some(top)).unwrap();
         let _ = t.commit("build");
@@ -3862,13 +3915,13 @@ mod tests {
         let mut t = db.begin();
         load_libs(&mut t);
         let leaf = t.add_module("leaf");
-        let a = t.add_net("a", leaf).unwrap();
-        let y = t.add_net("y", leaf).unwrap();
+        let a = t.add_net(crate::ROOT_SCOPE, "a", leaf).unwrap();
+        let y = t.add_net(crate::ROOT_SCOPE, "y", leaf).unwrap();
         for (name, net, dir) in [("a", a, PortDir::Input), ("y", y, PortDir::Output)] {
             let p = t.add_port(leaf, name, None, dir).unwrap();
             t.connect_port(p, Some(net)).unwrap();
         }
-        let g = t.add_inst("g", leaf, G).unwrap();
+        let g = t.add_inst(crate::ROOT_SCOPE, "g", leaf, G).unwrap();
         for (pn, net) in [("A", a), ("Z", y)] {
             let pin = t.add_pin(g, pn).unwrap();
             t.connect(pin, Some(net)).unwrap();
@@ -3876,10 +3929,17 @@ mod tests {
         let top = t.add_module("top");
         for k in 0..n {
             let u = t
-                .add_inst(&format!("u{k}"), top, MasterRef::Module(leaf))
+                .add_inst(
+                    crate::ROOT_SCOPE,
+                    &format!("u{k}"),
+                    top,
+                    MasterRef::Module(leaf),
+                )
                 .unwrap();
             for pn in ["a", "y"] {
-                let net = t.add_net(&format!("{pn}{k}"), top).unwrap();
+                let net = t
+                    .add_net(crate::ROOT_SCOPE, &format!("{pn}{k}"), top)
+                    .unwrap();
                 let pin = t.add_pin(u, pn).unwrap();
                 t.connect(pin, Some(net)).unwrap();
             }
@@ -3896,14 +3956,16 @@ mod tests {
         let mut t = db.begin();
         load_libs(&mut t);
         let inner = t.add_module("inner");
-        let w = t.add_net("w", inner).unwrap();
-        let g = t.add_inst("g", inner, G).unwrap();
+        let w = t.add_net(crate::ROOT_SCOPE, "w", inner).unwrap();
+        let g = t.add_inst(crate::ROOT_SCOPE, "g", inner, G).unwrap();
         let p = t.add_pin(g, "A").unwrap();
         t.connect(p, Some(w)).unwrap();
         let outer = t.add_module("outer");
-        t.add_inst("u0", outer, MasterRef::Module(inner)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "u0", outer, MasterRef::Module(inner))
+            .unwrap();
         let top = t.add_module("top");
-        t.add_inst("o", top, MasterRef::Module(outer)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "o", top, MasterRef::Module(outer))
+            .unwrap();
         t.set_top(Some(top)).unwrap();
         let _ = t.commit("build");
         db
@@ -3931,7 +3993,7 @@ mod tests {
     #[test]
     fn two_flat_nets_with_one_name_are_refused() {
         let err = clash(|t, top| {
-            t.add_net("o/u0/w", top).unwrap();
+            t.add_net(crate::ROOT_SCOPE, "o/u0/w", top).unwrap();
         })
         .unwrap_err();
         assert_eq!(err.to_string(), "two nets would be named `o/u0/w`");
@@ -3940,7 +4002,8 @@ mod tests {
     #[test]
     fn flat_nets_with_one_name_and_different_bits_are_no_clash() {
         clash(|t, top| {
-            t.add_net_bit("o/u0/w", Some(3), top).unwrap();
+            t.add_net_bit(crate::ROOT_SCOPE, "o/u0/w", Some(3), top)
+                .unwrap();
         })
         .unwrap();
     }
@@ -3948,7 +4011,7 @@ mod tests {
     #[test]
     fn two_flat_cells_with_one_name_are_refused() {
         let err = clash(|t, top| {
-            t.add_inst("o/u0/g", top, G).unwrap();
+            t.add_inst(crate::ROOT_SCOPE, "o/u0/g", top, G).unwrap();
         })
         .unwrap_err();
         assert_eq!(err.to_string(), "two cells would be named `o/u0/g`");
@@ -4164,34 +4227,38 @@ mod tests {
         let mut t = db.begin();
         load_libs(&mut t);
         let leaf = t.add_module("leaf");
-        let a = t.add_net("a", leaf).unwrap();
-        let y = t.add_net("y", leaf).unwrap();
+        let a = t.add_net(crate::ROOT_SCOPE, "a", leaf).unwrap();
+        let y = t.add_net(crate::ROOT_SCOPE, "y", leaf).unwrap();
         for (n, net, dir) in [("a", a, PortDir::Input), ("y", y, PortDir::Output)] {
             let p = t.add_port(leaf, n, None, dir).unwrap();
             t.connect_port(p, Some(net)).unwrap();
         }
-        let g = t.add_inst("g", leaf, G).unwrap();
+        let g = t.add_inst(crate::ROOT_SCOPE, "g", leaf, G).unwrap();
         for (pn, net) in [("A", a), ("Z", y)] {
             let pin = t.add_pin(g, pn).unwrap();
             t.connect(pin, Some(net)).unwrap();
         }
         let blk = t.add_module("blk");
-        let p = t.add_net("p", blk).unwrap();
-        let n5 = t.add_net("n5", blk).unwrap();
+        let p = t.add_net(crate::ROOT_SCOPE, "p", blk).unwrap();
+        let n5 = t.add_net(crate::ROOT_SCOPE, "n5", blk).unwrap();
         let port = t.add_port(blk, "p", None, PortDir::Input).unwrap();
         t.connect_port(port, Some(p)).unwrap();
-        let k = t.add_inst("k", blk, MasterRef::Module(leaf)).unwrap();
+        let k = t
+            .add_inst(crate::ROOT_SCOPE, "k", blk, MasterRef::Module(leaf))
+            .unwrap();
         for (pn, net) in [("a", p), ("y", n5)] {
             let pin = t.add_pin(k, pn).unwrap();
             t.connect(pin, Some(net)).unwrap();
         }
         let top = t.add_module("top");
-        let s = t.add_net("s", top).unwrap();
-        let tn5 = t.add_net("n5", top).unwrap();
-        let u1 = t.add_inst("u1", top, MasterRef::Module(blk)).unwrap();
+        let s = t.add_net(crate::ROOT_SCOPE, "s", top).unwrap();
+        let tn5 = t.add_net(crate::ROOT_SCOPE, "n5", top).unwrap();
+        let u1 = t
+            .add_inst(crate::ROOT_SCOPE, "u1", top, MasterRef::Module(blk))
+            .unwrap();
         let pin = t.add_pin(u1, "p").unwrap();
         t.connect(pin, Some(s)).unwrap();
-        let tg = t.add_inst("tg", top, G).unwrap();
+        let tg = t.add_inst(crate::ROOT_SCOPE, "tg", top, G).unwrap();
         let pin = t.add_pin(tg, "A").unwrap();
         t.connect(pin, Some(tn5)).unwrap();
         t.set_top(Some(top)).unwrap();
@@ -4204,7 +4271,7 @@ mod tests {
         let mut t = db.begin();
         let top = t.design().top.unwrap();
         let n = if create {
-            t.add_net(net, top).unwrap()
+            t.add_net(crate::ROOT_SCOPE, net, top).unwrap()
         } else {
             let d = t.design().clone();
             (0..d.nets.len())
@@ -4294,48 +4361,54 @@ mod tests {
         let mut t = db.begin();
         load_libs(&mut t);
         let leaf = t.add_module("leaf");
-        let a = t.add_net("a", leaf).unwrap();
-        let y = t.add_net("y", leaf).unwrap();
+        let a = t.add_net(crate::ROOT_SCOPE, "a", leaf).unwrap();
+        let y = t.add_net(crate::ROOT_SCOPE, "y", leaf).unwrap();
         for (n, net, dir) in [("a", a, PortDir::Input), ("y", y, PortDir::Output)] {
             let p = t.add_port(leaf, n, None, dir).unwrap();
             t.connect_port(p, Some(net)).unwrap();
         }
-        let g = t.add_inst("g", leaf, G).unwrap();
+        let g = t.add_inst(crate::ROOT_SCOPE, "g", leaf, G).unwrap();
         for (pn, net) in [("A", a), ("Z", y)] {
             let pin = t.add_pin(g, pn).unwrap();
             t.connect(pin, Some(net)).unwrap();
         }
         let inner = t.add_module("inner");
-        let x = t.add_net("x", inner).unwrap();
+        let x = t.add_net(crate::ROOT_SCOPE, "x", inner).unwrap();
         let p = t.add_port(inner, "x", None, PortDir::Inout).unwrap();
         t.connect_port(p, Some(x)).unwrap();
-        let h = t.add_inst("h", inner, G).unwrap();
+        let h = t.add_inst(crate::ROOT_SCOPE, "h", inner, G).unwrap();
         let pin = t.add_pin(h, "A").unwrap();
         t.connect(pin, Some(x)).unwrap();
         let mid = t.add_module("mid");
-        let mp = t.add_net("p", mid).unwrap();
-        let mq = t.add_net("q", mid).unwrap();
+        let mp = t.add_net(crate::ROOT_SCOPE, "p", mid).unwrap();
+        let mq = t.add_net(crate::ROOT_SCOPE, "q", mid).unwrap();
         for (n, net) in [("p", mp), ("q", mq)] {
             let port = t.add_port(mid, n, None, PortDir::Inout).unwrap();
             t.connect_port(port, Some(net)).unwrap();
         }
-        let l0 = t.add_inst("l0", mid, MasterRef::Module(leaf)).unwrap();
+        let l0 = t
+            .add_inst(crate::ROOT_SCOPE, "l0", mid, MasterRef::Module(leaf))
+            .unwrap();
         for (pn, net) in [("a", mp), ("y", mq)] {
             let pin = t.add_pin(l0, pn).unwrap();
             t.connect(pin, Some(net)).unwrap();
         }
-        let m2 = t.add_inst("m2", mid, MasterRef::Module(inner)).unwrap();
+        let m2 = t
+            .add_inst(crate::ROOT_SCOPE, "m2", mid, MasterRef::Module(inner))
+            .unwrap();
         let pin = t.add_pin(m2, "x").unwrap();
         t.connect(pin, Some(mq)).unwrap();
-        let c = t.add_inst("c", mid, G).unwrap();
+        let c = t.add_inst(crate::ROOT_SCOPE, "c", mid, G).unwrap();
         for (pn, net) in [("A", mp), ("Z", mq)] {
             let pin = t.add_pin(c, pn).unwrap();
             t.connect(pin, Some(net)).unwrap();
         }
         let top = t.add_module("top");
-        let s = t.add_net("s", top).unwrap();
-        let tt = t.add_net("t", top).unwrap();
-        let u = t.add_inst("u", top, MasterRef::Module(mid)).unwrap();
+        let s = t.add_net(crate::ROOT_SCOPE, "s", top).unwrap();
+        let tt = t.add_net(crate::ROOT_SCOPE, "t", top).unwrap();
+        let u = t
+            .add_inst(crate::ROOT_SCOPE, "u", top, MasterRef::Module(mid))
+            .unwrap();
         for (pn, net) in [("p", s), ("q", tt)] {
             let pin = t.add_pin(u, pn).unwrap();
             t.connect(pin, Some(net)).unwrap();
@@ -4366,13 +4439,13 @@ mod tests {
         // A buffer and its net inside `u`, then the kept cell is expanded.
         let mut t = db.begin();
         let top = t.design().top.unwrap();
-        let w = t.add_net("u/w", top).unwrap();
+        let w = t.add_net(crate::ROOT_SCOPE, "u/w", top).unwrap();
         let d = t.design().clone();
         let q = (0..d.nets.len())
             .find(|&n| *d.nets.alive.get(n) && d.name(*d.nets.name.get(n)) == "t")
             .map(NetId::new)
             .unwrap();
-        let buf = t.add_inst("u/buf", top, G).unwrap();
+        let buf = t.add_inst(crate::ROOT_SCOPE, "u/buf", top, G).unwrap();
         for (pn, net) in [("A", q), ("Z", w)] {
             let pin = t.add_pin(buf, pn).unwrap();
             t.connect(pin, Some(net)).unwrap();
@@ -4406,12 +4479,13 @@ mod tests {
         let mut mods = Vec::new();
         for (name, master) in [("leaf", G), ("leaf_1", H)] {
             let m = t.add_module(name);
-            t.add_inst("g", m, master).unwrap();
+            t.add_inst(crate::ROOT_SCOPE, "g", m, master).unwrap();
             mods.push(m);
         }
         let top = t.add_module("top");
         for (name, m) in [("a", mods[0]), ("b", mods[0]), ("c", mods[1])] {
-            t.add_inst(name, top, MasterRef::Module(m)).unwrap();
+            t.add_inst(crate::ROOT_SCOPE, name, top, MasterRef::Module(m))
+                .unwrap();
         }
         t.set_top(Some(top)).unwrap();
         let _ = t.commit("build");
@@ -4514,8 +4588,9 @@ mod tests {
         // `m0` gets a scalar net `a[1]`, `m1` gets bit 1 of the bus `a`: the scopes differ.
         let mut t = db.begin();
         let top = t.design().top.unwrap();
-        t.add_net("m0/a[1]", top).unwrap();
-        t.add_net_bit("m1/a", Some(1), top).unwrap();
+        t.add_net(crate::ROOT_SCOPE, "m0/a[1]", top).unwrap();
+        t.add_net_bit(crate::ROOT_SCOPE, "m1/a", Some(1), top)
+            .unwrap();
         let _ = t.commit("nets");
         let h = unflatten(&db.snapshot().design).unwrap();
         assert_eq!(live_modules(&h), ["top", "mid", "leaf", "mid_1"]);
@@ -4609,14 +4684,17 @@ mod tests {
         let mut t = db.begin();
         load_libs(&mut t);
         let sub = t.add_module("sub");
-        let (m, y) = (t.add_net("m", sub).unwrap(), t.add_net("y", sub).unwrap());
+        let (m, y) = (
+            t.add_net(crate::ROOT_SCOPE, "m", sub).unwrap(),
+            t.add_net(crate::ROOT_SCOPE, "y", sub).unwrap(),
+        );
         let pin = t.add_port(sub, "in", None, PortDir::Input).unwrap();
         t.connect_port(pin, Some(m)).unwrap();
         for n in ["p", "q"] {
             let port = t.add_port(sub, n, None, PortDir::Output).unwrap();
             t.connect_port(port, Some(y)).unwrap();
         }
-        let c = t.add_inst("c", sub, G).unwrap();
+        let c = t.add_inst(crate::ROOT_SCOPE, "c", sub, G).unwrap();
         for (pn, net) in [("A", m), ("Z", y)] {
             let pin = t.add_pin(c, pn).unwrap();
             t.connect(pin, Some(net)).unwrap();
@@ -4624,15 +4702,17 @@ mod tests {
         let top = t.add_module("top");
         let nets: Vec<_> = ["a", "np", "nq"]
             .iter()
-            .map(|n| t.add_net(n, top).unwrap())
+            .map(|n| t.add_net(crate::ROOT_SCOPE, n, top).unwrap())
             .collect();
-        let u = t.add_inst("u", top, MasterRef::Module(sub)).unwrap();
+        let u = t
+            .add_inst(crate::ROOT_SCOPE, "u", top, MasterRef::Module(sub))
+            .unwrap();
         for (pn, net) in [("in", nets[0]), ("p", nets[1]), ("q", nets[2])] {
             let pin = t.add_pin(u, pn).unwrap();
             t.connect(pin, Some(net)).unwrap();
         }
         for (name, net) in [("gp", nets[1]), ("gq", nets[2])] {
-            let g = t.add_inst(name, top, G).unwrap();
+            let g = t.add_inst(crate::ROOT_SCOPE, name, top, G).unwrap();
             let pin = t.add_pin(g, "A").unwrap();
             t.connect(pin, Some(net)).unwrap();
         }

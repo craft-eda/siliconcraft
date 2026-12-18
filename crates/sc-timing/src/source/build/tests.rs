@@ -52,6 +52,7 @@ fn snapshot(depth: usize, width: usize, port_count: usize, dead: usize, shared: 
         for i in 0..depth {
             let sub = t.add_module(&format!("module_{i}"));
             t.add_inst(
+                sc_db::ROOT_SCOPE,
                 &format!("层級_{}_{i}", "long".repeat(32)),
                 parent,
                 MasterRef::Module(sub),
@@ -59,7 +60,7 @@ fn snapshot(depth: usize, width: usize, port_count: usize, dead: usize, shared: 
             .unwrap();
             parent = sub;
         }
-        let first_net = t.add_net("root", parent).unwrap();
+        let first_net = t.add_net(sc_db::ROOT_SCOPE, "root", parent).unwrap();
         for i in 0..width {
             crate::testdb::leaf(t, parent, &format!("leaf_{i}"), cell, &[("A", first_net)]);
         }
@@ -72,7 +73,12 @@ fn snapshot(depth: usize, width: usize, port_count: usize, dead: usize, shared: 
         let unused = t.add_module("unused");
         for i in 0..dead {
             let inst = t
-                .add_inst(&format!("unused_{i}"), unused, MasterRef::LibCell(cell))
+                .add_inst(
+                    sc_db::ROOT_SCOPE,
+                    &format!("unused_{i}"),
+                    unused,
+                    MasterRef::LibCell(cell),
+                )
                 .unwrap();
             t.add_pin(inst, "A").unwrap();
             if i % 2 == 0 {
@@ -84,13 +90,24 @@ fn snapshot(depth: usize, width: usize, port_count: usize, dead: usize, shared: 
             if i % 2 == 0 {
                 t.delete_port(p).unwrap();
             }
-            t.add_net(&format!("unused_{i}"), unused).unwrap();
+            t.add_net(sc_db::ROOT_SCOPE, &format!("unused_{i}"), unused)
+                .unwrap();
         }
         if shared {
-            t.add_inst("again", parent, MasterRef::Module(parent))
-                .unwrap();
-            t.add_inst("third", parent, MasterRef::Module(parent))
-                .unwrap();
+            t.add_inst(
+                sc_db::ROOT_SCOPE,
+                "again",
+                parent,
+                MasterRef::Module(parent),
+            )
+            .unwrap();
+            t.add_inst(
+                sc_db::ROOT_SCOPE,
+                "third",
+                parent,
+                MasterRef::Module(parent),
+            )
+            .unwrap();
         }
     });
     fx.snap()
@@ -103,7 +120,8 @@ fn prepared_fields_equal_the_shared_legacy_materializer() {
     let top = tx.add_module("top");
     let sub = tx.add_module("sub");
     tx.set_top(Some(top)).unwrap();
-    tx.add_inst("child", top, MasterRef::Module(sub)).unwrap();
+    tx.add_inst(sc_db::ROOT_SCOPE, "child", top, MasterRef::Module(sub))
+        .unwrap();
     let _ = tx.commit("source");
     let snapshot = db.snapshot();
     let legacy = super::super::netlist::NetlistSource::new(&snapshot).unwrap();
@@ -179,8 +197,10 @@ fn admitted_errors_preserve_complete_legacy_diagnostics() {
     no_library.design.libs = None;
     let (mut shared, sub) = super::super::netlist_tests::hierarchy(false);
     shared.edit(|t| {
-        t.add_inst("again", sub, MasterRef::Module(sub)).unwrap();
-        t.add_inst("third", sub, MasterRef::Module(sub)).unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, "again", sub, MasterRef::Module(sub))
+            .unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, "third", sub, MasterRef::Module(sub))
+            .unwrap();
     });
     let cases = [
         (

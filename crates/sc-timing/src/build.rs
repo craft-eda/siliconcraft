@@ -543,8 +543,8 @@ pub(crate) mod tests {
             let top = tx.add_module("top");
             tx.add_module("unused");
             tx.set_top(Some(top)).unwrap();
-            let n = tx.add_net("n", top).unwrap();
-            let q = tx.add_net("q", top).unwrap();
+            let n = tx.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
+            let q = tx.add_net(sc_db::ROOT_SCOPE, "q", top).unwrap();
             leaf(
                 &mut tx,
                 top,

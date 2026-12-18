@@ -1011,9 +1011,14 @@ fn local_updates_stay_equal_to_a_fresh_timer() {
         let n1 = net_named(&db, "n1");
         let mut x = db.begin();
         let b = x
-            .add_inst("new_i", top, sc_db::MasterRef::LibCell(inv))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                "new_i",
+                top,
+                sc_db::MasterRef::LibCell(inv),
+            )
             .unwrap();
-        let out = x.add_net("new_n", top).unwrap();
+        let out = x.add_net(sc_db::ROOT_SCOPE, "new_n", top).unwrap();
         let ia = x.add_pin(b, "A").unwrap();
         let iy = x.add_pin(b, "Y").unwrap();
         x.connect(ia, Some(n1)).unwrap();

@@ -51,6 +51,18 @@ pub(super) fn fail_reserve(site: &'static str) -> bool {
     })
 }
 
+/// A net with a long name and a bit at the edge of the range, and a net after it.
+fn late_nets(
+    t: &mut sc_db::Txn,
+    top: sc_core::id::ModuleId,
+) -> (sc_core::id::NetId, sc_core::id::NetId) {
+    let root = sc_db::ROOT_SCOPE;
+    let first = t
+        .add_net_bit(root, &"长网".repeat(256), Some(-2_147_483_647), top)
+        .unwrap();
+    (first, t.add_net(root, "later", top).unwrap())
+}
+
 #[test]
 fn late_missing_internal_and_driver_messages_preserve_first_error_and_full_text() {
     for internal in [false, true] {
@@ -99,10 +111,7 @@ fn late_missing_internal_and_driver_messages_preserve_first_error_and_full_text(
         let top = fx.top;
         let cell = fx.cell("INV");
         fx.edit(|t| {
-            let first = t
-                .add_net_bit(&"长网".repeat(256), Some(-2_147_483_647), top)
-                .unwrap();
-            let second = t.add_net("later", top).unwrap();
+            let (first, second) = late_nets(t, top);
             for n in [first, second] {
                 for i in 0..count {
                     leaf(
@@ -569,8 +578,8 @@ fn fanout(width: usize, weak: usize, strong: bool, masters: usize, bad: bool) ->
     tx.set_libs(libs).unwrap();
     let top = tx.add_module("top");
     tx.set_top(Some(top)).unwrap();
-    let net = tx.add_net("fanout", top).unwrap();
-    let other = tx.add_net("other", top).unwrap();
+    let net = tx.add_net(sc_db::ROOT_SCOPE, "fanout", top).unwrap();
+    let other = tx.add_net(sc_db::ROOT_SCOPE, "other", top).unwrap();
     for i in 0..width {
         let name = format!("leaf_{i}");
         let cell = LibCellId::new(u32::try_from(i % masters.max(1)).unwrap());
@@ -595,7 +604,12 @@ fn fanout(width: usize, weak: usize, strong: bool, masters: usize, bad: bool) ->
     let p = tx.add_port(top, "out", None, PortDir::Output).unwrap();
     tx.connect_port(p, Some(other)).unwrap();
     let disconnected = tx
-        .add_inst("disconnected", top, MasterRef::LibCell(LibCellId::new(0)))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "disconnected",
+            top,
+            MasterRef::LibCell(LibCellId::new(0)),
+        )
         .unwrap();
     tx.add_pin(disconnected, "A").unwrap();
     let dead = leaf(&mut tx, top, "dead", LibCellId::new(0), &[("A", net)]);
@@ -603,6 +617,7 @@ fn fanout(width: usize, weak: usize, strong: bool, masters: usize, bad: bool) ->
     if bad {
         let late = tx
             .add_inst(
+                sc_db::ROOT_SCOPE,
                 &"错误".repeat(512),
                 top,
                 MasterRef::LibCell(LibCellId::new(0)),

@@ -25,8 +25,10 @@ fn valid(dir: &Path) -> Vec<u8> {
     let mut db = Db::new();
     let mut t = db.begin();
     let m = t.add_module("top");
-    t.add_inst("u0", m, MasterRef::Module(m)).unwrap();
-    t.add_inst("u1", m, MasterRef::Module(m)).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "u0", m, MasterRef::Module(m))
+        .unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "u1", m, MasterRef::Module(m))
+        .unwrap();
     let _ = t.commit("fill");
     let path = dir.join("valid.sccp");
     write(

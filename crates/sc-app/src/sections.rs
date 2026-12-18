@@ -91,8 +91,12 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let u0 = t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
-        let u1 = t.add_inst("u1", top, MasterRef::Module(top)).unwrap();
+        let u0 = t
+            .add_inst(sc_db::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
+            .unwrap();
+        let u1 = t
+            .add_inst(sc_db::ROOT_SCOPE, "u1", top, MasterRef::Module(top))
+            .unwrap();
         let r0 = t.add_dp_region("r0");
         t.set_inst_dp_region(u0, Some(r0)).unwrap();
         t.set_inst_dp_region(u1, Some(r0)).unwrap();

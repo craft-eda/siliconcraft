@@ -88,7 +88,7 @@ impl Command<Ctx> for Sneak {
     fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<u32, Diagnostic> {
         let mut t = ctx.db.begin();
         let m = t.add_module("sneaky_top");
-        t.add_inst("sneaky", m, MasterRef::Module(m))?;
+        t.add_inst(sc_db::ROOT_SCOPE, "sneaky", m, MasterRef::Module(m))?;
         let _ = t.commit("sneak");
         Ok(0)
     }

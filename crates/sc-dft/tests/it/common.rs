@@ -553,7 +553,7 @@ impl World {
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
         for n in ports {
-            let net = t.add_net(n, top).unwrap();
+            let net = t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap();
             let p = t.add_port(top, n, None, PortDir::Input).unwrap();
             t.connect_port(p, Some(net)).unwrap();
         }
@@ -582,7 +582,7 @@ impl World {
     pub fn nets(&mut self, names: &[&str]) {
         let mut t = self.db.begin();
         for n in names {
-            t.add_net(n, self.top).unwrap();
+            t.add_net(sc_db::ROOT_SCOPE, n, self.top).unwrap();
         }
         let _ = t.commit("nets");
     }
@@ -610,7 +610,9 @@ pub fn add_cell(
     pins: &[(&str, NetId)],
 ) -> InstId {
     let c = t.design().libs.as_deref().unwrap().cell(cellname).unwrap();
-    let i = t.add_inst(name, module, MasterRef::LibCell(c)).unwrap();
+    let i = t
+        .add_inst(sc_db::ROOT_SCOPE, name, module, MasterRef::LibCell(c))
+        .unwrap();
     for (p, n) in pins {
         let pin = t.add_pin(i, p).unwrap();
         t.connect(pin, Some(*n)).unwrap();

@@ -41,23 +41,25 @@ fn design() -> Fixture {
     let top = fx.top;
     fx.edit(|t| {
         let sub = t.add_module("sub");
-        let n = t.add_net("n", sub).unwrap();
-        let m = t.add_net("m", sub).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "n", sub).unwrap();
+        let m = t.add_net(sc_db::ROOT_SCOPE, "m", sub).unwrap();
         let p = t.add_port(sub, "p", None, PortDir::Input).unwrap();
         let q = t.add_port(sub, "q", None, PortDir::Output).unwrap();
         t.connect_port(p, Some(n)).unwrap();
         t.connect_port(q, Some(m)).unwrap();
         leaf(t, sub, "g", inv, &[("A", n), ("Y", m)]);
-        let a = t.add_net("a", top).unwrap();
-        let b = t.add_net("b", top).unwrap();
-        let clkn = t.add_net("clkn", top).unwrap();
+        let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+        let b = t.add_net(sc_db::ROOT_SCOPE, "b", top).unwrap();
+        let clkn = t.add_net(sc_db::ROOT_SCOPE, "clkn", top).unwrap();
         let i = t.add_port(top, "i", None, PortDir::Input).unwrap();
         let clk = t.add_port(top, "clk", None, PortDir::Input).unwrap();
         let o = t.add_port(top, "o", None, PortDir::Output).unwrap();
         t.connect_port(i, Some(a)).unwrap();
         t.connect_port(clk, Some(clkn)).unwrap();
         t.connect_port(o, Some(b)).unwrap();
-        let u1 = t.add_inst("u1", top, MasterRef::Module(sub)).unwrap();
+        let u1 = t
+            .add_inst(sc_db::ROOT_SCOPE, "u1", top, MasterRef::Module(sub))
+            .unwrap();
         for (port, net) in [("p", a), ("q", b)] {
             let pin = t.add_pin(u1, port).unwrap();
             t.connect(pin, Some(net)).unwrap();
@@ -1087,9 +1089,9 @@ fn all_registers_with_flags_resolves_through_the_sequential_record() {
     let dff = fx.cell("DFF");
     let top = fx.top;
     fx.edit(|t| {
-        let d = t.add_net("d", top).unwrap();
-        let q = t.add_net("q", top).unwrap();
-        let ck = t.add_net("ck", top).unwrap();
+        let d = t.add_net(sc_db::ROOT_SCOPE, "d", top).unwrap();
+        let q = t.add_net(sc_db::ROOT_SCOPE, "q", top).unwrap();
+        let ck = t.add_net(sc_db::ROOT_SCOPE, "ck", top).unwrap();
         leaf(t, top, "r_reg", dff, &[("D", d), ("CK", ck), ("Q", q)]);
     });
     for (flag, pin) in [
@@ -1244,9 +1246,9 @@ fn with_flop() -> Fixture {
     let dff = fx.cell("DFF");
     let top = fx.top;
     fx.edit(|t| {
-        let d = t.add_net("d", top).unwrap();
-        let q = t.add_net("q", top).unwrap();
-        let ck = t.add_net("ck", top).unwrap();
+        let d = t.add_net(sc_db::ROOT_SCOPE, "d", top).unwrap();
+        let q = t.add_net(sc_db::ROOT_SCOPE, "q", top).unwrap();
+        let ck = t.add_net(sc_db::ROOT_SCOPE, "ck", top).unwrap();
         leaf(t, top, "r_reg", dff, &[("D", d), ("CK", ck), ("Q", q)]);
     });
     fx
@@ -1558,8 +1560,10 @@ fn bus_design() -> Fixture {
     fx.edit(|t| {
         let mut port = |name: &str, bit: Option<i32>, dir: PortDir| {
             let n = match bit {
-                Some(b) => t.add_net_bit(name, Some(b), top).unwrap(),
-                None => t.add_net(name, top).unwrap(),
+                Some(b) => t
+                    .add_net_bit(sc_db::ROOT_SCOPE, name, Some(b), top)
+                    .unwrap(),
+                None => t.add_net(sc_db::ROOT_SCOPE, name, top).unwrap(),
             };
             let p = t.add_port(top, name, bit, dir).unwrap();
             t.connect_port(p, Some(n)).unwrap();
@@ -1649,14 +1653,16 @@ fn an_escaped_vector_name_with_a_bracket_does_not_name_bit_zero_of_another_vecto
     let top = fx.top;
     fx.edit(|t| {
         let mut port = |name: &str, bit: i32| {
-            let n = t.add_net_bit(name, Some(bit), top).unwrap();
+            let n = t
+                .add_net_bit(sc_db::ROOT_SCOPE, name, Some(bit), top)
+                .unwrap();
             let p = t.add_port(top, name, Some(bit), PortDir::Input).unwrap();
             t.connect_port(p, Some(n)).unwrap();
         };
         port("a", 0);
         port("a[0]", 0);
         port("a[0]", 1);
-        let n = t.add_net("clk", top).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "clk", top).unwrap();
         let p = t.add_port(top, "clk", None, PortDir::Input).unwrap();
         t.connect_port(p, Some(n)).unwrap();
     });
@@ -2175,20 +2181,20 @@ fn crossing_with(reader: bool) -> Fixture {
     let top = fx.top;
     fx.edit(|t| {
         let sub = t.add_module("sub");
-        let m = t.add_net("m", sub).unwrap();
-        let y = t.add_net("y", sub).unwrap();
+        let m = t.add_net(sc_db::ROOT_SCOPE, "m", sub).unwrap();
+        let y = t.add_net(sc_db::ROOT_SCOPE, "y", sub).unwrap();
         let pin = t.add_port(sub, "in", None, PortDir::Input).unwrap();
         let pout = t.add_port(sub, "out", None, PortDir::Output).unwrap();
         t.connect_port(pin, Some(m)).unwrap();
         t.connect_port(pout, Some(y)).unwrap();
         leaf(t, sub, "c", inv, &[("A", m), ("Y", y)]);
         if reader {
-            let z = t.add_net("z", sub).unwrap();
+            let z = t.add_net(sc_db::ROOT_SCOPE, "z", sub).unwrap();
             leaf(t, sub, "d", inv, &[("A", y), ("Y", z)]);
         }
         let nets: Vec<_> = ["a", "n", "b", "c2"]
             .iter()
-            .map(|n| t.add_net(n, top).unwrap())
+            .map(|n| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
             .collect();
         let (a, n, b, c2) = (nets[0], nets[1], nets[2], nets[3]);
         for (name, dir, net) in [
@@ -2201,7 +2207,9 @@ fn crossing_with(reader: bool) -> Fixture {
         }
         leaf(t, top, "ga", inv, &[("A", a), ("Y", n)]);
         leaf(t, top, "gb", inv, &[("A", n), ("Y", b)]);
-        let ux = t.add_inst("u_x", top, MasterRef::Module(sub)).unwrap();
+        let ux = t
+            .add_inst(sc_db::ROOT_SCOPE, "u_x", top, MasterRef::Module(sub))
+            .unwrap();
         for (port, net) in [("in", n), ("out", c2)] {
             let pin = t.add_pin(ux, port).unwrap();
             t.connect(pin, Some(net)).unwrap();
@@ -2273,8 +2281,8 @@ fn two_ports_one_net() -> Fixture {
     let top = fx.top;
     fx.edit(|t| {
         let sub = t.add_module("sub");
-        let m = t.add_net("m", sub).unwrap();
-        let y = t.add_net("y", sub).unwrap();
+        let m = t.add_net(sc_db::ROOT_SCOPE, "m", sub).unwrap();
+        let y = t.add_net(sc_db::ROOT_SCOPE, "y", sub).unwrap();
         let pin = t.add_port(sub, "in", None, PortDir::Input).unwrap();
         t.connect_port(pin, Some(m)).unwrap();
         for name in ["p", "q"] {
@@ -2284,7 +2292,7 @@ fn two_ports_one_net() -> Fixture {
         leaf(t, sub, "c", inv, &[("A", m), ("Y", y)]);
         let nets: Vec<_> = ["a", "np", "nq", "bp", "bq"]
             .iter()
-            .map(|n| t.add_net(n, top).unwrap())
+            .map(|n| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
             .collect();
         let (a, np, nq, bp, bq) = (nets[0], nets[1], nets[2], nets[3], nets[4]);
         for (name, dir, net) in [
@@ -2297,7 +2305,9 @@ fn two_ports_one_net() -> Fixture {
         }
         leaf(t, top, "gp", inv, &[("A", np), ("Y", bp)]);
         leaf(t, top, "gq", inv, &[("A", nq), ("Y", bq)]);
-        let ux = t.add_inst("u_x", top, MasterRef::Module(sub)).unwrap();
+        let ux = t
+            .add_inst(sc_db::ROOT_SCOPE, "u_x", top, MasterRef::Module(sub))
+            .unwrap();
         for (port, net) in [("in", a), ("p", np), ("q", nq)] {
             let pin = t.add_pin(ux, port).unwrap();
             t.connect(pin, Some(net)).unwrap();
@@ -2372,7 +2382,7 @@ fn a_pin_whose_sink_moved_behind_a_cell_reads_the_input_of_the_cell_and_a_gone_s
             .map(sc_core::id::NetId::new)
             .find(|&n| d.net_name(n) == "np")
             .unwrap();
-        let w = t.add_net("w", top).unwrap();
+        let w = t.add_net(sc_db::ROOT_SCOPE, "w", top).unwrap();
         leaf(t, top, "gb", inv, &[("A", np), ("Y", w)]);
         let gq = inst_named(&d, "gq");
         let a = d
@@ -2429,7 +2439,7 @@ fn a_repeater_that_serves_a_sink_of_another_pin_makes_the_pin_stale() {
             .map(sc_core::id::NetId::new)
             .find(|&n| d.net_name(n) == "np")
             .unwrap();
-        let w = t.add_net("w", top).unwrap();
+        let w = t.add_net(sc_db::ROOT_SCOPE, "w", top).unwrap();
         leaf(t, top, "gb", inv, &[("A", np), ("Y", w)]);
         for g in ["gp", "gq"] {
             let a = d
@@ -2462,8 +2472,8 @@ fn buffered_port_flat() -> Fixture {
     let top = fx.top;
     fx.edit(|t| {
         let sub = t.add_module("sub");
-        let m = t.add_net("m", sub).unwrap();
-        let y = t.add_net("y", sub).unwrap();
+        let m = t.add_net(sc_db::ROOT_SCOPE, "m", sub).unwrap();
+        let y = t.add_net(sc_db::ROOT_SCOPE, "y", sub).unwrap();
         let pin = t.add_port(sub, "in", None, PortDir::Input).unwrap();
         t.connect_port(pin, Some(m)).unwrap();
         for name in ["p", "q"] {
@@ -2473,7 +2483,7 @@ fn buffered_port_flat() -> Fixture {
         leaf(t, sub, "c", inv, &[("A", m), ("Y", y)]);
         let nets: Vec<_> = ["a", "np", "nq", "bp", "bq", "w"]
             .iter()
-            .map(|n| t.add_net(n, top).unwrap())
+            .map(|n| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
             .collect();
         let (a, np, nq, bp, bq, w) = (nets[0], nets[1], nets[2], nets[3], nets[4], nets[5]);
         for (name, dir, net) in [
@@ -2487,7 +2497,9 @@ fn buffered_port_flat() -> Fixture {
         leaf(t, top, "gb", inv, &[("A", np), ("Y", w)]);
         leaf(t, top, "gp", inv, &[("A", w), ("Y", bp)]);
         leaf(t, top, "gq", inv, &[("A", nq), ("Y", bq)]);
-        let ux = t.add_inst("u_x", top, MasterRef::Module(sub)).unwrap();
+        let ux = t
+            .add_inst(sc_db::ROOT_SCOPE, "u_x", top, MasterRef::Module(sub))
+            .unwrap();
         for (port, net) in [("in", a), ("p", np), ("q", nq)] {
             let pin = t.add_pin(ux, port).unwrap();
             t.connect(pin, Some(net)).unwrap();
@@ -2563,8 +2575,8 @@ fn a_sink_that_is_a_pin_of_a_kept_block_reads_the_pins_below_it() {
     let top = fx.top;
     fx.edit(|t| {
         let sub = t.add_module("sub");
-        let m = t.add_net("m", sub).unwrap();
-        let y = t.add_net("y", sub).unwrap();
+        let m = t.add_net(sc_db::ROOT_SCOPE, "m", sub).unwrap();
+        let y = t.add_net(sc_db::ROOT_SCOPE, "y", sub).unwrap();
         for (n, d, net) in [("in", PortDir::Input, m), ("out", PortDir::Output, y)] {
             let p = t.add_port(sub, n, None, d).unwrap();
             t.connect_port(p, Some(net)).unwrap();
@@ -2572,24 +2584,31 @@ fn a_sink_that_is_a_pin_of_a_kept_block_reads_the_pins_below_it() {
         leaf(t, sub, "c", inv, &[("A", m), ("Y", y)]);
         let outer = t.add_module("outer");
         let (oi, oo) = (
-            t.add_net("oi", outer).unwrap(),
-            t.add_net("oo", outer).unwrap(),
+            t.add_net(sc_db::ROOT_SCOPE, "oi", outer).unwrap(),
+            t.add_net(sc_db::ROOT_SCOPE, "oo", outer).unwrap(),
         );
         for (n, d, net) in [("in", PortDir::Input, oi), ("out", PortDir::Output, oo)] {
             let p = t.add_port(outer, n, None, d).unwrap();
             t.connect_port(p, Some(net)).unwrap();
         }
-        let b = t.add_inst("blk", outer, MasterRef::Module(sub)).unwrap();
+        let b = t
+            .add_inst(sc_db::ROOT_SCOPE, "blk", outer, MasterRef::Module(sub))
+            .unwrap();
         for (port, net) in [("in", oi), ("out", oo)] {
             let pin = t.add_pin(b, port).unwrap();
             t.connect(pin, Some(net)).unwrap();
         }
-        let (a, z) = (t.add_net("a", top).unwrap(), t.add_net("z", top).unwrap());
+        let (a, z) = (
+            t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap(),
+            t.add_net(sc_db::ROOT_SCOPE, "z", top).unwrap(),
+        );
         for (n, d, net) in [("i", PortDir::Input, a), ("o", PortDir::Output, z)] {
             let p = t.add_port(top, n, None, d).unwrap();
             t.connect_port(p, Some(net)).unwrap();
         }
-        let u = t.add_inst("u_o", top, MasterRef::Module(outer)).unwrap();
+        let u = t
+            .add_inst(sc_db::ROOT_SCOPE, "u_o", top, MasterRef::Module(outer))
+            .unwrap();
         for (port, net) in [("in", a), ("out", z)] {
             let pin = t.add_pin(u, port).unwrap();
             t.connect(pin, Some(net)).unwrap();
@@ -2739,7 +2758,7 @@ fn crossing_buffered(tied: bool) -> Fixture {
     fx.edit(|t| {
         let nets: Vec<_> = ["a", "n", "u_x/in", "y", "b", "u_x/out"]
             .iter()
-            .map(|n| t.add_net(n, top).unwrap())
+            .map(|n| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
             .collect();
         let (a, n, nm, y, b, c2) = (nets[0], nets[1], nets[2], nets[3], nets[4], nets[5]);
         for (name, dir, net) in [
@@ -2914,8 +2933,8 @@ fn feed_through() -> Fixture {
     let top = fx.top;
     fx.edit(|t| {
         let sub = t.add_module("sub");
-        let m = t.add_net("m", sub).unwrap();
-        let z = t.add_net("z", sub).unwrap();
+        let m = t.add_net(sc_db::ROOT_SCOPE, "m", sub).unwrap();
+        let z = t.add_net(sc_db::ROOT_SCOPE, "z", sub).unwrap();
         let pin = t.add_port(sub, "in", None, PortDir::Input).unwrap();
         let pout = t.add_port(sub, "out", None, PortDir::Output).unwrap();
         t.connect_port(pin, Some(m)).unwrap();
@@ -2923,7 +2942,7 @@ fn feed_through() -> Fixture {
         leaf(t, sub, "c", inv, &[("A", m), ("Y", z)]);
         let nets: Vec<_> = ["a", "n", "nb", "b2", "o2n"]
             .iter()
-            .map(|n| t.add_net(n, top).unwrap())
+            .map(|n| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
             .collect();
         for (name, dir, net) in [
             ("i", PortDir::Input, nets[0]),
@@ -2936,7 +2955,9 @@ fn feed_through() -> Fixture {
         leaf(t, top, "ga", inv, &[("A", nets[0]), ("Y", nets[1])]);
         leaf(t, top, "gd", inv, &[("A", nets[1]), ("Y", nets[4])]);
         leaf(t, top, "gb", inv, &[("A", nets[2]), ("Y", nets[3])]);
-        let ux = t.add_inst("u_x", top, MasterRef::Module(sub)).unwrap();
+        let ux = t
+            .add_inst(sc_db::ROOT_SCOPE, "u_x", top, MasterRef::Module(sub))
+            .unwrap();
         for (port, net) in [("in", nets[1]), ("out", nets[2])] {
             let pin = t.add_pin(ux, port).unwrap();
             t.connect(pin, Some(net)).unwrap();
@@ -2979,18 +3000,26 @@ fn two_pins_of_one_instance_on_one_net_lead_to_their_own_sinks() {
     let top = fx.top;
     fx.edit(|t| {
         let sub = t.add_module("sub");
-        let (m1, m2) = (t.add_net("m1", sub).unwrap(), t.add_net("m2", sub).unwrap());
-        let (z1, z2) = (t.add_net("z1", sub).unwrap(), t.add_net("z2", sub).unwrap());
+        let (m1, m2) = (
+            t.add_net(sc_db::ROOT_SCOPE, "m1", sub).unwrap(),
+            t.add_net(sc_db::ROOT_SCOPE, "m2", sub).unwrap(),
+        );
+        let (z1, z2) = (
+            t.add_net(sc_db::ROOT_SCOPE, "z1", sub).unwrap(),
+            t.add_net(sc_db::ROOT_SCOPE, "z2", sub).unwrap(),
+        );
         for (name, net) in [("in1", m1), ("in2", m2)] {
             let p = t.add_port(sub, name, None, PortDir::Input).unwrap();
             t.connect_port(p, Some(net)).unwrap();
         }
         leaf(t, sub, "c1", inv, &[("A", m1), ("Y", z1)]);
         leaf(t, sub, "c2", inv, &[("A", m2), ("Y", z2)]);
-        let n = t.add_net("n", top).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
         let p = t.add_port(top, "i", None, PortDir::Input).unwrap();
         t.connect_port(p, Some(n)).unwrap();
-        let u = t.add_inst("u", top, MasterRef::Module(sub)).unwrap();
+        let u = t
+            .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::Module(sub))
+            .unwrap();
         for port in ["in1", "in2"] {
             let pin = t.add_pin(u, port).unwrap();
             t.connect(pin, Some(n)).unwrap();
@@ -3020,7 +3049,7 @@ fn an_output_looped_back_into_its_instance_reaches_what_is_inside_by_the_other_p
         let sub = t.add_module("sub");
         let ids: Vec<_> = ["m", "y", "m2", "z"]
             .iter()
-            .map(|n| t.add_net(n, sub).unwrap())
+            .map(|n| t.add_net(sc_db::ROOT_SCOPE, n, sub).unwrap())
             .collect();
         for (name, dir, net) in [
             ("in", PortDir::Input, ids[0]),
@@ -3033,16 +3062,18 @@ fn an_output_looped_back_into_its_instance_reaches_what_is_inside_by_the_other_p
         leaf(t, sub, "c1", inv, &[("A", ids[0]), ("Y", ids[1])]);
         leaf(t, sub, "c2", inv, &[("A", ids[2]), ("Y", ids[3])]);
         let (a, lp, b) = (
-            t.add_net("a", top).unwrap(),
-            t.add_net("lp", top).unwrap(),
-            t.add_net("b", top).unwrap(),
+            t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap(),
+            t.add_net(sc_db::ROOT_SCOPE, "lp", top).unwrap(),
+            t.add_net(sc_db::ROOT_SCOPE, "b", top).unwrap(),
         );
         let p = t.add_port(top, "i", None, PortDir::Input).unwrap();
         t.connect_port(p, Some(a)).unwrap();
         let o = t.add_port(top, "o", None, PortDir::Output).unwrap();
         t.connect_port(o, Some(b)).unwrap();
         leaf(t, top, "gb", inv, &[("A", lp), ("Y", b)]);
-        let u = t.add_inst("u", top, MasterRef::Module(sub)).unwrap();
+        let u = t
+            .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::Module(sub))
+            .unwrap();
         for (port, net) in [("in", a), ("out", lp), ("in2", lp)] {
             let pin = t.add_pin(u, port).unwrap();
             t.connect(pin, Some(net)).unwrap();
@@ -3469,20 +3500,22 @@ fn the_pin_of_a_bit_of_a_vector_port_of_an_instance_is_named_with_its_bit() {
     let top = fx.top;
     fx.edit(|t| {
         let sub = t.add_module("sub");
-        let n = t.add_net("n", sub).unwrap();
-        let m = t.add_net_bit("q", Some(1), sub).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "n", sub).unwrap();
+        let m = t.add_net_bit(sc_db::ROOT_SCOPE, "q", Some(1), sub).unwrap();
         let p = t.add_port(sub, "p", None, PortDir::Input).unwrap();
         let q = t.add_port(sub, "q", Some(1), PortDir::Output).unwrap();
         t.connect_port(p, Some(n)).unwrap();
         t.connect_port(q, Some(m)).unwrap();
         leaf(t, sub, "g", inv, &[("A", n), ("Y", m)]);
-        let a = t.add_net("a", top).unwrap();
-        let b = t.add_net_bit("b", Some(1), top).unwrap();
+        let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+        let b = t.add_net_bit(sc_db::ROOT_SCOPE, "b", Some(1), top).unwrap();
         let i = t.add_port(top, "i", None, PortDir::Input).unwrap();
         let o = t.add_port(top, "o", Some(1), PortDir::Output).unwrap();
         t.connect_port(i, Some(a)).unwrap();
         t.connect_port(o, Some(b)).unwrap();
-        let u1 = t.add_inst("u1", top, MasterRef::Module(sub)).unwrap();
+        let u1 = t
+            .add_inst(sc_db::ROOT_SCOPE, "u1", top, MasterRef::Module(sub))
+            .unwrap();
         let pin = t.add_pin(u1, "p").unwrap();
         t.connect(pin, Some(a)).unwrap();
         let pin = t.add_pin_bit(u1, "q", Some(1)).unwrap();
@@ -3558,9 +3591,9 @@ fn flat_generate_cell_pin_resolves_and_round_trips_sdc() {
     let inv = fx.cell("INV");
     let top = fx.top;
     fx.edit(|t| {
-        let a = t.add_net("a", top).unwrap();
-        let b = t.add_net("b", top).unwrap();
-        let clkn = t.add_net("clkn", top).unwrap();
+        let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+        let b = t.add_net(sc_db::ROOT_SCOPE, "b", top).unwrap();
+        let clkn = t.add_net(sc_db::ROOT_SCOPE, "clkn", top).unwrap();
         let i = t.add_port(top, "i", None, PortDir::Input).unwrap();
         let clk = t.add_port(top, "clk", None, PortDir::Input).unwrap();
         let o = t.add_port(top, "o", None, PortDir::Output).unwrap();
@@ -3842,7 +3875,7 @@ fn big(n: usize) -> Fixture {
     let top = fx.top;
     fx.edit(|t| {
         let nets: Vec<_> = (0..=n)
-            .map(|i| t.add_net(&format!("w{i}"), top).unwrap())
+            .map(|i| t.add_net(sc_db::ROOT_SCOPE, &format!("w{i}"), top).unwrap())
             .collect();
         for i in 0..n {
             leaf(

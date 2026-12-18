@@ -24,7 +24,9 @@ fn pin_on(
     cell: sc_core::id::LibCellId,
     at: sc_core::geom::Point,
 ) -> PinId {
-    let inst = t.add_inst("u", top, MasterRef::LibCell(cell)).unwrap();
+    let inst = t
+        .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(cell))
+        .unwrap();
     t.place(inst, at, Orient::N, PlaceStatus::Placed).unwrap();
     let p = t.add_pin(inst, "a").unwrap();
     t.connect(p, Some(net)).unwrap();
@@ -250,7 +252,9 @@ fn a_supply_net_is_not_extracted_and_is_named() {
             .unwrap();
         t.add_seg(wire(sig, M1, pt(0, 480), pt(4_000, 480), 140))
             .unwrap();
-        let inst = t.add_inst("tie", top, MasterRef::LibCell(TIE)).unwrap();
+        let inst = t
+            .add_inst(sc_db::ROOT_SCOPE, "tie", top, MasterRef::LibCell(TIE))
+            .unwrap();
         t.place(inst, pt(0, 0), Orient::N, PlaceStatus::Placed)
             .unwrap();
         let p = t.add_pin(inst, "vdd").unwrap();

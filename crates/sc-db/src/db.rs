@@ -858,6 +858,11 @@ impl Db {
         self.era += 1;
     }
 
+    /// The ID of `s` when it is in the name store, without adding it.
+    pub(crate) fn find_name(&self, s: &str) -> Option<NameId> {
+        self.index.find(&self.names, s)
+    }
+
     /// Returns the ID of `s`, adding it to the name store when new.
     ///
     /// # Panics
@@ -1031,7 +1036,7 @@ mod tests {
     fn with_inst(db: &mut Db) -> (ModuleId, InstId) {
         let mut t = db.begin();
         let top = t.add_module("top");
-        let i = t.add_inst("u0", top, M(top)).unwrap();
+        let i = t.add_inst(crate::ROOT_SCOPE, "u0", top, M(top)).unwrap();
         let _ = t.commit("setup");
         (top, i)
     }
@@ -1081,7 +1086,12 @@ mod tests {
         t.set_libs(set).unwrap();
         let top = t.add_module("top");
         let inst = t
-            .add_inst("u", top, MasterRef::LibCell(LibCellId::new(0)))
+            .add_inst(
+                crate::ROOT_SCOPE,
+                "u",
+                top,
+                MasterRef::LibCell(LibCellId::new(0)),
+            )
             .unwrap();
         t.place(inst, pt(-30, 7), Orient::N, PlaceStatus::Placed)
             .unwrap();
@@ -1225,7 +1235,7 @@ mod tests {
         let start = db.snapshot().epoch;
         let mut t = db.begin();
         let module = t.add_module("other");
-        let net = t.add_net("wire", module).unwrap();
+        let net = t.add_net(crate::ROOT_SCOPE, "wire", module).unwrap();
         let pin = t.add_pin(inst, "p").unwrap();
         t.connect(pin, Some(net)).unwrap();
         t.place(inst, pt(40, -10), Orient::W, PlaceStatus::Placed)
@@ -1382,7 +1392,8 @@ mod tests {
         {
             let mut t = db.begin();
             let top = t.add_module("top");
-            t.add_inst("inst#0", top, M(top)).unwrap();
+            t.add_inst(crate::ROOT_SCOPE, "inst#0", top, M(top))
+                .unwrap();
         }
         let mut t = db.begin();
         t.add_module("other");
@@ -1425,12 +1436,12 @@ mod tests {
         let mut db = Db::new();
         let (top, _) = with_inst(&mut db);
         let mut t = db.begin();
-        t.add_inst("tmp", top, M(top)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "tmp", top, M(top)).unwrap();
         drop(t);
         let tmp_name = db.intern("tmp");
         db.start_step();
         let mut t = db.begin();
-        let b = t.add_inst("b", top, M(top)).unwrap();
+        let b = t.add_inst(crate::ROOT_SCOPE, "b", top, M(top)).unwrap();
         let _ = t.commit("b");
         assert_eq!(b, InstId::new(2));
         assert_eq!(db.intern("tmp"), tmp_name);
@@ -1448,10 +1459,10 @@ mod tests {
     fn two_insts(db: &mut Db) -> (InstId, InstId, NetId, NetId) {
         let mut t = db.begin();
         let top = t.add_module("top");
-        let a = t.add_inst("u0", top, M(top)).unwrap();
-        let b = t.add_inst("u1", top, M(top)).unwrap();
-        let na = t.add_net("a", top).unwrap();
-        let nb = t.add_net("b", top).unwrap();
+        let a = t.add_inst(crate::ROOT_SCOPE, "u0", top, M(top)).unwrap();
+        let b = t.add_inst(crate::ROOT_SCOPE, "u1", top, M(top)).unwrap();
+        let na = t.add_net(crate::ROOT_SCOPE, "a", top).unwrap();
+        let nb = t.add_net(crate::ROOT_SCOPE, "b", top).unwrap();
         let _ = t.commit("setup");
         (a, b, na, nb)
     }
@@ -1595,7 +1606,7 @@ mod tests {
         with_inst(&mut db);
         let mut t = db.begin();
         let m = t.add_module("gone");
-        t.add_inst("g", m, M(m)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "g", m, M(m)).unwrap();
         let _ = t.commit("g");
         db.undo().unwrap();
         db.compact().unwrap();
@@ -1676,7 +1687,8 @@ mod tests {
         for k in 0..3 {
             let mut t = db.begin();
             let m = t.add_module(&format!("m{k}"));
-            t.add_inst(&format!("u{k}"), m, M(m)).unwrap();
+            t.add_inst(crate::ROOT_SCOPE, &format!("u{k}"), m, M(m))
+                .unwrap();
             let ch = t.commit("c");
             assert!(ch.epoch > last);
             last = ch.epoch;
@@ -1716,13 +1728,13 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let m = t.add_module("top");
-        let i0 = t.add_inst("u0", m, M(m)).unwrap();
+        let i0 = t.add_inst(crate::ROOT_SCOPE, "u0", m, M(m)).unwrap();
         assert_eq!(i0, InstId::new(0));
         let _ = t.commit("a");
         db.undo().unwrap();
         let mut t = db.begin();
         let m = t.add_module("top");
-        let i1 = t.add_inst("u1", m, M(m)).unwrap();
+        let i1 = t.add_inst(crate::ROOT_SCOPE, "u1", m, M(m)).unwrap();
         assert_eq!(i1, InstId::new(1));
         let _ = t.commit("b");
         let d = db.snapshot().design;
@@ -1817,7 +1829,7 @@ mod tests {
         let mut db = Db::new();
         let (top, i) = with_inst(&mut db);
         let mut t = db.begin();
-        let n = t.add_net("n", top).unwrap();
+        let n = t.add_net(crate::ROOT_SCOPE, "n", top).unwrap();
         let p = t.add_pin(i, "a").unwrap();
         t.connect(p, Some(n)).unwrap();
         let _ = t.commit("wire");
@@ -2114,7 +2126,7 @@ mod tests {
                                 R::Inst(k) if !mods.is_empty() => {
                                     let m = mods[k % mods.len()];
                                     let name = format!("i{serial}");
-                                    if let Ok(i) = t.add_inst(&name, m, M(m)) {
+                                    if let Ok(i) = t.add_inst(crate::ROOT_SCOPE, &name, m, M(m)) {
                                         prop_assert!(handed.insert(i));
                                         tags.push(Tagged::Inst(GenId { id: i, generation }, name, m));
                                         insts.push(i);
@@ -2123,7 +2135,7 @@ mod tests {
                                 R::Net(k) if !mods.is_empty() => {
                                     let m = mods[k % mods.len()];
                                     let name = format!("n{serial}");
-                                    if let Ok(n) = t.add_net(&name, m) {
+                                    if let Ok(n) = t.add_net(crate::ROOT_SCOPE, &name, m) {
                                         tags.push(Tagged::Net(GenId { id: n, generation }, name, m));
                                         nets.push(n);
                                     }
@@ -2191,8 +2203,8 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let a = t.add_inst("a", top, M(top)).unwrap();
-        let b = t.add_inst("b", top, M(top)).unwrap();
+        let a = t.add_inst(crate::ROOT_SCOPE, "a", top, M(top)).unwrap();
+        let b = t.add_inst(crate::ROOT_SCOPE, "b", top, M(top)).unwrap();
         let _ = t.commit("setup");
         let snap = db.snapshot();
         let (old_top, old_a, old_b) = (snap.tag(top), snap.tag(a), snap.tag(b));
@@ -2202,7 +2214,7 @@ mod tests {
         let remap = db.compact().unwrap();
         let mut t = db.begin();
         let top2 = remap.modules[top.index()].unwrap();
-        let c = t.add_inst("c", top2, M(top2)).unwrap();
+        let c = t.add_inst(crate::ROOT_SCOPE, "c", top2, M(top2)).unwrap();
         let _ = t.commit("add");
         let snap = db.snapshot();
         let stale = DbError::StaleId {

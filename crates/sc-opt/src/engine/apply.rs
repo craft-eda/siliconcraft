@@ -228,8 +228,13 @@ fn make_clone(
     };
     let name = cx.names.inst(c.module)?;
     let net_name = cx.names.net(c.module)?;
-    let out_net = txn.add_net(&net_name, c.module)?;
-    let inst = txn.add_inst(&name, c.module, MasterRef::LibCell(c.cell))?;
+    let out_net = txn.add_net(sc_db::ROOT_SCOPE, &net_name, c.module)?;
+    let inst = txn.add_inst(
+        sc_db::ROOT_SCOPE,
+        &name,
+        c.module,
+        MasterRef::LibCell(c.cell),
+    )?;
     txn.set_inst_origin(inst, cx.origin)?;
     for (pin_name, net) in &pins {
         let Some(d) = dir(pin_name) else { continue };

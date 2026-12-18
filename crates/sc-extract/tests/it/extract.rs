@@ -198,7 +198,12 @@ fn a_pin_is_the_node_at_its_point() {
     let [n] = w.route(["n"], |t, [n]| {
         t.add_seg(wire(n, M1, pt(0, 0), pt(3_000, 0), 140)).unwrap();
         let inst = t
-            .add_inst("u", top, MasterRef::LibCell(LibCellId::new(0)))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                "u",
+                top,
+                MasterRef::LibCell(LibCellId::new(0)),
+            )
             .unwrap();
         t.place(inst, pt(3_000, 0), Orient::N, PlaceStatus::Placed)
             .unwrap();
@@ -218,7 +223,10 @@ fn identical_at_1_and_8_threads() {
     let mut w = World::new();
     let names: Vec<String> = (0..60).map(|i| format!("n{i}")).collect();
     let mut t = w.db.begin();
-    let nets: Vec<NetId> = names.iter().map(|n| t.add_net(n, w.top).unwrap()).collect();
+    let nets: Vec<NetId> = names
+        .iter()
+        .map(|n| t.add_net(sc_db::ROOT_SCOPE, n, w.top).unwrap())
+        .collect();
     for (i, &n) in nets.iter().enumerate() {
         let y = i32::try_from(i).unwrap() * 480;
         let len = 3_000 + 1_000 * i32::try_from(i % 7).unwrap();

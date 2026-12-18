@@ -71,7 +71,7 @@ pub(crate) fn build_with(nets: &[StageNet], split: bool) -> (Db, BTreeMap<String
     let mut net = |t: &mut sc_db::Txn<'_>, n: &str| {
         *net_ids
             .entry(n.to_owned())
-            .or_insert_with(|| t.add_net(n, top).unwrap())
+            .or_insert_with(|| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
     };
     for p in &d.ports {
         let id = net(&mut t, &p.net);
@@ -98,7 +98,9 @@ pub(crate) fn build_with(nets: &[StageNet], split: bool) -> (Db, BTreeMap<String
     let mut insts = BTreeMap::new();
     for i in &d.insts {
         let cell = libs.cell(i.cell).unwrap();
-        let inst = t.add_inst(&i.name, top, MasterRef::LibCell(cell)).unwrap();
+        let inst = t
+            .add_inst(sc_db::ROOT_SCOPE, &i.name, top, MasterRef::LibCell(cell))
+            .unwrap();
         t.place(
             inst,
             Point {

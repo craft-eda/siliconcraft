@@ -110,9 +110,16 @@ fn edit(c: &mut Ctx, segs: &Segments, shape: Shape, name: Option<&str>) -> Resul
         // By hand, with a name that the import does not read as logic.
         let m = libs.master(buf);
         let (pin_in, pin_out) = buffer_pins(m).unwrap();
-        let net = t.add_net("sc_hfn0", root.module).unwrap();
+        let net = t
+            .add_net(sc_db::ROOT_SCOPE, "sc_hfn0", root.module)
+            .unwrap();
         let i = t
-            .add_inst(name, root.module, MasterRef::LibCell(buf))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                name,
+                root.module,
+                MasterRef::LibCell(buf),
+            )
             .unwrap();
         let (pi, po) = (
             t.add_pin(i, pin_in).unwrap(),

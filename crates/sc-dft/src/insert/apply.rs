@@ -86,7 +86,7 @@ impl<'t, 'a> Applier<'t, 'a> {
     pub(crate) fn new_net(&mut self, mi: usize) -> Result<(String, NetId), Diagnostic> {
         let m = self.mods[mi].id;
         let name = self.namer.net(m)?;
-        let net = self.txn.add_net(&name, m)?;
+        let net = self.txn.add_net(sc_db::ROOT_SCOPE, &name, m)?;
         Ok((name, net))
     }
 
@@ -133,7 +133,9 @@ impl<'t, 'a> Applier<'t, 'a> {
         // The cell serves a test signal, not a cell of the design, so there is no scope to take
         // from one: it stays in the top scope of the hierarchy record (bare `g<k>`).
         let name = self.namer.inst(m)?;
-        let inst = self.txn.add_inst(&name, m, MasterRef::LibCell(inv.cell))?;
+        let inst = self
+            .txn
+            .add_inst(sc_db::ROOT_SCOPE, &name, m, MasterRef::LibCell(inv.cell))?;
         self.inserted.push(inst);
         let (pi, po) = {
             let libs = self.txn.design().libs.as_deref();

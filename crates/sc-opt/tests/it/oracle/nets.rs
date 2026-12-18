@@ -383,8 +383,8 @@ pub fn build_with(m: &Sky, net: &Net, bufs: &[BufferCell], drv: usize) -> (f64, 
     let mut t = w.db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let i0 = t.add_net("in", top).unwrap();
-    let a = t.add_net("a", top).unwrap();
+    let i0 = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
+    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
     inst(&w.libs, &mut t, top, "g0", "INV1", &[("A", i0), ("Y", a)]);
     for i in 0..net.terms.len() {
         inst(&w.libs, &mut t, top, &format!("s{i}"), "INV1", &[("A", a)]);

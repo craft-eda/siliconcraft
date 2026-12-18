@@ -59,7 +59,7 @@ fn design_with(child_first: bool, sdc: &str) -> (Db, ModuleId) {
     };
     let leaf =
         |t: &mut sc_db::Txn<'_>, m: ModuleId, name: &str, c: MasterRef, pins: &[(&str, NetId)]| {
-            let i = t.add_inst(name, m, c).unwrap();
+            let i = t.add_inst(sc_db::ROOT_SCOPE, name, m, c).unwrap();
             for &(p, n) in pins {
                 let pin = t.add_pin(i, p).unwrap();
                 t.connect(pin, Some(n)).unwrap();
@@ -67,7 +67,10 @@ fn design_with(child_first: bool, sdc: &str) -> (Db, ModuleId) {
             i
         };
     let nets = |t: &mut sc_db::Txn<'_>, m: ModuleId, names: &[&str]| -> Vec<NetId> {
-        names.iter().map(|n| t.add_net(n, m).unwrap()).collect()
+        names
+            .iter()
+            .map(|n| t.add_net(sc_db::ROOT_SCOPE, n, m).unwrap())
+            .collect()
     };
     let (child, parent) = (
         ["ck_n", "a_n", "n1", "n2", "y_n", "q_n"],
@@ -115,7 +118,9 @@ fn design_with(child_first: bool, sdc: &str) -> (Db, ModuleId) {
         let q = t.add_port(top, name, None, dir).unwrap();
         t.connect_port(q, Some(p[n])).unwrap();
     }
-    let u1 = t.add_inst("u1", top, MasterRef::Module(sub)).unwrap();
+    let u1 = t
+        .add_inst(sc_db::ROOT_SCOPE, "u1", top, MasterRef::Module(sub))
+        .unwrap();
     for (port, n) in [("ck", 0), ("a", 1), ("y", 2), ("z", 3)] {
         let pin = t.add_pin(u1, port).unwrap();
         t.connect(pin, Some(p[n])).unwrap();
@@ -166,8 +171,12 @@ fn top(db: &Db) -> ModuleId {
 fn insert(db: &mut Db, m: ModuleId, name: &str, sinks: &[PinId]) {
     let n = (*db.snapshot().design.pins.net.get(sinks[0].raw())).unwrap();
     let mut x = db.begin();
-    let b = x.add_inst(name, m, cell("sky130_fd_sc_hd__buf_1")).unwrap();
-    let out = x.add_net(&format!("{name}_x"), m).unwrap();
+    let b = x
+        .add_inst(sc_db::ROOT_SCOPE, name, m, cell("sky130_fd_sc_hd__buf_1"))
+        .unwrap();
+    let out = x
+        .add_net(sc_db::ROOT_SCOPE, &format!("{name}_x"), m)
+        .unwrap();
     let a = x.add_pin(b, "A").unwrap();
     x.connect(a, Some(n)).unwrap();
     let y = x.add_pin(b, "X").unwrap();
@@ -302,10 +311,10 @@ fn a_buffer_on_a_parent_net_with_a_leaf_and_a_module_pin_is_patched() {
     let g3y = pin(&db, sub, "g3", "Y");
     let yn = (*db.snapshot().design.pins.net.get(g3y.raw())).unwrap();
     let mut x = db.begin();
-    let n = x.add_net("g3y_new", sub).unwrap();
+    let n = x.add_net(sc_db::ROOT_SCOPE, "g3y_new", sub).unwrap();
     x.connect(g3y, Some(n)).unwrap();
     let b = x
-        .add_inst("cb", sub, cell("sky130_fd_sc_hd__buf_1"))
+        .add_inst(sc_db::ROOT_SCOPE, "cb", sub, cell("sky130_fd_sc_hd__buf_1"))
         .unwrap();
     let a = x.add_pin(b, "A").unwrap();
     x.connect(a, Some(n)).unwrap();
@@ -334,7 +343,7 @@ fn a_buffer_on_a_parent_net_with_a_leaf_and_a_module_pin_is_patched() {
 fn punch(db: &mut Db, sub: ModuleId, tin: NetId, dir: PortDir) {
     let u1 = inst(db, top(db), "u1");
     let mut x = db.begin();
-    let n = x.add_net("p_n", sub).unwrap();
+    let n = x.add_net(sc_db::ROOT_SCOPE, "p_n", sub).unwrap();
     let q = x.add_port(sub, "p", None, dir).unwrap();
     x.connect_port(q, Some(n)).unwrap();
     let pp = x.add_pin(u1, "p").unwrap();
@@ -410,14 +419,14 @@ fn a_port_added_after_its_pin_and_a_port_of_the_same_name_are_patched() {
     sync(&mut t, &db);
     assert_eq!(counts(&t), (0, 1), "{:?}", t.incr_stats());
     let mut x = db.begin();
-    let n = x.add_net("p_n", sub).unwrap();
+    let n = x.add_net(sc_db::ROOT_SCOPE, "p_n", sub).unwrap();
     let q = x.add_port(sub, "p", None, PortDir::Input).unwrap();
     x.connect_port(q, Some(n)).unwrap();
     let _ = x.commit("port");
     sync(&mut t, &db);
     assert_eq!(counts(&t), (0, 2), "{:?}", t.incr_stats());
     let mut x = db.begin();
-    let m = x.add_net("p_m", sub).unwrap();
+    let m = x.add_net(sc_db::ROOT_SCOPE, "p_m", sub).unwrap();
     let q2 = x.add_port(sub, "p", None, PortDir::Input).unwrap();
     x.connect_port(q2, Some(m)).unwrap();
     let _ = x.commit("second port");
@@ -438,8 +447,8 @@ fn the_first_port_of_a_name_leaving_while_a_second_stays_is_patched() {
     let (mut db, sub, mut t) = start();
     let (u1, tin) = (inst(&db, top(&db), "u1"), tin(&db));
     let mut x = db.begin();
-    let n1 = x.add_net("p_n", sub).unwrap();
-    let n2 = x.add_net("p_m", sub).unwrap();
+    let n1 = x.add_net(sc_db::ROOT_SCOPE, "p_n", sub).unwrap();
+    let n2 = x.add_net(sc_db::ROOT_SCOPE, "p_m", sub).unwrap();
     let q1 = x.add_port(sub, "p", None, PortDir::Input).unwrap();
     x.connect_port(q1, Some(n1)).unwrap();
     let q2 = x.add_port(sub, "p", None, PortDir::Input).unwrap();
@@ -472,7 +481,7 @@ fn a_port_punched_for_a_bus_bit_is_patched() {
     let (u1, tin) = (inst(&db, top(&db), "u1"), tin(&db));
     let other = net_of(&db, pin(&db, top(&db), "h1", "A")).unwrap();
     let mut x = db.begin();
-    let n = x.add_net("b3", sub).unwrap();
+    let n = x.add_net(sc_db::ROOT_SCOPE, "b3", sub).unwrap();
     let q = x.add_port(sub, "b", Some(3), PortDir::Input).unwrap();
     x.connect_port(q, Some(n)).unwrap();
     let p3 = x.add_pin_bit(u1, "b", Some(3)).unwrap();
@@ -489,7 +498,7 @@ fn a_port_punched_for_a_bus_bit_is_patched() {
     );
     // The port of bit 4 comes later and takes the waiting pin.
     let mut x = db.begin();
-    let n4 = x.add_net("b4", sub).unwrap();
+    let n4 = x.add_net(sc_db::ROOT_SCOPE, "b4", sub).unwrap();
     let q4 = x.add_port(sub, "b", Some(4), PortDir::Input).unwrap();
     x.connect_port(q4, Some(n4)).unwrap();
     let _ = x.commit("bit 4");
@@ -508,7 +517,7 @@ fn a_port_added_to_the_top_module_rebuilds_the_topology() {
     let (mut db, _, mut t) = start();
     let top = top(&db);
     let mut x = db.begin();
-    let n = x.add_net("extra", top).unwrap();
+    let n = x.add_net(sc_db::ROOT_SCOPE, "extra", top).unwrap();
     let q = x.add_port(top, "extra", None, PortDir::Input).unwrap();
     x.connect_port(q, Some(n)).unwrap();
     let _ = x.commit("top port");
@@ -605,9 +614,9 @@ fn a_net_a_lookup_returned_keeps_its_entry_through_a_renumbering() {
     let h1y = pin(&db, top, "h1", "Y");
     let mut x = db.begin();
     let b = x
-        .add_inst("tb", top, cell("sky130_fd_sc_hd__buf_1"))
+        .add_inst(sc_db::ROOT_SCOPE, "tb", top, cell("sky130_fd_sc_hd__buf_1"))
         .unwrap();
-    let n = x.add_net("tb_a", top).unwrap();
+    let n = x.add_net(sc_db::ROOT_SCOPE, "tb_a", top).unwrap();
     x.connect(h1y, Some(n)).unwrap();
     let a = x.add_pin(b, "A").unwrap();
     x.connect(a, Some(n)).unwrap();
@@ -664,7 +673,7 @@ fn two_levels() -> Db {
     };
     let inst =
         |t: &mut sc_db::Txn<'_>, m: ModuleId, name: &str, c: MasterRef, pins: &[(&str, NetId)]| {
-            let i = t.add_inst(name, m, c).unwrap();
+            let i = t.add_inst(sc_db::ROOT_SCOPE, name, m, c).unwrap();
             for &(p, n) in pins {
                 let pin = t.add_pin(i, p).unwrap();
                 t.connect(pin, Some(n)).unwrap();
@@ -672,13 +681,16 @@ fn two_levels() -> Db {
             i
         };
     let (la, ly) = (
-        t.add_net("la", leaf).unwrap(),
-        t.add_net("ly", leaf).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "la", leaf).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "ly", leaf).unwrap(),
     );
     port(&mut t, leaf, "a", PortDir::Input, la);
     port(&mut t, leaf, "y", PortDir::Output, ly);
     let g = inst(&mut t, leaf, "g", inv, &[("A", la), ("Y", ly)]);
-    let (ma, my) = (t.add_net("ma", mid).unwrap(), t.add_net("my", mid).unwrap());
+    let (ma, my) = (
+        t.add_net(sc_db::ROOT_SCOPE, "ma", mid).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "my", mid).unwrap(),
+    );
     port(&mut t, mid, "a", PortDir::Input, ma);
     port(&mut t, mid, "y", PortDir::Output, my);
     inst(
@@ -689,9 +701,9 @@ fn two_levels() -> Db {
         &[("a", ma), ("y", my)],
     );
     let (ta, ty, th) = (
-        t.add_net("t_a", top).unwrap(),
-        t.add_net("t_y", top).unwrap(),
-        t.add_net("t_h", top).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "t_a", top).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "t_y", top).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "t_h", top).unwrap(),
     );
     port(&mut t, top, "out0", PortDir::Output, ty);
     port(&mut t, top, "out1", PortDir::Output, th);
@@ -812,7 +824,7 @@ fn a_net_joined_from_a_new_net_is_found_by_each_of_its_names() {
         let top = top(&db);
         let ua = pin(&db, top, "u1", "a");
         let mut x = db.begin();
-        let zn = x.add_net("zn", top).unwrap();
+        let zn = x.add_net(sc_db::ROOT_SCOPE, "zn", top).unwrap();
         x.connect(ua, Some(zn)).unwrap();
         let _ = x.commit("new net");
         t.sync_db(&db, &Job::new(None))

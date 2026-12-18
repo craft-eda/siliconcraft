@@ -106,7 +106,12 @@ impl Command<Ctx> for Grow {
         let mut t = ctx.db.begin();
         let top = t.add_module(&format!("top_{step}"));
         for k in 0..p.n {
-            t.add_inst(&format!("{step}_{k}"), top, MasterRef::Module(top))?;
+            t.add_inst(
+                sc_db::ROOT_SCOPE,
+                &format!("{step}_{k}"),
+                top,
+                MasterRef::Module(top),
+            )?;
         }
         let _ = t.commit("grow");
         // Each task has its own buffer, pushed in completion order. Only the runner's sort
@@ -295,7 +300,7 @@ impl Command<Ctx> for Panic {
     fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
         let mut t = ctx.db.begin();
         let m = t.add_module("panic_top");
-        t.add_inst("panic_inst", m, MasterRef::Module(m))?;
+        t.add_inst(sc_db::ROOT_SCOPE, "panic_inst", m, MasterRef::Module(m))?;
         let _ = t.commit("panic");
         panic!("boom");
     }

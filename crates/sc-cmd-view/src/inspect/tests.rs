@@ -84,13 +84,15 @@ fn design() -> Design {
     let top = t.add_module("top");
     let sub = t.add_module("sub");
     t.set_top(Some(top)).unwrap();
-    let n0 = t.add_net("n0", top).unwrap();
-    let n1 = t.add_net("n1", top).unwrap();
+    let n0 = t.add_net(sc_db::ROOT_SCOPE, "n0", top).unwrap();
+    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap();
     let cell = MasterRef::LibCell(sc_core::id::LibCellId::new(0));
-    let u0 = t.add_inst("u0", top, cell).unwrap();
-    let u1 = t.add_inst("u1", top, cell).unwrap();
-    let _s = t.add_inst("sub0", top, MasterRef::Module(sub)).unwrap();
-    let _leaf = t.add_inst("leaf0", sub, cell).unwrap();
+    let u0 = t.add_inst(sc_db::ROOT_SCOPE, "u0", top, cell).unwrap();
+    let u1 = t.add_inst(sc_db::ROOT_SCOPE, "u1", top, cell).unwrap();
+    let _s = t
+        .add_inst(sc_db::ROOT_SCOPE, "sub0", top, MasterRef::Module(sub))
+        .unwrap();
+    let _leaf = t.add_inst(sc_db::ROOT_SCOPE, "leaf0", sub, cell).unwrap();
     for (inst, pin, net) in [(u0, "a", n0), (u1, "a", n0), (u1, "b", n1)] {
         let p = t.add_pin(inst, pin).unwrap();
         t.connect(p, Some(net)).unwrap();
@@ -251,14 +253,17 @@ fn hierarchical(conflict: bool) -> Design {
     let sub_b = t.add_module("subB");
     t.set_top(Some(top)).unwrap();
     let cell = MasterRef::LibCell(sc_core::id::LibCellId::new(0));
-    t.add_inst("instA", top, MasterRef::Module(sub_a)).unwrap();
-    t.add_inst("instB", top, MasterRef::Module(sub_b)).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "instA", top, MasterRef::Module(sub_a))
+        .unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "instB", top, MasterRef::Module(sub_b))
+        .unwrap();
     for m in [sub_a, sub_b] {
-        t.add_inst("leaf", m, cell).unwrap();
-        t.add_net("w", m).unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, "leaf", m, cell).unwrap();
+        t.add_net(sc_db::ROOT_SCOPE, "w", m).unwrap();
     }
     if conflict {
-        t.add_inst("instA/leaf", top, cell).unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, "instA/leaf", top, cell)
+            .unwrap();
     }
     let _ = t.commit("h");
     db.snapshot().design
@@ -361,7 +366,7 @@ fn named(names: &[&str]) -> Design {
     t.set_top(Some(top)).unwrap();
     let cell = MasterRef::LibCell(sc_core::id::LibCellId::new(0));
     for n in names {
-        t.add_inst(n, top, cell).unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, n, top, cell).unwrap();
     }
     let _ = t.commit("n");
     db.snapshot().design
@@ -622,14 +627,20 @@ fn shared() -> Design {
     let m = t.add_module("M");
     t.set_top(Some(top)).unwrap();
     let cell = MasterRef::LibCell(sc_core::id::LibCellId::new(0));
-    t.add_inst("instA", top, MasterRef::Module(sub_a)).unwrap();
-    t.add_inst("c", sub_a, MasterRef::Module(c)).unwrap();
-    t.add_inst("x", c, MasterRef::Module(dm)).unwrap();
-    t.add_inst("y", dm, cell).unwrap();
-    t.add_inst("c2", u, MasterRef::Module(c)).unwrap();
-    t.add_inst("i1", top, MasterRef::Module(m)).unwrap();
-    t.add_inst("i2", top, MasterRef::Module(m)).unwrap();
-    t.add_inst("l", m, cell).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "instA", top, MasterRef::Module(sub_a))
+        .unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "c", sub_a, MasterRef::Module(c))
+        .unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "x", c, MasterRef::Module(dm))
+        .unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "y", dm, cell).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "c2", u, MasterRef::Module(c))
+        .unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "i1", top, MasterRef::Module(m))
+        .unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "i2", top, MasterRef::Module(m))
+        .unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "l", m, cell).unwrap();
     let _ = t.commit("s");
     db.snapshot().design
 }
@@ -723,8 +734,13 @@ fn deep_db() -> Db {
     t.set_top(Some(mods[0])).unwrap();
     for i in 0..21 {
         for k in 0..2 {
-            t.add_inst(&format!("i{k}"), mods[i], MasterRef::Module(mods[i + 1]))
-                .unwrap();
+            t.add_inst(
+                sc_db::ROOT_SCOPE,
+                &format!("i{k}"),
+                mods[i],
+                MasterRef::Module(mods[i + 1]),
+            )
+            .unwrap();
         }
     }
     let _ = t.commit("deep");
@@ -782,6 +798,7 @@ fn a_session_keeps_the_indexes_of_its_snapshot() {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     t.add_inst(
+        sc_db::ROOT_SCOPE,
         "u0",
         top,
         MasterRef::LibCell(sc_core::id::LibCellId::new(0)),
@@ -800,6 +817,7 @@ fn a_session_keeps_the_indexes_of_its_snapshot() {
     // A change of the design is a new epoch: a new index, which sees the change.
     let mut t = db.begin();
     t.add_inst(
+        sc_db::ROOT_SCOPE,
         "u1",
         top,
         MasterRef::LibCell(sc_core::id::LibCellId::new(0)),

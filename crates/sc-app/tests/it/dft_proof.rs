@@ -209,10 +209,13 @@ fn buffer_pin(c: &mut Ctx, pin: sc_core::id::PinId, chain: &[(&str, &str)]) {
     let parent = *t.design().insts.parent.get(inst.raw());
     let mut net = old;
     for (k, (cell, out)) in chain.iter().enumerate() {
-        let onet = t.add_net(&format!("{name}_{k}_o"), parent).unwrap();
+        let onet = t
+            .add_net(sc_db::ROOT_SCOPE, &format!("{name}_{k}_o"), parent)
+            .unwrap();
         let lc = t.design().libs.as_deref().unwrap().cell(cell).unwrap();
         let i = t
             .add_inst(
+                sc_db::ROOT_SCOPE,
                 &format!("{name}_{k}"),
                 parent,
                 sc_db::MasterRef::LibCell(lc),

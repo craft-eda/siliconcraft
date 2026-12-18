@@ -274,13 +274,19 @@ fn not_flat_branches() {
     });
     fails(&d, "BKS0204", "ports");
     let d = edited(|t, top, _| {
-        t.add_inst("u", top, MasterRef::Module(top)).unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::Module(top))
+            .unwrap();
     });
     fails(&d, "BKS0204", "instance of a module");
     let d = edited(|t, _, set| {
         let sub = t.add_module("sub");
-        t.add_inst("u", sub, MasterRef::LibCell(set.cell("m0").unwrap()))
-            .unwrap();
+        t.add_inst(
+            sc_db::ROOT_SCOPE,
+            "u",
+            sub,
+            MasterRef::LibCell(set.cell("m0").unwrap()),
+        )
+        .unwrap();
     });
     fails(&d, "BKS0204", "not in the top module");
     let d = edited(|t, _, _| {
@@ -406,7 +412,9 @@ fn one_site_row_with_other_spacing_round_trips() {
 fn pin_not_on_master() {
     let d = edited(|t, _, _| {
         let u = sc_core::id::InstId::new(0);
-        let n = t.add_net("extra", t.design().top.unwrap()).unwrap();
+        let n = t
+            .add_net(sc_db::ROOT_SCOPE, "extra", t.design().top.unwrap())
+            .unwrap();
         let p = t.add_pin(u, "zz").unwrap();
         t.connect(p, Some(n)).unwrap();
     });
@@ -418,12 +426,17 @@ fn names_that_cannot_be_written() {
     let bad = ["", "a b", "a\tb", "#x", "a#b", "a:b", "a\u{1}b", "a\u{7f}b"];
     for name in bad {
         let d = edited(|t, top, set| {
-            t.add_inst(name, top, MasterRef::LibCell(set.cell("m0").unwrap()))
-                .unwrap();
+            t.add_inst(
+                sc_db::ROOT_SCOPE,
+                name,
+                top,
+                MasterRef::LibCell(set.cell("m0").unwrap()),
+            )
+            .unwrap();
         });
         fails(&d, "BKS0211", &format!("instance name `{name}`"));
         let d = edited(|t, top, _| {
-            t.add_net(name, top).unwrap();
+            t.add_net(sc_db::ROOT_SCOPE, name, top).unwrap();
         });
         fails(&d, "BKS0211", &format!("net name `{name}`"));
     }
@@ -609,10 +622,12 @@ fn lef_like(shapes_a: Vec<Rect>, shapes_y: Vec<Rect>) -> Design {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let cell = set.cell("m0").unwrap();
-    let u = t.add_inst("u", top, MasterRef::LibCell(cell)).unwrap();
+    let u = t
+        .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(cell))
+        .unwrap();
     t.place(u, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
         .unwrap();
-    let net = t.add_net("n", top).unwrap();
+    let net = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
     for port in ["Y", "A"] {
         let p = t.add_pin(u, port).unwrap();
         t.connect(p, Some(net)).unwrap();

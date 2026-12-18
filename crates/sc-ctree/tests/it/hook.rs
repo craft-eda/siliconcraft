@@ -23,7 +23,7 @@ fn a_commit_that_does_not_touch_a_tree_keeps_the_value() {
     let before = Arc::clone(&s.db.snapshot().design.extensions["ctree"]);
     let mut t = s.db.begin();
     let top = t.design().top.unwrap();
-    let x = t.add_net("x", top).unwrap();
+    let x = t.add_net(sc_db::ROOT_SCOPE, "x", top).unwrap();
     cell(
         &mut t,
         top,
@@ -75,7 +75,7 @@ fn resize_move_insert_and_remove_of_repeaters_are_absorbed() {
     let r1clk = pin_of(&s.db, s.r[1], "CLK");
     let mut t = s.db.begin();
     let top = t.design().top.unwrap();
-    let m = t.add_net("m", top).unwrap();
+    let m = t.add_net(sc_db::ROOT_SCOPE, "m", top).unwrap();
     t.connect(r1clk, Some(m)).unwrap();
     let nb = cell(
         &mut t,
@@ -153,7 +153,7 @@ fn a_gate_put_on_a_clock_net_drops_the_trees_with_a_note_naming_it() {
     let r1clk = pin_of(&s.db, s.r[1], "CLK");
     let mut t = s.db.begin();
     let top = t.design().top.unwrap();
-    let m = t.add_net("m", top).unwrap();
+    let m = t.add_net(sc_db::ROOT_SCOPE, "m", top).unwrap();
     t.connect(r1clk, Some(m)).unwrap();
     cell(
         &mut t,
@@ -294,7 +294,7 @@ fn a_repeater_whose_output_is_connected_takes_its_new_loads() {
     assert_eq!(rec.trees()[n.tree as usize].net(n.node), None);
     let x = pin_of(&s.db, dummy, "X");
     let mut t = s.db.begin();
-    let m = t.add_net("m", top).unwrap();
+    let m = t.add_net(sc_db::ROOT_SCOPE, "m", top).unwrap();
     t.connect(x, Some(m)).unwrap();
     let late = cell(
         &mut t,
@@ -322,7 +322,7 @@ fn two_clocks() -> (
     let mut s = crate::sample::build();
     let mut t = s.db.begin();
     let top = t.design().top.unwrap();
-    let clk2 = t.add_net("clk2", top).unwrap();
+    let clk2 = t.add_net(sc_db::ROOT_SCOPE, "clk2", top).unwrap();
     let port = t
         .add_port(top, "clk2", None, sc_db::PortDir::Input)
         .unwrap();
@@ -430,7 +430,7 @@ fn a_record_on_a_design_without_a_library_drops_with_its_own_code() {
     let mut t = db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let clk = t.add_net("clk", top).unwrap();
+    let clk = t.add_net(sc_db::ROOT_SCOPE, "clk", top).unwrap();
     let port = t.add_port(top, "clk", None, sc_db::PortDir::Input).unwrap();
     t.connect_port(port, Some(clk)).unwrap();
     t.set_extension(Arc::new(rec)).unwrap();

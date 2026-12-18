@@ -1126,9 +1126,14 @@ fn punched(how: How) -> (WordIr, Db) {
         .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == "u")
         .unwrap();
     let top_y = port_named(d, top, "y", Some(0));
-    let m = t.add_net("sc_hfn0", leaf).unwrap();
+    let m = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", leaf).unwrap();
     let g = t
-        .add_inst("g90000", leaf, MasterRef::LibCell(cell("buf_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "g90000",
+            leaf,
+            MasterRef::LibCell(cell("buf_1")),
+        )
         .unwrap();
     let (pa, px) = (t.add_pin(g, "A").unwrap(), t.add_pin(g, "X").unwrap());
     t.connect(pa, Some(src)).unwrap();
@@ -1137,7 +1142,7 @@ fn punched(how: How) -> (WordIr, Db) {
         .add_port(leaf, "sc_hfn0", None, sc_db::PortDir::Output)
         .unwrap();
     t.connect_port(q, Some(m)).unwrap();
-    let b = t.add_net("sc_hfn0", top).unwrap();
+    let b = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
     let pin = t.add_pin(u, "sc_hfn0").unwrap();
     t.connect(pin, Some(b)).unwrap();
     t.connect_port(top_y, Some(b)).unwrap();
@@ -1247,9 +1252,14 @@ fn punched_twins() -> (WordIr, Db) {
         .unwrap();
     let top_y = port_named(d, top, "y", Some(0));
     let top_y2 = port_named(d, top, "y2", Some(0));
-    let m = t.add_net("sc_hfn0", leaf).unwrap();
+    let m = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", leaf).unwrap();
     let g = t
-        .add_inst("g90000", leaf, MasterRef::LibCell(cell("buf_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "g90000",
+            leaf,
+            MasterRef::LibCell(cell("buf_1")),
+        )
         .unwrap();
     let (pa, px) = (t.add_pin(g, "A").unwrap(), t.add_pin(g, "X").unwrap());
     t.connect(pa, Some(src)).unwrap();
@@ -1258,7 +1268,7 @@ fn punched_twins() -> (WordIr, Db) {
         .add_port(leaf, "sc_hfn0", None, sc_db::PortDir::Output)
         .unwrap();
     t.connect_port(q, Some(m)).unwrap();
-    let b = t.add_net("sc_hfn0", top).unwrap();
+    let b = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
     let pin = t.add_pin(u, "sc_hfn0").unwrap();
     t.connect(pin, Some(b)).unwrap();
     t.connect_port(top_y, Some(b)).unwrap();
@@ -1298,9 +1308,14 @@ fn a_punched_port_that_joins_ports_merged_by_the_netlist_passes_the_check() {
     let top_y2 = port_named(d, top, "y2", Some(0));
     // The leaf drives `y2[0]` from the net of `y[0]`.
     t.connect_port(leaf_y2, Some(src)).unwrap();
-    let m = t.add_net("sc_hfn0", leaf).unwrap();
+    let m = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", leaf).unwrap();
     let g = t
-        .add_inst("g90000", leaf, MasterRef::LibCell(cell("buf_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "g90000",
+            leaf,
+            MasterRef::LibCell(cell("buf_1")),
+        )
         .unwrap();
     let (pa, px) = (t.add_pin(g, "A").unwrap(), t.add_pin(g, "X").unwrap());
     t.connect(pa, Some(src)).unwrap();
@@ -1309,7 +1324,7 @@ fn a_punched_port_that_joins_ports_merged_by_the_netlist_passes_the_check() {
         .add_port(leaf, "sc_hfn0", None, sc_db::PortDir::Output)
         .unwrap();
     t.connect_port(q, Some(m)).unwrap();
-    let b = t.add_net("sc_hfn0", top).unwrap();
+    let b = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
     let pin = t.add_pin(u, "sc_hfn0").unwrap();
     t.connect(pin, Some(b)).unwrap();
     t.connect_port(top_y, Some(b)).unwrap();
@@ -1335,9 +1350,14 @@ fn joining_the_loads_of_ports_that_differ_fails_the_check() {
         .unwrap();
     let top_y = port_named(d, top, "y", Some(0));
     let top_q = port_named(d, top, "q", Some(0));
-    let m = t.add_net("sc_hfn0", leaf).unwrap();
+    let m = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", leaf).unwrap();
     let g = t
-        .add_inst("g90000", leaf, MasterRef::LibCell(cell("buf_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "g90000",
+            leaf,
+            MasterRef::LibCell(cell("buf_1")),
+        )
         .unwrap();
     let (pa, px) = (t.add_pin(g, "A").unwrap(), t.add_pin(g, "X").unwrap());
     t.connect(pa, Some(src)).unwrap();
@@ -1346,7 +1366,7 @@ fn joining_the_loads_of_ports_that_differ_fails_the_check() {
         .add_port(leaf, "sc_hfn0", None, sc_db::PortDir::Output)
         .unwrap();
     t.connect_port(q, Some(m)).unwrap();
-    let b = t.add_net("sc_hfn0", top).unwrap();
+    let b = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
     let pin = t.add_pin(u, "sc_hfn0").unwrap();
     t.connect(pin, Some(b)).unwrap();
     t.connect_port(top_y, Some(b)).unwrap();
@@ -1376,9 +1396,14 @@ fn joining_ports_that_the_netlist_merges_wrongly_fails_the_check_of_the_leaf() {
     let top_y = port_named(d, top, "y", Some(0));
     let top_y2 = port_named(d, top, "y2", Some(0));
     t.connect_port(leaf_y2, Some(src)).unwrap();
-    let m = t.add_net("sc_hfn0", leaf).unwrap();
+    let m = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", leaf).unwrap();
     let g = t
-        .add_inst("g90000", leaf, MasterRef::LibCell(cell("buf_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "g90000",
+            leaf,
+            MasterRef::LibCell(cell("buf_1")),
+        )
         .unwrap();
     let (pa, px) = (t.add_pin(g, "A").unwrap(), t.add_pin(g, "X").unwrap());
     t.connect(pa, Some(src)).unwrap();
@@ -1387,7 +1412,7 @@ fn joining_ports_that_the_netlist_merges_wrongly_fails_the_check_of_the_leaf() {
         .add_port(leaf, "sc_hfn0", None, sc_db::PortDir::Output)
         .unwrap();
     t.connect_port(q, Some(m)).unwrap();
-    let b = t.add_net("sc_hfn0", top).unwrap();
+    let b = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
     let pin = t.add_pin(u, "sc_hfn0").unwrap();
     t.connect(pin, Some(b)).unwrap();
     t.connect_port(top_y, Some(b)).unwrap();
@@ -1420,9 +1445,14 @@ fn an_extra_top_port_that_copies_a_port_is_syn0528() {
     let d = t.design();
     let top = module_named(d, "top");
     let src = d.ports.net_of(port_named(d, top, "z", Some(0))).unwrap();
-    let m = t.add_net("sc_hfn0", top).unwrap();
+    let m = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
     let g = t
-        .add_inst("g90000", top, MasterRef::LibCell(cell("buf_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "g90000",
+            top,
+            MasterRef::LibCell(cell("buf_1")),
+        )
         .unwrap();
     let (pa, px) = (t.add_pin(g, "A").unwrap(), t.add_pin(g, "X").unwrap());
     t.connect(pa, Some(src)).unwrap();

@@ -198,7 +198,9 @@ mod tests {
         let mut first = None;
         for (m, base) in [(top, 0), (sub, 100)] {
             for k in 0..9 {
-                let n = t.add_net(&format!("sc_hfn{}", base + k), m).unwrap();
+                let n = t
+                    .add_net(sc_db::ROOT_SCOPE, &format!("sc_hfn{}", base + k), m)
+                    .unwrap();
                 let p = t
                     .add_port(m, &format!("p{k}"), None, PortDir::Input)
                     .unwrap();
@@ -210,7 +212,10 @@ mod tests {
                 }
             }
         }
-        let (a, b) = (t.add_net("g40", top).unwrap(), t.add_net("x", top).unwrap());
+        let (a, b) = (
+            t.add_net(sc_db::ROOT_SCOPE, "g40", top).unwrap(),
+            t.add_net(sc_db::ROOT_SCOPE, "x", top).unwrap(),
+        );
         let q = t.add_port(top, "q", None, PortDir::Output).unwrap();
         t.connect_port(q, Some(a)).unwrap();
         let _ = b;

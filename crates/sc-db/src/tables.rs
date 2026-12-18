@@ -9,7 +9,7 @@ use std::sync::Arc;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{
     BlockageId, BusId, DpRegionId, GroupId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NameId,
-    NetId, PinId, PortId, RegionId, RowId, SegId, TrackId,
+    NetId, PinId, PortId, RegionId, RowId, ScopeId, SegId, TrackId,
 };
 
 use crate::column::Column;
@@ -131,6 +131,9 @@ fn bit_opt(raw: i32) -> Option<i32> {
     (raw != NO_BIT).then_some(raw)
 }
 
+/// The owner of a scope whose module is gone (compaction drops the module rows): no module.
+pub(crate) const NO_OWNER: ModuleId = ModuleId::new(u32::MAX);
+
 /// The value used for fields of padding rows.
 pub(crate) const PAD_NAME: NameId = NameId::new(0);
 
@@ -222,6 +225,8 @@ pub struct InstTable {
     /// `sc_db::dont_touch::DontTouch`): no pass changes it or removes it, and the logic it
     /// needs stays.
     pub keep: Column<bool>,
+    /// The scope the instance lies in, [`ScopeId::ROOT`] for none: the level of its module.
+    pub scope: Column<ScopeId>,
 }
 
 impl InstTable {
@@ -238,8 +243,15 @@ impl InstTable {
     }
 
     /// Appends a live, unplaced instance at the origin with north orientation.
-    pub(crate) fn push(&mut self, name: NameId, parent: ModuleId, master: MasterRef) -> InstId {
+    pub(crate) fn push(
+        &mut self,
+        scope: ScopeId,
+        name: NameId,
+        parent: ModuleId,
+        master: MasterRef,
+    ) -> InstId {
         let id = InstId::new(self.name.push(name));
+        self.scope.push(scope);
         self.parent.push(parent);
         self.master.push(master);
         self.alive.push(true);
@@ -283,6 +295,7 @@ impl InstTable {
     /// Appends a dead padding row.
     pub(crate) fn push_tombstone(&mut self) -> InstId {
         let id = self.push(
+            ScopeId::ROOT,
             PAD_NAME,
             ModuleId::new(0),
             MasterRef::Module(ModuleId::new(0)),
@@ -354,6 +367,93 @@ pub(crate) fn canonical_step(count: u32, step: Point) -> Point {
     if count == 1 { Point::default() } else { step }
 }
 
+/// The scopes of the logical tree that netlist objects lie in. A scope is an instance of the
+/// tree that `design.flatten` took out of the netlist or that the inline of the map kept: a
+/// cell or net with a scope is named `path/local`, its flat name, and its row stores the local
+/// name only.
+///
+/// The table is a forest: one tree for each module that has scopes inside it, all hung from
+/// [`ScopeId::ROOT`], which is not a row (the level of a module itself, with an empty path). A
+/// scope of module M has a parent that is the root or another scope of M. Scope `k` is stored
+/// in row `k - 1`. Rows are only added and never die; a scope of a module that was deleted is
+/// left in place like a dead row, and compaction carries it.
+#[derive(Clone, Debug, Default)]
+pub struct ScopeTable {
+    /// The parent scope, [`ScopeId::ROOT`] for a scope at the top of the tree of its module.
+    pub parent: Column<ScopeId>,
+    /// The name of the scope: one path segment, the instance name in the parent scope.
+    pub name: Column<NameId>,
+    /// The flat path of the scope inside its module: the path of the parent and the name
+    /// joined through `sc_core::hier_name`.
+    pub path: Column<NameId>,
+    /// The module whose tree the scope is in.
+    pub owner: Column<ModuleId>,
+}
+
+impl ScopeTable {
+    /// The number of rows, not counting the root.
+    #[must_use]
+    pub fn len(&self) -> u32 {
+        self.name.len()
+    }
+
+    /// True when there is no scope.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.name.is_empty()
+    }
+
+    /// True when `id` is the root or a row of the table.
+    #[must_use]
+    pub fn contains(&self, id: ScopeId) -> bool {
+        id.raw() <= self.len()
+    }
+
+    /// Appends a scope.
+    pub(crate) fn push(
+        &mut self,
+        parent: ScopeId,
+        name: NameId,
+        path: NameId,
+        owner: ModuleId,
+    ) -> ScopeId {
+        self.parent.push(parent);
+        self.path.push(path);
+        self.owner.push(owner);
+        ScopeId::new(self.name.push(name) + 1)
+    }
+
+    /// True when `owner` has a scope with the flat path `path`.
+    #[must_use]
+    pub fn has_path(&self, owner: ModuleId, path: NameId) -> bool {
+        (0..self.len()).any(|i| *self.path.get(i) == path && *self.owner.get(i) == owner)
+    }
+
+    /// The parent of a scope, `None` for the root.
+    #[must_use]
+    pub fn parent_of(&self, id: ScopeId) -> Option<ScopeId> {
+        (!id.is_root()).then(|| *self.parent.get(id.raw() - 1))
+    }
+
+    /// The name of a scope (a path segment), `None` for the root.
+    #[must_use]
+    pub fn name_of(&self, id: ScopeId) -> Option<NameId> {
+        (!id.is_root()).then(|| *self.name.get(id.raw() - 1))
+    }
+
+    /// The name of the flat path of a scope, `None` for the root (the empty path).
+    #[must_use]
+    pub fn path_of(&self, id: ScopeId) -> Option<NameId> {
+        (!id.is_root()).then(|| *self.path.get(id.raw() - 1))
+    }
+
+    /// The module whose tree a scope is in, `None` for the root.
+    #[must_use]
+    pub fn owner_of(&self, id: ScopeId) -> Option<ModuleId> {
+        (!id.is_root()).then(|| *self.owner.get(id.raw() - 1))
+    }
+}
+
 /// Nets.
 #[derive(Clone, Debug, Default)]
 pub struct NetTable {
@@ -367,6 +467,8 @@ pub struct NetTable {
     pub bit: Column<i32>,
     /// `Some(v)` for a net tied to logic value `v`.
     pub constant: Column<Option<bool>>,
+    /// The scope the net lies in, [`ScopeId::ROOT`] for none: the level of its module.
+    pub scope: Column<ScopeId>,
 }
 
 impl NetTable {
@@ -383,13 +485,20 @@ impl NetTable {
     }
 
     /// Appends a live scalar net that is not tied to a value.
-    pub(crate) fn push(&mut self, name: NameId, parent: ModuleId) -> NetId {
-        self.push_bit(name, None, parent)
+    pub(crate) fn push(&mut self, scope: ScopeId, name: NameId, parent: ModuleId) -> NetId {
+        self.push_bit(scope, name, None, parent)
     }
 
     /// Appends a live net with an optional bit index, not tied to a value.
-    pub(crate) fn push_bit(&mut self, name: NameId, bit: Option<i32>, parent: ModuleId) -> NetId {
+    pub(crate) fn push_bit(
+        &mut self,
+        scope: ScopeId,
+        name: NameId,
+        bit: Option<i32>,
+        parent: ModuleId,
+    ) -> NetId {
         let id = NetId::new(self.name.push(name));
+        self.scope.push(scope);
         self.parent.push(parent);
         self.alive.push(true);
         self.bit.push(bit.unwrap_or(NO_BIT));
@@ -411,7 +520,7 @@ impl NetTable {
 
     /// Appends a dead padding row.
     pub(crate) fn push_tombstone(&mut self) -> NetId {
-        let id = self.push(PAD_NAME, ModuleId::new(0));
+        let id = self.push(ScopeId::ROOT, PAD_NAME, ModuleId::new(0));
         self.kill(id);
         id
     }

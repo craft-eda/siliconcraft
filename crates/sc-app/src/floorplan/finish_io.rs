@@ -149,7 +149,8 @@ floorplan.finish_io -fill true -corners true -bond_pads false -connect true -lab
                 tx.delete_io_pin(*pin)?;
             }
             for c in &plan.cells {
-                let id = tx.add_inst(&c.name, top, MasterRef::LibCell(c.cell))?;
+                let id =
+                    tx.add_inst(sc_db::ROOT_SCOPE, &c.name, top, MasterRef::LibCell(c.cell))?;
                 tx.place(id, c.at, c.orient, PlaceStatus::Fixed)?;
             }
             for t in &plan.terminals {

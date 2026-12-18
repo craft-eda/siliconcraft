@@ -119,7 +119,7 @@ floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0 
         let mut t = ctx.db.begin();
         let applied = (|| {
             for i in &plan.insts {
-                let id = t.add_inst(&i.name, top, MasterRef::LibCell(i.cell))?;
+                let id = t.add_inst(sc_db::ROOT_SCOPE, &i.name, top, MasterRef::LibCell(i.cell))?;
                 t.place(id, i.at, i.orient, PlaceStatus::Fixed)?;
             }
             if plan.taps > 0

@@ -588,7 +588,12 @@ fn apply(
         let k = m.of_node[i] as usize;
         let cell = plan.cells[k];
         let inst = txn
-            .add_inst(&node.name.value, module, MasterRef::LibCell(cell))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                &node.name.value,
+                module,
+                MasterRef::LibCell(cell),
+            )
             .map_err(|e| db(&e))?;
         let pl = plan.placed[i];
         txn.place(inst, pl.at, pl.orient, pl.status)
@@ -616,7 +621,9 @@ fn apply(
         }
     }
     for (n, net) in b.nets.iter().enumerate() {
-        let id = txn.add_net(&net.name.value, module).map_err(|e| db(&e))?;
+        let id = txn
+            .add_net(sc_db::ROOT_SCOPE, &net.name.value, module)
+            .map_err(|e| db(&e))?;
         for (t, p) in net.pins.iter().enumerate() {
             let Some(&i) = plan.node_ix.get(p.node.value.as_str()) else {
                 continue;

@@ -730,7 +730,9 @@ mod tests {
         let mut t = ctx.db.begin();
         let top = t.design().top.unwrap();
         for i in 0..3000 {
-            let c = t.add_inst(&format!("s{i}"), top, master).unwrap();
+            let c = t
+                .add_inst(sc_db::ROOT_SCOPE, &format!("s{i}"), top, master)
+                .unwrap();
             t.place(c, Point { x: 0, y: 6 }, Orient::N, PlaceStatus::Placed)
                 .unwrap();
         }
@@ -828,7 +830,9 @@ mod tests {
         let mut t = ctx.db.begin();
         let top = t.design().top.unwrap();
         for i in 0..3000 {
-            let c = t.add_inst(&format!("s{i}"), top, master).unwrap();
+            let c = t
+                .add_inst(sc_db::ROOT_SCOPE, &format!("s{i}"), top, master)
+                .unwrap();
             t.place(c, Point { x: 0, y: 6 }, Orient::N, PlaceStatus::Placed)
                 .unwrap();
         }
@@ -864,14 +868,16 @@ mod tests {
         let mut t = ctx.db.begin();
         let top = t.design().top.unwrap();
         let sub = t.add_module("sub");
-        let pn = t.add_net("pn", sub).unwrap();
+        let pn = t.add_net(sc_db::ROOT_SCOPE, "pn", sub).unwrap();
         let port = t.add_port(sub, "p", None, PortDir::Input).unwrap();
         t.connect_port(port, Some(pn)).unwrap();
-        let leaf = t.add_inst("c", sub, master).unwrap();
+        let leaf = t.add_inst(sc_db::ROOT_SCOPE, "c", sub, master).unwrap();
         let pin = t.add_pin(leaf, "p0").unwrap();
         t.connect(pin, Some(pn)).unwrap();
         for name in ["u1", "u2"] {
-            let u = t.add_inst(name, top, MasterRef::Module(sub)).unwrap();
+            let u = t
+                .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::Module(sub))
+                .unwrap();
             let pin = t.add_pin(u, "p").unwrap();
             t.connect(pin, Some(sc_core::id::NetId::new(0))).unwrap();
         }

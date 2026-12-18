@@ -514,7 +514,9 @@ mod tests {
             );
         }
         for i in 0..n {
-            let c = t.add_inst(&format!("s{i}"), top, master).unwrap();
+            let c = t
+                .add_inst(sc_db::ROOT_SCOPE, &format!("s{i}"), top, master)
+                .unwrap();
             let at = Point {
                 x: (i % 10) * 2,
                 y: 100 + 2 * (i / 10),
@@ -790,7 +792,9 @@ mod tests {
         let mut t = ctx.db.begin();
         let top = t.design().top.unwrap();
         for i in 0..400 {
-            let c = t.add_inst(&format!("s{i}"), top, master).unwrap();
+            let c = t
+                .add_inst(sc_db::ROOT_SCOPE, &format!("s{i}"), top, master)
+                .unwrap();
             t.place(c, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
                 .unwrap();
         }

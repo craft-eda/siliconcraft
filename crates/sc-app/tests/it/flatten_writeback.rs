@@ -174,8 +174,10 @@ fn an_edited_flat_design_is_written_as_a_hierarchy_that_flattens_to_it() {
     let buf2 = MasterRef::LibCell(libs.cell("sky130_fd_sc_hd__buf_2").unwrap());
     let top = flat.top.unwrap();
     let mut t = c.db.begin();
-    let w = t.add_net("p0/s1/w", top).unwrap();
-    let buf = t.add_inst("p0/s1/buf", top, buf1).unwrap();
+    let w = t.add_net(sc_db::ROOT_SCOPE, "p0/s1/w", top).unwrap();
+    let buf = t
+        .add_inst(sc_db::ROOT_SCOPE, "p0/s1/buf", top, buf1)
+        .unwrap();
     let pin = t.add_pin(buf, "A").unwrap();
     t.connect(pin, Some(find_net("p0/s1/n0"))).unwrap();
     let pin = t.add_pin(buf, "X").unwrap();
@@ -189,7 +191,7 @@ fn an_edited_flat_design_is_written_as_a_hierarchy_that_flattens_to_it() {
         .unwrap();
     t.connect(d_pin, Some(w)).unwrap();
     t.set_master(find_cell("p1/s0/b0"), buf2).unwrap();
-    let spare = t.add_net("spare", top).unwrap();
+    let spare = t.add_net(sc_db::ROOT_SCOPE, "spare", top).unwrap();
     let port = t.add_port(top, "spare", None, PortDir::Input).unwrap();
     t.connect_port(port, Some(spare)).unwrap();
     let _ = t.commit("edit");

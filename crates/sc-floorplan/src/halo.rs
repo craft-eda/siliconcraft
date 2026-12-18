@@ -265,7 +265,12 @@ mod tests {
         t.set_die(Some(r(0, 0, 1000, 1000))).unwrap();
         for (k, (p, o, s)) in at.iter().enumerate() {
             let id = t
-                .add_inst(&format!("m{k}"), top, MasterRef::LibCell(blk))
+                .add_inst(
+                    sc_db::ROOT_SCOPE,
+                    &format!("m{k}"),
+                    top,
+                    MasterRef::LibCell(blk),
+                )
                 .unwrap();
             if *s != PlaceStatus::Unplaced {
                 t.place(id, *p, *o, *s).unwrap();

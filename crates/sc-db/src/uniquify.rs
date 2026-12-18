@@ -230,7 +230,7 @@ impl State<'_> {
         let mut net_map: HashMap<NetId, NetId> = HashMap::new();
         for &n in self.index.nets.get(&c).map_or(&[][..], Vec::as_slice) {
             let nm = txn.name(*d.nets.name.get(n.raw())).to_owned();
-            let copy = txn.add_net_bit(&nm, d.nets.bit_of(n), new)?;
+            let copy = txn.add_net_bit(crate::ROOT_SCOPE, &nm, d.nets.bit_of(n), new)?;
             if let Some(v) = d.nets.constant_of(n) {
                 txn.set_net_constant(copy, Some(v))?;
             }
@@ -259,7 +259,7 @@ impl State<'_> {
         let mut regions: RegionCopies = HashMap::new();
         for &i in self.index.insts.get(&c).map_or(&[][..], Vec::as_slice) {
             let nm = txn.name(*d.insts.name.get(i.raw())).to_owned();
-            let copy = txn.add_inst(&nm, new, *d.insts.master.get(i.raw()))?;
+            let copy = txn.add_inst(crate::ROOT_SCOPE, &nm, new, *d.insts.master.get(i.raw()))?;
             // A region with no record is a Word IR region: it stays shared, as it always did.
             if let Some(r) = d.insts.dp_region_of(i) {
                 let r2 = if d.dp_regions.record(r).is_some() {
@@ -388,32 +388,34 @@ mod tests {
         let leaf = t.add_module("leaf");
         let _ = t.commit("leaf");
         let mut t = db.begin();
-        t.add_net("ghost", leaf).unwrap();
+        t.add_net(crate::ROOT_SCOPE, "ghost", leaf).unwrap();
         let _ = t.commit("ghost");
         db.undo().unwrap();
         let mut t = db.begin();
-        let a = t.add_net_bit("a", Some(1), leaf).unwrap();
+        let a = t
+            .add_net_bit(crate::ROOT_SCOPE, "a", Some(1), leaf)
+            .unwrap();
         let tie = t.add_const_net(leaf, true).unwrap();
         let p = t.add_port(leaf, "a", Some(1), PortDir::Input).unwrap();
         t.connect_port(p, Some(a)).unwrap();
         t.add_bus(leaf, "a", 1, 0, BusKind::Port).unwrap();
         let cell = MasterRef::LibCell(sc_core::id::LibCellId::new(0));
-        let g = t.add_inst("g", leaf, cell).unwrap();
+        let g = t.add_inst(crate::ROOT_SCOPE, "g", leaf, cell).unwrap();
         t.place(g, Point { x: 5, y: 7 }, Orient::N, PlaceStatus::Placed)
             .unwrap();
         let pin = t.add_pin(g, "A").unwrap();
         t.connect(pin, Some(a)).unwrap();
         let pin = t.add_pin_bit(g, "B", Some(3)).unwrap();
         t.connect(pin, Some(tie)).unwrap();
-        let dead = t.add_inst("dead", leaf, cell).unwrap();
+        let dead = t.add_inst(crate::ROOT_SCOPE, "dead", leaf, cell).unwrap();
         t.add_pin(dead, "Z").unwrap();
         t.delete_inst(dead).unwrap();
         let sub = t.add_module("sub");
-        t.add_inst("l0", sub, M(leaf)).unwrap();
-        t.add_inst("l1", sub, M(leaf)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "l0", sub, M(leaf)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "l1", sub, M(leaf)).unwrap();
         let top = t.add_module("top");
-        t.add_inst("s0", top, M(sub)).unwrap();
-        t.add_inst("s1", top, M(sub)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "s0", top, M(sub)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "s1", top, M(sub)).unwrap();
         t.set_top(Some(top)).unwrap();
         let _ = t.commit("build");
         top
@@ -725,9 +727,9 @@ mod tests {
         let top = t.add_module("top");
         let x = t.add_module("x");
         let leaf = t.add_module("leaf");
-        t.add_inst("a", top, M(x)).unwrap();
-        t.add_inst("b", top, M(leaf)).unwrap();
-        t.add_inst("c", x, M(leaf)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "a", top, M(x)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "b", top, M(leaf)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "c", x, M(leaf)).unwrap();
         t.set_top(Some(top)).unwrap();
         assert_eq!(uniquify(&mut t).unwrap(), 1);
         let _ = t.commit("u");
@@ -865,8 +867,8 @@ mod tests {
             .unwrap();
         let foo = t.add_module("foo");
         let top = t.add_module("top");
-        t.add_inst("a", top, M(foo)).unwrap();
-        t.add_inst("b", top, M(foo)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "a", top, M(foo)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "b", top, M(foo)).unwrap();
         t.set_top(Some(top)).unwrap();
         assert_eq!(uniquify(&mut t).unwrap(), 1);
         let _ = t.commit("u");
@@ -895,8 +897,8 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let a = t.add_module("a");
-        t.add_inst("self0", a, M(a)).unwrap();
-        t.add_inst("self1", a, M(a)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "self0", a, M(a)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "self1", a, M(a)).unwrap();
         t.set_top(Some(a)).unwrap();
         assert_eq!(uniquify(&mut t).unwrap(), 0);
         let _ = t.commit("self");
@@ -911,9 +913,9 @@ mod tests {
         let mut t = db.begin();
         let top = t.add_module("top");
         let m = t.add_module("m");
-        t.add_inst("t0", top, M(m)).unwrap();
-        t.add_inst("t1", top, M(m)).unwrap();
-        t.add_inst("x", m, M(top)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "t0", top, M(m)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "t1", top, M(m)).unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "x", m, M(top)).unwrap();
         t.set_top(Some(top)).unwrap();
         assert_eq!(uniquify(&mut t).unwrap(), 1);
         let _ = t.commit("u");
@@ -931,7 +933,8 @@ mod tests {
         let top = t.add_module("top");
         let m = t.add_module("m");
         for i in 0..50 {
-            t.add_inst(&format!("u{i}"), top, M(m)).unwrap();
+            t.add_inst(crate::ROOT_SCOPE, &format!("u{i}"), top, M(m))
+                .unwrap();
         }
         t.set_top(Some(top)).unwrap();
         assert_eq!(uniquify(&mut t).unwrap(), 49);

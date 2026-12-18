@@ -440,12 +440,17 @@ mod tests {
         t.set_libs(libs.clone()).unwrap();
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
-        let mut prev = t.add_net("a", top).unwrap();
+        let mut prev = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
         let mut out = Vec::new();
         for k in 0..n {
-            let y = t.add_net(&format!("y{k}"), top).unwrap();
+            let y = t.add_net(sc_db::ROOT_SCOPE, &format!("y{k}"), top).unwrap();
             let i = t
-                .add_inst(&format!("g{k}"), top, MasterRef::LibCell(cell))
+                .add_inst(
+                    sc_db::ROOT_SCOPE,
+                    &format!("g{k}"),
+                    top,
+                    MasterRef::LibCell(cell),
+                )
                 .unwrap();
             for p in ["A", "B", "C"] {
                 let pin = t.add_pin(i, p).unwrap();
@@ -628,12 +633,14 @@ pub mod fixtures {
         t.set_libs(libs.clone()).unwrap();
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
-        let a = t.add_net("a", top).unwrap();
-        let b = t.add_net("b", top).unwrap();
-        let n1 = t.add_net("n1", top).unwrap();
-        let n2 = t.add_net("n2", top).unwrap();
+        let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+        let b = t.add_net(sc_db::ROOT_SCOPE, "b", top).unwrap();
+        let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap();
+        let n2 = t.add_net(sc_db::ROOT_SCOPE, "n2", top).unwrap();
         let put = |t: &mut Txn<'_>, name: &str, c: &str, pins: &[(&str, NetId)]| {
-            let i = t.add_inst(name, top, MasterRef::LibCell(cell(c))).unwrap();
+            let i = t
+                .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell(c)))
+                .unwrap();
             for &(p, n) in pins {
                 let pin = t.add_pin(i, p).unwrap();
                 t.connect(pin, Some(n)).unwrap();
@@ -643,7 +650,7 @@ pub mod fixtures {
         let u1 = put(&mut t, "g0", "nand2_1", &[("A", a), ("B", b), ("Y", n1)]);
         let u2 = put(&mut t, "g1", "inv_1", &[("A", n1), ("Y", n2)]);
         for k in 0..fanout {
-            let o = t.add_net(&format!("o{k}"), top).unwrap();
+            let o = t.add_net(sc_db::ROOT_SCOPE, &format!("o{k}"), top).unwrap();
             put(&mut t, &format!("s{k}"), "inv_4", &[("A", n2), ("Y", o)]);
         }
         let _ = t.commit("chain");

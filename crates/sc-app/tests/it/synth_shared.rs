@@ -2422,7 +2422,12 @@ fn the_check_reads_the_buffer_of_a_kept_pin_as_a_buffer() {
     let (input, output) = (net_of("A"), net_of("X"));
     t.delete_inst(InstId::new(buf)).unwrap();
     let g = t
-        .add_inst("u0/y$pin", parent, sc_db::MasterRef::LibCell(inv))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "u0/y$pin",
+            parent,
+            sc_db::MasterRef::LibCell(inv),
+        )
         .unwrap();
     let a = t.add_pin(g, "A").unwrap();
     let y = t.add_pin(g, "Y").unwrap();

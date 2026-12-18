@@ -131,7 +131,9 @@ mod tests {
         let mut db = Db::new();
         let mut txn = db.begin();
         let m = txn.add_module("top");
-        let i = txn.add_inst("u0", m, MasterRef::Module(m)).unwrap();
+        let i = txn
+            .add_inst(sc_db::ROOT_SCOPE, "u0", m, MasterRef::Module(m))
+            .unwrap();
         let at = Point { x: 1234, y: 5 };
         txn.place(i, at, Orient::N, PlaceStatus::Placed).unwrap();
         let _ = txn.commit("place");

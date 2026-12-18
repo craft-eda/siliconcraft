@@ -793,7 +793,7 @@ mod tests {
             // Without a library set no cell exists.
             let none = MasterRef::LibCell(LibCellId::new(0));
             assert_eq!(
-                t.add_inst("u", top, none),
+                t.add_inst(crate::ROOT_SCOPE, "u", top, none),
                 Err(DbError::OutOfRange(ObjRef::LibCell(LibCellId::new(0))))
             );
             let _ = t.commit("top");
@@ -801,8 +801,10 @@ mod tests {
             t.set_libs(two_libs(tmp.path())).unwrap();
             let top = sc_core::id::ModuleId::new(0);
             let cell = |i| MasterRef::LibCell(LibCellId::new(i));
-            assert!(t.add_inst("last", top, cell(4)).is_ok());
-            let e = t.add_inst("past", top, cell(5)).unwrap_err();
+            assert!(t.add_inst(crate::ROOT_SCOPE, "last", top, cell(4)).is_ok());
+            let e = t
+                .add_inst(crate::ROOT_SCOPE, "past", top, cell(5))
+                .unwrap_err();
             assert_eq!(e, DbError::OutOfRange(ObjRef::LibCell(LibCellId::new(5))));
             assert_eq!(Diagnostic::from(e).code().as_str(), "DB0002");
             // The failed call left no instance behind.
@@ -837,7 +839,7 @@ mod tests {
             let mut db = loaded(tmp.path());
             let mut t = db.begin();
             let top = t.add_module("top");
-            let net = t.add_net("n", top).unwrap();
+            let net = t.add_net(crate::ROOT_SCOPE, "n", top).unwrap();
             let l = LayerId::new;
             let unknown = |e: DbError, id: u32| {
                 assert_eq!(e, DbError::UnknownLayer(l(id)));

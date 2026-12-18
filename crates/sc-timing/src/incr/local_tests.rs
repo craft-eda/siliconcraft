@@ -32,14 +32,14 @@ fn with_gate_and_flop() -> (Db, NetId, NetId) {
     let nd = net(&db, pin(&db, "f1", "D"));
     let mut x = db.begin();
     let top = x.design().top.unwrap();
-    let ck2 = x.add_net("ck2", top).unwrap();
-    let n6 = x.add_net("n6", top).unwrap();
-    let q2 = x.add_net("q2", top).unwrap();
+    let ck2 = x.add_net(sc_db::ROOT_SCOPE, "ck2", top).unwrap();
+    let n6 = x.add_net(sc_db::ROOT_SCOPE, "n6", top).unwrap();
+    let q2 = x.add_net(sc_db::ROOT_SCOPE, "q2", top).unwrap();
     for (name, master, pins) in [
         ("g5", and2, [("A", nclk), ("B", nb), ("X", n6)].as_slice()),
         ("f2", dff, [("CLK", ck2), ("D", nd), ("Q", q2)].as_slice()),
     ] {
-        let i = x.add_inst(name, top, master).unwrap();
+        let i = x.add_inst(sc_db::ROOT_SCOPE, name, top, master).unwrap();
         for &(p, n) in pins {
             let pin = x.add_pin(i, p).unwrap();
             x.connect(pin, Some(n)).unwrap();
@@ -165,13 +165,13 @@ fn a_reconnect_into_a_constant_cone_rebuilds() {
     let inv = MasterRef::LibCell(libs.cell("sky130_fd_sc_hd__inv_1").unwrap());
     let mut x = db.begin();
     let top = x.design().top.unwrap();
-    let hi = x.add_net("n_hi", top).unwrap();
-    let cone = x.add_net("n_cone", top).unwrap();
+    let hi = x.add_net(sc_db::ROOT_SCOPE, "n_hi", top).unwrap();
+    let cone = x.add_net(sc_db::ROOT_SCOPE, "n_cone", top).unwrap();
     for (name, master, pins) in [
         ("t1", conb, [("HI", hi)].as_slice()),
         ("g6", inv, [("A", hi), ("Y", cone)].as_slice()),
     ] {
-        let i = x.add_inst(name, top, master).unwrap();
+        let i = x.add_inst(sc_db::ROOT_SCOPE, name, top, master).unwrap();
         for &(p, n) in pins {
             let pin = x.add_pin(i, p).unwrap();
             x.connect(pin, Some(n)).unwrap();
@@ -197,13 +197,13 @@ fn the_tied_rule_of_one_vertex_equals_the_full_function() {
     let inv = MasterRef::LibCell(libs.cell("sky130_fd_sc_hd__inv_1").unwrap());
     let mut x = db.begin();
     let top = x.design().top.unwrap();
-    let hi = x.add_net("n_hi", top).unwrap();
-    let cone = x.add_net("n_cone", top).unwrap();
+    let hi = x.add_net(sc_db::ROOT_SCOPE, "n_hi", top).unwrap();
+    let cone = x.add_net(sc_db::ROOT_SCOPE, "n_cone", top).unwrap();
     for (name, master, pins) in [
         ("t1", conb, [("HI", hi)].as_slice()),
         ("g6", inv, [("A", hi), ("Y", cone)].as_slice()),
     ] {
-        let i = x.add_inst(name, top, master).unwrap();
+        let i = x.add_inst(sc_db::ROOT_SCOPE, name, top, master).unwrap();
         for &(p, n) in pins {
             let pin = x.add_pin(i, p).unwrap();
             x.connect(pin, Some(n)).unwrap();
@@ -247,13 +247,16 @@ fn lanes(n: usize) -> Db {
     x.set_libs(libs).unwrap();
     let top = x.add_module("top");
     x.set_top(Some(top)).unwrap();
-    let nclk = x.add_net("n_clk", top).unwrap();
+    let nclk = x.add_net(sc_db::ROOT_SCOPE, "n_clk", top).unwrap();
     let p = x.add_port(top, "clk", None, PortDir::Input).unwrap();
     x.connect_port(p, Some(nclk)).unwrap();
     for i in 0..n {
         let nets: Vec<NetId> = ["q", "m", "d"]
             .iter()
-            .map(|s| x.add_net(&format!("{s}_{i}"), top).unwrap())
+            .map(|s| {
+                x.add_net(sc_db::ROOT_SCOPE, &format!("{s}_{i}"), top)
+                    .unwrap()
+            })
             .collect();
         for (name, master, pins) in [
             (
@@ -264,7 +267,9 @@ fn lanes(n: usize) -> Db {
             ("a", inv, [("A", nets[0]), ("Y", nets[1])].as_slice()),
             ("b", inv, [("A", nets[1]), ("Y", nets[2])].as_slice()),
         ] {
-            let inst = x.add_inst(&format!("{name}_{i}"), top, master).unwrap();
+            let inst = x
+                .add_inst(sc_db::ROOT_SCOPE, &format!("{name}_{i}"), top, master)
+                .unwrap();
             for &(port, net) in pins {
                 let pin = x.add_pin(inst, port).unwrap();
                 x.connect(pin, Some(net)).unwrap();
@@ -395,9 +400,9 @@ fn submodule(loose: bool) -> (Db, sc_core::id::PortId, NetId, NetId) {
     let top = x.add_module("top");
     x.set_top(Some(top)).unwrap();
     let sub = x.add_module("sub");
-    let n = x.add_net("n", sub).unwrap();
-    let m = x.add_net("m", sub).unwrap();
-    let n2 = x.add_net("n2", sub).unwrap();
+    let n = x.add_net(sc_db::ROOT_SCOPE, "n", sub).unwrap();
+    let m = x.add_net(sc_db::ROOT_SCOPE, "m", sub).unwrap();
+    let n2 = x.add_net(sc_db::ROOT_SCOPE, "n2", sub).unwrap();
     let p = x.add_port(sub, "p", None, PortDir::Input).unwrap();
     let q = x.add_port(sub, "q", None, PortDir::Output).unwrap();
     x.connect_port(p, Some(n)).unwrap();
@@ -405,18 +410,20 @@ fn submodule(loose: bool) -> (Db, sc_core::id::PortId, NetId, NetId) {
     if loose {
         x.add_port(sub, "r", None, PortDir::Input).unwrap();
     }
-    let g = x.add_inst("g", sub, inv).unwrap();
+    let g = x.add_inst(sc_db::ROOT_SCOPE, "g", sub, inv).unwrap();
     for (port, net) in [("A", n), ("Y", m)] {
         let pin = x.add_pin(g, port).unwrap();
         x.connect(pin, Some(net)).unwrap();
     }
-    let a = x.add_net("a", top).unwrap();
-    let b = x.add_net("b", top).unwrap();
+    let a = x.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+    let b = x.add_net(sc_db::ROOT_SCOPE, "b", top).unwrap();
     let i = x.add_port(top, "in0", None, PortDir::Input).unwrap();
     let o = x.add_port(top, "out0", None, PortDir::Output).unwrap();
     x.connect_port(i, Some(a)).unwrap();
     x.connect_port(o, Some(b)).unwrap();
-    let u1 = x.add_inst("u1", top, MasterRef::Module(sub)).unwrap();
+    let u1 = x
+        .add_inst(sc_db::ROOT_SCOPE, "u1", top, MasterRef::Module(sub))
+        .unwrap();
     for (port, net) in [("p", a), ("q", b)] {
         let pin = x.add_pin(u1, port).unwrap();
         x.connect(pin, Some(net)).unwrap();
@@ -575,11 +582,11 @@ fn add_cell(db: &mut Db, name: &str, cell: &str, pins: &[(&str, Result<NetId, &s
     let master = MasterRef::LibCell(common::sky130().cell(cell).unwrap());
     let mut x = db.begin();
     let top = x.design().top.unwrap();
-    let i = x.add_inst(name, top, master).unwrap();
+    let i = x.add_inst(sc_db::ROOT_SCOPE, name, top, master).unwrap();
     for (port, net) in pins {
         let n = match net {
             Ok(n) => *n,
-            Err(new) => x.add_net(new, top).unwrap(),
+            Err(new) => x.add_net(sc_db::ROOT_SCOPE, new, top).unwrap(),
         };
         let pin = x.add_pin(i, port).unwrap();
         x.connect(pin, Some(n)).unwrap();

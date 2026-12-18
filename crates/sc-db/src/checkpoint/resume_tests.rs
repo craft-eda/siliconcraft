@@ -150,11 +150,19 @@ fn build_many(db: &mut Db) {
     let top = txn.add_module("top");
     let mut nets = Vec::new();
     for i in 0..MANY {
-        nets.push(txn.add_net(&format!("net{i}"), top).unwrap());
+        nets.push(
+            txn.add_net(crate::ROOT_SCOPE, &format!("net{i}"), top)
+                .unwrap(),
+        );
     }
     for i in 0..MANY {
         let inst = txn
-            .add_inst(&format!("inst{i}"), top, MasterRef::Module(top))
+            .add_inst(
+                crate::ROOT_SCOPE,
+                &format!("inst{i}"),
+                top,
+                MasterRef::Module(top),
+            )
             .unwrap();
         let pin = txn.add_pin(inst, "a").unwrap();
         txn.connect(pin, Some(nets[(i as usize * 7) % nets.len()]))
@@ -191,9 +199,13 @@ fn continue_many(db: &mut Db) -> Vec<String> {
         txn.connect(PinId::new(i), Some(NetId::new(MANY - 1 - i)))
             .unwrap();
     }
-    log.push(txn.add_net("late", top).unwrap().to_string());
     log.push(
-        txn.add_inst("late", top, MasterRef::Module(top))
+        txn.add_net(crate::ROOT_SCOPE, "late", top)
+            .unwrap()
+            .to_string(),
+    );
+    log.push(
+        txn.add_inst(crate::ROOT_SCOPE, "late", top, MasterRef::Module(top))
             .unwrap()
             .to_string(),
     );
@@ -249,8 +261,12 @@ fn pin_db() -> Db {
     let mut db = Db::new();
     let mut t = db.begin();
     let top = t.add_module("top");
-    let u0 = t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
-    let u1 = t.add_inst("u1", top, MasterRef::Module(top)).unwrap();
+    let u0 = t
+        .add_inst(crate::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
+        .unwrap();
+    let u1 = t
+        .add_inst(crate::ROOT_SCOPE, "u1", top, MasterRef::Module(top))
+        .unwrap();
     t.add_pin(u0, "a").unwrap();
     t.add_pin(u1, "a").unwrap();
     let _ = t.commit("one");
@@ -292,7 +308,9 @@ fn tombstone_pins_not_linked() {
     let mut db = Db::new();
     let mut t = db.begin();
     let top = t.add_module("top");
-    let u0 = t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
+    let u0 = t
+        .add_inst(crate::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
+        .unwrap();
     let _ = t.commit("setup");
     // A dropped transaction burns pin ID 0, so the next pin is ID 1 and row 0 is a
     // padding tombstone that carries instance 0.

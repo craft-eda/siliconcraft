@@ -157,14 +157,16 @@ pub fn synthetic(libs: &LibSet, cells: usize, seed: u64) -> Result<Db> {
         Ok::<_, sc_db::DbError>(pin)
     };
     let e = |x: sc_db::DbError| anyhow::anyhow!("{x:?}");
-    let clk_net = t.add_net("n_clk", top).map_err(e)?;
+    let clk_net = t.add_net(sc_db::ROOT_SCOPE, "n_clk", top).map_err(e)?;
     port(&mut t, "clk", PortDir::Input, clk_net, Point { x: 0, y: 0 }).map_err(e)?;
     // Level 0: the input ports and the outputs of the flops.
     let flops = cells / 10;
     let gates = cells - flops;
     let mut level0: Vec<NetId> = Vec::with_capacity(INPUTS + flops);
     for i in 0..INPUTS {
-        let n = t.add_net(&format!("n_in{i}"), top).map_err(e)?;
+        let n = t
+            .add_net(sc_db::ROOT_SCOPE, &format!("n_in{i}"), top)
+            .map_err(e)?;
         let y = i32::try_from(i * usize::try_from(side)? / INPUTS)?;
         port(
             &mut t,
@@ -178,7 +180,9 @@ pub fn synthetic(libs: &LibSet, cells: usize, seed: u64) -> Result<Db> {
     }
     let mut flop_q: Vec<NetId> = Vec::with_capacity(flops);
     for i in 0..flops {
-        let q = t.add_net(&format!("nq{i}"), top).map_err(e)?;
+        let q = t
+            .add_net(sc_db::ROOT_SCOPE, &format!("nq{i}"), top)
+            .map_err(e)?;
         flop_q.push(q);
         level0.push(q);
     }
@@ -195,7 +199,12 @@ pub fn synthetic(libs: &LibSet, cells: usize, seed: u64) -> Result<Db> {
         for k in 0..n {
             let kind = rng.below(GATES.len());
             let inst = t
-                .add_inst(&format!("g{made}"), top, MasterRef::LibCell(gate_ids[kind]))
+                .add_inst(
+                    sc_db::ROOT_SCOPE,
+                    &format!("g{made}"),
+                    top,
+                    MasterRef::LibCell(gate_ids[kind]),
+                )
                 .map_err(e)?;
             let below = &levels[l - 1];
             let base = k * below.len() / n.max(1);
@@ -216,7 +225,9 @@ pub fn synthetic(libs: &LibSet, cells: usize, seed: u64) -> Result<Db> {
                 let pin = t.add_pin(inst, p).map_err(e)?;
                 t.connect(pin, Some(src[idx])).map_err(e)?;
             }
-            let out = t.add_net(&format!("n{made}"), top).map_err(e)?;
+            let out = t
+                .add_net(sc_db::ROOT_SCOPE, &format!("n{made}"), top)
+                .map_err(e)?;
             let pin = t.add_pin(inst, GATES[kind].2).map_err(e)?;
             t.connect(pin, Some(out)).map_err(e)?;
             t.place(inst, raster(k, n, side), Orient::N, PlaceStatus::Placed)
@@ -229,7 +240,12 @@ pub fn synthetic(libs: &LibSet, cells: usize, seed: u64) -> Result<Db> {
     let last = &levels[DEPTH];
     for (i, &q) in flop_q.iter().enumerate() {
         let inst = t
-            .add_inst(&format!("f{i}"), top, MasterRef::LibCell(flop))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                &format!("f{i}"),
+                top,
+                MasterRef::LibCell(flop),
+            )
             .map_err(e)?;
         let idx = (i * last.len() / flops.max(1) + rng.below(SPREAD + 1)).min(last.len() - 1);
         for (p, n) in [("CLK", clk_net), ("D", last[idx]), ("Q", q)] {

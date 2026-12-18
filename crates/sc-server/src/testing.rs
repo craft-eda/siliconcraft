@@ -116,13 +116,14 @@ fn fixture_with_layers(dir: &Path, layers: Vec<Layer>) -> Db {
     let top = t.add_module("top");
     let sub = t.add_module("sub");
     t.set_top(Some(top)).unwrap();
-    let n0 = t.add_net("n0", top).unwrap();
-    let n1 = t.add_net("n1", top).unwrap();
+    let n0 = t.add_net(sc_db::ROOT_SCOPE, "n0", top).unwrap();
+    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap();
     let cell = MasterRef::LibCell(LibCellId::new(0));
-    let u0 = t.add_inst("u0", top, cell).unwrap();
-    let u1 = t.add_inst("u1", top, cell).unwrap();
-    t.add_inst("sub0", top, MasterRef::Module(sub)).unwrap();
-    t.add_inst("leaf0", sub, cell).unwrap();
+    let u0 = t.add_inst(sc_db::ROOT_SCOPE, "u0", top, cell).unwrap();
+    let u1 = t.add_inst(sc_db::ROOT_SCOPE, "u1", top, cell).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "sub0", top, MasterRef::Module(sub))
+        .unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "leaf0", sub, cell).unwrap();
     for (inst, pin, net) in [(u0, "a", n0), (u1, "a", n0), (u1, "b", n1)] {
         let p = t.add_pin(inst, pin).unwrap();
         t.connect(p, Some(net)).unwrap();
@@ -247,11 +248,11 @@ pub fn wired_db(dir: &Path) -> Db {
     t.set_top(Some(top)).unwrap();
     let nets: Vec<_> = ["nin", "n0", "nbig", "nu"]
         .iter()
-        .map(|n| t.add_net(n, top).unwrap())
+        .map(|n| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
         .collect();
     let cell = MasterRef::LibCell(LibCellId::new(0));
     let inst = |t: &mut sc_db::Txn<'_>, name: &str, at: Option<(i32, Orient)>| {
-        let i = t.add_inst(name, top, cell).unwrap();
+        let i = t.add_inst(sc_db::ROOT_SCOPE, name, top, cell).unwrap();
         match at {
             Some((x, o)) => t.place(i, Point { x, y: 200 }, o, Placed).unwrap(),
             None => t
@@ -350,7 +351,9 @@ pub fn layered_fixture_db(dir: &Path) -> Db {
     use sc_db::route_tables::Seg;
     let mut db = fixture_with_layers(dir, wired_layers());
     let mut t = db.begin();
-    let net = t.add_net("nw", sc_core::id::ModuleId::new(0)).unwrap();
+    let net = t
+        .add_net(sc_db::ROOT_SCOPE, "nw", sc_core::id::ModuleId::new(0))
+        .unwrap();
     let p = |x, y| Point { x, y };
     t.add_seg(Seg::wire(
         net,
@@ -411,12 +414,16 @@ fn hier_checkpoint(dir: &Path, per: usize, [px, py]: [i32; 2]) -> PathBuf {
     let cell = MasterRef::LibCell(LibCellId::new(0));
     let (top, b, r) = (t.add_module("top"), t.add_module("B"), t.add_module("R"));
     t.set_top(Some(top)).unwrap();
-    t.add_inst("u0", top, cell).unwrap();
-    t.add_inst("blk", top, MasterRef::Module(b)).unwrap();
-    t.add_inst("rest", top, MasterRef::Module(r)).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "u0", top, cell).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "blk", top, MasterRef::Module(b))
+        .unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "rest", top, MasterRef::Module(r))
+        .unwrap();
     for i in 0..per {
-        t.add_inst(&format!("b{i}"), b, cell).unwrap();
-        t.add_inst(&format!("r{i}"), r, cell).unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, &format!("b{i}"), b, cell)
+            .unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, &format!("r{i}"), r, cell)
+            .unwrap();
     }
     let cells = i32::try_from(2 * per + 1).unwrap();
     t.set_die(Some(Rect::new(
@@ -709,7 +716,12 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
         },
     );
     let mac = t
-        .add_inst("core_macro", top, MasterRef::LibCell(LibCellId::new(1)))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "core_macro",
+            top,
+            MasterRef::LibCell(LibCellId::new(1)),
+        )
         .unwrap();
     t.place(mac, macro_box.lo, Orient::N, PlaceStatus::Fixed)
         .unwrap();
@@ -774,7 +786,12 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
                 && y < macro_box.hi.y;
             if !under_macro && next(100) < 82 {
                 let inst = t
-                    .add_inst(&format!("u{count}"), top, MasterRef::LibCell(cell))
+                    .add_inst(
+                        sc_db::ROOT_SCOPE,
+                        &format!("u{count}"),
+                        top,
+                        MasterRef::LibCell(cell),
+                    )
                     .unwrap();
                 count += 1;
                 let a = t.add_pin(inst, "A").unwrap();
@@ -787,7 +804,9 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
                 )
                 .unwrap();
                 if let Some(prev) = previous {
-                    let net = t.add_net(&format!("n{count}"), top).unwrap();
+                    let net = t
+                        .add_net(sc_db::ROOT_SCOPE, &format!("n{count}"), top)
+                        .unwrap();
                     t.connect(prev, Some(net)).unwrap();
                     t.connect(a, Some(net)).unwrap();
                 }
@@ -816,7 +835,7 @@ pub fn big_net_db(dir: &Path, loads: u32) -> Db {
         .unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let net = t.add_net("big", top).unwrap();
+    let net = t.add_net(sc_db::ROOT_SCOPE, "big", top).unwrap();
     let cell = MasterRef::LibCell(LibCellId::new(0));
     let (m1, v1, m2) = (LayerId::new(0), LayerId::new(1), LayerId::new(2));
     let def = t
@@ -834,7 +853,9 @@ pub fn big_net_db(dir: &Path, loads: u32) -> Db {
         )
         .unwrap();
     for i in 0..=loads {
-        let inst = t.add_inst(&format!("u{i}"), top, cell).unwrap();
+        let inst = t
+            .add_inst(sc_db::ROOT_SCOPE, &format!("u{i}"), top, cell)
+            .unwrap();
         let (x, y) = (i64::from(i % 1000) * 200, i64::from(i / 1000) * 400);
         let (x, y) = (i32::try_from(x).unwrap(), i32::try_from(y).unwrap());
         t.place(inst, Point { x, y }, Orient::N, Placed).unwrap();

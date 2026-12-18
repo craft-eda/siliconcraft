@@ -12,10 +12,16 @@ fn instance_and_net_names_are_read_through_the_accessors() {
     let mut t = db.begin();
     let top = t.add_module("top");
     let leaf = t.add_module("leaf");
-    let i0 = t.add_inst("u1/g5", top, MasterRef::Module(leaf)).unwrap();
-    let i1 = t.add_inst("g6", top, MasterRef::Module(leaf)).unwrap();
-    let n0 = t.add_net("u1/n", top).unwrap();
-    let n1 = t.add_net_bit("bus", Some(3), top).unwrap();
+    let i0 = t
+        .add_inst(sc_db::ROOT_SCOPE, "u1/g5", top, MasterRef::Module(leaf))
+        .unwrap();
+    let i1 = t
+        .add_inst(sc_db::ROOT_SCOPE, "g6", top, MasterRef::Module(leaf))
+        .unwrap();
+    let n0 = t.add_net(sc_db::ROOT_SCOPE, "u1/n", top).unwrap();
+    let n1 = t
+        .add_net_bit(sc_db::ROOT_SCOPE, "bus", Some(3), top)
+        .unwrap();
     let _ = t.commit("names");
     let d = db.snapshot().design;
 

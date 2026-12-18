@@ -114,9 +114,9 @@ fn pre_cts(regs: usize, gate: bool) -> (World, BTreeMap<NetId, Vec<PinId>>) {
     let top = w.top;
     let mut loads: BTreeMap<NetId, Vec<PinId>> = BTreeMap::new();
     let mut t = w.db.begin();
-    let d = t.add_net("d", top).unwrap();
-    let en = t.add_net("en", top).unwrap();
-    let gclk = t.add_net("gclk", top).unwrap();
+    let d = t.add_net(sc_db::ROOT_SCOPE, "d", top).unwrap();
+    let en = t.add_net(sc_db::ROOT_SCOPE, "en", top).unwrap();
+    let gclk = t.add_net(sc_db::ROOT_SCOPE, "gclk", top).unwrap();
     if gate {
         cell(
             &mut t,
@@ -227,10 +227,14 @@ fn insert_checked(
             continue;
         }
         let mut t = w.db.begin();
-        let out = t.add_net(&format!("cts_n{k}"), top).unwrap();
+        let out = t
+            .add_net(sc_db::ROOT_SCOPE, &format!("cts_n{k}"), top)
+            .unwrap();
         let x = i32::try_from(k).unwrap() * 10;
         let first_in = if i.pair {
-            let mid = t.add_net(&format!("cts_m{k}"), top).unwrap();
+            let mid = t
+                .add_net(sc_db::ROOT_SCOPE, &format!("cts_m{k}"), top)
+                .unwrap();
             let a = cell(
                 &mut t,
                 top,

@@ -80,7 +80,8 @@ fn design(grid: i32, rows: bool, macros: &[(&str, &str)]) -> Db {
     }
     for (name, master) in macros {
         let c = libs.cell(master).unwrap();
-        t.add_inst(name, top, MasterRef::LibCell(c)).unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(c))
+            .unwrap();
     }
     let _ = t.commit("design");
     db

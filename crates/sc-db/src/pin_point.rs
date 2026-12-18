@@ -290,7 +290,12 @@ mod tests {
             let top = t.add_module("top");
             t.set_top(Some(top)).unwrap();
             let u = t
-                .add_inst("u", top, MasterRef::LibCell(LibCellId::new(0)))
+                .add_inst(
+                    crate::ROOT_SCOPE,
+                    "u",
+                    top,
+                    MasterRef::LibCell(LibCellId::new(0)),
+                )
                 .unwrap();
             let p = t.add_pin(u, "two").unwrap();
             t.place(u, at(1000, 5000), orient, PlaceStatus::Placed)
@@ -311,11 +316,13 @@ mod tests {
         let sub = t.add_module("sub");
         t.set_top(Some(top)).unwrap();
         let cell = MasterRef::LibCell(LibCellId::new(0));
-        let u = t.add_inst("u", top, cell).unwrap();
+        let u = t.add_inst(crate::ROOT_SCOPE, "u", top, cell).unwrap();
         let bare = t.add_pin(u, "bare").unwrap();
         let two = t.add_pin(u, "two").unwrap();
         let missing = t.add_pin(u, "nope").unwrap();
-        let m = t.add_inst("m", top, MasterRef::Module(sub)).unwrap();
+        let m = t
+            .add_inst(crate::ROOT_SCOPE, "m", top, MasterRef::Module(sub))
+            .unwrap();
         let mp = t.add_pin(m, "x").unwrap();
         t.place(m, at(0, 0), Orient::N, PlaceStatus::Placed)
             .unwrap();

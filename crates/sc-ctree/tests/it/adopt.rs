@@ -201,7 +201,8 @@ fn a_design_with_a_module_instance_is_not_flat() {
     let mut t = s.db.begin();
     let sub = t.add_module("sub");
     let top = t.design().top.unwrap();
-    t.add_inst("u", top, sc_db::MasterRef::Module(sub)).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "u", top, sc_db::MasterRef::Module(sub))
+        .unwrap();
     let _ = t.commit("sub");
     let d = s.db.snapshot().design;
     let err = sc_ctree::adopt(&d, &sources(&s), Arc::new(UserData::default())).unwrap_err();
@@ -263,7 +264,7 @@ fn chains(
     let mut t = w.db.begin();
     let mut nets = vec![w.clk];
     for k in 1..=n {
-        nets.push(t.add_net(&format!("n{k}"), top).unwrap());
+        nets.push(t.add_net(sc_db::ROOT_SCOPE, &format!("n{k}"), top).unwrap());
     }
     let mut out = Vec::new();
     for (name, a, x) in invs {

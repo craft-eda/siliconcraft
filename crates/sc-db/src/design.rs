@@ -17,7 +17,8 @@ use crate::libset::LibSet;
 use crate::scenarios::ScenarioDef;
 use crate::tables::{
     BlockageTable, BusTable, DpRegionTable, GroupTable, InstTable, IoPinTable, ModuleTable, NO_PIN,
-    NetTable, PinTable, PortTable, RegionRectTable, RegionTable, RowTable, SegTable, TrackTable,
+    NetTable, PinTable, PortTable, RegionRectTable, RegionTable, RowTable, ScopeTable, SegTable,
+    TrackTable,
 };
 
 /// Live route segments grouped by layer. See [`Design::segs_by_layer`].
@@ -59,6 +60,9 @@ pub struct Design {
     pub insts: InstTable,
     /// Nets.
     pub nets: NetTable,
+    /// The scopes that instances and nets lie in: a forest, one tree for each module that has
+    /// scopes inside it. See [`ScopeTable`].
+    pub scopes: ScopeTable,
     /// Instance pins.
     pub pins: PinTable,
     /// Placement rows.
@@ -395,6 +399,7 @@ impl Design {
         let (ar, br) = (&a.rows, &b.rows);
         let (ao, bo) = (&a.ports, &b.ports);
         let (au, bu) = (&a.buses, &b.buses);
+        let (asc, bsc) = (&a.scopes, &b.scopes);
         let (at, bt) = (&a.tracks, &b.tracks);
         let (ac, bc) = (&a.io_pins, &b.io_pins);
         let (ak, bk) = (&a.blockages, &b.blockages);
@@ -421,11 +426,17 @@ impl Design {
             && col_eq_live(&ai.dp_region, &bi.dp_region, &ai.alive)
             && col_eq_live(&ai.origin, &bi.origin, &ai.alive)
             && col_eq_live(&ai.keep, &bi.keep, &ai.alive)
+            && col_eq_live(&ai.scope, &bi.scope, &ai.alive)
             && col_eq(&an.alive, &bn.alive)
             && self.names_eq(other, &an.name, &bn.name, |i| *an.alive.get(i))
             && col_eq(&an.parent, &bn.parent)
             && col_eq_live(&an.bit, &bn.bit, &an.alive)
             && col_eq_live(&an.constant, &bn.constant, &an.alive)
+            && col_eq_live(&an.scope, &bn.scope, &an.alive)
+            && col_eq(&asc.parent, &bsc.parent)
+            && col_eq(&asc.owner, &bsc.owner)
+            && self.names_eq(other, &asc.name, &bsc.name, |_| true)
+            && self.names_eq(other, &asc.path, &bsc.path, |_| true)
             && col_eq(&ap.alive, &bp.alive)
             && col_eq_live(&ap.bit, &bp.bit, &ap.alive)
             && col_eq(&ap.inst, &bp.inst)
@@ -594,7 +605,7 @@ mod tests {
     use sc_core::geom::{Orient, Point, Rect};
     use sc_core::id::{
         BlockageId, BusId, DpRegionId, GcellGridId, GroupId, InstId, IoPinId, LayerId, LibCellId,
-        ModuleId, NetId, PinId, PortId, RegionId, RowId, SegId, TrackId, ViaDefId, ViaId,
+        ModuleId, NetId, PinId, PortId, RegionId, RowId, ScopeId, SegId, TrackId, ViaDefId, ViaId,
     };
 
     fn intern(d: &mut Design, s: &str) -> NameId {
@@ -609,11 +620,11 @@ mod tests {
         let master = MasterRef::LibCell(LibCellId::new(0));
         let u0 = intern(&mut d, "u0");
         let u1 = intern(&mut d, "u1");
-        let i0 = d.insts.push(u0, top_mod, master);
-        let i1 = d.insts.push(u1, top_mod, master);
+        let i0 = d.insts.push(ScopeId::ROOT, u0, top_mod, master);
+        let i1 = d.insts.push(ScopeId::ROOT, u1, top_mod, master);
         let (n0n, n1n) = (intern(&mut d, "n0"), intern(&mut d, "n1"));
-        let n0 = d.nets.push(n0n, top_mod);
-        let n1 = d.nets.push(n1n, top_mod);
+        let n0 = d.nets.push(ScopeId::ROOT, n0n, top_mod);
+        let n1 = d.nets.push(ScopeId::ROOT, n1n, top_mod);
         let (pa, pb, pc) = (
             intern(&mut d, "a"),
             intern(&mut d, "b"),
@@ -786,6 +797,10 @@ mod tests {
             shape: RouteShape::None,
         });
         d.gcell_grid.push(TrackDir::X, 0, 3, 10);
+        let (seg_a, seg_b) = (intern(&mut d, "s0"), intern(&mut d, "s1"));
+        let path_b = intern(&mut d, "s0/s1");
+        let s1 = d.scopes.push(ScopeId::ROOT, seg_a, seg_a, ModuleId::new(0));
+        d.scopes.push(s1, seg_b, path_b, ModuleId::new(0));
         d
     }
 
@@ -894,6 +909,47 @@ mod tests {
                 Box::new(|d| {
                     d.ports
                         .push(ModuleId::new(0), NameId::new(0), None, PortDir::Input, None);
+                }),
+            ),
+            (
+                "insts.scope",
+                Box::new(|d| d.insts.scope.set(0, ScopeId::new(1))),
+            ),
+            (
+                "nets.scope",
+                Box::new(|d| d.nets.scope.set(0, ScopeId::new(2))),
+            ),
+            (
+                "scopes.parent",
+                Box::new(|d| d.scopes.parent.set(1, ScopeId::ROOT)),
+            ),
+            (
+                "scopes.owner",
+                Box::new(|d| d.scopes.owner.set(0, ModuleId::new(1))),
+            ),
+            (
+                "scopes.name",
+                Box::new(|d| {
+                    let i = d.scopes.name.get(1).raw();
+                    d.names.set(i, Arc::from("x"));
+                }),
+            ),
+            (
+                "scopes.path",
+                Box::new(|d| {
+                    let i = d.scopes.path.get(1).raw();
+                    d.names.set(i, Arc::from("x"));
+                }),
+            ),
+            (
+                "scopes.len",
+                Box::new(|d| {
+                    d.scopes.push(
+                        ScopeId::ROOT,
+                        NameId::new(0),
+                        NameId::new(0),
+                        ModuleId::new(0),
+                    );
                 }),
             ),
             ("buses.alive", Box::new(|d| d.buses.kill(BusId::new(0)))),

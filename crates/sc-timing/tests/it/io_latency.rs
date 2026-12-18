@@ -172,7 +172,7 @@ fn db(sdc: &str) -> Db {
     let mut net = |t: &mut sc_db::Txn<'_>, n: &str| {
         *nets
             .entry(n.to_owned())
-            .or_insert_with(|| t.add_net(n, top).unwrap())
+            .or_insert_with(|| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
     };
     for (i, (name, dir, n)) in [
         ("clk", PortDir::Input, "clk"),
@@ -203,7 +203,9 @@ fn db(sdc: &str) -> Db {
     ];
     for (i, (name, cell, pins)) in cells.into_iter().enumerate() {
         let id = libs.cell(&format!("sky130_fd_sc_hd__{cell}")).unwrap();
-        let inst = t.add_inst(name, top, MasterRef::LibCell(id)).unwrap();
+        let inst = t
+            .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(id))
+            .unwrap();
         let mut seen = std::collections::BTreeSet::new();
         for (p, n) in pins {
             if !seen.insert(p) {

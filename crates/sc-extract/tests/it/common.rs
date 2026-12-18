@@ -268,7 +268,7 @@ impl World {
         f: impl FnOnce(&mut sc_db::Txn<'_>, [NetId; N]),
     ) -> [NetId; N] {
         let mut t = self.db.begin();
-        let nets = names.map(|n| t.add_net(n, self.top).unwrap());
+        let nets = names.map(|n| t.add_net(sc_db::ROOT_SCOPE, n, self.top).unwrap());
         f(&mut t, nets);
         let _ = t.commit("route");
         nets

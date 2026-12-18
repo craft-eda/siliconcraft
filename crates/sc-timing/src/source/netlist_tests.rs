@@ -34,8 +34,8 @@ pub(super) fn hierarchy(inner_first: bool) -> (Fixture, ModuleId) {
     let sub = fx.edit(|t| {
         let sub = t.add_module("sub");
         let inner = |t: &mut sc_db::Txn<'_>| {
-            let n = t.add_net("n", sub).unwrap();
-            let m = t.add_net("m", sub).unwrap();
+            let n = t.add_net(sc_db::ROOT_SCOPE, "n", sub).unwrap();
+            let m = t.add_net(sc_db::ROOT_SCOPE, "m", sub).unwrap();
             let p = t.add_port(sub, "p", None, PortDir::Input).unwrap();
             let q = t.add_port(sub, "q", None, PortDir::Output).unwrap();
             t.connect_port(p, Some(n)).unwrap();
@@ -45,8 +45,8 @@ pub(super) fn hierarchy(inner_first: bool) -> (Fixture, ModuleId) {
         if inner_first {
             inner(t);
         }
-        let a = t.add_net("a", top).unwrap();
-        let b = t.add_net("b", top).unwrap();
+        let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+        let b = t.add_net(sc_db::ROOT_SCOPE, "b", top).unwrap();
         if !inner_first {
             inner(t);
         }
@@ -54,7 +54,9 @@ pub(super) fn hierarchy(inner_first: bool) -> (Fixture, ModuleId) {
         let o = t.add_port(top, "o", None, PortDir::Output).unwrap();
         t.connect_port(i, Some(a)).unwrap();
         t.connect_port(o, Some(b)).unwrap();
-        let u1 = t.add_inst("u1", top, MasterRef::Module(sub)).unwrap();
+        let u1 = t
+            .add_inst(sc_db::ROOT_SCOPE, "u1", top, MasterRef::Module(sub))
+            .unwrap();
         for (port, net) in [("p", a), ("q", b)] {
             let pin = t.add_pin(u1, port).unwrap();
             t.connect(pin, Some(net)).unwrap();
@@ -198,7 +200,8 @@ fn shared_module_is_db0225() {
     let (mut fx, sub) = hierarchy(false);
     let top = fx.top;
     fx.edit(|t| {
-        t.add_inst("u2", top, MasterRef::Module(sub)).unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, "u2", top, MasterRef::Module(sub))
+            .unwrap();
     });
     let e = NetlistSource::new(&fx.snap()).err().unwrap();
     assert_eq!(
@@ -220,7 +223,8 @@ fn uniquified_design_is_accepted() {
     let (mut fx, sub) = hierarchy(false);
     let top = fx.top;
     fx.edit(|t| {
-        t.add_inst("u2", top, MasterRef::Module(sub)).unwrap();
+        t.add_inst(sc_db::ROOT_SCOPE, "u2", top, MasterRef::Module(sub))
+            .unwrap();
         sc_db::uniquify(t).unwrap();
     });
     let src = NetlistSource::new(&fx.snap()).unwrap();
@@ -245,9 +249,9 @@ fn multi_driver_net_is_tim0104() {
     let (inv, buf) = (fx.cell("INV"), fx.cell("BUF"));
     let top = fx.top;
     fx.edit(|t| {
-        let a = t.add_net("a", top).unwrap();
-        let x = t.add_net("x", top).unwrap();
-        let y = t.add_net("y", top).unwrap();
+        let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+        let x = t.add_net(sc_db::ROOT_SCOPE, "x", top).unwrap();
+        let y = t.add_net(sc_db::ROOT_SCOPE, "y", top).unwrap();
         leaf(t, top, "d1", inv, &[("A", a), ("Y", x)]);
         leaf(t, top, "d2", buf, &[("A", y), ("Y", x)]);
         leaf(t, top, "d3", buf, &[("A", y), ("Y", x)]);
@@ -269,7 +273,7 @@ fn input_port_and_cell_output_on_one_net_is_tim0104() {
     let inv = fx.cell("INV");
     let top = fx.top;
     fx.edit(|t| {
-        let a = t.add_net("a", top).unwrap();
+        let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
         let p = t.add_port(top, "a", None, PortDir::Input).unwrap();
         t.connect_port(p, Some(a)).unwrap();
         leaf(t, top, "d", inv, &[("A", a), ("Y", a)]);
@@ -290,7 +294,7 @@ fn pin_that_the_cell_lacks_is_tim0106() {
     let inv = fx.cell("INV");
     let top = fx.top;
     fx.edit(|t| {
-        let a = t.add_net("a", top).unwrap();
+        let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
         leaf(t, top, "u", inv, &[("A", a), ("Z", a)]);
     });
     let src = NetlistSource::new(&fx.snap()).unwrap();
@@ -308,8 +312,8 @@ fn dead_instances_and_unreached_modules_are_not_in_the_source() {
     let top = fx.top;
     fx.edit(|t| {
         let stray = t.add_module("stray");
-        let a = t.add_net("a", top).unwrap();
-        let s = t.add_net("s", stray).unwrap();
+        let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+        let s = t.add_net(sc_db::ROOT_SCOPE, "s", stray).unwrap();
         leaf(t, top, "live", inv, &[("A", a)]);
         let dead = leaf(t, top, "dead", inv, &[("A", a)]);
         leaf(t, stray, "elsewhere", inv, &[("A", s)]);
@@ -329,11 +333,11 @@ fn registers() -> Fixture {
     let (dff, lat, inv) = (fx.cell("DFF"), fx.cell("LAT"), fx.cell("INV"));
     let top = fx.top;
     fx.edit(|t| {
-        let d = t.add_net_bit("d", Some(3), top).unwrap();
-        let clk = t.add_net("clk", top).unwrap();
-        let q = t.add_net("q", top).unwrap();
+        let d = t.add_net_bit(sc_db::ROOT_SCOPE, "d", Some(3), top).unwrap();
+        let clk = t.add_net(sc_db::ROOT_SCOPE, "clk", top).unwrap();
+        let q = t.add_net(sc_db::ROOT_SCOPE, "q", top).unwrap();
         leaf(t, top, "r_reg", dff, &[("D", d), ("CK", clk), ("Q", q)]);
-        let q2 = t.add_net("q2", top).unwrap();
+        let q2 = t.add_net(sc_db::ROOT_SCOPE, "q2", top).unwrap();
         leaf(t, top, "l_reg", lat, &[("D", d), ("G", clk), ("Q", q2)]);
         leaf(t, top, "u1", inv, &[("A", q)]);
         leaf(t, top, "u2", inv, &[("A", q)]);
@@ -417,7 +421,7 @@ fn a_pattern_with_a_literal_prefix_matches_the_range_of_names_that_start_with_it
     let top = fx.top;
     fx.edit(|t| {
         for n in ["aa1", "aa2", "ab1", "b1", "ba1", "zz"] {
-            t.add_net(n, top).unwrap();
+            t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap();
         }
     });
     let src = NetlistSource::new(&fx.snap()).unwrap();
@@ -446,7 +450,9 @@ fn bus_net_and_port_names_carry_the_bit() {
     let mut fx = Fixture::new();
     let top = fx.top;
     fx.edit(|t| {
-        let n = t.add_net_bit("data", Some(2), top).unwrap();
+        let n = t
+            .add_net_bit(sc_db::ROOT_SCOPE, "data", Some(2), top)
+            .unwrap();
         let p = t.add_port(top, "data", Some(2), PortDir::Output).unwrap();
         t.connect_port(p, Some(n)).unwrap();
     });
@@ -470,8 +476,10 @@ fn a_counted_port_query_finds_the_same_ports_in_the_timer() {
             ("q2", None, PortDir::Output),
         ] {
             let n = match bit {
-                Some(b) => t.add_net_bit(name, Some(b), top).unwrap(),
-                None => t.add_net(name, top).unwrap(),
+                Some(b) => t
+                    .add_net_bit(sc_db::ROOT_SCOPE, name, Some(b), top)
+                    .unwrap(),
+                None => t.add_net(sc_db::ROOT_SCOPE, name, top).unwrap(),
             };
             let p = t.add_port(top, name, bit, dir).unwrap();
             t.connect_port(p, Some(n)).unwrap();
@@ -503,7 +511,7 @@ fn locations_follow_the_instance_and_its_orientation() {
     let inv = fx.cell("INV");
     let top = fx.top;
     let (i, o) = fx.edit(|t| {
-        let a = t.add_net("a", top).unwrap();
+        let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
         let i = leaf(t, top, "u", inv, &[("A", a), ("Y", a)]);
         let o = t.add_port(top, "o", None, PortDir::Output).unwrap();
         t.connect_port(o, Some(a)).unwrap();
@@ -588,7 +596,7 @@ fn pad_net(with_output: bool) -> NetlistSource {
     let (pad, inv) = (fx.cell("PAD"), fx.cell("INV"));
     let top = fx.top;
     fx.edit(|t| {
-        let n = t.add_net("n", top).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
         let p = t.add_port(top, "p", None, PortDir::Inout).unwrap();
         t.connect_port(p, Some(n)).unwrap();
         leaf(t, top, "pad", pad, &[("IO", n)]);
@@ -643,7 +651,7 @@ fn library_cells_without_a_library_set_are_tim0108() {
     let inv = fx.cell("INV");
     let top = fx.top;
     fx.edit(|t| {
-        let a = t.add_net("a", top).unwrap();
+        let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
         leaf(t, top, "u", inv, &[("A", a)]);
     });
     let mut snap = fx.snap();
@@ -662,9 +670,9 @@ fn a_literal_name_finds_every_object_that_has_it() {
     let mut fx = Fixture::new();
     let top = fx.top;
     fx.edit(|t| {
-        t.add_net("a[1]", top).unwrap();
-        t.add_net_bit("a", Some(1), top).unwrap();
-        t.add_net("b", top).unwrap();
+        t.add_net(sc_db::ROOT_SCOPE, "a[1]", top).unwrap();
+        t.add_net_bit(sc_db::ROOT_SCOPE, "a", Some(1), top).unwrap();
+        t.add_net(sc_db::ROOT_SCOPE, "b", top).unwrap();
     });
     let src = NetlistSource::new(&fx.snap()).unwrap();
     let literal = find(&src, QueryKind::Net, "a[1]");
@@ -793,12 +801,17 @@ fn generated(seed: u64, cells: usize, clash: bool) -> Fixture {
         let unreached = t.add_module("unreached");
         let sub = t.add_module("sub");
         // The net of the unreached module comes first: the lowest ID of the class.
-        let low = t.add_net("low", unreached).unwrap();
-        let inner = t.add_net("inner", sub).unwrap();
+        let low = t.add_net(sc_db::ROOT_SCOPE, "low", unreached).unwrap();
+        let inner = t.add_net(sc_db::ROOT_SCOPE, "inner", sub).unwrap();
         let p = t.add_port(sub, "p", None, PortDir::Input).unwrap();
         t.connect_port(p, Some(inner)).unwrap();
         let there = t
-            .add_inst("there", unreached, MasterRef::Module(sub))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                "there",
+                unreached,
+                MasterRef::Module(sub),
+            )
             .unwrap();
         let pin = t.add_pin(there, "p").unwrap();
         t.connect(pin, Some(low)).unwrap();
@@ -807,11 +820,16 @@ fn generated(seed: u64, cells: usize, clash: bool) -> Fixture {
             let scope = if m == top { "t" } else { "s" };
             nets.push(
                 (0..=cells / 2)
-                    .map(|i| t.add_net(&format!("{scope}{i}"), m).unwrap())
+                    .map(|i| {
+                        t.add_net(sc_db::ROOT_SCOPE, &format!("{scope}{i}"), m)
+                            .unwrap()
+                    })
                     .collect::<Vec<_>>(),
             );
         }
-        let here = t.add_inst("here", top, MasterRef::Module(sub)).unwrap();
+        let here = t
+            .add_inst(sc_db::ROOT_SCOPE, "here", top, MasterRef::Module(sub))
+            .unwrap();
         let pin = t.add_pin(here, "p").unwrap();
         t.connect(pin, Some(nets[0][0])).unwrap();
         for (k, name) in ["i0", "i1", "i2"].iter().enumerate() {
@@ -994,17 +1012,19 @@ fn the_tables_of_a_build_are_the_same_at_any_thread_count() {
     let (dff, inv) = (fx.cell("DFF"), fx.cell("INV"));
     let top = fx.top;
     fx.edit(|t| {
-        let clk = t.add_net("clk", top).unwrap();
+        let clk = t.add_net(sc_db::ROOT_SCOPE, "clk", top).unwrap();
         let port = t.add_port(top, "clk", None, PortDir::Input).unwrap();
         t.connect_port(port, Some(clk)).unwrap();
-        let mut q = t.add_net("q0", top).unwrap();
+        let mut q = t.add_net(sc_db::ROOT_SCOPE, "q0", top).unwrap();
         // A register output through inverters into another clock pin, and a tied data pin.
-        let tied = t.add_net("tied", top).unwrap();
+        let tied = t.add_net(sc_db::ROOT_SCOPE, "tied", top).unwrap();
         t.set_net_constant(tied, Some(false)).unwrap();
         for i in 0..3000 {
-            let d = t.add_net(&format!("d{i}"), top).unwrap();
+            let d = t.add_net(sc_db::ROOT_SCOPE, &format!("d{i}"), top).unwrap();
             leaf(t, top, &format!("g{i}"), inv, &[("A", q), ("Y", d)]);
-            q = t.add_net(&format!("q{}", i + 1), top).unwrap();
+            q = t
+                .add_net(sc_db::ROOT_SCOPE, &format!("q{}", i + 1), top)
+                .unwrap();
             let (ck, data) = if i % 100 == 99 { (d, tied) } else { (clk, d) };
             leaf(
                 t,
@@ -1099,14 +1119,16 @@ fn the_timer_build_names_only_the_pins_its_notes_list() {
     let (dff, inv) = (fx.cell("DFF"), fx.cell("INV"));
     let top = fx.top;
     fx.edit(|t| {
-        let clk = t.add_net("clk", top).unwrap();
+        let clk = t.add_net(sc_db::ROOT_SCOPE, "clk", top).unwrap();
         let port = t.add_port(top, "clk", None, PortDir::Input).unwrap();
         t.connect_port(port, Some(clk)).unwrap();
-        let mut q = t.add_net("q0", top).unwrap();
+        let mut q = t.add_net(sc_db::ROOT_SCOPE, "q0", top).unwrap();
         for i in 0..3000 {
-            let d = t.add_net(&format!("d{i}"), top).unwrap();
+            let d = t.add_net(sc_db::ROOT_SCOPE, &format!("d{i}"), top).unwrap();
             leaf(t, top, &format!("g{i}"), inv, &[("A", q), ("Y", d)]);
-            q = t.add_net(&format!("q{}", i + 1), top).unwrap();
+            q = t
+                .add_net(sc_db::ROOT_SCOPE, &format!("q{}", i + 1), top)
+                .unwrap();
             leaf(
                 t,
                 top,
@@ -1154,8 +1176,8 @@ fn a_name_lookup_is_exact_and_the_id_lookups_agree() {
     let inv = fx.cell("INV");
     let top = fx.top;
     let (a, port0, port1) = fx.edit(|t| {
-        let n = t.add_net("n", top).unwrap();
-        let m = t.add_net("m", top).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
+        let m = t.add_net(sc_db::ROOT_SCOPE, "m", top).unwrap();
         let g = leaf(t, top, "a*b", inv, &[("Y", m)]);
         let a = t.add_pin(g, "A").unwrap();
         t.connect(a, Some(n)).unwrap();

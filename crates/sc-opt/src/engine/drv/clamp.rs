@@ -1065,9 +1065,14 @@ mod tests {
             })
             .unwrap();
         let mut txn = db.begin();
-        let new_net = txn.add_net("sc_buf_out", top).unwrap();
+        let new_net = txn.add_net(sc_db::ROOT_SCOPE, "sc_buf_out", top).unwrap();
         let buf = txn
-            .add_inst("sc_buf0", top, MasterRef::LibCell(buf_cell))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                "sc_buf0",
+                top,
+                MasterRef::LibCell(buf_cell),
+            )
             .unwrap();
         let pi = txn.add_pin(buf, "A").unwrap();
         let po = txn.add_pin(buf, "X").unwrap();

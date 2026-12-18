@@ -171,9 +171,14 @@ fn add_non_gates(db: &mut Db, g: InstId) -> (InstId, InstId, InstId) {
         .outputs[0];
     let mut t = db.begin();
     let m = top(d);
-    let out = t.add_net("buf_out", m).unwrap();
+    let out = t.add_net(sc_db::ROOT_SCOPE, "buf_out", m).unwrap();
     let buf = t
-        .add_inst("buf0", m, MasterRef::LibCell(cell("buf_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "buf0",
+            m,
+            MasterRef::LibCell(cell("buf_1")),
+        )
         .unwrap();
     for (pin, n) in [("A", net), ("X", out)] {
         let p = t.add_pin(buf, pin).unwrap();
@@ -181,9 +186,16 @@ fn add_non_gates(db: &mut Db, g: InstId) -> (InstId, InstId, InstId) {
     }
     let mut keep = Vec::new();
     for name in ["u_keep", "g99"] {
-        let o = t.add_net(&format!("{name}_o"), m).unwrap();
+        let o = t
+            .add_net(sc_db::ROOT_SCOPE, &format!("{name}_o"), m)
+            .unwrap();
         let i = t
-            .add_inst(name, m, MasterRef::LibCell(cell("and2_1")))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                name,
+                m,
+                MasterRef::LibCell(cell("and2_1")),
+            )
             .unwrap();
         for (pin, n) in [("A", net), ("B", net), ("X", o)] {
             let p = t.add_pin(i, pin).unwrap();
@@ -553,7 +565,7 @@ fn a_constant_net_and_a_tie_cell_read_as_constants_and_leaves() {
     let mut t = db.begin();
     let one = t.add_const_net(m, true).unwrap();
     // `nand2(1, b)`: an inverter of `b`, on a constant net.
-    let out = t.add_net("inv_o", m).unwrap();
+    let out = t.add_net(sc_db::ROOT_SCOPE, "inv_o", m).unwrap();
     let b = {
         let d = t.design();
         (0..d.nets.len())
@@ -562,22 +574,37 @@ fn a_constant_net_and_a_tie_cell_read_as_constants_and_leaves() {
             .unwrap()
     };
     let g1 = t
-        .add_inst("g500", m, MasterRef::LibCell(cell("nand2_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "g500",
+            m,
+            MasterRef::LibCell(cell("nand2_1")),
+        )
         .unwrap();
     for (pin, n) in [("A", one), ("B", b), ("Y", out)] {
         let p = t.add_pin(g1, pin).unwrap();
         t.connect(p, Some(n)).unwrap();
     }
     // A tie cell and an `and2` that reads it: the tie output is a leaf, never a constant.
-    let hi = t.add_net("tie_hi", m).unwrap();
+    let hi = t.add_net(sc_db::ROOT_SCOPE, "tie_hi", m).unwrap();
     let tie = t
-        .add_inst("tie0", m, MasterRef::LibCell(cell("conb_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "tie0",
+            m,
+            MasterRef::LibCell(cell("conb_1")),
+        )
         .unwrap();
     let p = t.add_pin(tie, "HI").unwrap();
     t.connect(p, Some(hi)).unwrap();
-    let out2 = t.add_net("and_o", m).unwrap();
+    let out2 = t.add_net(sc_db::ROOT_SCOPE, "and_o", m).unwrap();
     let g2 = t
-        .add_inst("g501", m, MasterRef::LibCell(cell("and2_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "g501",
+            m,
+            MasterRef::LibCell(cell("and2_1")),
+        )
         .unwrap();
     for (pin, n) in [("A", hi), ("B", b), ("X", out2)] {
         let p = t.add_pin(g2, pin).unwrap();
@@ -628,9 +655,14 @@ fn a_region_of_constant_gates_only_is_syn0432_and_is_not_read() {
     let m = top(&snap.design);
     let mut t = db.begin();
     let zero = t.add_const_net(m, false).unwrap();
-    let out = t.add_net("z_o", m).unwrap();
+    let out = t.add_net(sc_db::ROOT_SCOPE, "z_o", m).unwrap();
     let g = t
-        .add_inst("g600", m, MasterRef::LibCell(cell("and2_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "g600",
+            m,
+            MasterRef::LibCell(cell("and2_1")),
+        )
         .unwrap();
     for (pin, n) in [("A", zero), ("B", zero), ("X", out)] {
         let p = t.add_pin(g, pin).unwrap();
@@ -663,9 +695,14 @@ fn a_gate_with_a_tied_input_is_cut_out_and_the_region_is_read() {
         .unwrap();
     let mut t = db.begin();
     let zero = t.add_const_net(m, false).unwrap();
-    let out = t.add_net("z_o", m).unwrap();
+    let out = t.add_net(sc_db::ROOT_SCOPE, "z_o", m).unwrap();
     let c = t
-        .add_inst("g600", m, MasterRef::LibCell(cell("and2_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "g600",
+            m,
+            MasterRef::LibCell(cell("and2_1")),
+        )
         .unwrap();
     for (pin, n) in [("A", y), ("B", zero), ("X", out)] {
         let p = t.add_pin(c, pin).unwrap();
@@ -708,17 +745,27 @@ fn a_gate_that_reads_a_cut_gate_folds_the_constant_and_the_region_is_remapped() 
     let (y, a) = (pin_net("X"), pin_net("A"));
     let mut t = db.begin();
     let zero = t.add_const_net(m, false).unwrap();
-    let z = t.add_net("z_c", m).unwrap();
-    let h_out = t.add_net("h_o", m).unwrap();
+    let z = t.add_net(sc_db::ROOT_SCOPE, "z_c", m).unwrap();
+    let h_out = t.add_net(sc_db::ROOT_SCOPE, "h_o", m).unwrap();
     let c = t
-        .add_inst("g600", m, MasterRef::LibCell(cell("and2_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "g600",
+            m,
+            MasterRef::LibCell(cell("and2_1")),
+        )
         .unwrap();
     for (pin, n) in [("A", y), ("B", zero), ("X", z)] {
         let p = t.add_pin(c, pin).unwrap();
         t.connect(p, Some(n)).unwrap();
     }
     let h = t
-        .add_inst("g601", m, MasterRef::LibCell(cell("or2_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "g601",
+            m,
+            MasterRef::LibCell(cell("or2_1")),
+        )
         .unwrap();
     for (pin, n) in [("A", z), ("B", a), ("X", h_out)] {
         let p = t.add_pin(h, pin).unwrap();
@@ -1108,17 +1155,27 @@ fn absorbed_by(cell_name: &str, out_pin: &str) -> (Db, Vec<InstId>, NetId) {
     let and = gates[0].inst;
     let (a, y) = (net_by_name(d, "a"), net_by_name(d, "y"));
     let mut t = db.begin();
-    let z = t.add_net("z", m).unwrap();
+    let z = t.add_net(sc_db::ROOT_SCOPE, "z", m).unwrap();
     let or = t
-        .add_inst("g700", m, MasterRef::LibCell(cell(cell_name)))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "g700",
+            m,
+            MasterRef::LibCell(cell(cell_name)),
+        )
         .unwrap();
     for (pin, n) in [("A", a), ("B", y), (out_pin, z)] {
         let p = t.add_pin(or, pin).unwrap();
         t.connect(p, Some(n)).unwrap();
     }
-    let w = t.add_net("w", m).unwrap();
+    let w = t.add_net(sc_db::ROOT_SCOPE, "w", m).unwrap();
     let inv = t
-        .add_inst("g701", m, MasterRef::LibCell(cell("inv_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "g701",
+            m,
+            MasterRef::LibCell(cell("inv_1")),
+        )
         .unwrap();
     for (pin, n) in [("A", z), ("Y", w)] {
         let p = t.add_pin(inv, pin).unwrap();
@@ -1155,17 +1212,27 @@ fn contradiction() -> (Db, Vec<InstId>, NetId) {
     let and = gates[0].inst;
     let (a, y) = (net_by_name(d, "a"), net_by_name(d, "y"));
     let mut t = db.begin();
-    let z = t.add_net("z", m).unwrap();
+    let z = t.add_net(sc_db::ROOT_SCOPE, "z", m).unwrap();
     let g = t
-        .add_inst("g700", m, MasterRef::LibCell(cell("and2b_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "g700",
+            m,
+            MasterRef::LibCell(cell("and2b_1")),
+        )
         .unwrap();
     for (pin, n) in [("A_N", a), ("B", y), ("X", z)] {
         let p = t.add_pin(g, pin).unwrap();
         t.connect(p, Some(n)).unwrap();
     }
-    let w = t.add_net("w", m).unwrap();
+    let w = t.add_net(sc_db::ROOT_SCOPE, "w", m).unwrap();
     let inv = t
-        .add_inst("g701", m, MasterRef::LibCell(cell("inv_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "g701",
+            m,
+            MasterRef::LibCell(cell("inv_1")),
+        )
         .unwrap();
     for (pin, n) in [("A", z), ("Y", w)] {
         let p = t.add_pin(inv, pin).unwrap();
@@ -1274,12 +1341,14 @@ fn over_a_root(last: &str, out_pin: &str) -> (Db, Vec<InstId>, NetId) {
     let (a, y) = (net_by_name(d, "a"), net_by_name(d, "y"));
     let mut t = db.begin();
     let (w, z, o) = (
-        t.add_net("w", m).unwrap(),
-        t.add_net("z", m).unwrap(),
-        t.add_net("o", m).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "w", m).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "z", m).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "o", m).unwrap(),
     );
     let mut add = |name: &str, c: &str, pins: &[(&str, NetId)]| {
-        let i = t.add_inst(name, m, MasterRef::LibCell(cell(c))).unwrap();
+        let i = t
+            .add_inst(sc_db::ROOT_SCOPE, name, m, MasterRef::LibCell(cell(c)))
+            .unwrap();
         for &(pin, n) in pins {
             let p = t.add_pin(i, pin).unwrap();
             t.connect(p, Some(n)).unwrap();
@@ -1397,9 +1466,10 @@ fn duplicated() -> (Db, Vec<InstId>, NetId, NetId) {
     let mut region = vec![and];
     let mut zs = Vec::new();
     for (k, name) in ["z1", "z2"].into_iter().enumerate() {
-        let z = t.add_net(name, m).unwrap();
+        let z = t.add_net(sc_db::ROOT_SCOPE, name, m).unwrap();
         let g = t
             .add_inst(
+                sc_db::ROOT_SCOPE,
                 &format!("g{}", 700 + k),
                 m,
                 MasterRef::LibCell(cell("inv_1")),
@@ -1412,9 +1482,14 @@ fn duplicated() -> (Db, Vec<InstId>, NetId, NetId) {
         region.push(g);
         zs.push(z);
     }
-    let w = t.add_net("w", m).unwrap();
+    let w = t.add_net(sc_db::ROOT_SCOPE, "w", m).unwrap();
     let keep = t
-        .add_inst("u_keep", m, MasterRef::LibCell(cell("and2_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "u_keep",
+            m,
+            MasterRef::LibCell(cell("and2_1")),
+        )
         .unwrap();
     for (pin, n) in [("A", zs[0]), ("B", zs[1]), ("X", w)] {
         let p = t.add_pin(keep, pin).unwrap();
@@ -1459,14 +1534,15 @@ fn series() -> (Db, Vec<InstId>, NetId) {
     let a = net_by_name(&snap.design, "a");
     let mut t = db.begin();
     let (p, q, w) = (
-        t.add_net("p", m).unwrap(),
-        t.add_net("q", m).unwrap(),
-        t.add_net("w", m).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "p", m).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "q", m).unwrap(),
+        t.add_net(sc_db::ROOT_SCOPE, "w", m).unwrap(),
     );
     let mut region = Vec::new();
     for (k, (i, o)) in [(a, p), (p, q)].into_iter().enumerate() {
         let g = t
             .add_inst(
+                sc_db::ROOT_SCOPE,
                 &format!("g{}", 700 + k),
                 m,
                 MasterRef::LibCell(cell("inv_1")),
@@ -1479,7 +1555,12 @@ fn series() -> (Db, Vec<InstId>, NetId) {
         region.push(g);
     }
     let keep = t
-        .add_inst("u_keep", m, MasterRef::LibCell(cell("and2_1")))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "u_keep",
+            m,
+            MasterRef::LibCell(cell("and2_1")),
+        )
         .unwrap();
     for (pin, n) in [("A", q), ("B", q), ("X", w)] {
         let pin = t.add_pin(keep, pin).unwrap();

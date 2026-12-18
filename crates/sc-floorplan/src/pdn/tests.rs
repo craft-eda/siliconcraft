@@ -252,7 +252,12 @@ fn design_on(cells: usize, libs: LibSet) -> Db {
     t.set_top(Some(top)).unwrap();
     for i in 0..cells {
         let u = t
-            .add_inst(&format!("u{i}"), top, MasterRef::LibCell(c))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                &format!("u{i}"),
+                top,
+                MasterRef::LibCell(c),
+            )
             .unwrap();
         let x = i32::try_from(i).unwrap() * 400;
         t.place(u, p(x, 0), Orient::N, PlaceStatus::Placed).unwrap();
@@ -292,7 +297,7 @@ fn apply_supply(db: &mut Db, nets: &[Supply]) {
     let top = db.snapshot().design.top.unwrap();
     let mut t = db.begin();
     for n in &plan.add_nets {
-        t.add_net(n, top).unwrap();
+        t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap();
     }
     t.set_extension(Arc::new(plan.data)).unwrap();
     let _ = t.commit("supply");
@@ -713,10 +718,14 @@ fn a_strategy_blockage_and_a_macro_cut_the_rails() {
     let c = libs.cell("c").unwrap();
     let top = db.snapshot().design.top.unwrap();
     let mut t = db.begin();
-    let u = t.add_inst("u0", top, MasterRef::LibCell(c)).unwrap();
+    let u = t
+        .add_inst(sc_db::ROOT_SCOPE, "u0", top, MasterRef::LibCell(c))
+        .unwrap();
     t.place(u, p(0, 0), Orient::N, PlaceStatus::Placed).unwrap();
     // The block's VDD pin spans y 900 to 1100 across its 1000 DBU at x 3000.
-    let m = t.add_inst("m0", top, MasterRef::LibCell(blk)).unwrap();
+    let m = t
+        .add_inst(sc_db::ROOT_SCOPE, "m0", top, MasterRef::LibCell(blk))
+        .unwrap();
     t.place(m, p(3000, 0), Orient::N, PlaceStatus::Fixed)
         .unwrap();
     let _ = t.commit("macro");
@@ -769,7 +778,9 @@ fn rails_around_the_macro_with(wide: i32, tables: bool) -> Vec<(i32, i32)> {
     let blk = libs.cell("blk").unwrap();
     let top = db.snapshot().design.top.unwrap();
     let mut t = db.begin();
-    let m = t.add_inst("m0", top, MasterRef::LibCell(blk)).unwrap();
+    let m = t
+        .add_inst(sc_db::ROOT_SCOPE, "m0", top, MasterRef::LibCell(blk))
+        .unwrap();
     t.place(m, p(3000, 0), Orient::N, PlaceStatus::Fixed)
         .unwrap();
     let _ = t.commit("macro");
@@ -990,7 +1001,12 @@ fn check_finds_unreached_pins_missing_vias_and_floating_shapes() {
     let mut t = db.begin();
     // A cell half a row up: its rail pins sit between the rails.
     let u = t
-        .add_inst("off", top, MasterRef::LibCell(libs.cell("c").unwrap()))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "off",
+            top,
+            MasterRef::LibCell(libs.cell("c").unwrap()),
+        )
         .unwrap();
     t.place(u, p(1200, 500), Orient::N, PlaceStatus::Placed)
         .unwrap();
@@ -1114,8 +1130,10 @@ fn masters_that_disagree_on_a_rail_are_flp0026() {
     t.set_libs(libs).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    t.add_inst("a", top, MasterRef::LibCell(c)).unwrap();
-    t.add_inst("b", top, MasterRef::LibCell(c2)).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "a", top, MasterRef::LibCell(c))
+        .unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "b", top, MasterRef::LibCell(c2))
+        .unwrap();
     t.add_row("ROW_0", "core", p(0, 0), Orient::N, 10, p(100, 0));
     let _ = t.commit("d");
     apply_supply(&mut db, &supplies());
@@ -1200,7 +1218,12 @@ fn a_macro_pin_the_grid_does_not_reach_is_an_unreached_pin() {
     let top = db.snapshot().design.top.unwrap();
     let mut t = db.begin();
     let m = t
-        .add_inst("m0", top, MasterRef::LibCell(libs.cell("blk").unwrap()))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "m0",
+            top,
+            MasterRef::LibCell(libs.cell("blk").unwrap()),
+        )
         .unwrap();
     t.place(m, p(3000, 1500), Orient::N, PlaceStatus::Fixed)
         .unwrap();
@@ -1224,7 +1247,8 @@ fn build_needs_rows_and_a_plan() {
     t.set_libs(libs).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    t.add_inst("a", top, MasterRef::LibCell(c)).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "a", top, MasterRef::LibCell(c))
+        .unwrap();
     let _ = t.commit("d");
     apply_supply(&mut db, &supplies());
     apply_plan(&mut db, &[rails_pattern()], &[strategy("rails", "rails")]);
@@ -1319,7 +1343,9 @@ fn def_supply_pins_skips_pin_names_used_as_signal_pins_on_another_master() {
     let mut db = design_on(1, libs);
     let top = db.snapshot().design.top.unwrap();
     let mut t = db.begin();
-    let u = t.add_inst("usig", top, MasterRef::LibCell(sig_id)).unwrap();
+    let u = t
+        .add_inst(sc_db::ROOT_SCOPE, "usig", top, MasterRef::LibCell(sig_id))
+        .unwrap();
     t.place(u, p(400, 0), Orient::N, PlaceStatus::Placed)
         .unwrap();
     let _ = t.commit("add sig");
@@ -1450,7 +1476,12 @@ fn taps_move_past_cells_and_end_caps_go_to_row_ends() {
     let top = db.snapshot().design.top.unwrap();
     let mut t = db.begin();
     let u = t
-        .add_inst("x", top, MasterRef::LibCell(libs.cell("c").unwrap()))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "x",
+            top,
+            MasterRef::LibCell(libs.cell("c").unwrap()),
+        )
         .unwrap();
     t.place(u, p(1000, 0), Orient::N, PlaceStatus::Placed)
         .unwrap();
@@ -1487,7 +1518,12 @@ fn with_fixed_covers_a_tap_lands_on_a_movable_cell() {
         let top = db.snapshot().design.top.unwrap();
         let mut t = db.begin();
         let u = t
-            .add_inst("x", top, MasterRef::LibCell(libs.cell("c").unwrap()))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                "x",
+                top,
+                MasterRef::LibCell(libs.cell("c").unwrap()),
+            )
             .unwrap();
         t.place(u, p(1000, 0), Orient::N, status).unwrap();
         let _ = t.commit("x");
@@ -1541,6 +1577,7 @@ fn tap_parameters_and_names_are_checked() {
     let libs = db.snapshot().design.libs.clone().unwrap();
     let mut t = db.begin();
     t.add_inst(
+        sc_db::ROOT_SCOPE,
         "TAP_ROW_2_1",
         top,
         MasterRef::LibCell(libs.cell("c").unwrap()),
@@ -1565,7 +1602,12 @@ fn tap_covers_are_matched_to_the_rows_they_meet_only() {
     let top = db.snapshot().design.top.unwrap();
     let mut t = db.begin();
     let u = t
-        .add_inst("x", top, MasterRef::LibCell(libs.cell("c").unwrap()))
+        .add_inst(
+            sc_db::ROOT_SCOPE,
+            "x",
+            top,
+            MasterRef::LibCell(libs.cell("c").unwrap()),
+        )
         .unwrap();
     t.place(u, p(600, 2000), Orient::N, PlaceStatus::Placed)
         .unwrap();
@@ -1625,7 +1667,7 @@ fn taps_and_rails_check_clean() {
     let mut t = db.begin();
     for i in &plan.insts {
         let u = t
-            .add_inst(&i.name, top, MasterRef::LibCell(i.cell))
+            .add_inst(sc_db::ROOT_SCOPE, &i.name, top, MasterRef::LibCell(i.cell))
             .unwrap();
         t.place(u, i.at, i.orient, PlaceStatus::Fixed).unwrap();
     }

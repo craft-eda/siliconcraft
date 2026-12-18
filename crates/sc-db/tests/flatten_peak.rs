@@ -22,14 +22,14 @@ fn design(n: usize, pad: usize) -> Db {
     // The cell: a module that stays whole in the flat design.
     let gcell = t.add_module("gcell");
     for (name, dir) in [("A", PortDir::Input), ("Z", PortDir::Output)] {
-        let net = t.add_net(name, gcell).unwrap();
+        let net = t.add_net(sc_db::ROOT_SCOPE, name, gcell).unwrap();
         let p = t.add_port(gcell, name, None, dir).unwrap();
         t.connect_port(p, Some(net)).unwrap();
     }
     set_block(&mut t, "gcell").unwrap();
     let leaf = t.add_module("leaf");
-    let a = t.add_net("a", leaf).unwrap();
-    let y = t.add_net("y", leaf).unwrap();
+    let a = t.add_net(sc_db::ROOT_SCOPE, "a", leaf).unwrap();
+    let y = t.add_net(sc_db::ROOT_SCOPE, "y", leaf).unwrap();
     for (name, net, dir) in [("a", a, PortDir::Input), ("y", y, PortDir::Output)] {
         let p = t.add_port(leaf, name, None, dir).unwrap();
         t.connect_port(p, Some(net)).unwrap();
@@ -40,10 +40,16 @@ fn design(n: usize, pad: usize) -> Db {
         let to = if k + 1 == CHAIN {
             y
         } else {
-            t.add_net(&format!("w{k}"), leaf).unwrap()
+            t.add_net(sc_db::ROOT_SCOPE, &format!("w{k}"), leaf)
+                .unwrap()
         };
         let g = t
-            .add_inst(&format!("g{k}"), leaf, MasterRef::Module(gcell))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                &format!("g{k}"),
+                leaf,
+                MasterRef::Module(gcell),
+            )
             .unwrap();
         for (pn, net) in [("A", from), ("Z", to)] {
             let pin = t.add_pin(g, pn).unwrap();
@@ -55,13 +61,16 @@ fn design(n: usize, pad: usize) -> Db {
     for k in 0..n {
         let u = t
             .add_inst(
+                sc_db::ROOT_SCOPE,
                 &format!("unit_{}{k:06}", "u".repeat(pad)),
                 top,
                 MasterRef::Module(leaf),
             )
             .unwrap();
         for pn in ["a", "y"] {
-            let net = t.add_net(&format!("{pn}_{k:06}"), top).unwrap();
+            let net = t
+                .add_net(sc_db::ROOT_SCOPE, &format!("{pn}_{k:06}"), top)
+                .unwrap();
             let pin = t.add_pin(u, pn).unwrap();
             t.connect(pin, Some(net)).unwrap();
         }

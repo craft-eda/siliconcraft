@@ -293,6 +293,7 @@ fn apply(txn: &mut Txn<'_>, op: &Op, log: &mut Vec<String>) {
             if let Some(m) = pick(k, modules) {
                 let module = ModuleId::new(m);
                 log.push(line(txn.add_inst(
+                    crate::ROOT_SCOPE,
                     &name(k),
                     module,
                     MasterRef::Module(module),
@@ -301,7 +302,11 @@ fn apply(txn: &mut Txn<'_>, op: &Op, log: &mut Vec<String>) {
         }
         Op::Net(k) => {
             if let Some(m) = pick(k, modules) {
-                log.push(line(txn.add_net(&name(k), ModuleId::new(m))));
+                log.push(line(txn.add_net(
+                    crate::ROOT_SCOPE,
+                    &name(k),
+                    ModuleId::new(m),
+                )));
             }
         }
         Op::Pin(k) => {
@@ -386,7 +391,12 @@ fn apply(txn: &mut Txn<'_>, op: &Op, log: &mut Vec<String>) {
         }
         Op::NetBit(k, bit) => {
             if let Some(m) = pick(k, modules) {
-                let res = txn.add_net_bit(&name(k), bit.map(i32::from), ModuleId::new(m));
+                let res = txn.add_net_bit(
+                    crate::ROOT_SCOPE,
+                    &name(k),
+                    bit.map(i32::from),
+                    ModuleId::new(m),
+                );
                 log.push(line(res));
             }
         }

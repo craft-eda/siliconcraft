@@ -143,7 +143,7 @@ fn toggle(libs: &LibSet, generated: bool) -> Toggle {
     let mut net = |t: &mut sc_db::Txn<'_>, n: &str| {
         *nets
             .entry(n.to_owned())
-            .or_insert_with(|| t.add_net(n, top).unwrap())
+            .or_insert_with(|| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
     };
     let id = net(&mut t, "n_clk");
     let p = t.add_port(top, "clk", None, PortDir::Input).unwrap();
@@ -159,7 +159,9 @@ fn toggle(libs: &LibSet, generated: bool) -> Toggle {
         .unwrap();
     for (name, cell, pins, x) in insts {
         let cell = libs.cell(cell).unwrap();
-        let inst = t.add_inst(name, top, MasterRef::LibCell(cell)).unwrap();
+        let inst = t
+            .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell))
+            .unwrap();
         for (p, n) in pins {
             let nid = net(&mut t, n);
             let pin = t.add_pin(inst, p).unwrap();

@@ -535,7 +535,9 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        let i = t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
+        let i = t
+            .add_inst(crate::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
+            .unwrap();
         let _ = t.commit("setup");
         let mut o = overlay();
         o.place(i, pt(1, 1), Orient::N);
@@ -567,8 +569,12 @@ mod tests {
         let mut t = db.begin();
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
-        let a = t.add_inst("a", top, MasterRef::Module(top)).unwrap();
-        let b = t.add_inst("b", top, MasterRef::Module(top)).unwrap();
+        let a = t
+            .add_inst(crate::ROOT_SCOPE, "a", top, MasterRef::Module(top))
+            .unwrap();
+        let b = t
+            .add_inst(crate::ROOT_SCOPE, "b", top, MasterRef::Module(top))
+            .unwrap();
         let p = t.add_port(top, "p", None, PortDir::Input).unwrap();
         let q = t.add_port(top, "q", None, PortDir::Input).unwrap();
         let unplaced = t.add_io_pin(p).unwrap();

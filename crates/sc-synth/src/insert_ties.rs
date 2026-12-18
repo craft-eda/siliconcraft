@@ -809,6 +809,7 @@ fn apply(
             _ => HierPath::root(),
         };
         let inst = t.add_inst(
+            sc_db::ROOT_SCOPE,
             &scope.object(&inst_name),
             g.module,
             MasterRef::LibCell(g.cell),
@@ -816,7 +817,7 @@ fn apply(
         for (o, net_name) in g.outs.iter().zip(&net_names) {
             let pin_name = libs.master(g.cell).pins[o.pin].name.clone();
             let tie_pin = t.add_pin(inst, &pin_name)?;
-            let net = t.add_net(&scope.object(net_name), g.module)?;
+            let net = t.add_net(sc_db::ROOT_SCOPE, &scope.object(net_name), g.module)?;
             t.connect(tie_pin, Some(net))?;
             for load in &o.loads {
                 match *load {

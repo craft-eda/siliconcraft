@@ -922,7 +922,7 @@ fn power_report_refuses_a_module_that_got_a_second_instance_after_the_read() {
     let (top, blk) = (find("top"), find("blk"));
     drop(snap);
     let mut t = ctx.db.begin();
-    t.add_inst("uc", top, sc_db::MasterRef::Module(blk))
+    t.add_inst(sc_db::ROOT_SCOPE, "uc", top, sc_db::MasterRef::Module(blk))
         .unwrap();
     let _ = t.commit("second instance");
     let e = run(&reg, "power.report", &mut ctx, json!({})).unwrap_err();

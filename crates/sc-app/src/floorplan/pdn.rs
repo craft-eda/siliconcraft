@@ -169,7 +169,7 @@ impl Command<Ctx> for SupplyNetsCmd {
         let mut t = ctx.db.begin();
         let applied = (|| {
             for n in &plan.add_nets {
-                t.add_net(n, top)?;
+                t.add_net(sc_db::ROOT_SCOPE, n, top)?;
             }
             t.set_extension(Arc::new(plan.data.clone()))?;
             Ok::<(), sc_db::DbError>(())

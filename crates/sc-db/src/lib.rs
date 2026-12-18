@@ -57,6 +57,9 @@ pub use db::{
     CHANGE_LOG_LEN, Change, Db, DbSourceIdentity, HighWater, Mark, Snapshot, SnapshotSource,
 };
 pub use design::{Design, Row, SegsByLayer, port_bit_names};
+
+/// The scope of an object at the level of its module: no scope.
+pub const ROOT_SCOPE: sc_core::id::ScopeId = sc_core::id::ScopeId::ROOT;
 pub use error::{CODES, DbError, ShapeRule};
 pub use ext::{
     Absorbed, CommitCx, DpRegionLookup, ExtReader, Extension, ExtensionDef, SectionRegistry,

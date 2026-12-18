@@ -1107,7 +1107,7 @@ endmodule";
         let name = "a\u{a0}b";
         let d = txn_design(|t| {
             let m = t.add_module("m");
-            t.add_net(name, m).unwrap();
+            t.add_net(sc_db::ROOT_SCOPE, name, m).unwrap();
             t.set_top(Some(m)).unwrap();
         });
         let text = write(&d).unwrap();
@@ -1123,7 +1123,12 @@ endmodule";
         let mut t = db.begin();
         let top = t.add_module("top");
         let inst = t
-            .add_inst("u", top, MasterRef::LibCell(LibCellId::new(0)))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                "u",
+                top,
+                MasterRef::LibCell(LibCellId::new(0)),
+            )
             .unwrap();
         t.set_top(Some(top)).unwrap();
         let _ = t.commit("t");
@@ -1142,8 +1147,12 @@ endmodule";
         let mut t = db.begin();
         let top = t.add_module("top");
         let other = t.add_module("other");
-        let net = t.add_net("n", if own { top } else { other }).unwrap();
-        let inst = t.add_inst("u", top, MasterRef::Module(other)).unwrap();
+        let net = t
+            .add_net(sc_db::ROOT_SCOPE, "n", if own { top } else { other })
+            .unwrap();
+        let inst = t
+            .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::Module(other))
+            .unwrap();
         let pin = t.add_pin(inst, "a").unwrap();
         t.connect(pin, Some(net)).unwrap();
         t.set_top(Some(top)).unwrap();
@@ -1234,10 +1243,12 @@ endmodule";
                 .unwrap();
             let top = t.add_module("top");
             let nets: Vec<_> = (0..4)
-                .map(|b| t.add_net_bit("a", Some(b), top).unwrap())
+                .map(|b| t.add_net_bit(sc_db::ROOT_SCOPE, "a", Some(b), top).unwrap())
                 .collect();
             t.add_bus(top, "a", range.0, range.1, BusKind::Net).unwrap();
-            let u = t.add_inst("u", top, MasterRef::Module(leaf)).unwrap();
+            let u = t
+                .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::Module(leaf))
+                .unwrap();
             for b in order {
                 let pin = t.add_pin_bit(u, "x", Some(b)).unwrap();
                 t.connect(pin, Some(nets[usize::try_from(b).unwrap()]))
@@ -1279,10 +1290,12 @@ endmodule";
             t.add_bus(leaf, "x", 3, 1, BusKind::Port).unwrap();
             let top = t.add_module("top");
             let n: Vec<_> = (0..4)
-                .map(|b| t.add_net_bit("a", Some(b), top).unwrap())
+                .map(|b| t.add_net_bit(sc_db::ROOT_SCOPE, "a", Some(b), top).unwrap())
                 .collect();
             t.add_bus(top, "a", 3, 0, BusKind::Net).unwrap();
-            let u = t.add_inst("u", top, MasterRef::Module(leaf)).unwrap();
+            let u = t
+                .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::Module(leaf))
+                .unwrap();
             for b in [1i32, 3, 2] {
                 let p = t.add_pin_bit(u, "x", Some(b)).unwrap();
                 t.connect(p, Some(n[usize::try_from(b).unwrap()])).unwrap();
@@ -1304,7 +1317,7 @@ endmodule";
     fn whitespace_name_rejected() {
         let d = txn_design(|t| {
             let m = t.add_module("m");
-            t.add_net("a b", m).unwrap();
+            t.add_net(sc_db::ROOT_SCOPE, "a b", m).unwrap();
             t.set_top(Some(m)).unwrap();
         });
         assert_eq!(write(&d).unwrap_err().code().as_str(), VLG0202.as_str());

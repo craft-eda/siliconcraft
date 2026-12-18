@@ -798,7 +798,7 @@ impl Mw<'_> {
     /// A net for a signal that no port names, under a free name.
     fn make_net(&mut self, txn: &mut Txn<'_>, name: &str) -> Result<NetId, Diagnostic> {
         let unique = self.names.free(name);
-        Ok(txn.add_net_bit(&unique, None, self.dm)?)
+        Ok(txn.add_net_bit(sc_db::ROOT_SCOPE, &unique, None, self.dm)?)
     }
 
     /// The net of a port bit, named after the port (the name is reserved already).
@@ -808,7 +808,7 @@ impl Mw<'_> {
         name: &str,
         bit: Option<i32>,
     ) -> Result<NetId, Diagnostic> {
-        Ok(txn.add_net_bit(name, bit, self.dm)?)
+        Ok(txn.add_net_bit(sc_db::ROOT_SCOPE, name, bit, self.dm)?)
     }
 
     /// The nets of the input ports and of the tri-state ports.
@@ -1137,7 +1137,7 @@ impl Mw<'_> {
             CellName::Free => self.names.free(name),
             CellName::Seq => self.names.free_seq(name),
         };
-        let inst = txn.add_inst(&name, self.dm, MasterRef::LibCell(cell))?;
+        let inst = txn.add_inst(sc_db::ROOT_SCOPE, &name, self.dm, MasterRef::LibCell(cell))?;
         txn.set_inst_dp_region(inst, region)?;
         let master = self.libs.master(cell);
         stats.area_um2 += master.area_um2.unwrap_or(0.0);
@@ -1155,7 +1155,12 @@ impl Mw<'_> {
         for i in ir.insts_of(self.m) {
             let callee = ir.inst_callee(i);
             let name = ir.str(ir.inst_name(i)).to_owned();
-            let inst = txn.add_inst(&name, self.dm, MasterRef::Module(self.ids[&callee.raw()]))?;
+            let inst = txn.add_inst(
+                sc_db::ROOT_SCOPE,
+                &name,
+                self.dm,
+                MasterRef::Module(self.ids[&callee.raw()]),
+            )?;
             let outs = self
                 .outs
                 .get(&(false, i.raw()))

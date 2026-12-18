@@ -247,7 +247,8 @@ fn built(masters: Vec<Master>) -> Built {
     t.set_libs(libset(masters)).unwrap();
     let top = t.add_module("top");
     let sub = t.add_module("sub");
-    t.add_inst("u_sub", top, MasterRef::Module(sub)).unwrap();
+    t.add_inst(sc_db::ROOT_SCOPE, "u_sub", top, MasterRef::Module(sub))
+        .unwrap();
     let _ = t.commit("built");
     let libs = ctx.db.snapshot().design.libs.clone().unwrap();
     Built {
@@ -269,7 +270,9 @@ impl Built {
         let cell = self.libs.cell(cell).unwrap();
         let mut t = self.ctx.db.begin();
         let net = t.add_const_net(module, value).unwrap();
-        let inst = t.add_inst(name, module, MasterRef::LibCell(cell)).unwrap();
+        let inst = t
+            .add_inst(sc_db::ROOT_SCOPE, name, module, MasterRef::LibCell(cell))
+            .unwrap();
         let p = t.add_pin(inst, "A").unwrap();
         t.connect(p, Some(net)).unwrap();
         let _ = t.commit("load");
@@ -361,7 +364,12 @@ fn the_tie_output_capacitance_limit_splits_the_loads() {
         let mut t = b.ctx.db.begin();
         let net = t.add_const_net(top, true).unwrap();
         let inst = t
-            .add_inst(&format!("l{i}"), top, MasterRef::LibCell(cell))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                &format!("l{i}"),
+                top,
+                MasterRef::LibCell(cell),
+            )
             .unwrap();
         let p = t.add_pin(inst, "A").unwrap();
         t.connect(p, Some(net)).unwrap();

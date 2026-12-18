@@ -748,6 +748,7 @@ impl Loader<'_> {
             } else {
                 let (cell, _) = plan.comps[i];
                 let r = txn.add_inst(
+                    sc_db::ROOT_SCOPE,
                     &self.nl_name(&c.name.value),
                     ann.top,
                     MasterRef::LibCell(cell),
@@ -808,7 +809,7 @@ mod tests {
         txn.set_top(Some(top)).unwrap();
         let nets: Vec<NetId> = ["n1", "n2", "n3"]
             .iter()
-            .map(|x| txn.add_net(x, top).unwrap())
+            .map(|x| txn.add_net(sc_db::ROOT_SCOPE, x, top).unwrap())
             .collect();
         let pa = txn.add_port(top, "a", None, PortDir::Input).unwrap();
         txn.connect_port(pa, Some(nets[0])).unwrap();
@@ -817,7 +818,7 @@ mod tests {
         let mut cell = |name: &str, master: &str, which: [usize; 2]| {
             let lib_cell = libs.cell(master).unwrap();
             let inst = txn
-                .add_inst(name, top, MasterRef::LibCell(lib_cell))
+                .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(lib_cell))
                 .unwrap();
             for (pin, net) in ["A", "Y"].iter().zip(which) {
                 let p = txn.add_pin(inst, pin).unwrap();
@@ -1105,7 +1106,8 @@ mod tests {
         let mut txn = db.begin();
         let top = txn.design().top.unwrap();
         let sub = txn.add_module("sub");
-        txn.add_inst("h1", top, MasterRef::Module(sub)).unwrap();
+        txn.add_inst(sc_db::ROOT_SCOPE, "h1", top, MasterRef::Module(sub))
+            .unwrap();
         let _ = txn.commit("hier");
         let e = annotate_with(&mut db, &body(NETLIST), opts())
             .err()
@@ -1270,7 +1272,7 @@ mod tests {
         let mut txn = db.begin();
         let top = txn.add_module("top");
         txn.set_top(Some(top)).unwrap();
-        let net = txn.add_net("n1", top).unwrap();
+        let net = txn.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap();
         let port = txn.add_port(top, "n1", None, PortDir::Input).unwrap();
         txn.connect_port(port, Some(net)).unwrap();
         let _ = txn.commit("netlist");
@@ -1322,9 +1324,11 @@ mod tests {
         let top = txn.design().top.unwrap();
         let libs = txn.design().libs.clone().unwrap();
         let c0 = txn.add_const_net(top, false).unwrap();
-        txn.add_net("unused", top).unwrap();
+        txn.add_net(sc_db::ROOT_SCOPE, "unused", top).unwrap();
         let buf = libs.cell("BUF").unwrap();
-        let u3 = txn.add_inst("u3", top, MasterRef::LibCell(buf)).unwrap();
+        let u3 = txn
+            .add_inst(sc_db::ROOT_SCOPE, "u3", top, MasterRef::LibCell(buf))
+            .unwrap();
         let pin = txn.add_pin(u3, "A").unwrap();
         txn.connect(pin, Some(c0)).unwrap();
         let _ = txn.commit("verilog");
@@ -1357,8 +1361,8 @@ mod tests {
         let mut txn = db.begin();
         let top = txn.add_module("top");
         txn.set_top(Some(top)).unwrap();
-        let m = txn.add_net("m", top).unwrap();
-        txn.add_net("a/b", top).unwrap();
+        let m = txn.add_net(sc_db::ROOT_SCOPE, "m", top).unwrap();
+        txn.add_net(sc_db::ROOT_SCOPE, "a/b", top).unwrap();
         let port = txn.add_port(top, "p/q", None, PortDir::Input).unwrap();
         txn.connect_port(port, Some(m)).unwrap();
         let _ = txn.commit("netlist");
@@ -1379,9 +1383,9 @@ mod tests {
             let mut txn = db.begin();
             let top = txn.add_module("top");
             txn.set_top(Some(top)).unwrap();
-            txn.add_net("a/b", top).unwrap();
+            txn.add_net(sc_db::ROOT_SCOPE, "a/b", top).unwrap();
             if let Some(n) = extra {
-                txn.add_net(n, top).unwrap();
+                txn.add_net(sc_db::ROOT_SCOPE, n, top).unwrap();
             }
             let _ = txn.commit("netlist");
             db
@@ -1411,7 +1415,7 @@ mod tests {
         let mut db = netlist_db();
         let mut txn = db.begin();
         let top = txn.design().top.unwrap();
-        txn.add_net("n1", top).unwrap();
+        txn.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap();
         let _ = txn.commit("dup");
         let e = annotate_with(&mut db, &body(NETLIST), opts())
             .err()
@@ -1450,7 +1454,8 @@ mod tests {
         let top = txn.add_module("top");
         txn.set_top(Some(top)).unwrap();
         let buf = txn.design().libs.clone().unwrap().cell("BUF").unwrap();
-        txn.add_inst("h/u1", top, MasterRef::LibCell(buf)).unwrap();
+        txn.add_inst(sc_db::ROOT_SCOPE, "h/u1", top, MasterRef::LibCell(buf))
+            .unwrap();
         let _ = txn.commit("netlist");
         let src = body("COMPONENTS 1 ;\n - h|u1 BUF + PLACED ( 0 0 ) N ;\nEND COMPONENTS\n")
             .replace("DIVIDERCHAR \"/\"", "DIVIDERCHAR \"|\"");

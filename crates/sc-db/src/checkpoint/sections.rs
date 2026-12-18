@@ -7,7 +7,10 @@ use bytemuck::Pod;
 use sc_core::geom::{Orient, Point, Rect};
 use sc_core::id::{
     DpRegionId, GroupId, InstId, LayerId, LibCellId, ModuleId, NameId, NetId, PortId, RegionId,
+    ScopeId,
 };
+
+use sc_core::names::NameLookup;
 
 use super::error::CheckpointError;
 use super::format::{CHUNK_ROWS, ElemKind};
@@ -22,8 +25,8 @@ use crate::scenarios::ScenarioDef;
 use crate::tables::{
     BlockageKind, BlockageTable, BusKind, BusTable, DpRegionTable, GroupTable, InstOrigin,
     InstTable, IoPinTable, MasterRef, ModuleTable, NO_LAYER, NetTable, PinTable, PlaceStatus,
-    PortDir, PortTable, RegionKind, RegionRectTable, RegionTable, RowTable, SegTable, TrackDir,
-    TrackTable, is_normalised,
+    PortDir, PortTable, RegionKind, RegionRectTable, RegionTable, RowTable, ScopeTable, SegTable,
+    TrackDir, TrackTable, is_normalised,
 };
 
 #[path = "route_sections.rs"]
@@ -375,6 +378,11 @@ pub const SECTIONS: &[SectionDoc] = &[
         "The module that contains each instance.",
     ),
     sd(
+        "insts.scope",
+        ElemKind::U32,
+        "The scope each instance lies in, a row of the scope table counted from 1, or 0 for none: the level of its module. The flat name of an instance in a scope is the path of the scope and its name (`insts.name`) joined; the reader rejects a scope that is not a row and, for a live instance, a scope of another module (DB0106).",
+    ),
+    sd(
         "insts.status",
         ElemKind::U8,
         "How firmly each instance is placed: 0 unplaced, 1 placed, 2 fixed.",
@@ -488,6 +496,11 @@ pub const SECTIONS: &[SectionDoc] = &[
         "nets.parent",
         ElemKind::U32,
         "The module that contains each net.",
+    ),
+    sd(
+        "nets.scope",
+        ElemKind::U32,
+        "The scope each net lies in, a row of the scope table counted from 1, or 0 for none: the level of its module. The reader rejects a scope that is not a row, a live net of a scope of another module and a net named `<const0>` or `<const1>` in a scope (DB0106).",
     ),
     sd(
         "pins.alive",
@@ -613,6 +626,26 @@ pub const SECTIONS: &[SectionDoc] = &[
         "rows.step",
         ElemKind::I32x2,
         "The distance between sites in each row. A vertical row has an X of 0. (0, 0) for a row of one site, which has no direction and no spacing; the reader rejects another value (DB0106).",
+    ),
+    sd(
+        "scopes.name",
+        ElemKind::U32,
+        "The name of each scope, as a name ID: one path segment, the instance name in the parent scope.",
+    ),
+    sd(
+        "scopes.owner",
+        ElemKind::U32,
+        "The module whose tree of scopes each scope is in, or 4294967295 for a scope whose module was dropped by a compaction. Every module has its own tree.",
+    ),
+    sd(
+        "scopes.parent",
+        ElemKind::U32,
+        "The parent of each scope: 0 for the top of the tree of its module, else a scope of the same module with a smaller number. The scopes are counted from 1.",
+    ),
+    sd(
+        "scopes.path",
+        ElemKind::U32,
+        "The flat path of each scope inside its module, as a name ID: the path of the parent and the name joined with `/`. The reader checks that it is the join and that no two scopes of a module have one path.",
     ),
     sd(
         "segs.a",
@@ -1359,7 +1392,7 @@ pub(crate) fn design_sections<'a>(
     let id = |c: &[NameId]| mapped(c, |n| n.raw());
     let alive = |c: &[bool]| mapped(c, |b| u8::from(*b));
     let (modules, insts, nets, pins, rows) = (&d.modules, &d.insts, &d.nets, &d.pins, &d.rows);
-    let (ports, buses) = (&d.ports, &d.buses);
+    let (ports, buses, scopes) = (&d.ports, &d.buses, &d.scopes);
     let (tracks, io_pins) = (&d.tracks, &d.io_pins);
     let (blockages, regions, region_rects) = (&d.blockages, &d.regions, &d.region_rects);
     let (groups, segs, dp_regions) = (&d.groups, &d.segs, &d.dp_regions);
@@ -1519,6 +1552,7 @@ pub(crate) fn design_sections<'a>(
         col("insts.parent", U32, &insts.parent, |c| {
             mapped(c, |x| x.raw())
         }),
+        col("insts.scope", U32, &insts.scope, |c| mapped(c, |s| s.raw())),
         col("insts.status", U8, &insts.status, |c| {
             mapped(c, |s| status_code(*s))
         }),
@@ -1556,6 +1590,7 @@ pub(crate) fn design_sections<'a>(
         }),
         col("nets.name", U32, &nets.name, id),
         col("nets.parent", U32, &nets.parent, |c| mapped(c, |x| x.raw())),
+        col("nets.scope", U32, &nets.scope, |c| mapped(c, |s| s.raw())),
         col("pins.alive", U8, &pins.alive, alive),
         col("pins.bit", I32, &pins.bit, le),
         col("pins.inst", U32, &pins.inst, |c| mapped(c, |x| x.raw())),
@@ -1595,6 +1630,14 @@ pub(crate) fn design_sections<'a>(
         col("rows.origin", I32x2, &rows.origin, pt),
         col("rows.site", U32, &rows.site, id),
         col("rows.step", I32x2, &rows.step, pt),
+        col("scopes.name", U32, &scopes.name, id),
+        col("scopes.owner", U32, &scopes.owner, |c| {
+            mapped(c, |m| m.raw())
+        }),
+        col("scopes.parent", U32, &scopes.parent, |c| {
+            mapped(c, |s| s.raw())
+        }),
+        col("scopes.path", U32, &scopes.path, id),
         col("segs.a", I32x2, &segs.a, pt),
         col("segs.alive", U8, &segs.alive, alive),
         col("segs.b", I32x2, &segs.b, pt),
@@ -2280,6 +2323,7 @@ fn load_libs(r: &Reader, names: &Column<Arc<str>>) -> Result<Option<Arc<LibSet>>
 struct Sizes {
     names: u32,
     modules: u32,
+    scopes: u32,
     insts: u32,
     nets: u32,
 }
@@ -2351,11 +2395,116 @@ fn load_logic(r: &Reader, size: Sizes) -> Result<Logic, CheckpointError> {
     })
 }
 
+/// Reads the scopes sections. The range of each value is checked here; the tree (parents, names,
+/// paths) is checked by [`check_scope_refs`] once the name text is at hand.
+fn load_scopes(r: &Reader, nn: u32, ml: u32) -> Result<ScopeTable, CheckpointError> {
+    let id = |section: &str| load(r, section, |v: u32| below(v, nn).map(NameId::new));
+    let name = id("scopes.name")?;
+    let n = name.len();
+    let t = ScopeTable {
+        name,
+        path: id("scopes.path")?,
+        owner: load(r, "scopes.owner", |v: u32| {
+            (v < ml || v == u32::MAX).then(|| ModuleId::new(v))
+        })?,
+        parent: load(r, "scopes.parent", |v: u32| Some(ScopeId::new(v)))?,
+    };
+    table_len(&[
+        ("scopes.name", n),
+        ("scopes.path", t.path.len()),
+        ("scopes.owner", t.owner.len()),
+        ("scopes.parent", t.parent.len()),
+    ])?;
+    Ok(t)
+}
+
+/// The tree of scopes: a parent has the owner of its child, a name is one path segment, a path
+/// is the path of the parent and the name joined, and no module has two scopes of one path.
+/// An object lies in a scope of its own module, and a constant net lies in none.
+fn check_scope_refs(d: &Design) -> Result<(), CheckpointError> {
+    use sc_core::hier_name;
+    let t = &d.scopes;
+    let mut seen: std::collections::BTreeSet<(u32, u32)> = std::collections::BTreeSet::new();
+    for i in 0..t.len() {
+        let id = ScopeId::new(i + 1);
+        let name = d.name(*t.name.get(i));
+        if hier_name::seg(name).is_err() {
+            return Err(bad(
+                "scopes.name",
+                &format!("row {i} is not one path segment"),
+            ));
+        }
+        let parent = *t.parent.get(i);
+        // Scope k has a parent of a smaller number: the parent of row i is at most i.
+        if parent.raw() > i {
+            return Err(bad(
+                "scopes.parent",
+                &format!("row {i} has a parent that does not come before it"),
+            ));
+        }
+        let parent_path = match t.path_of(parent) {
+            Some(p) => d.name(p),
+            None => "",
+        };
+        if !parent.is_root() && t.owner_of(parent) != t.owner_of(id) {
+            return Err(bad(
+                "scopes.parent",
+                &format!("row {i} has a parent of another module"),
+            ));
+        }
+        if d.name(*t.path.get(i)) != hier_name::object(parent_path, name) {
+            return Err(bad(
+                "scopes.path",
+                &format!("row {i} is not the path of its parent and its name"),
+            ));
+        }
+        if !seen.insert((t.owner.get(i).raw(), t.path.get(i).raw())) {
+            return Err(bad(
+                "scopes.path",
+                &format!("row {i} repeats the path of a scope of its module"),
+            ));
+        }
+    }
+    for i in 0..d.insts.len() {
+        let scope = *d.insts.scope.get(i);
+        if *d.insts.alive.get(i)
+            && !scope.is_root()
+            && t.owner_of(scope) != Some(*d.insts.parent.get(i))
+        {
+            return Err(bad(
+                "insts.scope",
+                &format!("row {i} names a scope of another module"),
+            ));
+        }
+    }
+    for i in 0..d.nets.len() {
+        let scope = *d.nets.scope.get(i);
+        if scope.is_root() || !*d.nets.alive.get(i) {
+            continue;
+        }
+        if t.owner_of(scope) != Some(*d.nets.parent.get(i)) {
+            return Err(bad(
+                "nets.scope",
+                &format!("row {i} names a scope of another module"),
+            ));
+        }
+        let name = d.name(*d.nets.name.get(i));
+        if name == "<const0>" || name == "<const1>" {
+            return Err(bad(
+                "nets.scope",
+                &format!("row {i} is a constant net in a scope"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Reads the insts sections and returns the table with its row count.
 fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointError> {
     let Sizes {
         names: nn,
         modules: ml,
+        scopes: sl,
         ..
     } = size;
     let id = |section: &str| load(r, section, |v: u32| below(v, nn).map(NameId::new));
@@ -2382,6 +2531,9 @@ fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointErr
         })?,
         origin: load(r, "insts.origin", inst_origin_from_code)?,
         keep: load(r, "insts.keep", flag)?,
+        scope: load(r, "insts.scope", |v: u32| {
+            (v <= sl).then(|| ScopeId::new(v))
+        })?,
     };
     let len = table_len(&[
         ("insts.name", insts.name.len()),
@@ -2396,6 +2548,7 @@ fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointErr
         ("insts.dp_region", insts.dp_region.len()),
         ("insts.origin", insts.origin.len()),
         ("insts.keep", insts.keep.len()),
+        ("insts.scope", insts.scope.len()),
     ])?;
     check_unplaced_insts(&insts)?;
     Ok((insts, len))
@@ -2464,6 +2617,7 @@ fn load_nets(r: &Reader, size: Sizes) -> Result<(NetTable, u32), CheckpointError
     let Sizes {
         names: nn,
         modules: ml,
+        scopes: sl,
         ..
     } = size;
     let id = |section: &str| load(r, section, |v: u32| below(v, nn).map(NameId::new));
@@ -2480,6 +2634,7 @@ fn load_nets(r: &Reader, size: Sizes) -> Result<(NetTable, u32), CheckpointError
             2 => Some(Some(true)),
             _ => None,
         })?,
+        scope: load(r, "nets.scope", |v: u32| (v <= sl).then(|| ScopeId::new(v)))?,
     };
     let len = table_len(&[
         ("nets.name", nets.name.len()),
@@ -2487,6 +2642,7 @@ fn load_nets(r: &Reader, size: Sizes) -> Result<(NetTable, u32), CheckpointError
         ("nets.alive", nets.alive.len()),
         ("nets.bit", nets.bit.len()),
         ("nets.constant", nets.constant.len()),
+        ("nets.scope", nets.scope.len()),
     ])?;
     Ok((nets, len))
 }
@@ -2983,9 +3139,11 @@ pub(crate) fn to_design(r: &Reader, reg: &SectionRegistry) -> Result<Design, Che
         ("modules.alive", modules.alive.len()),
     ])?;
 
+    let scopes = load_scopes(r, nn, ml)?;
     let size = Sizes {
         names: nn,
         modules: ml,
+        scopes: scopes.len(),
         insts: 0,
         nets: 0,
     };
@@ -3053,6 +3211,7 @@ pub(crate) fn to_design(r: &Reader, reg: &SectionRegistry) -> Result<Design, Che
         modules,
         insts,
         nets,
+        scopes,
         pins,
         rows,
         ports: logic.ports,
@@ -3077,6 +3236,7 @@ pub(crate) fn to_design(r: &Reader, reg: &SectionRegistry) -> Result<Design, Che
         parasitics: Vec::new(),
         extensions,
     };
+    check_scope_refs(&design)?;
     check_logic_refs(&design)?;
     check_io_pin_refs(&design)?;
     check_physical_refs(&design)?;
@@ -3230,12 +3390,17 @@ mod tests {
         d.names.push(Arc::from("\u{e9}x"));
         let top = d.modules.push(NameId::new(0));
         let i = d.insts.push(
+            crate::ROOT_SCOPE,
             NameId::new(0),
             top,
             MasterRef::LibCell(sc_core::id::LibCellId::new(5)),
         );
-        d.insts
-            .push(NameId::new(0), top, MasterRef::Module(ModuleId::new(2)));
+        d.insts.push(
+            crate::ROOT_SCOPE,
+            NameId::new(0),
+            top,
+            MasterRef::Module(ModuleId::new(2)),
+        );
         d.insts
             .place(i, Point { x: -1, y: 2 }, Orient::FW, PlaceStatus::Fixed);
         d.pins.push(i, NameId::new(1), None);

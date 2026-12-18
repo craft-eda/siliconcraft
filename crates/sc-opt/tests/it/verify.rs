@@ -135,7 +135,12 @@ fn two_drivers_on_a_new_net() {
     let e = run_flat(&mut f, |t, c| {
         let (top, a, ..) = c.flat.unwrap();
         let b2 = t
-            .add_inst("g99", top, MasterRef::LibCell(cell(&c.libs, "BUF1")))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                "g99",
+                top,
+                MasterRef::LibCell(cell(&c.libs, "BUF1")),
+            )
             .unwrap();
         let (pi, po) = (t.add_pin(b2, "A").unwrap(), t.add_pin(b2, "X").unwrap());
         t.connect(pi, Some(a)).unwrap();
@@ -158,11 +163,16 @@ fn a_buffer_loop_is_bounded() {
         let mut f = flat();
         let r = run_flat(&mut f, |t, c| {
             let (top, _, sinks, ..) = c.flat.unwrap();
-            let nx = t.add_net("lx", top).unwrap();
-            let ny = t.add_net("ly", top).unwrap();
+            let nx = t.add_net(sc_db::ROOT_SCOPE, "lx", top).unwrap();
+            let ny = t.add_net(sc_db::ROOT_SCOPE, "ly", top).unwrap();
             for (name, i, o) in [("g98", nx, ny), ("g99", ny, nx)] {
                 let b = t
-                    .add_inst(name, top, MasterRef::LibCell(cell(&c.libs, "BUF1")))
+                    .add_inst(
+                        sc_db::ROOT_SCOPE,
+                        name,
+                        top,
+                        MasterRef::LibCell(cell(&c.libs, "BUF1")),
+                    )
                     .unwrap();
                 let (pi, po) = (t.add_pin(b, "A").unwrap(), t.add_pin(b, "X").unwrap());
                 t.connect(pi, Some(i)).unwrap();
@@ -247,7 +257,7 @@ fn a_connect_port_op() {
         &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
-    let nn = t.add_net("elsewhere", u.m1).unwrap();
+    let nn = t.add_net(sc_db::ROOT_SCOPE, "elsewhere", u.m1).unwrap();
     t.connect_port(u.q, Some(nn)).unwrap();
     let e = verify(&hier, &t).unwrap_err();
     expect(&e, "a", &["bound again"]);
@@ -324,9 +334,14 @@ fn a_dangling_buffer() {
     let mut f = flat();
     let e = run_flat(&mut f, |t, c| {
         let (top, a, ..) = c.flat.unwrap();
-        let n = t.add_net("dead", top).unwrap();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "dead", top).unwrap();
         let b = t
-            .add_inst("g99", top, MasterRef::LibCell(cell(&c.libs, "BUF1")))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                "g99",
+                top,
+                MasterRef::LibCell(cell(&c.libs, "BUF1")),
+            )
             .unwrap();
         let (pi, po) = (t.add_pin(b, "A").unwrap(), t.add_pin(b, "X").unwrap());
         t.connect(pi, Some(a)).unwrap();
@@ -423,10 +438,15 @@ fn an_old_net_with_two_drivers() {
     let e = run_flat(&mut f, |t, c| {
         let (bus, e1, sb) = c.bus;
         let (top, ..) = c.flat.unwrap();
-        let n0 = t.add_net("w0", top).unwrap();
-        let n1 = t.add_net("w1", top).unwrap();
+        let n0 = t.add_net(sc_db::ROOT_SCOPE, "w0", top).unwrap();
+        let n1 = t.add_net(sc_db::ROOT_SCOPE, "w1", top).unwrap();
         let b = t
-            .add_inst("g99", top, MasterRef::LibCell(cell(&c.libs, "BUF1")))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                "g99",
+                top,
+                MasterRef::LibCell(cell(&c.libs, "BUF1")),
+            )
             .unwrap();
         let (pi, po) = (t.add_pin(b, "A").unwrap(), t.add_pin(b, "X").unwrap());
         t.connect(pi, Some(n0)).unwrap();
@@ -472,7 +492,7 @@ fn a_no_op_connect_is_accepted_by_verify() {
 fn with_two_input_cell(f: &mut Flat, cell_name: &str) -> InstId {
     let libs = f.w.libs.clone();
     let mut t = f.w.db.begin();
-    let out = t.add_net("two_out", f.top).unwrap();
+    let out = t.add_net(sc_db::ROOT_SCOPE, "two_out", f.top).unwrap();
     let i = inst(
         &libs,
         &mut t,
@@ -522,8 +542,8 @@ fn a_swap_of_two_output_pins_is_refused() {
     let libs = f.w.libs.clone();
     let (s_net, c_net, g) = {
         let mut t = f.w.db.begin();
-        let s_net = t.add_net("sum_net", f.top).unwrap();
-        let c_net = t.add_net("cout_net", f.top).unwrap();
+        let s_net = t.add_net(sc_db::ROOT_SCOPE, "sum_net", f.top).unwrap();
+        let c_net = t.add_net(sc_db::ROOT_SCOPE, "cout_net", f.top).unwrap();
         let g = inst(
             &libs,
             &mut t,

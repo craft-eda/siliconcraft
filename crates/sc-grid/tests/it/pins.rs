@@ -179,7 +179,12 @@ fn design(l: &LibSet) -> sc_db::Design {
     t.set_top(Some(top)).unwrap();
     for (name, cell, x) in [("ram", 0, 0), ("std", 1, 12_000)] {
         let i = t
-            .add_inst(name, top, MasterRef::LibCell(LibCellId::new(cell)))
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                name,
+                top,
+                MasterRef::LibCell(LibCellId::new(cell)),
+            )
             .unwrap();
         t.place(i, Point { x, y: 0 }, Orient::N, PlaceStatus::Placed)
             .unwrap();

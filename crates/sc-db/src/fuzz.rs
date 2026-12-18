@@ -44,12 +44,12 @@ pub fn rich_db() -> Db {
     let mut t = db.begin();
     let top = t.add_module("top");
     let spare = t.add_module("spare");
-    let a1 = t.add_net_bit("a", Some(1), top).unwrap();
-    let a0 = t.add_net_bit("a", Some(0), top).unwrap();
-    let y = t.add_net("y", top).unwrap();
-    let n0 = t.add_net("n0", top).unwrap();
-    let n1 = t.add_net("n1", top).unwrap();
-    t.add_net("gone", spare).unwrap();
+    let a1 = t.add_net_bit(crate::ROOT_SCOPE, "a", Some(1), top).unwrap();
+    let a0 = t.add_net_bit(crate::ROOT_SCOPE, "a", Some(0), top).unwrap();
+    let y = t.add_net(crate::ROOT_SCOPE, "y", top).unwrap();
+    let n0 = t.add_net(crate::ROOT_SCOPE, "n0", top).unwrap();
+    let n1 = t.add_net(crate::ROOT_SCOPE, "n1", top).unwrap();
+    t.add_net(crate::ROOT_SCOPE, "gone", spare).unwrap();
     let p1 = t.add_port(top, "a", Some(1), PortDir::Input).unwrap();
     let p0 = t.add_port(top, "a", Some(0), PortDir::Input).unwrap();
     let py = t.add_port(top, "y", None, PortDir::Output).unwrap();
@@ -59,9 +59,15 @@ pub fn rich_db() -> Db {
     t.connect_port(py, Some(y)).unwrap();
     t.add_bus(top, "a", 1, 0, BusKind::Port).unwrap();
     t.add_bus(top, "w", 0, 3, BusKind::Net).unwrap();
-    let u0 = t.add_inst("u0", top, MasterRef::Module(spare)).unwrap();
-    let u1 = t.add_inst("u1", top, MasterRef::Module(spare)).unwrap();
-    let u2 = t.add_inst("u2", top, MasterRef::Module(spare)).unwrap();
+    let u0 = t
+        .add_inst(crate::ROOT_SCOPE, "u0", top, MasterRef::Module(spare))
+        .unwrap();
+    let u1 = t
+        .add_inst(crate::ROOT_SCOPE, "u1", top, MasterRef::Module(spare))
+        .unwrap();
+    let u2 = t
+        .add_inst(crate::ROOT_SCOPE, "u2", top, MasterRef::Module(spare))
+        .unwrap();
     t.add_pin_bit(u0, "a", Some(1)).unwrap();
     t.add_const_net(top, true).unwrap();
     t.set_net_constant(y, Some(false)).unwrap();

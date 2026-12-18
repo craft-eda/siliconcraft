@@ -29,10 +29,13 @@ fn design() -> (Db, [InstId; 3], [NetId; 2]) {
     let leaf = t.add_module("leaf");
     let i: Vec<InstId> = ["a", "b", "c"]
         .iter()
-        .map(|n| t.add_inst(n, top, MasterRef::Module(leaf)).unwrap())
+        .map(|n| {
+            t.add_inst(sc_db::ROOT_SCOPE, n, top, MasterRef::Module(leaf))
+                .unwrap()
+        })
         .collect();
-    let n0 = t.add_net("n0", top).unwrap();
-    let n1 = t.add_net("n1", top).unwrap();
+    let n0 = t.add_net(sc_db::ROOT_SCOPE, "n0", top).unwrap();
+    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap();
     for (inst, pin, net) in [
         (i[0], "y", n0),
         (i[1], "a", n0),

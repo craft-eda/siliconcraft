@@ -258,7 +258,7 @@ fn flop_cuts_clock_to_q() {
     let top = fx.top;
     fx.edit(|t| {
         let [clk, c1, c2, q, nq] =
-            ["clk", "c1", "c2", "q", "nq"].map(|n| t.add_net(n, top).unwrap());
+            ["clk", "c1", "c2", "q", "nq"].map(|n| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap());
         let p = t.add_port(top, "clk", None, sc_db::PortDir::Input).unwrap();
         t.connect_port(p, Some(clk)).unwrap();
         leaf(t, top, "b1", buf, &[("A", clk), ("Y", c1)]);
@@ -302,9 +302,9 @@ fn latch_data_to_output_is_cut_too() {
     let (lat, inv) = (fx.cell("LAT"), fx.cell("INV"));
     let top = fx.top;
     fx.edit(|t| {
-        let g = t.add_net("g", top).unwrap();
-        let q = t.add_net("q", top).unwrap();
-        let nq = t.add_net("nq", top).unwrap();
+        let g = t.add_net(sc_db::ROOT_SCOPE, "g", top).unwrap();
+        let q = t.add_net(sc_db::ROOT_SCOPE, "q", top).unwrap();
+        let nq = t.add_net(sc_db::ROOT_SCOPE, "nq", top).unwrap();
         leaf(t, top, "l", lat, &[("D", nq), ("G", g), ("Q", q)]);
         leaf(t, top, "i", inv, &[("A", q), ("Y", nq)]);
     });
