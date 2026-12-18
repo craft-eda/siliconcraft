@@ -646,7 +646,7 @@ pub const SECTIONS: &[SectionDoc] = &[
     sd(
         "scopes.name",
         ElemKind::U32,
-        "The name of each scope, as a name ID: one path segment, the instance name in the parent scope.",
+        "The name of each scope, as a name ID: the instance name in the parent scope: one path segment, or several for a name with a `/`, none empty.",
     ),
     sd(
         "scopes.owner",
@@ -2465,7 +2465,7 @@ fn load_scopes(r: &Reader, nn: u32, ml: u32) -> Result<ScopeTable, CheckpointErr
     Ok(t)
 }
 
-/// The tree of scopes: a parent has the owner of its child, a name is one path segment, a path
+/// The tree of scopes: a parent has the owner of its child, a name is a path of one or more non-empty segments, a path
 /// is the path of the parent and the name joined, and no module has two scopes of one path.
 /// An object lies in a scope of its own module, and a constant net lies in none.
 fn check_scope_refs(d: &Design) -> Result<(), CheckpointError> {
@@ -2475,10 +2475,10 @@ fn check_scope_refs(d: &Design) -> Result<(), CheckpointError> {
     for i in 0..t.len() {
         let id = ScopeId::new(i + 1);
         let name = d.name(*t.name.get(i));
-        if hier_name::seg(name).is_err() {
+        if hier_name::HierPath::parse(hier_name::Form::Flat, name).map_or(true, |p| p.is_root()) {
             return Err(bad(
                 "scopes.name",
-                &format!("row {i} is not one path segment"),
+                &format!("row {i} is empty or has an empty level"),
             ));
         }
         let parent = *t.parent.get(i);

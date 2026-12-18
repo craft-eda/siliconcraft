@@ -2322,7 +2322,7 @@ fn the_scopes_inside_a_module_are_written_and_a_flatten_copies_them() {
 
 /// A port is at the level of its module, whatever its text looks like: a port `gen/x` is not
 /// the net `x` of the scope `gen`. The flat name `gen/x` would be that of an object of the
-/// scope, so the writer says so (`DB0024`) instead of putting the net in the scope.
+/// scope, so the writer says so (`DB0228`) instead of putting the net in the scope.
 #[test]
 fn a_port_whose_text_reads_through_a_scope_is_not_put_in_it() {
     let mut ir = BitIr::new();
@@ -2339,7 +2339,7 @@ fn a_port_whose_text_reads_through_a_scope_is_not_put_in_it() {
     let mut db = new_db();
     let mut t = db.begin();
     let e = write(&work, &covers, &seq, libs(), &mut t).unwrap_err();
-    assert_eq!(e.code().as_str(), "DB0024", "{e:?}");
+    assert_eq!(e.code().as_str(), "DB0228", "{e:?}");
     assert!(e.message.contains("gen/x"), "{}", e.message);
 }
 

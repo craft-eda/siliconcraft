@@ -33,7 +33,7 @@ pub enum Op {
     AddScope {
         /// The parent scope, [`ScopeId::ROOT`] for a scope at the top of the tree of its module.
         parent: ScopeId,
-        /// The name (one path segment).
+        /// The name (the instance name: one path segment, or several for a name with a `/`).
         name: NameId,
         /// The module whose tree the scope is in.
         owner: ModuleId,

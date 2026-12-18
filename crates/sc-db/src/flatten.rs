@@ -44,7 +44,7 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
-use sc_core::hier_name::{self, Form, HierPath, SegError};
+use sc_core::hier_name::{self, Form, HierPath};
 use sc_core::id::{DpRegionId, InstId, ModuleId, NetId, PinId, PortId, ScopeId};
 use sc_core::names::NameLookup;
 use sc_core::work::Probe;
@@ -360,9 +360,42 @@ fn parts_eq(parts: &[&str], full: &str) -> bool {
     rest.is_empty()
 }
 
-/// True when `name` is refused as a segment because it contains the separator.
-fn has_separator(name: &str) -> bool {
-    matches!(hier_name::seg(name), Err(SegError::Separator { .. }))
+/// The object `local` of the scope with the flat text `scope` for a message: "cell `x` in
+/// `a/b`", or "of the top module".
+fn object_at(kind: &str, scope: &str, local: &str) -> String {
+    if scope.is_empty() {
+        format!("{kind} `{local}` of the top module")
+    } else {
+        format!("{kind} `{local}` in `{scope}`")
+    }
+}
+
+/// [`DbError::NameCollision`] when the flat name of the object `local` of the scope with the flat
+/// text `scope` reads as a path into a scope that does not hold it: a prefix of the flat name
+/// that ends before a `/` of `local` is one of `paths`, the flat texts of the scopes of the flat
+/// design. Only a name with a `/` builds any text.
+fn reads_into(
+    paths: &HashSet<String>,
+    kind: &str,
+    scope: &str,
+    local: &str,
+) -> Result<(), DbError> {
+    let Some(into) = hier_name::scopes(local)
+        .map(|(prefix, _)| hier_name::object(scope, prefix))
+        .find(|q| paths.contains(q))
+    else {
+        return Ok(());
+    };
+    let what = if kind == "instance" {
+        "path"
+    } else {
+        "flat name"
+    };
+    Err(DbError::NameCollision(format!(
+        "{} has the {what} `{}`, which reads as a path into the scope `{into}`",
+        object_at(kind, scope, local),
+        hier_name::object(scope, local),
+    )))
 }
 
 /// A 64-bit FNV-1a hash of the flat name of `local` in the scope with the flat text `scope` and
@@ -398,8 +431,9 @@ fn encode_err(e: impl std::fmt::Display) -> DbError {
 ///
 /// # Errors
 /// [`DbError::NoTop`] without a top module. [`DbError::HierCycle`] when a module contains
-/// itself. [`DbError::AmbiguousName`] when two flat cells or nets would get one name, or an
-/// instance, cell or net name inside a block has a `/`. [`DbError::ConstantConflict`] when a
+/// itself. [`DbError::NameCollision`] when two instances, cells or nets would get one flat
+/// name, or a flat name reads as a path into a scope that does not hold the object (a name
+/// may hold a `/`). [`DbError::ConstantConflict`] when a
 /// boundary joins a net tied to 0 with one tied to 1. [`DbError::HierTooBig`] and
 /// [`DbError::HierInvariant`] for a design beyond the row numbers or a broken record. Every
 /// check runs before the first change.
@@ -525,9 +559,6 @@ pub fn flatten_with(
                 let p = &scopes[parent as usize];
                 let name = d.inst_local(i);
                 if let Some((row, local, b, sq)) = again.get(&i) {
-                    if has_separator(local) {
-                        return Err(ambiguous_instance(&mod_name(m), name, "the top module"));
-                    }
                     // The cell lay in the scope `row`: its instance is a scope below it.
                     let above = old_scopes
                         .position(ScopeId::new(*row))
@@ -543,17 +574,9 @@ pub fn flatten_with(
                         ScopeId::ROOT,
                     )
                 } else {
-                    let seg = hier_name::seg(name).map_err(|e| match e {
-                        SegError::Empty => empty_instance(&mod_name(m), name),
-                        SegError::Separator { .. } => {
-                            let scope = if p.path.is_root() {
-                                "the top module".to_owned()
-                            } else {
-                                format!("`{}`", p.path.as_flat())
-                            };
-                            ambiguous_instance(&mod_name(m), name, &scope)
-                        }
-                    })?;
+                    // A name with a `/` (an escaped identifier) is a path of several levels
+                    // below the parent; `instance_collisions` checks that it meets no other.
+                    let rel = instance_path(&mod_name(m), name)?;
                     // An instance in a scope of its module is below the copy of that scope.
                     let inner = *d.insts.scope.get(i.raw());
                     let mut chain = Vec::new();
@@ -565,12 +588,10 @@ pub fn flatten_with(
                     let mut path = p.path.clone();
                     for &sid in chain.iter().rev() {
                         let seg_name = d.scopes.name_of(sid).map_or("", |n| d.name(n));
-                        let part = hier_name::seg(seg_name)
-                            .map_err(|_| empty_instance(&mod_name(m), seg_name))?;
-                        path = path.join(part);
+                        path = path.concat(&instance_path(&mod_name(m), seg_name)?);
                     }
                     (
-                        path.join(seg),
+                        path.concat(&rel),
                         p.depth + 1,
                         0,
                         name.to_owned(),
@@ -742,11 +763,7 @@ pub fn flatten_with(
             ))
         }
     };
-    // A name with a separator that, in the scope with the flat text `text`, reads as a path
-    // through a scope: the flat name would be that of an object of the scope.
-    let reads = |text: &str, local: &str| -> bool {
-        hier_name::scopes(local).any(|(prefix, _)| paths.contains(&hier_name::object(text, prefix)))
-    };
+    instance_collisions(&scopes, &again, &paths, &scope_text)?;
     // The names the flat design will have, by hash: a copy of each name would make the plan as
     // large as the flat design (a hash that is seen twice is checked against the names).
     let mut seen_nets: HashSet<u64> = top_nets
@@ -768,20 +785,21 @@ pub fn flatten_with(
                 name,
                 None,
             ));
-            if reads(&scope_text(0, *d.insts.scope.get(i.raw())), name) {
-                return Err(DbError::AmbiguousName(format!(
-                    "cell `{name}` of the top module has a name that reads as a path into the hierarchy"
-                )));
-            }
+            reads_into(
+                &paths,
+                "cell",
+                &scope_text(0, *d.insts.scope.get(i.raw())),
+                name,
+            )?;
         }
     }
     for &n in top_nets {
-        let name = d.net_local(n);
-        if reads(&scope_text(0, *d.nets.scope.get(n.raw())), name) {
-            return Err(DbError::AmbiguousName(format!(
-                "net `{name}` of the top module has a name that reads as a path into the hierarchy"
-            )));
-        }
+        reads_into(
+            &paths,
+            "net",
+            &scope_text(0, *d.nets.scope.get(n.raw())),
+            d.net_local(n),
+        )?;
     }
     // The flat net of each class, by root. New nets are listed in ascending order of the
     // first member of the class.
@@ -816,30 +834,23 @@ pub fn flatten_with(
                 let same = |sc_text: &str, l: &str, b: Option<i32>| {
                     b == bit && parts_eq(&hier_name::object_parts(sc_text, l), &full)
                 };
-                let twice = top_nets.iter().any(|&n| {
-                    same(
-                        &scope_text(0, *d.nets.scope.get(n.raw())),
-                        d.net_local(n),
-                        d.nets.bit_of(n),
-                    )
-                }) || new_nets.iter().any(|&(_, s, n)| {
-                    same(
-                        &scope_text(s as usize, *d.nets.scope.get(n.raw())),
-                        d.net_local(n),
-                        d.nets.bit_of(n),
-                    )
-                });
-                if twice {
-                    return Err(DbError::AmbiguousName(format!(
-                        "two nets would be named `{full}`"
+                let other =
+                    top_nets
+                        .iter()
+                        .map(|&n| (scope_text(0, *d.nets.scope.get(n.raw())), n))
+                        .chain(new_nets.iter().map(|&(_, s, n)| {
+                            (scope_text(s as usize, *d.nets.scope.get(n.raw())), n)
+                        }))
+                        .find(|(t, n)| same(t, d.net_local(*n), d.nets.bit_of(*n)));
+                if let Some((t, n)) = other {
+                    return Err(DbError::NameCollision(format!(
+                        "{} and {} both get the flat name `{full}`",
+                        object_at("net", &t, d.net_local(n)),
+                        object_at("net", &text, local),
                     )));
                 }
             }
-            if reads(&text, local) {
-                return Err(DbError::AmbiguousName(format!(
-                    "net `{local}` in the scope `{text}` has a name that reads as a path into the hierarchy"
-                )));
-            }
+            reads_into(&paths, "net", &text, local)?;
             new_nets.push((root, idx(best_scope), n0));
         }
     }
@@ -855,23 +866,29 @@ pub fn flatten_with(
                 let full = hier_name::object(&text, local);
                 let same =
                     |sc_text: &str, l: &str| parts_eq(&hier_name::object_parts(sc_text, l), &full);
-                let twice = insts_of(top).iter().any(|&j| {
-                    expands(&mut is_kept, j).is_none()
-                        && same(&scope_text(0, *d.insts.scope.get(j.raw())), d.inst_local(j))
-                }) || cell_plan.iter().any(|&(t, j)| {
-                    same(&scope_text(t, *d.insts.scope.get(j.raw())), d.inst_local(j))
-                });
-                if twice {
-                    return Err(DbError::AmbiguousName(format!(
-                        "two cells would be named `{full}`"
+                let top_cells: Vec<InstId> = insts_of(top)
+                    .iter()
+                    .copied()
+                    .filter(|&j| expands(&mut is_kept, j).is_none())
+                    .collect();
+                let other = top_cells
+                    .iter()
+                    .map(|&j| (scope_text(0, *d.insts.scope.get(j.raw())), j))
+                    .chain(
+                        cell_plan
+                            .iter()
+                            .map(|&(t, j)| (scope_text(t, *d.insts.scope.get(j.raw())), j)),
+                    )
+                    .find(|(t, j)| same(t, d.inst_local(*j)));
+                if let Some((t, j)) = other {
+                    return Err(DbError::NameCollision(format!(
+                        "{} and {} both get the flat name `{full}`",
+                        object_at("cell", &t, d.inst_local(j)),
+                        object_at("cell", &text, local),
                     )));
                 }
             }
-            if reads(&text, local) {
-                return Err(DbError::AmbiguousName(format!(
-                    "cell `{local}` in the scope `{text}` has a name that reads as a path into the hierarchy"
-                )));
-            }
+            reads_into(&paths, "cell", &text, local)?;
             cell_plan.push((s, i));
         }
     }
@@ -1451,23 +1468,70 @@ pub fn flatten_with(
 /// The path of an instance that an earlier flatten left as a cell: the path of the scope the
 /// cell lies in and its local name.
 fn kept_path(module: &str, scope_path: &str, local: &str) -> Result<HierPath, DbError> {
-    let seg = hier_name::seg(local).map_err(|_| empty_instance(module, local))?;
+    let rel = instance_path(module, local)?;
     HierPath::parse(Form::Flat, scope_path)
-        .map(|p| p.join(seg))
+        .map(|p| p.concat(&rel))
         .map_err(|_| empty_instance(module, local))
+}
+
+/// The path that the instance name `name` adds below its parent: one level, or several for a
+/// name with a `/` (an escaped identifier of a netlist that kept an old hierarchy path).
+fn instance_path(module: &str, name: &str) -> Result<HierPath, DbError> {
+    HierPath::parse(Form::Flat, name)
+        .ok()
+        .filter(|p| !p.is_root())
+        .ok_or_else(|| empty_instance(module, name))
+}
+
+/// The instance checks of a flatten: no two instances get one path, and no path of an instance
+/// reads as a path into a scope that is not above it (an instance `a/b` beside an instance `a`:
+/// the common scope of their cells would be `a`). An instance that an earlier flatten kept was
+/// checked then. `scope_text` gives the flat text of a scope of a module below a scope.
+fn instance_collisions<'b>(
+    scopes: &[Scope],
+    again: &HashMap<InstId, (u32, String, u32, u32)>,
+    paths: &HashSet<String>,
+    scope_text: &impl Fn(usize, ScopeId) -> std::borrow::Cow<'b, str>,
+) -> Result<(), DbError> {
+    let kept = |sc: &Scope| sc.inst.is_some_and(|i| again.contains_key(&i));
+    let describe = |sc: &Scope| {
+        if kept(sc) {
+            format!("instance `{}`", sc.path.as_flat())
+        } else {
+            object_at(
+                "instance",
+                &scope_text(sc.parent as usize, sc.inner),
+                &sc.rec_name,
+            )
+        }
+    };
+    let mut first: HashMap<&str, usize> = HashMap::with_capacity(scopes.len());
+    for (s, sc) in scopes.iter().enumerate().skip(1) {
+        if let Some(&o) = first.get(sc.path.as_flat()) {
+            return Err(DbError::NameCollision(format!(
+                "{} and {} both get the path `{}`",
+                describe(&scopes[o]),
+                describe(sc),
+                sc.path.as_flat()
+            )));
+        }
+        first.insert(sc.path.as_flat(), s);
+    }
+    for sc in scopes.iter().skip(1).filter(|sc| !kept(sc)) {
+        reads_into(
+            paths,
+            "instance",
+            &scope_text(sc.parent as usize, sc.inner),
+            &sc.rec_name,
+        )?;
+    }
+    Ok(())
 }
 
 /// The error for an instance name that is empty or has an empty level.
 fn empty_instance(module: &str, name: &str) -> DbError {
     DbError::EmptyInstanceName(format!(
         "instance `{name}` of module `{module}` has an empty name or an empty level in its name"
-    ))
-}
-
-/// The error for an instance name with a `/`.
-fn ambiguous_instance(module: &str, name: &str, scope: &str) -> DbError {
-    DbError::AmbiguousName(format!(
-        "instance `{name}` of module `{module}` in {scope} has a `/` in its name"
     ))
 }
 
@@ -2082,7 +2146,7 @@ mod tests {
 
     use super::*;
     use crate::checkpoint::{CheckpointHash, read_owned, write};
-    use crate::error::{DB0022, DB0023, DB0024};
+    use crate::error::{DB0022, DB0023, DB0047};
     use crate::ext::{Extension, SectionRegistry};
     use crate::hierarchy::{HIER, HNet, HPort, HierRecord, ScopeState, TopScopes, TreeBuilder};
 
@@ -2669,27 +2733,93 @@ mod tests {
         assert_eq!(db.snapshot().epoch, epoch);
     }
 
+    /// The module named `name` of `d`.
+    fn module_named(d: &Design, name: &str) -> ModuleId {
+        (0..d.modules.len())
+            .find(|&m| d.name(*d.modules.name.get(m)) == name)
+            .map(ModuleId::new)
+            .unwrap()
+    }
+
+    /// Flattens `db`, expects a collision and checks that nothing changed.
+    fn collision(mut db: Db) -> String {
+        let epoch = db.snapshot().epoch;
+        let dg = Diagnostic::from(flatten_db(&mut db).unwrap_err());
+        assert_eq!(dg.code().as_str(), DB0047.as_str());
+        assert_eq!(db.snapshot().epoch, epoch);
+        assert!(db.snapshot().design.extensions.is_empty());
+        dg.message.clone()
+    }
+
     #[test]
-    fn a_name_that_reads_as_a_path_is_refused_before_any_change() {
+    fn a_flat_name_that_reads_as_a_path_into_another_instance_is_a_collision() {
+        // A top-level cell named like the cell `c` inside `m0`.
         let mut db = build();
         let mut t = db.begin();
         let top = t.design().top.unwrap();
-        // A top-level cell named like a cell inside `m0`, and a local name with a divider.
         t.add_inst(crate::ROOT_SCOPE, "m0/c", top, G).unwrap();
         let _ = t.commit("clash");
-        let epoch = db.snapshot().epoch;
-        let e = flatten_db(&mut db).unwrap_err();
-        let DbError::AmbiguousName(msg) = &e else {
-            panic!("{e:?}")
-        };
-        assert!(
-            msg.contains("`m0/c`") && msg.contains("reads as a path"),
-            "{msg}"
+        assert_eq!(
+            collision(db),
+            "cell `m0/c` of the top module has the flat name `m0/c`, which reads as a path into the scope `m0`"
         );
-        assert_eq!(Diagnostic::from(e).code().as_str(), DB0024.as_str());
-        assert_eq!(db.snapshot().epoch, epoch);
-        assert!(db.snapshot().design.extensions.is_empty());
+        // A cell and a net inside a block whose names read into the instance `l0` beside them.
+        for (what, add) in [("net", true), ("cell", false)] {
+            let mut db = build();
+            let mut t = db.begin();
+            let mid = module_named(t.design(), "mid");
+            if add {
+                t.add_net(crate::ROOT_SCOPE, "l0/q", mid).unwrap();
+            } else {
+                t.add_inst(crate::ROOT_SCOPE, "l0/q", mid, G).unwrap();
+            }
+            let _ = t.commit("clash");
+            assert_eq!(
+                collision(db),
+                format!(
+                    "{what} `l0/q` in `m0` has the flat name `m0/l0/q`, which reads as a path into the scope `m0/l0`"
+                )
+            );
+        }
+        // An instance whose path reads as a path into another instance.
+        let mut db = build();
+        let mut t = db.begin();
+        let top = t.design().top.unwrap();
+        let leaf = module_named(t.design(), "leaf");
+        t.add_inst(crate::ROOT_SCOPE, "a", top, MasterRef::Module(leaf))
+            .unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "a/b", top, MasterRef::Module(leaf))
+            .unwrap();
+        let _ = t.commit("clash");
+        assert_eq!(
+            collision(db),
+            "instance `a/b` of the top module has the path `a/b`, which reads as a path into the scope `a`"
+        );
+    }
 
+    #[test]
+    fn two_instances_with_one_path_are_a_collision() {
+        // The instance `a` holds `b`, and the top module also has an instance `a/b`.
+        let mut db = build();
+        let mut t = db.begin();
+        let top = t.design().top.unwrap();
+        let leaf = module_named(t.design(), "leaf");
+        let w = t.add_module("w");
+        t.add_inst(crate::ROOT_SCOPE, "b", w, MasterRef::Module(leaf))
+            .unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "a", top, MasterRef::Module(w))
+            .unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "a/b", top, MasterRef::Module(leaf))
+            .unwrap();
+        let _ = t.commit("clash");
+        assert_eq!(
+            collision(db),
+            "instance `b` in `a` and instance `a/b` of the top module both get the path `a/b`"
+        );
+    }
+
+    #[test]
+    fn a_cell_name_with_a_divider_is_a_name_in_its_scope() {
         let mut db = build();
         let mut t = db.begin();
         let leaf = (0..t.design().modules.len())
@@ -3913,50 +4043,59 @@ mod tests {
     }
 
     #[test]
-    fn an_instance_name_with_a_divider_is_refused() {
+    fn an_instance_name_with_a_divider_is_a_path_of_levels_and_comes_back() {
+        // An instance `a/b` of the top module and an instance `x/y` inside `mid`, as a netlist
+        // with escaped names keeps them.
         let mut db = build();
         let mut t = db.begin();
         let top = t.design().top.unwrap();
-        let sub = t.design().clone();
-        let leaf = (0..sub.modules.len())
-            .find(|&m| sub.name(*sub.modules.name.get(m)) == "leaf")
-            .map(ModuleId::new)
-            .unwrap();
+        let (leaf, mid) = (
+            module_named(t.design(), "leaf"),
+            module_named(t.design(), "mid"),
+        );
         t.add_inst(crate::ROOT_SCOPE, "a/b", top, MasterRef::Module(leaf))
             .unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "x/y", mid, MasterRef::Module(leaf))
+            .unwrap();
         let _ = t.commit("slash");
-        let epoch = db.snapshot().epoch;
-        let e = flatten_db(&mut db).unwrap_err();
-        let dg = Diagnostic::from(e);
-        assert_eq!(dg.code().as_str(), "DB0024");
+        let original = db.snapshot().design;
+        flatten_db(&mut db).unwrap();
+        let flat = db.snapshot().design;
+        let names: Vec<String> = cells(&flat).into_keys().collect();
         assert_eq!(
-            dg.message.as_str(),
-            "instance `a/b` of module `leaf` in the top module has a `/` in its name"
+            names,
+            [
+                "a/b/g", "m0/c", "m0/l0/g", "m0/x/y/g", "m1/c", "m1/l0/g", "m1/x/y/g", "top_g"
+            ]
         );
-        assert_eq!(db.snapshot().epoch, epoch);
-        // Inside a block too.
-        let mut db = build();
-        let mut t = db.begin();
-        let d = t.design().clone();
-        let find = |n: &str| {
-            (0..d.modules.len())
-                .find(|&m| d.name(*d.modules.name.get(m)) == n)
-                .map(ModuleId::new)
-                .unwrap()
-        };
-        t.add_inst(
-            crate::ROOT_SCOPE,
-            "x/y",
-            find("mid"),
-            MasterRef::Module(find("leaf")),
-        )
-        .unwrap();
-        let _ = t.commit("slash");
-        let dg = Diagnostic::from(flatten_db(&mut db).unwrap_err());
+        // The scope of a flat cell is its instance, and the scope keeps the instance name.
+        for (cell, scope, name) in [("m1/x/y/g", "m1/x/y", "x/y"), ("a/b/g", "a/b", "a/b")] {
+            let i = (0..flat.insts.len())
+                .find(|&i| flat.inst_name(i) == cell)
+                .unwrap();
+            let s = sc(&flat, scope);
+            assert_eq!(*flat.insts.scope.get(i), s, "{cell}");
+            assert_eq!(flat.inst_local(i), "g");
+            assert_eq!(flat.name(flat.scopes.name_of(s).unwrap()), name);
+        }
+        // The scope names of several levels survive a checkpoint.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.sccp");
+        let hash = CheckpointHash::root(b"slash");
+        let written = write(&db, hash, "t", sc_api::fact::FactSet::new(), &file).unwrap();
+        let mut reg = SectionRegistry::core();
+        reg.register(&HIER).unwrap();
+        let (loaded, _) = read_owned(&written.file, &reg).unwrap();
+        let back = loaded.snapshot().design;
+        assert!(flat.content_eq(&back));
+        assert_eq!(rec(&flat), rec(&back));
         assert_eq!(
-            dg.message.as_str(),
-            "instance `x/y` of module `leaf` in `m0` has a `/` in its name"
+            back.name(back.scopes.name_of(sc(&back, "a/b")).unwrap()),
+            "a/b"
         );
+        // The way back gives the instances their names again.
+        let h = unflatten(&flat).unwrap();
+        assert_eq!(sorted(&h), sorted(&original));
     }
 
     #[test]
@@ -3998,7 +4137,7 @@ mod tests {
             let e = flatten_db(&mut db).unwrap_err();
             assert_eq!(
                 Diagnostic::from(e.clone()).code().as_str(),
-                "DB0024",
+                "DB0047",
                 "{what}"
             );
             assert!(e.to_string().contains("`l0/q`"), "{what}: {e}");
@@ -4279,7 +4418,7 @@ mod tests {
     /// The top has a cell named like a path into the inside scope `a` of a block that the flatten
     /// expands: the flat name would be that of a cell of the scope.
     #[test]
-    fn a_top_cell_that_reads_through_an_inside_scope_is_db0024() {
+    fn a_top_cell_that_reads_through_an_inside_scope_is_db0047() {
         let mut db = ported_block();
         let mut t = db.begin();
         let top = t.design().top.unwrap();
@@ -4288,7 +4427,7 @@ mod tests {
         let e = flatten_db(&mut db).unwrap_err();
         assert_eq!(
             Diagnostic::from(e.clone()).code().as_str(),
-            "DB0024",
+            "DB0047",
             "{e:?}"
         );
         assert!(e.to_string().contains("u1/a/z"), "{e}");
@@ -4721,7 +4860,7 @@ mod tests {
         // the check before the first change refuses it, before the two names are compared.
         assert_eq!(
             err.to_string(),
-            "net `u0/w` of the top module has a name that reads as a path into the hierarchy"
+            "net `u0/w` in `o` has the flat name `o/u0/w`, which reads as a path into the scope `o/u0`"
         );
     }
 
@@ -4734,12 +4873,12 @@ mod tests {
                 .unwrap();
         })
         .unwrap_err();
-        assert_eq!(Diagnostic::from(err.clone()).code().as_str(), "DB0024");
+        assert_eq!(Diagnostic::from(err.clone()).code().as_str(), "DB0047");
         // The message is the one of the check before the first change (`clash` has already
         // asserted that the epoch is the same).
         assert!(
             err.to_string()
-                .starts_with("net `u0/w` of the top module has a name that reads as a path"),
+                .starts_with("net `u0/w` in `o` has the flat name `o/u0/w`, which reads as a path"),
             "{err}"
         );
     }
@@ -4752,7 +4891,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err.to_string(),
-            "cell `u0/g` of the top module has a name that reads as a path into the hierarchy"
+            "cell `u0/g` in `o` has the flat name `o/u0/g`, which reads as a path into the scope `o/u0`"
         );
     }
 

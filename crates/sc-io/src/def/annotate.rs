@@ -1498,7 +1498,7 @@ mod tests {
     }
 
     /// A new component is made at the level of its module with the whole text as its name, and the
-    /// reader never makes a scope from text: a name that reads through the scope `h` is `DB0024`.
+    /// reader never makes a scope from text: a name that reads through the scope `h` is `DB0228`.
     #[test]
     fn annotate_refuses_a_new_cell_that_reads_through_a_scope() {
         let mut db = scoped_netlist();
@@ -1509,7 +1509,7 @@ mod tests {
         let mut txn = db.begin();
         let e = load(&parse(&src), opts(), &mut txn).err().unwrap();
         drop(txn);
-        assert_eq!(codes(&e), ["DB0024"]);
+        assert_eq!(codes(&e), ["DB0228"]);
         assert!(e[0].message.contains("`h/tap1`") && e[0].message.contains("scope `h`"));
         // A name that reads through no scope is added at the level of the module.
         let mut db = scoped_netlist();

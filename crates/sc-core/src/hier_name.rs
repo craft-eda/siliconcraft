@@ -524,8 +524,9 @@ pub fn parse(form: Form, text: &str) -> Result<Vec<&str>, SegError> {
 /// out such text. The `Sdc(sep)` form is also the form of the `DIVIDERCHAR` of a DEF file.
 ///
 /// - SDC reader: refuses a name with `/` or `\` first when the separator is not `/`.
-/// - DEF reader: relies on the database, which refuses a name with `/` (DB0024), so no name
-///   that reaches this call holds the flat separator.
+/// - DEF reader: a name with an escaped divider (`a\/b`) is read as `a/b`, the flat name the
+///   database gives an instance path that holds a `/`, so the divider of the file and a `/` in
+///   a name both become the flat separator.
 #[must_use]
 pub fn respell(from: Form, to: Form, text: &str) -> String {
     text.replace(from.sep(), &to.sep().to_string())

@@ -4170,7 +4170,7 @@ fn live_modules(c: &Ctx) -> usize {
 }
 
 /// The stage `expand` turns the shared netlist into one flat module, with the instance paths of
-/// the flat flow as names, and the timing reads it (#1549: no `DB0024` on the copied names).
+/// the flat flow as names, and the timing reads it (#1549: no name collision on the copied names).
 #[test]
 fn expand_makes_one_flat_module_that_timing_reads() {
     let reg = registry();

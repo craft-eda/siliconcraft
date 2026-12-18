@@ -387,7 +387,8 @@ pub(crate) fn canonical_step(count: u32, step: Point) -> Point {
 pub struct ScopeTable {
     /// The parent scope, [`ScopeId::ROOT`] for a scope at the top of the tree of its module.
     pub parent: Column<ScopeId>,
-    /// The name of the scope: one path segment, the instance name in the parent scope.
+    /// The name of the scope: the instance name in the parent scope (one path segment, or
+    /// several for a name with a `/`).
     pub name: Column<NameId>,
     /// The flat path of the scope inside its module: the path of the parent and the name
     /// joined through `sc_core::hier_name`.

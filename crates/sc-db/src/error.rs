@@ -55,8 +55,8 @@ pub const DB0021: Code = Code::error("DB0021");
 pub const DB0022: Code = Code::error("DB0022");
 /// Code `DB0023`: a module is an instance of itself.
 pub const DB0023: Code = Code::error("DB0023");
-/// Code `DB0024`: a flat name is not unique or reads as a path.
-pub const DB0024: Code = Code::error("DB0024");
+// `DB0024` (a flat name is not unique or a name has a `/`) is retired and never reused: a name
+// with a `/` is legal, and a real collision is `DB0047`.
 /// Code `DB0025`: the design has no recorded hierarchy.
 pub const DB0025: Code = Code::error("DB0025");
 /// Code `DB0026`: a cell is on a net its scope does not name.
@@ -107,6 +107,9 @@ pub const DB0044: Code = Code::error("DB0044");
 pub const DB0045: Code = Code::error("DB0045");
 /// Code `DB0046`: the hierarchy record has a dissolved scope, which has no border to write.
 pub const DB0046: Code = Code::error("DB0046");
+/// Code `DB0047`: flatten would give two objects of the hierarchy one flat name, or a flat name
+/// that reads as a path into a scope that does not hold the object.
+pub const DB0047: Code = Code::error("DB0047");
 
 /// Code `DB0201`: cell defined in two libraries.
 pub const DB0201: Code = Code::error("DB0201");
@@ -165,6 +168,8 @@ pub const DB0225: Code = Code::error("DB0225");
 pub const DB0226: Code = Code::error("DB0226");
 /// Code `DB0227`: a scope is not valid for the call.
 pub const DB0227: Code = Code::error("DB0227");
+/// Code `DB0228`: a name or a scope added to a module would read as a path through a scope.
+pub const DB0228: Code = Code::error("DB0228");
 
 /// Code `DB0301`: invalid extension definition.
 pub const DB0301: Code = Code::error("DB0301");
@@ -347,6 +352,10 @@ pub enum DbError {
     /// A scope row or a scope call that breaks a rule of the scope table.
     #[error("{0}")]
     BadScope(String),
+    /// A name or a scope added to a module reads as a path through a scope of the module, or a
+    /// scope has a path that a name or the name of another scope reads through.
+    #[error("{0}")]
+    ScopeReadsThrough(String),
     /// A net is listed twice in one set of RC networks.
     #[error("the net {net} is listed twice in the RC networks")]
     RcNetTwice {
@@ -439,9 +448,10 @@ pub enum DbError {
         /// The module.
         module: String,
     },
-    /// Two flat objects would get the same name, or a local name would read as a path.
+    /// Two objects of the hierarchy would get one flat name, or a flat name would read as a
+    /// path into an instance that does not hold the object.
     #[error("{0}")]
-    AmbiguousName(String),
+    NameCollision(String),
     /// An instance name is empty or has an empty level (`a//b`, `a/`, `/a`).
     #[error("{0}")]
     EmptyInstanceName(String),
@@ -589,12 +599,13 @@ impl DbError {
             DbError::RcNetTwice { .. } => DB0224,
             DbError::ConstNotRoot { .. } => DB0226,
             DbError::BadScope(_) => DB0227,
+            DbError::ScopeReadsThrough(_) => DB0228,
             DbError::CornerDiff { ref code, .. } => code.clone(),
             DbError::NoTop => DB0013,
             DbError::MibEdit { .. } => DB0021,
             DbError::ModuleInUse { .. } => DB0022,
             DbError::HierCycle { .. } => DB0023,
-            DbError::AmbiguousName(_) => DB0024,
+            DbError::NameCollision(_) => DB0047,
             DbError::EmptyInstanceName(_) => DB0043,
             DbError::NoHierRecord => DB0025,
             DbError::ScopeNetUnnamed { .. } => DB0026,
@@ -783,11 +794,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Flatten reached an instance whose module is already on the path from the top, so the hierarchy has no finite flat form. The message names the instance and the module. The call had no effect. Break the cycle in the netlist. Severity: error.",
     },
     CodeInfo {
-        code: DB0024,
-        summary: "flat name not unique or reads as a path",
-        explanation: "Flatten would give two cells or two nets the same flat name, or a name inside a block contains the divider `/` so that it would read as the path of another instance. The message names the first such name. The call had no effect. Rename the object in the netlist. Severity: error.",
-    },
-    CodeInfo {
         code: DB0025,
         summary: "the design has no recorded hierarchy",
         explanation: "A step needs the instance tree that `design.flatten` records, and the design has none. The call had no effect. Run `design.flatten` first. Severity: error.",
@@ -870,7 +876,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0043,
         summary: "an instance name is empty or has an empty level",
-        explanation: "Flatten reached an instance whose name is empty, or, in a design that was flattened before, whose name has an empty level (`a//b`, `a/`, `/a`), so the name is not a path of instance names. The message names the instance and its module. The call had no effect. Rename the instance in the netlist. Severity: error.",
+        explanation: "Flatten reached an instance whose name is empty or has an empty level (`a//b`, `a/`, `/a`), so the name is not a path of instance names. The message names the instance and its module. The call had no effect. Rename the instance in the netlist. Severity: error.",
     },
     CodeInfo {
         code: DB0044,
@@ -886,6 +892,11 @@ pub const CODES: &[CodeInfo] = &[
         code: DB0046,
         summary: "hierarchy record has a dissolved scope",
         explanation: "`unflatten`, and so `io.write_verilog` with `hierarchy = recorded`, was given a design whose `hier` record has a scope in the state dissolved, which lists no port, pin or net. Flat synthesis (`hier.mode = flat`) inlines the hierarchy before the netlist is made and the stage `map` records only the scopes, so that cells keep their place for the macro placer and the views; the instance boundaries are gone, the scopes are dissolved and no module can be written for them. The message names the first dissolved scope. The call had no effect. Write the netlist with `hierarchy = stored`, or synthesise with `hier.mode = shared` to keep boundaries. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0047,
+        summary: "flat names collide",
+        explanation: "Flatten names each object by the path of instance names joined with `/` and its local name, and a name may itself hold a `/` (an escaped identifier of a netlist). Two objects of the hierarchy would get one flat name, or the flat name of an object would read as a path into a scope that does not hold it: the instance `a` holding `b/c` beside an instance `a/b` gives a cell `a/b/c` that reads as the cell `c` of `a/b`. Instances, cells and nets are checked; the message names both objects, or the object and the scope it reads into. The call had no effect. Rename one of them in the netlist. Severity: error.",
     },
     CodeInfo {
         code: DB0042,
@@ -1065,7 +1076,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0227,
         summary: "scope not valid for the call",
-        explanation: "A call named a scope that is not a row of the scope table, or a scope that is not in the tree of the module of the object (every module has its own tree of scopes), or gave a scope a parent that is not the root or a scope of the same module, or a scope name that is not one path segment. The message says which. The call had no effect. Severity: error.",
+        explanation: "A call named a scope that is not a row of the scope table, or a scope that is not in the tree of the module of the object (every module has its own tree of scopes), or gave a scope a parent that is not the root or a scope of the same module, or a scope name that is empty or has an empty level. The message says which. The call had no effect. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0228,
+        summary: "name reads through a scope",
+        explanation: "An edit added a cell, a net or a scope to a module, and its flat name would read as a path through a scope of the module that does not hold it: a local name `a/q` at the root beside a scope `a`, a scope `a` added after such a name, or a scope whose name has several levels (`a/b`, the name of an instance with a `/`) beside a scope `a`, in either order. The database names an object by its scope and its local name, so two such objects would have one flat name. The message names the name and the scope. The call had no effect. Rename the object. Severity: error.",
     },
     CodeInfo {
         code: DB0301,
@@ -1204,7 +1220,7 @@ mod tests {
                 inst: "i".into(),
                 module: "m".into(),
             },
-            DbError::AmbiguousName("n".into()),
+            DbError::NameCollision("n".into()),
             DbError::EmptyInstanceName("n".into()),
             DbError::NoHierRecord,
             DbError::ScopeNetUnnamed {
@@ -1255,6 +1271,7 @@ mod tests {
             },
             DbError::ConstNotRoot { name: "n".into() },
             DbError::BadScope("s".into()),
+            DbError::ScopeReadsThrough("s".into()),
             DbError::ScenarioLosesMode {
                 scenario: "s".into(),
                 mode: "m".into(),

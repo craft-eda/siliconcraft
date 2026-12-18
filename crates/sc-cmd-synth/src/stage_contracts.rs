@@ -175,7 +175,7 @@ fn expand_contract_and_knobs() {
     assert_eq!(m.knobs, ["run.self_check"]);
     // The diagnostics of the flatten (those of `design.flatten`) and the uniquify codes.
     for code in [
-        "DB0023", "DB0024", "DB0029", "DB0030", "DB0032", "DB0033", "DB0043", "SYN1601", "SYN1602",
+        "DB0023", "DB0029", "DB0030", "DB0032", "DB0033", "DB0043", "DB0047", "SYN1601", "SYN1602",
         "SYN1603", "SYN1604", "SYN1607",
     ] {
         assert!(m.diagnostics.contains(&code), "{code}");

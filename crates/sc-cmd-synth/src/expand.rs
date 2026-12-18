@@ -75,7 +75,7 @@ impl Command<Ctx> for ExpandCmd {
             "Moves every cell of every instance of a module that is no block into the top module, as `design.flatten` does, so that every stage after the technology map sees one netlist. A design that the map left flat is not changed. An instance of a block stays one cell. A block that more than one instance uses is copied, so that every block has one instance. The command can be undone.",
         )
         .with_see_also(&["design.flatten", "design.block"])
-        .with_diagnostics(&["DB0013", "DB0023", "DB0024", "DB0029", "DB0030", "DB0032", "DB0033", "DB0043", "PWI0004", "PWI0005", "PWI0006", "PWI0007", "PWI0008", "PWI0009", "PWI0013", "SYN1601", "SYN1602", "SYN1603", "SYN1604", "SYN1607"])
+        .with_diagnostics(&["DB0013", "DB0023", "DB0029", "DB0030", "DB0032", "DB0033", "DB0043", "DB0047", "PWI0004", "PWI0005", "PWI0006", "PWI0007", "PWI0008", "PWI0009", "PWI0013", "SYN1601", "SYN1602", "SYN1603", "SYN1604", "SYN1607"])
         .with_undoable(true)
         .with_facts(
             &[Fact::Netlist],

@@ -352,3 +352,37 @@ const PIN_BLOCK_STORED: &str = "f55b9211c6de6b7e4d7744f50a0c3154d9e290bfef0f28bd
 const PIN_BLOCK_RECORDED: &str = "dd93cc5a2c03bc78e400cd6265ae523861fa75fc44e2ddb302a371c791b92c31";
 const PIN_BUFFER_RECORDED: &str =
     "d715c18569868235e9739c92071b8cdd4521d1d4073121df14e0e8ff9aa5aa68";
+
+/// An instance whose name holds a `/` (an escaped identifier of a netlist that kept an old
+/// hierarchy path) is a scope of several levels: the recorded writer gives it back as the
+/// escaped identifier, and the written netlist flattens to the same design.
+#[test]
+fn an_instance_name_with_a_divider_is_written_back_as_an_escaped_identifier() {
+    const SLASH_V: &str = "module leaf (input a, output y);
+  sky130_fd_sc_hd__inv_1 g (.A(a), .Y(y));
+endmodule
+
+module top (input a, output y);
+  wire m;
+  leaf \\u_core/alu (.a(a), .y(m));
+  leaf u2 (.a(m), .y(y));
+endmodule
+";
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("slash.v");
+    std::fs::write(&src, SLASH_V).unwrap();
+    let reg = registry();
+    let mut c = read_flat(&reg, &src);
+    let flat = c.db.snapshot().design;
+    let cells: Vec<String> = (0..flat.insts.len())
+        .filter(|&i| *flat.insts.alive.get(i))
+        .map(|i| flat.inst_name(i).into_owned())
+        .collect();
+    assert!(cells.contains(&"u_core/alu/g".to_owned()), "{cells:?}");
+    let text = write_v(&reg, &mut c, "recorded");
+    assert!(text.contains("\\u_core/alu "), "{text}");
+    let written = dir.path().join("written.v");
+    std::fs::write(&written, &text).unwrap();
+    let back = read_flat(&reg, &written);
+    assert_eq!(view(&back.db.snapshot().design), view(&flat));
+}

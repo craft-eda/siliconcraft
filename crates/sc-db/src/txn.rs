@@ -52,6 +52,11 @@ pub struct Txn<'a> {
     /// separator. Filled by one pass over the rows on the first `add_scope`, then kept up to
     /// date by `add_inst` and `add_net_bit`.
     local_paths: Option<std::collections::HashSet<(ModuleId, String)>>,
+    /// The paths that the name of a scope of several levels (`a/b`) reads through: for each
+    /// such scope, its module and every path of its parent and a prefix of its name at a
+    /// separator. Filled by one pass over the scope table on the first `add_scope` that needs
+    /// it, then kept up to date by `add_scope`.
+    scope_mids: Option<std::collections::HashSet<(ModuleId, String)>>,
     /// True while a call that moves hierarchy may edit guarded modules.
     guard_off: bool,
     /// The notes of the calls that dissolved datapath regions on their own (a deleted boundary
@@ -100,6 +105,7 @@ impl<'a> Txn<'a> {
             const_nets: HashMap::new(),
             const_indexed: false,
             local_paths: None,
+            scope_mids: None,
             guard_off: false,
             notes: Vec::new(),
             #[cfg(test)]
@@ -244,6 +250,36 @@ impl<'a> Txn<'a> {
             .is_some_and(|s| s.contains(&(module, path.to_owned())))
     }
 
+    /// True when the name of a scope of `module` with several levels reads as a path through
+    /// the path `path`.
+    fn scope_reads_through(&mut self, module: ModuleId, path: &str) -> bool {
+        if self.scope_mids.is_none() {
+            let t = &self.design.scopes;
+            let mut set = std::collections::HashSet::new();
+            for i in 0..t.len() {
+                let id = ScopeId::new(i + 1);
+                let name = self.db.name(*t.name.get(i));
+                let Some(owner) = t.owner_of(id) else {
+                    continue;
+                };
+                if !sc_core::hier_name::has_sep(name) {
+                    continue;
+                }
+                let parent = t
+                    .parent_of(id)
+                    .and_then(|p| t.path_of(p))
+                    .map_or("", |p| self.db.name(p));
+                for (prefix, _) in sc_core::hier_name::scopes(name) {
+                    set.insert((owner, sc_core::hier_name::object(parent, prefix)));
+                }
+            }
+            self.scope_mids = Some(set);
+        }
+        self.scope_mids
+            .as_ref()
+            .is_some_and(|s| s.contains(&(module, path.to_owned())))
+    }
+
     /// Notes the prefixes of the name of a new object for [`Txn::reads_through`].
     fn note_local(&mut self, scope: ScopeId, module: ModuleId, local: &str) {
         if self.local_paths.is_some() && sc_core::hier_name::has_sep(local) {
@@ -275,7 +311,7 @@ impl<'a> Txn<'a> {
             if let Some(id) = self.db.find_name(&path)
                 && self.design.scopes.has_path(module, id)
             {
-                return Err(DbError::AmbiguousName(format!(
+                return Err(DbError::ScopeReadsThrough(format!(
                     "the name `{local}` reads as a path through the scope `{path}` of module {module}"
                 )));
             }
@@ -419,13 +455,14 @@ impl<'a> Txn<'a> {
     }
 
     /// Adds a scope: an instance of the logical tree that lies in the tree of module `owner`,
-    /// under `parent` (the root, or a scope of `owner`). `name` is one path segment; the flat
+    /// under `parent` (the root, or a scope of `owner`). `name` is the instance name: one path
+    /// segment, or several for a name with a `/`; the flat
     /// path of the scope is the path of `parent` and `name` joined.
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `owner` is not a live module.
-    /// [`DbError::BadScope`] when `parent` is not the root or a scope of `owner`, `name` is not
-    /// one path segment, or `owner` already has a scope with that path.
+    /// [`DbError::BadScope`] when `parent` is not the root or a scope of `owner`, `name` is empty or
+    /// has an empty level, or `owner` already has a scope with that path.
     pub fn add_scope(
         &mut self,
         parent: ScopeId,
@@ -435,9 +472,19 @@ impl<'a> Txn<'a> {
     ) -> Result<ScopeId, DbError> {
         self.check_module(owner)?;
         self.check_scope(parent, owner)?;
-        if let Err(why) = sc_core::hier_name::seg(name) {
+        // A name with a `/` is the name of an instance that holds one (an escaped identifier):
+        // a path of several levels below the parent.
+        if let Err(why) = sc_core::hier_name::HierPath::parse(sc_core::hier_name::Form::Flat, name)
+            .and_then(|p| {
+                if p.is_root() {
+                    Err(sc_core::hier_name::SegError::Empty)
+                } else {
+                    Ok(p)
+                }
+            })
+        {
             return Err(DbError::BadScope(format!(
-                "scope name `{name}` is not one path segment: {why}"
+                "scope name `{name}` is empty or has an empty level: {why}"
             )));
         }
         let parent_path = self
@@ -453,8 +500,32 @@ impl<'a> Txn<'a> {
                 "module {owner} already has a scope with the path `{path}`"
             )));
         }
+        // A name of several levels reads through the scopes of its prefixes, and a scope may be
+        // the prefix that the name of another scope reads through: `a/b` beside `a`.
+        let mids: Vec<String> = sc_core::hier_name::scopes(name)
+            .map(|(prefix, _)| sc_core::hier_name::object(&parent_path, prefix))
+            .collect();
+        for mid in &mids {
+            if let Some(id) = self.db.find_name(mid)
+                && self.design.scopes.has_path(owner, id)
+            {
+                return Err(DbError::ScopeReadsThrough(format!(
+                    "the scope `{path}` of module {owner} reads as a path through the scope `{mid}`"
+                )));
+            }
+        }
+        if self.scope_reads_through(owner, &path) {
+            return Err(DbError::ScopeReadsThrough(format!(
+                "the scope `{path}` of module {owner} has the path that the name of another scope reads through"
+            )));
+        }
+        if let Some(set) = self.scope_mids.as_mut() {
+            for mid in mids {
+                set.insert((owner, mid));
+            }
+        }
         if self.reads_through(owner, &path) {
-            return Err(DbError::AmbiguousName(format!(
+            return Err(DbError::ScopeReadsThrough(format!(
                 "the scope `{path}` of module {owner} has the path that the name of a cell or net reads through"
             )));
         }
@@ -523,7 +594,7 @@ impl<'a> Txn<'a> {
     /// Adds an instance in `scope` (the root for none). It starts unplaced.
     ///
     /// `name` is the local name, read verbatim: a text with a `/` in a scope that is the root is
-    /// a name, not a path. [`DbError::AmbiguousName`] when it would read as a path through a
+    /// a name, not a path. [`DbError::ScopeReadsThrough`] when it would read as a path through a
     /// scope of the module (the flat name of a cell in that scope is the same text).
     ///
     /// # Errors
@@ -3112,6 +3183,44 @@ mod tests {
     /// A local name that reads, from its scope, as a path through a scope of its module is the
     /// flat name of an object of that scope, whatever scope the name is in and whichever of the
     /// two is made first.
+    /// A scope whose name has several levels (an instance `a/b`) reads through the scope of
+    /// each prefix: `a/b` beside `a` is refused in both orders, also below another scope, and a
+    /// name of several levels that meets no scope is a scope.
+    #[test]
+    #[allow(clippy::many_single_char_names, reason = "short names of a small test")]
+    fn a_scope_of_several_levels_that_reads_through_a_scope_is_refused_in_both_orders() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let m = t.add_module("m");
+        let info = crate::ScopeInfo::default();
+        let a = t.add_scope(ScopeId::ROOT, m, "a", &info).unwrap();
+        let e = t.add_scope(ScopeId::ROOT, m, "a/b", &info).unwrap_err();
+        assert_eq!(code(e.clone()).as_str(), "DB0228");
+        assert_eq!(
+            e.to_string(),
+            format!("the scope `a/b` of module {m} reads as a path through the scope `a`")
+        );
+        let xy = t.add_scope(ScopeId::ROOT, m, "x/y/z", &info).unwrap();
+        for bad in ["x", "x/y"] {
+            let e = t.add_scope(ScopeId::ROOT, m, bad, &info).unwrap_err();
+            assert_eq!(code(e).as_str(), "DB0228", "{bad}");
+        }
+        // Below a scope the paths are those of the parent and the name.
+        let e = t.add_scope(a, m, "x/q", &info).map(|_| ());
+        assert!(e.is_ok(), "{e:?}");
+        let e = t.add_scope(a, m, "x", &info).unwrap_err();
+        assert_eq!(code(e).as_str(), "DB0228");
+        // A scope of another module and a child of the scope of several levels are no clash.
+        let other = t.add_module("o");
+        t.add_scope(ScopeId::ROOT, other, "x", &info).unwrap();
+        t.add_scope(xy, m, "w", &info).unwrap();
+        let d = t.design();
+        assert_eq!(
+            d.scopes.path_of(xy).map(|p| t.name(p).to_owned()),
+            Some("x/y/z".to_owned())
+        );
+    }
+
     #[test]
     fn a_name_in_a_scope_that_reads_through_a_scope_is_refused_in_both_orders() {
         let mut db = Db::new();
@@ -3123,20 +3232,20 @@ mod tests {
         t.add_inst(m0, "l0/q", m, MasterRef::Module(m)).unwrap();
         // So the scope `m0/l0` is refused ...
         let e = t.add_scope(m0, m, "l0", &info).unwrap_err();
-        assert_eq!(code(e).as_str(), "DB0024");
+        assert_eq!(code(e).as_str(), "DB0228");
         // ... and a scope that is there first refuses the name.
         let b = t.add_scope(m0, m, "b", &info).unwrap();
         let e = t.add_inst(m0, "b/z", m, MasterRef::Module(m)).unwrap_err();
-        assert_eq!(code(e).as_str(), "DB0024");
+        assert_eq!(code(e).as_str(), "DB0228");
         let e = t.add_net(m0, "b/n", m).unwrap_err();
-        assert_eq!(code(e).as_str(), "DB0024");
+        assert_eq!(code(e).as_str(), "DB0228");
         // A name in the scope `b` is not read through it.
         t.add_inst(b, "z", m, MasterRef::Module(m)).unwrap();
         // The root scope gets the same checks.
         let e = t
             .add_inst(ScopeId::ROOT, "m0/b/y", m, MasterRef::Module(m))
             .unwrap_err();
-        assert_eq!(code(e).as_str(), "DB0024");
+        assert_eq!(code(e).as_str(), "DB0228");
     }
 
     #[test]
@@ -3177,10 +3286,12 @@ mod tests {
             .add_scope(a, m, "b", &crate::ScopeInfo::default())
             .unwrap_err();
         assert_eq!(code(e).as_str(), "DB0227");
-        let e = t
-            .add_scope(ScopeId::ROOT, m, "p/q", &crate::ScopeInfo::default())
-            .unwrap_err();
-        assert_eq!(code(e).as_str(), "DB0227");
+        for bad in ["", "p//q", "p/"] {
+            let e = t
+                .add_scope(ScopeId::ROOT, m, bad, &crate::ScopeInfo::default())
+                .unwrap_err();
+            assert_eq!(code(e).as_str(), "DB0227", "{bad:?}");
+        }
         let e = t
             .add_scope(ta, m, "z", &crate::ScopeInfo::default())
             .unwrap_err();
@@ -3216,9 +3327,9 @@ mod tests {
         let e = t
             .add_inst(ScopeId::ROOT, "u1/g5", m, MasterRef::Module(m))
             .unwrap_err();
-        assert_eq!(code(e).as_str(), "DB0024");
+        assert_eq!(code(e).as_str(), "DB0228");
         let e = t.add_net(ScopeId::ROOT, "u1/n", m).unwrap_err();
-        assert_eq!(code(e).as_str(), "DB0024");
+        assert_eq!(code(e).as_str(), "DB0228");
         // A name that reads through no scope of the module is a name, and so is the same text
         // in another module.
         let other = t.add_module("other");
@@ -3235,13 +3346,13 @@ mod tests {
         let e = t
             .add_scope(ScopeId::ROOT, m, "u2", &crate::ScopeInfo::default())
             .unwrap_err();
-        assert_eq!(code(e).as_str(), "DB0024");
+        assert_eq!(code(e).as_str(), "DB0228");
         let _ = t.commit("names");
         let mut t = db.begin();
         let e = t
             .add_scope(ScopeId::ROOT, m, "u2", &crate::ScopeInfo::default())
             .unwrap_err();
-        assert_eq!(code(e).as_str(), "DB0024");
+        assert_eq!(code(e).as_str(), "DB0228");
         // A scope deeper than the text is no clash: only prefixes of the name are.
         t.add_scope(ScopeId::ROOT, m, "u3", &crate::ScopeInfo::default())
             .unwrap();

@@ -1176,10 +1176,10 @@ mod tests {
             // Out of range name and path.
             ("scopes.name", mutated(base(), "scopes.name", word(0, 9999))),
             ("scopes.path", mutated(base(), "scopes.path", word(0, 9999))),
-            // A name that is two segments, and a path that is not the join.
+            // An empty name, and a path that is not the join.
             (
                 "scopes.name",
-                mutated(base(), "scopes.name", word(0, name_of("a/b"))),
+                mutated(base(), "scopes.name", word(0, name_of(""))),
             ),
             (
                 "scopes.path",

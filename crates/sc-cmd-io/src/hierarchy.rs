@@ -72,7 +72,7 @@ design.flatten -label flatten
             ),
         ]})
         .with_see_also(&["synthesize", "design.block", "floorplan.init"])
-        .with_diagnostics(&["DB0013", "DB0023", "DB0024", "DB0029", "DB0030", "DB0032", "DB0033", "DB0043", "PWI0004", "PWI0005", "PWI0006", "PWI0008", "PWI0009", "PWI0013"])
+        .with_diagnostics(&["DB0013", "DB0023", "DB0029", "DB0030", "DB0032", "DB0033", "DB0043", "DB0047", "PWI0004", "PWI0005", "PWI0006", "PWI0008", "PWI0009", "PWI0013"])
         .with_undoable(true)
         .with_facts(
             &[Fact::Netlist],

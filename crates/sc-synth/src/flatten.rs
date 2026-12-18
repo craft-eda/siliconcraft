@@ -20,7 +20,7 @@ use sc_kernel::Env;
 /// `synth.check` copies the golden side the way the netlist is now.
 ///
 /// # Errors
-/// The diagnostic of the flatten (`DB0023`, `DB0024`, ...) or of the power intent check; the
+/// The diagnostic of the flatten (`DB0023`, `DB0047`, ...) or of the power intent check; the
 /// design is as it was.
 pub fn flatten_design(db: &mut Db, env: &mut Env) -> Result<Flattened, Diagnostic> {
     let before = db.snapshot();

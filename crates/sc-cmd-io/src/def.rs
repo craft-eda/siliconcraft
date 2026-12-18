@@ -93,7 +93,7 @@ io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
                 ),
             ]})
             .with_see_also(&["io.read_def", "place.check", "place.legalize"])
-            .with_diagnostics(&["DEF0111", "DEF0001", "DEF0101", "DEF0106", "DEF0107", "DEF0113"])
+            .with_diagnostics(&["DEF0111", "DEF0001", "DEF0101", "DEF0106", "DEF0107", "DEF0113", "DB0228"])
             .with_undoable(true)
             .with_facts(
                 &[Fact::Library],
@@ -130,7 +130,7 @@ io.read_def -def crates/sc-io/testdata/def/sky130_flat.def -label def
                 ),
             ]})
             .with_see_also(&["io.read_placed_def", "io.write_def", "floorplan.init"])
-            .with_diagnostics(&["DEF0001", "DEF0101", "DEF0102", "DEF0103", "DEF0104", "DEF0144", "DEF0106", "DEF0107", "DEF0113", "DEF0121"])
+            .with_diagnostics(&["DEF0001", "DEF0101", "DEF0102", "DEF0103", "DEF0104", "DEF0144", "DEF0106", "DEF0107", "DEF0113", "DEF0121", "DB0228"])
             .with_undoable(true)
             .with_facts(
                 &[Fact::Library],

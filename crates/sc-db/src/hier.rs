@@ -379,9 +379,9 @@ pub fn module_levels_with_storage<E>(
             }
         } else {
             // The text is the flat name of the scope, for readers of a design that may not be
-            // flattened yet. A name with a `/` is not checked here: it reads as a deeper
-            // prefix, which is the flat name the objects of the scope would have, and
-            // `flatten` refuses such a name (`DB0024`) before it records a hierarchy.
+            // flattened yet. A name with a `/` reads as a deeper prefix, which is the flat name
+            // the objects of the scope would have; `flatten` refuses such a name only when it
+            // meets another object (`DB0047`).
             let text = storage
                 .text(
                     &hier_name::scope_prefix_parts(base, name),
