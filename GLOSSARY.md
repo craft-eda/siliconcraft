@@ -264,6 +264,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Unit RC | The mean resistance and capacitance per micron of the horizontal and of the vertical routing layers in use (the layer range), which the wire model applies to every tree edge. | `sc_timing::wire::unit_rc` |
 | Useful skew | Deliberately skewing clock arrivals to borrow time between pipeline stages. | |
 | Utilisation | The sum of the cell instance areas over the core area; `floorplan.init` sizes the core from it. | `sc_floorplan::init` |
+| WNS band | The band below the highest worst slack of a phase of the setup repair in which a pass is also kept when it raises the total negative slack, so a stuck worst endpoint does not block the repair of the others; a share of the shortest clock period, `opt.repair_timing.wns_band_pct`. | `sc_opt::engine::better` |
 | Weighted-average wirelength | A smooth approximation of HPWL used for gradient-based placement (Hsu et al., 2011). | `sc_place::gp::wa` |
 | XAG | XOR-and graph. | the stored Bit IR (`sc_logic::BitNet`) |
 

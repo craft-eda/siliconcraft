@@ -43,6 +43,9 @@ pub enum EngineFault {
     NoPatience,
     /// A phase ends on its last state, not on its best (`engine.end_on_last`).
     EndOnLast,
+    /// A pass is not judged by the total negative slack in the band of the worst slack
+    /// (`engine.no_band`).
+    NoBand,
 }
 
 /// A fault of the design-rule repair (pass `repair_design`).
@@ -507,6 +510,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.no_pass_budget",
     "engine.no_patience",
     "engine.end_on_last",
+    "engine.no_band",
     "remap.corrupt_splices",
     "trees.threshold_exclusive",
     "trees.corner_placed",
@@ -571,7 +575,7 @@ mod bit_tests {
             (edit, edit),
             (
                 Fault::Engine(EngineFault::WnsOnly),
-                Fault::Engine(EngineFault::EndOnLast),
+                Fault::Engine(EngineFault::NoBand),
             ),
             (
                 Fault::Drv(DrvFault::NoClamp),
@@ -626,9 +630,9 @@ impl EditFault {
 
 #[cfg(feature = "testing")]
 impl EngineFault {
-    /// The number of variants: the last one plus one. A variant added after `EndOnLast` changes
+    /// The number of variants: the last one plus one. A variant added after `NoBand` changes
     /// this line.
-    const COUNT: u8 = EngineFault::EndOnLast as u8 + 1;
+    const COUNT: u8 = EngineFault::NoBand as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

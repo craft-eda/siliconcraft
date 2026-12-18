@@ -44,6 +44,8 @@ pub struct RepairSetup {
     pub margin_fs: i64,
     /// When a phase stops: its patience and its most passes.
     pub stop: StopRule,
+    /// The band of the judgement in percent of the shortest clock period.
+    pub wns_band_pct: f64,
     /// The label of the commits and the prefix of the metrics.
     pub label: &'static str,
     /// The clock nets and the objects the constraints name, which no buffer removal touches.
@@ -114,6 +116,7 @@ impl RepairSetup {
                 patience: rk.patience.unsigned_abs(),
                 max_passes: rk.max_passes.unsigned_abs(),
             },
+            wns_band_pct: rk.wns_band_pct,
             label,
             out: Outcome::default(),
         })
@@ -164,6 +167,7 @@ impl Pass<NetlistSubject> for RepairSetup {
             check,
             label: self.label,
             stop: self.stop,
+            wns_band_pct: self.wns_band_pct,
             remove_guard: &self.remove_guard,
         };
         let r =

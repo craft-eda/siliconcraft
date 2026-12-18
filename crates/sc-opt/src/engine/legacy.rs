@@ -6,16 +6,18 @@
 //! mark of `Analyses`) and passes are made: the worst path of the endpoint, its drivers ranked
 //! by their load delay, the moves of the sequence tried in order at each driver until one edit
 //! is made, the placement of the changed cells, one timer sync, and the one rule that judges the
-//! pass: the worst slack rose, or it stayed and the slack of the endpoint rose. A pass that
+//! pass: the worst slack rose, or it stayed and the slack of the endpoint rose, or the total
+//! negative slack rose while the worst slack stayed in a band below the highest worst slack of
+//! the phase (\[@openroad-rsz-batch-code\], `batchImprovesCheckpoint`). A pass that
 //! is better is a checkpoint (the journal is released and a new one opened); one that is not
 //! stays while at most 50 in a row are not better, then the journal is taken back to the last
 //! checkpoint and the endpoint is left. The first endpoint follows the worst endpoint of the
 //! design. Each phase keeps its best state (the worst slack, then the total negative slack, then
-//! the total below the margin, read at each checkpoint) with a mark of the journal at it, stops
+//! the total below the margin, read at each checkpoint, with the band of the judgement) with a mark of the journal at it, stops
 //! when that has not improved for its patience or at its most passes \[@hertz-tabu\]. The main
 //! phase ends on its best state: the journal of an endpoint is opened inside that mark, and the
-//! phase goes back to it when its last state is not as good. The last gasp then runs the same walk with the
-//! sequence Vt swap, size-up-match, size up and pin swap, at most 10 passes per endpoint, and
+//! phase goes back to it when its last state is not as good. The last gasp then runs the same
+//! walk with the sequence Vt swap, size-up-match, size up and pin swap, at most 10 passes per endpoint, and
 //! takes a pass only when neither the worst slack nor the total negative slack falls.
 //!
 //! Serial, as the published search is: each pass reads the state the previous one left, so the
@@ -27,8 +29,10 @@
 //! (`PassPlacer`) before the sync, because the flow judges on a legal placement; slacks compare
 //! exactly in fixed point, not within a relative tolerance; the load of a driver is the
 //! timer's (pins and wire) in the gate delay; the drivers of a latch segment are not ranked;
-//! clock buffers are found by name; a buffer on a net with a port is not taken out; the stop
-//! of a phase is the patience on its best state, not the fix rate of the total negative slack.
+//! clock buffers are found by name; a buffer on a net with a port is not taken out; the
+//! judgement also keeps a pass that raises the total in the band of the worst slack, so a
+//! stuck worst endpoint does not block the others; the stop of a phase is the patience on its
+//! best state, not the fix rate of the total negative slack.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -99,18 +103,43 @@ fn exact_max(w: Option<i64>) -> i64 {
     w.unwrap_or(i64::MAX)
 }
 
-/// Whether a pass of the main phase is better than the checkpoint: the worst slack is strictly
-/// greater, or equal with a strictly greater slack of the endpoint.
+/// The figures a pass of the main phase is judged by, exact at `TNS_SCALE`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Judged {
+    /// The slack of the endpoint of the pass.
+    pub end: i64,
+    /// The worst slack, none without a timed endpoint.
+    pub worst: Option<i64>,
+    /// The total negative slack.
+    pub tns: i64,
+}
+
+/// Whether the worst slack `w` stays in the band below `top`, the highest worst slack of the
+/// phase: at most `band` below it.
+fn in_band(w: Option<i64>, top: Option<i64>, band: i64) -> bool {
+    exact_max(w) >= exact_max(top).saturating_sub(band)
+}
+
+/// Whether a pass of the main phase is better than the checkpoint `prev`: the worst slack is
+/// strictly greater, or equal with a strictly greater slack of the endpoint (the published
+/// legacy rule), or the total negative slack is strictly greater while the worst slack equals
+/// that of the checkpoint or stays at most `band` below `top`, the highest worst slack of the
+/// phase (the rule of the published batch policy, `batchImprovesCheckpoint`), so a pass that
+/// repairs other endpoints is kept while the worst endpoint is stuck.
 #[must_use]
-pub fn better(end: i64, worst: Option<i64>, prev_end: i64, prev_worst: Option<i64>) -> bool {
-    let (w, pw) = (exact_max(worst), exact_max(prev_worst));
+pub fn better(now: Judged, prev: Judged, top: Option<i64>, band: i64) -> bool {
+    let (w, pw) = (exact_max(now.worst), exact_max(prev.worst));
     if armed(EngineFault::NeverBetter) {
         return false;
     }
     if armed(EngineFault::WnsOnly) {
         return w > pw;
     }
-    w > pw || (w == pw && end > prev_end)
+    let legacy = w > pw || (w == pw && now.end > prev.end);
+    let total = !armed(EngineFault::NoBand)
+        && (w == pw || in_band(now.worst, top, band))
+        && now.tns > prev.tns;
+    legacy || total
 }
 
 /// Whether a last-gasp pass is accepted: neither the worst slack nor the total negative slack
@@ -127,16 +156,18 @@ pub fn last_gasp_better(
 }
 
 /// Whether the state `now` is better than the best state of the phase: a greater worst slack;
-/// at an equal one a greater total negative slack; at equal totals a greater total below the
-/// margin. The worst slack comes first, as it is the objective of the step; the totals only
-/// break a tie.
+/// or greater totals (the total negative slack, then the total below the margin) at an equal
+/// worst slack or one at most `band` below `top`, the highest worst slack of the phase (the
+/// band of the judgement, [`better`]). The worst slack comes first, as it is the objective of
+/// the step; with no band the totals only break a tie.
 #[must_use]
-pub fn improves(now: Best, best: Best) -> bool {
+pub fn improves(now: Best, best: Best, top: Option<i64>, band: i64) -> bool {
     let (w, bw) = (exact_max(now.0), exact_max(best.0));
     if armed(EngineFault::ProgressWnsOnly) {
         return w > bw;
     }
-    (w, now.1, now.2) > (bw, best.1, best.2)
+    let band = if armed(EngineFault::NoBand) { 0 } else { band };
+    w > bw || ((w == bw || in_band(now.0, top, band)) && (now.1, now.2) > (best.1, best.2))
 }
 
 /// Why a phase stops before its next pass, after `passes` passes of which the last `idle` did
@@ -150,6 +181,24 @@ pub fn stop_before(passes: u64, idle: u64, rule: StopRule) -> Option<Stop> {
     } else {
         None
     }
+}
+
+/// The shortest clock period of the constraints in ps: of the clocks with source pins, else of
+/// the virtual clocks (`referencePeriod` of the published batch policy); none without a clock.
+fn shortest_period(t: &sc_timing::Timer) -> Option<f64> {
+    let (mut real, mut virt): (Option<f64>, Option<f64>) = (None, None);
+    for c in &t.resolved().clocks {
+        if !(c.period.is_finite() && c.period > 0.0) {
+            continue;
+        }
+        let slot = if c.sources.is_empty() {
+            &mut virt
+        } else {
+            &mut real
+        };
+        *slot = Some(slot.map_or(c.period, |p| p.min(c.period)));
+    }
+    real.or(virt)
 }
 
 /// What a step reads besides the database and the timer.
@@ -172,6 +221,9 @@ pub struct SearchCfg<'a> {
     pub label: &'static str,
     /// When a phase stops.
     pub stop: StopRule,
+    /// The band of the worst slack in which a pass is judged by the total negative slack, in
+    /// percent of the shortest clock period (`opt.repair_timing.wns_band_pct`).
+    pub wns_band_pct: f64,
     /// The clock nets and the objects the constraints name, which no buffer removal touches.
     pub remove_guard: &'a crate::remove::Guard,
 }
@@ -256,6 +308,8 @@ struct Endpoint {
     worst: Option<i64>,
     prev_end: i64,
     prev_worst: Option<i64>,
+    /// The total negative slack at the checkpoint.
+    prev_tns: i64,
 }
 
 /// The counters of one phase.
@@ -266,6 +320,8 @@ struct Phased {
     idle: u64,
     /// The best state of the phase.
     best: Best,
+    /// The highest worst slack of the phase, read at its start and at each checkpoint.
+    top: Option<i64>,
     /// The mark of the journal at the best state, the outer mark of the phase: the journal of
     /// an endpoint is opened inside it.
     best_mark: Option<Mark>,
@@ -313,6 +369,9 @@ pub struct Search<'a> {
     /// The nets a move left whole for a terminal of no known direction (`OPT0028`).
     whole: std::sync::Mutex<BTreeSet<sc_core::id::NetId>>,
     margin: i64,
+    /// The band of the judgement in fixed point (`SearchCfg::wns_band_pct` of the shortest
+    /// clock period).
+    band: i64,
     rows: Vec<PassRow>,
     moves: Vec<MoveCount>,
     pending: Vec<usize>,
@@ -366,7 +425,7 @@ impl<'a> Search<'a> {
             None
         };
         let margin = TNS_SCALE.to_fixed(cfg.margin_ps()).unwrap_or(0);
-        let (start_fig, start_bins, tgt, pruned) =
+        let (start_fig, start_bins, tgt, pruned, period) =
             with_ready(&mut timing, db, env, cfg.rules, |tr| {
                 let (fig, _) = tr.slack_figures(cfg.margin_ps())?;
                 let zero = if cfg.margin_fs == 0 {
@@ -384,8 +443,18 @@ impl<'a> Search<'a> {
                     }
                     None => ([0.0; 2], Vec::new()),
                 };
-                Ok((zero, tr.slack_bins(El::Late), tgt, pruned))
+                Ok((
+                    zero,
+                    tr.slack_bins(El::Late),
+                    tgt,
+                    pruned,
+                    shortest_period(tr.timer()),
+                ))
             })?;
+        let band = period
+            .and_then(|p| TNS_SCALE.to_fixed(p * cfg.wns_band_pct / 100.0))
+            .unwrap_or(0)
+            .max(0);
         let vt = {
             let snap = db.snapshot();
             snap.design
@@ -412,6 +481,7 @@ impl<'a> Search<'a> {
             blocked: BTreeSet::new(),
             whole: std::sync::Mutex::new(BTreeSet::new()),
             margin,
+            band,
             rows: Vec::new(),
             moves: Vec::new(),
             pending: Vec::new(),
@@ -466,6 +536,7 @@ impl<'a> Search<'a> {
             passes: 0,
             idle: 0,
             best,
+            top: best.0,
             best_mark: None,
             best_pass: 0,
             best_area: self.area,
@@ -587,10 +658,12 @@ impl<'a> Search<'a> {
             worst: None,
             prev_end: 0,
             prev_worst: None,
+            prev_tns: 0,
         };
         self.refresh(&mut st)?;
         st.prev_end = st.end_slack;
         st.prev_worst = st.worst;
+        st.prev_tns = self.figures_now()?.0.tns;
         self.open();
         Ok(st)
     }
@@ -704,7 +777,10 @@ impl<'a> Search<'a> {
     /// opened again inside the new mark.
     fn progress(&mut self, c: &mut Phased) -> Result<(), Diagnostic> {
         let now = self.best_now()?;
-        if improves(now, c.best) {
+        if exact_max(now.0) > exact_max(c.top) {
+            c.top = now.0;
+        }
+        if improves(now, c.best, c.top, self.band) {
             c.best = now;
             c.idle = 0;
             if c.best_mark.is_none() {
@@ -755,7 +831,7 @@ impl<'a> Search<'a> {
         // The state now is kept when it is the best or improves on it (the best state is read
         // at checkpoints only). `engine.skip_restore` goes back to no mark, this one included.
         if now == c.best
-            || improves(now, c.best)
+            || improves(now, c.best, c.top, self.band)
             || armed(EngineFault::EndOnLast)
             || armed(EngineFault::SkipRestore)
         {
@@ -909,8 +985,21 @@ impl<'a> Search<'a> {
                 break;
             };
             self.refresh(st).map_err(one)?;
-            let ok = better(st.end_slack, st.worst, st.prev_end, st.prev_worst);
             let after = self.figures_now().map_err(one)?.0;
+            let ok = better(
+                Judged {
+                    end: st.end_slack,
+                    worst: st.worst,
+                    tns: after.tns,
+                },
+                Judged {
+                    end: st.prev_end,
+                    worst: st.prev_worst,
+                    tns: st.prev_tns,
+                },
+                c.top,
+                self.band,
+            );
             self.row(
                 Phase::Legacy,
                 st,
@@ -921,6 +1010,7 @@ impl<'a> Search<'a> {
             if ok {
                 st.prev_end = st.end_slack;
                 st.prev_worst = st.worst;
+                st.prev_tns = after.tns;
                 st.decreasing = 0;
                 self.checkpoint().map_err(one)?;
                 self.progress(c).map_err(one)?;
@@ -1887,13 +1977,35 @@ mod tests {
         assert!(blocked(MoveKind::Unbuffer).is_empty());
     }
 
+    fn j(end: i64, worst: i64, tns: i64) -> Judged {
+        Judged {
+            end,
+            worst: Some(worst),
+            tns,
+        }
+    }
+
     #[test]
     fn a_pass_is_better_by_the_worst_slack_then_by_the_endpoint() {
-        assert!(better(0, Some(11), 0, Some(10)));
-        assert!(better(6, Some(10), 5, Some(10)));
-        assert!(!better(5, Some(10), 5, Some(10)));
-        // The worst slack falls while the endpoint rises: not better.
-        assert!(!better(9, Some(9), 5, Some(10)));
+        let top = Some(10);
+        assert!(better(j(0, 11, -9), j(0, 10, 0), top, 0));
+        assert!(better(j(6, 10, -9), j(5, 10, -5), top, 0));
+        assert!(!better(j(5, 10, -5), j(5, 10, -5), top, 0));
+        // The worst slack falls while the endpoint rises: not better without a band.
+        assert!(!better(j(9, 9, -4), j(5, 10, -5), top, 0));
+    }
+
+    #[test]
+    fn a_greater_total_is_better_while_the_worst_slack_stays_in_its_band() {
+        let top = Some(10);
+        // One below the highest worst slack with a band of 1, and the total rises.
+        assert!(better(j(5, 9, -4), j(5, 10, -5), top, 1));
+        // Two below: out of the band.
+        assert!(!better(j(5, 8, -4), j(5, 10, -5), top, 1));
+        // In the band but the total does not rise.
+        assert!(!better(j(5, 9, -5), j(5, 10, -5), top, 1));
+        // At the worst slack of the checkpoint the total decides whatever the band.
+        assert!(better(j(4, 7, -4), j(5, 7, -5), top, 0));
     }
 
     #[test]
@@ -1918,16 +2030,20 @@ mod tests {
 
     #[test]
     fn the_best_state_rises_by_the_worst_slack_then_by_the_totals() {
-        assert!(improves((Some(11), -50, 0), (Some(10), -10, 0)));
-        assert!(improves((Some(10), -9, 0), (Some(10), -10, 0)));
-        assert!(!improves((Some(10), -10, 0), (Some(10), -10, 0)));
-        // The total rises while the worst slack falls: no progress.
-        assert!(!improves((Some(9), 0, 0), (Some(10), -10, 0)));
+        let top = Some(10);
+        assert!(improves((Some(11), -50, 0), (Some(10), -10, 0), top, 0));
+        assert!(improves((Some(10), -9, 0), (Some(10), -10, 0), top, 0));
+        assert!(!improves((Some(10), -10, 0), (Some(10), -10, 0), top, 0));
+        // The total rises while the worst slack falls: no progress without a band.
+        assert!(!improves((Some(9), 0, 0), (Some(10), -10, 0), top, 0));
         // At no negative slack, the total below the margin decides.
-        assert!(improves((Some(10), 0, -4), (Some(10), 0, -5)));
-        assert!(!improves((Some(10), 0, -6), (Some(10), 0, -5)));
+        assert!(improves((Some(10), 0, -4), (Some(10), 0, -5), top, 0));
+        assert!(!improves((Some(10), 0, -6), (Some(10), 0, -5), top, 0));
         // No timed endpoint is the highest worst slack.
-        assert!(improves((None, 0, 0), (Some(10), 0, 0)));
+        assert!(improves((None, 0, 0), (Some(10), 0, 0), top, 0));
+        // In the band below the highest worst slack the total decides.
+        assert!(improves((Some(9), 0, 0), (Some(10), -10, 0), top, 1));
+        assert!(!improves((Some(8), 0, 0), (Some(10), -10, 0), top, 1));
     }
 
     #[test]

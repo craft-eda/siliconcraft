@@ -48,7 +48,8 @@ const REPAIR_DESIGN_OPTIONS: &[(&str, &str)] = &[
 
 /// The options of `repair_setup` and the knobs they set: `legalize` (a boolean, the pass places the
 /// cells it changes), `wire` and `delay_calc` (`timing.wire`, `timing.delay_calc`), `setup_margin` (`opt.repair_timing.setup_margin`, in ps), `patience`
-/// and `max_passes` (`opt.repair_timing.*`, the stop of a phase), `max_fanout` (`opt.max_fanout`),
+/// and `max_passes` (`opt.repair_timing.*`, the stop of a phase), `wns_band_pct`
+/// (`opt.repair_timing.wns_band_pct`, the band of the judgement), `max_fanout` (`opt.max_fanout`),
 /// `slew_margin` and `cap_margin` (`opt.buffer.*`).
 const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
     ("wire", "timing.wire"),
@@ -56,6 +57,7 @@ const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
     ("setup_margin", "opt.repair_timing.setup_margin"),
     ("patience", "opt.repair_timing.patience"),
     ("max_passes", "opt.repair_timing.max_passes"),
+    ("wns_band_pct", "opt.repair_timing.wns_band_pct"),
     ("max_fanout", "opt.max_fanout"),
     ("slew_margin", "opt.buffer.slew_margin"),
     ("cap_margin", "opt.buffer.cap_margin"),
