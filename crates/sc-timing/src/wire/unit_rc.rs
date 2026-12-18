@@ -14,14 +14,24 @@ use crate::codes::{
     WIRE_RC_AND_RANGE, WIRE_RC_HALF, WIRE_RC_RANGE,
 };
 
-/// The unit resistance (kOhm per um) and capacitance (fF per um) of each direction.
+/// The unit resistance (kOhm per um) and capacitance (fF per um) of each direction, and the
+/// stub of each sink pin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UnitRc {
     /// Horizontal: kOhm per um, fF per um.
     pub h: (f64, f64),
     /// Vertical: kOhm per um, fF per um.
     pub v: (f64, f64),
+    /// The stub of each sink pin, in kOhm and fF: a wire from the place of the pin in the tree
+    /// to the pin, with this resistance and capacitance (the pin access: vias and the short
+    /// wire to the pin shape), whatever the length of the net. `(0, 0)` is no stub. Set for
+    /// signal nets by `wire.signal_r_sink_kohm` and `wire.signal_c_sink_ff`; the clock estimate
+    /// has none.
+    pub sink: (f64, f64),
 }
+
+/// No stub at the sink pins.
+pub const NO_SINK: (f64, f64) = (0.0, 0.0);
 
 /// The value of a layer range knob (`knob` is its name): no name is every routing layer, two
 /// names are the lowest and the highest routing layer in use, in this order. `None` for no
@@ -97,21 +107,27 @@ pub fn routing_layers<'a>(
 }
 
 impl UnitRc {
-    /// This unit RC for a data net of Steiner length `length_um`: with a `table`, the capacitance
-    /// of the table at that length in both directions and the resistance unchanged; without one,
-    /// the unit itself. The one place that applies a table to a unit.
+    /// This unit RC for a data net of Steiner length `length_um`: with a table `c`, the
+    /// capacitance of the table at that length in both directions; with a table `r`, the
+    /// resistance of that table the same way; the rest, and the sink stub, unchanged. Without
+    /// tables, the unit itself. The one place that applies a table to a unit.
     #[must_use]
-    pub fn with_table(&self, table: Option<&super::c_table::CTable>, length_um: f64) -> UnitRc {
-        match table {
-            Some(t) => {
-                let c = t.rate(length_um);
-                UnitRc {
-                    h: (self.h.0, c),
-                    v: (self.v.0, c),
-                }
-            }
-            None => *self,
+    pub fn with_table(
+        &self,
+        c: Option<&super::c_table::CTable>,
+        r: Option<&super::c_table::CTable>,
+        length_um: f64,
+    ) -> UnitRc {
+        let mut u = *self;
+        if let Some(t) = c {
+            let v = t.rate(length_um);
+            (u.h.1, u.v.1) = (v, v);
         }
+        if let Some(t) = r {
+            let v = t.rate(length_um);
+            (u.h.0, u.v.0) = (v, v);
+        }
+        u
     }
 
     /// The explicit RC of one kind of net (`kind` is `signal` or `clock`): `r` kOhm per um and
@@ -162,6 +178,7 @@ impl UnitRc {
             (true, true) => Ok(Some(UnitRc {
                 h: (r, c),
                 v: (r, c),
+                sink: NO_SINK,
             })),
         }
     }
@@ -215,6 +232,7 @@ impl UnitRc {
         Ok(UnitRc {
             h: mean(0, "horizontal")?,
             v: mean(1, "vertical")?,
+            sink: NO_SINK,
         })
     }
 }

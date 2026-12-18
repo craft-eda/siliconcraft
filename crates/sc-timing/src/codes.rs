@@ -95,6 +95,14 @@ pub const WAVE_SLEW_EXTRAPOLATION: Code = Code::note("TIM0441");
 /// The kit of the library has no table of the wire capacitance by net length: signal wires take
 /// the mean of the routing layers.
 pub const WIRE_C_NO_TABLE: Code = Code::note("TIM0442");
+/// A resistance of signal nets is given both per um and by length.
+pub const WIRE_R_TWICE: Code = Code::error("TIM0444");
+/// A row of the resistance of signal nets by length is malformed.
+pub const WIRE_BY_LENGTH_ROW: Code = Code::error("TIM0445");
+/// A resistance of signal nets by length is set and the capacitance is not.
+pub const WIRE_R_TABLE_HALF: Code = Code::error("TIM0446");
+/// A resistance of signal nets by length and an explicit capacitance are set with a layer range.
+pub const WIRE_R_TABLE_AND_RANGE: Code = Code::error("TIM0447");
 
 /// The design has no top module.
 pub const NO_TOP: Code = Code::error("TIM0102");
@@ -1201,6 +1209,26 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The capacitance per um of a signal wire of a placed net is read from a table by the Steiner length of the net, one table per kit (the library whose name starts with the name of the table). This library has none, and `wire.signal_c_ff_per_um` is not set, so the signal wires take the mean capacitance of the routing layers in use (`wire.signal_layer_range`), a flat value that does not depend on the length. The message names the library and the value. Set `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um` to choose the value, or `wire.signal_c_table = none` to take the layer mean on purpose. A table of the kit is made by `cargo xtask wire-fit`. It is given once at the build of a timer with Steiner wires. Severity: note.",
     },
     CodeInfo {
+        code: WIRE_R_TWICE,
+        summary: "resistance of signal wires given both per um and by length",
+        explanation: "The resistance of signal wires is given by `wire.signal_r_kohm_per_um` (one rate) and by `wire.signal_r_by_length` (a rate by Steiner length). Only one of them may be set, so the estimate does not pick one of two values the user gave. The message names both knobs. Unset one of them (-1 for the rate, an empty list for the table). Severity: error.",
+    },
+    CodeInfo {
+        code: WIRE_BY_LENGTH_ROW,
+        summary: "row of the signal wire resistance by length malformed",
+        explanation: "Each row of `wire.signal_r_by_length` is `LENGTH:RATE`: the Steiner length in um, above 0, and the resistance in kOhm per um, at least 0, both finite numbers, with the lengths increasing from row to row. A row breaks that. The message names the row and what is wrong with it. Severity: error.",
+    },
+    CodeInfo {
+        code: WIRE_R_TABLE_HALF,
+        summary: "resistance of signal wires by length without a capacitance",
+        explanation: "`wire.signal_r_by_length` gives the resistance of signal wires, and the capacitance is neither set (`wire.signal_c_ff_per_um`) nor given by a table of the kit (`wire.signal_c_table`), so the estimate would mix the resistance of the user with the layer mean of the capacitance. The message names both knobs. Set `wire.signal_c_ff_per_um`, or use a kit with a table of the capacitance. Severity: error.",
+    },
+    CodeInfo {
+        code: WIRE_R_TABLE_AND_RANGE,
+        summary: "resistance of signal wires by length and an explicit capacitance with a layer range",
+        explanation: "`wire.signal_r_by_length` and `wire.signal_c_ff_per_um` give the wire of signal nets, and `wire.signal_layer_range` chooses the layers of a layer mean as well. The estimate takes one of them, so the user sets one: the knobs of the values or the range. The message names the knobs. Severity: error.",
+    },
+    CodeInfo {
         code: WAVE_NO_CONVERGE,
         summary: "driver waveform solve did not converge, timed with the effective capacitance model",
         explanation: "In correlate mode the solve of the driver waveform on the pi of the net iterates the effective capacitance of each piece of the output swing, and then the cumulative effective capacitance that the delay is read at, until each changes by no more than a thousandth between trials or rounds, within a most number of trials of a piece and of rounds of the delay. For these nets one of them did not reach that within the most, or a capacitance or a time of the iteration was not finite or not positive (the example then reads no usable iterate). The driver is timed with the effective capacitance model of the tables. The message gives the count of nets and names the first three with the relative residual. It is given once at the end of an update. Severity: note.",
@@ -2246,18 +2274,18 @@ mod tests {
                 "TIM0422", "TIM0423", "TIM0424", "TIM0425", "TIM0426", "TIM0427", "TIM0428",
                 "TIM0429", "TIM0430", "TIM0431", "TIM0432", "TIM0434", "TIM0435", "TIM0436",
                 "TIM0437", "TIM0438", "TIM0439", "TIM0440", "TIM0441", "TIM0442", "TIM0443",
-                "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508",
-                "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515",
-                "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606",
-                "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612", "TIM0613", "TIM0614",
-                "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707",
-                "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714",
-                "TIM0715", "TIM0716", "TIM0719", "TIM0720", "TIM0721", "TIM0722", "TIM0723",
-                "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729", "TIM0801",
-                "TIM0802", "TIM0803", "TIM0804", "TIM0805", "TIM0806", "TIM0807", "TIM0808",
-                "TIM0809", "TIM0810", "TIM0811", "TIM0812", "TIM0813", "TIM0814", "TIM0815",
-                "TIM0816", "TIM0817", "TIM0818", "TIM0819", "TIM0820", "TIM0821", "TIM0822",
-                "TIM0823", "TIM0824"
+                "TIM0444", "TIM0445", "TIM0446", "TIM0447", "TIM0501", "TIM0503", "TIM0504",
+                "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511",
+                "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602",
+                "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610",
+                "TIM0611", "TIM0612", "TIM0613", "TIM0614", "TIM0701", "TIM0702", "TIM0703",
+                "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710",
+                "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0719",
+                "TIM0720", "TIM0721", "TIM0722", "TIM0723", "TIM0724", "TIM0725", "TIM0726",
+                "TIM0727", "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803", "TIM0804",
+                "TIM0805", "TIM0806", "TIM0807", "TIM0808", "TIM0809", "TIM0810", "TIM0811",
+                "TIM0812", "TIM0813", "TIM0814", "TIM0815", "TIM0816", "TIM0817", "TIM0818",
+                "TIM0819", "TIM0820", "TIM0821", "TIM0822", "TIM0823", "TIM0824"
             ]
         );
     }

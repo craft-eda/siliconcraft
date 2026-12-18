@@ -27,7 +27,7 @@ use crate::types::Rf;
 use crate::wire::c_table::CTable;
 use crate::wire::elmore::{RcTree, elmore};
 use crate::wire::pi::{Pi, pi_model};
-use crate::wire::unit_rc::UnitRc;
+use crate::wire::unit_rc::{NO_SINK, UnitRc};
 use crate::wire::{Fallback, NetPin, located_pins};
 
 pub use buftable::{BufMark, BufPiece, BufRef, BufRow, BufTable, BufWireKind, NO_ROW};
@@ -76,9 +76,13 @@ pub struct WireCtx {
     pub knobs: SteinerKnobs,
     /// The table of the capacitance per um of signal nets by Steiner length, when the kit has
     /// one and no explicit value or layer range replaces it.
-    pub c_table: Option<&'static CTable>,
-    /// The note (`TIM0442`) of a kit with no table, given by the timer at its build.
-    pub c_note: Option<Diagnostic>,
+    pub c_table: Option<std::sync::Arc<CTable>>,
+    /// The table of the resistance per um of signal nets by Steiner length
+    /// (`wire.signal_r_by_length`), if given.
+    pub r_table: Option<std::sync::Arc<CTable>>,
+    /// The notes of the wire knobs, given by the timer at its build: a kit with no table
+    /// (`TIM0442`).
+    pub notes: Vec<Diagnostic>,
 }
 
 impl WireCtx {
@@ -90,9 +94,31 @@ impl WireCtx {
             clock_unit: &self.clock_unit,
             dbu_per_um: self.dbu_per_um,
             knobs: self.knobs,
-            c_table: self.c_table,
+            c_table: self.c_table.as_deref(),
+            r_table: self.r_table.as_deref(),
             lut,
         }
+    }
+
+    /// The unit RC `u` (the signal unit, or the clock unit when `clock`) for a net of Steiner
+    /// length `length_um`: the signal tables apply to a signal net, never to a clock net. The
+    /// one rule of the estimate and of the planning that reads a rate by length.
+    #[must_use]
+    pub fn unit_at(&self, u: &UnitRc, clock: bool, length_um: f64) -> UnitRc {
+        if clock {
+            *u
+        } else {
+            u.with_table(self.c_table.as_deref(), self.r_table.as_deref(), length_um)
+        }
+    }
+
+    /// Whether a signal net can have another unit RC than a net of the clock network that
+    /// takes the signal estimate: a table by length or a sink stub, or another clock unit.
+    #[must_use]
+    pub fn signal_differs_from_clock(&self) -> bool {
+        self.c_table.is_some()
+            || self.r_table.is_some()
+            || !matches!(&self.clock_unit, Ok(u) if *u == self.unit)
     }
 }
 
@@ -108,7 +134,9 @@ pub struct ParaEnv<'a> {
     /// The tree builder parameters.
     pub knobs: SteinerKnobs,
     /// The table of the signal capacitance by Steiner length, if any.
-    pub c_table: Option<&'static CTable>,
+    pub c_table: Option<&'a CTable>,
+    /// The table of the signal resistance by Steiner length, if any.
+    pub r_table: Option<&'a CTable>,
     /// The FLUTE tables.
     pub lut: &'a Lut,
 }
@@ -128,14 +156,18 @@ impl ParaEnv<'_> {
     }
 
     /// The unit RC of a net of Steiner length `length_um`: the clock unit for a clock net
-    /// (`clock`, never the table), else the signal unit with the capacitance of the table at
-    /// that length in both directions, when there is a table. One lookup, whatever the design.
+    /// (`clock`, never a table), else the signal unit with the capacitance and the resistance
+    /// of the tables at that length in both directions, when there are tables. One lookup,
+    /// whatever the design.
     ///
     /// # Errors
     /// As [`ParaEnv::unit_of`].
     pub fn unit_at(&self, clock: bool, length_um: f64) -> Result<UnitRc, Diagnostic> {
         let unit = self.unit_of(clock)?;
-        Ok(unit.with_table(self.c_table.filter(|_| !clock), length_um))
+        if clock {
+            return Ok(*unit);
+        }
+        Ok(unit.with_table(self.c_table, self.r_table, length_um))
     }
 
     /// [`ParaEnv::unit_at`] for the net of `tree`, at its length.
@@ -179,12 +211,35 @@ pub fn wire_ctx(
     // The signal estimate: an explicit RC, or the mean over `wire.signal_layer_range`.
     let signal_range = layer_range(SIGNAL_RANGE, &wire.signal_layer_range)?;
     let clock_range = layer_range(CLOCK_RANGE, &wire.clock_layer_range)?;
+    let unset = (-1.0_f64).to_bits();
+    let (r_table, r_knob) = signal_r(wire)?;
+    let r_flat = wire.signal_r_kohm_per_um.to_bits() != unset;
+    // A pair rule error with the table as the resistance that is set has a code of its own
+    // (`TIM0446`, `TIM0447`) and names the table.
+    let name_table = |e: Diagnostic| {
+        if r_table.is_none() {
+            return e;
+        }
+        let code = if *e.code() == crate::codes::WIRE_RC_HALF {
+            crate::codes::WIRE_R_TABLE_HALF
+        } else if *e.code() == crate::codes::WIRE_RC_AND_RANGE {
+            crate::codes::WIRE_R_TABLE_AND_RANGE
+        } else {
+            return e;
+        };
+        Diagnostic::new(
+            code,
+            e.message
+                .replace("`wire.signal_r_kohm_per_um`", &format!("`{R_BY_LENGTH}`")),
+        )
+    };
     // The table of the kit is the default of the capacitance of signal wires. It applies when no
     // explicit capacitance is given (-1; another negative value is `TIM0414` below), no layer
-    // range chooses the layers of the mean and `wire.signal_c_table` is not `none`. An explicit
-    // resistance alone is then allowed: the resistance is the user's, the capacitance the
-    // table's. Without a table the pair rule holds (`TIM0413`).
-    let unset = (-1.0_f64).to_bits();
+    // range chooses the layers of the mean and `wire.signal_c_table` is not `none`: an explicit
+    // capacitance or a layer range takes its place for every length (the precedence the knob
+    // reference states). An explicit or table resistance alone is then allowed: the resistance
+    // is the user's, the capacitance the table's. Without a table the pair rule holds
+    // (`TIM0413`).
     let c_unset = wire.signal_c_ff_per_um.to_bits() == unset;
     let kit_table = if c_unset && wire.signal_c_table != "none" {
         CTable::for_library(&first.name)?
@@ -192,18 +247,21 @@ pub fn wire_ctx(
         None
     };
     let c_table = kit_table.filter(|_| signal_range.is_none());
-    let r_only = c_table.is_some() && wire.signal_r_kohm_per_um.to_bits() != unset;
+    let mut notes = Vec::new();
+    let r_given = r_flat || r_table.is_some();
+    let r_only = c_table.is_some() && r_given;
     let signal = if r_only {
         // Only the resistance is explicit; the capacitance 0 stands in until the layer mean
         // below gives the value the unit keeps for the nets that have no length (clock nets).
-        UnitRc::explicit("signal", wire.signal_r_kohm_per_um, 0.0, false)?
+        UnitRc::explicit("signal", r_knob, 0.0, false).map_err(name_table)?
     } else {
         UnitRc::explicit(
             "signal",
-            wire.signal_r_kohm_per_um,
+            r_knob,
             wire.signal_c_ff_per_um,
             signal_range.is_some(),
-        )?
+        )
+        .map_err(name_table)?
     };
     let clock = UnitRc::explicit(
         "clock",
@@ -216,46 +274,86 @@ pub fn wire_ctx(
     let clock_in_use = clock_range
         .map(|r| routing_layers(&first.layers, Some(r), CLOCK_RANGE))
         .transpose()?;
-    let unit = match signal {
+    let mut unit = match signal {
         Some(u) if r_only => {
             let mean = UnitRc::from_layers(&signal_layers)?;
             UnitRc {
                 h: (u.h.0, mean.h.1),
                 v: (u.v.0, mean.v.1),
+                sink: NO_SINK,
             }
         }
         Some(u) => u,
         None => UnitRc::from_layers(&signal_layers)?,
     };
+    // A net without a length takes the rate of the last row of the resistance table.
+    if let Some(last) = r_table.as_ref().and_then(|t| t.rows.last()) {
+        (unit.h.0, unit.v.0) = (last.rate, last.rate);
+    }
     // The clock mean is made lazily: a layer without RC is an error only when a net of
     // the clock network has a wire model. Without a range or an explicit RC it is the
-    // signal estimate.
+    // signal estimate, without the sink stub.
     let clock_unit = match (clock, clock_in_use) {
         (Some(u), _) => Ok(u),
         (None, None) => Ok(unit),
         (None, Some(l)) => UnitRc::from_layers(&l),
     };
+    unit.sink = (wire.signal_r_sink_kohm, wire.signal_c_sink_ff);
     // A kit with no table says it takes the layer mean, unless the capacitance is the user's
     // choice (explicit, or `wire.signal_c_table = none`).
-    let c_note = (c_unset && wire.signal_c_table != "none" && kit_table.is_none()).then(|| {
-        Diagnostic::new(
-            crate::codes::WIRE_C_NO_TABLE,
-            format!(
-                "library `{}` has no table of the wire capacitance by net length; signal \
-                 wires take the mean of the routing layers, {:.4} fF per um horizontal and \
-                 {:.4} vertical",
-                first.name, unit.h.1, unit.v.1
-            ),
-        )
-    });
+    if c_unset && wire.signal_c_table != "none" && kit_table.is_none() {
+        notes.push(no_table(&first.name, &unit));
+    }
     Ok(WireCtx {
         unit,
         clock_unit,
         dbu_per_um: f64::from(first.dbu_per_micron),
         knobs: crate::wire::steiner_knobs(knobs),
-        c_table,
-        c_note,
+        c_table: c_table.map(|t| std::sync::Arc::new(t.clone())),
+        r_table: r_table.map(std::sync::Arc::new),
+        notes,
     })
+}
+
+/// The knob of the resistance of signal wires by Steiner length.
+const R_BY_LENGTH: &str = "wire.signal_r_by_length";
+
+/// The resistance of signal wires: one rate (`wire.signal_r_kohm_per_um`) or a rate by Steiner
+/// length (`wire.signal_r_by_length`), never both. The table, if any, and the resistance the pair
+/// rules of [`UnitRc::explicit`] read: the knob, or 0 standing in for a table, which counts as a
+/// set resistance.
+///
+/// # Errors
+/// `TIM0444` when both are set; `TIM0445` for a bad row.
+fn signal_r(wire: &crate::knobs::WireKnobs) -> Result<(Option<CTable>, f64), Diagnostic> {
+    let r_table = CTable::by_length(R_BY_LENGTH, &wire.signal_r_by_length)?;
+    if r_table.is_none() {
+        return Ok((None, wire.signal_r_kohm_per_um));
+    }
+    if wire.signal_r_kohm_per_um.to_bits() != (-1.0_f64).to_bits() {
+        return Err(Diagnostic::new(
+            crate::codes::WIRE_R_TWICE,
+            format!(
+                "`wire.signal_r_kohm_per_um` is {} and `{R_BY_LENGTH}` has {} rows; set one of them",
+                wire.signal_r_kohm_per_um,
+                wire.signal_r_by_length.len()
+            ),
+        ));
+    }
+    Ok((r_table, 0.0))
+}
+
+/// The note (`TIM0442`) of a library with no kit table, whose signal wires take the layer mean
+/// of `unit`.
+fn no_table(library: &str, unit: &UnitRc) -> Diagnostic {
+    Diagnostic::new(
+        crate::codes::WIRE_C_NO_TABLE,
+        format!(
+            "library `{library}` has no table of the wire capacitance by net length; signal wires \
+             take the mean of the routing layers, {:.4} fF per um horizontal and {:.4} vertical",
+            unit.h.1, unit.v.1
+        ),
+    )
 }
 
 /// The Steiner tree of a net, with the driver as tree node 0 and the sinks, in sink order, as
@@ -501,8 +599,12 @@ pub fn bounded_wire(
     // Every part of the strip tree takes the larger unit RC of the two directions: only the
     // whole length is a bound of the minimum tree's, not its split between the directions.
     let (r, c) = (unit.h.0.max(unit.v.0), unit.h.1.max(unit.v.1));
-    let c_wire = c * strips.length();
-    let r_path = r * (strips.path_along + strips.path_across);
+    // The sink stubs: each sink adds its stub capacitance, and the path to a sink its stub
+    // resistance.
+    #[allow(clippy::cast_precision_loss, reason = "a count of sinks")]
+    let sinks = spec.pins.len().saturating_sub(1) as f64;
+    let c_wire = c * strips.length() + unit.sink.1 * sinks;
+    let r_path = r * (strips.path_along + strips.path_across) + unit.sink.0;
     let mut pi = [Pi::lumped(0.0); 2];
     let mut el = [Vec::new(), Vec::new()];
     for rf in Rf::ALL {

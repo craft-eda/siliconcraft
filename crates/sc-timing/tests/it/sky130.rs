@@ -252,7 +252,7 @@ fn the_sky130_kit_reads_its_table_and_takes_the_resistance_alone() {
     use sc_timing::{TimingKnobs, WireKnobs};
     let tk = TimingKnobs::default();
     let ctx = wire_ctx(set(), &tk, &WireKnobs::default()).unwrap();
-    assert!(ctx.c_table.is_some() && ctx.c_note.is_none());
+    assert!(ctx.c_table.is_some() && ctx.notes.is_empty());
     let layer_r = ctx.unit.h.0;
     // The resistance alone: the resistance is the user's, the capacitance the table's.
     let wk = WireKnobs {
@@ -260,7 +260,7 @@ fn the_sky130_kit_reads_its_table_and_takes_the_resistance_alone() {
         ..WireKnobs::default()
     };
     let ctx = wire_ctx(set(), &tk, &wk).unwrap();
-    assert!(ctx.c_table.is_some() && ctx.c_note.is_none());
+    assert!(ctx.c_table.is_some() && ctx.notes.is_empty());
     assert_eq!((ctx.unit.h.0, ctx.unit.v.0), (0.0123, 0.0123));
     assert_ne!(layer_r, 0.0123);
     // A capacitance alone is the pair error, with or without the table.
@@ -277,7 +277,7 @@ fn the_sky130_kit_reads_its_table_and_takes_the_resistance_alone() {
         ..WireKnobs::default()
     };
     let ctx = wire_ctx(set(), &tk, &wk).unwrap();
-    assert!(ctx.c_table.is_none() && ctx.c_note.is_none());
+    assert!(ctx.c_table.is_none() && ctx.notes.is_empty());
     assert_eq!(ctx.unit.h, (0.0123, 0.2));
     // With the table off the resistance alone is the pair error again.
     let wk = WireKnobs {
@@ -293,4 +293,90 @@ fn the_sky130_kit_reads_its_table_and_takes_the_resistance_alone() {
         "{}",
         e.message
     );
+}
+
+/// The knobs of the sink stub and of the resistance by length: the stub is on the signal unit
+/// and not on the clock estimate, a table of the resistance is a set resistance for the pair
+/// rule and cannot be given with the flat rate, and a net without a length takes its last row.
+/// A layer range takes the place of the kit table, with no note (the precedence of the knob
+/// reference).
+#[test]
+fn the_sky130_kit_takes_the_sink_stub_and_the_resistance_by_length() {
+    use sc_timing::para::wire_ctx;
+    use sc_timing::{TimingKnobs, WireKnobs};
+    let tk = TimingKnobs::default();
+    let rows = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let wk = WireKnobs {
+        signal_r_sink_kohm: 0.04,
+        signal_c_sink_ff: 0.03,
+        signal_r_by_length: rows(&["2:0.2", "50:0.1"]),
+        ..WireKnobs::default()
+    };
+    let ctx = wire_ctx(set(), &tk, &wk).unwrap();
+    assert!(ctx.notes.is_empty(), "{:?}", ctx.notes);
+    assert_eq!(ctx.unit.sink, (0.04, 0.03));
+    assert_eq!((ctx.unit.h.0, ctx.unit.v.0), (0.1, 0.1));
+    let clock = ctx.clock_unit.clone().unwrap();
+    assert_eq!(clock.sink, (0.0, 0.0));
+    assert_eq!(clock.h, ctx.unit.h);
+    assert!(ctx.signal_differs_from_clock());
+    let lut = sc_steiner::Lut::load().unwrap();
+    let env = ctx.env(lut);
+    let u = env.unit_at(false, 2.0).unwrap();
+    assert_eq!((u.h.0, u.sink), (0.2, (0.04, 0.03)));
+    // Both resistances: TIM0444.
+    let both = WireKnobs {
+        signal_r_kohm_per_um: 0.1,
+        ..wk.clone()
+    };
+    let e = wire_ctx(set(), &tk, &both).unwrap_err();
+    assert_eq!(*e.code(), sc_timing::codes::WIRE_R_TWICE);
+    assert!(
+        e.message.contains(
+            "`wire.signal_r_kohm_per_um` is 0.1 and `wire.signal_r_by_length` has 2 rows"
+        ),
+        "{}",
+        e.message
+    );
+    // Without the kit table the table alone is the pair error, naming the table.
+    let alone = WireKnobs {
+        signal_c_table: "none".to_owned(),
+        ..wk.clone()
+    };
+    let e = wire_ctx(set(), &tk, &alone).unwrap_err();
+    assert_eq!(*e.code(), sc_timing::codes::WIRE_R_TABLE_HALF);
+    assert!(
+        e.message
+            .contains("`wire.signal_r_by_length` is set and `wire.signal_c_ff_per_um` is not"),
+        "{}",
+        e.message
+    );
+    // With an explicit capacitance and a layer range: TIM0447, naming the table.
+    let ranged = WireKnobs {
+        signal_c_ff_per_um: 0.2,
+        signal_layer_range: rows(&["met1", "met2"]),
+        ..wk.clone()
+    };
+    let e = wire_ctx(set(), &tk, &ranged).unwrap_err();
+    assert_eq!(*e.code(), sc_timing::codes::WIRE_R_TABLE_AND_RANGE);
+    assert!(
+        e.message
+            .contains("`wire.signal_r_by_length` and `wire.signal_c_ff_per_um` are set"),
+        "{}",
+        e.message
+    );
+    // A malformed row: TIM0445.
+    let bad = WireKnobs {
+        signal_r_by_length: rows(&["2:0.2", "1:0.1"]),
+        ..WireKnobs::default()
+    };
+    let e = wire_ctx(set(), &tk, &bad).unwrap_err();
+    assert_eq!(*e.code(), sc_timing::codes::WIRE_BY_LENGTH_ROW);
+    // A layer range replaces the kit table, by precedence and with no note.
+    let range = WireKnobs {
+        signal_layer_range: rows(&["met1", "met2"]),
+        ..WireKnobs::default()
+    };
+    let ctx = wire_ctx(set(), &tk, &range).unwrap();
+    assert!(ctx.c_table.is_none() && ctx.notes.is_empty());
 }

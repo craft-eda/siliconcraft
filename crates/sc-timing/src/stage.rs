@@ -390,13 +390,13 @@ impl Timer {
     }
 
     /// [`Timer::wire_rc_per_dbu`] for a data net of Steiner length `length_dbu` database units:
-    /// the capacitance is the one the timer gives that net (the table of the kit at that length).
+    /// the rates are the ones the timer gives that net (the tables by length at that length).
+    /// The sink stubs are not in a rate per length; the stages the engine times have them.
     #[must_use]
     pub fn wire_rc_per_dbu_at(&self, length_dbu: i64) -> Option<(f64, f64)> {
         let ctx = self.wire_ctx.as_ref()?;
         Some(per_dbu(
-            &ctx.unit
-                .with_table(ctx.c_table, dbu_to_um(length_dbu, ctx.dbu_per_um)),
+            &ctx.unit_at(&ctx.unit, false, dbu_to_um(length_dbu, ctx.dbu_per_um)),
             ctx.dbu_per_um,
         ))
     }
@@ -959,16 +959,14 @@ impl<'a> StageCalc<'a> {
     }
 
     /// [`StageCalc::wire_rc_per_dbu`] for a data net of Steiner length `length_dbu` database
-    /// units: the capacitance is the one the timer gives that net, the table of the kit at that
-    /// length (the clock wire never reads the table). The one lookup the engine plans with.
+    /// units: the rates are the ones the timer gives that net, the tables by length at that
+    /// length (the clock wire never reads them). The one lookup the engine plans with. The sink
+    /// stubs are not in a rate per length; the stages the engine times have them.
     #[must_use]
     pub fn wire_rc_per_dbu_at(&self, length_dbu: i64) -> Option<(f64, f64)> {
         self.net.map(|(ctx, u, clock)| {
             let um = dbu_to_um(length_dbu, ctx.dbu_per_um);
-            per_dbu(
-                &u.with_table(ctx.c_table.filter(|_| !clock), um),
-                ctx.dbu_per_um,
-            )
+            per_dbu(&ctx.unit_at(u, clock, um), ctx.dbu_per_um)
         })
     }
 
@@ -1770,8 +1768,7 @@ impl sc_buffer::StageModel for StageCalc<'_> {
                 // net with the tree's length and the offset.
                 #[allow(clippy::cast_precision_loss, reason = "an offset of a few microns")]
                 let um = tree.1 + (dx.unsigned_abs() + dy.unsigned_abs()) as f64 / ctx.dbu_per_um;
-                let table = ctx.c_table.filter(|_| !clock);
-                let moved = tree.offset(dx, dy, &unit.with_table(table, um), ctx.dbu_per_um);
+                let moved = tree.offset(dx, dy, &ctx.unit_at(unit, clock, um), ctx.dbu_per_um);
                 me.stage_detail_on(&moved, cell, at, sinks, in_slew_ps)
             }
             _ => me.stage_detail_on(tree, cell, at, sinks, in_slew_ps),

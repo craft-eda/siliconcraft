@@ -49,6 +49,12 @@ impl RcTree {
     /// capacitance. Coordinates are in DBU; `dbu_per_um` converts them to microns. The
     /// horizontal and the vertical part of an edge each use their own unit RC.
     ///
+    /// With a sink stub in `unit` (`UnitRc::sink`, not `(0, 0)`), each sink (the tree nodes
+    /// `1..pin_caps_ff.len()`) gets one more node after all others: a leaf below the place of
+    /// the pin in the tree, joined by an edge of the stub resistance and capacitance, that
+    /// carries the pin capacitance. `node` then names that leaf for the sink, and the place in
+    /// the tree is a node with no entry in `node`. The driver has no stub.
+    ///
     /// # Panics
     /// Panics when an edge of `tree` has a parent that no earlier edge reached, which a tree
     /// from [`steiner`](sc_steiner::steiner) never has.
@@ -93,6 +99,26 @@ impl RcTree {
             edge_c.push(ec);
             pin_c.push(0.0);
             c[pp as usize] += 0.5 * ec;
+        }
+        // The stub of each sink pin: a leaf from the place of the pin in the tree, which takes
+        // the pin. The place stays a node of the tree (a sink that is also a branch point keeps
+        // its branches there), so the stub resistance is only on the path to its own pin.
+        let (sr, sc) = unit.sink;
+        if sr != 0.0 || sc != 0.0 {
+            for slot in node.iter_mut().take(pin_caps_ff.len().min(n)).skip(1) {
+                let at = *slot;
+                if at == u32::MAX {
+                    continue;
+                }
+                let id = u32::try_from(parent.len()).unwrap_or(u32::MAX);
+                *slot = id;
+                parent.push(at);
+                r.push(sr);
+                c.push(0.5 * sc);
+                edge_c.push(sc);
+                pin_c.push(0.0);
+                c[at as usize] += 0.5 * sc;
+            }
         }
         for (i, &cap) in pin_caps_ff.iter().enumerate().take(n) {
             let id = node[i];
@@ -193,6 +219,7 @@ mod tests {
         UnitRc {
             h: (0.002, 0.1),
             v: (0.004, 0.3),
+            sink: crate::wire::unit_rc::NO_SINK,
         }
     }
 
@@ -317,5 +344,77 @@ mod tests {
         let without = RcTree::build(&tree, &unit(), 1000.0, &[0.0, 0.0]);
         assert_eq!(with.total_c() - without.total_c(), 2.0);
         assert_eq!(without.total_c(), 0.1 * 10.0);
+    }
+
+    /// `unit()` with a stub of 0.05 kOhm and 0.4 fF at each sink.
+    fn stub_unit() -> UnitRc {
+        UnitRc {
+            sink: (0.05, 0.4),
+            ..unit()
+        }
+    }
+
+    #[test]
+    fn a_sink_stub_adds_its_rc_between_the_tree_and_the_pin() {
+        // 100 um horizontal: R 0.2, wire C 10; the stub R 0.05, C 0.4; pin 3 fF.
+        let tree = Tree {
+            nodes: vec![p(0, 0), p(100_000, 0)],
+            edges: vec![(0, 1)],
+        };
+        let rc = RcTree::build(&tree, &stub_unit(), 1000.0, &[0.0, 3.0]);
+        assert_eq!(rc.len(), 3);
+        // The sink is the leaf below the place of the pin.
+        assert_eq!(rc.node, [0, 2]);
+        assert_eq!(rc.parent, [0, 0, 1]);
+        assert_eq!(rc.r, [0.0, 0.2, 0.05]);
+        assert_eq!(rc.edge_c, [0.0, 10.0, 0.4]);
+        assert_eq!(rc.pin_c, [0.0, 0.0, 3.0]);
+        assert!((rc.total_c() - 13.4).abs() < 1e-12, "{}", rc.total_c());
+        // Elmore: 0.2 * (5 + 0.2 + 0.2 + 3) + 0.05 * (0.2 + 3).
+        let d = elmore(&rc);
+        let want = 0.2 * 8.4 + 0.05 * 3.2;
+        assert!((d[2] - want).abs() < 1e-12, "{} {want}", d[2]);
+    }
+
+    #[test]
+    fn a_stub_is_only_on_the_path_to_its_own_pin() {
+        // Driver (0,0), sink a at (50,0) on the way to sink b at (100,0): a is a branch point.
+        let tree = Tree {
+            nodes: vec![p(0, 0), p(50_000, 0), p(100_000, 0)],
+            edges: vec![(0, 1), (1, 2)],
+        };
+        let plain = RcTree::build(&tree, &unit(), 1000.0, &[0.0, 1.0, 1.0]);
+        let stub = RcTree::build(&tree, &stub_unit(), 1000.0, &[0.0, 1.0, 1.0]);
+        // Two stubs: 2 x 0.4 fF more, one node more per sink.
+        assert_eq!(stub.len(), plain.len() + 2);
+        assert!((stub.total_c() - plain.total_c() - 0.8).abs() < 1e-12);
+        // The path to b runs through the place of a, not through the stub of a.
+        let (a, b) = (stub.node[1] as usize, stub.node[2] as usize);
+        let mut up = vec![b];
+        while *up.last().unwrap() != 0 {
+            up.push(stub.parent[*up.last().unwrap()] as usize);
+        }
+        assert!(!up.contains(&a), "{up:?}");
+        let rs: f64 = up.iter().map(|&k| stub.r[k]).sum();
+        assert!((rs - (0.1 + 0.1 + 0.05)).abs() < 1e-12, "{rs}");
+        // The driver has no stub, and no Steiner point gets one.
+        assert_eq!(stub.node[0], 0);
+    }
+
+    #[test]
+    fn a_zero_stub_builds_the_same_tree() {
+        let tree = Tree {
+            nodes: vec![p(0, 0), p(50_000, 20_000), p(100_000, 0), p(50_000, 0)],
+            edges: vec![(0, 3), (3, 1), (3, 2)],
+        };
+        let caps = [0.0, 2.0, 4.0];
+        let zero = UnitRc {
+            sink: (0.0, 0.0),
+            ..unit()
+        };
+        assert_eq!(
+            RcTree::build(&tree, &zero, 1000.0, &caps),
+            RcTree::build(&tree, &unit(), 1000.0, &caps)
+        );
     }
 }

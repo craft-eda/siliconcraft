@@ -17,7 +17,9 @@ fn a_kit_without_a_table_gets_the_note_and_the_layer_mean() {
     };
     let ctx = wire_ctx(with_rc(), &TimingKnobs::default(), &wk).unwrap();
     assert!(ctx.c_table.is_none());
-    let note = ctx.c_note.expect("the note of a kit with no table");
+    let [note] = ctx.notes.as_slice() else {
+        panic!("one note of a kit with no table: {:?}", ctx.notes)
+    };
     assert_eq!(*note.code(), sc_timing::codes::WIRE_C_NO_TABLE);
     assert_eq!(note.code().as_str(), "TIM0442");
     let name = &with_rc().libs[0].library.name;
@@ -50,7 +52,7 @@ fn an_explicit_value_or_none_is_the_choice_of_the_user_and_has_no_note() {
     };
     for wk in [explicit, none] {
         let ctx = wire_ctx(with_rc(), &tk, &wk).unwrap();
-        assert!(ctx.c_table.is_none() && ctx.c_note.is_none());
+        assert!(ctx.c_table.is_none() && ctx.notes.is_empty());
     }
 }
 

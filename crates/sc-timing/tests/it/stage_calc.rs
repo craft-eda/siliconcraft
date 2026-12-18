@@ -253,19 +253,25 @@ fn ctx(clock_unit: Result<UnitRc, Diagnostic>) -> WireCtx {
         unit: UnitRc {
             h: SIGNAL,
             v: SIGNAL,
+            sink: (0.0, 0.0),
         },
         clock_unit,
         dbu_per_um: f64::from(with_rc().dbu_per_micron()),
         knobs: sc_timing::wire::steiner_knobs(&knobs("correlate")),
         c_table: None,
-        c_note: None,
+        r_table: None,
+        notes: Vec::new(),
     }
 }
 
 #[test]
 fn a_stage_calc_without_a_design_gives_the_bits_of_the_timer() {
     let (lib, _) = PackedLib::build(with_rc()).unwrap();
-    let ctx = ctx(Ok(UnitRc { h: CLOCK, v: CLOCK }));
+    let ctx = ctx(Ok(UnitRc {
+        h: CLOCK,
+        v: CLOCK,
+        sink: (0.0, 0.0),
+    }));
     let t = timer("correlate");
     for wire in [StageWire::Lumped, StageWire::Signal, StageWire::Clock] {
         let ours = StageCalc::new(&lib, Some(&ctx), wire, DelayMode::Correlate)
@@ -426,7 +432,11 @@ fn signal_calc(t: &Timer) -> StageCalc<'_> {
 fn the_ranking_rule_is_the_closed_form_and_leaves_the_other_stages_alone() {
     let ceff = timer("correlate");
     let (lib, _) = PackedLib::build(with_rc()).unwrap();
-    let wctx = ctx(Ok(UnitRc { h: CLOCK, v: CLOCK }));
+    let wctx = ctx(Ok(UnitRc {
+        h: CLOCK,
+        v: CLOCK,
+        sink: (0.0, 0.0),
+    }));
     let origin = Point { x: 0, y: 0 };
     let cell = buffers(&ceff)[0];
     let sinks = [sink(150.0, 0.0, 1.0), sink(260.0, 30.0, 2.0)];
@@ -475,7 +485,11 @@ fn a_stage_on_a_shared_wire_is_the_fresh_stage_and_ranks_an_offset_pin_close_to_
     let calc = calc.with_ranking();
     // The fresh stage of the ranking rule: the closed form of a calculation with no timer.
     let (lib, _) = PackedLib::build(with_rc()).unwrap();
-    let wctx = ctx(Ok(UnitRc { h: CLOCK, v: CLOCK }));
+    let wctx = ctx(Ok(UnitRc {
+        h: CLOCK,
+        v: CLOCK,
+        sink: (0.0, 0.0),
+    }));
     let closed =
         StageCalc::new(&lib, Some(&wctx), StageWire::Signal, DelayMode::Correlate).unwrap();
     let origin = Point { x: 0, y: 0 };
@@ -534,17 +548,19 @@ fn a_stage_on_a_shared_wire_is_the_fresh_stage_and_ranks_an_offset_pin_close_to_
 #[test]
 fn the_planned_wire_is_the_wire_the_stage_is_timed_with() {
     let (lib, _) = PackedLib::build(with_rc()).unwrap();
-    let table: &'static sc_timing::wire::c_table::CTable = Box::leak(Box::new(
-        sc_timing::wire::c_table::CTable::parse(
-            r#"{"library":"kit","rows":[
-                {"anchor_um":10,"c_ff_per_um":0.10},
-                {"anchor_um":1000,"c_ff_per_um":0.50}]}"#,
-        )
-        .unwrap(),
-    ));
+    let table = sc_timing::wire::c_table::CTable::parse(
+        r#"{"library":"kit","rows":[
+            {"anchor_um":10,"c_ff_per_um":0.10},
+            {"anchor_um":1000,"c_ff_per_um":0.50}]}"#,
+    )
+    .unwrap();
     let wctx = WireCtx {
-        c_table: Some(table),
-        ..ctx(Ok(UnitRc { h: CLOCK, v: CLOCK }))
+        c_table: Some(std::sync::Arc::new(table)),
+        ..ctx(Ok(UnitRc {
+            h: CLOCK,
+            v: CLOCK,
+            sink: (0.0, 0.0),
+        }))
     };
     let calc = StageCalc::new(&lib, Some(&wctx), StageWire::Signal, DelayMode::Correlate).unwrap();
     let t = timer("correlate");

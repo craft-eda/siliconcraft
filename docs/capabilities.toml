@@ -1729,7 +1729,7 @@ need = "RC tables fitted to global-route results; calibrate unrouted RC against 
 reference = "est set_layer_rc"
 status = "in-progress"
 issues = [61, 32, 1671]
-note = "Own design. The timer reads the capacitance per um of a placed signal net from a table of the kit by the Steiner length of the net, smooth between bins; the table is fitted to routed extraction by `cargo xtask wire-fit` and stored with the source of each row. The sky130 kit has one; a kit without one takes the layer mean with a note. The per-layer scale is not built."
+note = "Own design. The timer reads the capacitance per um of a placed signal net from a table of the kit by the Steiner length of the net, smooth between bins; the table is fitted to routed extraction by `cargo xtask wire-fit` and stored with the source of each row. The sky130 kit has one; a kit without one takes the layer mean with a note. A stub resistance and capacitance per sink pin and a resistance per um by Steiner length are knobs of the site, fitted per net to a reference SPEF by `cargo xtask wire-rc-fit`. The per-layer scale is not built."
 
 [[capability]]
 guide = "timing/extraction#extraction-from-routed-shapes"

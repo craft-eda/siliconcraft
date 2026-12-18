@@ -19,7 +19,8 @@ pub struct NetParasitics {
     /// The Steiner tree, in DBU.
     pub tree: Tree,
     /// The RC tree of `tree` without pin capacitances: `c` is the wire capacitance at each
-    /// node, half of each incident edge.
+    /// node, half of each incident edge. With sink stubs it has a node more per sink (the place
+    /// of the pin in the tree, which has no node of `tree`; see `RcTree::build`).
     pub rc: RcTree,
     /// Where the timer takes the wire of the net from: its stored network, the estimate, or the
     /// estimate because the stored network is not usable (`TIM0423`). `tree` and `rc` are always
@@ -52,11 +53,12 @@ pub fn net_parasitics(
     pins: Vec<VertexId>,
 ) -> Result<NetParasitics, Diagnostic> {
     let tree = net_tree(env, spec)?;
+    // No pin capacitance, but one entry per pin, so the sinks get their stubs.
     let rc = RcTree::build(
         &tree,
         &env.unit_for_tree(spec.clock_unit, &tree)?,
         env.dbu_per_um,
-        &[],
+        &vec![0.0; spec.pins.len()],
     );
     let source = match &spec.stored {
         None => RcState::Estimated,

@@ -183,8 +183,31 @@ sc_api::knobs! {
         /// kit: `auto` reads the table of the library when it has one (a note, `TIM0442`, when
         /// it has none), `none` takes the layer mean on purpose. An explicit
         /// `wire.signal_c_ff_per_um` or a `wire.signal_layer_range` is the user's choice and
-        /// is never replaced by the table. Clock nets never read it. Proposed.
+        /// takes the place of the table for every length (they compose by precedence: the
+        /// explicit value or the layer mean of the range, never the table). Clock nets never
+        /// read it. Proposed.
         signal_c_table: String = "auto", one_of("auto", "none"), proposed, experimental, semantic;
+        /// The resistance in kOhm of the stub of each sink pin of a signal net: a wire from the
+        /// place of the pin in the Steiner tree to the pin (the pin access: vias and the short
+        /// wire to the pin shape), added to the wire of the tree whatever its length. The
+        /// default 0 is no stub. The value of a kit comes from a fit of an estimate or an
+        /// extraction per net (`cargo xtask wire-rc-fit`). Clock nets have no stub. Proposed.
+        signal_r_sink_kohm: f64 = 0.0, range(0.0, 1.0e9), proposed, experimental, semantic;
+        /// The capacitance in fF of the stub of each sink pin of a signal net; see
+        /// `wire.signal_r_sink_kohm`. It is wire capacitance, not pin capacitance. The default 0
+        /// is no stub. Proposed.
+        signal_c_sink_ff: f64 = 0.0, range(0.0, 1.0e9), proposed, experimental, semantic;
+        /// The resistance per um of signal nets by their Steiner length, in place of
+        /// `wire.signal_r_kohm_per_um`: rows `LENGTH:RATE` (Steiner length in um, kOhm per um),
+        /// lengths positive and increasing, such as `["2:0.2", "20:0.1"]` (a list, because a
+        /// knob cannot hold free text). The rate is linear in the logarithm of the length
+        /// between two rows and that of the first or the last row beyond them, as the table of
+        /// the capacitance (`wire.signal_c_table`). None is no table. A net without a length
+        /// (the clock estimate when it has no knobs of its own) takes the rate of the last row.
+        /// It cannot be given with `wire.signal_r_kohm_per_um` (`TIM0444`) and, like it, needs a
+        /// capacitance of the user or of the kit table (`TIM0446`) and excludes
+        /// `wire.signal_layer_range` with an explicit capacitance (`TIM0447`). Proposed.
+        signal_r_by_length: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
         /// Resistance of the nets of the clock network in kOhm per um, instead of the layer
         /// average; -1 is unset. Both this and `wire.clock_c_ff_per_um` are set or neither,
         /// and a value excludes `wire.clock_layer_range`. Proposed.

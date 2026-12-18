@@ -11,6 +11,8 @@
     reason = "test code"
 )]
 
+use std::fmt::Write as _;
+
 use sc_api::command::CommandKind;
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
@@ -689,6 +691,11 @@ const SPEF_SDC: &str = "create_clock -name vclk -period 10\n";
 /// A session with sky130 loaded, [`SPEF_NETLIST`] and [`SPEF_SDC`] read and, if `place`, a
 /// floorplan, a global placement and a legal one.
 fn spef_session(reg: &Registry, dir: &std::path::Path, place: bool) -> Ctx {
+    spef_session_of(reg, dir, SPEF_NETLIST, place)
+}
+
+/// [`spef_session`] with the netlist `netlist`.
+fn spef_session_of(reg: &Registry, dir: &std::path::Path, netlist: &str, place: bool) -> Ctx {
     let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
@@ -723,7 +730,7 @@ fn spef_session(reg: &Registry, dir: &std::path::Path, place: bool) -> Ctx {
     )
     .unwrap();
     let v = dir.join("top.v");
-    std::fs::write(&v, SPEF_NETLIST).unwrap();
+    std::fs::write(&v, netlist).unwrap();
     run(reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
     let sdc = dir.join("top.sdc");
     std::fs::write(&sdc, SPEF_SDC).unwrap();
@@ -941,6 +948,79 @@ fn write_spef_matches_timer_trees() {
         std::fs::read(&path).unwrap(),
         std::fs::read(&again).unwrap()
     );
+}
+
+/// The sink stubs of `wire.signal_r_sink_kohm` and `wire.signal_c_sink_ff` reach the net of the
+/// timer and the written file: a net of 24 sinks gets 24 stubs, so its load grows by 24 times
+/// the stub capacitance and its resistors by 24 stubs, and every node keeps its own name.
+#[test]
+fn the_sink_stubs_raise_the_load_of_a_high_fanout_net_by_one_stub_per_sink() {
+    const SINKS: usize = 24;
+    fn write(reg: &Registry, ctx: &mut Ctx, path: &std::path::Path) -> Vec<ReadNet> {
+        run(
+            reg,
+            "io.write_spef",
+            ctx,
+            json!({"path": path.display().to_string()}),
+        )
+        .unwrap();
+        read_spef(&std::fs::read_to_string(path).unwrap())
+    }
+    fn net<'a>(all: &'a [ReadNet], name: &str) -> &'a ReadNet {
+        all.iter()
+            .find(|n| n.name == name)
+            .unwrap_or_else(|| panic!("no net {name}"))
+    }
+    let mut v = format!(
+        "module top (a, o);\n  input a;\n  output [{}:0] o;\n  wire h;\n  \
+         sky130_fd_sc_hd__buf_1 u0 (.A(a), .X(h));\n",
+        SINKS - 1
+    );
+    for k in 0..SINKS {
+        let _ = writeln!(v, "  sky130_fd_sc_hd__buf_1 g{k} (.A(h), .X(o[{k}]));");
+    }
+    v.push_str("endmodule\n");
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = spef_session_of(&reg, dir.path(), &v, true);
+    let plain = write(&reg, &mut ctx, &dir.path().join("plain.spef"));
+    let (r_sink, c_sink) = (0.05, 0.5);
+    ctx.env.knobs.insert(
+        "wire.signal_r_sink_kohm".to_owned(),
+        KnobValue::Float(r_sink),
+    );
+    ctx.env
+        .knobs
+        .insert("wire.signal_c_sink_ff".to_owned(), KnobValue::Float(c_sink));
+    let stub = write(&reg, &mut ctx, &dir.path().join("stub.spef"));
+    let (a, b) = (net(&plain, "h"), net(&stub, "h"));
+    assert_eq!(b.conns.len(), SINKS + 1);
+    #[allow(clippy::cast_precision_loss, reason = "a small count")]
+    let n = SINKS as f64;
+    assert!(
+        (b.total - a.total - n * c_sink).abs() < 1e-9,
+        "{} against {}",
+        b.total,
+        a.total
+    );
+    assert_eq!(b.caps.len(), a.caps.len() + SINKS);
+    assert_eq!(b.res.len(), a.res.len() + SINKS);
+    let r_sum = |x: &ReadNet| x.res.iter().map(|r| r.2).sum::<f64>();
+    assert!((r_sum(b) - r_sum(a) - n * r_sink).abs() < 1e-9);
+    // Every capacitor is on a node of its own, and each sink pin ends a stub of the stub RC.
+    let mut names: Vec<&str> = b.caps.iter().map(|c| c.0.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), b.caps.len(), "{:?}", b.caps);
+    for k in 0..SINKS {
+        let pin = format!("g{k}:A");
+        let into: Vec<_> = b.res.iter().filter(|r| r.1 == pin).collect();
+        assert_eq!(into.len(), 1, "{pin}: {:?}", b.res);
+        assert_eq!(into[0].2.to_bits(), r_sink.to_bits(), "{pin}");
+    }
+    // The driver has no stub: the load of a one-sink net grows by one stub.
+    let (a, b) = (net(&plain, "o[0]"), net(&stub, "o[0]"));
+    assert!((b.total - a.total - c_sink).abs() < 1e-9);
 }
 
 /// A flow that writes SPEF before placement fails its contract on `placed`, and one without

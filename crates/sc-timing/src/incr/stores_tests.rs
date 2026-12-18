@@ -556,6 +556,7 @@ fn estimator_entries_are_compared_by_bits() {
     let u = UnitRc {
         h: (0.001, 0.2),
         v: (0.001, 0.2),
+        sink: (0.0, 0.0),
     };
     let ctx = WireCtx {
         unit: u,
@@ -563,7 +564,8 @@ fn estimator_entries_are_compared_by_bits() {
         dbu_per_um: 1000.0,
         knobs: sc_steiner::SteinerKnobs::new(0, 0.3),
         c_table: None,
-        c_note: None,
+        r_table: None,
+        notes: Vec::new(),
     };
     // Driver and sink at one point: no wire, an Elmore delay of exactly 0.
     let spec = NetSpec {

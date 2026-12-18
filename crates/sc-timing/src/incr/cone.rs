@@ -730,14 +730,16 @@ impl Timer {
         // The overlay times both nets of the move with the signal unit RC, which is not what a
         // committed buffer on a data-carrying clock net would get.
         if self.clk.is_member(VertexId(driver))
-            && self.wire_ctx.as_ref().is_some_and(|c| {
-                c.c_table.is_some() || !matches!(&c.clock_unit, Ok(u) if *u == c.unit)
-            })
+            && self
+                .wire_ctx
+                .as_ref()
+                .is_some_and(crate::para::WireCtx::signal_differs_from_clock)
         {
             return Err(bad(format!(
                 "net `{net_name}` is on the clock network and its unit RC (`wire.clock_layer_range` \
                  or the `wire.clock_` RC knobs) is not that of the signal nets, or the signal nets \
-                 read a table of the wire capacitance by net length (`wire.signal_c_table`)"
+                 read a table by net length (`wire.signal_c_table`, `wire.signal_r_by_length`) or \
+                 have a sink stub (`wire.signal_r_sink_kohm`, `wire.signal_c_sink_ff`)"
             )));
         }
         if g.nets.tie[ni] {
