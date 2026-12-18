@@ -88,6 +88,31 @@ fn unsupported(why: impl Into<String>, span: Span) -> Bad {
     }
 }
 
+/// Two opposite corners of the rectangle that the polygon `pts` is, `None` when it is no
+/// rectangle: four distinct points on the corners of their bounding box, each edge (the last
+/// point joined to the first) parallel to an axis (LEF/DEF 5.8, `DIEAREA`).
+fn rect_polygon(pts: &[Pt]) -> Option<(Pt, Pt)> {
+    if pts.len() != 4 {
+        return None;
+    }
+    let (x0, x1) = (
+        pts.iter().map(|p| p.x).min()?,
+        pts.iter().map(|p| p.x).max()?,
+    );
+    let (y0, y1) = (
+        pts.iter().map(|p| p.y).min()?,
+        pts.iter().map(|p| p.y).max()?,
+    );
+    let corner = |p: &Pt| (p.x == x0 || p.x == x1) && (p.y == y0 || p.y == y1);
+    let distinct = (0..4).all(|i| (i + 1..4).all(|j| pts[i] != pts[j]));
+    let axis = (0..4).all(|i| {
+        let (p, q) = (pts[i], pts[(i + 1) % 4]);
+        p.x == q.x || p.y == q.y
+    });
+    (pts.iter().all(corner) && distinct && axis)
+        .then_some((Pt { x: x0, y: y0 }, Pt { x: x1, y: y1 }))
+}
+
 fn short(b: &[u8]) -> String {
     String::from_utf8_lossy(b).chars().take(MAX_NAME).collect()
 }
@@ -973,13 +998,21 @@ impl<'a> Reader<'a> {
         let r = (|| {
             let a = c.point()?;
             let b = c.point()?;
-            if c.peek().is_some() {
-                return Err(unsupported(
-                    "`DIEAREA` with more than two points (a polygon) is not supported",
-                    span,
-                ));
+            if c.peek().is_none() {
+                return Ok::<_, Bad>((a, b));
             }
-            Ok::<_, Bad>((a, b))
+            let mut pts = vec![a, b];
+            while c.peek().is_some() && pts.len() <= 4 {
+                pts.push(c.point()?);
+            }
+            // A polygon of four points that is a rectangle is that rectangle, with nothing lost.
+            match rect_polygon(&pts) {
+                Some(corners) if c.peek().is_none() => Ok(corners),
+                _ => Err(unsupported(
+                    "`DIEAREA` with more than two points that is not a rectangle (a polygon) is not supported",
+                    span,
+                )),
+            }
         })();
         match r {
             Ok(_) if self.die.is_some() => self.report(dup("DIEAREA is given twice", span)),
@@ -3099,11 +3132,33 @@ END NETS
 
     #[test]
     fn diearea_polygon() {
-        let src = def("DIEAREA ( 0 0 ) ( 0 10 ) ( 10 10 ) ( 10 0 ) ;\n");
-        let e = err(&src);
-        let hits = with_code(&e, &DEF0002);
-        assert_eq!(hits.len(), 1);
-        assert!(text(&src, hits[0]).starts_with("DIEAREA"));
+        // A polygon that is a rectangle is read as its two corners, in any point order.
+        for pts in [
+            "( 0 0 ) ( 0 10 ) ( 20 10 ) ( 20 0 )",
+            "( 20 10 ) ( 0 10 ) ( 0 0 ) ( 20 0 )",
+        ] {
+            let (d, _) = ok(&def(&format!("DIEAREA {pts} ;\n")));
+            let die = d.die.unwrap().value;
+            assert_eq!(die, (Pt { x: 0, y: 0 }, Pt { x: 20, y: 10 }), "{pts}");
+        }
+        // Any other polygon is refused: an L shape, a crossing order, a repeated point.
+        for pts in [
+            "( 0 0 ) ( 0 10 ) ( 10 10 ) ( 10 5 ) ( 20 5 ) ( 20 0 )",
+            "( 0 0 ) ( 20 10 ) ( 0 10 ) ( 20 0 )",
+            "( 0 0 ) ( 0 10 ) ( 0 10 ) ( 20 0 )",
+            "( 0 0 ) ( 0 10 ) ( 20 10 )",
+        ] {
+            let src = def(&format!("DIEAREA {pts} ;\n"));
+            let e = err(&src);
+            let hits = with_code(&e, &DEF0002);
+            assert_eq!(hits.len(), 1, "{pts}");
+            assert!(text(&src, hits[0]).starts_with("DIEAREA"));
+            assert!(
+                hits[0].message.contains("not a rectangle"),
+                "{}",
+                hits[0].message
+            );
+        }
     }
 
     #[test]
