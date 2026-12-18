@@ -115,7 +115,7 @@ pub(super) fn new_buffers(c: &Ctx, module: &str) -> usize {
         .filter(|&i| *d.insts.alive.get(i))
         .filter(|&i| {
             d.name(*d.modules.name.get(d.insts.parent.get(i).raw())) == module
-                && d.name(*d.insts.name.get(i)).starts_with('g')
+                && d.inst_name(i).starts_with('g')
                 && matches!(d.insts.master.get(i), MasterRef::LibCell(_))
         })
         .count()
@@ -369,10 +369,7 @@ fn reached(c: &Ctx) -> usize {
     let snap = c.db.snapshot();
     let d = &snap.design;
     let pins = d.net_pins();
-    let named = |p: sc_core::id::PinId| {
-        d.name(*d.insts.name.get(d.pins.inst.get(p.raw()).raw()))
-            .to_owned()
-    };
+    let named = |p: sc_core::id::PinId| d.inst_name(d.pins.inst.get(p.raw()).raw()).into_owned();
     let drv = (0..d.pins.len())
         .map(sc_core::id::PinId::new)
         .find(|&p| {
@@ -949,7 +946,7 @@ fn a_full_adder_with_two_loaded_outputs_is_buffered_on_both_outputs_and_timed() 
     let snap = c.db.snapshot();
     let d = &snap.design;
     let fa = (0..d.insts.len())
-        .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "f")
+        .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == "f")
         .unwrap();
     let mut out_pins = 0;
     for p in 0..d.pins.inst.len() {

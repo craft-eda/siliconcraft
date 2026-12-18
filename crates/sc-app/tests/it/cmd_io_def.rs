@@ -343,7 +343,7 @@ fn placed_def_rejects_unplaced() {
     let d = ctx.db.snapshot().design;
     let mut unplaced: Vec<String> = (0..d.insts.len())
         .filter(|&i| *d.insts.status.get(i) == sc_db::PlaceStatus::Unplaced)
-        .map(|i| ctx.db.name(*d.insts.name.get(i)).to_owned())
+        .map(|i| d.inst_name(i).into_owned())
         .collect();
     unplaced.sort();
     assert_eq!(unplaced, ["u4", "u5"]);

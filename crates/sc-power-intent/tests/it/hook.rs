@@ -6,7 +6,6 @@ use std::sync::Arc;
 use sc_api::diag::Severity;
 use sc_core::hier_name::{Form, HierPath};
 use sc_core::id::InstId;
-use sc_core::names::NameLookup;
 use sc_db::Db;
 use sc_power_intent::{DesignViewOf, FolderFiles, PowerIntent, read_upf};
 use sc_upf::intent::AttrTarget;
@@ -143,15 +142,15 @@ fn domain_elements_resolve_after_flatten() {
     let d = &snap.design;
     // The design is flat now: no module net `a` or `m0/a` is left in the top module, and the
     // instances are named by path.
-    let names: Vec<&str> = (0..d.nets.len())
+    let names: Vec<std::borrow::Cow<'_, str>> = (0..d.nets.len())
         .filter(|&n| d.nets.is_alive(sc_core::id::NetId::new(n)))
-        .map(|n| d.name(*d.nets.name.get(n)))
+        .map(|n| d.net_name(n))
         .collect();
-    assert!(!names.contains(&"m0/a"), "{names:?}");
+    assert!(!names.iter().any(|n| n == "m0/a"), "{names:?}");
     assert!(
         (0..d.insts.len())
             .filter(|&i| d.insts.is_alive(InstId::new(i)))
-            .any(|i| d.name(*d.insts.name.get(i)) == "m0/l0/c0")
+            .any(|i| d.inst_name(i) == "m0/l0/c0")
     );
     // The record is unchanged and every name of it resolves the same way: the intent of the
     // same file on the flat design is the record.
@@ -196,7 +195,7 @@ fn a_name_flatten_cannot_follow_is_an_error() {
     let d = t.design();
     let c0 = (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == "c0")
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == "c0")
         .unwrap();
     t.delete_inst(c0).unwrap();
     sc_db::flatten(&mut t).unwrap();
@@ -220,7 +219,7 @@ fn a_scope_that_is_gone_names_the_scope() {
     let d = t.design();
     let l0 = (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == "l0")
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == "l0")
         .unwrap();
     t.delete_inst(l0).unwrap();
     sc_db::flatten(&mut t).unwrap();
@@ -251,7 +250,7 @@ fn inst_named(t: &sc_db::Txn<'_>, name: &str) -> InstId {
     let d = t.design();
     (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == name)
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == name)
         .unwrap()
 }
 

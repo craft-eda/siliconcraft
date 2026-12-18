@@ -1152,8 +1152,8 @@ const CHAIN: &str = "module top(input clk, input a, output y);\n\
 /// The activity of the output pin `Y` of instance `name` that no net carries.
 fn net_pin(snap: &sc_db::Snapshot, acts: &Activities, name: &str) -> Activity {
     let design = &snap.design;
-    let inst = (0..design.insts.name.len())
-        .find(|&k| &**design.names.get(design.insts.name.get(k).raw()) == name)
+    let inst = (0..design.insts.len())
+        .find(|&k| &*design.inst_name(k) == name)
         .unwrap();
     let cell = if name == "u_clk" {
         "sky130_fd_sc_hd__clkinv_2"
@@ -1333,8 +1333,8 @@ fn a_uniform_activity_gives_each_clock_tree_its_own_clock() {
     // two inputs is data (the timer cuts a gate that leads to no clock pin).
     let pin_of = |inst: &str, cell: &str, pin: &str| {
         let design = &snap.design;
-        let at = (0..design.insts.name.len())
-            .find(|&k| &**design.names.get(design.insts.name.get(k).raw()) == inst)
+        let at = (0..design.insts.len())
+            .find(|&k| &*design.inst_name(k) == inst)
             .unwrap();
         let lib = &common::sky130().libs[0].library;
         let master = lib.masters.iter().find(|m| m.name == cell).unwrap();

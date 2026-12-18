@@ -126,7 +126,7 @@ fn given_macros_are_planned_in_input_order() {
     let id = |n: &str| {
         let d = &db.snapshot().design;
         (0..d.insts.len())
-            .find(|&i| d.name(*d.insts.name.get(i)) == n)
+            .find(|&i| d.inst_name(i) == n)
             .map(InstId::new)
             .unwrap()
     };
@@ -276,7 +276,7 @@ fn a_placed_macro_that_is_not_given_stays_and_counts_for_the_overlap() {
     let snap = db.snapshot();
     let d = &snap.design;
     let m0 = (0..d.insts.len())
-        .find(|&i| d.name(*d.insts.name.get(i)) == "m0")
+        .find(|&i| d.inst_name(i) == "m0")
         .map(InstId::new)
         .unwrap();
     drop(snap);

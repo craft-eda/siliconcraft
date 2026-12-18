@@ -516,7 +516,7 @@ pub(crate) fn insts(c: &Ctx) -> Vec<(u32, String, String)> {
                 sc_db::MasterRef::LibCell(l) => d.libs.as_deref().unwrap().master(l).name.clone(),
                 sc_db::MasterRef::Module(m) => format!("module {}", m.raw()),
             };
-            (i, c.db.name(*d.insts.name.get(i)).to_owned(), master)
+            (i, d.inst_name(i).into_owned(), master)
         })
         .collect()
 }

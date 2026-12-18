@@ -199,11 +199,7 @@ pub(crate) fn setup(
                         let o = *snap.design.insts.orient.get(i.raw());
                         Moved {
                             inst: i,
-                            name: snap
-                                .design
-                                .names
-                                .get(snap.design.insts.name.get(i.raw()).raw())
-                                .to_string(),
+                            name: snap.design.inst_name(i).to_string(),
                             from: at,
                             from_orient: o,
                             to: at,

@@ -18,7 +18,6 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, ModuleId};
-use sc_core::names::NameLookup as _;
 use sc_db::{Db, MasterRef, PlaceStatus, PlacementOverlay};
 use sc_def::Version;
 use sc_io::def::SpecialViaForm;
@@ -84,7 +83,7 @@ pub fn write_trial_def(
                 TRIAL_DEF_UNPLACED,
                 format!(
                     "the cell `{}` has no place in the trial placement",
-                    f.name(*f.insts.name.get(i))
+                    f.inst_name(i)
                 ),
             ));
         }

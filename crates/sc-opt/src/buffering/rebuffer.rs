@@ -1387,8 +1387,7 @@ fn hier_of<'a>(
 }
 
 fn net_name(d: &sc_db::Design, n: NetId) -> String {
-    use sc_core::names::NameLookup as _;
-    d.name(*d.nets.name.get(n.raw())).to_owned()
+    d.net_name(n).into_owned()
 }
 
 /// The look at one net of the graph at the start: a root, the small subtrees of a large tree,

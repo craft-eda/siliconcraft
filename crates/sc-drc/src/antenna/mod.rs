@@ -564,10 +564,7 @@ impl Nets for Gathered<'_> {
     }
 
     fn net_name(&self, n: usize) -> String {
-        self.d
-            .names
-            .get(self.d.nets.name.get(n as u32).raw())
-            .to_string()
+        self.d.net_name(n as u32).to_string()
     }
 
     fn pin_name(&self, inst: u32, pin: u16) -> String {
@@ -583,7 +580,7 @@ impl Nets for Gathered<'_> {
                 u16::try_from(key).unwrap_or(u16::MAX),
             ),
             Left::Unplaced | Left::NotInMaster => sc_core::hier_name::object_parts(
-                self.d.names.get(self.d.insts.name.get(inst).raw()),
+                &self.d.inst_name(inst),
                 self.d.names.get(self.d.pins.port.get(key).raw()),
             )
             .concat(),
@@ -594,7 +591,7 @@ impl Nets for Gathered<'_> {
 /// The name `instance/pin` of pin `pin` of the master of instance row `inst`.
 #[must_use]
 pub fn gate_name(d: &Design, libs: &LibSet, inst: u32, pin: u16) -> String {
-    let name = d.names.get(d.insts.name.get(inst).raw());
+    let name = d.inst_name(inst);
     let pin_name = match *d.insts.master.get(inst) {
         MasterRef::LibCell(c) if c.raw() < libs.cell_count() => libs
             .master(c)
@@ -603,5 +600,5 @@ pub fn gate_name(d: &Design, libs: &LibSet, inst: u32, pin: u16) -> String {
             .map_or_else(|| format!("pin#{pin}"), |p| p.name.clone()),
         _ => format!("pin#{pin}"),
     };
-    sc_core::hier_name::object_parts(name, &pin_name).concat()
+    sc_core::hier_name::object_parts(&name, &pin_name).concat()
 }

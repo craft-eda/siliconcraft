@@ -1500,10 +1500,10 @@ pub fn analyse(
         (design.pins.inst.get(src).raw(), (pin, v, net))
     });
     drop(cell_vertices);
-    let pins = sc_kernel::csr_from_pairs(design.insts.name.len() as usize, &pairs)?;
+    let pins = sc_kernel::csr_from_pairs(design.insts.len() as usize, &pairs)?;
     drop(pairs);
     // The library cell of each instance with pins (a lookup of the timer once per instance).
-    let cell_ids: Vec<u32> = sc_kernel::map_range(design.insts.name.len() as usize, |i| {
+    let cell_ids: Vec<u32> = sc_kernel::map_range(design.insts.len() as usize, |i| {
         pins.row(i).first().map_or(NONE, |p| {
             id(timer
                 .vertex_info(VertexId(p.1))
@@ -1514,7 +1514,7 @@ pub fn analyse(
     let cell_of = |inst: u32| -> usize { cell_ids[inst as usize] as usize };
     // Instances of cells without Liberty (fill and tap cells) have no power data: they are
     // counted in one note and left out of the groups and of the voltage check.
-    let n_all = design.insts.name.len() as usize;
+    let n_all = design.insts.len() as usize;
     let skipped = sc_kernel::compact(n_all, |i| {
         !pins.row(i).is_empty() && !recs[cell_of(id(i))].has_liberty
     });

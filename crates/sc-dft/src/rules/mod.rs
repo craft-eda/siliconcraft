@@ -635,13 +635,13 @@ fn second_instance(design: &Design, m: &Model, k: usize) -> String {
             continue;
         }
         let parent = *design.insts.parent.get(i);
-        let name = sc_core::names::NameLookup::name(design, *design.insts.name.get(i));
+        let name = design.inst_name(i);
         let path = m
             .mods
             .iter()
             .position(|x| x.id == parent)
             .map_or("", |row| m.paths[row].as_str());
-        return sc_core::hier_name::object(path, name);
+        return sc_core::hier_name::object(path, &name);
     }
     m.paths[k].clone()
 }
@@ -1030,14 +1030,14 @@ fn check_record(d: &Design, rec: &ScanRecord, report: &mut RuleReport) {
             report.cells_checked += 1;
             if !inst_live(cell.inst) {
                 let name = if cell.inst.raw() != GONE && cell.inst.raw() < d.insts.len() {
-                    d.name(*d.insts.name.get(cell.inst.raw())).to_owned()
+                    d.inst_name(cell.inst).into_owned()
                 } else {
                     String::new()
                 };
                 gone.push((pos, name));
                 continue;
             }
-            let name = d.name(*d.insts.name.get(cell.inst.raw())).to_owned();
+            let name = d.inst_name(cell.inst).into_owned();
             if !pin_live(cell.si) || !pin_live(cell.so) {
                 pin_gone.push((pos, name.clone()));
             } else if !connected(cell.si) || !connected(cell.so) {
@@ -1133,7 +1133,7 @@ fn check_record(d: &Design, rec: &ScanRecord, report: &mut RuleReport) {
     let twice: Vec<String> = in_chain
         .windows(2)
         .filter(|w| w[0] == w[1])
-        .map(|w| d.name(*d.insts.name.get(w[0].raw())).to_owned())
+        .map(|w| d.inst_name(w[0].raw()).into_owned())
         .collect();
     if !twice.is_empty() {
         report.violations.push(
@@ -1152,7 +1152,7 @@ fn check_record(d: &Design, rec: &ScanRecord, report: &mut RuleReport) {
         .scannable
         .iter()
         .filter(|i| in_chain.binary_search(i).is_err())
-        .map(|i| d.name(*d.insts.name.get(i.raw())).to_owned())
+        .map(|&i| d.inst_name(i).into_owned())
         .collect();
     if !loose.is_empty() {
         report.violations.push(

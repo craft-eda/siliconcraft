@@ -12,7 +12,6 @@
 use sc_buffer::{Src, StageModel, Term};
 use sc_core::geom::Point;
 use sc_core::id::{InstId, ModuleId, NetId};
-use sc_core::names::NameLookup;
 use sc_db::{MasterRef, Op, PortDir};
 use sc_opt::{
     Entry, Hier, Names, NetBuild, NetInput, NetRef, SegInput, Segments, apply, build_net, verify,
@@ -153,7 +152,7 @@ pub(crate) fn applies_with(
         if i.index() >= old {
             return pin(b.plan.buffers[i.index() - old].at, IN_OFF);
         }
-        let name = d.name(*d.insts.name.get(i.raw()));
+        let name = d.inst_name(i);
         places
             .iter()
             .find(|p| p.0 == name)
@@ -166,7 +165,7 @@ pub(crate) fn applies_with(
         if !d.insts.is_alive(id) {
             continue;
         }
-        let name = d.name(*d.insts.name.get(id.raw())).to_owned();
+        let name = d.inst_name(id).into_owned();
         if (i as usize) < old && name == "g0" {
             drivers.push((id, drv, DRIVER_CAP, "Y"));
         } else if i as usize >= old {
@@ -198,7 +197,7 @@ pub(crate) fn applies_with(
         assert!(
             load <= lim + 1e-9,
             "the stage of `{}` at {at:?} has {load} fF against {lim} fF",
-            d.name(*d.insts.name.get(id.raw()))
+            d.inst_name(id)
         );
     }
 }

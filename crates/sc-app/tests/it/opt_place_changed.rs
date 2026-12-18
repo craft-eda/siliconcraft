@@ -60,7 +60,7 @@ fn start(utilisation: f64, tree: bool) -> (Arc<sc_app::Registry>, Ctx) {
 fn find(d: &Design, name: &str) -> InstId {
     (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == name)
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == name)
         .unwrap()
 }
 

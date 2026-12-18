@@ -134,7 +134,7 @@ const WALK: usize = 400;
 const MIX: [usize; 3] = [60, 15, 20];
 
 fn name_of(d: &Design, inst: u32) -> String {
-    d.names.get(d.insts.name.get(inst).raw()).to_string()
+    d.inst_name(inst).to_string()
 }
 
 /// Makes a trace of `steps` steps for `d` from `seed`.

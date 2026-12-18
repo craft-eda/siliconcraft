@@ -1300,8 +1300,7 @@ pub(super) fn edit(ctx: &mut Ctx, insts: &[&str], nets: &[&str]) {
     let d = &snap.design;
     let inst_ids: Vec<sc_core::id::InstId> = (0..d.insts.len())
         .filter(|&i| {
-            d.insts.is_alive(sc_core::id::InstId::new(i))
-                && insts.contains(&&**d.names.get(d.insts.name.get(i).raw()))
+            d.insts.is_alive(sc_core::id::InstId::new(i)) && insts.contains(&&*d.inst_name(i))
         })
         .map(sc_core::id::InstId::new)
         .collect();
@@ -1598,10 +1597,7 @@ fn pin_of(d: &sc_db::Design, inst: &str, port: &str) -> sc_core::id::PinId {
     let p = (0..d.pins.len())
         .find(|&p| {
             d.insts.is_alive(*d.pins.inst.get(p))
-                && **d
-                    .names
-                    .get(d.insts.name.get(d.pins.inst.get(p).raw()).raw())
-                    == *inst
+                && *d.inst_name(d.pins.inst.get(p).raw()) == *inst
                 && **d.names.get(d.pins.port.get(p).raw()) == *port
         })
         .unwrap();
@@ -1722,13 +1718,7 @@ fn a_moved_pin_and_a_swapped_master_change_the_fingerprint_with_every_count_the_
         .unwrap();
     let u3 = (0..snap.design.insts.len())
         .map(sc_core::id::InstId::new)
-        .find(|&i| {
-            **snap
-                .design
-                .names
-                .get(snap.design.insts.name.get(i.raw()).raw())
-                == *"u3"
-        })
+        .find(|&i| *snap.design.inst_name(i) == *"u3")
         .unwrap();
     drop(snap);
     let mut t = ctx.db.begin();

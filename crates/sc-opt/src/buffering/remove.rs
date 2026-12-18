@@ -189,7 +189,7 @@ pub fn remove_trees_in(
     let d = &snap.design;
     for (why, (n, first, named)) in &kept {
         out.kept.insert(keep_name(*why).to_owned(), *n);
-        let name = sc_core::names::NameLookup::name(d, *d.insts.name.get(first.raw()));
+        let name = d.inst_name(first);
         let diag = match why {
             Keep::Clock => Diagnostic::new(
                 KEPT_CLOCK,

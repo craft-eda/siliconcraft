@@ -58,10 +58,7 @@ pub fn obj_name(d: &Design, obj: Obj) -> String {
     match obj {
         Obj::Pin(p) if p.raw() < d.pins.len() => {
             let inst = *d.pins.inst.get(p.raw());
-            sc_core::hier_name::object(
-                d.name(*d.insts.name.get(inst.raw())),
-                d.name(*d.pins.port.get(p.raw())),
-            )
+            sc_core::hier_name::object(&d.inst_name(inst), d.name(*d.pins.port.get(p.raw())))
         }
         Obj::Port(p) if p.raw() < d.ports.len() => d.port_names(p.raw()).0,
         Obj::Pin(p) => format!("{p}"),
@@ -77,7 +74,7 @@ pub fn instance_name(d: &Design, obj: Obj) -> Option<String> {
     match obj {
         Obj::Pin(p) if p.raw() < d.pins.len() => {
             let inst = *d.pins.inst.get(p.raw());
-            Some(d.name(*d.insts.name.get(inst.raw())).to_owned())
+            Some(d.inst_name(inst).into_owned())
         }
         _ => None,
     }
@@ -110,13 +107,13 @@ pub fn resolve_names(d: &Design, names: &[String]) -> std::collections::BTreeMap
             if !*d.insts.alive.get(i) || d.top != Some(*d.insts.parent.get(i)) {
                 continue;
             }
-            let name = d.name(*d.insts.name.get(i));
-            if !cells.contains(name) {
+            let name = d.inst_name(i);
+            if !cells.contains(&*name) {
                 continue;
             }
             for p in inst_pins(d, InstId::new(i)) {
                 let full =
-                    sc_core::hier_name::object_parts(name, d.name(*d.pins.port.get(p.raw())))
+                    sc_core::hier_name::object_parts(&name, d.name(*d.pins.port.get(p.raw())))
                         .concat();
                 if want.contains(full.as_str()) {
                     found.entry(full).or_insert(Obj::Pin(p));
@@ -133,10 +130,10 @@ pub fn net_name(d: &Design, n: NetId) -> String {
     if n.raw() >= d.nets.len() {
         return format!("{n}");
     }
-    let base = d.name(*d.nets.name.get(n.raw()));
+    let base = d.net_name(n);
     match d.nets.bit_of(n) {
         Some(b) => format!("{base}[{b}]"),
-        None => base.to_owned(),
+        None => base.into_owned(),
     }
 }
 

@@ -78,7 +78,7 @@ fn start(dir: &Path, v: &str, s: &str, util: f64) -> (std::sync::Arc<sc_app::Reg
 fn inst(d: &Design, name: &str) -> InstId {
     (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == name)
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == name)
         .unwrap_or_else(|| panic!("no instance {name}"))
 }
 
@@ -208,7 +208,7 @@ fn a_weak_driver_with_a_far_critical_sink_gets_a_strong_buffer_near_the_driver()
     let new: Vec<String> = (0..d.insts.len())
         .map(InstId::new)
         .filter(|&i| d.insts.is_alive(i))
-        .map(|i| d.name(*d.insts.name.get(i.raw())).to_owned())
+        .map(|i| d.inst_name(i).into_owned())
         .filter(|n| n.starts_with('g'))
         .collect();
     assert_eq!(
@@ -286,7 +286,7 @@ fn instance_dump(d: &Design) -> Vec<String> {
                 .collect();
             text.push(format!(
                 "{} {} {nets:?} {:?} {:?}",
-                d.name(*d.insts.name.get(i.raw())),
+                d.inst_name(i),
                 cell_of(d, i),
                 d.insts.status.get(i.raw()),
                 d.insts.origin_of(i)
@@ -850,7 +850,7 @@ fn alive(d: &Design, names: &[&str]) -> Vec<bool> {
         .map(|n| {
             (0..d.insts.len())
                 .map(InstId::new)
-                .any(|i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == *n)
+                .any(|i| d.insts.is_alive(i) && d.inst_name(i) == *n)
         })
         .collect()
 }
@@ -1138,7 +1138,7 @@ fn design_text(c: &Ctx) -> Vec<String> {
                 .collect();
             text.push(format!(
                 "{} {} {nets:?} {:?}",
-                d.name(*d.insts.name.get(i.raw())),
+                d.inst_name(i),
                 cell_of(&d, i),
                 d.insts.status.get(i.raw()),
             ));

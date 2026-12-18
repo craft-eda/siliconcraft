@@ -13,7 +13,6 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_core::hier_name::HierPath;
 use sc_core::id::{InstId, ModuleId, NetId};
-use sc_core::names::NameLookup;
 use sc_db::dont_touch::DontTouch;
 use sc_db::library::{FnVar, Function, Master, PinDirection};
 use sc_db::{Design, InstOrigin, LibSet, MasterRef, PortDir, Txn};
@@ -51,12 +50,13 @@ fn buffer_scope(
     moves: &[crate::plan::PinMove],
 ) -> Option<HierPath> {
     let scopes = names.scopes()?;
-    let sinks = moves
+    let sinks: Vec<_> = moves
         .iter()
         .map(|m| *d.pins.inst.get(m.pin.raw()))
         .filter(|&i| *d.insts.parent.get(i.raw()) == module)
-        .map(|i| d.name(*d.insts.name.get(i.raw())));
-    Some(scopes.common_scope(sinks))
+        .map(|i| d.inst_name(i))
+        .collect();
+    Some(scopes.common_scope(sinks.iter().map(|n| &**n)))
 }
 
 fn format_buffer_name(
@@ -129,8 +129,8 @@ fn check_dont_touch(
         None => Ok(()),
         Some(o) => {
             let (kind, name) = match o {
-                crate::guard::Object::Inst(i) => ("instance", txn.name(*d.insts.name.get(i.raw()))),
-                crate::guard::Object::Net(n) => ("net", txn.name(*d.nets.name.get(n.raw()))),
+                crate::guard::Object::Inst(i) => ("instance", d.inst_name(i)),
+                crate::guard::Object::Net(n) => ("net", d.net_name(n)),
             };
             Err(Diagnostic::new(
                 DONT_TOUCH_EDIT,

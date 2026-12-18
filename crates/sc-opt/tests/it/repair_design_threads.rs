@@ -452,13 +452,7 @@ fn run_legalized_case(sn: &str, nb_count: usize, threads: usize) -> (String, Vec
         let nb = (0..snap.design.insts.len())
             .map(sc_core::id::InstId::new)
             .find(|&id| {
-                snap.design.insts.is_alive(id)
-                    && snap
-                        .design
-                        .names
-                        .get(snap.design.insts.name.get(id.raw()).raw())
-                        .as_ref()
-                        == name
+                snap.design.insts.is_alive(id) && snap.design.inst_name(id).as_ref() == name
             })
             .unwrap();
         nb_xs.push(*snap.design.insts.x.get(nb.raw()));

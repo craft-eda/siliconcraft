@@ -12,7 +12,6 @@ use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Orient, Rect, sideways};
 use sc_core::id::{InstId, LibCellId, ModuleId};
-use sc_core::names::NameLookup as _;
 use sc_db::{Design, LibSet, MasterRef, PlaceStatus};
 use sc_pins::io::{GUIDES, SupplyRole};
 use sc_pins::{IoRules, MadeKind, MadePad};
@@ -198,20 +197,21 @@ pub fn collect(
         .chain(supply_made.keys().copied())
         .chain(finish_made.keys().copied())
         .collect();
-    let hits: Vec<(&str, InstId)> = if watch.is_empty() && prefixes.is_empty() {
+    let hits: Vec<(std::borrow::Cow<'_, str>, InstId)> = if watch.is_empty() && prefixes.is_empty()
+    {
         Vec::new()
     } else {
         (0..d.insts.len())
             .into_par_iter()
             .filter(|&i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == top)
             .filter_map(|i| {
-                let n = d.name(*d.insts.name.get(i));
-                (watch.contains(n) || prefixes.iter().any(|p| n.starts_with(p)))
+                let n = d.inst_name(i);
+                (watch.contains(&*n) || prefixes.iter().any(|p| n.starts_with(p)))
                     .then_some((n, InstId::new(i)))
             })
             .collect()
     };
-    let exist: BTreeMap<&str, InstId> = hits.into_iter().collect();
+    let exist: BTreeMap<std::borrow::Cow<'_, str>, InstId> = hits.into_iter().collect();
 
     for p in &ring.pad_list {
         if !ring.rule_guide.contains_key(&p.name) {
@@ -227,9 +227,7 @@ pub fn collect(
                 b,
                 orient,
             }),
-            None => ring
-                .unplaced
-                .push(d.name(*d.insts.name.get(p.inst.raw())).to_owned()),
+            None => ring.unplaced.push(d.inst_name(p.inst).into_owned()),
         }
     }
     for s in &io.supplies {
@@ -299,8 +297,8 @@ pub fn collect(
     }
     ring.taken = exist
         .keys()
-        .filter(|n| prefixes.iter().any(|p| n.starts_with(p)) && !ours_names.contains(**n))
-        .map(|n| (*n).to_owned())
+        .filter(|n| prefixes.iter().any(|p| n.starts_with(p)) && !ours_names.contains(&***n))
+        .map(ToString::to_string)
         .collect();
     Ok(ring)
 }
@@ -583,15 +581,15 @@ pub fn ring_net_conns(d: &Design) -> Result<Vec<RingNetConns>, Diagnostic> {
         .iter()
         .flat_map(|r| r.cells.iter().map(String::as_str))
         .collect();
-    let found: Vec<(&str, InstId)> = (0..d.insts.len())
+    let found: Vec<(std::borrow::Cow<'_, str>, InstId)> = (0..d.insts.len())
         .into_par_iter()
         .filter(|&i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == top)
         .filter_map(|i| {
-            let n = d.name(*d.insts.name.get(i));
-            wanted.contains(n).then_some((n, InstId::new(i)))
+            let n = d.inst_name(i);
+            wanted.contains(&*n).then_some((n, InstId::new(i)))
         })
         .collect();
-    let inst: BTreeMap<&str, InstId> = found.into_iter().collect();
+    let inst: BTreeMap<std::borrow::Cow<'_, str>, InstId> = found.into_iter().collect();
     let mut nets: BTreeMap<String, RingNetConns> = BTreeMap::new();
     for run in &record.ring {
         for seg in &run.pins {
@@ -641,12 +639,12 @@ pub fn ring_net_conns(d: &Design) -> Result<Vec<RingNetConns>, Diagnostic> {
     }
     // The writers join by name: a ring net is no signal net, and no supply net of the other kind.
     let names: HashSet<&str> = nets.keys().map(String::as_str).collect();
-    let live: Vec<&str> = (0..d.nets.len())
+    let live: Vec<std::borrow::Cow<'_, str>> = (0..d.nets.len())
         .into_par_iter()
         .filter(|&i| *d.nets.alive.get(i) && *d.nets.parent.get(i) == top)
         .filter_map(|i| {
-            let n = d.name(*d.nets.name.get(i));
-            names.contains(n).then_some(n)
+            let n = d.net_name(i);
+            names.contains(&*n).then_some(n)
         })
         .collect();
     let supplies: Vec<(&str, bool)> = crate::pdn::data_of(d).map_or_else(Vec::new, |p| {

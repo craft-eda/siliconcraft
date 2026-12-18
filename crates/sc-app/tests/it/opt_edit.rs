@@ -158,15 +158,13 @@ fn dump(d: &Design) -> Vec<String> {
             MasterRef::LibCell(c) => d.libs.as_ref().unwrap().master(*c).name.clone(),
             MasterRef::Module(m) => d.name(*d.modules.name.get(m.raw())).to_owned(),
         };
-        let iname = d.name(*d.insts.name.get(i)).to_owned();
+        let iname = d.inst_name(i).into_owned();
         for p in d.pins_of(inst) {
-            let net = d.pins.net.get(p.raw()).map(|n| {
-                format!(
-                    "{}{:?}",
-                    d.name(*d.nets.name.get(n.raw())),
-                    d.nets.bit_of(n)
-                )
-            });
+            let net = d
+                .pins
+                .net
+                .get(p.raw())
+                .map(|n| format!("{}{:?}", d.net_name(n), d.nets.bit_of(n)));
             // The reader adds the unconnected supply pins of a cell.
             let Some(net) = net else { continue };
             out.push(format!(

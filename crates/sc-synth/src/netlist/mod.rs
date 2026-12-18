@@ -247,8 +247,8 @@ pub fn verify_design(d: &Design) -> Vec<Diagnostic> {
                 format!(
                     "pin `{}` of instance `{}` is on net `{}`, {why}",
                     d.name(*d.pins.port.get(i)),
-                    d.name(*d.insts.name.get(inst.raw())),
-                    d.name(*d.nets.name.get(net.raw())),
+                    d.inst_name(inst),
+                    d.net_name(net),
                 ),
             ));
         }
@@ -270,7 +270,7 @@ pub fn verify_design(d: &Design) -> Vec<Diagnostic> {
                 format!(
                     "port `{}` is on net `{}`, {why}",
                     d.name(*d.ports.name.get(i)),
-                    d.name(*d.nets.name.get(net.raw())),
+                    d.net_name(net),
                 ),
             ));
         }

@@ -193,12 +193,12 @@ fn used_names(d: &Design) -> Result<BTreeSet<(u32, String)>, Diagnostic> {
         Ok(parts.into_iter().flatten().collect())
     };
     let mut out: BTreeSet<(u32, String)> = scan(d.insts.len(), &|i| *d.insts.alive.get(i), &|i| {
-        (d.insts.parent.get(i).raw(), *d.insts.name.get(i))
+        (d.insts.parent.get(i).raw(), d.inst_local_id(i))
     })?
     .into_iter()
     .collect();
     out.extend(scan(d.nets.len(), &|i| *d.nets.alive.get(i), &|i| {
-        (d.nets.parent.get(i).raw(), *d.nets.name.get(i))
+        (d.nets.parent.get(i).raw(), d.net_local_id(i))
     })?);
     Ok(out)
 }
@@ -246,7 +246,7 @@ fn loads_of(
             format!(
                 "`{}` of `{}`",
                 d.name(*d.pins.port.get(s.raw())),
-                d.name(*d.insts.name.get(inst))
+                d.inst_name(inst)
             )
         };
         match pin_direction(d, libs, s) {
@@ -360,7 +360,7 @@ fn plan(d: &Design, marks: &DontTouch) -> Result<Plan, Diagnostic> {
         let i = out.inst.raw();
         let row =
             |m: &BTreeMap<u32, Vec<PinId>>| m.get(&out.net.raw()).cloned().unwrap_or_default();
-        let net_name = d.name(*d.nets.name.get(out.net.raw()));
+        let net_name = d.net_name(out.net);
         // The one check of the edit API: a marked tie cell or net is left as it is.
         let free = guard.inst_free(out.inst, Fix::Split) & guard.net_free(out.net, Fix::Split);
         if !free {
@@ -480,12 +480,13 @@ fn apply(
         // its sinks (a port is at the top). A tie with no sink stays in the top scope.
         let scope = match &lookup {
             Some(lookup) => {
-                let sinks = tie
+                let sinks: Vec<std::borrow::Cow<'_, str>> = tie
                     .sinks
                     .iter()
-                    .map(|p| d.name(*d.insts.name.get(d.pins.inst.get(p.raw()).raw())))
-                    .chain(tie.ports.iter().map(|_| ""));
-                lookup.common_scope(sinks)
+                    .map(|p| d.inst_name(*d.pins.inst.get(p.raw())))
+                    .chain(tie.ports.iter().map(|_| std::borrow::Cow::Borrowed("")))
+                    .collect();
+                lookup.common_scope(sinks.iter().map(|n| &**n))
             }
             _ => HierPath::root(),
         };

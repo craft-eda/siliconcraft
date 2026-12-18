@@ -3,7 +3,7 @@ use sc_db::Design;
 
 use super::{
     Error, Kind, Limits, NetIndex, Page, instance_live, invalid, module_live, net_live, not_found,
-    page_limit, text,
+    page_limit, text, text_of,
 };
 
 /// One end of a net: an instance pin or a module port.
@@ -92,7 +92,7 @@ pub(crate) fn endpoint_row(
             bit: d.pins.bit_of(PinId::new(raw)),
             owner_kind: Kind::Instance,
             owner_id: inst,
-            owner_name: text(d, d.insts.name.get(inst).raw(), limits),
+            owner_name: text_of(&d.inst_name(inst), limits),
             rect: super::properties::instance_rect(d, inst),
         }
     } else {

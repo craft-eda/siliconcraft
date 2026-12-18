@@ -486,7 +486,7 @@ pub(crate) fn scan_chains(
                 ));
             }
             let pin_name = |p: sc_core::id::PinId| d.name(*d.pins.port.get(p.raw())).to_owned();
-            let inst_name = |i: sc_core::id::InstId| d.name(*d.insts.name.get(i.raw())).to_owned();
+            let inst_name = |i: sc_core::id::InstId| d.inst_name(i).into_owned();
             let owner = *d.pins.inst.get(x.si.raw());
             items.push(if owner == x.inst {
                 let item = def::ScanItem {

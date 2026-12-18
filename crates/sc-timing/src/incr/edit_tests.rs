@@ -86,7 +86,7 @@ pub(crate) fn inst(db: &Db, name: &str) -> InstId {
     let d = &snap.design;
     (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && db.name(*d.insts.name.get(i.raw())) == name)
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == name)
         .unwrap()
 }
 
@@ -1291,7 +1291,7 @@ fn a_cell_added_behind_a_buffer_of_a_recorded_pin_makes_it_stale_in_the_sync() {
         let d = &snap.design;
         (0..d.nets.len())
             .map(NetId::new)
-            .find(|&n| db.name(*d.nets.name.get(n.raw())) == "b1_x")
+            .find(|&n| d.net_name(n) == "b1_x")
             .unwrap()
     };
     let mut x = db.begin();

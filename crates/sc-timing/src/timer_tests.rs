@@ -846,7 +846,7 @@ fn pin_and_port_vertices_by_id_are_those_by_name() {
         let id = sc_core::id::PinId::new(p);
         let name = format!(
             "{}/{}",
-            d.name(*d.insts.name.get(d.pins.inst.get(p).raw())),
+            d.inst_name(d.pins.inst.get(p).raw()),
             d.name(*d.pins.port.get(p))
         );
         let v = t.vertex(&name);

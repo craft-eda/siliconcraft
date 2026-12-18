@@ -380,7 +380,7 @@ pub fn pad_ports(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Vec<PadPort
     let found: Vec<Result<Option<PadPort>, Diagnostic>> = pads
         .par_iter()
         .map(|&(inst, cell)| {
-            let inst_name = d.name(*d.insts.name.get(inst.raw()));
+            let inst_name = d.inst_name(inst);
             let outer = match &masters[&cell.raw()] {
                 Ok(v) => v.clone(),
                 Err(why) => {
@@ -435,8 +435,8 @@ pub fn pad_ports(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Vec<PadPort
                 format!(
                     "port {} reaches the outer pins of two pads, {} and {}; a pad port has one pad",
                     w[0].name,
-                    d.name(*d.insts.name.get(w[0].inst.raw())),
-                    d.name(*d.insts.name.get(w[1].inst.raw()))
+                    d.inst_name(w[0].inst.raw()),
+                    d.inst_name(w[1].inst.raw())
                 ),
             ));
         }
@@ -452,7 +452,7 @@ fn pad_geometry(d: &Design, libs: &LibSet, p: &PadPort) -> Result<Geom, Diagnost
             codes::PAD_NO_SIDE,
             format!(
                 "pad instance {} is a {}, which has no bond pad side that can be told: the shapes of its pad pin {} do not lie on one side of the cell",
-                d.name(*d.insts.name.get(p.inst.raw())),
+                d.inst_name(p.inst),
                 m.name,
                 p.outer
             ),
@@ -1027,11 +1027,11 @@ pub fn made_names(d: &Design, libs: &LibSet, top: ModuleId, made: &[MadePad]) ->
         .into_par_iter()
         .filter(|&i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == top)
         .filter_map(|i| {
-            let n = d.name(*d.insts.name.get(i));
+            let n = d.inst_name(i);
             cells
-                .get(n)
+                .get(&*n)
                 .is_some_and(|c| owns(d, libs, InstId::new(i), c))
-                .then(|| n.to_owned())
+                .then(|| n.into_owned())
         })
         .collect()
 }
@@ -1206,24 +1206,24 @@ pub fn plan(
         .map(|s| s.name.as_str())
         .chain(made.keys().copied())
         .collect();
-    let exist: BTreeMap<&str, InstId> = if watch.is_empty() {
+    let exist: BTreeMap<std::borrow::Cow<'_, str>, InstId> = if watch.is_empty() {
         BTreeMap::new()
     } else {
-        let hits: Vec<(&str, InstId)> = (0..d.insts.len())
+        let hits: Vec<(std::borrow::Cow<'_, str>, InstId)> = (0..d.insts.len())
             .into_par_iter()
             .filter(|&i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == top)
             .filter_map(|i| {
-                let n = d.name(*d.insts.name.get(i));
-                watch.contains(n).then_some((n, InstId::new(i)))
+                let n = d.inst_name(i);
+                watch.contains(&*n).then_some((n, InstId::new(i)))
             })
             .collect();
         hits.into_iter().collect()
     };
     // The instances the I/O steps made: the name is listed and the instance has the recorded cell.
-    let ours: BTreeSet<&str> = exist
+    let ours: BTreeSet<std::borrow::Cow<'_, str>> = exist
         .iter()
-        .filter(|&(n, &i)| made.get(n).is_some_and(|c| owns(d, libs, i, c)))
-        .map(|(n, _)| *n)
+        .filter(|&(n, &i)| made.get(&**n).is_some_and(|c| owns(d, libs, i, c)))
+        .map(|(n, _)| n.clone())
         .collect();
     // A same-named instance that the I/O steps did not make is not the pad of the row.
     if let Some(s) = io.supplies.iter().find(|s| {
@@ -1493,8 +1493,8 @@ pub fn plan(
     let rows: HashSet<&str> = io.supplies.iter().map(|s| s.name.as_str()).collect();
     for n in made.keys() {
         if !rows.contains(n)
-            && ours.contains(n)
-            && let Some(&inst) = exist.get(n)
+            && ours.contains(*n)
+            && let Some(&inst) = exist.get(*n)
         {
             plan.deletes.push(inst);
         }
@@ -1503,7 +1503,7 @@ pub fn plan(
     // with the cell they have), and those made or moved now with the cell of their row.
     let mut after: BTreeMap<String, String> = BTreeMap::new();
     for (n, c) in &made {
-        if rows.contains(n) && ours.contains(n) {
+        if rows.contains(n) && ours.contains(*n) {
             after.insert((*n).to_owned(), (*c).to_owned());
         }
     }

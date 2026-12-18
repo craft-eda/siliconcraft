@@ -200,7 +200,7 @@ fn pin_key(d: &Design, libs: Option<&LibSet>, tag: &[u8], pin: PinId) -> u128 {
     hash(&[
         tag,
         module_name(d, module).as_bytes(),
-        d.name(*d.insts.name.get(inst.raw())).as_bytes(),
+        d.inst_name(inst).as_bytes(),
         d.name(*t.port.get(pin.raw())).as_bytes(),
         &bit_bytes(t.bit_of(pin)),
         master.as_bytes(),
@@ -279,7 +279,7 @@ fn net_loads(
         Val::Src(hash(&[
             b"N",
             module_name(d, module).as_bytes(),
-            d.name(*d.nets.name.get(net.raw())).as_bytes(),
+            d.net_name(net).as_bytes(),
             &bit_bytes(d.nets.bit_of(net)),
         ]))
     } else {
@@ -330,13 +330,13 @@ fn describe(d: &Design, pins: &Csr, dirs: &PortDirs, net: NetId, v: Val) -> Stri
     match v {
         Val::Const(b) => format!("constant {}", u8::from(b)),
         Val::Src(_) => {
-            let net_name = d.name(*d.nets.name.get(net.raw()));
+            let net_name = d.net_name(net);
             let driver = pins.row(net.index()).iter().find_map(|&p| {
                 let libs = d.libs.as_deref()?;
                 drives(d, libs, dirs, p).then(|| {
                     format!(
                         "{}.{}",
-                        d.name(*d.insts.name.get(d.pins.inst.get(p.raw()).raw())),
+                        d.inst_name(d.pins.inst.get(p.raw()).raw()),
                         d.name(*d.pins.port.get(p.raw()))
                     )
                 })
@@ -356,7 +356,7 @@ fn label(d: &Design, l: &Load) -> (String, String) {
         At::Pin(p) => format!(
             "pin {} of instance {}",
             d.name(*d.pins.port.get(p.raw())),
-            d.name(*d.insts.name.get(d.pins.inst.get(p.raw()).raw()))
+            d.inst_name(d.pins.inst.get(p.raw()).raw())
         ),
         At::Port(p) => format!("port {}", d.name(*d.ports.name.get(p.raw()))),
     };

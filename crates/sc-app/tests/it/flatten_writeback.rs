@@ -161,12 +161,12 @@ fn an_edited_flat_design_is_written_as_a_hierarchy_that_flattens_to_it() {
     let flat = c.db.snapshot().design;
     let find_net = |name: &str| {
         (0..flat.nets.len())
-            .find(|&n| *flat.nets.alive.get(n) && flat.name(*flat.nets.name.get(n)) == name)
+            .find(|&n| *flat.nets.alive.get(n) && flat.net_name(n) == name)
             .map_or_else(|| panic!("no net {name}"), NetId::new)
     };
     let find_cell = |name: &str| {
         (0..flat.insts.len())
-            .find(|&i| *flat.insts.alive.get(i) && flat.name(*flat.insts.name.get(i)) == name)
+            .find(|&i| *flat.insts.alive.get(i) && flat.inst_name(i) == name)
             .map_or_else(|| panic!("no cell {name}"), InstId::new)
     };
     let libs = flat.libs.as_deref().unwrap();

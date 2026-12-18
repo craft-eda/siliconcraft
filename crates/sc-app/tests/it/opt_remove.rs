@@ -56,10 +56,9 @@ fn remove(reg: &sc_app::Registry, c: &mut Ctx, params: Value, threads: usize) ->
 }
 
 fn alive(d: &Design, name: &str) -> bool {
-    use sc_core::names::NameLookup as _;
     (0..d.insts.len())
         .map(InstId::new)
-        .any(|i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == name)
+        .any(|i| d.insts.is_alive(i) && d.inst_name(i) == name)
 }
 
 /// The name of the net on pin `pin` of instance `name`.
@@ -71,7 +70,7 @@ fn net_of(d: &Design, name: &str, pin: &str) -> String {
         .find(|&p| d.name(*d.pins.port.get(p.raw())) == pin)
         .unwrap();
     let n = d.pins.net.get(p.raw()).unwrap();
-    d.name(*d.nets.name.get(n.raw())).to_owned()
+    d.net_name(n).into_owned()
 }
 
 fn net_id(d: &Design, name: &str, pin: &str) -> NetId {

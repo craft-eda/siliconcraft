@@ -141,9 +141,7 @@ fn inst(db: &Db, m: ModuleId, name: &str) -> InstId {
     (0..d.insts.len())
         .map(InstId::new)
         .find(|&i| {
-            d.insts.is_alive(i)
-                && *d.insts.parent.get(i.raw()) == m
-                && db.name(*d.insts.name.get(i.raw())) == name
+            d.insts.is_alive(i) && *d.insts.parent.get(i.raw()) == m && d.inst_name(i) == name
         })
         .unwrap()
 }
@@ -375,11 +373,7 @@ fn net_named(db: &Db, m: ModuleId, name: &str) -> NetId {
     let d = &snap.design;
     (0..d.nets.len())
         .map(NetId::new)
-        .find(|&n| {
-            d.nets.is_alive(n)
-                && *d.nets.parent.get(n.raw()) == m
-                && db.name(*d.nets.name.get(n.raw())) == name
-        })
+        .find(|&n| d.nets.is_alive(n) && *d.nets.parent.get(n.raw()) == m && d.net_name(n) == name)
         .unwrap()
 }
 
@@ -606,7 +600,7 @@ fn a_net_a_lookup_returned_keeps_its_entry_through_a_renumbering() {
     let d = &snap.design;
     let th = (0..d.nets.len())
         .map(NetId::new)
-        .find(|&n| db.name(*d.nets.name.get(n.raw())) == "t_h")
+        .find(|&n| d.net_name(n) == "t_h")
         .unwrap();
     let h1y = pin(&db, top, "h1", "Y");
     let mut x = db.begin();

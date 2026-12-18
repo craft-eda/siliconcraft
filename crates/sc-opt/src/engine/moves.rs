@@ -586,12 +586,7 @@ pub(super) fn ranked_sinks(env: &MoveEnv<'_>, t: &Target<'_>) -> Vec<(usize, f64
     let name = |i: usize| -> (String, u32) {
         let pin = t.extra.sink_pins.get(i).copied().flatten();
         let inst = pin.map(|p| *env.design.pins.inst.get(p.raw()));
-        let n = inst.map_or_else(String::new, |i| {
-            env.design
-                .names
-                .get(env.design.insts.name.get(i.raw()).raw())
-                .to_string()
-        });
+        let n = inst.map_or_else(String::new, |i| env.design.inst_name(i).to_string());
         (n, pin.map_or(u32::MAX, sc_core::id::PinId::raw))
     };
     let mut ranked: Vec<(usize, f64)> = (0..s.sinks.len())

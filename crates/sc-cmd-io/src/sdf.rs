@@ -162,8 +162,7 @@ fn with_select(name: &str) -> String {
 
 impl Names for SdfNames {
     fn instance(&self, d: &Design, inst: InstId, divider: char) -> String {
-        let seg =
-            |i: InstId| sc_sdf::escape_name(&written(d.names.get(d.insts.name.get(i.raw()).raw())));
+        let seg = |i: InstId| sc_sdf::escape_name(&written(&d.inst_name(i)));
         let mut segs = vec![seg(inst)];
         let mut module = *d.insts.parent.get(inst.raw());
         // The hierarchy is a tree (the timer refuses a shared module); the bound keeps a broken

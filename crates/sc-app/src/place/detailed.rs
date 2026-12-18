@@ -375,7 +375,7 @@ mod tests {
         let snap = ctx.db.snapshot();
         let d = &snap.design;
         (0..d.insts.len())
-            .find(|&i| &**d.names.get(d.insts.name.get(i).raw()) == name)
+            .find(|&i| &*d.inst_name(i) == name)
             .map(InstId::new)
             .unwrap()
     }

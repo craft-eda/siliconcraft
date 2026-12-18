@@ -224,7 +224,7 @@ fn take_swaps(
     }
     let mut taken: Vec<PinId> = Vec::new();
     for (inst, pins) in &by_inst {
-        let label = || txn.name(*after.insts.name.get(inst.raw())).to_owned();
+        let label = || after.inst_name(inst).into_owned();
         for (i, &(a, old_a, new_a)) in pins.iter().enumerate() {
             if taken.contains(&a) {
                 continue;
@@ -322,7 +322,7 @@ impl<'a> Check<'_, 'a, '_> {
         let a = self.after;
         let inst = *a.pins.inst.get(pin.raw());
         sc_core::hier_name::object_parts(
-            self.txn.name(*a.insts.name.get(inst.raw())),
+            &a.inst_name(inst),
             self.txn.name(*a.pins.port.get(pin.raw())),
         )
         .concat()
@@ -333,7 +333,7 @@ impl<'a> Check<'_, 'a, '_> {
         sc_core::hier_name::object_parts(
             self.txn
                 .name(*a.modules.name.get(a.nets.parent.get(net.raw()).raw())),
-            self.txn.name(*a.nets.name.get(net.raw())),
+            &a.net_name(net),
         )
         .concat()
     }
@@ -724,7 +724,7 @@ impl Check<'_, '_, '_> {
             .map(|(&p, &(i, n, b))| (p, i, n, b))
             .collect();
         for (pin, inst, name, bit) in ext {
-            let label = self.txn.name(*after.insts.name.get(inst.raw())).to_owned();
+            let label = after.inst_name(inst).into_owned();
             let MasterRef::Module(sub) = *after.insts.master.get(inst.raw()) else {
                 return Err(fail(
                     "a",
@@ -766,7 +766,7 @@ impl Check<'_, '_, '_> {
         }
         for n in 0..after.nets.len() {
             if after.nets.is_alive(NetId::new(n)) {
-                let key = (*after.nets.parent.get(n), *after.nets.name.get(n));
+                let key = (*after.nets.parent.get(n), after.net_local_id(n));
                 if want.contains(&key) {
                     uses.entry(key).or_default()[1] += 1;
                 }
@@ -774,7 +774,7 @@ impl Check<'_, '_, '_> {
         }
         for i in 0..after.insts.len() {
             if after.insts.is_alive(InstId::new(i)) {
-                let key = (*after.insts.parent.get(i), *after.insts.name.get(i));
+                let key = (*after.insts.parent.get(i), after.inst_local_id(i));
                 if want.contains(&key) {
                     uses.entry(key).or_default()[2] += 1;
                 }
@@ -962,7 +962,7 @@ pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Verified, Diagnostic> {
     let new_insts: Vec<(InstId, ModuleId)> =
         c.log.new_insts.iter().map(|(&i, &m)| (i, m)).collect();
     for &(inst, _) in &new_insts {
-        let label = c.txn.name(*after.insts.name.get(inst.raw())).to_owned();
+        let label = after.inst_name(inst).into_owned();
         let Some(master) = c.master_of(inst) else {
             return Err(fail(
                 "b",
@@ -1184,7 +1184,7 @@ pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Verified, Diagnostic> {
             "d",
             format!(
                 "new buffer `{}` drives no terminal that is read",
-                c.txn.name(*after.insts.name.get(inst.raw()))
+                after.inst_name(inst)
             ),
         ));
     }
@@ -1198,7 +1198,7 @@ pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Verified, Diagnostic> {
             continue;
         }
         resized += 1;
-        let label = c.txn.name(*after.insts.name.get(inst.raw())).to_owned();
+        let label = after.inst_name(inst).into_owned();
         let (MasterRef::LibCell(a), MasterRef::LibCell(b)) = (old, now) else {
             return Err(fail("e", format!("resize of `{label}` involves a module")));
         };

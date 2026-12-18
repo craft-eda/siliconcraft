@@ -12,7 +12,6 @@ use std::collections::{BTreeSet, HashMap};
 use sc_api::diag::{Code, Diagnostic};
 use sc_core::geom::{Orient, Point, Rect, place_rect};
 use sc_core::id::{InstId, LibCellId, ModuleId};
-use sc_core::names::NameLookup as _;
 use sc_db::{Design, LibSet};
 use sc_pins::check::{Findings, LISTED};
 use sc_pins::io::{GUIDES, SupplyRole};
@@ -528,7 +527,7 @@ pub fn check(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<IoReport
             y: i32::try_from(pad.b.1).unwrap_or(0),
         };
         let mut allowed = shapes(libs, pad.cell, &p.outer, at, pad.orient);
-        let bond = format!("io_bond_{}", d.name(*d.insts.name.get(p.inst.raw())));
+        let bond = format!("io_bond_{}", d.inst_name(p.inst));
         if let Some((_, inst, cell)) = ring.bonds.iter().find(|b| b.0 == bond)
             && let Some((b, o, _)) = crate::ring::placed(d, libs, *inst)
         {
@@ -580,7 +579,7 @@ pub fn check(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<IoReport
             no_port.push(|| {
                 format!(
                     "pad instance {} ({}) has a pad pin on no net with a top port",
-                    d.name(*d.insts.name.get(inst.raw())),
+                    d.inst_name(inst),
                     libs.master(cell).name
                 )
             });

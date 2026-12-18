@@ -503,7 +503,7 @@ fn a_move_with_the_waveform_model_equals_a_fresh_timer() {
         let d = &snap.design;
         (0..d.insts.len())
             .map(sc_core::id::InstId::new)
-            .find(|&i| db.name(*d.insts.name.get(i.raw())) == "u_inv1")
+            .find(|&i| d.inst_name(i) == "u_inv1")
             .unwrap()
     };
     let mut x = db.begin();
@@ -583,7 +583,7 @@ fn place_inst(db: &mut sc_db::Db, name: &str, x: i32) {
         let d = &snap.design;
         (0..d.insts.len())
             .map(sc_core::id::InstId::new)
-            .find(|&i| db.name(*d.insts.name.get(i.raw())) == name)
+            .find(|&i| d.inst_name(i) == name)
             .unwrap()
     };
     let mut t = db.begin();
@@ -829,7 +829,7 @@ fn the_cone_moves_the_sinks_behind_a_gate_whose_input_slew_moved_alone() {
     let big_inv = snap.design.libs.as_ref().unwrap().cell("INVB").unwrap();
     let driver = (0..snap.design.insts.len())
         .map(sc_core::id::InstId::new)
-        .find(|&i| db.name(*snap.design.insts.name.get(i.raw())) == "u_driver")
+        .find(|&i| snap.design.inst_name(i) == "u_driver")
         .unwrap();
     let delta = t
         .evaluate(
@@ -1007,7 +1007,7 @@ fn the_shape_behind_a_flop_reads_the_slew_of_the_propagated_clock() {
         let d = &snap.design;
         (0..d.insts.len())
             .map(sc_core::id::InstId::new)
-            .find(|&i| db.name(*d.insts.name.get(i.raw())) == "u_inv1")
+            .find(|&i| d.inst_name(i) == "u_inv1")
             .unwrap()
     };
     let v = at(&mut t, "u_ff2/D");
@@ -1088,7 +1088,7 @@ fn latch_shape_check(data: bool) {
         let dd = &snap.design;
         (0..dd.insts.len())
             .map(sc_core::id::InstId::new)
-            .find(|&i| db.name(*dd.insts.name.get(i.raw())) == "u_s")
+            .find(|&i| dd.inst_name(i) == "u_s")
             .unwrap()
     };
     let mut x = db.begin();

@@ -30,7 +30,6 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, NetId, PinId, PortId};
-use sc_core::names::NameLookup;
 use sc_db::library::{FnVar, Function, Master};
 use sc_db::{Design, LibSet, MasterRef, PortDir, Txn};
 use serde_json::json;
@@ -443,7 +442,7 @@ fn analyse(
             .ok_or_else(|| {
                 internal(format!(
                     "the instance `{}` is in a module the top does not reach",
-                    d.name(*d.insts.name.get(inst.raw()))
+                    d.inst_name(inst)
                 ))
             })
     };

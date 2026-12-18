@@ -616,7 +616,7 @@ pub fn rows(d: &Design, kind: Kind) -> u32 {
 pub fn name_of(d: &Design, kind: Kind, id: u32) -> String {
     match kind {
         Kind::Module => d.name(*d.modules.name.get(id)).to_owned(),
-        Kind::Instance => d.name(*d.insts.name.get(id)).to_owned(),
+        Kind::Instance => d.inst_name(id).into_owned(),
         Kind::Net => net_name(d, NetId::new(id)),
         Kind::Pin => obj_name(d, Obj::Pin(PinId::new(id))),
         Kind::Port => obj_name(d, Obj::Port(PortId::new(id))),

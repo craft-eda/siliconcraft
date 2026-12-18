@@ -226,7 +226,7 @@ fn top_ports(d: &sc_db::Design) -> Vec<PortInfo> {
 
 /// The name of net `i` as `power.report` writes it: `name`, or `name[bit]` for a bus bit.
 fn net_name(d: &sc_db::Design, i: u32) -> String {
-    let name = d.names.get(d.nets.name.get(i).raw()).to_string();
+    let name = d.net_name(i).to_string();
     let bit = *d.nets.bit.get(i);
     if bit == i32::MIN {
         name
@@ -405,7 +405,7 @@ impl Registers {
         // The instances of library cells and their pins.
         let mut insts: Vec<Inst> = Vec::new();
         let mut index: HashMap<u32, usize> = HashMap::new();
-        for i in 0..d.insts.name.len() {
+        for i in 0..d.insts.len() {
             if !*d.insts.alive.get(i) {
                 continue;
             }
@@ -415,7 +415,7 @@ impl Registers {
             let m = libs.master(lc);
             index.insert(i, insts.len());
             insts.push(Inst {
-                name: d.names.get(d.insts.name.get(i).raw()).to_string(),
+                name: d.inst_name(i).to_string(),
                 lc,
                 nets: vec![None; m.pins.len()],
             });
@@ -652,7 +652,7 @@ impl Netlist<'_> {
                 let bit = *d.nets.bit.get(id);
                 NetInfo {
                     name: self.names[i].clone(),
-                    base: d.names.get(d.nets.name.get(id).raw()).to_string(),
+                    base: d.net_name(id).to_string(),
                     bit: (bit != i32::MIN).then_some(bit),
                     driver: if tie[i] { Driver::Tie } else { kind[i] },
                     clock: clock[i],

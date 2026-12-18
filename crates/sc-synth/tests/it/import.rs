@@ -482,7 +482,7 @@ fn edited_netlist_fails() {
             let MasterRef::LibCell(c) = *d.insts.master.get(i) else {
                 return None;
             };
-            let n = d.name(*d.insts.name.get(i));
+            let n = d.inst_name(i);
             (n.starts_with('g') && other(&libs().master(c).name).is_some())
                 .then(|| (sc_core::id::InstId::new(i), c))
         })
@@ -519,7 +519,7 @@ fn a_rewired_flop_fails() {
     let (pin, net) = {
         let mut found = None;
         for i in 0..d.insts.len() {
-            if !*d.insts.alive.get(i) || d.name(*d.insts.name.get(i)) != "s_reg" {
+            if !*d.insts.alive.get(i) || d.inst_name(i) != "s_reg" {
                 continue;
             }
             let inst = sc_core::id::InstId::new(i);
@@ -559,7 +559,7 @@ fn every_input_pin_of_every_element_is_compared() {
                 let id = NetId::new(n);
                 *d.nets.alive.get(n)
                     && *d.nets.parent.get(n) == top
-                    && d.name(*d.nets.name.get(n)) == "d"
+                    && d.net_name(n) == "d"
                     && d.nets.bit_of(id) == Some(0)
             })
             .map(NetId::new)
@@ -573,7 +573,7 @@ fn every_input_pin_of_every_element_is_compared() {
                 continue;
             };
             let master = libs().master(c);
-            if master.seq.is_none() || !d.name(*d.insts.name.get(i)).contains("_reg") {
+            if master.seq.is_none() || !d.inst_name(i).contains("_reg") {
                 continue;
             }
             for p in d.pins_of(sc_core::id::InstId::new(i)) {
@@ -583,7 +583,7 @@ fn every_input_pin_of_every_element_is_compared() {
                     .iter()
                     .any(|q| q.name == name && q.direction == sc_db::library::PinDirection::Input);
                 if is_input && *d.pins.net.get(p.raw()) != Some(d0) {
-                    targets.push((p, d.name(*d.insts.name.get(i)).to_owned(), name));
+                    targets.push((p, d.inst_name(i).into_owned(), name));
                 }
             }
         }
@@ -655,7 +655,7 @@ fn name_clashes_keep_the_pairing() {
     let d = &snap.design;
     let names: BTreeSet<String> = (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i))
-        .map(|i| d.name(*d.insts.name.get(i)).to_owned())
+        .map(|i| d.inst_name(i).into_owned())
         .collect();
     assert!(names.contains("q_reg_"), "{names:?}");
     assert!(names.contains("g0_"), "{names:?}");
@@ -998,7 +998,7 @@ fn replace_cell(db: &mut Db, name: &str, new_cell: &str, renames: &[(&str, &str)
     let mut t = db.begin();
     let d = t.design();
     let i = (0..d.insts.len())
-        .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == name)
+        .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == name)
         .map_or_else(|| panic!("no instance {name}"), sc_core::id::InstId::new);
     let parent = *d.insts.parent.get(i.raw());
     let pins: Vec<(String, Option<NetId>)> = d
@@ -1090,7 +1090,7 @@ fn cells_of_the_rtl_called_like_mapped_names_are_cells() {
         let d = &snap.design;
         (0..d.insts.len())
             .filter(|&i| *d.insts.alive.get(i))
-            .map(|i| d.name(*d.insts.name.get(i)).to_owned())
+            .map(|i| d.inst_name(i).into_owned())
             .collect()
     };
     for n in ["g0", "sync_reg[0]", "x_tri", "r_reg"] {
@@ -1155,7 +1155,7 @@ fn an_instance_of_another_module_is_syn0527() {
         let d = t.design();
         let leaf = module_id(d, "leaf");
         let u1 = (0..d.insts.len())
-            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "u1")
+            .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == "u1")
             .map(sc_core::id::InstId::new)
             .unwrap();
         t.set_master(u1, MasterRef::Module(leaf)).unwrap();
@@ -1258,7 +1258,7 @@ fn an_extra_instance_pin_is_syn0521() {
         let mut t = db.begin();
         let d = t.design();
         let u = (0..d.insts.len())
-            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "u_mix")
+            .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == "u_mix")
             .map(sc_core::id::InstId::new)
             .unwrap();
         let top = module_id(t.design(), "top");
@@ -1616,7 +1616,7 @@ fn a_wrong_cover_table_never_passes_a_wrong_netlist() {
             let MasterRef::LibCell(c) = *d.insts.master.get(i) else {
                 return None;
             };
-            let n = d.name(*d.insts.name.get(i));
+            let n = d.inst_name(i);
             (n.starts_with('g') && other(&libs().master(c).name).is_some())
                 .then(|| (sc_core::id::InstId::new(i), c))
         })
@@ -1869,7 +1869,7 @@ fn the_supply_pins_of_a_cell_kept_as_it_is_may_be_connected() {
         let mut t = db.begin();
         let d = t.design();
         let g0 = (0..d.insts.len())
-            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "g0")
+            .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == "g0")
             .map_or_else(|| panic!("no g0"), sc_core::id::InstId::new);
         let top = module_id(d, "top");
         let vdd = net(&mut t, top, "vdd");
@@ -1941,9 +1941,7 @@ fn the_self_check_still_pairs_after_the_flatten() {
     // A cell of one scope changed after the flatten is told apart: its scope gets a module
     // the Bit IR does not have.
     let victim = (0..flat.insts.len())
-        .find(|&i| {
-            *flat.insts.alive.get(i) && flat.name(*flat.insts.name.get(i)).starts_with("u1/")
-        })
+        .find(|&i| *flat.insts.alive.get(i) && flat.inst_name(i).starts_with("u1/"))
         .map(sc_core::id::InstId::new)
         .unwrap();
     let MasterRef::LibCell(old) = *flat.insts.master.get(victim.raw()) else {
@@ -2016,11 +2014,7 @@ fn a_flop_with_a_synchronous_reset_pin_reads_back_in_both_priorities() {
         let d = &snap.design;
         let top = module_id(d, "top");
         let to = (0..d.nets.len())
-            .find(|&n| {
-                *d.nets.alive.get(n)
-                    && *d.nets.parent.get(n) == top
-                    && d.name(*d.nets.name.get(n)) == "o"
-            })
+            .find(|&n| *d.nets.alive.get(n) && *d.nets.parent.get(n) == top && d.net_name(n) == "o")
             .map(NetId::new)
             .unwrap();
         let mut targets = Vec::new();
@@ -2092,7 +2086,7 @@ fn a_gate_in_a_scope_is_logic_with_hints_and_a_cell_of_the_rtl_called_so_is_neve
     let d = &snap.design;
     let names: BTreeSet<String> = (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i))
-        .map(|i| d.name(*d.insts.name.get(i)).to_owned())
+        .map(|i| d.inst_name(i).into_owned())
         .collect();
     assert!(names.contains("u0/g3"), "{names:?}");
     assert!(names.iter().any(|n| n.starts_with("u0/g") && n != "u0/g3"));
@@ -2163,7 +2157,7 @@ fn vector_register_clashes_keep_the_pairing() {
     let d = &snap.design;
     let names: BTreeSet<String> = (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i))
-        .map(|i| d.name(*d.insts.name.get(i)).to_owned())
+        .map(|i| d.inst_name(i).into_owned())
         .collect();
     for want in [
         "state_reg_[0]",

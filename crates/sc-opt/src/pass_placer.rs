@@ -207,9 +207,9 @@ impl PassPlacer {
                     .prefix
                     .get(d.insts.parent.get(i.raw()).index())?
                     .as_deref()?;
-                let local = d.names.get(d.insts.name.get(i.raw()).raw());
+                let local = d.inst_name(i);
                 let name: std::sync::Arc<str> = if base.is_empty() {
-                    local.clone()
+                    std::sync::Arc::from(&*local)
                 } else {
                     std::sync::Arc::from(format!("{base}{local}"))
                 };

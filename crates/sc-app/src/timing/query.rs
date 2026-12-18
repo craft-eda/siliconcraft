@@ -3,7 +3,6 @@
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
-use sc_core::names::NameLookup;
 use sc_kernel::Ctx;
 use sc_timing::checks::EndKind;
 use sc_timing::checks::flop::CheckLabel;
@@ -240,7 +239,7 @@ impl<'a> Detail<'a> {
             DetailAt {
                 at,
                 rect: sc_cmd_view::inspect::instance_rect(d, inst),
-                inst: Some(d.name(*d.insts.name.get(inst)).to_owned()),
+                inst: Some(d.inst_name(inst).into_owned()),
             }
         } else {
             let port = src.0 - pins;

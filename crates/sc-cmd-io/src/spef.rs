@@ -73,8 +73,8 @@ pub(crate) struct SpefRead {
 /// is not in the design: `APP1429` or `APP1430`).
 struct Names<'a> {
     d: &'a Design,
-    nets: HashMap<(&'a str, Option<i32>), NetId>,
-    insts: HashMap<&'a str, InstId>,
+    nets: HashMap<(std::borrow::Cow<'a, str>, Option<i32>), NetId>,
+    insts: HashMap<std::borrow::Cow<'a, str>, InstId>,
     ports: HashMap<String, PortId>,
 }
 
@@ -85,14 +85,14 @@ impl<'a> Names<'a> {
         for i in 0..d.nets.len() {
             let id = NetId::new(i);
             if d.nets.is_alive(id) && in_top(*d.nets.parent.get(i)) {
-                let name: &str = d.names.get(d.nets.name.get(i).raw());
+                let name = d.net_name(i);
                 nets.entry((name, d.nets.bit_of(id))).or_insert(id);
             }
         }
         let mut insts = HashMap::new();
         for i in 0..d.insts.len() {
             if *d.insts.alive.get(i) && in_top(*d.insts.parent.get(i)) {
-                let name: &str = d.names.get(d.insts.name.get(i).raw());
+                let name = d.inst_name(i);
                 insts.entry(name).or_insert(InstId::new(i));
             }
         }
@@ -114,7 +114,10 @@ impl<'a> Names<'a> {
     /// that every port of its `*CONN` is on (a net named after its port in the design, and after
     /// another net in the file). A net with no port, or with ports on different nets, has none.
     fn net_of(&self, s: &SpefNet) -> Option<NetId> {
-        if let Some(&n) = self.nets.get(&(s.name.as_str(), s.bit)) {
+        if let Some(&n) = self
+            .nets
+            .get(&(std::borrow::Cow::Borrowed(s.name.as_str()), s.bit))
+        {
             return Some(n);
         }
         let mut found = None;
@@ -610,7 +613,7 @@ pub(crate) fn spef_net(
     }
     for &pin in pins_of_net {
         let inst = d.pins.inst.get(pin.raw()).raw();
-        let inst_name = d.names.get(d.insts.name.get(inst).raw()).to_string();
+        let inst_name = d.inst_name(inst).to_string();
         let pin_name = d.names.get(d.pins.port.get(pin.raw()).raw()).to_string();
         let (cell, dir) = match *d.insts.master.get(inst) {
             MasterRef::LibCell(c) => d.libs.as_ref().filter(|l| c.raw() < l.cell_count()).map_or(
@@ -671,7 +674,7 @@ pub(crate) fn spef_net(
         .collect();
     WrittenNet {
         net: SpefNet {
-            name: d.names.get(d.nets.name.get(net.raw()).raw()).to_string(),
+            name: d.net_name(net).to_string(),
             bit: d.nets.bit_of(net),
             conns,
             caps,

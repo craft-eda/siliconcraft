@@ -143,10 +143,10 @@ impl<'a> View<'a> {
     }
 
     fn net_text(&self, n: NetId) -> String {
-        let name = self.d.name(*self.d.nets.name.get(n.raw()));
+        let name = self.d.net_name(n);
         match self.d.nets.bit_of(n) {
             Some(b) => format!("{name}[{b}]"),
-            None => name.to_owned(),
+            None => name.into_owned(),
         }
     }
 
@@ -161,7 +161,7 @@ impl<'a> View<'a> {
             .ok_or_else(|| {
                 format!(
                     "instance {} has no connected pin {name}",
-                    self.d.name(*self.d.insts.name.get(inst.raw()))
+                    self.d.inst_name(inst)
                 )
             })
     }
@@ -256,16 +256,16 @@ fn check_module(ir: &BitIr, m: BModuleId, seq: &SeqMap, v: &View) -> Res<()> {
             .and_then(|p| p.net)
             .ok_or_else(|| format!("port {} is not connected", port_text(name, want)))
     };
-    let insts: BTreeMap<String, InstId> = (0..d.insts.name.len())
+    let insts: BTreeMap<String, InstId> = (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == dm)
-        .map(|i| (d.name(*d.insts.name.get(i)).to_owned(), InstId::new(i)))
+        .map(|i| (d.inst_name(i).into_owned(), InstId::new(i)))
         .collect();
 
     // One name scope: no net, port or instance shares a name with an instance.
     for i in 0..d.nets.len() {
         if *d.nets.alive.get(i) && *d.nets.parent.get(i) == dm {
-            let net = d.name(*d.nets.name.get(i));
-            if insts.contains_key(net) {
+            let net = d.net_name(i);
+            if insts.contains_key(&*net) {
                 return Err(format!("net and instance share the name {net}"));
             }
         }
@@ -621,10 +621,10 @@ pub fn pin_sets(d: &Design) -> BTreeSet<BTreeSet<String>> {
             .pins
             .bit_of(sc_core::id::PinId::new(p))
             .map_or(String::new(), |b| format!("[{b}]"));
-        by_net.entry(class).or_default().insert(format!(
-            "{mname}/{}.{pin}{bit}",
-            d.name(*d.insts.name.get(inst.raw()))
-        ));
+        by_net
+            .entry(class)
+            .or_default()
+            .insert(format!("{mname}/{}.{pin}{bit}", d.inst_name(inst)));
     }
     by_net.into_values().collect()
 }

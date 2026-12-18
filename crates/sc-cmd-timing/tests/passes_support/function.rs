@@ -135,12 +135,12 @@ impl<'a> Flat<'a> {
             let (_, m) = lib_cell(d, i)?;
             let parent = *d.insts.parent.get(i);
             let name = if Some(parent) == d.top {
-                d.name(*d.insts.name.get(i)).to_owned()
+                d.inst_name(i).into_owned()
             } else {
                 format!(
                     "{}/{}",
                     d.name(*d.modules.name.get(parent.raw())),
-                    d.name(*d.insts.name.get(i))
+                    d.inst_name(i)
                 )
             };
             for p in d.pins_of(InstId::new(i)) {
@@ -193,10 +193,7 @@ impl<'a> Flat<'a> {
         }
         let v = match self.source.get(&net.raw()) {
             None => {
-                return Err(format!(
-                    "net `{}` has no driver",
-                    self.d.name(*self.d.nets.name.get(net.raw()))
-                ));
+                return Err(format!("net `{}` has no driver", self.d.net_name(net)));
             }
             Some(Source::Constant(v)) => *v,
             Some(Source::Free(k)) => (vals >> k) & 1 == 1,
@@ -214,7 +211,7 @@ impl<'a> Flat<'a> {
         memo: &mut BTreeMap<u32, bool>,
     ) -> Result<bool, String> {
         let (_, m) = lib_cell(self.d, inst.raw())?;
-        let name = self.d.name(*self.d.insts.name.get(inst.raw()));
+        let name = self.d.inst_name(inst);
         let Some(Function::TruthTable { vars, bits }) = &m.pins[usize::from(out)].function else {
             return Err(format!("`{name}` has no truth table for its output"));
         };

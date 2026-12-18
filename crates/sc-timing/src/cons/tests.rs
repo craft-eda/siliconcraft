@@ -2352,7 +2352,7 @@ use sc_core::names::NameLookup as _;
 fn inst_named(d: &sc_db::Design, name: &str) -> sc_core::id::InstId {
     (0..d.insts.len())
         .map(sc_core::id::InstId::new)
-        .find(|&i| *d.insts.alive.get(i.raw()) && d.name(*d.insts.name.get(i.raw())) == name)
+        .find(|&i| *d.insts.alive.get(i.raw()) && d.inst_name(i) == name)
         .unwrap()
 }
 
@@ -2370,7 +2370,7 @@ fn a_pin_whose_sink_moved_behind_a_cell_reads_the_input_of_the_cell_and_a_gone_s
         let d = t.design().clone();
         let np = (0..d.nets.len())
             .map(sc_core::id::NetId::new)
-            .find(|&n| d.name(*d.nets.name.get(n.raw())) == "np")
+            .find(|&n| d.net_name(n) == "np")
             .unwrap();
         let w = t.add_net("w", top).unwrap();
         leaf(t, top, "gb", inv, &[("A", np), ("Y", w)]);
@@ -2427,7 +2427,7 @@ fn a_repeater_that_serves_a_sink_of_another_pin_makes_the_pin_stale() {
         let d = t.design().clone();
         let np = (0..d.nets.len())
             .map(sc_core::id::NetId::new)
-            .find(|&n| d.name(*d.nets.name.get(n.raw())) == "np")
+            .find(|&n| d.net_name(n) == "np")
             .unwrap();
         let w = t.add_net("w", top).unwrap();
         leaf(t, top, "gb", inv, &[("A", np), ("Y", w)]);
@@ -2519,7 +2519,7 @@ fn a_listed_sink_that_a_removal_takes_out_is_replaced_by_the_sinks_that_took_its
         let gp = inst_named(&d, "gp");
         let np = (0..d.nets.len())
             .map(sc_core::id::NetId::new)
-            .find(|&n| d.name(*d.nets.name.get(n.raw())) == "np")
+            .find(|&n| d.net_name(n) == "np")
             .unwrap();
         let a = d
             .pins_of(gp)

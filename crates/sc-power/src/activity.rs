@@ -452,7 +452,7 @@ fn propagate_inner(
         (design.pins.inst.get(src).raw(), lc)
     });
     drop(cell_vertices);
-    let n_inst = design.insts.name.len() as usize;
+    let n_inst = design.insts.len() as usize;
     let pins = sc_kernel::csr_from_pairs(n_inst, &pairs)?;
     drop(pairs);
     let lcs = sc_kernel::csr_from_pairs(n_inst, &lc_pairs)?;

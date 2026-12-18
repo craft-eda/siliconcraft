@@ -430,10 +430,7 @@ fn one_update(sdc_text: &str, weight_max: f64) -> (Vec<(String, f64)>, Vec<super
     let named = (0..m.net_count())
         .filter(|&n| !m.nets.row(n).is_empty())
         .map(|n| {
-            let name = d
-                .names
-                .get(d.nets.name.get(u32::try_from(n).unwrap()).raw())
-                .to_string();
+            let name = d.net_name(u32::try_from(n).unwrap()).to_string();
             (name, weights[n])
         })
         .collect();
@@ -1304,11 +1301,7 @@ fn net_names(ctx: &Ctx) -> Vec<String> {
     let (m, _) = PlaceModel::build(&snap, &Job::new(None)).unwrap();
     let d = &snap.design;
     (0..m.net_count())
-        .map(|n| {
-            d.names
-                .get(d.nets.name.get(u32::try_from(n).unwrap()).raw())
-                .to_string()
-        })
+        .map(|n| d.net_name(u32::try_from(n).unwrap()).to_string())
         .collect()
 }
 

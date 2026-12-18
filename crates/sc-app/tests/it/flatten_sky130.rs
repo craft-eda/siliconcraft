@@ -193,7 +193,7 @@ fn hierarchical_netlist_flattens_places_legally_and_writes_back() {
         assert_eq!(*d.insts.parent.get(i), top);
         assert!(matches!(*d.insts.master.get(i), MasterRef::LibCell(_)));
         assert_eq!(*d.insts.status.get(i), PlaceStatus::Placed);
-        names.push(d.names.get(d.insts.name.get(i).raw()).to_string());
+        names.push(d.inst_name(i).to_string());
     }
     names.sort();
     assert_eq!(

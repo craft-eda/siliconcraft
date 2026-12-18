@@ -11,7 +11,6 @@ use sc_api::diag::Diagnostic;
 use std::collections::BTreeMap;
 
 use sc_core::id::{InstId, LibCellId, NetId};
-use sc_core::names::NameLookup;
 use sc_db::library::PinUse;
 use sc_db::{Design, LibSet, MasterRef, Snapshot};
 
@@ -48,7 +47,7 @@ pub(crate) fn top_net(d: &Design, top: sc_core::id::ModuleId, name: &str) -> Opt
             *n.alive.get(i)
                 && *n.parent.get(i) == top
                 && *n.bit.get(i) == i32::MIN
-                && d.name(*n.name.get(i)) == name
+                && d.net_name(i) == name
         })
         .map(NetId::new)
 }
@@ -305,13 +304,7 @@ pub fn supply_nets(snap: &Snapshot, nets: &[Supply]) -> Result<SupplyPlan, Diagn
                 unconnected += 1;
                 unconnected_names.insert(pin.clone());
                 if listed.len() < LISTED {
-                    listed.push(
-                        sc_core::hier_name::object_parts(
-                            d.name(*d.insts.name.get(inst.raw())),
-                            pin,
-                        )
-                        .concat(),
-                    );
+                    listed.push(sc_core::hier_name::object_parts(&d.inst_name(inst), pin).concat());
                 }
                 continue;
             };

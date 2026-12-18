@@ -305,7 +305,7 @@ fn escape(name: &str, what: &str, pos: Pos) -> R<String> {
 /// The writer's error for a name or bit DEF cannot write.
 pub fn net_name(d: &Design, n: NetId) -> Result<String, Diagnostic> {
     let t = &d.nets;
-    bit_name(d.name(*t.name.get(n.raw())), t.bit_of(n), "net", Pos::Net)
+    bit_name(&d.net_name(n), t.bit_of(n), "net", Pos::Net)
 }
 /// The name of a master pin in a component connection. A pin `base[n]` is a bit of a bus of the
 /// master, as the LEF names it with `BUSBITCHARS "[]"`, so the bit is written as a bus bit:
@@ -691,7 +691,7 @@ fn check_flat(d: &Design, top: ModuleId) -> R<Vec<(u32, LibCellId)>> {
     }
     let mut cells = Vec::new();
     for i in (0..d.insts.len()).filter(|&i| *d.insts.alive.get(i)) {
-        let name = d.name(*d.insts.name.get(i));
+        let name = d.inst_name(i);
         let MasterRef::LibCell(cell) = *d.insts.master.get(i) else {
             return fail(
                 DEF0201,
@@ -803,8 +803,8 @@ impl Writer<'_> {
         Ok(out)
     }
 
-    fn inst_name(&self, i: u32) -> &str {
-        self.d.name(*self.d.insts.name.get(i))
+    fn inst_name(&self, i: u32) -> std::borrow::Cow<'_, str> {
+        self.d.inst_name(i)
     }
 
     fn components(&mut self, cells: &[(u32, LibCellId)]) -> R<Vec<String>> {
@@ -812,8 +812,8 @@ impl Writer<'_> {
         let mut names = Once::new();
         let mut out = Vec::new();
         for &(i, cell) in cells {
-            names.add("component", self.inst_name(i))?;
-            let name = escape(self.inst_name(i), "component", Pos::Comp)?;
+            names.add("component", &self.inst_name(i))?;
+            let name = escape(&self.inst_name(i), "component", Pos::Comp)?;
             let master = escape(&self.libs.master(cell).name, "master", Pos::Plain)?;
             let at = Point {
                 x: *t.x.get(i),
@@ -841,12 +841,7 @@ impl Writer<'_> {
 
     fn net_name(&self, n: NetId) -> R<String> {
         let t = &self.d.nets;
-        bit_name(
-            self.d.name(*t.name.get(n.raw())),
-            t.bit_of(n),
-            "net",
-            Pos::Net,
-        )
+        bit_name(&self.d.net_name(n), t.bit_of(n), "net", Pos::Net)
     }
 
     fn pins(&mut self) -> R<Vec<String>> {
@@ -1048,13 +1043,12 @@ impl Writer<'_> {
                     DEF0205,
                     format!(
                         "net `{}` is tied to a constant and has a connection; it needs a tie cell",
-                        d.name(*d.nets.name.get(n))
+                        d.net_name(n)
                     ),
                 );
             }
             let wiring = self.regular_wiring(id, rows)?;
-            if (self.supplies.contains_key(&n)
-                || self.rings.contains_key(d.name(*d.nets.name.get(n))))
+            if (self.supplies.contains_key(&n) || self.rings.contains_key(&*d.net_name(n)))
                 && conns.is_empty()
                 && ports[n as usize].is_empty()
                 && wiring.is_empty()
@@ -1067,7 +1061,7 @@ impl Writer<'_> {
             let mut line = format!(" - {name}");
             for p in conns {
                 let inst = d.pins.inst.get(p.raw()).raw();
-                let comp = escape(self.inst_name(inst), "component", Pos::Comp)?;
+                let comp = escape(&self.inst_name(inst), "component", Pos::Comp)?;
                 let pin = master_pin(d.name(*d.pins.port.get(p.raw())))?;
                 let _ = write!(line, " ( {comp} {pin} )");
             }
@@ -1199,7 +1193,7 @@ impl Writer<'_> {
             let name = escape(raw, "group", Pos::Plain)?;
             let mut list = Vec::new();
             for m in &members[i as usize] {
-                list.push(escape(self.inst_name(m.raw()), "component", Pos::Member)?);
+                list.push(escape(&self.inst_name(m.raw()), "component", Pos::Member)?);
             }
             let mut line = format!(" - {name}");
             if !list.is_empty() {
@@ -1647,7 +1641,7 @@ END SCANCHAINS
         let d = design(&db2);
         let names: BTreeSet<String> = (0..d.nets.len())
             .map(|i| {
-                let n = db2.name(*d.nets.name.get(i)).to_owned();
+                let n = d.net_name(i).into_owned();
                 match d.nets.bit_of(NetId::new(i)) {
                     Some(b) => format!("{n}[{b}]"),
                     None => n,
@@ -1669,13 +1663,8 @@ END SCANCHAINS
         assert_same(&db, &db2, &text);
         let d = design(&db2);
         let found: Vec<(String, Option<i32>)> = (0..d.nets.len())
-            .filter(|&i| db2.name(*d.nets.name.get(i)) == "i60/n0")
-            .map(|i| {
-                (
-                    db2.name(*d.nets.name.get(i)).to_owned(),
-                    d.nets.bit_of(NetId::new(i)),
-                )
-            })
+            .filter(|&i| d.net_name(i) == "i60/n0")
+            .map(|i| (d.net_name(i).into_owned(), d.nets.bit_of(NetId::new(i))))
             .collect();
         assert_eq!(found, [("i60/n0".to_owned(), Some(-1))]);
         assert_eq!(text, written(&db2, Version::V5_8));
@@ -1918,7 +1907,7 @@ END SCANCHAINS
     fn net_named(db: &Db, name: &str) -> NetId {
         let d = design(db);
         (0..d.nets.len())
-            .find(|&i| db.name(*d.nets.name.get(i)) == name)
+            .find(|&i| d.net_name(i) == name)
             .map(NetId::new)
             .unwrap()
     }
@@ -1971,7 +1960,7 @@ END SCANCHAINS
         let d = design(&db);
         let top = d.top.unwrap();
         let u4 = (0..d.insts.len())
-            .find(|&i| db.name(*d.insts.name.get(i)) == "u4")
+            .find(|&i| d.inst_name(i) == "u4")
             .map(InstId::new)
             .unwrap();
         let mut txn = db.begin();
@@ -1989,7 +1978,7 @@ END SCANCHAINS
         let mut db = build(RICH);
         let d = design(&db);
         let u4 = (0..d.insts.len())
-            .find(|&i| db.name(*d.insts.name.get(i)) == "u4")
+            .find(|&i| d.inst_name(i) == "u4")
             .map(InstId::new)
             .unwrap();
         let mut txn = db.begin();

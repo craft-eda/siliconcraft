@@ -21,12 +21,7 @@ fn instances(db: &Db) -> Vec<(String, bool)> {
     let d = &snap.design;
     let mut v: Vec<(String, bool)> = (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i))
-        .map(|i| {
-            (
-                db.name(*d.insts.name.get(i)).to_owned(),
-                d.insts.keep_of(InstId::new(i)),
-            )
-        })
+        .map(|i| (d.inst_name(i).into_owned(), d.insts.keep_of(InstId::new(i))))
         .collect();
     v.sort();
     v

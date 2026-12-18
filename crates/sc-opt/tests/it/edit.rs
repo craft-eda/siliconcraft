@@ -76,9 +76,9 @@ fn a_buffer_takes_two_of_three_sinks() {
     let _ = t.commit("buffer");
     let d = f.w.db.snapshot().design;
     // Names: the driver is `g7`, so the first free instance name is `g8`.
-    assert_eq!(f.w.db.name(*d.insts.name.get(buf.raw())), "g8");
+    assert_eq!(d.inst_name(buf), "g8");
     let new = done.nets[0];
-    assert_eq!(f.w.db.name(*d.nets.name.get(new.raw())), "sc_hfn0");
+    assert_eq!(d.net_name(new), "sc_hfn0");
     // The buffer reads `a` and drives the new net; two sinks moved, one stayed.
     assert_eq!(*d.pins.net.get(pin_of(&d, buf, "A").raw()), Some(f.a));
     assert_eq!(*d.pins.net.get(pin_of(&d, buf, "X").raw()), Some(new));
@@ -122,18 +122,13 @@ fn names_skip_what_the_module_has_and_nets_are_scalar() {
     let inst_names: Vec<_> = done
         .buffers
         .iter()
-        .map(|(i, _)| f.w.db.name(*d.insts.name.get(i.raw())).to_owned())
+        .map(|(i, _)| d.inst_name(i).into_owned())
         .collect();
     assert_eq!(inst_names, ["g10", "g11"]);
     let net_names: Vec<_> = done
         .nets
         .iter()
-        .map(|n| {
-            (
-                f.w.db.name(*d.nets.name.get(n.raw())).to_owned(),
-                d.nets.bit_of(*n),
-            )
-        })
+        .map(|n| (d.net_name(n).into_owned(), d.nets.bit_of(*n)))
         .collect();
     assert_eq!(
         net_names,
@@ -605,8 +600,7 @@ fn a_buffer_for_sinks_under_a_scope_is_named_in_that_scope() {
         .unwrap();
         let _ = t.commit("buffer");
         let d = db.snapshot().design;
-        db.name(*d.insts.name.get(done.buffers[0].0.raw()))
-            .to_owned()
+        d.inst_name(done.buffers[0].0.raw()).into_owned()
     };
     assert_eq!(run(&mut w.db, mk(moves)), "u_core/g8");
     assert_eq!(run(&mut w.db, mk(Vec::new())), "g9");
@@ -697,8 +691,7 @@ fn buffer_name_for(scopes: &[&str], sinks: &[&str], order: &[usize]) -> String {
     .unwrap();
     let _ = t.commit("buffer");
     let d = w.db.snapshot().design;
-    w.db.name(*d.insts.name.get(done.buffers[0].0.raw()))
-        .to_owned()
+    d.inst_name(done.buffers[0].0.raw()).into_owned()
 }
 
 /// Sinks under `u_a/x` and `u_b/y` get a buffer in their common parent, the top, whatever the

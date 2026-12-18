@@ -57,7 +57,7 @@ fn world() -> Hier2 {
     let by_name = |n: &str| {
         (0..d.insts.len())
             .map(sc_core::id::InstId::new)
-            .find(|&i| d.name(*d.insts.name.get(i.raw())) == n)
+            .find(|&i| d.inst_name(i) == n)
             .unwrap()
     };
     let loads = ["s0", "x0", "x1", "x2"]

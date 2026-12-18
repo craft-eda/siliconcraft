@@ -558,7 +558,7 @@ impl Timer {
         if inst.raw() >= d.insts.len() || !d.insts.is_alive(inst) {
             return Err(bad(format!("{inst} is not an instance of the design")));
         }
-        let name = || d.names.get(d.insts.name.get(inst.raw()).raw()).to_string();
+        let name = || d.inst_name(inst).to_string();
         let verts: Vec<u32> = d
             .pins_of(inst)
             .into_iter()

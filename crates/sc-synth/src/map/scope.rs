@@ -14,7 +14,6 @@ use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_core::hier_name;
 use sc_core::id::{InstId, LibCellId, ModuleId, NetId};
-use sc_core::names::NameLookup;
 use sc_db::library::{Master, Repeater};
 use sc_db::{Design, LibSet, MasterRef, Txn};
 
@@ -499,12 +498,12 @@ pub fn next_names(d: &Design) -> BTreeMap<u32, u32> {
     };
     for i in 0..d.insts.len() {
         if *d.insts.alive.get(i) {
-            see(*d.insts.parent.get(i), d.name(*d.insts.name.get(i)), 'g');
+            see(*d.insts.parent.get(i), &d.inst_name(i), 'g');
         }
     }
     for n in 0..d.nets.len() {
         if d.nets.is_alive(NetId::new(n)) {
-            see(*d.nets.parent.get(n), d.name(*d.nets.name.get(n)), 'n');
+            see(*d.nets.parent.get(n), &d.net_name(n), 'n');
         }
     }
     out

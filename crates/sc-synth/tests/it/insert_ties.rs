@@ -297,7 +297,7 @@ impl Built {
         let snap = self.ctx.db.snapshot();
         let d = &snap.design;
         let id = (0..d.insts.len())
-            .find(|&i| self.ctx.db.name(*d.insts.name.get(i)) == inst)
+            .find(|&i| d.inst_name(i) == inst)
             .unwrap();
         let pins = d.pins_of(sc_core::id::InstId::new(id));
         d.pins.net.get(pins[0].raw()).unwrap()
@@ -309,7 +309,7 @@ impl Built {
         let d = &snap.design;
         (0..d.insts.len())
             .filter(|&i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == module)
-            .map(|i| self.ctx.db.name(*d.insts.name.get(i)).to_owned())
+            .map(|i| d.inst_name(i).into_owned())
             .filter(|n| n.starts_with("tie_"))
             .collect()
     }
@@ -495,9 +495,7 @@ fn tie_cells(b: &Built, module: ModuleId) -> Vec<(String, String)> {
     b.ties(module)
         .into_iter()
         .map(|n| {
-            let i = (0..d.insts.len())
-                .find(|&i| b.ctx.db.name(*d.insts.name.get(i)) == n)
-                .unwrap();
+            let i = (0..d.insts.len()).find(|&i| d.inst_name(i) == n).unwrap();
             let MasterRef::LibCell(c) = *d.insts.master.get(i) else {
                 panic!("not a library cell");
             };
@@ -533,25 +531,14 @@ fn one_two_output_cell_serves_both_values() {
     let drivers = |net: NetId| -> Vec<String> {
         pins.row(net.raw() as usize)
             .iter()
-            .filter(|p| {
-                b.ctx
-                    .db
-                    .name(*d.insts.name.get(d.pins.inst.get(p.raw()).raw()))
-                    == "tie_both_0"
-            })
+            .filter(|p| d.inst_name(d.pins.inst.get(p.raw()).raw()) == "tie_both_0")
             .map(|p| b.ctx.db.name(*d.pins.port.get(p.raw())).to_owned())
             .collect()
     };
     assert_eq!(drivers(b.net_of("l0")), ["Z1"]);
     assert_eq!(drivers(b.net_of("l1")), ["Z0"]);
-    assert_eq!(
-        b.ctx.db.name(*d.nets.name.get(b.net_of("l0").raw())),
-        "tie_both_0_hi_net"
-    );
-    assert_eq!(
-        b.ctx.db.name(*d.nets.name.get(b.net_of("l1").raw())),
-        "tie_both_0_lo_net"
-    );
+    assert_eq!(d.net_name(b.net_of("l0").raw()), "tie_both_0_hi_net");
+    assert_eq!(d.net_name(b.net_of("l1").raw()), "tie_both_0_lo_net");
 }
 
 /// A tie cell with the limit 3.0 fF on both outputs, and loads of 2.0 fF.
@@ -758,10 +745,7 @@ fn every_load_net_is_driven_by_the_pin_of_its_value() {
             let drivers: Vec<String> = pins
                 .row(net.raw() as usize)
                 .iter()
-                .filter(|p| {
-                    let inst = *d.insts.name.get(d.pins.inst.get(p.raw()).raw());
-                    b.ctx.db.name(inst).starts_with("tie_")
-                })
+                .filter(|p| d.inst_name(*d.pins.inst.get(p.raw())).starts_with("tie_"))
                 .map(|p| b.ctx.db.name(*d.pins.port.get(p.raw())).to_owned())
                 .collect();
             assert_eq!(drivers, [if *v { "Z1" } else { "Z0" }], "{case}: {n}");
@@ -821,7 +805,7 @@ fn tie_insert_honours_knob() {
     let snap = b.ctx.db.snapshot();
     let d = &snap.design;
     let used: Vec<String> = (0..d.insts.len())
-        .filter(|&i| b.ctx.db.name(*d.insts.name.get(i)).starts_with("tie_"))
+        .filter(|&i| d.inst_name(i).starts_with("tie_"))
         .filter_map(|i| match *d.insts.master.get(i) {
             MasterRef::LibCell(c) => Some(b.libs.master(c).name.clone()),
             MasterRef::Module(_) => None,
@@ -1032,7 +1016,7 @@ fn tie_names(b: &Built, module: ModuleId) -> Vec<String> {
     let d = &snap.design;
     let mut v: Vec<String> = (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == module)
-        .map(|i| b.ctx.db.name(*d.insts.name.get(i)).to_owned())
+        .map(|i| d.inst_name(i).into_owned())
         .filter(|n| n.rsplit('/').next().unwrap().starts_with("tie_"))
         .collect();
     v.sort();

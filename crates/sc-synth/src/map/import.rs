@@ -680,10 +680,10 @@ impl Imp<'_> {
     }
 
     fn net_text(&self, n: NetId) -> String {
-        let name = self.d.name(*self.d.nets.name.get(n.raw()));
+        let name = self.d.net_name(n);
         match self.d.nets.bit_of(n) {
             Some(b) => format!("{name}[{b}]"),
-            None => name.to_owned(),
+            None => name.into_owned(),
         }
     }
 
@@ -1154,7 +1154,7 @@ impl Imp<'_> {
         let mut inline_ins: Vec<(NodeId, Option<NetId>, String)> = Vec::new();
         let insts = self.ix.insts[dm.index()].clone();
         for inst in insts {
-            let iname = d.name(*d.insts.name.get(inst.raw())).to_owned();
+            let iname = d.inst_name(inst).into_owned();
             let pins: Vec<(String, Option<i32>, Option<NetId>)> = d
                 .pins_of(inst)
                 .into_iter()

@@ -790,7 +790,7 @@ fn a_wrong_cell_in_one_copy_is_named_by_path() {
     let d = t.design();
     let u1 = (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i))
-        .find(|&i| d.name(*d.insts.name.get(i)) == "u1")
+        .find(|&i| d.inst_name(i) == "u1")
         .unwrap();
     let sc_db::MasterRef::Module(copy) = *d.insts.master.get(u1) else {
         panic!("u1 is not a module instance")
@@ -834,13 +834,12 @@ fn a_wrong_cell_in_one_copy_is_named_by_path() {
 
 /// The flat names of the cells of the top, sorted.
 fn cell_names(c: &Ctx) -> Vec<String> {
-    use sc_core::names::NameLookup;
     let snap = c.db.snapshot();
     let d = &snap.design;
     let top = d.top.unwrap();
     let mut v: Vec<String> = (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == top)
-        .map(|i| d.name(*d.insts.name.get(i)).to_owned())
+        .map(|i| d.inst_name(i).into_owned())
         .collect();
     v.sort();
     v
@@ -1058,7 +1057,7 @@ fn a_pin_that_a_constraint_names_stays_a_kept_buffer() {
     let d = &snap.design;
     let kept: Vec<String> = (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i) && d.insts.keep_of(sc_core::id::InstId::new(i)))
-        .map(|i| sc_core::names::NameLookup::name(d, *d.insts.name.get(i)).to_owned())
+        .map(|i| d.inst_name(i).into_owned())
         .filter(|n| n.contains("$pin"))
         .collect();
     assert_eq!(kept, ["u0/y$pin"]);
@@ -2239,7 +2238,7 @@ fn the_check_reads_the_buffer_of_a_kept_pin_as_a_buffer() {
         .expect("the library has inv_1");
     let buf = (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i))
-        .find(|&i| d.name(*d.insts.name.get(i)) == "u0/y$pin")
+        .find(|&i| d.inst_name(i) == "u0/y$pin")
         .unwrap();
     let parent = *d.insts.parent.get(buf);
     let net_of = |port: &str| {
@@ -2654,14 +2653,13 @@ const DATA_PASS_SDC: &str = "create_clock -name clk -period 2 [get_ports clk]\n\
 
 /// Every live instance of the design with its master, by name.
 fn all_shapes(c: &Ctx) -> Vec<(String, String)> {
-    use sc_core::names::NameLookup;
     let snap = c.db.snapshot();
     let d = &snap.design;
     let mut v: Vec<(String, String)> = (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i))
         .filter_map(|i| match *d.insts.master.get(i) {
             sc_db::MasterRef::LibCell(l) => Some((
-                d.name(*d.insts.name.get(i)).to_owned(),
+                d.inst_name(i).into_owned(),
                 d.libs.as_deref().unwrap().master(l).name.clone(),
             )),
             sc_db::MasterRef::Module(_) => None,
@@ -2678,8 +2676,7 @@ fn inst_shape(c: &Ctx, name: &str) -> Option<Shape> {
     use sc_core::names::NameLookup;
     let snap = c.db.snapshot();
     let d = &snap.design;
-    let i = (0..d.insts.len())
-        .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == name)?;
+    let i = (0..d.insts.len()).find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == name)?;
     let sc_db::MasterRef::LibCell(l) = *d.insts.master.get(i) else {
         return None;
     };
@@ -2714,7 +2711,7 @@ fn the_buffer_of_a_kept_pin_is_left_alone_by_removal_remap_and_repair() {
         let snap = c.db.snapshot();
         let d = &snap.design;
         let i = (0..d.insts.len())
-            .find(|&i| sc_core::names::NameLookup::name(d, *d.insts.name.get(i)) == "u0/y$pin")
+            .find(|&i| d.inst_name(i) == "u0/y$pin")
             .unwrap();
         assert!(d.insts.keep_of(sc_core::id::InstId::new(i)));
     }

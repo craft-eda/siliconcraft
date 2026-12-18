@@ -325,7 +325,7 @@ fn supply_nets(db: &Db, text: &str) -> Result<Vec<SupplyNet>> {
             if let Some(use_) = use_ {
                 let net = (0..d.nets.len())
                     .map(sc_core::id::NetId::new)
-                    .find(|n| db.name(*d.nets.name.get(n.raw())) == name)
+                    .find(|n| d.net_name(n) == name)
                     .with_context(|| format!("special net {name} is not a net of the design"))?;
                 out.push(SupplyNet { net, use_, pins });
             }
@@ -384,7 +384,7 @@ fn design_routing(db: &Db) -> Result<Routing> {
     use sc_db::{RouteKind, SegForm, ViaRef};
     let d = db.snapshot().design;
     let libs = d.libs.as_ref().context("no libraries")?;
-    let net = |n: sc_core::id::NetId| db.name(*d.nets.name.get(n.raw())).to_owned();
+    let net = |n: sc_core::id::NetId| d.net_name(n).into_owned();
     let mut out = Routing::new();
     for i in 0..d.segs.len() {
         let r = d.segs.row(SegId::new(i));

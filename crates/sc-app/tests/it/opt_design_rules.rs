@@ -73,10 +73,9 @@ pub(super) fn place(reg: &sc_app::Registry, c: &mut Ctx) {
 }
 
 pub(super) fn inst(d: &Design, name: &str) -> InstId {
-    use sc_core::names::NameLookup;
     (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == name)
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == name)
         .unwrap()
 }
 

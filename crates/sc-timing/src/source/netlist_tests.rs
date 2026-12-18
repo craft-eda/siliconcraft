@@ -734,7 +734,7 @@ fn the_estimator_key_of_a_joined_net_is_its_top_net_on_a_child_first_design() {
     let named = |name: &str, module: &str| {
         (0..d.nets.len())
             .find(|&n| {
-                d.name(*d.nets.name.get(n)) == name
+                d.net_name(n) == name
                     && d.name(*d.modules.name.get(d.nets.parent.get(n).raw())) == module
             })
             .unwrap()
@@ -935,11 +935,7 @@ fn a_class_whose_root_is_not_reached_keeps_its_nets() {
     let fx = generated(1, 40, false);
     let src = NetlistSource::new(&fx.snap()).unwrap();
     let d = src.design();
-    let of = |name: &str| {
-        (0..d.nets.len())
-            .find(|&n| d.name(*d.nets.name.get(n)) == name)
-            .unwrap()
-    };
+    let of = |name: &str| (0..d.nets.len()).find(|&n| d.net_name(n) == name).unwrap();
     let inner = src.flat.flat_net[of("inner") as usize];
     assert_ne!(
         inner,

@@ -73,8 +73,8 @@ fn plane(k: f64) -> Table {
 fn inst(snap: &Snapshot, name: &str) -> InstId {
     let d = &snap.design;
     InstId::new(
-        (0..d.insts.name.len())
-            .find(|&i| &**d.names.get(d.insts.name.get(i).raw()) == name)
+        (0..d.insts.len())
+            .find(|&i| &*d.inst_name(i) == name)
             .unwrap(),
     )
 }

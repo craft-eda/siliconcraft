@@ -110,12 +110,7 @@ fn made_copy_nets(fork: &Db, nets: &LitNets) -> Vec<ModuleNets> {
     let Some(rec) = d.ext::<sc_db::HierRecord>(&sc_db::HIER) else {
         return Vec::new();
     };
-    let key = |n: NetId| {
-        (
-            d.name(*d.nets.name.get(n.raw())).to_owned(),
-            d.nets.bit_of(n),
-        )
-    };
+    let key = |n: NetId| (d.net_local(n).to_owned(), d.nets.bit_of(n));
     let mut out = Vec::new();
     for m in (0..d.modules.len()).filter(|&m| *d.modules.alive.get(m)) {
         let name = d.name(*d.modules.name.get(m));

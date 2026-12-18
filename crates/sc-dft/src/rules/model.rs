@@ -84,8 +84,7 @@ impl sc_db::occurrence::HierSource for RowHier<'_> {
             .row(m.raw() as usize)
             .iter()
             .map(|&i| {
-                let name =
-                    sc_core::names::NameLookup::name(self.d, *self.d.insts.name.get(i.raw()));
+                let name = self.d.inst_local(i);
                 let child = match *self.d.insts.master.get(i.raw()) {
                     MasterRef::Module(c) if (c.raw() as usize) < self.insts.rows() => Some(c),
                     _ => None,
@@ -341,7 +340,7 @@ impl<'a> Model<'a> {
     /// The name of an instance.
     pub(crate) fn inst_name(&self, inst: InstId) -> &'a str {
         if inst.raw() < self.d.insts.len() {
-            sc_core::names::NameLookup::name(self.d, *self.d.insts.name.get(inst.raw()))
+            self.d.inst_local(inst)
         } else {
             ""
         }

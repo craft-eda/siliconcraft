@@ -119,12 +119,12 @@ pub(super) fn names_with(
             };
             for i in r.start..r.end.min(d.insts.len()) {
                 if *d.insts.alive.get(i) && *d.insts.parent.get(i) == top {
-                    see(d.name(*d.insts.name.get(i)));
+                    see(&d.inst_name(i));
                 }
             }
             for n in r.start..r.end.min(d.nets.len()) {
                 if d.nets.is_alive(NetId::new(n)) && *d.nets.parent.get(n) == top {
-                    see(d.name(*d.nets.name.get(n)));
+                    see(&d.net_name(n));
                 }
             }
             for p in r.start..r.end.min(d.ports.len()) {

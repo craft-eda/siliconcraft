@@ -13,7 +13,6 @@ use std::sync::Arc;
 
 use sc_bit::{BitIr, DffSpec};
 use sc_core::id::InstId;
-use sc_core::names::NameLookup;
 use sc_db::{Db, LibSet};
 use sc_dft::{InsertOpts, RuleOpts, ScanRecord, TestConstants};
 use sc_kernel::Job;
@@ -120,11 +119,9 @@ fn an_inserted_cell_on_a_functional_cone_is_an_error() {
         let d = &snap.design;
         let mux = (0..d.insts.len())
             .map(InstId::new)
-            .find(|&i| {
-                d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())).ends_with("_scanmux")
-            })
+            .find(|&i| d.insts.is_alive(i) && d.inst_name(i).ends_with("_scanmux"))
             .unwrap();
-        let name = d.name(*d.insts.name.get(mux.raw())).to_owned();
+        let name = d.inst_name(mux).into_owned();
         let pin = d
             .pins_of(mux)
             .into_iter()
@@ -132,16 +129,12 @@ fn an_inserted_cell_on_a_functional_cone_is_an_error() {
                 d.pins
                     .net
                     .get(p.raw())
-                    .is_some_and(|n| d.name(*d.nets.name.get(n.raw())) == "scan_en")
+                    .is_some_and(|n| d.net_name(n) == "scan_en")
             })
             .unwrap();
         let net = (0..d.nets.len())
             .map(sc_core::id::NetId::new)
-            .find(|&n| {
-                d.nets.is_alive(n)
-                    && d.name(*d.nets.name.get(n.raw())) == "d"
-                    && d.nets.bit_of(n) == Some(0)
-            })
+            .find(|&n| d.nets.is_alive(n) && d.net_name(n) == "d" && d.nets.bit_of(n) == Some(0))
             .unwrap();
         (pin, net, name)
     };

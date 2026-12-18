@@ -123,13 +123,13 @@ fn netlist(c: &Ctx) -> String {
             sc_db::MasterRef::LibCell(l) => libs.master(l).name.clone(),
             sc_db::MasterRef::Module(m) => format!("module {}", m.raw()),
         };
-        let _ = write!(out, "{i} {} {master}", c.db.name(*d.insts.name.get(i)));
+        let _ = write!(out, "{i} {} {master}", d.inst_name(i));
         for p in d.pins_of(sc_core::id::InstId::new(i)) {
             let net = d
                 .pins
                 .net
                 .get(p.raw())
-                .map_or("-", |n| c.db.name(*d.nets.name.get(n.raw())));
+                .map_or(std::borrow::Cow::Borrowed("-"), |n| d.net_name(n));
             let _ = write!(out, " {}={net}", c.db.name(*d.pins.port.get(p.raw())));
         }
         out += "\n";

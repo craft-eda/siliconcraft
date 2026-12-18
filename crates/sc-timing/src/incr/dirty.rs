@@ -371,7 +371,7 @@ pub fn classify(
             _ => return Plan::Rebuild(Rebuild::Topology(TopoSite::InstNotPlain)),
         }
         if old.insts.parent.get(r) != new.insts.parent.get(r)
-            || old.insts.name.get(r) != new.insts.name.get(r)
+            || old.inst_local_id(r) != new.inst_local_id(r)
         {
             return Plan::Rebuild(Rebuild::Topology(TopoSite::InstParentName));
         }
@@ -444,7 +444,7 @@ pub fn classify(
             continue;
         }
         if old.nets.parent.get(r) != new.nets.parent.get(r)
-            || old.nets.name.get(r) != new.nets.name.get(r)
+            || old.net_local_id(r) != new.net_local_id(r)
             || old.nets.constant_of(n) != new.nets.constant_of(n)
         {
             return Plan::Rebuild(Rebuild::Topology(TopoSite::NetAttrs));

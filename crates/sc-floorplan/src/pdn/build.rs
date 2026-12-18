@@ -1478,7 +1478,7 @@ pub fn build_replace(
             if n == SIGNAL_PIN {
                 "a pin that is no supply".to_owned()
             } else {
-                d.name(*d.nets.name.get(n.raw())).to_owned()
+                d.net_name(n).into_owned()
             }
         };
         // The first obstacle of another net than `net` that touches `r` on `l`.

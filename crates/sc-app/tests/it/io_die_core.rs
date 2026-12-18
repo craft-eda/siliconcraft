@@ -5,7 +5,6 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use sc_core::geom::{Orient, Point};
-use sc_core::names::NameLookup as _;
 use sc_db::PlaceStatus;
 use sc_kernel::Ctx;
 use serde_json::{Value, json};
@@ -94,7 +93,7 @@ fn inst_index(ctx: &Ctx, name: &str) -> u32 {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     (0..d.insts.len())
-        .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == name)
+        .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == name)
         .unwrap()
 }
 

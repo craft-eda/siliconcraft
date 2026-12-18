@@ -256,7 +256,7 @@ impl Source<'_> {
     }
 
     fn net(&self, row: u32) -> Name {
-        self.d.name(*self.d.nets.name.get(row)).into()
+        self.d.net_name(row).into()
     }
 }
 
@@ -486,8 +486,8 @@ fn module_tables(
                 return raw.finish();
             }
             for &(_, i) in of_parent(&insts, m) {
-                let local = d.name(*d.insts.name.get(i));
-                raw.insts.push(src.inst(i, local)?);
+                let local = d.inst_name(i);
+                raw.insts.push(src.inst(i, &local)?);
             }
             for &(_, i) in of_parent(&ports, m) {
                 raw.ports.push(src.port(i));
@@ -545,11 +545,12 @@ fn flat_tables(
         |i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == top,
         |_| 0,
     );
-    let mut split: Vec<(u32, u32, &str)> = cells
+    let mut split: Vec<(u32, u32, String)> = cells
         .par_iter()
         .map(|&(_, i)| {
-            let (row, local) = HierRecord::scope_of(&index, d.name(*d.insts.name.get(i)));
-            (row, i, local)
+            let name = d.inst_name(i);
+            let (row, local) = HierRecord::scope_of(&index, &name);
+            (row, i, local.to_owned())
         })
         .collect();
     #[allow(
@@ -560,7 +561,7 @@ fn flat_tables(
     #[allow(clippy::type_complexity, reason = "one use")]
     let made: Vec<(u32, Result<(Name, Name, Kid), Diagnostic>)> = split
         .par_iter()
-        .map(|&(row, i, local)| (row, src.inst(i, local)))
+        .map(|(row, i, local)| (*row, src.inst(*i, local)))
         .collect();
     if let Some((_, Err(e))) = made.par_iter().find_first(|(_, r)| r.is_err()) {
         return Err(vec![e.clone()]);
@@ -592,9 +593,9 @@ fn flat_tables(
         |i| d.nets.parent.get(i).raw(),
     );
     let top_nets = of_parent(&nets, top.raw());
-    let mut live: Vec<(&str, Option<i32>)> = top_nets
+    let mut live: Vec<(std::borrow::Cow<'_, str>, Option<i32>)> = top_nets
         .par_iter()
-        .map(|&(_, i)| (d.name(*d.nets.name.get(i)), d.nets.bit_of(NetId::new(i))))
+        .map(|&(_, i)| (d.net_name(i), d.nets.bit_of(NetId::new(i))))
         .collect();
     #[allow(
         clippy::disallowed_methods,
@@ -608,7 +609,10 @@ fn flat_tables(
         .into_par_iter()
         .filter(|&k| {
             let (name, bit) = rec.flat_key(k);
-            name.is_empty() || live.binary_search(&(name.as_str(), bit)).is_ok()
+            name.is_empty()
+                || live
+                    .binary_search(&(std::borrow::Cow::Borrowed(name.as_str()), bit))
+                    .is_ok()
         })
         .filter_map(|k| {
             let h = &rec.nets()[k];
@@ -618,7 +622,8 @@ fn flat_tables(
     let added: Vec<(u32, Name)> = top_nets
         .par_iter()
         .map(|&(_, i)| {
-            let (row, local) = HierRecord::scope_of(&index, d.name(*d.nets.name.get(i)));
+            let name = d.net_name(i);
+            let (row, local) = HierRecord::scope_of(&index, &name);
             (row, local.into())
         })
         .collect();

@@ -477,7 +477,7 @@ fn a_move_in_the_clock_network_equals_a_fresh_timer() {
     let d = &snap.design;
     let i2 = (0..d.insts.len())
         .map(sc_core::id::InstId::new)
-        .find(|&i| db.name(*d.insts.name.get(i.raw())) == "u_i2")
+        .find(|&i| d.inst_name(i) == "u_i2")
         .unwrap();
     let mut x = db.begin();
     x.place(
@@ -522,7 +522,7 @@ fn a_move_in_the_clock_network_equals_a_fresh_timer() {
     let d = &snap.design;
     let n2 = (0..d.nets.len())
         .map(sc_core::id::NetId::new)
-        .find(|&n| db.name(*d.nets.name.get(n.raw())) == "n2")
+        .find(|&n| d.net_name(n) == "n2")
         .unwrap();
     let inv = d.libs.as_ref().unwrap().cell("INV").unwrap();
     let mv = crate::incr::cone::Move::Buffer {
@@ -1091,7 +1091,7 @@ fn a_move_on_a_generated_clock_net_equals_a_fresh_timer() {
     let d = &snap.design;
     let ff = (0..d.insts.len())
         .map(sc_core::id::InstId::new)
-        .find(|&i| db.name(*d.insts.name.get(i.raw())) == "u_ff")
+        .find(|&i| d.inst_name(i) == "u_ff")
         .unwrap();
     let mut x = db.begin();
     x.place(
@@ -1253,7 +1253,7 @@ fn inst_named(db: &sc_db::Db, name: &str) -> sc_core::id::InstId {
     let d = &snap.design;
     (0..d.insts.len())
         .map(sc_core::id::InstId::new)
-        .find(|&i| db.name(*d.insts.name.get(i.raw())) == name)
+        .find(|&i| d.inst_name(i) == name)
         .unwrap()
 }
 
@@ -1949,7 +1949,7 @@ fn a_propagated_clock_net_buffered_equals_a_fresh_build() {
         let d = &snap.design;
         (0..d.nets.len())
             .map(sc_core::id::NetId::new)
-            .find(|&n| r.db.name(*d.nets.name.get(n.raw())) == "n2")
+            .find(|&n| d.net_name(n) == "n2")
             .unwrap()
     };
     let mut x = r.db.begin();

@@ -38,7 +38,7 @@ pub(crate) fn absorb(rec: &ScanRecord, cx: &CommitCx<'_>) -> Absorbed {
     }
     let (before, after) = (cx.before, cx.after);
     let mut moved: HashMap<InstId, InstId> = HashMap::new();
-    let mut added: Option<HashMap<&str, InstId>> = None;
+    let mut added: Option<HashMap<std::borrow::Cow<'_, str>, InstId>> = None;
     // The scope of each module that has exactly one, by module name: one pass over the scopes.
     let mut scopes: HashMap<&str, Option<&str>> = HashMap::new();
     for h in after_h.scopes() {
@@ -65,13 +65,13 @@ pub(crate) fn absorb(rec: &ScanRecord, cx: &CommitCx<'_>) -> Absorbed {
         let Ok(path) = HierPath::parse(Form::Flat, path) else {
             continue;
         };
-        let local = before.name(*before.insts.name.get(old.raw()));
-        let want = path.object(local);
+        let local = before.inst_name(old);
+        let want = path.object(&local);
         let table = added.get_or_insert_with(|| {
             (before.insts.len()..after.insts.len())
                 .map(InstId::new)
                 .filter(|&i| after.insts.is_alive(i))
-                .map(|i| (after.name(*after.insts.name.get(i.raw())), i))
+                .map(|i| (after.inst_name(i), i))
                 .collect()
         });
         if let Some(&new) = table.get(want.as_str()) {

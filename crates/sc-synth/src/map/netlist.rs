@@ -1339,9 +1339,7 @@ impl Mw<'_> {
                 let mut net = self.net(txn, self.cover.driver(p.lit), &what)?;
                 if let Some(mb) = b.mux.as_ref().filter(|mb| mb.data_pin == p.pin) {
                     // The name the flop instance got, which a clash may have changed.
-                    let reg = txn
-                        .name(*txn.design().insts.name.get(inst.raw()))
-                        .to_owned();
+                    let reg = txn.design().inst_name(inst).into_owned();
                     net = self.scan_mux(txn, &reg, mb, net, region, stats)?;
                 }
                 self.pin(txn, inst, master, target, net)?;

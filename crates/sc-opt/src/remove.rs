@@ -915,7 +915,7 @@ fn check(
     // (b) and the input net of the deleted buffer that drove each net.
     let mut up: BTreeMap<NetId, Option<NetId>> = BTreeMap::new();
     for &i in &deleted {
-        let name = before.name(*before.insts.name.get(i.raw()));
+        let name = before.inst_name(i);
         match scope {
             Scope::Marked if before.insts.origin_of(i) != origin => {
                 return Err(fail(
@@ -1002,7 +1002,7 @@ fn check(
         let inst = *before.pins.inst.get(pin.raw());
         let label = || {
             sc_core::hier_name::object(
-                before.name(*before.insts.name.get(inst.raw())),
+                &before.inst_name(inst),
                 before.name(*before.pins.port.get(pin.raw())),
             )
         };

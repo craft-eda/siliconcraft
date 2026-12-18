@@ -1,10 +1,11 @@
 //! The design: all tables and the name store.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use sc_core::geom::Rect;
-use sc_core::id::{InstId, IoPinId, LayerId, ModuleId, NameId, PinId, PortId, SegId};
+use sc_core::id::{InstId, IoPinId, LayerId, ModuleId, NameId, NetId, PinId, PortId, SegId};
 use sc_core::names::NameLookup;
 
 use crate::column::Column;
@@ -129,6 +130,107 @@ pub fn port_bit_names(name: &str, bit: Option<i32>) -> (String, Option<String>) 
 impl NameLookup for Design {
     fn name(&self, id: NameId) -> &str {
         self.names.get(id.raw())
+    }
+}
+
+/// A table row given as a typed ID or as the raw `u32` of a loop over a table.
+pub trait Row: Copy {
+    /// The row.
+    fn row(self) -> u32;
+}
+
+impl Row for u32 {
+    fn row(self) -> u32 {
+        self
+    }
+}
+
+impl Row for &u32 {
+    fn row(self) -> u32 {
+        *self
+    }
+}
+
+impl Row for &InstId {
+    fn row(self) -> u32 {
+        self.raw()
+    }
+}
+
+impl Row for &NetId {
+    fn row(self) -> u32 {
+        self.raw()
+    }
+}
+
+impl Row for InstId {
+    fn row(self) -> u32 {
+        self.raw()
+    }
+}
+
+impl Row for NetId {
+    fn row(self) -> u32 {
+        self.raw()
+    }
+}
+
+/// The names of instances and nets: the one way to read them. `inst_name` and `net_name` are the
+/// flat name (the text a writer or a constraint query uses); `inst_local` and `net_local` are the
+/// name the row stores, without the scope that holds it.
+impl Design {
+    /// The local name of instance `i`: the name inside its scope.
+    ///
+    /// # Panics
+    /// Panics when `i` is not a row of the instance table.
+    #[must_use]
+    pub fn inst_local(&self, i: impl Row) -> &str {
+        self.names.get(self.insts.name.get(i.row()).raw())
+    }
+
+    /// The flat name of instance `i`, borrowed when it is stored as one text.
+    ///
+    /// # Panics
+    /// Panics when `i` is not a row of the instance table.
+    #[must_use]
+    pub fn inst_name(&self, i: impl Row) -> Cow<'_, str> {
+        Cow::Borrowed(self.inst_local(i))
+    }
+
+    /// The stored name of instance `i`, for a key or a comparison of two rows of one database.
+    ///
+    /// # Panics
+    /// Panics when `i` is not a row of the instance table.
+    #[must_use]
+    pub fn inst_local_id(&self, i: impl Row) -> NameId {
+        *self.insts.name.get(i.row())
+    }
+
+    /// The stored name of net `n`, for a key or a comparison of two rows of one database.
+    ///
+    /// # Panics
+    /// Panics when `n` is not a row of the net table.
+    #[must_use]
+    pub fn net_local_id(&self, n: impl Row) -> NameId {
+        *self.nets.name.get(n.row())
+    }
+
+    /// The local name of net `n`: the name inside its scope.
+    ///
+    /// # Panics
+    /// Panics when `n` is not a row of the net table.
+    #[must_use]
+    pub fn net_local(&self, n: impl Row) -> &str {
+        self.names.get(self.nets.name.get(n.row()).raw())
+    }
+
+    /// The flat name of net `n`, borrowed when it is stored as one text.
+    ///
+    /// # Panics
+    /// Panics when `n` is not a row of the net table.
+    #[must_use]
+    pub fn net_name(&self, n: impl Row) -> Cow<'_, str> {
+        Cow::Borrowed(self.net_local(n))
     }
 }
 

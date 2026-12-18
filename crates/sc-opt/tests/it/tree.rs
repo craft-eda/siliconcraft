@@ -17,7 +17,6 @@ use sc_api::diag::Diagnostic;
 use sc_buffer::{BufferCell, BuildKnobs, DriverIn, Src, StageDetail, StageModel, StageSink, Term};
 use sc_core::geom::Point;
 use sc_core::id::{InstId, LibCellId, ModuleId, NetId};
-use sc_core::names::NameLookup;
 use sc_db::{Op, PortDir};
 use sc_opt::{
     Hier, Names, NetBuild, NetInput, NetRef, SegInput, Segments, apply, build_net, verify,
@@ -270,13 +269,13 @@ fn eight_sinks_in_two_corners_give_two_buffers_at_their_centroids() {
     let got: Vec<String> = applied
         .buffers
         .iter()
-        .map(|(i, _)| t.name(*d.insts.name.get(i.raw())).to_owned())
+        .map(|(i, _)| d.inst_name(i).into_owned())
         .collect();
     assert_eq!(got, ["g1", "g2"]);
     let nets: Vec<String> = applied
         .nets
         .iter()
-        .map(|n| t.name(*d.nets.name.get(n.raw())).to_owned())
+        .map(|n| d.net_name(n).into_owned())
         .collect();
     assert_eq!(nets, ["sc_hfn0", "sc_hfn1"]);
     verify(&hier, &t).unwrap();
@@ -508,7 +507,7 @@ fn upward_the_parent_gets_clusters_and_the_child_a_buffer_in_front_of_its_port_n
         .copied()
         .filter(|&p| {
             let i = *d.pins.inst.get(p.raw());
-            d.name(*d.insts.name.get(i.raw())).starts_with('g')
+            d.inst_name(i).starts_with('g')
         })
         .collect();
     assert_eq!(into_n1.len(), 1, "one buffer drives the port net");

@@ -82,7 +82,7 @@ impl World {
         let d = self.db.snapshot().design;
         (0..d.nets.len())
             .map(NetId::new)
-            .find(|&n| d.nets.is_alive(n) && self.db.name(*d.nets.name.get(n.raw())) == name)
+            .find(|&n| d.nets.is_alive(n) && d.net_name(n) == name)
     }
 
     /// The name of the net on pin `port` of `inst`.
@@ -98,7 +98,7 @@ impl World {
             .net
             .get(pin.raw())
             .unwrap_or_else(|| panic!("pin {port} open"));
-        self.db.name(*d.nets.name.get(n.raw())).to_owned()
+        d.net_name(n).into_owned()
     }
 
     pub(crate) fn record(&self) -> ScanRecord {
@@ -107,7 +107,7 @@ impl World {
 
     pub(crate) fn name_of(&self, inst: InstId) -> String {
         let d = self.db.snapshot().design;
-        self.db.name(*d.insts.name.get(inst.raw())).to_owned()
+        d.inst_name(inst).into_owned()
     }
 }
 
@@ -396,7 +396,7 @@ fn shared_scan_out_gets_a_mux_on_scan_enable() {
     // mux drives it, and the driver of the function moved to another net.
     let d = w.db.snapshot().design;
     let net = d.ports.net_of(port).unwrap();
-    assert_eq!(w.db.name(*d.nets.name.get(net.raw())), "dout");
+    assert_eq!(d.net_name(net), "dout");
     assert_eq!(w.net_name(m, "X"), "dout");
     assert_ne!(w.net_name(m, "A0"), "dout");
     assert_eq!(w.net_name(drv, "X"), w.net_name(m, "A0"));
@@ -430,7 +430,7 @@ fn a_flop_that_drives_a_shared_scan_out_directly_keeps_its_chain() {
     // the port (a loop through the mux).
     let d = w.db.snapshot().design;
     let port_net = d.ports.net_of(port).unwrap();
-    let out = w.db.name(*d.nets.name.get(port_net.raw())).to_owned();
+    let out = d.net_name(port_net).into_owned();
     assert_eq!(out, "q1");
     assert_eq!(w.net_name(m, "X"), out);
     assert_ne!(w.net_name(m, "A0"), out);
@@ -618,7 +618,7 @@ impl World {
             .into_iter()
             .find(|&p| self.db.name(*d.pins.port.get(p.raw())) == port)
             .and_then(|p| *d.pins.net.get(p.raw()))
-            .map(|n| self.db.name(*d.nets.name.get(n.raw())).to_owned())
+            .map(|n| d.net_name(n).into_owned())
             .unwrap_or_default()
     }
 }
@@ -974,11 +974,7 @@ pub(crate) fn leaf(w: &mut World, name: &str) -> ModuleId {
         let d = t.design();
         (0..d.nets.len())
             .map(NetId::new)
-            .find(|&i| {
-                d.nets.is_alive(i)
-                    && *d.nets.parent.get(i.raw()) == m
-                    && t.name(*d.nets.name.get(i.raw())) == n
-            })
+            .find(|&i| d.nets.is_alive(i) && *d.nets.parent.get(i.raw()) == m && d.net_name(i) == n)
             .unwrap()
     };
     let (clk, dd, q) = (net(&t, "clk"), net(&t, "d"), net(&t, "q"));

@@ -405,7 +405,7 @@ pub(crate) fn fails(ctx: &mut Ctx, reg: &sc_app::Registry, p: Value, code: &str,
 pub(crate) fn find(ctx: &Ctx, name: &str) -> Option<u32> {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
-    (0..d.insts.len()).find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == name)
+    (0..d.insts.len()).find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == name)
 }
 
 /// The lower-left corner in DBU, the orientation and the status of an instance.
@@ -425,7 +425,7 @@ pub(crate) fn names_with(ctx: &Ctx, prefix: &str) -> Vec<String> {
     let d = &snap.design;
     let mut v: Vec<String> = (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i))
-        .map(|i| d.name(*d.insts.name.get(i)).to_owned())
+        .map(|i| d.inst_name(i).into_owned())
         .filter(|n| n.starts_with(prefix))
         .collect();
     v.sort();
@@ -448,12 +448,7 @@ pub(crate) fn net_of(ctx: &Ctx, inst: &str, pin: &str) -> Option<String> {
         .into_iter()
         .find_map(|p| {
             (d.name(*d.pins.port.get(p.raw())) == pin)
-                .then(|| {
-                    d.pins
-                        .net
-                        .get(p.raw())
-                        .map(|n| d.name(*d.nets.name.get(n.raw())).to_owned())
-                })
+                .then(|| d.pins.net.get(p.raw()).map(|n| d.net_name(n).into_owned()))
                 .flatten()
         })
 }

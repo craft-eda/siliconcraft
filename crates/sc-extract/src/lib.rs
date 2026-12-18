@@ -584,7 +584,7 @@ fn special_only(d: &Design, segs: &[SegId], vias: &[ViaId]) -> bool {
 }
 
 fn diagnostic(d: &Design, issue: &Issue, net: NetId, count: u32) -> Diagnostic {
-    let name = d.names.get(d.nets.name.get(net.raw()).raw());
+    let name = d.net_name(net);
     let who = if count > 1 {
         format!("net {name} and {} more", count - 1)
     } else {

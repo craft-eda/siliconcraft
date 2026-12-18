@@ -538,7 +538,7 @@ impl PlaceModel {
             region = Some(match region {
                 None => (
                     d.names.get(d.regions.name.get(r.raw()).raw()).to_string(),
-                    d.names.get(d.insts.name.get(i).raw()).to_string(),
+                    d.inst_name(i).to_string(),
                     1,
                 ),
                 Some((a, b, n)) => (a, b, n + 1),
@@ -577,9 +577,9 @@ impl PlaceModel {
             // is no macro of the legaliser and adds no density.
             let point = overlay.is_some() && fixed_class(m.class);
             let status = *d.insts.status.get(i);
-            let local = d.names.get(d.insts.name.get(i).raw());
+            let local = d.inst_name(i);
             let name: Arc<str> = if base.is_empty() {
-                local.clone()
+                Arc::from(&*local)
             } else {
                 Arc::from(format!("{base}{local}"))
             };

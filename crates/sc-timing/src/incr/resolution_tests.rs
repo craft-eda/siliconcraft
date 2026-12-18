@@ -274,7 +274,7 @@ fn connect_pin(db: &mut Db, inst: &str, pin: &str, net: Option<&str>) {
         let d = &snap.design;
         (0..d.nets.len())
             .map(sc_core::id::NetId::new)
-            .find(|&i| d.nets.is_alive(i) && db.name(*d.nets.name.get(i.raw())) == n)
+            .find(|&i| d.nets.is_alive(i) && d.net_name(i) == n)
             .unwrap()
     });
     let mut x = db.begin();
@@ -407,7 +407,7 @@ fn add_flop(db: &mut Db, name: &str) {
         let d = &snap.design;
         (0..d.nets.len())
             .map(sc_core::id::NetId::new)
-            .find(|&i| d.nets.is_alive(i) && db.name(*d.nets.name.get(i.raw())) == n)
+            .find(|&i| d.nets.is_alive(i) && d.net_name(i) == n)
             .unwrap()
     };
     let (clk, d) = (net(db, "n_clk"), net(db, "n1"));

@@ -219,13 +219,9 @@ fn a_full_update_stopped_by_the_budget_leaves_the_timer_stale() {
     let (mut t, _) =
         Timer::from_db_committed(&db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
-    let g1 = db
-        .snapshot()
-        .design
-        .insts
-        .name
-        .iter()
-        .position(|n| db.name(*n) == "g1")
+    let design = db.snapshot().design;
+    let g1 = (0..design.insts.len())
+        .position(|i| design.inst_name(i) == "g1")
         .unwrap();
     nudge(&mut db, InstId::new(u32::try_from(g1).unwrap()));
     t.sync_db(&db, &Job::new(None)).unwrap();

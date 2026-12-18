@@ -124,14 +124,14 @@ impl Writer<'_> {
     /// The regular wiring of net `n`: one `+ STATUS ...` statement per row.
     pub(super) fn regular_wiring(&self, n: NetId, rows: &NetRows) -> R<String> {
         let d = self.d;
-        let net = d.name(*d.nets.name.get(n.raw()));
+        let net = d.net_name(n);
         let mut out = String::new();
         for &s in &rows.segs[n.index()] {
             let r = d.segs.row(s);
             if r.kind != RouteKind::Regular {
                 continue;
             }
-            Self::check_length(net, &r)?;
+            Self::check_length(&net, &r)?;
             if r.status == RouteStatus::NoShield && self.six {
                 return fail(
                     DEF0218,
@@ -254,7 +254,7 @@ impl Writer<'_> {
     pub(super) fn special_nets(&self, rows: &NetRows) -> R<Vec<String>> {
         let d = self.d;
         let mut out = Vec::new();
-        let mut matched: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        let mut matched: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for n in (0..d.nets.len()).filter(|&n| d.nets.is_alive(NetId::new(n))) {
             let id = NetId::new(n);
             let special_seg = rows.segs[id.index()]
@@ -264,10 +264,10 @@ impl Writer<'_> {
                 .iter()
                 .any(|&v| *d.vias.kind.get(v.raw()) == RouteKind::Special);
             let supply = self.supplies.get(&n).copied();
-            let net = d.name(*d.nets.name.get(n));
-            let ring = self.rings.get(net).copied();
+            let net = d.net_name(n);
+            let ring = self.rings.get(&*net).copied();
             if ring.is_some() {
-                matched.insert(net);
+                matched.insert(net.to_string());
             }
             if !special_seg && !special_via && supply.is_none() && ring.is_none() {
                 continue;
@@ -303,7 +303,7 @@ impl Writer<'_> {
                     continue;
                 }
                 open_path = (r.form == SegForm::Path).then_some(r.status);
-                Self::check_length(net, &r)?;
+                Self::check_length(&net, &r)?;
                 if matches!(r.status, RouteStatus::NoShield) || r.form == SegForm::Virtual {
                     return fail(
                         DEF0218,

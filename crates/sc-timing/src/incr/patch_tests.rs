@@ -128,7 +128,7 @@ pub(crate) fn connect(db: &mut Db, inst: &str, pin: &str, net: &str) {
     let d = &snap.design;
     let n = (0..d.nets.len())
         .map(sc_core::id::NetId::new)
-        .find(|&i| d.nets.is_alive(i) && db.name(*d.nets.name.get(i.raw())) == net)
+        .find(|&i| d.nets.is_alive(i) && d.net_name(i) == net)
         .unwrap();
     let mut x = db.begin();
     x.connect(p, Some(n)).unwrap();

@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::{NetId, PinId};
-use sc_core::names::NameLookup;
 use sc_db::{Design, MasterRef, PortDir};
 
 use crate::codes::{
@@ -64,7 +63,7 @@ pub fn check_flat(d: &Design) -> Result<(), Diagnostic> {
             NOT_FLAT,
             format!(
                 "instance `{}` is an instance of a module; run design.flatten first",
-                d.name(*d.insts.name.get(i))
+                d.inst_name(i)
             ),
         ));
     }

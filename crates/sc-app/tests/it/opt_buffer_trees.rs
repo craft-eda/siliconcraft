@@ -133,13 +133,12 @@ fn cap_violations(reg: &sc_app::Registry, c: &mut Ctx) -> BTreeSet<String> {
 fn inst(d: &Design, name: &str) -> InstId {
     (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == name)
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == name)
         .unwrap()
 }
 
 fn alive(d: &Design, name: &str) -> bool {
-    (0..d.insts.len())
-        .any(|i| d.insts.is_alive(InstId::new(i)) && d.name(*d.insts.name.get(i)) == name)
+    (0..d.insts.len()).any(|i| d.insts.is_alive(InstId::new(i)) && d.inst_name(i) == name)
 }
 
 /// The first pin of `i` named `pin`.
@@ -214,7 +213,7 @@ fn marked(d: &Design) -> BTreeSet<String> {
     (0..d.insts.len())
         .map(InstId::new)
         .filter(|&i| d.insts.is_alive(i) && d.insts.origin_of(i) == InstOrigin::Repair)
-        .map(|i| d.name(*d.insts.name.get(i.raw())).to_owned())
+        .map(|i| d.inst_name(i).into_owned())
         .collect()
 }
 
@@ -266,7 +265,7 @@ fn trees_are_built_on_the_chosen_nets_only_and_nothing_else_changes() {
                 other => break other,
             }
         };
-        roots.insert(driver.map(|d| after.name(*after.insts.name.get(d.raw())).to_owned()));
+        roots.insert(driver.map(|d| after.inst_name(d).into_owned()));
         // The middle of the cell is inside the box of the pins of the net it buffers.
         let pts = net_points(&before, driver);
         let (x0, x1) = pts
@@ -583,7 +582,7 @@ fn treed(d: &Design) -> BTreeSet<usize> {
                 let s = inst(d, &format!("s{k}_{i}"));
                 pin_net(d, s, "A")
                     .and_then(|n| driver_of(d, n))
-                    .is_some_and(|b| d.name(*d.insts.name.get(b.raw())).starts_with('g'))
+                    .is_some_and(|b| d.inst_name(b).starts_with('g'))
             })
         })
         .collect()
@@ -735,7 +734,7 @@ fn a_selected_net_has_at_least_two_buffers_at_the_leaf_level() {
     let below = inst(&d, &format!("s{}_0", first - 1));
     let n = pin_net(&d, below, "A").unwrap();
     assert_eq!(
-        d.name(*d.insts.name.get(driver_of(&d, n).unwrap().raw())),
+        d.inst_name(driver_of(&d, n).unwrap().raw()),
         format!("d{}", first - 1)
     );
 }
@@ -847,7 +846,7 @@ fn logical_trees_are_taken_out_by_remove_buffers() {
     for k in 0..SINKS.len() {
         let s = inst(&after, &format!("f{k}_0"));
         let d = driver_of(&after, pin_net(&after, s, "D").unwrap()).unwrap();
-        assert_eq!(after.name(*after.insts.name.get(d.raw())), format!("d{k}"));
+        assert_eq!(after.inst_name(d), format!("d{k}"));
     }
     assert!(marked(&after).is_empty());
 }

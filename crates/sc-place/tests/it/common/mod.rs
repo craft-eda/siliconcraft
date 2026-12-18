@@ -146,7 +146,7 @@ pub fn inst(db: &Db, name: &str) -> sc_core::id::InstId {
     let snap = db.snapshot();
     let d = &snap.design;
     (0..d.insts.len())
-        .find(|&i| &**d.names.get(d.insts.name.get(i).raw()) == name)
+        .find(|&i| &*d.inst_name(i) == name)
         .map_or_else(|| panic!("no instance {name}"), sc_core::id::InstId::new)
 }
 

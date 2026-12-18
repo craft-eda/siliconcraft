@@ -207,7 +207,7 @@ pub(crate) fn keep(c: &mut Ctx, names: &[&str]) {
     for n in names {
         let i = (0..d.insts.len())
             .map(InstId::new)
-            .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == *n)
+            .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == *n)
             .unwrap_or_else(|| panic!("no instance {n}"));
         t.set_inst_keep(i, true).unwrap();
     }
@@ -374,7 +374,7 @@ fn check_fails_on_edited_netlist() {
     let d = t.design();
     let (pin, net) = (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i))
-        .filter(|&i| d.name(*d.insts.name.get(i)) == "q_reg[0]")
+        .filter(|&i| d.inst_name(i) == "q_reg[0]")
         .flat_map(|i| d.pins_of(InstId::new(i)))
         .find(|p| d.name(*d.pins.port.get(p.raw())) == "D")
         .map(|p| (p, d.pins.net.get(p.raw()).unwrap()))

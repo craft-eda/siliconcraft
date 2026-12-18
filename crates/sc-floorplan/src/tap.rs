@@ -162,14 +162,14 @@ pub fn tapcells(snap: &Snapshot, p: &TapParams) -> Result<TapPlan, Diagnostic> {
     }
     // What already covers the rows: placed instances and placement blockages.
     let mut covers: Vec<Rect> = Vec::new();
-    let mut names: BTreeSet<&str> = BTreeSet::new();
+    let mut names: BTreeSet<std::borrow::Cow<'_, str>> = BTreeSet::new();
     let it = &d.insts;
     for i in 0..it.len() {
         if !*it.alive.get(i) {
             continue;
         }
         if *it.parent.get(i) == top {
-            names.insert(d.name(*it.name.get(i)));
+            names.insert(d.inst_name(i));
         }
         let status = *it.status.get(i);
         if status == PlaceStatus::Unplaced
@@ -309,7 +309,7 @@ fn plan_rows(
     mut rows: Vec<(Rect, Orient, String, String)>,
     covers: Vec<Rect>,
     stops: &[Rect],
-    names: &BTreeSet<&str>,
+    names: &BTreeSet<std::borrow::Cow<'_, str>>,
     p: &TapParams,
 ) -> Result<TapPlan, Diagnostic> {
     let (tap, tm) = master(libs, &p.tap_master, "tap master")?;

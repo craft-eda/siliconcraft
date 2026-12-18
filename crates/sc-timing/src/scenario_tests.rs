@@ -698,7 +698,7 @@ fn stored_parasitics_are_refused_with_other_corners() {
         let d = &snap.design;
         let net = (0..d.nets.len())
             .map(sc_core::id::NetId::new)
-            .find(|&n| &**d.names.get(d.nets.name.get(n.raw()).raw()) == "n_q1")
+            .find(|&n| &*d.net_name(n) == "n_q1")
             .unwrap();
         (net, d.net_pins().row(net.index()).to_vec())
     };

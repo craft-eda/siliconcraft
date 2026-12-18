@@ -3,14 +3,14 @@ use sc_db::{Design, MasterRef};
 use super::names::Children;
 use super::{
     Entry, Error, Kind, Limits, Page, instance_live, invalid, module_live, not_found, page_limit,
-    text,
+    text, text_of,
 };
 
 fn instance_entry(d: &Design, raw: u32, limits: &Limits) -> Entry {
     Entry {
         kind: Kind::Instance,
         id: raw,
-        name: text(d, d.insts.name.get(raw).raw(), limits),
+        name: text_of(&d.inst_name(raw), limits),
         module: Some(text(
             d,
             d.modules.name.get(d.insts.parent.get(raw).raw()).raw(),

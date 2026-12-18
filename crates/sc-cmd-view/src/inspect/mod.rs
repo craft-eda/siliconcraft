@@ -178,6 +178,11 @@ pub(crate) fn text(d: &Design, name: u32, limits: &Limits) -> String {
     cut(s, limits.max_text).to_owned()
 }
 
+/// `s` cut to the text limit, as an owned string.
+pub(crate) fn text_of(s: &str, limits: &Limits) -> String {
+    cut(s, limits.max_text).to_owned()
+}
+
 pub(crate) fn cut(s: &str, max: usize) -> &str {
     if s.len() <= max {
         return s;

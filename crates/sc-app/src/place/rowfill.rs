@@ -150,7 +150,7 @@ impl<'a> Layout<'a> {
                     continue;
                 }
                 if Some(*it.parent.get(i)) == top
-                    && let Some(f) = parse_fill(d.name(*it.name.get(i)))
+                    && let Some(f) = parse_fill(&d.inst_name(i))
                 {
                     out.fills.push(f);
                 }
@@ -532,7 +532,7 @@ pub(crate) fn check_taps(lay: &Layout<'_>, dist: Dbu) -> TapReach {
             if !ok {
                 r.far += 1;
                 if r.first.len() < FIRST {
-                    r.first.push(d.name(*d.insts.name.get(b.inst)).to_owned());
+                    r.first.push(d.inst_name(b.inst).into_owned());
                 }
             }
         }

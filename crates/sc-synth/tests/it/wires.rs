@@ -374,7 +374,7 @@ fn net_of_pin(d: &sc_db::Design, inst: &str, pin: &str) -> Option<sc_core::id::N
         .filter(|p| *d.pins.alive.get(*p))
         .find(|p| {
             let i = *d.pins.inst.get(*p);
-            d.name(*d.insts.name.get(i.raw())) == inst && d.name(*d.pins.port.get(*p)) == pin
+            d.inst_name(i) == inst && d.name(*d.pins.port.get(*p)) == pin
         })
         .and_then(|p| *d.pins.net.get(p))
 }
@@ -420,7 +420,7 @@ fn the_netlist_has_one_net_for_each_wire() {
     let (dir, net) = net_of_port(d, "io");
     assert_eq!(dir, sc_db::PortDir::Inout);
     let net = net.unwrap();
-    assert_eq!(d.name(*d.nets.name.get(net.raw())), "io");
+    assert_eq!(d.net_name(net), "io");
     // The pad pin, the driver output and the load input are on that net, and the load is
     // not tied to the constant of its placeholder.
     assert_eq!(net_of_pin(d, "u_pad", "B"), Some(net));
@@ -441,7 +441,7 @@ fn a_wire_that_no_port_names_is_a_net_of_its_own_name() {
     let d = &snap.design;
     let (dir, net) = net_of_port(d, "p");
     assert_eq!(dir, sc_db::PortDir::Inout);
-    assert_eq!(d.name(*d.nets.name.get(net.unwrap().raw())), "p");
+    assert_eq!(d.net_name(net.unwrap().raw()), "p");
     assert_eq!(net_of_pin(d, "u", "B"), net);
     let (dir, net) = net_of_port(d, "pad");
     assert_eq!(dir, sc_db::PortDir::Inout);

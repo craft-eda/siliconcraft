@@ -152,8 +152,7 @@ fn a_deleted_chain_cell_fails_the_next_check() {
     );
     let name = {
         let snap = c.db.snapshot();
-        c.db.name(*snap.design.insts.name.get(inst.raw()))
-            .to_owned()
+        snap.design.inst_name(inst).into_owned()
     };
     let mut t = c.db.begin();
     t.delete_inst(inst).unwrap();

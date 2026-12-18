@@ -7,7 +7,6 @@ use std::fmt::Write as _;
 
 use sc_api::knob::Knobs as _;
 use sc_core::geom::Orient;
-use sc_core::names::NameLookup as _;
 use sc_db::library::MasterClass;
 use sc_db::{MasterRef, PlaceStatus};
 use sc_kernel::Ctx;
@@ -126,7 +125,7 @@ pub(crate) fn macros_of(ctx: &Ctx) -> Vec<(String, i32, i32, Orient, PlaceStatus
         })
         .map(|i| {
             (
-                d.name(*d.insts.name.get(i)).to_owned(),
+                d.inst_name(i).into_owned(),
                 *d.insts.x.get(i),
                 *d.insts.y.get(i),
                 *d.insts.orient.get(i),

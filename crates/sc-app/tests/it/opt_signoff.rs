@@ -17,7 +17,6 @@ use sc_api::event::Metric;
 use sc_api::knob::{KnobValue, Knobs as _};
 use sc_core::geom::Orient;
 use sc_core::id::InstId;
-use sc_core::names::NameLookup;
 use sc_db::{MasterRef, PlaceStatus};
 use sc_def::{NetConn, Placement};
 use sc_kernel::Ctx;
@@ -90,7 +89,7 @@ fn paths(c: &Ctx) -> BTreeMap<String, InstId> {
     let mut stack = vec![(d.top.unwrap().raw(), String::new())];
     while let Some((m, prefix)) = stack.pop() {
         for &i in by_parent.get(&m).map_or(&[][..], Vec::as_slice) {
-            let name = format!("{prefix}{}", d.name(*d.insts.name.get(i)));
+            let name = format!("{prefix}{}", d.inst_name(i));
             match d.insts.master.get(i) {
                 MasterRef::Module(child) => stack.push((child.raw(), format!("{name}/"))),
                 MasterRef::LibCell(_) => {

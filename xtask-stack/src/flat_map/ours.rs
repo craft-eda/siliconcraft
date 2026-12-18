@@ -69,7 +69,8 @@ pub(crate) fn ours(design: &Design, libs: &LibSet) -> Vec<ModuleSide> {
         };
         let m = libs.master(id);
         let module = design.insts.parent.get(i).raw() as usize;
-        let name: &str = design.names.get(design.insts.name.get(i).raw());
+        let name_text = design.inst_name(i);
+        let name: &str = &name_text;
         let kind = *cache.entry(id.raw()).or_insert_with(|| kind_of(m, map));
         let area = m.area_um2.unwrap_or(0.0);
         if matches!(kind, Kind::Comb(_)) && !is_gate_name(name) {

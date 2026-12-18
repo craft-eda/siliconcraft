@@ -85,7 +85,7 @@ pub fn timer(snap: &Snapshot) -> Timer {
 pub fn net(snap: &Snapshot, name: &str) -> NetId {
     let d = &snap.design;
     (0..d.nets.len())
-        .find(|&i| &**d.names.get(d.nets.name.get(i).raw()) == name)
+        .find(|&i| &*d.net_name(i) == name)
         .map_or_else(|| panic!("no net {name}"), NetId::new)
 }
 

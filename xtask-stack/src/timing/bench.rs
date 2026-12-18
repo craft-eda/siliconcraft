@@ -264,12 +264,12 @@ fn resolve_design(db: &Db, trace: &Trace) -> Result<Resolved> {
         if !*d.insts.alive.get(i) {
             continue;
         }
-        let name = d.names.get(d.insts.name.get(i).raw());
+        let name = d.inst_name(i);
         let id = InstId::new(i);
-        if want_inst.contains(&**name) {
+        if want_inst.contains(&*name) {
             r.insts.insert(name.to_string(), id);
         }
-        if let Some(ports) = want_pin.get(&**name) {
+        if let Some(ports) = want_pin.get(&*name) {
             for p in d.pins_of(id) {
                 let port = d.names.get(d.pins.port.get(p.raw()).raw());
                 if ports.contains(&&**port) {

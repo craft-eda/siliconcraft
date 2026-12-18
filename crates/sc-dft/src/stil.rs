@@ -78,7 +78,7 @@ fn behind_state(
     let cell = || {
         let row = model.row_of(*design.insts.parent.get(x.inst.raw()));
         row.map_or_else(
-            || design.name(*design.insts.name.get(x.inst.raw())).to_owned(),
+            || design.inst_name(x.inst).into_owned(),
             |r| model.full_name(r, x.inst),
         )
     };

@@ -362,8 +362,7 @@ pub fn design(seed: u64) -> Db {
 
 /// The name of instance `i`.
 pub fn name_of(db: &Db, i: InstId) -> String {
-    db.name(*db.snapshot().design.insts.name.get(i.raw()))
-        .to_owned()
+    db.snapshot().design.inst_name(i).into_owned()
 }
 
 /// The endpoints with a finite late slack: index and the worst slack over both edges.

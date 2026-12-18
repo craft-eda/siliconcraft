@@ -7,7 +7,6 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, NetId, PortId};
-use sc_core::names::NameLookup;
 use sc_db::library::{ClockGate, GateTest, Master, MasterClass, Repeater, SeqKind};
 
 use super::cone::{Proved, is_comb_driven, prove_const};
@@ -89,10 +88,10 @@ impl<'a, 'm> Tracer<'a, 'm> {
     pub(crate) fn net_name(&self, mi: usize, ix: usize) -> String {
         let d = self.m.d;
         let net = self.m.mods[mi].nets[ix];
-        let base = d.name(*d.nets.name.get(net.raw()));
+        let base = d.net_name(net);
         let local = match d.nets.bit_of(net) {
             Some(b) => format!("{base}[{b}]"),
-            None => base.to_owned(),
+            None => base.into_owned(),
         };
         let p = &self.m.paths[mi];
         sc_core::hier_name::object(p, &local)

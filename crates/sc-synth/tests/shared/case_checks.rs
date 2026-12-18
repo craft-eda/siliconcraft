@@ -520,7 +520,7 @@ pub fn netlist_same_function(before: &NetlistText, after: &NetlistText) -> Res<(
         (
             d.name(*d.modules.name.get(d.insts.parent.get(inst.raw()).raw()))
                 .to_owned(),
-            d.name(*d.insts.name.get(inst.raw())).to_owned(),
+            d.inst_name(inst).into_owned(),
             d.name(*d.pins.port.get(p)).to_owned(),
         )
     };
@@ -553,7 +553,7 @@ pub fn netlist_same_function(before: &NetlistText, after: &NetlistText) -> Res<(
         if a.nets.constant_of(id).is_some() && !pins.is_empty() {
             return Err(format!(
                 "net {} is still constant and has a load",
-                a.name(*a.nets.name.get(n))
+                a.net_name(n)
             ));
         }
         for &p in pins {

@@ -18,7 +18,6 @@ use std::collections::HashMap;
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Orient, Point, Rect, place_rect};
 use sc_core::id::InstId;
-use sc_core::names::NameLookup;
 use sc_db::library::{MasterClass, Symmetry};
 use sc_db::{MasterRef, PlaceStatus, Snapshot};
 
@@ -148,13 +147,13 @@ pub fn place_macros(snap: &Snapshot, want: &[MacroAt]) -> Result<MacroPlan, Diag
     let (d, libs, _) = crate::pdn::context(snap)?;
     let t = &d.insts;
     // The live instances by name, and the blocks among them in instance order.
-    let mut by_name: HashMap<&str, u32> = HashMap::new();
+    let mut by_name: HashMap<std::borrow::Cow<'_, str>, u32> = HashMap::new();
     let mut blocks: Vec<u32> = Vec::new();
     for i in 0..t.len() {
         if !*t.alive.get(i) {
             continue;
         }
-        by_name.insert(d.name(*t.name.get(i)), i);
+        by_name.insert(d.inst_name(i), i);
         if let MasterRef::LibCell(c) = *t.master.get(i)
             && libs.master(c).class == MasterClass::Block
         {
@@ -266,18 +265,15 @@ pub fn place_macros(snap: &Snapshot, want: &[MacroAt]) -> Result<MacroPlan, Diag
         let MasterRef::LibCell(c) = *t.master.get(i) else {
             continue;
         };
-        rects.push((
-            i,
-            outline(d.name(*t.name.get(i)), libs.master(c).size, o, at)?,
-        ));
+        rects.push((i, outline(&d.inst_name(i), libs.master(c).size, o, at)?));
     }
     if let Some((a, b, r)) = first_overlap(&rects) {
         return Err(Diagnostic::new(
             codes::MACRO_OVERLAP,
             format!(
                 "macros `{}` and `{}` overlap in ({}, {}) to ({}, {}) DBU",
-                d.name(*t.name.get(a)),
-                d.name(*t.name.get(b)),
+                d.inst_name(a),
+                d.inst_name(b),
                 r.lo.x,
                 r.lo.y,
                 r.hi.x,

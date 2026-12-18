@@ -617,7 +617,7 @@ fn a_constant_net_has_no_wire_model() {
     let by_name = |name: &str| {
         (0..d.nets.len())
             .map(sc_core::id::NetId::new)
-            .find(|&n| db.name(*d.nets.name.get(n.raw())) == name)
+            .find(|&n| d.net_name(n) == name)
             .unwrap()
     };
     let (n2, n3) = (by_name("n2"), by_name("n3"));
@@ -661,7 +661,7 @@ fn n2_network(db: &Db) -> (sc_core::id::NetId, sc_db::RcNet, String) {
     let d = &snap.design;
     let net = (0..d.nets.len())
         .map(sc_core::id::NetId::new)
-        .find(|&n| &**d.names.get(d.nets.name.get(n.raw()).raw()) == "n2")
+        .find(|&n| &*d.net_name(n) == "n2")
         .unwrap();
     let pins: Vec<PinId> = d.net_pins().row(net.index()).to_vec();
     assert_eq!(pins.len(), 2, "g2/X drives f1/D");

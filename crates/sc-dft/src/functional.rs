@@ -331,7 +331,7 @@ pub fn functional_mode(
             let name = format!(
                 "pin `{}` of `{}`",
                 design.name(*design.pins.port.get(i)),
-                design.name(*design.insts.name.get(inst.raw()))
+                design.inst_name(inst)
             );
             Some(
                 seeds
@@ -413,7 +413,7 @@ pub fn functional_mode(
             let name = format!(
                 "pin `{}` of `{}`",
                 design.name(*design.pins.port.get(i)),
-                design.name(*design.insts.name.get(inst.raw()))
+                design.inst_name(inst)
             );
             Some(
                 seeds

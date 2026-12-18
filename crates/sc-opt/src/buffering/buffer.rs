@@ -246,7 +246,7 @@ pub fn require_committed(snap: &Snapshot, db_id: u64) -> Result<(), Diagnostic> 
             crate::codes::NO_COMMITTED_PLACEMENT,
             format!(
                 "`buffer_trees` builds trees on the committed placement, but the cell `{}` has no place",
-                d.name(*d.insts.name.get(i))
+                d.inst_name(i)
             ),
         ));
     }

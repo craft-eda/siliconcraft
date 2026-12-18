@@ -502,7 +502,7 @@ fn inst(db: &Db, name: &str) -> sc_core::id::InstId {
     let d = &snap.design;
     (0..d.insts.len())
         .map(sc_core::id::InstId::new)
-        .find(|&k| *d.insts.alive.get(k.raw()) && db.name(*d.insts.name.get(k.raw())) == name)
+        .find(|&k| *d.insts.alive.get(k.raw()) && d.inst_name(k) == name)
         .unwrap()
 }
 
@@ -672,7 +672,7 @@ fn a_stored_network_wins_over_the_buffered_net_model() {
             let d = &snap.design;
             let net = (0..d.nets.len())
                 .map(sc_core::id::NetId::new)
-                .find(|&n| &**d.names.get(d.nets.name.get(n.raw()).raw()) == "n1")
+                .find(|&n| &*d.net_name(n) == "n1")
                 .unwrap();
             (
                 net,
@@ -1082,7 +1082,7 @@ fn net_named(db: &Db, name: &str) -> sc_core::id::NetId {
     let d = &snap.design;
     (0..d.nets.len())
         .map(sc_core::id::NetId::new)
-        .find(|&n| db.name(*d.nets.name.get(n.raw())) == name)
+        .find(|&n| d.net_name(n) == name)
         .unwrap()
 }
 

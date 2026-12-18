@@ -40,7 +40,7 @@ fn put(ctx: &mut Ctx, at: &[(&str, Point)]) {
         (0..d.insts.len())
             .map(InstId::new)
             .map(|i| {
-                let name = d.names.get(d.insts.name.get(i.raw()).raw()).to_string();
+                let name = d.inst_name(i).to_string();
                 let p = at.iter().find(|x| x.0 == name).map_or(c.lo, |x| x.1);
                 (i, p)
             })

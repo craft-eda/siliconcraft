@@ -255,16 +255,16 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
         let MasterRef::LibCell(cell) = *d.insts.master.get(i) else {
             return Err(not_flat(format!(
                 "instance `{}` is an instance of a module",
-                name(d, *d.insts.name.get(i))
+                d.inst_name(i)
             )));
         };
         if *d.insts.parent.get(i) != top {
             return Err(not_flat(format!(
                 "instance `{}` is not in the top module",
-                name(d, *d.insts.name.get(i))
+                d.inst_name(i)
             )));
         }
-        check_name("instance", name(d, *d.insts.name.get(i)))?;
+        check_name("instance", &d.inst_name(i))?;
         node_of[i as usize] = nodes.len();
         nodes.push(Node { inst, cell });
     }
@@ -294,7 +294,7 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
                 BKS0207,
                 format!(
                     "instance `{}` is a terminal but its status is {status:?}, not Fixed",
-                    name(d, *d.insts.name.get(n.inst.raw()))
+                    d.inst_name(n.inst.raw())
                 ),
             ));
         }
@@ -313,7 +313,7 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
     pl.push_str("UCLA pl 1.0\n");
     for n in &nodes {
         let i = n.inst.raw();
-        let nm = name(d, *d.insts.name.get(i));
+        let nm = d.inst_name(i);
         let m = libs.master(n.cell);
         let _ = write!(
             nodes_txt,
@@ -351,7 +351,7 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
         if !*d.nets.alive.get(n) {
             continue;
         }
-        let net_name = name(d, *d.nets.name.get(n));
+        let net_name = d.net_name(n);
         let mut pins: Vec<PinId> = by_net.row(n as usize).to_vec();
         if d.nets.constant_of(net).is_some() {
             if pins.is_empty() {
@@ -369,7 +369,7 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
                     .cmp(&pin_key(name(d, *d.pins.port.get(b.raw()))))
             })
         });
-        check_name("net", net_name)?;
+        check_name("net", &net_name)?;
         n_nets += 1;
         n_pins += pins.len();
         let _ = writeln!(nets_body, "NetDegree : {} {net_name}", pins.len());
@@ -378,7 +378,7 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
             let node = &nodes[node_of[inst.index()]];
             let m = libs.master(node.cell);
             let port = name(d, *d.pins.port.get(p.raw()));
-            let inst_name = name(d, *d.insts.name.get(inst.raw()));
+            let inst_name = d.inst_name(inst.raw());
             let Some(mp) = m.pins.iter().find(|q| q.name == port) else {
                 return Err(Diagnostic::new(
                     BKS0210,

@@ -48,7 +48,7 @@ pub(crate) type Cells = BTreeMap<String, (String, BTreeMap<String, On>)>;
 
 pub(crate) fn cells_of(d: &Design, libs: &LibSet) -> Cells {
     let mut out: Cells = BTreeMap::new();
-    for i in 0..d.insts.name.len() {
+    for i in 0..d.insts.len() {
         if !*d.insts.alive.get(i) {
             continue;
         }
@@ -57,18 +57,13 @@ pub(crate) fn cells_of(d: &Design, libs: &LibSet) -> Cells {
         };
         let master = &libs.master(c).name;
         let short = master.split("__").last().unwrap_or(master).to_owned();
-        out.insert(
-            d.name(*d.insts.name.get(i)).to_owned(),
-            (short, BTreeMap::new()),
-        );
+        out.insert(d.inst_name(i).into_owned(), (short, BTreeMap::new()));
     }
     for p in 0..d.pins.inst.len() {
         if !*d.pins.alive.get(p) {
             continue;
         }
-        let inst = d
-            .name(*d.insts.name.get(d.pins.inst.get(p).raw()))
-            .to_owned();
+        let inst = d.inst_name(d.pins.inst.get(p).raw()).into_owned();
         let Some(entry) = out.get_mut(&inst) else {
             continue;
         };
@@ -79,10 +74,10 @@ pub(crate) fn cells_of(d: &Design, libs: &LibSet) -> Cells {
                 if let Some(v) = d.nets.constant_of(*n) {
                     On::Const(v)
                 } else {
-                    let name = d.name(*d.nets.name.get(n.raw()));
+                    let name = d.net_name(n);
                     On::Net(match d.nets.bit_of(*n) {
                         Some(b) => format!("{name}[{b}]"),
-                        None => name.to_owned(),
+                        None => name.into_owned(),
                     })
                 }
             }

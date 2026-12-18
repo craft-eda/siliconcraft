@@ -381,7 +381,7 @@ fn read_chunk(
             continue;
         };
         let m = libs.master(cell);
-        let name: &str = d.names.get(d.insts.name.get(row).raw());
+        let name: &str = &d.inst_name(row);
         let (node, _) = HierRecord::scope_of(index, name);
         out.row_node.push(node);
         let dbu = f64::from(libs.dbu_per_micron().max(1));

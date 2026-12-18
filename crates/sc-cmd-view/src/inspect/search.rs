@@ -41,13 +41,13 @@ pub fn search(
         let (live, name_id, module, children) = match kind {
             Kind::Instance => (
                 instance_live(d, id),
-                d.insts.name.get(id).raw(),
+                d.inst_local_id(id).raw(),
                 d.insts.parent.get(id).raw(),
                 matches!(*d.insts.master.get(id), sc_db::MasterRef::Module(_)),
             ),
             _ => (
                 net_live(d, id),
-                d.nets.name.get(id).raw(),
+                d.net_local_id(id).raw(),
                 d.nets.parent.get(id).raw(),
                 false,
             ),

@@ -46,7 +46,7 @@ fn start() -> (Arc<sc_app::Registry>, Ctx) {
 fn find(d: &Design, name: &str) -> InstId {
     (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == name)
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == name)
         .unwrap()
 }
 
@@ -136,7 +136,7 @@ fn live_ties(d: &Design) -> Vec<String> {
         .filter(|&i| {
             d.insts.is_alive(i) && *d.insts.master.get(i.raw()) == MasterRef::LibCell(cell)
         })
-        .map(|i| d.name(*d.insts.name.get(i.raw())).to_owned())
+        .map(|i| d.inst_name(i).into_owned())
         .collect()
 }
 
@@ -170,7 +170,7 @@ fn a_shared_tie_becomes_one_tie_per_far_sink() {
     let mut seen = Vec::new();
     for &k in &flops {
         let t = tie_of(d, d_pin(d, k));
-        let name = d.name(*d.insts.name.get(t.raw())).to_owned();
+        let name = d.inst_name(t).into_owned();
         assert!(name.starts_with("tie_split_"), "{name}");
         let far = dist(at(d, t), flop_at(d, k));
         assert!(far <= 30_000, "tie {name} is {far} dbu from f{k}");
@@ -215,7 +215,7 @@ fn a_kept_tie_cell_is_not_split() {
     assert!(live_ties(d).contains(&"tie_shared".to_owned()));
     for &k in &flops {
         let t = tie_of(d, d_pin(d, k));
-        assert_eq!(d.name(*d.insts.name.get(t.raw())), "tie_shared");
+        assert_eq!(d.inst_name(t), "tie_shared");
     }
 }
 
@@ -422,8 +422,7 @@ fn one_output_of_a_two_output_tie_is_split_and_the_other_stays() {
         .unwrap();
     assert!(d.pins.net.get(lo.raw()).is_none());
     assert!(
-        (0..d.nets.len())
-            .all(|n| !d.nets.is_alive(NetId::new(n)) || d.name(*d.nets.name.get(n)) != "tie_lo_net")
+        (0..d.nets.len()).all(|n| !d.nets.is_alive(NetId::new(n)) || d.net_name(n) != "tie_lo_net")
     );
     for k in [3, 5] {
         let (inst, pin) = driver_of(d, d_pin(d, k));
@@ -469,13 +468,11 @@ fn names_in_use_are_skipped() {
     let count = |name: &str, nets: bool| -> usize {
         if nets {
             (0..d.nets.len())
-                .filter(|&i| d.nets.is_alive(NetId::new(i)) && d.name(*d.nets.name.get(i)) == name)
+                .filter(|&i| d.nets.is_alive(NetId::new(i)) && d.net_name(i) == name)
                 .count()
         } else {
             (0..d.insts.len())
-                .filter(|&i| {
-                    d.insts.is_alive(InstId::new(i)) && d.name(*d.insts.name.get(i)) == name
-                })
+                .filter(|&i| d.insts.is_alive(InstId::new(i)) && d.inst_name(i) == name)
                 .count()
         }
     };

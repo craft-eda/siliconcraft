@@ -9,7 +9,6 @@
 use std::path::Path;
 
 use sc_core::geom::Orient;
-use sc_core::names::NameLookup as _;
 use sc_db::PlaceStatus;
 use sc_kernel::Ctx;
 use serde_json::{Value, json};
@@ -242,7 +241,7 @@ fn find(ctx: &Ctx, name: &str) -> u32 {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     (0..d.insts.len())
-        .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == name)
+        .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == name)
         .unwrap_or_else(|| panic!("no instance {name}"))
 }
 
@@ -1313,7 +1312,7 @@ spacing = "packed"
 fn exists(ctx: &Ctx, name: &str) -> bool {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
-    (0..d.insts.len()).any(|i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == name)
+    (0..d.insts.len()).any(|i| *d.insts.alive.get(i) && d.inst_name(i) == name)
 }
 
 fn made_pads(ctx: &Ctx) -> Vec<(String, String)> {
@@ -1431,7 +1430,7 @@ fn place_pins_needs_no_bond_side() {
         let snap = ctx.db.snapshot();
         let d = &snap.design;
         (0..d.insts.len())
-            .filter(|&i| d.name(*d.insts.name.get(i)).starts_with('p'))
+            .filter(|&i| d.inst_name(i).starts_with('p'))
             .collect()
     };
     let mut t = ctx.db.begin();

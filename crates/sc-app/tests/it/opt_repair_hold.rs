@@ -92,7 +92,7 @@ fn start(dir: &Path, v: &str, s: &str) -> (std::sync::Arc<sc_app::Registry>, Ctx
 fn inst(d: &Design, name: &str) -> Option<InstId> {
     (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == name)
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == name)
 }
 
 fn text(d: &Design) -> std::collections::BTreeMap<String, Vec<String>> {

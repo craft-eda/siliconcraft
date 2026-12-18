@@ -134,7 +134,7 @@ impl<'a> Netlist<'a> {
                     "the top module instantiates {} modules (the first is `{}`): the replay reads a \
                      flat netlist, flatten the design first",
                     modules.len(),
-                    design.names.get(design.insts.name.get(first).raw())
+                    design.inst_name(first)
                 ),
             ));
         }
@@ -200,9 +200,7 @@ impl<'a> Netlist<'a> {
         for &p in unknown.iter().take(FIRST) {
             let inst = inst_of_row[design.pins.inst.get(p).index()] as usize;
             unknown_pins.first.push(sc_core::hier_name::object(
-                design
-                    .names
-                    .get(design.insts.name.get(insts[inst].row).raw()),
+                &design.inst_name(insts[inst].row),
                 design.names.get(design.pins.port.get(p).raw()),
             ));
         }
@@ -284,9 +282,7 @@ impl<'a> Netlist<'a> {
     #[must_use]
     pub fn inst_name(&self, k: usize) -> String {
         let d = self.design;
-        d.names
-            .get(d.insts.name.get(self.insts[k].row).raw())
-            .to_string()
+        d.inst_name(self.insts[k].row).to_string()
     }
 
     /// The name of the net at position `n` as `power.report` writes it (`name` or `name[bit]`).

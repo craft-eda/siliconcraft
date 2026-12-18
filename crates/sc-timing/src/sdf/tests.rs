@@ -32,7 +32,7 @@ struct Plain;
 
 impl Names for Plain {
     fn instance(&self, d: &sc_db::Design, inst: InstId, _divider: char) -> String {
-        d.names.get(d.insts.name.get(inst.raw()).raw()).to_string()
+        d.inst_name(inst).to_string()
     }
     fn celltype(&self, name: &str) -> String {
         name.to_owned()
@@ -700,7 +700,7 @@ fn interconnect_source_is_reported() {
         let d = &snap.design;
         let net = (0..d.nets.len())
             .map(sc_core::id::NetId::new)
-            .find(|&n| &**d.names.get(d.nets.name.get(n.raw()).raw()) == "n_q1")
+            .find(|&n| &*d.net_name(n) == "n_q1")
             .unwrap();
         (
             net,

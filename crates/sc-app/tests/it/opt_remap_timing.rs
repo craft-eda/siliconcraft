@@ -113,7 +113,7 @@ fn readers_of(c: &Ctx, net: &str) -> Vec<(InstId, String)> {
                 && d.pins
                     .net
                     .get(p.raw())
-                    .is_some_and(|n| c.db.name(*d.nets.name.get(n.raw())) == net)
+                    .is_some_and(|n| d.net_name(n) == net)
         });
         if let (true, MasterRef::LibCell(m)) = (reads, *d.insts.master.get(i)) {
             out.push((id, libs.master(m).name.clone()));
@@ -264,7 +264,7 @@ fn slack_ha(c: &Ctx) -> Option<(u32, String, String)> {
                 d.pins
                     .net
                     .get(p.raw())
-                    .is_some_and(|n| c.db.name(*d.nets.name.get(n.raw())) == "ha_a")
+                    .is_some_and(|n| d.net_name(n) == "ha_a")
             })
     })
 }
@@ -858,7 +858,7 @@ fn driver_id(c: &Ctx, net: &str) -> InstId {
                 && d.pins
                     .net
                     .get(p.raw())
-                    .is_some_and(|n| c.db.name(*d.nets.name.get(n.raw())) == net)
+                    .is_some_and(|n| d.net_name(n) == net)
             {
                 return id;
             }

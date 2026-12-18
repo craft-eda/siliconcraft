@@ -19,7 +19,6 @@ use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Orient, Point, Rect, centre2, place_rect, sideways};
 use sc_core::id::{InstId, IoPinId, LayerId, LibCellId, ModuleId, PortId};
-use sc_core::names::NameLookup as _;
 use sc_db::library::io::IoRole;
 use sc_db::library::{Library, Master};
 use sc_db::{Design, LibSet};
@@ -525,7 +524,7 @@ pub fn runs_of_ring(d: &Design, libs: &LibSet, io: &IoRules, ring: &Ring) -> Vec
         .chain(&ring.made)
         .map(|c| {
             (
-                d.name(*d.insts.name.get(c.inst.raw())).to_owned(),
+                d.inst_name(c.inst).into_owned(),
                 c.cell,
                 c.b,
                 c.kind == Kind::Corner,
@@ -765,14 +764,7 @@ pub fn plan(
     let mut items: Vec<Item> = ring
         .pads
         .iter()
-        .map(|c| {
-            (
-                d.name(*d.insts.name.get(c.inst.raw())).to_owned(),
-                c.cell,
-                c.b,
-                false,
-            )
-        })
+        .map(|c| (d.inst_name(c.inst).into_owned(), c.cell, c.b, false))
         .collect();
     for (_, c, b) in &corner_cells {
         plan.cells.push(c.clone());
@@ -821,7 +813,7 @@ pub fn plan(
     };
     for c in ring.pads.iter().filter(|c| c.kind == Kind::Signal) {
         let pp = by_port[c.name.as_str()];
-        let pad_name = d.name(*d.insts.name.get(pp.inst.raw())).to_owned();
+        let pad_name = d.inst_name(pp.inst).into_owned();
         let m = libs.master(c.cell);
         let at = Point {
             x: to_i32(c.b.0),

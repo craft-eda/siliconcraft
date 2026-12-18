@@ -195,12 +195,12 @@ struct PortGroup<'a> {
 }
 
 /// One bit of a connection.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Elem<'a> {
     Open,
     Const(bool),
     Net {
-        name: &'a str,
+        name: std::borrow::Cow<'a, str>,
         bit: Option<i32>,
         /// The declared range, when the net has a bit.
         range: Option<(i32, i32)>,
@@ -217,7 +217,7 @@ struct ModView<'a> {
     port_ix: HashMap<&'a str, usize>,
     bus_rows: HashMap<&'a str, (i32, i32)>,
     /// `(max, min)` of the bits present of a name that has no bus row.
-    inferred: HashMap<&'a str, (i32, i32)>,
+    inferred: HashMap<std::borrow::Cow<'a, str>, (i32, i32)>,
 }
 
 fn port_err(code: sc_api::diag::Code, m: &str, name: &str, why: &str) -> Diagnostic {
@@ -279,10 +279,10 @@ impl<'a> ModView<'a> {
             }
         }
         // The first bit in net ID order is the msb side; the second bit tells the direction.
-        let mut seen: HashMap<&str, Vec<i32>> = HashMap::new();
+        let mut seen: HashMap<std::borrow::Cow<'_, str>, Vec<i32>> = HashMap::new();
         for &i in &rows.nets {
             if let Some(b) = d.nets.bit_of(NetId::new(i)) {
-                seen.entry(d.name(*d.nets.name.get(i))).or_default().push(b);
+                seen.entry(d.net_name(i)).or_default().push(b);
             }
         }
         let inferred = seen
@@ -322,13 +322,13 @@ impl<'a> ModView<'a> {
             .or_else(|| self.inferred.get(name).copied())
     }
 
-    fn net_name(&self, n: NetId) -> &'a str {
-        self.d.name(*self.d.nets.name.get(n.raw()))
+    fn net_name(&self, n: NetId) -> std::borrow::Cow<'a, str> {
+        self.d.net_name(n)
     }
 
     /// The net as an expression: a name, or a name and a bit.
     fn net_ref(&self, n: NetId) -> Res<String> {
-        let mut s = ident(self.net_name(n))?;
+        let mut s = ident(&self.net_name(n))?;
         if let Some(b) = self.d.nets.bit_of(n) {
             let _ = write!(s, "[{b}]");
         }
@@ -342,7 +342,7 @@ impl<'a> ModView<'a> {
         let d = self.d;
         let name = self.net_name(n);
         let bit = d.nets.bit_of(n);
-        let range = bit.and_then(|_| self.range_of(name));
+        let range = bit.and_then(|_| self.range_of(&name));
         if !d.nets.is_alive(n)
             || *d.nets.parent.get(n.raw()) != self.module
             || (bit.is_some() && range.is_none())
@@ -355,7 +355,7 @@ impl<'a> ModView<'a> {
                 ),
             ));
         }
-        if is_const_name(name) {
+        if is_const_name(&name) {
             let value = name == "<const1>";
             if d.nets.constant_of(n) != Some(value) {
                 return Err(Diagnostic::new(
@@ -376,9 +376,9 @@ impl<'a> ModView<'a> {
         let mut parts: Vec<String> = Vec::new();
         let mut i = 0;
         while i < elems.len() {
-            match elems[i] {
+            match &elems[i] {
                 Elem::Open => parts.push("1'bz".to_owned()),
-                Elem::Const(v) => parts.push(format!("1'b{}", u8::from(v))),
+                Elem::Const(v) => parts.push(format!("1'b{}", u8::from(*v))),
                 Elem::Net {
                     name, bit: None, ..
                 } => parts.push(ident(name)?),
@@ -387,6 +387,7 @@ impl<'a> ModView<'a> {
                     bit: Some(first),
                     range: Some((msb, lsb)),
                 } => {
+                    let (first, msb, lsb) = (*first, *msb, *lsb);
                     let step = if msb >= lsb { -1 } else { 1 };
                     let mut last = first;
                     while let Some(Elem::Net {
@@ -395,7 +396,7 @@ impl<'a> ModView<'a> {
                         ..
                     }) = elems.get(i + 1)
                     {
-                        if *n2 != name || i64::from(*b2) != i64::from(last) + step {
+                        if n2 != name || i64::from(*b2) != i64::from(last) + step {
                             break;
                         }
                         last = *b2;
@@ -583,28 +584,28 @@ fn write_module(d: &Design, all: &[Rows], m: ModuleId, rows: &Rows, out: &mut St
             None => writeln!(out, "  {dir} {};", ident(g.name)?),
         };
     }
-    let mut declared: HashSet<&str> = HashSet::new();
+    let mut declared: HashSet<String> = HashSet::new();
     for &i in &rows.nets {
         let n = NetId::new(i);
         let name = v.net_name(n);
         let bit = d.nets.bit_of(n);
-        if is_const_name(name) || v.port_keys.contains(&(name, bit)) {
+        if is_const_name(&name) || v.port_keys.contains(&(&name, bit)) {
             continue;
         }
         let _ = match bit {
-            None => writeln!(out, "  wire {};", ident(name)?),
-            Some(_) if declared.insert(name) => {
-                let Some((a, b)) = v.range_of(name) else {
+            None => writeln!(out, "  wire {};", ident(&name)?),
+            Some(_) if declared.insert(name.to_string()) => {
+                let Some((a, b)) = v.range_of(&name) else {
                     unreachable!("`ModView::new` gives every name with bits a range: `{name}`")
                 };
-                writeln!(out, "  wire [{a}:{b}] {};", ident(name)?)
+                writeln!(out, "  wire [{a}:{b}] {};", ident(&name)?)
             }
             Some(_) => Ok(()),
         };
     }
     for &i in &rows.nets {
         let n = NetId::new(i);
-        if is_const_name(v.net_name(n)) {
+        if is_const_name(&v.net_name(n)) {
             continue;
         }
         if let Some(c) = d.nets.constant_of(n) {
@@ -615,11 +616,11 @@ fn write_module(d: &Design, all: &[Rows], m: ModuleId, rows: &Rows, out: &mut St
         for &p in &g.rows {
             let Some(n) = d.ports.net_of(p) else { continue };
             let key = (v.net_name(n), d.nets.bit_of(n));
-            if key == (g.name, d.ports.bit_of(p)) {
+            if (&*key.0, key.1) == (g.name, d.ports.bit_of(p)) {
                 continue;
             }
             let (port, net) = (v.port_ref(g, p)?, ModView::expr(&[v.elem(Some(n))?])?);
-            let _ = match (g.dir, is_const_name(key.0)) {
+            let _ = match (g.dir, is_const_name(&key.0)) {
                 (PortDir::Input | PortDir::Inout, false) => {
                     writeln!(out, "  assign {net} = {port};")
                 }
@@ -629,17 +630,9 @@ fn write_module(d: &Design, all: &[Rows], m: ModuleId, rows: &Rows, out: &mut St
     }
     let mut buses = LibBuses::new();
     let mut used: HashSet<String> = HashSet::new();
-    used.extend(
-        rows.nets
-            .iter()
-            .map(|&i| d.name(*d.nets.name.get(i)).to_owned()),
-    );
+    used.extend(rows.nets.iter().map(|&i| d.net_name(i).into_owned()));
     used.extend(v.ports.iter().map(|g| g.name.to_owned()));
-    used.extend(
-        rows.insts
-            .iter()
-            .map(|&i| d.name(*d.insts.name.get(i)).to_owned()),
-    );
+    used.extend(rows.insts.iter().map(|&i| d.inst_name(i).into_owned()));
     let mut opens = Opens::new(used);
     let mut insts = String::new();
     for &i in &rows.insts {
@@ -788,7 +781,7 @@ fn write_inst(
     let d = v.d;
     let mref = *d.insts.master.get(inst.raw());
     let master = master_name(d, mref)?;
-    let name = ident(d.name(*d.insts.name.get(inst.raw())))?;
+    let name = ident(&d.inst_name(inst))?;
     let mut groups: Vec<Group<'_>> = Vec::new();
     for p in d.pins_of(inst) {
         let port = d.name(*d.pins.port.get(p.raw()));
@@ -812,7 +805,7 @@ fn write_inst(
             for pin in pins {
                 let at = groups.iter().position(|(n, _)| *n == pin.as_str());
                 taken.push(match at {
-                    Some(at) => groups.remove(at).1[0].1,
+                    Some(at) => groups.remove(at).1[0].1.clone(),
                     None => Elem::Open,
                 });
             }
@@ -828,11 +821,11 @@ fn write_inst(
                 .zip(&wires)
                 .map(|(e, w)| match w {
                     Some(name) => Elem::Net {
-                        name,
+                        name: std::borrow::Cow::Borrowed(name.as_str()),
                         bit: None,
                         range: None,
                     },
-                    None => *e,
+                    None => e.clone(),
                 })
                 .collect();
             conns.push(format!("    .{}({})", ident(bus)?, ModView::expr(&elems)?));
@@ -844,7 +837,7 @@ fn write_inst(
         }
         let up = ascending(d, rows, mref, port);
         bits.sort_by_key(|(b, _)| b.map(|b| if up { i64::from(b) } else { -i64::from(b) }));
-        let elems: Vec<Elem<'_>> = bits.iter().map(|(_, e)| *e).collect();
+        let elems: Vec<Elem<'_>> = bits.iter().map(|(_, e)| e.clone()).collect();
         conns.push(format!("    .{}({})", ident(port)?, ModView::expr(&elems)?));
     }
     if conns.is_empty() {
@@ -1214,7 +1207,7 @@ endmodule";
         let d = db.snapshot().design;
         let id = (0..d.nets.len())
             .map(sc_core::id::NetId::new)
-            .find(|&n| d.name(*d.nets.name.get(n.raw())) == "<const0>")
+            .find(|&n| d.net_name(n) == "<const0>")
             .unwrap();
         let mut t = db.begin();
         t.set_net_constant(id, None).unwrap();
@@ -1543,7 +1536,7 @@ endmodule";
                 !(0..d.buses.len()).any(|b| {
                     *d.buses.alive.get(b)
                         && d.buses.module.get(b) == d.nets.parent.get(i)
-                        && d.name(*d.buses.name.get(b)) == d.name(*d.nets.name.get(i))
+                        && d.name(*d.buses.name.get(b)) == d.net_name(i)
                 })
             })
     }

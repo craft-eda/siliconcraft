@@ -1230,7 +1230,7 @@ impl<'a> Drv<'a> {
     fn report(&mut self) {
         let name = |id: NetId| {
             let d = self.db.snapshot().design;
-            d.names.get(d.nets.name.get(id.raw()).raw()).to_string()
+            d.net_name(id).to_string()
         };
         if let Some((id, s)) = self.first_stall {
             let msg = format!(

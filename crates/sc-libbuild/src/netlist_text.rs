@@ -418,7 +418,7 @@ fn inst_paths(d: &sc_db::Design) -> Vec<(String, InstId)> {
     let mut stack = vec![(top, String::new())];
     while let Some((m, prefix)) = stack.pop() {
         for &id in by_module.get(&m.raw()).into_iter().flatten() {
-            let path = format!("{prefix}{}", d.name(*d.insts.name.get(id.raw())));
+            let path = format!("{prefix}{}", d.inst_name(id));
             match *d.insts.master.get(id.raw()) {
                 sc_db::MasterRef::Module(sub) => {
                     if uses.get(&sub.raw()) == Some(&1) {
@@ -756,7 +756,7 @@ impl NetlistText {
                     format!(
                         "instance `{}` is placed and has no path from the top: a module on the \
                          way has more than one instance, or the top does not reach it",
-                        d.name(*d.insts.name.get(i))
+                        d.inst_name(i)
                     ),
                 ));
             };
@@ -766,7 +766,7 @@ impl NetlistText {
                     format!(
                         "the placed instance `{}` has the path `{name}` of another placed \
                          instance (an escaped name has a `/`)",
-                        d.name(*d.insts.name.get(i))
+                        d.inst_name(i)
                     ),
                 ));
             }

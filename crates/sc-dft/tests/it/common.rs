@@ -565,7 +565,7 @@ impl World {
         let d = self.db.snapshot().design;
         (0..d.nets.len())
             .map(NetId::new)
-            .find(|&n| d.nets.is_alive(n) && self.db.name(*d.nets.name.get(n.raw())) == name)
+            .find(|&n| d.nets.is_alive(n) && d.net_name(n) == name)
             .unwrap()
     }
 

@@ -14,7 +14,6 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use sc_api::knob::KnobValue;
-use sc_core::names::NameLookup;
 use sc_db::MasterRef;
 use sc_kernel::Ctx;
 use serde_json::{Value, json};
@@ -47,7 +46,7 @@ pub(super) fn cell_of(c: &Ctx, name: &str) -> String {
     let snap = c.db.snapshot();
     let d = &snap.design;
     let i = (0..d.insts.len())
-        .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == name)
+        .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == name)
         .unwrap();
     match d.insts.master.get(i) {
         MasterRef::LibCell(l) => d.libs.as_deref().unwrap().master(*l).name.clone(),

@@ -1438,7 +1438,7 @@ fn cell_area(
         if !counted {
             continue;
         }
-        let name = d.name(*d.insts.name.get(i));
+        let name = d.inst_name(i);
         match *d.insts.master.get(i) {
             MasterRef::Module(_) if scope == Scope::Flat => {}
             MasterRef::Module(m) => {
@@ -1446,7 +1446,7 @@ fn cell_area(
                 if record.is_some_and(|r| r.is_block(module)) {
                     kept.push(format!("{name} (module {module}, a block)"));
                 } else {
-                    modules.push(name.to_owned());
+                    modules.push(name.to_string());
                 }
             }
             MasterRef::LibCell(c) => {
@@ -1456,7 +1456,7 @@ fn cell_area(
                         block_area += i128::from(m.size.x) * i128::from(m.size.y);
                         blocks.push(Block {
                             inst: InstId::new(i),
-                            name: name.to_owned(),
+                            name: name.to_string(),
                             master: m.name.clone(),
                             size: m.size,
                             estimated: m.estimated,
@@ -1579,7 +1579,7 @@ fn check_pads(
                 codes::PAD_OUTSIDE_DIE,
                 format!(
                     "pad instance {} at ({x}, {y}) with the outline to ({x1}, {y1}) is not inside the die [{}, {}, {}, {}] DBU",
-                    d.name(*d.insts.name.get(i)),
+                    d.inst_name(i),
                     die.lo.x,
                     die.lo.y,
                     die.hi.x,
@@ -1592,7 +1592,7 @@ fn check_pads(
             && i64::from(y) < i64::from(core.hi.y)
             && y1 > i64::from(core.lo.y)
         {
-            inside.push(format!("{} at ({x}, {y})", d.name(*d.insts.name.get(i))));
+            inside.push(format!("{} at ({x}, {y})", d.inst_name(i)));
         }
     }
     if let Some(first) = inside.first() {

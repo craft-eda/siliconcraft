@@ -23,7 +23,7 @@ use crate::tree::{Mock, TwoPorts, count, driver, input_of, knobs, two_ports};
 fn inst_named(d: &Design, name: &str) -> InstId {
     (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == name)
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == name)
         .unwrap()
 }
 
@@ -97,10 +97,7 @@ fn two_ports_beyond_one_stage_get_one_new_port() {
     assert_eq!(*d.ports.dir.get(q.raw()), PortDir::Output);
     let m = d.ports.net_of(q).unwrap();
     assert_ne!(m, u.n1);
-    assert_eq!(
-        d.name(*d.nets.name.get(m.raw())),
-        d.name(*d.ports.name.get(q.raw()))
-    );
+    assert_eq!(d.net_name(m), d.name(*d.ports.name.get(q.raw())));
     // The old ports stay on `n1`; its load is the driver's limit of 4 fF at most: one buffer.
     assert_eq!(hier.ports_of(u.n1).len(), 2);
     assert_eq!(d.ports.net_of(hier.ports_of(u.n1)[0]), Some(u.n1));
@@ -126,7 +123,7 @@ fn two_ports_beyond_one_stage_get_one_new_port() {
         assert!(
             loads <= limit,
             "net {} of module {module}: {loads} fF above {limit}",
-            d.name(*d.nets.name.get(n))
+            d.net_name(n)
         );
     }
     // The stage in `m1` that feeds the new port: the buffer input is on `n1`.

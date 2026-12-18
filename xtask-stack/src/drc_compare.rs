@@ -495,17 +495,15 @@ fn supplies(d: &sc_db::Design, text: &str) -> Supplies {
     else {
         return out;
     };
-    let insts: std::collections::HashMap<&str, u32> = (0..d.insts.len())
+    let insts: std::collections::HashMap<std::borrow::Cow<'_, str>, u32> = (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i))
-        .map(|i| (&**d.names.get(d.insts.name.get(i).raw()), i))
+        .map(|i| (d.inst_name(i), i))
         .collect();
     let mut i = start + 2;
     while i < toks.len() && toks[i] != "END" {
         if toks[i] == "-" && i + 1 < toks.len() {
             let name = toks[i + 1];
-            let net = (0..d.nets.len()).find(|&n| {
-                *d.nets.alive.get(n) && &**d.names.get(d.nets.name.get(n).raw()) == name
-            });
+            let net = (0..d.nets.len()).find(|&n| *d.nets.alive.get(n) && &*d.net_name(n) == name);
             i += 2;
             while i < toks.len() && toks[i] != ";" && toks[i] != "+" {
                 if toks[i] == "("

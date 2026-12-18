@@ -189,7 +189,7 @@ impl ModuleTable {
 #[derive(Clone, Debug, Default)]
 pub struct InstTable {
     /// Instance name.
-    pub name: Column<NameId>,
+    pub(crate) name: Column<NameId>,
     /// Module that contains the instance.
     pub parent: Column<ModuleId>,
     /// What the instance is an instance of.
@@ -358,7 +358,7 @@ pub(crate) fn canonical_step(count: u32, step: Point) -> Point {
 #[derive(Clone, Debug, Default)]
 pub struct NetTable {
     /// Net name.
-    pub name: Column<NameId>,
+    pub(crate) name: Column<NameId>,
     /// Module that contains the net.
     pub parent: Column<ModuleId>,
     /// False for deleted rows.

@@ -120,12 +120,12 @@ fn read_gate(
     if d.insts.keep_of(i) {
         return Err("it is marked keep".to_owned());
     }
-    let name = d.name(*d.insts.name.get(i.raw()));
-    let leaf = hier_name::split_leaf(name).1;
+    let name = d.inst_name(i);
+    let leaf = hier_name::split_leaf(&name).1;
     if !is_gate_name(leaf) {
         return Err(format!("its name `{name}` is not `g<k>`"));
     }
-    if fixed.contains(name) {
+    if fixed.contains(&name) {
         return Err("the RTL instantiates a cell of this name".to_owned());
     }
     let m = libs.master(c);
@@ -155,7 +155,7 @@ fn pin_nets(d: &Design, m: &Master, i: InstId) -> Res<Vec<Option<NetId>>> {
                 SYN0521,
                 format!(
                     "instance {} has a pin {name}, which cell {} lacks",
-                    d.name(*d.insts.name.get(i.raw())),
+                    d.inst_name(i),
                     m.name
                 ),
             ));
@@ -802,7 +802,7 @@ fn import_inner(
         };
         let f = f.map_err(|why| {
             let name = if i.raw() < d.insts.len() {
-                d.name(*d.insts.name.get(i.raw())).to_owned()
+                d.inst_name(i).into_owned()
             } else {
                 format!("#{}", i.raw())
             };
@@ -823,7 +823,7 @@ fn import_inner(
                     format!(
                         "module {mname}: pin {} of instance {} (cell {}) is not connected",
                         p.name,
-                        d.name(*d.insts.name.get(i.raw())),
+                        d.inst_name(i),
                         m.name
                     ),
                 ));
@@ -845,10 +845,11 @@ fn import_inner(
     // The scopes of the gates (by the path of their names) are the scopes of the scratch
     // module, so that the cells of a cover carry the scope of the root they are chosen for and
     // a splice can name them there. A region of gates with no scope has none.
-    let scopes = ScopeSet::of_names(ids.iter().map(|i| d.name(*d.insts.name.get(i.raw()))));
+    let gate_names: Vec<std::borrow::Cow<'_, str>> = ids.iter().map(|&i| d.inst_name(i)).collect();
+    let scopes = ScopeSet::of_names(gate_names.iter().map(|n| &**n));
     let scope_of: Option<BTreeMap<u32, u32>> = scopes.is_scoped().then(|| {
         ids.iter()
-            .map(|i| (i.raw(), scopes.index_of(d.name(*d.insts.name.get(i.raw())))))
+            .map(|&i| (i.raw(), scopes.index_of(&d.inst_name(i))))
             .collect()
     });
     if scope_of.is_some() {
@@ -901,7 +902,7 @@ fn import_inner(
                         SYN0517,
                         format!(
                             "module {mname}: net {} is read by the logic that drives it",
-                            d.name(*d.nets.name.get(w.raw()))
+                            d.net_name(w)
                         ),
                     ));
                 }
@@ -959,8 +960,8 @@ fn import_inner(
                         SYN0433,
                         format!(
                             "module {mname}: net {} of instance {} is a constant and the cell has an output that is not; the region is left as it is",
-                            d.name(*d.nets.name.get(n)),
-                            d.name(*d.insts.name.get(gs[gi].0.raw())),
+                            d.net_name(n),
+                            d.inst_name(gs[gi].0.raw()),
                         ),
                     ));
                 }
@@ -988,8 +989,8 @@ fn import_inner(
             SYN0432,
             format!(
                 "module {mname}: net {} of instance {} is a constant; the region is left as it is",
-                d.name(*d.nets.name.get(n)),
-                d.name(*d.insts.name.get(gs[gi].0.raw())),
+                d.net_name(n),
+                d.inst_name(gs[gi].0.raw()),
             ),
         ));
     }
@@ -1010,7 +1011,7 @@ fn import_inner(
                         SYN0429,
                         format!(
                             "module {mname}: output net {} is driven by no gate of the region",
-                            d.name(*d.nets.name.get(n.raw()))
+                            d.net_name(n)
                         ),
                     ));
                 };

@@ -1048,13 +1048,12 @@ fn a_net_of_the_wrong_polarity_for_its_role_is_flp0143() {
 #[test]
 #[allow(clippy::many_single_char_names, reason = "table row, coordinates")]
 fn a_pad_that_moved_leaves_its_straps_touching_no_pin() {
-    use sc_core::names::NameLookup as _;
     let (mut ctx, reg, _dir) = all();
     built(&mut ctx, &reg);
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let i = (0..d.insts.len())
-        .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "vdd_b")
+        .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == "vdd_b")
         .unwrap();
     let (x, y, o, st) = (
         *d.insts.x.get(i),
@@ -1150,11 +1149,10 @@ fn place_inst_as(
     o: sc_core::geom::Orient,
     st: sc_db::PlaceStatus,
 ) {
-    use sc_core::names::NameLookup as _;
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let i = (0..d.insts.len())
-        .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == name)
+        .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == name)
         .unwrap();
     let mut t = ctx.db.begin();
     t.place(
@@ -1259,14 +1257,13 @@ fn pads_on_the_left_and_right_guides_are_strapped_and_reached_too() {
 
 /// The strap xs of the pad straps of `net`, sorted.
 fn pad_strap_xs(ctx: &Ctx, net: &str) -> Vec<i32> {
-    use sc_core::names::NameLookup as _;
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let mut v: Vec<i32> = (0..d.segs.len())
         .filter(|&i| {
             *d.segs.alive.get(i)
                 && *d.segs.shape.get(i) == sc_db::RouteShape::IoWire
-                && d.name(*d.nets.name.get(d.segs.net.get(i).raw())) == net
+                && d.net_name(d.segs.net.get(i).raw()) == net
         })
         .map(|i| d.segs.a.get(i).x)
         .collect();
@@ -1963,7 +1960,6 @@ fn a_pin_drawn_in_pieces_gets_one_strap_per_piece_of_metal() {
 
 #[test]
 fn a_shape_of_one_net_on_a_shape_of_another_is_a_short_flp0146() {
-    use sc_core::names::NameLookup as _;
     let (mut ctx, reg, _dir) = all();
     built(&mut ctx, &reg);
     // A copy of a pad strap of VDD on the net VSS: the same rectangle on one layer.
@@ -1971,7 +1967,7 @@ fn a_shape_of_one_net_on_a_shape_of_another_is_a_short_flp0146() {
     let d = &snap.design;
     let net = |n: &str| {
         (0..d.nets.len())
-            .find(|&i| *d.nets.alive.get(i) && d.name(*d.nets.name.get(i)) == n)
+            .find(|&i| *d.nets.alive.get(i) && d.net_name(i) == n)
             .map(sc_core::id::NetId::new)
             .unwrap()
     };
@@ -2007,12 +2003,11 @@ fn a_shape_of_one_net_on_a_shape_of_another_is_a_short_flp0146() {
 
 /// The instances `a` and `b` exchange their places.
 fn swap_insts(ctx: &mut Ctx, a: &str, b: &str) {
-    use sc_core::names::NameLookup as _;
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let find = |n: &str| {
         (0..d.insts.len())
-            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == n)
+            .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == n)
             .unwrap()
     };
     let at = |i: u32| {

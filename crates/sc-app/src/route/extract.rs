@@ -123,7 +123,7 @@ fn terms_text(design: &sc_db::Design, terms: &[(sc_core::id::NetId, sc_extract::
     }
     text.push('\n');
     for (net, t) in terms {
-        let name = design.names.get(design.nets.name.get(net.raw()).raw());
+        let name = design.net_name(net);
         // A bus bit is its bus name and its bit, as the SPEF names it: the bits of a bus share
         // the name, and a comparison by name would keep one of them.
         let _ = write!(text, "{name}");

@@ -7,7 +7,6 @@
 use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobValue, Knobs as _};
 use sc_core::id::InstId;
-use sc_core::names::NameLookup as _;
 use sc_db::MasterRef;
 use sc_kernel::Env;
 use sc_libbuild::netlist_text::NetlistText;
@@ -184,7 +183,7 @@ impl Pass<NetlistSubject> for Toy {
         let d = s.design();
         let inst = |name: &str| {
             (0..d.insts.len())
-                .find(|&i| d.name(*d.insts.name.get(i)) == name)
+                .find(|&i| d.inst_name(i) == name)
                 .map(InstId::new)
                 .unwrap()
         };

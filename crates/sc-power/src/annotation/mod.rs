@@ -588,7 +588,7 @@ impl Annotation {
             *d.insts.alive.get(i) && Some(*d.insts.parent.get(i)) == top
         })
         .into_iter()
-        .map(|i| (Arc::clone(d.names.get(d.insts.name.get(i).raw())), i))
+        .map(|i| (Arc::<str>::from(&*d.inst_name(i)), i))
         .collect();
         sc_kernel::sort_by_key(&mut by_name, |x| x.0.clone());
         let hit: Vec<Option<u32>> = sc_kernel::map_range(n, |i| {
@@ -810,7 +810,7 @@ pub fn net_name(d: &Design, i: u32) -> Option<String> {
 
 /// `name` or `name[bit]` of net row `i`.
 fn local_name(d: &Design, i: u32) -> String {
-    let name = d.names.get(d.nets.name.get(i).raw()).to_string();
+    let name = d.net_name(i).to_string();
     let bit = *d.nets.bit.get(i);
     if bit == i32::MIN {
         name
@@ -1061,7 +1061,7 @@ pub fn fingerprint(d: &Design, nets: &DesignNets) -> String {
                 .module_prefix(*d.insts.parent.get(inst.raw()))
                 .unwrap_or("");
             h.update(prefix.as_bytes());
-            h.update(d.names.get(d.insts.name.get(inst.raw()).raw()).as_bytes());
+            h.update(d.inst_name(inst).as_bytes());
             h.update(&[0]);
             match *d.insts.master.get(inst.raw()) {
                 MasterRef::LibCell(lc) => {
@@ -1964,10 +1964,7 @@ fn run(src: Input<'_>, d: &Design, want_list: bool) -> Result<Matched, Diagnosti
                 return None;
             }
             let prefix = nets.module_prefix(*d.insts.parent.get(i))?;
-            Some((
-                format!("{prefix}{}", d.names.get(d.insts.name.get(i).raw())),
-                i,
-            ))
+            Some((format!("{prefix}{}", d.inst_name(i)), i))
         })
         .into_iter()
         .flatten()

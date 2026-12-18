@@ -192,7 +192,7 @@ fn write_spef_prefers_stored_networks() {
     let d = &snap.design;
     let p = d.parasitics.iter().find(|p| p.rc_corner == "tt").unwrap();
     let (net, rc) = p.iter().find(|(_, n)| n.nodes.len() > 2).unwrap();
-    let name = d.names.get(d.nets.name.get(net.raw()).raw()).to_string();
+    let name = d.net_name(net).to_string();
     let (caps, res) = b.get(&format!("{name}{:?}", d.nets.bit_of(net))).unwrap();
     assert_eq!(caps.len(), rc.gnd.len());
     assert_eq!(res.len(), rc.res.len());
@@ -293,9 +293,7 @@ fn read_spef_leaves_out_what_does_not_fit_and_keeps_the_rest() {
     let mut ctx = routed(dir.path());
     extract(&mut ctx);
     let before = ctx.db.snapshot();
-    let name_of = |d: &sc_db::Design, n: sc_core::id::NetId| {
-        d.names.get(d.nets.name.get(n.raw()).raw()).to_string()
-    };
+    let name_of = |d: &sc_db::Design, n: sc_core::id::NetId| d.net_name(n).to_string();
     let had: Vec<String> = before
         .design
         .parasitics
@@ -483,7 +481,7 @@ fn write_spef_writes_the_estimate_for_a_network_the_timer_cannot_use() {
         let mut t = ctx.db.begin();
         t.set_parasitics("tt", vec![(n, broken)]).unwrap();
         let _ = t.commit("break");
-        d.names.get(d.nets.name.get(n.raw()).raw()).to_string()
+        d.net_name(n).to_string()
     };
     let file = dir.path().join("broken.spef");
     let out = run(
@@ -744,10 +742,7 @@ fn write_spef_counts_a_port_without_a_node() {
         let snap = ctx.db.snapshot();
         let d = &snap.design;
         let p = d.parasitics.iter().find(|p| p.rc_corner == "tt").unwrap();
-        let (n, rc) = p
-            .iter()
-            .find(|(n, _)| &**d.names.get(d.nets.name.get(n.raw()).raw()) == "clk")
-            .unwrap();
+        let (n, rc) = p.iter().find(|(n, _)| &*d.net_name(n) == "clk").unwrap();
         // A second node without a pin at the place of every node without a pin, so that no
         // port is told from the node next to it.
         let mut two = (**rc).clone();

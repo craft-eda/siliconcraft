@@ -158,7 +158,7 @@ fn special_segs(d: &Design) -> Vec<String> {
             let s = d.segs.row(SegId::new(i));
             format!(
                 "{} {} {:?} {:?} {} {:?} {:?} {:?} {:?} {:?}",
-                d.name(*d.nets.name.get(s.net.raw())),
+                d.net_name(s.net),
                 s.layer.raw(),
                 s.a,
                 s.b,
@@ -188,7 +188,7 @@ fn special_vias(d: &Design) -> Vec<String> {
             let p = row.params.unwrap();
             format!(
                 "{} {} {:?} {:?} {:?} {:?} rule {} cut {:?} sp {:?} enc {:?} {:?} rc {}x{} layers {} {} {}",
-                d.name(*d.nets.name.get(v.net.raw())),
+                d.net_name(v.net),
                 d.name(row.name),
                 v.at,
                 v.orient,
@@ -249,7 +249,7 @@ fn sky130_grid_is_connected_and_round_trips_through_def() {
     let mut straps: BTreeMap<(u32, String), Vec<i32>> = BTreeMap::new();
     for i in 0..d.segs.len() {
         let seg = d.segs.row(SegId::new(i));
-        let net = d.name(*d.nets.name.get(seg.net.raw())).to_owned();
+        let net = d.net_name(seg.net).into_owned();
         if seg.layer.raw() == met1 {
             assert_eq!((seg.width, seg.shape), (480, RouteShape::FollowPin));
             rail_y.insert(seg.a.y, net);
@@ -376,7 +376,7 @@ fn sky130_grid_is_connected_and_round_trips_through_def() {
 fn supplies(d: &Design) -> Vec<def::SupplyNet> {
     let net = |name: &str| {
         (0..d.nets.len())
-            .find(|&i| *d.nets.alive.get(i) && d.name(*d.nets.name.get(i)) == name)
+            .find(|&i| *d.nets.alive.get(i) && d.net_name(i) == name)
             .map(sc_core::id::NetId::new)
             .unwrap()
     };

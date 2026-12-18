@@ -7,7 +7,6 @@
 use std::fmt::Write as _;
 
 use sc_core::id::{InstId, NetId};
-use sc_core::names::NameLookup as _;
 use sc_db::{Design, MasterRef};
 use serde_json::json;
 
@@ -39,14 +38,14 @@ fn design() -> String {
 fn inst(d: &Design, name: &str) -> InstId {
     (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == name)
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == name)
         .unwrap()
 }
 
 fn net(d: &Design, name: &str) -> NetId {
     (0..d.nets.len())
         .map(NetId::new)
-        .find(|&n| d.nets.is_alive(n) && d.name(*d.nets.name.get(n.raw())) == name)
+        .find(|&n| d.nets.is_alive(n) && d.net_name(n) == name)
         .unwrap()
 }
 

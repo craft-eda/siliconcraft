@@ -21,7 +21,6 @@
 
 use crate::codes::TRIAL_DEF_PLACED;
 use sc_api::diag::Diagnostic;
-use sc_core::names::NameLookup as _;
 use sc_db::{Design, PlaceStatus};
 
 /// The first part of a floorplan or placement that `design` already has, or `None`. The trial
@@ -53,7 +52,7 @@ pub fn existing_floorplan(d: &Design) -> Option<String> {
     }
     (0..d.insts.len())
         .find(|&i| *d.insts.alive.get(i) && *d.insts.status.get(i) != PlaceStatus::Unplaced)
-        .map(|i| format!("the placed instance `{}`", d.name(*d.insts.name.get(i))))
+        .map(|i| format!("the placed instance `{}`", d.inst_name(i)))
 }
 
 /// `OPT0037` for a design with a floorplan or placement.

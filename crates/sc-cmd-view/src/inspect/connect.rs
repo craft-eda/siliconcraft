@@ -16,7 +16,7 @@ use super::net::{Endpoint, endpoint_row, net_endpoints_in};
 use super::properties::instance_rect;
 use super::{
     Error, Kind, Limits, NetIndex, Page, instance_live, invalid, net_live, not_found, page_limit,
-    text,
+    text, text_of,
 };
 
 /// What an endpoint does on its net.
@@ -337,7 +337,7 @@ fn connection(
         bit: d.pins.bit_of(PinId::new(pin)),
         owner_kind: Kind::Instance,
         owner_id: inst,
-        owner_name: text(d, d.insts.name.get(inst).raw(), limits),
+        owner_name: text_of(&d.inst_name(inst), limits),
         rect: instance_rect(d, inst),
     };
     let pin = locate(d, index, endpoint);
@@ -362,7 +362,7 @@ fn connection(
     }
     Ok(Connection {
         pin,
-        net: Some((net, text(d, d.nets.name.get(net).raw(), limits))),
+        net: Some((net, text_of(&d.net_name(net), limits))),
         cut: (others.len() as u64) < state.total,
         others,
         others_total: state.total,

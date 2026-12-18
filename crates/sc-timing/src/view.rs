@@ -29,7 +29,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs as _;
 use sc_core::id::{Epoch, InstId, ModuleId, NetId};
-use sc_core::names::NameLookup;
 use sc_db::{Db, Design, DesignPlacement, MasterRef, PlacementView, PortDir, Snapshot};
 use sc_kernel::{Env, Job, Refresh};
 
@@ -1066,7 +1065,7 @@ impl GainView {
         if n.raw() >= d.nets.len() {
             return "no such net".to_owned();
         }
-        d.name(*d.nets.name.get(n.raw())).to_owned()
+        d.net_name(n).into_owned()
     }
 
     /// The largest load of the sinks `vs` over the scenarios, in fF.

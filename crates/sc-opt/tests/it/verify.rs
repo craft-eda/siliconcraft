@@ -355,7 +355,7 @@ fn a_driver_moved_to_an_existing_net() {
 fn f_drv(d: &Design) -> InstId {
     (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| sc_core::names::NameLookup::name(d, *d.insts.name.get(i.raw())) == "g7")
+        .find(|&i| d.inst_name(i) == "g7")
         .unwrap()
 }
 

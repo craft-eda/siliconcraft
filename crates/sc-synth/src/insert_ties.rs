@@ -376,7 +376,7 @@ fn constant_loads(d: &Design, diags: &mut Vec<Diagnostic>) -> Vec<(bool, ModuleI
             continue;
         };
         let module = *d.nets.parent.get(n);
-        let net_name = d.name(*d.nets.name.get(n));
+        let net_name = d.net_name(n);
         for &p in pins.row(n as usize) {
             if libs.is_some_and(|l| drives(d, l, &dirs, p)) {
                 diags.push(Diagnostic::new(
@@ -385,7 +385,7 @@ fn constant_loads(d: &Design, diags: &mut Vec<Diagnostic>) -> Vec<(bool, ModuleI
                         "net `{net_name}` is constant {} and pin `{}` of instance `{}` drives it",
                         value_text(value),
                         d.name(*d.pins.port.get(p.raw())),
-                        d.name(*d.insts.name.get(d.pins.inst.get(p.raw()).raw())),
+                        d.inst_name(d.pins.inst.get(p.raw()).raw()),
                     ),
                 ));
             } else {
@@ -735,14 +735,14 @@ fn used_names(d: &Design, modules: &BTreeSet<u32>) -> BTreeMap<u32, BTreeSet<Str
         if *d.insts.alive.get(i)
             && let Some(names) = out.get_mut(&d.insts.parent.get(i).raw())
         {
-            names.insert(d.name(*d.insts.name.get(i)).to_owned());
+            names.insert(d.inst_name(i).into_owned());
         }
     }
     for i in 0..d.nets.len() {
         if *d.nets.alive.get(i)
             && let Some(names) = out.get_mut(&d.nets.parent.get(i).raw())
         {
-            names.insert(d.name(*d.nets.name.get(i)).to_owned());
+            names.insert(d.net_name(i).into_owned());
         }
     }
     out
@@ -795,11 +795,16 @@ fn apply(
         // cells of the scan chains do.
         let scope = match &lookup {
             Some(lookup) => {
-                let loads = g.outs.iter().flat_map(|o| &o.loads).map(|l| match *l {
-                    Load::Pin(p) => d.name(*d.insts.name.get(d.pins.inst.get(p.raw()).raw())),
-                    Load::Port(_) => "",
-                });
-                lookup.common_scope(loads)
+                let loads: Vec<std::borrow::Cow<'_, str>> = g
+                    .outs
+                    .iter()
+                    .flat_map(|o| &o.loads)
+                    .map(|l| match *l {
+                        Load::Pin(p) => d.inst_name(*d.pins.inst.get(p.raw())),
+                        Load::Port(_) => std::borrow::Cow::Borrowed(""),
+                    })
+                    .collect();
+                lookup.common_scope(loads.iter().map(|n| &**n))
             }
             _ => HierPath::root(),
         };
@@ -831,7 +836,7 @@ fn apply(
     // `<const0>` and `<const1>` nets keep their mark; the net of an `assign` loses it, or the
     // writer would state it as a second driver of its port.
     for n in emptied {
-        if !is_const_name(d.name(*d.nets.name.get(n.raw()))) {
+        if !is_const_name(&d.net_name(n)) {
             t.set_net_constant(n, None)?;
         }
     }

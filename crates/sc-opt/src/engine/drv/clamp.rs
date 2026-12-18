@@ -1049,13 +1049,7 @@ mod tests {
         let w_net = (0..snap.design.nets.len())
             .map(NetId::new)
             .find(|&id| {
-                snap.design.nets.is_alive(id)
-                    && snap
-                        .design
-                        .names
-                        .get(snap.design.nets.name.get(id.raw()).raw())
-                        .as_ref()
-                        == net_name
+                snap.design.nets.is_alive(id) && snap.design.net_name(id).as_ref() == net_name
             })
             .unwrap();
         let load_pin = (0..snap.design.pins.len())
@@ -1231,13 +1225,7 @@ mod tests {
         let moved_inst = (0..snap0.design.insts.len())
             .map(InstId::new)
             .find(|&id| {
-                snap0.design.insts.is_alive(id)
-                    && snap0
-                        .design
-                        .names
-                        .get(snap0.design.insts.name.get(id.raw()).raw())
-                        .as_ref()
-                        == "s0"
+                snap0.design.insts.is_alive(id) && snap0.design.inst_name(id).as_ref() == "s0"
             })
             .unwrap();
         let mut txn = db.begin();

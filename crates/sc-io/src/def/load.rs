@@ -1439,7 +1439,7 @@ pub(in crate::def) mod tests {
                     *d.ports.dir.get(i),
                     d.ports
                         .net_of(PortId::new(i))
-                        .map(|n| db.name(*d.nets.name.get(n.raw())).to_owned()),
+                        .map(|n| d.net_name(n).into_owned()),
                 )
             })
             .collect();
@@ -1450,12 +1450,12 @@ pub(in crate::def) mod tests {
         assert_eq!(ports[0].2.as_deref(), Some("n1"));
         assert_eq!(ports[1].2.as_deref(), Some("n2"));
         let nets: Vec<_> = (0..d.nets.len())
-            .map(|i| db.name(*d.nets.name.get(i)).to_owned())
+            .map(|i| d.net_name(i).into_owned())
             .collect();
         assert_eq!(nets, ["n1", "n2", "n3"]);
         // Instances with one pin per master pin, in file order.
         let insts: Vec<_> = (0..d.insts.len())
-            .map(|i| db.name(*d.insts.name.get(i)).to_owned())
+            .map(|i| d.inst_name(i).into_owned())
             .collect();
         assert_eq!(insts, ["u1", "u2"]);
         let u1 = InstId::new(0);
@@ -1961,7 +1961,7 @@ pub(in crate::def) mod tests {
         assert!(n[0].message.contains('|') && n[0].message.contains('/'));
         // Names are stored as written.
         let d = db.snapshot().design;
-        assert_eq!(db.name(*d.insts.name.get(0)), "h|u1");
+        assert_eq!(d.inst_name(0), "h|u1");
         // The divider `/` gives no note, and neither does a file without the character.
         let (_, _, diags) = load_ok(&body(rest.replace('|', "_").as_str()));
         assert_eq!(has(&diags, &DEF0132), 0);

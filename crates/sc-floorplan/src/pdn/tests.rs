@@ -411,7 +411,7 @@ fn segs(db: &Db) -> Vec<(String, u32, Point, Point, i32, RouteShape)> {
         .map(|i| {
             let s = d.segs.row(SegId::new(i));
             (
-                db.name(*d.nets.name.get(s.net.raw())).to_owned(),
+                d.net_name(s.net).into_owned(),
                 s.layer.raw(),
                 s.a,
                 s.b,
@@ -432,7 +432,7 @@ fn vias(db: &Db) -> Vec<(String, Point, u32, u32)> {
             let v = d.vias.row(sc_core::id::ViaId::new(i));
             let ViaRef::Design(def) = v.via else { panic!() };
             (
-                db.name(*d.nets.name.get(v.net.raw())).to_owned(),
+                d.net_name(v.net).into_owned(),
                 v.at,
                 d.via_defs.bottom.get(def.raw()).raw(),
                 d.via_defs.top.get(def.raw()).raw(),
@@ -1284,13 +1284,7 @@ fn supply_pins_name_the_pg_pins_of_the_cells_per_net() {
     let got: Vec<_> = super::supply::supply_pins(&snap.design)
         .unwrap()
         .into_iter()
-        .map(|s| {
-            (
-                db.name(*snap.design.nets.name.get(s.net.raw())).to_owned(),
-                s.use_,
-                s.pins,
-            )
-        })
+        .map(|s| (snap.design.net_name(s.net).into_owned(), s.use_, s.pins))
         .collect();
     assert_eq!(
         got,

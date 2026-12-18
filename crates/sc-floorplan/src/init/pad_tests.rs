@@ -2,7 +2,6 @@
 //! The explicit die and core of `init` and its pad instances.
 
 use sc_core::geom::{Orient, Point, Rect};
-use sc_core::names::NameLookup as _;
 use sc_db::library::MasterClass;
 use sc_db::{Db, MasterRef, PlaceStatus};
 
@@ -344,7 +343,7 @@ fn pad_turned(at: Point, orient: Orient) -> Db {
     let mut t = db.begin();
     let pad = sc_core::id::InstId::new(
         (0..t.design().insts.len())
-            .find(|&i| t.design().name(*t.design().insts.name.get(i)) == "pad0")
+            .find(|&i| t.design().inst_name(i) == "pad0")
             .unwrap(),
     );
     t.place(pad, at, orient, PlaceStatus::Placed).unwrap();

@@ -100,7 +100,7 @@ impl<'a> Sim<'a> {
             }
             for (pos, &row) in self.nl.nets.iter().enumerate() {
                 let d = self.nl.design;
-                match &**d.names.get(d.nets.name.get(row).raw()) {
+                match &*d.net_name(row) {
                     "<const0>" => self.val[pos] = Some(false),
                     "<const1>" => self.val[pos] = Some(true),
                     _ => {}

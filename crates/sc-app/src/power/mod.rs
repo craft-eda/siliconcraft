@@ -483,7 +483,7 @@ power.report -per_instance false -label power
                 rep.per_inst
                     .iter()
                     .map(|(inst, pw)| InstOut {
-                        instance: d.names.get(d.insts.name.get(inst.raw()).raw()).to_string(),
+                        instance: d.inst_name(inst).to_string(),
                         power: power_out(pw),
                     })
                     .collect()

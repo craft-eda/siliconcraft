@@ -30,7 +30,6 @@
 use std::sync::Arc;
 
 use sc_core::id::{InstId, NetId, PinId};
-use sc_core::names::NameLookup;
 use sc_db::{Absorbed, CommitCx, Design, Op};
 
 use crate::netlist::{View, inst_pins, net_name, obj_name, pin_inst, pin_live, pin_net};
@@ -197,10 +196,7 @@ fn touched(rec: &ClockTreeRecord, cx: &CommitCx<'_>) -> Touched {
 fn cell_of(d: &Design, pin: PinId) -> String {
     pin_inst(d, pin)
         .filter(|i| i.raw() < d.insts.len())
-        .map_or_else(
-            || format!("{pin}"),
-            |i| d.name(*d.insts.name.get(i.raw())).to_owned(),
-        )
+        .map_or_else(|| format!("{pin}"), |i| d.inst_name(i).into_owned())
 }
 
 /// The gate input pins of a tree, sorted.

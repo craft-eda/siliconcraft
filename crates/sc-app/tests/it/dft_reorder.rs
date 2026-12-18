@@ -60,7 +60,7 @@ fn notes(c: &mut Ctx) -> Vec<(String, String)> {
 fn inst(d: &sc_db::Design, name: &str) -> InstId {
     (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == name)
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == name)
         .unwrap()
 }
 
@@ -148,7 +148,7 @@ fn order(c: &Ctx) -> Vec<String> {
     ScanRecord::of(d).unwrap().chains[0]
         .cells
         .iter()
-        .map(|x| d.name(*d.insts.name.get(x.inst.raw())).to_owned())
+        .map(|x| d.inst_name(x.inst).into_owned())
         .collect()
 }
 

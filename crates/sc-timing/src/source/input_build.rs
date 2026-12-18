@@ -568,9 +568,9 @@ impl fmt::Display for PinName<'_> {
                     .as_deref()
                     .unwrap_or_default(),
             )?;
-            let inst_name = d.names.get(d.insts.name.get(inst).raw());
+            let inst_name = d.inst_name(inst);
             let pin_name = d.names.get(d.pins.port.get(p).raw());
-            for part in sc_core::hier_name::object_parts(inst_name, pin_name) {
+            for part in sc_core::hier_name::object_parts(&inst_name, pin_name) {
                 f.write_str(part)?;
             }
         }
@@ -590,7 +590,7 @@ impl fmt::Display for NetName<'_> {
                 .as_deref()
                 .unwrap_or_default(),
         )?;
-        f.write_str(d.names.get(d.nets.name.get(n).raw()))?;
+        f.write_str(&d.net_name(n))?;
         if let Some(b) = d.nets.bit_of(NetId::new(n)) {
             write!(f, "[{b}]")?;
         }

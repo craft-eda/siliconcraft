@@ -413,12 +413,11 @@ fn flat_world() -> sc_db::Db {
 /// Deletes the flat net `name` of the top module, after its pins and ports are taken off.
 fn delete_flat_net(db: &mut sc_db::Db, name: &str) {
     use sc_core::id::{NetId, PinId, PortId};
-    use sc_core::names::NameLookup;
     let mut t = db.begin();
     let d = t.design().clone();
     let net = (0..d.nets.len())
         .map(NetId::new)
-        .find(|&n| d.nets.is_alive(n) && d.name(*d.nets.name.get(n.raw())) == name)
+        .find(|&n| d.nets.is_alive(n) && d.net_name(n) == name)
         .unwrap_or_else(|| panic!("no flat net {name}"));
     for k in 0..d.pins.len() {
         if *d.pins.alive.get(k) && *d.pins.net.get(k) == Some(net) {

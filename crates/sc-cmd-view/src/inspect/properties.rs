@@ -1,7 +1,7 @@
 use sc_core::geom::{Orient, Point, sideways};
 use sc_db::{Design, MasterRef, PlaceStatus};
 
-use super::{Error, Kind, Limits, instance_live, module_live, net_live, not_found, text};
+use super::{Error, Kind, Limits, instance_live, module_live, net_live, not_found, text, text_of};
 
 /// What is known about one object: a name, the box it occupies if it is placed, and an ordered
 /// list of named values.
@@ -63,7 +63,7 @@ fn instance(d: &Design, id: u32, limits: &Limits) -> Result<Properties, Error> {
             "the instance is not a live row with a live module",
         ));
     }
-    let name = text(d, d.insts.name.get(id).raw(), limits);
+    let name = text_of(&d.inst_name(id), limits);
     let mut fields = vec![(
         "module",
         text(
@@ -167,7 +167,7 @@ pub fn properties(d: &Design, kind: Kind, id: u32, limits: &Limits) -> Result<Pr
             Ok(Properties {
                 kind,
                 id,
-                name: text(d, d.nets.name.get(id).raw(), limits),
+                name: text_of(&d.net_name(id), limits),
                 rect: None,
                 fields,
             })
@@ -180,9 +180,9 @@ pub fn properties(d: &Design, kind: Kind, id: u32, limits: &Limits) -> Result<Pr
                 return Err(not_found("the pin is not a live row with a live instance"));
             }
             let inst = d.pins.inst.get(id).raw();
-            let mut fields = vec![("instance", text(d, d.insts.name.get(inst).raw(), limits))];
+            let mut fields = vec![("instance", text_of(&d.inst_name(inst), limits))];
             if let Some(net) = *d.pins.net.get(id) {
-                fields.push(("net", text(d, d.nets.name.get(net.raw()).raw(), limits)));
+                fields.push(("net", text_of(&d.net_name(net), limits)));
             }
             Ok(Properties {
                 kind,

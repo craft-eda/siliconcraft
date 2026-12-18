@@ -1,7 +1,6 @@
 //! The constraint and placement lines of the netlist text (`sc.netlist 1`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_core::names::NameLookup;
 use sc_libbuild::netlist_text::NetlistText;
 
 fn libs() -> std::path::PathBuf {
@@ -159,7 +158,7 @@ fn a_placed_instance_of_a_module_with_two_instances_is_lb0155() {
         let d = t.db().snapshot().design;
         (0..d.insts.len())
             .map(sc_core::id::InstId::new)
-            .find(|&i| d.name(*d.insts.name.get(i.raw())) == "g0")
+            .find(|&i| d.inst_name(i) == "g0")
             .unwrap()
     };
     let mut x = t.db_mut().begin();

@@ -1107,7 +1107,7 @@ impl NetlistSource {
         let base = self.flat.prefix[self.d.insts.parent.get(i).index()]
             .as_deref()
             .unwrap_or_default();
-        format!("{base}{}", self.d.names.get(self.d.insts.name.get(i).raw()))
+        format!("{base}{}", self.d.inst_name(i))
     }
 
     fn port_name(&self, p: u32) -> String {
@@ -1782,7 +1782,7 @@ impl Names for NetlistSource {
         let base = self.flat.prefix[self.d.nets.parent.get(name_id).index()]
             .as_deref()
             .unwrap_or_default();
-        let name = self.d.names.get(self.d.nets.name.get(name_id).raw());
+        let name = self.d.net_name(name_id);
         (format!("{base}{name}"), self.d.nets.bit_of(n))
     }
 }

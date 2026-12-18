@@ -271,7 +271,7 @@ impl BuildCensus {
             checkpoint(Some(job), "census.instance")?;
             c.instance_name_bytes = add(
                 c.instance_name_bytes,
-                d.names.get(d.insts.name.get(i).raw()).len(),
+                d.inst_name(i).len(),
                 "instance_name_bytes",
             )?;
             if d.insts.is_alive(InstId::new(i))
@@ -297,7 +297,7 @@ impl BuildCensus {
                 accumulate(&mut c.graph_cell_arcs, master.arcs.len(), "graph_cell_arcs")?;
             }
         }
-        for names in [&d.pins.port, &d.ports.name, &d.nets.name] {
+        for names in [&d.pins.port, &d.ports.name] {
             for n in 0..names.len() {
                 checkpoint(Some(job), "census.name")?;
                 c.object_name_bytes = add(
@@ -306,6 +306,14 @@ impl BuildCensus {
                     "object_name_bytes",
                 )?;
             }
+        }
+        for n in 0..d.nets.len() {
+            checkpoint(Some(job), "census.name")?;
+            c.object_name_bytes = add(
+                c.object_name_bytes,
+                d.net_local(n).len(),
+                "object_name_bytes",
+            )?;
         }
         if let Some(libs) = &d.libs {
             let library = inspect_libraries(libs, |stage| checkpoint(Some(job), stage), overflow)?;

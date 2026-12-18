@@ -10,7 +10,6 @@
 )]
 
 use sc_core::geom::Orient;
-use sc_core::names::NameLookup as _;
 use sc_db::{MasterRef, PlaceStatus};
 use sc_kernel::Ctx;
 use serde_json::{Value, json};
@@ -107,7 +106,7 @@ fn place_of(ctx: &Ctx, name: &str) -> (i32, i32, Orient, PlaceStatus) {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let i = (0..d.insts.len())
-        .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == name)
+        .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == name)
         .unwrap();
     (
         *d.insts.x.get(i),

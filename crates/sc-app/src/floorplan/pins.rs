@@ -169,17 +169,16 @@ pub struct PinRulesOut {
 /// the instances is parallel and returns at most `names.len()` names.
 fn existing_instances(d: &Design, top: ModuleId, names: &BTreeSet<&str>) -> BTreeSet<String> {
     use rayon::prelude::*;
-    use sc_core::names::NameLookup as _;
     if names.is_empty() {
         return BTreeSet::new();
     }
     let t = &d.insts;
-    (0..t.name.len())
+    (0..t.len())
         .into_par_iter()
         .filter(|&i| *t.alive.get(i) && *t.parent.get(i) == top)
-        .map(|i| d.name(*t.name.get(i)))
-        .filter(|n| names.contains(n))
-        .map(str::to_owned)
+        .map(|i| d.inst_name(i))
+        .filter(|n| names.contains(&**n))
+        .map(std::borrow::Cow::into_owned)
         .collect::<BTreeSet<String>>()
 }
 

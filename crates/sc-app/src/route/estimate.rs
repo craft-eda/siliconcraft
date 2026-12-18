@@ -7,7 +7,6 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
-use sc_core::names::NameLookup as _;
 use sc_format::IO0002;
 use sc_grid::CongestionAnalysis;
 use sc_grid::SourceFactory as _;
@@ -242,7 +241,7 @@ fn nets_text(
             }
             router.net_lengths(net, &mut l, &mut work);
             let id = sc_core::id::NetId::new(u32::try_from(net).unwrap_or(u32::MAX));
-            let _ = write!(t, "{}", d.name(*d.nets.name.get(id.raw())));
+            let _ = write!(t, "{}", d.net_name(id));
             if let Some(b) = d.nets.bit_of(id) {
                 let _ = write!(t, "[{b}]");
             }

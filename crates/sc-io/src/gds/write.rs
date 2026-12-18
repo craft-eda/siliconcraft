@@ -535,7 +535,7 @@ impl<'a> Stream<'a> {
         let d = self.d;
         let top = d.top;
         for i in rows.filter(|&i| *d.insts.alive.get(i)) {
-            let name = || sc_core::names::NameLookup::name(d, *d.insts.name.get(i)).to_owned();
+            let name = || d.inst_name(i).into_owned();
             let MasterRef::LibCell(cell) = *d.insts.master.get(i) else {
                 return Err(Diagnostic::new(
                     GDS0008,

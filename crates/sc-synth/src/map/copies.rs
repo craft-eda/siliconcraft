@@ -160,11 +160,8 @@ pub fn same_structure(
             ));
         }
     }
-    let named = |m: ModuleId| -> BTreeMap<&str, InstId> {
-        ix.insts(m)
-            .iter()
-            .map(|&i| (d.name(*d.insts.name.get(i.raw())), i))
-            .collect()
+    let named = |m: ModuleId| -> BTreeMap<std::borrow::Cow<'_, str>, InstId> {
+        ix.insts(m).iter().map(|&i| (d.inst_name(i), i)).collect()
     };
     let (ic, io) = (named(c), named(o));
     if ic.len() != ix.insts(c).len() || io.len() != ix.insts(o).len() {
@@ -223,7 +220,7 @@ pub fn copy_nets_by_name(
     e: &ModuleNets,
     c: ModuleId,
 ) -> Vec<(sc_bit::Lit, NetId)> {
-    let key = |n: NetId| (d.name(*d.nets.name.get(n.raw())), d.nets.bit_of(n));
+    let key = |n: NetId| (d.net_name(n), d.nets.bit_of(n));
     let nets_of_c: BTreeMap<_, NetId> = ix.nets(c).iter().map(|&n| (key(n), n)).collect();
     e.nets
         .iter()

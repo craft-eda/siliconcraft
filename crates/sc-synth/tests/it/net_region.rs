@@ -82,7 +82,7 @@ fn top(d: &Design) -> ModuleId {
 }
 
 fn inst_name(d: &Design, i: InstId) -> String {
-    d.name(*d.insts.name.get(i.raw())).to_owned()
+    d.inst_name(i).into_owned()
 }
 
 fn master_name(d: &Design, i: InstId) -> String {
@@ -93,7 +93,7 @@ fn master_name(d: &Design, i: InstId) -> String {
 }
 
 fn net_name(d: &Design, n: NetId) -> String {
-    d.name(*d.nets.name.get(n.raw())).to_owned()
+    d.net_name(n).into_owned()
 }
 
 /// The gate that drives the net read by the output port `port`.
@@ -1704,7 +1704,7 @@ fn a_region_under_a_scope_is_spliced_into_that_scope() {
     }
     let all: Vec<String> = (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i))
-        .map(|i| d.name(*d.insts.name.get(i)).to_owned())
+        .map(|i| d.inst_name(i).into_owned())
         .collect();
     let distinct: BTreeSet<&String> = all.iter().collect();
     assert_eq!(distinct.len(), all.len(), "no name twice: {all:?}");

@@ -1416,9 +1416,7 @@ fn the_owner_of_a_cell_can_be_asked_by_its_row() {
     let snap = f.ctx.db.snapshot();
     let d = &snap.design;
     let row = (0..d.insts.len())
-        .find(|&i| {
-            *d.insts.alive.get(i) && &**d.names.get(d.insts.name.get(i).raw()) == "alpha/inner/b1"
-        })
+        .find(|&i| *d.insts.alive.get(i) && &*d.inst_name(i) == "alpha/inner/b1")
         .unwrap();
     let o = f
         .run(

@@ -336,9 +336,9 @@ fn prefixes(d: &Design) -> Result<Vec<Vec<String>>, Error> {
     while let Some(m) = ready.pop() {
         let mine = out[m as usize].clone();
         for &(child, inst) in &kids[m as usize] {
-            let name = d.names.get(d.insts.name.get(inst).raw());
+            let name = d.inst_name(inst);
             for p in &mine {
-                out[child as usize].push(sc_core::hier_name::scope_prefix(p, name));
+                out[child as usize].push(sc_core::hier_name::scope_prefix(p, &name));
             }
             total += mine.len();
             if out[child as usize].len() > MAX_PREFIXES || total as u64 > MAX_KEYS {
@@ -377,7 +377,7 @@ fn name_bytes(d: &Design, kind: Kind, row: u32, out: &mut Vec<u8>) {
             out.extend_from_slice(d.names.get(d.modules.name.get(row).raw()).as_bytes());
         }
         Kind::Instance => {
-            out.extend_from_slice(d.names.get(d.insts.name.get(row).raw()).as_bytes());
+            out.extend_from_slice(d.inst_name(row).as_bytes());
         }
         Kind::Net => {
             out.extend_from_slice(sc_ctree::netlist::net_name(d, NetId::new(row)).as_bytes());
@@ -385,9 +385,9 @@ fn name_bytes(d: &Design, kind: Kind, row: u32, out: &mut Vec<u8>) {
         Kind::Port => out.extend_from_slice(d.port_names(row).0.as_bytes()),
         Kind::Pin => {
             let inst = d.pins.inst.get(row).raw();
-            let name = d.names.get(d.insts.name.get(inst).raw());
+            let name = d.inst_name(inst);
             for part in
-                sc_core::hier_name::object_parts(name, d.names.get(d.pins.port.get(row).raw()))
+                sc_core::hier_name::object_parts(&name, d.names.get(d.pins.port.get(row).raw()))
             {
                 out.extend_from_slice(part.as_bytes());
             }

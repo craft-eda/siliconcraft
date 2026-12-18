@@ -585,7 +585,7 @@ mod tests {
         let snap = ctx.db.snapshot();
         let d = &snap.design;
         (0..d.insts.len())
-            .find(|&i| &**d.names.get(d.insts.name.get(i).raw()) == name)
+            .find(|&i| &*d.inst_name(i) == name)
             .map(InstId::new)
             .unwrap()
     }
@@ -915,7 +915,7 @@ mod tests {
         let snap = ctx.db.snapshot();
         let design = &snap.design;
         let leaves: Vec<InstId> = (0..design.insts.len())
-            .filter(|&i| &**design.names.get(design.insts.name.get(i).raw()) == "c")
+            .filter(|&i| &*design.inst_name(i) == "c")
             .map(InstId::new)
             .collect();
         assert_eq!(leaves.len(), 2);

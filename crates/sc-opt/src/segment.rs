@@ -553,7 +553,7 @@ impl NetSegments {
             return Err(sc_db::hier::SharedModule {
                 inst: sc_core::hier_name::object(
                     d.name(*d.modules.name.get(d.insts.parent.get(b.raw()).raw())),
-                    d.name(*d.insts.name.get(b.raw())),
+                    &d.inst_name(b),
                 ),
                 module: d
                     .name(*d.modules.name.get(u32::try_from(m).unwrap_or(0)))

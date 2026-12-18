@@ -67,7 +67,7 @@ fn retag_follows_flatten() {
     let cell = rec.chains[0].cells[0];
     assert_ne!(cell.inst, inner);
     assert!(d.insts.is_alive(cell.inst));
-    assert_eq!(d.name(*d.insts.name.get(cell.inst.raw())), "u0/r");
+    assert_eq!(d.inst_name(cell.inst), "u0/r");
     for (pin, name) in [(cell.si, "D"), (cell.so, "Q")] {
         assert!(*d.pins.alive.get(pin.raw()));
         assert_eq!(*d.pins.inst.get(pin.raw()), cell.inst);

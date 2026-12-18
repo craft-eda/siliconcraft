@@ -10,7 +10,6 @@
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Point, Rect, place_rect};
 use sc_core::id::InstId;
-use sc_core::names::NameLookup;
 use sc_core::units::DbuPerMicron;
 use sc_db::library::MasterClass;
 use sc_db::{BlockageKind, MasterRef, PlaceStatus, Snapshot};
@@ -81,7 +80,7 @@ pub fn macro_halos(snap: &Snapshot, halo_um: f64) -> Result<HaloPlan, Diagnostic
                 codes::HALO_UNPLACED,
                 format!(
                     "macro `{}` is not placed, so it has no halo",
-                    d.name(*t.name.get(i))
+                    d.inst_name(i)
                 ),
             ));
         }
@@ -89,8 +88,8 @@ pub fn macro_halos(snap: &Snapshot, halo_um: f64) -> Result<HaloPlan, Diagnostic
             x: *t.x.get(i),
             y: *t.y.get(i),
         };
-        let name = d.name(*t.name.get(i));
-        let halo = halo_rect(name, m.size, *t.orient.get(i), at, h, d.die)?;
+        let name = d.inst_name(i);
+        let halo = halo_rect(&name, m.size, *t.orient.get(i), at, h, d.die)?;
         plan.macros.push(id);
         if status != PlaceStatus::Fixed {
             plan.fix.push(id);

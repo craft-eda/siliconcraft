@@ -36,7 +36,6 @@ use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Point, Rect, turn_rect};
 use sc_core::id::{NetId, SegId, ViaId};
-use sc_core::names::NameLookup;
 use sc_db::library::{LayerKind, MasterClass, PinUse};
 use sc_db::{Design, LibSet, MasterRef, PlaceStatus, RouteKind, Snapshot, ViaRef};
 
@@ -615,11 +614,7 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
                     if !reached {
                         o.unreached += 1;
                         if o.first.len() < LISTED {
-                            o.first.push(format!(
-                                "{}/{}",
-                                d.name(*d.insts.name.get(inst.raw())),
-                                p.name
-                            ));
+                            o.first.push(format!("{}/{}", d.inst_name(inst), p.name));
                         }
                     }
                 }
@@ -886,8 +881,8 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
             Owner::Net(n) => net_name(NetId::new(n)),
             Owner::FloatingPower => "an unconnected power pin".to_owned(),
             Owner::FloatingGround => "an unconnected ground pin".to_owned(),
-            Owner::Obstruction(r) => format!("an obstruction of {}", d.name(*d.insts.name.get(r))),
-            Owner::Pin(r, _) => format!("a pin of {}", d.name(*d.insts.name.get(r))),
+            Owner::Obstruction(r) => format!("an obstruction of {}", d.inst_name(r)),
+            Owner::Pin(r, _) => format!("a pin of {}", d.inst_name(r)),
             Owner::Blockage(_) => "a blockage".to_owned(),
         }
     };
@@ -1176,7 +1171,7 @@ fn core_ring_checks(
 
 /// The name of a net of the top module.
 fn top_net_name(d: &Design, net: NetId) -> String {
-    d.name(*d.nets.name.get(net.raw())).to_owned()
+    d.net_name(net).into_owned()
 }
 
 #[cfg(test)]

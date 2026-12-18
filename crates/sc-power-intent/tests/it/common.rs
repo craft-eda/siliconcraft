@@ -164,11 +164,7 @@ pub fn net(t: &mut Txn<'_>, m: ModuleId, name: &str) -> NetId {
     let d = t.design();
     (0..d.nets.len())
         .map(NetId::new)
-        .find(|&n| {
-            d.nets.is_alive(n)
-                && *d.nets.parent.get(n.raw()) == m
-                && t.name(*d.nets.name.get(n.raw())) == name
-        })
+        .find(|&n| d.nets.is_alive(n) && *d.nets.parent.get(n.raw()) == m && d.net_name(n) == name)
         .unwrap_or_else(|| t.add_net(name, m).unwrap())
 }
 

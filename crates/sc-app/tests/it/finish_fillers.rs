@@ -105,7 +105,7 @@ fn cells(s: &Session) -> Vec<(String, String, i32, i32)> {
             continue;
         };
         v.push((
-            d.names.get(d.insts.name.get(i).raw()).to_string(),
+            d.inst_name(i).to_string(),
             libs.master(c).name.clone(),
             *d.insts.x.get(i),
             *d.insts.y.get(i),

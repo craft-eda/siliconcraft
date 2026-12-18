@@ -63,7 +63,7 @@ fn placed_chain_with(port: bool) -> Db {
             let snap = db.snapshot();
             (0..snap.design.nets.len())
                 .map(sc_core::id::NetId::new)
-                .find(|&n| db.name(*snap.design.nets.name.get(n.raw())) == "n1")
+                .find(|&n| snap.design.net_name(n) == "n1")
                 .unwrap()
         };
         let mut x = db.begin();
@@ -88,7 +88,7 @@ fn placed_chain_with(port: bool) -> Db {
             let snap = x.design();
             (0..snap.insts.len())
                 .map(sc_core::id::InstId::new)
-                .find(|&k| x.name(*snap.insts.name.get(k.raw())) == *n)
+                .find(|&k| snap.inst_name(k) == *n)
                 .unwrap()
         };
         let at = Point {

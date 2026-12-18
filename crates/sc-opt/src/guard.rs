@@ -134,12 +134,12 @@ impl Blocked {
                     Object::Inst(i) => (
                         "instance",
                         names.name(*d.modules.name.get(d.insts.parent.get(i.raw()).raw())),
-                        names.name(*d.insts.name.get(i.raw())),
+                        d.inst_name(i),
                     ),
                     Object::Net(n) => (
                         "net",
                         names.name(*d.modules.name.get(d.nets.parent.get(n.raw()).raw())),
-                        names.name(*d.nets.name.get(n.raw())),
+                        d.net_name(n),
                     ),
                 };
                 Diagnostic::new(

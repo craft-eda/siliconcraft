@@ -439,7 +439,7 @@ pub(super) fn has_net(d: &Design, libs: &LibSet, inst: InstId, pin: u16) -> bool
 
 pub(super) fn inst_name(d: &Design, b: &Built, k: u32) -> String {
     match b.inst_of.get(k as usize).copied().flatten() {
-        Some(id) => d.names.get(d.insts.name.get(id.raw()).raw()).to_string(),
+        Some(id) => d.inst_name(id).to_string(),
         None => b.io_names.get(&k).cloned().unwrap_or_default(),
     }
 }

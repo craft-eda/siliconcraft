@@ -521,7 +521,7 @@ fn pin_name(d: &Design, pin: PinId) -> String {
     format!(
         "pin {}",
         sc_core::hier_name::object(
-            d.names.get(d.insts.name.get(inst).raw()),
+            &d.inst_name(inst),
             d.names.get(d.pins.port.get(pin.raw()).raw())
         )
     )

@@ -305,14 +305,14 @@ fn final_stop(code: &'static str, left: usize) -> &'static str {
 
 fn pin_name(d: &sc_db::Design, p: sc_core::id::PinId) -> String {
     let inst = *d.pins.inst.get(p.raw());
-    let inst_name = sc_core::names::NameLookup::name(d, *d.insts.name.get(inst.raw()));
+    let inst_name = d.inst_name(inst);
     let port_name = sc_core::names::NameLookup::name(d, *d.pins.port.get(p.raw()));
     if let Ok(s) = sc_core::hier_name::seg(port_name) {
         let mut out = String::with_capacity(inst_name.len() + 1 + port_name.len());
-        sc_core::hier_name::pin(&mut out, inst_name, s);
+        sc_core::hier_name::pin(&mut out, &inst_name, s);
         out
     } else {
-        sc_core::hier_name::object_parts(inst_name, port_name).concat()
+        sc_core::hier_name::object_parts(&inst_name, port_name).concat()
     }
 }
 
@@ -1204,11 +1204,7 @@ fn remove_surplus(
     for t in &plan.trees {
         for &i in &t.insts {
             gone += area(i);
-            names.push((
-                i,
-                sc_core::names::NameLookup::name(design, *design.insts.name.get(i.raw()))
-                    .to_owned(),
-            ));
+            names.push((i, design.inst_name(i).into_owned()));
         }
     }
     names.sort_by_key(|n| n.0);
@@ -1929,7 +1925,7 @@ pub fn body(
             extra.inserted.push(InsertedBuffer {
                 name: sc_core::names::NameLookup::name(
                     &snap.design,
-                    *snap.design.insts.name.get(inst.raw()),
+                    snap.design.inst_local_id(inst.raw()),
                 )
                 .to_owned(),
                 cell: match *snap.design.insts.master.get(inst.raw()) {

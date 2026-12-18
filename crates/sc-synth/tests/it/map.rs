@@ -232,10 +232,10 @@ fn module_name(d: &Design, id: sc_core::id::ModuleId) -> String {
 }
 
 fn net_text(d: &Design, n: sc_core::id::NetId) -> String {
-    let name = d.name(*d.nets.name.get(n.raw()));
+    let name = d.net_name(n);
     match d.nets.bit_of(n) {
         Some(b) => format!("{name}[{b}]"),
-        None => name.to_owned(),
+        None => name.into_owned(),
     }
 }
 
@@ -248,7 +248,7 @@ fn connections(d: &Design) -> BTreeMap<(String, String), String> {
         }
         let inst = *d.pins.inst.get(p);
         let m = module_name(d, *d.insts.parent.get(inst.raw()));
-        let name = d.name(*d.insts.name.get(inst.raw()));
+        let name = d.inst_name(inst);
         let port = d.name(*d.pins.port.get(p));
         let pin = d
             .pins
@@ -263,12 +263,12 @@ fn connections(d: &Design) -> BTreeMap<(String, String), String> {
 /// The instances: `module/instance` to the master name.
 fn instances(d: &Design) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    for i in 0..d.insts.name.len() {
+    for i in 0..d.insts.len() {
         if !*d.insts.alive.get(i) {
             continue;
         }
         let m = module_name(d, *d.insts.parent.get(i));
-        let name = d.name(*d.insts.name.get(i));
+        let name = d.inst_name(i);
         let master = match *d.insts.master.get(i) {
             MasterRef::LibCell(c) => libs().master(c).name.clone(),
             MasterRef::Module(m) => module_name(d, m),
@@ -1058,7 +1058,7 @@ fn scalar_nets(d: &Design, module: &str, name: &str) -> usize {
         .filter(|&i| *d.nets.alive.get(i))
         .filter(|&i| module_name(d, *d.nets.parent.get(i)) == module)
         .map(sc_core::id::NetId::new)
-        .filter(|&n| d.name(*d.nets.name.get(n.raw())) == name && d.nets.bit_of(n).is_none())
+        .filter(|&n| d.net_name(n) == name && d.nets.bit_of(n).is_none())
         .count()
 }
 
@@ -1190,8 +1190,8 @@ fn a_fixed_cell_keeps_its_own_region_tag_also_without_outputs() {
     let _ = t.commit("map");
     let snap = db.snapshot();
     let d = &snap.design;
-    let inst = (0..d.insts.name.len())
-        .find(|&i| d.name(*d.insts.name.get(i)) == "u_icg")
+    let inst = (0..d.insts.len())
+        .find(|&i| d.inst_name(i) == "u_icg")
         .unwrap();
     assert_eq!(
         d.insts.dp_region_of(sc_core::id::InstId::new(inst)),
@@ -1675,7 +1675,7 @@ fn the_region_tag_of_a_group_is_the_tag_of_the_root_that_comes_last() {
     let snap = db.snapshot();
     let d = &snap.design;
     let i = (0..d.insts.len())
-        .find(|&i| d.name(*d.insts.name.get(i)) == "g0")
+        .find(|&i| d.inst_name(i) == "g0")
         .unwrap();
     assert_eq!(*d.insts.dp_region.get(i), Some(r2));
 }
@@ -2129,7 +2129,7 @@ fn a_body_with_a_scope_tree_names_its_gates_by_scope_and_records_the_scopes() {
     let d = &snap.design;
     let names: Vec<String> = (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i))
-        .map(|i| d.name(*d.insts.name.get(i)).to_owned())
+        .map(|i| d.inst_name(i).into_owned())
         .collect();
     assert!(
         names.iter().any(|n| n.starts_with("u1/g"))
@@ -2217,7 +2217,7 @@ fn the_names_of_a_scoped_body_are_the_same_at_any_thread_count() {
         let d = &snap.design;
         let names: Vec<String> = (0..d.insts.len())
             .filter(|&i| *d.insts.alive.get(i))
-            .map(|i| d.name(*d.insts.name.get(i)).to_owned())
+            .map(|i| d.inst_name(i).into_owned())
             .collect();
         let rec = d.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
         let paths: Vec<String> = rec

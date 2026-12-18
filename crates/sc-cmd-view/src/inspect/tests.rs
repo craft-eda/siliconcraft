@@ -641,7 +641,7 @@ fn a_module_with_a_parent_that_nothing_reaches_still_has_paths_below_it() {
     let b = idx.get(&d).unwrap();
     // `C` has a second parent, `U`, that the top module does not reach.
     let y = b.get(Kind::Instance, "instA/c/x/y").unwrap();
-    assert_eq!(&**d.names.get(d.insts.name.get(y).raw()), "y");
+    assert_eq!(&*d.inst_name(y), "y");
     assert_eq!(b.path_of(3), Some("instA/c/x/"));
     assert_eq!(b.path_of(4), None, "U has no path");
     // A module instantiated twice has two keys with the same row.

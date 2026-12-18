@@ -144,7 +144,7 @@ fn start_u(
 fn inst(d: &Design, name: &str) -> InstId {
     (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == name)
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == name)
         .unwrap()
 }
 
@@ -787,7 +787,7 @@ fn positions(c: &Ctx) -> std::collections::BTreeMap<String, (i32, i32)> {
         .filter(|&i| d.insts.is_alive(i))
         .map(|i| {
             (
-                d.name(*d.insts.name.get(i.raw())).to_owned(),
+                d.inst_name(i).into_owned(),
                 (*d.insts.x.get(i.raw()), *d.insts.y.get(i.raw())),
             )
         })
@@ -909,7 +909,7 @@ fn pin_net(ctx: &Ctx, name: &str, pin_name: &str) -> String {
         .find(|&p| design.name(*design.pins.port.get(p.raw())) == pin_name)
         .unwrap();
     let net = design.pins.net.get(pin.raw()).unwrap();
-    design.name(*design.nets.name.get(net.raw())).to_owned()
+    design.net_name(net).into_owned()
 }
 
 /// The instances with a pin on the net `net`, by name.

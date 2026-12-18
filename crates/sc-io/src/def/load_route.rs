@@ -9,7 +9,6 @@ use std::collections::{HashMap, HashSet};
 
 use sc_core::geom::{Orient, Point, Rect};
 use sc_core::id::{LayerId, NetId};
-use sc_core::names::NameLookup;
 use sc_db::library::{LayerKind, ViaParams};
 use sc_db::{Design, RouteKind, RouteShape, RouteStatus, Seg, SegForm, TrackDir, Txn, Via, ViaRef};
 
@@ -109,7 +108,7 @@ impl Loader<'_> {
             .filter(|&i| *t.alive.get(i) && *t.parent.get(i) == top)
             .map(|i| {
                 let id = NetId::new(i);
-                ((d.name(*t.name.get(i)).to_owned(), t.bit_of(id)), id)
+                ((d.net_name(i).into_owned(), t.bit_of(id)), id)
             })
             .collect()
     }

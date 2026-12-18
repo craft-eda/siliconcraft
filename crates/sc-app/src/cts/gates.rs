@@ -308,7 +308,7 @@ pub(super) fn size(
                     drive,
                     "{}`{}` from `{}` to `{}` ({:.0} ps)",
                     if n_drive > 1 { ", " } else { "" },
-                    t.name(*d.insts.name.get(g.inst.raw())),
+                    d.inst_name(g.inst),
                     libs.master(g.cell).name,
                     libs.master(c.to).name,
                     c.slew_ps
@@ -322,7 +322,7 @@ pub(super) fn size(
                     sized,
                     "{}`{}` from `{}` to `{}` ({:.0} ps)",
                     if n_sized > 1 { ", " } else { "" },
-                    t.name(*d.insts.name.get(g.inst.raw())),
+                    d.inst_name(g.inst),
                     libs.master(g.cell).name,
                     libs.master(c.to).name,
                     c.slew_ps
@@ -336,7 +336,7 @@ pub(super) fn size(
                     over,
                     "{}`{}` as `{}` ({:.0} ps)",
                     if n_over > 1 { ", " } else { "" },
-                    t.name(*d.insts.name.get(g.inst.raw())),
+                    d.inst_name(g.inst),
                     libs.master(c.to).name,
                     c.slew_ps
                 );

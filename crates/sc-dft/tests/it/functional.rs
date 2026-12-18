@@ -55,7 +55,7 @@ fn pair(inserted: &[&str]) -> World {
         .map(|n| {
             (0..d.insts.len())
                 .map(InstId::new)
-                .find(|&i| w.db.name(*d.insts.name.get(i.raw())) == *n)
+                .find(|&i| d.inst_name(i) == *n)
                 .unwrap()
         })
         .collect();

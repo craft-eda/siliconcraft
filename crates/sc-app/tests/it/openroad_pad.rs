@@ -17,7 +17,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use sc_core::names::NameLookup as _;
 use serde_json::json;
 
 use crate::timing_driven::{new_ctx, run, standard};
@@ -293,7 +292,7 @@ fn components(ctx: &sc_kernel::Ctx) -> BTreeMap<String, Comp> {
             continue;
         };
         ours.insert(
-            d.name(*d.insts.name.get(i)).to_owned(),
+            d.inst_name(i).into_owned(),
             Comp {
                 master: d.libs.as_deref().unwrap().master(c).name.clone(),
                 at: (i64::from(*d.insts.x.get(i)), i64::from(*d.insts.y.get(i))),
@@ -337,12 +336,7 @@ fn the_coyote_ring_matches_the_reference() {
         let ports = sc_floorplan::pads::pad_ports(d, libs, d.top.unwrap()).unwrap();
         let by_inst: BTreeMap<String, String> = ports
             .iter()
-            .map(|p| {
-                (
-                    d.name(*d.insts.name.get(p.inst.raw())).to_owned(),
-                    p.name.clone(),
-                )
-            })
+            .map(|p| (d.inst_name(p.inst).into_owned(), p.name.clone()))
             .collect();
         let size_of: BTreeMap<String, (i64, i64)> = comps
             .values()

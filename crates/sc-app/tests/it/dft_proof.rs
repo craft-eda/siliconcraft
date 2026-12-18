@@ -12,7 +12,6 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_api::knob::KnobValue;
 use sc_core::id::InstId;
-use sc_core::names::NameLookup;
 use sc_dft::ScanRecord;
 use sc_kernel::Ctx;
 use serde_json::{Value, json};
@@ -125,7 +124,7 @@ fn an_inserted_cell_on_a_functional_cone_is_an_error() {
                             && !libs.master(m).name.contains("conb"))
             })
             .unwrap();
-        (i, c.db.name(*d.insts.name.get(i.raw())).to_owned())
+        (i, d.inst_name(i).into_owned())
     };
     let mut rec = ScanRecord::of(&c.db.snapshot().design).unwrap().clone();
     rec.inserted.push(inst);
@@ -179,11 +178,7 @@ fn dft_check_fails_a_cut_link_and_names_chain_and_position() {
         let pin = rec.chains[0].cells[1].si;
         let net = (0..d.nets.len())
             .map(sc_core::id::NetId::new)
-            .find(|&n| {
-                d.nets.is_alive(n)
-                    && d.name(*d.nets.name.get(n.raw())) == "d"
-                    && d.nets.bit_of(n) == Some(0)
-            })
+            .find(|&n| d.nets.is_alive(n) && d.net_name(n) == "d" && d.nets.bit_of(n) == Some(0))
             .unwrap();
         (pin, net)
     };
@@ -207,11 +202,7 @@ fn buffer_pin(c: &mut Ctx, pin: sc_core::id::PinId, chain: &[(&str, &str)]) {
         let snap = c.db.snapshot();
         let d = &snap.design;
         let inst = *d.pins.inst.get(pin.raw());
-        let name = format!(
-            "lk{}_{}",
-            pin.raw(),
-            c.db.name(*d.insts.name.get(inst.raw()))
-        );
+        let name = format!("lk{}_{}", pin.raw(), d.inst_name(inst));
         (inst, d.pins.net.get(pin.raw()).unwrap(), name)
     };
     let mut t = c.db.begin();

@@ -677,7 +677,7 @@ fn const_net_disables_arcs() {
     let d = &snap.design;
     let n_y = (0..d.nets.len())
         .map(sc_core::id::NetId::new)
-        .find(|&n| db.name(*d.nets.name.get(n.raw())) == "n_y")
+        .find(|&n| d.net_name(n) == "n_y")
         .unwrap();
     let mut x = db.begin();
     x.set_net_constant(n_y, Some(false)).unwrap();
@@ -1190,7 +1190,7 @@ fn a_buffered_toggle_divider_syncs_like_a_fresh_timer() {
     let inst = |name: &str| {
         (0..d.insts.len())
             .map(sc_core::id::InstId::new)
-            .find(|&i| db.name(*d.insts.name.get(i.raw())) == name)
+            .find(|&i| d.inst_name(i) == name)
             .unwrap()
     };
     let (fb, ff) = (inst("u_fb"), inst("u_ff"));
@@ -1231,7 +1231,7 @@ fn a_buffered_toggle_divider_syncs_like_a_fresh_timer() {
         .unwrap();
     let n_b1 = (0..d.nets.len())
         .map(sc_core::id::NetId::new)
-        .find(|&n| db.name(*d.nets.name.get(n.raw())) == "n_b1")
+        .find(|&n| d.net_name(n) == "n_b1")
         .unwrap();
     let before = t.incr_stats().rebuilds;
     let mut x = db.begin();
@@ -2199,7 +2199,7 @@ fn named_inst(db: &sc_db::Db, name: &str) -> sc_core::id::InstId {
     let d = &snap.design;
     (0..d.insts.len())
         .map(sc_core::id::InstId::new)
-        .find(|&i| db.name(*d.insts.name.get(i.raw())) == name)
+        .find(|&i| d.inst_name(i) == name)
         .unwrap()
 }
 
@@ -2288,7 +2288,7 @@ fn net_named(db: &sc_db::Db, name: &str) -> sc_core::id::NetId {
     let d = &snap.design;
     (0..d.nets.len())
         .map(sc_core::id::NetId::new)
-        .find(|&n| db.name(*d.nets.name.get(n.raw())) == name)
+        .find(|&n| d.net_name(n) == name)
         .unwrap()
 }
 

@@ -1110,7 +1110,6 @@ fn port_named(
 
 /// The hierarchical design of `hier_ir`, with a port punched on `leaf` as `how` says.
 fn punched(how: How) -> (WordIr, Db) {
-    use sc_core::names::NameLookup;
     let ir = hier_ir(false, false);
     let mut db = mapped(&ir);
     let mut t = db.begin();
@@ -1124,7 +1123,7 @@ fn punched(how: How) -> (WordIr, Db) {
     let src = d.ports.net_of(src_port).unwrap();
     let u = (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == "u")
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == "u")
         .unwrap();
     let top_y = port_named(d, top, "y", Some(0));
     let m = t.add_net("sc_hfn0", leaf).unwrap();
@@ -1236,7 +1235,6 @@ fn hier_twin_ir() -> WordIr {
 /// Two ports of the leaf carry one signal; one new port copies `y[0]` and the top reads it where
 /// it read `y[0]` and `y2[0]`.
 fn punched_twins() -> (WordIr, Db) {
-    use sc_core::names::NameLookup;
     let ir = hier_twin_ir();
     let mut db = mapped(&ir);
     let mut t = db.begin();
@@ -1245,7 +1243,7 @@ fn punched_twins() -> (WordIr, Db) {
     let src = d.ports.net_of(port_named(d, leaf, "y", Some(0))).unwrap();
     let u = (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == "u")
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == "u")
         .unwrap();
     let top_y = port_named(d, top, "y", Some(0));
     let top_y2 = port_named(d, top, "y2", Some(0));
@@ -1285,7 +1283,6 @@ fn a_punched_port_that_joins_the_loads_of_two_ports_passes_the_check() {
 /// that the netlist module carries on both ports, which its own check proves equal to both.
 #[test]
 fn a_punched_port_that_joins_ports_merged_by_the_netlist_passes_the_check() {
-    use sc_core::names::NameLookup;
     let ir = hier_twin_ir_of(Twin::Absorbed);
     let mut db = mapped(&ir);
     let mut t = db.begin();
@@ -1295,7 +1292,7 @@ fn a_punched_port_that_joins_ports_merged_by_the_netlist_passes_the_check() {
     let leaf_y2 = port_named(d, leaf, "y2", Some(0));
     let u = (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == "u")
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == "u")
         .unwrap();
     let top_y = port_named(d, top, "y", Some(0));
     let top_y2 = port_named(d, top, "y2", Some(0));
@@ -1326,7 +1323,6 @@ fn a_punched_port_that_joins_ports_merged_by_the_netlist_passes_the_check() {
 /// The join is not a way to pass: the same edit with the loads of `q[0]` is a difference.
 #[test]
 fn joining_the_loads_of_ports_that_differ_fails_the_check() {
-    use sc_core::names::NameLookup;
     let ir = hier_twin_ir();
     let mut db = mapped(&ir);
     let mut t = db.begin();
@@ -1335,7 +1331,7 @@ fn joining_the_loads_of_ports_that_differ_fails_the_check() {
     let src = d.ports.net_of(port_named(d, leaf, "y", Some(0))).unwrap();
     let u = (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == "u")
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == "u")
         .unwrap();
     let top_y = port_named(d, top, "y", Some(0));
     let top_q = port_named(d, top, "q", Some(0));
@@ -1366,7 +1362,6 @@ fn joining_the_loads_of_ports_that_differ_fails_the_check() {
 /// signals (`y2 = a & b`): the top passes only through the join, so the failure is the leaf's.
 #[test]
 fn joining_ports_that_the_netlist_merges_wrongly_fails_the_check_of_the_leaf() {
-    use sc_core::names::NameLookup;
     let ir = hier_twin_ir_of(Twin::Other);
     let mut db = mapped(&ir);
     let mut t = db.begin();
@@ -1376,7 +1371,7 @@ fn joining_ports_that_the_netlist_merges_wrongly_fails_the_check_of_the_leaf() {
     let leaf_y2 = port_named(d, leaf, "y2", Some(0));
     let u = (0..d.insts.len())
         .map(InstId::new)
-        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == "u")
+        .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == "u")
         .unwrap();
     let top_y = port_named(d, top, "y", Some(0));
     let top_y2 = port_named(d, top, "y2", Some(0));

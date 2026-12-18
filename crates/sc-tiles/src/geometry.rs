@@ -386,7 +386,7 @@ fn instance(c: &Ctx<'_>, id: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
         layer,
         kind::object(kind::INSTANCE, id),
         rect,
-        d.insts.name.get(id).raw(),
+        d.inst_local_id(id).raw(),
     );
     let at = Point {
         x: *d.insts.x.get(id),

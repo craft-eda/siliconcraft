@@ -194,7 +194,7 @@ fn net_names(d: &Design) -> Vec<(String, Option<i32>)> {
     (0..d.nets.len())
         .map(|i| {
             (
-                d.name(*d.nets.name.get(i)).to_owned(),
+                d.net_name(i).into_owned(),
                 d.nets.bit_of(NetId::new(i)),
             )
         })
@@ -203,7 +203,7 @@ fn net_names(d: &Design) -> Vec<(String, Option<i32>)> {
 
 fn net(d: &Design, name: &str) -> NetId {
     let hits: Vec<u32> = (0..d.nets.len())
-        .filter(|&i| d.name(*d.nets.name.get(i)) == name)
+        .filter(|&i| d.net_name(i) == name)
         .collect();
     assert_eq!(hits.len(), 1, "net {name}");
     NetId::new(hits[0])
@@ -215,7 +215,7 @@ fn port_net(d: &Design, p: u32) -> Option<NetId> {
 
 fn inst_pins(d: &Design, inst: &str) -> Vec<(String, Option<i32>, Option<NetId>)> {
     let i = (0..d.insts.len())
-        .find(|&i| d.name(*d.insts.name.get(i)) == inst)
+        .find(|&i| d.inst_name(i) == inst)
         .unwrap();
     let mut pins = d.pins_of(sc_core::id::InstId::new(i));
     pins.sort_by_key(|p| p.raw());

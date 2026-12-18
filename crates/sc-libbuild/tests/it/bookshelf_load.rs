@@ -266,7 +266,7 @@ mod bookshelf {
             for p in 0..12 {
                 let net = d.pins.net.get(p).expect("connected");
                 let port: usize = nm(*d.pins.port.get(p))[1..].parse().unwrap();
-                assert_eq!(nm(*d.nets.name.get(net.raw())), format!("n{port}"));
+                assert_eq!(&*d.net_name(net), format!("n{port}"));
             }
         }
 

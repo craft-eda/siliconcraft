@@ -620,7 +620,7 @@ mod tests {
         let snap = ctx.db.snapshot();
         let d = &snap.design;
         for i in 0..d.insts.len() {
-            let name = &**d.names.get(d.insts.name.get(i).raw());
+            let name = &*d.inst_name(i);
             if name.starts_with('a') {
                 assert_eq!(*d.insts.status.get(i), PlaceStatus::Placed, "{name}");
                 assert!((0..=20).contains(d.insts.x.get(i)), "{name}");

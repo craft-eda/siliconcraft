@@ -741,7 +741,7 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
                     Kind::Flop => {
                         st.flops += 1;
                         st.flop_area += cell.area;
-                        flop_names.push((array_key(d.name(*d.insts.name.get(i))), cell.area));
+                        flop_names.push((array_key(&d.inst_name(i)), cell.area));
                     }
                     Kind::Latch => st.latches += 1,
                     Kind::ClockGate => st.clock_gates += 1,
@@ -785,9 +785,9 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
                     }
                 }
                 if let (Kind::Flop, Some(q)) = (cell.kind, q_slot) {
-                    let name = d.name(*d.insts.name.get(i));
-                    if let Some((r, b)) = row_bit(name) {
-                        census_flops.push((array_key(name), r, b, q));
+                    let name = d.inst_name(i);
+                    if let Some((r, b)) = row_bit(&name) {
+                        census_flops.push((array_key(&name), r, b, q));
                     }
                 }
                 // A cell with no output pin or with no logic to follow is kept.

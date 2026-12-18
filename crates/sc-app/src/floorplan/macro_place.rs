@@ -7,7 +7,6 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::geom::{Orient, Point};
-use sc_core::names::NameLookup as _;
 use sc_core::units::DbuPerMicron;
 use sc_db::library::MasterClass;
 use sc_db::{LibSet, MasterRef, PlaceStatus};
@@ -326,13 +325,13 @@ floorplan.place_macro -status fixed -macros {} -label macros
         } else {
             let path = p.def.clone().unwrap_or_default();
             let t = &d.insts;
-            let blocks: std::collections::HashSet<&str> = (0..t.len())
+            let blocks: std::collections::HashSet<std::borrow::Cow<'_, str>> = (0..t.len())
                 .filter(|&i| *t.alive.get(i))
                 .filter(|&i| {
                     matches!(*t.master.get(i), MasterRef::LibCell(c)
                         if libs.master(c).class == MasterClass::Block)
                 })
-                .map(|i| d.name(*t.name.get(i)))
+                .map(|i| d.inst_name(i))
                 .collect();
             from_def(ctx, &path, &libs, &|n| blocks.contains(n))?
         };

@@ -67,10 +67,7 @@ fn show(n: &NameBit) -> String {
 
 /// How the netlist describes a net, for the diagnostics.
 fn net_key(nl: &Design, id: NetId) -> NetKey {
-    (
-        name(nl, *nl.nets.name.get(id.raw())).to_owned(),
-        nl.nets.bit_of(id),
-    )
+    (nl.net_name(id.raw()).into_owned(), nl.nets.bit_of(id))
 }
 
 impl Loader<'_> {
@@ -108,7 +105,7 @@ impl Loader<'_> {
             if !*nl.insts.alive.get(i) || *nl.insts.parent.get(i) != top {
                 continue;
             }
-            let n = name(nl, *nl.insts.name.get(i)).to_owned();
+            let n = nl.inst_name(i).into_owned();
             match *nl.insts.master.get(i) {
                 MasterRef::LibCell(c) => {
                     insts.insert(n, (InstId::new(i), c));
@@ -355,7 +352,7 @@ impl Loader<'_> {
         match c {
             Conn::Pin(p) => format!(
                 "{} {}",
-                name(nl, *nl.insts.name.get(nl.pins.inst.get(p.raw()).raw())),
+                nl.inst_name(*nl.pins.inst.get(p.raw())),
                 name(nl, *nl.pins.port.get(p.raw()))
             ),
             Conn::Port(p) => format!(
@@ -978,7 +975,7 @@ mod tests {
         let des = db.snapshot().design;
         let y = PortId::new(1);
         let net = des.ports.net_of(y).unwrap();
-        assert_eq!(super::name(&des, *des.nets.name.get(net.raw())), "n3");
+        assert_eq!(des.net_name(net), "n3");
         assert_eq!(has(&d, &DEF0104), 0);
     }
 
@@ -990,7 +987,7 @@ mod tests {
             .into_iter()
             .find(|p| super::name(des, *des.pins.port.get(p.raw())) == pin)?;
         let net = (*des.pins.net.get(p.raw()))?;
-        Some(super::name(des, *des.nets.name.get(net.raw())).to_owned())
+        Some(des.net_name(net).into_owned())
     }
 
     fn win() -> LoadOptions {
@@ -1184,10 +1181,7 @@ mod tests {
         assert!(!diags.iter().any(|d| d.code() == DEF0104), "{diags:#?}");
         let d = db.snapshot().design;
         assert_eq!(d.segs.len(), 1);
-        assert_eq!(
-            sc_core::names::NameLookup::name(&d, *d.nets.name.get(d.segs.net.get(0).raw())),
-            "n3"
-        );
+        assert_eq!(d.net_name(d.segs.net.get(0).raw()), "n3");
         // Connections that no netlist net has are not an alias.
         let src = body(
             &NETLIST
@@ -1397,10 +1391,7 @@ mod tests {
         let net_names = |db: &Db| {
             let d = db.snapshot().design;
             (0..d.segs.len())
-                .map(|i| {
-                    sc_core::names::NameLookup::name(&d, *d.nets.name.get(d.segs.net.get(i).raw()))
-                        .to_owned()
-                })
+                .map(|i| d.net_name(d.segs.net.get(i).raw()).into_owned())
                 .collect::<Vec<_>>()
         };
         // The file's `a|b` is the netlist's `a/b`: the wiring is loaded on it, not skipped.

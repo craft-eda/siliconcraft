@@ -172,7 +172,7 @@ impl<'a> SourceBuildPlan<'a> {
         let mut path = d.insts.len() as usize;
         for i in 0..d.insts.len() {
             inspection_check(job, "source.plan.instance")?;
-            path = add(path, d.names.get(d.insts.name.get(i).raw()).len())?;
+            path = add(path, d.inst_name(i).len())?;
         }
         let mut module_name = 0;
         for m in 0..d.modules.len() {

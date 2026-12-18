@@ -1489,7 +1489,6 @@ fn gate_stages_give_the_gate_inputs_delay_stages() {
 /// net.
 #[test]
 fn written_def_marks_the_clock_nets_and_no_signal_net() {
-    use sc_core::names::NameLookup;
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("out.def");
     let tail = [
@@ -1509,7 +1508,7 @@ fn written_def_marks_the_clock_nets_and_no_signal_net() {
     let want: std::collections::BTreeSet<String> = rec
         .clock_nets()
         .into_iter()
-        .map(|n| d.name(*d.nets.name.get(n.raw())).to_owned())
+        .map(|n| d.net_name(n).into_owned())
         .collect();
     assert!(want.len() > 5, "{}", want.len());
     let text = std::fs::read_to_string(&out).unwrap();
