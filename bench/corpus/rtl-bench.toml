@@ -592,6 +592,15 @@ port = "clk_i"
 name = "clk_periph_i"
 port = "clk_periph_i"
 
+[[variant.cpu_limits]]
+kit = "sky130"
+measured_cpu_s = 19695
+margin_percent = 125
+commit = "5fbd6f6b18"
+date = "2026-12-17"
+loadavg = "1.49/4.48"
+reason = "run 20261217T105639Z at one job: the whole flow with run.self_check costs about 19695 CPU s for 7.7 million cells (check 9149, buffer 4156, opt 2485, map 2003), above the default of 2200 s; the audits of these steps on the pulp designs found no step that grows faster than the design"
+
 [[variant]]
 id = "opentitan.earlgrey"
 design = "opentitan"
@@ -1235,3 +1244,12 @@ port = "io_rtc_clock"
 [[variant.clocks]]
 name = "jtag_tck"
 port = "io_systemjtag_jtag_TCK"
+
+[[variant.cpu_limits]]
+kit = "sky130"
+measured_cpu_s = 8211
+margin_percent = 125
+commit = "5fbd6f6b18"
+date = "2026-12-17"
+loadavg = "1.49/4.48"
+reason = "run 20261217T105639Z at one job: the whole flow with run.self_check costs about 8211 CPU s for 4.5 million cells (buffer 1880, opt 1831, check 1522, map 1204), above the default of 2200 s; the audits of these steps on the pulp designs found no step that grows faster than the design"
