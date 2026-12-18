@@ -661,3 +661,165 @@ fn a_deleted_inserted_cell_a_loose_flop_and_a_repeated_cell_are_errors() {
         ]
     );
 }
+
+/// Three levels: the top holds `mid` once, `mid` holds `leaf` twice. The path of the first
+/// instance of the shared module is the path of the occurrence walk of `sc-db`
+/// (`u_mid/l0`, the instance order), and the module that is held once gives no diagnostic.
+#[test]
+fn scope_paths_follow_the_occurrence_walk_on_three_levels() {
+    use sc_core::id::ModuleId;
+    use sc_db::{MasterRef, PortDir};
+    let mut w = World::new();
+    let leaf: ModuleId;
+    let mid: ModuleId;
+    {
+        let mut t = w.db.begin();
+        leaf = t.add_module("leaf");
+        let c = t.add_net("c", leaf).unwrap();
+        let dd = t.add_net("dd", leaf).unwrap();
+        let q = t.add_net("q", leaf).unwrap();
+        for (n, net, dir) in [
+            ("c", c, PortDir::Input),
+            ("dd", dd, PortDir::Input),
+            ("q", q, PortDir::Output),
+        ] {
+            let p = t.add_port(leaf, n, None, dir).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        crate::common::add_cell(
+            &mut t,
+            leaf,
+            "r",
+            "dfxtp_1",
+            &[("CLK", c), ("D", dd), ("Q", q)],
+        );
+        mid = t.add_module("mid");
+        let mut nets = Vec::new();
+        for (n, dir) in [
+            ("c", PortDir::Input),
+            ("dd", PortDir::Input),
+            ("q0", PortDir::Output),
+            ("q1", PortDir::Output),
+        ] {
+            let net = t.add_net(n, mid).unwrap();
+            let p = t.add_port(mid, n, None, dir).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+            nets.push(net);
+        }
+        for (name, q) in [("l0", nets[2]), ("l1", nets[3])] {
+            let i = t.add_inst(name, mid, MasterRef::Module(leaf)).unwrap();
+            for (p, n) in [("c", nets[0]), ("dd", nets[1]), ("q", q)] {
+                let pin = t.add_pin(i, p).unwrap();
+                t.connect(pin, Some(n)).unwrap();
+            }
+        }
+        let _ = t.commit("modules");
+    }
+    w.nets(&["x", "y"]);
+    {
+        let (clk, d, x, y) = (w.net("clk"), w.net("d"), w.net("x"), w.net("y"));
+        let mut t = w.db.begin();
+        let i = t.add_inst("u_mid", w.top, MasterRef::Module(mid)).unwrap();
+        for (p, n) in [("c", clk), ("dd", d), ("q0", x), ("q1", y)] {
+            let pin = t.add_pin(i, p).unwrap();
+            t.connect(pin, Some(n)).unwrap();
+        }
+        let _ = t.commit("top");
+    }
+    let r = run(&w, &shift(&w), &RuleOpts::default(), 1);
+    assert_eq!(r.violations.len(), 1, "{:?}", r.violations);
+    assert_eq!(code(&r.violations[0]), "DFT0005");
+    assert_eq!(
+        r.violations[0].message,
+        "module `leaf` is instantiated 2 times; run the `uniquify` stage of `synthesize`, the flops of the module are checked in the context of its first instance `u_mid/l0`"
+    );
+}
+
+/// A module held by the top and by a child of the top (top holds `x` then `y`, and `x` holds
+/// `y`). The walk meets `y` first inside `x`, so its path is `x/uy` and its parent is `x`: the
+/// clock of its flop reaches the top port through `x`. The instance of `y` in the top has an
+/// undriven clock net, so a parent that is the top instead of `x` leaves the flop without a
+/// clock.
+#[test]
+fn a_module_held_twice_sits_where_the_walk_meets_it_first() {
+    use sc_core::id::NetId;
+    use sc_db::{MasterRef, PortDir, Txn};
+    let mut w = World::new();
+    w.nets(&["x", "y", "nc"]);
+    let (clk, d, nx, ny, nc) = (
+        w.net("clk"),
+        w.net("d"),
+        w.net("x"),
+        w.net("y"),
+        w.net("nc"),
+    );
+    let mut t = w.db.begin();
+    let sub = t.add_module("sub");
+    let ports = |t: &mut Txn<'_>, m, names: [(&str, PortDir); 3]| {
+        let mut nets = Vec::new();
+        for (n, dir) in names {
+            let net = t.add_net(n, m).unwrap();
+            let p = t.add_port(m, n, None, dir).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+            nets.push(net);
+        }
+        nets
+    };
+    let n = ports(
+        &mut t,
+        sub,
+        [
+            ("c", PortDir::Input),
+            ("dd", PortDir::Input),
+            ("q", PortDir::Output),
+        ],
+    );
+    crate::common::add_cell(
+        &mut t,
+        sub,
+        "r",
+        "dfxtp_1",
+        &[("CLK", n[0]), ("D", n[1]), ("Q", n[2])],
+    );
+    let xm = t.add_module("xm");
+    let xn = ports(
+        &mut t,
+        xm,
+        [
+            ("ck", PortDir::Input),
+            ("dd", PortDir::Input),
+            ("q", PortDir::Output),
+        ],
+    );
+    let hold = |t: &mut Txn<'_>, name: &str, parent, master, pins: [(&str, NetId); 3]| {
+        let i = t.add_inst(name, parent, MasterRef::Module(master)).unwrap();
+        for (p, net) in pins {
+            let pin = t.add_pin(i, p).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+    };
+    hold(
+        &mut t,
+        "uy",
+        xm,
+        sub,
+        [("c", xn[0]), ("dd", xn[1]), ("q", xn[2])],
+    );
+    let top = w.top;
+    let xi = t.add_inst("x", top, MasterRef::Module(xm)).unwrap();
+    for (p, net) in [("ck", clk), ("dd", d), ("q", nx)] {
+        let pin = t.add_pin(xi, p).unwrap();
+        t.connect(pin, Some(net)).unwrap();
+    }
+    hold(&mut t, "y", top, sub, [("c", nc), ("dd", d), ("q", ny)]);
+    let _ = t.commit("diamond");
+    let r = run(&w, &shift(&w), &RuleOpts::default(), 1);
+    assert_eq!(r.violations.len(), 1, "{:?}", r.violations);
+    assert_eq!(code(&r.violations[0]), "DFT0005");
+    assert_eq!(
+        r.violations[0].message,
+        "module `sub` is instantiated 2 times; run the `uniquify` stage of `synthesize`, the flops of the module are checked in the context of its first instance `x/uy`"
+    );
+    assert_eq!(r.scannable.len(), 1);
+    assert_eq!(r.domains[0].clock, w.port("clk"));
+}

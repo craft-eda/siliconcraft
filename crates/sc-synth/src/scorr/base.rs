@@ -676,18 +676,7 @@ fn occurrence_prefixes(ir: &BitIr) -> BTreeMap<BModuleId, Vec<String>> {
     let mut out: BTreeMap<BModuleId, Vec<String>> = BTreeMap::new();
     for root in ir.roots() {
         let occ = sc_db::occurrence::occurrences(&ir.hier(root));
-        let parents = occ.parents();
-        for (o, &m) in (0u32..).zip(occ.modules()) {
-            let mut parts = Vec::new();
-            let mut cur = o;
-            while parents[cur as usize] != sc_db::occurrence::NO_PARENT {
-                parts.push(occ.name(cur));
-                cur = parents[cur as usize];
-            }
-            let mut prefix = String::new();
-            for seg in parts.into_iter().rev() {
-                prefix = sc_core::hier_name::scope_prefix_parts(&prefix, seg).concat();
-            }
+        for (&m, prefix) in occ.modules().iter().zip(occ.prefixes()) {
             out.entry(m).or_default().push(prefix);
         }
     }

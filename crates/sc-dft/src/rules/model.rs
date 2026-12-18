@@ -41,8 +41,8 @@ pub(crate) struct ModData {
     pub driver: Vec<Drv>,
     /// (name, bit) of each port, sorted, with the port.
     port_keys: Vec<((u32, i32), PortId)>,
-    /// The module and the instance that holds this module (the first one, in module and
-    /// instance order); `None` for the top.
+    /// The module and the instance that holds this module: the first one the depth-first walk
+    /// of the instance tree meets (the instances of a module in ID order); `None` for the top.
     pub parent: Option<(usize, InstId)>,
     /// How many instances the design has of the module.
     pub instances: u32,
@@ -63,12 +63,45 @@ impl ModData {
     }
 }
 
+/// The instance tree below `top` on the live instance rows of the model: the walk reads the
+/// instances of a module from the same rows, so nothing is grouped twice. An instance of a module
+/// that is not in the design is a leaf.
+struct RowHier<'a> {
+    d: &'a Design,
+    insts: &'a Csr<InstId>,
+    top: ModuleId,
+}
+
+impl sc_db::occurrence::HierSource for RowHier<'_> {
+    type Module = ModuleId;
+
+    fn tops(&self) -> Vec<ModuleId> {
+        vec![self.top]
+    }
+
+    fn instances(&self, m: ModuleId) -> Vec<(&str, Option<ModuleId>)> {
+        self.insts
+            .row(m.raw() as usize)
+            .iter()
+            .map(|&i| {
+                let name =
+                    sc_core::names::NameLookup::name(self.d, *self.d.insts.name.get(i.raw()));
+                let child = match *self.d.insts.master.get(i.raw()) {
+                    MasterRef::Module(c) if (c.raw() as usize) < self.insts.rows() => Some(c),
+                    _ => None,
+                };
+                (name, child)
+            })
+            .collect()
+    }
+}
+
 /// The design with the indexes of the rule check.
 pub(crate) struct Model<'a> {
     pub d: &'a Design,
     pub libs: &'a LibSet,
     cells: u32,
-    /// The reachable modules in breadth-first order from the top (row 0).
+    /// The reachable modules in depth-first order from the top (row 0).
     pub mods: Vec<ModData>,
     /// The dense index of each module by its ID, `u32::MAX` for a module the top does not reach.
     mod_of: Vec<u32>,
@@ -130,42 +163,49 @@ impl<'a> Model<'a> {
         let ports = sc_kernel::csr_from_pairs(nmods, &ports_p)?;
         let pins = sc_kernel::csr_from_pairs(d.insts.len() as usize, &pins_p)?;
 
-        // Breadth first from the top: the order of the rows, the first holder of each module
-        // and how many instances it has.
-        let mut mod_of = vec![NONE; nmods];
-        let mut order: Vec<ModuleId> = Vec::new();
-        let mut parent: Vec<Option<(usize, InstId)>> = Vec::new();
-        let mut instances: Vec<u32> = Vec::new();
-        let mut depth: Vec<usize> = Vec::new();
+        // The rows come from the one occurrence walk, each module once at its first place, so the
+        // rows are in depth-first order (`top{a, b}`, `a{c}` gives top, a, c, b), and a module
+        // held at several places sits where the walk first meets it. The order of the rows is the
+        // order of the diagnostics per module and of the first instance they quote; it is the
+        // same at any thread count.
         if top.raw() as usize >= nmods {
             return Ok(Model::empty(d, libs));
         }
-        mod_of[top.raw() as usize] = 0;
-        order.push(top);
-        parent.push(None);
-        instances.push(0);
-        depth.push(0);
-        let mut at = 0;
-        while at < order.len() {
-            let m = order[at];
+        let walk = sc_db::occurrence::occurrences_once(&RowHier {
+            d,
+            insts: &insts,
+            top,
+        });
+        let order: Vec<ModuleId> = walk.modules().to_vec();
+        let mut mod_of = vec![NONE; nmods];
+        for (k, &m) in order.iter().enumerate() {
+            mod_of[m.raw() as usize] = u32::try_from(k).unwrap_or(NONE);
+        }
+        // The instance that made each occurrence: the first instance of the module in the
+        // instances of its parent. And how many instances each module has.
+        let mut parent: Vec<Option<(usize, InstId)>> = vec![None; order.len()];
+        let mut instances: Vec<u32> = vec![0; order.len()];
+        for (at, &m) in order.iter().enumerate() {
             for &inst in insts.row(m.raw() as usize) {
                 let MasterRef::Module(c) = *d.insts.master.get(inst.raw()) else {
                     continue;
                 };
-                let ci = c.raw() as usize;
-                if ci >= nmods {
+                let Some(k) = mod_of.get(c.raw() as usize).copied().filter(|&k| k != NONE) else {
                     continue;
+                };
+                let k = k as usize;
+                instances[k] += 1;
+                if parent[k].is_none() && walk.parents()[k] as usize == at {
+                    parent[k] = Some((at, inst));
                 }
-                if mod_of[ci] == NONE {
-                    mod_of[ci] = u32::try_from(order.len()).unwrap_or(NONE);
-                    order.push(c);
-                    parent.push(Some((at, inst)));
-                    instances.push(0);
-                    depth.push(depth[at] + 1);
-                }
-                instances[mod_of[ci] as usize] += 1;
             }
-            at += 1;
+        }
+        // Parents come before their children in the walk, so the depths follow in one pass.
+        let mut depth: Vec<usize> = vec![0; order.len()];
+        for k in 0..order.len() {
+            if let Some((p, _)) = parent[k] {
+                depth[k] = depth[p] + 1;
+            }
         }
         let mut mods: Vec<ModData> = order
             .iter()
@@ -202,16 +242,14 @@ impl<'a> Model<'a> {
             }
             levels[dp].push(k);
         }
-        let mut paths: Vec<String> = Vec::with_capacity(mods.len());
-        for m in &mods {
-            paths.push(match m.parent {
-                None => String::new(),
-                Some((p, inst)) => {
-                    let name = sc_core::names::NameLookup::name(d, *d.insts.name.get(inst.raw()));
-                    sc_core::hier_name::object(&paths[p], name)
-                }
-            });
-        }
+        let paths: Vec<String> = walk
+            .prefixes()
+            .into_iter()
+            .map(|mut p| {
+                p.pop();
+                p
+            })
+            .collect();
         let mut model = Model {
             d,
             libs,

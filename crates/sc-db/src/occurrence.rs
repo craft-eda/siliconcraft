@@ -180,6 +180,24 @@ impl<M: Copy> Occurrences<M> {
         out
     }
 
+    /// The path prefix of every occurrence, by occurrence: the instance names from the top,
+    /// each followed by the separator (`a/b/` for the occurrence `b` in `a`), empty for a top.
+    /// One pass, each prefix is its parent's prefix and the name: a parent comes before its
+    /// children in the table. Unchecked text, like [`Occurrences::joined`].
+    #[must_use]
+    pub fn prefixes(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::with_capacity(self.len());
+        for (o, &p) in (0u32..).zip(&self.parent) {
+            let prefix = if p == NO_PARENT {
+                String::new()
+            } else {
+                hier_name::scope_prefix_parts(&out[p as usize], self.name(o)).concat()
+            };
+            out.push(prefix);
+        }
+        out
+    }
+
     fn path_to(&self, mut o: u32, leaf: Option<&str>) -> Result<HierPath, SegError> {
         let mut parts: Vec<&str> = leaf.into_iter().collect();
         while self.parent[o as usize] != NO_PARENT {
@@ -447,5 +465,57 @@ impl Design {
     #[must_use]
     pub fn hier(&self) -> DesignHier<'_> {
         DesignHier::new(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tree by module number: the instances of each module.
+    struct Tree(Vec<Vec<(&'static str, Option<u32>)>>);
+
+    impl HierSource for Tree {
+        type Module = u32;
+
+        fn tops(&self) -> Vec<u32> {
+            vec![0]
+        }
+
+        fn instances(&self, m: u32) -> Vec<(&str, Option<u32>)> {
+            self.0[m as usize].clone()
+        }
+    }
+
+    /// Module 0 holds 1 as `a` and 2 as `b`; 1 holds 2 as `c` (so 2 is held twice) and a cell;
+    /// 2 holds 3 as `d`.
+    fn tree() -> Tree {
+        Tree(vec![
+            vec![("a", Some(1)), ("b", Some(2))],
+            vec![("c", Some(2)), ("cell", None)],
+            vec![("d", Some(3))],
+            vec![],
+        ])
+    }
+
+    #[test]
+    fn prefixes_are_the_names_from_the_top_each_followed_by_the_separator() {
+        let occ = occurrences(&tree());
+        assert_eq!(
+            occ.prefixes(),
+            ["", "a/", "a/c/", "a/c/d/", "b/", "b/d/"],
+            "depth first, every occurrence"
+        );
+        let once = occurrences_once(&tree());
+        assert_eq!(once.modules(), [0, 1, 2, 3]);
+        assert_eq!(once.prefixes(), ["", "a/", "a/c/", "a/c/d/"]);
+    }
+
+    #[test]
+    fn a_module_held_twice_is_met_first_inside_the_earlier_instance() {
+        let once = occurrences_once(&tree());
+        assert_eq!(once.parents(), [NO_PARENT, 0, 1, 2]);
+        assert_eq!(once.cuts().len(), 1);
+        assert!(once.cuts().iter().all(|c| c.kind == CutKind::Repeat));
     }
 }
