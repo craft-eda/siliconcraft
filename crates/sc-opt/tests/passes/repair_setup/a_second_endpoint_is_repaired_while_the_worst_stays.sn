@@ -301,7 +301,7 @@ endmodule
 # CHECK-NEXT:     .A(vb),
 # CHECK-NEXT:     .X(sc_hfn1)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g2 (
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g2 (
 # CHECK-NEXT:     .A(vb),
 # CHECK-NEXT:     .X(sc_hfn2)
 # CHECK-NEXT:   );
@@ -323,4 +323,5 @@ endmodule
 # CHECK-NEXT: // diag TIM0436: 20 nets have a driver waveform read below the first load point of the library and continued linearly; first: qa_0, qa_1, qa_2
 # CHECK-NEXT: // diag TIM0437: 1 nets have a driver waveform read above the last load point of the library and continued linearly; first: wa
 # CHECK-NEXT: // diag TIM0439: 17 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: qa_0, qa_1, qa_2
+# CHECK-NEXT: // diag OPT0143: the main phase ends on its best state of pass 9 of 20: 1 kept passes taken back; best: worst slack -2309.647045135498 ps, total negative slack -21051.19419193268 ps, total below the margin 0 ps; last: worst slack -2309.647045135498 ps, total negative slack -21084.164695739746 ps, total below the margin 0 ps
 # CHECK-NEXT: // diag OPT0126: 17 endpoints have no move at any driver of their worst path, the first is endpoint 1

@@ -11,8 +11,10 @@
 //! stays while at most 50 in a row are not better, then the journal is taken back to the last
 //! checkpoint and the endpoint is left. The first endpoint follows the worst endpoint of the
 //! design. Each phase keeps its best state (the worst slack, then the total negative slack, then
-//! the total below the margin, read at each checkpoint) and stops when that has not improved for its patience
-//! or at its most passes \[@hertz-tabu\]. The last gasp then runs the same walk with the
+//! the total below the margin, read at each checkpoint) with a mark of the journal at it, stops
+//! when that has not improved for its patience or at its most passes \[@hertz-tabu\]. The main
+//! phase ends on its best state: the journal of an endpoint is opened inside that mark, and the
+//! phase goes back to it when its last state is not as good. The last gasp then runs the same walk with the
 //! sequence Vt swap, size-up-match, size up and pin swap, at most 10 passes per endpoint, and
 //! takes a pass only when neither the worst slack nor the total negative slack falls.
 //!
@@ -55,7 +57,7 @@ use super::report::{Fig, LeftOut, MoveCount, PassRow, Phase, StepReport, Stop, V
 use super::vt::{VtMap, better_drive, vt_equiv};
 use crate::buffers::buffer_set;
 use crate::codes::{
-    BACK_FAILED, ENDPOINT_NO_MOVE, ENDPOINT_STUCK, PASS_BUDGET_STOP, PATIENCE_STOP,
+    BACK_FAILED, BACK_TO_BEST, ENDPOINT_NO_MOVE, ENDPOINT_STUCK, PASS_BUDGET_STOP, PATIENCE_STOP,
 };
 use crate::hier_state::HierState;
 use crate::hooks::{EngineFault, armed};
@@ -264,6 +266,15 @@ struct Phased {
     idle: u64,
     /// The best state of the phase.
     best: Best,
+    /// The mark of the journal at the best state, the outer mark of the phase: the journal of
+    /// an endpoint is opened inside it.
+    best_mark: Option<Mark>,
+    /// The pass of the phase that reached the best state, 0 for the start.
+    best_pass: u64,
+    /// The area, the moved cells and the swapped instances at the best state.
+    best_area: i64,
+    best_moved: BTreeMap<InstId, Moved>,
+    best_swapped: BTreeSet<InstId>,
     /// Why the phase stopped before it walked every endpoint.
     stopped: Option<Stop>,
     /// The total negative slack the last gasp judges by.
@@ -320,6 +331,9 @@ pub struct Search<'a> {
     /// The cells of the design a pass took out (buffers), with their area in um2; one an undo
     /// put back is alive again and counts for nothing.
     removed: BTreeMap<InstId, f64>,
+    /// The moves of the passes kept since the best state of the phase, by their index in
+    /// `moves`: what going back to the best state takes back.
+    since_best: Vec<usize>,
     stop: Stop,
 }
 
@@ -414,6 +428,7 @@ impl<'a> Search<'a> {
             masters0: BTreeMap::new(),
             inserted: BTreeSet::new(),
             removed: BTreeMap::new(),
+            since_best: Vec::new(),
             stop: Stop::Clean,
         })
     }
@@ -451,6 +466,11 @@ impl<'a> Search<'a> {
             passes: 0,
             idle: 0,
             best,
+            best_mark: None,
+            best_pass: 0,
+            best_area: self.area,
+            best_moved: self.moved.clone(),
+            best_swapped: self.swapped.clone(),
             stopped: None,
             prev_tns: tns.1,
             end_index: 0,
@@ -593,6 +613,7 @@ impl<'a> Search<'a> {
         self.swapped.extend(self.swapped_pending.drain(..));
         for i in self.pending.drain(..) {
             self.moves[i].kept += 1;
+            self.since_best.push(i);
         }
         self.ckpt_area = self.area;
         self.ckpt_moved = self.moved.clone();
@@ -678,13 +699,107 @@ impl<'a> Search<'a> {
     }
 
     /// A checkpoint of the phase: the best state moves up when this one is better, and the
-    /// count of passes without progress starts again.
+    /// count of passes without progress starts again. In the main phase the mark of the best
+    /// state moves with it; the journal of the endpoint, opened at this checkpoint with nothing in it yet, is
+    /// opened again inside the new mark.
     fn progress(&mut self, c: &mut Phased) -> Result<(), Diagnostic> {
         let now = self.best_now()?;
         if improves(now, c.best) {
             c.best = now;
             c.idle = 0;
+            if c.best_mark.is_none() {
+                return Ok(());
+            }
+            let reopen = match self.journal.take() {
+                Some(m) => {
+                    let (t, h, pl) = (&mut self.timing, &mut self.hier, &mut self.placer);
+                    self.an.release(self.db, m, &mut held(t, h, pl))?;
+                    true
+                }
+                None => false,
+            };
+            self.mark_best(c)?;
+            if reopen {
+                self.open();
+            }
         }
+        Ok(())
+    }
+
+    /// Takes the mark of the best state at the state now, when no journal is open: the mark
+    /// before it is released, and the counts the best state restores are kept.
+    fn mark_best(&mut self, c: &mut Phased) -> Result<(), Diagnostic> {
+        let (t, h, pl) = (&mut self.timing, &mut self.hier, &mut self.placer);
+        if let Some(m) = c.best_mark.take() {
+            self.an.release(self.db, m, &mut held(t, h, pl))?;
+        }
+        let (t, h, pl) = (&mut self.timing, &mut self.hier, &mut self.placer);
+        c.best_mark = Some(self.an.mark(self.db, &mut held(t, h, pl)));
+        c.best_pass = c.passes;
+        c.best_area = self.area;
+        c.best_moved.clone_from(&self.moved);
+        c.best_swapped.clone_from(&self.swapped);
+        self.since_best.clear();
+        Ok(())
+    }
+
+    /// Ends a phase on its best state: when the state now is not as good, the journal goes
+    /// back to the mark of the best state (`OPT0143`), else the mark is released. No journal of
+    /// an endpoint is open.
+    fn end_on_best(&mut self, ph: Phase, c: &mut Phased, live: &Live) -> Result<(), Diagnostic> {
+        let Some(m) = c.best_mark.take() else {
+            return Ok(());
+        };
+        let now = self.best_now()?;
+        let (t, h, pl) = (&mut self.timing, &mut self.hier, &mut self.placer);
+        // The state now is kept when it is the best or improves on it (the best state is read
+        // at checkpoints only).
+        if now == c.best || improves(now, c.best) || armed(EngineFault::EndOnLast) {
+            return self.an.release(self.db, m, &mut held(t, h, pl));
+        }
+        let _u = live.phase("undo");
+        self.an
+            .back_to(self.db, m, &mut held(t, h, pl))
+            .map_err(|e| {
+                Diagnostic::new(
+                    BACK_FAILED,
+                    format!("going back to the best state failed: {}", e.message),
+                )
+            })?;
+        self.restores += 1;
+        let taken = self.since_best.len();
+        for i in self.since_best.drain(..) {
+            self.moves[i].kept -= 1;
+            self.moves[i].undone += 1;
+        }
+        self.area = c.best_area;
+        self.ckpt_area = c.best_area;
+        self.moved.clone_from(&c.best_moved);
+        self.ckpt_moved.clone_from(&c.best_moved);
+        self.swapped.clone_from(&c.best_swapped);
+        let phase = match ph {
+            Phase::LastGasp => "the last gasp",
+            Phase::Legacy | Phase::CritVtSwap => "the main phase",
+        };
+        let fmt = |b: Best| {
+            format!(
+                "worst slack {} ps, total negative slack {} ps, total below the margin {} ps",
+                b.0.map_or_else(|| "none".to_owned(), |w| ps(TNS_SCALE.to_f64(w))),
+                ps(TNS_SCALE.to_f64(b.1)),
+                ps(TNS_SCALE.to_f64(b.2))
+            )
+        };
+        self.env.emit(Diagnostic::new(
+            BACK_TO_BEST,
+            format!(
+                "{phase} ends on its best state of pass {} of {}: {taken} kept passes taken \
+                 back; best: {}; last: {}",
+                c.best_pass,
+                c.passes,
+                fmt(c.best),
+                fmt(now)
+            ),
+        ));
         Ok(())
     }
 
@@ -704,6 +819,11 @@ impl<'a> Search<'a> {
         let first_worst = self.figures_now().map_err(one)?.1.0;
         let mut gasp_prev_worst = first_worst;
         let mut stop = Stop::Done;
+        // The main phase keeps a mark at its best state. The last gasp keeps no pass that lowers
+        // the worst slack or the total, so it ends on its best state without one.
+        if ph == Phase::Legacy {
+            self.mark_best(c).map_err(one)?;
+        }
         for (key, hint) in ends {
             let mut st = self.begin_endpoint(key, hint, c).map_err(one)?;
             match ph {
@@ -718,6 +838,7 @@ impl<'a> Search<'a> {
                 break;
             }
         }
+        self.end_on_best(ph, c, live).map_err(one)?;
         if c.stuck > 0 {
             self.env.emit(Diagnostic::new(
                 ENDPOINT_STUCK,

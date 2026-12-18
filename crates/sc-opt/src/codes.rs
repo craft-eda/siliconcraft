@@ -128,6 +128,8 @@ pub const ENDPOINT_NO_MOVE: Code = Code::note("OPT0126");
 pub const PATIENCE_STOP: Code = Code::note("OPT0140");
 /// A phase of the setup repair stopped at its most passes.
 pub const PASS_BUDGET_STOP: Code = Code::warning("OPT0142");
+/// A phase of the setup repair ended on its best state, taking back the passes after it.
+pub const BACK_TO_BEST: Code = Code::note("OPT0143");
 /// Going back to the best state of the engine failed.
 pub const BACK_FAILED: Code = Code::error("OPT0123");
 /// The hold repair found no move.
@@ -265,6 +267,11 @@ pub const CODES: &[CodeInfo] = &[
         code: PASS_BUDGET_STOP,
         summary: "setup repair stopped at its most passes",
         explanation: "A phase of the setup repair made `opt.repair_timing.max_passes` passes while it still found better states within its patience, and stopped. Endpoints below the margin may be left that more passes would repair. The message gives the phase, the passes and the best figures. Severity: warning.",
+    },
+    CodeInfo {
+        code: BACK_TO_BEST,
+        summary: "setup repair phase ended on its best state",
+        explanation: "A phase of the setup repair keeps its best state (see `OPT0140`) and a mark of the journal at it. When the phase ends on a state that is not as good as its best, the journal goes back to that mark, so the kept passes after the best state are taken back. The message gives the phase, the pass of the best state, the passes made, the kept passes taken back and the figures of both states. Severity: note.",
     },
     CodeInfo {
         code: BACK_FAILED,
@@ -801,6 +808,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 100);
+        assert_eq!(CODES.len(), 101);
     }
 }

@@ -412,7 +412,7 @@ impl Command<Ctx> for OptimizeCmd {
             "DB0225", "OPT0004", "OPT0025", "OPT0026", "OPT0027", "OPT0044", "OPT0090",
             "OPT0091", "APP1426", "OPT0117", "OPT0119", "OPT0123", "OPT0125", "OPT0126",
             "OPT0128", "OPT0129", "OPT0130", "OPT0131", "OPT0132", "OPT0133", "OPT0135", "OPT0140",
-            "OPT0142", "KRN0002",
+            "OPT0142", "OPT0143", "KRN0002",
             "KRN0003",
             "OPT0039", "OPT0040", "OPT0041", "OPT0071", "OPT0072", "OPT0073", "OPT0088", "OPT0094",
             "OPT0095", "OPT0102", "OPT0103", "OPT0108", "OPT0109", "OPT0116", "OPT0001", "OPT0002",

@@ -41,6 +41,8 @@ pub enum EngineFault {
     NoPassBudget,
     /// A phase has no patience: it goes on without progress (`engine.no_patience`).
     NoPatience,
+    /// A phase ends on its last state, not on its best (`engine.end_on_last`).
+    EndOnLast,
 }
 
 /// A fault of the design-rule repair (pass `repair_design`).
@@ -504,6 +506,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.progress_wns_only",
     "engine.no_pass_budget",
     "engine.no_patience",
+    "engine.end_on_last",
     "remap.corrupt_splices",
     "trees.threshold_exclusive",
     "trees.corner_placed",
@@ -568,7 +571,7 @@ mod bit_tests {
             (edit, edit),
             (
                 Fault::Engine(EngineFault::WnsOnly),
-                Fault::Engine(EngineFault::NoPatience),
+                Fault::Engine(EngineFault::EndOnLast),
             ),
             (
                 Fault::Drv(DrvFault::NoClamp),
@@ -623,9 +626,9 @@ impl EditFault {
 
 #[cfg(feature = "testing")]
 impl EngineFault {
-    /// The number of variants: the last one plus one. A variant added after `NoPatience` changes
+    /// The number of variants: the last one plus one. A variant added after `EndOnLast` changes
     /// this line.
-    const COUNT: u8 = EngineFault::NoPatience as u8 + 1;
+    const COUNT: u8 = EngineFault::EndOnLast as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

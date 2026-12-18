@@ -89,6 +89,7 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "engine.progress_wns_only" => EngineFault::ProgressWnsOnly.into(),
         "engine.no_pass_budget" => EngineFault::NoPassBudget.into(),
         "engine.no_patience" => EngineFault::NoPatience.into(),
+        "engine.end_on_last" => EngineFault::EndOnLast.into(),
         "drv.no_clamp" => DrvFault::NoClamp.into(),
         "drv.no_clamp_propagate" => DrvFault::NoClampPropagate.into(),
         "drv.clamp_no_update" => DrvFault::ClampNoUpdate.into(),
