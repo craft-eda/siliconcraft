@@ -17,7 +17,7 @@ use sc_db::{Design, MasterRef, PlaceStatus, PortDir};
 use crate::Span;
 use crate::codes::{
     DEF0102, DEF0103, DEF0104, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123, DEF0128,
-    DEF0129, DEF0130, DEF0131, DEF0143, DEF0144, DEF0145, DEF0147,
+    DEF0129, DEF0130, DEF0131, DEF0143, DEF0144, DEF0145, DEF0147, DEF0148,
 };
 use crate::def::load::{Bail, DefSummary, Loader, Mode, NetKey, Plan, Step, count, key};
 use crate::def::model::{DefDir, NameBit, NetConn, NetUse, Placement};
@@ -678,6 +678,17 @@ impl Loader<'_> {
                 );
                 continue;
             }
+            if have.len() == 1 {
+                // One connection joins nothing, so the file has no connectivity to contradict.
+                self.note(
+                    DEF0148,
+                    "NETS",
+                    "net",
+                    def.design.span,
+                    "a netlist net with one connection is not in NETS",
+                );
+                continue;
+            }
             let mut only_nl: Vec<String> = have.iter().map(|c| Self::conn_text(nl, c)).collect();
             only_nl.sort();
             let nb = NameBit {
@@ -835,7 +846,7 @@ mod tests {
 
     use crate::codes::{
         DEF0102, DEF0103, DEF0104, DEF0112, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123,
-        DEF0126, DEF0128, DEF0129, DEF0130, DEF0143, DEF0144, DEF0147,
+        DEF0126, DEF0128, DEF0129, DEF0130, DEF0143, DEF0144, DEF0147, DEF0148,
     };
     use crate::def::load::tests::{NETLIST, body, codes, db_with_libs, has, opts, parse};
     use crate::def::load::{DefSummary, LoadOptions, Mode, load};
@@ -1106,8 +1117,9 @@ mod tests {
             "COMPONENTS 2 ;\n - u1 BUF ;\n - u2 INV ;\nEND COMPONENTS\n{PINS}NETS 2 ;\n - n1 ( PIN a ) ( u2 A ) ;\n - n9 ( u1 Y ) ;\nEND NETS\n"
         );
         let e = annotate_err(&body(rest));
-        // n1 differs, n9 is not in the netlist, n2 and n3 are not in the file.
-        assert_eq!(codes(&e), ["DEF0104"; 4]);
+        // n1 differs, n9 is not in the netlist, n2 is not in the file. n3 is not in the file
+        // either, but has one connection (`DEF0148`).
+        assert_eq!(codes(&e), ["DEF0104"; 3]);
         let n1 = e.iter().find(|d| d.payload["net"] == "n1").unwrap();
         assert_eq!(n1.payload["only_in_def"], serde_json::json!(["u2 A"]));
         assert_eq!(n1.payload["only_in_netlist"], serde_json::json!(["u1 A"]));
@@ -1126,6 +1138,46 @@ mod tests {
         // A file without NETS compares no nets.
         let rest = "COMPONENTS 1 ;\n - u1 BUF ;\nEND COMPONENTS\n";
         assert_eq!(has(&annotate_ok(&body(rest)).2, &DEF0104), 0);
+    }
+
+    #[test]
+    fn a_net_with_one_connection_may_be_missing_from_nets() {
+        // n3 has one connection (`u2 Y`, an output with no load): the file may leave it out.
+        let rest = format!(
+            "COMPONENTS 2 ;\n - u1 BUF ;\n - u2 INV ;\nEND COMPONENTS\n{PINS}NETS 2 ;\n - n1 ( PIN a ) ( u1 A ) ;\n - n2 ( u1 Y ) ( u2 A ) ( PIN y ) ;\nEND NETS\n"
+        );
+        let (db, _, diags) = annotate_ok(&body(&rest));
+        assert_eq!(has(&diags, &DEF0104), 0, "{diags:#?}");
+        let n = notes(&diags, &DEF0148);
+        assert_eq!(n.len(), 1, "{diags:#?}");
+        assert_eq!(n[0].severity(), Severity::Note);
+        assert_eq!(n[0].payload["count"], 1);
+        assert_eq!(
+            n[0].message,
+            "a netlist net with one connection is not in NETS (1 time)"
+        );
+        // The net keeps its connection.
+        let d = db.snapshot().design;
+        assert_eq!(d.pins.net.get(3).map(NetId::raw), Some(2));
+
+        // n1 has two connections: leaving it out is still `DEF0104`, also when the file wins.
+        let no_n1 = rest.replace(" - n1 ( PIN a ) ( u1 A ) ;\n", "");
+        let e = annotate_err(&body(&no_n1));
+        assert_eq!(codes(&e), ["DEF0104"], "{e:#?}");
+        assert_eq!(e[0].message, "net `n1` of the netlist is not in NETS");
+        assert_eq!(e[0].payload["kind"], "file_lacks");
+        assert_eq!(
+            e[0].payload["only_in_netlist"],
+            serde_json::json!(["PIN a", "u1 A"])
+        );
+        let win = LoadOptions {
+            file_nets_win: true,
+            ..opts()
+        };
+        let e = annotate_with(&mut netlist_db(), &body(&no_n1), win)
+            .err()
+            .unwrap();
+        assert_eq!(codes(&e), ["DEF0104"], "{e:#?}");
     }
 
     #[test]
@@ -1322,10 +1374,10 @@ mod tests {
                 "NETS 4 ;\n - n1 ( PIN a ) ( u1 A ) ( PIN sp ) ;\n - n2 ( u1 Y ) ( u2 A ){n2} ;\n - VDD ( PIN VDD ) ;\n{n3}END NETS\nSPECIALNETS 2 ;\n - n2 ;\n - VDD ;\nEND SPECIALNETS\n"
             )
         };
-        // n3 is missing from NETS.
-        let e = annotate_err(&body(&format!("{top}{}", nets(" ( PIN y )", ""))));
-        assert_eq!(codes(&e), ["DEF0104"]);
-        assert_eq!(e[0].payload["net"], "n3");
+        // n3 is missing from NETS; it has one connection, so that is a note.
+        let (_, _, d) = annotate_ok(&body(&format!("{top}{}", nets(" ( PIN y )", ""))));
+        assert_eq!(has(&d, &DEF0104), 0, "{d:#?}");
+        assert_eq!(notes(&d, &DEF0148)[0].payload["count"], 1);
         // n2 is special and in the netlist, so it is compared.
         let e = annotate_err(&body(&format!("{top}{}", nets("", " - n3 ( u2 Y ) ;\n"))));
         assert_eq!(codes(&e), ["DEF0104"]);
@@ -1670,6 +1722,7 @@ mod tests {
             "COMPONENTS 2 ;\n - u1 BUF + PLACED ( 0 0 ) N ;\n - u2 INV + PLACED ( 9 0 ) N ;\nEND COMPONENTS\n{PINS}BLOCKAGES 1 ;\n - PLACEMENT RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\nREGIONS 1 ;\n - r ( 0 0 ) ( 5 5 ) ;\nEND REGIONS\nGROUPS 1 ;\n - g u* + REGION r ;\nEND GROUPS\nNETS 1 ;\n - n1 ( PIN a ) ;\nEND NETS\n"
         );
         let e = annotate_err(&body(&rest));
-        assert_eq!(codes(&e), ["DEF0104", "DEF0104", "DEF0104"]);
+        // n1 differs and n2 is missing; n3, with one connection, may be missing.
+        assert_eq!(codes(&e), ["DEF0104", "DEF0104"]);
     }
 }

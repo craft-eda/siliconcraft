@@ -94,6 +94,9 @@ pub const DEF0146: Code = Code::note("DEF0146");
 /// A pin name with a bus bit names a scalar port whose name is the whole text (note, folded).
 pub const DEF0147: Code = Code::note("DEF0147");
 
+/// A netlist net with one connection that `NETS` lacks (note, folded).
+pub const DEF0148: Code = Code::note("DEF0148");
+
 /// A DEF `VIAS` entry that the database cannot hold.
 pub const DEF0139: Code = Code::error("DEF0139");
 
@@ -532,7 +535,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0104,
         summary: "DEF net differs from the netlist",
-        explanation: "In annotate mode (the design has a netlist) a net of the DEF file has a different set of connections than the net of the same name in the netlist, the netlist has no such net, or the file has `NETS` and lacks a net of the netlist that has connections. The payload has the net, a `kind` (`differs`, `netlist_lacks` or `file_lacks`) and the connections only in the file and only in the netlist. One diagnostic per net. `USE POWER` and `USE GROUND` are not compared with the constants of the netlist. Netlist constant nets and nets without connections are not required in `NETS`. Severity: error.",
+        explanation: "In annotate mode (the design has a netlist) a net of the DEF file has a different set of connections than the net of the same name in the netlist, the netlist has no such net, or the file has `NETS` and lacks a net of the netlist that has two or more connections. The payload has the net, a `kind` (`differs`, `netlist_lacks` or `file_lacks`) and the connections only in the file and only in the netlist. One diagnostic per net. `USE POWER` and `USE GROUND` are not compared with the constants of the netlist. Netlist constant nets and nets with at most one connection are not required in `NETS`. Severity: error.",
     },
     CodeInfo {
         code: DEF0105,
@@ -739,6 +742,11 @@ pub const CODES: &[CodeInfo] = &[
         code: DEF0147,
         summary: "DEF pin bus bit names a scalar port",
         explanation: "In annotate mode a `PINS` entry or a `( PIN name )` connection names a pin that ends in an unescaped bus bit, such as `a[3]`, and the netlist has no bit 3 of a bus port `a` but a scalar port whose name is the whole text (the escaped Verilog identifier `\\a[3] `). DEF writes the bus bit characters of such a name without an escape, so the pin is that scalar port. A bus port bit of that name and number is always taken first. A bit written with a leading zero (`a[03]`) is no bit: the name is the scalar of the file's own text. The note counts the `PINS` entries and the `( PIN name )` connections of `NETS`, each kind on its own. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0148,
+        summary: "netlist net with one connection not in DEF",
+        explanation: "In annotate mode the file has `NETS` and lacks a net of the netlist that has exactly one connection, a pin or a port, such as the wire on an unused output that a writer leaves out. One connection joins nothing, so the file has no connectivity that could contradict the netlist, and the net is kept as the netlist has it. A net with two or more connections that `NETS` lacks is `DEF0104`. One note, with a count. Severity: note.",
     },
     CodeInfo {
         code: DEF0139,
@@ -1282,6 +1290,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 147);
+        assert_eq!(CODES.len(), 148);
     }
 }
