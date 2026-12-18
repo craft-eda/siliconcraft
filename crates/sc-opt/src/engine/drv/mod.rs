@@ -83,8 +83,8 @@ pub mod size;
 pub mod wire;
 
 /// The fanout limit of a driver that has none from the constraints, the library or
-/// `opt.max_fanout`.
-pub const FANOUT_BACKSTOP: f64 = 50.0;
+/// `opt.max_fanout` (in `sc-buffer`, which the trees share).
+pub use sc_buffer::FANOUT_BACKSTOP;
 
 /// The violations of the three classes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

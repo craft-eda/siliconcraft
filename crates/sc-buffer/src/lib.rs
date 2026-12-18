@@ -21,6 +21,10 @@ pub mod tree;
 pub mod vg;
 
 pub use codes::CODES;
+
+/// The fanout limit of a driver that has none from the constraints, the library or
+/// `opt.max_fanout`: the backstop of the design-rule repair of `sc-opt` (its note `OPT0139`).
+pub const FANOUT_BACKSTOP: f64 = 50.0;
 pub use sizes::Sizes;
 pub use stage::{
     BufferCell, BuildKnobs, DriverIn, NO_DRIVER, Q_FREE, SinkWire, Src, StageDetail, StageEst,
