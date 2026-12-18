@@ -23,11 +23,16 @@
 //! counts of the cells (the statuses of the parts, and per counted instance its variables and
 //! counters, known from the library and the instances), per trace bit under the scope
 //! [`BIT_BYTES`] (names and keys), per sampled bit `21 + 32 x W` (the sampler's state and its two
-//! planes, `sc_wave::sample`), and per thread 16 MiB (the sampler's groups) and the scratch of a
-//! task of the counts (`8 x W` bytes per operation of the largest program, and a zero row).
-//! `W` is [`DEFAULT_WORDS`], lowered while the bound is above [`Params::memory`] down to 1; a bound
-//! above the limit at `W` = 1 is `RPL0009`, raised as soon as the plan knows the sizes, before
-//! the graph is allocated. The sampler delivers the bits of a block in chunks,
+//! planes, `sc_wave::sample`), the budget `G` of the sampler's groups (the unpacked chains of the
+//! runs of an FST section it holds, `sc_wave::SampleOptions::group_bytes`), and per thread the
+//! scratch of a task of the counts (`8 x W` bytes per operation of the largest program, and a
+//! zero row). The replay gives `G` to the sampler, so the bound and the sampler use the same
+//! number. `G` starts at the sampler's default, `threads x` [`GROUP_BYTES`], and `W` at
+//! [`DEFAULT_WORDS`]; while the bound is above [`Params::memory`], `G` is halved down to
+//! [`MIN_GROUP_BYTES`], then `W` down to 1 ([`fit`]). So the term of the sampler does not grow
+//! with the pool when the memory is short. A bound above the limit at `W` = 1 and `G` =
+//! [`MIN_GROUP_BYTES`] is `RPL0009`, raised as soon as the plan knows the sizes, before the
+//! graph is allocated. The sampler delivers the bits of a block in chunks,
 //! in order; the inputs of a chunk are copied into their rows in parallel (the rows of the
 //! inputs are the first rows of the graph, in the order of the sample bits) and the graph is
 //! evaluated when the next block starts. The evaluation and the counting are parallel and equal
@@ -38,6 +43,7 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use sc_api::diag::Diagnostic;
 use sc_kernel::for_chunks_mut;
 use sc_sim::{Counts, Values};
+use sc_wave::sample::GROUP_BYTES;
 use sc_wave::{Edge, SampleOptions, SampleReport, Wave};
 
 use crate::codes::{
@@ -61,8 +67,9 @@ pub const DEFAULT_MEMORY: usize = 1 << 30;
 const SAMPLER_BIT_BYTES: u64 = 21;
 const SAMPLER_WORD_BYTES: u64 = 32;
 
-/// The groups of runs the sampler holds per thread, in bytes.
-const SAMPLER_THREAD_BYTES: u64 = 16 << 20;
+/// The smallest budget of the sampler's groups, in bytes: the budget of one thread of the
+/// sampler (`sc_wave::sample::GROUP_BYTES`).
+pub const MIN_GROUP_BYTES: u64 = GROUP_BYTES as u64;
 
 /// The rows of the inputs one task copies.
 const COPY_ROWS: usize = 256;
@@ -127,10 +134,10 @@ pub struct Sizing {
     pub threads: u64,
 }
 
-/// The bound on the memory of a replay, in bytes, for `words` words per net (see the module
-/// documentation).
+/// The bound on the memory of a replay, in bytes, for `words` words per net and a budget of
+/// `group` bytes for the sampler's groups (see the module documentation).
 #[must_use]
-pub fn memory_bound(s: &Sizing, words: u64) -> u64 {
+pub fn memory_bound(s: &Sizing, words: u64, group: u64) -> u64 {
     s.nets
         .saturating_mul(NET_BYTES)
         .saturating_add(s.nodes.saturating_mul(NODE_BYTES + 8 * words))
@@ -140,10 +147,28 @@ pub fn memory_bound(s: &Sizing, words: u64) -> u64 {
             s.sampled
                 .saturating_mul(SAMPLER_BIT_BYTES + SAMPLER_WORD_BYTES * words),
         )
-        .saturating_add(
-            s.threads
-                .saturating_mul(SAMPLER_THREAD_BYTES + 8 * words * (s.max_ops + 1)),
-        )
+        .saturating_add(group)
+        .saturating_add(s.threads.saturating_mul(8 * words * (s.max_ops + 1)))
+}
+
+/// The words per net and the budget of the sampler's groups of a replay under `limit` bytes:
+/// `words` (or [`DEFAULT_WORDS`] when `None`) and the sampler's default budget, `threads x`
+/// [`GROUP_BYTES`]. While the bound is above the limit, the budget is halved down to
+/// [`MIN_GROUP_BYTES`], then the words asked for by `None` down to 1. The result may still be
+/// above the limit; the caller checks it (`RPL0009`).
+#[must_use]
+pub fn fit(s: &Sizing, words: Option<usize>, limit: u64) -> (usize, u64) {
+    let mut group = s.threads.max(1).saturating_mul(MIN_GROUP_BYTES);
+    let mut w = words.unwrap_or(DEFAULT_WORDS).max(1);
+    while group > MIN_GROUP_BYTES && memory_bound(s, w as u64, group) > limit {
+        group = (group / 2).max(MIN_GROUP_BYTES);
+    }
+    if words.is_none() {
+        while w > 1 && memory_bound(s, w as u64, group) > limit {
+            w /= 2;
+        }
+    }
+    (w, group)
 }
 
 /// The samples at X, Z or with no value, and what they took.
@@ -177,7 +202,9 @@ pub struct Replay {
     pub cycles: u64,
     /// The words per net of a block.
     pub words: usize,
-    /// The bound on the memory of the replay at those words, in bytes.
+    /// The budget of the sampler's groups, in bytes ([`fit`]).
+    pub group_bytes: u64,
+    /// The bound on the memory of the replay at those words and that budget, in bytes.
     pub bound: u64,
     /// The sampling report of the trace (edges).
     pub report: SampleReport,
@@ -618,7 +645,7 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
         threads,
         ..Sizing::default()
     };
-    let floor = memory_bound(&sizing, 1);
+    let floor = memory_bound(&sizing, 1, MIN_GROUP_BYTES);
     if floor > limit {
         return Err(over_limit(nets, nets, floor, limit));
     }
@@ -654,7 +681,7 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
             max_ops: z.max_ops,
             ..sizing
         };
-        let bound = memory_bound(&s, 1);
+        let bound = memory_bound(&s, 1, MIN_GROUP_BYTES);
         if bound > limit {
             return Err(over_limit(nets, z.nodes, bound, limit));
         }
@@ -701,7 +728,8 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
         .collect();
     inputs.sort_by_key(|&(_, s, _)| s);
 
-    // W, lowered until the bound fits the limit; a bound over the limit at W = 1 is an error.
+    // The budget of the sampler's groups, then W, lowered until the bound fits the limit; a bound
+    // over the limit at the smallest of both is an error.
     let nodes = plan.graph.len().max(1) as u64;
     let sizing = Sizing {
         nodes,
@@ -710,15 +738,10 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
         sampled: u64::from(total_bits),
         ..sizing
     };
-    let bound = |w: usize| memory_bound(&sizing, w as u64);
-    let mut words = p.words.unwrap_or(DEFAULT_WORDS).max(1);
-    if p.words.is_none() {
-        while words > 1 && bound(words) > limit {
-            words /= 2;
-        }
-    }
-    if bound(words) > limit {
-        return Err(over_limit(nets, nodes, bound(words), limit));
+    let (words, group) = fit(&sizing, p.words, limit);
+    let bound = memory_bound(&sizing, words as u64, group);
+    if bound > limit {
+        return Err(over_limit(nets, nodes, bound, limit));
     }
     let values = Values::try_new(&plan.graph, words)
         .map_err(|e| no_memory("values", nodes.saturating_mul(8 * words as u64), &e))?;
@@ -758,6 +781,7 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
         begin: p.begin,
         end: p.end,
         chunk_bits: p.chunk_bits,
+        group_bytes: usize::try_from(group).unwrap_or(usize::MAX),
     };
     let report = wave.sample(&vars, &opts, |b| run.block(b))?;
     run.flush();
@@ -803,7 +827,8 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
         clock_nets,
         cycles: report.cycles,
         words,
-        bound: bound(words),
+        group_bytes: group,
+        bound,
         first_edge,
         last_edge,
         period_ticks,
@@ -844,14 +869,18 @@ fn over_limit(nets: u64, nodes: u64, bound: u64, limit: u64) -> Diagnostic {
         RPL0009,
         format!(
             "the replay of {nets} nets and {nodes} nodes needs {bound} bytes even for one word per \
-             net, above the limit of {limit} bytes (`memory_mb`)"
+             net and {MIN_GROUP_BYTES} bytes for the sampler's groups, above the limit of {limit} \
+             bytes (`memory_mb`)"
         ),
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Sizing, check_min_share, fill_row, memory_bound};
+    use super::{
+        DEFAULT_MEMORY, DEFAULT_WORDS, MIN_GROUP_BYTES, Sizing, check_min_share, fill_row, fit,
+        memory_bound,
+    };
 
     #[test]
     fn an_unknown_sample_takes_the_value_of_the_cycle_before() {
@@ -878,7 +907,7 @@ mod tests {
     #[test]
     fn the_bound_adds_the_tables_the_values_the_counts_and_the_sampler() {
         // 10 nets, 4 nodes, 1000 bytes of counts of the cells, programs of up to 7 operations, 3
-        // trace bits, 2 sampled bits, W = 2, 3 threads.
+        // trace bits, 2 sampled bits, W = 2, 5000 bytes for the sampler's groups, 3 threads.
         let s = Sizing {
             nets: 10,
             nodes: 4,
@@ -889,14 +918,52 @@ mod tests {
             threads: 3,
         };
         assert_eq!(
-            memory_bound(&s, 2),
+            memory_bound(&s, 2, 5000),
             10 * super::NET_BYTES
                 + 4 * (super::NODE_BYTES + 16)
                 + 1000
                 + 3 * super::BIT_BYTES
                 + 2 * (21 + 64)
-                + 3 * ((16 << 20) + 8 * 2 * (7 + 1))
+                + 5000
+                + 3 * (8 * 2 * (7 + 1))
         );
+    }
+
+    #[test]
+    fn the_budget_of_the_sampler_is_lowered_before_the_words_and_does_not_grow_with_the_pool() {
+        // A replay of a few nets on a pool of 64 or more threads fits the default memory with the
+        // default words: the budget of the groups is lowered, never charged per thread above the
+        // limit.
+        let small = |threads: u64| Sizing {
+            nets: 13,
+            nodes: 13,
+            count_bytes: 400,
+            max_ops: 20,
+            trace_bits: 10,
+            sampled: 10,
+            threads,
+        };
+        let limit = DEFAULT_MEMORY as u64;
+        for threads in [1, 8, 32, 64, 128, 1024] {
+            let s = small(threads);
+            let (w, g) = fit(&s, None, limit);
+            assert_eq!(w, DEFAULT_WORDS, "{threads} threads");
+            assert!(memory_bound(&s, w as u64, g) <= limit, "{threads} threads");
+            assert!(g >= MIN_GROUP_BYTES, "{threads} threads");
+            // The sampler's default when it fits.
+            assert_eq!(
+                g,
+                (threads * MIN_GROUP_BYTES).min(limit / 2),
+                "{threads} threads"
+            );
+        }
+        // Short memory: the budget goes down to its floor first, then the words.
+        let s = small(64);
+        let limit = memory_bound(&s, 4, MIN_GROUP_BYTES);
+        assert_eq!(fit(&s, None, limit), (4, MIN_GROUP_BYTES));
+        // Words asked for are kept; the budget alone is lowered.
+        assert_eq!(fit(&s, Some(2), limit), (2, MIN_GROUP_BYTES));
+        assert_eq!(fit(&s, Some(16), limit).1, MIN_GROUP_BYTES);
     }
 
     #[test]

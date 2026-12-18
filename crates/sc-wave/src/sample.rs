@@ -39,8 +39,9 @@
 //! rows), and after a slice the blocks that every chunk has go to `on_block`. A run is at most
 //! one slice ahead of another, so the reorder buffer is the blocks of one slice per run. The
 //! runs of a section are loaded in groups: a section whose chains do not fit the budget of
-//! `threads x GROUP_BYTES` (16 MiB per thread) is read group by group when the
-//! samples the groups keep are fewer than the chains (see `fst_read`).
+//! the groups ([`SampleOptions::group_bytes`], by default `threads x GROUP_BYTES`, 16 MiB per
+//! thread) is read group by group when the samples the groups keep are fewer than the chains
+//! (see `fst_read`).
 //!
 //! A pass fills the words of a bit with runs: a change of a bit ends the run of its old value,
 //! and the run is written with masks over whole words (`64 * words` cycles per block), so the
@@ -56,6 +57,7 @@ use sc_api::diag::Diagnostic;
 use crate::codes::{
     WAV0111, WAV0113, WAV0118, WAV0120, WAV0121, WAV0122, WAV0142, WAV0145, WAV0150, WAV0152,
 };
+pub use crate::fst_read::GROUP_BYTES;
 use crate::fst_read::{RUN_BITS, RUN_BYTES, RunSpec};
 use crate::stream::{Ev, Flow, State};
 use crate::wave::{VarKind, Wave};
@@ -98,6 +100,12 @@ pub struct SampleOptions {
     /// [`CHUNK_BITS`]. A small value cuts a small file for tests. The chunks never depend on
     /// the threads.
     pub chunk_bits: usize,
+    /// The unpacked bytes of the chains that the groups of the runs of an FST section close at,
+    /// over all threads and shared by the sections that are alive (see `fst_read`); 0 is the
+    /// threads times [`GROUP_BYTES`]. A caller that bounds its memory gives its budget here, so
+    /// the budget does not grow with the pool. The result never depends on it. A VCD has no
+    /// groups.
+    pub group_bytes: usize,
 }
 
 /// A block of sampled cycles for a range of bits. The blocks reach `on_block` in the order of
@@ -759,7 +767,7 @@ impl Wave {
                 clock.signal(),
                 opts.end,
                 end,
-                group_limit,
+                (group_limit, opts.group_bytes),
                 &mut on_block,
             )?;
             // Every run saw the clock alike: the first one reports it.

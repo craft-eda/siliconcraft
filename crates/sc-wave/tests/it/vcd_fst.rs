@@ -204,6 +204,7 @@ fn same_cycles(vf: &str, ff: &str) {
             begin: None,
             end: None,
             chunk_bits: 0,
+            group_bytes: 0,
         };
         // The Verilator pair has no z (a two state simulator).
         let ids: Vec<usize> = ["tb.cnt", "tb.sh", "tb.z", "tb.u"]

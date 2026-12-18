@@ -172,7 +172,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RPL0009,
         summary: "values do not fit the memory limit",
-        explanation: "The memory of the replay (the tables of the nets, the graph, the counts, the names of the trace bits and the values of one block of `W` words per node) is above the limit of `memory_mb` even for `W` of 1 word. The message gives the nets, the nodes, the bytes needed and the limit. Raise the limit, or replay a smaller design. Severity: error.",
+        explanation: "The memory of the replay (the tables of the nets, the graph, the counts, the names of the trace bits and the values of one block of `W` words per node) is above the limit of `memory_mb` even for `W` of 1 word and the smallest budget of the sampler's groups. The message gives the nets, the nodes, the bytes needed, that budget and the limit. Raise the limit, or replay a smaller design. Severity: error.",
     },
     CodeInfo {
         code: RPL0010,

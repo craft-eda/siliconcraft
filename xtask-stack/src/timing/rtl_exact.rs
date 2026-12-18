@@ -244,6 +244,7 @@ fn sample_rows_at(
         begin: Some(begin),
         end: None,
         chunk_bits: 0,
+        group_bytes: 0,
     };
     let rep = w
         .sample(&vars, &opts, |b| {
@@ -288,6 +289,7 @@ fn regular_clock(w: &Wave, clock: usize, t0: u64, p: u64, n: u64) -> Result<()> 
             begin: Some(begin),
             end: Some(end),
             chunk_bits: 0,
+            group_bytes: 0,
         };
         let rep = w
             .sample(&[clock], &opts, |_| {})

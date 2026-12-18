@@ -454,6 +454,7 @@ fn measure_sampling() {
         begin: None,
         end: None,
         chunk_bits: 0,
+        group_bytes: 0,
     };
     let (cpu0, _) = proc_usage();
     let load0 = load();

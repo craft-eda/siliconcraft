@@ -56,7 +56,8 @@
 //!
 //! The chains are loaded in groups of runs. The runs of a section are loaded in order, `threads`
 //! at a time (a batch), and a group closes at the first batch that brings its unpacked chains
-//! to `slot`, the budget of `threads x` [`GROUP_BYTES`] divided by `A`. A section whose first
+//! to `slot`, the budget of the groups divided by `A`. The budget is the one the caller gives
+//! (`SampleOptions::group_bytes`), by default `threads x` [`GROUP_BYTES`]. A section whose first
 //! group holds every run is given in slices with all runs together: each slice goes to every
 //! run, the blocks are joined and delivered, and the next slice follows. Otherwise the
 //! unpacked chains are estimated for the whole section (the first group, scaled by the packed
@@ -75,7 +76,7 @@
 //! the first by that order is the error of the section: the blocks of the slices before it are
 //! delivered, as in the read in slices. A group stops at the slice of the first error found.
 //!
-//! Memory of the chains in flight. With groups: at most `threads x GROUP_BYTES + A x threads x
+//! Memory of the chains in flight. With groups: at most the budget `+ A x threads x
 //! U`, where `U` is the unpacked size of the largest run (a run ends at [`RUN_BYTES`] packed
 //! bytes or [`RUN_BITS`] bits, so `U` is a function of the file and the selection, never of the
 //! threads); a group is `slot` plus the overshoot of one batch of `threads` runs, and one group
@@ -115,7 +116,8 @@ pub const ACTIVITY_BUDGET: usize = 1 << 30;
 /// The most sections of a window of a sampling read.
 pub const SAMPLE_WINDOW: usize = 2;
 /// The unpacked chain bytes of a sampling read per thread: the groups of the runs of a section
-/// close at this many bytes times the threads, divided by the sections that are alive.
+/// close at this many bytes times the threads, divided by the sections that are alive, unless
+/// the caller gives a budget ([`SampleOptions::group_bytes`](crate::SampleOptions::group_bytes)).
 pub const GROUP_BYTES: usize = 16 << 20;
 /// The time steps of a slice of a sampling read: the runs do a slice and the blocks that are
 /// complete are delivered before the next.
@@ -679,7 +681,7 @@ impl Wave {
         clock: u32,
         stop: Option<u64>,
         end: Option<u64>,
-        group: usize,
+        (group, budget): (usize, usize),
         on_block: &mut F,
     ) -> Result<PassOut, Diagnostic> {
         let meta = self.fst_meta();
@@ -713,6 +715,8 @@ impl Wave {
             let alive = if ahead { window + 1 } else { 1 };
             let total = if group > 0 {
                 group
+            } else if budget > 0 {
+                budget
             } else {
                 pool.saturating_mul(GROUP_BYTES)
             };

@@ -370,7 +370,7 @@ fn the_memory_limit_and_the_allocator_have_their_errors() {
          sky130_fd_sc_hd__buf_1 b (.A(a), .X(y));\nendmodule\n",
     );
     let text = vcd(&[("a", &[0, 1, 0])]);
-    // The bound with the sampler's 16 MiB per thread is above 1 MiB.
+    // The bound with the smallest budget of the sampler's groups (16 MiB) is above 1 MiB.
     let e = run_with(&snap, &text, |p| p.memory = 1 << 20)
         .err()
         .unwrap();
@@ -380,7 +380,8 @@ fn the_memory_limit_and_the_allocator_have_their_errors() {
         "{}",
         e.message
     );
-    // A limit that holds 4 words per net but not 8 lowers W to 4 instead of failing: 3 nets,
+    // A limit that holds 4 words per net but not 8 lowers the budget of the sampler's groups to
+    // its floor and W to 4 instead of failing: 3 nets,
     // the nodes of the graph (the nets and the counts of the cell), 2 trace bits, 1 sampled bit.
     let first = run_with(&snap, &text, |_| {}).unwrap();
     let sizing = sc_replay::Sizing {
@@ -393,11 +394,20 @@ fn the_memory_limit_and_the_allocator_have_their_errors() {
         threads: sc_kernel::threads() as u64,
     };
     let four = run_with(&snap, &text, |p| {
-        p.memory = usize::try_from(sc_replay::memory_bound(&sizing, 4)).unwrap();
+        p.memory = usize::try_from(sc_replay::memory_bound(
+            &sizing,
+            4,
+            sc_replay::MIN_GROUP_BYTES,
+        ))
+        .unwrap();
     })
     .unwrap();
     assert_eq!(four.words, 4);
-    assert_eq!(four.bound, sc_replay::memory_bound(&sizing, 4));
+    assert_eq!(four.group_bytes, sc_replay::MIN_GROUP_BYTES);
+    assert_eq!(
+        four.bound,
+        sc_replay::memory_bound(&sizing, 4, sc_replay::MIN_GROUP_BYTES)
+    );
     // An explicit number of words over the limit is the same error.
     let e = run_with(&snap, &text, |p| {
         p.words = Some(1 << 30);
@@ -419,6 +429,45 @@ fn the_memory_limit_and_the_allocator_have_their_errors() {
         "{}",
         e.message
     );
+}
+
+#[test]
+fn a_small_replay_fits_the_default_memory_on_a_pool_of_64_threads() {
+    // The sampler's budget of 16 MiB per thread alone is the default limit of 1 GiB at 64
+    // threads: the bound lowers the budget instead of failing with `RPL0009`, and keeps the
+    // default words.
+    let snap = design(
+        "module top(input clk, input a, output y);\n\
+         sky130_fd_sc_hd__buf_1 b (.A(a), .X(y));\nendmodule\n",
+    );
+    let text = vcd(&[("a", &[0, 1, 0, 0, 1, 1, 0])]);
+    let one = sc_kernel::run_at(1, || run_with(&snap, &text, |_| {}))
+        .unwrap()
+        .unwrap();
+    for threads in [64, 96] {
+        let r = sc_kernel::run_at(threads, || run_with(&snap, &text, |_| {}))
+            .unwrap()
+            .unwrap_or_else(|e| panic!("{threads} threads: {e:?}"));
+        assert_eq!(r.words, sc_replay::run::DEFAULT_WORDS, "{threads} threads");
+        assert!(
+            r.bound <= sc_replay::run::DEFAULT_MEMORY as u64,
+            "{threads} threads: {}",
+            r.bound
+        );
+        assert!(
+            r.group_bytes >= sc_replay::MIN_GROUP_BYTES
+                && r.group_bytes < threads as u64 * sc_replay::MIN_GROUP_BYTES,
+            "{threads} threads: {}",
+            r.group_bytes
+        );
+        // The counts do not depend on the pool.
+        assert_eq!(r.cycles, one.cycles, "{threads} threads");
+        assert_eq!(
+            net(&snap, &r, "y").unwrap(),
+            net(&snap, &one, "y").unwrap(),
+            "{threads} threads"
+        );
+    }
 }
 
 #[test]

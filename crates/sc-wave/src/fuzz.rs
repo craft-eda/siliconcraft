@@ -130,6 +130,7 @@ pub fn vcd(data: &[u8]) {
             begin: None,
             end: None,
             chunk_bits: 3,
+            group_bytes: 0,
         };
         let a = pools[0].install(|| sample_key(&w, &all, &o, (0, 0)));
         let b = pools[3].install(|| sample_key(&w, &all, &o, (0, 0)));
@@ -203,6 +204,7 @@ pub fn fst(data: &[u8]) {
             begin: None,
             end: None,
             chunk_bits: 3,
+            group_bytes: 0,
         };
         let a = pools[0].install(|| sample_key(&w, &all, &o, (0, 0)));
         for i in [1usize, 2, 3, 4, 5] {

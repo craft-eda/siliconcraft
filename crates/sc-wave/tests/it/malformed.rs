@@ -370,6 +370,7 @@ fn time_stamps_that_go_back_are_wav0137() {
         begin: None,
         end: None,
         chunk_bits: 0,
+        group_bytes: 0,
     };
     let mut e = w.sample(&[1], &o, |_| {}).unwrap_err();
     assert_eq!(e.code().as_str(), "WAV0137");
@@ -395,6 +396,7 @@ fn the_selection_of_a_bad_file_never_panics_in_sampling_either() {
         begin: None,
         end: None,
         chunk_bits: 0,
+        group_bytes: 0,
     };
     let e = w.sample(&[1], &o, |_| {}).unwrap_err();
     assert_eq!(e.code().as_str(), "WAV0136");

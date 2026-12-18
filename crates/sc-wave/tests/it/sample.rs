@@ -10,6 +10,7 @@ fn opts(w: &Wave, clock: &str, edge: Edge, words: usize) -> SampleOptions {
         begin: None,
         end: None,
         chunk_bits: 0,
+        group_bytes: 0,
     }
 }
 
@@ -100,6 +101,7 @@ fn a_bad_clock_is_an_error_with_its_code() {
             begin: None,
             end: None,
             chunk_bits: 0,
+            group_bytes: 0,
         };
         let e = w.sample(&ids, &o, |_| {}).unwrap_err();
         assert_eq!(e.code().as_str(), "WAV0121", "clock {clock}");
@@ -520,6 +522,7 @@ fn more_than_2_pow_32_bits_are_wav0145_and_an_unknown_variable_wav0118() {
         begin: None,
         end: None,
         chunk_bits: 0,
+        group_bytes: 0,
     };
     // 4096 times a variable of 2^20 bits is 2^32 bits: refused before anything is allocated.
     let e = w.sample(&vec![1usize; 4096], &o, |_| {}).unwrap_err();
