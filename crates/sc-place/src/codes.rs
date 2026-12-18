@@ -11,8 +11,6 @@ use sc_api::diag::{Code, CodeInfo};
 pub const NO_ROWS: Code = Code::error("PLC0001");
 /// An instance whose master is fixed by nature is not placed.
 pub const UNPLACED_FIXED: Code = Code::error("PLC0002");
-/// A module is instantiated more than once.
-pub const HIERARCHICAL: Code = Code::error("PLC0003");
 /// A fence, guide or inclusive region has members.
 pub const REGION_MEMBERS: Code = Code::error("PLC0004");
 /// Rows differ in site, height or pitch.
@@ -252,11 +250,6 @@ pub const CODES: &[CodeInfo] = &[
         code: UNPLACED_FIXED,
         summary: "pad, cover or ring instance is not placed",
         explanation: "An instance of a pad, cover or ring master has no location. Placement does not place these; give each a fixed location before placing. An unplaced block is not this error: it is a movable macro. The message names the first one and the total. Severity: error.",
-    },
-    CodeInfo {
-        code: HIERARCHICAL,
-        summary: "a module is instantiated more than once",
-        explanation: "A module below the top module has more than one instance, or an instance of it lies inside it. Placement walks a hierarchy in which every module has one instance and joins the nets across the module ports. Run the `uniquify` stage of `synthesize` to copy the shared modules. The message names the instance and the module. Severity: error.",
     },
     CodeInfo {
         code: REGION_MEMBERS,

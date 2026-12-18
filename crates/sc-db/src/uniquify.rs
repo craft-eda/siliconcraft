@@ -33,6 +33,16 @@ use crate::txn::Txn;
 /// # Errors
 /// [`DbError::NoTop`] when the design has no top module.
 pub fn uniquify(txn: &mut Txn) -> Result<u32, DbError> {
+    uniquify_avoiding(txn, &|_| false)
+}
+
+/// [`uniquify`] with names that a copy must not take, besides the live modules, every library
+/// cell and every name of a copy link: `avoid` says so for the names of other IRs (the Word IR
+/// and its golden copy), which the database does not know.
+///
+/// # Errors
+/// [`DbError::NoTop`] when the design has no top module.
+pub fn uniquify_avoiding(txn: &mut Txn, avoid: &dyn Fn(&str) -> bool) -> Result<u32, DbError> {
     txn.bulk();
     let d0 = txn.design().clone();
     let top = d0.top.ok_or(DbError::NoTop)?;
@@ -40,7 +50,14 @@ pub fn uniquify(txn: &mut Txn) -> Result<u32, DbError> {
     for m in (0..d0.modules.len()).filter(|&m| *d0.modules.alive.get(m)) {
         names.insert(txn.name(*d0.modules.name.get(m)).to_owned());
     }
+    if let Some(rec) = d0.ext::<crate::hierarchy::HierRecord>(&crate::hierarchy::HIER) {
+        for (c, o) in rec.origins().into_iter().chain(rec.parameter_sets()) {
+            names.insert(c.to_owned());
+            names.insert(o.to_owned());
+        }
+    }
     let mut state = State {
+        avoid,
         index: Index::new(&d0),
         claimed: HashSet::from([top]),
         origin: HashMap::new(),
@@ -126,7 +143,9 @@ impl Index {
     }
 }
 
-struct State {
+struct State<'a> {
+    /// Names of other IRs that a copy must not take.
+    avoid: &'a dyn Fn(&str) -> bool,
     /// The design before any copy. Copies are made from it, so they start with the masters
     /// the originals had.
     d0: Design,
@@ -146,7 +165,7 @@ struct State {
     copies: u32,
 }
 
-impl State {
+impl State<'_> {
     fn origin_of(&self, m: ModuleId) -> ModuleId {
         self.origin.get(&m).copied().unwrap_or(m)
     }
@@ -188,17 +207,15 @@ impl State {
         Ok(())
     }
 
-    /// The smallest `<name>_<k>`, `k >= 1`, that no live module and no library cell uses.
+    /// The smallest copy name (`sc_core::copy_name`) that no live module and no library cell uses.
     fn fresh_name(&mut self, base: &str) -> String {
         let k = self.next_k.entry(base.to_owned()).or_insert(1);
-        let name = loop {
-            let n = format!("{base}_{k}");
-            *k += 1;
-            let cell = self.d0.libs.as_ref().is_some_and(|l| l.cell(&n).is_some());
-            if !cell && !self.names.contains(&n) {
-                break n;
-            }
-        };
+        let libs = self.d0.libs.as_ref();
+        let names = &self.names;
+        let avoid = self.avoid;
+        let name = sc_core::copy_name::fresh_copy_name(base, k, |n| {
+            libs.is_some_and(|l| l.cell(n).is_some()) || names.contains(n) || avoid(n)
+        });
         self.names.insert(name.clone());
         name
     }
@@ -649,6 +666,25 @@ mod tests {
             .map(|i| d.insts.origin_of(i))
             .collect();
         assert_eq!(gs, [crate::InstOrigin::Repair; 4]);
+    }
+
+    /// `leaf_1` is a link of the record but no live module: no copy takes it.
+    #[test]
+    fn a_copy_never_takes_the_name_of_a_link() {
+        let mut db = Db::new();
+        build(&mut db);
+        let mut t = db.begin();
+        let rec = crate::hierarchy::HierRecord::default()
+            .with_parameter_sets(&[("leaf_1".to_owned(), "leaf".to_owned())]);
+        t.set_extension(std::sync::Arc::new(rec)).unwrap();
+        let _ = t.commit("a link to a module that is not live");
+        let mut t = db.begin();
+        uniquify(&mut t).unwrap();
+        let _ = t.commit("u");
+        let d = db.snapshot().design;
+        let names = live_modules(&d);
+        assert!(!names.contains(&"leaf_1".to_owned()), "{names:?}");
+        assert!(names.contains(&"leaf_2".to_owned()), "{names:?}");
     }
 
     #[test]

@@ -309,14 +309,22 @@ fn no_constrained_endpoint_is_opt0086() {
 }
 
 #[test]
-fn a_shared_module_stops_with_tim0101() {
+fn a_shared_module_stops_with_db0225() {
     let reg = registry();
     let sdc = "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 300 [get_ports clk]\nset_input_delay 0 -clock clk [get_ports {a* b*}]\nset_output_delay 0 -clock clk [get_ports y*]\n";
     let mut c = sdc_ctx(&reg, shared_design(), sdc);
     call(&reg, &mut c).unwrap();
     knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
     let err = crate::synth_check::stage(&reg, &mut c, "remap", json!({})).unwrap_err();
-    assert_eq!(err.code().as_str(), "TIM0101", "{}", err.message);
+    assert_eq!(err.code().as_str(), "DB0225", "{}", err.message);
+    assert!(
+        err.message.contains("is instantiated more than once")
+            && err.message.ends_with(
+                "run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first"
+            ),
+        "{}",
+        err.message
+    );
 }
 
 #[test]

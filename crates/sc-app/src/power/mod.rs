@@ -277,7 +277,7 @@ fn annotated_nets(
     let Some(ann) = snap.design.ext::<Annotation>(&ACTIVITY) else {
         return Ok((user, None, sc_power::counted::CellCounts::default()));
     };
-    let nets_of_design = DesignNets::of_source(&snap.design, ann.kind())?;
+    let nets_of_design = DesignNets::of(&snap.design)?;
     let applied = ann.apply(&snap.design, &nets_of_design);
     if let Some(n) = sc_power::annotation::changed_note(&applied, ann) {
         ctx.env.emit(n);
@@ -399,7 +399,7 @@ power.report -per_instance false -label power
         ]})
         .with_see_also(&["timing.report", "timing.scenarios"])
         .with_diagnostics(&[
-            "PWR0001", "PWR0009", "PWR0010", "PWR0017", "PWR0018", "PWR0025", "PWR0028", "PWR0029", "PWR0049", "PWR0050", "PWR0058", "PWR0061", "PWR0062", "PWR0063", "PWR0065", "PWR0091", "PWR0094", "PWR0095", "PWR0096", "PWR0097", "PWR0105", "PWR0106", "PWR0107", "APP1441", "APP1440",
+            "PWR0001", "PWR0009", "PWR0010", "PWR0017", "PWR0018", "PWR0025", "PWR0028", "PWR0029", "PWR0049", "PWR0050", "DB0225", "PWR0061", "PWR0062", "PWR0063", "PWR0065", "PWR0094", "PWR0095", "PWR0096", "PWR0097", "PWR0105", "PWR0106", "PWR0107", "APP1441", "APP1440",
         ])
         .with_plain_strings(&["scenario", "nets_out", "activity[].net", "scenarios[].groups[].group", "scenarios[].scenario", "scenarios[].instances[].instance", "annotation.kind", "annotation.file", "annotation.scope"])
         .with_phases(&["build", "update", "power"])

@@ -26,6 +26,7 @@ fn registry() -> Arc<Registry> {
 fn word_ir() -> WordIr {
     let mut w = WordIr::new();
     w.add_module("leaf").unwrap();
+    w.add_module("leaf_1").unwrap();
     w.add_module("top").unwrap();
     w
 }
@@ -56,7 +57,9 @@ fn ctx_with(reg: &Registry, word: bool, db_modules: bool, uses: usize) -> Ctx {
         t.set_top(Some(top)).unwrap();
     }
     if word {
-        t.set_extension(Arc::new(word_ir())).unwrap();
+        let w = word_ir();
+        crate::synth_lower::link_sets(&mut t, &w, crate::synth_lower::SETS);
+        t.set_extension(Arc::new(w)).unwrap();
     }
     let _ = t.commit("setup");
     c
@@ -74,14 +77,14 @@ fn names(c: &Ctx) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The modules of a Bit IR with the names `leaf`, `leaf__1` (another parameter set of `leaf`),
-/// `leaf__x`, `leafy` (other definitions) and `top` that the design has as blocks.
+/// The modules of a Bit IR with the names `leaf`, `leaf_1` (another parameter set of `leaf`),
+/// `leaf_x`, `leafy` (other definitions) and `top` that the design has as blocks.
 fn block_modules(c: &Ctx) -> Vec<String> {
     let snap = c.db.snapshot();
     let mut ir = sc_bit::BitIr::new();
     ir.add_module("leaf");
-    ir.add_module("leaf__1");
-    ir.add_module("leaf__x");
+    ir.add_module("leaf_1");
+    ir.add_module("leaf_x");
     ir.add_module("leafy");
     ir.add_module("top");
     blocks_in(&ir, &snap.design)
@@ -140,28 +143,29 @@ fn the_command_marks_the_definition() {
     let out = block(&reg, &mut c, json!({ "module": "leaf" })).unwrap();
     assert_eq!(out["definition"], "leaf");
     assert_eq!(names(&c), ["leaf"]);
-    assert_eq!(block_modules(&c), ["leaf", "leaf__1"]);
+    assert_eq!(block_modules(&c), ["leaf", "leaf_1"]);
 }
 
 #[test]
 fn block_marks_every_parameter_set() {
-    // `leaf` elaborated with two parameter sets: `leaf` and `leaf__1`. Both are boundaries in
-    // what the stage `lower` applies, and `leafy` and `leaf__x` are other definitions.
+    // `leaf` elaborated with two parameter sets: `leaf` and `leaf_1`. Both are boundaries in
+    // what the stage `lower` applies, and `leafy` and `leaf_x` are other definitions.
     let reg = registry();
     let mut c = ctx(&reg, false);
     let mut w = WordIr::new();
     let leaf = w.add_module("leaf").unwrap();
-    let leaf1 = w.add_module("leaf__1").unwrap();
+    let leaf1 = w.add_module("leaf_1").unwrap();
     w.add_module("top").unwrap();
     let mut t = c.db.begin();
+    crate::synth_lower::link_sets(&mut t, &w, crate::synth_lower::SETS);
     t.set_extension(Arc::new(w.clone())).unwrap();
     let _ = t.commit("word");
     block(&reg, &mut c, json!({ "module": "leaf" })).unwrap();
-    assert_eq!(block_modules(&c), ["leaf", "leaf__1"]);
+    assert_eq!(block_modules(&c), ["leaf", "leaf_1"]);
     let snap = c.db.snapshot();
     let mut ir = sc_bit::BitIr::new();
     ir.add_module("leaf");
-    ir.add_module("leaf__1");
+    ir.add_module("leaf_1");
     ir.add_module("top");
     let kept = blocks_in(&ir, &snap.design);
     let tops = Tops::new(&[]).with_applied(&word_ids_of(&ir, &w, &kept));
@@ -169,7 +173,7 @@ fn block_marks_every_parameter_set() {
         .into_iter()
         .map(|m| ir.module_name(m))
         .collect();
-    assert_eq!(applied, ["leaf", "leaf__1"]);
+    assert_eq!(applied, ["leaf", "leaf_1"]);
     assert_eq!(tops.applied(), [leaf.raw(), leaf1.raw()]);
 }
 
@@ -226,7 +230,7 @@ fn block_works_before_the_design_has_modules() {
     let mut c = ctx_with(&reg, true, false, 0);
     block(&reg, &mut c, json!({ "module": "leaf" })).unwrap();
     assert_eq!(names(&c), ["leaf"]);
-    assert_eq!(block_modules(&c), ["leaf", "leaf__1"]);
+    assert_eq!(block_modules(&c), ["leaf", "leaf_1"]);
 }
 
 #[test]
@@ -249,6 +253,50 @@ fn a_block_with_one_occurrence_can_be_edited() {
     let mut c = ctx_with(&reg, true, true, 1);
     block(&reg, &mut c, json!({ "module": "leaf" })).unwrap();
     edit_leaf(&mut c).unwrap();
+}
+
+/// An edit of the module `name`: `DB0021` when a block with more than one occurrence guards it.
+fn edit_named(c: &mut Ctx, name: &str) -> Result<(), sc_db::DbError> {
+    let d = c.db.snapshot().design;
+    let m = (0..d.modules.len())
+        .find(|&m| d.name(*d.modules.name.get(m)) == name)
+        .map(ModuleId::new)
+        .unwrap();
+    let mut t = c.db.begin();
+    t.add_net("w", m)?;
+    let _ = t.commit("edit");
+    Ok(())
+}
+
+/// Two parameter sets of a block used once each are two contents, not a block used twice: the
+/// guard counts the occurrences of one content (a module and its content copies). A set that two
+/// instances use is guarded.
+#[test]
+fn two_parameter_sets_used_once_each_are_no_block_used_twice() {
+    let reg = registry();
+    let mut c = ctx_with(&reg, true, true, 1);
+    let top = c.db.snapshot().design.top.unwrap();
+    let mut t = c.db.begin();
+    let set = t.add_module("leaf_1");
+    t.add_inst("v0", top, MasterRef::Module(set)).unwrap();
+    let rec = t
+        .design()
+        .ext::<HierRecord>(&HIER)
+        .cloned()
+        .unwrap_or_default()
+        .with_parameter_sets(&[("leaf_1".to_owned(), "leaf".to_owned())]);
+    t.set_extension(Arc::new(rec)).unwrap();
+    let _ = t.commit("a second parameter set");
+    block(&reg, &mut c, json!({ "module": "leaf" })).unwrap();
+    edit_named(&mut c, "leaf").unwrap();
+    edit_named(&mut c, "leaf_1").unwrap();
+    // The set used twice is a block used twice: its module is guarded, the other is not.
+    let mut t = c.db.begin();
+    t.add_inst("v1", top, MasterRef::Module(set)).unwrap();
+    let _ = t.commit("a second instance of the set");
+    let e = edit_named(&mut c, "leaf_1").unwrap_err();
+    assert_eq!(Diagnostic::from(e).code().as_str(), "DB0021");
+    edit_named(&mut c, "leaf").unwrap();
 }
 
 #[test]

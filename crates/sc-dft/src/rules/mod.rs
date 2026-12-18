@@ -46,8 +46,8 @@ use serde_json::json;
 use crate::codes::{
     ASYNC_ACTIVE, ASYNC_INTERNAL, CELL_TWICE, CHAIN_CELL_GONE, CHAIN_CLOCK, CHAIN_PIN_GONE,
     CHAIN_PIN_OPEN, CLASS_CLOCK, CLASS_LATCH, CLASS_MACRO, CLASS_NO_TWIN, CLASS_USER, COMB_LOOP,
-    GATE_CLOSED, GATE_TALLY, INSERTED_GONE, NO_LIBRARY, NO_TOP, NOT_IN_CHAIN, PORT_GONE,
-    SHARED_MODULE, UNDECIDED, first_names,
+    GATE_CLOSED, GATE_TALLY, INSERTED_GONE, NO_LIBRARY, NO_TOP, NOT_IN_CHAIN, PORT_GONE, UNDECIDED,
+    first_names,
 };
 use crate::record::{DomainKey, Edge, GONE, ScanEnd, ScanRecord};
 use model::Model;
@@ -621,6 +621,31 @@ pub fn check(
     }
 }
 
+/// The path of an instance of the module of row `k` that is not the first one the model met,
+/// in the context of its parent's first instance.
+fn second_instance(design: &Design, m: &Model, k: usize) -> String {
+    let first = m.mods[k].parent.map(|(_, i)| i);
+    let id = m.mods[k].id;
+    for i in 0..design.insts.len() {
+        let inst = sc_core::id::InstId::new(i);
+        if !design.insts.is_alive(inst)
+            || Some(inst) == first
+            || *design.insts.master.get(i) != sc_db::MasterRef::Module(id)
+        {
+            continue;
+        }
+        let parent = *design.insts.parent.get(i);
+        let name = sc_core::names::NameLookup::name(design, *design.insts.name.get(i));
+        let path = m
+            .mods
+            .iter()
+            .position(|x| x.id == parent)
+            .map_or("", |row| m.paths[row].as_str());
+        return sc_core::hier_name::object(path, name);
+    }
+    m.paths[k].clone()
+}
+
 #[allow(clippy::too_many_lines, reason = "the steps of the check in order")]
 fn run(
     design: &Design,
@@ -647,16 +672,14 @@ fn run(
     let mut report = RuleReport::default();
     for (k, md) in m.mods.iter().enumerate() {
         if md.instances > 1 {
+            let module = design.name(*design.modules.name.get(md.id.raw()));
             report.violations.push(
-                Diagnostic::new(
-                    SHARED_MODULE,
-                    format!(
-                        "module `{}` is instantiated {} times; run the `uniquify` stage of `synthesize`, the flops of the module are checked in the context of its first instance `{}`",
-                        design.name(*design.modules.name.get(md.id.raw())),
-                        md.instances,
-                        m.paths[k],
-                    ),
-                )
+                sc_db::hier::SharedModule {
+                    inst: second_instance(design, &m, k),
+                    module: module.to_owned(),
+                    count: md.instances - 1,
+                }
+                .diagnostic()
                 .with_payload(json!({ "module": design.name(*design.modules.name.get(md.id.raw())), "instances": md.instances })),
             );
         }

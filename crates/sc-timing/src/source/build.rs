@@ -16,7 +16,7 @@ use sc_db::hier::{
 use sc_db::{Design, MasterRef, Snapshot};
 use sc_kernel::Job;
 
-use crate::codes::{NO_LIBRARY, NO_TOP, SHARED_MODULE};
+use crate::codes::{NO_LIBRARY, NO_TOP};
 
 const NONE: u32 = u32::MAX;
 const CANCELLED: &str = "job cancelled";
@@ -653,17 +653,9 @@ impl FlatNetlist {
         )
         .map_err(|e| match e {
             PrefixError::Check(e) => e,
-            PrefixError::Shared(s) => allocation.failure(
-                SHARED_MODULE,
-                format_args!(
-                    "{}",
-                    SharedMessage {
-                        inst: &s.inst,
-                        module: &s.module,
-                        count: s.count
-                    }
-                ),
-            ),
+            PrefixError::Shared(s) => {
+                allocation.failure(sc_db::error::DB0225, format_args!("{}", s.text()))
+            }
         })?;
         let classes = join_nets_with_storage(
             d,
@@ -923,24 +915,10 @@ pub(crate) fn formatted_len(args: fmt::Arguments<'_>) -> Result<usize, SourcePla
         .map_err(|_| SourcePlanError::Overflow)?;
     Ok(counter.0)
 }
-struct SharedMessage<'a> {
-    inst: &'a str,
-    module: &'a str,
-    count: u32,
-}
-impl fmt::Display for SharedMessage<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "instance `{}` is a second instance of module `{}`, or an instance inside it ({} in all); run the `uniquify` stage of `synthesize`",
-            self.inst, self.module, self.count
-        )
-    }
-}
 fn shared_message_len(inst: &str, module: &str, count: u32) -> Result<usize, SourcePlanError> {
     formatted_len(format_args!(
         "{}",
-        SharedMessage {
+        sc_db::hier::SharedText {
             inst,
             module,
             count

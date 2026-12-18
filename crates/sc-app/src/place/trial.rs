@@ -67,7 +67,7 @@ impl Command<Ctx> for PlaceTrialCmd {
         )
         .with_description(
             "Plans a floorplan from the cell area of every module below the top (`synth.wire.utilisation`, `synth.wire.aspect_ratio`, `synth.wire.margin_um`, `synth.wire.site`, `synth.wire.io_layers_horizontal`, `synth.wire.io_layers_vertical`), places the tap cells and end caps of `synth.wire.tap_master` (with `synth.wire.tap_distance_um` and `synth.wire.tap_endcap_master`; none without a tap master) on the trial rows where `floorplan.tapcells` would (with movable macros, after they are legalised and clear of them) and keeps their area free as blockages, and places the cells coarsely with the global placement solver (`place.global.*`, with the stop `synth.wire.overflow_stop` under the work budget `synth.wire.work_per_cell` per cell, which ends the run with the note `PLC0408` that names the overflow reached). Die, rows, I/O pins and positions are held in an overlay that the predicted-timing and reference timers read; the design keeps its epoch, gets no die, no row, no I/O pin and no `placed` fact. The positions are not legalised.\n\n\
-            The design needs a library set and, when it has module instances, one instance per module (the `uniquify` stage of `synthesize`, `FLP0044`). Blocks are placed as movable macros. The I/O pins follow the pin rules of `floorplan.init` with every default (die edge, two tracks, corner keep-out), each default with the note `PIN0001`. An empty layer list is `PIN0005`; an empty `synth.wire.site` takes the only CORE site (`FLP0002` with several).\n\n\
+            The design needs a library set and, when it has module instances, one instance per module (`design.flatten` or the stage `uniquify`, `DB0225`). Blocks are placed as movable macros. The I/O pins follow the pin rules of `floorplan.init` with every default (die edge, two tracks, corner keep-out), each default with the note `PIN0001`. An empty layer list is `PIN0005`; an empty `synth.wire.site` takes the only CORE site (`FLP0002` with several).\n\n\
             The output has the instances placed, the tap cells and end caps, the iterations, the work units charged, the overflow, the half-perimeter wirelength and the size of the core. The metrics are those of `place.global`.",
         )
         .with_examples(const { &[Example::script(
@@ -81,7 +81,7 @@ place.trial -label trial
 ",
         )] })
         .with_see_also(&["place.global", "floorplan.init"])
-        .with_diagnostics(&["FLP0002", "FLP0032", "FLP0034", "FLP0044", "FLP0154", "SYN0708", "SYN0709", "PIN0001", "PIN0002", "PIN0004", "PIN0005", "PIN0006", "PIN0007", "PLC0003", "PLC0401", "PLC0408", "KRN0002", "KRN0003"])
+        .with_diagnostics(&["FLP0002", "FLP0032", "FLP0034", "DB0225", "FLP0154", "SYN0708", "SYN0709", "PIN0001", "PIN0002", "PIN0004", "PIN0005", "PIN0006", "PIN0007", "PLC0401", "PLC0408", "KRN0002", "KRN0003"])
         .with_phases(&["trial"])
         .with_optional_phases(&["density", "global", "mlg", "filler", "cgp"])
         .with_progress(&[

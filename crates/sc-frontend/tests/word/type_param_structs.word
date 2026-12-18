@@ -8,20 +8,20 @@ module "mid" {
   %1 = inst "leaf" "u" (%0) : i4 loc "type_param_structs.sv" 534..550
   output "q" %1 loc "type_param_structs.sv" 513..514
 }
-module "leaf__1" {
+module "leaf_1" {
   %0 = input "d" : i8 loc "type_param_structs.sv" 389..390
   output "q" %0 loc "type_param_structs.sv" 405..406
 }
-module "mid__1" {
+module "mid_1" {
   %0 = input "d" : i8 loc "type_param_structs.sv" 497..498
-  %1 = inst "leaf__1" "u" (%0) : i8 loc "type_param_structs.sv" 534..550
+  %1 = inst "leaf_1" "u" (%0) : i8 loc "type_param_structs.sv" 534..550
   output "q" %1 loc "type_param_structs.sv" 513..514
 }
 module "type_param_structs" {
   %0 = input "a" : i4 loc "type_param_structs.sv" 610..611
   %1 = input "b" : i8 loc "type_param_structs.sv" 655..656
   %2 = inst "mid" "ma" (%0) : i4 loc "type_param_structs.sv" 704..722
-  %3 = inst "mid__1" "mb" (%1) : i8 loc "type_param_structs.sv" 745..763
+  %3 = inst "mid_1" "mb" (%1) : i8 loc "type_param_structs.sv" 745..763
   output "ya" %2 loc "type_param_structs.sv" 632..634
   output "yb" %3 loc "type_param_structs.sv" 677..679
 }

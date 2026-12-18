@@ -1,7 +1,7 @@
 //! Names and storage of the Word modules.
 //!
-//! [`module_names`] gives each module of the exchange its Word module name: the definition
-//! name for the first module of a definition, and `<def>__<k>` for the others. [`Layouts`] gives
+//! [`name_modules`] gives each module of the exchange its Word module name: the definition
+//! name for the first module of a definition, and its copy `<def>_<k>` (`sc_core::copy_name`) for the others. [`Layouts`] gives
 //! the storage of a type, and the leaves of a variable: an unpacked array or struct is stored
 //! as one packed leaf per element or field, which is also how a port of such a type is split.
 
@@ -14,13 +14,25 @@ use super::location;
 use crate::codes::RTL0222;
 use crate::exchange::model::{Exchange, Span, Type};
 
-/// The Word module name of every module of the exchange, in exchange order.
+/// The Word module names of an exchange and the parameter-set links they make.
+pub(crate) struct Named {
+    /// The Word module name of every module, in exchange order.
+    pub names: Vec<String>,
+    /// `(module, definition)` for each module that is not the first of its definition, sorted
+    /// by module: the one place that says what a parameter set is a set of; no reader takes it
+    /// from the spelling.
+    pub links: Vec<(String, String)>,
+}
+
+/// The Word module name of every module of the exchange, in exchange order, and the links.
 ///
 /// The first module of a definition is named like the definition. Later modules of it (other
-/// parameter values) are `<def>__<k>` with the smallest `k >= 1` such that the name is neither
-/// the name of a definition of the exchange, nor the name of a library cell that an instance
-/// names, nor already given. The names depend on the exchange only, so they are stable.
-pub(crate) fn module_names(ex: &Exchange) -> Vec<String> {
+/// parameter values) are the copies `<def>_<k>` (`sc_core::copy_name`) with the smallest
+/// `k >= 1` such that the name is neither the name of a definition of the exchange, nor the
+/// name of a library cell (`is_cell`: every cell of the library set, since `_<k>` is a common
+/// drive suffix), nor the name of a library cell that an instance names, nor already given.
+/// The names depend on the exchange and the library only, so they are stable.
+pub(crate) fn name_modules(ex: &Exchange, is_cell: &dyn Fn(&str) -> bool) -> Named {
     let mut taken: BTreeSet<&str> = ex.modules.iter().map(|m| m.def.as_str()).collect();
     for m in &ex.modules {
         for i in &m.insts {
@@ -30,10 +42,11 @@ pub(crate) fn module_names(ex: &Exchange) -> Vec<String> {
         }
     }
     let mut given: BTreeSet<String> = BTreeSet::new();
-    // The names `<def>__1` up to the cursor are taken: a name stays taken once it is, so the
+    // The names `<def>_1` up to the cursor are taken: a name stays taken once it is, so the
     // search for the next one starts at the cursor and the total cost is linear in the names.
-    let mut cursor: BTreeMap<&str, u64> = BTreeMap::new();
-    let mut out = Vec::with_capacity(ex.modules.len());
+    let mut cursor: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut names = Vec::with_capacity(ex.modules.len());
+    let mut links = Vec::new();
     for m in &ex.modules {
         let def = m.def.as_str();
         let name = match cursor.get_mut(def) {
@@ -41,18 +54,25 @@ pub(crate) fn module_names(ex: &Exchange) -> Vec<String> {
                 cursor.insert(def, 1);
                 def.to_owned()
             }
-            Some(next) => loop {
-                let candidate = format!("{def}__{next}");
-                *next += 1;
-                if !taken.contains(candidate.as_str()) && !given.contains(&candidate) {
-                    break candidate;
-                }
-            },
+            Some(next) => {
+                let n = sc_core::copy_name::fresh_copy_name(def, next, |n| {
+                    taken.contains(n) || given.contains(n) || is_cell(n)
+                });
+                links.push((n.clone(), def.to_owned()));
+                n
+            }
         };
         given.insert(name.clone());
-        out.push(name);
+        names.push(name);
     }
-    out
+    links.sort();
+    Named { names, links }
+}
+
+/// [`name_modules`] with no library, the names only.
+#[cfg(test)]
+pub(crate) fn module_names(ex: &Exchange) -> Vec<String> {
+    name_modules(ex, &|_| false).names
 }
 
 /// One packed part of the storage of a variable.
@@ -300,19 +320,27 @@ mod tests {
         let names = module_names(&named(&["adder", "top", "adder", "adder", "top"]));
         assert_eq!(
             names,
-            ["adder", "top", "adder__1", "adder__2", "top__1"].map(String::from)
+            ["adder", "top", "adder_1", "adder_2", "top_1"].map(String::from)
         );
     }
 
     #[test]
     fn a_name_that_a_definition_has_is_skipped() {
-        // `adder__1` is a definition of its own, so the second `adder` is `adder__2`, even
+        // `adder_1` is a definition of its own, so the second `adder` is `adder_2`, even
         // though the definition comes later in the exchange.
-        let names = module_names(&named(&["adder", "adder", "adder__1", "adder"]));
+        let names = module_names(&named(&["adder", "adder", "adder_1", "adder"]));
         assert_eq!(
             names,
-            ["adder", "adder__2", "adder__1", "adder__3"].map(String::from)
+            ["adder", "adder_2", "adder_1", "adder_3"].map(String::from)
         );
+    }
+
+    /// A library cell that no instance names is skipped too (`_<k>` is a common drive suffix).
+    #[test]
+    fn a_library_cell_that_no_instance_names_is_skipped() {
+        let named = name_modules(&named(&["adder", "adder"]), &|n| n == "adder_1");
+        assert_eq!(named.names, ["adder", "adder_2"].map(String::from));
+        assert_eq!(named.links, [("adder_2".to_owned(), "adder".to_owned())]);
     }
 
     #[test]
@@ -331,12 +359,12 @@ mod tests {
         top.inst("u0", 0, &[Some(r)]);
         let r = top.refv(a);
         top.inst("u1", 1, &[Some(r)]);
-        top.inst_library("g", "adder__1", &[]);
+        top.inst_library("g", "adder_1", &[]);
         top.done();
         let ex = b.finish(&[2]);
         assert_eq!(
             module_names(&ex),
-            ["adder", "adder__2", "top"].map(String::from)
+            ["adder", "adder_2", "top"].map(String::from)
         );
     }
 
@@ -346,7 +374,7 @@ mod tests {
         let defs = vec!["m"; 20_000];
         let names = module_names(&named(&defs));
         assert_eq!(names[0], "m");
-        assert_eq!(names[19_999], "m__19999");
+        assert_eq!(names[19_999], "m_19999");
         let unique: BTreeSet<&String> = names.iter().collect();
         assert_eq!(unique.len(), names.len());
     }

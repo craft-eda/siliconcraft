@@ -74,7 +74,7 @@ pub use codes::{
     BIT0607, CODES,
 };
 pub use cut::{CutPoint, SeqPin, TriPin, is_cut_point};
-pub use digest::{ModuleDigests, definition_name};
+pub use digest::ModuleDigests;
 pub use ext::BIT;
 pub use ids::{BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId};
 pub use ir::{ARITH_UNIT, COLUMNS, column_name};

@@ -511,7 +511,7 @@ fn measure_saif_wide_8_threads() {
 
 /// A hierarchical netlist: `m` modules that are each instantiated once under the top, in a
 /// chain; each holds `w` inverters in a chain and has the ports `i` and `o`. Every module has
-/// one instance, so the read is not refused (`PWR0058`).
+/// one instance, so the read is not refused (`DB0225`).
 fn hier_netlist(m: usize, w: usize) -> String {
     use std::fmt::Write as _;
     let mut v = String::new();
@@ -730,8 +730,7 @@ fn measure_trace(threads: usize, saif: bool) {
                     println!("{} {}", d.code().as_str(), d.message);
                 }
             }
-            let dn =
-                sc_power::annotation::DesignNets::of_source(&snap.design, m.report.kind).unwrap();
+            let dn = sc_power::annotation::DesignNets::of(&snap.design).unwrap();
             let a = m.annotation.apply(&snap.design, &dn);
             (
                 (

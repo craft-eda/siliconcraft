@@ -284,7 +284,7 @@ fn for_each_name(wave: &Wave, v: usize, mut f: impl FnMut(&str)) {
 /// # Errors
 /// `PWR0090` for a trace without a usable time scale, `WAV0117` for a scope that is not in the
 /// trace, `PWR0088` when no signal under it is a bit vector, `PWR0089` for a window of no
-/// length, the errors of the reader, and `PWR0091` for a design with a module of two instances.
+/// length, the errors of the reader, and `DB0225` for a design with a module of two instances.
 #[allow(
     clippy::too_many_lines,
     reason = "the selection, the runs, the classes and the call of the matcher, in order"

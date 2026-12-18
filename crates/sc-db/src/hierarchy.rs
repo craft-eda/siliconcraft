@@ -7,7 +7,7 @@
 //! the scope whose path is the longest prefix of its name that ends in `/`
 //! ([`HierRecord::scope_of`]).
 //!
-//! The record has two parts. The markers (the `blocks`, the copy links `origins` and the modules
+//! The record has two parts. The markers (the `blocks`, the copy links `origins`, the parameter-set links `sets` and the modules
 //! `guarded` by a block with more than one occurrence) exist before any flatten:
 //! `design.block` sets a marker, the `uniquify` stage of `synthesize` records the module each copy was made from.
 //! The tree (`insts` and the rows that hang on them) is written by flatten. The tree is shared (`Arc`) between
@@ -186,8 +186,13 @@ struct Markers {
     strings: Vec<String>,
     /// The definitions that are blocks, by name, sorted.
     blocks: Vec<u32>,
-    /// (copy, origin), sorted by copy name.
+    /// (copy, origin), sorted by copy name: a copy has the content of its origin. Only
+    /// `uniquify` writes these. The flatten that groups scopes writes none: its scopes of
+    /// different content are modules of their own.
     origins: Vec<(u32, u32)>,
+    /// (parameter set, definition), sorted by name: a module of another set of parameters of a
+    /// definition. Its content differs from the definition; only the definition is shared.
+    sets: Vec<(u32, u32)>,
     /// (module, definition of the block that reaches it): every module a block with more than
     /// one occurrence reaches, itself and its copies included, sorted by module name. A
     /// logical edit in one is refused.
@@ -247,7 +252,7 @@ pub static HIER: ExtensionDef = ExtensionDef {
     sections: &[SectionDoc {
         name: "hier.record",
         kind: ElemKind::U8,
-        doc: "A format byte (1), then the postcard encoding of the markers (blocks, copy links, guarded modules) and of the instance tree (with the state of each scope: 0 dissolved, 1 kept) with the ports, pins, nets and buses that hang on it, the boundary buffers of the dissolved scopes (scope, port, bit, direction, flat cell name), the sinks that were behind each pin (pin row, scope row and local cell name, or none for a port of the top module, pin or port name, bit) and the number of constraint files that the stage `lower` saw when it chose the pins to keep (absent when no such look is recorded). The reader checks the format byte, that encoding the decoded value gives the same bytes (canonical form), that every string, instance row, representative net, direction and scope state is valid (the top is kept, a dissolved scope has no border row, only a dissolved scope has a boundary buffer row, the rows of one scope are sorted by cell name without repeats, a sink names a pin row, a scope and strings of the record and the sinks are sorted without repeats), and that the markers are sorted by name.",
+        doc: "A format byte (1), then the postcard encoding of the markers (blocks, copy links, parameter-set links, guarded modules) and of the instance tree (with the state of each scope: 0 dissolved, 1 kept) with the ports, pins, nets and buses that hang on it, the boundary buffers of the dissolved scopes (scope, port, bit, direction, flat cell name), the sinks that were behind each pin (pin row, scope row and local cell name, or none for a port of the top module, pin or port name, bit) and the number of constraint files that the stage `lower` saw when it chose the pins to keep (absent when no such look is recorded). The reader checks the format byte, that encoding the decoded value gives the same bytes (canonical form), that every string, instance row, representative net, direction and scope state is valid (the top is kept, a dissolved scope has no border row, only a dissolved scope has a boundary buffer row, the rows of one scope are sorted by cell name without repeats, a sink names a pin row, a scope and strings of the record and the sinks are sorted without repeats), and that the markers are sorted by name.",
     }],
     load,
 };
@@ -422,6 +427,7 @@ impl Markers {
     fn build(
         blocks: &[String],
         origins: &[(String, String)],
+        sets: &[(String, String)],
         guarded: &[(String, String)],
     ) -> Markers {
         let mut pool = Pool::default();
@@ -430,6 +436,8 @@ impl Markers {
             .iter()
             .map(|(c, o)| (pool.id(c), pool.id(o)))
             .collect();
+        let mut sets: Vec<(u32, u32)> =
+            sets.iter().map(|(c, o)| (pool.id(c), pool.id(o))).collect();
         let mut guarded: Vec<(u32, u32)> = guarded
             .iter()
             .map(|(m, d)| (pool.id(m), pool.id(d)))
@@ -439,12 +447,15 @@ impl Markers {
         blocks.dedup();
         origins.sort_by(|a, b| strings[a.0 as usize].cmp(&strings[b.0 as usize]));
         origins.dedup_by(|a, b| a.0 == b.0);
+        sets.sort_by(|a, b| strings[a.0 as usize].cmp(&strings[b.0 as usize]));
+        sets.dedup_by(|a, b| a.0 == b.0);
         guarded.sort_by(|a, b| strings[a.0 as usize].cmp(&strings[b.0 as usize]));
         guarded.dedup_by(|a, b| a.0 == b.0);
         Markers {
             strings,
             blocks,
             origins,
+            sets,
             guarded,
         }
     }
@@ -458,6 +469,13 @@ impl Markers {
 
     fn origin_texts(&self) -> Vec<(String, String)> {
         self.origins
+            .iter()
+            .map(|&(c, o)| (self.text(c).to_owned(), self.text(o).to_owned()))
+            .collect()
+    }
+
+    fn set_texts(&self) -> Vec<(String, String)> {
+        self.sets
             .iter()
             .map(|&(c, o)| (self.text(c).to_owned(), self.text(o).to_owned()))
             .collect()
@@ -743,10 +761,22 @@ impl HierRecord {
             .collect()
     }
 
-    /// The definition `module` is a copy of: follows the copy links to a module that is no
-    /// copy. A module that is no copy is its own definition.
+    /// The parameter-set links (module, definition), sorted by module name.
     #[must_use]
-    pub fn definition<'a>(&'a self, module: &'a str) -> &'a str {
+    pub fn parameter_sets(&self) -> Vec<(&str, &str)> {
+        self.markers
+            .sets
+            .iter()
+            .map(|&(c, o)| (self.markers.text(c), self.markers.text(o)))
+            .collect()
+    }
+
+    /// The module whose content `module` has: follows the content-copy links (the copies of
+    /// `uniquify`) to a module that is no copy. A parameter set is no copy: it is its own
+    /// content origin. Readers that need equal content (the golden side, the power intent, the
+    /// guard of a block with two occurrences) use this one.
+    #[must_use]
+    pub fn content_origin<'a>(&'a self, module: &'a str) -> &'a str {
         let m = &self.markers;
         let mut cur = module;
         // A chain is shorter than the table; the bound only stops a crafted cycle.
@@ -754,6 +784,28 @@ impl HierRecord {
             match m.origins.binary_search_by(|&(c, _)| m.text(c).cmp(cur)) {
                 Ok(i) => cur = m.text(m.origins[i].1),
                 Err(_) => break,
+            }
+        }
+        cur
+    }
+
+    /// The definition `module` comes from: follows the content-copy links and the
+    /// parameter-set links to a module that is neither. A module with no link is its own
+    /// definition. Readers that group the modules of one definition (the blocks, the merge
+    /// classes, the report of the merge) use this one.
+    #[must_use]
+    pub fn definition<'a>(&'a self, module: &'a str) -> &'a str {
+        let m = &self.markers;
+        let mut cur = module;
+        // A chain takes each link at most once, so it is no longer than the two tables together;
+        // the bound only stops a crafted cycle.
+        for _ in 0..=m.origins.len() + m.sets.len() {
+            if let Ok(i) = m.origins.binary_search_by(|&(c, _)| m.text(c).cmp(cur)) {
+                cur = m.text(m.origins[i].1);
+            } else if let Ok(i) = m.sets.binary_search_by(|&(c, _)| m.text(c).cmp(cur)) {
+                cur = m.text(m.sets[i].1);
+            } else {
+                break;
             }
         }
         cur
@@ -807,6 +859,7 @@ impl HierRecord {
             markers: Markers::build(
                 &blocks,
                 &self.markers.origin_texts(),
+                &self.markers.set_texts(),
                 &self.markers.guarded_texts(),
             ),
             tree: Arc::clone(&self.tree),
@@ -821,18 +874,22 @@ impl HierRecord {
             markers: Markers::build(
                 &[],
                 &self.markers.origin_texts(),
+                &self.markers.set_texts(),
                 &self.markers.guarded_texts(),
             ),
             tree: Arc::clone(&self.tree),
         }
     }
 
-    /// The record with copy links added. A copy that has a link keeps the first one.
+    /// The record with content-copy links added. A copy that has a link keeps the first one.
+    /// One pass over the old and the new links with a set of the copies, so the cost is linear.
     #[must_use]
     pub fn with_origins(&self, links: &[(String, String)]) -> HierRecord {
         let mut origins = self.markers.origin_texts();
+        let mut have: std::collections::HashSet<String> =
+            origins.iter().map(|(c, _)| c.clone()).collect();
         for (c, o) in links {
-            if !origins.iter().any(|(x, _)| x == c) {
+            if have.insert(c.clone()) {
                 origins.push((c.clone(), o.clone()));
             }
         }
@@ -840,6 +897,22 @@ impl HierRecord {
             markers: Markers::build(
                 &self.markers.block_texts(),
                 &origins,
+                &self.markers.set_texts(),
+                &self.markers.guarded_texts(),
+            ),
+            tree: Arc::clone(&self.tree),
+        }
+    }
+
+    /// The record with exactly the parameter-set links `links` (module, definition): the links
+    /// of an earlier elaboration are replaced, not merged.
+    #[must_use]
+    pub fn with_parameter_sets(&self, links: &[(String, String)]) -> HierRecord {
+        HierRecord {
+            markers: Markers::build(
+                &self.markers.block_texts(),
+                &self.markers.origin_texts(),
+                links,
                 &self.markers.guarded_texts(),
             ),
             tree: Arc::clone(&self.tree),
@@ -853,6 +926,7 @@ impl HierRecord {
             markers: Markers::build(
                 &self.markers.block_texts(),
                 &self.markers.origin_texts(),
+                &self.markers.set_texts(),
                 names,
             ),
             tree: Arc::clone(&self.tree),
@@ -995,6 +1069,7 @@ impl HierRecord {
             return Err("a block has an unknown string".to_owned());
         }
         if !m.origins.iter().all(|&(c, o)| mk_ok(c) && mk_ok(o))
+            || !m.sets.iter().all(|&(c, o)| mk_ok(c) && mk_ok(o))
             || !m.guarded.iter().all(|&(g, d)| mk_ok(g) && mk_ok(d))
         {
             return Err("a copy link or guarded module names a string outside the pool".to_owned());
@@ -1013,6 +1088,9 @@ impl HierRecord {
         }
         if !sorted(&mut m.origins.iter().map(|&(c, _)| m.text(c))) {
             return Err("the copy links are not sorted and unique".to_owned());
+        }
+        if !sorted(&mut m.sets.iter().map(|&(c, _)| m.text(c))) {
+            return Err("the parameter-set links are not sorted and unique".to_owned());
         }
         if !sorted(&mut m.guarded.iter().map(|&(g, _)| m.text(g))) {
             return Err("the guarded modules are not sorted and unique".to_owned());
@@ -1228,5 +1306,45 @@ impl Extension for HierRecord {
             Some(new) => Absorbed::Replace(Arc::new(new), Vec::new()),
             None => Absorbed::Keep,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HierRecord;
+    use crate::ext::Extension as _;
+
+    fn bytes(r: &HierRecord) -> Vec<u8> {
+        let sections = r.sections().unwrap();
+        (sections[0].chunk)(0)
+    }
+
+    /// The parameter-set links are sorted by module without repeats, as the copy links are.
+    #[test]
+    fn crafted_parameter_set_links_are_rejected() {
+        let good = HierRecord::default().with_parameter_sets(&[
+            ("a_1".to_owned(), "a".to_owned()),
+            ("b_1".to_owned(), "b".to_owned()),
+        ]);
+        assert_eq!(HierRecord::from_bytes(&bytes(&good)).unwrap(), good);
+        let mut unsorted = good.clone();
+        unsorted.markers.sets.swap(0, 1);
+        assert_eq!(
+            HierRecord::from_bytes(&bytes(&unsorted)).unwrap_err(),
+            "the parameter-set links are not sorted and unique"
+        );
+        let mut repeated = good.clone();
+        let first = repeated.markers.sets[0];
+        repeated.markers.sets.insert(0, first);
+        assert_eq!(
+            HierRecord::from_bytes(&bytes(&repeated)).unwrap_err(),
+            "the parameter-set links are not sorted and unique"
+        );
+        let mut outside = good;
+        outside.markers.sets[0].1 = 99;
+        assert_eq!(
+            HierRecord::from_bytes(&bytes(&outside)).unwrap_err(),
+            "a copy link or guarded module names a string outside the pool"
+        );
     }
 }

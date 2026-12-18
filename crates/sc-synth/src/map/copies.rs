@@ -69,7 +69,7 @@ impl ModIndex {
     }
 }
 
-/// The origin of each live copy of `d`: the module it was copied from (copy links followed to
+/// The origin of each live copy of `d`: the module it was copied from (content-copy links followed to
 /// a module that is no copy), when that module is live too. Ascending by copy.
 #[must_use]
 pub fn copy_origins(d: &Design) -> BTreeMap<u32, ModuleId> {
@@ -88,7 +88,7 @@ pub fn copy_origins(d: &Design) -> BTreeMap<u32, ModuleId> {
     }
     let mut out = BTreeMap::new();
     for (c, _) in links {
-        let o = h.definition(c);
+        let o = h.content_origin(c);
         if let (Some(&cm), Some(&om)) = (by_name.get(c), by_name.get(o))
             && cm != om
         {
@@ -229,4 +229,35 @@ pub fn copy_nets_by_name(
         .iter()
         .filter_map(|&(l, n)| nets_of_c.get(&key(n)).map(|&net| (l, net)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::copy_origins;
+
+    /// The golden side pairs a copy with the module it was copied from. A parameter set has
+    /// other logic than its definition and is no copy: it has no origin here.
+    #[test]
+    fn a_content_copy_has_an_origin_and_a_parameter_set_has_none() {
+        let mut db = sc_db::Db::new();
+        let mut t = db.begin();
+        let leaf = t.add_module("leaf");
+        let set = t.add_module("leaf_1");
+        let copy = t.add_module("leaf_2");
+        let set_copy = t.add_module("leaf_1_1");
+        let rec = sc_db::HierRecord::default()
+            .with_origins(&[
+                ("leaf_2".to_owned(), "leaf".to_owned()),
+                ("leaf_1_1".to_owned(), "leaf_1".to_owned()),
+            ])
+            .with_parameter_sets(&[("leaf_1".to_owned(), "leaf".to_owned())]);
+        t.set_extension(std::sync::Arc::new(rec)).unwrap();
+        let _ = t.commit("record");
+        let origins = copy_origins(&db.snapshot().design);
+        assert_eq!(origins.get(&copy.raw()), Some(&leaf));
+        assert_eq!(origins.get(&set.raw()), None);
+        // A copy of a parameter set has the content of that set, not of the definition.
+        assert_eq!(origins.get(&set_copy.raw()), Some(&set));
+        assert_eq!(origins.len(), 2);
+    }
 }

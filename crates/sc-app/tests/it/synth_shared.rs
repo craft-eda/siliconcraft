@@ -79,12 +79,12 @@ fn leaf(ir: &mut WordIr, name: &str) -> WModuleId {
     m
 }
 
-/// `leaf` and `leaf__1` (equal content, two parameter sets of one definition); `top`
+/// `leaf` and `leaf_1` (equal content, two parameter sets of one definition); `top`
 /// instantiates each once and ties `flush` to 0. Gives the IR and the ID of `top`.
 fn design() -> (WordIr, WModuleId) {
     let mut ir = WordIr::new();
     let l0 = leaf(&mut ir, "leaf");
-    let l1 = leaf(&mut ir, "leaf__1");
+    let l1 = leaf(&mut ir, "leaf_1");
     let top = ir.add_module("top").unwrap();
     let a = input(&mut ir, top, "a", 2);
     let b = input(&mut ir, top, "b", 2);
@@ -138,6 +138,7 @@ fn ctx_of(reg: &Registry, set: &[(&str, KnobValue)], design: (WordIr, WModuleId)
     let (word, top) = design;
     let mut t = c.db.begin();
     t.set_libs(crate::synth_lower::sky130().clone()).unwrap();
+    crate::synth_lower::link_sets(&mut t, &word, crate::synth_lower::SETS);
     t.set_extension(Arc::new(word.golden())).unwrap();
     t.set_extension(Arc::new(word)).unwrap();
     t.set_extension(Arc::new(Tops::new(&[top.raw()]))).unwrap();
@@ -278,7 +279,7 @@ fn the_threshold_decides_what_stays_shared() {
         // `leaf` is the first Word IR module.
         assert_eq!(
             applied(&c),
-            // Both parameter sets are applied: the golden side keeps `leaf` and `leaf__1`.
+            // Both parameter sets are applied: the golden side keeps `leaf` and `leaf_1`.
             if kept { vec![0, 1] } else { vec![] },
             "min {min}"
         );
@@ -385,12 +386,12 @@ fn reg_of(ir: &mut WordIr, m: WModuleId, clk: ValueId, d: ValueId) -> ValueId {
     ValueId::new(ir.op_results(op).start)
 }
 
-/// `rleaf` and `rleaf__1` (equal content: a flop on `a`), and `top` with one instance of each,
+/// `rleaf` and `rleaf_1` (equal content: a flop on `a`), and `top` with one instance of each,
 /// `u0` and `u1`. The leaves have no gate.
 fn reg_design() -> (WordIr, WModuleId) {
     let mut ir = WordIr::new();
     let mut leaves = Vec::new();
-    for name in ["rleaf", "rleaf__1"] {
+    for name in ["rleaf", "rleaf_1"] {
         let m = ir.add_module(name).unwrap();
         let clk = input(&mut ir, m, "clk", 1);
         let a = input(&mut ir, m, "a", 1);
@@ -759,8 +760,8 @@ fn check_claims_equal_distinct_contents() {
     let mut c = ctx(&reg, &shared(0));
     steps(&reg, &mut c, &["lower", "map"]);
     let out = call(&reg, &mut c, "synth.check", json!({})).unwrap();
-    // `leaf` and `leaf__1` merged: two contents (`leaf`, `top`) for three occurrences. The golden
-    // `leaf__1` is compared on its own with the netlist `leaf`: three modules compared.
+    // `leaf` and `leaf_1` merged: two contents (`leaf`, `top`) for three occurrences. The golden
+    // `leaf_1` is compared on its own with the netlist `leaf`: three modules compared.
     assert_eq!(out["contents"], 2, "{out}");
     assert_eq!(out["occurrences"], 3, "{out}");
     assert_eq!(out["modules"], 3, "{out}");
@@ -1295,7 +1296,7 @@ fn the_golden_side_keeps_every_member_unspecialised() {
     )
     .unwrap();
     // Both members are boundaries; the netlist holds only the survivor, with 4 gates.
-    for name in ["leaf", "leaf__1"] {
+    for name in ["leaf", "leaf_1"] {
         assert_eq!(gates(&g.bit, name), 4, "golden {name}");
     }
     assert_eq!(gates(design.ext::<BitIr>(&BIT).unwrap(), "leaf"), 4);
@@ -1445,13 +1446,13 @@ fn a_relation_inside_a_copied_module_is_checked_and_recorded() {
     assert!(unrecorded.is_empty(), "{unrecorded:?}");
 }
 
-/// `mid` and `mid__1` (equal content: an instance `l` of `leaf` or `leaf__1` and `y = l ^ a`),
+/// `mid` and `mid_1` (equal content: an instance `l` of `leaf` or `leaf_1` and `y = l ^ a`),
 /// `top` with one instance of each. At threshold 0 the leaves merge, and then the mids.
 fn nested_design() -> (WordIr, WModuleId) {
     let mut ir = WordIr::new();
-    let leaves = [leaf(&mut ir, "leaf"), leaf(&mut ir, "leaf__1")];
+    let leaves = [leaf(&mut ir, "leaf"), leaf(&mut ir, "leaf_1")];
     let mut mids = Vec::new();
-    for (name, callee) in ["mid", "mid__1"].into_iter().zip(leaves) {
+    for (name, callee) in ["mid", "mid_1"].into_iter().zip(leaves) {
         let m = ir.add_module(name).unwrap();
         let a = input(&mut ir, m, "a", 2);
         let b = input(&mut ir, m, "b", 2);
@@ -1515,9 +1516,9 @@ fn nested_design() -> (WordIr, WModuleId) {
     (ir, top)
 }
 
-/// Two levels of merged members: `mid__1` and the `leaf__1` inside it have no module of their own
+/// Two levels of merged members: `mid_1` and the `leaf_1` inside it have no module of their own
 /// in the netlist. Each golden member is compared on its own with the survivor its instance
-/// names there: `mid__1` with `mid` through the top, `leaf__1` with `leaf` through `mid`.
+/// names there: `mid_1` with `mid` through the top, `leaf_1` with `leaf` through `mid`.
 #[test]
 fn a_nested_merge_passes_the_check_and_each_member_is_compared() {
     let reg = registry();
@@ -1886,6 +1887,7 @@ fn marked_ctx(reg: &Registry, (word, top): (WordIr, WModuleId)) -> Ctx {
     t.set_libs(crate::synth_lower::sky130().clone()).unwrap();
     // The region of the op: no record, as the frontend makes it.
     t.add_dp_region("mul");
+    crate::synth_lower::link_sets(&mut t, &word, crate::synth_lower::SETS);
     t.set_extension(Arc::new(word.golden())).unwrap();
     t.set_extension(Arc::new(word)).unwrap();
     t.set_extension(Arc::new(Tops::new(&[top.raw()]))).unwrap();
@@ -2091,6 +2093,7 @@ fn a_sum_region_copy_that_lost_its_ports_is_dissolved_with_its_note() {
             arch: 0,
         },
     );
+    crate::synth_lower::link_sets(&mut t, &word, crate::synth_lower::SETS);
     t.set_extension(Arc::new(word.golden())).unwrap();
     t.set_extension(Arc::new(word)).unwrap();
     t.set_extension(Arc::new(Tops::new(&[top.raw()]))).unwrap();
@@ -2820,4 +2823,170 @@ fn a_boundary_buffer_on_a_clock_is_a_gate_of_the_clock_tree() {
         .map(|i| name(top.obj(i)))
         .collect();
     assert_eq!(gates, ["u0/y$pin/A"]);
+}
+
+/// `leaf` (an `and`) used twice, and two equal parameter sets `leaf_1` and `leaf_2` of it (an
+/// `or`), once each: the sets merge, `leaf` stays shared.
+fn two_sets_design() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let l = leaf(&mut ir, "leaf");
+    let or_leaf = |ir: &mut WordIr, name: &str| {
+        let m = ir.add_module(name).unwrap();
+        let a = input(ir, m, "a", 2);
+        let b = input(ir, m, "b", 2);
+        let _flush = input(ir, m, "flush", 1);
+        let or = nary(ir, m, OpKind::Or, &[a, b]);
+        ir.add_op(
+            m,
+            OpSpec::Output {
+                name: "y",
+                value: or,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        m
+    };
+    let s1 = or_leaf(&mut ir, "leaf_1");
+    let s2 = or_leaf(&mut ir, "leaf_2");
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 2);
+    let b = input(&mut ir, top, "b", 2);
+    let flush = input(&mut ir, top, "flush", 1);
+    for (k, callee) in [l, l, s1, s2].into_iter().enumerate() {
+        let name = format!("u{k}");
+        let u = ir
+            .add_op(
+                top,
+                OpSpec::Inst {
+                    callee,
+                    name: &name,
+                    args: &[a, b, flush],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let y = ValueId::new(ir.op_results(u).start);
+        let out = format!("y{k}");
+        ir.add_op(
+            top,
+            OpSpec::Output {
+                name: &out,
+                value: y,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    (ir, top)
+}
+
+/// The copies of the stage `uniquify` never take the name of a module of the Word IR or its
+/// golden copy: the merged parameter set `leaf_2` is no module of the netlist any more, but the
+/// sign-off pairs by name, so the second instance of `leaf` is not `leaf_2`.
+#[test]
+fn a_copy_never_takes_a_golden_name() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &shared(0), two_sets_design());
+    // No link names `leaf_1` and `leaf_2`: only the Word IR and its golden copy know them, so
+    // the stage `uniquify` must read those names itself.
+    let mut t = c.db.begin();
+    let rec = t
+        .design()
+        .ext::<sc_db::HierRecord>(&sc_db::HIER)
+        .cloned()
+        .unwrap_or_default()
+        .with_parameter_sets(&[]);
+    t.set_extension(Arc::new(rec)).unwrap();
+    let _ = t.commit("no links");
+    steps(&reg, &mut c, &["lower", "map", "uniquify"]);
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let word: std::collections::BTreeSet<String> = d
+        .ext::<WordIr>(&sc_word::WORD_GOLDEN)
+        .unwrap()
+        .modules()
+        .into_iter()
+        .map(|m| {
+            d.ext::<WordIr>(&sc_word::WORD_GOLDEN)
+                .unwrap()
+                .module_name(m)
+                .to_owned()
+        })
+        .collect();
+    let rec = d.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+    let copies = rec.origins();
+    assert!(!copies.is_empty(), "uniquify made no copy");
+    for (copy, origin) in &copies {
+        assert!(
+            !word.contains(*copy),
+            "the copy {copy} of {origin} has a golden name"
+        );
+    }
+    call(&reg, &mut c, "synth.check", json!({}))
+        .unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
+}
+
+/// The name `leaf_2` is in the golden Word IR only: the working Word IR is swapped for another
+/// one, the merged module is no module of the Bit IR or the netlist any more, and no link names
+/// it. The stage `uniquify` must still not give it to a copy.
+#[test]
+fn a_copy_never_takes_a_name_that_only_the_golden_copy_has() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &shared(0), two_sets_design());
+    let mut t = c.db.begin();
+    let rec = t
+        .design()
+        .ext::<sc_db::HierRecord>(&sc_db::HIER)
+        .cloned()
+        .unwrap_or_default()
+        .with_parameter_sets(&[]);
+    t.set_extension(Arc::new(rec)).unwrap();
+    let _ = t.commit("no links");
+    steps(&reg, &mut c, &["lower", "map"]);
+    let mut other = WordIr::new();
+    other.add_module("unrelated").unwrap();
+    let mut t = c.db.begin();
+    t.set_extension(Arc::new(other)).unwrap();
+    let _ = t.commit("another working Word IR");
+    {
+        use sc_core::names::NameLookup as _;
+        let snap = c.db.snapshot();
+        let d = &snap.design;
+        let names = |ir: &WordIr| -> Vec<String> {
+            ir.modules()
+                .into_iter()
+                .map(|m| ir.module_name(m).to_owned())
+                .collect()
+        };
+        assert!(
+            names(d.ext::<WordIr>(&sc_word::WORD_GOLDEN).unwrap()).contains(&"leaf_2".to_owned())
+        );
+        assert!(!names(d.ext::<WordIr>(&sc_word::WORD).unwrap()).contains(&"leaf_2".to_owned()));
+        let bit = d.ext::<BitIr>(&BIT).unwrap();
+        assert!(
+            bit.modules()
+                .into_iter()
+                .all(|m| bit.module_name(m) != "leaf_2")
+        );
+        assert!((0..d.modules.len()).all(|m| d.name(*d.modules.name.get(m)) != "leaf_2"));
+    }
+    steps(&reg, &mut c, &["uniquify"]);
+    let snap = c.db.snapshot();
+    let rec = snap.design.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+    let copies = rec.origins();
+    assert!(!copies.is_empty(), "uniquify made no copy");
+    for (copy, origin) in &copies {
+        assert_ne!(
+            *copy, "leaf_2",
+            "the copy of {origin} has a name of the golden copy"
+        );
+        assert_ne!(
+            *copy, "leaf_1",
+            "the copy of {origin} has a name of the golden copy"
+        );
+    }
 }

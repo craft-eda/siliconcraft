@@ -320,9 +320,9 @@ fn a_net_with_a_bidirectional_terminal_is_kept_whole() {
     assert!(hier.keeps_whole(wide), "a bidirectional port");
 }
 
-/// A module with two instances is `OPT0003`, naming the module and two instances.
+/// A module with two instances is `DB0225`, naming the module and its second instance.
 #[test]
-fn a_shared_module_is_opt0003() {
+fn a_shared_module_is_db0225() {
     let mut w = World::new();
     let mut t = w.db.begin();
     let top = t.add_module("top");
@@ -336,13 +336,10 @@ fn a_shared_module_is_opt0003() {
     let _ = t.commit("design");
     let snap = w.db.snapshot();
     let e = Hier::new(&snap.design, &w.libs).unwrap_err();
-    assert_eq!(e.code().as_str(), "OPT0003");
+    assert_eq!(e.code().as_str(), "DB0225");
     assert_eq!(e.severity(), sc_api::diag::Severity::Error);
-    assert!(
-        e.message.contains("`m1`")
-            && e.message.contains("`top/u1`")
-            && e.message.contains("`top/u2`"),
-        "{}",
-        e.message
+    assert_eq!(
+        e.message,
+        "module `m1` is instantiated more than once (1 more, such as `top/u2`); run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first"
     );
 }

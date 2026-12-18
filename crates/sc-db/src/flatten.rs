@@ -169,24 +169,29 @@ fn guarded_set(d: &Design, rec: &HierRecord, scan: &Probe) -> Vec<(String, Strin
         roots,
     });
     let name = |m: usize| d.name(*d.modules.name.get(idx(m))).to_owned();
-    let mut per_def: HashMap<String, u8> = HashMap::new();
+    // The occurrences of each content (a module and its content copies), stopped at 2. Two
+    // parameter sets of one definition are two contents: each used once is no block used twice.
+    let mut per_content: HashMap<String, u8> = HashMap::new();
     for (&m, &c) in counts.iter().filter(|&(_, &c)| c > 0) {
-        let def = rec.definition(&name(m as usize)).to_owned();
-        let e = per_def.entry(def).or_insert(0);
+        let content = rec.content_origin(&name(m as usize)).to_owned();
+        let e = per_content.entry(content).or_insert(0);
         *e = e.saturating_add(u8::try_from(c.min(2)).unwrap_or(2)).min(2);
     }
-    let multiple: HashSet<&str> = blocks(rec)
-        .filter(|b| per_def.get(*b).is_some_and(|&c| c > 1))
+    let multiple: HashSet<&str> = per_content
+        .iter()
+        .filter(|&(content, &c)| c > 1 && rec.is_block(content))
+        .map(|(content, _)| content.as_str())
         .collect();
     if multiple.is_empty() {
         return Vec::new();
     }
     let mut seen: HashMap<usize, String> = HashMap::new();
     for m in (0..n).filter(|&m| *d.modules.alive.get(idx(m))) {
-        let def = rec.definition(&name(m)).to_owned();
-        if !multiple.contains(def.as_str()) {
+        let module = name(m);
+        if !multiple.contains(rec.content_origin(&module)) {
             continue;
         }
+        let def = rec.definition(&module).to_owned();
         let mut work = vec![m];
         while let Some(x) = work.pop() {
             if seen.contains_key(&x) {
@@ -1675,6 +1680,11 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
     taken.insert(top_name.clone());
     let mut reserved: HashSet<String> = taken.clone();
     reserved.extend(insts.iter().map(|h| rec.str(h.module).to_owned()));
+    // Every name of a copy link is taken: a new copy never takes the name of an older one.
+    for (c, o) in rec.origins().into_iter().chain(rec.parameter_sets()) {
+        reserved.insert(c.to_owned());
+        reserved.insert(o.to_owned());
+    }
     let is_cell = |name: &str| d.libs.as_ref().is_some_and(|l| l.cell(name).is_some());
     let mut group_name: HashMap<usize, String> = HashMap::new();
     let mut group_rep: Vec<usize> = Vec::new();
@@ -1697,12 +1707,9 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
             continue;
         }
         let base = rec.str(insts[s].module);
-        let mut k = 1;
-        let mut name = format!("{base}_{k}");
-        while reserved.contains(&name) || is_cell(&name) {
-            k += 1;
-            name = format!("{base}_{k}");
-        }
+        let name = sc_core::copy_name::fresh_copy_name(base, &mut 1, |n| {
+            reserved.contains(n) || is_cell(n)
+        });
         reserved.insert(name.clone());
         group_name.insert(gid[s], name);
         group_rep.push(s);
@@ -3718,7 +3725,7 @@ mod tests {
         }
         assert_eq!(
             hex,
-            "0100000000150003746f7002696e036f75740178026d30036d69640169016f0174056d302f6c30026c30046c65616601610179026d31056d312f6c300167014105746f705f670163050000ffffffff0f010100000105050006060000010a0b010c0c0100010f0f000606000101100b030c0c0100010a0002000001020000030102010103010201070000010700010801020101080102020d0000010d00020e0001010e0003070000010700030801020101080102040d0000010d00040e0001010e000801070001020001080102010400020d00010700020e000109000307000104000308010201030102040d00010700040e000109000d0002000000000003010200010000040000020001070000000001080102000200010900000500020d00000000020e0000050003070000020003080102000100030900000a00040d00000200040e00000a00020108020200030802020000090002111200010013120001041112000202111200030114120004041112000500ffffffff0f0301020604111200070314120000"
+            "010000000000150003746f7002696e036f75740178026d30036d69640169016f0174056d302f6c30026c30046c65616601610179026d31056d312f6c300167014105746f705f670163050000ffffffff0f010100000105050006060000010a0b010c0c0100010f0f000606000101100b030c0c0100010a0002000001020000030102010103010201070000010700010801020101080102020d0000010d00020e0001010e0003070000010700030801020101080102040d0000010d00040e0001010e000801070001020001080102010400020d00010700020e000109000307000104000308010201030102040d00010700040e000109000d0002000000000003010200010000040000020001070000000001080102000200010900000500020d00000000020e0000050003070000020003080102000100030900000a00040d00000200040e00000a00020108020200030802020000090002111200010013120001041112000202111200030114120004041112000500ffffffff0f0301020604111200070314120000"
         );
     }
 
@@ -4411,6 +4418,42 @@ mod tests {
         db
     }
 
+    /// The name `leaf_1` is a link of the record, though no module has it: a copy made for
+    /// `b` is `leaf_2`, never a name that an older link already gives to another module.
+    #[test]
+    fn a_copy_never_takes_the_name_of_a_link() {
+        let mut db = user_leaf_1();
+        // The user's `leaf_1` is gone from the design; the record still has it as a set of `leaf`.
+        let mut t = db.begin();
+        let c = (0..t.design().insts.len())
+            .find(|&i| t.design().name(*t.design().insts.name.get(i)) == "c")
+            .map(InstId::new)
+            .unwrap();
+        t.delete_inst(c).unwrap();
+        let ids: Vec<ModuleId> = (0..t.design().modules.len())
+            .filter(|&m| t.design().name(*t.design().modules.name.get(m)) == "leaf_1")
+            .map(ModuleId::new)
+            .collect();
+        t.delete_modules(&ids).unwrap();
+        let _ = t.commit("drop the user's leaf_1");
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let b = (0..d.insts.len())
+            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "b/g")
+            .map(InstId::new)
+            .unwrap();
+        let mut t = db.begin();
+        t.set_master(b, H).unwrap();
+        let with_link =
+            rec(t.design()).with_parameter_sets(&[("leaf_1".to_owned(), "leaf".to_owned())]);
+        t.set_extension(Arc::new(with_link)).unwrap();
+        let _ = t.commit("resize and link");
+        let lines = dump(&unflatten(&db.snapshot().design).unwrap());
+        assert!(!lines.contains_key("leaf_1"), "{:?}", lines.keys());
+        assert_eq!(lines["leaf_2"], ["inst g H "]);
+        assert_eq!(lines["top"], ["inst a leaf ", "inst b leaf_2 "]);
+    }
+
     #[test]
     fn a_copy_never_takes_the_name_of_a_module_of_the_design() {
         let mut db = user_leaf_1();
@@ -4669,5 +4712,33 @@ mod tests {
             }),
             "the sinks are not sorted and unique".to_owned()
         );
+    }
+
+    /// A parameter-set link survives a checkpoint, and the bytes are canonical.
+    #[test]
+    fn a_parameter_set_link_survives_a_checkpoint() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let record = HierRecord::default()
+            .with_parameter_sets(&[("leaf_1".to_owned(), "leaf".to_owned())])
+            .with_origins(&[("leaf_2".to_owned(), "leaf".to_owned())]);
+        t.set_extension(Arc::new(record)).unwrap();
+        let _ = t.commit("record");
+        let dir = tempfile::tempdir().unwrap();
+        let hash = CheckpointHash::root(b"sets");
+        let a = dir.path().join("a1843-a.sccp");
+        let written = write(&db, hash, "t", sc_api::fact::FactSet::new(), &a).unwrap();
+        let mut reg = SectionRegistry::core();
+        reg.register(&HIER).unwrap();
+        let (loaded, _) = read_owned(&written.file, &reg).unwrap();
+        let d = loaded.snapshot().design;
+        let r = rec(&d);
+        assert_eq!(r.parameter_sets(), [("leaf_1", "leaf")]);
+        assert_eq!(r.origins(), [("leaf_2", "leaf")]);
+        assert_eq!(r.definition("leaf_1"), "leaf");
+        assert_eq!(r.content_origin("leaf_1"), "leaf_1");
+        let b = dir.path().join("a1843-b.sccp");
+        write(&loaded, hash, "t", sc_api::fact::FactSet::new(), &b).unwrap();
+        assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
     }
 }

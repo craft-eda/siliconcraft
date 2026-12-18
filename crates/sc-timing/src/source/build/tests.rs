@@ -195,8 +195,8 @@ fn admitted_errors_preserve_complete_legacy_diagnostics() {
         ),
         (
             shared.snap(),
-            "TIM0101",
-            "instance `u1/again` is a second instance of module `sub`, or an instance inside it (2 in all); run the `uniquify` stage of `synthesize`".to_owned(),
+            "DB0225",
+            "module `sub` is instantiated more than once (2 more, such as `u1/again`); run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first".to_owned(),
         ),
     ];
     for (snap, code, message) in cases {
@@ -584,10 +584,10 @@ fn isolated_shared_and_final_error_overlap_is_charged_without_other_slack() {
             .ok()
             .unwrap();
         let failure = allocation.failure(
-            SHARED_MODULE,
+            sc_db::error::DB0225,
             format_args!(
                 "{}",
-                SharedMessage {
+                sc_db::hier::SharedText {
                     inst: &inst,
                     module: &name,
                     count: u32::MAX
@@ -794,5 +794,5 @@ fn checked_source_arithmetic_and_error_templates_refuse_overflow() {
         SourcePlanError::UnsupportedLayout
     );
     assert_eq!(formatted_len(format_args!("{} {}", "λ", 123)), Ok(6));
-    assert_eq!(shared_message_len("u","s",1).unwrap(),"instance `u` is a second instance of module `s`, or an instance inside it (1 in all); run the `uniquify` stage of `synthesize`".len());
+    assert_eq!(shared_message_len("u","s",1).unwrap(),"module `s` is instantiated more than once (1 more, such as `u`); run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first".len());
 }

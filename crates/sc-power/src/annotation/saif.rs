@@ -123,7 +123,7 @@ fn instances<'a>(
 ///
 /// # Errors
 /// `PWR0047` for a file that is not a backward file, `PWR0046` for a header without a positive
-/// `DURATION`, `PWR0048` when no entry is under the scope, `PWR0058` for a design with a module
+/// `DURATION`, `PWR0048` when no entry is under the scope, `DB0225` for a design with a module
 /// of two instances.
 pub fn annotate_saif(
     saif: &Saif,

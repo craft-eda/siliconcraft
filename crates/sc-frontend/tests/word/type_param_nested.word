@@ -3,29 +3,29 @@ module "leaf" {
   %0 = input "d" : i8 loc "type_param_nested.sv" 357..358
   output "q" %0 loc "type_param_nested.sv" 373..374
 }
-module "leaf__1" {
+module "leaf_1" {
   %0 = input "d" : i8 loc "type_param_nested.sv" 357..358
   output "q" %0 loc "type_param_nested.sv" 373..374
 }
 module "holder" {
   %0 = input "d" : i8 loc "type_param_nested.sv" 486..487
   %1 = inst "leaf" "u" (%0) : i8 loc "type_param_nested.sv" 690..722
-  %2 = inst "leaf__1" "v" (%0) : i8 loc "type_param_nested.sv" 779..813
+  %2 = inst "leaf_1" "v" (%0) : i8 loc "type_param_nested.sv" 779..813
   output "q" %1 loc "type_param_nested.sv" 516..517
   output "q2" %2 loc "type_param_nested.sv" 546..548
 }
-module "leaf__2" {
+module "leaf_2" {
   %0 = input "d" : i16 loc "type_param_nested.sv" 357..358
   output "q" %0 loc "type_param_nested.sv" 373..374
 }
-module "leaf__3" {
+module "leaf_3" {
   %0 = input "d" : i16 loc "type_param_nested.sv" 357..358
   output "q" %0 loc "type_param_nested.sv" 373..374
 }
-module "holder__1" {
+module "holder_1" {
   %0 = input "d" : i16 loc "type_param_nested.sv" 486..487
-  %1 = inst "leaf__2" "u" (%0) : i16 loc "type_param_nested.sv" 690..722
-  %2 = inst "leaf__3" "v" (%0) : i16 loc "type_param_nested.sv" 779..813
+  %1 = inst "leaf_2" "u" (%0) : i16 loc "type_param_nested.sv" 690..722
+  %2 = inst "leaf_3" "v" (%0) : i16 loc "type_param_nested.sv" 779..813
   output "q" %1 loc "type_param_nested.sv" 516..517
   output "q2" %2 loc "type_param_nested.sv" 546..548
 }
@@ -33,7 +33,7 @@ module "type_param_nested" {
   %0 = input "a4" : i8 loc "type_param_nested.sv" 895..897
   %1 = input "a8" : i16 loc "type_param_nested.sv" 979..981
   %2, %3 = inst "holder" "h4" (%0) : i8, i8 loc "type_param_nested.sv" 1059..1109
-  %4, %5 = inst "holder__1" "h8" (%1) : i16, i16 loc "type_param_nested.sv" 1129..1179
+  %4, %5 = inst "holder_1" "h8" (%1) : i16, i16 loc "type_param_nested.sv" 1129..1179
   output "y4" %2 loc "type_param_nested.sv" 923..925
   output "z4" %3 loc "type_param_nested.sv" 951..953
   output "y8" %4 loc "type_param_nested.sv" 1007..1009

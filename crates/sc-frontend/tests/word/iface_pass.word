@@ -11,16 +11,16 @@ module "iface_pass_mid" {
   %2 = inst "iface_pass_leaf" "l" (%0, %1) : i4 loc "iface_pass.sv" 799..831
   output "p.d" %2 loc "iface_pass.sv" 326..327
 }
-module "iface_pass_leaf__1" {
+module "iface_pass_leaf_1" {
   %0 = input "p.q" : i6 loc "iface_pass.sv" 345..346
   %1 = input "x" : i8 loc "iface_pass.sv" 623..624
   %2 = extract %1, 0 : i6 loc "iface_pass.sv" 643..660
   output "p.d" %2 loc "iface_pass.sv" 326..327
 }
-module "iface_pass_mid__1" {
+module "iface_pass_mid_1" {
   %0 = input "p.q" : i6 loc "iface_pass.sv" 345..346
   %1 = input "x" : i8 loc "iface_pass.sv" 776..777
-  %2 = inst "iface_pass_leaf__1" "l" (%0, %1) : i6 loc "iface_pass.sv" 799..831
+  %2 = inst "iface_pass_leaf_1" "l" (%0, %1) : i6 loc "iface_pass.sv" 799..831
   output "p.d" %2 loc "iface_pass.sv" 326..327
 }
 module "iface_pass_mon" {
@@ -32,7 +32,7 @@ module "iface_pass_mon" {
   %5 = add %3, %4 : i8 loc "iface_pass.sv" 1038..1049
   output "y" %5 loc "iface_pass.sv" 912..913
 }
-module "iface_pass_mon__1" {
+module "iface_pass_mon_1" {
   %0 = input "p.d" : i6 loc "iface_pass.sv" 326..327
   %1 = input "p.r" : i6 loc "iface_pass.sv" 364..365
   %2 = input "p.q" : i6 loc "iface_pass.sv" 345..346
@@ -51,9 +51,9 @@ module "iface_pass" {
   %6 = reg "a.r[3:0]" %0, %8 : i4 loc "iface_pass.sv" 417..449
   %7 = reg "b.r[5:0]" %0, %9 : i6 loc "iface_pass.sv" 417..449
   %8 = inst "iface_pass_mid" "ma" (%3, %1) : i4 loc "iface_pass.sv" 1281..1314
-  %9 = inst "iface_pass_mid__1" "mb" (%5, %1) : i6 loc "iface_pass.sv" 1333..1366
+  %9 = inst "iface_pass_mid_1" "mb" (%5, %1) : i6 loc "iface_pass.sv" 1333..1366
   %10 = inst "iface_pass_mon" "na" (%8, %6, %3) : i8 loc "iface_pass.sv" 1385..1423
-  %11 = inst "iface_pass_mon__1" "nb" (%9, %7, %5) : i8 loc "iface_pass.sv" 1442..1480
+  %11 = inst "iface_pass_mon_1" "nb" (%9, %7, %5) : i8 loc "iface_pass.sv" 1442..1480
   output "y4" %10 loc "iface_pass.sv" 1151..1153
   output "y6" %11 loc "iface_pass.sv" 1178..1180
 }

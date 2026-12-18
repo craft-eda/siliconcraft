@@ -159,6 +159,9 @@ pub const DB0223: Code = Code::error("DB0223");
 /// Code `DB0224`: a net is listed twice in one set of RC networks.
 pub const DB0224: Code = Code::error("DB0224");
 
+/// Code `DB0225`: a module is instantiated more than once where one instance is needed.
+pub const DB0225: Code = Code::error("DB0225");
+
 /// Code `DB0301`: invalid extension definition.
 pub const DB0301: Code = Code::error("DB0301");
 
@@ -1035,6 +1038,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "One set of RC networks gives two networks for the same net. List each net once. The message names the net. The call had no effect. Severity: error.",
     },
     CodeInfo {
+        code: DB0225,
+        summary: "module instantiated more than once",
+        explanation: "A step reads the design as one tree in which every module has one instance, so a net or a cell has one hierarchical name. A module has more than one instance, or an instance of it lies inside it, so its objects have more than one name. The step stops and changes nothing, except the DFT rule check, which reports it as a violation of its report and goes on. The message names the module, the number of its instances beyond the first and one of them. Run `design.flatten` to expand the modules, or `synthesize -from uniquify -to uniquify` to copy each shared module, and run the step again. Severity: error.",
+    },
+    CodeInfo {
         code: DB0301,
         summary: "invalid extension definition",
         explanation: "A crate registered an extension definition that breaks a rule of the section registry. The message names the rule: a name that is not lower-case segments joined by '.' (each segment is a lower-case letter followed by lower-case letters, digits and '_'; section names follow the same rule), a name that is already registered or is a core table prefix, a section that does not start with the extension name, sections that are unsorted or repeated, a section that a core table or another extension already owns, a string pool whose `.offsets` and `.bytes` sections do not come in pairs with the same prefix, or no sections at all. The registry is unchanged. This is a bug in the crate that defines the extension. Severity: error.",
@@ -1343,6 +1351,17 @@ mod tests {
         got.extend(cp.into_iter().map(|e| Diagnostic::from(e).code().clone()));
         got.extend(lib.into_iter().map(|e| Diagnostic::from(e).code().clone()));
         got.extend(reg.into_iter().map(|d| d.code().clone()));
+        // The one code of a module used twice is raised by the hierarchy walk, not by a `DbError`.
+        got.push(
+            crate::hier::SharedModule {
+                inst: "u".into(),
+                module: "m".into(),
+                count: 1,
+            }
+            .diagnostic()
+            .code()
+            .clone(),
+        );
         // DB0205 (`LibsLoaded`) is in the first list, so compare as sets.
         let mut want: Vec<Code> = CODES.iter().map(|c| c.code.clone()).collect();
         let key = |c: &Code| c.as_str().to_owned();

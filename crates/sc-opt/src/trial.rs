@@ -88,7 +88,7 @@ pub fn trial_budget(per_cell: u64, cells: u64) -> u64 {
 
 /// Places the design of `snap` coarsely into an overlay.
 ///
-/// The design must be uniquified (`PLC0003`, `FLP0044` otherwise) and have a library set.
+/// The design must be uniquified (`DB0225` otherwise) and have a library set.
 ///
 /// # Errors
 /// The errors of `init_flat` (`FLP*`: a bad `synth.wire.*` value, no site or layer, a block

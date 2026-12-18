@@ -9,7 +9,10 @@
 use sc_core::hier_name;
 use sc_core::id::{InstId, ModuleId, NetId, PinId, PortId};
 
+use sc_api::diag::Diagnostic;
+
 use crate::design::Design;
+use crate::error::DB0225;
 use crate::join::{Classes, Joined, NO_NAME};
 use crate::tables::MasterRef;
 
@@ -78,12 +81,63 @@ impl<E> HierarchyStorage<E> for UnboundedStorage {
 /// tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedModule {
-    /// The flat name of the first instance that reaches a module for the second time.
+    /// The flat name of an instance of `module` that is not its first: the first one the walk
+    /// meets for the second time.
     pub inst: String,
     /// The name of that module.
     pub module: String,
-    /// The number of such instances in all.
+    /// The number of instances of `module` beyond its first that the walk meets. Instances of
+    /// other shared modules are not counted.
     pub count: u32,
+}
+
+impl SharedModule {
+    /// The text of the diagnostic, [`DB0225`].
+    #[must_use]
+    pub fn text(&self) -> SharedText<'_> {
+        SharedText {
+            inst: &self.inst,
+            module: &self.module,
+            count: self.count,
+        }
+    }
+
+    /// The one diagnostic of a module used twice: [`DB0225`] with the text of [`Self::text`].
+    #[must_use]
+    pub fn diagnostic(&self) -> Diagnostic {
+        Diagnostic::new(DB0225, self.text().to_string())
+    }
+}
+
+/// The message of [`DB0225`], borrowed, so a caller that counts its allocations can measure
+/// the text before it makes it. It is the one text for every step that needs a module used once.
+#[derive(Clone, Copy, Debug)]
+pub struct SharedText<'a> {
+    /// An instance of the module that is not its first, by its flat name.
+    pub inst: &'a str,
+    /// The name of the module.
+    pub module: &'a str,
+    /// The number of instances of the module beyond its first.
+    pub count: u32,
+}
+
+impl std::fmt::Display for SharedText<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "module `{}` is instantiated more than once ({} more, such as `{}`); run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first",
+            self.module, self.count, self.inst
+        )
+    }
+}
+
+/// [`module_prefixes`] for a step that needs a tree: a module reached twice is [`DB0225`].
+///
+/// # Errors
+/// [`DB0225`] with the module, the count and the first instance of the walk that reaches a
+/// module for the second time.
+pub fn module_prefixes_or_diagnostic(d: &Design) -> Result<Vec<Option<String>>, Diagnostic> {
+    module_prefixes(d).map_err(|s| s.diagnostic())
 }
 
 /// A shared module or a caller's interrupted hierarchy walk.
@@ -286,6 +340,8 @@ pub fn module_levels_with_storage<E>(
         .map_err(PrefixError::Check)?;
     stack.push((top, 0, base));
     let mut shared: Option<SharedModule> = None;
+    // The module that `shared` names: only its extra instances are counted.
+    let mut shared_sub: Option<ModuleId> = None;
     while let Some((m, next, base)) = stack.last_mut() {
         check()?;
         let Some(&i) = by_module[m.index()].get(*next) else {
@@ -300,6 +356,7 @@ pub fn module_levels_with_storage<E>(
         if prefix[sub.index()].is_some() {
             match &mut shared {
                 None => {
+                    shared_sub = Some(sub);
                     shared = Some(SharedModule {
                         inst: storage
                             .text(&[base, name], "hierarchy.shared_instance")
@@ -313,7 +370,11 @@ pub fn module_levels_with_storage<E>(
                         count: 1,
                     });
                 }
-                Some(s) => s.count += 1,
+                Some(s) => {
+                    if shared_sub == Some(sub) {
+                        s.count += 1;
+                    }
+                }
             }
         } else {
             // The text is the flat name of the scope, for readers of a design that may not be
@@ -547,7 +608,7 @@ mod tests {
         let want = SharedModule {
             inst: "u1/y".to_owned(),
             module: "c".to_owned(),
-            count: 2,
+            count: 1,
         };
         assert_eq!(module_prefixes(&d), Err(want.clone()));
         assert_eq!(

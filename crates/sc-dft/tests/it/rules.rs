@@ -589,10 +589,10 @@ fn hierarchy_is_followed_and_a_shared_module_is_an_error() {
     assert_eq!(r.domains[0].clock, w.port("clk"));
     inst("u1", "y", &mut w);
     let r = run(&w, &shift(&w), &RuleOpts::default(), 1);
-    assert_eq!(code(&r.violations[0]), "DFT0005");
+    assert_eq!(code(&r.violations[0]), "DB0225");
     assert_eq!(
         r.violations[0].message,
-        "module `sub` is instantiated 2 times; run the `uniquify` stage of `synthesize`, the flops of the module are checked in the context of its first instance `u0`"
+        "module `sub` is instantiated more than once (1 more, such as `u1`); run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first"
     );
     assert_eq!(r.scannable.len(), 1);
 }
@@ -728,10 +728,10 @@ fn scope_paths_follow_the_occurrence_walk_on_three_levels() {
     }
     let r = run(&w, &shift(&w), &RuleOpts::default(), 1);
     assert_eq!(r.violations.len(), 1, "{:?}", r.violations);
-    assert_eq!(code(&r.violations[0]), "DFT0005");
+    assert_eq!(code(&r.violations[0]), "DB0225");
     assert_eq!(
         r.violations[0].message,
-        "module `leaf` is instantiated 2 times; run the `uniquify` stage of `synthesize`, the flops of the module are checked in the context of its first instance `u_mid/l0`"
+        "module `leaf` is instantiated more than once (1 more, such as `u_mid/l1`); run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first"
     );
 }
 
@@ -815,10 +815,10 @@ fn a_module_held_twice_sits_where_the_walk_meets_it_first() {
     let _ = t.commit("diamond");
     let r = run(&w, &shift(&w), &RuleOpts::default(), 1);
     assert_eq!(r.violations.len(), 1, "{:?}", r.violations);
-    assert_eq!(code(&r.violations[0]), "DFT0005");
+    assert_eq!(code(&r.violations[0]), "DB0225");
     assert_eq!(
         r.violations[0].message,
-        "module `sub` is instantiated 2 times; run the `uniquify` stage of `synthesize`, the flops of the module are checked in the context of its first instance `x/uy`"
+        "module `sub` is instantiated more than once (1 more, such as `y`); run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first"
     );
     assert_eq!(r.scannable.len(), 1);
     assert_eq!(r.domains[0].clock, w.port("clk"));

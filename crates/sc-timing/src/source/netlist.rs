@@ -176,9 +176,9 @@ impl NetlistSource {
     /// Flattens the design of `snap`.
     ///
     /// # Errors
-    /// `TIM0102` when the design has no top module. `TIM0101` when a module has more than one
-    /// instance (or an instance inside it): the message names the first such instance and the
-    /// module and tells to run the `uniquify` stage of `synthesize`.
+    /// `TIM0102` when the design has no top module. `DB0225` when a module has more than one
+    /// instance (or an instance inside it): the message names the module and the first such
+    /// instance and tells to run `design.flatten` or the stage `uniquify`.
     pub fn new(snap: &Snapshot) -> Result<NetlistSource, Diagnostic> {
         Self::new_checked(snap, None)
     }

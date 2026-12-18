@@ -34,7 +34,7 @@ use sc_core::id::DpRegionId;
 use sc_db::occurrence::by_depth;
 use sc_db::tables::DpRegionTable;
 
-use crate::digest::{ModuleDigests, Stream, definition_name, groups, scope_index};
+use crate::digest::{ModuleDigests, Stream, groups, scope_index};
 use crate::flat::{Par, Serial};
 use crate::ids::BModuleId;
 use crate::ir::BitIr;
@@ -49,15 +49,36 @@ pub struct MergeReport {
     pub occurrences: u64,
     /// The modules merged into another and made dead.
     pub merged: u32,
-    /// For each definition name (the module name without a `__<digits>` suffix), sorted by
-    /// name: its distinct contents and their occurrences.
-    pub by_definition: Vec<(String, u32, u64)>,
+    /// The live modules after the merge with their occurrences, sorted by name. The name of a
+    /// module says nothing of its definition: see [`MergeReport::by_definition`].
+    pub by_module: Vec<(String, u64)>,
     /// The datapath regions that only merged modules used, ascending. No live node, cell or
     /// arithmetic record names them any more; the caller retires their rows in the region
     /// table.
     pub retired_regions: Vec<DpRegionId>,
     /// Each merged module with the survivor it was merged into, sorted by the merged module.
     pub members: Vec<(BModuleId, BModuleId)>,
+}
+
+impl MergeReport {
+    /// For each definition name, sorted by name: its distinct contents and their occurrences.
+    /// `definition` gives the definition of a module name from the copy links (a module that is
+    /// no copy is its own definition).
+    #[must_use]
+    pub fn by_definition<'a>(
+        &'a self,
+        definition: impl Fn(&'a str) -> &'a str,
+    ) -> Vec<(String, u32, u64)> {
+        let mut by: BTreeMap<&str, (u32, u64)> = BTreeMap::new();
+        for (name, n) in &self.by_module {
+            let e = by.entry(definition(name)).or_default();
+            e.0 += 1;
+            e.1 = e.1.saturating_add(*n);
+        }
+        by.into_iter()
+            .map(|(k, (c, o))| (k.to_owned(), c, o))
+            .collect()
+    }
 }
 
 /// Merges the modules of `ir` with equal content (see the module documentation). `dp` is the
@@ -336,23 +357,20 @@ fn report(
     members: Vec<(BModuleId, BModuleId)>,
 ) -> MergeReport {
     let counts = ir.occurrence_counts();
-    let mut by: BTreeMap<String, (u32, u64)> = BTreeMap::new();
+    let mut by_module: Vec<(String, u64)> = Vec::new();
     let (mut contents, mut occurrences) = (0u32, 0u64);
     for m in ir.modules() {
         let n = counts.get(&m).copied().unwrap_or(0);
         contents += 1;
         occurrences = occurrences.saturating_add(n);
-        let e = by
-            .entry(definition_name(ir.module_name(m)).to_owned())
-            .or_default();
-        e.0 += 1;
-        e.1 = e.1.saturating_add(n);
+        by_module.push((ir.module_name(m).to_owned(), n));
     }
+    by_module.sort();
     MergeReport {
         contents,
         occurrences,
         merged,
-        by_definition: by.into_iter().map(|(k, (c, o))| (k, c, o)).collect(),
+        by_module,
         retired_regions,
         members,
     }

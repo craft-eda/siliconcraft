@@ -16,9 +16,7 @@ use crate::para::Placed;
 fn loc(src: &NetlistSource, snap: &sc_db::Snapshot, p: SrcPin) -> Option<Point> {
     src.location(p, &Placed::of(&sc_db::DesignPlacement::new(snap)))
 }
-use crate::codes::{
-    LOOKUP_BUDGET, MULTI_DRIVER, NO_LIBRARY, NO_TOP, PIN_NOT_IN_CELL, SHARED_MODULE,
-};
+use crate::codes::{LOOKUP_BUDGET, MULTI_DRIVER, NO_LIBRARY, NO_TOP, PIN_NOT_IN_CELL};
 use crate::testdb::{Fixture, leaf, packed};
 
 fn input(src: &NetlistSource) -> super::GraphInput {
@@ -196,7 +194,7 @@ fn a_joined_net_takes_the_name_of_the_shallowest_level_whatever_the_net_numbers(
 }
 
 #[test]
-fn shared_module_is_tim0101() {
+fn shared_module_is_db0225() {
     let (mut fx, sub) = hierarchy(false);
     let top = fx.top;
     fx.edit(|t| {
@@ -209,14 +207,12 @@ fn shared_module_is_tim0101() {
             .err()
             .unwrap()
     );
-    assert_eq!(e.code().as_str(), SHARED_MODULE.as_str());
+    assert_eq!(e.code().as_str(), "DB0225");
     assert_eq!(e.severity(), Severity::Error);
-    assert!(
-        e.message.contains("`u2`") && e.message.contains("module `sub`"),
-        "{}",
-        e.message
+    assert_eq!(
+        e.message,
+        "module `sub` is instantiated more than once (1 more, such as `u2`); run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first"
     );
-    assert!(e.message.contains("uniquify"), "{}", e.message);
 }
 
 #[test]

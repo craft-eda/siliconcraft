@@ -493,12 +493,23 @@ fn finish(
     // The frozen copy shares the columns of the working value. This is the only place that
     // writes `word.golden`; the later sign-off checks a netlist against it.
     let golden = ir.golden();
+    // The module made for a later parameter set of a definition is a module of that definition:
+    // the parameter-set link says so, and no reader takes it from the name. The links of this
+    // run replace those of an earlier one (they name the modules of the old Word IR).
+    let old_record = design.ext::<sc_db::HierRecord>(&sc_db::HIER);
+    let record = (old_record.is_some() || !lowered.parameter_sets.is_empty()).then(|| {
+        old_record
+            .cloned()
+            .unwrap_or_default()
+            .with_parameter_sets(&lowered.parameter_sets)
+    });
     let mut t = ctx.db.begin();
     let set = t
         .set_extension(Arc::new(ir))
         .and_then(|()| t.set_extension(Arc::new(golden)))
         .and_then(|()| t.set_extension(Arc::new(sc_synth::Tops::new(&top_ids))))
-        .and_then(|()| t.set_extension(Arc::new(ElabBundle::new(bundle))));
+        .and_then(|()| t.set_extension(Arc::new(ElabBundle::new(bundle))))
+        .and_then(|()| record.map_or(Ok(()), |r| t.set_extension(Arc::new(r))));
     if let Err(e) = set {
         drop(t);
         return Err(Diagnostic::from(e));
@@ -648,6 +659,58 @@ mod tests {
             exchange: ex.finish(&[1]),
             diags: Vec::new(),
         }
+    }
+
+    /// An exchange of `defs` (a module of one bit each, by definition name) and `top`, which
+    /// instantiates each of them once.
+    fn exchange_of(defs: &[&str]) -> slang::Elaborated {
+        let mut ex = ExBuilder::new();
+        let bit = ex.bits(1, false, false);
+        let mut callees = Vec::new();
+        for name in defs {
+            let mut leaf = ex.module(name);
+            let (inp, out) = (leaf.input("x", bit), leaf.output("y", bit));
+            let (lhs, rhs) = (leaf.refv(out), leaf.refv(inp));
+            leaf.assign(lhs, rhs);
+            callees.push(leaf.done());
+        }
+        let mut top = ex.module("top");
+        let inp = top.input("x", bit);
+        for (k, callee) in callees.iter().enumerate() {
+            let out = top.output(&format!("y{k}"), bit);
+            let (rin, rout) = (top.refv(inp), top.refv(out));
+            top.inst(&format!("u{k}"), *callee, &[Some(rin), Some(rout)]);
+        }
+        top.done();
+        slang::Elaborated {
+            exchange: ex.finish(&[u32::try_from(defs.len()).unwrap()]),
+            diags: Vec::new(),
+        }
+    }
+
+    /// The parameter-set links of a run belong to that run: a second `elaborate` with a user
+    /// module `a_1` and no parameter sets replaces them, and `a_1` is no set of `a`.
+    #[test]
+    fn elaborate_replaces_the_parameter_set_links_of_an_earlier_run() {
+        let mut c = ctx();
+        finish(&mut c, exchange_of(&["a", "a"]), b"bundle", &[], &|| Ok(())).unwrap();
+        let first = c.db.snapshot().design;
+        let rec = first.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+        assert_eq!(rec.parameter_sets(), [("a_1", "a")]);
+        assert_eq!(rec.definition("a_1"), "a");
+        finish(&mut c, exchange_of(&["a", "a_1"]), b"bundle", &[], &|| {
+            Ok(())
+        })
+        .unwrap();
+        let second = c.db.snapshot().design;
+        let rec = second.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+        assert!(
+            rec.parameter_sets().is_empty(),
+            "{:?}",
+            rec.parameter_sets()
+        );
+        assert_eq!(rec.definition("a_1"), "a_1");
+        assert!(!sc_synth::is_module_of(Some(rec), "a_1", "a"));
     }
 
     #[test]
@@ -1084,7 +1147,8 @@ mod tests {
         );
     }
 
-    /// Only `synth.check` and `equiv.frontend` name the extension in shipped code
+    /// Only `synth.check`, `equiv.frontend` and the stage `uniquify` (which reads the module names, to
+    /// give no copy a golden name) name the extension in shipped code
     /// (`elaborate` makes the golden value with `.golden()`), and they only read it: they
     /// never open a transaction, set an extension or make a golden value.
     #[test]
@@ -1094,7 +1158,8 @@ mod tests {
             [
                 "crates/sc-app/src/equiv/frontend.rs",
                 "crates/sc-cmd-synth/src/check.rs",
-                "crates/sc-cmd-synth/src/golden_side.rs"
+                "crates/sc-cmd-synth/src/golden_side.rs",
+                "crates/sc-synth/src/uniquify.rs"
             ]
         );
         for file in [

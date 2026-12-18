@@ -19,15 +19,14 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{InstId, LibCellId, PinId, PortId};
-use sc_db::hier::{join_nets, module_prefixes};
+use sc_db::hier::{join_nets, module_prefixes_or_diagnostic};
 use sc_db::library::model::{MasterClass, PinUse};
 use sc_db::{BlockageKind, Csr, MasterRef, PlaceStatus, PlacementOverlay, RegionKind, Snapshot};
 use sc_kernel::Job;
 
 use crate::codes::{
-    BLOCKAGE_IGNORED, HIERARCHICAL, MIXED_ROWS, NO_MOVABLE, NO_ROWS, OVERLAY_BLOCKAGES,
-    OVERLAY_STALE, PIN_POSITION, PORT_NO_IO_PIN, REGION_MEMBERS, ROW_SHAPE, ROW_SITE, SITE_SIZE,
-    UNPLACED_FIXED,
+    BLOCKAGE_IGNORED, MIXED_ROWS, NO_MOVABLE, NO_ROWS, OVERLAY_BLOCKAGES, OVERLAY_STALE,
+    PIN_POSITION, PORT_NO_IO_PIN, REGION_MEMBERS, ROW_SHAPE, ROW_SITE, SITE_SIZE, UNPLACED_FIXED,
 };
 
 /// What an object stands for.
@@ -463,7 +462,7 @@ impl PlaceModel {
     ///
     /// # Errors
     /// `PLC0001` (no rows), `PLC0010`, `PLC0011` and `PLC0013` (a row that cannot be used),
-    /// `PLC0005` (rows of different sites or heights), `PLC0003` (a shared module), `PLC0004`
+    /// `PLC0005` (rows of different sites or heights), `DB0225` (a shared module), `PLC0004`
     /// (a region with members), `PLC0002` (an unplaced fixed-class instance) and `PLC0012` (a
     /// pin without a position), each naming the first offender. `KRN0003` when `job` is
     /// cancelled.
@@ -517,15 +516,7 @@ impl PlaceModel {
         let rows = read_rows(snap, overlay.map_or_else(|| design_rows(d), overlay_rows))?;
         let libs = d.libs.as_ref();
         let top = d.top;
-        let prefix = module_prefixes(d).map_err(|s| {
-            Diagnostic::new(
-                HIERARCHICAL,
-                format!(
-                    "instance `{}` is a second instance of module `{}`, or an instance inside it ({} in all); run the `uniquify` stage of `synthesize`",
-                    s.inst, s.module, s.count
-                ),
-            )
-        })?;
+        let prefix = module_prefixes_or_diagnostic(d)?;
         let classes = join_nets(d, &prefix);
 
         // Regions with members.

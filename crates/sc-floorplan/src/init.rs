@@ -198,7 +198,7 @@ pub fn init(snap: &Snapshot, p: &InitParams) -> Result<Plan, Diagnostic> {
 /// plan has the tracks of the pin layers only and no track note. Nothing changes the design.
 ///
 /// # Errors
-/// As [`init`], except `FLP0004`, `FLP0006` and `FLP0018`; `FLP0044` for a module that is
+/// As [`init`], except `FLP0004`, `FLP0006` and `FLP0018`; `DB0225` for a module that is
 /// instantiated twice.
 pub fn init_flat(snap: &Snapshot, p: &InitParams) -> Result<Plan, Diagnostic> {
     plan_scope(snap, p, Scope::Flat)
@@ -1413,15 +1413,7 @@ fn cell_area(
 ) -> Result<Areas, Diagnostic> {
     // The modules whose instances count: the top module, or every module it reaches.
     let reached: Option<Vec<Option<String>>> = if scope == Scope::Flat {
-        Some(sc_db::hier::module_prefixes(d).map_err(|s| {
-            Diagnostic::new(
-                codes::SHARED_MODULE,
-                format!(
-                    "instance {} is a second instance of module {} ({} in all); run the `uniquify` stage of `synthesize` before a trial floorplan",
-                    s.inst, s.module, s.count
-                ),
-            )
-        })?)
+        Some(sc_db::hier::module_prefixes_or_diagnostic(d)?)
     } else {
         None
     };

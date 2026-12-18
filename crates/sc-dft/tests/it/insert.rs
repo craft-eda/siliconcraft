@@ -1118,7 +1118,7 @@ fn a_shared_module_blocks_the_insertion() {
     let e = run(&mut w, &InsertOpts::default(), 1).unwrap_err();
     assert_eq!(code(&e), "DFT0033");
     assert!(
-        e.message.starts_with("the rule check found DFT0005: "),
+        e.message.starts_with("the rule check found DB0225: "),
         "{}",
         e.message
     );

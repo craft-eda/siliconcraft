@@ -278,16 +278,15 @@ fn a_module_of_two_instances_and_an_unwritable_list_are_errors_that_store_nothin
     let (reg, mut ctx) = start_with(dir.path(), &two, SIMPLE_SDC);
     let text = vcd(FIVE, FIVE_CHANGES);
     let e = read(&reg, &mut ctx, dir.path(), &text, &json!({})).unwrap_err();
-    assert_eq!(e.code().as_str(), "PWR0091");
+    assert_eq!(e.code().as_str(), "DB0225");
     assert!(
         e.message.contains(
-            "the module `blk` is instantiated more than once (1 instances beyond the first; the \
-             first of them is `uc`)"
+            "module `blk` is instantiated more than once (1 more, such as `uc`); run \
+             `design.flatten`, or `synthesize -from uniquify -to uniquify`, first"
         ),
         "{}",
         e.message
     );
-    assert!(e.message.contains("uniquify"), "{}", e.message);
     // The list goes to a directory.
     let (reg, mut ctx) = start_with(dir.path(), HIER, SIMPLE_SDC);
     let bad = dir.path().display().to_string();

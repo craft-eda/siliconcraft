@@ -521,7 +521,7 @@ power.replay -waveform crates/sc-app/help/data/rtl.vcd -scope top -clock clk -la
         .with_see_also(&["power.report", "io.read_waveform", "io.write_cell_models"])
         .with_diagnostics(&[
             "RPL0001", "RPL0002", "RPL0003", "RPL0004", "RPL0005", "RPL0006", "RPL0007", "RPL0008", "RPL0009", "RPL0010", "RPL0011", "RPL0012", "RPL0013", "RPL0014", "RPL0015", "RPL0016", "RPL0017", "RPL0018", "RPL0019", "RPL0020", "RPL0021", "RPL0022", "RPL0023", "RPL0024", "RPL0025", "RPL0026", "RPL0027", "RPL0028", "RPL0029", "RPL0030", "RPL0031", "RPL0032", "RPL0033", "RPL0034", "RPL0035", "RPL0036", "RPL0037", "RPL0038", "RPL0039", "RPL0040", "RPL0041", "RPL0042", "RPL0043", "RPL0044", "RPL0045", "RPL0046", "RPL0047", "RPL0048", "RPL0049", "RPL0050", "RPL0051", "RPL0052", "RPL0053", "RPL0054", "RPL0055", "RPL0056", "RPL0057", "RPL0058", "RPL0059", "RPL0060",
-            "WAV0117", "WAV0120", "WAV0122", "WAV0150", "WAV0152", "PWR0098", "PWR0103", "PWR0104",
+            "WAV0117", "WAV0120", "WAV0122", "WAV0150", "WAV0152", "PWR0098", "PWR0103", "DB0225",
         ])
         .with_plain_strings(&[
             "waveform",

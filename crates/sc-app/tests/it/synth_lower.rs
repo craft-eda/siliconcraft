@@ -157,11 +157,45 @@ fn ctx(reg: &Registry, libs: bool, word: Option<WordIr>) -> Ctx {
         t.set_libs(sky130().clone()).unwrap();
     }
     if let Some(w) = word {
+        link_sets(&mut t, &w, SETS);
         t.set_extension(Arc::new(tops_of(&w))).unwrap();
         t.set_extension(Arc::new(w)).unwrap();
     }
     let _ = t.commit("setup");
     c
+}
+
+/// The parameter-set links that the frontend stores for the Word IR that the tests build by hand:
+/// `(module, definition)`. The tests name a second parameter set `<definition>_<k>`, and the link
+/// is stated here, never read back from the spelling.
+pub const SETS: &[(&str, &str)] = &[
+    ("leaf_1", "leaf"),
+    ("leaf_2", "leaf"),
+    ("rleaf_1", "rleaf"),
+    ("mid_1", "mid"),
+];
+
+/// Stores the links of `sets` whose two modules are in `word`, as `elaborate` does.
+pub fn link_sets(t: &mut sc_db::Txn, word: &WordIr, sets: &[(&str, &str)]) {
+    let names: std::collections::BTreeSet<&str> = word
+        .modules()
+        .into_iter()
+        .map(|m| word.module_name(m))
+        .collect();
+    let links: Vec<(String, String)> = sets
+        .iter()
+        .filter(|(m, d)| names.contains(m) && names.contains(d))
+        .map(|(m, d)| ((*m).to_owned(), (*d).to_owned()))
+        .collect();
+    if !links.is_empty() {
+        let rec = t
+            .design()
+            .ext::<sc_db::HierRecord>(&sc_db::HIER)
+            .cloned()
+            .unwrap_or_default()
+            .with_parameter_sets(&links);
+        t.set_extension(Arc::new(rec)).unwrap();
+    }
 }
 
 fn call(reg: &Registry, ctx: &mut Ctx, params: Value) -> Result<Value, Diagnostic> {
@@ -442,14 +476,14 @@ fn lower_and_self_check_name_the_module_they_work_on() {
     );
 }
 
-/// `design.block` on a definition with two parameter sets (`leaf` and `leaf__1`): one
+/// `design.block` on a definition with two parameter sets (`leaf` and `leaf_1`): one
 /// The stage `lower` applies both, and `tops.applied` lists them.
 #[test]
 fn a_block_over_two_parameter_sets_is_applied_by_one_lower() {
     let reg = registry();
     let mut ir = WordIr::new();
     let mut ids = Vec::new();
-    for name in ["leaf", "leaf__1", "other"] {
+    for name in ["leaf", "leaf_1", "other"] {
         let m = ir.add_module(name).unwrap();
         let a = input(&mut ir, m, "a", 2);
         let n = nary(&mut ir, m, OpKind::Not, &[a]);

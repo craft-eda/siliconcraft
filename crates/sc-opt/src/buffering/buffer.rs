@@ -549,7 +549,7 @@ fn run_body(
         Ok(ids) => ids,
         Err(diags) => return Err(fail_in(ctx.env, diags, "choosing the buffers")),
     };
-    // The hierarchy index first: a shared module is `OPT0003` before any placement.
+    // The hierarchy index first: a shared module is `DB0225` before any placement.
     let hier0 = Hier::new(design, libs)?;
     // The trial placement.
     let ov = match ex.overlay_in.take() {

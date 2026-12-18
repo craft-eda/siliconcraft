@@ -145,9 +145,13 @@ fn block_contract() -> &'static sc_api::fact::SynthContract {
 /// design has the name.
 fn names_a_module(d: &sc_db::Design, module: &str) -> bool {
     let in_word = d.ext::<sc_word::WordIr>(&sc_word::WORD).is_some_and(|w| {
-        w.modules()
-            .into_iter()
-            .any(|m| sc_synth::is_module_of(w.module_name(m), module))
+        w.modules().into_iter().any(|m| {
+            sc_synth::is_module_of(
+                d.ext::<sc_db::HierRecord>(&sc_db::HIER),
+                w.module_name(m),
+                module,
+            )
+        })
     });
     in_word
         || (0..d.modules.len())

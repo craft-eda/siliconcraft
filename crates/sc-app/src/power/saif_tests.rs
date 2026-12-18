@@ -894,13 +894,43 @@ fn a_module_with_two_instances_is_refused() {
     let (reg, mut ctx) = start_with(dir.path(), &two, SIMPLE_SDC);
     let text = file(&format!("(NET {})", e("n1", 100)));
     let e = read_saif(&reg, &mut ctx, dir.path(), &text, "top", &json!({})).unwrap_err();
-    assert_eq!(e.code().as_str(), "PWR0058");
+    assert_eq!(e.code().as_str(), "DB0225");
     assert!(
-        e.message.contains("the module `blk` is instantiated more than once (1 instances beyond the first; the first of them is `uc`)"),
+        e.message.contains("module `blk` is instantiated more than once (1 more, such as `uc`); run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first"),
         "{}",
         e.message
     );
-    assert!(e.message.contains("uniquify"), "{}", e.message);
+}
+
+/// A stored annotation names nets by their hierarchical names: when a module gets a second
+/// instance after the read, `power.report` refuses with the one code of a module used twice.
+#[test]
+fn power_report_refuses_a_module_that_got_a_second_instance_after_the_read() {
+    use sc_core::names::NameLookup as _;
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start_with(dir.path(), HIER, SIMPLE_SDC);
+    let text = file(&format!("(NET {})", e("n1", 100)));
+    read_saif(&reg, &mut ctx, dir.path(), &text, "top", &json!({})).unwrap();
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let find = |name: &str| {
+        (0..d.modules.len())
+            .find(|&m| d.name(*d.modules.name.get(m)) == name)
+            .map(sc_core::id::ModuleId::new)
+            .unwrap()
+    };
+    let (top, blk) = (find("top"), find("blk"));
+    drop(snap);
+    let mut t = ctx.db.begin();
+    t.add_inst("uc", top, sc_db::MasterRef::Module(blk))
+        .unwrap();
+    let _ = t.commit("second instance");
+    let e = run(&reg, "power.report", &mut ctx, json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "DB0225");
+    assert_eq!(
+        e.message,
+        "module `blk` is instantiated more than once (1 more, such as `uc`); run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first"
+    );
 }
 
 #[test]

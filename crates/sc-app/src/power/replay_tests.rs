@@ -221,7 +221,7 @@ fn an_annotated_clock_net_with_another_rate_is_the_warning_of_the_replay_source(
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut ctx) = start(dir.path());
     let snap = ctx.db.snapshot();
-    let nets = DesignNets::of_source(&snap.design, SourceKind::Replay).unwrap();
+    let nets = DesignNets::of(&snap.design).unwrap();
     let fp = fingerprint(&snap.design, &nets);
     // The constraints give the clock a period of 1 ns: density 2 per ns. The row says 0.5.
     let row = Row {
@@ -324,7 +324,7 @@ fn counts_of_a_replay_for_a_vanished_instance_are_a_warning_and_the_used_counts_
     );
     // The same annotation with counts for an instance the design does not have.
     let snap = ctx.db.snapshot();
-    let nets = DesignNets::of_source(&snap.design, SourceKind::Replay).unwrap();
+    let nets = DesignNets::of(&snap.design).unwrap();
     let fp = fingerprint(&snap.design, &nets);
     let ann = Annotation::new(
         &AnnotationSource {

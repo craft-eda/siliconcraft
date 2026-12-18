@@ -144,7 +144,7 @@ floorplan.place_pins -method assign -anchor net -section_slots 200 -label pins
 ",
         )]})
         .with_see_also(&["floorplan.init", "floorplan.pin_rules", "floorplan.pin_check", "place.global"])
-        .with_diagnostics(&["FLP0009", "FLP0010", "PIN0004", "PIN0007", "PIN0009", "PIN0013", "PIN0015", "PIN0021", "PIN0037", "PIN0038", "PIN0074", "PIN0075", "PIN0039", "PIN0040", "PIN0041", "FLP0082", "FLP0083", "PLC0001", "PLC0003"])
+        .with_diagnostics(&["FLP0009", "FLP0010", "PIN0004", "PIN0007", "PIN0009", "PIN0013", "PIN0015", "PIN0021", "PIN0037", "PIN0038", "PIN0074", "PIN0075", "PIN0039", "PIN0040", "PIN0041", "FLP0082", "FLP0083", "PLC0001", "DB0225"])
         .with_undoable(true)
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed],
@@ -443,15 +443,7 @@ struct PortNets<'a> {
 
 impl<'a> PortNets<'a> {
     fn new(d: &Design, model: &'a PlaceModel, held: &[bool]) -> Result<PortNets<'a>, Diagnostic> {
-        let prefix = sc_db::hier::module_prefixes(d).map_err(|s| {
-            Diagnostic::new(
-                sc_place::codes::HIERARCHICAL,
-                format!(
-                    "instance `{}` is a second instance of module `{}`, or an instance inside it ({} in all); run the `uniquify` stage of `synthesize`",
-                    s.inst, s.module, s.count
-                ),
-            )
-        })?;
+        let prefix = sc_db::hier::module_prefixes_or_diagnostic(d)?;
         let classes = sc_db::hier::join_nets(d, &prefix);
         let class_of: Vec<u32> = (0..d.nets.len()).map(|n| classes.find(n)).collect();
         let mut slot_obj = vec![0_u32; model.pin_c2.len()];

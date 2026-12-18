@@ -10,8 +10,6 @@ pub const BUFFERED_CELL_DROPPED: Code = Code::note("APP1213");
 pub const NO_BUFFER: Code = Code::error("OPT0001");
 /// An `opt.buffers` entry is not a library cell.
 pub const NOT_A_CELL: Code = Code::error("OPT0002");
-/// The design is not uniquified.
-pub const NOT_UNIQUIFIED: Code = Code::error("OPT0003");
 /// The self-check of an edit failed.
 pub const SELF_CHECK: Code = Code::error("OPT0004");
 /// An `opt.buffers` entry is not a buffer by function.
@@ -277,14 +275,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An entry of `opt.buffers` names no cell of the loaded library set. The \
                       message names the entry and its position. Cell names are matched \
                       exactly. Severity: error.",
-    },
-    CodeInfo {
-        code: NOT_UNIQUIFIED,
-        summary: "design is not uniquified",
-        explanation: "A module has more than one instance, so its nets have no single place \
-                      in the hierarchy and a buffer tree cannot be built per module segment \
-                      without changing the other instances. The message names the module and \
-                      two of its instances. Run the `uniquify` stage of `synthesize` first. Severity: error.",
     },
     CodeInfo {
         code: SELF_CHECK,
@@ -787,6 +777,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 98);
+        assert_eq!(CODES.len(), 97);
     }
 }

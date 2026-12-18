@@ -149,15 +149,7 @@ impl PassPlacer {
         }
         // The build of the model has walked the same hierarchy and refuses a shared module
         // first, with the same code.
-        let prefix = sc_db::hier::module_prefixes(&snap.design).map_err(|e| {
-            Diagnostic::new(
-                sc_place::codes::HIERARCHICAL,
-                format!(
-                    "instance `{}` is a second instance of module `{}`, or an instance inside it ({} in all); run the `uniquify` stage of `synthesize`",
-                    e.inst, e.module, e.count
-                ),
-            )
-        })?;
+        let prefix = sc_db::hier::module_prefixes_or_diagnostic(&snap.design)?;
         let ports = model.port_pins();
         Ok(Self {
             model,

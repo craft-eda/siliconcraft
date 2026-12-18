@@ -607,7 +607,7 @@ fn module_names(l: &Lowered) -> Vec<String> {
 
 #[test]
 fn one_variant_per_parameter_values() {
-    // Two instances share the module of `W = 8`; the instance of `W = 16` is `adder__1`.
+    // Two instances share the module of `W = 8`; the instance of `W = 16` is `adder_1`.
     let mut b = ExBuilder::new();
     let m8 = adder(&mut b, "adder", 8);
     let m16 = adder(&mut b, "adder", 16);
@@ -623,11 +623,16 @@ fn one_variant_per_parameter_values() {
     use_adder(&mut top, "u2", m16, (c, d, y2));
     top.done();
     let l = lowered(&b.finish(&[2]));
-    assert_eq!(module_names(&l), ["adder", "adder__1", "top"]);
+    assert_eq!(module_names(&l), ["adder", "adder_1", "top"]);
+    // The later parameter set is a copy of the definition by a copy link, not by its name.
+    assert_eq!(
+        l.parameter_sets,
+        [("adder_1".to_owned(), "adder".to_owned())]
+    );
     let t = text(&l);
     assert!(t.contains("inst \"adder\" \"u0\" (%0, %1) : i8"), "{t}");
     assert!(t.contains("inst \"adder\" \"u1\" (%0, %1) : i8"), "{t}");
-    assert!(t.contains("inst \"adder__1\" \"u2\" (%2, %3) : i16"), "{t}");
+    assert!(t.contains("inst \"adder_1\" \"u2\" (%2, %3) : i16"), "{t}");
     let r = verify(&l);
     assert!(r.diags.is_empty(), "{:?}", r.diags);
     // `tops` names the Word module of the top module.
@@ -637,11 +642,11 @@ fn one_variant_per_parameter_values() {
 
 #[test]
 fn variant_name_skips_user_module() {
-    // A module that the user named `adder__1` makes the second specialisation `adder__2`.
+    // A module that the user named `adder_1` makes the second specialisation `adder_2`.
     let mut b = ExBuilder::new();
     let m8 = adder(&mut b, "adder", 8);
     let m16 = adder(&mut b, "adder", 16);
-    let user = adder(&mut b, "adder__1", 8);
+    let user = adder(&mut b, "adder_1", 8);
     let t8 = b.bits(8, false, false);
     let t16 = b.bits(16, false, false);
     let mut top = b.module("top");
@@ -657,10 +662,10 @@ fn variant_name_skips_user_module() {
     use_adder(&mut top, "u2", m16, (c, d, y2));
     top.done();
     let l = lowered(&b.finish(&[3]));
-    assert_eq!(module_names(&l), ["adder", "adder__2", "adder__1", "top"]);
+    assert_eq!(module_names(&l), ["adder", "adder_2", "adder_1", "top"]);
     let t = text(&l);
-    assert!(t.contains("inst \"adder__1\" \"u1\""), "{t}");
-    assert!(t.contains("inst \"adder__2\" \"u2\""), "{t}");
+    assert!(t.contains("inst \"adder_1\" \"u1\""), "{t}");
+    assert!(t.contains("inst \"adder_2\" \"u2\""), "{t}");
     assert_clean(&l);
 }
 
@@ -713,7 +718,7 @@ fn variant_names_are_stable() {
     let (one, two) = (lowered(&ex), lowered(&ex.clone()));
     assert_eq!(with_locs(&one), with_locs(&two));
     assert_eq!(one.diags, two.diags);
-    assert_eq!(module_names(&one), ["adder", "adder__1", "top"]);
+    assert_eq!(module_names(&one), ["adder", "adder_1", "top"]);
 }
 
 #[test]
@@ -1306,7 +1311,7 @@ fn library_port_mismatch_is_rtl0227() {
 
 #[test]
 fn library_cell_name_is_not_taken_by_a_specialisation() {
-    // A library cell named `adder__1` keeps its name; the second `adder` is `adder__2`.
+    // A library cell named `adder_1` keeps its name; the second `adder` is `adder_2`.
     let mut b = ExBuilder::new();
     let m8 = adder(&mut b, "adder", 8);
     let m16 = adder(&mut b, "adder", 16);
@@ -1325,12 +1330,12 @@ fn library_cell_name_is_not_taken_by_a_specialisation() {
     use_adder(&mut top, "u1", m16, (c, d, y1));
     let rh = top.refv(h);
     top.inst_library("t", "TIE", &[("HI", Some(rh))]);
-    top.inst_library("x", "adder__1", &[]);
+    top.inst_library("x", "adder_1", &[]);
     top.done();
     let ex = b.finish(&[2]);
     assert_eq!(
         super::super::name::module_names(&ex),
-        ["adder", "adder__2", "top"]
+        ["adder", "adder_2", "top"]
     );
 }
 

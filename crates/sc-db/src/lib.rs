@@ -85,4 +85,4 @@ pub use tables::{
     PortTable, RegionKind, RegionRectTable, RegionTable, RowTable, SegTable, TrackDir, TrackTable,
 };
 pub use txn::Txn;
-pub use uniquify::uniquify;
+pub use uniquify::{uniquify, uniquify_avoiding};

@@ -91,6 +91,10 @@ pub struct Lowered {
     pub ir: WordIr,
     /// The Word modules of the top modules, in exchange order.
     pub tops: Vec<WModuleId>,
+    /// The parameter-set links `(module, definition)` of the modules made for a later
+    /// parameter set of a definition, sorted by module. The caller stores them in the hierarchy
+    /// record.
+    pub parameter_sets: Vec<(String, String)>,
     /// Notes and warnings.
     pub diags: Vec<Diagnostic>,
     /// The largest sizes that the run met.
@@ -444,7 +448,7 @@ pub fn lower_counted(
     }
     check().map_err(|d| vec![d])?;
     match lowered {
-        Ok((ir, tops)) => {
+        Ok((ir, tops, links)) => {
             let peaks = fold.peaks();
             diags.extend(fold.finish());
             sort_diags(&mut diags);
@@ -452,9 +456,20 @@ pub fn lower_counted(
             if diags.iter().any(|d| d.severity() == Severity::Error) {
                 return Err(diags);
             }
+            // Only the modules that lowered have a link.
+            let made: std::collections::BTreeSet<&str> = ir
+                .modules()
+                .into_iter()
+                .map(|m| ir.module_name(m))
+                .collect();
+            let parameter_sets = links
+                .into_iter()
+                .filter(|(c, _)| made.contains(c.as_str()))
+                .collect();
             Ok(Lowered {
                 ir,
                 tops,
+                parameter_sets,
                 diags,
                 peaks,
             })

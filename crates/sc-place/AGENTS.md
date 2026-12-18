@@ -14,7 +14,7 @@ Layer 3, see `xtask/layers.toml`. Owns the placement engines. Today: the placeme
 - HPWL is exact: every coordinate is doubled, so a pin on a half unit is exact and nothing is rounded. A pin sits at the lower-left corner of its object plus `pin_off2 / 2`, with the orientation passed by the caller applied (wirelength and checker take an orientation array).
 - `PlaceModel::build` fails before any work on a design it cannot place, with a named code, and never changes the design. It checks `Job::check` only; the commands charge work units (`place.check`: nets after the wirelength, objects after the check).
 - The checker works on arrays, not on the database, and compares fixed objects with the model's snapshot positions. All its kinds are errors, and `place.check` with `require: legal` raises them as error diagnostics; with `require: report` it raises the one note `PLC0107` (placement not legal yet) with the counts instead.
-- The model walks a hierarchy in which every module has one instance (the stage `uniquify`) with `sc_db::hier`; a shared module is `PLC0003`.
+- The model walks a hierarchy in which every module has one instance (the stage `uniquify`) with `sc_db::hier`; a shared module is `DB0225`.
 - Parallel work uses only `sc-kernel` building blocks. Float sums are fixed point (`hpwl_f64`) or serial in a fixed order (`wa`).
 - No `HashMap` iteration reaches output (the pin tables are lookups only).
 - The WA wirelength subtracts the net maximum and minimum before `exp` (`libm::exp`). Partials are per pin, gathered per object in `obj_pins` order, and the total is summed in net order, so bits do not depend on threads or `grain`. A non-finite net is `PLC0201`, never skipped.

@@ -68,13 +68,13 @@ fn the_flat_view_equals_init_on_a_flat_design() {
 }
 
 #[test]
-fn a_shared_module_is_flp0044_and_names_the_instance() {
+fn a_shared_module_is_db0225_and_names_the_instance() {
     let db = hierarchical(3, 2);
     let (c, m) = code(flat_plan(&db, &params()));
-    assert_eq!(c, "FLP0044");
+    assert_eq!(c, "DB0225");
     assert_eq!(
         m,
-        "instance h1 is a second instance of module sub (1 in all); run the `uniquify` stage of `synthesize` before a trial floorplan"
+        "module `sub` is instantiated more than once (1 more, such as `h1`); run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first"
     );
 }
 

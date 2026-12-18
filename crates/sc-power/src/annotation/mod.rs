@@ -18,7 +18,7 @@
 //! between the parts. A flat netlist keeps such a path inside one name (`blk/n9`), a hierarchical
 //! one builds it from the instances; both give the same text, which is what the file is matched
 //! to. A design in which one module has two instances has no such name and is refused
-//! (`PWR0058`).
+//! (`DB0225`).
 //!
 //! A supply net (a supply pin of a library cell on it and no signal pin, `supply_nets`) with no
 //! usable entry of its own is a class of its own and is left out of the share (`PWR0064`).
@@ -103,7 +103,6 @@ use sc_db::{Column, Design, ExtReader, Extension, ExtensionDef, MasterRef};
 use sc_saif::{EntryKind, Instance, names};
 
 use crate::activity::{Activity, ActivitySource};
-use crate::codes::SAIF_SHARED_MODULE;
 use crate::counted::CellCounts;
 
 mod saif;
@@ -845,33 +844,9 @@ impl DesignNets {
     /// names and one pass of integers.
     ///
     /// # Errors
-    /// `PWR0058` when a module has more than one instance.
+    /// `DB0225` when a module has more than one instance.
     pub fn of(d: &Design) -> Result<Self, Diagnostic> {
-        Self::of_source(d, SourceKind::Saif)
-    }
-
-    /// [`DesignNets::of`] for the match of a source of `kind`: the error has the code of that
-    /// source.
-    ///
-    /// # Errors
-    /// `PWR0058` (`PWR0091` for a waveform, `PWR0104` for a replay) when a module has more than one
-    /// instance.
-    pub fn of_source(d: &Design, kind: SourceKind) -> Result<Self, Diagnostic> {
-        let prefix = sc_db::hier::module_prefixes(d).map_err(|s| {
-            Diagnostic::new(
-                match kind {
-                    SourceKind::Saif => SAIF_SHARED_MODULE,
-                    SourceKind::Waveform => crate::codes::WAVE_SHARED_MODULE,
-                    SourceKind::Replay => crate::codes::REPLAY_SHARED_MODULE,
-                },
-                format!(
-                    "the module `{}` is instantiated more than once ({} instances beyond the \
-                     first; the first of them is `{}`), so its nets have no one hierarchical \
-                     name. Run the `uniquify` stage of `synthesize` first",
-                    s.module, s.count, s.inst
-                ),
-            )
-        })?;
+        let prefix = sc_db::hier::module_prefixes_or_diagnostic(d)?;
         let n = d.nets.len() as usize;
         let all: Vec<Option<(String, u32)>> = sc_kernel::map_range(n, |k| {
             let k = u32::try_from(k).unwrap_or(u32::MAX);
@@ -1942,7 +1917,7 @@ impl Matcher<'_> {
 /// sources.
 ///
 /// # Errors
-/// `PWR0058` for a design with a module of two instances.
+/// `DB0225` for a design with a module of two instances.
 #[allow(
     clippy::too_many_lines,
     reason = "the tables, the tasks, the owners, the folds and the names, in the order they happen"
@@ -1964,7 +1939,7 @@ fn run(src: Input<'_>, d: &Design, want_list: bool) -> Result<Matched, Diagnosti
     let pre_entries: u64 = pre.iter().map(|p| p.count).sum();
 
     // The nets and the lookups over them, built in parallel.
-    let nets = DesignNets::of_source(d, kind)?;
+    let nets = DesignNets::of(d)?;
     let (port_keys, port_net): (Vec<String>, Vec<u32>) =
         sc_kernel::map_range(d.ports.len() as usize, |p| {
             let p = u32::try_from(p).unwrap_or(u32::MAX);
@@ -3177,11 +3152,6 @@ mod tests {
             let n: u32 = w.as_str()[3..].parse().unwrap();
             assert!((66..=97).contains(&n), "{}", w.as_str());
         }
-        // Each source also has its own code for a module of two instances.
-        assert_ne!(
-            crate::codes::SAIF_SHARED_MODULE.as_str(),
-            crate::codes::WAVE_SHARED_MODULE.as_str()
-        );
     }
 
     #[test]

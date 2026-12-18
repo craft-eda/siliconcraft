@@ -58,7 +58,29 @@ impl Pass<NetlistSubject> for Uniquify {
         self.copies = 0;
         let before = subject.db().snapshot();
         let mut t = subject.db_mut().begin();
-        let copies = sc_db::uniquify(&mut t).map_err(Diagnostic::from)?;
+        // A copy never takes the name of a module of the Word IR, of its frozen copy (the golden
+        // side, which the sign-off pairs with the netlist by name; this pass only reads the
+        // names) or of the Bit IR.
+        let design = &before.design;
+        let mut other: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for ext in [&sc_word::WORD, &sc_word::WORD_GOLDEN] {
+            if let Some(ir) = design.ext::<sc_word::WordIr>(ext) {
+                other.extend(
+                    ir.modules()
+                        .into_iter()
+                        .map(|m| ir.module_name(m).to_owned()),
+                );
+            }
+        }
+        if let Some(bit) = design.ext::<sc_bit::BitIr>(&sc_bit::BIT) {
+            other.extend(
+                bit.modules()
+                    .into_iter()
+                    .map(|m| bit.module_name(m).to_owned()),
+            );
+        }
+        let copies =
+            sc_db::uniquify_avoiding(&mut t, &|n| other.contains(n)).map_err(Diagnostic::from)?;
         if copies > 0 {
             sc_power_intent::check_change(&before.design, t.design())?;
             for n in t.commit("uniquify").notes {

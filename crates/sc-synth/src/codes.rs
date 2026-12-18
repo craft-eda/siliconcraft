@@ -801,7 +801,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0134,
         summary: "modules with equal content are one module",
-        explanation: "After the lowering, Bit IR modules with equal content are merged, so the later passes work once for each distinct content. Two modules have equal content when every field a pass reads is equal (logic, names, ports in order, library cells and the instances below them by content); a module of another parameter set with different logic is a different content. The message gives the number of modules merged, and for each definition (the module name without its `__<digits>` parameter-set suffix) the number of distinct contents and the number of occurrences in the design. One note for the design. Severity: note.",
+        explanation: "After the lowering, Bit IR modules with equal content are merged, so the later passes work once for each distinct content. Two modules have equal content when every field a pass reads is equal (logic, names, ports in order, library cells and the instances below them by content); a module of another parameter set with different logic is a different content. The message gives the number of modules merged, and for each definition (found by the parameter-set and copy links of the hierarchy record, never from the module name) the number of distinct contents and the number of occurrences in the design. One note for the design. Severity: note.",
     },
     CodeInfo {
         code: SYN0135,

@@ -332,29 +332,26 @@ impl Extension for Tops {
     }
 }
 
-/// True when the module `name` of the Word IR or the Bit IR is elaborated from the definition
-/// `def`: it is named `def`, or `def__<k>` for a later parameter set (`<k>` is a number). The
-/// rule of the suffix is the one of `sc_bit::digest::definition_name`.
+/// True when the module `name` of the Word IR or the Bit IR is the definition `def` or a copy of
+/// it by the copy links of the hierarchy record `hier` (the modules of the later parameter sets
+/// of the frontend, and the copies of the stage `uniquify`). The name is never read for a
+/// definition: a module without a link is its own definition.
 #[must_use]
-pub fn is_module_of(name: &str, def: &str) -> bool {
-    name == def || sc_bit::digest::definition_name(name) == def
+pub fn is_module_of(hier: Option<&sc_db::HierRecord>, name: &str, def: &str) -> bool {
+    name == def || hier.is_some_and(|h| h.definition(name) == def)
 }
 
 /// The modules of `bit` that are blocks: every module elaborated from a definition of
-/// `sc_db::blocks` (each parameter set, see [`is_module_of`]). Nothing is marked unless the user
+/// `sc_db::blocks` (each copy of it, see [`is_module_of`]). Nothing is marked unless the user
 /// asked for it. Sorted by module ID.
 #[must_use]
 pub fn blocks_in(bit: &sc_bit::BitIr, design: &sc_db::Design) -> Vec<sc_bit::BModuleId> {
     let Some(hier) = design.ext::<sc_db::HierRecord>(&sc_db::HIER) else {
         return Vec::new();
     };
-    let defs: Vec<&str> = sc_db::blocks(hier).collect();
     bit.modules()
         .into_iter()
-        .filter(|&m| {
-            let n = bit.module_name(m);
-            defs.iter().any(|d| is_module_of(n, d)) || hier.is_block(n)
-        })
+        .filter(|&m| hier.is_block(bit.module_name(m)))
         .collect()
 }
 
@@ -459,21 +456,27 @@ pub fn word_ids_of(
 mod tests {
     use super::is_module_of;
 
+    /// A module is of its definition by its copy link, never by its spelling.
     #[test]
     fn a_module_is_of_its_definition_and_of_no_other() {
+        let hier = sc_db::HierRecord::default().with_origins(&[
+            ("leaf_1".to_owned(), "leaf".to_owned()),
+            ("leaf_1_1".to_owned(), "leaf_1".to_owned()),
+            ("other_1".to_owned(), "other".to_owned()),
+        ]);
+        let h = Some(&hier);
         for (name, def, want) in [
             ("leaf", "leaf", true),
-            ("leaf__3", "leaf", true),
-            ("leaf__12", "leaf", true),
-            ("leaf__", "leaf", false),
-            ("leaf__x", "leaf", false),
-            ("leaf_3", "leaf", false),
-            ("leafy__3", "leaf", false),
-            ("a__1__2", "a__1", true),
-            ("a__1__2", "a", false),
-            ("__3", "", false),
+            ("leaf_1", "leaf", true),
+            ("leaf_1_1", "leaf", true),
+            ("leaf_2", "leaf", false),
+            ("leaf__3", "leaf", false),
+            ("other_1", "leaf", false),
+            ("leafy", "leaf", false),
         ] {
-            assert_eq!(is_module_of(name, def), want, "{name} of {def}");
+            assert_eq!(is_module_of(h, name, def), want, "{name} of {def}");
         }
+        assert!(!is_module_of(None, "leaf_1", "leaf"));
+        assert!(is_module_of(None, "leaf", "leaf"));
     }
 }

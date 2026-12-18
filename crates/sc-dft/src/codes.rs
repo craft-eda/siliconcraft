@@ -13,8 +13,6 @@ pub const CHAIN_PIN_GONE: Code = Code::error("DFT0002");
 pub const PORT_GONE: Code = Code::error("DFT0003");
 /// The clock of a chain cell does not reach the domain port of its chain.
 pub const CHAIN_CLOCK: Code = Code::error("DFT0004");
-/// A module is instantiated more than once.
-pub const SHARED_MODULE: Code = Code::error("DFT0005");
 /// An asynchronous control is driven from inside the design and not held.
 pub const ASYNC_INTERNAL: Code = Code::error("DFT0006");
 /// An asynchronous control is active under the test constants.
@@ -155,11 +153,6 @@ pub const CODES: &[CodeInfo] = &[
         code: CHAIN_CLOCK,
         summary: "the clock of a chain cell does not reach the domain port of its chain",
         explanation: "A cell of a chain is a flop whose clock, traced through buffers, inverters and clock gates that are open in shift, does not reach the clock port and edge that the chain records as its domain: it reaches another port, or no top port at all. The chain cannot shift as recorded. The message names the chain, the position and the cell. Severity: error.",
-    },
-    CodeInfo {
-        code: SHARED_MODULE,
-        summary: "a module is instantiated more than once",
-        explanation: "A chain cell is one instance of a cell in one module, so the rule check needs each module that holds flops to be instantiated once. The message names the module and the number of its instances. Run the `uniquify` stage of `synthesize` first. The flops of the module are checked in the context of its first instance. Severity: error.",
     },
     CodeInfo {
         code: ASYNC_INTERNAL,

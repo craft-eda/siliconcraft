@@ -20,7 +20,7 @@ use sc_core::geom::{Orient, Point, Rect};
 use sc_db::library::model::{Site, Symmetry};
 use sc_db::{BlockageKind, PlaceStatus, PortDir, RegionKind};
 use sc_place::codes::{
-    BLOCKAGE_IGNORED, HIERARCHICAL, MIXED_ROWS, NO_MOVABLE, NO_ROWS, PIN_POSITION, PORT_NO_IO_PIN,
+    BLOCKAGE_IGNORED, MIXED_ROWS, NO_MOVABLE, NO_ROWS, PIN_POSITION, PORT_NO_IO_PIN,
     REGION_MEMBERS, ROW_SHAPE, ROW_SITE, SITE_SIZE, UNPLACED_FIXED,
 };
 use sc_place::{ObjSrc, Segment};
@@ -271,7 +271,7 @@ fn an_unplaced_block_is_a_movable_macro() {
 }
 
 #[test]
-fn shared_module_is_plc0003() {
+fn shared_module_is_db0225() {
     let mut db = design(&one_cell());
     let mut t = db.begin();
     let top = t.design().top.unwrap();
@@ -282,13 +282,11 @@ fn shared_module_is_plc0003() {
     }
     let _ = t.commit("modules");
     let e = model_err(&db);
-    assert_eq!(e.code().as_str(), HIERARCHICAL.as_str());
-    assert!(
-        e.message.contains("`u2`") && e.message.contains("module `sub`"),
-        "{}",
-        e.message
+    assert_eq!(e.code().as_str(), "DB0225");
+    assert_eq!(
+        e.message,
+        "module `sub` is instantiated more than once (1 more, such as `u2`); run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first"
     );
-    assert!(e.message.contains("uniquify"), "{}", e.message);
 }
 
 #[test]

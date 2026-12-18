@@ -21,8 +21,6 @@ use sc_core::names::NameLookup;
 use sc_db::library::PinDirection;
 use sc_db::{Csr, Design, LibSet, MasterRef, Op, PortDir};
 
-use crate::codes::NOT_UNIQUIFIED;
-
 /// How a segment is entered, or what drives the flat net.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
@@ -522,12 +520,14 @@ impl NetSegments {
     /// Indexes `design`.
     ///
     /// # Errors
-    /// `OPT0003` when a module has more than one instance. It names the module with the lowest
-    /// ID that has, and two of its instances.
+    /// `DB0225` when a module has more than one instance. It names the module with the lowest
+    /// ID that has, and a later instance of it.
     pub fn build(design: &Design) -> Result<NetSegments, Diagnostic> {
         let d = design;
         let mut parent_inst: Vec<Option<InstId>> = vec![None; d.modules.len() as usize];
         let mut second: Vec<Option<InstId>> = vec![None; d.modules.len() as usize];
+        // The instances beyond the first of each module.
+        let mut extra: Vec<u32> = vec![0; d.modules.len() as usize];
         for i in 0..d.insts.len() {
             let id = InstId::new(i);
             if !d.insts.is_alive(id) {
@@ -539,34 +539,28 @@ impl NetSegments {
             let s = sub.index();
             if parent_inst[s].is_none() {
                 parent_inst[s] = Some(id);
-            } else if second[s].is_none() {
-                second[s] = Some(id);
+            } else {
+                extra[s] += 1;
+                if second[s].is_none() {
+                    second[s] = Some(id);
+                }
             }
         }
         if let Some(m) = second.iter().position(Option::is_some) {
-            let label = |i: InstId| {
-                let module = *d.insts.parent.get(i.raw());
-                format!(
-                    "`{}`",
-                    sc_core::hier_name::object(
-                        d.name(*d.modules.name.get(module.raw())),
-                        d.name(*d.insts.name.get(i.raw()))
-                    )
-                )
+            let Some(b) = second[m] else {
+                unreachable!("the module has a second instance");
             };
-            let (Some(a), Some(b)) = (parent_inst[m], second[m]) else {
-                unreachable!("a module with a second instance has a first");
-            };
-            return Err(Diagnostic::new(
-                NOT_UNIQUIFIED,
-                format!(
-                    "module `{}` has more than one instance, such as {} and {}: the design is \
-                     not uniquified",
-                    d.name(*d.modules.name.get(u32::try_from(m).unwrap_or(0))),
-                    label(a),
-                    label(b)
+            return Err(sc_db::hier::SharedModule {
+                inst: sc_core::hier_name::object(
+                    d.name(*d.modules.name.get(d.insts.parent.get(b.raw()).raw())),
+                    d.name(*d.insts.name.get(b.raw())),
                 ),
-            ));
+                module: d
+                    .name(*d.modules.name.get(u32::try_from(m).unwrap_or(0)))
+                    .to_owned(),
+                count: extra[m],
+            }
+            .diagnostic());
         }
         let mut port_of = HashMap::new();
         for p in 0..d.ports.len() {
@@ -732,8 +726,8 @@ impl<'a> Hier<'a> {
     /// Indexes `design`.
     ///
     /// # Errors
-    /// `OPT0003` when a module has more than one instance. It names the module with the lowest
-    /// ID that has, and two of its instances.
+    /// `DB0225` when a module has more than one instance. It names the module with the lowest
+    /// ID that has, and a later instance of it.
     pub fn new(design: &'a Design, libs: &'a LibSet) -> Result<Hier<'a>, Diagnostic> {
         Ok(Hier {
             design,

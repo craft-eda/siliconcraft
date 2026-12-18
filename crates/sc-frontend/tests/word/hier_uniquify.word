@@ -5,7 +5,7 @@ module "leaf" {
   %2 = add %0, %1 : i8 loc "hier_uniquify.leaf.sv" 187..195
   output "q" %2 loc "hier_uniquify.leaf.sv" 169..170
 }
-module "leaf__1" {
+module "leaf_1" {
   %0 = input "d" : i4 loc "hier_uniquify.leaf.sv" 141..142
   %1 = const 0x1 : i4 loc "hier_uniquify.leaf.sv" 191..195
   %2 = add %0, %1 : i4 loc "hier_uniquify.leaf.sv" 187..195
@@ -17,7 +17,7 @@ module "hier_uniquify" {
   %2 = not %0 : i8 loc "hier_uniquify.sv" 368..370
   %3 = inst "leaf" "u1" (%2) : i8 loc "hier_uniquify.sv" 361..381
   %4 = extract %0, 0 : i4 loc "hier_uniquify.sv" 406..412
-  %5 = inst "leaf__1" "u2" (%4) : i4 loc "hier_uniquify.sv" 399..422
+  %5 = inst "leaf_1" "u2" (%4) : i4 loc "hier_uniquify.sv" 399..422
   output "y8a" %1 loc "hier_uniquify.sv" 246..249
   output "y8b" %3 loc "hier_uniquify.sv" 274..277
   output "y4" %5 loc "hier_uniquify.sv" 302..304

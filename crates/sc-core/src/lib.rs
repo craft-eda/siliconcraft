@@ -5,6 +5,7 @@
 //! `Serialize`, `Deserialize` and `JsonSchema` impls; the `fuzzy` feature adds the one fuzzy
 //! matcher of names (`fuzzy`).
 
+pub mod copy_name;
 pub mod digest;
 pub mod fit_name;
 #[cfg(feature = "fuzzy")]

@@ -148,7 +148,10 @@ impl Pass<BitSubject> for MergeModules<'_> {
         let blocks = blocks_in(&subject.ir, self.design);
         let kept = shared_boundaries(&subject.ir, &blocks, &counts, self.min_gates);
         check_merged_are_boundaries(&subject.ir, &kept, &report.members)?;
-        env.emit(shared_note(&report));
+        env.emit(shared_note(
+            &report,
+            self.design.ext::<sc_db::HierRecord>(&sc_db::HIER),
+        ));
         for (name, v) in [
             ("merged", f64::from(report.merged)),
             (

@@ -14,7 +14,7 @@ impl Replay {
     /// and are in net order.
     ///
     /// # Errors
-    /// `PWR0104` for a design with a module of more than one instance, as the names
+    /// `DB0225` for a design with a module of more than one instance, as the names
     /// of its nets are ambiguous.
     #[allow(
         clippy::cast_precision_loss,
@@ -26,7 +26,7 @@ impl Replay {
         file: &str,
         scope: &str,
     ) -> Result<Annotation, Diagnostic> {
-        let nets = DesignNets::of_source(nl.design, SourceKind::Replay)?;
+        let nets = DesignNets::of(nl.design)?;
         let fp = fingerprint(nl.design, &nets);
         let duration = self.duration_ticks();
         let ns = duration * self.tick_fs as f64 / 1e6;

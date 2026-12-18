@@ -544,3 +544,35 @@ fn golden_digest_of_a_small_module() {
         "2bde3a53b36b5b239751da95ba7fddd913a3b6322b695c51a70f98ebf2e82b2e"
     );
 }
+
+/// Copies of one module, named by `sc_core::copy_name`, have the digest of the module: the
+/// digest reads no name, so no suffix of a name is read either. A module of another body
+/// with a copy-like name differs.
+#[test]
+fn copies_digest_as_the_module_does_and_the_name_is_not_read() {
+    let mut ir = BitIr::new();
+    let and_module = |ir: &mut BitIr, name: &str, xor: bool| {
+        let m = ir.add_module(name);
+        let a = ir.add_input(m, "a", 0).unwrap();
+        let b = ir.add_input(m, "b", 0).unwrap();
+        let g = if xor {
+            ir.xor(m, a, b, None)
+        } else {
+            ir.and(m, a, b, None)
+        }
+        .unwrap();
+        ir.add_output(m, "y", 0, g).unwrap();
+        m
+    };
+    let def = and_module(&mut ir, "leaf", false);
+    let c1 = and_module(&mut ir, &sc_core::copy_name::copy_name("leaf", 1), false);
+    let c2 = and_module(&mut ir, &sc_core::copy_name::copy_name("leaf", 2), false);
+    let other = and_module(&mut ir, &sc_core::copy_name::copy_name("leaf", 3), true);
+    let d = ir.module_digests(&Serial, &dp());
+    let body = |m: BModuleId| d.body[m.index()];
+    assert_eq!(body(def), body(c1));
+    assert_eq!(body(def), body(c2));
+    assert_ne!(body(def), body(other));
+    assert!(ir.same_body(def, c2, &dp()));
+    assert!(!ir.same_body(def, other, &dp()));
+}

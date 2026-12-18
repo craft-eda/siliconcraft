@@ -122,8 +122,6 @@ pub const SAIF_PIN_NO_NET: Code = Code::note("PWR0055");
 pub const SAIF_NONE_ANNOTATED: Code = Code::error("PWR0056");
 /// A SAIF file that annotates less than half of the nets, with no minimum asked for.
 pub const SAIF_LOW_SHARE: Code = Code::warning("PWR0057");
-/// A module of the design is reached twice, so its nets have no one name.
-pub const SAIF_SHARED_MODULE: Code = Code::error("PWR0058");
 /// Nets of the design that share one name.
 pub const SAIF_SHARED_NAME: Code = Code::note("PWR0059");
 /// Nets with no entry that a module boundary joins to an annotated net.
@@ -189,8 +187,6 @@ pub const WAVE_SCOPE_EMPTY: Code = Code::error("PWR0088");
 pub const WAVE_NO_WINDOW: Code = Code::error("PWR0089");
 /// Waveform without a usable time scale.
 pub const WAVE_NO_TIMESCALE: Code = Code::error("PWR0090");
-/// A module of the design is reached more than once, in the match of a waveform.
-pub const WAVE_SHARED_MODULE: Code = Code::error("PWR0091");
 /// `io.read_waveform` cannot write its list file.
 pub const WAVE_LIST_OUT: Code = Code::error("PWR0092");
 /// Minimum annotated share of a waveform read not valid.
@@ -215,8 +211,6 @@ pub const REPLAY_STALE: Code = Code::warning("PWR0101");
 pub const REPLAY_CHANGED: Code = Code::warning("PWR0102");
 /// Annotated clock net with a density other than its clock, from a replay.
 pub const REPLAY_CLOCK_MISMATCH: Code = Code::warning("PWR0103");
-/// A module of more than one instance, in the annotation of a replay.
-pub const REPLAY_SHARED_MODULE: Code = Code::error("PWR0104");
 /// Counts of a replay that do not fit the library cell.
 pub const COUNTS_STALE: Code = Code::warning("PWR0105");
 /// Counts of a replay for instances the design does not have.
@@ -620,11 +614,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Less than half of the nets of the design are annotated by the SAIF file (a net that a module boundary joins to an annotated net counts as annotated) and `min_annotated_share` was not given, so the step succeeds and the report says so. The rest takes propagation. Give `min_annotated_share` to make a low share an error. The message gives the counts. Severity: warning.",
     },
     CodeInfo {
-        code: SAIF_SHARED_MODULE,
-        summary: "A module of the design is reached more than once",
-        explanation: "A module has more than one instance, so its nets have more than one hierarchical name and the SAIF file cannot be matched to them. Run the `uniquify` stage of `synthesize` first. The message names the first instance and the module. Nothing is stored. Severity: error.",
-    },
-    CodeInfo {
         code: SAIF_SHARED_NAME,
         summary: "Nets of the design that share a name",
         explanation: "Two or more nets of the design have the same hierarchical name (an escaped scalar `x[1]` and the bit 1 of the bus `x`, or a net of a module and a net with the same flat name). A SAIF file names them alike, so only the first net in design order can take an entry; the others are not matched. The message gives the number of nets and the first names. Severity: note.",
@@ -785,11 +774,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The trace has no time scale (`WAV0106`), or its tick is not a whole number of femtoseconds that fits in 64 bits, so no count of toggles can become a density per ns and no default is taken. Nothing is stored. Severity: error.",
     },
     CodeInfo {
-        code: WAVE_SHARED_MODULE,
-        summary: "A module of the design is reached more than once, in the match of a waveform",
-        explanation: "A module has more than one instance, so its nets have more than one hierarchical name and the trace cannot be matched to them. Run the `uniquify` stage of `synthesize` first. The message names the first instance and the module. Nothing is stored. Severity: error.",
-    },
-    CodeInfo {
         code: WAVE_LIST_OUT,
         summary: "io.read_waveform cannot write its list file",
         explanation: "The file that `list_out` of `io.read_waveform` names cannot be created or written. The message gives the path and the reason of the system. Nothing is stored. Severity: error.",
@@ -850,11 +834,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A net that is the source of a clock of the constraints has an entry in the annotation stored by `power.replay`, and its density differs from `2 / period` of that clock by more than 10 percent. The entry is used, as for every net, but the replay ran at another clock than the constraints, and the nets with no entry, the input defaults and the slews use the constraints. The message gives the clock, the density of the replay and the constraints and their ratio. Severity: warning.",
     },
     CodeInfo {
-        code: REPLAY_SHARED_MODULE,
-        summary: "A module of more than one instance, in the annotation of a replay",
-        explanation: "A module of the design is instantiated more than once, so its nets have no one hierarchical name and the annotation of `power.replay`, which names nets, would give one name to several nets. Run the `uniquify` stage of `synthesize` first. The message names the module, the count and the first instance. Severity: error.",
-    },
-    CodeInfo {
         code: COUNTS_STALE,
         summary: "Counts of a replay that do not fit the library cell",
         explanation: "The counts that `power.replay` stored for an instance were made for another library cell, or for the same cell with another layout of its parts (the groups, pins and their order), than the library of the report has: the key of the cell and its layout does not match, or the counts do not fill the parts they name. They are not used and the instance takes the probability model. The message gives the number of such instances. Replay the trace again with the library of the report. Severity: warning.",
@@ -882,6 +861,7 @@ mod tests {
 
     #[test]
     fn power_codes_are_valid() {
+        const RETIRED: [u32; 4] = [20, 58, 91, 104];
         let mut seen = std::collections::BTreeSet::new();
         for c in CODES {
             let s = c.code.as_str();
@@ -892,14 +872,20 @@ mod tests {
             let want = format!("Severity: {sev}.");
             assert!(c.explanation.ends_with(&want), "{s}");
         }
-        // PWR0001 to PWR0108 with no gap, except the retired `PWR0020`.
-        assert_eq!(CODES.len(), 107);
-        for n in (1..=108).filter(|&n| n != 20) {
+        // PWR0001 to PWR0108 with no gap, except the retired `PWR0020` and the codes that
+        // `DB0225` replaced.
+        assert_eq!(CODES.len(), 104);
+        for n in (1..=108).filter(|n| !RETIRED.contains(n)) {
             assert!(
                 seen.contains(&format!("PWR{n:04}")),
                 "PWR{n:04} not registered"
             );
         }
-        assert!(!seen.contains("PWR0020"), "PWR0020 is retired");
+        for n in RETIRED {
+            assert!(
+                !seen.contains(&format!("PWR{n:04}")),
+                "PWR{n:04} is retired"
+            );
+        }
     }
 }

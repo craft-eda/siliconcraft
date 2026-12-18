@@ -908,11 +908,8 @@ fn counts_check(
     let ann = rep
         .annotation(nl, "rtl", SCOPE)
         .map_err(|d| anyhow::anyhow!("{}", d.message))?;
-    let dn = sc_power::annotation::DesignNets::of_source(
-        &snap.design,
-        sc_power::annotation::SourceKind::Replay,
-    )
-    .map_err(|d| anyhow::anyhow!("{}", d.message))?;
+    let dn = sc_power::annotation::DesignNets::of(&snap.design)
+        .map_err(|d| anyhow::anyhow!("{}", d.message))?;
     let applied = ann.apply(&snap.design, &dn);
     if applied.cells != a || applied.cells_stale.count != 0 {
         let _ = writeln!(

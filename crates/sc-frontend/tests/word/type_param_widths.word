@@ -8,22 +8,22 @@ module "mid" {
   %1 = inst "leaf" "u" (%0) : i8 loc "type_param_widths.sv" 447..463
   output "q" %1 loc "type_param_widths.sv" 426..427
 }
-module "leaf__1" {
+module "leaf_1" {
   %0 = input "d" : i4 loc "type_param_widths.sv" 302..303
   output "q" %0 loc "type_param_widths.sv" 318..319
 }
-module "mid__1" {
+module "mid_1" {
   %0 = input "d" : i4 loc "type_param_widths.sv" 410..411
-  %1 = inst "leaf__1" "u" (%0) : i4 loc "type_param_widths.sv" 447..463
+  %1 = inst "leaf_1" "u" (%0) : i4 loc "type_param_widths.sv" 447..463
   output "q" %1 loc "type_param_widths.sv" 426..427
 }
-module "leaf__2" {
+module "leaf_2" {
   %0 = input "d" : i16 loc "type_param_widths.sv" 302..303
   output "q" %0 loc "type_param_widths.sv" 318..319
 }
-module "mid__2" {
+module "mid_2" {
   %0 = input "d" : i16 loc "type_param_widths.sv" 410..411
-  %1 = inst "leaf__2" "u" (%0) : i16 loc "type_param_widths.sv" 447..463
+  %1 = inst "leaf_2" "u" (%0) : i16 loc "type_param_widths.sv" 447..463
   output "q" %1 loc "type_param_widths.sv" 426..427
 }
 module "type_param_widths" {
@@ -31,8 +31,8 @@ module "type_param_widths" {
   %1 = input "a4" : i4 loc "type_param_widths.sv" 583..585
   %2 = input "a16" : i16 loc "type_param_widths.sv" 639..642
   %3 = inst "mid" "m8" (%0) : i8 loc "type_param_widths.sv" 754..773
-  %4 = inst "mid__1" "m4" (%1) : i4 loc "type_param_widths.sv" 794..813
-  %5 = inst "mid__2" "m16" (%2) : i16 loc "type_param_widths.sv" 841..863
+  %4 = inst "mid_1" "m4" (%1) : i4 loc "type_param_widths.sv" 794..813
+  %5 = inst "mid_2" "m16" (%2) : i16 loc "type_param_widths.sv" 841..863
   output "y8" %3 loc "type_param_widths.sv" 555..557
   output "y4" %4 loc "type_param_widths.sv" 611..613
   output "y16" %5 loc "type_param_widths.sv" 668..671

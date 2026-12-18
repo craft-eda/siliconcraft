@@ -285,7 +285,8 @@ fn shared_modules_are_reported_alike_by_the_table_and_both_variants() {
         SharedModule {
             inst: once.path_of_cut(first).unwrap().as_flat().to_owned(),
             module: "c".to_owned(),
-            count: u32::try_from(once.cuts().len()).unwrap(),
+            // The instances of `c` beyond its first; the cut of `a` at `u2` is another module's.
+            count: 1,
         }
     );
     assert_eq!(plain.inst, "u1/y");
@@ -295,4 +296,46 @@ fn shared_modules_are_reported_alike_by_the_table_and_both_variants() {
         *from_table.entry(m).or_default() += 1;
     }
     assert_eq!(occurrence_counts(&tree), from_table);
+}
+
+/// The one diagnostic of a module used twice: `DB0225`, with the module, the count of the
+/// instances beyond the first, one such instance and advice that names a command.
+#[test]
+fn a_shared_module_is_the_one_diagnostic_db0225() {
+    let d = shared();
+    let shared = module_prefixes(&d).unwrap_err();
+    let e = sc_db::hier::module_prefixes_or_diagnostic(&d).unwrap_err();
+    assert_eq!(e, shared.diagnostic());
+    assert_eq!(e.code().as_str(), "DB0225");
+    assert_eq!(e.severity(), sc_api::diag::Severity::Error);
+    assert_eq!(
+        e.message,
+        "module `c` is instantiated more than once (1 more, such as `u1/y`); run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first"
+    );
+    // The power match reads the same helper: a SAIF, a waveform and a replay get this error.
+    let p = sc_power::annotation::DesignNets::of(&d).err().unwrap();
+    assert_eq!(p, e);
+}
+
+/// The advice of `DB0225` names commands that are registered, spelled as the user types them,
+/// and the stage it names is one that `synthesize` takes.
+#[test]
+fn the_advice_of_db0225_names_registered_commands() {
+    let build = sc_cmd_base::BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false);
+    let reg = sc_app::Registry::standard(&build).unwrap();
+    let e = sc_db::hier::module_prefixes_or_diagnostic(&shared()).unwrap_err();
+    let spans: Vec<&str> = e.message.split('`').skip(1).step_by(2).collect();
+    let words: Vec<&str> = spans
+        .iter()
+        .filter_map(|s| s.split_whitespace().next())
+        .collect();
+    assert!(
+        words.contains(&"design.flatten") && words.contains(&"synthesize"),
+        "{words:?}"
+    );
+    for cmd in ["design.flatten", "synthesize"] {
+        assert!(reg.command(cmd).is_some(), "{cmd} is not registered");
+    }
+    let advice = spans.iter().find(|s| s.starts_with("synthesize")).unwrap();
+    assert_eq!(*advice, "synthesize -from uniquify -to uniquify");
 }

@@ -837,20 +837,6 @@ impl BitIr {
     }
 }
 
-/// The definition name of a module name: the name without a `__<digits>` parameter-set suffix.
-/// The one rule of the suffix: `sc_synth::tops::is_module_of` calls it.
-#[must_use]
-pub fn definition_name(name: &str) -> &str {
-    match name.rsplit_once("__") {
-        Some((def, k))
-            if !def.is_empty() && !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()) =>
-        {
-            def
-        }
-        _ => name,
-    }
-}
-
 /// The modules of `modules` grouped by class and content digest, a group for each pair that
 /// has two or more, ordered by the lowest module ID of the group, IDs ascending inside.
 pub(crate) fn groups(

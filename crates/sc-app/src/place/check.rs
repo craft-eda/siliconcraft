@@ -853,7 +853,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_module_is_plc0003_until_design_uniquify() {
+    fn a_shared_module_is_db0225_until_it_is_flattened_or_uniquified() {
         let reg = standard();
         let (mut ctx, _dir) = loaded(&reg);
         legalise(&mut ctx);
@@ -877,8 +877,27 @@ mod tests {
         }
         let _ = t.commit("hierarchy");
         let err = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap_err();
-        assert_eq!(err.code().as_str(), "PLC0003");
-        assert!(err.message.contains("uniquify"), "{}", err.message);
+        assert_eq!(err.code().as_str(), "DB0225");
+        assert!(
+            err.message
+                .starts_with("module `sub` is instantiated more than once (1 more, such as `")
+                && err.message.ends_with(
+                    "run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first"
+                ),
+            "{}",
+            err.message
+        );
+        // The placer of the optimisation passes reads the same model and refuses with the same
+        // code and message. (`floorplan.place_pins` reads the pin rules before the model: it is
+        // refused for them first on this design, and its own check of the hierarchy is the
+        // same helper.)
+        let placer = sc_opt::pass_placer::PassPlacer::new(&ctx.db, &mut ctx.env)
+            .err()
+            .unwrap();
+        assert_eq!(
+            (placer.code().as_str(), &placer.message),
+            ("DB0225", &err.message)
+        );
 
         for k in reg.knobs() {
             if ctx.env.knobs.get(&k.name).is_none() {

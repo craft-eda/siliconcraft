@@ -50,6 +50,22 @@ fn callees(ir: &BitIr, m: BModuleId) -> Vec<BModuleId> {
         .collect()
 }
 
+/// The parameter-set links of the modules of the tests, as the hierarchy record holds them:
+/// `(module, definition)`. A module with no link is its own definition.
+const SETS: &[(&str, &str)] = &[
+    ("cell__1", "cell"),
+    ("cell__2", "cell"),
+    ("cell__3", "cell"),
+    ("f__1", "f"),
+    ("f__2", "f"),
+];
+
+fn definition_of(name: &str) -> &str {
+    SETS.iter()
+        .find(|(m, _)| *m == name)
+        .map_or(name, |(_, d)| d)
+}
+
 #[test]
 fn merge_keeps_the_lowest_id() {
     let mut ir = BitIr::new();
@@ -64,7 +80,7 @@ fn merge_keeps_the_lowest_id() {
     assert_eq!(report.contents, 2);
     assert_eq!(report.occurrences, 3);
     assert_eq!(
-        report.by_definition,
+        report.by_definition(definition_of),
         vec![("cell".to_owned(), 1, 2), ("top".to_owned(), 1, 1)]
     );
     check(&ir);
@@ -80,7 +96,10 @@ fn different_parameters_are_not_merged() {
     assert_eq!(ir.modules(), vec![f1, f2, p]);
     assert_eq!(callees(&ir, p), vec![f1, f2]);
     assert_eq!(report.merged, 0);
-    assert_eq!(report.by_definition[0], ("f".to_owned(), 2, 2));
+    assert_eq!(
+        report.by_definition(definition_of)[0],
+        ("f".to_owned(), 2, 2)
+    );
 }
 
 #[test]

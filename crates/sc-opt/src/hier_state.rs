@@ -117,7 +117,7 @@ impl HierState {
     /// describes this epoch, else a new build.
     ///
     /// # Errors
-    /// `OPT0003` from a build.
+    /// `DB0225` from a build.
     pub fn get<'a>(
         &mut self,
         epoch: Epoch,

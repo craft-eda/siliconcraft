@@ -233,7 +233,7 @@ fn a_failed_trial_leaves_the_epoch() {
 }
 
 #[test]
-fn a_design_that_is_not_uniquified_is_opt0003() {
+fn a_design_that_is_not_uniquified_is_db0225() {
     let dir = tempfile::tempdir().unwrap();
     let reg = registry();
     let mut c = ctx(&reg, None, true);
@@ -244,7 +244,15 @@ fn a_design_that_is_not_uniquified_is_opt0003() {
     std::fs::write(&s, SDC).unwrap();
     call(&reg, &mut c, "io.read_sdc", json!({"files": [s]})).unwrap();
     let e = call(&reg, &mut c, "buffer", json!({})).unwrap_err();
-    assert_eq!(e.code().as_str(), "OPT0003", "{}", e.message);
+    assert_eq!(e.code().as_str(), "DB0225", "{}", e.message);
+    assert!(
+        e.message.contains("is instantiated more than once")
+            && e.message.ends_with(
+                "run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first"
+            ),
+        "{}",
+        e.message
+    );
 }
 
 /// Runs the command in a pool of `threads` and returns the Verilog text and the design.

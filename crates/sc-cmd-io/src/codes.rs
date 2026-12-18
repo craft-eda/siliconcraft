@@ -95,6 +95,6 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BLOCK_UNKNOWN,
         summary: "design.block names no definition",
-        explanation: "`design.block` was given a name that no module of the Word IR and no module of the design comes from. A module comes from a definition when it is named like it, or `<definition>__<k>` for another parameter set in the Word IR, or when the `uniquify` stage of `synthesize` made it as a copy of it. The message names the module. Check the spelling: the name is the RTL name of the module, as `read` and `elaborate` have it. The design is as it was. Severity: error.",
+        explanation: "`design.block` was given a name that no module of the Word IR and no module of the design comes from. A module comes from a definition when it is named like it, or has a copy link to it (another parameter set in the Word IR, or a copy made by the `uniquify` stage of `synthesize`). The message names the module. Check the spelling: the name is the RTL name of the module, as `read` and `elaborate` have it. The design is as it was. Severity: error.",
     },
 ];

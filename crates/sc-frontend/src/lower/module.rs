@@ -18,7 +18,7 @@ use sc_word::{OpId, OpSpec, SrcSpan, ValueId, WModuleId, WordIr};
 
 use super::driver::{Drivers, OutConn, declaration_assigns, eval_const_bits};
 use super::lvalue::{Target, targets};
-use super::name::{Layouts, Leaf, module_names};
+use super::name::{Layouts, Leaf, name_modules};
 use super::proc::{
     ProcUnit, bits_from, lower_proc, register_inits, remove_dead_ops, unit as proc_unit,
 };
@@ -127,6 +127,9 @@ fn function_pins(f: &Function) -> Vec<usize> {
         .collect()
 }
 
+/// The Word IR, the Word modules of the tops and the parameter-set links.
+type Lowered3 = (WordIr, Vec<WModuleId>, Vec<(String, String)>);
+
 /// Lowers every module of the exchange.
 ///
 /// A module that fails gives its errors and the run goes on with the next one; a module that
@@ -148,8 +151,9 @@ pub(crate) fn lower_modules(
     fold: &mut Fold,
     diags: &mut Vec<Diagnostic>,
     check: &dyn Fn() -> Result<(), Diagnostic>,
-) -> Result<(WordIr, Vec<WModuleId>), Errors> {
-    let names = module_names(ex);
+) -> Result<Lowered3, Errors> {
+    let module_names = name_modules(ex, &|n| libs.is_some_and(|l| l.cell(n).is_some()));
+    let (names, sets) = (module_names.names, module_names.links);
     let layouts = Layouts::new(ex);
     let mut ir = WordIr::new();
     ir.set_probes(fold.probes());
@@ -294,7 +298,7 @@ pub(crate) fn lower_modules(
                 .map(|c| c.word)
         })
         .collect();
-    Ok((ir, tops))
+    Ok((ir, tops, sets))
 }
 
 /// `NAME=VALUE` pairs joined by `, `, or `no parameters`.

@@ -72,18 +72,15 @@ pub fn merge_classes(
         for &m in &modules {
             let n = ir.module_name(m);
             if hier.is_block(n) {
-                keys.insert(n.to_owned(), 0);
+                keys.insert(hier.definition(n).to_owned(), 0);
             }
         }
     }
     for (k, v) in keys.values_mut().enumerate() {
         *v = u32::try_from(k + 1).unwrap_or(u32::MAX);
     }
-    let block_of = |n: &str| -> Option<u32> {
-        keys.get(n)
-            .or_else(|| keys.get(sc_bit::digest::definition_name(n)))
-            .copied()
-    };
+    let block_of =
+        |n: &str| -> Option<u32> { keys.get(hier.map_or(n, |h| h.definition(n))).copied() };
     let gates: Vec<u32> = sc_kernel::rows::map_range(modules.len(), |i| gates_of(ir, modules[i]));
     let is_root: BTreeSet<BModuleId> = roots.iter().copied().collect();
     let mut class = vec![0u32; len];
@@ -313,8 +310,9 @@ pub fn meet_notes(ir: &BitIr, bits: &[(BModuleId, u32)]) -> Vec<Diagnostic> {
 /// The note `SYN0134` for a merge: the modules merged, the distinct contents and occurrences,
 /// and for the definitions with most occurrences their contents and occurrences.
 #[must_use]
-pub fn shared_note(report: &MergeReport) -> Diagnostic {
-    let mut defs: Vec<&(String, u32, u64)> = report.by_definition.iter().collect();
+pub fn shared_note(report: &MergeReport, hier: Option<&sc_db::HierRecord>) -> Diagnostic {
+    let by_definition = report.by_definition(|n| hier.map_or(n, |h| h.definition(n)));
+    let mut defs: Vec<&(String, u32, u64)> = by_definition.iter().collect();
     defs.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
     let listed: Vec<String> = defs
         .iter()
@@ -355,5 +353,62 @@ mod tests {
             "module a stands for merged modules but is not a boundary"
         );
         assert!(check_merged_are_boundaries(&ir, &[a], &[(b, a)]).is_ok());
+    }
+
+    /// A module with one gate: an `and` or an `xor` of its two inputs.
+    fn gate_module(ir: &mut BitIr, name: &str, xor: bool) -> BModuleId {
+        let m = ir.add_module(name);
+        let a = ir.add_input(m, "a", 0).unwrap();
+        let b = ir.add_input(m, "b", 0).unwrap();
+        let g = if xor {
+            ir.xor(m, a, b, None)
+        } else {
+            ir.and(m, a, b, None)
+        }
+        .unwrap();
+        ir.add_output(m, "y", 0, g).unwrap();
+        m
+    }
+
+    /// The modules of a block definition share one class, whether they are content copies or
+    /// other parameter sets of it; another definition and a module that is no block do not. A
+    /// class only allows a merge: two parameter sets with different content stay two modules.
+    #[test]
+    fn copies_and_parameter_sets_of_a_block_share_a_class_and_different_content_does_not_merge() {
+        let mut ir = BitIr::new();
+        let leaf = gate_module(&mut ir, "leaf", false);
+        let set = gate_module(&mut ir, "leaf_1", true);
+        let copy = gate_module(&mut ir, "leaf_2", false);
+        let other = gate_module(&mut ir, "other", false);
+        let mut db = sc_db::Db::new();
+        let mut t = db.begin();
+        let rec = sc_db::HierRecord::default()
+            .with_block("leaf")
+            .with_origins(&[("leaf_2".to_owned(), "leaf".to_owned())])
+            .with_parameter_sets(&[("leaf_1".to_owned(), "leaf".to_owned())]);
+        t.set_extension(std::sync::Arc::new(rec)).unwrap();
+        let _ = t.commit("record");
+        let snap = db.snapshot();
+        let class = merge_classes(&ir, &snap.design, &[], 0);
+        let of = |m: BModuleId| class[m.index()];
+        assert_eq!(of(leaf), of(set));
+        assert_eq!(of(leaf), of(copy));
+        assert_ne!(of(leaf), 0);
+        assert_eq!(of(other), 0, "a module that is no block");
+        // The copy has the content of the origin and merges; the set has other logic and stays.
+        let report = sc_bit::merge::merge_equal(
+            &mut ir,
+            &sc_bit::flat::Serial,
+            &sc_db::tables::DpRegionTable::default(),
+            &class,
+        );
+        assert_eq!(report.merged, 1, "{report:?}");
+        assert!(ir.modules().contains(&set) && ir.modules().contains(&leaf));
+        assert!(!ir.modules().contains(&copy));
+        // The report groups the sets and the copies under the definition.
+        let h = snap.design.ext::<sc_db::HierRecord>(&sc_db::HIER);
+        let by_definition = report.by_definition(|n| h.map_or(n, |h| h.definition(n)));
+        let contents = by_definition.iter().find(|r| r.0 == "leaf").map(|r| r.1);
+        assert_eq!(contents, Some(2));
     }
 }
