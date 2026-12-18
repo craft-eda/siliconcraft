@@ -38,6 +38,7 @@ mod fuzz_synth;
 mod help_examples;
 mod hier_bench;
 mod ispd08;
+mod lstsq;
 mod mdtext;
 mod oracle;
 mod oracle_logic;

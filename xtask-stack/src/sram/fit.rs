@@ -170,65 +170,15 @@ impl Quantity {
     }
 }
 
-/// Solves `a x = b` by Gaussian elimination with partial pivoting. `None` if singular.
-#[allow(clippy::many_single_char_names, reason = "matrix indices and rows")]
-fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
-    let n = b.len();
-    for col in 0..n {
-        let piv = (col..n).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
-        if a[piv][col].abs() < 1e-12 {
-            return None;
-        }
-        a.swap(col, piv);
-        b.swap(col, piv);
-        for r in col + 1..n {
-            let f = a[r][col] / a[col][col];
-            let pivot_row = a[col].clone();
-            for (x, p) in a[r].iter_mut().zip(&pivot_row).skip(col) {
-                *x -= f * p;
-            }
-            let v = b[col];
-            b[r] -= f * v;
-        }
-    }
-    let mut x = vec![0.0; n];
-    for r in (0..n).rev() {
-        let s: f64 = (r + 1..n).map(|c| a[r][c] * x[c]).sum();
-        x[r] = (b[r] - s) / a[r][r];
-    }
-    Some(x)
-}
-
-/// Least squares coefficients of `terms` for `q` on `points`: the normal equations on columns
-/// scaled to unit largest value, so the matrix is well conditioned.
+/// Least squares coefficients of `terms` for `q` on `points` ([`crate::lstsq::lstsq`]).
 #[must_use]
 pub fn lstsq(points: &[Point], q: Quantity, terms: &[Term]) -> Option<Vec<f64>> {
-    let n = terms.len();
     let rows: Vec<Vec<f64>> = points
         .iter()
         .map(|p| terms.iter().map(|t| t.eval(p)).collect())
         .collect();
-    let scale: Vec<f64> = (0..n)
-        .map(|c| {
-            rows.iter()
-                .map(|r| r[c].abs())
-                .fold(0.0_f64, f64::max)
-                .max(f64::MIN_POSITIVE)
-        })
-        .collect();
-    let mut ata = vec![vec![0.0; n]; n];
-    let mut atb = vec![0.0; n];
-    for (r, p) in rows.iter().zip(points) {
-        let y = q.value(p);
-        for i in 0..n {
-            atb[i] += r[i] / scale[i] * y;
-            for j in 0..n {
-                ata[i][j] += r[i] / scale[i] * r[j] / scale[j];
-            }
-        }
-    }
-    let x = solve(ata, atb)?;
-    Some(x.iter().zip(&scale).map(|(x, s)| x / s).collect())
+    let y: Vec<f64> = points.iter().map(|p| q.value(p)).collect();
+    crate::lstsq::lstsq(&rows, &y)
 }
 
 /// The value of a fitted form at a point.
