@@ -754,7 +754,22 @@ pub fn run(
         None if dry_run => println!("dry run: nothing pushed"),
         None => println!("nothing to push"),
     }
-    Ok(())
+    exit_status(&r)
+}
+
+/// A merge that dropped a branch fails, so a script or a job sees it; the branches that
+/// passed are pushed all the same.
+fn exit_status(r: &Report) -> Result<()> {
+    if r.dropped.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = r.dropped.iter().map(|(b, _)| b.as_str()).collect();
+    bail!(
+        "{} of {} branch(es) dropped: {}",
+        names.len(),
+        names.len() + r.landed.len(),
+        names.join(", ")
+    )
 }
 
 #[cfg(test)]
@@ -929,6 +944,28 @@ mod tests {
         assert!(r.skip_ci);
         let log = f.remote_log();
         assert!(log.contains("feat: one") && log.contains("feat: two") && !log.contains("bad"));
+        let err = exit_status(&r).unwrap_err().to_string();
+        assert_eq!(err, "1 of 3 branch(es) dropped: bad");
+    }
+
+    #[test]
+    fn a_merge_that_drops_nothing_exits_zero_and_one_that_drops_all_fails() {
+        let clean = Report {
+            landed: vec!["one".to_owned()],
+            ..Report::default()
+        };
+        assert!(exit_status(&clean).is_ok());
+        let all = Report {
+            dropped: vec![
+                ("a".to_owned(), "ci failed".to_owned()),
+                ("b".to_owned(), "conflict at 123 x".to_owned()),
+            ],
+            ..Report::default()
+        };
+        assert_eq!(
+            exit_status(&all).unwrap_err().to_string(),
+            "2 of 2 branch(es) dropped: a, b"
+        );
     }
 
     #[test]
