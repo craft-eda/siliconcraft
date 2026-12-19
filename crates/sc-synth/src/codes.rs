@@ -607,6 +607,8 @@ pub const SYN1725: Code = Code::error("SYN1725");
 pub const SYN1726: Code = Code::error("SYN1726");
 /// `predecode` could not apply an edit.
 pub const SYN1727: Code = Code::error("SYN1727");
+/// `mark_array_reads` could not set a mark.
+pub const SYN1728: Code = Code::error("SYN1728");
 
 /// The library has no tie cell for a constant that the design uses.
 pub const TIE_NO_CELL: Code = Code::error("APP0901");
@@ -2003,6 +2005,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1727,
         summary: "predecode could not apply an edit",
         explanation: "The pass `predecode` builds the equality tests of one value with constants as joins of shared field compares, and removes the old tests. The Word IR refused one of these edits (a width that differs, a killed op that another op still reads, an operand that is no operand). The pass finds each edit from the IR it was given, so this is an internal fault. The design is left as it was. The message names the module and the refusal. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1728,
+        summary: "mark_array_reads could not set a mark",
+        explanation: "The pass `mark_array_reads` marks a `onehot_mux` that reads a table of signals by an index as the read of an array. The Word IR refused the mark: the op is gone or is no `onehot_mux`. The pass finds each op from the IR it was given, so this is an internal fault. The design is left as it was. The message names the module and the op. Severity: error.",
     },
     CodeInfo {
         code: TIE_NO_CELL,

@@ -9,6 +9,7 @@
 /// The pass names, in the order the default flow runs them.
 pub const PASS_NAMES: &[&str] = &[
     // The Word IR.
+    "mark_array_reads",
     "ff_extract",
     "width_reduce",
     "gvn",

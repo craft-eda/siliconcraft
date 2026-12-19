@@ -22,8 +22,8 @@ use crate::uniquify::UniquifyCmd;
 use sc_opt::datapath::Datapath;
 use sc_synth::{
     Canonicalize, ClockGating, CsaMerge, Dce, ExpandArrayGet, ExpandShiftx, ExpandXor, FfExtract,
-    Gvn, Inline, InsertTies, LegalizeDff, LogicCommand, Lower, MemoryMap, MemoryShare,
-    PortConstants, Predecode, RefineUndef, ResourceShare, RetypeArrayReg, Scan, Scorr,
+    Gvn, Inline, InsertTies, LegalizeDff, LogicCommand, Lower, MarkArrayReads, MemoryMap,
+    MemoryShare, PortConstants, Predecode, RefineUndef, ResourceShare, RetypeArrayReg, Scan, Scorr,
     SeqConstprop, Sroa, Techmap, Uniquify, WidthReduce, netlist_codes, runner_codes, techmap_codes,
 };
 
@@ -33,6 +33,7 @@ pub(crate) const ELABORATE: HostedPipeline = HostedPipeline {
     stage: "",
     meta: None,
     passes: &[
+        MarkArrayReads::META,
         FfExtract::META,
         WidthReduce::META,
         Gvn::META,

@@ -14,8 +14,8 @@ use sc_frontend::slang;
 use sc_kernel::Ctx;
 use sc_pass::{run_pass, run_pass_at};
 use sc_synth::{
-    Canonicalize, FfExtract, Gvn, ResourceShare, WidthReduce, WordPassKnobs, WordRefinement,
-    WordSubject,
+    Canonicalize, FfExtract, Gvn, MarkArrayReads, ResourceShare, WidthReduce, WordPassKnobs,
+    WordRefinement, WordSubject,
 };
 use sc_word::{VerifyOptions, WordKnobs, verify};
 use sc_worker::WorkerEnv;
@@ -111,7 +111,7 @@ elaborate -top mac4 -label elaborate
             ).with_worker(),
         ]})
         .with_see_also(&["read", "lib.load"])
-        .with_diagnostics(&["RTL0008", "RTL0009", "RTL0010", "RTL0110", "RTL0136", "RTL0266", "RTL0267", "RTL0268", "RTL0269", "RTL0270", "RTL0271", "RTL0272", "RTL0273", "RTL0274", "RTL0011", "RTL0012", "RTL0401", "RTL0302", "RTL0411", "RTL0412", "RTL0414", "RTL0415", "RTL0416", "RTL0417", "RTL0418", "RTL0419", "RTL0420", "RTL0421", "RTL0422", "RTL0423", "RTL0424", "RTL0425", "RTL0426", "RTL0427", "RTL0428", "RTL0429", "RTL0430", "RTL0431", "RTL0432", "RTL0433", "RTL0434", "RTL0435", "RTL0436", "RTL0437", "WRK0101", "SYN0001", "SYN0002", "SYN0003", "SYN0004", "SYN0005", "SYN0006", "SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119", "SYN0137"])
+        .with_diagnostics(&["RTL0008", "RTL0009", "RTL0010", "RTL0110", "RTL0136", "RTL0266", "RTL0267", "RTL0268", "RTL0269", "RTL0270", "RTL0271", "RTL0272", "RTL0273", "RTL0274", "RTL0011", "RTL0012", "RTL0401", "RTL0302", "RTL0411", "RTL0412", "RTL0414", "RTL0415", "RTL0416", "RTL0417", "RTL0418", "RTL0419", "RTL0420", "RTL0421", "RTL0422", "RTL0423", "RTL0424", "RTL0425", "RTL0426", "RTL0427", "RTL0428", "RTL0429", "RTL0430", "RTL0431", "RTL0432", "RTL0433", "RTL0434", "RTL0435", "RTL0436", "RTL0437", "WRK0101", "SYN0001", "SYN0002", "SYN0003", "SYN0004", "SYN0005", "SYN0006", "SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119", "SYN0137", "SYN1728"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_frame(
@@ -271,7 +271,11 @@ fn finish(
     // The passes run in the order of the step's pipeline, or of the default one.
     // A pass with a switch (`synth.word.*`) is in the default list only while its knob is on.
     let switches = WordPassKnobs::from_values(&ctx.env.knobs)?;
-    let mut default = vec![FfExtract::META.name, WidthReduce::META.name];
+    let mut default = vec![
+        MarkArrayReads::META.name,
+        FfExtract::META.name,
+        WidthReduce::META.name,
+    ];
     if switches.gvn {
         default.push(Gvn::META.name);
     }
@@ -284,6 +288,22 @@ fn finish(
     let plan = ctx.env.pipeline_plan(&default);
     for (at, named) in plan.passes.iter().enumerate() {
         match named.name.as_str() {
+            n if n == MarkArrayReads::META.name => {
+                // The read of an array is marked from its structure, before any pass changes the
+                // ops that the rule reads.
+                let mut mark = MarkArrayReads::new();
+                let occurrence = plan.occurrence(at);
+                if let Err(e) = run_pass_at(
+                    &mut ctx.env,
+                    occurrence,
+                    &mut mark,
+                    &mut subject,
+                    &WordRefinement,
+                ) {
+                    diags.push(e);
+                    return Err(fail(ctx, diags, "marking the array reads"));
+                }
+            }
             n if n == FfExtract::META.name => {
                 let mut pass = FfExtract::default();
                 let occurrence = plan.occurrence(at);

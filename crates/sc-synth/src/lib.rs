@@ -49,6 +49,7 @@ pub mod logic_opt;
 pub mod lower;
 pub mod lower_pass;
 pub mod map;
+pub mod mark_array_reads;
 pub mod matchlib;
 pub mod memory_map;
 pub mod memory_share;
@@ -156,6 +157,7 @@ pub use map::{
     map_seq_cuts, map_seq_priced, map_seq_within, next_names, no_buffer, same_structure,
     scalar_ports, splice, take_clock_gates, uninstantiated, write,
 };
+pub use mark_array_reads::{MarkArrayReads, MarkCounts, MarkFault};
 pub use matchlib::{
     ArcDelay, AreaEstimate, DelayEstimate, DontUse, Excluded, FlopTwin, Match, MatchLib,
     MatchedOutput, MultiCell, MultiLeftOut, MultiMatch, MultiOutput, MultiReason, Reason,

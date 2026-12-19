@@ -375,7 +375,7 @@ fn the_canonical_text_is_the_same_for_every_spelling() {
 fn the_default_text_names_every_pass_in_order() {
     assert_eq!(
         default_text("elaborate", &json!({})).as_deref(),
-        Some("word(ff_extract,width_reduce,gvn,canonicalize,resource_share)")
+        Some("word(mark_array_reads,ff_extract,width_reduce,gvn,canonicalize,resource_share)")
     );
     assert_eq!(
         default_text("synthesize", &json!({})).as_deref(),

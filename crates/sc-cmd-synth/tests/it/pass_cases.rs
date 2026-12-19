@@ -321,6 +321,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "predecode",
     },
     FaultEnum {
+        name: "MarkFault",
+        file: "crates/sc-synth/src/mark_array_reads.rs",
+        group: "mark_array_reads",
+        prefix: "",
+        pass: "mark_array_reads",
+    },
+    FaultEnum {
         name: "RefineFault",
         file: "crates/sc-synth/src/refine_undef.rs",
         group: "refine_undef",

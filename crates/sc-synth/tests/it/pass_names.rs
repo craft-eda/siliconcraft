@@ -4,8 +4,8 @@
 use sc_pass::names::{banned_spelling, camel, is_pass_name, is_snake};
 use sc_synth::{
     Canonicalize, ClockGating, Dce, ExpandArrayGet, ExpandShiftx, ExpandXor, FfExtract, Gvn,
-    InsertTies, LogicCommand, Lower, MemoryMap, MemoryShare, Predecode, RefineUndef, ResourceShare,
-    Scan, Scorr, SeqConstprop, Sroa, Techmap, WidthReduce,
+    InsertTies, LogicCommand, Lower, MarkArrayReads, MemoryMap, MemoryShare, Predecode,
+    RefineUndef, ResourceShare, Scan, Scorr, SeqConstprop, Sroa, Techmap, WidthReduce,
 };
 
 /// The id of a pass and the last segment of the name of its type.
@@ -17,6 +17,7 @@ fn row<T>(id: &'static str) -> (&'static str, String) {
 
 fn registered() -> Vec<(&'static str, String)> {
     vec![
+        row::<MarkArrayReads>(MarkArrayReads::META.name),
         row::<FfExtract>(FfExtract::META.name),
         row::<WidthReduce>(WidthReduce::META.name),
         row::<Gvn>(Gvn::META.name),
@@ -63,6 +64,7 @@ fn the_ids_of_the_passes_are_the_expected_ones() {
     assert_eq!(
         ids,
         [
+            "mark_array_reads",
             "ff_extract",
             "width_reduce",
             "gvn",

@@ -5398,3 +5398,13 @@ status = "in-progress"
 issues = [1699]
 own = true
 note = "The pass `refine_undef` (stage `lower`, after `expand_shiftx`) gives each free value the other arm of the `mux` that reads it or the constant 0, writes one record for each, and removes `freeze`; the frontend gives the conflict of two enabled tri-state drivers as such a free value; `lower` refuses `undef` and `freeze`, and the golden side of `synth.check` refuses a free value that no record refines."
+
+[[capability]]
+guide = "synthesis/elaboration#decoders-and-array-reads"
+name = "Array read mark by a pass"
+need = "Set the array-read mark from the structure of the Word IR in a pass, so the frontend makes no choice"
+reference = "none"
+status = "in-progress"
+issues = [1694]
+own = true
+note = "The pass `mark_array_reads` (first pass of `elaborate`, no knob) marks a `onehot_mux` whose select is a `concat` of at least 16 hits of `index == constant`, distinct constants, with distinct signals as entries; a read that is marked stays marked. The frontend still sets the same mark."

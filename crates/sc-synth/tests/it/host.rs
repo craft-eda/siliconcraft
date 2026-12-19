@@ -54,6 +54,7 @@ fn the_list_of_mutations_is_every_name_once() {
             + sc_synth::PredecodeFault::ALL.len()
             + sc_synth::MemoryShareFault::ALL.len()
             + sc_synth::RefineFault::ALL.len()
+            + sc_synth::MarkFault::ALL.len()
             + sc_synth::ShiftxFault::ALL.len()
             + sc_synth::CsaFault::ALL.len()
             + sc_synth::SroaFault::ALL.len()
