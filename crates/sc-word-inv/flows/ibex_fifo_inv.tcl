@@ -8,7 +8,7 @@
 #   SC_WORKERS=... siliconcraft run <path>/crates/sc-word-inv/flows/ibex_fifo_mon.tcl --run-dir out/run-mon
 # Then (rIC3 from `nix build .#ric3`, see crates/sc-word-inv/AGENTS.md):
 #   SC_RIC3=... cargo xtask word-inv --word out/ibex_fetch_fifo.sw --top ibex_fetch_fifo --clock clk_i --reset rst_ni \
-#     --reset-active-low --monitor out/fifo_mon.sw --monitor-top fifo_mon --out out/fifo
+#     --reset-active-low --monitor out/fifo_mon.sw=fifo_mon --out out/fifo
 set headers {}
 foreach h {
     vendor/lowrisc_ip/dv/sv/dv_utils/dv_fcov_macros.svh

@@ -8,7 +8,7 @@
 #   SC_WORKERS=... siliconcraft run <path>/crates/sc-word-inv/flows/ibex_prefetch_mon.tcl --run-dir out/run-mon
 # Then (rIC3 from `nix build .#ric3`, see crates/sc-word-inv/AGENTS.md):
 #   SC_RIC3=... cargo xtask word-inv --word out/ibex_prefetch_buffer.sw --top ibex_prefetch_buffer --clock clk_i --reset rst_ni \
-#     --reset-active-low --monitor out/prefetch_mon.sw --monitor-top prefetch_mon --out out/prefetch
+#     --reset-active-low --monitor out/prefetch_mon.sw=prefetch_mon --out out/prefetch
 set headers {}
 foreach h {
     vendor/lowrisc_ip/dv/sv/dv_utils/dv_fcov_macros.svh
