@@ -27,6 +27,7 @@ The knobs, set on the `synthesize` call or with `knob set`:
 - `synth.clock_gating.enable` turns the stage off.
 - `synth.clock_gating.min_width` (4) is the fewest register bits of a group that get a gate. A gate costs area and a level of the clock tree, so a small group may not pay.
 - `synth.clock_gating.implication` (off) lets a small group join a larger gate by implication. `synth.clock_gating.implication_conflicts` is the SAT effort of one proof, and `synth.clock_gating.max_candidates` how many gates a small group asks about. A proof that is not decided is not used, and a note names those registers.
+- `synth.clock_gating.data_holds` (on) gives a slice of a register its own enable when the slice holds while another slice loads, such as a 64-bit counter written by halves, so each written half can get a gate ([Clock gating](/design/frontend-and-synthesis/clock-gating/)).
 
 With the stage on and a clock-gate cell in the library, the register keeps its enable on the flop. Where no library flop has the enable, as for a flop with an asynchronous reset in sky130, the mapper builds it as logic in front of the data pin ([Mapping](/guide/synthesis/mapping/#registers)). That costs a little area and delay, so a width that gates few registers can lose.
 

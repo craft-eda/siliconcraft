@@ -236,9 +236,13 @@ fn legalize_step(ctx: &mut Ctx, subject: &mut BitSubject) -> Result<bool, Diagno
         DontUse::from_knobs(&ctx.env.knobs).map_err(|d| fail(ctx, d, "reading synth.dont_use"))?;
     let lib =
         MatchLib::new(&libs, &dont_use).map_err(|d| fail(ctx, d, "reading the usable library"))?;
-    let gating = ClockGateKnobs::from_values(&ctx.env.knobs)?.enable;
+    let gate_knobs = ClockGateKnobs::from_values(&ctx.env.knobs)?;
+    let gating = gate_knobs.enable;
     let carriers = sc_synth::carriers_of(&lib, gating);
     let mut pass = LegalizeDff::new(carriers.clone());
+    if gate_knobs.data_holds {
+        pass = pass.with_holds(u32::try_from(gate_knobs.min_width).unwrap_or(u32::MAX));
+    }
     run_pass(
         &mut ctx.env,
         &mut pass,

@@ -27,7 +27,8 @@
 //!   one boolean for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`,
 //!   `add_eq_shared`, `add_ult`, and `undef`, which is on by default and off turns the rule `undef_arm` off; the rules `const_fold` to `or_eq_ult` have none) and `narrow`
 //!   takes `facts`; `lower` takes none (every register control stays on its flop, whatever the library; `legalize_dff` chooses);
-//!   `legalize_dff` takes `carriers` (which controls a usable flop carries) and `gating`;
+//!   `legalize_dff` takes `carriers` (which controls a usable flop carries), `gating` and
+//!   `holds` (the rule `holds` for groups of at least that many flops);
 //!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts` and
 //!   `max_candidates` (the knobs `synth.clock_gating.*`); `rewrite` and `refactor` take `zeros`, `resub` takes `k` and `n`, `fraig` takes `conflicts`; `balance` and `dc2` take none. Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
@@ -1231,11 +1232,14 @@ fn legalize_dff_pass(
     env: &mut Env,
     libs: Option<&Arc<LibSet>>,
 ) -> Result<(), Diagnostic> {
-    let (mut flops, mut gating) = (None, false);
+    let (mut flops, mut gating, mut holds) = (None, false, None);
     for (k, v) in &spec.options {
         match (k.as_str(), v) {
             ("flops", KnobValue::List(l)) => flops = Some(flop_kinds(spec, l)?),
             ("gating", _) => gating = bool_option(spec, k, v)?,
+            ("holds", KnobValue::Int(n)) if *n >= 1 => {
+                holds = Some(u32::try_from(*n).unwrap_or(u32::MAX));
+            }
             ("flops", other) => {
                 return Err(err(
                     SYN1504,
@@ -1249,7 +1253,7 @@ fn legalize_dff_pass(
                 return Err(err(
                     SYN1504,
                     format!(
-                        "column {}: `legalize_dff` has no option `{k}`; the options are flops and gating",
+                        "column {}: `legalize_dff` has no option `{k}` of this value; the options are flops, gating and holds (a width of at least 1)",
                         spec.column
                     ),
                 ));
@@ -1276,6 +1280,9 @@ fn legalize_dff_pass(
         }
     };
     let mut pass = LegalizeDff::new(carriers.clone());
+    if let Some(w) = holds {
+        pass = pass.with_holds(w);
+    }
     if let Some(Mutation::LegalizeDff(f)) = mutation {
         pass.fault = Some(f);
     }

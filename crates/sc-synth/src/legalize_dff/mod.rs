@@ -60,6 +60,7 @@ use crate::ff_extract::Carriers;
 use crate::prefix::GateSink;
 
 mod check;
+mod holds;
 
 pub(crate) use check::next_state;
 pub use check::{LegalizeRefinement, illegal_controls, unfolded};
@@ -94,11 +95,17 @@ pub enum DffFault {
     CarriedResetFolded,
     /// The clock gate does not carry the enables.
     GatingIgnored,
+    /// A hold taken from the data loads where the tree holds.
+    HoldConditionFlipped,
+    /// A hold taken from the data drops the enable the flop had.
+    HoldEnableDropped,
+    /// The holds of a group below the minimum width are taken too.
+    HoldBelowMinWidth,
 }
 
 impl DffFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [DffFault; 9] = [
+    pub const ALL: [DffFault; 12] = [
         DffFault::HoldDropped,
         DffFault::ResetDropped,
         DffFault::ResetValueFlipped,
@@ -108,6 +115,9 @@ impl DffFault {
         DffFault::CarriedEnableFolded,
         DffFault::CarriedResetFolded,
         DffFault::GatingIgnored,
+        DffFault::HoldConditionFlipped,
+        DffFault::HoldEnableDropped,
+        DffFault::HoldBelowMinWidth,
     ];
 
     /// The name of the fault as the `MUTATE:` line of a case writes it after `legalize_dff.`.
@@ -123,6 +133,9 @@ impl DffFault {
             DffFault::CarriedEnableFolded => "carried_enable_folded",
             DffFault::CarriedResetFolded => "carried_reset_folded",
             DffFault::GatingIgnored => "gating_ignored",
+            DffFault::HoldConditionFlipped => "hold_condition_flipped",
+            DffFault::HoldEnableDropped => "hold_enable_dropped",
+            DffFault::HoldBelowMinWidth => "hold_below_min_width",
         }
     }
 
@@ -144,6 +157,8 @@ pub struct DffReport {
     pub resets: u64,
     /// Flops that kept their enable only because a clock gate can carry it.
     pub gated: u64,
+    /// Flops whose holds in the data became part of their enable (the rule `holds`).
+    pub holds: u64,
 }
 
 /// What one flop needs: its row as read, and which of its controls go into the data.
@@ -175,6 +190,9 @@ struct Planned {
 #[derive(Debug)]
 pub struct LegalizeDff {
     carriers: Carriers,
+    /// The rule `holds` ([`holds`]): the fewest flops of a group that take their holds into the
+    /// enable; `None` is off.
+    holds: Option<u32>,
     /// A test-only fault.
     pub fault: Option<DffFault>,
     /// The counts of the last run.
@@ -204,9 +222,18 @@ impl LegalizeDff {
     pub fn new(carriers: Carriers) -> LegalizeDff {
         LegalizeDff {
             carriers,
+            holds: None,
             fault: None,
             report: DffReport::default(),
         }
+    }
+
+    /// The pass that also takes the holds in the data of a flop whose enable a clock gate
+    /// carries into the enable, for groups of at least `min_width` flops (the rule `holds`).
+    #[must_use]
+    pub fn with_holds(mut self, min_width: u32) -> LegalizeDff {
+        self.holds = Some(min_width);
+        self
     }
 
     /// The carriers the pass works with, the fault of the run applied.
@@ -397,6 +424,11 @@ impl Pass<BitSubject> for LegalizeDff {
         self.report = DffReport::default();
         let carriers = self.effective();
         let fault = self.fault;
+        if let (Some(min_width), true) = (self.holds, carriers.gate()) {
+            let seqs = holds::select(&subject.ir, &carriers, min_width, fault)?;
+            env.job.check()?;
+            self.report.holds = holds::apply(&mut subject.ir, &carriers, &seqs, fault)?;
+        }
         let total = subject.ir.seq_count();
         let starts: Vec<u32> = (0..total).step_by(CHUNK).collect();
         let mut tables: BTreeMap<u32, HashTable> = BTreeMap::new();

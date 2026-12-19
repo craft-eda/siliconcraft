@@ -333,6 +333,10 @@ sc_api::knobs! {
         implication_conflicts: i64 = 1000, range(1, 1_000_000_000), proposed, experimental, semantic;
         /// The most gated groups of one clock that a small group asks about.
         max_candidates: i64 = 8, range(1, 1_000), proposed, experimental, semantic;
+        /// Take the holds that stay in the data of a flop (a slice of a register that holds
+        /// while another slice loads) into the enable of the flop, in the pass `legalize_dff`,
+        /// for groups of at least `min_width` flops that get one new enable.
+        data_holds: bool = true, any, proposed, experimental, semantic;
     }
 }
 
