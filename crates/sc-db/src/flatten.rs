@@ -335,6 +335,19 @@ fn bus_kind(code: u8) -> BusKind {
     }
 }
 
+/// The scope `scope` when it is kept, else the nearest kept scope above it (0, the top, when
+/// there is none): the scope whose module has the objects of a dissolved scope.
+fn nearest_kept(d: &Design, scope: u32) -> u32 {
+    let mut row = scope;
+    while row != 0 && d.scopes.state_of(ScopeId::new(row)) != ScopeState::Kept {
+        row = d
+            .scopes
+            .parent_of(ScopeId::new(row))
+            .map_or(0, ScopeId::raw);
+    }
+    row
+}
+
 /// True when the pieces, joined, are `full`. No text is built.
 fn parts_eq(parts: &[&str], full: &str) -> bool {
     let mut rest = full;
@@ -872,7 +885,9 @@ pub fn flatten_with(
         let mut old_local: HashMap<u32, OldLocal> = HashMap::new();
         for sc in scopes.iter().skip(1).filter(|sc| sc.parent == 0) {
             let Some(inst) = sc.inst else { continue };
-            let row = sc.old_parent;
+            // The cell lay in the scope `old_parent`; a dissolved scope has no border and no
+            // nets of its own, so its pins are named by the nearest kept scope above it.
+            let row = nearest_kept(&d, sc.old_parent);
             let carried = old_local.entry(row).or_insert_with(|| {
                 let (r0, slice) = rows_of(old.nets(), |r| r.inst, row);
                 let mut m = HashMap::new();
@@ -890,9 +905,20 @@ pub fn flatten_with(
                         let flat = (d.net_name(n).into_owned(), d.nets.bit_of(n));
                         if let Some(l) = carried.get(&flat) {
                             Some(l.clone())
-                        } else if d.nets.scope.get(n.raw()).raw() == row {
-                            // A net added since, in the scope of the cell.
-                            Some((d.net_local(n).to_owned(), flat.1))
+                        } else if nearest_kept(&d, d.nets.scope.get(n.raw()).raw()) == row {
+                            // A net of the scope itself added since, or a net of a dissolved
+                            // scope below it: the module of the kept scope names it by its
+                            // flat name inside the scope (path of the dissolved scope and local
+                            // name).
+                            let above = if row == 0 {
+                                ""
+                            } else {
+                                d.scopes
+                                    .path_of(ScopeId::new(row))
+                                    .map_or("", |p| d.name(p))
+                            };
+                            let local = hier_name::local_in(above, &flat.0).unwrap_or(&flat.0);
+                            Some((local.to_owned(), flat.1))
                         } else {
                             return Err(DbError::ScopeNetUnnamed {
                                 cell: d.inst_name(inst).into_owned(),
@@ -1044,7 +1070,30 @@ pub fn flatten_with(
         if let Some(r) = d.insts.dp_region_of(i) {
             let target = if d.dp_regions.record(r).is_some() {
                 let mut to: HashMap<NetId, NetId> = HashMap::new();
-                for n in d.dp_regions.ports(r).iter().filter_map(|p| p.1) {
+                // The boundary nets of the region and of its parents, which the copy makes too.
+                let mut chain = vec![r];
+                let mut up = r;
+                while let Some(p) = d
+                    .dp_regions
+                    .record(up)
+                    .and_then(|rec| rec.parent)
+                    .filter(|p| p.raw() < d.dp_regions.len() && d.dp_regions.is_alive(*p))
+                {
+                    if chain.contains(&p) {
+                        break;
+                    }
+                    chain.push(p);
+                    up = p;
+                }
+                for n in chain
+                    .iter()
+                    .flat_map(|&q| d.dp_regions.ports(q).iter().filter_map(|p| p.1))
+                {
+                    // A net of another module has no place in this scope: the copy of the region
+                    // says so (`DB0030`).
+                    if *d.nets.parent.get(n.raw()) != sc.module {
+                        continue;
+                    }
                     let root = roots[(sc.net_base + net_pos[n.index()]) as usize];
                     if let Some(f) = flat_of[root as usize] {
                         to.insert(n, f);
@@ -1054,7 +1103,18 @@ pub fn flatten_with(
                 if !made.contains_key(&r) {
                     superseded.push(r);
                 }
-                crate::uniquify::copy_region(txn, &d, &|n| to.get(&n).copied(), made, r)?
+                crate::uniquify::copy_region(txn, &d, &|n| to.get(&n).copied(), made, r).map_err(
+                    |e| match e {
+                        DbError::HierInvariant(m) => DbError::HierInvariant(format!(
+                            "{m}; the cell `{}` of module {} lies in scope `{}` of module {}",
+                            d.inst_name(i),
+                            d.name(*d.modules.name.get(d.insts.parent.get(i.raw()).raw())),
+                            scope_text(s, ScopeId::ROOT),
+                            mod_name(sc.module),
+                        )),
+                        e => e,
+                    },
+                )?
             } else {
                 r
             };
@@ -2246,6 +2306,15 @@ mod tests {
         };
         let s = t.add_dp_region_with("top.sum0", sum);
         t.set_dp_addends(s, crate::dp_region::sample_fused().to_vec())
+            .unwrap();
+        // The sum region names a net of its module that the adder region does not: the copy of
+        // the parent needs the net map of the parent too.
+        let module = *t.design().insts.parent.get(g.raw());
+        let net = (0..t.design().nets.len())
+            .find(|&n| *t.design().nets.parent.get(n) == module && t.design().net_name(n) == "a")
+            .map(NetId::new)
+            .unwrap();
+        t.set_dp_ports(s, vec![(crate::dp_region::Role::Cout, Some(net), false)])
             .unwrap();
         let add = ArithRecord {
             kind: ArithKind::Add,
@@ -4274,6 +4343,160 @@ mod tests {
             .collect();
         got.sort();
         assert_eq!(got, [("a/s".to_owned(), true), ("c".to_owned(), false)]);
+    }
+
+    /// A shared module that the map kept as a cell in a dissolved scope (`b`) is on a net of
+    /// another dissolved scope (`a`): the expand names the net by its flat name inside the top,
+    /// the nearest kept scope, and the cell expands below its own scope.
+    #[test]
+    fn a_cell_in_a_dissolved_scope_on_a_net_of_another_one_expands() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let blk = t.add_module("blk");
+        let i = t.add_net(crate::ROOT_SCOPE, "i", blk).unwrap();
+        let p = t.add_port(blk, "i", None, PortDir::Input).unwrap();
+        t.connect_port(p, Some(i)).unwrap();
+        let c = t.add_inst(crate::ROOT_SCOPE, "c", blk, G).unwrap();
+        let pin = t.add_pin(c, "A").unwrap();
+        t.connect(pin, Some(i)).unwrap();
+        let top = t.add_module("top");
+        let dissolved = crate::tables::ScopeInfo {
+            module: "x",
+            def: "x",
+            state: ScopeState::Dissolved,
+            before_cells: 0,
+            seq: 0,
+        };
+        let a = t
+            .add_scope(crate::ROOT_SCOPE, top, "a", &dissolved)
+            .unwrap();
+        let b = t
+            .add_scope(crate::ROOT_SCOPE, top, "b", &dissolved)
+            .unwrap();
+        let n = t.add_net(a, "n", top).unwrap();
+        let s = t.add_inst(b, "s", top, MasterRef::Module(blk)).unwrap();
+        let pin = t.add_pin(s, "i").unwrap();
+        t.connect(pin, Some(n)).unwrap();
+        t.set_top(Some(top)).unwrap();
+        t.set_extension(Arc::new(HierRecord::default().with_scopes_only()))
+            .unwrap();
+        let _ = t.commit("map");
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let names: Vec<String> = (0..d.insts.len())
+            .filter(|&i| *d.insts.alive.get(i))
+            .map(|i| d.inst_name(i).into_owned())
+            .collect();
+        assert_eq!(names, ["b/s/c"]);
+        assert_eq!(net_of_pin(&d, "b/s/c", "A").as_deref(), Some("a/n"));
+        assert_eq!(rec(&d).validate_against(&d), Ok(()));
+    }
+
+    /// The name of the net on pin `pin` of the cell `cell`, `None` for a pin on no net.
+    fn net_of_pin(d: &Design, cell: &str, pin: &str) -> Option<String> {
+        let Some(i) = (0..d.insts.len())
+            .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == cell)
+            .map(InstId::new)
+        else {
+            panic!("no cell {cell}");
+        };
+        let p = d
+            .pins_of(i)
+            .into_iter()
+            .find(|&p| d.name(*d.pins.port.get(p.raw())) == pin)
+            .unwrap_or_else(|| panic!("no pin {pin}"));
+        d.pins
+            .net
+            .get(p.raw())
+            .map(|n| d.net_name(n.raw()).into_owned())
+    }
+
+    /// The nearest kept scope is not the top: the scope `u` (kept, an instance of `outer`) holds
+    /// the dissolved scopes `a` and `b`, and a block `blk` cell in `b` on a net of `a`. A second
+    /// flatten that expands it names that net inside `u` (as `a/n`) and puts the cell below `u/b`.
+    #[test]
+    fn a_dissolved_scope_under_a_kept_scope_that_is_not_the_top_expands() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let blk = t.add_module("blk");
+        let i = t.add_net(crate::ROOT_SCOPE, "i", blk).unwrap();
+        let p = t.add_port(blk, "i", None, PortDir::Input).unwrap();
+        t.connect_port(p, Some(i)).unwrap();
+        let c = t.add_inst(crate::ROOT_SCOPE, "c", blk, G).unwrap();
+        let pin = t.add_pin(c, "A").unwrap();
+        t.connect(pin, Some(i)).unwrap();
+        let outer = t.add_module("outer");
+        let dissolved = crate::tables::ScopeInfo {
+            module: "x",
+            def: "x",
+            state: ScopeState::Dissolved,
+            before_cells: 0,
+            seq: 0,
+        };
+        let a = t
+            .add_scope(crate::ROOT_SCOPE, outer, "a", &dissolved)
+            .unwrap();
+        let b = t
+            .add_scope(crate::ROOT_SCOPE, outer, "b", &dissolved)
+            .unwrap();
+        let n = t.add_net(a, "n", outer).unwrap();
+        let s = t.add_inst(b, "s", outer, MasterRef::Module(blk)).unwrap();
+        let pin = t.add_pin(s, "i").unwrap();
+        t.connect(pin, Some(n)).unwrap();
+        let top = t.add_module("top");
+        t.add_inst(crate::ROOT_SCOPE, "u", top, MasterRef::Module(outer))
+            .unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("design");
+        block(&mut db, "blk").unwrap();
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        assert!(
+            (0..d.insts.len()).any(|i| *d.insts.alive.get(i) && d.inst_name(i) == "u/b/s"),
+            "the block stays one cell below the dissolved scope"
+        );
+        clear(&mut db);
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        assert_eq!(net_of_pin(&d, "u/b/s/c", "A").as_deref(), Some("u/a/n"));
+        assert_eq!(rec(&d).validate_against(&d), Ok(()));
+    }
+
+    /// A boundary net of a region that belongs to another module is `DB0030`, never a wrong net
+    /// or a panic: the cell `g` of `leaf` has a region that names a net of `mid`.
+    #[test]
+    fn a_region_that_names_a_net_of_another_module_is_db0030() {
+        use crate::dp_region::{ArithKind, ArithRecord, Role};
+        let mut db = build();
+        let d = db.snapshot().design;
+        let g = (0..d.insts.len())
+            .find(|&i| d.inst_name(i) == "g")
+            .map(InstId::new)
+            .unwrap();
+        let other = (0..d.nets.len())
+            .find(|&n| d.net_name(n) == "i")
+            .map(NetId::new)
+            .unwrap();
+        assert_ne!(d.nets.parent.get(other.raw()), d.insts.parent.get(g.raw()));
+        let mut t = db.begin();
+        let r = t.add_dp_region_with(
+            "leaf.add0",
+            ArithRecord {
+                kind: ArithKind::Add,
+                width: 1,
+                parent: None,
+                arch: 0,
+            },
+        );
+        t.set_dp_ports(r, vec![(Role::Cout, Some(other), false)])
+            .unwrap();
+        t.set_inst_dp_region(g, Some(r)).unwrap();
+        let _ = t.commit("tag");
+        let e = flatten_db(&mut db).unwrap_err();
+        assert_eq!(Diagnostic::from(e.clone()).code().as_str(), "DB0030");
+        assert!(e.to_string().contains("names a boundary net"), "{e}");
     }
 
     #[test]

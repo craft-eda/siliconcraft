@@ -14,7 +14,10 @@ use sc_kernel::Env;
 
 /// Flattens the design of `db` and commits it with the label `design.flatten`. A design with
 /// nothing to expand is not changed and commits nothing. The notes of the hooks and the note
-/// of the nets that a boundary joined (`DB0033`) go to `env`.
+/// of the nets that a boundary joined (`DB0033`) go to `env`. A design that the stage `lower` copied
+/// with `hier.mode = shared` is recorded in `Tops` as expanded in the same commit whenever the
+/// flatten expanded something (`CopyMode::Expanded`), so one undo takes both back and
+/// `synth.check` copies the golden side the way the netlist is now.
 ///
 /// # Errors
 /// The diagnostic of the flatten (`DB0023`, `DB0024`, ...) or of the power intent check; the
@@ -27,6 +30,15 @@ pub fn flatten_design(db: &mut Db, env: &mut Env) -> Result<Flattened, Diagnosti
     })
     .map_err(Diagnostic::from)?;
     if f.scopes > 0 {
+        if let Some(tops) = t
+            .design()
+            .ext::<crate::Tops>(&crate::TOPS)
+            .filter(|tops| tops.copied() == Some(crate::CopyMode::Shared))
+        {
+            let marked = tops.with_copied(crate::CopyMode::Expanded);
+            t.set_extension(std::sync::Arc::new(marked))
+                .map_err(Diagnostic::from)?;
+        }
         sc_power_intent::check_change(&before.design, t.design())?;
         for n in t.commit("design.flatten").notes {
             env.emit(n);

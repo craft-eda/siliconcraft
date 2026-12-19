@@ -392,8 +392,25 @@ pub(crate) fn copy_region(
         })
         .collect();
     let Some(ports) = ports else {
+        let lost = d
+            .dp_regions
+            .ports(r)
+            .iter()
+            .filter_map(|p| p.1)
+            .find(|&n| map_net(n).is_none());
+        let net = lost.map_or_else(String::new, |n| {
+            format!(
+                " `{}` (module {}, scope {})",
+                d.net_name(n.raw()),
+                sc_core::names::NameLookup::name(
+                    d,
+                    *d.modules.name.get(d.nets.parent.get(n.raw()).raw())
+                ),
+                d.nets.scope.get(n.raw()).raw()
+            )
+        });
         return Err(DbError::HierInvariant(format!(
-            "the datapath region \"{name}\" names a boundary net that its module does not have"
+            "the datapath region \"{name}\" names a boundary net{net} that its module does not have"
         )));
     };
     // The addends first: a fused role of the ports names one.

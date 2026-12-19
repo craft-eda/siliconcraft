@@ -7,6 +7,9 @@
 //! more than one instance uses gets one copy for each instance by the pass `uniquify`
 //! (`UniquifyCmd`), because the timing and the scan chains need one instance for each module.
 //! The stage keeps the power intent, as its meta says (`with_keeps_power_intent`).
+//! A design that the stage `lower` copied with `hier.mode = shared` is recorded in `Tops` as expanded
+//! in the same commit (`sc_synth::flatten_design`), so `synth.check` copies the golden side the
+//! way the netlist is now: the modules that are left are the blocks.
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
 use sc_api::diag::Diagnostic;

@@ -473,72 +473,7 @@ fn reg_design() -> (WordIr, WModuleId) {
 /// the IR, the top and the module IDs of `small`, `mid` and `wrap`.
 fn deep_design() -> (WordIr, WModuleId, [WModuleId; 3]) {
     let mut ir = WordIr::new();
-    let small = ir.add_module("small").unwrap();
-    let a = input(&mut ir, small, "a", 1);
-    let b = input(&mut ir, small, "b", 1);
-    let y = nary(&mut ir, small, OpKind::And, &[a, b]);
-    ir.add_op(
-        small,
-        OpSpec::Output {
-            name: "y",
-            value: y,
-        },
-        None,
-        None,
-    )
-    .unwrap();
-    let mid = ir.add_module("mid").unwrap();
-    let a = input(&mut ir, mid, "a", 1);
-    let b = input(&mut ir, mid, "b", 1);
-    let u = ir
-        .add_op(
-            mid,
-            OpSpec::Inst {
-                callee: small,
-                name: "s",
-                args: &[a, b],
-            },
-            None,
-            None,
-        )
-        .unwrap();
-    let x = ValueId::new(ir.op_results(u).start);
-    let p = nary(&mut ir, mid, OpKind::Xor, &[x, a]);
-    let q = nary(&mut ir, mid, OpKind::Xor, &[x, b]);
-    let y = nary(&mut ir, mid, OpKind::And, &[p, q]);
-    ir.add_op(
-        mid,
-        OpSpec::Output {
-            name: "y",
-            value: y,
-        },
-        None,
-        None,
-    )
-    .unwrap();
-    let wrap = ir.add_module("wrap").unwrap();
-    let a = input(&mut ir, wrap, "a", 1);
-    let b = input(&mut ir, wrap, "b", 1);
-    let mut outs = Vec::new();
-    for (name, args) in [("m1", [a, b]), ("m2", [b, a])] {
-        let u = ir
-            .add_op(
-                wrap,
-                OpSpec::Inst {
-                    callee: mid,
-                    name,
-                    args: &args,
-                },
-                None,
-                None,
-            )
-            .unwrap();
-        outs.push(ValueId::new(ir.op_results(u).start));
-    }
-    for (name, v) in ["y1", "y2"].into_iter().zip(outs) {
-        ir.add_op(wrap, OpSpec::Output { name, value: v }, None, None)
-            .unwrap();
-    }
+    let [small, mid, wrap] = deep_modules(&mut ir);
     let top = ir.add_module("top").unwrap();
     let a = input(&mut ir, top, "a", 1);
     let b = input(&mut ir, top, "b", 1);
@@ -560,6 +495,78 @@ fn deep_design() -> (WordIr, WModuleId, [WModuleId; 3]) {
             .unwrap();
     }
     (ir, top, [small, mid, wrap])
+}
+
+/// `small`, `mid` (holds `small`) and `wrap` (two `mid`), the three modules below the top of
+/// `deep_design`.
+fn deep_modules(ir: &mut WordIr) -> [WModuleId; 3] {
+    let small = ir.add_module("small").unwrap();
+    let a = input(ir, small, "a", 1);
+    let b = input(ir, small, "b", 1);
+    let y = nary(ir, small, OpKind::And, &[a, b]);
+    ir.add_op(
+        small,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let mid = ir.add_module("mid").unwrap();
+    let a = input(ir, mid, "a", 1);
+    let b = input(ir, mid, "b", 1);
+    let u = ir
+        .add_op(
+            mid,
+            OpSpec::Inst {
+                callee: small,
+                name: "s",
+                args: &[a, b],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let x = ValueId::new(ir.op_results(u).start);
+    let p = nary(ir, mid, OpKind::Xor, &[x, a]);
+    let q = nary(ir, mid, OpKind::Xor, &[x, b]);
+    let y = nary(ir, mid, OpKind::And, &[p, q]);
+    ir.add_op(
+        mid,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let wrap = ir.add_module("wrap").unwrap();
+    let a = input(ir, wrap, "a", 1);
+    let b = input(ir, wrap, "b", 1);
+    let mut outs = Vec::new();
+    for (name, args) in [("m1", [a, b]), ("m2", [b, a])] {
+        let u = ir
+            .add_op(
+                wrap,
+                OpSpec::Inst {
+                    callee: mid,
+                    name,
+                    args: &args,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        outs.push(ValueId::new(ir.op_results(u).start));
+    }
+    for (name, v) in ["y1", "y2"].into_iter().zip(outs) {
+        ir.add_op(wrap, OpSpec::Output { name, value: v }, None, None)
+            .unwrap();
+    }
+    [small, mid, wrap]
 }
 
 fn inst_names(ir: &BitIr, module: &str) -> Vec<(String, String)> {
@@ -1413,6 +1420,99 @@ fn a_merged_group_with_different_contexts_passes_the_check() {
     assert_eq!(gates(&bit(&c), "leaf"), 4);
     steps(&reg, &mut c, &["map"]);
     call(&reg, &mut c, "synth.check", json!({})).unwrap();
+}
+
+/// After `expand` the netlist is one flat module, and the golden side of `synth.check` is copied
+/// the same way (the record says the shared copy was expanded): a shared design passes.
+#[test]
+fn the_check_passes_after_the_expand_of_a_shared_design() {
+    let reg = registry();
+    let (ir, top, _) = deep_design();
+    let mut c = ctx_of(&reg, &shared(0), (ir, top));
+    steps(&reg, &mut c, &["lower", "map", "expand"]);
+    assert_eq!(live_modules(&c), 1);
+    let tops = c.db.snapshot().design.ext::<Tops>(&TOPS).unwrap().clone();
+    assert_eq!(tops.copied(), Some(sc_synth::CopyMode::Expanded));
+    let out = call(&reg, &mut c, "synth.check", json!({}))
+        .unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
+    assert_eq!(out["outputs_different"], 0, "{out}");
+    // One undo takes back the expansion and the record of it.
+    c.db.undo().unwrap();
+    assert!(live_modules(&c) > 1);
+    let tops = c.db.snapshot().design.ext::<Tops>(&TOPS).unwrap().clone();
+    assert_eq!(tops.copied(), Some(sc_synth::CopyMode::Shared));
+}
+
+/// The same with a boundary that holds a path-named shared module (`gen_mux.wr/m1`).
+#[test]
+fn the_check_passes_after_the_expand_inside_a_boundary() {
+    let reg = registry();
+    let (ir, top, _) = boundary_design();
+    let mut c = ctx_of(&reg, &shared(0), (ir, top));
+    steps(&reg, &mut c, &["lower", "map", "expand"]);
+    assert_eq!(live_modules(&c), 1);
+    let out = call(&reg, &mut c, "synth.check", json!({}))
+        .unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
+    assert_eq!(out["outputs_different"], 0, "{out}");
+}
+
+/// A merged group whose members meet different contexts (#1849), after `expand`: the facts of
+/// the group are the ones the netlist applied, and the golden side flat-inlines the same.
+#[test]
+fn a_merged_group_with_different_contexts_passes_the_check_after_the_expand() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &shared(0), mixed_design());
+    steps(&reg, &mut c, &["lower", "map", "expand"]);
+    assert_eq!(live_modules(&c), 1);
+    call(&reg, &mut c, "synth.check", json!({}))
+        .unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
+}
+
+/// `design.flatten` of a shared netlist records the expansion too, so the check that follows it
+/// copies the golden side the same way.
+#[test]
+fn the_check_passes_after_design_flatten_of_a_shared_design() {
+    let reg = registry();
+    let (ir, top, _) = deep_design();
+    let mut c = ctx_of(&reg, &shared(0), (ir, top));
+    steps(&reg, &mut c, &["lower", "map"]);
+    call(&reg, &mut c, "design.flatten", json!({})).unwrap();
+    assert_eq!(live_modules(&c), 1);
+    let tops = c.db.snapshot().design.ext::<Tops>(&TOPS).unwrap().clone();
+    assert_eq!(tops.copied(), Some(sc_synth::CopyMode::Expanded));
+    let out = call(&reg, &mut c, "synth.check", json!({}))
+        .unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
+    assert_eq!(out["outputs_different"], 0, "{out}");
+}
+
+/// A merged group with a fact (the `flush` bit both members tie), through the stages `lower`, `dce`,
+/// `map` and `expand`, then the check: the record has the fact, and the golden side that is
+/// copied flat applies it as the netlist did.
+#[test]
+fn the_check_passes_after_the_expand_with_recorded_facts() {
+    let reg = registry();
+    let mut c = ctx(&reg, &shared(0));
+    steps(&reg, &mut c, &["lower", "dce", "map", "expand"]);
+    let tops = c.db.snapshot().design.ext::<Tops>(&TOPS).unwrap().clone();
+    assert_eq!(tops.copied(), Some(sc_synth::CopyMode::Expanded));
+    assert_eq!(tops.groups().len(), 1, "one merged group");
+    assert!(!tops.facts().is_empty(), "{:?}", tops.facts());
+    let out = call(&reg, &mut c, "synth.check", json!({}))
+        .unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
+    assert_eq!(out["outputs_different"], 0, "{out}");
+}
+
+/// A block stays a module through `expand`, and the golden side keeps it as a module too.
+#[test]
+fn the_check_passes_after_the_expand_with_a_block() {
+    let reg = registry();
+    let (ir, top, _) = deep_design();
+    let mut c = ctx_of(&reg, &shared(0), (ir, top));
+    call(&reg, &mut c, "design.block", json!({"module": "small"})).unwrap();
+    steps(&reg, &mut c, &["lower", "map", "expand"]);
+    assert!(live_modules(&c) >= 2);
+    call(&reg, &mut c, "synth.check", json!({}))
+        .unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
 }
 
 /// The register `h` of `top`: reset to 0 by `rst` (asynchronous, active high) and loading 0, so it
@@ -2276,6 +2376,116 @@ fn the_bytes_of_a_flat_body_with_scopes_are_pinned() {
 
 const PIN_FLAT_BODY: &str = "b2f485f121e447e25319672a6dd0b0947d3c5992d55f6988642d5ba8ca190788";
 const PIN_FLAT_BLOCK: &str = "c5497b740aa76cb5311196b7eec81ee61f87d7fcdf47366c23f9448576b12ac7";
+
+/// #1549: a module that is no boundary (`wrap`, one occurrence) holds two instances of a shared
+/// one (`mid`); the partial copy of the stage `lower` names them by their path (`w/m1`, `w/m2`),
+/// and the stage `expand` expands them, so the netlist is one flat module and the timing reads it.
+#[test]
+fn expand_flattens_a_shared_module_that_sits_in_a_copied_one() {
+    let reg = registry();
+    let (ir, top, _) = deep_design();
+    let mut c = ctx_of(&reg, &shared(0), (ir, top));
+    steps(&reg, &mut c, &["lower", "map"]);
+    assert!(live_modules(&c) > 1);
+    let out = call(&reg, &mut c, "expand", json!({}))
+        .unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
+    assert!(out["scopes"].as_u64().unwrap() > 0, "{out}");
+    assert_eq!(live_modules(&c), 1);
+    assert!(
+        cell_names(&c).iter().any(|n| n.starts_with("w/m1/")),
+        "{:?}",
+        cell_names(&c)
+    );
+    report_summary(&reg, &mut c).unwrap();
+}
+
+/// `top` holds two instances of `outer` (a boundary), which holds `gen_mux.wr` (`wrap` of
+/// `deep_design`: no boundary, no gate of its own) with two shared `mid`. The inline of `wrap`
+/// into the body of `outer` names the instances of `mid` by their path in that body
+/// (`gen_mux.wr/m1`), a path that is in the scope table of `outer`, not of the top.
+fn boundary_design() -> (WordIr, WModuleId, [WModuleId; 3]) {
+    let mut ir = WordIr::new();
+    let [small, mid, wrap] = deep_modules(&mut ir);
+    let outer = ir.add_module("outer").unwrap();
+    let a = input(&mut ir, outer, "a", 1);
+    let b = input(&mut ir, outer, "b", 1);
+    let u = ir
+        .add_op(
+            outer,
+            OpSpec::Inst {
+                callee: wrap,
+                name: "gen_mux.wr",
+                args: &[a, b],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let r = ir.op_results(u).start;
+    let (y1, y2) = (ValueId::new(r), ValueId::new(r + 1));
+    let g = nary(&mut ir, outer, OpKind::Xor, &[y1, y2]);
+    let h = nary(&mut ir, outer, OpKind::And, &[g, a]);
+    ir.add_op(
+        outer,
+        OpSpec::Output {
+            name: "y",
+            value: h,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let top = ir.add_module("topm").unwrap();
+    let a = input(&mut ir, top, "a", 1);
+    let b = input(&mut ir, top, "b", 1);
+    let mut outs = Vec::new();
+    for (name, args) in [("o1", [a, b]), ("o2", [b, a])] {
+        let u = ir
+            .add_op(
+                top,
+                OpSpec::Inst {
+                    callee: outer,
+                    name,
+                    args: &args,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        outs.push(ValueId::new(ir.op_results(u).start));
+    }
+    for (name, v) in ["y1", "y2"].into_iter().zip(outs) {
+        ir.add_op(top, OpSpec::Output { name, value: v }, None, None)
+            .unwrap();
+    }
+    (ir, top, [small, mid, outer])
+}
+
+/// The shape of #1850: the stage `expand` of a boundary module that holds a path-named instance
+/// of a shared module expands it in the scope of the boundary's own copy (`outer/gen_mux.wr`),
+/// and the instances of the top below it, to one flat module.
+#[test]
+fn expand_flattens_a_shared_module_that_sits_in_a_copied_one_inside_a_boundary() {
+    let reg = registry();
+    let (ir, top, _) = boundary_design();
+    let mut c = ctx_of(&reg, &shared(0), (ir, top));
+    steps(&reg, &mut c, &["lower", "map"]);
+    assert!(live_modules(&c) > 1);
+    let out = call(&reg, &mut c, "expand", json!({}))
+        .unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
+    assert!(out["scopes"].as_u64().unwrap() > 0, "{out}");
+    assert_eq!(live_modules(&c), 1);
+    let names = cell_names(&c);
+    assert!(
+        names.iter().any(|n| n.starts_with("o1/gen_mux.wr/m1/")),
+        "{names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n.starts_with("o2/gen_mux.wr/m2/")),
+        "{names:?}"
+    );
+    report_summary(&reg, &mut c).unwrap();
+}
 
 #[test]
 fn flat_only_is_an_unknown_parameter() {

@@ -639,6 +639,16 @@ pub fn golden_bit(
     // What the stage `lower` recorded decides what the golden side copies.
     let recorded = recorded_copy(design, mode)?;
     let shared_copy = mode == GoldMode::Shared && recorded == Some(CopyMode::Shared);
+    // The stage `expand` moved the shared content into the top: what is left of the hierarchy is
+    // the blocks, as after a flat copy with blocks, so the golden side is copied that way.
+    let expanded = mode == GoldMode::Shared && recorded == Some(CopyMode::Expanded);
+    let kept = if expanded {
+        let mut stay = crate::tops::blocks_in(&lowered.bit, design);
+        stay.retain(|m| kept.contains(m));
+        stay
+    } else {
+        kept
+    };
     let as_flat = if shared_copy {
         let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
         !crate::inline::reaches_boundary(&lowered.bit, top, &kept)
@@ -646,7 +656,7 @@ pub fn golden_bit(
         false
     };
     // The flat policy with blocks below the top copies the top only and keeps the blocks.
-    let flat_blocks = mode == GoldMode::Flat && !kept.is_empty() && {
+    let flat_blocks = (mode == GoldMode::Flat || expanded) && !kept.is_empty() && {
         let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
         crate::inline::reaches_boundary(&lowered.bit, top, &kept)
     };
@@ -665,7 +675,7 @@ pub fn golden_bit(
         lowered.bit = bit;
         occurrences = Some(crate::scorr::check::Placement::Shared(copies));
         (tops, kept)
-    } else if mode == GoldMode::Flat || as_flat {
+    } else if mode == GoldMode::Flat || expanded || as_flat {
         let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
         let plan =
             crate::inline::plan_flat(&lowered.bit, top, &[], Some(libs)).map_err(|d| vec![d])?;
@@ -714,7 +724,7 @@ fn recorded_copy(design: &Design, mode: GoldMode) -> Result<Option<CopyMode>, Ve
         .ext::<crate::tops::Tops>(&crate::tops::TOPS)
         .and_then(crate::tops::Tops::copied);
     let wrong = match (mode, recorded) {
-        (GoldMode::Flat, Some(CopyMode::Shared)) => Some(("shared", "flat")),
+        (GoldMode::Flat, Some(CopyMode::Shared | CopyMode::Expanded)) => Some(("shared", "flat")),
         (GoldMode::Shared, Some(CopyMode::Flat)) => Some(("flat", "shared")),
         _ => None,
     };

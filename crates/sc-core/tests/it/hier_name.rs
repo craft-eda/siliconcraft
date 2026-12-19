@@ -358,3 +358,12 @@ fn text_helpers_join_and_split_at_the_separator() {
     assert_eq!(scope_prefix("a/", "b"), "a/b/");
     assert_eq!(scope_prefix("", "b"), "b/");
 }
+
+/// The top occurrence has the empty path: the golden side names it that way, and it parses back
+/// to the root.
+#[test]
+fn the_empty_flat_text_is_the_root_path() {
+    let root = HierPath::parse(Form::Flat, "").unwrap();
+    assert_eq!(root, HierPath::root());
+    assert_eq!(root.as_flat(), "");
+}

@@ -25,7 +25,7 @@ pub static TOPS: ExtensionDef = ExtensionDef {
         SectionDoc {
             name: "tops.copied",
             kind: ElemKind::U32,
-            doc: "What the stage `lower` copied: one row (no row in a design that holds none), 1 for `hier.mode = flat` (every instance into the top) and 2 for `shared` (every instance but those of the boundaries). `synth.check` and the golden side read it to make the same copy.",
+            doc: "What the stage `lower` copied: one row (no row in a design that holds none), 1 for `hier.mode = flat` (every instance into the top), 2 for `shared` (every instance but those of the boundaries) and 3 for `shared` after a flatten (only the blocks are modules of the netlist). `synth.check` and the golden side read it to make the same copy.",
         },
         SectionDoc {
             name: "tops.csa",
@@ -150,6 +150,10 @@ pub enum CopyMode {
     Flat,
     /// `hier.mode = shared`: every instance but those of the boundaries.
     Shared,
+    /// `hier.mode = shared`, and a flatten (the stage `expand` or `design.flatten`) has since
+    /// moved the instances that are no block into the top: the netlist has the modules of the
+    /// blocks, as a flat copy with blocks has.
+    Expanded,
 }
 
 impl Tops {
@@ -199,6 +203,7 @@ impl Tops {
         s.copied.push(match mode {
             CopyMode::Flat => 1,
             CopyMode::Shared => 2,
+            CopyMode::Expanded => 3,
         });
         s
     }
@@ -362,6 +367,7 @@ impl Tops {
         match self.copied.iter().next() {
             Some(1) => Some(CopyMode::Flat),
             Some(2) => Some(CopyMode::Shared),
+            Some(3) => Some(CopyMode::Expanded),
             _ => None,
         }
     }
@@ -429,8 +435,8 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     if s.csa.len() > 1 || s.csa.iter().any(|&v| CsaRecord::of_code(v).is_none()) {
         return Err(r.malformed("tops.csa", "no row, or one row from 0 to 7"));
     }
-    if s.copied.len() > 1 || s.copied.iter().any(|&v| v != 1 && v != 2) {
-        return Err(r.malformed("tops.copied", "no row, or one row that is 1 or 2"));
+    if s.copied.len() > 1 || s.copied.iter().any(|&v| !(1..=3).contains(&v)) {
+        return Err(r.malformed("tops.copied", "no row, or one row from 1 to 3"));
     }
     if (1..s.module.len()).any(|k| s.module.get(k - 1) >= s.module.get(k)) {
         return Err(r.malformed("tops.module", "the modules do not ascend strictly"));
@@ -712,7 +718,7 @@ pub fn word_ids_of(
 
 #[cfg(test)]
 mod tests {
-    use super::is_module_of;
+    use super::{CopyMode, TOPS, Tops, is_module_of};
 
     /// A module is of its definition by its copy link, never by its spelling.
     #[test]
@@ -736,5 +742,64 @@ mod tests {
         }
         assert!(!is_module_of(None, "leaf_1", "leaf"));
         assert!(is_module_of(None, "leaf", "leaf"));
+    }
+
+    /// A checkpoint of a `Tops` with the copy record `rows` written and read again.
+    fn round_trip(rows: &[u32]) -> Result<Tops, sc_db::checkpoint::CheckpointError> {
+        let mut tops = Tops::default();
+        for &r in rows {
+            tops.copied.push(r);
+        }
+        let mut db = sc_db::Db::new();
+        let mut t = db.begin();
+        t.set_extension(std::sync::Arc::new(tops)).unwrap();
+        let _ = t.commit("tops");
+        let dir = tempfile::tempdir().unwrap();
+        let written = sc_db::checkpoint::write(
+            &db,
+            sc_db::checkpoint::CheckpointHash::root(b"tops"),
+            "t",
+            sc_api::fact::FactSet::new(),
+            &dir.path().join("t.sccp"),
+        )
+        .unwrap();
+        let mut reg = sc_db::ext::SectionRegistry::core();
+        reg.register(&TOPS).unwrap();
+        let (loaded, _) = sc_db::checkpoint::read_owned(&written.file, &reg)?;
+        let tops = loaded
+            .snapshot()
+            .design
+            .ext::<Tops>(&TOPS)
+            .cloned()
+            .expect("the record is in the design");
+        Ok(tops)
+    }
+
+    /// The copy record is no row or one row from 1 to 3; the expanded copy round-trips, and a
+    /// row of 0 or 4 is `DB0106` naming the section.
+    #[test]
+    fn the_copy_record_loads_from_one_to_three_only() {
+        for (rows, want) in [
+            (&[][..], None),
+            (&[1][..], Some(CopyMode::Flat)),
+            (&[2][..], Some(CopyMode::Shared)),
+            (&[3][..], Some(CopyMode::Expanded)),
+        ] {
+            assert_eq!(round_trip(rows).unwrap().copied(), want, "{rows:?}");
+        }
+        for rows in [&[0][..], &[4][..], &[1, 1][..]] {
+            let Err(err) = round_trip(rows) else {
+                panic!("{rows:?} loaded");
+            };
+            let sc_db::checkpoint::CheckpointError::Malformed { what } = &err else {
+                panic!("{err:?}");
+            };
+            assert!(what.contains("tops.copied"), "{what}");
+            assert_eq!(
+                sc_api::diag::Diagnostic::from(err).code().as_str(),
+                "DB0106",
+                "{rows:?}"
+            );
+        }
     }
 }

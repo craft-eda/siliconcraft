@@ -481,7 +481,7 @@ impl Command<Ctx> for RemoveUnreadCmd {
             let top = tops_in(bit, w, tops);
             match tops.and_then(Tops::copied) {
                 // A block that the flat policy kept is an instance of the body too.
-                Some(sc_synth::CopyMode::Flat) => !top
+                Some(sc_synth::CopyMode::Flat | sc_synth::CopyMode::Expanded) => !top
                     .first()
                     .is_some_and(|&t| sc_synth::inline::reaches_boundary(bit, t, &subject.kept)),
                 Some(sc_synth::CopyMode::Shared) => {
