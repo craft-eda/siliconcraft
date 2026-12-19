@@ -70,7 +70,7 @@ use crate::names::Names;
 use crate::pass_placer::{Moved, PassPlacer};
 use crate::plan::ResizePlan;
 use crate::segment::HierDelta;
-use crate::setup::{AREA_UNIT, Class};
+use crate::setup::Class;
 
 /// The passes at an endpoint that may not improve before it is left
 /// (`decreasing_slack_max_passes_`), the default of `opt.repair_timing.stuck_passes`.
@@ -565,11 +565,20 @@ pub struct Search<'a> {
     stalled: Option<(u64, u64)>,
     /// Whether `OPT0149` was raised.
     stall_noted: bool,
+    /// The moves (kind and driver) of the passes since the last checkpoint that were not better
+    /// than the state they were made on.
+    no_gain: Vec<(&'static str, InstId)>,
+    /// The tabu list \[@hertz-tabu\]: the moves of `no_gain` that the journal took back since
+    /// the last kept pass of the phase. The design is as it was when they failed, so `pass`
+    /// leaves them out; a kept pass, the return to the best state and a new phase clear the
+    /// list. At most one entry per pass since the last kept one, so the patience bounds it.
+    tabu: BTreeSet<(&'static str, InstId)>,
 }
 
 /// What one pass made.
 struct Made {
     kind: MoveKind,
+    driver: InstId,
     up: bool,
     down: bool,
 }
@@ -681,6 +690,8 @@ impl<'a> Search<'a> {
             stop: Stop::Clean,
             stalled: None,
             stall_noted: false,
+            no_gain: Vec::new(),
+            tabu: BTreeSet::new(),
         })
     }
 
@@ -716,6 +727,8 @@ impl<'a> Search<'a> {
     }
 
     fn begin_phase(&mut self) -> Result<Phased, Diagnostic> {
+        self.tabu.clear();
+        self.no_gain.clear();
         let (_, tns) = self.figures_now()?;
         let best = self.best_now()?;
         Ok(Phased {
@@ -907,6 +920,11 @@ impl<'a> Search<'a> {
         let (t, h, pl) = (&mut self.timing, &mut self.hier, &mut self.placer);
         self.an.release(self.db, m, &mut held(t, h, pl))?;
         self.checkpoints += 1;
+        // A kept pass changes the state: the moves taken back before may work on it.
+        if !self.pending.is_empty() {
+            self.tabu.clear();
+        }
+        self.no_gain.clear();
         self.swapped.extend(self.swapped_pending.drain(..));
         for i in self.pending.drain(..) {
             self.moves[i].kept += 1;
@@ -940,6 +958,7 @@ impl<'a> Search<'a> {
             })?;
         self.restores += 1;
         self.swapped_pending.clear();
+        self.tabu.extend(self.no_gain.drain(..));
         for i in self.pending.drain(..) {
             self.moves[i].undone += 1;
         }
@@ -1071,6 +1090,8 @@ impl<'a> Search<'a> {
                 )
             })?;
         self.restores += 1;
+        self.tabu.clear();
+        self.no_gain.clear();
         let taken = self.since_best.len();
         for i in self.since_best.drain(..) {
             self.moves[i].kept -= 1;
@@ -1216,6 +1237,7 @@ impl<'a> Search<'a> {
                 break;
             }
             let before = self.figures_now().map_err(one)?.0;
+            let end_before = st.end_slack;
             let made = self.pass(st, LEGACY, live)?;
             let Some(made) = made else {
                 c.no_move += 1;
@@ -1240,6 +1262,25 @@ impl<'a> Search<'a> {
                 c.top,
                 self.band,
             );
+            // The pass against the state it started from, by the rule of the judgement: a
+            // pass that is not better than that marks its move for the tabu list.
+            let own = better(
+                Judged {
+                    end: st.end_slack,
+                    worst: st.worst,
+                    tns: after.tns,
+                },
+                Judged {
+                    end: end_before,
+                    worst: before.wns,
+                    tns: before.tns,
+                },
+                c.top,
+                self.band,
+            );
+            if !own && !armed(EngineFault::NoTabu) {
+                self.no_gain.push((made.kind.name(), made.driver));
+            }
             self.row(
                 Phase::Legacy,
                 st,
@@ -1433,6 +1474,9 @@ impl<'a> Search<'a> {
                 Some(&made),
             );
             if !ok {
+                if !armed(EngineFault::NoTabu) {
+                    self.no_gain.push((made.kind.name(), made.driver));
+                }
                 self.restore(live).map_err(one)?;
                 break;
             }
@@ -1743,6 +1787,9 @@ impl<'a> Search<'a> {
                             seq
                         };
                         for &kind in order {
+                            if self.tabu.contains(&(kind.name(), t.stage.inst)) {
+                                continue;
+                            }
                             let Some(edit) = generate(kind, &menv, &t).map_err(one)? else {
                                 continue;
                             };
@@ -1841,15 +1888,7 @@ impl<'a> Search<'a> {
         }
         self.inserted.extend(buffers.iter().copied());
         let um2 = |c: LibCellId| libs.master(c).area_um2.unwrap_or(0.0);
-        let fp = |a: f64| {
-            #[allow(
-                clippy::cast_possible_truncation,
-                clippy::cast_precision_loss,
-                reason = "a site count in fixed point"
-            )]
-            let v = (a / self.cfg.site_um2 * AREA_UNIT as f64).round() as i64;
-            v
-        };
+        let fp = |a: f64| super::pass::fixed_sites(a, self.cfg.site_um2);
         let (mut up, mut down) = (false, false);
         for r in &applied.resizes {
             self.area += fp(um2(r.to) - um2(r.from));
@@ -1876,7 +1915,12 @@ impl<'a> Search<'a> {
         self.pending.push(mi);
         self.place_and_sync(&resized, &buffers, &applied.removed, live)
             .map_err(one)?;
-        Ok(Some(Made { kind, up, down }))
+        Ok(Some(Made {
+            kind,
+            driver,
+            up,
+            down,
+        }))
     }
 
     /// Takes the area of the buffers a commit deleted off the area of the step, and notes the
@@ -1888,13 +1932,7 @@ impl<'a> Search<'a> {
                 continue;
             };
             let um2 = libs.master(c).area_um2.unwrap_or(0.0);
-            #[allow(
-                clippy::cast_possible_truncation,
-                clippy::cast_precision_loss,
-                reason = "a site count in fixed point"
-            )]
-            let fixed = (um2 / self.cfg.site_um2 * AREA_UNIT as f64).round() as i64;
-            self.area -= fixed;
+            self.area -= super::pass::fixed_sites(um2, self.cfg.site_um2);
             if !self.inserted.contains(&r) {
                 self.removed.insert(r, um2);
             }

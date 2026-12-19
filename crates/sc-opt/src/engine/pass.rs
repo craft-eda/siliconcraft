@@ -296,7 +296,7 @@ impl Pass<NetlistSubject> for RepairSetup {
 }
 
 /// An area in um^2 in fixed point sites, as the rows count it.
-fn fixed_sites(um2: f64, site_um2: f64) -> i64 {
+pub(super) fn fixed_sites(um2: f64, site_um2: f64) -> i64 {
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,

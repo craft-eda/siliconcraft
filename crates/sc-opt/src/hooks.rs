@@ -54,6 +54,9 @@ pub enum EngineFault {
     /// A step that places the cells it changes still ends its main phase where it leaves the
     /// worst endpoint stuck and rebuffers there (`engine.stall_when_placed`).
     StallWhenPlaced,
+    /// A move that was not better and was taken back is made again at the next endpoint: the
+    /// search keeps no tabu list (`engine.no_tabu`).
+    NoTabu,
 }
 
 /// A fault of the design-rule repair (pass `repair_design`).
@@ -541,6 +544,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.no_revisit",
     "engine.no_stall_rebuffer",
     "engine.stall_when_placed",
+    "engine.no_tabu",
     "remap.corrupt_splices",
     "trees.threshold_exclusive",
     "trees.corner_placed",
@@ -612,7 +616,7 @@ mod bit_tests {
             (edit, edit),
             (
                 Fault::Engine(EngineFault::WnsOnly),
-                Fault::Engine(EngineFault::StallWhenPlaced),
+                Fault::Engine(EngineFault::NoTabu),
             ),
             (
                 Fault::Drv(DrvFault::NoClamp),
@@ -667,9 +671,9 @@ impl EditFault {
 
 #[cfg(feature = "testing")]
 impl EngineFault {
-    /// The number of variants: the last one plus one. A variant added after `StallWhenPlaced`
-    /// changes this line.
-    const COUNT: u8 = EngineFault::StallWhenPlaced as u8 + 1;
+    /// The number of variants: the last one plus one. A variant added after `NoTabu` changes
+    /// this line.
+    const COUNT: u8 = EngineFault::NoTabu as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

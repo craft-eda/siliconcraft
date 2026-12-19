@@ -155,6 +155,8 @@ endmodule
 # CHECK-NEXT: place fb_11 160000 28000
 # CHECK-NEXT: place fb_12 182000 28000
 # CHECK-NEXT: place fb_13 204000 28000
+# CHECK-NEXT: place g0 95520 29190
+# CHECK-NEXT: place g1 95520 29190
 # CHECK-NEXT: module top (clk, a, z);
 # CHECK-NEXT:   input clk;
 # CHECK-NEXT:   input a;
@@ -181,6 +183,8 @@ endmodule
 # CHECK-NEXT:   wire qb_11;
 # CHECK-NEXT:   wire qb_12;
 # CHECK-NEXT:   wire qb_13;
+# CHECK-NEXT:   wire sc_hfn0;
+# CHECK-NEXT:   wire sc_hfn1;
 # CHECK-NEXT:   assign z = 1'b0;
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_1 dA (
 # CHECK-NEXT:     .A(a),
@@ -219,73 +223,81 @@ endmodule
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 fb_0 (
 # CHECK-NEXT:     .CLK(clk),
-# CHECK-NEXT:     .D(vb),
+# CHECK-NEXT:     .D(sc_hfn1),
 # CHECK-NEXT:     .Q(qb_0)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 fb_1 (
 # CHECK-NEXT:     .CLK(clk),
-# CHECK-NEXT:     .D(vb),
+# CHECK-NEXT:     .D(sc_hfn1),
 # CHECK-NEXT:     .Q(qb_1)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 fb_2 (
 # CHECK-NEXT:     .CLK(clk),
-# CHECK-NEXT:     .D(vb),
+# CHECK-NEXT:     .D(sc_hfn1),
 # CHECK-NEXT:     .Q(qb_2)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 fb_3 (
 # CHECK-NEXT:     .CLK(clk),
-# CHECK-NEXT:     .D(vb),
+# CHECK-NEXT:     .D(sc_hfn1),
 # CHECK-NEXT:     .Q(qb_3)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 fb_4 (
 # CHECK-NEXT:     .CLK(clk),
-# CHECK-NEXT:     .D(vb),
+# CHECK-NEXT:     .D(sc_hfn0),
 # CHECK-NEXT:     .Q(qb_4)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 fb_5 (
 # CHECK-NEXT:     .CLK(clk),
-# CHECK-NEXT:     .D(vb),
+# CHECK-NEXT:     .D(sc_hfn0),
 # CHECK-NEXT:     .Q(qb_5)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 fb_6 (
 # CHECK-NEXT:     .CLK(clk),
-# CHECK-NEXT:     .D(vb),
+# CHECK-NEXT:     .D(sc_hfn0),
 # CHECK-NEXT:     .Q(qb_6)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 fb_7 (
 # CHECK-NEXT:     .CLK(clk),
-# CHECK-NEXT:     .D(vb),
+# CHECK-NEXT:     .D(sc_hfn0),
 # CHECK-NEXT:     .Q(qb_7)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 fb_8 (
 # CHECK-NEXT:     .CLK(clk),
-# CHECK-NEXT:     .D(vb),
+# CHECK-NEXT:     .D(sc_hfn0),
 # CHECK-NEXT:     .Q(qb_8)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 fb_9 (
 # CHECK-NEXT:     .CLK(clk),
-# CHECK-NEXT:     .D(vb),
+# CHECK-NEXT:     .D(sc_hfn1),
 # CHECK-NEXT:     .Q(qb_9)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 fb_10 (
 # CHECK-NEXT:     .CLK(clk),
-# CHECK-NEXT:     .D(vb),
+# CHECK-NEXT:     .D(sc_hfn1),
 # CHECK-NEXT:     .Q(qb_10)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 fb_11 (
 # CHECK-NEXT:     .CLK(clk),
-# CHECK-NEXT:     .D(vb),
+# CHECK-NEXT:     .D(sc_hfn1),
 # CHECK-NEXT:     .Q(qb_11)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 fb_12 (
 # CHECK-NEXT:     .CLK(clk),
-# CHECK-NEXT:     .D(vb),
+# CHECK-NEXT:     .D(sc_hfn1),
 # CHECK-NEXT:     .Q(qb_12)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 fb_13 (
 # CHECK-NEXT:     .CLK(clk),
-# CHECK-NEXT:     .D(vb),
+# CHECK-NEXT:     .D(sc_hfn1),
 # CHECK-NEXT:     .Q(qb_13)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g0 (
+# CHECK-NEXT:     .A(vb),
+# CHECK-NEXT:     .X(sc_hfn0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g1 (
+# CHECK-NEXT:     .A(vb),
+# CHECK-NEXT:     .X(sc_hfn1)
 # CHECK-NEXT:   );
 # CHECK-NEXT: endmodule
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed

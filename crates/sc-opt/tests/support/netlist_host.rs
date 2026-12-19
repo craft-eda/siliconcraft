@@ -94,6 +94,7 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "engine.no_revisit" => EngineFault::NoRevisit.into(),
         "engine.no_stall_rebuffer" => EngineFault::NoStallRebuffer.into(),
         "engine.stall_when_placed" => EngineFault::StallWhenPlaced.into(),
+        "engine.no_tabu" => EngineFault::NoTabu.into(),
         "drv.no_clamp" => DrvFault::NoClamp.into(),
         "drv.no_clamp_propagate" => DrvFault::NoClampPropagate.into(),
         "drv.clamp_no_update" => DrvFault::ClampNoUpdate.into(),
