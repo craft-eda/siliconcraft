@@ -10,16 +10,27 @@
 //! - `Reach`: the states after one or more steps, the first one with the reset held, and
 //!   `reach_safe`, the property for every reachable state.
 //!
-//! With a monitor (`crate::monitor`) the text also defines `mon_in` (the inputs of the monitor
-//! read from the inputs, the state and the outputs of the design), `mon_out`, `asm` (every
-//! `assume_*` output is all ones) and `prp` (every other output is all ones); the monitor has its
-//! own free values `g`. The theorems then read:
+//! With monitors (`crate::monitor`) the state is the product `St` of the state `d` of the design
+//! and the state `m` of the composition of the monitors (their registers), and the text defines
 //!
-//! - `inv_base`: unchanged (the first step has no assumption);
-//! - `inv_ind`: `asm i s f g = true` and `inv s = true` imply `inv (next i s f) = true`;
-//! - `inv_safe`: the same hypotheses imply `prp i s f g = true`;
-//! - `Reach.init` is unchanged, `Reach.step` takes `asm i s f g = true` for the step it makes;
-//!   `reach_safe`: `Reach s` and `asm i s f g = true` imply `prp i s f g = true`.
+//! - `mon_in`: the inputs of the composition, read from the inputs, the state and the outputs
+//!   of the design (the pre-state of the step);
+//! - `step i s f g : St`: `d := Top.next i s.d f` and `m := Comp.next (mon_in i s.d f) s.m g`,
+//!   with `g` the free values of the monitors;
+//! - `asm i s f g : Bool`: every `assume_*` output of the composition is all ones, and
+//!   `prp i s f g : Bool`: every other output is all ones.
+//!
+//! The theorems then read (`inv : St -> Bool`):
+//!
+//! - `inv_base i s f g (hr : reset active) : inv (step i s f g) = true` (no assumption on the
+//!   first step);
+//! - `inv_ind i s f g (ha : asm i s f g = true) (h : inv s = true) : inv (step i s f g) = true`;
+//! - `inv_safe i s f g (ha) (h) : prp i s f g = true`;
+//! - `Reach.init i s f g (hr) : Reach (step i s f g)`, `Reach.step i s f g (ha) : Reach s ->
+//!   Reach (step i s f g)`; `reach_safe (h : Reach s) i f g (ha) : prp i s f g = true`.
+//!
+//! The assumptions read the pre-state of the step (the design, the monitors) and its inputs;
+//! nothing constrains the next state.
 //!
 //! Each is closed by `simp only` on the definitions of the export and `bv_decide`. The check of
 //! these theorems by Lean is the only thing that makes the invariant a proof.
@@ -27,10 +38,8 @@
 use std::fmt::Write as _;
 
 use crate::invariant::{Invariant, Node};
-use sc_word_lean::PortField;
-
 use crate::model::{InvModel, Property};
-use crate::monitor::{MonitorInfo, Source};
+use crate::monitor::{MonitorInfo, OutPort, Source};
 
 fn lit(l: u32) -> String {
     match (l >> 1, l & 1) {
@@ -51,35 +60,36 @@ fn lit(l: u32) -> String {
 )]
 pub fn theorems(m: &InvModel, inv: &Invariant) -> String {
     let top = &m.layout.namespace;
-    let unfold: Vec<String> = m
-        .layout
-        .namespaces
-        .iter()
-        .flat_map(|n| [format!("{n}.next"), format!("{n}.outputs")])
-        .collect();
-    let mut unfold = format!("sc_ops, {}", unfold.join(", "));
     let mon = m.monitor.as_ref();
-    let mon_ns = mon.map(|i| i.layout.namespace.clone());
+    let mut unfold: Vec<String> = vec!["sc_ops".to_owned()];
+    for n in &m.layout.namespaces {
+        unfold.push(format!("{n}.next"));
+        unfold.push(format!("{n}.outputs"));
+    }
     if let Some(i) = mon {
         for n in &i.layout.namespaces {
-            let _ = write!(unfold, ", {n}.outputs");
+            unfold.push(format!("{n}.next"));
+            unfold.push(format!("{n}.outputs"));
         }
-        unfold.push_str(", asm, prp, mon_out, mon_in");
+        unfold.extend(["asm", "prp", "mon_out", "mon_in", "step"].map(str::to_owned));
     }
-    let gparam = mon_ns
-        .as_ref()
-        .map_or(String::new(), |n| format!(" (g : {n}.Free)"));
-    let hyp_asm = if mon.is_some() {
-        " (ha : asm i s f g = true)"
-    } else {
-        ""
+    let unfold = unfold.join(", ");
+    let (sty, gparam, hyp_asm, gargs, haarg, at_h) = match mon {
+        Some(i) => (
+            "St".to_owned(),
+            format!(" (g : {}.Free)", i.layout.namespace),
+            " (ha : asm i s f g = true)",
+            " g",
+            " ha",
+            "h ha",
+        ),
+        None => (format!("{top}.State"), String::new(), "", "", "", "h"),
     };
-    let (gargs, haarg) = if mon.is_some() {
-        (" g", " ha")
+    let nxt = if mon.is_some() {
+        "step i s f g".to_owned()
     } else {
-        ("", "")
+        format!("{top}.next i s f")
     };
-    let at_h = if mon.is_some() { "h ha" } else { "h" };
     let depth = 1000 + 8 * inv.nodes.len();
     let mut t = String::new();
     let _ = writeln!(
@@ -90,16 +100,16 @@ pub fn theorems(m: &InvModel, inv: &Invariant) -> String {
         t.push_str(&monitor_defs(m, info));
     }
     let _ = writeln!(t, "set_option maxRecDepth {depth} in");
-    let _ = writeln!(t, "def inv (s : {top}.State) : Bool :=");
+    let _ = writeln!(t, "noncomputable def inv (s : {sty}) : Bool :=");
     for (k, n) in inv.nodes.iter().enumerate() {
         match n {
             Node::False | Node::Input(_) => {}
             Node::Bit(b) => {
-                let leaf = &m.layout.regs[b.reg];
+                let leaf = m.leaf(b.reg);
                 let _ = writeln!(
                     t,
-                    "  let n{k} : Bool := s.{}.getLsbD {}",
-                    leaf.path,
+                    "  let n{k} : Bool := {}.getLsbD {}",
+                    m.lean_path(b.reg),
                     leaf.offset + b.bit
                 );
             }
@@ -133,14 +143,14 @@ pub fn theorems(m: &InvModel, inv: &Invariant) -> String {
     };
     let _ = writeln!(
         t,
-        "set_option maxRecDepth {depth} in\ntheorem inv_base (i : {top}.Inputs) (s : {top}.State) \
-         (f : {top}.Free){hyp} :\n    inv ({top}.next i s f) = true := by\n  \
+        "set_option maxRecDepth {depth} in\ntheorem inv_base (i : {top}.Inputs) (s : {sty}) \
+         (f : {top}.Free){gparam}{hyp} :\n    inv ({nxt}) = true := by\n  \
          simp only [inv, {unfold}]\n  bv_decide\n"
     );
     let _ = writeln!(
         t,
-        "set_option maxRecDepth {depth} in\ntheorem inv_ind (i : {top}.Inputs) (s : {top}.State) \
-         (f : {top}.Free){gparam}{hyp_asm} (h : inv s = true) :\n    inv ({top}.next i s f) = true := by\n  \
+        "set_option maxRecDepth {depth} in\ntheorem inv_ind (i : {top}.Inputs) (s : {sty}) \
+         (f : {top}.Free){gparam}{hyp_asm} (h : inv s = true) :\n    inv ({nxt}) = true := by\n  \
          simp only [inv, {unfold}] at {at_h} ⊢\n  bv_decide\n"
     );
     let goal = match &m.spec.property {
@@ -149,20 +159,20 @@ pub fn theorems(m: &InvModel, inv: &Invariant) -> String {
             let (pfield, pw) = prop.map_or((name.clone(), 1), |p| (p.field.clone(), p.width));
             format!("({top}.outputs i s f).{pfield} = (-1 : BitVec {pw})")
         }
-        Property::Module(_) => "prp i s f g = true".to_owned(),
+        Property::Monitors(_) => "prp i s f g = true".to_owned(),
     };
     let _ = writeln!(
         t,
-        "set_option maxRecDepth {depth} in\ntheorem inv_safe (i : {top}.Inputs) (s : {top}.State) \
+        "set_option maxRecDepth {depth} in\ntheorem inv_safe (i : {top}.Inputs) (s : {sty}) \
          (f : {top}.Free){gparam}{hyp_asm} (h : inv s = true) :\n    {goal} := by\n  \
          simp only [inv, {unfold}] at {at_h} ⊢\n  bv_decide\n"
     );
     let _ = writeln!(
         t,
         "/-- The states after one or more steps; the first step has the reset held. -/\n\
-         inductive Reach : {top}.State → Prop\n  \
-         | init (i : {top}.Inputs) (s : {top}.State) (f : {top}.Free){hyp} : Reach ({top}.next i s f)\n  \
-         | step (i : {top}.Inputs) (s : {top}.State) (f : {top}.Free){gparam}{hyp_asm} : Reach s → Reach ({top}.next i s f)\n"
+         inductive Reach : {sty} → Prop\n  \
+         | init (i : {top}.Inputs) (s : {sty}) (f : {top}.Free){gparam}{hyp} : Reach ({nxt})\n  \
+         | step (i : {top}.Inputs) (s : {sty}) (f : {top}.Free){gparam}{hyp_asm} : Reach s → Reach ({nxt})\n"
     );
     let step_pat = if mon.is_some() {
         "i s f g ha _ ih"
@@ -171,77 +181,96 @@ pub fn theorems(m: &InvModel, inv: &Invariant) -> String {
     };
     let _ = writeln!(
         t,
-        "theorem reach_inv {{s : {top}.State}} (h : Reach s) : inv s = true := by\n  \
-         induction h with\n  | init i s f{init_pat} => exact inv_base i s f{hyp_arg}\n  \
+        "theorem reach_inv {{s : {sty}}} (h : Reach s) : inv s = true := by\n  \
+         induction h with\n  | init i s f{gargs}{init_pat} => exact inv_base i s f{gargs}{hyp_arg}\n  \
          | step {step_pat} => exact inv_ind i s f{gargs}{haarg} ih\n"
     );
     let _ = writeln!(
         t,
-        "theorem reach_safe {{s : {top}.State}} (h : Reach s) (i : {top}.Inputs) (f : {top}.Free){gparam}{hyp_asm} :\n    \
+        "theorem reach_safe {{s : {sty}}} (h : Reach s) (i : {top}.Inputs) (f : {top}.Free){gparam}{hyp_asm} :\n    \
          {goal} :=\n  inv_safe i s f{gargs}{haarg} (reach_inv h)\n\n\
          end ScInv\n\n#print axioms ScInv.reach_safe"
     );
     t
 }
 
-/// The definitions that state the monitor over the Lean state of the design.
+/// The definitions that state the monitors over the Lean state of the design.
 fn monitor_defs(m: &InvModel, info: &MonitorInfo) -> String {
     let top = &m.layout.namespace;
     let mon = &info.layout.namespace;
     let mut t = String::new();
     let _ = writeln!(
         t,
-        "/-- The inputs of the monitor: the bits of the state, the inputs and the outputs of the\n    \
-         design that the names of its ports select. -/"
+        "/-- The state of the design and of the monitors. -/\nstructure St where\n  d : {top}.State\n  m : {mon}.State\n"
     );
     let _ = writeln!(
         t,
-        "def mon_in (i : {top}.Inputs) (s : {top}.State) (f : {top}.Free) : {mon}.Inputs := {{"
+        "/-- The inputs of the composition of the monitors: the bits of the pre-state, the inputs\n    \
+         and the outputs of the design that the names of the monitor ports select. -/"
     );
+    let _ = writeln!(
+        t,
+        "def mon_in (i : {top}.Inputs) (d : {top}.State) (f : {top}.Free) : {mon}.Inputs := {{"
+    );
+    // The clock has a field, which nothing reads.
+    let _ = writeln!(t, "  {} := 0#1 -- the clock", info.layout.inputs[0].field);
     for b in &info.binds {
         let (src, lo) = match &b.source {
             Source::Reg(r) => {
                 let leaf = &m.layout.regs[*r];
-                (format!("s.{}", leaf.path), leaf.offset + b.lo)
+                (format!("d.{}", leaf.path), leaf.offset + b.lo)
             }
             Source::Input(n) => (format!("i.{}", m.layout.inputs[*n].field), b.lo),
             Source::Output(n) => (
-                format!("({top}.outputs i s f).{}", m.layout.outputs[*n].field),
+                format!("({top}.outputs i d f).{}", m.layout.outputs[*n].field),
                 b.lo,
             ),
         };
         let _ = writeln!(
             t,
-            "  {} := BitVec.extractLsb' {lo} {} ({src})",
-            b.field, b.width
+            "  {} := BitVec.extractLsb' {lo} {} ({src}) -- {}",
+            b.field,
+            b.width,
+            b.text.replace('\\', "")
         );
     }
     let _ = writeln!(t, "}}\n");
     let _ = writeln!(
         t,
-        "def mon_out (i : {top}.Inputs) (s : {top}.State) (f : {top}.Free) (g : {mon}.Free) :\n    \
-         {mon}.Outputs :=\n  {mon}.outputs (mon_in i s f) {{}} g\n"
+        "/-- One clock period of the design and the monitors. -/\ndef step (i : {top}.Inputs) (s : St) \
+         (f : {top}.Free) (g : {mon}.Free) : St :=\n  {{ d := {top}.next i s.d f,\n    \
+         m := {mon}.next (mon_in i s.d f) s.m g }}\n"
     );
-    let conj = |fields: &[PortField]| {
+    let _ = writeln!(
+        t,
+        "def mon_out (i : {top}.Inputs) (s : St) (f : {top}.Free) (g : {mon}.Free) :\n    \
+         {mon}.Outputs :=\n  {mon}.outputs (mon_in i s.d f) s.m g\n"
+    );
+    let conj = |fields: &[OutPort]| {
         if fields.is_empty() {
             "true".to_owned()
         } else {
             fields
                 .iter()
-                .map(|p| format!("(mon_out i s f g).{} == (-1 : BitVec {})", p.field, p.width))
+                .map(|p| {
+                    format!(
+                        "(mon_out i s f g).{} == (-1 : BitVec {}) -- {}",
+                        p.field, p.width, p.label
+                    )
+                })
                 .collect::<Vec<_>>()
-                .join(" && ")
+                .join("\n  && ")
         }
     };
     let _ = writeln!(
         t,
-        "/-- Every `assume_*` output is all ones. -/\ndef asm (i : {top}.Inputs) (s : {top}.State) \
+        "/-- Every `assume_*` output is all ones. -/\ndef asm (i : {top}.Inputs) (s : St) \
          (f : {top}.Free) (g : {mon}.Free) : Bool :=\n  {}\n",
         conj(&info.assumes)
     );
     let _ = writeln!(
         t,
-        "/-- Every other output is all ones. -/\ndef prp (i : {top}.Inputs) (s : {top}.State) \
+        "/-- Every other output is all ones. -/\ndef prp (i : {top}.Inputs) (s : St) \
          (f : {top}.Free) (g : {mon}.Free) : Bool :=\n  {}\n",
         conj(&info.props)
     );

@@ -74,9 +74,9 @@ pub fn prove(
     let file = std::fs::File::open(&cert).map_err(|e| io("certificate", e))?;
     let invariant = from_certificate(&m, std::io::BufReader::new(file))?;
     let mut text = lean_export.to_owned();
-    if let crate::model::Property::Module(mon) = &spec.property {
-        // The module of the monitor goes after the design, without its header lines.
-        let export = sc_word_lean::export(&mon.ir, &mon.top)?;
+    if let Some(info) = &m.monitor {
+        // The composition and the monitors go after the design, without the header lines.
+        let export = sc_word_lean::export(&info.ir, crate::monitor::COMP_TOP)?;
         let body = export
             .split_once("import ScWord\n")
             .map_or(export.as_str(), |(_, rest)| rest);

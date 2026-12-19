@@ -18,12 +18,12 @@ pub const WIV0005: Code = Code::error("WIV0005");
 pub const WIV0006: Code = Code::error("WIV0006");
 /// The width of an input port of the monitor differs from the bits it is bound to.
 pub const WIV0007: Code = Code::error("WIV0007");
-/// The monitor holds state.
-pub const WIV0008: Code = Code::error("WIV0008");
 /// The monitor has no property output.
 pub const WIV0009: Code = Code::error("WIV0009");
-/// A module of the monitor has the name of a module of the design.
+/// A module of the monitors has the name of a module of the design.
 pub const WIV0010: Code = Code::error("WIV0010");
+/// The monitors cannot be composed.
+pub const WIV0011: Code = Code::error("WIV0011");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -68,12 +68,13 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WIV0006,
         summary: "a monitor input names nothing in the design",
-        explanation: "An input port of the monitor module is bound by its name to a bit range \
-                      of the design (`reg:<path>`, `in:<port>` or `out:<port>`, optionally \
-                      `#<row>` and `@<hi>:<lo>`, see the crate page). The name is not of that \
-                      form, names no register or no port of the top module (the clock port has \
-                      no value), names a register by a path that more than one register has, \
-                      or asks for bits past the end. The message names the port and the \
+        explanation: "An input port of a monitor module is bound by its name to a bit range \
+                      of the design (`reg:<path>`, `in:<port>`, `out:<port>`, optionally \
+                      `#<row>` and `@<hi>:<lo>`) or to a register of a monitor \
+                      (`mon:<monitor>.<register>`, see the crate page). The name is not of \
+                      that form, names no register, port or monitor, names a register by a \
+                      path that more than one register has, asks for bits past the end, or \
+                      selects bits of a monitor register. The message names the port and the \
                       reason. Severity: error.",
     },
     CodeInfo {
@@ -84,24 +85,25 @@ pub const CODES: &[CodeInfo] = &[
                       widths. Severity: error.",
     },
     CodeInfo {
-        code: WIV0008,
-        summary: "the monitor holds state",
-        explanation: "The monitor module, or a module below it, has a register, latch or \
-                      memory. A monitor is a combinational predicate over the current values of \
-                      the design; a history would be a part of the design. Severity: error.",
-    },
-    CodeInfo {
         code: WIV0009,
-        summary: "the monitor has no property output",
-        explanation: "Every output of the monitor whose name does not start with `assume_` is \
-                      a property. The monitor has none, so there is nothing to prove. \
-                      Severity: error.",
+        summary: "the monitors have no property output",
+        explanation: "Every output of a monitor whose name does not start with `assume_` is \
+                      a property. The monitors have none, so there is nothing to prove, or a \
+                      monitor has no output at all. Severity: error.",
     },
     CodeInfo {
         code: WIV0010,
         summary: "a monitor module is named like a design module",
         explanation: "The Lean export puts each module in a namespace of its name, and the \
-                      monitor is exported into the same file as the design. A module of the \
-                      monitor has the name of a module of the design. Severity: error.",
+                      monitors are exported into the same file as the design. A module of the \
+                      monitors has the name of a module of the design. Severity: error.",
+    },
+    CodeInfo {
+        code: WIV0011,
+        summary: "the monitors cannot be composed",
+        explanation: "The Word IR text of the composition of the monitors (one module that \
+                      instantiates them, see the crate page) is not read, or a register that \
+                      another monitor reads is not found in the text of its module. The \
+                      message gives the reason. Severity: error.",
     },
 ];

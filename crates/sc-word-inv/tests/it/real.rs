@@ -4,9 +4,10 @@ use sc_word_inv::{Outcome, prove};
 use sc_word_lean::export;
 
 use crate::designs::{
-    CHAIN, COUNTER, COUNTER_BAD, FIFO, MON_FIFO, MON_NOT5_ASSUME_D, TWO_REGS, WRAPPED, mon_not5,
+    CHAIN, COUNTER, COUNTER_BAD, FIFO, MON_FIFO, MON_NOT5_ASSUME_D, MON_OK_FLAG, MON_READS_D,
+    MON_STICKY, TWO_REGS, WRAPPED, mon_not5,
 };
-use crate::harness::{mon_spec, package, read, ric3, spec};
+use crate::harness::{mon_spec, mons_spec, package, read, ric3, spec};
 
 fn chain(design: &str, s: &sc_word_inv::InvSpec) -> Outcome {
     chain_text(design, s).0
@@ -91,7 +92,7 @@ fn a_monitor_over_the_fifo_registers_is_proved() {
     assert_proved(&out);
     // The theorem speaks about the Lean state of the exported design.
     assert!(text.contains("def mon_in"), "{text}");
-    assert!(text.contains("(s.v1)"), "{text}");
+    assert!(text.contains("(d.v1)"), "{text}");
 }
 
 #[test]
@@ -156,4 +157,47 @@ fn lean_needs_the_assumption_in_the_step_theorem() {
     assert!(!c.accepted, "{}", c.output);
     // It is the solver that refuses it, with a counterexample, not a syntax error.
     assert!(c.output.contains("counterexample"), "{}", c.output);
+}
+
+#[test]
+#[ignore = "needs SC_RIC3"]
+fn a_monitor_register_that_keeps_its_value_makes_the_property_provable() {
+    // D is free at the start and constant; the assumption says d = D; r is 0 or D.
+    let (out, text) = chain_text(
+        TWO_REGS,
+        &mon_spec("tworegs", "clk", "rst", false, MON_STICKY),
+    );
+    assert_proved(&out);
+    assert!(text.contains("structure St where"), "{text}");
+    assert!(text.contains("s.m.inst_u_mon.D_3_0"), "{text}");
+}
+
+#[test]
+#[ignore = "needs SC_RIC3"]
+fn without_the_monitor_assumption_the_register_property_is_false() {
+    let text = MON_STICKY.replace("assume_d_is_D", "other_d_is_D");
+    let out = chain(TWO_REGS, &mon_spec("tworegs", "clk", "rst", false, &text));
+    assert!(matches!(out, Outcome::Falsified { .. }), "{out:?}");
+}
+
+#[test]
+#[ignore = "needs SC_RIC3"]
+fn a_property_monitor_binds_to_the_register_of_another() {
+    let s = mons_spec(
+        "tworegs",
+        "clk",
+        "rst",
+        false,
+        &[(MON_STICKY, "mon"), (MON_READS_D, "mon2")],
+    );
+    assert_proved(&chain(TWO_REGS, &s));
+}
+
+#[test]
+#[ignore = "needs SC_RIC3"]
+fn a_sticky_flag_reset_by_the_design_reset_is_proved() {
+    assert_proved(&chain(
+        TWO_REGS,
+        &mon_spec("tworegs", "clk", "rst", false, MON_OK_FLAG),
+    ));
 }

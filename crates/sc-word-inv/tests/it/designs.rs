@@ -156,3 +156,55 @@ module "mon" {
   output "ok" %3
 }
 "#;
+
+/// A monitor with a register `D` that has no reset and keeps its value (free at the start), the
+/// assumption that the input `d` is `D` in every step and the property that `r` is 0 or `D`.
+pub(crate) const MON_STICKY: &str = r#"sc.word 1
+module "mon" {
+  %0 = input "clk" : i1
+  %1 = input "reg:r[3:0]" : i4
+  %2 = input "in:d" : i4
+  %3 = reg "D[3:0]" %0, %3 : i4
+  %4 = icmp eq %2, %3 : i1
+  %5 = const 0x0 : i4
+  %6 = icmp eq %1, %5 : i1
+  %7 = icmp eq %1, %3 : i1
+  %8 = or %6, %7 : i1
+  output "assume_d_is_D" %4
+  output "r_is_0_or_D" %8
+}
+"#;
+
+/// A second monitor that reads the register `D` of `mon` and has the property that `r` is 0 or
+/// `D`.
+pub(crate) const MON_READS_D: &str = r#"sc.word 1
+module "mon2" {
+  %0 = input "reg:r[3:0]" : i4
+  %1 = input "mon:mon.D[3:0]" : i4
+  %2 = const 0x0 : i4
+  %3 = icmp eq %0, %2 : i1
+  %4 = icmp eq %0, %1 : i1
+  %5 = or %3, %4 : i1
+  output "r_is_0_or_D" %5
+}
+"#;
+
+/// A monitor with a sticky flag `ok` that the reset of the design sets and that a step clears when
+/// the input `d` is 5; the property: `ok` implies that `r` is not 5.
+pub(crate) const MON_OK_FLAG: &str = r#"sc.word 1
+module "mon" {
+  %0 = input "clk" : i1
+  %1 = input "in:rst" : i1
+  %2 = input "reg:r[3:0]" : i4
+  %3 = input "in:d" : i4
+  %4 = const 0x5 : i4
+  %5 = const 0x1 : i1
+  %6 = icmp ne %3, %4 : i1
+  %7 = and %8, %6 : i1
+  %8 = reg "ok" %0, %7 rst sync %1, %5 : i1
+  %9 = icmp ne %2, %4 : i1
+  %10 = not %8 : i1
+  %11 = or %10, %9 : i1
+  output "ok_implies_r_not_5" %11
+}
+"#;

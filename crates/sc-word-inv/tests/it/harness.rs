@@ -40,7 +40,7 @@ pub(crate) fn ric3() -> PathBuf {
     sc_word_inv::ric3::binary_from_env().unwrap_or_else(|d| panic!("{d:#?}"))
 }
 
-/// The spec of a property that is a monitor.
+/// The spec of a property that is a monitor `mon` in the text.
 pub(crate) fn mon_spec(
     top: &str,
     clock: &str,
@@ -48,10 +48,26 @@ pub(crate) fn mon_spec(
     active_low: bool,
     mon: &str,
 ) -> InvSpec {
+    mons_spec(top, clock, reset, active_low, &[(mon, "mon")])
+}
+
+/// The spec of a property that is a list of monitors (text and top module).
+pub(crate) fn mons_spec(
+    top: &str,
+    clock: &str,
+    reset: &str,
+    active_low: bool,
+    mons: &[(&str, &str)],
+) -> InvSpec {
     let mut s = spec(top, clock, reset, active_low, "");
-    s.property = Property::Module(Box::new(sc_word_inv::Monitor {
-        ir: read(mon),
-        top: "mon".to_owned(),
-    }));
+    s.property = Property::Monitors(
+        mons.iter()
+            .map(|(text, m)| sc_word_inv::Monitor {
+                text: (*text).to_owned(),
+                file: format!("{m}.sw"),
+                top: (*m).to_owned(),
+            })
+            .collect(),
+    );
     s
 }

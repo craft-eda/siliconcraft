@@ -26,7 +26,7 @@ use sc_word::WordIr;
 use sc_word_lean::{Layout, layout};
 
 use crate::codes::{WIV0001, WIV0002, WIV0006};
-use crate::monitor::{Monitor, MonitorInfo, Source, resolve};
+use crate::monitor::{COMP_CLOCK, COMP_TOP, Monitor, MonitorInfo, Source, resolve};
 
 /// The reset port of the design and its active level.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,8 +42,9 @@ pub struct ResetPort {
 pub enum Property {
     /// The output port of the top module that is all ones in every reachable state.
     Port(String),
-    /// A monitor module whose inputs read the state of the design (see [`crate::monitor`]).
-    Module(Box<Monitor>),
+    /// Monitors: modules whose inputs read the state of the design, with state of their own
+    /// (see [`crate::monitor`]).
+    Monitors(Vec<Monitor>),
 }
 
 /// What to prove about which module.
@@ -89,6 +90,29 @@ pub struct InvModel {
 }
 
 impl InvModel {
+    /// The register of a state bit: the design's, or a register of the monitors (the index
+    /// counts on past those of the design).
+    #[must_use]
+    pub fn leaf(&self, reg: usize) -> &sc_word_lean::RegLeaf {
+        let n = self.layout.regs.len();
+        match (&self.monitor, reg.checked_sub(n)) {
+            (Some(m), Some(k)) => &m.layout.regs[k],
+            _ => &self.layout.regs[reg],
+        }
+    }
+
+    /// The Lean expression of the register of a state bit, for the state `s`: `s.<path>`, or
+    /// `s.d.<path>` and `s.m.<path>` in the product of the design and the monitors.
+    #[must_use]
+    pub fn lean_path(&self, reg: usize) -> String {
+        let leaf = self.leaf(reg);
+        match &self.monitor {
+            None => format!("s.{}", leaf.path),
+            Some(_) if reg < self.layout.regs.len() => format!("s.d.{}", leaf.path),
+            Some(_) => format!("s.m.{}", leaf.path),
+        }
+    }
+
     /// The AIGER file (binary form) of the graph.
     ///
     /// # Errors
@@ -177,10 +201,10 @@ pub fn build(ir: &WordIr, spec: &InvSpec) -> Result<InvModel, Vec<Diagnostic>> {
             };
             Some((name.as_str(), prop.sig, width(prop)))
         }
-        Property::Module(_) => None,
+        Property::Monitors(_) => None,
     };
     let monitor = match &spec.property {
-        Property::Module(m) => Some(resolve(m, &lay)?),
+        Property::Monitors(m) => Some(resolve(m, &lay, &spec.clock)?),
         Property::Port(_) => None,
     };
     let nets = clock_nets(
@@ -250,8 +274,40 @@ pub fn build(ir: &WordIr, spec: &InvSpec) -> Result<InvModel, Vec<Diagnostic>> {
         }
     }
     let mut ok = None;
-    if let (Property::Module(mon), Some(info)) = (&spec.property, &monitor) {
-        let (bads, assume) = encode_monitor(mon, info, top, &enc, &mut b)?;
+    if let (Property::Monitors(_), Some(info)) = (&spec.property, &monitor) {
+        let (bads, assume, regs) = encode_monitor(info, top, &enc, &mut b)?;
+        if regs.len() != info.layout.regs.len() {
+            return Err(vec![Diagnostic::new(
+                WIV0002,
+                format!(
+                    "the monitors have {} registers in the model, {} in the Lean export",
+                    regs.len(),
+                    info.layout.regs.len()
+                ),
+            )]);
+        }
+        for (rj, (bits, leaf)) in regs.iter().zip(&info.layout.regs).enumerate() {
+            if bits.len() != leaf.width as usize {
+                return Err(vec![Diagnostic::new(
+                    WIV0002,
+                    format!(
+                        "monitor register {rj} (`{}`) has {} bits in the model and {} in Lean",
+                        leaf.name,
+                        bits.len(),
+                        leaf.width
+                    ),
+                )]);
+            }
+            for (k, var) in bits.iter().enumerate() {
+                latches.insert(
+                    *var,
+                    StateBit {
+                        reg: lay.regs.len() + rj,
+                        bit: u32::try_from(k).unwrap_or(u32::MAX),
+                    },
+                );
+            }
+        }
         let guard = if let Some(a) = assume {
             // `ok` holds while every step so far (the first one excepted) met the assumptions.
             let id = b.latch("ok", Init::One);
@@ -308,32 +364,38 @@ fn port_bit(
     enc.sigs.get(&p.sig)?.get(k as usize).map(|x| x.v)
 }
 
-/// The bad literal of each property bit by name, and the conjunction of the assumptions.
-type Monitored = (Vec<(String, Lit)>, Option<Lit>);
+/// What the encoding of the monitors gives: the bad literal of each property bit by name, the
+/// conjunction of the assumptions, and the latch variables of the bits of their registers.
+type Monitored = (Vec<(String, Lit)>, Option<Lit>, Vec<Vec<u32>>);
 
-/// Encodes the monitor with its inputs bound to the literals of the design: the (name, literal)
-/// of each bit of each property, and the conjunction of all bits of all assumptions.
+/// Encodes the composition of the monitors with its inputs bound to the literals of the design
+/// (its registers become latches of the same graph, clocked as the design).
 fn encode_monitor(
-    mon: &Monitor,
     info: &MonitorInfo,
     top: &sc_equiv_word::model::ir::Module,
     enc: &Encoded,
     b: &mut AigBuilder,
 ) -> Result<Monitored, Vec<Diagnostic>> {
-    let (mm, _notes): (Model, _) = to_model(&mon.ir, &mon.top)?.into_parts();
-    let nets = clock_nets(&mm, &ClockSpec::None)?;
+    let (mm, _notes): (Model, _) = to_model(&info.ir, COMP_TOP)?.into_parts();
+    let nets = clock_nets(
+        &mm,
+        &ClockSpec::One {
+            port: COMP_CLOCK.to_owned(),
+            edge: Edge::Pos,
+        },
+    )?;
     let mut sh = Shared::new();
-    // The monitor's ports by position: the key of the model is the name without its range.
-    let mon_in_keys: Vec<String> = mm.modules[mm.top.index()]
+    // The ports by position: the key of the model is the name without its range.
+    let in_keys: Vec<String> = mm.modules[mm.top.index()]
         .ports
         .iter()
         .filter(|p| p.dir == Dir::In)
         .map(|p| p.name.key())
         .collect();
-    if mon_in_keys.len() != info.binds.len() {
+    if in_keys.len() != info.binds.len() + 1 {
         return Err(vec![Diagnostic::new(
             WIV0002,
-            "the monitor model has other input ports than its layout".to_owned(),
+            "the model of the monitors has other input ports than its layout".to_owned(),
         )]);
     }
     for (n, bind) in info.binds.iter().enumerate() {
@@ -341,8 +403,8 @@ fn encode_monitor(
             let at = bind.lo + k;
             let lit = match &bind.source {
                 Source::Reg(r) => enc.regs[*r].get(at as usize).map(|x| b.latch_lit(x.value)),
-                Source::Input(n) => port_bit(top, enc, Dir::In, *n, at),
-                Source::Output(n) => port_bit(top, enc, Dir::Out, *n, at),
+                Source::Input(i) => port_bit(top, enc, Dir::In, *i, at),
+                Source::Output(i) => port_bit(top, enc, Dir::Out, *i, at),
             };
             let Some(lit) = lit else {
                 return Err(vec![Diagnostic::new(
@@ -350,26 +412,26 @@ fn encode_monitor(
                     format!(
                         "the monitor input `{}` reads bit {at}, which has no value in the \
                          encoding (the clock port has none)",
-                        bind.port
+                        bind.text
                     ),
                 )]);
             };
-            sh.bind_top(&mon_in_keys[n], k, lit)?;
+            sh.bind_top(&in_keys[n + 1], k, lit)?;
         }
     }
     let menc = one_clock_shared(&mm, &nets, Encoding::Two, &Rules::exact(), b, &mut sh)?;
     let mtop = &mm.modules[mm.top.index()];
-    let bits_of = |f: &sc_word_lean::PortField| -> Result<Vec<Lit>, Vec<Diagnostic>> {
+    let bits_of = |f: &crate::monitor::OutPort| -> Result<Vec<Lit>, Vec<Diagnostic>> {
+        let n = info.layout.outputs.iter().position(|p| p.field == f.field);
         (0..f.width)
             .map(|k| {
-                let n = info.layout.outputs.iter().position(|p| p.port == f.port);
                 n.and_then(|n| port_bit(mtop, &menc, Dir::Out, n, k))
                     .ok_or_else(|| {
                         vec![Diagnostic::new(
                             WIV0002,
                             format!(
                                 "the monitor output `{}` has no value in the encoding",
-                                f.port
+                                f.label
                             ),
                         )]
                     })
@@ -379,7 +441,10 @@ fn encode_monitor(
     let mut bads = Vec::new();
     for f in &info.props {
         for (k, l) in bits_of(f)?.into_iter().enumerate() {
-            bads.push((bit_name(&f.port, f.width, u32::try_from(k).unwrap_or(0)), l));
+            bads.push((
+                bit_name(&f.label, f.width, u32::try_from(k).unwrap_or(0)),
+                l,
+            ));
         }
     }
     let mut assume: Option<Lit> = None;
@@ -391,5 +456,10 @@ fn encode_monitor(
             });
         }
     }
-    Ok((bads, assume))
+    let regs = menc
+        .regs
+        .iter()
+        .map(|bits| bits.iter().map(|x| b.latch_lit(x.value).var()).collect())
+        .collect();
+    Ok((bads, assume, regs))
 }

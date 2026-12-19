@@ -2,8 +2,8 @@
 
 use sc_word_inv::build;
 
-use crate::designs::{FIFO, MON_FIFO, TWO_REGS, mon_not5};
-use crate::harness::{mon_spec, read};
+use crate::designs::{FIFO, MON_FIFO, MON_READS_D, MON_STICKY, TWO_REGS, mon_not5};
+use crate::harness::{mon_spec, mons_spec, read};
 
 fn codes_of(design: &str, top: &str, mon: &str) -> Vec<(String, String)> {
     let ir = read(design);
@@ -95,17 +95,93 @@ fn a_width_that_differs_is_refused() {
 }
 
 #[test]
-fn a_monitor_with_a_register_is_refused() {
+fn a_monitor_with_a_register_builds_and_adds_latches() {
+    let ir = read(TWO_REGS);
+    let plain = build(
+        &ir,
+        &mon_spec("tworegs", "clk", "rst", false, &mon_not5("reg:r[3:0]")),
+    )
+    .unwrap_or_else(|d| panic!("{d:#?}"));
+    let m = build(&ir, &mon_spec("tworegs", "clk", "rst", false, MON_STICKY))
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    // The register `D` of the monitor: four more latches, named by their own leaf.
+    assert_eq!(m.aig.latches().len(), plain.aig.latches().len() + 4 + 1);
+    let info = m.monitor.as_ref().unwrap_or_else(|| panic!("no monitor"));
+    assert_eq!(info.layout.regs.len(), 1);
+    assert_eq!(info.layout.regs[0].path, "inst_u_mon.D_3_0");
+    assert_eq!(
+        m.latches
+            .values()
+            .filter(|b| b.reg >= m.layout.regs.len())
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn a_monitor_register_of_another_monitor_is_read_by_name() {
+    let ir = read(TWO_REGS);
+    let s = mons_spec(
+        "tworegs",
+        "clk",
+        "rst",
+        false,
+        &[(MON_STICKY, "mon"), (MON_READS_D, "mon2")],
+    );
+    let m = build(&ir, &s).unwrap_or_else(|d| panic!("{d:#?}"));
+    let info = m.monitor.as_ref().unwrap_or_else(|| panic!("no monitor"));
+    // The register is exposed by an extra output in the text of the composition only.
+    assert!(info.text.contains("sc_r0"), "{}", info.text);
+    assert_eq!(info.layout.regs.len(), 1);
+}
+
+#[test]
+fn a_monitor_register_that_does_not_exist_is_refused() {
+    let ir = read(TWO_REGS);
+    let text = MON_READS_D.replace("mon:mon.D[3:0]", "mon:mon.E[3:0]");
+    let s = mons_spec(
+        "tworegs",
+        "clk",
+        "rst",
+        false,
+        &[(MON_STICKY, "mon"), (&text, "mon2")],
+    );
+    let d = build(&ir, &s).err().unwrap_or_default();
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code().as_str(), "WIV0006");
+    assert!(
+        d[0].message.contains("no register `E[3:0]`"),
+        "{}",
+        d[0].message
+    );
+}
+
+#[test]
+fn a_bit_range_of_a_monitor_register_is_refused() {
+    let ir = read(TWO_REGS);
     let text = r#"sc.word 1
-module "mon" {
-  %0 = input "clk" : i1
-  %1 = input "reg:v0" : i1
-  %2 = reg "h" %0, %1 : i1
-  output "ok" %2
+module "mon2" {
+  %0 = input "mon:mon.D[3:0]@1:0" : i2
+  %1 = const 0x1 : i2
+  %2 = icmp ne %0, %1 : i1
+  output "p" %2
 }
 "#;
-    let v = codes_of(FIFO, "fifo2", text);
-    assert!(v.iter().any(|(c, _)| c == "WIV0008"), "{v:#?}");
+    let s = mons_spec(
+        "tworegs",
+        "clk",
+        "rst",
+        false,
+        &[(MON_STICKY, "mon"), (text, "mon2")],
+    );
+    let d = build(&ir, &s).err().unwrap_or_default();
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code().as_str(), "WIV0006");
+    assert!(
+        d[0].message.contains("without a bit range"),
+        "{}",
+        d[0].message
+    );
 }
 
 #[test]
@@ -125,11 +201,7 @@ module "mon" {
 fn a_module_named_like_the_design_is_refused() {
     let text = MON_FIFO.replace("\"mon\"", "\"fifo2\"");
     let ir = read(FIFO);
-    let mut s = mon_spec("fifo2", "clk", "rst", false, MON_FIFO);
-    s.property = sc_word_inv::Property::Module(Box::new(sc_word_inv::Monitor {
-        ir: read(&text),
-        top: "fifo2".to_owned(),
-    }));
+    let s = mons_spec("fifo2", "clk", "rst", false, &[(&text, "fifo2")]);
     let d = build(&ir, &s).err().unwrap_or_default();
     assert!(d.iter().any(|d| d.code().as_str() == "WIV0010"), "{d:#?}");
 }
