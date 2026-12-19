@@ -2158,7 +2158,8 @@ fn ops_text(ir: &WordIr) -> Vec<String> {
 
 #[test]
 fn random_nested_holds_keep_the_next_state_at_any_thread_count() {
-    // Trees of multiplexers with the register output at random leaves, several registers in a
+    // Trees of multiplexers with the register output at random leaves, several 4-bit registers (the
+    // narrowest the nested walk goes into) in a
     // module, with and without an enable and a reset of each kind. The runner checks the next states against the input,
     // `exact_holds` checks them run by run, and the result is the same at 1 and 8 threads.
     let mut nested = 0;
@@ -2171,9 +2172,9 @@ fn random_nested_holds_keep_the_next_state_at_any_thread_count() {
             .map(|i| input(&mut ir, m, &format!("s{i}"), 1))
             .collect();
         let data: Vec<ValueId> = (0..3)
-            .map(|i| input(&mut ir, m, &format!("x{i}"), 2))
+            .map(|i| input(&mut ir, m, &format!("x{i}"), 4))
             .collect();
-        let zero = konst(&mut ir, m, 2, 0);
+        let zero = konst(&mut ir, m, 4, 0);
         for r in 0..3 {
             let en = (rng.below(2) == 0).then_some(sels[3]);
             let reset = match rng.below(4) {
@@ -2194,9 +2195,9 @@ fn random_nested_holds_keep_the_next_state_at_any_thread_count() {
             let q = fed_reg(
                 &mut ir,
                 m,
-                &format!("q{r}[1:0]"),
+                &format!("q{r}[3:0]"),
                 clk,
-                2,
+                4,
                 en,
                 reset,
                 |ir, q| {

@@ -162,6 +162,12 @@ impl Carriers {
         self
     }
 
+    /// A clock gate carries every enable (the clock gating is on).
+    #[must_use]
+    pub fn gate(&self) -> bool {
+        self.gate
+    }
+
     /// A clock gate carries the enable of a flop with the asynchronous controls `clear` and
     /// `preset`, and no usable flop does.
     #[must_use]
@@ -525,11 +531,13 @@ pub enum ControlFault {
     NestedNoBudget,
     /// The walk looks for a nested hold below a reset that acts under the enable.
     NestedUnderEnableReset,
+    /// The walk looks for a nested hold in a register narrower than its bound.
+    NestedNarrow,
 }
 
 impl ControlFault {
     /// Every fault but `None`, in a fixed order.
-    pub const ALL: [ControlFault; 24] = [
+    pub const ALL: [ControlFault; 25] = [
         ControlFault::OnehotUnproved,
         ControlFault::OnehotNoAssumptions,
         ControlFault::OnehotTotal,
@@ -554,6 +562,7 @@ impl ControlFault {
         ControlFault::NestedShared,
         ControlFault::NestedNoBudget,
         ControlFault::NestedUnderEnableReset,
+        ControlFault::NestedNarrow,
     ];
 
     /// The name as the `MUTATE:` line of a case writes it after `ff_extract.`.
@@ -585,6 +594,7 @@ impl ControlFault {
             ControlFault::NestedShared => "nested_shared",
             ControlFault::NestedNoBudget => "nested_no_budget",
             ControlFault::NestedUnderEnableReset => "nested_under_enable_reset",
+            ControlFault::NestedNarrow => "nested_narrow",
         }
     }
 }
