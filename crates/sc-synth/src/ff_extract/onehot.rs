@@ -83,9 +83,10 @@
 //! down only where the controls would take the hold (not below a reset that acts under the
 //! enable, nor past a step that ends the peeling: the rule of `plan`, `peel`), and it looks at
 //! most at [`NEST_WORK`] entries of one register in one round, counted before a node is read;
-//! it goes only into a register of at least [`NEST_MIN_BITS`] bits (a narrower register gets
-//! no clock gate of its own, its enable becomes logic in front of the data pin, and the nested
-//! condition, often the stall and branch logic, lengthens that path);
+//! it goes only into a register of at least [`NEST_MIN_BITS`] bits (a narrower register may get
+//! no clock gate of its own, its enable then becomes logic in front of the data pin where no
+//! library flop carries it, and the nested condition, often the stall and branch logic,
+//! lengthens that path);
 //! past that the register keeps what the earlier rounds made. A round of one register costs at
 //! most `MAX_DEPTH + NEST_WORK` steps, and each round makes one split, so the work of a register
 //! is bounded by the nodes of its data tree times that bound.
@@ -136,9 +137,10 @@ const MAX_DEPTH: usize = 256;
 const NEST_WORK: usize = 128;
 
 /// The narrowest register the walk below a node without a hold entry goes into: the default
-/// of `synth.clock_gating.min_width`. A narrower register gets no gate of its own, so its
-/// enable is built as logic in front of the data pin; the nested condition then lengthens the
-/// data path it was meant to leave.
+/// of `synth.clock_gating.min_width`. A narrower register may get no gate of its own, and its
+/// enable is then built as logic in front of the data pin where no library flop carries it;
+/// the nested condition then lengthens the data path it was meant to leave. The pass runs in
+/// `elaborate`, before the library and the gating knobs are known, so the bound is fixed.
 const NEST_MIN_BITS: u32 = 4;
 
 /// An entry of a `onehot_mux` that keeps the register.

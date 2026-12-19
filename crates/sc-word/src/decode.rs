@@ -154,6 +154,7 @@ fn moved(src: &[u32], w: u32, low: u32, width: u32) -> Option<Vec<u32>> {
 fn test_of<G: Graph>(g: &G, var: u32, k: &Bits) -> Option<Lit> {
     let mut node = var;
     let mut w = k.width();
+    (g.width(var)? == w).then_some(())?;
     let mut mask = words_of(w)?;
     for i in 0..w {
         put(&mut mask, i, true);
@@ -395,7 +396,7 @@ fn covers(pats: &[&Test]) -> Option<bool> {
             continue;
         }
         // A pattern that meets the part and does not hold it cares for a bit the part does
-        // not fix; split on the lowest such bit.
+        // not fix; split on the lowest such bit of the first such pattern.
         let bit = live.iter().find_map(|p| {
             let t = pats[*p];
             let (j, free) =

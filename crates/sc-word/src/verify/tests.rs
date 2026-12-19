@@ -1371,6 +1371,80 @@ fn onehot_decode_of_a_mask_that_drops_a_one_of_the_value_never_holds() {
     assert_eq!(codes(&patterned(&items, false)), ["WRD0110"]);
 }
 
+/// A `onehot_mux` whose select bits are the tests `and(sext(y), mask) == value` over a 2-bit
+/// input `y` sign-extended to 4 bits (a full mask is `sext(y) == value`), no else.
+fn sext_patterned(items: &[(u64, u64)]) -> Report {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let y = input(&mut ir, m, "y", 2);
+    let sx = ir
+        .add_op(
+            m,
+            OpSpec::Ext {
+                kind: OpKind::Sext,
+                a: y,
+                width: 4,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let sx = val(&ir, sx);
+    let mut hits = Vec::new();
+    for (mask, v) in items {
+        let e = if *mask == 0xf {
+            sx
+        } else {
+            let c = konst(&mut ir, m, 4, *mask);
+            nv(&mut ir, m, OpKind::And, &[sx, c])
+        };
+        let c = konst(&mut ir, m, 4, *v);
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::Icmp {
+                    pred: Pred::Eq,
+                    a: e,
+                    b: c,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        hits.push(val(&ir, op));
+    }
+    let data: Vec<ValueId> = (0..hits.len())
+        .map(|i| input(&mut ir, m, &format!("d{i}"), 8))
+        .collect();
+    hits.reverse();
+    let sel = nv(&mut ir, m, OpKind::Concat, &hits);
+    ir.add_op(m, OpSpec::OnehotMux { sel, data: &data }, None, None)
+        .unwrap();
+    run(&ir, &table(0))
+}
+
+#[test]
+fn onehot_decode_reads_a_masked_sign_extension_as_its_top_bit() {
+    // and(sext(y), 4'b1100) == 4'b1100 cares for the copies of y[1] only: y[1] = 1, y = 2 or 3.
+    // With y == 0 and y == 1 every value is held once.
+    assert_eq!(
+        codes(&sext_patterned(&[(0xc, 0xc), (0xf, 0x0), (0xf, 0x1)])),
+        Vec::<String>::new()
+    );
+    // and(sext(y), 4'b1010) == 4'b1000 wants y[1] = 1 (bit 3) and y[1] = 0 (bit 1): never true,
+    // so y = 2 and y = 3 set no bit.
+    assert_eq!(
+        codes(&sext_patterned(&[(0xa, 0x8), (0xf, 0x0), (0xf, 0x1)])),
+        ["WRD0110"]
+    );
+    // and(sext(y), 4'b0001) == 4'b0001 cares for no copy of the top bit: y[0] = 1, which
+    // meets y == 1.
+    assert_eq!(
+        codes(&sext_patterned(&[(0x1, 0x1), (0xf, 0x1)])),
+        ["WRD0110"]
+    );
+}
+
 #[test]
 fn onehot_decode_of_two_results_of_one_instance_is_assumed() {
     // `q == 1` and `p == 0` over two 1-bit results of one `inst` test two values, not one: both

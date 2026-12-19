@@ -101,11 +101,15 @@ pub enum DffFault {
     HoldEnableDropped,
     /// The holds of a group below the minimum width are taken too.
     HoldBelowMinWidth,
+    /// The holds of a flop with a synchronous control are taken too.
+    HoldSyncTaken,
+    /// The holds are taken without a clock gate as the carrier of the enable.
+    HoldWithoutGate,
 }
 
 impl DffFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [DffFault; 12] = [
+    pub const ALL: [DffFault; 14] = [
         DffFault::HoldDropped,
         DffFault::ResetDropped,
         DffFault::ResetValueFlipped,
@@ -118,6 +122,8 @@ impl DffFault {
         DffFault::HoldConditionFlipped,
         DffFault::HoldEnableDropped,
         DffFault::HoldBelowMinWidth,
+        DffFault::HoldSyncTaken,
+        DffFault::HoldWithoutGate,
     ];
 
     /// The name of the fault as the `MUTATE:` line of a case writes it after `legalize_dff.`.
@@ -136,6 +142,8 @@ impl DffFault {
             DffFault::HoldConditionFlipped => "hold_condition_flipped",
             DffFault::HoldEnableDropped => "hold_enable_dropped",
             DffFault::HoldBelowMinWidth => "hold_below_min_width",
+            DffFault::HoldSyncTaken => "hold_sync_taken",
+            DffFault::HoldWithoutGate => "hold_without_gate",
         }
     }
 
@@ -424,7 +432,8 @@ impl Pass<BitSubject> for LegalizeDff {
         self.report = DffReport::default();
         let carriers = self.effective();
         let fault = self.fault;
-        if let (Some(min_width), true) = (self.holds, carriers.gate()) {
+        let gate = carriers.gate() || fault == Some(DffFault::HoldWithoutGate);
+        if let (Some(min_width), true) = (self.holds, gate) {
             let seqs = holds::select(&subject.ir, &carriers, min_width, fault)?;
             env.job.check()?;
             self.report.holds = holds::apply(&mut subject.ir, &carriers, &seqs, fault)?;

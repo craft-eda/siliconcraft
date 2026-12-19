@@ -25,11 +25,12 @@
 //! Which flops. The rule runs only with a clock gate as a carrier of the enable (the clock
 //! gating is on), on flops with a clock and no synchronous control, and only for a group of at
 //! least `min_width` flops that get the same new enable: the same module, clock, old enable and
-//! the same tree shape over the same selects (so the same `h`, built once). The new enable of a
-//! group is one literal, so the stage `clock_gating` sees the group as one group of that enable
-//! and gives it a gate when it has `synth.clock_gating.min_width` bits; a smaller group would
-//! keep its enable as logic in front of the data pin (`SYN0130`), which is no gain, so it keeps
-//! its hold in the data.
+//! the same tree shape over the same selects, with each subtree that has no hold read as one
+//! leaf (so the same `h`, built once). The new enable of a group is one literal, so the stage
+//! `clock_gating` sees the group as one group of that enable and gives it a gate when it has
+//! `synth.clock_gating.min_width` bits; a smaller group may get no gate, and where no usable
+//! flop carries the enable it would be built as logic in front of the data pin (`SYN0130`),
+//! which is no gain, so it keeps its hold in the data.
 //!
 //! Depth. `h` is a tree over the selects of the multiplexers it leaves, of at most the depth of
 //! that tree, so the new enable is no deeper than the select part of the data cone it leaves,
@@ -43,7 +44,8 @@
 //! the kernel's parallel sort and the groups counted in one pass over them. The edits are
 //! serial, in element order (the Bit IR is one arena whose node IDs follow creation order), one
 //! tree of at most `MAX_MUXES` multiplexers for each flop that changes. Memory: one key for each
-//! flop with a hold, at most `MAX_MUXES + 4` words each.
+//! flop with a hold, at most `2 * MAX_MUXES + 4` words each. The gates the rule makes (`h`, the
+//! new enable and the new data trees) carry no datapath region.
 
 use std::collections::BTreeMap;
 
@@ -129,11 +131,13 @@ fn holds(t: &Tree) -> (bool, bool) {
 }
 
 /// The shape of the tree over its selects, preorder: a multiplexer is its select (`2 + raw`),
-/// a hold `0`, any other leaf `1`. Two trees with one shape have one hold condition.
+/// a hold `0`, any other leaf and any subtree without a hold `1`. Two trees with one shape have
+/// one hold condition.
 fn shape(t: &Tree, out: &mut Vec<u32>) {
     match t {
         Tree::Hold => out.push(0),
         Tree::Leaf(_) => out.push(1),
+        Tree::Mux(..) if !holds(t).0 => out.push(1),
         Tree::Mux(s, a, b, _) => {
             out.push(s.raw().saturating_add(2));
             shape(a, out);
@@ -143,13 +147,19 @@ fn shape(t: &Tree, out: &mut Vec<u32>) {
 }
 
 /// The tree of the data of the flop `seq`, when the rule may take its holds.
-fn candidate(ir: &BitIr, carriers: &Carriers, seq: SeqId) -> Option<(BModuleId, Tree)> {
+fn candidate(
+    ir: &BitIr,
+    carriers: &Carriers,
+    seq: SeqId,
+    fault: Option<DffFault>,
+) -> Option<(BModuleId, Tree)> {
     let (module, node) = ir.seq_live(seq)?;
     if ir.node_kind(node) != NodeKind::Dff {
         return None;
     }
     let info = ir.seq_info(seq);
-    if info.clk.is_none() || info.sync_ctrl.is_some() || !enable_stays(carriers, &info) {
+    let sync_ok = info.sync_ctrl.is_none() || fault == Some(DffFault::HoldSyncTaken);
+    if info.clk.is_none() || !sync_ok || !enable_stays(carriers, &info) {
         return None;
     }
     let mut muxes = 0;
@@ -187,7 +197,7 @@ pub(super) fn select(
         let mut out = Vec::new();
         for row in lo..hi {
             let seq = SeqId::new(row);
-            if let Some((m, t)) = candidate(ir, carriers, seq) {
+            if let Some((m, t)) = candidate(ir, carriers, seq, fault) {
                 out.push((key(ir, seq, m, &t), seq));
             }
         }
@@ -261,16 +271,15 @@ pub(super) fn apply(
     let mut controls = Vec::new();
     let mut changed = 0u64;
     for seq in seqs {
-        let Some((m, t)) = candidate(ir, carriers, *seq) else {
+        let Some((m, t)) = candidate(ir, carriers, *seq, fault) else {
             continue;
         };
         let info = ir.seq_info(*seq);
         let Some(clk) = info.clk else {
             continue;
         };
-        let dp = ir.seq_live(*seq).and_then(|(_, n)| ir.node_dp_region(n));
         let table = tables.remove(&m.raw()).unwrap_or_default();
-        let mut sink = BitSink::with_table(ir, m, dp, table);
+        let mut sink = BitSink::with_table(ir, m, None, table);
         let made = (|| -> Result<Option<(Lit, Lit)>, Diagnostic> {
             let h = condition(&mut sink, &t)?;
             let Some(d) = data(&mut sink, &t)? else {
