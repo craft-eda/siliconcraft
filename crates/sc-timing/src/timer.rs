@@ -2141,6 +2141,19 @@ impl Timer {
         self.sv[0].lib.tree_unit_ff(id)
     }
 
+    /// The tree regime of gain mode at the target gain `target` on the library of the first
+    /// scenario, whatever the mode of this timer ([`crate::delay::gain::TreeRegime`]).
+    ///
+    /// # Errors
+    /// `TIM0308` when the library set has no buffer.
+    pub fn tree_regime(
+        &self,
+        libs: &sc_db::LibSet,
+        target: f64,
+    ) -> Result<crate::delay::gain::TreeRegime, Diagnostic> {
+        crate::delay::gain::TreeRegime::new(libs, &self.sv[0].lib, target)
+    }
+
     /// The graph.
     #[must_use]
     pub fn graph(&self) -> &Graph {

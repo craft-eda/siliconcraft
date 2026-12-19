@@ -194,6 +194,64 @@ pub fn gain_model(libs: &LibSet, packed: &PackedLib, target: f64, buffer: LibCel
     }
 }
 
+/// The tree regime of gain mode, for a caller whose timer runs in another mode: the load in fF
+/// above which gain mode prices a net that a cell drives as an ideal buffer tree. A cell with a
+/// combinational arc enters the regime at `target` times [`PackedLib::tree_unit_ff`] with the
+/// family units of gain mode ([`PackedLib::set_family_caps`]); a register, whose output arcs
+/// have the clock pin as their unit, at `target` times [`GainModel::root_cap_ff`], the root of
+/// the tree `flop_arc` may take. So the buffering that has to realise the trees and the model
+/// that assumes them read one rule. Memory: one number per library cell.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeRegime {
+    /// The target gain.
+    pub target: f64,
+    /// The threshold load of each library cell in fF, indexed by `LibCellId`; 0 for a cell
+    /// that has no tree (no combinational arc with a unit and no register arc).
+    thresholds: Vec<f64>,
+}
+
+impl TreeRegime {
+    /// The regime at target gain `target`, from the packed library `packed` of a timer of any
+    /// mode (its family units are set on a copy) and the reference buffer of gain mode.
+    ///
+    /// # Errors
+    /// `TIM0308` when the library set has no buffer.
+    pub fn new(libs: &LibSet, packed: &PackedLib, target: f64) -> Result<Self, Diagnostic> {
+        let (buffer, _) = reference_buffer(libs, "")?;
+        let mut p = packed.clone();
+        p.set_family_caps(libs);
+        let root = gain_model(libs, &p, target, buffer).root_cap_ff;
+        let thresholds = (0..p.cells.len())
+            .map(|i| {
+                let id = LibCellId::new(u32::try_from(i).unwrap_or(u32::MAX));
+                let unit = p.tree_unit_ff(id);
+                if unit > 0.0 {
+                    target * unit
+                } else if p
+                    .arcs_of(id)
+                    .iter()
+                    .any(|a| matches!(a.kind, ArcKind::RisingEdge | ArcKind::FallingEdge))
+                {
+                    target * root
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        Ok(Self { target, thresholds })
+    }
+
+    /// The load in fF above which a net that `cell` drives is a tree in gain mode, `None` for
+    /// a cell that has no tree.
+    #[must_use]
+    pub fn threshold_ff(&self, cell: LibCellId) -> Option<f64> {
+        self.thresholds
+            .get(cell.raw() as usize)
+            .copied()
+            .filter(|&t| t > 0.0)
+    }
+}
+
 /// The delay calculator of gain mode. It reads [`PackedLib::gain`]; without one it is
 /// the fit at the actual gain, without a clamp and without trees.
 #[derive(Clone, Copy, Debug)]
@@ -779,5 +837,33 @@ mod tests {
         // The root of a tree of a flop output is the unit of the largest buffer of the family.
         let g = gain_model(&set, &p, 4.0, x1);
         assert!(near(g.root_cap_ff, 4.0), "{}", g.root_cap_ff);
+    }
+
+    /// The tree regime for a timer of another mode: the packed library without the family units
+    /// gives the threshold of gain mode, `target` times the unit of the largest cell of the
+    /// family (16 fF here, not the 4 fF of `BUF_X1` alone), and leaves the library as it was.
+    #[test]
+    fn the_tree_regime_starts_at_the_target_times_the_unit_of_the_family() {
+        let mut x4 = buffer("BUF_X4", 4.0, 10.0, 1.0);
+        x4.pins[0].cap_ff = 4.0;
+        let set = one(vec![
+            buffer("BUF_X1", 1.0, 20.0, 2.0),
+            buffer("BUF_X2", 2.0, 15.0, 1.0),
+            x4,
+        ]);
+        let (p, _) = PackedLib::build(&set).unwrap();
+        let before = p.clone();
+        let r = TreeRegime::new(&set, &p, 4.0).unwrap();
+        for name in ["BUF_X1", "BUF_X2", "BUF_X4"] {
+            let t = r.threshold_ff(set.cell(name).unwrap()).unwrap();
+            assert!(near(t, 16.0), "{name}: {t}");
+        }
+        assert_eq!(p, before);
+        // At another target the threshold follows it.
+        let r = TreeRegime::new(&set, &p, 3.0).unwrap();
+        assert!(near(
+            r.threshold_ff(set.cell("BUF_X1").unwrap()).unwrap(),
+            12.0
+        ));
     }
 }
