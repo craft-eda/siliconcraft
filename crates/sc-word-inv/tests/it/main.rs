@@ -6,5 +6,6 @@
 mod designs;
 mod harness;
 mod lean_check;
+mod monitor;
 mod real;
 mod unit;

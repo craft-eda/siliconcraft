@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
-use sc_word_inv::{InvSpec, Outcome, ResetPort, prove, ric3};
+use sc_word_inv::{InvSpec, Monitor, Outcome, Property, ResetPort, prove, ric3};
 
 /// `cargo xtask word-inv` arguments.
 #[derive(Args, Debug)]
@@ -31,9 +31,17 @@ pub struct Options {
     /// The reset is active while its port is 0.
     #[arg(long, requires = "reset")]
     reset_active_low: bool,
-    /// The output port that must be all ones after the first step.
+    /// The output port of the top module that must be all ones after the first step.
+    #[arg(long, required_unless_present = "monitor", conflicts_with = "monitor")]
+    property: Option<String>,
+    /// A Word IR text with the monitor module: its inputs are bound by name to the state of the
+    /// design (`reg:<path>`, `in:<port>`, `out:<port>`), its outputs are the properties and the
+    /// `assume_*` assumptions (page of `sc-word-inv`).
+    #[arg(long, value_name = "FILE", requires = "monitor_top")]
+    monitor: Option<PathBuf>,
+    /// The monitor module in the monitor file.
     #[arg(long)]
-    property: String,
+    monitor_top: Option<String>,
     /// The folder of the results. Default: `.scratch/word-inv/<top>` in the workspace root.
     #[arg(long, value_name = "DIR")]
     out: Option<PathBuf>,
@@ -71,12 +79,27 @@ pub fn run(o: &Options) -> Result<()> {
             port,
             active_low: o.reset_active_low,
         }),
-        property: o.property.clone(),
+        property: match (&o.property, &o.monitor, &o.monitor_top) {
+            (Some(p), _, _) => Property::Port(p.clone()),
+            (None, Some(f), Some(top)) => {
+                let text = std::fs::read_to_string(f).with_context(|| f.display().to_string())?;
+                let (ir, _) = diags(
+                    sc_equiv_word::read_text(&text, &f.display().to_string()),
+                    "the monitor text is not read",
+                )?;
+                Property::Module(Box::new(Monitor {
+                    ir,
+                    top: top.clone(),
+                }))
+            }
+            _ => bail!("give --property, or --monitor with --monitor-top"),
+        },
     };
-    let out = o
-        .out
-        .clone()
-        .unwrap_or_else(|| crate::workspace_root().join(".scratch/word-inv").join(&o.top));
+    let out = o.out.clone().unwrap_or_else(|| {
+        crate::workspace_root()
+            .join(".scratch/word-inv")
+            .join(&o.top)
+    });
     let bin = match &o.ric3 {
         Some(b) => b.clone(),
         None => diags(ric3::binary_from_env(), "rIC3")?,

@@ -6,7 +6,8 @@
 //! invariant is the conjunction of the negated lemmas. Here it is read as a function of the
 //! mapped latches only. A lemma that reads a latch that is not a state bit of the design is
 //! refused (`WIV0004`): it would not be a predicate on the Lean state. The latch `first` is read
-//! as 0: the Lean side speaks about the states after the first step.
+//! as 0: the Lean side speaks about the states after the first step. The latch `ok` (the
+//! assumptions held in every step so far) is read as 1: `Reach` only holds such states.
 //!
 //! A lemma may read an input of the step (an asynchronous reset shows in the property of the same
 //! step). The certificate then holds `inv(s, i)` for the inputs `i` of the step. The state
@@ -235,6 +236,9 @@ fn visit(
                 stack.pop();
                 if g == m.first {
                     done.insert(v, 0);
+                } else if Some(g) == m.ok {
+                    // Every state the Lean side speaks about has met the assumptions.
+                    done.insert(v, 1);
                 } else if let Some(&bit) = m.latches.get(&g) {
                     let id = u32::try_from(out.nodes.len()).unwrap_or(u32::MAX);
                     out.nodes.push(Node::Bit(bit));

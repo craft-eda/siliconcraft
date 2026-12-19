@@ -73,7 +73,16 @@ pub fn prove(
     }
     let file = std::fs::File::open(&cert).map_err(|e| io("certificate", e))?;
     let invariant = from_certificate(&m, std::io::BufReader::new(file))?;
-    let text = format!("{lean_export}{}", crate::lean::theorems(&m, &invariant));
+    let mut text = lean_export.to_owned();
+    if let crate::model::Property::Module(mon) = &spec.property {
+        // The module of the monitor goes after the design, without its header lines.
+        let export = sc_word_lean::export(&mon.ir, &mon.top)?;
+        let body = export
+            .split_once("import ScWord\n")
+            .map_or(export.as_str(), |(_, rest)| rest);
+        text.push_str(body);
+    }
+    text.push_str(&crate::lean::theorems(&m, &invariant));
     let path = work.join(format!("{}_inv.lean", spec.top));
     std::fs::write(&path, text).map_err(|e| io("lean file", e))?;
     let lean = pkg.check(&path)?;

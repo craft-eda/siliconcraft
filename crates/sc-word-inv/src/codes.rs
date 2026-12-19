@@ -13,6 +13,18 @@ pub const WIV0004: Code = Code::error("WIV0004");
 /// The Lean toolchain did not run.
 pub const WIV0005: Code = Code::error("WIV0005");
 
+/// An input port of the monitor names no register or port of the design, or a bit range it
+/// does not have.
+pub const WIV0006: Code = Code::error("WIV0006");
+/// The width of an input port of the monitor differs from the bits it is bound to.
+pub const WIV0007: Code = Code::error("WIV0007");
+/// The monitor holds state.
+pub const WIV0008: Code = Code::error("WIV0008");
+/// The monitor has no property output.
+pub const WIV0009: Code = Code::error("WIV0009");
+/// A module of the monitor has the name of a module of the design.
+pub const WIV0010: Code = Code::error("WIV0010");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -52,5 +64,44 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`lake` or `lean` could not be started, or the library `ScWord` did not \
                       build. A Lean file that is rejected is a result, not this error. \
                       Severity: error.",
+    },
+    CodeInfo {
+        code: WIV0006,
+        summary: "a monitor input names nothing in the design",
+        explanation: "An input port of the monitor module is bound by its name to a bit range \
+                      of the design (`reg:<path>`, `in:<port>` or `out:<port>`, optionally \
+                      `#<row>` and `@<hi>:<lo>`, see the crate page). The name is not of that \
+                      form, names no register or no port of the top module (the clock port has \
+                      no value), names a register by a path that more than one register has, \
+                      or asks for bits past the end. The message names the port and the \
+                      reason. Severity: error.",
+    },
+    CodeInfo {
+        code: WIV0007,
+        summary: "a monitor input has another width than its binding",
+        explanation: "An input port of the monitor is bound to a register, a port or a bit range \
+                      of a different number of bits than the port has. The message gives both \
+                      widths. Severity: error.",
+    },
+    CodeInfo {
+        code: WIV0008,
+        summary: "the monitor holds state",
+        explanation: "The monitor module, or a module below it, has a register, latch or \
+                      memory. A monitor is a combinational predicate over the current values of \
+                      the design; a history would be a part of the design. Severity: error.",
+    },
+    CodeInfo {
+        code: WIV0009,
+        summary: "the monitor has no property output",
+        explanation: "Every output of the monitor whose name does not start with `assume_` is \
+                      a property. The monitor has none, so there is nothing to prove. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: WIV0010,
+        summary: "a monitor module is named like a design module",
+        explanation: "The Lean export puts each module in a namespace of its name, and the \
+                      monitor is exported into the same file as the design. A module of the \
+                      monitor has the name of a module of the design. Severity: error.",
     },
 ];

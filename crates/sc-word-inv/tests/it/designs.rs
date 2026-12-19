@@ -103,3 +103,56 @@ module "wrap" {
   output "ok_o" %4
 }
 "#;
+
+/// Two registers: `r` takes the input `d` every step and `q` takes the input `e`. Both reset
+/// to 0.
+pub(crate) const TWO_REGS: &str = r#"sc.word 1
+module "tworegs" {
+  %0 = input "clk" : i1
+  %1 = input "rst" : i1
+  %2 = input "d" : i4
+  %3 = input "e" : i4
+  %4 = const 0x0 : i4
+  %5 = reg "r[3:0]" %0, %2 rst sync %1, %4 : i4
+  %6 = reg "q[3:0]" %0, %3 rst sync %1, %4 : i4
+  output "r_o" %5
+}
+"#;
+
+/// A monitor that reads `reg` (a binding name) and has the property `ok`: it is not 5.
+pub(crate) fn mon_not5(reg: &str) -> String {
+    format!(
+        r#"sc.word 1
+module "mon" {{
+  %0 = input "{reg}" : i4
+  %1 = const 0x5 : i4
+  %2 = icmp ne %0, %1 : i1
+  output "ok" %2
+}}
+"#
+    )
+}
+
+/// As [`mon_not5`] with the assumption that the input `d` is not 5 in every step.
+pub(crate) const MON_NOT5_ASSUME_D: &str = r#"sc.word 1
+module "mon" {
+  %0 = input "reg:r[3:0]" : i4
+  %1 = input "in:d" : i4
+  %2 = const 0x5 : i4
+  %3 = icmp ne %0, %2 : i1
+  %4 = icmp ne %1, %2 : i1
+  output "ok" %3
+  output "assume_d" %4
+}
+"#;
+
+/// A monitor over the registers of the two-entry FIFO: `v1` implies `v0`.
+pub(crate) const MON_FIFO: &str = r#"sc.word 1
+module "mon" {
+  %0 = input "reg:v0" : i1
+  %1 = input "reg:v1" : i1
+  %2 = not %1 : i1
+  %3 = or %2, %0 : i1
+  output "ok" %3
+}
+"#;
