@@ -531,10 +531,10 @@ impl Builder<'_> {
         {
             // A net the step model prices as a tree: the timed sinks within one cluster-buffer
             // delay of the most critical one stay near the root, as many as half the load of
-            // the root allows.
+            // the root allows, and never more than half a timed stage of the largest buffer.
             let q_min = terms
                 .iter()
-                .filter(|t| t.timed)
+                .filter(|t| t.timed && t.q_ps < Q_FREE)
                 .map(|t| t.q_ps)
                 .fold(f64::INFINITY, f64::min);
             if q_min < Q_FREE {
@@ -542,7 +542,7 @@ impl Builder<'_> {
                 crit_idx = (0..terms.len())
                     .filter(|&i| terms[i].timed && terms[i].q_ps <= q_min + band)
                     .collect();
-                cap_room = 0.5 * c.root_cap_ff;
+                cap_room = 0.5 * c.root_cap_ff.min(self.cx.cap_limit());
             }
         }
         crit_idx.sort_by(|&a, &b| terms[a].q_ps.total_cmp(&terms[b].q_ps).then(a.cmp(&b)));
@@ -1844,12 +1844,16 @@ impl Builder<'_> {
                 if let Some(next) = self.level(seg.module, entry_at, &terms)? {
                     terms = next;
                     depth += 1;
-                } else if self.crit.is_some() && self.crit_open.get() && {
-                    // The levels cannot bring the root to the load of the model: it is held to
-                    // the limits of its driver alone.
-                    self.crit_open.set(false);
-                    self.fits(&terms, &fixed, top, entry_at)?
-                } {
+                } else if self.crit.is_some()
+                    && self.crit_open.get()
+                    && matches!(top, Top::Driver { .. })
+                    && {
+                        // The levels cannot bring the root to the load of the model: it is
+                        // held to the limits of its driver alone.
+                        self.crit_open.set(false);
+                        self.fits(&terms, &fixed, top, entry_at)?
+                    }
+                {
                     break;
                 } else {
                     let why = if repeated {

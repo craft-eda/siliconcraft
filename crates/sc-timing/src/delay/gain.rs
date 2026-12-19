@@ -196,11 +196,13 @@ pub fn gain_model(libs: &LibSet, packed: &PackedLib, target: f64, buffer: LibCel
 
 /// The tree regime of gain mode, for a caller whose timer runs in another mode: the load in fF
 /// above which gain mode prices a net that a cell drives as an ideal buffer tree. A cell with a
-/// combinational arc enters the regime at `target` times [`PackedLib::tree_unit_ff`] with the
-/// family units of gain mode ([`PackedLib::set_family_caps`]); a register, whose output arcs
-/// have the clock pin as their unit, at `target` times [`GainModel::root_cap_ff`], the root of
-/// the tree `flop_arc` may take. So the buffering that has to realise the trees and the model
-/// that assumes them read one rule. Memory: one number per library cell.
+/// combinational arc that gain mode prices by its fit (no fixed delay) enters the regime at
+/// `target` times the smallest family unit of those arcs ([`PackedLib::set_family_caps`], the
+/// rule of [`PackedLib::tree_unit_ff`]); a register, whose output arcs have the clock pin as
+/// their unit, at `target` times [`GainModel::root_cap_ff`], the load from which `flop_arc`
+/// may take a tree (it takes it only where that is faster than its table, so this bound is
+/// necessary, not sufficient). The threshold is per cell, the smallest over its output pins.
+/// Memory: one number per library cell, and a copy of the packed library while it is built.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TreeRegime {
     /// The target gain.
@@ -224,7 +226,19 @@ impl TreeRegime {
         let thresholds = (0..p.cells.len())
             .map(|i| {
                 let id = LibCellId::new(u32::try_from(i).unwrap_or(u32::MAX));
-                let unit = p.tree_unit_ff(id);
+                // The arcs gain mode can price as a tree: combinational, with a fit and no fixed
+                // delay (`Gain::eval`); the smallest unit enters the regime first.
+                let unit = p
+                    .arcs_of(id)
+                    .iter()
+                    .filter(|a| {
+                        a.kind == ArcKind::Combinational
+                            && a.family_cap_ff > 0.0
+                            && a.unit_ps.is_none()
+                            && p.fit_of(a).is_some()
+                    })
+                    .map(|a| a.family_cap_ff)
+                    .fold(0.0, |m: f64, c| if m == 0.0 || c < m { c } else { m });
                 if unit > 0.0 {
                     target * unit
                 } else if p

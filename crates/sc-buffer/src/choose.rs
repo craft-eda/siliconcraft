@@ -94,7 +94,8 @@ pub fn pick(
 /// sinks, of the required time of the sink (`q`, parallel to `st.sinks`) less the wire delay to
 /// it, less the delay of the stage, from the stage model at the input slew `slew` (the
 /// caller's, such as [`target_slew`]), so the level above can rank the buffer input among its
-/// terminals.
+/// terminals. A sink with no required time ([`crate::Q_FREE`]) is left out; with none left the
+/// input has none either.
 ///
 /// # Errors
 /// What the stage model reports.
@@ -116,8 +117,14 @@ pub fn pick_timed(
     det.worst_sinks(&mut wires);
     let mut req = f64::INFINITY;
     for (sink, &q_sink) in q.iter().enumerate() {
+        if q_sink >= crate::Q_FREE {
+            continue;
+        }
         let wire = wires.get(sink).map_or(0.0, |w| w.delay_ps);
         req = req.min(q_sink - wire);
+    }
+    if !req.is_finite() {
+        return Ok((idx, crate::Q_FREE));
     }
     Ok((idx, req - det.est().delay_ps))
 }

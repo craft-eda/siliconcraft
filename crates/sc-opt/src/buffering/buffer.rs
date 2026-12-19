@@ -973,8 +973,9 @@ fn select_nets(tm: Ready<'_>, hk: &HfnKnobs) -> Vec<u32> {
 /// `critical` (`opt.critical_slack`): a net whose sinks all meet that bound needs no tree for
 /// its timing, and the design-rule repair keeps it within the limits. The load is the bound of
 /// the root of the net only when its worst sink is in the epsilon-critical set of the remap (a
-/// late slack at most the worst slack plus `range` times its magnitude, the rule of
-/// `map.critical = wns_range` with `map.critical_range`, \[@singh88\]): elsewhere it is
+/// late slack at most the worst slack plus `range` times its magnitude: the window of
+/// `map.critical = wns_range` with the registered `map.critical_range`, \[@singh88\]; no
+/// measured error of the trial timer is used): elsewhere it is
 /// infinite, and the tree keeps only its critical sinks near the root and the floor of its
 /// buffers, which costs little area. A port driver has no tree in the model. One unit per candidate
 /// net, costed by its terminals (`try_map_costed`), results in net order.
@@ -1163,7 +1164,9 @@ fn trees(
     // `opt.buffer.timing_trees`: the nets the step model of the remap prices as a tree get a
     // tree built for the required times of their sinks (`crate::CritNet`); they need the late
     // slacks too.
-    let crit_on = by_slack && t.bk.timing_trees && !armed(TreesFault::CritNotSelected);
+    // Mode `full` keeps its own rule of the critical sinks.
+    let crit_on =
+        by_slack && t.bk.timing_trees && t.bk.mode != "full" && !armed(TreesFault::CritNotSelected);
     let (late, early) = if any_net || crit_on {
         (
             tm.pin_slack_all(sc_timing::Scenario::WORST, sc_timing::El::Late)?,
