@@ -21,6 +21,7 @@ impl Package {
             "lakefile.toml",
             "lean-toolchain",
             "ScWord.lean",
+            "ScWord/Attr.lean",
             "ScWord/Ops.lean",
         ] {
             let to = dir.path().join(rel);

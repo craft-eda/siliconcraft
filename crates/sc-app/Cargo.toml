@@ -85,6 +85,7 @@ sc-steiner = { path = "../sc-steiner" }
 sc-text = { path = "../sc-text" }
 sc-timing = { path = "../sc-timing" }
 sc-word = { path = "../sc-word" }
+sc-word-inv = { path = "../sc-word-inv" }
 sc-word-lean = { path = "../sc-word-lean" }
 sc-worker = { path = "../sc-worker" }
 schemars = "1.2.3"

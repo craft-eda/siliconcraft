@@ -4995,6 +4995,7 @@ dependencies = [
  "sc-verilog",
  "sc-wave",
  "sc-word",
+ "sc-word-inv",
  "sc-word-lean",
  "sc-worker",
  "schemars 1.2.3",
@@ -6201,6 +6202,18 @@ dependencies = [
  "sc-irtext",
  "sc-word",
  "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "sc-word-inv"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-equiv-cert",
+ "sc-equiv-word",
+ "sc-word",
+ "sc-word-lean",
  "tempfile",
 ]
 
@@ -8495,6 +8508,7 @@ dependencies = [
  "sc-equiv-net",
  "sc-equiv-rtl",
  "sc-equiv-search",
+ "sc-equiv-word",
  "sc-format",
  "sc-frontend",
  "sc-gds",
@@ -8527,6 +8541,8 @@ dependencies = [
  "sc-verilog",
  "sc-wave",
  "sc-word",
+ "sc-word-inv",
+ "sc-word-lean",
  "sc-worker",
  "schemars 1.2.3",
  "serde",

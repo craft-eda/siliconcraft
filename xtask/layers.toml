@@ -71,6 +71,7 @@
 "sc-equiv-rtl" = 3
 "sc-equiv-word" = 3
 "sc-word-lean" = 3
+"sc-word-inv" = 3
 "sc-equiv-model" = 3
 "sc-equiv-net" = 3
 "sc-equiv-search" = 3
@@ -114,6 +115,7 @@
   "sc-timing",
   "sc-equiv-word",
 ]
+"sc-word-inv" = ["sc-word-lean", "sc-equiv-word", "sc-equiv-cert"]
 "sc-cmd-synth" = ["sc-cmd-timing"]
 "sc-cmd-timing" = ["sc-cmd-io"]
 "sc-cmd-view" = ["sc-cmd-base"]

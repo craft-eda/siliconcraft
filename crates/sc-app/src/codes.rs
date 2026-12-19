@@ -1736,6 +1736,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_word::CODES],
         },
         CrateCodes {
+            krate: "sc-word-inv",
+            about: "Invariants of a Word IR module, found by a model checker and checked by Lean (`WIV`).",
+            codes: &[sc_word_inv::codes::CODES],
+        },
+        CrateCodes {
             krate: "sc-word-lean",
             about: "The Lean export of the Word IR (`WLN`).",
             codes: &[sc_word_lean::codes::CODES],

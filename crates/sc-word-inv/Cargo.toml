@@ -1,0 +1,25 @@
+[package]
+autotests = false
+name = "sc-word-inv"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sc-api = { path = "../sc-api" }
+sc-equiv-cert = { path = "../sc-equiv-cert" }
+sc-equiv-word = { path = "../sc-equiv-word" }
+sc-word = { path = "../sc-word" }
+sc-word-lean = { path = "../sc-word-lean" }
+
+[dev-dependencies]
+sc-word = { path = "../sc-word", features = ["testing"] }
+tempfile = "3.27.0"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

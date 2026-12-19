@@ -15,12 +15,12 @@ use crate::codes::{WLN0001, WLN0002, WLN0003, WLN0004, WLN0005};
 use crate::names::Pool;
 
 /// The Lean names of the ports of a module.
-struct ModNames {
-    ns: String,
+pub(crate) struct ModNames {
+    pub(crate) ns: String,
     /// The fields of `Inputs` in port order, with their widths.
-    inputs: Vec<(String, u32)>,
+    pub(crate) inputs: Vec<(String, u32)>,
     /// The fields of `Outputs` in port order, with their widths.
-    outputs: Vec<(String, u32)>,
+    pub(crate) outputs: Vec<(String, u32)>,
 }
 
 /// Exports module `top` of `ir` and the modules it instantiates as one Lean file.
@@ -77,32 +77,8 @@ pub fn export_with_interface(
     ir: &WordIr,
     top: &str,
 ) -> Result<(String, Interface), Vec<Diagnostic>> {
-    let Some(top_id) = ir
-        .modules()
-        .into_iter()
-        .find(|m| ir.module_name(*m) == top && !ir.is_library(*m))
-    else {
-        return Err(vec![Diagnostic::new(
-            WLN0001,
-            format!("the Word IR has no module {top:?} with a body to use as the top"),
-        )]);
-    };
-    let mut order = Vec::new();
-    let mut seen = BTreeMap::new();
+    let (_, order, names) = plan(ir, top, true)?;
     let mut errs = Vec::new();
-    visit(ir, top_id, &mut seen, &mut order, &mut errs);
-    if !errs.is_empty() {
-        return Err(errs);
-    }
-    errs.extend(clock::check(ir, top_id, &order));
-    if !errs.is_empty() {
-        return Err(errs);
-    }
-    let mut pool = Pool::default();
-    let mut names: BTreeMap<WModuleId, ModNames> = BTreeMap::new();
-    for m in &order {
-        names.insert(*m, port_names(ir, *m, &mut pool));
-    }
     let mut sums: BTreeMap<WModuleId, Summary> = BTreeMap::new();
     for m in &order {
         let s = summarize(ir, *m, &sums);
@@ -133,8 +109,46 @@ pub fn export_with_interface(
     }
 }
 
+/// The top module, the modules below it in post-order and the Lean names of their ports and
+/// namespaces. With `check_clock`, also the single-clock rule of the export (`WLN0006`).
+pub(crate) fn plan(
+    ir: &WordIr,
+    top: &str,
+    check_clock: bool,
+) -> Result<(WModuleId, Vec<WModuleId>, BTreeMap<WModuleId, ModNames>), Vec<Diagnostic>> {
+    let Some(top_id) = ir
+        .modules()
+        .into_iter()
+        .find(|m| ir.module_name(*m) == top && !ir.is_library(*m))
+    else {
+        return Err(vec![Diagnostic::new(
+            WLN0001,
+            format!("the Word IR has no module {top:?} with a body to use as the top"),
+        )]);
+    };
+    let mut order = Vec::new();
+    let mut seen = BTreeMap::new();
+    let mut errs = Vec::new();
+    visit(ir, top_id, &mut seen, &mut order, &mut errs);
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+    if check_clock {
+        errs.extend(clock::check(ir, top_id, &order));
+    }
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+    let mut pool = Pool::default();
+    let mut names: BTreeMap<WModuleId, ModNames> = BTreeMap::new();
+    for m in &order {
+        names.insert(*m, port_names(ir, *m, &mut pool));
+    }
+    Ok((top_id, order, names))
+}
+
 /// Post-order walk of the instances. `seen`: false while on the stack, true when done.
-fn visit(
+pub(crate) fn visit(
     ir: &WordIr,
     m: WModuleId,
     seen: &mut BTreeMap<WModuleId, bool>,
@@ -182,11 +196,29 @@ fn visit(
     order.push(m);
 }
 
-fn str_of(ir: &WordIr, id: u32) -> &str {
+pub(crate) fn str_of(ir: &WordIr, id: u32) -> &str {
     ir.str(StrId::new(id))
 }
 
-fn port_names(ir: &WordIr, m: WModuleId, ns_pool: &mut Pool) -> ModNames {
+/// The names of the fields of `State` of a module, by op, in op order: one for each `reg`,
+/// `latch`, `memory` (its name) and `inst` (`inst_` and its name), made unique in one pool.
+pub(crate) fn state_names(ir: &WordIr, ops: &[OpId]) -> Vec<(OpId, String)> {
+    let mut pool = Pool::default();
+    let mut out = Vec::new();
+    for &op in ops {
+        let name = match ir.op_kind(op) {
+            OpKind::Reg | OpKind::Latch | OpKind::Memory => {
+                pool.take(str_of(ir, ir.op_attr(op)[1]))
+            }
+            OpKind::Inst => pool.take(&format!("inst_{}", str_of(ir, ir.op_attr(op)[1]))),
+            _ => continue,
+        };
+        out.push((op, name));
+    }
+    out
+}
+
+pub(crate) fn port_names(ir: &WordIr, m: WModuleId, ns_pool: &mut Pool) -> ModNames {
     let ns = ns_pool.take(ir.module_name(m));
     let (mut ins, mut outs) = (Pool::default(), Pool::default());
     let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
@@ -434,23 +466,15 @@ impl<'a> Module<'a> {
 
     /// The state fields, one for each `reg`, `latch`, `memory` and `inst`.
     fn state_fields(&mut self) {
-        let mut pool = Pool::default();
-        for op in self.ops.clone() {
-            let ir = self.ir;
-            let (name, ty) = match ir.op_kind(op) {
-                OpKind::Reg | OpKind::Latch | OpKind::Memory => (
-                    pool.take(str_of(ir, ir.op_attr(op)[1])),
-                    format!("BitVec {}", self.width(self.res(op))),
-                ),
+        let ir = self.ir;
+        for (op, name) in state_names(ir, &self.ops) {
+            let ty = match ir.op_kind(op) {
                 OpKind::Inst => {
                     let callee = WModuleId::new(ir.op_attr(op)[0]);
                     let ns = self.names.get(&callee).map_or("", |n| n.ns.as_str());
-                    (
-                        pool.take(&format!("inst_{}", str_of(ir, ir.op_attr(op)[1]))),
-                        format!("{ns}.State"),
-                    )
+                    format!("{ns}.State")
                 }
-                _ => continue,
+                _ => format!("BitVec {}", self.width(self.res(op))),
             };
             self.state.insert(op.raw(), (name, ty));
         }
