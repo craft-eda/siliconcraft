@@ -1,0 +1,1399 @@
+<!DOCTYPE html><html lang="en" dir="ltr" data-theme="dark" data-has-toc data-has-sidebar class="astro-pewcpolo"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Glossary | SiliconCraft</title><link rel="canonical" href="https://docs.craft-eda.org/reference/glossary/"/><link rel="sitemap" href="/sitemap-index.xml"/><script src="/coverage-filter.js" defer></script><script src="/mermaid-zoom.js" defer></script><link rel="shortcut icon" href="/favicon.png" type="image/png"/><meta name="generator" content="Astro v7.4.7"/><meta name="generator" content="Starlight v0.42.5"/><meta property="og:title" content="Glossary"/><meta property="og:type" content="article"/><meta property="og:url" content="https://docs.craft-eda.org/reference/glossary/"/><meta property="og:locale" content="en"/><meta property="og:site_name" content="SiliconCraft"/><meta name="twitter:card" content="summary_large_image"/><script>
+	window.StarlightThemeProvider = (() => {
+		const storedTheme =
+			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
+		const theme =
+			storedTheme ||
+			(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+		return {
+			updatePickers(theme = storedTheme || 'auto') {
+				document.querySelectorAll('starlight-theme-select').forEach((picker) => {
+					const select = picker.querySelector('select');
+					if (select) select.value = theme;
+					/** @type {HTMLTemplateElement | null} */
+					const tmpl = document.querySelector(`#theme-icons`);
+					const newIcon = tmpl && tmpl.content.querySelector('.' + theme);
+					if (newIcon) {
+						const oldIcon = picker.querySelector('svg.label-icon');
+						if (oldIcon) {
+							oldIcon.replaceChildren(...newIcon.cloneNode(true).childNodes);
+						}
+					}
+				});
+			},
+		};
+	})();
+</script><template id="theme-icons"><svg aria-hidden="true" class="light astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg aria-hidden="true" class="dark astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg aria-hidden="true" class="auto astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></template><link rel="stylesheet" href="/_astro/print.ehPL0gv-.css" media="print"><link rel="stylesheet" href="/_astro/common.A22bfgNV.css"><style>@layer starlight.components{svg:where(.astro-ag5jdwma){color:var(--sl-icon-color);font-size:var(--sl-icon-size,1em);width:1em;height:1em}}
+@layer starlight.components{starlight-tabs:where(.astro-e7mrqc4x){display:block}.tablist-wrapper:where(.astro-e7mrqc4x){overflow-x:auto}:where(.astro-e7mrqc4x)[role=tablist]{border-bottom:2px solid var(--sl-color-gray-5);padding:0;list-style:none;display:flex}.tab:where(.astro-e7mrqc4x){display:flex}.tab:where(.astro-e7mrqc4x)>:where(.astro-e7mrqc4x)[role=tab]{--sl-tab-color-border:var(--sl-color-gray-5);line-height:var(--sl-line-height-headings);box-shadow:0 2px 0 var(--sl-tab-color-border);color:var(--sl-color-gray-3);outline-offset:var(--sl-outline-offset-inside);overflow-wrap:initial;align-items:center;gap:.5rem;padding:.275rem 1.25rem;text-decoration:none;display:flex}.tab:where(.astro-e7mrqc4x) :where(.astro-e7mrqc4x)[role=tab][aria-selected=true]{--sl-tab-color-border:var(--sl-color-text-accent);color:var(--sl-color-white);font-weight:600}.tablist-wrapper:where(.astro-e7mrqc4x)~[role=tabpanel]{margin-top:1rem}}
+</style><script type="module" src="/_astro/page.MGr5poef.js"></script></head><body class="astro-pewcpolo"><a class="sl-skip-link astro-qw6cwcah" href="#_top">Skip to content</a><div class="page sl-flex astro-ntbf6iqs"><header class="header astro-ntbf6iqs"><div class="header astro-b3ri3s56"><div class="title-wrapper sl-flex astro-b3ri3s56"><a href="/" class="site-title sl-flex astro-elmh6iat"><img class="astro-elmh6iat" alt src="/_astro/siliconcraft.B3LrQ_jJ.svg" width="1024" height="1024"><span class="astro-elmh6iat" translate="no">SiliconCraft</span></a></div><div class="sl-flex print:hidden astro-b3ri3s56"><site-search class="astro-b3ri3s56 astro-zc2zuver" data-translations="{&quot;placeholder&quot;:&quot;Search&quot;}"><button data-open-modal disabled aria-label="Search" aria-keyshortcuts="Control+K" class="astro-zc2zuver"><svg aria-hidden="true" class="astro-zc2zuver astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"/></svg><span class="sl-hidden md:sl-block astro-zc2zuver" aria-hidden="true">Search</span><kbd class="sl-hidden md:sl-flex astro-zc2zuver" style="display: none;"><kbd class="astro-zc2zuver">Ctrl</kbd><kbd class="astro-zc2zuver">K</kbd></kbd></button><dialog style="padding:0" aria-label="Search" class="astro-zc2zuver"><div class="dialog-frame sl-flex astro-zc2zuver"><button data-close-modal class="sl-flex md:sl-hidden astro-zc2zuver">Cancel</button><div class="search-container astro-zc2zuver"><div id="starlight__search" class="astro-zc2zuver"></div></div></div></dialog></site-search><script>
+	(() => {
+		const openBtn = document.querySelector('button[data-open-modal]');
+		const shortcut = openBtn?.querySelector('kbd');
+		if (!openBtn || !(shortcut instanceof HTMLElement)) return;
+		const platformKey = shortcut.querySelector('kbd');
+		if (platformKey && /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform)) {
+			platformKey.textContent = '⌘';
+			openBtn.setAttribute('aria-keyshortcuts', 'Meta+K');
+		}
+		shortcut.style.display = '';
+	})();
+</script><script type="module" src="/_astro/Search.astro_astro_type_script_index_0_lang.DMKOaegy.js"></script></div><div class="sl-hidden md:sl-flex print:hidden right-group astro-b3ri3s56"><div class="sl-flex social-icons astro-b3ri3s56"></div><starlight-theme-select><label style="--sl-select-width: 6.25em" class="astro-x3cbi7m4"><span class="sr-only astro-x3cbi7m4">Select theme</span><svg aria-hidden="true" class="icon label-icon astro-x3cbi7m4 astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg><select autocomplete="off" class="astro-x3cbi7m4"><option value="dark" class="astro-x3cbi7m4">Dark</option><option value="light" class="astro-x3cbi7m4">Light</option><option value="auto" selected class="astro-x3cbi7m4">Auto</option></select><svg aria-hidden="true" class="icon caret astro-x3cbi7m4 astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>
+	StarlightThemeProvider.updatePickers();
+</script><script type="module">var e=`starlight-theme`,t=e=>e===`auto`||e===`dark`||e===`light`?e:`auto`,n=()=>t(typeof localStorage<`u`&&localStorage.getItem(e));function r(t){typeof localStorage<`u`&&localStorage.setItem(e,t===`light`||t===`dark`?t:``)}var i=()=>matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`;function a(e){StarlightThemeProvider.updatePickers(e),document.documentElement.dataset.theme=e===`auto`?i():e,r(e)}matchMedia(`(prefers-color-scheme: light)`).addEventListener(`change`,()=>{n()===`auto`&&a(`auto`)});var o=class extends HTMLElement{constructor(){super(),a(n()),this.querySelector(`select`)?.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&a(t(e.currentTarget.value))})}};customElements.define(`starlight-theme-select`,o);</script><script type="module">var e=class extends HTMLElement{constructor(){super();let e=this.querySelector(`select`);e&&(e.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&(window.location.pathname=e.currentTarget.value)}),window.addEventListener(`pageshow`,t=>{if(!t.persisted)return;let n=e.querySelector(`option[selected]`)?.index;n!==e.selectedIndex&&(e.selectedIndex=n??0)}))}};customElements.define(`starlight-lang-select`,e);</script></div></div></header><nav class="sidebar print:hidden astro-ntbf6iqs" aria-label="Main"><button popovertarget="starlight__sidebar" class="sl-menu-button sl-flex md:sl-hidden print:hidden astro-7prcbcvu"><svg aria-hidden="true" class="open-menu astro-7prcbcvu astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M3 8h18a1 1 0 1 0 0-2H3a1 1 0 0 0 0 2Zm18 8H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Zm0-5H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Z"/></svg><svg aria-hidden="true" class="close-menu astro-7prcbcvu astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="m13.41 12 6.3-6.29a1.004 1.004 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1.004 1.004 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 0 1.42.998.998 0 0 0 1.42 0l6.29-6.3 6.29 6.3a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.42L13.41 12Z"/></svg><span class="sr-only astro-7prcbcvu">Menu</span></button><script type="module">var e=class extends HTMLElement{constructor(){super();let e=matchMedia(`(min-width: 50em)`),t=()=>{this.popover=e.matches?null:`auto`};t(),e.addEventListener(`change`,()=>t()),this.addEventListener(`toggle`,({newState:e})=>this.trapFocus(e===`open`))}trapFocus(e){document.querySelectorAll(`.main-frame, .sl-skip-link`).forEach(t=>{t.toggleAttribute(`inert`,e)})}};customElements.define(`sl-sidebar-pane`,e);</script><sl-sidebar-pane popover id="starlight__sidebar" class="sidebar-pane astro-ntbf6iqs"><div class="sidebar-content sl-flex astro-ntbf6iqs"><sl-sidebar-state-persist data-hash="087iqdy" class="astro-iupxrh6y"><script aria-hidden="true">
+		(() => {
+			try {
+				if (!matchMedia('(min-width: 50em)').matches) return;
+				/** @type {HTMLElement | null} */
+				const target = document.querySelector('sl-sidebar-state-persist');
+				const state = JSON.parse(sessionStorage.getItem('sl-sidebar-state') || '0');
+				if (!target || !state || target.dataset.hash !== state.hash) return;
+				window._starlightScrollRestore = state.scroll;
+				customElements.define(
+					'sl-sidebar-restore',
+					class SidebarRestore extends HTMLElement {
+						connectedCallback() {
+							try {
+								const idx = parseInt(this.dataset.index || '');
+								const details = this.closest('details');
+								if (details && typeof state.open[idx] === 'boolean') details.open = state.open[idx];
+							} catch {}
+						}
+					}
+				);
+			} catch {}
+		})();
+	</script><ul class="top-level astro-aduh52kv"><li class="astro-aduh52kv"><details open class="astro-aduh52kv"><summary aria-label="Toggle Overview pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/overview/">Overview</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="0"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/overview/capabilities/" class="astro-aduh52kv"><span class="astro-aduh52kv">Capabilities</span></a></li></ul></details></li><li class="astro-aduh52kv"><details open class="astro-aduh52kv"><summary class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><span class="large astro-aduh52kv">Guide</span></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="1"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/guide/install/" class="astro-aduh52kv"><span class="astro-aduh52kv">Install</span></a></li><li class="astro-aduh52kv"><a href="/guide/getting-started/" class="astro-aduh52kv"><span class="astro-aduh52kv">Getting started</span></a></li><li class="astro-aduh52kv"><a href="/guide/concepts/" class="astro-aduh52kv"><span class="astro-aduh52kv">Concepts</span></a></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Working with SiliconCraft pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/guide/working/">Working with SiliconCraft</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="2"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/guide/working/commands-and-flows/" class="astro-aduh52kv"><span class="astro-aduh52kv">Commands and flows</span></a></li><li class="astro-aduh52kv"><a href="/guide/working/tcl-flow-scripts/" class="astro-aduh52kv"><span class="astro-aduh52kv">Tcl flow scripts</span></a></li><li class="astro-aduh52kv"><a href="/guide/working/settings/" class="astro-aduh52kv"><span class="astro-aduh52kv">Settings</span></a></li><li class="astro-aduh52kv"><a href="/guide/working/checkpoints-and-undo/" class="astro-aduh52kv"><span class="astro-aduh52kv">Checkpoints and undo</span></a></li><li class="astro-aduh52kv"><a href="/guide/working/diagnostics-and-logs/" class="astro-aduh52kv"><span class="astro-aduh52kv">Diagnostics and logs</span></a></li><li class="astro-aduh52kv"><a href="/guide/working/threads/" class="astro-aduh52kv"><span class="astro-aduh52kv">Threads</span></a></li><li class="astro-aduh52kv"><a href="/guide/working/querying-the-design/" class="astro-aduh52kv"><span class="astro-aduh52kv">Querying the design</span></a></li><li class="astro-aduh52kv"><a href="/guide/working/gui/" class="astro-aduh52kv"><span class="astro-aduh52kv">Workstation</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Preparing the design pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/guide/preparing/">Preparing the design</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="3"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/guide/preparing/kits-and-libraries/" class="astro-aduh52kv"><span class="astro-aduh52kv">Kits and libraries</span></a></li><li class="astro-aduh52kv"><a href="/guide/preparing/reading-the-design/" class="astro-aduh52kv"><span class="astro-aduh52kv">Reading the design</span></a></li><li class="astro-aduh52kv"><a href="/guide/preparing/timing-constraints/" class="astro-aduh52kv"><span class="astro-aduh52kv">Timing constraints</span></a></li><li class="astro-aduh52kv"><a href="/guide/preparing/design-rules/" class="astro-aduh52kv"><span class="astro-aduh52kv">Design rules</span></a></li><li class="astro-aduh52kv"><a href="/guide/preparing/macros-and-black-boxes/" class="astro-aduh52kv"><span class="astro-aduh52kv">Macros and black boxes</span></a></li><li class="astro-aduh52kv"><a href="/guide/preparing/power-intent/" class="astro-aduh52kv"><span class="astro-aduh52kv">Power intent</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Synthesis pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/guide/synthesis/">Synthesis</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="4"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/guide/synthesis/elaboration/" class="astro-aduh52kv"><span class="astro-aduh52kv">Elaboration</span></a></li><li class="astro-aduh52kv"><a href="/guide/synthesis/logic-optimisation/" class="astro-aduh52kv"><span class="astro-aduh52kv">Logic optimisation</span></a></li><li class="astro-aduh52kv"><a href="/guide/synthesis/datapath/" class="astro-aduh52kv"><span class="astro-aduh52kv">Datapath</span></a></li><li class="astro-aduh52kv"><a href="/guide/synthesis/mapping/" class="astro-aduh52kv"><span class="astro-aduh52kv">Mapping</span></a></li><li class="astro-aduh52kv"><a href="/guide/synthesis/clock-gating/" class="astro-aduh52kv"><span class="astro-aduh52kv">Clock gating</span></a></li><li class="astro-aduh52kv"><a href="/guide/synthesis/multibit-registers/" class="astro-aduh52kv"><span class="astro-aduh52kv">Multibit registers</span></a></li><li class="astro-aduh52kv"><a href="/guide/synthesis/test-insertion/" class="astro-aduh52kv"><span class="astro-aduh52kv">Test insertion</span></a></li><li class="astro-aduh52kv"><a href="/guide/synthesis/equivalence-checking/" class="astro-aduh52kv"><span class="astro-aduh52kv">Equivalence checking</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Floorplanning pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/guide/floorplanning/">Floorplanning</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="5"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/guide/floorplanning/die-rows-and-tracks/" class="astro-aduh52kv"><span class="astro-aduh52kv">Die, rows and tracks</span></a></li><li class="astro-aduh52kv"><a href="/guide/floorplanning/io-pins/" class="astro-aduh52kv"><span class="astro-aduh52kv">I/O pins</span></a></li><li class="astro-aduh52kv"><a href="/guide/floorplanning/pads-and-bumps/" class="astro-aduh52kv"><span class="astro-aduh52kv">Pads and bumps</span></a></li><li class="astro-aduh52kv"><a href="/guide/floorplanning/macro-placement/" class="astro-aduh52kv"><span class="astro-aduh52kv">Macro placement</span></a></li><li class="astro-aduh52kv"><a href="/guide/floorplanning/blockages-and-halos/" class="astro-aduh52kv"><span class="astro-aduh52kv">Blockages and halos</span></a></li><li class="astro-aduh52kv"><a href="/guide/floorplanning/power-grid/" class="astro-aduh52kv"><span class="astro-aduh52kv">Power grid</span></a></li><li class="astro-aduh52kv"><a href="/guide/floorplanning/power-switches/" class="astro-aduh52kv"><span class="astro-aduh52kv">Power switches</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Placement and optimisation pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/guide/placement/">Placement and optimisation</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="6"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/guide/placement/global-placement/" class="astro-aduh52kv"><span class="astro-aduh52kv">Global placement</span></a></li><li class="astro-aduh52kv"><a href="/guide/placement/buffering-and-repair/" class="astro-aduh52kv"><span class="astro-aduh52kv">Buffering and repair</span></a></li><li class="astro-aduh52kv"><a href="/guide/placement/legalisation-and-detailed-placement/" class="astro-aduh52kv"><span class="astro-aduh52kv">Legalisation and detailed placement</span></a></li><li class="astro-aduh52kv"><a href="/guide/placement/relative-placement/" class="astro-aduh52kv"><span class="astro-aduh52kv">Relative placement</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Clock tree synthesis pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/guide/clock-tree/">Clock tree synthesis</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="7"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/guide/clock-tree/defining-clocks/" class="astro-aduh52kv"><span class="astro-aduh52kv">Defining clocks</span></a></li><li class="astro-aduh52kv"><a href="/guide/clock-tree/building-trees/" class="astro-aduh52kv"><span class="astro-aduh52kv">Building trees</span></a></li><li class="astro-aduh52kv"><a href="/guide/clock-tree/checking-trees/" class="astro-aduh52kv"><span class="astro-aduh52kv">Checking trees</span></a></li><li class="astro-aduh52kv"><a href="/guide/clock-tree/multi-source-trees/" class="astro-aduh52kv"><span class="astro-aduh52kv">Multi-source trees</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Routing pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/guide/routing/">Routing</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="8"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/guide/routing/global-routing/" class="astro-aduh52kv"><span class="astro-aduh52kv">Global routing</span></a></li><li class="astro-aduh52kv"><a href="/guide/routing/detailed-routing/" class="astro-aduh52kv"><span class="astro-aduh52kv">Detailed routing</span></a></li><li class="astro-aduh52kv"><a href="/guide/routing/clock-and-critical-nets/" class="astro-aduh52kv"><span class="astro-aduh52kv">Clock and critical nets</span></a></li><li class="astro-aduh52kv"><a href="/guide/routing/shielding/" class="astro-aduh52kv"><span class="astro-aduh52kv">Shielding</span></a></li><li class="astro-aduh52kv"><a href="/guide/routing/post-route-optimisation/" class="astro-aduh52kv"><span class="astro-aduh52kv">Post-route optimisation</span></a></li><li class="astro-aduh52kv"><a href="/guide/routing/antenna/" class="astro-aduh52kv"><span class="astro-aduh52kv">Antenna</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Timing and extraction pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/guide/timing/">Timing and extraction</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="9"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/guide/timing/timing-analysis/" class="astro-aduh52kv"><span class="astro-aduh52kv">Timing analysis</span></a></li><li class="astro-aduh52kv"><a href="/guide/timing/corners-and-modes/" class="astro-aduh52kv"><span class="astro-aduh52kv">Corners and modes</span></a></li><li class="astro-aduh52kv"><a href="/guide/timing/extraction/" class="astro-aduh52kv"><span class="astro-aduh52kv">Extraction</span></a></li><li class="astro-aduh52kv"><a href="/guide/timing/correlation/" class="astro-aduh52kv"><span class="astro-aduh52kv">Correlation</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Power pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/guide/power/">Power</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="10"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/guide/power/power-analysis/" class="astro-aduh52kv"><span class="astro-aduh52kv">Power analysis</span></a></li><li class="astro-aduh52kv"><a href="/guide/power/power-from-simulation/" class="astro-aduh52kv"><span class="astro-aduh52kv">Power from an RTL simulation</span></a></li><li class="astro-aduh52kv"><a href="/guide/power/voltage-drop-and-electromigration/" class="astro-aduh52kv"><span class="astro-aduh52kv">Voltage drop and electromigration</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Chip finishing pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/guide/finishing/">Chip finishing</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="11"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/guide/finishing/taps-end-caps-and-fillers/" class="astro-aduh52kv"><span class="astro-aduh52kv">Taps, end caps and fillers</span></a></li><li class="astro-aduh52kv"><a href="/guide/finishing/metal-fill/" class="astro-aduh52kv"><span class="astro-aduh52kv">Metal fill</span></a></li><li class="astro-aduh52kv"><a href="/guide/finishing/design-for-manufacturing/" class="astro-aduh52kv"><span class="astro-aduh52kv">Design for manufacturing</span></a></li><li class="astro-aduh52kv"><a href="/guide/finishing/physical-verification/" class="astro-aduh52kv"><span class="astro-aduh52kv">Physical verification</span></a></li><li class="astro-aduh52kv"><a href="/guide/finishing/layout-output/" class="astro-aduh52kv"><span class="astro-aduh52kv">Layout output</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Hierarchical implementation pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/guide/hierarchy/">Hierarchical implementation</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="12"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/guide/hierarchy/blocks/" class="astro-aduh52kv"><span class="astro-aduh52kv">Blocks</span></a></li><li class="astro-aduh52kv"><a href="/guide/hierarchy/abstracts/" class="astro-aduh52kv"><span class="astro-aduh52kv">Abstracts</span></a></li><li class="astro-aduh52kv"><a href="/guide/hierarchy/budgeting/" class="astro-aduh52kv"><span class="astro-aduh52kv">Budgeting</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle ECO pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/guide/eco/">ECO</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="13"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/guide/eco/eco-changes/" class="astro-aduh52kv"><span class="astro-aduh52kv">ECO changes</span></a></li></ul></details></li></ul></details></li><li class="astro-aduh52kv"><details open class="astro-aduh52kv"><summary aria-label="Toggle Benchmarks pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/benchmarks/">Benchmarks</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="14"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/benchmarks/corpus-elaborate/" class="astro-aduh52kv"><span class="astro-aduh52kv">Elaboration</span></a></li><li class="astro-aduh52kv"><a href="/benchmarks/corpus-synth/" class="astro-aduh52kv"><span class="astro-aduh52kv">Synthesis</span></a></li><li class="astro-aduh52kv"><a href="/benchmarks/corpus-placement/" class="astro-aduh52kv"><span class="astro-aduh52kv">Placement</span></a></li><li class="astro-aduh52kv"><a href="/benchmarks/corpus-cts/" class="astro-aduh52kv"><span class="astro-aduh52kv">Clock tree</span></a></li><li class="astro-aduh52kv"><a href="/benchmarks/corpus-routing/" class="astro-aduh52kv"><span class="astro-aduh52kv">Routing</span></a></li><li class="astro-aduh52kv"><a href="/benchmarks/run-time/" class="astro-aduh52kv"><span class="astro-aduh52kv">Run time</span></a></li><li class="astro-aduh52kv"><a href="/benchmarks/ispd2005-placement/" class="astro-aduh52kv"><span class="astro-aduh52kv">ISPD 2005 placement</span></a></li><li class="astro-aduh52kv"><a href="/benchmarks/ispd2005-bookshelf/" class="astro-aduh52kv"><span class="astro-aduh52kv">ISPD 2005 Bookshelf load</span></a></li><li class="astro-aduh52kv"><a href="/benchmarks/placement-sky130/" class="astro-aduh52kv"><span class="astro-aduh52kv">Placement on sky130 designs</span></a></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><span class="large astro-aduh52kv">Methods</span></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="15"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/benchmarks/corpus-method/" class="astro-aduh52kv"><span class="astro-aduh52kv">Corpus and harness</span></a></li><li class="astro-aduh52kv"><a href="/benchmarks/corpus-pnr-method/" class="astro-aduh52kv"><span class="astro-aduh52kv">Corpus floorplan and placement, method</span></a></li><li class="astro-aduh52kv"><a href="/benchmarks/ispd2005-method/" class="astro-aduh52kv"><span class="astro-aduh52kv">ISPD 2005 placement, method</span></a></li><li class="astro-aduh52kv"><a href="/benchmarks/placement-sky130-method/" class="astro-aduh52kv"><span class="astro-aduh52kv">Placement on sky130 designs, method</span></a></li><li class="astro-aduh52kv"><a href="/benchmarks/routing-method/" class="astro-aduh52kv"><span class="astro-aduh52kv">Routing suites</span></a></li><li class="astro-aduh52kv"><a href="/benchmarks/cts-method/" class="astro-aduh52kv"><span class="astro-aduh52kv">Clock tree suites</span></a></li><li class="astro-aduh52kv"><a href="/benchmarks/ref-pnr-method/" class="astro-aduh52kv"><span class="astro-aduh52kv">Reference placement, method</span></a></li><li class="astro-aduh52kv"><a href="/benchmarks/place-eval-method/" class="astro-aduh52kv"><span class="astro-aduh52kv">Placement scoring, method</span></a></li><li class="astro-aduh52kv"><a href="/benchmarks/buffered-model-method/" class="astro-aduh52kv"><span class="astro-aduh52kv">Buffered-net model, method</span></a></li></ul></details></li></ul></details></li><li class="astro-aduh52kv"><details open class="astro-aduh52kv"><summary aria-label="Toggle Design pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/design/">Design</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="16"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Platform and database pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/design/platform/">Platform and database</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="17"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/design/platform/crate-layering/" class="astro-aduh52kv"><span class="astro-aduh52kv">Crate layering</span></a></li><li class="astro-aduh52kv"><a href="/design/platform/names-and-buses/" class="astro-aduh52kv"><span class="astro-aduh52kv">Names and buses</span></a></li><li class="astro-aduh52kv"><a href="/design/platform/instance-pin-lists/" class="astro-aduh52kv"><span class="astro-aduh52kv">Instance pin lists</span></a></li><li class="astro-aduh52kv"><a href="/design/platform/route-segments/" class="astro-aduh52kv"><span class="astro-aduh52kv">Route segments</span></a></li><li class="astro-aduh52kv"><a href="/design/platform/extension-sections/" class="astro-aduh52kv"><span class="astro-aduh52kv">Extension sections</span></a></li><li class="astro-aduh52kv"><a href="/design/platform/hierarchy-record/" class="astro-aduh52kv"><span class="astro-aduh52kv">Flat netlist and recorded hierarchy</span></a></li><li class="astro-aduh52kv"><a href="/design/platform/content-identity/" class="astro-aduh52kv"><span class="astro-aduh52kv">Content identity</span></a></li><li class="astro-aduh52kv"><a href="/design/platform/pass-infrastructure/" class="astro-aduh52kv"><span class="astro-aduh52kv">Pass infrastructure</span></a></li><li class="astro-aduh52kv"><a href="/design/platform/pass-tests/" class="astro-aduh52kv"><span class="astro-aduh52kv">Pass tests</span></a></li><li class="astro-aduh52kv"><a href="/design/platform/kernel-allocation/" class="astro-aduh52kv"><span class="astro-aduh52kv">Kernel allocation ownership witness</span></a></li><li class="astro-aduh52kv"><a href="/design/platform/command-recovery/" class="astro-aduh52kv"><span class="astro-aduh52kv">Accepted command recovery</span></a></li><li class="astro-aduh52kv"><a href="/design/platform/worker-processes/" class="astro-aduh52kv"><span class="astro-aduh52kv">Worker processes</span></a></li><li class="astro-aduh52kv"><a href="/design/platform/sat-solving/" class="astro-aduh52kv"><span class="astro-aduh52kv">SAT solving</span></a></li><li class="astro-aduh52kv"><a href="/design/platform/phase-recording/" class="astro-aduh52kv"><span class="astro-aduh52kv">Phase recording</span></a></li><li class="astro-aduh52kv"><a href="/design/platform/flow-scripts/" class="astro-aduh52kv"><span class="astro-aduh52kv">Flow scripts</span></a></li><li class="astro-aduh52kv"><a href="/design/platform/scheduled-benchmarks/" class="astro-aduh52kv"><span class="astro-aduh52kv">Scheduled benchmark runs</span></a></li><li class="astro-aduh52kv"><a href="/design/platform/example-kit/" class="astro-aduh52kv"><span class="astro-aduh52kv">Example kit</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Tools and UI pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/design/tools-and-ui/">Tools and UI</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="18"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/design/tools-and-ui/step-contracts/" class="astro-aduh52kv"><span class="astro-aduh52kv">Step contracts</span></a></li><li class="astro-aduh52kv"><a href="/design/tools-and-ui/flows-and-step-hashes/" class="astro-aduh52kv"><span class="astro-aduh52kv">Flows and step hashes</span></a></li><li class="astro-aduh52kv"><a href="/design/tools-and-ui/run-directory-and-resume/" class="astro-aduh52kv"><span class="astro-aduh52kv">Run directory and resume</span></a></li><li class="astro-aduh52kv"><a href="/design/tools-and-ui/persistent-sessions/" class="astro-aduh52kv"><span class="astro-aduh52kv">Persistent checked sessions</span></a></li><li class="astro-aduh52kv"><a href="/design/tools-and-ui/command-help/" class="astro-aduh52kv"><span class="astro-aduh52kv">Command help</span></a></li><li class="astro-aduh52kv"><a href="/design/tools-and-ui/terminal-ui/" class="astro-aduh52kv"><span class="astro-aduh52kv">Terminal UI</span></a></li><li class="astro-aduh52kv"><a href="/design/tools-and-ui/native-workstation/" class="astro-aduh52kv"><span class="astro-aduh52kv">Native workstation</span></a></li><li class="astro-aduh52kv"><a href="/design/tools-and-ui/clock-tree-debugger/" class="astro-aduh52kv"><span class="astro-aduh52kv">Clock tree debugger</span></a></li><li class="astro-aduh52kv"><a href="/design/tools-and-ui/drc-markers/" class="astro-aduh52kv"><span class="astro-aduh52kv">DRC markers</span></a></li><li class="astro-aduh52kv"><a href="/design/tools-and-ui/hierarchy-browser/" class="astro-aduh52kv"><span class="astro-aduh52kv">Hierarchy browser</span></a></li><li class="astro-aduh52kv"><a href="/design/tools-and-ui/view-tiles/" class="astro-aduh52kv"><span class="astro-aduh52kv">Tile pyramid</span></a></li><li class="astro-aduh52kv"><a href="/design/tools-and-ui/view-server/" class="astro-aduh52kv"><span class="astro-aduh52kv">View server</span></a></li><li class="astro-aduh52kv"><a href="/design/tools-and-ui/design-queries/" class="astro-aduh52kv"><span class="astro-aduh52kv">Design queries</span></a></li><li class="astro-aduh52kv"><a href="/design/tools-and-ui/layer-colours/" class="astro-aduh52kv"><span class="astro-aduh52kv">Layer colours and fill patterns</span></a></li><li class="astro-aduh52kv"><a href="/design/tools-and-ui/benchmark-charts/" class="astro-aduh52kv"><span class="astro-aduh52kv">Benchmark charts</span></a></li><li class="astro-aduh52kv"><a href="/design/tools-and-ui/documentation/" class="astro-aduh52kv"><span class="astro-aduh52kv">Documentation interface</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Formats and IO pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/design/formats-and-io/">Formats and IO</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="19"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/design/formats-and-io/verilog-netlists/" class="astro-aduh52kv"><span class="astro-aduh52kv">Verilog netlists</span></a></li><li class="astro-aduh52kv"><a href="/design/formats-and-io/def-import/" class="astro-aduh52kv"><span class="astro-aduh52kv">DEF import</span></a></li><li class="astro-aduh52kv"><a href="/design/formats-and-io/bookshelf-masters/" class="astro-aduh52kv"><span class="astro-aduh52kv">Bookshelf masters</span></a></li><li class="astro-aduh52kv"><a href="/design/formats-and-io/tie-cells/" class="astro-aduh52kv"><span class="astro-aduh52kv">Tie cells</span></a></li><li class="astro-aduh52kv"><a href="/design/formats-and-io/sdc-reader/" class="astro-aduh52kv"><span class="astro-aduh52kv">SDC reader</span></a></li><li class="astro-aduh52kv"><a href="/design/formats-and-io/spef/" class="astro-aduh52kv"><span class="astro-aduh52kv">SPEF reader and writer</span></a></li><li class="astro-aduh52kv"><a href="/design/formats-and-io/sdf-writer/" class="astro-aduh52kv"><span class="astro-aduh52kv">SDF writer</span></a></li><li class="astro-aduh52kv"><a href="/design/formats-and-io/saif/" class="astro-aduh52kv"><span class="astro-aduh52kv">SAIF reader</span></a></li><li class="astro-aduh52kv"><a href="/design/formats-and-io/gds-stream-out/" class="astro-aduh52kv"><span class="astro-aduh52kv">GDS stream out</span></a></li><li class="astro-aduh52kv"><a href="/design/formats-and-io/waveform-reader/" class="astro-aduh52kv"><span class="astro-aduh52kv">Waveform reader</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Library and delay pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/design/library-and-delay/">Library and delay</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="20"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/design/library-and-delay/library-identity/" class="astro-aduh52kv"><span class="astro-aduh52kv">Library identity and caching</span></a></li><li class="astro-aduh52kv"><a href="/design/library-and-delay/library-sets/" class="astro-aduh52kv"><span class="astro-aduh52kv">Library sets</span></a></li><li class="astro-aduh52kv"><a href="/design/library-and-delay/sram-abstract-views/" class="astro-aduh52kv"><span class="astro-aduh52kv">Abstract SRAM views</span></a></li><li class="astro-aduh52kv"><a href="/design/library-and-delay/delay-model/" class="astro-aduh52kv"><span class="astro-aduh52kv">Cell delay model</span></a></li><li class="astro-aduh52kv"><a href="/design/library-and-delay/delay-calculation/" class="astro-aduh52kv"><span class="astro-aduh52kv">Delay calculation</span></a></li><li class="astro-aduh52kv"><a href="/design/library-and-delay/io-cell-roles/" class="astro-aduh52kv"><span class="astro-aduh52kv">I/O cell roles</span></a></li><li class="astro-aduh52kv"><a href="/design/library-and-delay/low-power-cell-data/" class="astro-aduh52kv"><span class="astro-aduh52kv">Low-power cell data</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Frontend and synthesis pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/design/frontend-and-synthesis/">Frontend and synthesis</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="21"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/rtl-frontend/" class="astro-aduh52kv"><span class="astro-aduh52kv">RTL frontend</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/rtl-lowering/" class="astro-aduh52kv"><span class="astro-aduh52kv">RTL lowering of modules</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/word-ir/" class="astro-aduh52kv"><span class="astro-aduh52kv">Word IR</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/word-optimisation/" class="astro-aduh52kv"><span class="astro-aduh52kv">Word IR optimisation</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/bit-ir/" class="astro-aduh52kv"><span class="astro-aduh52kv">Bit IR</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/bit-lowering/" class="astro-aduh52kv"><span class="astro-aduh52kv">Bit lowering</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/multiplier-architecture/" class="astro-aduh52kv"><span class="astro-aduh52kv">Multiplier architecture</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/unread-registers/" class="astro-aduh52kv"><span class="astro-aduh52kv">Unread registers</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/clock-gating/" class="astro-aduh52kv"><span class="astro-aduh52kv">Clock gating</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/scan-insertion/" class="astro-aduh52kv"><span class="astro-aduh52kv">Scan insertion</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/register-correspondence/" class="astro-aduh52kv"><span class="astro-aduh52kv">Register correspondence</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/logic-optimisation/" class="astro-aduh52kv"><span class="astro-aduh52kv">Logic optimisation</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/bit-optimisation/" class="astro-aduh52kv"><span class="astro-aduh52kv">Bit optimisation</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/structural-hashing/" class="astro-aduh52kv"><span class="astro-aduh52kv">Structural hashing</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/timer-error/" class="astro-aduh52kv"><span class="astro-aduh52kv">Timer error at arithmetic nets</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/technology-mapping/" class="astro-aduh52kv"><span class="astro-aduh52kv">Technology mapping</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/reference-synthesis/" class="astro-aduh52kv"><span class="astro-aduh52kv">Reference synthesis</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/pinned-designs/" class="astro-aduh52kv"><span class="astro-aduh52kv">Pinned designs</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/equivalence/" class="astro-aduh52kv"><span class="astro-aduh52kv">Equivalence</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/simulation-kernel/" class="astro-aduh52kv"><span class="astro-aduh52kv">Simulation kernel</span></a></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Timing-driven synthesis pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/design/frontend-and-synthesis/timing-driven/">Timing-driven synthesis</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="22"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/timing-driven/slack-and-wire-models/" class="astro-aduh52kv"><span class="astro-aduh52kv">Slack and wire models</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/timing-driven/mapping-with-timing/" class="astro-aduh52kv"><span class="astro-aduh52kv">Mapping with timing</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/timing-driven/sizing-and-buffering/" class="astro-aduh52kv"><span class="astro-aduh52kv">Sizing and buffering</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/timing-driven/engine/" class="astro-aduh52kv"><span class="astro-aduh52kv">Optimisation engine</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/timing-driven/logic-and-datapath/" class="astro-aduh52kv"><span class="astro-aduh52kv">Logic and datapath by slack</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/timing-driven/verification/" class="astro-aduh52kv"><span class="astro-aduh52kv">Timing-driven synthesis verification</span></a></li><li class="astro-aduh52kv"><a href="/design/frontend-and-synthesis/timing-driven/extension-points/" class="astro-aduh52kv"><span class="astro-aduh52kv">Timing-driven synthesis extension points</span></a></li></ul></details></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Timing pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/design/timing/">Timing</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="23"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/design/timing/timing-engine/" class="astro-aduh52kv"><span class="astro-aduh52kv">Timing engine crate</span></a></li><li class="astro-aduh52kv"><a href="/design/timing/timing-graph/" class="astro-aduh52kv"><span class="astro-aduh52kv">Timing graph</span></a></li><li class="astro-aduh52kv"><a href="/design/timing/constraint-model/" class="astro-aduh52kv"><span class="astro-aduh52kv">Constraint model</span></a></li><li class="astro-aduh52kv"><a href="/design/timing/constraint-resolution/" class="astro-aduh52kv"><span class="astro-aduh52kv">Constraint resolution</span></a></li><li class="astro-aduh52kv"><a href="/design/timing/steiner-trees/" class="astro-aduh52kv"><span class="astro-aduh52kv">Steiner trees</span></a></li><li class="astro-aduh52kv"><a href="/design/timing/extraction/" class="astro-aduh52kv"><span class="astro-aduh52kv">Parasitic extraction</span></a></li><li class="astro-aduh52kv"><a href="/design/timing/incremental-timing/" class="astro-aduh52kv"><span class="astro-aduh52kv">Incremental timing</span></a></li><li class="astro-aduh52kv"><a href="/design/timing/corners-and-modes/" class="astro-aduh52kv"><span class="astro-aduh52kv">Corners, modes and scenarios</span></a></li><li class="astro-aduh52kv"><a href="/design/timing/timing-speed/" class="astro-aduh52kv"><span class="astro-aduh52kv">Timing speed</span></a></li><li class="astro-aduh52kv"><a href="/design/timing/timing-correlation/" class="astro-aduh52kv"><span class="astro-aduh52kv">Timing correlation references</span></a></li><li class="astro-aduh52kv"><a href="/design/timing/sizing-bound/" class="astro-aduh52kv"><span class="astro-aduh52kv">Sizing bound model</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Floorplan pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/design/floorplan/">Floorplan</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="24"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/design/floorplan/floorplan-init/" class="astro-aduh52kv"><span class="astro-aduh52kv">Floorplan init</span></a></li><li class="astro-aduh52kv"><a href="/design/floorplan/pin-rules/" class="astro-aduh52kv"><span class="astro-aduh52kv">Pin rules</span></a></li><li class="astro-aduh52kv"><a href="/design/floorplan/pad-adapters/" class="astro-aduh52kv"><span class="astro-aduh52kv">Pad adapters</span></a></li><li class="astro-aduh52kv"><a href="/design/floorplan/pin-assignment/" class="astro-aduh52kv"><span class="astro-aduh52kv">I/O pin assignment</span></a></li><li class="astro-aduh52kv"><a href="/design/floorplan/routing-tracks/" class="astro-aduh52kv"><span class="astro-aduh52kv">Routing tracks</span></a></li><li class="astro-aduh52kv"><a href="/design/floorplan/power-grid/" class="astro-aduh52kv"><span class="astro-aduh52kv">Power grid</span></a></li><li class="astro-aduh52kv"><a href="/design/floorplan/macro-placement/" class="astro-aduh52kv"><span class="astro-aduh52kv">Macro placement</span></a></li><li class="astro-aduh52kv"><a href="/design/floorplan/automatic-macro-placement/" class="astro-aduh52kv"><span class="astro-aduh52kv">Automatic macro placement</span></a></li><li class="astro-aduh52kv"><a href="/design/floorplan/chip-floorplan/" class="astro-aduh52kv"><span class="astro-aduh52kv">Chip floorplan</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Placement pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/design/placement/">Placement</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="25"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/design/placement/placement-model/" class="astro-aduh52kv"><span class="astro-aduh52kv">Placement model</span></a></li><li class="astro-aduh52kv"><a href="/design/placement/global-placement/" class="astro-aduh52kv"><span class="astro-aduh52kv">Global placement</span></a></li><li class="astro-aduh52kv"><a href="/design/placement/legalisation/" class="astro-aduh52kv"><span class="astro-aduh52kv">Legalisation</span></a></li><li class="astro-aduh52kv"><a href="/design/placement/detailed-placement/" class="astro-aduh52kv"><span class="astro-aduh52kv">Detailed placement</span></a></li><li class="astro-aduh52kv"><a href="/design/placement/placement-quality/" class="astro-aduh52kv"><span class="astro-aduh52kv">Placement quality</span></a></li><li class="astro-aduh52kv"><a href="/design/placement/timing-driven-placement/" class="astro-aduh52kv"><span class="astro-aduh52kv">Timing-driven placement</span></a></li><li class="astro-aduh52kv"><a href="/design/placement/reference-comparison/" class="astro-aduh52kv"><span class="astro-aduh52kv">Comparison with the reference flow</span></a></li><li class="astro-aduh52kv"><a href="/design/placement/wire-demand/" class="astro-aduh52kv"><span class="astro-aduh52kv">Wire demand</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Clock tree synthesis pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/design/cts/">Clock tree synthesis</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="26"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/design/cts/tree-building/" class="astro-aduh52kv"><span class="astro-aduh52kv">Tree building</span></a></li><li class="astro-aduh52kv"><a href="/design/cts/refinement-and-useful-skew/" class="astro-aduh52kv"><span class="astro-aduh52kv">Refinement and useful skew</span></a></li><li class="astro-aduh52kv"><a href="/design/cts/timer-requirements/" class="astro-aduh52kv"><span class="astro-aduh52kv">Timer requirements</span></a></li><li class="astro-aduh52kv"><a href="/design/cts/verification/" class="astro-aduh52kv"><span class="astro-aduh52kv">CTS verification</span></a></li><li class="astro-aduh52kv"><a href="/design/cts/extension-points/" class="astro-aduh52kv"><span class="astro-aduh52kv">CTS extension points</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Routing pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/design/routing/">Routing</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="27"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/design/routing/grid-and-capacity/" class="astro-aduh52kv"><span class="astro-aduh52kv">Grid and capacity</span></a></li><li class="astro-aduh52kv"><a href="/design/routing/rule-data/" class="astro-aduh52kv"><span class="astro-aduh52kv">Routing rule data</span></a></li><li class="astro-aduh52kv"><a href="/design/routing/global-routing/" class="astro-aduh52kv"><span class="astro-aduh52kv">Global routing</span></a></li><li class="astro-aduh52kv"><a href="/design/routing/estimate/" class="astro-aduh52kv"><span class="astro-aduh52kv">Routing estimate</span></a></li><li class="astro-aduh52kv"><a href="/design/routing/congestion-model/" class="astro-aduh52kv"><span class="astro-aduh52kv">Congestion model</span></a></li><li class="astro-aduh52kv"><a href="/design/routing/detailed-routing/" class="astro-aduh52kv"><span class="astro-aduh52kv">Detailed routing</span></a></li><li class="astro-aduh52kv"><a href="/design/routing/rule-checker/" class="astro-aduh52kv"><span class="astro-aduh52kv">Rule checker</span></a></li><li class="astro-aduh52kv"><a href="/design/routing/antenna-check/" class="astro-aduh52kv"><span class="astro-aduh52kv">Antenna check</span></a></li><li class="astro-aduh52kv"><a href="/design/routing/verification/" class="astro-aduh52kv"><span class="astro-aduh52kv">Routing verification</span></a></li><li class="astro-aduh52kv"><a href="/design/routing/extension-points/" class="astro-aduh52kv"><span class="astro-aduh52kv">Routing extension points</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Power pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/design/power/">Power</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="28"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/design/power/power-analysis/" class="astro-aduh52kv"><span class="astro-aduh52kv">Power analysis</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Power intent pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/design/power-intent/">Power intent</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="29"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/design/power-intent/how-power-intent-works/" class="astro-aduh52kv"><span class="astro-aduh52kv">How power intent works</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Equivalence pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/design/equivalence-check/">Equivalence</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="30"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/design/equivalence-check/certificates/" class="astro-aduh52kv"><span class="astro-aduh52kv">Certificates and traces</span></a></li><li class="astro-aduh52kv"><a href="/design/equivalence-check/liberty-cells/" class="astro-aduh52kv"><span class="astro-aduh52kv">Liberty cells</span></a></li><li class="astro-aduh52kv"><a href="/design/equivalence-check/netlist/" class="astro-aduh52kv"><span class="astro-aduh52kv">Netlist mapping</span></a></li><li class="astro-aduh52kv"><a href="/design/equivalence-check/rtl-arrays/" class="astro-aduh52kv"><span class="astro-aduh52kv">RTL mapping of arrays</span></a></li><li class="astro-aduh52kv"><a href="/design/equivalence-check/rtl-loops/" class="astro-aduh52kv"><span class="astro-aduh52kv">RTL mapping of loops</span></a></li><li class="astro-aduh52kv"><a href="/design/equivalence-check/rtl-mapping/" class="astro-aduh52kv"><span class="astro-aduh52kv">RTL mapping</span></a></li><li class="astro-aduh52kv"><a href="/design/equivalence-check/rtl-subprograms/" class="astro-aduh52kv"><span class="astro-aduh52kv">RTL mapping of functions and tasks</span></a></li><li class="astro-aduh52kv"><a href="/design/equivalence-check/rtl-tristates/" class="astro-aduh52kv"><span class="astro-aduh52kv">RTL mapping of three-state drivers</span></a></li><li class="astro-aduh52kv"><a href="/design/equivalence-check/search/" class="astro-aduh52kv"><span class="astro-aduh52kv">Equivalence search base</span></a></li><li class="astro-aduh52kv"><a href="/design/equivalence-check/semantics/" class="astro-aduh52kv"><span class="astro-aduh52kv">Semantics</span></a></li><li class="astro-aduh52kv"><a href="/design/equivalence-check/slang-settings/" class="astro-aduh52kv"><span class="astro-aduh52kv">Slang settings</span></a></li><li class="astro-aduh52kv"><a href="/design/equivalence-check/tools/" class="astro-aduh52kv"><span class="astro-aduh52kv">Equivalence tools</span></a></li><li class="astro-aduh52kv"><a href="/design/equivalence-check/traces/" class="astro-aduh52kv"><span class="astro-aduh52kv">Counterexamples, cover traces and the x rate</span></a></li><li class="astro-aduh52kv"><a href="/design/equivalence-check/tristates/" class="astro-aduh52kv"><span class="astro-aduh52kv">Tristates</span></a></li><li class="astro-aduh52kv"><a href="/design/equivalence-check/wires/" class="astro-aduh52kv"><span class="astro-aduh52kv">Wires</span></a></li></ul></details></li></ul></details></li><li class="astro-aduh52kv"><details open class="astro-aduh52kv"><summary aria-label="Toggle Formats pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/formats/">Formats</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="31"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/formats/bookshelf/" class="astro-aduh52kv"><span class="astro-aduh52kv">Bookshelf</span></a></li><li class="astro-aduh52kv"><a href="/formats/def/" class="astro-aduh52kv"><span class="astro-aduh52kv">DEF</span></a></li><li class="astro-aduh52kv"><a href="/formats/equiv-record/" class="astro-aduh52kv"><span class="astro-aduh52kv">Equivalence record</span></a></li><li class="astro-aduh52kv"><a href="/formats/gds/" class="astro-aduh52kv"><span class="astro-aduh52kv">GDS stream and layer map</span></a></li><li class="astro-aduh52kv"><a href="/formats/lef/" class="astro-aduh52kv"><span class="astro-aduh52kv">LEF</span></a></li><li class="astro-aduh52kv"><a href="/formats/liberty/" class="astro-aduh52kv"><span class="astro-aduh52kv">Liberty</span></a></li><li class="astro-aduh52kv"><a href="/formats/pin-rules/" class="astro-aduh52kv"><span class="astro-aduh52kv">Pin rule file</span></a></li><li class="astro-aduh52kv"><a href="/formats/rtl/" class="astro-aduh52kv"><span class="astro-aduh52kv">RTL frontend</span></a></li><li class="astro-aduh52kv"><a href="/formats/saif/" class="astro-aduh52kv"><span class="astro-aduh52kv">SAIF</span></a></li><li class="astro-aduh52kv"><a href="/formats/sdc/" class="astro-aduh52kv"><span class="astro-aduh52kv">SDC</span></a></li><li class="astro-aduh52kv"><a href="/formats/sdf/" class="astro-aduh52kv"><span class="astro-aduh52kv">SDF</span></a></li><li class="astro-aduh52kv"><a href="/formats/spef/" class="astro-aduh52kv"><span class="astro-aduh52kv">SPEF</span></a></li><li class="astro-aduh52kv"><a href="/formats/upf/" class="astro-aduh52kv"><span class="astro-aduh52kv">UPF</span></a></li><li class="astro-aduh52kv"><a href="/formats/verilog/" class="astro-aduh52kv"><span class="astro-aduh52kv">Verilog netlist</span></a></li><li class="astro-aduh52kv"><a href="/formats/word-text/" class="astro-aduh52kv"><span class="astro-aduh52kv">Word IR text form</span></a></li></ul></details></li><li class="astro-aduh52kv"><details open class="astro-aduh52kv"><summary aria-label="Toggle Coverage pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/coverage/">Coverage</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="32"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/coverage/aiger/" class="astro-aduh52kv"><span class="astro-aduh52kv">AIGER coverage</span></a></li><li class="astro-aduh52kv"><a href="/coverage/blif/" class="astro-aduh52kv"><span class="astro-aduh52kv">BLIF coverage</span></a></li><li class="astro-aduh52kv"><a href="/coverage/bookshelf/" class="astro-aduh52kv"><span class="astro-aduh52kv">Bookshelf coverage</span></a></li><li class="astro-aduh52kv"><a href="/coverage/def/" class="astro-aduh52kv"><span class="astro-aduh52kv">DEF coverage</span></a></li><li class="astro-aduh52kv"><a href="/coverage/gds-layer-map/" class="astro-aduh52kv"><span class="astro-aduh52kv">Layer map (technology file) coverage</span></a></li><li class="astro-aduh52kv"><a href="/coverage/guides/" class="astro-aduh52kv"><span class="astro-aduh52kv">Route guides coverage</span></a></li><li class="astro-aduh52kv"><a href="/coverage/ispd08/" class="astro-aduh52kv"><span class="astro-aduh52kv">ISPD 2008 global routing coverage</span></a></li><li class="astro-aduh52kv"><a href="/coverage/lef/" class="astro-aduh52kv"><span class="astro-aduh52kv">LEF coverage</span></a></li><li class="astro-aduh52kv"><a href="/coverage/liberty/" class="astro-aduh52kv"><span class="astro-aduh52kv">Liberty coverage</span></a></li><li class="astro-aduh52kv"><a href="/coverage/openrcx-rules/" class="astro-aduh52kv"><span class="astro-aduh52kv">OpenRCX rules coverage</span></a></li><li class="astro-aduh52kv"><a href="/coverage/saif/" class="astro-aduh52kv"><span class="astro-aduh52kv">SAIF coverage</span></a></li><li class="astro-aduh52kv"><a href="/coverage/sdc/" class="astro-aduh52kv"><span class="astro-aduh52kv">SDC coverage</span></a></li><li class="astro-aduh52kv"><a href="/coverage/spef/" class="astro-aduh52kv"><span class="astro-aduh52kv">SPEF coverage</span></a></li><li class="astro-aduh52kv"><a href="/coverage/systemverilog/" class="astro-aduh52kv"><span class="astro-aduh52kv">SystemVerilog coverage</span></a></li><li class="astro-aduh52kv"><a href="/coverage/tcl/" class="astro-aduh52kv"><span class="astro-aduh52kv">Tcl flow scripts coverage</span></a></li><li class="astro-aduh52kv"><a href="/coverage/upf/" class="astro-aduh52kv"><span class="astro-aduh52kv">UPF coverage</span></a></li><li class="astro-aduh52kv"><a href="/coverage/vcd/" class="astro-aduh52kv"><span class="astro-aduh52kv">VCD coverage</span></a></li><li class="astro-aduh52kv"><a href="/coverage/verilog/" class="astro-aduh52kv"><span class="astro-aduh52kv">Verilog netlist coverage</span></a></li><li class="astro-aduh52kv"><a href="/coverage/vhdl/" class="astro-aduh52kv"><span class="astro-aduh52kv">VHDL coverage</span></a></li></ul></details></li><li class="astro-aduh52kv"><details open class="astro-aduh52kv"><summary class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><span class="large astro-aduh52kv">Reference</span></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="33"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/reference/bibliography/" class="astro-aduh52kv"><span class="astro-aduh52kv">Bibliography</span></a></li><li class="astro-aduh52kv"><a href="/reference/checkpoint-format/" class="astro-aduh52kv"><span class="astro-aduh52kv">Checkpoint format</span></a></li><li class="astro-aduh52kv"><a href="/reference/codes/" class="astro-aduh52kv"><span class="astro-aduh52kv">Diagnostic codes</span></a></li><li class="astro-aduh52kv"><details open class="astro-aduh52kv"><summary aria-label="Toggle commands pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/reference/commands/">commands</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="34"></sl-sidebar-restore><ul class="astro-aduh52kv"></ul></details></li><li class="astro-aduh52kv"><a href="/reference/config-files/" class="astro-aduh52kv"><span class="astro-aduh52kv">Config files</span></a></li><li class="astro-aduh52kv"><a href="/reference/design-fields/" class="astro-aduh52kv"><span class="astro-aduh52kv">Design object fields</span></a></li><li class="astro-aduh52kv"><a href="/reference/event-kinds/" class="astro-aduh52kv"><span class="astro-aduh52kv">Event kinds</span></a></li><li class="astro-aduh52kv"><a href="/reference/events/" class="astro-aduh52kv"><span class="astro-aduh52kv">Events</span></a></li><li class="astro-aduh52kv"><a href="/reference/flow-file/" class="astro-aduh52kv"><span class="astro-aduh52kv">Flow file</span></a></li><li class="astro-aduh52kv"><a href="/reference/glossary/" aria-current="page" class="astro-aduh52kv"><span class="astro-aduh52kv">Glossary</span></a></li><li class="astro-aduh52kv"><a href="/reference/knobs/" class="astro-aduh52kv"><span class="astro-aduh52kv">Knob reference</span></a></li><li class="astro-aduh52kv"><a href="/reference/labels/" class="astro-aduh52kv"><span class="astro-aduh52kv">Labels</span></a></li><li class="astro-aduh52kv"><a href="/reference/metrics/" class="astro-aduh52kv"><span class="astro-aduh52kv">Metrics</span></a></li><li class="astro-aduh52kv"><details open class="astro-aduh52kv"><summary aria-label="Toggle passes pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/reference/passes/">passes</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="35"></sl-sidebar-restore><ul class="astro-aduh52kv"></ul></details></li><li class="astro-aduh52kv"><a href="/reference/run-directory/" class="astro-aduh52kv"><span class="astro-aduh52kv">Run directory</span></a></li><li class="astro-aduh52kv"><a href="/reference/sarif/" class="astro-aduh52kv"><span class="astro-aduh52kv">SARIF output</span></a></li><li class="astro-aduh52kv"><a href="/reference/sclib/" class="astro-aduh52kv"><span class="astro-aduh52kv">.sclib format</span></a></li><li class="astro-aduh52kv"><a href="/reference/siliconcraft/" class="astro-aduh52kv"><span class="astro-aduh52kv">Command reference</span></a></li><li class="astro-aduh52kv"><a href="/reference/slang-exchange/" class="astro-aduh52kv"><span class="astro-aduh52kv">Slang exchange</span></a></li><li class="astro-aduh52kv"><a href="/reference/xtask/" class="astro-aduh52kv"><span class="astro-aduh52kv">Repository helpers</span></a></li></ul></details></li><li class="astro-aduh52kv"><details open class="astro-aduh52kv"><summary aria-label="Toggle Contributing pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/contributing/">Contributing</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="36"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/contributing/writing-design-pages/" class="astro-aduh52kv"><span class="astro-aduh52kv">Writing design pages</span></a></li><li class="astro-aduh52kv"><a href="/contributing/writing-pass-tests/" class="astro-aduh52kv"><span class="astro-aduh52kv">Writing pass tests</span></a></li><li class="astro-aduh52kv"><a href="/contributing/writing-the-guide/" class="astro-aduh52kv"><span class="astro-aduh52kv">Writing the guide</span></a></li></ul></details></li><li class="astro-aduh52kv"><details class="astro-aduh52kv"><summary aria-label="Toggle Crates pages" class="astro-aduh52kv"><span class="group-label astro-aduh52kv"><a class="large group-overview astro-aduh52kv" href="/crates/">Crates</a></span><svg aria-hidden="true" class="caret astro-aduh52kv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="37"></sl-sidebar-restore><ul class="astro-aduh52kv"><li class="astro-aduh52kv"><a href="/crates/sc-aiger/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-aiger</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-alloc-probe/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-alloc-probe</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-api/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-api</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-app/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-app</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-bit/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-bit</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-blif/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-blif</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-buffer/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-buffer</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-check/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-check</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-cli/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-cli</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-core/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-core</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-cts/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-cts</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-db/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-db</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-drc/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-drc</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-equiv/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-equiv</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-equiv-aig/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-equiv-aig</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-equiv-cert/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-equiv-cert</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-equiv-model/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-equiv-model</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-equiv-net/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-equiv-net</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-equiv-rtl/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-equiv-rtl</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-equiv-search/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-equiv-search</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-equiv-word/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-equiv-word</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-floorplan/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-floorplan</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-frontend/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-frontend</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-ghdl/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-ghdl</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-io/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-io</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-irtext/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-irtext</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-kernel/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-kernel</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-libbuild/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-libbuild</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-mmap/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-mmap</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-pass/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-pass</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-pins/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-pins</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-route/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-route</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-sat/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-sat</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-slang/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-slang</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-synth/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-synth</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-word/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-word</span></a></li><li class="astro-aduh52kv"><a href="/crates/sc-worker/" class="astro-aduh52kv"><span class="astro-aduh52kv">sc-worker</span></a></li></ul></details></li></ul><script aria-hidden="true">
+		(() => {
+			const scroller = document.getElementById('starlight__sidebar');
+			if (!window._starlightScrollRestore || !scroller) return;
+			scroller.scrollTop = window._starlightScrollRestore;
+			delete window._starlightScrollRestore;
+		})();
+	</script></sl-sidebar-state-persist><div class="md:sl-hidden"><div class="mobile-preferences sl-flex astro-ocolwgdo"><div class="social-icons astro-ocolwgdo"></div><starlight-theme-select><label style="--sl-select-width: 6.25em" class="astro-x3cbi7m4"><span class="sr-only astro-x3cbi7m4">Select theme</span><svg aria-hidden="true" class="icon label-icon astro-x3cbi7m4 astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg><select autocomplete="off" class="astro-x3cbi7m4"><option value="dark" class="astro-x3cbi7m4">Dark</option><option value="light" class="astro-x3cbi7m4">Light</option><option value="auto" selected class="astro-x3cbi7m4">Auto</option></select><svg aria-hidden="true" class="icon caret astro-x3cbi7m4 astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>
+	StarlightThemeProvider.updatePickers();
+</script></div></div></div></sl-sidebar-pane></nav><div class="main-frame astro-ntbf6iqs"><script type="module">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><div class="lg:sl-flex astro-sfifgsse"><aside class="right-sidebar-container print:hidden astro-sfifgsse"><div class="right-sidebar astro-sfifgsse"><div class="lg:sl-hidden astro-mdjrp55o"><mobile-starlight-toc data-min-h="2" data-max-h="3" class="astro-lxnponwv"><nav aria-labelledby="starlight__on-this-page--mobile" class="astro-lxnponwv"><details id="starlight__mobile-toc" class="astro-lxnponwv"><summary id="starlight__on-this-page--mobile" class="sl-flex astro-lxnponwv"><span class="toggle sl-flex astro-lxnponwv">On this page<svg aria-hidden="true" class="caret astro-lxnponwv astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></span><span class="display-current astro-lxnponwv"></span></summary><div class="dropdown astro-lxnponwv"><ul class="isMobile astro-44mbzjcw" style="--depth: 0;"><li style="--depth: 0;" class="astro-44mbzjcw"><a href="#_top" style="--depth: 0;" class="astro-44mbzjcw"><span style="--depth: 0;" class="astro-44mbzjcw">Overview</span></a></li><li style="--depth: 0;" class="astro-44mbzjcw"><a href="#platform-terms" style="--depth: 0;" class="astro-44mbzjcw"><span style="--depth: 0;" class="astro-44mbzjcw">Platform terms</span></a></li><li style="--depth: 0;" class="astro-44mbzjcw"><a href="#domain-terms" style="--depth: 0;" class="astro-44mbzjcw"><span style="--depth: 0;" class="astro-44mbzjcw">Domain terms</span></a></li><li style="--depth: 0;" class="astro-44mbzjcw"><a href="#standards-and-formats" style="--depth: 0;" class="astro-44mbzjcw"><span style="--depth: 0;" class="astro-44mbzjcw">Standards and formats</span></a></li></ul></div></details></nav></mobile-starlight-toc><script type="module" src="/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.C3fM4Kra.js"></script></div><div class="right-sidebar-panel sl-hidden lg:sl-block astro-mdjrp55o"><div class="sl-container astro-mdjrp55o"><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">On this page</h2><ul class="astro-44mbzjcw" style="--depth: 0;"><li style="--depth: 0;" class="astro-44mbzjcw"><a href="#_top" style="--depth: 0;" class="astro-44mbzjcw"><span style="--depth: 0;" class="astro-44mbzjcw">Overview</span></a></li><li style="--depth: 0;" class="astro-44mbzjcw"><a href="#platform-terms" style="--depth: 0;" class="astro-44mbzjcw"><span style="--depth: 0;" class="astro-44mbzjcw">Platform terms</span></a></li><li style="--depth: 0;" class="astro-44mbzjcw"><a href="#domain-terms" style="--depth: 0;" class="astro-44mbzjcw"><span style="--depth: 0;" class="astro-44mbzjcw">Domain terms</span></a></li><li style="--depth: 0;" class="astro-44mbzjcw"><a href="#standards-and-formats" style="--depth: 0;" class="astro-44mbzjcw"><span style="--depth: 0;" class="astro-44mbzjcw">Standards and formats</span></a></li></ul></nav></starlight-toc><script type="module" src="/_astro/TableOfContents.astro_astro_type_script_index_0_lang.BpJaGz7G.js"></script></div></div></div></aside><div class="main-pane astro-sfifgsse"><main data-pagefind-body class="astro-pewcpolo" lang="en" dir="ltr"><p class="status-banner astro-c4lk2q6h" role="note"><strong class="astro-c4lk2q6h">Early development:</strong> commands, formats and results change without notice. Not for production tapeouts.</p><div class="content-panel astro-xnpe34cz"><div class="sl-container astro-xnpe34cz"><nav class="atlas-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/overview/">Documentation</a></li><li><span>Reference</span></li></ol></nav><h1 id="_top" class="astro-vmjbbivz">Glossary</h1></div></div><div class="content-panel astro-xnpe34cz"><div class="sl-container astro-xnpe34cz"><div class="sl-markdown-content"><!-- generated by cargo xtask docs -->
+<p>This page is generated from <code dir="auto">GLOSSARY.md</code>. Do not edit it.</p>
+<p>The shared vocabulary for SiliconCraft. Use these terms in code, docs, commit messages and diagnostics. The rules:</p>
+<ul>
+<li><strong>Platform terms</strong> are ours. Use them exactly as written here; don’t invent synonyms.</li>
+<li><strong>Domain terms</strong> are standard industry and academic vocabulary.</li>
+<li>Don’t use vendor product names or proprietary tool vocabulary for our own concepts. If a concept has an established academic name, use that.</li>
+</ul>
+<p>To add a term, open a <code dir="auto">docs(glossary):</code> commit that adds it in alphabetical order with a one-sentence definition. If the term names a type or crate, include that name.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="platform-terms">Platform terms</h2><a class="sl-anchor-link" href="#platform-terms"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Platform terms”</span></a></div>
+<table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+<th>Code</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Backend</td>
+<td>An implementation of a kernel for one execution target: <code dir="auto">cpu</code> (Rust reference), <code dir="auto">cxx</code> (C/C++ via FFI), <code dir="auto">gpu</code> or <code dir="auto">tt</code> (Tenstorrent TT-Metalium).</td>
+<td><code dir="auto">kernel::Backend</code></td>
+</tr>
+<tr>
+<td>Bit IR</td>
+<td>The bit-level generic representation: an XAG with complemented edges plus <code dir="auto">bit.dff</code>, <code dir="auto">bit.latch</code>, <code dir="auto">bit.clock_gate</code>, multi-output cell nodes and pre-bound tri-state port nodes. Strictly 2-state.</td>
+<td><code dir="auto">sc_bit::BitIr</code></td>
+</tr>
+<tr>
+<td>Block</td>
+<td>A definition marked with <code dir="auto">design.block</code>, by its RTL name. Synthesis does not cross its ports and flatten does not expand its instances.</td>
+<td><code dir="auto">db::blocks</code></td>
+</tr>
+<tr>
+<td>Blockage</td>
+<td>A rectangle that keeps instances out (placement, soft placement, or partial placement up to a density limit) or keeps routing off one layer (routing).</td>
+<td><code dir="auto">db::BlockageTable</code></td>
+</tr>
+<tr>
+<td>Boundary buffer</td>
+<td>The fixed library buffer that flat synthesis puts on a port bit of a scope that a stored constraint names, so the constraint still has an object after the scope is dissolved. It carries the keep mark, is listed by name in a table of the Bit IR and has a row in the hierarchy record; the pin <code dir="auto">scope/port[bit]</code> of the constraint is its output pin.</td>
+<td><code dir="auto">sc_bit::BitIr::pin_cell_of</code>, <code dir="auto">db::hierarchy::HBuf</code></td>
+</tr>
+<tr>
+<td>Buffer tree</td>
+<td>The buffers inserted between the driver of a net and its sinks, in the module segments of the net: each buffer drives one cluster of sinks or the inputs of buffers below it.</td>
+<td><code dir="auto">sc_opt::BufferPlan</code></td>
+</tr>
+<tr>
+<td>Buffered net</td>
+<td>A net the buffered-net model times as if an optimal buffering had buffered it (<code dir="auto">timing.buffered</code>), without building the buffers.</td>
+<td><code dir="auto">sc_buffer::buffered</code></td>
+</tr>
+<tr>
+<td>Build census</td>
+<td>Checked row extents and conservative element and name-byte bounds for timing source, packed-library and graph construction. It counts inputs without reserving heap bytes.</td>
+<td><code dir="auto">sc_timing::build::BuildCensus</code></td>
+</tr>
+<tr>
+<td>Build id</td>
+<td>The tool version: the crate version plus the git commit and a dirty flag, or <code dir="auto">+unknown</code> when the commit is not known. <code dir="auto">cargo xtask</code> passes the commit and flag to the cargo builds it runs.</td>
+<td><code dir="auto">app::BuildId</code></td>
+</tr>
+<tr>
+<td>Building block</td>
+<td>A kernel function whose result does not depend on the thread count. Engines use only these for parallel work.</td>
+<td><code dir="auto">kernel::try_map</code>, <code dir="auto">kernel::tree_reduce</code></td>
+</tr>
+<tr>
+<td>Bus</td>
+<td>A vector of nets or ports with a declared range such as <code dir="auto">[3:0]</code>. Each bit is a separate net or port with a bit index. The range is a <code dir="auto">BusTable</code> row, so a writer repeats <code dir="auto">[3:0]</code> versus <code dir="auto">[0:3]</code>.</td>
+<td><code dir="auto">db::BusTable</code></td>
+</tr>
+<tr>
+<td>Case analysis</td>
+<td>A constant 0 or 1 that <code dir="auto">set_case_analysis</code> gives to a port or pin. The timer carries it, and the constants of tie cells and tied nets, through combinational cells by their Liberty function and disables the arcs they make false.</td>
+<td><code dir="auto">sc_timing::constants</code></td>
+</tr>
+<tr>
+<td>Cell family</td>
+<td>Library cells with the same logic function and pin map that differ in drive strength or threshold voltage. Sizing moves a cell within its family. Cells that can swap in place without moving also share a footprint class.</td>
+<td><code dir="auto">db::library::Family</code></td>
+</tr>
+<tr>
+<td>Certificate</td>
+<td>The evidence that a pass is correct: a witness circuit that the pinned certificate checker accepts against <code dir="auto">model.aig</code>, with a checked trace for every cover target. A verdict <code dir="auto">equivalent</code> exists only with an accepted certificate.</td>
+<td><code dir="auto">sc_equiv::cert</code></td>
+</tr>
+<tr>
+<td>Change log</td>
+<td>The dirty sets of the epochs a database published last (commits, undo and redo), so that a reader can ask what changed since its epoch. Compaction, a step boundary and loading a checkpoint start it again.</td>
+<td><code dir="auto">db::Db::changes_since</code></td>
+</tr>
+<tr>
+<td>Checkpoint</td>
+<td>A canonical, hashed, versioned serialisation of the design database at one epoch.</td>
+<td><code dir="auto">db::checkpoint</code></td>
+</tr>
+<tr>
+<td>Checkpoint hash</td>
+<td>The input hash of a checkpoint over its input checkpoint hash, the schema version, the step’s command and step path, and the step key: the resolved semantic knobs in the namespaces the command declares, <code dir="auto">run.seed</code>, <code dir="auto">diag.*</code>, params, hooks and digests of declared input files. Not the tool version.</td>
+<td><code dir="auto">db::checkpoint::CheckpointHash</code></td>
+</tr>
+<tr>
+<td>Chunk</td>
+<td>A fixed-size column block of 64 Ki rows, shared between snapshots behind <code dir="auto">Arc</code>. Chunks are internal to columns. A checkpoint stores and hashes each chunk separately.</td>
+<td><code dir="auto">db::Column</code></td>
+</tr>
+<tr>
+<td>Clock network</td>
+<td>The pins a clock reaches from its sources through nets and the combinational arcs of cells (buffers, inverters, the clock-to-gated-clock arc of a clock gate, and the plain gates and muxes that lead to a clock pin), up to the clock pins of registers, latches and clock gates. The trace stops at any other pin, where the clock is data, and at a pin that another clock is defined on. For an ideal clock a clock pin has the edge time plus the constraint latency as its arrival and slew 0; a propagated clock is timed through the network by the clock pre-pass. No pin of the network has a data arrival, except the pins between a generated clock on register outputs and its clock pins, which also carry the data the register launches.</td>
+<td><code dir="auto">sc_timing::cons::clocks::ClockNet</code></td>
+</tr>
+<tr>
+<td>Clock pre-pass</td>
+<td>The pass of the timer, before the data pass, that times the propagated clocks through their network level by level with the delay calculation of the data pass, and keeps the network latency and slew of each clock at each pin of the network in dense arrays. Empty when every clock is ideal.</td>
+<td><code dir="auto">sc_timing::prop::clock</code></td>
+</tr>
+<tr>
+<td>Clock reach flag</td>
+<td>A bit per vertex of the timer: the vertex is a clock pin (a clock edge arc or a check arc leaves it) or has a path to one over net and cell arcs, disabled and cut arcs included. Made at each build. A topology edit on a net with no clock network member and no flagged pin cannot change the clock network, so it keeps it without a trace.</td>
+<td><code dir="auto">sc_timing::cons::clocks::reaches_clock_pin</code></td>
+</tr>
+<tr>
+<td>Cluster</td>
+<td>A group of sinks of one net that one new buffer drives. Sinks that are near each other in the Steiner tree of the net share a cluster.</td>
+<td><code dir="auto">sc_opt::NewBuffer</code></td>
+</tr>
+<tr>
+<td>Command</td>
+<td>A registered operation with typed parameters and output. It is either a query (read-only) or a mutation; one assembled command and its hooks can commit several journal groups or none.</td>
+<td><code dir="auto">api::Command</code></td>
+</tr>
+<tr>
+<td>Action key</td>
+<td>A state key and a checked logical command revision that together authorize a whole-command Session action.</td>
+<td><code dir="auto">session::ActionKey</code></td>
+</tr>
+<tr>
+<td>Compiled library</td>
+<td>The immutable binary library produced by <code dir="auto">siliconcraft lib build</code> from Liberty and LEF. It has two hashes. The input hash is the build cache key: it covers the input files, the build knobs and the tool build id. The body digest is the identity of the library, used by designs and checkpoint hashes: it is the blake3 of the body, so identical output keeps its identity across tool builds. The format version is 1; the format is not stable. File extension <code dir="auto">.sclib</code>.</td>
+<td><code dir="auto">db::library</code></td>
+</tr>
+<tr>
+<td>Cone (of a move)</td>
+<td>The vertices of the timing graph whose arrivals or slews a move changes, found level by level from the pins the move touches and cut at <code dir="auto">timing.cone_limit</code> vertices. <code dir="auto">Timer::evaluate</code> computes it in place, saves every value and table it writes in a journal and restores them from it (also on a panic), and gives the change of the setup slack of the endpoints it reaches.</td>
+<td><code dir="auto">sc_timing::Timer::evaluate</code></td>
+</tr>
+<tr>
+<td>Constant net</td>
+<td>A net tied to logic 0 or 1, either the shared net <code dir="auto">&lt;const0&gt;</code> or <code dir="auto">&lt;const1&gt;</code> of a module or a named net that an assignment ties.</td>
+<td><code dir="auto">db::NetTable::constant</code></td>
+</tr>
+<tr>
+<td>Constraint set</td>
+<td>The timing constraints of a design: the constraint file names and the commands in file order, as typed data with object queries unresolved.</td>
+<td><code dir="auto">db::Constraints</code></td>
+</tr>
+<tr>
+<td><code dir="auto">config.local</code></td>
+<td>The non-semantic knob values of a run. Not hashed.</td>
+<td></td>
+</tr>
+<tr>
+<td><code dir="auto">config.lock</code></td>
+<td>The semantic knob values of a run, the per-step knobs, hashes and input digests, and the identity. Not stored in checkpoints; each step’s checkpoint hash covers its own part.</td>
+<td></td>
+</tr>
+<tr>
+<td>Conflict budget</td>
+<td>The semantic limit of SAT conflicts per call or job. Exhausting it is a result, not an error.</td>
+<td><code dir="auto">sc_sat::Budget</code>, <code dir="auto">sc_worker::Budgets</code></td>
+</tr>
+<tr>
+<td>Construct record</td>
+<td>An entry of the slang exchange for a construct outside its schema. It is classified against the construct table: ignored with a note, or an error.</td>
+<td><code dir="auto">sc_frontend::CONSTRUCTS</code></td>
+</tr>
+<tr>
+<td>Content digest</td>
+<td>A digest of a module that is the same for every module with equal logic, names, ports and children: the body digest of its own rows (references by position in the module, no global IDs) and the content digests of its children in instance order. It only finds candidates; a full compare decides that two modules are equal.</td>
+<td><code dir="auto">sc_bit::digest::ModuleDigests</code></td>
+</tr>
+<tr>
+<td>Context</td>
+<td>The state a command runs with: the database plus an environment of resolved knobs, job, step path, seed and event buffer.</td>
+<td><code dir="auto">kernel::Ctx</code></td>
+</tr>
+<tr>
+<td>Correlation endpoint</td>
+<td>An endpoint whose late slack the timing correlation compares with OpenSTA and OpenROAD: a flip-flop data pin or an output port that the timer times, matched by name; the slack is the worst of rise and fall.</td>
+<td><code dir="auto">xtask-stack/src/timing/correlate.rs</code></td>
+</tr>
+<tr>
+<td>Cover target</td>
+<td>A literal of <code dir="auto">cover.aig</code> that is 1 when an output bit of Gold is defined (not x) after step 0. A trace that reaches it shows that the output is not vacuously equivalent.</td>
+<td><code dir="auto">sc_equiv_model::miter</code></td>
+</tr>
+<tr>
+<td>Cut arc</td>
+<td>A timing arc that starts a path instead of continuing one, so the timer leaves it out of the levels: the clock-to-output arc of a register and the data-to-output arc of a latch. It is still timed.</td>
+<td><code dir="auto">sc_timing::graph::ArcTable::cut</code></td>
+</tr>
+<tr>
+<td>Database unit (DBU)</td>
+<td>The integer unit of length in the database. All stored coordinates are integer DBU.</td>
+<td><code dir="auto">core::Dbu</code></td>
+</tr>
+<tr>
+<td>Datapath region</td>
+<td>A group of Word IR ops, and the Bit IR nodes and netlist instances made from them, kept identifiable so it can be re-lowered.</td>
+<td><code dir="auto">db::DpRegionTable</code></td>
+</tr>
+<tr>
+<td>Datapath region tag</td>
+<td>The region ID on a Word IR op, Bit IR node or netlist instance. Only a dissolve or a merge of the region removes or changes it, and each gives a note.</td>
+<td><code dir="auto">db::InstTable::dp_region</code></td>
+</tr>
+<tr>
+<td>Delay mode</td>
+<td>How cell delays are computed: <code dir="auto">correlate</code> (the NLDM tables, extrapolated linearly) or <code dir="auto">gain</code> (the fitted plane at the actual gain, with an ideal buffer tree above the target gain). Knob <code dir="auto">timing.delay_calc</code>.</td>
+<td><code dir="auto">sc_timing::delay::DelayMode</code></td>
+</tr>
+<tr>
+<td>Design fact</td>
+<td>A named property of a design that a step can rely on, such as <code dir="auto">netlist</code>, <code dir="auto">word</code>, <code dir="auto">placed</code> or <code dir="auto">legal</code>. Recorded in each checkpoint.</td>
+<td><code dir="auto">api::Fact</code></td>
+</tr>
+<tr>
+<td>Determinism opt-out</td>
+<td>A semantic knob that lets one kernel give up the determinism guarantee. <code dir="auto">--hermetic</code> rejects it.</td>
+<td><code dir="auto">api::knob::KnobClass</code></td>
+</tr>
+<tr>
+<td>Deterministic sink</td>
+<td>An output with no wall-clock time, progress or host data: <code dir="auto">events.jsonl</code>, <code dir="auto">metrics.parquet</code> and <code dir="auto">report/</code>.</td>
+<td></td>
+</tr>
+<tr>
+<td>Diagnostic</td>
+<td>A typed event with a stable code, severity, step path, epoch, locations and payload.</td>
+<td><code dir="auto">api::diag</code></td>
+</tr>
+<tr>
+<td>Die area</td>
+<td>The rectangle that bounds the design, in DBU. Optional: a design may have none.</td>
+<td><code dir="auto">db::Design::die</code></td>
+</tr>
+<tr>
+<td>Dirty frontier</td>
+<td>The vertices of the timing graph whose inputs changed since their values were computed. The readers of the timer propagate from it, level by level, only as far as they need.</td>
+<td><code dir="auto">sc_timing::incr</code></td>
+</tr>
+<tr>
+<td>Dirty set</td>
+<td>The database records (IDs) and die regions changed by a journal group, or the flag <code dir="auto">netlist</code> for a bulk transaction that may have changed any of them. Incremental engines and the renderer consume it.</td>
+<td><code dir="auto">db::Dirty</code></td>
+</tr>
+<tr>
+<td>Early stop</td>
+<td>In an incremental update, a vertex whose new values equal the old ones bit for bit marks no neighbour, so the update ends where the change dies out.</td>
+<td><code dir="auto">sc_timing::incr</code></td>
+</tr>
+<tr>
+<td>Don’t-care value</td>
+<td>The result of <code dir="auto">word.undef</code>: optimisation may pick any value, lowering picks the lowest-cost one, ties to 0.</td>
+<td><code dir="auto">sc_word::OpKind::Undef</code></td>
+</tr>
+<tr>
+<td>Epoch</td>
+<td>The version number published by each commit. Snapshots are identified by epoch.</td>
+<td><code dir="auto">db::Epoch</code></td>
+</tr>
+<tr>
+<td>Event</td>
+<td>A record in <code dir="auto">events.jsonl</code>: a step start, a diagnostic or a step end, ordered by step, task key and sequence number.</td>
+<td><code dir="auto">api::event::Event</code></td>
+</tr>
+<tr>
+<td>Exception state</td>
+<td>The part of a timer tag that says which timing exceptions a path is in and how far it is through their <code dir="auto">-through</code> lists. Tags with different states never merge, so an exception applies exactly.</td>
+<td><code dir="auto">sc_timing::prop::exc</code></td>
+</tr>
+<tr>
+<td>Extension section</td>
+<td>A checkpoint section owned by a crate other than <code dir="auto">sc-db</code>, such as <code dir="auto">word.*</code> or <code dir="auto">bit.*</code>. Its owner is an extension definition that lists the section names and loads the value.</td>
+<td><code dir="auto">db::ext::Extension</code></td>
+</tr>
+<tr>
+<td>Fitted delay model</td>
+<td>A delay plane per arc and output edge, <code dir="auto">d = a + b·h + c·s + e·ln(s)</code>, with <code dir="auto">h</code> the electrical effort (load over input capacitance) and <code dir="auto">s</code> the input slew, plus the output slew line <code dir="auto">s_out = f + g·h</code>. Fitted at lib build to the table model and used for fast estimation.</td>
+<td><code dir="auto">db::library::Fit</code></td>
+</tr>
+<tr>
+<td>Fix-it</td>
+<td>A machine-applicable suggestion attached to a diagnostic, expressed as a command with parameters.</td>
+<td><code dir="auto">api::diag::FixIt</code></td>
+</tr>
+<tr>
+<td>Fixed cell</td>
+<td>A library cell that the RTL instantiates, kept as it is in the Bit IR. Its pins are named by their index in the master.</td>
+<td><code dir="auto">sc_bit::CellKind::Fixed</code></td>
+</tr>
+<tr>
+<td>Fixed-point scale</td>
+<td>The declared number of fractional bits used to turn floats into integers, so sums do not depend on order.</td>
+<td><code dir="auto">kernel::FixedScale</code></td>
+</tr>
+<tr>
+<td>Flatten</td>
+<td>Moving the cells of every module instance into the top module with joined names, and recording the instance tree in the design.</td>
+<td><code dir="auto">db::flatten</code></td>
+</tr>
+<tr>
+<td>Flow</td>
+<td>A tree of steps: each step reads one input, the previous step’s output or the step named by <code dir="auto">after</code>.</td>
+<td><code dir="auto">app::Flow</code></td>
+</tr>
+<tr>
+<td>Flow file</td>
+<td>The TOML file that defines a flow.</td>
+<td></td>
+</tr>
+<tr>
+<td>Footprint class</td>
+<td>Cells with the same footprint and pin positions, so one can replace another in place (Liberty <code dir="auto">cell_footprint</code>).</td>
+<td><code dir="auto">db::library::Footprint</code></td>
+</tr>
+<tr>
+<td>Generation tag</td>
+<td>A counter attached to IDs that leave the process (Python, RPC, events), so a stale ID fails instead of naming another object.</td>
+<td><code dir="auto">core::GenId</code></td>
+</tr>
+<tr>
+<td>Gold</td>
+<td>The reference side of an equivalence check: the RTL, read by the own mapping of <code dir="auto">sc-equiv-rtl</code>. Its values carry an x mask per bit.</td>
+<td><code dir="auto">sc_equiv_model::ir</code></td>
+</tr>
+<tr>
+<td>Grain</td>
+<td>The default leaf size of a parallel reduction (4096 items), a data partition that does not depend on the thread count.</td>
+<td><code dir="auto">kernel::GRAIN</code></td>
+</tr>
+<tr>
+<td>Group</td>
+<td>A set of instances that belong together, optionally bound to a region. An instance is in at most one group.</td>
+<td><code dir="auto">db::GroupTable</code></td>
+</tr>
+<tr>
+<td>Hang guard</td>
+<td>The wall-clock limit of one worker job. Reaching it fails the step and never changes a result.</td>
+<td><code dir="auto">worker.hang_guard</code></td>
+</tr>
+<tr>
+<td>Hermetic mode</td>
+<td><code dir="auto">--hermetic</code>: a run that rejects determinism opt-outs and Python hooks, and where a backend fallback becomes the error <a href="/reference/codes/#KRN0008" title="KRN0008: requested backend not available, no fallback allowed (error)" class="code-link"><code dir="auto">KRN0008</code></a>, an unknown build id the error <a href="/reference/codes/#APP0307" title="APP0307: build id unknown under --hermetic (error)" class="code-link"><code dir="auto">APP0307</code></a> and a resume checkpoint from another build the error <a href="/reference/codes/#APP0605" title="APP0605: the stored checkpoint was written by another build, under --hermetic (error)" class="code-link"><code dir="auto">APP0605</code></a>. Used in CI and Bazel.</td>
+<td></td>
+</tr>
+<tr>
+<td>Hierarchy record</td>
+<td>The extension <code dir="auto">hier</code>: the instance tree of a flatten (path, module, definition, ports, pins, nets), the content-copy links of uniquify (a copy has the content of its origin), the parameter-set links of the frontend (a module of another set of parameters of a definition) and the markers of kept definitions.</td>
+<td><code dir="auto">db::HierRecord</code></td>
+</tr>
+<tr>
+<td>High-water mark</td>
+<td>The next free ID of a table, which only grows, so IDs are never reused.</td>
+<td><code dir="auto">db::HighWater</code></td>
+</tr>
+<tr>
+<td>I/O pin</td>
+<td>The physical pin of a top-module port: a layer, a shape relative to its location, the location, an orientation and a placement status. A port can have several.</td>
+<td><code dir="auto">db::IoPinTable</code></td>
+</tr>
+<tr>
+<td>I/O cell role</td>
+<td>What a library I/O cell is for: signal pad, supply pad, corner, filler, bond pad, bump or break. It comes only from a marker that decides it alone; otherwise the cell lists its candidates.</td>
+<td><code dir="auto">sc_db::library::IoRole</code></td>
+</tr>
+<tr>
+<td>Ideal network</td>
+<td>The pins that <code dir="auto">set_ideal_network</code> makes ideal: the named ports and pins, the load pins of a net with an ideal driver, and the outputs of combinational cells whose inputs are all ideal, constant or unconnected (at least one ideal); it stops at registers and latches. An arc with both ends in it has delay 0 and slew 0, and its nets have no wire model, and design-rule checks and the cap for high-fanout nets must skip it. <code dir="auto">-no_propagate</code> limits it to the net of the source. Not the ideal clock network.</td>
+<td><code dir="auto">sc_timing::cons::ideal</code></td>
+</tr>
+<tr>
+<td>Identity tuple</td>
+<td>The tool version (the build id), the CPU architecture, the instruction set level and the worker pins. Together with inputs, semantic knobs and seed, it fixes a run’s deterministic outputs.</td>
+<td><code dir="auto">app::config::Identity</code></td>
+</tr>
+<tr>
+<td>Impl</td>
+<td>The side under check: the netlist or the Word IR. Its values are two-valued; every x source is a free value.</td>
+<td><code dir="auto">sc_equiv_model::ir</code></td>
+</tr>
+<tr>
+<td>Inserted cell</td>
+<td>A buffer that a design-rule step (the stage <code dir="auto">buffer</code>, the phase <code dir="auto">design_rules</code> of <code dir="auto">optimize</code>) put in: its instance origin is <code dir="auto">Repair</code>, a column of the database that checkpoints, flatten and uniquify keep and a netlist file does not. <code dir="auto">remove_buffers</code> and the repair take such cells out again; netlist cells are never taken out.</td>
+<td><code dir="auto">sc_db::InstOrigin</code></td>
+</tr>
+<tr>
+<td>Instance path</td>
+<td>A canonical sequence of non-empty instance name segments separated by <code dir="auto">/</code> in the flat form (<code dir="auto">Form::Flat</code>), built and parsed only through <code dir="auto">sc_core::hier_name</code>. Segments may not contain <code dir="auto">/</code>; <code dir="auto">Form::Sdc(sep)</code> parses <code dir="auto">set_hierarchy_separator</code> and <code dir="auto">HierPath::display</code> renders <code dir="auto">.</code>-separated text for messages only.</td>
+<td><code dir="auto">sc_core::hier_name::HierPath</code></td>
+</tr>
+<tr>
+<td>Job</td>
+<td>A long-running command with a work budget, progress and cancellation.</td>
+<td><code dir="auto">kernel::Job</code></td>
+</tr>
+<tr>
+<td>Journal</td>
+<td>The ordered log of committed operations, grouped by command. Each group stores the forward operations plus the design before and after it. It provides undo/redo, replay and dirty sets.</td>
+<td><code dir="auto">db::journal</code></td>
+</tr>
+<tr>
+<td>Journal group</td>
+<td>The operations of one committed transaction, undone and redone as a unit.</td>
+<td><code dir="auto">db::Group</code></td>
+</tr>
+<tr>
+<td>Kernel</td>
+<td>A compute routine behind a trait, with a mandatory CPU reference implementation and optional accelerator backends.</td>
+<td><code dir="auto">kernel::*</code></td>
+</tr>
+<tr>
+<td>Knob</td>
+<td>A typed, documented tuning parameter with range, default and stability tier.</td>
+<td><code dir="auto">api::knob</code></td>
+</tr>
+<tr>
+<td>Knob schema</td>
+<td>The versioned definition of all knobs: the list of <code dir="auto">KnobDef</code>s.</td>
+<td><code dir="auto">api::knob::KnobDef</code></td>
+</tr>
+<tr>
+<td>Layer range</td>
+<td>The routing layers a kind of net (signal or clock) is assumed to use: from a lowest to a highest routing layer named by the technology LEF, both included; none is every routing layer. The knobs <code dir="auto">wire.signal_layer_range</code> and <code dir="auto">wire.clock_layer_range</code>.</td>
+<td><code dir="auto">sc_timing::wire::unit_rc::routing_layers</code></td>
+</tr>
+<tr>
+<td>Lib build</td>
+<td>The step that compiles Liberty and LEF into a compiled library.</td>
+<td><code dir="auto">sc-libbuild</code></td>
+</tr>
+<tr>
+<td>Library set</td>
+<td>The compiled libraries a design uses for one corner: the corner name and the libraries in order, each named by its body digest.</td>
+<td><code dir="auto">db::LibSet</code></td>
+</tr>
+<tr>
+<td>Literal table</td>
+<td>The net of each Bit IR literal and the gate of each cover root, per module, that <code dir="auto">map_design</code> returns with the netlist it writes. The caller turns the literals of a region into the nets that the timer view <code dir="auto">sc_timing::Timing</code> is asked about.</td>
+<td><code dir="auto">sc_synth::LitNets</code></td>
+</tr>
+<tr>
+<td>Live attach</td>
+<td>Connecting a GUI to a running headless session to follow snapshots and event streams without blocking the engine.</td>
+<td><code dir="auto">rpc</code></td>
+</tr>
+<tr>
+<td>Logic optimisation job</td>
+<td>The logic between the cut points of one module or datapath region, exported as an AIGER file; the stage <code dir="auto">logic_opt</code> exports the whole module as one job to count its gates.</td>
+<td><code dir="auto">sc_bit::aiger::module_job</code></td>
+</tr>
+<tr>
+<td>Machine class</td>
+<td>A set of machines that run with the same identity tuple.</td>
+<td></td>
+</tr>
+<tr>
+<td>Manifest</td>
+<td>The table at the end of a checkpoint that lists every section with one blake3 hash per chunk, and whose own hash in the header identifies the checkpoint content.</td>
+<td><code dir="auto">db::checkpoint::Manifest</code></td>
+</tr>
+<tr>
+<td>Metric</td>
+<td>A named numeric value recorded per step or per iteration in <code dir="auto">metrics.parquet</code>.</td>
+<td><code dir="auto">api::event::Metric</code></td>
+</tr>
+<tr>
+<td>Miter</td>
+<td>The sequential circuit that holds Gold and Impl side by side with one bad-state literal per output bit, <code dir="auto">!(gold_x | gold_v == impl)</code>. It is written as <code dir="auto">model.aig</code>.</td>
+<td><code dir="auto">sc_equiv_model::miter</code></td>
+</tr>
+<tr>
+<td>Module segment</td>
+<td>One module-local net of a flat net, joined to the next segments at the ports of its module and at the pins of its child instances. The segments of a flat net form a tree rooted at the segment of the driver. Ports never move, so a buffer tree is built per segment.</td>
+<td><code dir="auto">sc_opt::Segment</code></td>
+</tr>
+<tr>
+<td>Module variant</td>
+<td>One Word IR module per distinct definition and parameter values, made by the RTL lowering; instances with equal parameters share it. The first keeps the name of the definition, later ones are named <code dir="auto">&lt;def&gt;_&lt;k&gt;</code> (<code dir="auto">sc_core::copy_name</code>, the one name of a copy of a module) and have a parameter-set link to the definition. Not a copy per instance: that is uniquify, whose copies have the same name form and a content-copy link.</td>
+<td><code dir="auto">sc_frontend::lower</code></td>
+</tr>
+<tr>
+<td>Multi-output cell node</td>
+<td>A Bit IR node that binds a full adder, half adder or 4:2 compressor to a library cell; its outputs are <code dir="auto">cell_out</code> nodes.</td>
+<td><code dir="auto">sc_bit::CellKind</code></td>
+</tr>
+<tr>
+<td>Multiply instantiated block (MIB)</td>
+<td>A block used more than once, counted on the definition graph. Its copies stay identical: a logical edit inside one copy is refused.</td>
+<td><code dir="auto">db::blocks</code></td>
+</tr>
+<tr>
+<td>Non-semantic knob</td>
+<td>A knob that cannot change results (threads, budgets, UI, tracing). Stored in <code dir="auto">config.local</code>, never hashed.</td>
+<td></td>
+</tr>
+<tr>
+<td>NPN class</td>
+<td>The set of Boolean functions that negating inputs, permuting inputs and negating the output turn into one another (Burch and Long, 1992). Its canonical form is the smallest truth table of the set.</td>
+<td><code dir="auto">sc_synth::matchlib::npn::canonical</code></td>
+</tr>
+<tr>
+<td>Object query</td>
+<td>An unresolved selection of design objects in a constraint command, such as <code dir="auto">get_ports</code> with its patterns and flags, or a bare name. The timing step resolves it.</td>
+<td><code dir="auto">db::constraints::Query</code></td>
+</tr>
+<tr>
+<td>Occurrence</td>
+<td>One instance of a module reached from a top by a path of instances. A module instantiated twice has two occurrences.</td>
+<td><code dir="auto">sc_db::occurrence::Occurrences</code></td>
+</tr>
+<tr>
+<td>Ordered commit</td>
+<td>Proposals made in parallel and applied in (priority, ID) order; on conflict the lowest key wins and the losers retry in the next round.</td>
+<td><code dir="auto">kernel::commit_round</code></td>
+</tr>
+<tr>
+<td>Overflow list</td>
+<td>The vertices of one level of the timing graph whose ID lies outside the range of that level: added by a topology edit without a spare slot, or moved to that level by one. A pass runs them after the range.</td>
+<td><code dir="auto">sc_timing::Graph::overflow</code></td>
+</tr>
+<tr>
+<td>Packed library</td>
+<td>The timing data of a library set in flat arrays: all table axes and values in one <code dir="auto">f64</code> array, and the cells, pins and arcs as plain records in <code dir="auto">LibCellId</code> and <code dir="auto">.sclib</code> arc order.</td>
+<td><code dir="auto">sc_timing::delay::PackedLib</code></td>
+</tr>
+<tr>
+<td>Parasitics estimator</td>
+<td>The store that turns the description of a net given by the timer (<code dir="auto">NetSpec</code>: pins in sink order with locations, sink capacitances, unit RC class) into its wire model: Steiner tree, RC tree, pi model and Elmore delays. It keeps one entry per net, keyed by the root database net with the fingerprint of the spec it was built with, and cursors on the database and the placement; its sync only marks nets (<code dir="auto">dirty_since</code>), and a timer asks it for the models of the nets it marks. It reads nothing from the graph, the constraints or the netlist source.</td>
+<td><code dir="auto">sc_timing::para::Estimator</code></td>
+</tr>
+<tr>
+<td>Placement overlay</td>
+<td>Die, rows, I/O pins and instance positions that live beside a design and never in it, so a trial placement changes no epoch and sets no <code dir="auto">placed</code> fact. Made for one generation of a design.</td>
+<td><code dir="auto">sc_db::PlacementOverlay</code></td>
+</tr>
+<tr>
+<td>Placement view</td>
+<td>A source of instance positions and I/O pins with an ID, a version that only goes up and a bounded log of the instances that moved (<code dir="auto">moved_since</code>); <code dir="auto">None</code> tells the reader the log no longer reaches back and it derives again. A rollback of the design never lowers it. A reader’s cursor is the ID and the version. The placement overlay and the committed placement of a snapshot (<code dir="auto">DesignPlacement</code>) are views.</td>
+<td><code dir="auto">sc_db::PlacementView</code></td>
+</tr>
+<tr>
+<td>Placement model</td>
+<td>The engine-private view of a snapshot that placement works on: objects with sizes, the net hypergraph with pin offsets from the lower-left corner of each object, and the row segments. Built per command.</td>
+<td><code dir="auto">place::PlaceModel</code></td>
+</tr>
+<tr>
+<td>Port</td>
+<td>A connection point of a module, with a name, an optional bit index, a direction and the net inside the module. Ports of a module in ascending ID order are the positional connection order.</td>
+<td><code dir="auto">db::PortTable</code></td>
+</tr>
+<tr>
+<td>Provenance</td>
+<td>Where a knob default comes from: <code dir="auto">literature:&lt;citation&gt;</code>, <code dir="auto">measured:&lt;benchmark&gt;</code> or <code dir="auto">proposed</code>.</td>
+<td><code dir="auto">api::knob::Provenance</code></td>
+</tr>
+<tr>
+<td>Refinement semantics</td>
+<td>The meaning of an equivalence verdict: Impl must equal Gold wherever Gold is defined, and may take any value where Gold is x.</td>
+<td><code dir="auto">sc_equiv_model::miter</code></td>
+</tr>
+<tr>
+<td>Region</td>
+<td>A named set of rectangles: a fence, a guide, an inclusive region (members inside, other cells allowed) or a plain region. Groups can be bound to a region.</td>
+<td><code dir="auto">db::RegionTable</code></td>
+</tr>
+<tr>
+<td>Registry</td>
+<td>The single table of all commands (interface in <code dir="auto">api</code>, the table in <code dir="auto">app</code>), from which the CLI, Python bindings, RPC/MCP tools, GUI menus and docs are generated.</td>
+<td><code dir="auto">app::Registry</code></td>
+</tr>
+<tr>
+<td>Resident view</td>
+<td>A view kept in device memory across iterations and updated from dirty sets.</td>
+<td><code dir="auto">kernel::Resident</code></td>
+</tr>
+<tr>
+<td>Retention budget</td>
+<td>The memory limit shared by held epochs and undo history. It evicts only unpinned epochs and undo history; pinned epochs are never freed, and exceeding the limit because of pins gives a diagnostic.</td>
+<td></td>
+</tr>
+<tr>
+<td>Root</td>
+<td>A named host directory of <code dir="auto">read</code> (<code dir="auto">NAME=DIR</code>). A file under it has the logical path <code dir="auto">NAME/&lt;path relative to DIR&gt;</code>, so no host directory is stored.</td>
+<td><code dir="auto">sc_app</code> <code dir="auto">read</code></td>
+</tr>
+<tr>
+<td>Route segment</td>
+<td>A straight, horizontal or vertical wire piece of one net on one layer, with a width.</td>
+<td><code dir="auto">db::SegTable</code></td>
+</tr>
+<tr>
+<td>Row</td>
+<td>A line of placement sites with a name, a site name, an origin, an orientation, a site count and a step. A vertical row has a step with X equal to 0.</td>
+<td><code dir="auto">db::RowTable</code></td>
+</tr>
+<tr>
+<td>Row segment</td>
+<td>A run of sites of one row that is free of fixed objects and hard placement blockages, starting and ending on a site.</td>
+<td><code dir="auto">place::Segment</code></td>
+</tr>
+<tr>
+<td>RTL sources</td>
+<td>The source and header texts with their include directories, defines and compilation-unit mode, stored in the design as the extension <code dir="auto">rtl</code>.</td>
+<td><code dir="auto">sc_frontend::rtl::Rtl</code></td>
+</tr>
+<tr>
+<td>Run directory</td>
+<td>The output directory of one run: <code dir="auto">config.lock</code>, <code dir="auto">config.local</code>, <code dir="auto">checkpoints/</code>, <code dir="auto">events.jsonl</code>, <code dir="auto">metrics.parquet</code>, <code dir="auto">report/</code>. Profiling traces go next to it, not inside.</td>
+<td></td>
+</tr>
+<tr>
+<td>SAT solver</td>
+<td>An engine behind the <code dir="auto">SatSolver</code> trait: clauses added once, many solves under assumptions. A call gives a model, a core of assumptions, or an exhausted result.</td>
+<td><code dir="auto">sc_sat::SatSolver</code></td>
+</tr>
+<tr>
+<td>Scenario</td>
+<td>A corner and a mode analysed together. M1a has one, <code dir="auto">Scenario(0)</code>.</td>
+<td><code dir="auto">sc_timing::Scenario</code></td>
+</tr>
+<tr>
+<td>Scope</td>
+<td>One expanded module instance of a flatten, or a level that the synthesis kept inside a module; a row of the scope table of the design. A flat cell or net belongs to the scope its <code dir="auto">scope</code> column says, never to one found by reading its name.</td>
+<td><code dir="auto">db::ScopeTable</code>, <code dir="auto">db::TopScopes</code></td>
+</tr>
+<tr>
+<td>Scope state</td>
+<td>What the hierarchy record holds of the border of a scope: kept (its ports, pins and nets are listed, so it can be written back as a module) or dissolved (the inline took it out of the body, and only the boundary buffers of the pins a constraint named are left). The top is always kept.</td>
+<td><code dir="auto">db::hierarchy::ScopeState</code></td>
+</tr>
+<tr>
+<td>Section</td>
+<td>One column stored in a checkpoint as an aligned little-endian plain array.</td>
+<td><code dir="auto">db::checkpoint::SectionEntry</code></td>
+</tr>
+<tr>
+<td>Section registry</td>
+<td>The list of extension definitions a build reads. A checkpoint section that is neither a core section nor listed by a registered extension is an error.</td>
+<td><code dir="auto">db::ext::SectionRegistry</code></td>
+</tr>
+<tr>
+<td>Self-check</td>
+<td>A check of our own work inside a synthesis pass, by simulation on random patterns and SAT sweeping of the cut points. Never the sign-off verdict, which comes from an external tool.</td>
+<td><code dir="auto">sc_check::check_comb</code></td>
+</tr>
+<tr>
+<td>Semantic knob</td>
+<td>A knob that can change results. Recorded in <code dir="auto">config.lock</code> and in the checkpoint hash.</td>
+<td></td>
+</tr>
+<tr>
+<td>Session</td>
+<td>An open design with its single writer, its snapshots and its job system.</td>
+<td><code dir="auto">app::Session</code></td>
+</tr>
+<tr>
+<td>Setup edge, hold edge</td>
+<td>The capture edge a launch edge is checked against. The setup edge is the nearest capture edge strictly after the launch edge, taking the tightest launch edge over the least common period of the two clocks; the hold edge is the setup edge minus one capture period. A falling-edge register captures on the falling edge. This is the timer’s own rule (see <code dir="auto">timing-engine</code>).</td>
+<td><code dir="auto">sc_timing::checks::relation</code></td>
+</tr>
+<tr>
+<td>Severity policy</td>
+<td>The per-code setting <code dir="auto">allow</code>, <code dir="auto">warn</code> or <code dir="auto">deny</code> that drops or changes warnings and notes; errors stay errors.</td>
+<td><code dir="auto">app::Policy</code></td>
+</tr>
+<tr>
+<td>Slang exchange</td>
+<td>The versioned canonical JSON that the slang worker writes: the elaborated design in flat tables, with construct records for anything outside the schema.</td>
+<td><code dir="auto">sc_frontend::exchange</code></td>
+</tr>
+<tr>
+<td>Slang worker</td>
+<td>The pinned C++ binary <code dir="auto">sc-slang-worker</code> that elaborates a request bundle with slang and writes a slang exchange. It is built by nix from slang v12.1 and run only as a worker process.</td>
+<td><code dir="auto">workers/slang</code></td>
+</tr>
+<tr>
+<td>Slew threshold</td>
+<td>The fractions of the supply swing between which a Liberty slew is measured: lower (default 20 percent) and upper (default 80 percent), for rise and fall. The library stores them with the input and output delay thresholds and the slew derate (<code dir="auto">db::library::Thresholds</code>).</td>
+<td><code dir="auto">db::library::Thresholds</code></td>
+</tr>
+<tr>
+<td>Snapshot</td>
+<td>An immutable, consistent read view of the database at one epoch.</td>
+<td><code dir="auto">db::Snapshot</code></td>
+</tr>
+<tr>
+<td>State key</td>
+<td>The Session database counter, the database generation and the epoch a command is issued against. A command issued against another state is refused as stale.</td>
+<td><code dir="auto">session::StateKey</code></td>
+</tr>
+<tr>
+<td>Spare slot</td>
+<td>A vertex ID at the end of a level range of the timing graph that holds no pin, for a vertex a topology edit adds (<code dir="auto">timing.level_spare</code>).</td>
+<td><code dir="auto">sc_timing::Graph::free</code></td>
+</tr>
+<tr>
+<td>Source units</td>
+<td>The time and capacitance units of the Liberty source, stored in ps and fF in the library.</td>
+<td><code dir="auto">db::library::SourceUnits</code></td>
+</tr>
+<tr>
+<td>Stability tier</td>
+<td>Whether a knob or command is <code dir="auto">stable</code> or <code dir="auto">experimental</code>.</td>
+<td></td>
+</tr>
+<tr>
+<td>Step</td>
+<td>A node in a flow: a command, knob overrides and an enable switch, with checkpoint inputs and outputs.</td>
+<td><code dir="auto">app::Step</code></td>
+</tr>
+<tr>
+<td>Strip bound</td>
+<td>The wire estimate of a high-fanout net without a tree: the strip tree over the bounding box of its pins (lines across the box, one trunk, a stub from each sink to its nearest line), whose length and lumped load lie at or above those of the minimum rectilinear Steiner tree and whose Elmore delays bound those of the strip tree itself, at a cost linear in the pins. A parasitics estimator made with a terminal bound gives it to every net with at least that many load terminals.</td>
+<td><code dir="auto">sc_timing::para::bounded_wire</code></td>
+</tr>
+<tr>
+<td>Step contract</td>
+<td>The design facts a command requires, provides and invalidates. <code dir="auto">prepare</code> checks them across the flow before any step runs.</td>
+<td><code dir="auto">api::command::CommandMeta</code></td>
+</tr>
+<tr>
+<td>Step path</td>
+<td>The dotted name of a step, such as <code dir="auto">place.global.initial</code>.</td>
+<td></td>
+</tr>
+<tr>
+<td>Step store</td>
+<td>Where the runner keeps each step’s output design, so later steps and resumed runs can start from it.</td>
+<td><code dir="auto">app::StepStore</code></td>
+</tr>
+<tr>
+<td>Synthetic library</td>
+<td>A library made from a Bookshelf input: geometry only, unit delays.</td>
+<td><code dir="auto">db::library</code></td>
+</tr>
+<tr>
+<td>Tag</td>
+<td>The launch clock, edge and exception state carried with an arrival in the timer.</td>
+<td><code dir="auto">sc_timing::TagId</code></td>
+</tr>
+<tr>
+<td>Tag levels</td>
+<td>Per tag of the timer, the number of vertices that hold it at each level. The lowest level is the first level of the tag, which the order of the tag IDs follows; an edit moves counts instead of scanning the tag slots.</td>
+<td><code dir="auto">sc_timing::incr::tag_levels</code></td>
+</tr>
+<tr>
+<td>Task key</td>
+<td>The stable key of a parallel work item, used for ordering and random streams.</td>
+<td><code dir="auto">api::event::TaskKey</code> (re-exported as <code dir="auto">kernel::TaskKey</code>)</td>
+</tr>
+<tr>
+<td>Tie cell</td>
+<td>A library cell with no signal input and an output that is constant 0 or constant 1. <code dir="auto">ties</code> stage moves each load of a constant net onto one; a cell with a constant 0 and a constant 1 output can serve both values of a module.</td>
+<td><code dir="auto">app::synth::tie</code></td>
+</tr>
+<tr>
+<td>Fed latch</td>
+<td>A latch whose data pin an output of a latch reaches through arcs that are neither cut nor checks. The borrow of a latch that is not fed follows from the arrivals at its data pin alone, so the timer settles it after an edit without the rounds of the iteration.</td>
+<td><code dir="auto">sc_timing::incr::latch_reach</code></td>
+</tr>
+<tr>
+<td>Time borrowing</td>
+<td>A latch whose data arrives after its opening edge passes it on at that arrival, taking time from the next stage, up to the closing edge less setup and uncertainty. The timer finds the borrows by an iteration of forward passes.</td>
+<td><code dir="auto">sc_timing::checks::latch</code></td>
+</tr>
+<tr>
+<td>Timer</td>
+<td>The owner of a timing graph, its resolved constraints and the values of one scenario. A full update runs the forward pass (arrival and slew) and the backward pass (required time); a sync with the database marks a dirty frontier instead, and reads propagate from it; reads give slack, arrival, required time and slew.</td>
+<td><code dir="auto">sc_timing::Timer</code></td>
+</tr>
+<tr>
+<td>Timing exception</td>
+<td>A constraint that changes the check of some paths: a false path (no check), a maximum delay (the setup edge is the launch edge plus a value) or a multicycle path (the check edge moves by whole periods). The paths are named by <code dir="auto">-from</code>, <code dir="auto">-through</code> and <code dir="auto">-to</code> lists.</td>
+<td><code dir="auto">sc_timing::cons::Exception</code></td>
+</tr>
+<tr>
+<td>Timing graph</td>
+<td>The graph the timer propagates over: pins are vertices, cell, net and check arcs are edges, and vertices are numbered by level.</td>
+<td><code dir="auto">sc_timing::Graph</code></td>
+</tr>
+<tr>
+<td>Timing view</td>
+<td>What synthesis reads timing through: boundary times of a region and slack per net and instance of a mapped netlist, from the netlist timer in the gain regime.</td>
+<td><code dir="auto">sc_timing::Timing</code></td>
+</tr>
+<tr>
+<td>Timing source</td>
+<td>What the timer reads a design through: flat pins, nets and cells in its own ID order, name lookup for constraints and pin locations. The netlist in the database is one; a test source is another.</td>
+<td><code dir="auto">sc_timing::TimingSource</code></td>
+</tr>
+<tr>
+<td>Tombstone</td>
+<td>The marker left in a table row when an object is deleted. IDs are never reused.</td>
+<td></td>
+</tr>
+<tr>
+<td>Top module</td>
+<td>The module a netlist is rooted at; at most one per design.</td>
+<td><code dir="auto">db::Design::top</code></td>
+</tr>
+<tr>
+<td>Topology edit</td>
+<td>A change of the flat netlist that the timer patches into its graph in place, in any module of a uniquified design: instances of plain combinational cells added or removed (a buffer insertion or removal), nets added, pins connected otherwise, and pins of module instances connected otherwise, which split and join flat nets across the hierarchy.</td>
+<td><code dir="auto">sc_timing::incr::dirty::Topo</code></td>
+</tr>
+<tr>
+<td>Track</td>
+<td>A pattern of parallel routing lines on one layer: a direction, a start, a count and a step.</td>
+<td><code dir="auto">db::TrackTable</code></td>
+</tr>
+<tr>
+<td>Transaction (Txn)</td>
+<td>The writer’s pending set of changes. Committing it publishes a new epoch and one journal group.</td>
+<td><code dir="auto">db::Txn</code></td>
+</tr>
+<tr>
+<td>Tri-state port node</td>
+<td>A Bit IR node that binds an output port driver, its enable and its data to a library tri-state or pad cell. Optimisation does not look inside it.</td>
+<td><code dir="auto">sc_bit::TriId</code></td>
+</tr>
+<tr>
+<td>Unconstrained endpoint</td>
+<td>An endpoint with no capture clock (<a href="/reference/codes/#TIM0501" title="TIM0501: endpoints not timed: no capture clock (note)" class="code-link"><code dir="auto">TIM0501</code></a>), that no launch reaches (<a href="/reference/codes/#TIM0505" title="TIM0505: endpoints not timed: no launch reaches them (note)" class="code-link"><code dir="auto">TIM0505</code></a>), that only constant nets reach (<a href="/reference/codes/#TIM0275" title="TIM0275: endpoints not timed: only constant nets reach them (note)" class="code-link"><code dir="auto">TIM0275</code></a>) or that only clocks of other clock groups than its capture clocks reach (<a href="/reference/codes/#TIM0510" title="TIM0510: endpoints not timed: only paths between exclusive clocks reach them (note)" class="code-link"><code dir="auto">TIM0510</code></a>). It has no slack and never enters the worst or total negative slack.</td>
+<td><code dir="auto">sc_timing::Timer::is_constrained</code></td>
+</tr>
+<tr>
+<td>Uniquify</td>
+<td>Copying shared modules so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original.</td>
+<td><code dir="auto">db::uniquify</code></td>
+</tr>
+<tr>
+<td>Unroll limit</td>
+<td>The most loop iterations, and the most inlined subroutine calls, that the lowering of one procedure makes (<code dir="auto">frontend.unroll_limit</code>). A procedure above it is an error.</td>
+<td><code dir="auto">sc_frontend::lower::LowerOptions</code></td>
+</tr>
+<tr>
+<td>Untimed slew</td>
+<td>The slew the design-rule check gives a pin from a source no launch reaches (an input port without an input delay, a register or latch behind one), or a larger one than the timer’s where such a slew meets it. The timer’s arrivals do not use it.</td>
+<td><code dir="auto">sc_timing::prop::untimed</code></td>
+</tr>
+<tr>
+<td>Usable cell</td>
+<td>A library cell that synthesis may choose: its Liberty <code dir="auto">dont_use</code> flag is off and no pattern of <code dir="auto">synth.dont_use</code> matches its name.</td>
+<td><code dir="auto">sc_synth::usable</code></td>
+</tr>
+<tr>
+<td>View</td>
+<td>An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs.</td>
+<td><code dir="auto">kernel::View</code></td>
+</tr>
+<tr>
+<td>Witness</td>
+<td>A circuit that proves the safety properties of <code dir="auto">model.aig</code> when the pinned certificate checker accepts it. A trace is the other kind of evidence: it shows a difference.</td>
+<td><code dir="auto">sc_equiv_search::witness</code></td>
+</tr>
+<tr>
+<td>Word IR</td>
+<td>The word-level representation: ops after CIRCT semantics with signedness on the ops, <code dir="auto">undef</code>, <code dir="auto">tristate</code>, registers, latches and clock gates, with hierarchy kept. It has no memory op and no 4-state values.</td>
+<td><code dir="auto">sc_word::WordIr</code></td>
+</tr>
+<tr>
+<td>Word IR golden</td>
+<td>The frozen copy of the Word IR (<code dir="auto">word.golden</code>) that <code dir="auto">elaborate</code> sets with <code dir="auto">word</code>, in the same transaction. No other command writes it, and every edit method refuses it. Later results are checked against it.</td>
+<td><code dir="auto">sc_word::WORD_GOLDEN</code></td>
+</tr>
+<tr>
+<td>Work unit</td>
+<td>The counted amount of work used for budgets and cancellation instead of wall-clock time.</td>
+<td><code dir="auto">kernel::Job::charge</code></td>
+</tr>
+<tr>
+<td>Worker</td>
+<td>An external binary that runs one job per process, such as slang, ABC, mockturtle or CaDiCaL.</td>
+<td><code dir="auto">sc_worker</code></td>
+</tr>
+<tr>
+<td>Worker pin</td>
+<td>A worker’s path, version and blake3 digest from the worker manifest. Part of the identity.</td>
+<td><code dir="auto">sc_worker::WorkerPin</code></td>
+</tr>
+</tbody>
+</table>
+<div class="sl-heading-wrapper level-h2"><h2 id="domain-terms">Domain terms</h2><a class="sl-anchor-link" href="#domain-terms"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Domain terms”</span></a></div>
+<table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+<th>Code</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Abacus</td>
+<td>A row-based legalisation algorithm that takes cells in x order, tries each one in nearby rows and places each row optimally by merging clusters, minimising quadratic displacement (Spindler et al., 2008).</td>
+<td><code dir="auto">sc_place::lg</code></td>
+</tr>
+<tr>
+<td>AIG</td>
+<td>And-inverter graph: a logic network of two-input ANDs and inverted edges.</td>
+<td></td>
+</tr>
+<tr>
+<td>Always-on</td>
+<td>A cell, pin or supply that stays powered while the power domain around it is switched off, so it can hold or pass a signal in the off state.</td>
+<td></td>
+</tr>
+<tr>
+<td>Arrival time, required time</td>
+<td>The latest (or earliest) time a signal reaches a pin, and the time by which it must arrive.</td>
+<td></td>
+</tr>
+<tr>
+<td>BI1S</td>
+<td>Batched Iterated 1-Steiner: a heuristic that adds Hanan grid points to a net while they shorten its minimum spanning tree (Kahng and Robins, 1992). It is the length oracle for FLUTE.</td>
+<td><code dir="auto">sc_steiner::bi1s</code></td>
+</tr>
+<tr>
+<td>Capture</td>
+<td>The step of a scan test where the flops take their functional next state for one clock, so the logic between them is tested. It follows a shift.</td>
+<td></td>
+</tr>
+<tr>
+<td>Ceff</td>
+<td>Effective capacitance: the single capacitance that makes a gate model produce the same output waveform as its RC load. We solve it with the Thevenin gate model of Dartu, Menezes and Pileggi (1996) on the pi model of the net.</td>
+<td><code dir="auto">sc_timing::wire::ceff</code></td>
+</tr>
+<tr>
+<td>Clock group</td>
+<td>A list of clocks in a <code dir="auto">set_clock_groups</code>. No path between clocks of two different groups of one command is timed, for the asynchronous and both exclusive kinds.</td>
+<td></td>
+</tr>
+<tr>
+<td>Clock tree record</td>
+<td>The extension <code dir="auto">ctree</code> of a design: the clock trees with the role, parent, place and routing rule of each node, and the user data of clock tree synthesis.</td>
+<td><code dir="auto">sc_ctree::record</code></td>
+</tr>
+<tr>
+<td>Complemented edge</td>
+<td>An edge that inverts the signal it carries, written as the low bit of a literal.</td>
+<td><code dir="auto">sc_bit::Lit</code></td>
+</tr>
+<tr>
+<td>CSR</td>
+<td>Compressed sparse row: an offsets array plus an index array, used for adjacency such as net→pins.</td>
+<td><code dir="auto">db::csr::Csr</code></td>
+</tr>
+<tr>
+<td>CTS</td>
+<td>Clock tree synthesis.</td>
+<td></td>
+</tr>
+<tr>
+<td>Cut</td>
+<td>A set of nodes that separates a logic node from the primary inputs. Mapping covers the network with cuts.</td>
+<td><code dir="auto">sc_logic::cut</code></td>
+</tr>
+<tr>
+<td>DEF</td>
+<td>Design Exchange Format: placed and routed design data.</td>
+<td></td>
+</tr>
+<tr>
+<td>Design rule</td>
+<td>A limit on a pin: the slew at it (max transition), the load a driver sees (max capacitance) or the fanout load of a driver (max fanout). The limit is the tighter of the SDC limit and the Liberty limit. Checked by <code dir="auto">timing.drc</code>.</td>
+<td><code dir="auto">sc_timing::drc</code></td>
+</tr>
+<tr>
+<td>DME</td>
+<td>Deferred-merge embedding: a zero- or bounded-skew clock-tree construction method. Bottom up, each merge keeps the merging region of all points that balance its two subtrees; top down, each region is reduced to its point nearest the parent.</td>
+<td><code dir="auto">sc_cts::dme</code></td>
+</tr>
+<tr>
+<td>Drive class</td>
+<td>The repeater cell whose output resistance is nearest that of a net’s driver: the row of the buffered-net model its first segment is read from.</td>
+<td><code dir="auto">sc_buffer::buffered</code></td>
+</tr>
+<tr>
+<td>Driving-point waveform</td>
+<td>The voltage at the output pin of a gate that drives an RC load: in the Ceff model, the ramp of the Thevenin gate model behind its resistance into the pi model. The driver slew scales the table slew at <code dir="auto">Ceff</code> by its slew over that of the same ramp on <code dir="auto">Ceff</code>.</td>
+<td><code dir="auto">sc_timing::wire::ceff</code></td>
+</tr>
+<tr>
+<td>Elmore delay</td>
+<td>The first moment of the impulse response of a node of an RC tree, <code dir="auto">sum_k R_ki C_k</code>; the time constant of its one-pole approximation.</td>
+<td><code dir="auto">sc_timing::wire::elmore</code></td>
+</tr>
+<tr>
+<td>Endpoint</td>
+<td>A timing path end: a register data pin or a primary output.</td>
+<td></td>
+</tr>
+<tr>
+<td>FFT density</td>
+<td>Placement density modelled as an electrostatic field and solved with fast Fourier transforms (ePlace family).</td>
+<td><code dir="auto">sc_place::gp::density</code></td>
+</tr>
+<tr>
+<td>FLUTE</td>
+<td>A lookup-table rectilinear Steiner tree algorithm (Chu and Wong, 2008): optimal up to degree 9, with net breaking above.</td>
+<td><code dir="auto">sc_steiner::flute</code></td>
+</tr>
+<tr>
+<td>GBA / PBA</td>
+<td>Graph-based analysis (worst arrival and slew merged per pin) versus path-based analysis (each path re-timed with its own slews).</td>
+<td></td>
+</tr>
+<tr>
+<td>GCell</td>
+<td>A cell of the global-routing grid, with per-layer track capacity.</td>
+<td></td>
+</tr>
+<tr>
+<td>Generated clock</td>
+<td>A clock derived from a master clock (<code dir="auto">create_generated_clock</code>): its edges are edges of the master as its source pin sees it, divided, multiplied or picked by number, optionally inverted; its latency adds the source latency of the master.</td>
+<td></td>
+</tr>
+<tr>
+<td>Hanan grid</td>
+<td>The grid of the horizontal and vertical lines through the pins of a net. An optimal rectilinear Steiner tree needs branch points on it only.</td>
+<td><code dir="auto">sc_steiner::bi1s</code></td>
+</tr>
+<tr>
+<td>HPWL</td>
+<td>Half-perimeter wirelength: the half-perimeter of a net’s bounding box. A net with fewer than two pins has length 0. The ISPD 2005 contest script computes it in floating Bookshelf units; <code dir="auto">place::hpwl</code> keeps every coordinate doubled in 64-bit integers, so a pin on a half unit is exact.</td>
+<td><code dir="auto">sc_place::hpwl</code></td>
+</tr>
+<tr>
+<td>Isolation</td>
+<td>A cell that clamps a signal that leaves a switched-off power domain to a fixed value (0, 1 or the latched value), so the domains it feeds see a defined level.</td>
+<td></td>
+</tr>
+<tr>
+<td>LEF</td>
+<td>Library Exchange Format: technology layers and abstract cell geometry.</td>
+<td></td>
+</tr>
+<tr>
+<td>Legalisation</td>
+<td>Snapping a global placement to rows and sites without overlap.</td>
+<td><code dir="auto">sc_place::lg</code></td>
+</tr>
+<tr>
+<td>Level clustering</td>
+<td>A clock tree built level by level: sinks clustered under electrical limits, each cluster driven by one buffer, the buffers clustered again up to the root (Han, Kahng, Li, 2020); in <code dir="auto">cts.build</code> each cluster is a DME subtree.</td>
+<td><code dir="auto">sc_cts::LevelCluster</code></td>
+</tr>
+<tr>
+<td>Level shifter</td>
+<td>A cell that converts a signal from the voltage of one supply to the voltage of another.</td>
+<td></td>
+</tr>
+<tr>
+<td>Liberty</td>
+<td>The text format for cell timing, power and function characterisation (<code dir="auto">.lib</code>).</td>
+<td></td>
+</tr>
+<tr>
+<td>Lockup latch</td>
+<td>A latch between two scan flops on different clocks or clock edges. It holds the shifted value for half a clock, so a skew between the two clocks cannot lose or repeat a bit.</td>
+<td></td>
+</tr>
+<tr>
+<td>Logical effort</td>
+<td>A delay model <code dir="auto">d = p + g·h</code> (parasitic delay plus logical effort times electrical effort, Sutherland and Sproull). Our fitted delay model uses its linear form per timing arc.</td>
+<td></td>
+</tr>
+<tr>
+<td>Macro</td>
+<td>A placeable object taller than a row. A placed macro sits on whole rows and sites, and row legalisation keeps it as an obstacle.</td>
+<td></td>
+</tr>
+<tr>
+<td>Merging region</td>
+<td>The points of a subtree’s root that keep the subtree balanced: a Manhattan arc, a rectangle in the rotated coordinates <code dir="auto">x + y</code>, <code dir="auto">x - y</code>.</td>
+<td><code dir="auto">sc_cts::Trr</code></td>
+</tr>
+<tr>
+<td>MIG</td>
+<td>Majority-inverter graph.</td>
+<td></td>
+</tr>
+<tr>
+<td>Mixed-size placement</td>
+<td>Global placement of standard cells and movable macros together (mGP), macro legalisation by simulated annealing (mLG), then global placement of the standard cells with the macros fixed (cGP), after ePlace-MS (Lu et al., 2015).</td>
+<td><code dir="auto">sc_place::mixed</code></td>
+</tr>
+<tr>
+<td>Nesterov’s method</td>
+<td>An accelerated gradient method used by modern analytic placers.</td>
+<td><code dir="auto">sc_place::gp::nesterov</code></td>
+</tr>
+<tr>
+<td>Net breaking</td>
+<td>FLUTE’s way to solve a net with more than 9 pins: it splits the net at a pin or at a corner point into two smaller nets, solves them and joins the trees.</td>
+<td><code dir="auto">sc_steiner::flute</code></td>
+</tr>
+<tr>
+<td>Net criticality</td>
+<td>The ratio of the slack at the driver of a net to the worst slack of the design, zero for a net with a non-negative slack and when the worst slack is not negative (DREAMPlace 4.0). The timing-driven weights of global placement grow with it.</td>
+<td><code dir="auto">sc_place::weights::criticality</code></td>
+</tr>
+<tr>
+<td>Net weight</td>
+<td>The factor of a net in the wirelength term of global placement. Timing-driven placement raises it for critical nets; it is never below 1.</td>
+<td><code dir="auto">sc_place::NetWeigher</code></td>
+</tr>
+<tr>
+<td>NLDM</td>
+<td>Non-linear delay model: Liberty lookup tables of delay and slew against input slew and load.</td>
+<td><code dir="auto">sc_timing::delay::nldm</code></td>
+</tr>
+<tr>
+<td>Path class</td>
+<td>The kind of endpoints a summary row counts: register to register, input to register, register to output, input to output. An endpoint is counted in every class it has a path in, with its worst slack there.</td>
+<td><code dir="auto">sc_timing::path::PathClass</code></td>
+</tr>
+<tr>
+<td>Path group</td>
+<td>A set of paths reported together with one worst slack. Today the group is the capture clock.</td>
+<td><code dir="auto">sc_timing::path::PathGroup</code></td>
+</tr>
+<tr>
+<td>PDK</td>
+<td>Process design kit.</td>
+<td></td>
+</tr>
+<tr>
+<td>Pi model</td>
+<td>A reduced load of a net: a capacitor <code dir="auto">C2</code> at the driver, a resistor <code dir="auto">R</code> and a capacitor <code dir="auto">C1</code> behind it, matching the first three terms of the driving-point admittance (O’Brien and Savarino, 1989).</td>
+<td><code dir="auto">sc_timing::wire::pi</code></td>
+</tr>
+<tr>
+<td>Power domain</td>
+<td>A set of instances treated as one group for power management; they usually share a primary supply set. UPF <code dir="auto">create_power_domain</code> makes one.</td>
+<td></td>
+</tr>
+<tr>
+<td>Power state</td>
+<td>A named state of a supply set, power domain or group, defined by an expression over supply states or logic.</td>
+<td></td>
+</tr>
+<tr>
+<td>Power switch</td>
+<td>A cell or a set of cells that connects an input supply to an output supply under a control port, so a supply net can be switched off.</td>
+<td></td>
+</tr>
+<tr>
+<td>POWV, POST</td>
+<td>A potentially optimal wirelength vector of a FLUTE group of nets with the same relative pin positions, and the potentially optimal Steiner tree that gives it.</td>
+<td><code dir="auto">sc_steiner::lut</code></td>
+</tr>
+<tr>
+<td>Prim-Dijkstra</td>
+<td>A spanning tree that adds the pin and tree node that minimise <code dir="auto">alpha * path length + distance</code>: Prim’s tree at <code dir="auto">alpha = 0</code>, Dijkstra’s shortest-path tree at <code dir="auto">alpha = 1</code>.</td>
+<td><code dir="auto">sc_steiner</code></td>
+</tr>
+<tr>
+<td>Propagated clock</td>
+<td>A clock whose latency at a clock pin is the delay of its network (buffers, inverters, gates and wires) from its source, with the slew the network gives, instead of the latency of the constraints; <code dir="auto">set_propagated_clock</code> or <code dir="auto">timing.clocks = propagated</code> (the default <code dir="auto">auto</code> takes it once the design has a clock tree record). An ideal clock has the latency of the constraints and slew 0.</td>
+<td><code dir="auto">sc_timing::prop::clock</code></td>
+</tr>
+<tr>
+<td>Retention</td>
+<td>The keeping of the value of a register while its power domain is off, in a cell with a backup supply, and its restore when the domain is on again.</td>
+<td></td>
+</tr>
+<tr>
+<td>Scan cell</td>
+<td>A flop with a multiplexer in front of its data input: it takes the functional data, or the scan in value when scan enable is active.</td>
+<td></td>
+</tr>
+<tr>
+<td>Scan chain</td>
+<td>Scan cells connected in a row, the scan out of each one to the scan in of the next, so a test can shift values into and out of the flops.</td>
+<td></td>
+</tr>
+<tr>
+<td>Scan DEF</td>
+<td>The <code dir="auto">SCANCHAINS</code> section of a DEF file: the order of the scan cells of each chain and the pins where it starts and ends.</td>
+<td></td>
+</tr>
+<tr>
+<td>Scan enable</td>
+<td>The signal that selects the scan in value of a scan cell instead of its functional data. It is active while a chain shifts.</td>
+<td></td>
+</tr>
+<tr>
+<td>SDC</td>
+<td>Constraint format for clocks, I/O delays and exceptions. It uses Tcl syntax, but we parse it as data.</td>
+<td></td>
+</tr>
+<tr>
+<td>Shift</td>
+<td>The step of a scan test where a chain moves its values one cell on each clock, with scan enable active.</td>
+<td></td>
+</tr>
+<tr>
+<td>Slack, WNS, TNS</td>
+<td>Required minus arrival time for setup (arrival minus required for hold); the worst negative slack; the total of negative slacks over endpoints.</td>
+<td></td>
+</tr>
+<tr>
+<td>Steiner tree</td>
+<td>A minimum interconnect tree that may add branch points; used to estimate wirelength.</td>
+<td><code dir="auto">sc_steiner</code></td>
+</tr>
+<tr>
+<td>STIL</td>
+<td>Standard Test Interface Language (IEEE 1450): a text format for the signals, scan structures and procedures of a test.</td>
+<td><code dir="auto">sc_dft::stil</code></td>
+</tr>
+<tr>
+<td>Supply net</td>
+<td>A net that carries a supply voltage; it connects supply ports and the supply pins of cells.</td>
+<td></td>
+</tr>
+<tr>
+<td>Supply set</td>
+<td>A bundle of supply nets with named functions (power, ground, bias), made by <code dir="auto">create_supply_set</code> and used as the supply of a power domain or a strategy.</td>
+<td></td>
+</tr>
+<tr>
+<td>Tapping point</td>
+<td>The point on the wire between two merged subtrees that gives both the same Elmore delay (Tsay, 1993); outside the wire, a detour lengthens the wire to the faster side.</td>
+<td><code dir="auto">sc_cts::merge::split</code></td>
+</tr>
+<tr>
+<td>Test mode</td>
+<td>A state of the design, held by a port, in which test logic is active and some functional paths are blocked.</td>
+<td></td>
+</tr>
+<tr>
+<td>Unit RC</td>
+<td>The mean resistance and capacitance per micron of the horizontal and of the vertical routing layers in use (the layer range), which the wire model applies to every tree edge.</td>
+<td><code dir="auto">sc_timing::wire::unit_rc</code></td>
+</tr>
+<tr>
+<td>Useful skew</td>
+<td>Deliberately skewing clock arrivals to borrow time between pipeline stages.</td>
+<td></td>
+</tr>
+<tr>
+<td>Utilisation</td>
+<td>The sum of the cell instance areas over the core area; <code dir="auto">floorplan.init</code> sizes the core from it.</td>
+<td><code dir="auto">sc_floorplan::init</code></td>
+</tr>
+<tr>
+<td>Weighted-average wirelength</td>
+<td>A smooth approximation of HPWL used for gradient-based placement (Hsu et al., 2011).</td>
+<td><code dir="auto">sc_place::gp::wa</code></td>
+</tr>
+<tr>
+<td>XAG</td>
+<td>XOR-and graph.</td>
+<td>the stored Bit IR (<code dir="auto">sc_logic::BitNet</code>)</td>
+</tr>
+</tbody>
+</table>
+<div class="sl-heading-wrapper level-h2"><h2 id="standards-and-formats">Standards and formats</h2><a class="sl-anchor-link" href="#standards-and-formats"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Standards and formats”</span></a></div>
+<table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>AIGER</td>
+<td>The And-Inverter Graph exchange format, in an ASCII form (<code dir="auto">aag</code>) and a binary form (<code dir="auto">aig</code>), version 1.9; the worker exchange format.</td>
+</tr>
+<tr>
+<td>Apache Arrow / Parquet</td>
+<td>Columnar in-memory and on-disk data formats, used for queries, reports and metrics.</td>
+</tr>
+<tr>
+<td>JSON Schema</td>
+<td>The schema language (draft 2020-12) used for command parameters and the knob schema.</td>
+</tr>
+<tr>
+<td>JSON-RPC</td>
+<td>The request/response protocol of the control channel.</td>
+</tr>
+<tr>
+<td>LSP</td>
+<td>Language Server Protocol, used for editor diagnostics on RTL, flow and knob files.</td>
+</tr>
+<tr>
+<td>MCP</td>
+<td>Model Context Protocol, which exposes commands to AI agents.</td>
+</tr>
+<tr>
+<td>OTLP</td>
+<td>The OpenTelemetry protocol, an optional export for spans and metrics.</td>
+</tr>
+<tr>
+<td>SARIF</td>
+<td>Static Analysis Results Interchange Format, an export format for diagnostics.</td>
+</tr>
+<tr>
+<td>Tracy</td>
+<td>Frame and zone profiler with live attach; our primary profiler.</td>
+</tr>
+<tr>
+<td>UPF</td>
+<td>Unified Power Format, IEEE Std 1801: the text format, written as Tcl, that states power intent: domains, supplies, states and the cells that protect the signals between domains.</td>
+</tr>
+</tbody>
+</table>
+</div><footer class="sl-flex astro-fff2sfmc"><div class="meta sl-flex astro-fff2sfmc"></div><div class="pagination-links print:hidden astro-6qj7pgys" dir="ltr"><a href="/reference/flow-file/" rel="prev" class="astro-6qj7pgys"><svg aria-hidden="true" class="astro-6qj7pgys astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;"><path d="M17 11H9.41l3.3-3.29a1.004 1.004 0 1 0-1.42-1.42l-5 5a1 1 0 0 0-.21.33 1 1 0 0 0 0 .76 1 1 0 0 0 .21.33l5 5a1.002 1.002 0 0 0 1.639-.325 1 1 0 0 0-.219-1.095L9.41 13H17a1 1 0 0 0 0-2Z"/></svg><span class="astro-6qj7pgys">Previous<br class="astro-6qj7pgys"><span class="link-title astro-6qj7pgys">Flow file</span></span></a><a href="/reference/knobs/" rel="next" class="astro-6qj7pgys"><svg aria-hidden="true" class="astro-6qj7pgys astro-ag5jdwma" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;"><path d="M17.92 11.62a1.001 1.001 0 0 0-.21-.33l-5-5a1.003 1.003 0 1 0-1.42 1.42l3.3 3.29H7a1 1 0 0 0 0 2h7.59l-3.3 3.29a1.002 1.002 0 0 0 .325 1.639 1 1 0 0 0 1.095-.219l5-5a1 1 0 0 0 .21-.33 1 1 0 0 0 0-.76Z"/></svg><span class="astro-6qj7pgys">Next<br class="astro-6qj7pgys"><span class="link-title astro-6qj7pgys">Knob reference</span></span></a></div></footer><p class="build-line astro-jirili2z">Built from <a href="https://github.com/craft-eda/siliconcraft/commit/c9ce8b19517cffc4345590ba8043196a03b4abec" class="astro-jirili2z">c9ce8b1</a>, commit of 2026-12-19 13:09 UTC · <a href="mailto:hello@craft-eda.org" class="astro-jirili2z">hello@craft-eda.org</a></p></div></div></main></div></div></div></div></body></html>
