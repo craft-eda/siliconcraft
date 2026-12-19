@@ -53,6 +53,24 @@ pub struct NetInput<'a> {
     /// `select = stage`: the root of the net also has to be one stage of the largest buffer, besides
     /// meeting the limits of its driver.
     pub root_stage: bool,
+    /// A net that the step model of the remap prices as a tree (`opt.buffer.timing_trees`):
+    /// the tree it gets is built for the required times of its sinks. `None` for any other net.
+    pub crit: Option<CritNet>,
+}
+
+/// The tree of a net that the step model prices as an ideal buffer tree: the gain regime of
+/// `sc_timing::delay::gain::TreeRegime`. Its root is held to the load at which that regime
+/// starts, so the driver sees the load the model priced; at each level the sinks within one
+/// cluster-buffer delay of the most critical one stay on the input net, near the root
+/// (\[@singh90\], the critical-sink isolation of \[@alpert07\]); each cluster of the others
+/// takes the buffer of least area within the limits, and its input the required time of its
+/// stage. The required times are the late slacks of the sinks (`Term::q_ps`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CritNet {
+    /// The load in fF on the driver above which the step model prices the net as a tree.
+    pub root_cap_ff: f64,
+    /// The critical sinks stay on the input net of each level.
+    pub hold_out: bool,
 }
 
 /// What the builder made for a net.

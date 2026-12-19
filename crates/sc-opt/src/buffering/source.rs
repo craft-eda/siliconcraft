@@ -65,6 +65,8 @@ pub struct NetJob {
     pub root: NetId,
     pub segs: Segments,
     pub limits: NetLimits,
+    /// A net the step model prices as a tree (`opt.buffer.timing_trees`), set by the caller.
+    pub crit: Option<crate::CritNet>,
 }
 
 impl NetJob {
@@ -94,6 +96,9 @@ pub struct Source<'a> {
     pub slacks: &'a [f64],
     /// The sinks no required time reaches (`select = threshold`).
     pub untimed: Untimed<'a>,
+    /// The late slack in ps of every vertex, the required time of the sinks of a net the step
+    /// model prices as a tree (`NetJob::crit`); empty when no net is one.
+    pub crit_slacks: &'a [f64],
     /// `select = stage`: the root also has to be one stage of the largest buffer, besides
     /// meeting the limits of its driver.
     pub root_stage: bool,
@@ -184,6 +189,7 @@ impl Source<'_> {
             root,
             segs,
             limits,
+            crit: None,
         })
     }
 
@@ -410,10 +416,12 @@ impl Source<'_> {
                     cap_ff: pin.cap_ff,
                     fanout: pin.fanout_load.unwrap_or(1.0),
                     max_trans: by_pin.get(&p.raw()).copied().unwrap_or(f64::INFINITY),
-                    q_ps: self
-                        .slacks
-                        .get(pin.vertex as usize)
-                        .map_or(sc_buffer::Q_FREE, |s| s.min(sc_buffer::Q_FREE)),
+                    q_ps: if job.crit.is_some() {
+                        self.crit_slacks.get(pin.vertex as usize)
+                    } else {
+                        self.slacks.get(pin.vertex as usize)
+                    }
+                    .map_or(sc_buffer::Q_FREE, |s| s.min(sc_buffer::Q_FREE)),
                     timed: self.untimed.timed(pin.vertex as usize),
                     pts: None,
                 });
@@ -500,6 +508,7 @@ impl Source<'_> {
             model,
             knobs,
             root_stage: self.root_stage,
+            crit: job.crit,
         })
     }
 }

@@ -444,7 +444,8 @@ fn run_body(
     let tk = TimingKnobs::from_values(&ctx.env.knobs)?;
     let wk = WireKnobs::from_values(&ctx.env.knobs)?;
     let hk = HfnKnobs::from_values(&ctx.env.knobs)?;
-    let map_gain = sc_synth::MapKnobs::from_values(&ctx.env.knobs)?.gain;
+    let map_knobs = sc_synth::MapKnobs::from_values(&ctx.env.knobs)?;
+    let (map_gain, critical_range) = (map_knobs.gain, map_knobs.critical_range);
     let mut out = BufferOut {
         nets_selected: 0,
         nets_buffered: 0,
@@ -611,6 +612,7 @@ fn run_body(
         fallback,
         margin: cfg.margin,
         map_gain,
+        critical_range,
         logical,
         libs,
         ids: &ids,
@@ -860,6 +862,7 @@ fn stale(
                 logical: tin.logical,
                 slacks: &[],
                 untimed: super::source::Untimed::default(),
+                crit_slacks: &[],
                 root_stage: true,
                 dont_touch: &marks,
             };
@@ -907,6 +910,9 @@ struct TreeIn<'a> {
     fallback: Option<f64>,
     margin: sc_timing::drc::LimitMargin,
     map_gain: f64,
+    /// `map.critical_range`: the epsilon of the critical set of the remap, as a multiple of
+    /// the magnitude of the worst slack.
+    critical_range: f64,
     logical: bool,
     libs: &'a LibSet,
     ids: &'a [LibCellId],
@@ -958,6 +964,74 @@ fn select_nets(tm: Ready<'_>, hk: &HfnKnobs) -> Vec<u32> {
     (0..tm.net_count())
         .filter(|&n| at_threshold(tm.net_sinks(n), hk))
         .collect()
+}
+
+/// The nets the step model of the remap prices as a tree, with the load in fF at which its tree
+/// regime starts on their driver (`sc_timing::delay::gain::TreeRegime`), in net order: a net
+/// with two load terminals or more, driven by a cell, whose pin load (the load of gain mode, no
+/// wire) is above that load, and with a sink whose late slack (`late`, of every vertex) is below
+/// `critical` (`opt.critical_slack`): a net whose sinks all meet that bound needs no tree for
+/// its timing, and the design-rule repair keeps it within the limits. The load is the bound of
+/// the root of the net only when its worst sink is in the epsilon-critical set of the remap (a
+/// late slack at most the worst slack plus `range` times its magnitude, the rule of
+/// `map.critical = wns_range` with `map.critical_range`, \[@singh88\]): elsewhere it is
+/// infinite, and the tree keeps only its critical sinks near the root and the floor of its
+/// buffers, which costs little area. A port driver has no tree in the model. One unit per candidate
+/// net, costed by its terminals (`try_map_costed`), results in net order.
+fn crit_nets(
+    tm: &sc_timing::Timer,
+    regime: &sc_timing::delay::gain::TreeRegime,
+    late: &[f64],
+    critical: f64,
+    range: f64,
+) -> Result<Vec<(u32, f64)>, Diagnostic> {
+    // The worst late slack of the design: a minimum, so any order gives the same bits; a fixed
+    // tree in parallel.
+    let wns = sc_kernel::tree_reduce(
+        late,
+        sc_kernel::reduce::GRAIN,
+        |c| {
+            c.iter()
+                .copied()
+                .filter(|s| s.is_finite())
+                .fold(f64::INFINITY, f64::min)
+        },
+        f64::min,
+    )
+    .unwrap_or(f64::INFINITY);
+    let near = if wns < 0.0 {
+        wns + range * wns.abs()
+    } else {
+        f64::NEG_INFINITY
+    };
+    let cands: Vec<u32> = (0..tm.net_count())
+        .filter(|&n| tm.net_sinks(n) >= 2)
+        .collect();
+    let g = tm.graph();
+    let hits = try_map_costed(
+        &cands,
+        |&n| tm.net_sinks(n) as u64,
+        |_, &n| -> Result<Option<(u32, f64)>, Diagnostic> {
+            let Some((cell, _)) = tm.net_driver(n).and_then(|v| tm.vertex_cell_pin(v)) else {
+                return Ok(None);
+            };
+            let Some(thr) = regime.threshold_ff(cell) else {
+                return Ok(None);
+            };
+            let sinks = g.nets.sinks.row(n as usize);
+            let worst = sinks
+                .iter()
+                .filter_map(|&v| late.get(v as usize).copied())
+                .fold(f64::INFINITY, f64::min);
+            if worst >= critical {
+                return Ok(None);
+            }
+            let load = tm.sinks_load_ff(sc_timing::Scenario(0), sinks)?;
+            let root = if worst <= near { thr } else { f64::INFINITY };
+            Ok((load > thr).then_some((n, root)))
+        },
+    )?;
+    Ok(hits.into_iter().flatten().collect())
 }
 
 /// Whether a net of `sinks` load terminals is at `timing.hfn.threshold`: the rule of
@@ -1086,7 +1160,11 @@ fn trees(
     // only when a net is at the threshold (the rule of `select_nets`): two backward passes of
     // the timer, setup and hold; a sink reads its two slacks when its net is built.
     let any_net = by_slack && (0..tm.net_count()).any(|n| at_threshold(tm.net_sinks(n), hk));
-    let (late, early) = if any_net {
+    // `opt.buffer.timing_trees`: the nets the step model of the remap prices as a tree get a
+    // tree built for the required times of their sinks (`crate::CritNet`); they need the late
+    // slacks too.
+    let crit_on = by_slack && t.bk.timing_trees && !armed(TreesFault::CritNotSelected);
+    let (late, early) = if any_net || crit_on {
         (
             tm.pin_slack_all(sc_timing::Scenario::WORST, sc_timing::El::Late)?,
             tm.pin_slack_all(sc_timing::Scenario::WORST, sc_timing::El::Early)?,
@@ -1122,6 +1200,25 @@ fn trees(
             "no usable buffer has the pins and the timing arc of a buffer for the timer",
         ));
     }
+    // The nets of the tree regime of the step model, with the load at which the regime starts
+    // on their driver, in net order. One unit per net with two load terminals or more, costed by
+    // its terminals; the result is the same at any thread count.
+    let crit_nets: Vec<(u32, f64)> = if crit_on {
+        let regime = tm.timer().tree_regime(libs, t.tk.gain_target)?;
+        crit_nets(
+            tm.timer(),
+            &regime,
+            &late,
+            t.ok.critical_slack,
+            t.critical_range,
+        )?
+    } else {
+        Vec::new()
+    };
+    let crit_faults = (
+        armed(TreesFault::CritRootFree),
+        armed(TreesFault::CritNoHoldOut),
+    );
     let source = Source {
         timer: tm,
         at,
@@ -1131,6 +1228,7 @@ fn trees(
         logical,
         slacks,
         untimed,
+        crit_slacks: if crit_nets.is_empty() { &[] } else { &late },
         root_stage: t.select == Select::Stage && !armed(TreesFault::StageNoRoot),
         dont_touch: &marks,
     };
@@ -1154,7 +1252,13 @@ fn trees(
     let classify = ctx.env.live.phase("classify");
     // The nets that get a tree, in net order.
     let chosen: Vec<u32> = match t.select {
-        Select::Threshold => select_nets(tm, hk),
+        Select::Threshold => {
+            let mut v = select_nets(tm, hk);
+            v.extend(crit_nets.iter().map(|&(n, _)| n));
+            v.sort_unstable();
+            v.dedup();
+            v
+        }
         Select::Stage => {
             let hits = stage_nets(&source, &ix, &bufs, &model, &bknobs)?;
             stage_note(ctx, &hits, tm);
@@ -1170,10 +1274,25 @@ fn trees(
         |_, &n| Ok::<_, Diagnostic>(source.classify(&ix, n)),
     )?;
     let mut jobs: Vec<NetJob> = Vec::new();
+    let mut timing_trees = 0_u64;
     for (c, &chosen_net) in classified.into_iter().zip(&chosen) {
         out.nets_selected += 1;
         match c {
-            Ok(j) => jobs.push(j),
+            Ok(mut j) => {
+                if let Ok(k) = crit_nets.binary_search_by_key(&chosen_net, |&(n, _)| n) {
+                    let (root_free, no_hold) = crit_faults;
+                    j.crit = Some(crate::CritNet {
+                        root_cap_ff: if root_free {
+                            f64::INFINITY
+                        } else {
+                            crit_nets[k].1
+                        },
+                        hold_out: !no_hold,
+                    });
+                    timing_trees += 1;
+                }
+                jobs.push(j);
+            }
             Err(Skip::DontTouch) => {
                 for (o, f) in source.touched(chosen_net) {
                     st.hier.blocked.add(o, f);
@@ -1196,6 +1315,18 @@ fn trees(
         }
     }
     drop(ix);
+    if crit_on {
+        ctx.env.emit(Diagnostic::new(
+            crate::codes::TIMING_TREES,
+            format!(
+                "{} nets are in the tree regime of the step model (gain {}), {} of them take a \
+                 tree for the required times of their sinks; the others cannot take a tree",
+                crit_nets.len(),
+                t.tk.gain_target,
+                timing_trees
+            ),
+        ));
+    }
     jobs.sort_by_key(|j| j.root);
     drop(classify);
     let trees_phase = ctx.env.live.phase("trees");

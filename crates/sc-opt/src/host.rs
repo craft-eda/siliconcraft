@@ -83,11 +83,13 @@ const REPAIR_HOLD_OPTIONS: &[(&str, &str)] = &[
 
 /// The options of `buffer_trees` and the knobs they set, besides `select` (`"threshold"` or
 /// `"stage"`): `threshold` (`timing.hfn.threshold`, the terminals that make a net high-fanout),
-/// `max_fanout` (`opt.max_fanout`), `mode` (`opt.buffer.mode`).
+/// `max_fanout` (`opt.max_fanout`), `mode` (`opt.buffer.mode`), `timing_trees`
+/// (`opt.buffer.timing_trees`).
 const BUFFER_TREES_OPTIONS: &[(&str, &str)] = &[
     ("threshold", "timing.hfn.threshold"),
     ("max_fanout", "opt.max_fanout"),
     ("mode", "opt.buffer.mode"),
+    ("timing_trees", "opt.buffer.timing_trees"),
 ];
 
 /// The options of `rebuffer` and the knobs they set: `isolate` (`opt.rebuffer.isolate`),

@@ -2,7 +2,9 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use sc_api::diag::Diagnostic;
-use sc_buffer::choose::{Stage, by_area, fast_buffers, fast_buffers_with, largest, pick};
+use sc_buffer::choose::{
+    Stage, by_area, fast_buffers, fast_buffers_with, largest, pick, pick_timed,
+};
 use sc_buffer::cluster::Cx;
 use sc_buffer::{BufferCell, BuildKnobs, StageDetail, StageModel, StageSink};
 use sc_core::geom::Point;
@@ -275,4 +277,48 @@ fn fast_buffers_takes_the_drive_resistance_it_is_given() {
     assert_eq!(fast_buffers_with(&m, &b, 1.0, 1.0).unwrap(), [0, 1, 2]);
     let got = fast_buffers_with(&m, &b, 1.0, 0.0).unwrap();
     assert!(!got.contains(&0) && got.contains(&1), "{got:?}");
+}
+
+/// `pick_timed`: three sinks of 4 fF (12 fF) with required times 100, 120 and 150 ps take the
+/// buffer of `pick`, `B0` (delay 10 + 5 L = 70 ps), and the required time at its input is the
+/// least required time of a sink less the delay, 30 ps; with a sink of 80 ps it is 10 ps.
+#[test]
+fn pick_timed_gives_the_buffer_of_pick_and_the_required_time_at_its_input() {
+    let model = Lin5 {
+        d0: [10.0, 20.0, 30.0, 0.0, 0.0],
+        k: [5.0, 2.0, 1.0, 0.0, 0.0],
+        axis: vec![0.0, 100.0],
+    };
+    let cells = cells();
+    let bk = knobs(4.0);
+    let cx = Cx {
+        model: &model,
+        bmax: &cells[largest(&cells)],
+        knobs: &bk,
+        lut: Lut::load().unwrap(),
+    };
+    let sinks = vec![
+        StageSink {
+            at: Point { x: 0, y: 0 },
+            cap_ff: 4.0,
+            pin: None,
+        };
+        3
+    ];
+    let st = Stage {
+        at: Point { x: 0, y: 0 },
+        sinks: &sinks,
+        fanout: 3.0,
+        min_trans: f64::INFINITY,
+    };
+    let order = by_area(&cells);
+    let big = largest(&cells);
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let (got, req) =
+        pick_timed(&cx, &cells, &order, big, &st, &[100.0, 120.0, 150.0], 0.0).unwrap();
+    assert_eq!(got, pick(&cx, &cells, &order, big, &st).unwrap());
+    assert_eq!(got, 0);
+    assert!(near(req, 30.0), "{req}");
+    let (_, req) = pick_timed(&cx, &cells, &order, big, &st, &[100.0, 80.0, 150.0], 0.0).unwrap();
+    assert!(near(req, 10.0), "{req}");
 }

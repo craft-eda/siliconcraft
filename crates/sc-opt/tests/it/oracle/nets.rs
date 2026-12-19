@@ -416,6 +416,7 @@ pub fn build_with(m: &Sky, net: &Net, bufs: &[BufferCell], drv: usize) -> (f64, 
         model: m,
         knobs: knobs(net.step),
         root_stage: false,
+        crit: None,
     };
     let b = build_net(&input).unwrap();
     // Rebuild the tree of stages from the plan.

@@ -90,6 +90,38 @@ pub fn pick(
     Ok(largest)
 }
 
+/// The buffer of [`pick`] for `st` and the required time at its input: the least, over its
+/// sinks, of the required time of the sink (`q`, parallel to `st.sinks`) less the wire delay to
+/// it, less the delay of the stage, from the stage model at the input slew `slew` (the
+/// caller's, such as [`target_slew`]), so the level above can rank the buffer input among its
+/// terminals.
+///
+/// # Errors
+/// What the stage model reports.
+pub fn pick_timed(
+    cx: &Cx<'_>,
+    buffers: &[BufferCell],
+    order: &[usize],
+    largest: usize,
+    st: &Stage<'_>,
+    q: &[f64],
+    slew: f64,
+) -> Result<(usize, f64), Diagnostic> {
+    let idx = pick(cx, buffers, order, largest, st)?;
+    let cell = &buffers[idx];
+    let det = cx
+        .model
+        .stage_detail(cell.cell, cell.out_at(st.at), st.sinks, slew)?;
+    let mut wires = Vec::new();
+    det.worst_sinks(&mut wires);
+    let mut req = f64::INFINITY;
+    for (sink, &q_sink) in q.iter().enumerate() {
+        let wire = wires.get(sink).map_or(0.0, |w| w.delay_ps);
+        req = req.min(q_sink - wire);
+    }
+    Ok((idx, req - det.est().delay_ps))
+}
+
 /// The largest allowed buffer of `buffers` (see [`largest`]), `None` for an empty list.
 #[must_use]
 pub fn largest_of(buffers: &[BufferCell]) -> Option<&BufferCell> {

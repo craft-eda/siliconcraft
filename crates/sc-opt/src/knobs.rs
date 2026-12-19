@@ -56,6 +56,11 @@ sc_api::knobs! {
         /// (`n log n`, no tree). Proposed: above it the tree builder takes seconds per level,
         /// see the design page "Sizing and buffering".
         curve_terms: i64 = 8192, range(1, i64::MAX), proposed, experimental, semantic;
+        /// Under `select = threshold` the tree step also takes the nets that the step model of
+        /// the remap prices as an ideal buffer tree (pin load above `timing.gain_target` times
+        /// the gain unit of the family of the driver) and builds their trees for the required
+        /// times of their sinks (`OPT0150`).
+        timing_trees: bool = false, any, proposed, experimental, semantic;
     }
 }
 
@@ -185,6 +190,6 @@ mod tests {
         let defs = OptBufferKnobs::defs();
         assert_eq!(defs[0].name, "opt.buffer.mode");
         assert_eq!(defs[0].default, KnobValue::Str("threshold".into()));
-        assert_eq!(defs.len(), 11);
+        assert_eq!(defs.len(), 12);
     }
 }

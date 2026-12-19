@@ -60,7 +60,7 @@
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
-use sc_buffer::choose::{Stage, by_area, largest, pick};
+use sc_buffer::choose::{Stage, by_area, largest, pick, pick_timed};
 use sc_buffer::cluster::{Cx, Over, centroid};
 use sc_buffer::vg::{Extra, Node, Out, Shape, Solution, Source, Vg, critical_len};
 use sc_buffer::{BuildKnobs, DriverIn, Q_FREE, Src, StageSink, Term};
@@ -74,7 +74,7 @@ use crate::codes::{
 };
 use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch};
 use crate::segment::{Entry, Link};
-use crate::tree::{NetBuild, NetInput};
+use crate::tree::{CritNet, NetBuild, NetInput};
 
 /// What the builder of one run of `split_repeaters` made, with the numbers of that builder.
 struct RunFrag {
@@ -211,6 +211,33 @@ struct Builder<'a> {
     buf_base: u32,
     /// The inputs this builder gave to buffers below `buf_base`.
     foreign: Vec<(u32, NetRef)>,
+    /// A net the step model prices as a tree (`NetInput::crit`), with the input slew its
+    /// buffers are timed at (`choose::target_slew`).
+    crit: Option<(CritNet, f64)>,
+    /// Whether the root of such a net is still held to the load of the model: it is let go when
+    /// a level cannot reduce the terminals and they fit the driver without it.
+    crit_open: std::cell::Cell<bool>,
+}
+
+/// The rule of a net the step model prices as a tree (`NetInput::crit`) with the input slew of
+/// its buffers; `None` for another net or one with no finite required time.
+///
+/// # Errors
+/// What the stage model reports.
+fn crit_of(input: &NetInput<'_>) -> Result<Option<(CritNet, f64)>, Diagnostic> {
+    let Some(c) = input.crit else {
+        return Ok(None);
+    };
+    let any = input
+        .segments
+        .iter()
+        .flat_map(|s| &s.sinks)
+        .any(|t| t.timed && t.q_ps < Q_FREE);
+    if !any {
+        return Ok(None);
+    }
+    let slew = sc_buffer::choose::target_slew(input.model, &input.buffers)?;
+    Ok(Some((c, slew)))
 }
 
 /// Builds the tree of one flat net. The plan is empty when the net needs nothing.
@@ -244,6 +271,8 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
         net_base: 0,
         buf_base: 0,
         foreign: Vec::new(),
+        crit: crit_of(input)?,
+        crit_open: std::cell::Cell::new(true),
     };
     for &s in &input.segs.post {
         b.segment(s as usize)?;
@@ -324,6 +353,9 @@ fn run_builder<'a>(
         net_base: u32::try_from(net_base).unwrap_or(u32::MAX),
         buf_base: u32::try_from(buf_base).unwrap_or(u32::MAX),
         foreign: Vec::new(),
+        // The runs of a split level are cut by the limits and the gain alone.
+        crit: None,
+        crit_open: std::cell::Cell::new(true),
     }
 }
 
@@ -463,6 +495,15 @@ impl Builder<'_> {
         if est.worst_slew_ps > tr_lim {
             return Ok(Some(Over::Slew(est.worst_slew_ps, tr_lim)));
         }
+        // A net the step model prices as a tree: the driver sees no more pin load than the
+        // model priced, the load at which its tree regime starts.
+        if let Some((c, _)) = self.crit
+            && self.crit_open.get()
+            && timed(terms, fixed)
+            && cap > c.root_cap_ff
+        {
+            return Ok(Some(Over::PinCap(cap, c.root_cap_ff)));
+        }
         if self.input.root_stage {
             // Under `select = stage` the root also has to be one stage of the largest buffer.
             return self
@@ -484,8 +525,28 @@ impl Builder<'_> {
         let mut crit_idx: Vec<usize> = (0..terms.len())
             .filter(|&i| self.input.knobs.full && terms[i].q_ps < self.input.knobs.critical_slack)
             .collect();
+        let mut cap_room = 0.5 * self.cx.cap_limit();
+        if !self.input.knobs.full
+            && let Some((c, slew)) = self.crit.filter(|(c, _)| c.hold_out)
+        {
+            // A net the step model prices as a tree: the timed sinks within one cluster-buffer
+            // delay of the most critical one stay near the root, as many as half the load of
+            // the root allows.
+            let q_min = terms
+                .iter()
+                .filter(|t| t.timed)
+                .map(|t| t.q_ps)
+                .fold(f64::INFINITY, f64::min);
+            if q_min < Q_FREE {
+                let band = self.cx.isolation_band(entry, slew)?;
+                crit_idx = (0..terms.len())
+                    .filter(|&i| terms[i].timed && terms[i].q_ps <= q_min + band)
+                    .collect();
+                cap_room = 0.5 * c.root_cap_ff;
+            }
+        }
         crit_idx.sort_by(|&a, &b| terms[a].q_ps.total_cmp(&terms[b].q_ps).then(a.cmp(&b)));
-        let (cap_room, fo_room) = (0.5 * self.cx.cap_limit(), 0.5 * self.cx.fanout_limit());
+        let fo_room = 0.5 * self.cx.fanout_limit();
         let (mut cap, mut fo) = (0.0, 0.0);
         crit_idx.retain(|&i| {
             let fits = cap + terms[i].cap_ff <= cap_room && fo + terms[i].fanout <= fo_room;
@@ -536,15 +597,38 @@ impl Builder<'_> {
         let sinks = stage_sinks(members.iter().copied(), &[]);
         let fanout: f64 = members.iter().map(|t| t.fanout).sum();
         let mt = min_trans(members.iter().map(|t| &t.max_trans));
+        let st = Stage {
+            at,
+            sinks: &sinks,
+            fanout,
+            min_trans: mt,
+        };
+        // A net the step model prices as a tree: the required time at the buffer input, which the
+        // hold-out of the level above reads.
+        let mut crit_q = None;
         let bi = if let Some(i) = forced {
             i
+        } else if let Some((_, slew)) = self.crit
+            && !self.input.knobs.full
+            && members.iter().any(|t| t.timed)
+        {
+            let mut q = Vec::with_capacity(sinks.len());
+            for t in members {
+                let n = t.pts.as_ref().map_or(1, |p| p.len());
+                q.extend(std::iter::repeat_n(t.q_ps, n));
+            }
+            let (i, r) = pick_timed(
+                &self.cx,
+                &self.input.buffers,
+                &self.order,
+                self.big,
+                &st,
+                &q,
+                slew,
+            )?;
+            crit_q = Some(r);
+            i
         } else {
-            let st = Stage {
-                at,
-                sinks: &sinks,
-                fanout,
-                min_trans: mt,
-            };
             pick(&self.cx, &self.input.buffers, &self.order, self.big, &st)?
         };
         let net = self.new_net(module);
@@ -561,6 +645,10 @@ impl Builder<'_> {
         });
         let q = if self.input.knobs.full {
             members.iter().map(|t| t.q_ps).fold(f64::INFINITY, f64::min)
+        } else if let Some(r) = crit_q {
+            r
+        } else if self.crit.is_some() {
+            Q_FREE
         } else {
             0.0
         };
@@ -1756,6 +1844,13 @@ impl Builder<'_> {
                 if let Some(next) = self.level(seg.module, entry_at, &terms)? {
                     terms = next;
                     depth += 1;
+                } else if self.crit.is_some() && self.crit_open.get() && {
+                    // The levels cannot bring the root to the load of the model: it is held to
+                    // the limits of its driver alone.
+                    self.crit_open.set(false);
+                    self.fits(&terms, &fixed, top, entry_at)?
+                } {
+                    break;
                 } else {
                     let why = if repeated {
                         "the repeaters were built and the terminals still do not fit".to_owned()

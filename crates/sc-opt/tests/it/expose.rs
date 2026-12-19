@@ -86,6 +86,7 @@ pub(crate) fn input_at<'a>(
         model,
         knobs: kn,
         root_stage: false,
+        crit: None,
     }
 }
 

@@ -150,6 +150,14 @@ pub enum TreesFault {
     /// Every sink is read as untimed, a sink with a required time too, so no cluster is held to
     /// the gain (`trees.all_untimed`).
     AllUntimed,
+    /// `opt.buffer.timing_trees` selects no net of the tree regime of the step model
+    /// (`trees.crit_not_selected`).
+    CritNotSelected,
+    /// The root of a net of that regime is not held to the load of the model
+    /// (`trees.crit_root_free`).
+    CritRootFree,
+    /// The critical sinks of such a net do not stay near the root (`trees.crit_no_hold_out`).
+    CritNoHoldOut,
 }
 
 /// A fault of the removal of buffers (pass `remove_buffers`).
@@ -541,6 +549,9 @@ pub const MUTATION_NAMES: &[&str] = &[
     "trees.mode_drc_runs",
     "trees.untimed_by_gain",
     "trees.all_untimed",
+    "trees.crit_not_selected",
+    "trees.crit_root_free",
+    "trees.crit_no_hold_out",
     "remove.clock_goes",
     "remove.loop_is_root",
     "remove.not_plain_goes",
@@ -602,7 +613,7 @@ mod bit_tests {
             ),
             (
                 Fault::Trees(TreesFault::ThresholdExclusive),
-                Fault::Trees(TreesFault::AllUntimed),
+                Fault::Trees(TreesFault::CritNoHoldOut),
             ),
             (
                 Fault::Remove(RemoveFault::FixedGoes),
@@ -663,9 +674,9 @@ impl DrvFault {
 
 #[cfg(feature = "testing")]
 impl TreesFault {
-    /// The number of variants: the last one plus one. A variant added after `AllUntimed` changes
-    /// this line.
-    const COUNT: u8 = TreesFault::AllUntimed as u8 + 1;
+    /// The number of variants: the last one plus one. A variant added after `CritNoHoldOut`
+    /// changes this line.
+    const COUNT: u8 = TreesFault::CritNoHoldOut as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

@@ -1264,6 +1264,7 @@ fn body(
             logical: false,
             slacks: &[],
             untimed: super::source::Untimed::default(),
+            crit_slacks: &[],
             root_stage: false,
             dont_touch: &marks,
         };
@@ -1414,6 +1415,7 @@ fn body(
                 logical: false,
                 slacks: &[],
                 untimed: super::source::Untimed::default(),
+                crit_slacks: &[],
                 root_stage: false,
                 dont_touch: &marks,
             };

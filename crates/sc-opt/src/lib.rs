@@ -68,5 +68,5 @@ pub use segment::{
     Segments,
 };
 pub use swap::commutative;
-pub use tree::{NetBuild, NetInput, SegInput};
+pub use tree::{CritNet, NetBuild, NetInput, SegInput};
 pub use verify::{Verified, verify};
