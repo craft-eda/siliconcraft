@@ -1,6 +1,10 @@
 # The placement flow of one ISPD 2005 benchmark. `cargo xtask bench ispd2005 --place` runs it
 # in a folder where `in/design.*` are the benchmark files; it writes the result to
 # `out/design.*` for the contest scripts.
+#
+# Two knobs take the contest setting in place of their default for real designs. The contest
+# has no density constraint, so global placement packs to 1.0 (ePlace15 section 7.1, p. A:25),
+# and the detailed placer of the reference table bounds no displacement, so 0 (no bound).
 
 [[step]]
 path = "read"
@@ -11,6 +15,7 @@ params = { nodes = "in/design.nodes", nets = "in/design.nets", pl = "in/design.p
 path = "global"
 command = "place.global"
 params = { init = "center" }
+knobs = { "place.global.target_density" = 1.0 }
 
 [[step]]
 path = "legalize"
@@ -21,6 +26,7 @@ params = { scope = "all" }
 path = "detailed"
 command = "place.detailed"
 params = {}
+knobs = { "place.dp.max_displacement_x" = 0, "place.dp.max_displacement_y" = 0 }
 
 [[step]]
 path = "check"

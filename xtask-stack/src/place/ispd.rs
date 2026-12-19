@@ -864,6 +864,46 @@ mod tests {
         );
     }
 
+    /// The value of knob `name` that the step of `command` in the flow gives, from the step or
+    /// from the flow.
+    fn flow_knob(command: &str, name: &str) -> Option<toml::Value> {
+        let root = crate::xtask_dir().parent().unwrap();
+        let text = std::fs::read_to_string(root.join(FLOW)).unwrap();
+        let f: sc_app::flow::FlowFile = toml::from_str(&text).unwrap();
+        let steps: Vec<_> = f.steps.iter().filter(|s| s.command == command).collect();
+        assert_eq!(steps.len(), 1, "one {command} step in {FLOW}");
+        steps[0]
+            .knobs
+            .get(name)
+            .or_else(|| f.knobs.get(name))
+            .cloned()
+    }
+
+    /// The reference table places at the contest density, 1.0 (ePlace15 section 7.1, p. A:25).
+    /// The default of `place.global.target_density` is the rule for real designs (0.60 or what
+    /// the cells need), so the flow must give 1.0 itself: without it adaptec1 misses the gate.
+    #[test]
+    fn the_flow_places_at_the_contest_density() {
+        let d = flow_knob("place.global", "place.global.target_density");
+        assert_eq!(d.as_ref().and_then(toml::Value::as_float), Some(1.0));
+    }
+
+    /// The detailed placer of the reference table bounds no displacement. The default bound of
+    /// `place.dp` is the one of the reference flow scripts for real designs, so the flow must
+    /// give 0 (no bound) itself: with the bound adaptec1 loses more than half of the gain.
+    #[test]
+    fn the_flow_bounds_no_displacement() {
+        for axis in ["x", "y"] {
+            let name = format!("place.dp.max_displacement_{axis}");
+            let v = flow_knob("place.detailed", &name);
+            assert_eq!(
+                v.as_ref().and_then(toml::Value::as_integer),
+                Some(0),
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn gate_math_geomean_and_max() {
         // 1.02 * 1.04 * 1.06 * 1.08 = 1.21440..., fourth root 1.04976.
