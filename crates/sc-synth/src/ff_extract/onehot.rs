@@ -22,6 +22,11 @@
 //! enable would read a chain as deep as the number of entries. The rewrite is checked by the runner of
 //! the pass against the input, like the rest of the pass.
 //!
+//! Narrow registers. No split is made in a register of fewer than [`HOLD_MIN_BITS`] bits, unless
+//! the walk went through the `extract` of an array row: the enable of such a register may get no
+//! clock gate, and is then logic in front of the data pin that reads the whole hold condition.
+//! The hold stays an entry of the data, where the mapper weighs it with the rest of the cone.
+//!
 //! Totality under the path. The data of the register only matters where the register takes it:
 //! the enable of the register is set, and each multiplexer of the peeled chain (an earlier
 //! split `mux(sel[j], q, rest)` or a hold) picks the arm on the path to the `onehot_mux`. Those
@@ -83,7 +88,7 @@
 //! down only where the controls would take the hold (not below a reset that acts under the
 //! enable, nor past a step that ends the peeling: the rule of `plan`, `peel`), and it looks at
 //! most at [`NEST_WORK`] entries of one register in one round, counted before a node is read;
-//! it goes only into a register of at least [`NEST_MIN_BITS`] bits (a narrower register may get
+//! it goes only into a register of at least [`HOLD_MIN_BITS`] bits (a narrower register may get
 //! no clock gate of its own, its enable then becomes logic in front of the data pin where no
 //! library flop carries it, and the nested condition, often the stall and branch logic,
 //! lengthens that path);
@@ -136,12 +141,15 @@ const MAX_DEPTH: usize = 256;
 /// in one round: each entry it passes and each entry of a node it reads for holds counts one.
 const NEST_WORK: usize = 128;
 
-/// The narrowest register the walk below a node without a hold entry goes into: the default
-/// of `synth.clock_gating.min_width`. A narrower register may get no gate of its own, and its
-/// enable is then built as logic in front of the data pin where no library flop carries it;
-/// the nested condition then lengthens the data path it was meant to leave. The pass runs in
-/// `elaborate`, before the library and the gating knobs are known, so the bound is fixed.
-const NEST_MIN_BITS: u32 = 4;
+/// The narrowest register a hold entry is split off, and the narrowest the walk below a node
+/// without a hold entry goes into: the default of `synth.clock_gating.min_width`. A narrower
+/// register may get no gate of its own, and its enable is then built as logic in front of the
+/// data pin where no library flop carries it; the condition of the hold (often the stall and
+/// branch logic) then lengthens the data path it was meant to leave. A row of an array
+/// register, read through an `extract`, is split at any width: the rows of one file share the
+/// form of their enable and the file is what the split is for. The pass runs in `elaborate`,
+/// before the library and the gating knobs are known, so the bound is fixed.
+const HOLD_MIN_BITS: u32 = 4;
 
 /// An entry of a `onehot_mux` that keeps the register.
 #[derive(Clone)]
@@ -330,11 +338,16 @@ fn find(walk: &Walk<'_>, op: OpId) -> Option<Hold> {
         fault == ControlFault::NestedUnderEnableReset
             || (peeled && matches!(peel(true, kind, false, fault), Peel::Take(_)))
     };
+    // A split with no window in a register below the bound is not made ([`HOLD_MIN_BITS`]).
+    let narrow = ir.value_width(q) < HOLD_MIN_BITS;
+    let split_ok = |window: Option<(OpId, u32, u32)>| {
+        window.is_some() || !narrow || fault == ControlFault::OnehotNarrow
+    };
     let below = |chain: Vec<(OpId, u32)>, node: OpId, takes: bool| {
         if !takes || fault == ControlFault::NestedNoDescend {
             return None;
         }
-        if ir.value_width(q) < NEST_MIN_BITS && fault != ControlFault::NestedNarrow {
+        if narrow && fault != ControlFault::NestedNarrow {
             return None;
         }
         let mut chain = chain;
@@ -387,7 +400,7 @@ fn find(walk: &Walk<'_>, op: OpId) -> Option<Hold> {
                     select_decode_under(ir, args[0], assumed).total
                         || fault == ControlFault::OnehotTotal
                 };
-                let ok = !held.is_empty() && proved && total;
+                let ok = !held.is_empty() && proved && total && split_ok(window);
                 return ok.then_some(Hold {
                     top,
                     chain,
@@ -412,6 +425,9 @@ fn find(walk: &Walk<'_>, op: OpId) -> Option<Hold> {
                     }
                     if held.len() == 2 && held.iter().all(|h| h.cond.is_none()) {
                         held.pop();
+                    }
+                    if !split_ok(window) {
+                        return None;
                     }
                     return Some(Hold {
                         top,

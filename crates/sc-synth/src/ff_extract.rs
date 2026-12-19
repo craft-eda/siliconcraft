@@ -533,11 +533,14 @@ pub enum ControlFault {
     NestedUnderEnableReset,
     /// The walk looks for a nested hold in a register narrower than its bound.
     NestedNarrow,
+    /// A hold entry is split off the data of a register narrower than the bound, with no
+    /// `extract` of a row on the way.
+    OnehotNarrow,
 }
 
 impl ControlFault {
     /// Every fault but `None`, in a fixed order.
-    pub const ALL: [ControlFault; 25] = [
+    pub const ALL: [ControlFault; 26] = [
         ControlFault::OnehotUnproved,
         ControlFault::OnehotNoAssumptions,
         ControlFault::OnehotTotal,
@@ -563,6 +566,7 @@ impl ControlFault {
         ControlFault::NestedNoBudget,
         ControlFault::NestedUnderEnableReset,
         ControlFault::NestedNarrow,
+        ControlFault::OnehotNarrow,
     ];
 
     /// The name as the `MUTATE:` line of a case writes it after `ff_extract.`.
@@ -595,6 +599,7 @@ impl ControlFault {
             ControlFault::NestedNoBudget => "nested_no_budget",
             ControlFault::NestedUnderEnableReset => "nested_under_enable_reset",
             ControlFault::NestedNarrow => "nested_narrow",
+            ControlFault::OnehotNarrow => "onehot_narrow",
         }
     }
 }

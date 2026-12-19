@@ -849,7 +849,8 @@ fn random_chains_of_holds_and_branches_keep_the_next_state() {
         let mut ir = WordIr::new();
         let m = ir.add_module("top").unwrap();
         let clk = input(&mut ir, m, "clk", 1);
-        let w = 1 + u32::try_from(rng.below(3)).unwrap();
+        // Widths on both sides of the bound of the hold splits (four bits).
+        let w = 1 + u32::try_from(rng.below(5)).unwrap();
         // Selects of one bit, of a comparison of three bits and of an AND of two inputs.
         let mut sels = Vec::new();
         for i in 0..4 {
