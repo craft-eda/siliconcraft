@@ -543,7 +543,7 @@ need = "Place the cells of the whole hierarchy coarsely without committing a flo
 reference = "OpenROAD global_placement with estimate_parasitics -placement"
 status = "in-progress"
 issues = [407, 70]
-note = "`place.trial` places the whole hierarchy coarsely in an overlay and reports the positions; synthesis timing does not read it; its defaults are unmeasured."
+note = "`place.trial` places the whole hierarchy coarsely in an overlay and reports the positions. The stage `buffer` of `synthesize` reads such a placement for its trees and its design-rule repair and, with `opt.buffer.setup`, for a setup repair timed with its Steiner wires; the remap does not read it. Its defaults are unmeasured."
 
 [[capability]]
 guide = "synthesis/elaboration#selectors"
@@ -1451,8 +1451,8 @@ name = "Load-aware sizing in the mapper and a light size and buffer pass"
 need = "Early sizing for estimation"
 reference = "rsz"
 status = "in-progress"
-issues = [102, 77]
-note = "The phases `design_rules` and `setup` of `optimize` resize cells for load and timing."
+issues = [102, 77, 1865]
+note = "The phases `design_rules` and `setup` of `optimize` resize cells for load and timing. With `opt.buffer.setup` the stage `buffer` of `synthesize` ends with the same setup repair on its trial placement, so the netlist leaves synthesis sized for the Steiner wires of the trial; it is off by default. The initial sizing by gain and a wire-load model before placement are not built."
 
 [[capability]]
 guide = "synthesis/mapping#physical-aware-mapping"

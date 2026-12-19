@@ -86,6 +86,16 @@ The margins, the fanout limit and the buffer list are those of the knobs `opt.bu
 
 **What is ours.** The use of the trial overlay as the placement of the pass and the one timer build after the trees. The repair itself is the published one.
 
+### Setup repair on the trial placement (`opt.buffer.setup`)
+
+With `opt.buffer.setup` the stage ends with the pass `repair_setup` (the search of the phase `setup` of `optimize`, below) on the trial placement the design-rule repair ended on. The remap before it times with the step model `m1`, which has no wire, so without this step the netlist leaves synthesis sized for zero wire load and the first placement pays the wire with the drives the map chose. The search reads the overlay as its placement view: a timer of its own (`timing.delay_calc` and `timing.wire` as the knobs give them, by default the Liberty tables and the Steiner trees of the trial with the wire RC of `wire.*`; a net at `timing.hfn.threshold` load terminals has the strip bound of its wire), the stage reads of its moves and the places of the cells it inserts (a buffer, a clone, the buffer of a split) are those of the overlay. A new cell is put on the overlay in the transaction that makes it, with no `Place` operation; nothing is legalised (`legalize` is off whatever the caller asks), and the design stays unplaced. The search gives the overlay back with those cells, so `def_out` writes the placement the search ended on.
+
+The output `setup` has the worst and total setup slack and the violating endpoints before and after the search, on the trial placement with its wires, and the cells sized up and down and the area the search added. That is the slack with wires that synthesis hands over. The design-rule counts of the output (`drc_after`, `repair`) are those before the setup repair. With `opt.buffer.topology = logical` there is no trial placement and the step does not run (`OPT0151`). The trial is not legal and places the netlist before the trees of the clock and the final placement, so the slack after global placement differs net by net; the slack of the step model `m1` that the remap reports has no wire at all.
+
+Serial, as the search is (each pass reads the state the pass before left); the parallel parts are inside the timer sync and the path walk. The self-check is that of the search (`run.self_check`: the independent check of each edit). The knob is off by default: the setup search adds area for the wire slack, and the synthesis quality bar compares area and the slack without wires. What would turn it on: a win of the end result (area and slack after placement and repair) against the flow without it on the open kits.
+
+**What is ours.** Running the published setup search on the trial placement of synthesis, before the netlist is handed over.
+
 ### Repair on the placement
 
 The trees of the stage `buffer` are built on the trial placement of synthesis. Placement then places the design again, and the stages of those trees no longer hold. The corpus flow keeps the trees through global placement and repairs the design rules on the placement with the phase `design_rules` of `optimize`, which repairs the nets that break a limit and takes nothing out. Legalisation moves cells by up to hundreds of micrometres and breaks some of the repaired stages again, so the flow repairs a second time after detailed placement and legalises only the cells that are then illegal (the new buffers).
@@ -224,6 +234,7 @@ The tests read an SDC and assert that the marked objects are as they were.
 | `opt.buffer.limit_share` | 0.9 | ours, proposed; the margin covers the spread of the driver slew against SPICE and OpenSTA, not the spread of the tree before routing ([Delay calculation](/design/library-and-delay/delay-calculation/), "Measurement: design-rule agreement with OpenSTA after placement") |
 | `opt.buffer.punch` | true | ours, proposed |
 | `opt.buffer.timing_trees` | true | ours, proposed; the tree regime of the step model, measured under "Trees for the required times" |
+| `opt.buffer.setup` | false | ours, proposed: the setup repair on the trial placement; measured under "Setup repair on the trial placement" |
 | `timing.hfn.threshold` | 1000 | the nets this step works on |
 | `opt.repair_timing.setup_margin` | 0 ps | the default of the published `repair_setup -setup_margin`; see Stop margin of the setup repair |
 | `opt.repair_timing.hold_rounds` | 40 | ours, proposed |
