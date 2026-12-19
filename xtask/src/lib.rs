@@ -311,6 +311,12 @@ pub enum Command {
     /// each thread count, once the load average is low enough.
     #[command(disable_help_flag = true)]
     HierBench(Forward),
+    /// Find an inductive invariant of a Word IR module with a model checker (rIC3) and check it
+    /// in Lean: writes the model, the certificate and a Lean file with the theorems, runs Lean
+    /// on it and prints the sizes and times. Needs `SC_RIC3` and `lake` (run inside
+    /// `nix develop`; rIC3 is in the shell of the synth tools).
+    #[command(disable_help_flag = true)]
+    WordInv(Forward),
     /// Measure the in-process SAT conflict budget on the generated query set.
     #[command(disable_help_flag = true)]
     SatBudget(Forward),
@@ -498,6 +504,7 @@ fn run_command(cli: Cli) -> Result<()> {
         Command::Sram(f) => stack::forward("sram", &f.args),
         Command::ViewBench(f) => stack::forward("view-bench", &f.args),
         Command::HierBench(f) => stack::forward("hier-bench", &f.args),
+        Command::WordInv(f) => stack::forward("word-inv", &f.args),
         Command::Cloud(f) => stack::forward_to(stack::CLOUD, "cloud", &f.args),
     }
 }

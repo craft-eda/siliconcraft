@@ -67,6 +67,7 @@ mod timing;
 mod tree_bench;
 mod view_bench;
 mod view_client;
+mod word_inv;
 
 pub use xtask::{cmd, examples, labels, workspace_root};
 
@@ -159,6 +160,11 @@ enum Command {
     /// process, and over the route the requests of the base and the head builds back to back, at
     /// each thread count, once the load average is low enough.
     HierBench(hier_bench::Options),
+    /// Find an inductive invariant of a Word IR module with a model checker (rIC3) and check it
+    /// in Lean: writes the model, the certificate and a Lean file with the theorems, runs Lean
+    /// on it and prints the sizes and times. Needs `SC_RIC3` and `lake` (run inside
+    /// `nix develop`; rIC3 is in the shell of the synth tools).
+    WordInv(word_inv::Options),
     /// Measure the in-process SAT conflict budget on the generated query set.
     SatBudget {
         /// The folder for the raw results. Default: `.scratch/experiments/sat-budget` in the
@@ -210,6 +216,7 @@ fn main() -> Result<()> {
         Command::Ispd2005Stats => stats::run(),
         Command::Bench { suite } => bench::run(&workspace_root(), &suite),
         Command::HierBench(options) => hier_bench::run(&options),
+        Command::WordInv(options) => word_inv::run(&options),
         Command::SatBudget { out } => sat_budget::run(
             &out.unwrap_or_else(|| workspace_root().join(".scratch/experiments/sat-budget")),
         ),
