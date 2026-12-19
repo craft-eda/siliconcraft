@@ -208,7 +208,29 @@ The weights close the timing of `ibex.minimal` at the default bound: the legal p
 
 *Reading.* The weights change nothing when the timer lacks the kit's wire resistance and capacitance (see the wire model of the timer above); with them it sees the same -4.4 to -5.6 ns that the repairs see. On the smaller design the weights then do what the papers say, and on the larger one they do not, because most of its endpoints are late by far more than a bounded weight can move.
 
+### The start at 0.5 and the bound 3 against the alternatives
+
+`bench corpus pnr --front-at` on sky130 (release build, 4 threads, judged WNS unclipped), seeds 1 to 4 of `run.seed` on `ibex.minimal` (7800 ps), `cv32e40p.default` (7700 ps), `cvfpu.fp32_fma` (19 600 ps), `serial_link.default` (3120 ps) and `spi_host.default` (5500 ps), `mu_max` 1.05. The alternatives are knob settings only: start 0.35 with bound 3, start 0.35 with no bound (`weight_max` 1e30), and start 0.25 with bound 3 (end of global only). The band of a design is half the seed range of the default arm.
+
+| Judged WNS, mean over seeds (range), ps | start 0.5, bound 3 | start 0.35, bound 3 | start 0.35, no bound |
+|---|---|---|---|
+| `ibex.minimal` | -240 (437) | -301 (282) | -35 (245) |
+| `cv32e40p.default` | -407 (116) | -469 (140) | not run |
+| `cvfpu.fp32_fma` | -174 (528) | -226 (528) | -53 (661) |
+| `serial_link.default` | -13 (134) | +4 (134) | not run |
+| `spi_host.default` | -342 (180) | -288 (28) | not run |
+
+Start 0.35 with bound 3 is a tie with the default: `cv32e40p.default` loses 62 ps against a band of 58 ps, the sum of the gains over the periods is -0.003 against a sum of bands of 0.087, power and area are within 0.1 %, and its differences on `ibex.minimal` and `cvfpu.fp32_fma` (-61 and -53 ps) lie inside the range that a change of `mu_max` by 1e-4 gives the default on the same design (219 and 234 ps). So the start stays at overflow 0.5, and the weights of a start at 0.25 are the same: it takes 5 updates, from iteration 78 to 133.
+
+Without a bound the weights run away. HPWL at the end of global rises by 55 to 109 % on `ibex.minimal` (925.7 mm against 516.4 mm) and by 138 % on `cvfpu.fp32_fma` (326.6 mm against 137.5 mm); on `cvfpu.fp32_fma` the weights reach 1e15, the second global takes 1740 to 1800 iterations against 120 to 170 with about 600 updates, and the CPU of `place.global` is 20 times that of the default; power rises by 16 %. Its slack gains (+205 and +121 ps) lie inside the same `mu_max` range, and the worst slack at the end of global on `ibex.minimal` falls to -2.3 to -7.6 ns.
+
+The bound is what holds the weights. At the last update the nets at the bound 3 are 55 % of the nets of `ibex.minimal` and 74 % of those of `cvfpu.fp32_fma` (the sets agree across seeds, Jaccard 0.87 and 0.94), so every net of the critical cone and every net at half its criticality carries the same weight: the rank of the weights (the mean weight of the nets at criticality 0.9 or more over that of the nets at 0.45 to 0.55, metric `place.timing.rank`) is 1.00 on every run, against 1.3 at the first updates. At the bound the weights act as a flat boost of 3 on the near-critical nets, not as a ranking of the paths. A change of `mu_max` by 1e-4 moves the worst slack at the end of global by 350 ps on `ibex.minimal` with the weights and 339 ps without, 511 ps and 416 ps on `cvfpu.fp32_fma`: at 1.05 the weights add no spread of their own.
+
 ## Revisit when
+
+- The growth of the weights is limited by a rate and not by a bound: the base of the logarithm of Eq. 11 "can be customized" ([@dp4-23, p. 3378]), so a larger base with a bound that does not bind keeps the order of the nets. Measure it against the bound 3 on the five designs above, by the same rules, and by the rank at the last update.
+- Whether the weights off stay within the band of the default on the tuning set (full flow, judged WNS) is not measured. The only data is at the end of global, where the weights off gave a worse mean and a larger spread on `ibex.minimal`.
+- `place.global.mu_max` is lowered to 1.02: the weights amplified the spread of the worst slack 2.8 times on `ibex.minimal` there; repeat the perturbation arm.
 
 - The first-pass detailed routing violations at the setup gain of `weight_max` 3 come within the flow without weights (a lower bound costs part of the gain: 2 gets 1.5 ns of the 1.7 ns on `ibex.minimal` for +7.1 % violations), or a design of the size of `ibex.full` closes its setup with the weights on: the knob is then on by default in the corpus flow, which sets the knob and not the library default. The timer-bound CPU of the second global placement (5 times off on both designs) is part of that measurement.
 
