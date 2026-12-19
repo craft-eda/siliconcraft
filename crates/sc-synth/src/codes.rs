@@ -21,7 +21,6 @@ pub const SYN0005: Code = Code::note("SYN0005");
 pub const SYN0006: Code = Code::error("SYN0006");
 /// An op has no lowering to the Bit IR.
 pub const SYN0101: Code = Code::error("SYN0101");
-/// An `undef` was lowered to 0.
 /// No usable cell drives a tri-state port.
 pub const SYN0103: Code = Code::error("SYN0103");
 /// A tri-state driver does not drive a port.
@@ -70,7 +69,6 @@ pub const SYN0126: Code = Code::error("SYN0126");
 pub const SYN0127: Code = Code::error("SYN0127");
 /// A wire of the Word IR cannot be lowered.
 pub const SYN0128: Code = Code::error("SYN0128");
-/// A select took the other arm of an `undef` arm.
 /// Register enables kept on the flop only for clock gating.
 pub const SYN0130: Code = Code::note("SYN0130");
 /// A counter tree of the golden side of `synth.check` is not proved and is lowered as chained
@@ -103,7 +101,6 @@ pub const SYN0144: Code = Code::note("SYN0144");
 pub const SYN0206: Code = Code::error("SYN0206");
 /// The design has no library set to price the logic optimisation with.
 pub const SYN0207: Code = Code::error("SYN0207");
-/// A divide or remainder by the constant 0 was lowered to 0.
 /// No usable cell implements a function the synthesis needs.
 pub const SYN0301: Code = Code::error("SYN0301");
 /// A cell that the RTL instantiates is not usable (no pass raises it yet).

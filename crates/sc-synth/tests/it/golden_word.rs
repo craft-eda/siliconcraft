@@ -890,3 +890,75 @@ fn wide_array_get_with_wide_index_proves_and_catches_fault() {
     assert!(low.open > 0);
     assert!(low.notes.iter().any(|d| d.code().as_str() == "SYN1719"));
 }
+
+#[test]
+fn the_other_arm_of_a_record_is_never_a_free_value() {
+    // `y = s ? u0 : u1`: anchor 0 cannot take the other arm, which is a free value, whether that
+    // one is refined to a constant or not (the arm would dangle once it is removed).
+    let text = "sc.word 1
+module \"top\" {
+  %0 = input \"s\" : i1
+  %1 = undef : i2 anchor 0
+  %2 = undef : i2 anchor 1
+  %3 = mux %0, %1, %2 : i2
+  output \"y\" %3
+}
+";
+    let rows = [
+        row(src(0), UndefValue::OtherArm),
+        row(src(1), UndefValue::Const(bits(2, 1))),
+    ];
+    let e = golden_bit(text, &rows).unwrap_err();
+    assert_eq!(
+        e,
+        "SYN1716: module top: the record of anchor 0 says the other arm of a `mux` whose other arm is a free value (refined or not)"
+    );
+    // Both constants is a record the golden side applies.
+    let rows = [
+        row(src(0), UndefValue::Const(bits(2, 1))),
+        row(src(1), UndefValue::Const(bits(2, 2))),
+    ];
+    assert!(golden_bit(text, &rows).is_ok());
+}
+
+#[test]
+fn a_freeze_is_its_operand_and_a_chain_of_them_is_followed() {
+    // `freeze(freeze(u))` with the free value refined to 5: the output is 5, no free value or
+    // `freeze` is left for the lowering.
+    let text = "sc.word 1
+module \"top\" {
+  %0 = undef : i4 anchor 0
+  %1 = freeze %0 : i4
+  %2 = freeze %1 : i4
+  output \"y\" %2
+}
+";
+    let rows = [row(src(0), UndefValue::Const(bits(4, 5)))];
+    let g = golden_bit(text, &rows).unwrap();
+    let want = "sc.word 1
+module \"top\" {
+  %0 = const 0x5 : i4
+  output \"y\" %0
+}
+";
+    assert!(same(&g, &lower_text(want)));
+    // No record: the free value is read (by the first `freeze`), so it is SYN1715.
+    let e = golden_bit(text, &[]).unwrap_err();
+    assert!(e.starts_with("SYN1715"), "{e}");
+}
+
+#[test]
+fn a_free_value_that_nothing_reads_needs_no_record() {
+    let text = "sc.word 1
+module \"top\" {
+  %0 = input \"a\" : i2
+  %1 = undef : i2 anchor 0
+  output \"y\" %0
+}
+";
+    let g = golden_bit(text, &[]).unwrap();
+    assert!(same(
+        &g,
+        &lower_text(&text.replace("  %1 = undef : i2 anchor 0\n", ""))
+    ));
+}

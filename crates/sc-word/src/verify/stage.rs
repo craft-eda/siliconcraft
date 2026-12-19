@@ -8,6 +8,7 @@
 use sc_api::diag::Diagnostic;
 
 use super::{Ctx, Sink};
+use crate::attach::MemberOf;
 use crate::codes::{WRD0140, WRD0141};
 use crate::ir::WordIr;
 use crate::op::OpKind;
@@ -158,6 +159,39 @@ pub fn check_stage(ir: &WordIr, stage: Stage) -> Vec<Diagnostic> {
                     WRD0140,
                     format!("{name} of wop#{o} after {}: {why}", stage.name()),
                 );
+            }
+        }
+    }
+    // The operand of a load on a wire is the placeholder `undef` until `refine_undef` made it the
+    // constant 0 (`WRD0129`): a constant before that is a tie to a value, which the wire does not take.
+    if stage != Stage::RefineUndef {
+        for m in ir.modules() {
+            if ir.is_library(m) {
+                continue;
+            }
+            for entry in ir.attach_entries(m) {
+                for mem in entry.members {
+                    let MemberOf::Load { inst, pin } = mem.of else {
+                        continue;
+                    };
+                    let konst = ir
+                        .op_args(inst)
+                        .get(pin as usize)
+                        .is_some_and(|v| ir.op_kind(ir.value_op(*v)) == OpKind::Const);
+                    if konst {
+                        ctx.fault(
+                            &mut sink,
+                            inst.raw(),
+                            WRD0140,
+                            format!(
+                                "{} of wop#{} after {}: a constant operand of a load on a wire is not legal before refine_undef",
+                                ir.op_kind(inst).name(),
+                                inst.raw(),
+                                stage.name()
+                            ),
+                        );
+                    }
+                }
             }
         }
     }

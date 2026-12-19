@@ -28,7 +28,9 @@
 //! the comparison tests: a wrong one makes the check fail. A record that no free value of the
 //! golden side reaches is [`SYN1717`]. A free value that is read and that no record refines is [`SYN1715`]: `lower` refuses
 //! `undef` and `freeze`, so none is left, and none is a free input. A free value that nothing
-//! reads needs no record. A `freeze` is its operand once the free values are refined.
+//! reads needs no record. `SYN1715` is about `undef` ops only: a division by a value that is zero and a
+//! `onehot_mux` whose select is not one-hot are free values of the op, the same on both sides, and
+//! need no record. A `freeze` is its operand once the free values are refined.
 //!
 //! Cost: one parallel scan of the op kinds, one parallel scan of each module
 //! (`try_map_costed`, results in module order), then the edits, which are one `set_arg` for each
@@ -454,10 +456,10 @@ fn plan_module(ir: &WordIr, m: WModuleId, rows: Option<&Rows>) -> Result<Plan, D
             ));
         }
         let other = ir.op_args(*user)[3 - *i];
-        if other == v || arms.contains(&other) {
+        if other == v || arms.contains(&other) || ir.op_kind(ir.value_op(other)) == OpKind::Undef {
             return Err(bad(
                 anchor,
-                "says the other arm of a `mux` whose other arm is a free value that is refined too",
+                "says the other arm of a `mux` whose other arm is a free value (refined or not)",
             ));
         }
         plan.arms

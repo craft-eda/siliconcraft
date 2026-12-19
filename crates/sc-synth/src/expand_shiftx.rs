@@ -473,13 +473,6 @@ pub fn read_item(
     })
 }
 
-/// What the tree read: whether a leaf has bits above the operand and whether a leaf starts past it.
-#[derive(Clone, Copy, Debug, Default)]
-struct TreeUse {
-    partial: bool,
-    past: bool,
-}
-
 /// The tree of `item` over the bits of `x`.
 #[allow(
     clippy::many_single_char_names,
@@ -491,7 +484,7 @@ fn tree(
     plan: &TreePlan,
     offset: i128,
     clean: bool,
-) -> (Node, TreeUse) {
+) -> Node {
     let (wa, n) = (item.wa, item.n);
     let a = b.leaf(item.a, wa);
     let a = if clean {
@@ -500,7 +493,6 @@ fn tree(
         a
     };
     let x = b.leaf(plan.x, plan.xw);
-    let mut used = TreeUse::default();
     let zeros = |b: &mut TermBuilder, w: u32| b.konst(Bits::zero(w));
     let mut level = Vec::with_capacity(1usize << plan.xw);
     for u in 0..(1u64 << plan.xw) {
@@ -514,17 +506,13 @@ fn tree(
                 let k = n.min(wa - s);
                 let got = b.extract(a, s, k);
                 if k < n {
-                    used.partial = true;
                     let hi = zeros(b, n - k);
                     b.nary(OpKind::Concat, n, &[hi, got])
                 } else {
                     got
                 }
             }
-            _ => {
-                used.past = true;
-                zeros(b, n)
-            }
+            _ => zeros(b, n),
         };
         level.push(leaf);
     }
@@ -543,7 +531,7 @@ fn tree(
         level = next;
         j += 1;
     }
-    (level[0], used)
+    level[0]
 }
 
 /// The start as the chain of ops of the Word IR over `x`, built into `m`: the check compares the
@@ -668,7 +656,7 @@ pub fn expand_item(cfg: &ShiftxCfg, item: &ShiftxItem) -> Result<Done, Diagnosti
         is_tree = true;
         used_plan = Some(plan);
         let offset = i128::from(cfg.fault == Some(ShiftxFault::WrongOffset));
-        let (root, used) = tree(
+        let root = tree(
             &mut b,
             item,
             plan,
@@ -680,7 +668,6 @@ pub fn expand_item(cfg: &ShiftxCfg, item: &ShiftxItem) -> Result<Done, Diagnosti
         // tree reads them, and a free value with no record is refused there (`SYN1715`): the
         // padding and, when the start can reach the width of the operand, the free value of a
         // start past it are each a record, `0` as the leaves read.
-        let _ = (used.partial, used.past);
         records.push((Leaf::Pad(0), UndefValue::Const(zero.clone())));
         if item.ws >= 32 || (1u64 << item.ws) > u64::from(item.wa) {
             records.push((Leaf::High, UndefValue::Const(zero)));

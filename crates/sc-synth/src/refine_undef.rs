@@ -18,8 +18,9 @@
 //!
 //! Cost and parallelism: one read-only scan of each module in parallel (`try_map_costed`, costed
 //! by the op count), the plans applied one module after the other in module order, which is
-//! serial and edit-sized (one `replace_uses_map`, `kill_ops` and, when a constant was added, one
-//! reorder of each module that holds a free value). Peak memory is one plan for each module in
+//! serial and O(module) for each module that holds a free value or a `freeze` (one `replace_uses_map`,
+//! `kill_ops` and, when a constant was added, one `reorder_module`, which gives the moved ops new
+//! IDs; the constants come after their readers); the Word IR is cloned once. Peak memory is one plan for each module in
 //! flight. The output is the same at any thread count: plans follow op order.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,6 +54,8 @@ pub enum RefineFault {
     KeepFreeze,
     /// A `freeze` is the constant 0.
     FreezeIsZero,
+    /// An `undef` that nothing reads stays.
+    KeepUnread,
 }
 
 impl RefineFault {
@@ -65,6 +68,7 @@ impl RefineFault {
         RefineFault::WrongArm,
         RefineFault::KeepFreeze,
         RefineFault::FreezeIsZero,
+        RefineFault::KeepUnread,
     ];
 
     /// The name after `refine_undef.` in a `MUTATE:` line.
@@ -78,6 +82,7 @@ impl RefineFault {
             RefineFault::WrongArm => "wrong_arm",
             RefineFault::KeepFreeze => "keep_freeze",
             RefineFault::FreezeIsZero => "freeze_is_zero",
+            RefineFault::KeepUnread => "keep_unread",
         }
     }
 
@@ -256,7 +261,10 @@ fn apply_module(
     for (user, i, v) in &plan.arms {
         out.set_arg(*user, *i, *v)?;
     }
-    let mut dead: Vec<OpId> = plan.free.iter().chain(&plan.unread).copied().collect();
+    let mut dead: Vec<OpId> = plan.free.clone();
+    if fault != Some(RefineFault::KeepUnread) {
+        dead.extend(plan.unread.iter().copied());
+    }
     let mut frozen = 0;
     if fault != Some(RefineFault::KeepFreeze) {
         // A `freeze` is its operand, read after the constants went in; a chain of `freeze` ops
@@ -362,6 +370,7 @@ impl Pass<WordSubject> for RefineUndef {
             counts.unread += plan.counts.unread;
         }
         if fault != Some(RefineFault::KeepFreeze)
+            && fault != Some(RefineFault::KeepUnread)
             && let Some(d) = check_stage(&out, Stage::RefineUndef).into_iter().next()
         {
             return Err(d);

@@ -731,6 +731,11 @@ fn a_design_with_wires_round_trips_through_the_text_with_two_levels() {
 /// of 4 bits and an output `q`): the operand of `ai` is a placeholder and `ai` is a load on the
 /// wire of `io`. `bad_operand` gives the operand a value of the graph instead.
 fn load_model(bad_operand: bool) -> (WordIr, WModuleId, OpId) {
+    load_model_with(bad_operand, None)
+}
+
+/// [`load_model`] where the operand is the constant `konst` when it is given.
+fn load_model_with(bad_operand: bool, konst: Option<u64>) -> (WordIr, WModuleId, OpId) {
     let mut ir = WordIr::new();
     let adc = ir.add_library_module("ADC").unwrap();
     let ai = input(&mut ir, adc, "ai", 4);
@@ -748,7 +753,11 @@ fn load_model(bad_operand: bool) -> (WordIr, WModuleId, OpId) {
     let top = ir.add_module("top").unwrap();
     let a = input(&mut ir, top, "a", 4);
     ir.add_inout(top, "io", 4).unwrap();
-    let operand = if bad_operand {
+    let operand = if let Some(k) = konst {
+        let bits = crate::Bits::from_u64(4, k).unwrap();
+        let c = ir.add_op(top, OpSpec::Const(&bits), None, None).unwrap();
+        val(&ir, c)
+    } else if bad_operand {
         a
     } else {
         let d = ir
@@ -835,7 +844,7 @@ fn a_load_with_an_operand_from_the_graph_is_wrd0129() {
     assert_eq!(got[0].0, "WRD0129");
     assert_eq!(
         got[0].1,
-        "u_adc.ai is a load on the wire \"io\" of module \"top\": it must be an input of a cell, with an `undef` or a constant operand"
+        "u_adc.ai is a load on the wire \"io\" of module \"top\": it must be an input of a cell, with an `undef` or the constant 0 as operand"
     );
 }
 
@@ -1041,4 +1050,39 @@ fn an_order_that_is_not_a_permutation_is_refused() {
         t.reorder_module(m.top, &order).unwrap_err().code().as_str(),
         "WRD0103"
     );
+}
+
+#[test]
+fn a_load_with_the_constant_zero_is_legal_after_refine_undef_only() {
+    let (ir, _, _) = load_model_with(false, Some(0));
+    // The verifier takes the constant 0 as the placeholder that `refine_undef` made.
+    assert_eq!(messages(&ir), vec![]);
+    // Before that pass a constant is a tie to a value.
+    for stage in [
+        crate::Stage::Elaborate,
+        crate::Stage::MemoryMap,
+        crate::Stage::Sroa,
+        crate::Stage::Expand,
+        crate::Stage::ExpandShiftx,
+    ] {
+        let got = crate::check_stage(&ir, stage);
+        assert_eq!(got.len(), 1, "{stage:?}: {got:?}");
+        assert_eq!(got[0].code().as_str(), "WRD0140");
+        assert!(
+            got[0]
+                .message
+                .contains("a constant operand of a load on a wire"),
+            "{}",
+            got[0].message
+        );
+    }
+    assert!(crate::check_stage(&ir, crate::Stage::RefineUndef).is_empty());
+}
+
+#[test]
+fn a_load_with_a_constant_that_is_not_zero_is_wrd0129() {
+    let (ir, _, _) = load_model_with(false, Some(1));
+    let got = messages(&ir);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, "WRD0129");
 }

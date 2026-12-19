@@ -272,8 +272,14 @@ fn check_module(ctx: &Ctx<'_>, sink: &mut Sink, m: WModuleId) {
                 // A load takes its bits from the wire: the operand is a placeholder.
                 let callee = ir.inst_callee(m, inst);
                 let arg = ir.op_args(inst).get(pin as usize).copied();
+                // `refine_undef` made the `undef` the constant 0; any other constant is a tie.
                 let placeholder = arg.is_some_and(|v| {
-                    matches!(ir.op_kind(ir.value_op(v)), OpKind::Undef | OpKind::Const)
+                    let op = ir.value_op(v);
+                    match ir.op_kind(op) {
+                        OpKind::Undef => true,
+                        OpKind::Const => ir.const_bits(op).words().iter().all(|w| *w == 0),
+                        _ => false,
+                    }
                 });
                 if !callee.is_some_and(|c| ir.is_library(c)) || !placeholder {
                     fault(
@@ -281,7 +287,7 @@ fn check_module(ctx: &Ctx<'_>, sink: &mut Sink, m: WModuleId) {
                         Diagnostic::new(
                             WRD0129,
                             format!(
-                                "{what} is a load on the wire {:?} of module {mname:?}: it must be an input of a cell, with an `undef` or a constant operand",
+                                "{what} is a load on the wire {:?} of module {mname:?}: it must be an input of a cell, with an `undef` or the constant 0 as operand",
                                 e.name
                             ),
                         ),
