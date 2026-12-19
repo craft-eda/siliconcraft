@@ -120,6 +120,7 @@ fn tree_case() -> Case {
         net: SpefNet {
             name: "n1".to_owned(),
             bit: None,
+            escaped: false,
             conns: vec![
                 conn_pin("u0", "X", Output, Some((10.5, 20.25))),
                 conn_pin("u1", "A", Input, Some((11.0, 21.0))),
@@ -160,6 +161,7 @@ fn cases() -> Vec<Case> {
             net: SpefNet {
                 name: "a".to_owned(),
                 bit: None,
+                escaped: false,
                 conns: vec![
                     conn_port("a", Input),
                     conn_pin("u0", "A", Input, None),
@@ -186,6 +188,7 @@ fn cases() -> Vec<Case> {
             net: SpefNet {
                 name: y.to_owned(),
                 bit: None,
+                escaped: false,
                 conns: vec![conn_pin(&u, "X", Output, None), conn_port(y, Output)],
                 caps: caps(vec![
                     (pin(&u, "X"), 0.5),
@@ -206,6 +209,7 @@ fn cases() -> Vec<Case> {
         net: SpefNet {
             name: "bus".to_owned(),
             bit: Some(3),
+            escaped: false,
             conns: vec![
                 conn_pin(V1, "X", Output, None),
                 conn_pin("u5", "A", Input, None),
@@ -228,6 +232,7 @@ fn cases() -> Vec<Case> {
         net: SpefNet {
             name: "b".to_owned(),
             bit: None,
+            escaped: false,
             conns: vec![conn_port("b", Input), conn_pin("u6", "A", Input, None)],
             caps: caps(vec![(port("b"), 0.25), (pin("u6", "A"), 0.125)]),
             res: vec![(port("b"), pin("u6", "A"), 0.25)],
@@ -239,6 +244,7 @@ fn cases() -> Vec<Case> {
         net: SpefNet {
             name: "g[2].q".to_owned(),
             bit: Some(1),
+            escaped: false,
             conns: vec![
                 conn_pin("u6", "X", Output, None),
                 conn_pin("u7", "A", Input, None),
@@ -260,6 +266,7 @@ fn cases() -> Vec<Case> {
         net: SpefNet {
             name: "w".to_owned(),
             bit: None,
+            escaped: false,
             conns: vec![conn_pin("u7", "X", Output, None), conn_port("w", Output)],
             caps: caps(vec![(pin("u7", "X"), 0.5), (port("w"), 0.25)]),
             res: vec![(pin("u7", "X"), port("w"), 0.0625)],
@@ -273,6 +280,7 @@ fn cases() -> Vec<Case> {
         net: SpefNet {
             name: "z".to_owned(),
             bit: None,
+            escaped: false,
             conns: vec![conn_pin("u5", "X", Output, None), conn_port("z", Output)],
             caps: caps(vec![(pin("u5", "X"), 1e-9), (port("z"), 2e-9)]),
             res: vec![(pin("u5", "X"), port("z"), 1e6)],
@@ -738,6 +746,7 @@ mod tests {
         let net = SpefNet {
             name: "n".to_owned(),
             bit: None,
+            escaped: false,
             conns: vec![],
             caps: caps(vec![(port("d"), 1.0), (port("l"), 2.0)]),
             res: vec![(port("d"), port("l"), 4.0)],

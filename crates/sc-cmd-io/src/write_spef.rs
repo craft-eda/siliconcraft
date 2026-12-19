@@ -246,6 +246,7 @@ fn estimate(
         net: SpefNet {
             name,
             bit,
+            escaped: false,
             conns,
             caps: cap,
             res: r,

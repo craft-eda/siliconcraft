@@ -30,6 +30,7 @@ fn two_pin_net() -> SpefNet {
     SpefNet {
         name: "n1".to_owned(),
         bit: None,
+        escaped: false,
         conns: vec![
             SpefConn::Port {
                 name: "a".to_owned(),
@@ -89,6 +90,7 @@ fn pin_coordinates_both_direction_and_escaped_names() {
     let net = SpefNet {
         name: "bus".to_owned(),
         bit: Some(3),
+        escaped: false,
         conns: vec![SpefConn::Pin {
             inst: "u[1]/x.y".to_owned(),
             pin: "A[0]".to_owned(),
@@ -139,6 +141,7 @@ fn other_net() -> SpefNet {
     SpefNet {
         name: "n2".to_owned(),
         bit: None,
+        escaped: false,
         conns: vec![],
         caps: vec![ground(SpefNode::Internal(4), 1.0)],
         res: vec![],
@@ -301,6 +304,7 @@ fn a_bus_bit_escapes_the_brackets_of_its_bus_name_only() {
     let net = |name: &str, bit| SpefNet {
         name: name.to_owned(),
         bit,
+        escaped: false,
         conns: vec![],
         caps: vec![ground(SpefNode::Internal(1), 1.0)],
         res: vec![],

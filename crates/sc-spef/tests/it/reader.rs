@@ -71,6 +71,7 @@ fn model() -> Spef {
     let n1 = SpefNet {
         name: "n1".to_owned(),
         bit: None,
+        escaped: false,
         conns: vec![
             SpefConn::Port {
                 name: "a".to_owned(),
@@ -108,6 +109,7 @@ fn model() -> Spef {
     let n2 = SpefNet {
         name: "bus.x[1]".to_owned(),
         bit: Some(3),
+        escaped: false,
         conns: vec![conn_pin("u2", "Z")],
         caps: vec![SpefCap {
             a: SpefNode::Internal(2),
@@ -162,8 +164,14 @@ fn name_map_and_escapes_resolve() {
     let n = &s.nets[0];
     // The name map entry has its brackets escaped, so they are part of the name; the bus
     // bit of the second net is split from the unescaped brackets.
-    assert_eq!((n.name.as_str(), n.bit), ("top/n[0]", None));
-    assert_eq!((s.nets[1].name.as_str(), s.nets[1].bit), ("bus", Some(7)));
+    assert_eq!(
+        (n.name.as_str(), n.bit, n.escaped),
+        ("top/n[0]", None, true)
+    );
+    assert_eq!(
+        (s.nets[1].name.as_str(), s.nets[1].bit, s.nets[1].escaped),
+        ("bus", Some(7), false)
+    );
     assert_eq!(
         n.conns[1],
         SpefConn::Pin {
@@ -184,6 +192,68 @@ fn name_map_and_escapes_resolve() {
             n: 2
         })
     );
+}
+
+/// A net whose name ends in an escaped closing bus delimiter keeps that in the model: the scalar
+/// `a[1]` that the file wrote `a\[1\]` against the bit `a[1]`. An escape before the end, any
+/// other escaped last character (a backslash, `z`, `_`, the divider) and a bit say nothing; a
+/// bit with a leading zero or `-0` is a scalar name.
+#[test]
+fn the_model_says_which_net_names_end_in_an_escape() {
+    let net = |name: &str| format!("*D_NET {name} 1\n*CONN\n*CAP\n1 {name}:1 1\n*END\n");
+    let names = [
+        "a\\[1\\]",
+        "a[1]",
+        "b\\[1\\]x",
+        "c\\[2\\][3]",
+        "d\\\\",
+        "e",
+        "x\\z",
+        "x\\_",
+        "x\\/",
+        "f[03]",
+        "g[-0]",
+    ];
+    let (s, _) = ok(&with_head(
+        &names.iter().map(|n| net(n)).collect::<String>(),
+    ));
+    let got: Vec<(&str, Option<i32>, bool)> = s
+        .nets
+        .iter()
+        .map(|n| (n.name.as_str(), n.bit, n.escaped))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("a[1]", None, true),
+            ("a", Some(1), false),
+            ("b[1]x", None, false),
+            ("c[2]", Some(3), false),
+            ("d\\", None, false),
+            ("e", None, false),
+            ("xz", None, false),
+            ("x_", None, false),
+            ("x/", None, false),
+            ("f[03]", None, false),
+            ("g[-0]", None, false),
+        ]
+    );
+}
+
+/// The round trip of the fuzz target holds for names that end in an escape: the written text
+/// reads as the same model, the flag included, under `[ ]` and `< >`.
+#[test]
+fn names_that_end_in_an_escape_round_trip() {
+    for bus in ["[]", "<>"] {
+        for name in [
+            "x\\z", "x\\_", "x\\/", "a\\[1\\]", "a\\<1\\>", "f[03]", "a[1]",
+        ] {
+            let text = HEAD.replace("*BUS_DELIMITER []", &format!("*BUS_DELIMITER {bus}"))
+                + &format!("*D_NET {name} 1\n*CONN\n*CAP\n1 {name}:1 1\n*END\n");
+            let _ = ok(&text);
+            sc_spef::fuzz::spef(text.as_bytes());
+        }
+    }
 }
 
 #[test]

@@ -119,6 +119,11 @@ pub struct SpefNet {
     /// The bit of a bus bit, written as `[bit]` after the name. Brackets in `name` are
     /// escaped, so the bit of a bus whose name has brackets reads back as that bit.
     pub bit: Option<i32>,
+    /// The file escaped the closing bus delimiter of the header at the end of a name without a
+    /// bit that reads as a bus bit (`amb\[1\]` with `[ ]`): the bus-bit form is text the file
+    /// meant, so a lookup takes the scalar of the whole name before a bus bit. The writer
+    /// escapes the brackets of every name, whatever this says.
+    pub escaped: bool,
     /// The connections.
     pub conns: Vec<SpefConn>,
     /// The capacitors, ground and coupling, in fF.

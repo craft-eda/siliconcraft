@@ -1246,6 +1246,31 @@ impl<'a> Parser<'a> {
         found
     }
 
+    /// True when `raw` ends in an escaped closing bus delimiter of the header (`a\[1\]` with
+    /// `*BUS_DELIMITER [ ]`). Any other escaped last character (`x\z`, `x\/`, a `]` when the
+    /// delimiter is `< >`, which the writer escapes in every name) says nothing about a bit.
+    fn ends_escaped(&self, raw: &str) -> bool {
+        let Some((_, close)) = self.h.bus else {
+            return false;
+        };
+        if !close.is_ascii() || !raw.ends_with(close) {
+            return false;
+        }
+        let b = raw.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'\\' {
+                if i + 2 >= b.len() {
+                    return i + 2 == b.len();
+                }
+                i += 2;
+                continue;
+            }
+            i += 1;
+        }
+        false
+    }
+
     /// The name and the bus bit of a net text (after the name map).
     fn net_key(&mut self, raw: &str, pos: Pos) -> Option<NetKey> {
         if let Some((open, close)) = self.h.bus
@@ -1257,9 +1282,12 @@ impl<'a> Parser<'a> {
         {
             let inner = &raw[p + 1..raw.len() - 1];
             let digits = inner.strip_prefix('-').unwrap_or(inner);
+            // A bit has one written form, as `sc_core::names::split_bus_bit` reads it: `a[03]`
+            // and `a[-0]` are scalar names.
             if !digits.is_empty()
                 && digits.bytes().all(|b| b.is_ascii_digit())
                 && let Ok(bit) = inner.parse::<i32>()
+                && bit.to_string() == inner
             {
                 return Some((self.unescape(&raw[..p], pos)?, Some(bit)));
             }
@@ -1419,11 +1447,12 @@ impl<'a> Parser<'a> {
         }
         // The names of the nets, with the position of the net in the file.
         let mut keys: Vec<Option<NetKey>> = Vec::with_capacity(raw_nets.len());
+        let mut escaped: Vec<bool> = Vec::with_capacity(raw_nets.len());
         let mut set: HashMap<NetKey, usize> = HashMap::new();
         for (i, n) in raw_nets.iter().enumerate() {
-            let key = self
-                .mapped(n.name, n.pos)
-                .and_then(|m| self.net_key(m, n.pos));
+            let mapped = self.mapped(n.name, n.pos);
+            escaped.push(mapped.is_some_and(|m| self.ends_escaped(m)));
+            let key = mapped.and_then(|m| self.net_key(m, n.pos));
             if let Some(k) = &key
                 && set.insert(k.clone(), i).is_some()
             {
@@ -1436,8 +1465,16 @@ impl<'a> Parser<'a> {
             keys.push(key);
         }
         let mut nets = Vec::with_capacity(raw_nets.len());
-        for (n, key) in raw_nets.iter().zip(keys) {
+        for ((n, key), escaped) in raw_nets.iter().zip(keys).zip(escaped) {
             let Some(key) = key else { continue };
+            // A bit of the file is never escaped text, and the flag is about a name that also
+            // reads as a bus bit (`a\[03\]` is no bit in either spelling).
+            let escaped = escaped
+                && key.1.is_none()
+                && self
+                    .h
+                    .bus
+                    .is_some_and(|b| sc_core::names::split_bus_bit(&key.0, b).is_some());
             let mut conns = Vec::with_capacity(n.conns.len());
             for c in &n.conns {
                 conns.extend(self.dir_conn(c));
@@ -1532,6 +1569,7 @@ impl<'a> Parser<'a> {
             nets.push(SpefNet {
                 name: key.0,
                 bit: key.1,
+                escaped,
                 conns,
                 caps,
                 res,

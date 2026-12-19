@@ -770,9 +770,10 @@ fn stored_nets(ctx: &Ctx) -> Vec<(String, Option<i32>)> {
 
 /// A net the file writes as a bus bit is the scalar of the whole text when the design has no
 /// such bit, and a net the file writes as a scalar with brackets is the bus bit when the design
-/// has it; a bus bit wins over a scalar of the same text, for nets and ports. Each net found in
-/// the other reading is counted by one note. Instance names are compared without escapes, so
-/// `u\[3\]\.g` and `u[3].g` name the same instance.
+/// has no such scalar. When the design has both, the spelling of the file decides: `amb[1]` is
+/// the bus bit and `amb\[1\]` the scalar, for nets, and a port is the one on the net. Each net
+/// found in the other reading is counted by one note. Instance names are compared without
+/// escapes, so `u\[3\]\.g` and `u[3].g` name the same instance.
 #[test]
 fn read_spef_finds_a_net_by_the_bus_bit_and_by_the_scalar_of_its_name() {
     let dir = tempfile::tempdir().unwrap();
@@ -790,12 +791,19 @@ fn read_spef_finds_a_net_by_the_bus_bit_and_by_the_scalar_of_its_name() {
 *CAP
 1 g1:X 1
 *END
-*D_NET amb\[1\] 1
+*D_NET amb[1] 1
 *CONN
 *I g2:X O
 *I g3:A I
 *CAP
 1 g2:X 1
+*END
+*D_NET amb\[1\] 1
+*CONN
+*I g3:X O
+*I g4:A I
+*CAP
+1 g3:X 1
 *END
 *D_NET z\[1\]\[req\][10] 1
 *CONN
@@ -811,12 +819,19 @@ fn read_spef_finds_a_net_by_the_bus_bit_and_by_the_scalar_of_its_name() {
 *CAP
 1 u[3].g:X 1
 *END
-*D_NET c\[0\] 1
+*D_NET c[0] 1
 *CONN
 *P c[0] I
 *I g5:A I
 *CAP
 1 g5:A 1
+*END
+*D_NET c\[0\] 1
+*CONN
+*P c\[0\] I
+*I g6:A I
+*CAP
+1 g6:A 1
 *END
 *D_NET p[2] 1
 *CONN
@@ -831,7 +846,7 @@ fn read_spef_finds_a_net_by_the_bus_bit_and_by_the_scalar_of_its_name() {
     let all = diags(&mut ctx);
     assert_eq!(
         (out["stored"].as_u64(), out["skipped"].as_u64()),
-        (Some(7), Some(0)),
+        (Some(9), Some(0)),
         "{out} {all:?}"
     );
     assert!(of(&all, "APP1429").is_empty(), "{all:?}");
@@ -839,20 +854,22 @@ fn read_spef_finds_a_net_by_the_bus_bit_and_by_the_scalar_of_its_name() {
     assert_eq!(
         of(&all, "APP1469"),
         [
-            "5 nets of the file are nets of the design in the other reading of their name; \
+            "3 nets of the file are nets of the design in the other reading of their name; \
              the first: `x[1][req][10]`, bit 10 of `x[1][req]` in the file, is the scalar net \
              `x[1][req][10]`"
         ],
         "{all:?}"
     );
-    // `amb\[1\]` is the bus bit, not the scalar `amb[1]`; `c\[0\]` is the bit of the bus `c`
-    // and its port the bit of the bus port, not the scalar port `c[0]`.
+    // `amb[1]` is the bus bit and `amb\[1\]` the scalar; `c[0]` is the bit of the bus `c` with
+    // the bit of the bus port, `c\[0\]` the scalar `c[0]` with the scalar port.
     let s = |n: &str, b: Option<i32>| (n.to_owned(), b);
     assert_eq!(
         stored_nets(&ctx),
         [
             s("amb", Some(1)),
+            s("amb[1]", None),
             s("c", Some(0)),
+            s("c[0]", None),
             s("p[2]", None),
             s("w", Some(1)),
             s("x[1][req][10]", None),
@@ -875,7 +892,7 @@ fn read_spef_names_a_scalar_of_the_file_that_is_a_bus_bit() {
         of(&all, "APP1469"),
         [
             "1 nets of the file are nets of the design in the other reading of their name; \
-             the first: `w[1]`, a scalar in the file, is bit 1 of the bus `w`"
+             the first: `w[1]`, a scalar in the file, is bit 1 of the bus `w` (read with `[]`)"
         ],
         "{all:?}"
     );
@@ -883,15 +900,15 @@ fn read_spef_names_a_scalar_of_the_file_that_is_a_bus_bit() {
 
 /// The readings take the bus delimiter of the header and then the brackets of the design: with
 /// `< >`, `w<1>` is bit 1 of `w` and the port `c<1>` bit 1 of the bus port `c`, with no note;
-/// bit 10 of `x[1][req]` is the scalar `x[1][req][10]` of the design, and `c\[0\]` (net and
-/// port) is bit 0 of the bus `c`, each with the note.
+/// bit 10 of `x[1][req]` is the scalar `x[1][req][10]` of the design, and `c[0]` (net and
+/// port) is bit 0 of the bus `c` by the brackets of the design, each with the note.
 #[test]
 fn read_spef_reads_bus_bits_with_the_bus_delimiter_of_the_header() {
     let dir = tempfile::tempdir().unwrap();
     let body = "*D_NET w<1> 1\n*CONN\n*I g1:X O\n*CAP\n1 g1:X 1\n*END\n\
                 *D_NET c<1> 1\n*CONN\n*P c<1> I\n*CAP\n1 c<1> 1\n*END\n\
                 *D_NET x[1][req]<10> 1\n*CONN\n*I g0:X O\n*CAP\n1 g0:X 1\n*END\n\
-                *D_NET c\\[0\\] 1\n*CONN\n*P c\\[0\\] I\n*I g5:A I\n*CAP\n1 g5:A 1\n*END\n";
+                *D_NET c[0] 1\n*CONN\n*P c[0] I\n*I g5:A I\n*CAP\n1 g5:A 1\n*END\n";
     let (mut ctx, f) = brackets(dir.path(), "< >", body);
     let out = read_spef(&mut ctx, &f);
     let all = diags(&mut ctx);
