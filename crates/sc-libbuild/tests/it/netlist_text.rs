@@ -225,3 +225,45 @@ fn an_escaped_name_with_a_slash_makes_a_path_that_two_instances_have() {
     let e = t.print().err().unwrap();
     assert_eq!(e.code().as_str(), "LB0160", "{}", e.message);
 }
+
+#[test]
+fn rows_read_and_print_again() {
+    let t = read(
+        "wire_rc 0.002 0.15\ndie 0 0 46000 5440\nrow r0 unithd 0 0 N 100 460 0\n\
+         row r1 unithd 0 2720 FS 100 460 0\n",
+    )
+    .unwrap();
+    let p = t.print().unwrap();
+    for l in [
+        "row r0 unithd 0 0 N 100 460 0\n",
+        "row r1 unithd 0 2720 FS 100 460 0\n",
+    ] {
+        assert!(p.contains(l), "{l:?} missing in\n{p}");
+    }
+    // Rows alone place nothing that needs a wire model.
+    assert!(
+        read("row r0 unithd 0 0 N 1 460 0\n")
+            .unwrap()
+            .notes()
+            .iter()
+            .all(|d| d.code().as_str() != "LB0154")
+    );
+}
+
+#[test]
+fn malformed_rows_are_lb0164() {
+    for (line, want) in [
+        ("row r0 unithd 0 0 N 100 460\n", "a `row` line is"),
+        (
+            "row r0 unithd 0 0 Q 100 460 0\n",
+            "`Q` is not an orientation",
+        ),
+        ("row r0 unithd 0 0 N 0 460 0\n", "the count is `0`"),
+        ("row r0 unithd 0 y N 1 460 0\n", "y is `y`"),
+        ("row r0 unithd 0 0 N 1 460 z\n", "the step y is `z`"),
+    ] {
+        let (c, m) = first_error(line);
+        assert_eq!(c, "LB0164", "{line:?}: {m}");
+        assert!(m.contains(want), "{line:?}: {m}");
+    }
+}

@@ -16,7 +16,9 @@ use sc_core::id::{InstId, PortId};
 use sc_core::names::NameLookup;
 use sc_db::{Db, PlaceStatus};
 
-use crate::codes::{LB0148, LB0149, LB0150, LB0151, LB0152, LB0153, LB0154, LB0155, LB0160};
+use crate::codes::{
+    LB0148, LB0149, LB0150, LB0151, LB0152, LB0153, LB0154, LB0155, LB0160, LB0164,
+};
 
 /// The SDC commands a `sdc` line may hold: the clocks, the input and output delays and the
 /// loads of the ports. Every other command is `LB0151`.
@@ -53,6 +55,17 @@ pub struct NetlistText {
     sdc: Vec<String>,
     /// The `wire_rc` line: resistance in kOhm per um and capacitance in fF per um.
     wire_rc: Option<(f64, f64)>,
+}
+
+/// One `row` line: `row <name> <site> <x> <y> <orientation> <count> <step x> <step y>`, the
+/// fields of a DEF `ROW` statement (origin and step in DBU).
+struct RowLine {
+    name: String,
+    site: String,
+    origin: Point,
+    orient: Orient,
+    count: u32,
+    step: Point,
 }
 
 /// One `place` or `pin` line: the line number, the name, the point in DBU, the orientation and
@@ -98,6 +111,8 @@ struct LibLines {
     places: Vec<PlaceLine>,
     /// The `pin` lines.
     pins: Vec<PlaceLine>,
+    /// The `row` lines.
+    rows: Vec<RowLine>,
 }
 
 /// The header and the library lines of a text, and where the Verilog starts.
@@ -195,7 +210,74 @@ fn place_line(
     })
 }
 
-/// Reads one `sdc`, `wire_rc`, `die`, `place` or `pin` line into `lib`.
+/// One `row` line.
+fn row_line(rest: &str, file: &str, line: usize) -> Result<RowLine, Vec<Diagnostic>> {
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    let num = |text: &str, what: &str| {
+        text.parse::<i32>().map_err(|_| {
+            bad_line(
+                LB0164,
+                file,
+                line,
+                &format!("{what} is `{text}`, not an integer in database units"),
+            )
+        })
+    };
+    let [
+        name,
+        site,
+        x_text,
+        y_text,
+        orient_text,
+        count_text,
+        step_x,
+        step_y,
+    ] = fields[..]
+    else {
+        return Err(bad_line(
+            LB0164,
+            file,
+            line,
+            "a `row` line is `row <name> <site> <x> <y> <orientation> <count> <step x> <step y>`",
+        ));
+    };
+    let Some(&(_, orient)) = ORIENTS.iter().find(|(k, _)| *k == orient_text) else {
+        return Err(bad_line(
+            LB0164,
+            file,
+            line,
+            &format!("`{orient_text}` is not an orientation (N, S, E, W, FN, FS, FE, FW)"),
+        ));
+    };
+    let count = count_text
+        .parse::<u32>()
+        .ok()
+        .filter(|&c| c > 0)
+        .ok_or_else(|| {
+            bad_line(
+                LB0164,
+                file,
+                line,
+                &format!("the count is `{count_text}`, not a whole number of at least 1"),
+            )
+        })?;
+    Ok(RowLine {
+        name: name.to_owned(),
+        site: site.to_owned(),
+        origin: Point {
+            x: num(x_text, "x")?,
+            y: num(y_text, "y")?,
+        },
+        orient,
+        count,
+        step: Point {
+            x: num(step_x, "the step x")?,
+            y: num(step_y, "the step y")?,
+        },
+    })
+}
+
+/// Reads one `sdc`, `wire_rc`, `die`, `row`, `place` or `pin` line into `lib`.
 fn extra_line(
     lib: &mut LibLines,
     key: &str,
@@ -278,6 +360,7 @@ fn extra_line(
             }
             lib.die = Some((line, Rect { lo, hi }));
         }
+        "row" => lib.rows.push(row_line(rest, file, line)?),
         "place" => lib.places.push(place_line(key, rest, file, line)?),
         _ => lib.pins.push(place_line(key, rest, file, line)?),
     }
@@ -318,7 +401,7 @@ fn parse_head(text: &str, file: &str, base: &std::path::Path) -> Result<Head, Ve
             continue;
         }
         let (key, rest) = t.split_once(' ').unwrap_or((t, ""));
-        if matches!(key, "sdc" | "wire_rc" | "die" | "place" | "pin") {
+        if matches!(key, "sdc" | "wire_rc" | "die" | "row" | "place" | "pin") {
             extra_line(&mut lib, key, rest.trim(), file, line)?;
             offset += l.len();
             continue;
@@ -372,13 +455,18 @@ fn parse_head(text: &str, file: &str, base: &std::path::Path) -> Result<Head, Ve
 struct Extras {
     sdc: Vec<(usize, String)>,
     die: Option<(usize, Rect)>,
+    rows: Vec<RowLine>,
     places: Vec<PlaceLine>,
     pins: Vec<PlaceLine>,
 }
 
 impl Extras {
     fn is_empty(&self) -> bool {
-        self.sdc.is_empty() && self.die.is_none() && self.places.is_empty() && self.pins.is_empty()
+        self.sdc.is_empty()
+            && self.die.is_none()
+            && self.rows.is_empty()
+            && self.places.is_empty()
+            && self.pins.is_empty()
     }
 }
 
@@ -473,6 +561,9 @@ fn apply_extras(
     }
     if let Some((line, r)) = x.die {
         t.set_die(Some(r)).map_err(|e| fail(e, line))?;
+    }
+    for r in &x.rows {
+        t.add_row(&r.name, &r.site, r.origin, r.orient, r.count, r.step);
     }
     let status = |fixed: bool| {
         if fixed {
@@ -599,11 +690,17 @@ impl NetlistText {
         let extras = Extras {
             sdc: head.lib.sdc,
             die: head.lib.die,
+            rows: head.lib.rows,
             places: head.lib.places,
             pins: head.lib.pins,
         };
         if !extras.is_empty() {
-            if head.lib.wire_rc.is_none() {
+            // Rows alone time nothing: the note is for the lines the timer reads.
+            let timed = !(extras.sdc.is_empty()
+                && extras.die.is_none()
+                && extras.places.is_empty()
+                && extras.pins.is_empty());
+            if timed && head.lib.wire_rc.is_none() {
                 notes.push(Diagnostic::new(
                     LB0154,
                     format!(
@@ -699,11 +796,33 @@ impl NetlistText {
         Ok(out)
     }
 
-    /// The `die`, `pin` and `place` lines of the database.
+    /// The `die`, `row`, `pin` and `place` lines of the database.
     fn print_placement(&self, out: &mut String) -> Result<(), Diagnostic> {
         let d = self.db.snapshot().design;
         if let Some(r) = d.die {
             let _ = writeln!(out, "die {} {} {} {}", r.lo.x, r.lo.y, r.hi.x, r.hi.y);
+        }
+        for r in 0..d.rows.len() {
+            if !*d.rows.alive.get(r) {
+                continue;
+            }
+            let o = *d.rows.orient.get(r);
+            let (at, step) = (*d.rows.origin.get(r), *d.rows.step.get(r));
+            let _ = writeln!(
+                out,
+                "row {} {} {} {} {} {} {} {}",
+                d.name(*d.rows.name.get(r)),
+                d.name(*d.rows.site.get(r)),
+                at.x,
+                at.y,
+                ORIENTS
+                    .iter()
+                    .find(|(_, k)| *k == o)
+                    .map_or("N", |(n, _)| *n),
+                *d.rows.count.get(r),
+                step.x,
+                step.y
+            );
         }
         let tail = |o: Orient, status: PlaceStatus| {
             let name = ORIENTS

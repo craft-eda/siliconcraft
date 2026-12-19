@@ -508,6 +508,8 @@ pub const LB0161: Code = Code::error("LB0161");
 pub const LB0162: Code = Code::error("LB0162");
 /// A Liberty file has arcs with no CCS waveform and no usable `nom_voltage`, so they have no fitted driver.
 pub const LB0163: Code = Code::note("LB0163");
+/// A `row` line of a netlist text is malformed.
+pub const LB0164: Code = Code::error("LB0164");
 
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
@@ -1723,6 +1725,11 @@ pub const CODES: &[CodeInfo] = &[
         code: LB0163,
         summary: "no nom_voltage for the fitted driver",
         explanation: "A Liberty file has an arc and output edge with a delay table and no usable CCS current waveform, so the build fits a current source to its delay and slew tables, and the library has no `nom_voltage` or it is not a positive voltage. The current of the fit is in mA for a swing in V, so the swing must be known; these edges have no fitted driver and the timer, in waveform mode, times them with the effective capacitance model. The message names the file. It is given once for each file. Add the `nom_voltage` of the operating point. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0164,
+        summary: "a row line of a netlist text is malformed",
+        explanation: "A `row <name> <site> <x> <y> <orientation> <count> <step x> <step y>` line (the fields of a DEF `ROW` statement: the origin and the step are integers in database units, the count is a whole number of at least 1, the orientation is N, S, E, W, FN, FS, FE or FW) has the wrong number of fields or a field that does not read. The message names the line and the field. Nothing runs. Severity: error.",
     },
 ];
 
