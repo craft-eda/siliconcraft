@@ -60,7 +60,7 @@ sc_api::knobs! {
         /// the remap prices as an ideal buffer tree (pin load above `timing.gain_target` times
         /// the gain unit of the family of the driver) and builds their trees for the required
         /// times of their sinks (`OPT0150`).
-        timing_trees: bool = false, any, proposed, experimental, semantic;
+        timing_trees: bool = true, any, proposed, experimental, semantic;
     }
 }
 

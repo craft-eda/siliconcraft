@@ -627,6 +627,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0437: 1 nets have a driver waveform read above the last load point of the library and continued linearly; first: w
 # CHECK-NEXT: // diag TIM0439: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: w
 # CHECK-NEXT: // diag TIM0440: 60 nets have a driver waveform read above the last input slew point of the library and continued linearly; first: z0, z1, z2
+# CHECK-NEXT: // diag OPT0150: 0 nets are in the tree regime of the step model (gain 4), 0 of them take a tree for the required times of their sinks; the others cannot take a tree
 # CHECK-NEXT: // diag OPT0005: net `w`: 2 buffers in 1 levels, 4.3309999999999995 fF left on the driver
 # CHECK-NEXT: // diag OPT0141: net `w`: 60 of 60 sinks have no required time; their clusters are sized by the design-rule limits, with a fanout of at most 50 (the backstop of the design-rule repair: no limit from the library, the constraints or `opt.max_fanout`)
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
@@ -636,3 +637,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a)
 # CHECK-NEXT: // diag TIM0436: 60 nets have a driver waveform read below the first load point of the library and continued linearly; first: z0, z1, z2
 # CHECK-NEXT: // diag TIM0439: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: w
+# CHECK-NEXT: // diag OPT0150: 0 nets are in the tree regime of the step model (gain 4), 0 of them take a tree for the required times of their sinks; the others cannot take a tree

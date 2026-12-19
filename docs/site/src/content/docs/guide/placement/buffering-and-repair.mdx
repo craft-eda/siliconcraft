@@ -114,10 +114,11 @@ siliconcraft run out/mac/full.tcl --run-dir out/mac/full 2>&1
 
 ```text out
 ✓ constraints
-✓ full  synthesize   DRV 0 → 0   area +0.09 %   1 iteration · stopped: no design-rule violation is left
+✓ full  synthesize   DRV 0 → 0   area +0.92 %   2 iterations · stopped: no design-rule violation is left
     iter   nets_fixed   buffers   DRV   area µm²   moves
        0            0         0     0      5 867
-       1            0         1     0      5 872   resize 1 · buffer 1
+       1           13        13     1      5 916   tree 13
+       2            0         1     0      5 921   resize 1 · buffer 1
     2 more loops in the run record
 note[SYN0005]: pass retype_array_reg was not compared with its input
 note[SYN0005]: pass csa_merge was not compared with its input
@@ -152,19 +153,24 @@ note[TIM0209]: 1 input ports have neither a driving cell nor an input transition
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
 note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
+note[OPT0150]: 32 nets are in the tree regime of the step model (gain 4), 32 of them take a tree for the required times of their sinks; the others cannot take a tree
+note[OPT0005]: net `qn1`: 1 buffers in 1 levels, 4.6579999999999995 fF left on the driver
+note[OPT0005]: net `qn2`: 1 buffers in 1 levels, 4.6579999999999995 fF left on the driver
+note[OPT0005]: net `qn3`: 1 buffers in 1 levels, 4.6579999999999995 fF left on the driver
 note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__a2111o_1: A1 -> X rise, sky130_fd_sc_hd__a2111o_1: A1 -> X fall, sky130_fd_sc_hd__a2111o_1: A2 -> X rise)
 note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
-note[OPT0139]: 755 drivers have no fanout limit from the constraints or the library; they get 50 from the built-in backstop (`opt.max_fanout` is 0)
+note[OPT0139]: 768 drivers have no fanout limit from the constraints or the library; they get 50 from the built-in backstop (`opt.max_fanout` is 0)
 note[OPT0130]: repaired 2 nets over 1 levels: 1 buffers, 1 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 0 -> 0, fanout 1 -> 0 (counted as `timing.drc` counts, with 50 as the fanout limit of a driver with none, the transition limits scaled by 1 and the capacitance limits by 1)
 note: 22 more SYN0005 in the run record
 note: 9 more TIM0304 in the run record
 note: 1 more TIM0110 in the run record
 note: 1 more TIM0209 in the run record
 note: 1 more TIM0509 in the run record
+note: 10 more OPT0005 in the run record
 ```
 
-The step line says that no design-rule violation is left, after one iteration and 0.09 percent of area. Only 2 nets needed a repair on the trial placement: one buffer and one resize (`OPT0130`).
+The step line says that no design-rule violation is left, after two iterations and 0.92 percent of area. The first iteration is the tree step: 13 nets with a failing sink got a buffer each, so that their critical sinks stay near the driver (`OPT0150`, and one `OPT0005` for each tree). The second is the repair: 2 nets needed it on the trial placement, with one buffer and one resize (`OPT0130`).
 
 **Taking buffers out and building them again.** Three more phases work on the buffers of a placed design.
 
