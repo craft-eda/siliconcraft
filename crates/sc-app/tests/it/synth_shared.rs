@@ -2961,24 +2961,287 @@ fn pin_queries_that_cannot_be_bounded_are_counted_in_a_note() {
     );
 }
 
-/// `hier.mode = shared` keeps no hierarchy pin: a constraint that names one is an error, not a
-/// pin that is silently left out.
+/// Under `hier.mode = shared` a pin of a scope that the copy dissolves gets its buffer as it does
+/// under flat, and `synth.check` passes.
 #[test]
-fn a_named_pin_with_the_shared_mode_is_an_error() {
+fn a_named_pin_with_the_shared_mode_gets_a_buffer() {
     let reg = registry();
     // Nothing is shared at this threshold, so the scope of `u0` is dissolved.
     let mut c = ctx_of(&reg, &shared(1_000_000), reg_design());
     read_sdc(&reg, &mut c, KEPT_PIN_SDC);
-    let e = lower(&reg, &mut c).unwrap_err();
-    assert_eq!(e.code().as_str(), "SYN1018", "{}", e.message);
-    assert_eq!(
-        e.message,
-        "hier.mode = shared keeps no hierarchy pin, and the constraints name 1 pin, the first is u0/y"
+    let out = lower(&reg, &mut c).unwrap();
+    assert_eq!(out["inline"]["pins_kept"], 1, "{out}");
+    steps(&reg, &mut c, &["map"]);
+    let names = cell_names(&c);
+    assert!(names.iter().any(|n| n == "u0/y$pin"), "{names:?}");
+    assert!(
+        !names.iter().any(|n| n.starts_with("u1/y$pin")),
+        "{names:?}"
     );
-    // A boundary stays an instance in the shared copy, so its pin is in the netlist: no error.
+    let checked = call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    assert_eq!(checked["outputs_different"], 0, "{checked}");
+    // A boundary stays an instance in the shared copy, so its pin is in the netlist: no buffer.
     let mut c = ctx_of(&reg, &shared(0), reg_design());
     read_sdc(&reg, &mut c, KEPT_PIN_SDC);
-    lower(&reg, &mut c).unwrap();
+    let out = lower(&reg, &mut c).unwrap();
+    assert_eq!(out["inline"]["pins_kept"], 0, "{out}");
+}
+
+/// `small(a, b) = a + b` (two bits); `pp(a, b)` holds one `small` (`g`) and a few gates of its own;
+/// `top` holds two `pp` (`k1`, `k2`).
+fn kept_with_child() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let small = ir.add_module("small").unwrap();
+    let a = input(&mut ir, small, "a", 2);
+    let b = input(&mut ir, small, "b", 2);
+    let y = nary(&mut ir, small, OpKind::Add, &[a, b]);
+    ir.add_op(
+        small,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let pp = ir.add_module("pp").unwrap();
+    let a = input(&mut ir, pp, "a", 2);
+    let b = input(&mut ir, pp, "b", 2);
+    let u = ir
+        .add_op(
+            pp,
+            OpSpec::Inst {
+                callee: small,
+                name: "g",
+                args: &[a, b],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let x = ValueId::new(ir.op_results(u).start);
+    let p = nary(&mut ir, pp, OpKind::Xor, &[x, a]);
+    let q = nary(&mut ir, pp, OpKind::Xor, &[x, b]);
+    let r = nary(&mut ir, pp, OpKind::And, &[p, q]);
+    let y = nary(&mut ir, pp, OpKind::Xor, &[r, p]);
+    ir.add_op(
+        pp,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 2);
+    let b = input(&mut ir, top, "b", 2);
+    let mut outs = Vec::new();
+    for (name, args) in [("k1", [a, b]), ("k2", [b, a])] {
+        let u = ir
+            .add_op(
+                top,
+                OpSpec::Inst {
+                    callee: pp,
+                    name,
+                    args: &args,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        outs.push(ValueId::new(ir.op_results(u).start));
+    }
+    for (name, v) in ["y1", "y2"].into_iter().zip(outs) {
+        ir.add_op(top, OpSpec::Output { name, value: v }, None, None)
+            .unwrap();
+    }
+    (ir, top)
+}
+
+/// The pin `k1/g/y[1]` names a scope that the copy of the shared content `pp` dissolves; `pp`
+/// stays one content that two instances use. The buffer is in that content, so both occurrences
+/// have it (a bit named at one occurrence is a bit of the module). The check passes, and the
+/// stage `expand` gives one row of the record and one cell for each occurrence.
+#[test]
+fn a_pin_of_a_scope_dissolved_inside_a_kept_content_is_buffered_at_every_occurrence() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &shared(10), kept_with_child());
+    read_sdc(
+        &reg,
+        &mut c,
+        "create_clock -name v -period 10\n\
+         set_false_path -through [get_pins {k1/g/y[1]}]\n",
+    );
+    let out = lower(&reg, &mut c).unwrap();
+    assert_eq!(out["inline"]["pins_kept"], 2, "{out}");
+    steps(&reg, &mut c, &["map"]);
+    let checked = call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    assert_eq!(checked["outputs_different"], 0, "{checked}");
+    assert_eq!(live_modules(&c), 2, "the top and the shared content");
+    steps(&reg, &mut c, &["expand"]);
+    assert_eq!(live_modules(&c), 1);
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let rec = d.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+    let mut rows: Vec<(String, String)> = rec
+        .buffers()
+        .iter()
+        .map(|b| {
+            (
+                sc_db::hierarchy::scope_path(d, b.inst).unwrap().to_owned(),
+                rec.str(b.cell).to_owned(),
+            )
+        })
+        .collect();
+    rows.sort();
+    let want = [("k1/g", "k1/g/y[1]$pin"), ("k2/g", "k2/g/y[1]$pin")]
+        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        .to_vec();
+    assert_eq!(rows, want);
+    let cells = cell_names(&c);
+    for (_, cell) in &want {
+        assert!(cells.contains(cell), "{cell} in {cells:?}");
+    }
+}
+
+/// `small(a, b) = a + b` (two bits); `pp(a, b)` has `y` straight from its `small` (`g`) and `z`
+/// from gates of its own; `top` holds two `pp`, `k1` and `k2`: every path to `y1` runs through
+/// `k1/g/y`, every path to `y2` through `k2/g/y`.
+fn through_pin_design() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let small = ir.add_module("small").unwrap();
+    let a = input(&mut ir, small, "a", 2);
+    let b = input(&mut ir, small, "b", 2);
+    let y = nary(&mut ir, small, OpKind::Add, &[a, b]);
+    ir.add_op(
+        small,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let pp = ir.add_module("pp").unwrap();
+    let a = input(&mut ir, pp, "a", 2);
+    let b = input(&mut ir, pp, "b", 2);
+    let u = ir
+        .add_op(
+            pp,
+            OpSpec::Inst {
+                callee: small,
+                name: "g",
+                args: &[a, b],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let x = ValueId::new(ir.op_results(u).start);
+    let p = nary(&mut ir, pp, OpKind::Xor, &[a, b]);
+    let q = nary(&mut ir, pp, OpKind::And, &[p, a]);
+    let z = nary(&mut ir, pp, OpKind::Xor, &[q, b]);
+    for (name, value) in [("y", x), ("z", z)] {
+        ir.add_op(pp, OpSpec::Output { name, value }, None, None)
+            .unwrap();
+    }
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 2);
+    let b = input(&mut ir, top, "b", 2);
+    let mut outs = Vec::new();
+    for (name, args) in [("k1", [a, b]), ("k2", [b, a])] {
+        let u = ir
+            .add_op(
+                top,
+                OpSpec::Inst {
+                    callee: pp,
+                    name,
+                    args: &args,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        outs.push((
+            ValueId::new(ir.op_results(u).start),
+            ValueId::new(ir.op_results(u).start + 1),
+        ));
+    }
+    for (k, (y, z)) in outs.into_iter().enumerate() {
+        for (name, value) in [(format!("y{}", k + 1), y), (format!("z{}", k + 1), z)] {
+            ir.add_op(top, OpSpec::Output { name: &name, value }, None, None)
+                .unwrap();
+        }
+    }
+    (ir, top)
+}
+
+/// The constraints of `through_pin_design` with one more line.
+fn through_pin_sdc(line: &str) -> String {
+    format!(
+        "create_clock -name v -period 10\n\
+         set_input_delay 1 -clock v [get_ports {{a* b*}}]\n\
+         set_output_delay 1 -clock v [get_ports {{y1* y2* z1* z2*}}]\n\
+         set_load 1 [get_ports {{y1* y2* z1* z2*}}]\n{line}\n"
+    )
+}
+
+/// The timed counts of `through_pin_design` after the stages `build` runs, for the false path
+/// `fp` ("" for none).
+fn through_pin_timed(
+    reg: &Registry,
+    set: &[(&str, KnobValue)],
+    block: bool,
+    build: &[&str],
+    fp: &str,
+) -> [u64; 3] {
+    let mut c = ctx_of(reg, set, through_pin_design());
+    if block {
+        call(reg, &mut c, "design.block", json!({"module": "pp"})).unwrap();
+    }
+    read_sdc(reg, &mut c, &through_pin_sdc(fp));
+    // The stage `datapath` reads the constraints with the timer: the pin resolves there.
+    steps(reg, &mut c, &["lower", "dce", "datapath", "map"]);
+    steps(reg, &mut c, build);
+    timed(&report_summary(reg, &mut c).unwrap())
+}
+
+/// The false path through `k1/g/y[1]` cuts the paths to `y1` and no path to `y2`: a pin that
+/// the timer mapped to the buffer of the other instance would cut the other endpoint.
+fn assert_pin_of_k1(reg: &Registry, set: &[(&str, KnobValue)], block: bool, build: &[&str]) {
+    let at = |fp: &str| through_pin_timed(reg, set, block, build, fp);
+    let free = at("");
+    let to_y1 = at("set_false_path -through [get_pins {k1/g/y[1]}] -to [get_ports {y1*}]");
+    let to_y2 = at("set_false_path -through [get_pins {k1/g/y[1]}] -to [get_ports {y2*}]");
+    assert_eq!(to_y2, free, "a path to y2 does not run through k1");
+    assert_eq!(to_y1[0], free[0], "{to_y1:?} {free:?}");
+    assert_eq!(to_y1[1], free[1] - 1, "{to_y1:?} {free:?}");
+    assert_eq!(to_y1[2], free[2] - 1, "{to_y1:?} {free:?}");
+}
+
+/// A block `pp` under the flat default: the copy of `pp` dissolves `g`, and the pin `k1/g/y[1]`
+/// that a constraint names gets its buffer (#1835). The timer resolves it for the stage
+/// `datapath` and on the two uses of the block after the stage `uniquify`.
+#[test]
+fn a_pin_inside_a_block_is_resolved_by_the_timer_under_flat() {
+    let reg = registry();
+    assert_pin_of_k1(&reg, &[], true, &["uniquify"]);
+}
+
+/// The pin of a scope that a shared content dissolves is resolved by the timer after the stage
+/// `expand` and on a uniquified hierarchy (a module that two instances use is refused before,
+/// `DB0225`), for the instance that the constraint names and for no other.
+#[test]
+fn a_pin_inside_a_shared_content_is_resolved_by_the_timer_at_every_stage() {
+    let reg = registry();
+    let set = shared(10);
+    assert_pin_of_k1(&reg, &set, false, &["expand"]);
+    assert_pin_of_k1(&reg, &set, false, &["uniquify"]);
+    assert_pin_of_k1(&reg, &set, false, &["uniquify", "expand"]);
 }
 
 /// `synth.check` reads the buffer of a kept pin as a buffer: the golden side has no such cell,

@@ -670,7 +670,7 @@ pub fn golden_bit(
             crate::scorr::check::add_copies(plan, source, &mut copies);
             Ok((None, 0))
         };
-        let (bit, _) = crate::inline::copy_shared(source, top, &kept, Some(libs), None, regions)
+        let (bit, _) = crate::inline::copy_shared(source, top, &kept, Some(libs), &[], regions)
             .map_err(|d| vec![d])?;
         lowered.bit = bit;
         occurrences = Some(crate::scorr::check::Placement::Shared(copies));

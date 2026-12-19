@@ -1667,7 +1667,7 @@ impl<'a> FlatPlan<'a> {
             let port = row.pick.port.raw();
             let port_id = st.intern(src.strings.get(*src.ports.name.get(port)));
             pin_rows.insert(
-                name,
+                (0, name),
                 crate::ir::PinCell {
                     scope: row.pick.occ,
                     port: port_id,

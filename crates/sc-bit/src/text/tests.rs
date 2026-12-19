@@ -1073,7 +1073,7 @@ fn a_boundary_pin_cell_is_in_the_text_and_reads_back() {
     assert_eq!(ir.pin_cell_count(), 2);
     let rows: Vec<(String, u32, bool, bool, u32)> = ir
         .pin_cells()
-        .map(|(n, p)| (ir.str(n).to_owned(), p.bit, p.scalar, p.output, p.scope))
+        .map(|(_, n, p)| (ir.str(n).to_owned(), p.bit, p.scalar, p.output, p.scope))
         .collect();
     assert!(
         rows.contains(&("u/y[1]$pin".to_owned(), 1, false, true, 1)),

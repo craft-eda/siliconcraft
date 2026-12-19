@@ -1341,7 +1341,6 @@ fn host_pins(
         top,
         Some(libs),
         &patterns,
-        true,
         &subject.kept,
         &lib,
         PIN_MATCH_STEPS,

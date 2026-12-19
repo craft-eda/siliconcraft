@@ -27,7 +27,8 @@ pub(crate) struct Inlining {
     pub occurrences: u64,
     /// The datapath regions the copy created: one for each region tag of each occurrence.
     pub regions: u32,
-    /// The port bits of scopes that a constraint names and the copy keeps as buffers.
+    /// The buffers on hierarchy pins in the result: one for each port bit a constraint names, at
+    /// each place its content stands.
     pub pins_kept: u32,
     /// The area of those buffers, in square microns.
     pub pins_area_um2: f64,
@@ -127,7 +128,6 @@ pub(super) fn find_boundary_pins(
     bit: &BitIr,
     tops: &[sc_bit::BModuleId],
     design: &sc_db::Design,
-    flat: bool,
     kept: &[sc_bit::BModuleId],
     lib: &MatchLib,
 ) -> Result<Option<BoundaryPins>, Diagnostic> {
@@ -157,7 +157,6 @@ pub(super) fn find_boundary_pins(
         top,
         design.libs.as_deref(),
         &wanted.patterns,
-        flat,
         kept,
         lib,
         budget,
@@ -250,8 +249,8 @@ pub(super) fn finish_inline(
         inlined: true,
         occurrences: out.copied.iter().map(|c| c.occurrences).sum(),
         regions: regions_made,
-        pins_kept: pins.map_or(0, |p| n32(p.picks.len())),
-        pins_area_um2: pins.map_or(0.0, |p| p.area_um2 * f64::from(n32(p.picks.len()))),
+        pins_kept: pins.map_or(0, |p| n32(p.buffers())),
+        pins_area_um2: pins.map_or(0.0, |p| p.area_um2 * f64::from(n32(p.buffers()))),
         modules_before: before.0,
         modules_after: n32(ir.modules().len()),
         nodes_before: before.1,

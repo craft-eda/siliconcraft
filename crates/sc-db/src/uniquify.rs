@@ -66,6 +66,7 @@ pub fn uniquify_avoiding(txn: &mut Txn, avoid: &dyn Fn(&str) -> bool) -> Result<
         names,
         next_k: HashMap::new(),
         copies: 0,
+        scope_copies: Vec::new(),
         d0,
     };
     // The copies are made inside modules that a multiply instantiated block guards, so the
@@ -92,6 +93,7 @@ pub fn uniquify_avoiding(txn: &mut Txn, avoid: &dyn Fn(&str) -> bool) -> Result<
             .and_then(|e| e.downcast_ref::<crate::hierarchy::HierRecord>())
             .cloned()
             .unwrap_or_default();
+        let old = old.with_buffers_copied(&state.scope_copies);
         let new = crate::flatten::refresh_guard(txn.design(), old.with_origins(&links));
         txn.set_extension(std::sync::Arc::new(new))?;
     }
@@ -208,6 +210,9 @@ struct State<'a> {
     /// The next suffix to try for each base name.
     next_k: HashMap<String, u32>,
     copies: u32,
+    /// Each scope of a copied module with the scope of the copy (rows of the scope table), in
+    /// the order the copies were made.
+    scope_copies: Vec<(u32, u32)>,
 }
 
 impl State<'_> {
@@ -273,6 +278,12 @@ impl State<'_> {
         let new = txn.add_module(&name);
         let d = &self.d0;
         let scope_map = copy_scopes(txn, d, &self.index, c, new)?;
+        self.scope_copies.extend(
+            scope_map
+                .iter()
+                .filter(|(o, _)| !o.is_root())
+                .map(|(o, n)| (o.raw(), n.raw())),
+        );
         let mut net_map: HashMap<NetId, NetId> = HashMap::new();
         for &n in self.index.nets.get(&c).map_or(&[][..], Vec::as_slice) {
             let nm = txn.name(*d.nets.name.get(n.raw())).to_owned();

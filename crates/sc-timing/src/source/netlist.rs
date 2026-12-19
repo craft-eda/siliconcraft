@@ -839,7 +839,24 @@ impl NetlistSource {
                         Some(k) => format!("{}[{k}]", rec.str(b.name)),
                         None => rec.str(b.name).to_owned(),
                     };
-                    m.insert(rec.str(b.cell).to_owned(), super::join_pin(path, &port));
+                    let owner = self.d.scopes.owner_of(sc_core::id::ScopeId::new(b.inst));
+                    if owner.is_none_or(|o| Some(o) == self.d.top) {
+                        m.insert(rec.str(b.cell).to_owned(), super::join_pin(path, &port));
+                        continue;
+                    }
+                    // A scope of a module below the top (a shared content, a block): the buffer
+                    // stands under the instance path of the module (a module that two instances
+                    // use is refused before, `DB0225`, so there is one).
+                    let Some(prefix) = owner
+                        .and_then(|o| self.flat.prefix.get(o.index()))
+                        .and_then(Option::as_deref)
+                    else {
+                        continue;
+                    };
+                    m.insert(
+                        format!("{prefix}{}", rec.str(b.cell)),
+                        super::join_pin(&format!("{prefix}{path}"), &port),
+                    );
                 }
             }
             m

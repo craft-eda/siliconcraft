@@ -54,7 +54,7 @@ use crate::design::Design;
 use crate::error::{DB0033, DbError};
 use crate::hier_walk::{self, Edge, Graph, Leaf, Sink};
 use crate::hierarchy::{
-    HBus, HNet, HPin, HPort, HSink, HierRecord, NONE, TopScopes, TreeBuilder, blocks,
+    HBuf, HBus, HNet, HPin, HPort, HSink, HierRecord, NONE, TopScopes, TreeBuilder, blocks,
 };
 use crate::join::Classes;
 use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir};
@@ -1260,6 +1260,34 @@ pub fn flatten_with(
         TreeBuilder::default()
     };
     b.rooted = true;
+    // The boundary buffers of a module that this flatten expands (a content of the shared copy
+    // that held a scope a constraint names) are rows of the scopes of that module, which go with
+    // it: each expansion has its own rows, in the copy of those scopes below its scope, with the
+    // flat name of the cell.
+    {
+        let gone: HashSet<ModuleId> = doomed.iter().copied().collect();
+        b.buffers.retain(|x| {
+            d.scopes
+                .owner_of(ScopeId::new(x.inst))
+                .is_none_or(|o| !gone.contains(&o))
+        });
+        let mut copies: Vec<HBuf> = Vec::new();
+        for (s, sc) in scopes.iter().enumerate().skip(1) {
+            for &inner in ix.scopes.get(&sc.module).map_or(&[][..], Vec::as_slice) {
+                for x in old.buffers_of(inner.raw()) {
+                    let cell = hier_name::object(sc.path.as_flat(), old.str(x.cell));
+                    copies.push(HBuf {
+                        inst: inside[&(s, inner.raw())].raw(),
+                        name: b.pool.id(old.str(x.name)),
+                        bit: x.bit,
+                        dir: x.dir,
+                        cell: b.pool.id(&cell),
+                    });
+                }
+            }
+        }
+        b.buffers.extend(copies);
+    }
     if reflat {
         // The instances of a parent that follow an expanded cell move up by one place for
         // each expanded cell before them.
@@ -3066,14 +3094,17 @@ mod tests {
         // A row of a scope the tree does not have, and a direction that is no direction.
         let mut b = TreeBuilder::from_tree(rec.tree());
         b.buffers[0].inst = 9;
-        assert!(rec.with_tree(b.finish()).validate_against(&d).is_err());
+        assert_eq!(
+            rec.with_tree(b.finish()).validate_against(&d).unwrap_err(),
+            "a boundary buffer names a scope that is not a scope of a live module reachable from the top"
+        );
         let mut b = TreeBuilder::from_tree(rec.tree());
         b.buffers[0].dir = 2;
         assert!(rec.with_tree(b.finish()).validate().is_err());
         // The rows of one scope are sorted by cell name and each cell has one row.
         let mut b = TreeBuilder::from_tree(rec.tree());
         b.buffers.swap(0, 1);
-        let e = rec.with_tree(b.finish()).validate().unwrap_err();
+        let e = rec.with_tree(b.finish_unsorted()).validate().unwrap_err();
         assert_eq!(
             e,
             "the boundary buffers of a scope are not sorted by cell name and unique"

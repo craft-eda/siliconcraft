@@ -418,7 +418,10 @@ impl Hints {
                 },
             );
         }
-        let pin_cells = ir.pin_cells().map(|(n, _)| ir.str(n).to_owned()).collect();
+        let pin_cells = ir
+            .pin_cells()
+            .map(|(_, n, _)| ir.str(n).to_owned())
+            .collect();
         Hints { modules, pin_cells }
     }
 
@@ -426,7 +429,7 @@ impl Hints {
     /// recorded them in (the golden side is lowered again and holds no such cell).
     fn with_pin_cells(mut self, stored: &BitIr) -> Hints {
         self.pin_cells
-            .extend(stored.pin_cells().map(|(n, _)| stored.str(n).to_owned()));
+            .extend(stored.pin_cells().map(|(_, n, _)| stored.str(n).to_owned()));
         self
     }
 }

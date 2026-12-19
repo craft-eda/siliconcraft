@@ -40,7 +40,7 @@ use super::scopes::{name_in, scope_paths};
 use super::seq::{DemandSink, SeqMap};
 use crate::codes::{
     SYN0501, SYN0502, SYN0503, SYN0504, SYN0505, SYN0508, SYN0509, SYN0510, SYN0511, SYN0512,
-    SYN0513, SYN0534, SYN0538,
+    SYN0513, SYN0534, SYN0538, SYN0547,
 };
 use crate::matchlib::{comb_outputs, comb_pins};
 use crate::timing::{LitNets, ModuleNets};
@@ -313,7 +313,8 @@ pub(super) fn check_outputs(g: &Gate, outs: &[u16], cell: &str) -> Result<(), St
 /// `SYN0502` for a tri-state cell without pins; `SYN0503` for a cell that is not fixed;
 /// `SYN0504` for a module with no cover; `SYN0508` for an element with no binding; `SYN0509`
 /// and `SYN0510` for a gate that does not fit its cell, `SYN0534` for a gate whose outputs do not fit the output pins of its cell; `SYN0511` for a pin the cell or callee
-/// lacks; `SYN0512` for a port bit that does not fit a bit index. The caller drops the
+/// lacks; `SYN0512` for a port bit that does not fit a bit index; `SYN0547` for a boundary buffer
+/// whose scope its module does not have. The caller drops the
 /// transaction on error.
 #[allow(
     clippy::too_many_lines,
@@ -420,7 +421,7 @@ pub fn write(
     // are in the scopes written above, and the record is about the scopes of the top module.
     let roots_bit = uninstantiated(ir);
     if let [top_bit] = roots_bit.as_slice()
-        && ir.scope_table(*top_bit).is_some()
+        && (ir.scope_table(*top_bit).is_some() || ir.pin_cell_count() > 0)
     {
         let rec = txn
             .design()
@@ -428,10 +429,7 @@ pub fn write(
             .cloned()
             .unwrap_or_default()
             .with_scopes_only();
-        let mut rec = match scope_ids_of.get(&top_bit.raw()) {
-            Some(ids) => with_boundary_buffers(rec, ir, ids),
-            None => rec,
-        };
+        let mut rec = with_boundary_buffers(rec, ir, &scope_ids_of)?;
         if let Some(files) = txn
             .design()
             .ext::<crate::Tops>(&crate::TOPS)
@@ -505,26 +503,42 @@ fn write_scopes(
 /// `rec` with one row for each boundary buffer of `ir` (the table of the Bit IR, see
 /// [`BitIr::pin_cell_of`]): scope, port, bit, direction and the flat name of the cell, which the
 /// timer reads to give the pin `scope/port[bit]` as the output pin of the buffer. A scalar port
-/// has no bit (the flag of the table).
-fn with_boundary_buffers(rec: HierRecord, ir: &BitIr, scopes: &[ScopeId]) -> HierRecord {
-    let rows: Vec<NewBuffer<'_>> = ir
-        .pin_cells()
-        .map(|(name, p)| {
-            let cell = ir.str(name);
-            let port = ir.pin_cell_port(p);
-            NewBuffer {
-                scope: scopes.get(p.scope as usize).map_or(0, |s| s.raw()),
-                port,
-                bit: (!p.scalar).then(|| i32::try_from(p.bit).ok()).flatten(),
-                output: p.output,
-                cell,
-            }
-        })
-        .collect();
-    if rows.is_empty() {
-        return rec;
+/// has no bit (the flag of the table). The scope is a row of the tree of the module of the cell
+/// (`scopes` by module), and the name of the cell is its name in that module: the flatten of the
+/// stage `expand` gives a content that stands at several places a row at each of them.
+///
+/// # Errors
+/// `SYN0547` for a buffer whose scope is no scope of the tree of its module.
+fn with_boundary_buffers(
+    rec: HierRecord,
+    ir: &BitIr,
+    scopes: &BTreeMap<u32, Vec<ScopeId>>,
+) -> Result<HierRecord, Diagnostic> {
+    let mut rows: Vec<NewBuffer<'_>> = Vec::new();
+    for (m, name, p) in ir.pin_cells() {
+        let cell = ir.str(name);
+        let Some(scope) = scopes.get(&m.raw()).and_then(|v| v.get(p.scope as usize)) else {
+            return Err(Diagnostic::new(
+                SYN0547,
+                format!(
+                    "the boundary buffer {cell} of module {} names the scope {}, which the scope tree of the module does not have",
+                    ir.module_name(m),
+                    p.scope
+                ),
+            ));
+        };
+        rows.push(NewBuffer {
+            scope: scope.raw(),
+            port: ir.pin_cell_port(p),
+            bit: (!p.scalar).then(|| i32::try_from(p.bit).ok()).flatten(),
+            output: p.output,
+            cell,
+        });
     }
-    rec.with_buffers(&rows)
+    if rows.is_empty() {
+        return Ok(rec);
+    }
+    Ok(rec.with_buffers(&rows))
 }
 
 /// The modules of `ir` that no module instantiates, in module order. The netlist top is the

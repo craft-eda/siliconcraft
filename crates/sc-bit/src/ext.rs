@@ -204,9 +204,14 @@ pub static BIT: ExtensionDef = ExtensionDef {
             "The bit of the port of each boundary pin cell.",
         ),
         sd(
+            "bit.pin_cells.module",
+            ElemKind::U32,
+            "The module of each boundary pin cell, the first part of the key of the row.",
+        ),
+        sd(
             "bit.pin_cells.name",
             ElemKind::U32,
-            "The name of each boundary pin cell as a string ID, the key of the row; strictly ascending.",
+            "The name of each boundary pin cell as a string ID, the second part of the key of the row; the rows ascend strictly by module and name.",
         ),
         sd(
             "bit.pin_cells.output",
@@ -921,6 +926,7 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     }
     // The boundary pin cells.
     let p_bit = words(r, "bit.pin_cells.bit")?;
+    let p_module = words(r, "bit.pin_cells.module")?;
     let p_name = words(r, "bit.pin_cells.name")?;
     let p_out = words(r, "bit.pin_cells.output")?;
     let p_port = words(r, "bit.pin_cells.port")?;
@@ -928,15 +934,23 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     let p_scope = words(r, "bit.pin_cells.scope")?;
     let n_pc = r.same_len(&[
         ("bit.pin_cells.bit", p_bit.len()),
+        ("bit.pin_cells.module", p_module.len()),
         ("bit.pin_cells.name", p_name.len()),
         ("bit.pin_cells.output", p_out.len()),
         ("bit.pin_cells.port", p_port.len()),
         ("bit.pin_cells.scalar", p_scalar.len()),
         ("bit.pin_cells.scope", p_scope.len()),
     ])?;
-    let mut last_name: Option<u32> = None;
+    let mut last_key: Option<(u32, u32)> = None;
     for i in 0..n_pc {
         let (name, port) = (*p_name.get(i), *p_port.get(i));
+        let key = (*p_module.get(i), name);
+        if key.0 >= n_mod {
+            return Err(r.malformed(
+                "bit.pin_cells.module",
+                "a boundary pin cell names a module that does not exist",
+            ));
+        }
         if name >= n_str || port >= n_str || *p_out.get(i) > 1 || *p_scalar.get(i) > 1 {
             return Err(r.malformed(
                 "bit.pin_cells.name",
@@ -949,12 +963,12 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
                 "a boundary pin cell of a scalar port has a bit that is not 0",
             ));
         }
-        if last_name.is_some_and(|l| l >= name) {
+        if last_key.is_some_and(|l| l >= key) {
             return Err(r.malformed("bit.pin_cells.name", "the rows do not ascend strictly"));
         }
-        last_name = Some(name);
+        last_key = Some(key);
         Arc::make_mut(&mut ir.pin_cells).insert(
-            name,
+            key,
             crate::ir::PinCell {
                 scope: *p_scope.get(i),
                 port,
@@ -966,6 +980,9 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     }
     Ok(Arc::new(ir))
 }
+
+/// A row of the table of boundary pin cells with its key, the module and the name of the cell.
+type PinRow = ((u32, u32), crate::ir::PinCell);
 
 fn live<'a>(name: &'static str, c: &'a Column<bool>) -> RawSection<'a> {
     RawSection::mapped(name, ElemKind::U8, c, |b| u8::from(*b))
@@ -995,11 +1012,8 @@ impl Extension for BitIr {
             .flat_map(|(&(m, r), p)| p.iter().map(move |&(role, l)| (m, r, role, l.raw())))
             .collect();
         let col = |f: &dyn Fn(&ArithRow) -> u32| -> Vec<u32> { rows.iter().map(f).collect() };
-        let pc: Vec<(u32, crate::ir::PinCell)> =
-            self.pin_cells.iter().map(|(&n, &p)| (n, p)).collect();
-        let pcol = |f: &dyn Fn(&(u32, crate::ir::PinCell)) -> u32| -> Vec<u32> {
-            pc.iter().map(f).collect()
-        };
+        let pc: Vec<PinRow> = self.pin_cells.iter().map(|(&k, &p)| (k, p)).collect();
+        let pcol = |f: &dyn Fn(&PinRow) -> u32| -> Vec<u32> { pc.iter().map(f).collect() };
         let all = vec![
             RawSection::words("bit.arith.lit", &col(&|x| x.3)),
             RawSection::words("bit.arith.module", &col(&|x| x.0)),
@@ -1040,7 +1054,8 @@ impl Extension for BitIr {
             u32s("bit.nodes.module", &nodes.module),
             u32s("bit.nodes.origin", &nodes.origin),
             RawSection::words("bit.pin_cells.bit", &pcol(&|x| x.1.bit)),
-            RawSection::words("bit.pin_cells.name", &pcol(&|x| x.0)),
+            RawSection::words("bit.pin_cells.module", &pcol(&|x| x.0.0)),
+            RawSection::words("bit.pin_cells.name", &pcol(&|x| x.0.1)),
             RawSection::words("bit.pin_cells.output", &pcol(&|x| u32::from(x.1.output))),
             RawSection::words("bit.pin_cells.port", &pcol(&|x| x.1.port)),
             RawSection::words("bit.pin_cells.scalar", &pcol(&|x| u32::from(x.1.scalar))),

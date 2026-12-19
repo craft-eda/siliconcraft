@@ -386,7 +386,30 @@ pub fn hier_same_function(before: &BitIr, after: &BitIr) -> Res<()> {
         let top = *ir.roots().first().ok_or("the IR has no root module")?;
         fixture::inline_flat(ir, top).map_err(|d| show(&d))
     };
-    bit_same_function(&flat(before)?, &flat(after)?, false)
+    // The buffers of the hierarchy pins of a kept content are wires for the function; their
+    // names have the scope path of the content, which a copy of the whole tree refuses.
+    let mut stripped = after.clone();
+    for m in after.modules() {
+        for c in after.cells_of(m) {
+            if after.pin_cell_of(c).is_none() {
+                continue;
+            }
+            let out = after
+                .nodes_of(m)
+                .into_iter()
+                .find(|&n| {
+                    after.node_kind(n) == sc_bit::NodeKind::CellOut
+                        && after.fanins(n)[0].raw() == c.raw()
+                })
+                .ok_or("a pin buffer has no output node")?;
+            let input = stripped.cell_inputs(c)[0];
+            stripped
+                .replace_uses(sc_bit::Lit::new(out, false), input)
+                .map_err(|d| show(&d))?;
+            stripped.kill_cell(c).map_err(|d| show(&d))?;
+        }
+    }
+    bit_same_function(&flat(before)?, &flat(&stripped)?, false)
 }
 
 /// The cut points that both sides have (a register that the pass removed is in the cut of the

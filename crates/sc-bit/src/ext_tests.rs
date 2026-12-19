@@ -704,7 +704,7 @@ fn bit_sections_match_def() {
     assert!(BIT.sections.windows(2).all(|w| w[0].name < w[1].name));
     assert!(BIT.sections.iter().all(|s| s.name.starts_with("bit.")));
     assert_eq!(BIT.name, "bit");
-    assert_eq!(BIT.sections.len(), 70);
+    assert_eq!(BIT.sections.len(), 71);
     // The definition registers.
     let mut r = SectionRegistry::core();
     r.register(&BIT).unwrap();
@@ -1131,4 +1131,44 @@ fn clear_dp_regions_batch_matches_single_clear_and_skips_unmatched() {
     }
     assert!(cleared.content_eq(&expected));
     assert_eq!(cleared.node_dp_region(keep_node.node()), Some(rs[10]));
+}
+
+/// `sample()` with a second row in the table of boundary pin cells: the same cell name in the
+/// module `module` (the table is keyed by module and name, so it is another row).
+fn with_second_pin_row(module: u32) -> BitIr {
+    let mut ir = sample();
+    let (&(m, name), &row) = ir.pin_cells.iter().next().unwrap();
+    assert_ne!(m, module);
+    std::sync::Arc::make_mut(&mut ir.pin_cells).insert((module, name), row);
+    ir
+}
+
+#[test]
+fn the_same_pin_cell_name_in_two_modules_is_two_rows_and_loads() {
+    let ir = with_second_pin_row(0);
+    assert_eq!(ir.pin_cell_count(), 2);
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_to(&db_with(&ir, 2), &dir.path().join("a"));
+    let (db, _) = read_owned(&w.file, &reg()).unwrap();
+    assert_eq!(load_bit(&db).pin_cell_count(), 2);
+}
+
+#[test]
+fn bit_load_rejects_bad_pin_cell_modules() {
+    // A module that does not exist names the section of the module.
+    let ir = sample();
+    let mut module = chunk_of(&ir, "bit.pin_cells.module");
+    put_u32(&mut module, 0, 99);
+    let d = load_tampered(&ir, "bit.pin_cells.module", module, 2).unwrap_err();
+    assert_eq!(d.code().as_str(), "DB0106");
+    assert!(d.message.contains("bit.pin_cells.module"), "{}", d.message);
+    // Rows that go down by module (the same name) are not strictly ascending by the key.
+    let ir = with_second_pin_row(0);
+    let mut module = chunk_of(&ir, "bit.pin_cells.module");
+    put_u32(&mut module, 0, 1);
+    put_u32(&mut module, 1, 0);
+    let d = load_tampered(&ir, "bit.pin_cells.module", module, 2).unwrap_err();
+    assert_eq!(d.code().as_str(), "DB0106");
+    assert!(d.message.contains("bit.pin_cells.name"), "{}", d.message);
+    assert!(d.message.contains("ascend"), "{}", d.message);
 }

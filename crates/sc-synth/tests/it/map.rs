@@ -2105,6 +2105,56 @@ fn the_complement_output_is_priced_against_the_cells_that_absorb_the_inversion()
     );
 }
 
+/// A boundary buffer on a scope the tree of its module has is a row of the record; one on a scope
+/// it does not have is `SYN0547`, never a row on the root.
+#[test]
+fn a_boundary_buffer_row_names_its_scope_or_the_write_fails() {
+    let build = |scope: u32| {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        ir.set_module_scopes(m, 2).unwrap();
+        ir.set_scope_tree(m, &[u32::MAX, 0], &["", "u1"]).unwrap();
+        ir.set_scope_modules(m, &[Some("top"), Some("leaf")])
+            .unwrap();
+        let a = input(&mut ir, m, "a", 0);
+        let buf = cell("buf_1");
+        let (c, o) = ir
+            .fixed_cell(
+                m,
+                buf,
+                "u1/y$pin",
+                &[(pin_index(buf, "A"), a)],
+                &[pin_index(buf, "X")],
+                None,
+            )
+            .unwrap();
+        ir.set_cell_origin(c, 1).unwrap();
+        ir.add_pin_cell(c, scope, "y", None, true);
+        ir.add_output(m, "o", 0, o[0]).unwrap();
+        ir
+    };
+    let (db, _) = mapped(&build(1));
+    let snap = db.snapshot();
+    let rec = snap.design.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+    assert_eq!(rec.buffers().len(), 1);
+    assert_eq!(
+        sc_db::hierarchy::scope_path(&snap.design, rec.buffers()[0].inst),
+        Some("u1")
+    );
+    let ir = build(7);
+    let (work, covers, seq) = pieces(&ir);
+    let mut db = new_db();
+    let mut t = db.begin();
+    let e = sc_synth::write(&work, &covers, &seq, libs(), &mut t).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0547");
+    assert!(
+        e.message
+            .contains("the boundary buffer u1/y$pin of module top names the scope 7"),
+        "{}",
+        e.message
+    );
+}
+
 /// A flat body that carries the scope tree of its inline: the gates are named by the path of
 /// the scope they come from, and the design holds a hierarchy record with the scopes (no
 /// ports, pins or nets), so a later step sees the hierarchy the body came from.

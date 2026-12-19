@@ -7,16 +7,18 @@
 //! fixed library buffer, and this table names the buffers: for each, the scope it stands in,
 //! the port and the bit, and the direction.
 //!
-//! The table is keyed by the name of the cell (a string of the pool), which the flat copy makes
-//! from the scope path and the port bit (`sc_core::hier_name::boundary_pin_local`) and which no
-//! pass changes, so no pass has to follow the table: a replacement of a node, a compaction or a
-//! removal of logic leaves it as it is. A row whose cell is gone is `BIT0129` in the verifier.
+//! The table is keyed by the module of the cell and its name (a string of the pool), which the
+//! flat copy makes from the scope path and the port bit (`sc_core::hier_name::boundary_pin_local`)
+//! and which no pass changes, so no pass has to follow the table: a replacement of a node, a
+//! compaction or a removal of logic leaves it as it is. The module is in the key because two
+//! contents that keep a scope of the same local path have a cell of the same name. A row whose
+//! cell is gone is `BIT0129` in the verifier.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::BitIr;
-use crate::ids::{BStrId, CellId};
+use crate::ids::{BModuleId, BStrId, CellId};
 
 /// What the table knows about one boundary pin cell.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -33,8 +35,8 @@ pub struct PinCell {
     pub output: bool,
 }
 
-/// The rows by the string of the cell name.
-pub(crate) type PinCellMap = BTreeMap<u32, PinCell>;
+/// The rows by the module of the cell and the string of the cell name.
+pub(crate) type PinCellMap = BTreeMap<(u32, u32), PinCell>;
 
 impl BitIr {
     /// Records that the fixed cell `cell` is the buffer on the port bit `port[bit]` of `scope`
@@ -47,10 +49,13 @@ impl BitIr {
         bit: Option<u32>,
         output: bool,
     ) {
-        let name = self.cell_name(cell).raw();
+        let key = (
+            *self.cells.module.get(cell.raw()),
+            self.cell_name(cell).raw(),
+        );
         let port = self.intern(port);
         Arc::make_mut(&mut self.pin_cells).insert(
-            name,
+            key,
             PinCell {
                 scope,
                 port,
@@ -61,15 +66,21 @@ impl BitIr {
         );
     }
 
-    /// The rows of the table as (cell name, row), ascending by the string ID of the name.
-    pub fn pin_cells(&self) -> impl Iterator<Item = (BStrId, &PinCell)> {
-        self.pin_cells.iter().map(|(&n, p)| (BStrId::new(n), p))
+    /// The rows of the table as (module, cell name, row), ascending by module and the string ID
+    /// of the name.
+    pub fn pin_cells(&self) -> impl Iterator<Item = (BModuleId, BStrId, &PinCell)> {
+        self.pin_cells
+            .iter()
+            .map(|(&(m, n), p)| (BModuleId::new(m), BStrId::new(n), p))
     }
 
     /// The row of the fixed cell `cell`, when it is a boundary pin cell.
     #[must_use]
     pub fn pin_cell_of(&self, cell: CellId) -> Option<&PinCell> {
-        self.pin_cells.get(&self.cell_name(cell).raw())
+        self.pin_cells.get(&(
+            *self.cells.module.get(cell.raw()),
+            self.cell_name(cell).raw(),
+        ))
     }
 
     /// The number of boundary pin cells.

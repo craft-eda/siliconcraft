@@ -299,11 +299,14 @@ impl BitIr {
         }
         // The buffers of the hierarchy pins of the part: their cells carry the names, and the
         // scopes of the part keep their numbers in the tree set above.
-        for (name, p) in part.pin_cells() {
+        for (pmod, name, p) in part.pin_cells() {
+            if pmod != pm {
+                continue;
+            }
             let cell = self.intern(part.str(name));
             let text = self.intern(part.pin_cell_port(p));
             Arc::make_mut(&mut self.pin_cells).insert(
-                cell,
+                (m.raw(), cell),
                 super::PinCell {
                     scope: p.scope,
                     port: text,

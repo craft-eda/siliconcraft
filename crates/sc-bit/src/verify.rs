@@ -1141,16 +1141,17 @@ impl<'a> Verifier<'a> {
         if ir.pin_cells.is_empty() {
             return;
         }
-        let mut found: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        let mut found: std::collections::BTreeSet<(u32, u32)> = std::collections::BTreeSet::new();
         for c in 0..ir.cells.alive.len() {
             if !*ir.cells.alive.get(c) || *ir.cells.kind.get(c) != CellKind::Fixed {
                 continue;
             }
-            let Some(p) = ir.pin_cells.get(ir.cells.name.get(c)) else {
+            let key = (*ir.cells.module.get(c), *ir.cells.name.get(c));
+            let Some(p) = ir.pin_cells.get(&key) else {
                 continue;
             };
-            found.insert(*ir.cells.name.get(c));
-            let m = BModuleId::new(*ir.cells.module.get(c));
+            found.insert(key);
+            let m = BModuleId::new(key.0);
             if p.scope >= ir.module_scopes(m) || p.scope != *ir.cells.origin.get(c) {
                 self.err(BIT0129, Obj::Cell, c, || {
                     format!(
@@ -1163,12 +1164,12 @@ impl<'a> Verifier<'a> {
                 });
             }
         }
-        for (name, p) in ir.pin_cells.iter() {
-            if !found.contains(name) {
+        for (key, p) in ir.pin_cells.iter() {
+            if !found.contains(key) {
                 self.err(BIT0129, Obj::Module, 0, || {
                     format!(
                         "the pin cell `{}` of {}[{}] is no live fixed cell",
-                        ir.strings.get(*name),
+                        ir.strings.get(key.1),
                         ir.strings.get(p.port),
                         p.bit
                     )

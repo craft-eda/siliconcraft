@@ -22,7 +22,7 @@ pub use sc_logic::KernelPar;
 
 use crate::codes::{
     SYN1002, SYN1004, SYN1005, SYN1006, SYN1007, SYN1008, SYN1009, SYN1011, SYN1012, SYN1013,
-    SYN1014, SYN1015, SYN1016, SYN1019,
+    SYN1014, SYN1015, SYN1016, SYN1019, SYN1020,
 };
 
 /// The code of a refusal of the copy.
@@ -140,7 +140,7 @@ pub struct Copied {
 /// instance outside `stop` get their body replaced by the partial copy that keeps the instances
 /// of the modules in `stop`; the modules that nothing below `top` instantiates any more are
 /// retired. A parent with nothing to copy is left as it is. `with` puts the buffers of the
-/// hierarchy pins into the plan of the top (the flat policy with blocks).
+/// hierarchy pins into the plan of each parent that holds some.
 ///
 /// The parents go in waves of the number of threads, in ID order. For each wave the plans are
 /// made in parallel (each on its own module tree), `regions` is called for each plan of the wave
@@ -163,17 +163,17 @@ pub fn copy_shared(
     top: BModuleId,
     stop: &[BModuleId],
     libs: Option<&LibSet>,
-    with: Option<&PinHold<'_>>,
+    with: &[(BModuleId, PinHold<'_>)],
     regions: impl FnMut(&FlatPlan<'_>) -> Result<(Option<u32>, u32), Diagnostic>,
 ) -> Result<(BitIr, Vec<Copied>), Diagnostic> {
     let parents = shared_parents(ir, top, stop);
     copy_parents(ir, top, (&parents, stop), libs, with, regions)
 }
 
-/// The buffers of the hierarchy pins that a copy puts into the plan of the top: the picks, the
+/// The buffers of the hierarchy pins that a copy puts into the plan of one parent: the picks, the
 /// buffer cell, and the test-only fault of the wrong side.
 pub struct PinHold<'a> {
-    /// The pins found in the plan of the top.
+    /// The pins found in the plan of the parent.
     pub picks: &'a [PinPick],
     /// The buffer put on each of them.
     pub buffer: PinBuffer,
@@ -205,7 +205,7 @@ fn copy_parents(
     top: BModuleId,
     (parents, stop): (&[BModuleId], &[BModuleId]),
     libs: Option<&LibSet>,
-    with: Option<&PinHold<'_>>,
+    with: &[(BModuleId, PinHold<'_>)],
     mut regions: impl FnMut(&FlatPlan<'_>) -> Result<(Option<u32>, u32), Diagnostic>,
 ) -> Result<(BitIr, Vec<Copied>), Diagnostic> {
     let wave = sc_kernel::threads().max(1);
@@ -214,10 +214,10 @@ fn copy_parents(
     for chunk in parents.chunks(wave) {
         let made = KernelPar.map(chunk.len(), |k| {
             let plan = FlatPlan::new_with(ir, chunk[k], &KernelPar, libs, stop).map_err(diag)?;
-            // The pins were found in the plan of the top, so only that plan holds them.
-            match with {
-                Some(h) if chunk[k] == top => h.apply(plan, libs),
-                _ => Ok(plan),
+            // The pins were found in the plan of each parent, so only that plan holds them.
+            match with.iter().find(|(m, _)| *m == chunk[k]) {
+                Some((_, h)) => h.apply(plan, libs),
+                None => Ok(plan),
             }
         });
         // The plans before the first that fails, in parent order; that error comes after
@@ -251,6 +251,20 @@ fn copy_parents(
         if let Some(e) = failed {
             return Err(e);
         }
+    }
+    // A buffer that was planned and that no copy took is a pin that the netlist would lack: the
+    // search and the copy disagree on the parents.
+    if let Some((m, _)) = with
+        .iter()
+        .find(|(m, _)| !done.iter().any(|c| c.parent == *m))
+    {
+        return Err(Diagnostic::new(
+            SYN1020,
+            format!(
+                "the buffers of the hierarchy pins were planned for the module {} that the copy did not write",
+                ir.module_name(*m)
+            ),
+        ));
     }
     if !done.is_empty() {
         out.retire_unreachable(top);
@@ -413,17 +427,34 @@ pub fn find_pins(
         return Ok(PinMatches::default());
     }
     let ix = PinIndex::new(patterns, budget);
+    find_pins_under(plan, &ix, &[String::new()])
+}
+
+/// As [`find_pins`] for the plan of a module whose content stands at each scope of `prefixes`
+/// (the flat paths of its occurrences; `""` for the top): a port bit of the plan is a match when
+/// the pin it has under any of the prefixes is named. The bit is one bit of the one content, so a
+/// match at one occurrence is a match for all.
+fn find_pins_under(
+    plan: &FlatPlan<'_>,
+    ix: &PinIndex,
+    prefixes: &[String],
+) -> Result<PinMatches, Diagnostic> {
+    let any = |test: &dyn Fn(&str) -> bool, p: &str| {
+        prefixes.iter().any(|q| {
+            if q.is_empty() {
+                test(p)
+            } else {
+                test(&sc_core::hier_name::object(q, p))
+            }
+        })
+    };
     let found = plan
-        .pin_matches(&KernelPar, &|p| ix.scope_ok(p), &|p| ix.pin_ok(p))
+        .pin_matches(&KernelPar, &|p| any(&|t| ix.scope_ok(t), p), &|p| {
+            any(&|t| ix.pin_ok(t), p)
+        })
         .map_err(diag)?;
     if ix.over() {
-        return Err(Diagnostic::new(
-            SYN1019,
-            format!(
-                "matching {} pin patterns against the ports of the scopes took more than the budget of {budget} steps",
-                patterns.len()
-            ),
-        ));
+        return Err(over_budget(ix));
     }
     Ok(found)
 }
@@ -453,12 +484,29 @@ pub fn surviving_pin_keep(
     patterns: &[String],
     budget: u64,
 ) -> Result<crate::specialise::PinKeep, Diagnostic> {
-    use sc_core::hier_name::{self, HierPath};
-    let mut keep = crate::specialise::PinKeep::new();
     if patterns.is_empty() || kept.is_empty() {
-        return Ok(keep);
+        return Ok(crate::specialise::PinKeep::new());
     }
     let ix = PinIndex::new(patterns, budget);
+    Ok(walk_kept(ir, top, kept, &ix, false)?.0)
+}
+
+/// The instance paths of the occurrences of each kept module that a pattern can reach, by module.
+type KeptPaths = std::collections::BTreeMap<BModuleId, Vec<String>>;
+
+/// The walk of [`surviving_pin_keep`]: the bits that take no fact, and, with `paths`, the flat
+/// path of every occurrence of a kept module that some pattern can match a pin at or below (the
+/// prefixes under which the pins of the scopes a kept module's content dissolves are named).
+fn walk_kept(
+    ir: &BitIr,
+    top: BModuleId,
+    kept: &[BModuleId],
+    ix: &PinIndex,
+    paths: bool,
+) -> Result<(crate::specialise::PinKeep, KeptPaths), Diagnostic> {
+    use sc_core::hier_name::{self, HierPath};
+    let mut keep = crate::specialise::PinKeep::new();
+    let mut found = KeptPaths::new();
     let kept: BTreeSet<BModuleId> = kept.iter().copied().collect();
     let reaches = modules_reaching(ir, top, &kept);
     let mut frontier: Vec<(BModuleId, HierPath)> = vec![(top, HierPath::root())];
@@ -468,6 +516,7 @@ pub fn surviving_pin_keep(
         let parts = KernelPar.map(blocks.len(), |b| {
             let mut next = Vec::new();
             let mut bits = Vec::new();
+            let mut at = Vec::new();
             let mut locals: std::collections::BTreeMap<BModuleId, Vec<(String, bool, usize)>> =
                 std::collections::BTreeMap::new();
             for (m, path) in blocks[b] {
@@ -486,6 +535,9 @@ pub fn surviving_pin_keep(
                         continue;
                     }
                     if kept.contains(&c) {
+                        if paths {
+                            at.push((c, here.as_flat().to_owned()));
+                        }
                         let ports = locals.entry(c).or_insert_with(|| port_locals(ir, c));
                         for (local, out, ord) in ports.iter() {
                             let pin = hier_name::object_parts(here.as_flat(), local).concat();
@@ -497,24 +549,158 @@ pub fn surviving_pin_keep(
                     next.push((c, here));
                 }
             }
-            (next, bits)
+            (next, bits, at)
         });
         frontier = Vec::new();
-        for (next, bits) in parts {
+        for (next, bits, at) in parts {
             frontier.extend(next);
             keep.extend(bits);
+            for (c, p) in at {
+                found.entry(c).or_default().push(p);
+            }
         }
     }
     if ix.over() {
-        return Err(Diagnostic::new(
-            SYN1019,
-            format!(
-                "matching {} pin patterns against the ports of the scopes took more than the budget of {budget} steps",
-                patterns.len()
-            ),
-        ));
+        return Err(over_budget(ix));
     }
-    Ok(keep)
+    Ok((keep, found))
+}
+
+fn over_budget(ix: &PinIndex) -> Diagnostic {
+    Diagnostic::new(
+        SYN1019,
+        format!(
+            "matching {} pin patterns against the ports of the scopes took more than the budget of {} steps",
+            ix.pats.len(),
+            ix.budget
+        ),
+    )
+}
+
+/// The pins that one parent content of the shared copy keeps as buffers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParentPins {
+    /// The module whose content the copy makes: the top, or a boundary below it.
+    pub module: BModuleId,
+    /// The port bits of the occurrences in the plan of `module`.
+    pub picks: Vec<PinPick>,
+    /// The occurrences of `module` in the design: the top is one, a boundary stands once for
+    /// each instance path that reaches it. Each of them has the buffers of `picks`.
+    pub copies: u64,
+}
+
+/// What [`find_shared_pins`] found.
+#[derive(Clone, Debug, Default)]
+pub struct SharedPins {
+    /// The parents that hold buffers, in module order.
+    pub parents: Vec<ParentPins>,
+    /// The bits that take no fact: the modules of the dissolved scopes the picks are ports of.
+    pub keep: crate::specialise::PinKeep,
+    /// The warnings for the `inout` bits that a pattern matched, in parent and port order.
+    pub inouts: Vec<Diagnostic>,
+}
+
+/// The port bits that the pin patterns name in the scopes the copy of `top` dissolves, for the
+/// top and for each boundary below it that has its own content ([`shared_parents`]). The top is
+/// planned as [`plan_flat`] does and each boundary on its own module tree; a pin of a dissolved
+/// scope of a boundary is named by the path of each instance of the boundary (the walk of
+/// [`surviving_pin_keep`] lists them), and a bit named at any of them is a bit of the one content,
+/// so every occurrence has its buffer and the whole module takes no fact there. The matching is
+/// parallel by block of occurrences, one budget of `budget` glob steps for all parents.
+///
+/// Memory: one plan at a time, and the paths of the occurrences of the boundaries that a pattern
+/// can reach.
+///
+/// # Errors
+/// As [`plan_flat`], and `SYN1019` when the matching spent more than `budget` steps.
+pub fn find_shared_pins(
+    ir: &BitIr,
+    top: BModuleId,
+    stop: &[BModuleId],
+    libs: Option<&LibSet>,
+    patterns: &[String],
+    budget: u64,
+) -> Result<SharedPins, Diagnostic> {
+    let mut out = SharedPins::default();
+    if patterns.is_empty() {
+        return Ok(out);
+    }
+    let ix = PinIndex::new(patterns, budget);
+    let paths = if reaches_boundary(ir, top, stop) {
+        walk_kept(ir, top, stop, &ix, true)?.1
+    } else {
+        KeptPaths::new()
+    };
+    let counts = occurrence_counts(ir, top);
+    for parent in shared_parents(ir, top, stop) {
+        let prefixes: Vec<String> = if parent == top {
+            vec![String::new()]
+        } else {
+            match paths.get(&parent) {
+                Some(v) => v.clone(),
+                None => continue,
+            }
+        };
+        let plan = plan_flat(ir, parent, stop, libs)?;
+        // A parent with nothing to copy keeps its body, so it holds no buffer.
+        if plan.occurrences() <= 1 {
+            continue;
+        }
+        let found = find_pins_under(&plan, &ix, &prefixes)?;
+        // The pin as a pattern named it: under the first instance where one of them matches.
+        out.inouts.extend(inout_warnings(&plan, &found, &|label| {
+            let under = |q: &String| sc_core::hier_name::object(q, label);
+            let at = prefixes
+                .iter()
+                .find(|q| ix.pin_ok(&under(q)))
+                .unwrap_or(&prefixes[0]);
+            under(at)
+        }));
+        if found.picks.is_empty() {
+            continue;
+        }
+        out.keep.extend(pin_keep(&plan, &found.picks));
+        out.parents.push(ParentPins {
+            module: parent,
+            picks: found.picks,
+            copies: counts.get(&parent).copied().unwrap_or(1),
+        });
+    }
+    Ok(out)
+}
+
+/// How many times each module below `top` (the top included) occurs in the instance tree: the
+/// top once, a module as often as its instances in each parent times the occurrences of that
+/// parent. One walk of the definition graph (each module once, not each occurrence); a count
+/// saturates instead of overflowing.
+fn occurrence_counts(ir: &BitIr, top: BModuleId) -> std::collections::BTreeMap<BModuleId, u64> {
+    let mut order = Vec::new();
+    let mut seen: BTreeSet<BModuleId> = BTreeSet::new();
+    // Post-order of the definition graph, so reversed it has every parent before its callees.
+    let mut stack = vec![(top, false)];
+    while let Some((m, done)) = stack.pop() {
+        if done {
+            order.push(m);
+            continue;
+        }
+        if !seen.insert(m) {
+            continue;
+        }
+        stack.push((m, true));
+        for i in ir.insts_of(m) {
+            stack.push((ir.inst_callee(i), false));
+        }
+    }
+    let mut counts = std::collections::BTreeMap::new();
+    counts.insert(top, 1_u64);
+    for &m in order.iter().rev() {
+        let n = counts.get(&m).copied().unwrap_or(0);
+        for i in ir.insts_of(m) {
+            let c = counts.entry(ir.inst_callee(i)).or_insert(0);
+            *c = c.saturating_add(n);
+        }
+    }
+    counts
 }
 
 /// The modules that are in `kept` or instantiate, at any depth, a module of `kept`, among those
@@ -593,9 +779,15 @@ fn port_locals(ir: &BitIr, m: BModuleId) -> Vec<(String, bool, usize)> {
 }
 
 /// The `inout` bits that a pin pattern matched, one warning for each: no buffer can stand on a
-/// bidirectional port, so the constraint finds no pin there.
+/// bidirectional port, so the constraint finds no pin there. `full` gives the pin as the
+/// constraint names it from the pin text in the plan (the same text for the top, the path of the
+/// instance where a pattern matched for a boundary).
 #[must_use]
-pub fn inout_warnings(plan: &FlatPlan<'_>, matches: &PinMatches) -> Vec<Diagnostic> {
+pub fn inout_warnings(
+    plan: &FlatPlan<'_>,
+    matches: &PinMatches,
+    full: &dyn Fn(&str) -> String,
+) -> Vec<Diagnostic> {
     matches
         .inouts
         .iter()
@@ -604,7 +796,7 @@ pub fn inout_warnings(plan: &FlatPlan<'_>, matches: &PinMatches) -> Vec<Diagnost
                 SYN1014,
                 format!(
                     "the pin {} of a constraint is an `inout` port bit: no buffer can keep it",
-                    plan.pin_label(p)
+                    full(&plan.pin_label(p))
                 ),
             )
         })
@@ -681,16 +873,20 @@ pub enum PinFault {
     OriginNotCarried,
     /// The copy drops the region tag of every row.
     TagDropped,
+    /// The buffers of a boundary parent are not put into the plan of that parent: only the plan
+    /// of the top holds buffers.
+    HoldsOnlyAtTop,
 }
 
 impl PinFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [PinFault; 5] = [
+    pub const ALL: [PinFault; 6] = [
         PinFault::BufferNotMade,
         PinFault::BufferOnTheWrongSide,
         PinFault::PortBoundWrong,
         PinFault::OriginNotCarried,
         PinFault::TagDropped,
+        PinFault::HoldsOnlyAtTop,
     ];
 
     /// The name of the fault, as a `MUTATE:` line writes it after `inline.`.
@@ -702,6 +898,7 @@ impl PinFault {
             PinFault::PortBoundWrong => "port_bound_wrong",
             PinFault::OriginNotCarried => "origin_not_carried",
             PinFault::TagDropped => "tag_dropped",
+            PinFault::HoldsOnlyAtTop => "holds_only_at_top",
         }
     }
 
@@ -816,8 +1013,7 @@ mod tests {
         place(&mut ir, top, p2, "b");
         let run = |threads: usize| {
             sc_kernel::run_at(threads, || {
-                let e =
-                    copy_shared(&ir, top, &[p1, p2], None, None, |_| Ok((None, 0))).unwrap_err();
+                let e = copy_shared(&ir, top, &[p1, p2], None, &[], |_| Ok((None, 0))).unwrap_err();
                 (e.code().as_str().to_owned(), e.message)
             })
             .unwrap()

@@ -386,7 +386,11 @@ impl TreeBuilder {
                 .collect();
         }
         self.buses.sort_by_key(|b| b.inst);
-        self.buffers.sort_by_key(|b| b.inst);
+        // Within a scope the rows are sorted by the text of the cell name.
+        let strings = &self.pool.strings;
+        self.buffers.sort_by(|a, b| {
+            (a.inst, &strings[a.cell as usize]).cmp(&(b.inst, &strings[b.cell as usize]))
+        });
     }
 
     fn into_tree(self) -> Tree {
@@ -848,6 +852,28 @@ impl HierRecord {
         }
     }
 
+    /// The record with the boundary buffers of the scopes `copies` (old scope row, new scope row)
+    /// also on the new scope: a copy of a module (uniquify) has the scopes of its original, so
+    /// the buffers of a scope that a constraint named stand in the copy of the scope too, with the
+    /// same cell names (the cells are local to the module).
+    #[must_use]
+    pub fn with_buffers_copied(&self, copies: &[(u32, u32)]) -> HierRecord {
+        let mut b = TreeBuilder::from_tree(&self.tree);
+        let mut added = false;
+        for &(old, new) in copies {
+            for x in self.buffers_of(old) {
+                let mut y = x.clone();
+                y.inst = new;
+                b.buffers.push(y);
+                added = true;
+            }
+        }
+        if !added {
+            return self.clone();
+        }
+        self.with_tree(b.finish())
+    }
+
     /// The record with exactly the parameter-set links `links` (module, definition): the links
     /// of an earlier elaboration are replaced, not merged.
     #[must_use]
@@ -954,7 +980,9 @@ impl HierRecord {
 
     /// Checks the scopes the rows name against the scope table of `d`: each is the top (0) or a
     /// scope of the top module, the top is kept, only a dissolved scope has a boundary buffer
-    /// and a dissolved scope has no port, pin, net or bus row.
+    /// and a dissolved scope has no port, pin, net or bus row. A boundary buffer may also stand
+    /// in a dissolved scope of another module (the content of a block or a shared content that
+    /// the flatten has not expanded yet).
     ///
     /// # Errors
     /// What is wrong, in words.
@@ -982,9 +1010,24 @@ impl HierRecord {
             || !b.pins.iter().all(|p| in_top(p.inst))
             || !b.nets.iter().all(|r| in_top(r.inst))
             || !b.buses.iter().all(|x| in_top(x.inst))
-            || !b.buffers.iter().all(|x| in_top(x.inst))
         {
             return Err("a row names a scope that is not a scope of the top module".to_owned());
+        }
+        if !b.buffers.is_empty() {
+            let reach = reachable_modules(d);
+            let ok = |i: u32| {
+                i >= 1
+                    && i <= d.scopes.len()
+                    && d.scopes
+                        .owner_of(sc_core::id::ScopeId::new(i))
+                        .is_some_and(|o| reach.contains(&o))
+            };
+            if !b.buffers.iter().all(|x| ok(x.inst)) {
+                return Err(
+                    "a boundary buffer names a scope that is not a scope of a live module reachable from the top"
+                        .to_owned(),
+                );
+            }
         }
         if !b
             .sinks
@@ -1106,6 +1149,25 @@ impl HierRecord {
         rec.validate()?;
         Ok(rec)
     }
+}
+
+/// The live modules the top reaches through module instances, the top included.
+fn reachable_modules(d: &crate::Design) -> std::collections::HashSet<sc_core::id::ModuleId> {
+    let mut kids: std::collections::HashMap<sc_core::id::ModuleId, Vec<sc_core::id::ModuleId>> =
+        std::collections::HashMap::new();
+    for i in (0..d.insts.len()).filter(|&i| *d.insts.alive.get(i)) {
+        if let crate::MasterRef::Module(c) = *d.insts.master.get(i) {
+            kids.entry(*d.insts.parent.get(i)).or_default().push(c);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut stack: Vec<_> = d.top.into_iter().collect();
+    while let Some(m) = stack.pop() {
+        if *d.modules.alive.get(m.raw()) && seen.insert(m) {
+            stack.extend(kids.get(&m).into_iter().flatten().copied());
+        }
+    }
+    seen
 }
 
 /// The flat path text of scope `scope` (a number of the scope table, 0 for the top), `None`

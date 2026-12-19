@@ -17,28 +17,29 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
-use sc_bit::flat::{FlatPlan, PinBuffer, PinPick};
+use sc_bit::flat::{FlatPlan, PinBuffer};
 use sc_bit::{BModuleId, BitIr};
 use sc_core::id::DpRegionId;
 use sc_db::LibSet;
 use sc_kernel::Env;
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
-use crate::codes::SYN1018;
 use crate::dce::BitSubject;
 use crate::inline::{
-    Copied, PinFault, PinHold, arc_notes, build_flat, copy_shared, find_pins, inout_warnings,
-    pin_buffer, pin_keep, plan_flat, reaches_boundary, single_top,
+    Copied, ParentPins, PinFault, PinHold, arc_notes, build_flat, copy_shared, find_shared_pins,
+    pin_buffer, plan_flat, reaches_boundary, single_top,
 };
 use crate::matchlib::MatchLib;
 use crate::specialise::PinKeep;
 
-/// The hierarchy pins that the stored constraints name and the copy keeps (flat copy only): the
-/// port bits of the occurrences, the buffer that holds each and the port bits that take no fact.
+/// The hierarchy pins that the stored constraints name and the copy keeps: for each parent
+/// content of the copy the port bits that hold a buffer, the buffer that holds each and the port
+/// bits that take no fact.
 #[derive(Clone, Debug)]
 pub struct BoundaryPins {
-    /// The port bits, by occurrence of the tree and row of the port.
-    pub picks: Vec<PinPick>,
+    /// The parents that hold buffers, with their port bits (by occurrence of the plan of the
+    /// parent and row of the port), in module order.
+    pub parents: Vec<ParentPins>,
     /// The buffer cell.
     pub buffer: PinBuffer,
     /// The port bits that take no fact of the propagation of constants.
@@ -47,20 +48,36 @@ pub struct BoundaryPins {
     pub area_um2: f64,
 }
 
+impl BoundaryPins {
+    /// The buffers the copy makes in the netlist: each port bit of a parent that stands at
+    /// several places has one buffer for each of them once the shared content is expanded.
+    #[must_use]
+    pub fn buffers(&self) -> usize {
+        self.parents
+            .iter()
+            .map(|p| {
+                p.picks
+                    .len()
+                    .saturating_mul(usize::try_from(p.copies).unwrap_or(usize::MAX))
+            })
+            .fold(0, usize::saturating_add)
+    }
+}
+
 /// Finds the pins of scopes that `patterns` name, on the tree of `ir` below `top` before the
 /// propagation of the constants (the plan of the copy numbers the occurrences the same way
-/// before and after it). `None` when no pattern names a port bit of a scope; then the copy is
-/// the copy without pins, byte for byte. The warnings of the search are emitted here. With
-/// `flat` false (`hier.mode = shared`) a pin that is found is an error: the shared copy keeps
-/// no pin.
+/// before and after it). `None` when no pattern names a port bit of a scope the copy dissolves;
+/// then the copy is the copy without pins, byte for byte. The warnings of the search are emitted
+/// here. The instances of the boundaries `kept` stay, so only the pins of the scopes that the
+/// copy dissolves are looked at: in the top, and in the content of each boundary
+/// ([`crate::inline::find_shared_pins`]).
 ///
 /// # Errors
 /// The refusals of the plan (`SYN1002` to `SYN1013`), `SYN1015` when the library has no usable
-/// buffer, `SYN1018` for a pin that the shared copy cannot keep and `SYN1019` when the matching
-/// ran over `budget` glob steps.
+/// buffer and `SYN1019` when the matching ran over `budget` glob steps.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the environment, the Bit IR, its top and libraries, the patterns, the mode and the budget of one search"
+    reason = "the environment, the Bit IR, its top and libraries, the patterns, the boundaries and the budget of one search"
 )]
 pub fn boundary_pins(
     env: &mut Env,
@@ -68,38 +85,22 @@ pub fn boundary_pins(
     top: BModuleId,
     libs: Option<&LibSet>,
     patterns: &[String],
-    flat: bool,
     kept: &[BModuleId],
     lib: &MatchLib,
     budget: u64,
 ) -> Result<Option<BoundaryPins>, Diagnostic> {
-    // The shared copy keeps the instances of its boundaries: they are the stops of the plan, so
-    // only the pins of the scopes that the copy dissolves are looked at.
-    let plan = plan_flat(ir, top, kept, libs)?;
-    let found = find_pins(&plan, patterns, budget)?;
-    for w in inout_warnings(&plan, &found) {
+    let found = find_shared_pins(ir, top, kept, libs, patterns, budget)?;
+    for w in found.inouts {
         env.emit(w);
     }
-    if found.picks.is_empty() {
+    if found.parents.is_empty() {
         return Ok(None);
     }
-    if !flat {
-        return Err(Diagnostic::new(
-            SYN1018,
-            format!(
-                "hier.mode = shared keeps no hierarchy pin, and the constraints name {} pin{}, the first is {}",
-                found.picks.len(),
-                if found.picks.len() == 1 { "" } else { "s" },
-                plan.pin_label(&found.picks[0])
-            ),
-        ));
-    }
     let (buffer, area_um2) = pin_buffer(lib)?;
-    let keep = pin_keep(&plan, &found.picks);
     Ok(Some(BoundaryPins {
-        picks: found.picks,
+        parents: found.parents,
         buffer,
-        keep,
+        keep: found.keep,
         area_um2,
     }))
 }
@@ -128,7 +129,7 @@ pub struct InlineOut {
 /// The copy of the instances into their parents.
 #[derive(Default)]
 pub struct Inline {
-    /// The hierarchy pins to keep as buffers (flat copy only).
+    /// The hierarchy pins to keep as buffers.
     pub pins: Option<Arc<BoundaryPins>>,
     /// A fault for the tests; `None` in every flow.
     pub fault: Option<PinFault>,
@@ -147,7 +148,7 @@ impl Inline {
     .with_knobs(&["run.self_check", "synth", "hier"])
     .with_codes(&[
         "SYN1002", "SYN1004", "SYN1005", "SYN1006", "SYN1007", "SYN1008", "SYN1009",
-        "SYN1011", "SYN1012", "SYN1013", "SYN1014", "SYN1015", "SYN1016", "SYN1019",
+        "SYN1011", "SYN1012", "SYN1013", "SYN1014", "SYN1015", "SYN1016", "SYN1019", "SYN1020",
     ])
     .with_phases(&[
         "inline_plan",
@@ -177,6 +178,26 @@ fn swap_first_inputs(ir: &BitIr) -> Result<BitIr, Diagnostic> {
         }
     }
     Ok(out)
+}
+
+/// The buffers to put into the plan of each parent that holds some.
+fn holds_of(pins: Option<&BoundaryPins>, fault: Option<PinFault>) -> Vec<(BModuleId, PinHold<'_>)> {
+    pins.map(|p| {
+        p.parents
+            .iter()
+            .map(|q| {
+                (
+                    q.module,
+                    PinHold {
+                        picks: &q.picks,
+                        buffer: p.buffer,
+                        wrong_side: fault == Some(PinFault::BufferOnTheWrongSide),
+                    },
+                )
+            })
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 impl Pass<BitSubject> for Inline {
@@ -231,21 +252,20 @@ impl Pass<BitSubject> for Inline {
             .pins
             .as_deref()
             .filter(|_| self.fault != Some(PinFault::BufferNotMade));
-        let hold = pins.map(|p| PinHold {
-            picks: &p.picks,
-            buffer: p.buffer,
-            wrong_side: self.fault == Some(PinFault::BufferOnTheWrongSide),
-        });
+        let mut holds = holds_of(pins, self.fault);
+        if self.fault == Some(PinFault::HoldsOnlyAtTop) {
+            holds.retain(|(m, _)| *m == top);
+        }
         let (mut flat, copied) = if reaches {
             // With a boundary below the top (a block, or a shared content) the copy keeps its
-            // instances. The flat policy puts the buffers of the hierarchy pins into the plan
-            // of the top; the shared policy has none (`SYN1018`).
+            // instances. The buffers of the hierarchy pins go into the plan of the parent whose
+            // content has the scope.
             drop(phase);
             let _build = env.live.phase("inline_build");
-            copy_shared(source, top, &kept, libs, hold.as_ref(), &mut take)?
+            copy_shared(source, top, &kept, libs, &holds, &mut take)?
         } else {
             let mut plan = plan_flat(source, top, &[], libs)?;
-            if let Some(h) = &hold {
+            if let Some((_, h)) = holds.iter().find(|(m, _)| *m == top) {
                 plan = h.apply(plan, libs)?;
             }
             drop(phase);

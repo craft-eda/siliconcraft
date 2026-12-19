@@ -330,6 +330,8 @@ pub const SYN0916: Code = Code::warning("SYN0916");
 
 /// A role of an arithmetic region has no net after the mapping.
 pub const SYN0546: Code = Code::error("SYN0546");
+/// A boundary buffer of the Bit IR names a scope its module does not have.
+pub const SYN0547: Code = Code::error("SYN0547");
 
 /// An arithmetic region lost the roles of outputs that nothing reads.
 pub const SYN0918: Code = Code::note("SYN0918");
@@ -403,10 +405,12 @@ pub const SYN1015: Code = Code::error("SYN1015");
 pub const SYN1016: Code = Code::error("SYN1016");
 /// Pin queries of the constraints have a shape that cannot name a pin of a dissolved scope.
 pub const SYN1017: Code = Code::note("SYN1017");
-/// A constraint names a pin of a hierarchy and `hier.mode` is `shared`, which keeps no pin.
-pub const SYN1018: Code = Code::error("SYN1018");
+// `SYN1018` (a constraint names a pin of a hierarchy and `hier.mode` is `shared`) is retired and
+// never reused: the shared copy keeps a buffer on each pin of a scope that it dissolves.
 /// Matching the pin patterns of the constraints against the ports of the scopes ran over its budget.
 pub const SYN1019: Code = Code::error("SYN1019");
+/// The buffers of the hierarchy pins were planned for a module that the copy did not write.
+pub const SYN1020: Code = Code::error("SYN1020");
 /// Register bits replaced by a constant or merged into another register.
 pub const SYN1101: Code = Code::note("SYN1101");
 /// Register correspondence candidates dropped on the conflict budget or the round cap.
@@ -1347,6 +1351,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The stage `map` asks the cover for every signal of a role of an arithmetic region, in the polarity its readers use, and sets the nets of the roles as the boundary of the region. A signal that is not a constant has neither its net nor the net of its complement in the literal table of the mapping, so the region cannot name it. This is a fault of the mapping, not of the design. The message names the role and the region. The design is as it was. Severity: error.",
     },
     CodeInfo {
+        code: SYN0547,
+        summary: "a boundary buffer names a scope its module does not have",
+        explanation: "The stage `map` writes one row of the hierarchy record for each boundary buffer that a constraint named, on the scope of the buffer in the scope tree of its module. A buffer of the Bit IR names a scope number that the tree of the module does not have, so no row can be written and the timer would not find the pin. This is a fault of the Bit IR, not of the design. The message names the buffer, the module and the scope. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
         code: SYN0918,
         summary: "an arithmetic region lost the roles of outputs that nothing reads",
         explanation: "A pass removed the node of a sum bit or of the carry-out of an arithmetic region because nothing reads it. The region stays an adder with fewer outputs and loses the roles of those outputs. The message names the region and the number of roles. A region that loses its last output is dissolved instead (`DB0016`). Severity: note.",
@@ -1494,32 +1503,32 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1014,
         summary: "a pin of a constraint is an `inout` port bit",
-        explanation: "A hierarchy pin that a constraint names keeps its port bit as a buffer, so the constraint still has an object when the flat copy dissolves the scope. A pattern matched the bit of an `inout` port: no buffer can stand on a bidirectional port, so the bit is not kept and the constraint finds no pin there (the timing commands report it as `TIM0241`). The message names the pin. Severity: warning.",
+        explanation: "A hierarchy pin that a constraint names keeps its port bit as a buffer, so the constraint still has an object when the copy dissolves the scope. A pattern matched the bit of an `inout` port: no buffer can stand on a bidirectional port, so the bit is not kept and the constraint finds no pin there (the timing commands report it as `TIM0241`). The message names the pin. Severity: warning.",
     },
     CodeInfo {
         code: SYN1015,
         summary: "a constraint names pins of a hierarchy and the library has no usable buffer",
-        explanation: "The flat copy keeps each hierarchy pin that a constraint names as the smallest usable buffer of the library (under `synth.dont_use`), chosen by its function. The library set has no usable cell that is a buffer, so no pin can be kept. Load a library with a buffer, or drop the cells of `synth.dont_use` that hold the buffers. The design is as it was. Severity: error.",
+        explanation: "The copy keeps each hierarchy pin that a constraint names as the smallest usable buffer of the library (under `synth.dont_use`), chosen by its function. The library set has no usable cell that is a buffer, so no pin can be kept. Load a library with a buffer, or drop the cells of `synth.dont_use` that hold the buffers. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1016,
         summary: "a port bit that a constraint names has no binding at its occurrence",
-        explanation: "The flat copy was asked to keep a port bit as a buffer, and the bit is no input or output of the module of its occurrence, or the occurrence is the top: no value crosses it, so the buffer has nothing to hold. The message gives the row of the port and the occurrence. The design is as it was. Severity: error.",
+        explanation: "The copy was asked to keep a port bit as a buffer, and the bit is no input or output of the module of its occurrence, or the occurrence is the top: no value crosses it, so the buffer has nothing to hold. The message gives the row of the port and the occurrence. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1017,
         summary: "pin queries of the constraints cannot name a pin of a dissolved scope",
-        explanation: "A pin query with `-regexp`, `-filter` or `-of_objects` has no pattern that can be matched against the names of the ports before the netlist exists, so the flat copy keeps no pin for it: the query finds only the pins of the netlist. The message gives the number of such queries. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN1018,
-        summary: "a constraint names a pin of a hierarchy and `hier.mode` is `shared`",
-        explanation: "A hierarchy pin that a constraint names keeps its port bit as a buffer only in the flat copy (`hier.mode = flat`). The shared copy keeps no pin, so the constraint would find no object where it names the pin. A pin pattern of the stored constraints matched a port bit of a scope that the shared copy dissolves. The message names the first pin and the number of pins. Use `hier.mode = flat`, or remove the constraint on the pin. The design is as it was. Severity: error.",
+        explanation: "A pin query with `-regexp`, `-filter` or `-of_objects` has no pattern that can be matched against the names of the ports before the netlist exists, so the copy keeps no pin for it: the query finds only the pins of the netlist. The message gives the number of such queries. Severity: note.",
     },
     CodeInfo {
         code: SYN1019,
         summary: "matching the pin patterns of the constraints ran over its budget",
         explanation: "The patterns of the pin queries of the stored constraints are matched against the flat text of the port bits of the scopes (`path/port`). Each step of a match takes one step from one budget, the budget of a lookup of the timer (2^30 steps and 2048 more for each node of the Bit IR). A pattern of the form `*/name` with no other wildcard takes no step. The matching spent more than the budget, so a pattern may have found fewer pins than it names, and the copy stops instead of keeping a part of them. Narrow the patterns of the pin queries, for example with the name of the scope first. The message names the number of steps. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1020,
+        summary: "the buffers of the hierarchy pins were planned for a module the copy did not write",
+        explanation: "The search for the pins that the constraints name finds them in the plan of each module whose content the copy writes (the top, and each boundary that has an instance of its own), and the copy puts each buffer into the plan of that module. A module with buffers had no plan to copy: the search and the copy disagree on the boundaries, and the netlist would lack the pin. The message names the module. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1101,
