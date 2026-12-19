@@ -560,8 +560,9 @@ fn the_form_is_chosen_by_the_count_of_selects_at_any_start_width() {
 #[test]
 fn a_start_of_seventeen_bits_over_a_wide_operand_is_a_tree() {
     let t = run(&text(1 << 16, 17, 1), "word(expand_shiftx)");
-    // The tree reads 0 for a leaf at or past the operand, by record; the shift writes none.
-    assert_eq!(t.undef.rows().len(), 1);
+    // The tree reads 0 for a leaf at or past the operand, by record; the golden side holds both free
+    // values of the shift form, so the padding and the start past the operand are both records.
+    assert_eq!(t.undef.rows().len(), 2);
 }
 
 /// Faults of the pass are each named and parse back.
