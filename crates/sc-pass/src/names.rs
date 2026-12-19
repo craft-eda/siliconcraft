@@ -17,6 +17,7 @@ pub const PASS_NAMES: &[&str] = &[
     "mux_restructure",
     "prefix_recognize",
     // The array ops: memories into registers of array type, those into element registers, then the reads.
+    "memory_share",
     "memory_map",
     "retype_array_reg",
     "sroa",

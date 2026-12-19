@@ -577,6 +577,15 @@ note = "The decoded read of an array of 16 rows or more, made by `expand_array_g
 
 [[capability]]
 guide = "synthesis/elaboration#decoders-and-array-reads"
+name = "Same-address memory port sharing"
+need = "Merge the write ports of one memory that use the same address, with enables that are exclusive by construction or proved exclusive, and byte or bit lanes with constant masks, keeping the priority order"
+reference = "Yosys memory_share"
+status = "in-progress"
+issues = [1698]
+note = "The pass `memory_share` (stage `lower`, before `memory_map`) merges write ports next to each other in the priority order that have the same address value, by cost; the frontend does not emit memory ops, so only IR text reaches it."
+
+[[capability]]
+guide = "synthesis/elaboration#decoders-and-array-reads"
 name = "Memory to register array mapping"
 need = "Make each memory with its write and read ports a register array of one register per row, with the write priority, the byte and bit masks, and the keep flag, the region tags and the anchors kept"
 reference = "Yosys memory_map"

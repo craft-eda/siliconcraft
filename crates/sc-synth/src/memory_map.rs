@@ -287,7 +287,7 @@ pub fn scan_module(ir: &WordIr, m: WModuleId) -> Vec<MemSeed> {
 }
 
 /// The value of the constant `v` when it is one.
-fn const_of(ir: &WordIr, v: ValueId) -> Option<Bits> {
+pub(crate) fn const_of(ir: &WordIr, v: ValueId) -> Option<Bits> {
     let op = ir.value_op(v);
     (ir.op_kind(op) == OpKind::Const).then(|| ir.const_bits(op))
 }
@@ -619,7 +619,7 @@ struct Applied {
     clippy::many_single_char_names,
     reason = "m the module, s the step, a, i and v the operands"
 )]
-fn add_step(
+pub(crate) fn add_step(
     ir: &mut WordIr,
     m: WModuleId,
     s: &Step,

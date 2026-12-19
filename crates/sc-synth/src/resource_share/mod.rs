@@ -262,6 +262,47 @@ fn analyse(
     cluster::plan_module(ir, &g, opts, job)
 }
 
+/// Whether each pair of one-bit values of module `m` is never 1 together: `true` only for a pair
+/// that the solver shows exclusive within `conflicts` conflicts (the same prover as the sharing of
+/// operators). The second count is the pairs that stopped at the budget.
+///
+/// One graph and one solver for the call, so a caller makes one call for each module.
+///
+/// # Errors
+/// A cancelled job.
+pub(crate) fn exclusive_pairs(
+    ir: &WordIr,
+    m: WModuleId,
+    pairs: &[(ValueId, ValueId)],
+    conflicts: u64,
+    job: &Job,
+) -> Result<(Vec<bool>, u32), Diagnostic> {
+    let g = graph::ModGraph::load(ir, m);
+    let n = g.len();
+    let mut arena = cond::Arena::new(64 * n + 4096);
+    let mut prover = prove::Prover::new(
+        ir,
+        &g,
+        u32::try_from(64 * n + 100_000).unwrap_or(u32::MAX),
+        conflicts,
+        job.child(None),
+    );
+    let mut open = 0u32;
+    let mut out = Vec::with_capacity(pairs.len());
+    for (a, b) in pairs {
+        let (ca, cb) = (arena.atom(*a, 0), arena.atom(*b, 0));
+        match prover.exclusive(&arena, ca, cb)? {
+            prove::Excl::Yes => out.push(true),
+            prove::Excl::No => out.push(false),
+            prove::Excl::Open => {
+                open += 1;
+                out.push(false);
+            }
+        }
+    }
+    Ok((out, open))
+}
+
 /// Shares the exclusive operators of every module of `word`. Returns the new Word IR and the
 /// counts.
 ///

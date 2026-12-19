@@ -281,6 +281,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "gvn",
     },
     FaultEnum {
+        name: "MemoryShareFault",
+        file: "crates/sc-synth/src/memory_share.rs",
+        group: "memory_share",
+        prefix: "",
+        pass: "memory_share",
+    },
+    FaultEnum {
         name: "MemoryMapFault",
         file: "crates/sc-synth/src/memory_map.rs",
         group: "memory_map",

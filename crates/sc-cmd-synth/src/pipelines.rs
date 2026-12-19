@@ -22,9 +22,10 @@ use crate::uniquify::UniquifyCmd;
 use sc_opt::datapath::Datapath;
 use sc_synth::{
     Canonicalize, ClockGating, CsaMerge, Dce, ExpandArrayGet, ExpandShiftx, ExpandXor, FfExtract,
-    Gvn, Inline, InsertTies, LegalizeDff, LogicCommand, Lower, MemoryMap, MergeModules,
-    PortConstants, Predecode, RefineUndef, ResourceShare, RetypeArrayReg, Scan, Scorr,
-    SeqConstprop, Sroa, Techmap, Uniquify, WidthReduce, netlist_codes, runner_codes, techmap_codes,
+    Gvn, Inline, InsertTies, LegalizeDff, LogicCommand, Lower, MemoryMap, MemoryShare,
+    MergeModules, PortConstants, Predecode, RefineUndef, ResourceShare, RetypeArrayReg, Scan,
+    Scorr, SeqConstprop, Sroa, Techmap, Uniquify, WidthReduce, netlist_codes, runner_codes,
+    techmap_codes,
 };
 
 /// The default pipeline of `elaborate`.
@@ -49,6 +50,7 @@ pub(crate) const LOWER: HostedPipeline = HostedPipeline {
     stage: "lower",
     meta: Some(|| LowerCmd.meta()),
     passes: &[
+        MemoryShare::META,
         MemoryMap::META,
         RetypeArrayReg::META,
         Sroa::META,

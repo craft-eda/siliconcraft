@@ -51,6 +51,7 @@ pub mod lower_pass;
 pub mod map;
 pub mod matchlib;
 pub mod memory_map;
+pub mod memory_share;
 pub mod merge_modules;
 pub mod multipliers;
 pub mod netlist;
@@ -161,6 +162,7 @@ pub use matchlib::{
     RegionBuffer, ScanMux, best_tie, tie_cell, tie_output, usable,
 };
 pub use memory_map::{MemoryMap, MemoryMapCfg, MemoryMapCounts, MemoryMapEvidence, MemoryMapFault};
+pub use memory_share::{MemoryShare, MemoryShareCfg, MemoryShareCounts, MemoryShareFault};
 pub use merge_modules::{MergeFault, MergeModules, MergeOut};
 pub use netlist::{NetlistRefinement, NetlistSubject, netlist_codes, with_subject};
 pub use port_constants::{FactFault, PortConstants, PropagationRefinement};

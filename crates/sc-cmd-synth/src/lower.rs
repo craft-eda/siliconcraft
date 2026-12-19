@@ -17,10 +17,10 @@ use sc_synth::shared::{meet_notes, port_meet_bits};
 use sc_synth::{
     BoundaryPins, CopyMode, CsaMerge, CsaRecord, CsaRefinement, DatapathKnobs, DontUse,
     ExpandArrayGet, ExpandRefinement, ExpandShiftx, FfExtract, HierKnobs, Inline, InlineRefinement,
-    Lower, LowerOpts, LowerRefinement, MatchLib, MemoryMap, MemoryMapRefinement, MergeModules,
-    PortConstants, Predecode, PropagationRefinement, RefineUndef, RetypeArrayReg, RetypeRefinement,
-    Sroa, SroaRefinement, TOPS, Tops, WordPassKnobs, WordRefinement, WordSubject, applied_in,
-    blocks_in, has_unknown, pin_rows, registers_of, tops_in, word_ids_of,
+    Lower, LowerOpts, LowerRefinement, MatchLib, MemoryMap, MemoryMapRefinement, MemoryShare,
+    MergeModules, PortConstants, Predecode, PropagationRefinement, RefineUndef, RetypeArrayReg,
+    RetypeRefinement, Sroa, SroaRefinement, TOPS, Tops, WordPassKnobs, WordRefinement, WordSubject,
+    applied_in, blocks_in, has_unknown, pin_rows, registers_of, tops_in, word_ids_of,
 };
 use sc_word::{UNDEF_RECORDS, UndefRecord, UndefRecords, WORD, WordIr};
 use schemars::JsonSchema;
@@ -401,7 +401,7 @@ impl Command<Ctx> for LowerCmd {
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["lower", "commit"])
-        .with_optional_phases(&["memory_map", "retype_array_reg", "sroa", "ff_extract", "expand_array_get", "r4", "expand_shiftx", "predecode", "refine_undef", "csa_merge", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "pins", "inline_plan", "inline_build", "inline_check_sides", "inline_check_hash", "inline_check_cones", "scans", "scan", "plan", "apply", "structure", "specs", "pieces"])
+        .with_optional_phases(&["memory_share", "memory_map", "retype_array_reg", "sroa", "ff_extract", "expand_array_get", "r4", "expand_shiftx", "predecode", "refine_undef", "csa_merge", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "pins", "inline_plan", "inline_build", "inline_check_sides", "inline_check_hash", "inline_check_cones", "scans", "scan", "plan", "apply", "structure", "specs", "pieces"])
         .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
@@ -462,12 +462,24 @@ impl Command<Ctx> for LowerCmd {
         }
         let mut records: Vec<UndefRecord> = Vec::new();
         let mut expanded: Option<WordIr> = None;
+        if plan.has(MemoryShare::META.name) {
+            let mut share = MemoryShare::default();
+            let mut subject = WordSubject {
+                ir: word.clone(),
+                regions: design.dp_regions.clone(),
+                onehot_conflicts: 0,
+            };
+            let ran = run_pass(&mut ctx.env, &mut share, &mut subject, &WordRefinement)?;
+            if !ran.skipped {
+                expanded = Some(subject.ir);
+            }
+        }
         if plan.has(MemoryMap::META.name) {
             let knobs = ctx.env.pass_knobs_of(&plan, MemoryMap::META.name);
             let mut map = MemoryMap::from_knobs(&knobs)?;
             let check = MemoryMapRefinement::default();
             let mut subject = WordSubject {
-                ir: word.clone(),
+                ir: expanded.as_ref().unwrap_or(word).clone(),
                 regions: design.dp_regions.clone(),
                 onehot_conflicts: 0,
             };

@@ -83,9 +83,10 @@ use crate::techmap::{Techmap, TechmapRefinement};
 use crate::word::{WordRefinement, WordSubject};
 use crate::{
     Canonicalize, CsaFault, CsaMerge, CsaRefinement, ExpandArrayGet, ExpandFault, ExpandRefinement,
-    ExpandShiftx, Gvn, MemoryMap, MemoryMapFault, MemoryMapRefinement, Predecode, PredecodeFault,
-    RefineFault, RefineUndef, ResourceShare, RetypeArrayReg, RetypeFault, RetypeRefinement,
-    ShareFault, ShiftxFault, Sroa, SroaFault, SroaRefinement, WidthReduce,
+    ExpandShiftx, Gvn, MemoryMap, MemoryMapFault, MemoryMapRefinement, MemoryShare,
+    MemoryShareFault, Predecode, PredecodeFault, RefineFault, RefineUndef, ResourceShare,
+    RetypeArrayReg, RetypeFault, RetypeRefinement, ShareFault, ShiftxFault, Sroa, SroaFault,
+    SroaRefinement, WidthReduce,
 };
 
 /// A test-only fault of a pass, by name.
@@ -130,6 +131,8 @@ pub enum Mutation {
     Sroa(SroaFault),
     /// A fault of `retype_array_reg`.
     RetypeArrayReg(RetypeFault),
+    /// A fault of `memory_share`.
+    MemoryShare(MemoryShareFault),
     /// A fault of `memory_map`.
     MemoryMap(MemoryMapFault),
     /// A fault of `legalize_dff`.
@@ -245,6 +248,7 @@ impl Mutation {
             "csa_merge" => CsaFault::parse(rest).map(Mutation::CsaMerge),
             "sroa" => SroaFault::parse(rest).map(Mutation::Sroa),
             "retype_array_reg" => RetypeFault::parse(rest).map(Mutation::RetypeArrayReg),
+            "memory_share" => MemoryShareFault::parse(rest).map(Mutation::MemoryShare),
             "memory_map" => MemoryMapFault::parse(rest).map(Mutation::MemoryMap),
             "legalize_dff" => DffFault::parse(rest).map(Mutation::LegalizeDff),
             "inline" => PinFault::parse(rest).map(Mutation::Pins),
@@ -319,6 +323,7 @@ impl Mutation {
             Mutation::CsaMerge(f) => format!("csa_merge.{}", f.name()),
             Mutation::Sroa(f) => format!("sroa.{}", f.name()),
             Mutation::RetypeArrayReg(f) => format!("retype_array_reg.{}", f.name()),
+            Mutation::MemoryShare(f) => format!("memory_share.{}", f.name()),
             Mutation::MemoryMap(f) => format!("memory_map.{}", f.name()),
             Mutation::LegalizeDff(f) => format!("legalize_dff.{}", f.name()),
             Mutation::Pins(f) => format!("inline.{}", f.name()),
@@ -359,6 +364,11 @@ impl Mutation {
             RetypeFault::ALL
                 .iter()
                 .map(|f| Mutation::RetypeArrayReg(*f)),
+        );
+        v.extend(
+            MemoryShareFault::ALL
+                .iter()
+                .map(|f| Mutation::MemoryShare(*f)),
         );
         v.extend(MemoryMapFault::ALL.iter().map(|f| Mutation::MemoryMap(*f)));
         v.extend(DffFault::ALL.iter().map(|f| Mutation::LegalizeDff(*f)));
@@ -597,6 +607,7 @@ enum WordPass {
     WidthReduce(WidthReduce),
     Gvn(Gvn),
     ResourceShare(ResourceShare),
+    MemoryShare(MemoryShare),
     MemoryMap(MemoryMap),
     Sroa(Sroa),
     RetypeArrayReg(RetypeArrayReg),
@@ -616,6 +627,7 @@ pub const WORD_PASSES: &[PassMeta] = &[
     WidthReduce::META,
     Gvn::META,
     ResourceShare::META,
+    MemoryShare::META,
     MemoryMap::META,
     RetypeArrayReg::META,
     Sroa::META,
@@ -720,6 +732,27 @@ fn csa_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Dia
     Ok(WordPass::CsaMerge(p))
 }
 
+/// The pass `memory_share` of a pipeline text.
+fn memory_share_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
+    let mut p = MemoryShare::default();
+    for (k, v) in &spec.options {
+        if k != "conflicts" {
+            return Err(err(
+                SYN1504,
+                format!(
+                    "column {}: `memory_share` has no option `{k}`; the option is conflicts",
+                    spec.column
+                ),
+            ));
+        }
+        p.cfg.conflicts = Some(u64::try_from(int_option(spec, k, v, 1, 1_000_000)?).unwrap_or(1));
+    }
+    if let Some(Mutation::MemoryShare(f)) = mutation {
+        p.cfg.fault = Some(f);
+    }
+    Ok(WordPass::MemoryShare(p))
+}
+
 /// The pass `memory_map` of a pipeline text.
 fn memory_map_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
     let mut p = MemoryMap::from_knobs(&host_env("memory_map").knobs)?;
@@ -810,6 +843,7 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
             }
             Ok(WordPass::ResourceShare(p))
         }
+        n if n == MemoryShare::META.name => memory_share_pass(spec, mutation),
         n if n == MemoryMap::META.name => memory_map_pass(spec, mutation),
         n if n == Sroa::META.name => sroa_pass(spec, mutation),
         n if n == RetypeArrayReg::META.name => retype_pass(spec, mutation),
@@ -920,6 +954,7 @@ fn word_segment(
             WordPass::WidthReduce(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::Gvn(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::ResourceShare(p) => run_pass(env, p, subject, &WordRefinement)?,
+            WordPass::MemoryShare(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::MemoryMap(p) => {
                 p.cfg.evidence = true;
                 let check = MemoryMapRefinement::default();
