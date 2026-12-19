@@ -40,15 +40,7 @@ fn load(case: &str) -> NetlistText {
 fn inst_named(snap: &Snapshot, name: &str) -> InstId {
     (0..snap.design.insts.len())
         .map(InstId::new)
-        .find(|&i| {
-            snap.design.insts.is_alive(i)
-                && snap
-                    .design
-                    .names
-                    .get(snap.design.insts.name.get(i.raw()).raw())
-                    .as_ref()
-                    == name
-        })
+        .find(|&i| snap.design.insts.is_alive(i) && snap.design.inst_name(i) == name)
         .unwrap()
 }
 

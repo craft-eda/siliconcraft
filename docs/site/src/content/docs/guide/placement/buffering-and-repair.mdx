@@ -208,10 +208,11 @@ note[APP1316]: before: WNS -751 ps, TNS -10399 ps
 note[OPT0010]: 2 nets driven from the clock network are not rebuffered
 note[OPT0098]: 26 input ports have no driving cell, such as `rst_n`; their nets are not rebuffered
 note[OPT0099]: 28 nets drive an output port, such as `q`; they are not rebuffered
-note[OPT0097]: 46 roots rebuffered, 631 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 56 nets left out for other reasons; 0 buffers out, 56 in; largest gains in the slack frame: `n287` 495.5 ps, `n301` 358.0 ps, `qn10` 184.2 ps, `qn17` 183.2 ps, `qn4` 174.5 ps, `qn7` 172.4 ps, `qn11` 172.0 ps, `qn5` 171.8 ps, `qn18` 170.8 ps, `qn20` 169.5 ps
-✓ legalize  place.lg.disp.max 13 877.23  place.hpwl.dbu 12 705 775
+note[OPT0140]: 36 drivers got another cell with their buffer tree, such as `g396`
+note[OPT0097]: 75 roots rebuffered, 602 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 56 nets left out for other reasons; 0 buffers out, 49 in; largest gains in the slack frame: `n287` 495.5 ps, `n301` 358.0 ps, `qn17` 183.2 ps, `qn10` 183.1 ps, `qn4` 174.5 ps, `qn7` 172.4 ps, `qn11` 172.0 ps, `qn5` 171.8 ps, `qn18` 170.8 ps, `qn20` 169.5 ps
+✓ legalize  place.lg.disp.max 13 877.23  place.hpwl.dbu 12 648 700
 ✓ wns.after
-note[APP1316]: after: WNS -464 ps, TNS -5974 ps
+note[APP1316]: after: WNS -430 ps, TNS -5346 ps
 25 repeated diagnostics not shown; all are in the run record
 ```
 

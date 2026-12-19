@@ -1695,13 +1695,8 @@ fn body(
                     - i64::from(sites_of(libs, r.from).unwrap_or(0));
             }
             if let Some(r) = resizes.first() {
-                use sc_core::names::NameLookup as _;
-                out.first_resized.get_or_insert_with(|| {
-                    snap1
-                        .design
-                        .name(*snap1.design.insts.name.get(r.inst.raw()))
-                        .to_owned()
-                });
+                out.first_resized
+                    .get_or_insert_with(|| snap1.design.inst_name(r.inst).into_owned());
             }
             row.resized = resizes.len() as u64;
             out.drivers_resized += row.resized;
