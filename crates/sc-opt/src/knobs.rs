@@ -122,6 +122,15 @@ sc_api::knobs! {
         /// stuck, once the slack of that endpoint has moved by more than the band of the worst
         /// slack (`wns_band_pct`) since it was left (`OPT0148`). 0 never goes back.
         revisits: i64 = 4, range(0, 100_000), proposed, experimental, semantic;
+        /// How often the setup repair rebuffers where it stalled: when the main phase leaves the
+        /// worst endpoint stuck, the phase ends on its best state, the trees of the roots below
+        /// slack 0 are rebuilt by the pass `rebuffer` under `stall_area_bound` and the repair
+        /// starts again (`OPT0147`). 0 never rebuffers. A step that places its changed cells
+        /// does not rebuffer, since the rebuffer places its buffers off the sites (`OPT0149`).
+        stall_rounds: i64 = 2, range(0, 1000), proposed, experimental, semantic;
+        /// The area bound per gain of the rebuffer where the setup repair stalled, in the units
+        /// of `opt.rebuffer.area_bound`: unit delays gained per unit width added.
+        stall_area_bound: f64 = 0.5, range(0.0, 1.0e6), proposed, experimental, semantic;
         /// The most rounds of the phase `hold` of `optimize` (its `max_rounds` default).
         hold_rounds: i64 = 40, range(1, 100_000), proposed, experimental, semantic;
         /// How far in ps an endpoint may end below its floor in the do-no-harm guards of the phase

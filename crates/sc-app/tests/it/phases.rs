@@ -581,7 +581,11 @@ fn place_route_cts_and_pdn_steps_record_their_phases() {
     );
     let at = |p: &str| timing.iter().find(|(q, _)| q == p).map(|r| r.1);
     assert_eq!(at("setup"), Some(1), "{timing:?}");
-    assert_eq!(at("setup/repair"), Some(1), "{timing:?}");
+    // The search runs once, and once more after each stall step (at most
+    // `opt.repair_timing.stall_rounds`, 2), whose rebuffer opens its own phases.
+    let repairs = at("setup/repair").unwrap();
+    assert!((1..=3).contains(&repairs), "{timing:?}");
+    assert_eq!(at("setup/strip").is_some(), repairs > 1, "{timing:?}");
     let syncs = at("setup/repair/sync").unwrap();
     assert!(syncs >= 1, "{timing:?}");
     assert_eq!(at("setup/repair/edit"), Some(syncs), "{timing:?}");

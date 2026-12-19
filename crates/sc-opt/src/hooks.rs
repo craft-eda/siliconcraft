@@ -48,6 +48,12 @@ pub enum EngineFault {
     NoBand,
     /// The main phase never goes back to a worst endpoint it left stuck (`engine.no_revisit`).
     NoRevisit,
+    /// The main phase does not end where it leaves the worst endpoint stuck, so the step never
+    /// rebuffers there (`engine.no_stall_rebuffer`).
+    NoStallRebuffer,
+    /// A step that places the cells it changes still ends its main phase where it leaves the
+    /// worst endpoint stuck and rebuffers there (`engine.stall_when_placed`).
+    StallWhenPlaced,
 }
 
 /// A fault of the design-rule repair (pass `repair_design`).
@@ -520,6 +526,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.end_on_last",
     "engine.no_band",
     "engine.no_revisit",
+    "engine.no_stall_rebuffer",
+    "engine.stall_when_placed",
     "remap.corrupt_splices",
     "trees.threshold_exclusive",
     "trees.corner_placed",
@@ -586,7 +594,7 @@ mod bit_tests {
             (edit, edit),
             (
                 Fault::Engine(EngineFault::WnsOnly),
-                Fault::Engine(EngineFault::NoRevisit),
+                Fault::Engine(EngineFault::StallWhenPlaced),
             ),
             (
                 Fault::Drv(DrvFault::NoClamp),
@@ -641,9 +649,9 @@ impl EditFault {
 
 #[cfg(feature = "testing")]
 impl EngineFault {
-    /// The number of variants: the last one plus one. A variant added after `NoRevisit`
+    /// The number of variants: the last one plus one. A variant added after `StallWhenPlaced`
     /// changes this line.
-    const COUNT: u8 = EngineFault::NoRevisit as u8 + 1;
+    const COUNT: u8 = EngineFault::StallWhenPlaced as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

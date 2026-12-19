@@ -1,0 +1,438 @@
+# RUN: netlist(repair_setup{legalize=true,wire="steiner",delay_calc="correlate",stuck_passes=1,stall_rounds=1,revisits=0}) threads=8
+# MUTATE: engine.stall_when_placed
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.001 0.2
+sdc create_clock -name clk -period 0.3
+sdc set_input_delay 0 -clock clk [get_ports a]
+sdc set_input_transition 0.02 [get_ports a]
+sdc set_output_delay 0.008 -clock clk [get_ports y0]
+sdc set_output_delay 0.063 -clock clk [get_ports y1]
+sdc set_output_delay 0.026 -clock clk [get_ports y2]
+sdc set_output_delay 0.007 -clock clk [get_ports y3]
+sdc set_output_delay 0.067 -clock clk [get_ports y4]
+sdc set_output_delay 0.07 -clock clk [get_ports y5]
+sdc set_output_delay 0.073 -clock clk [get_ports y6]
+sdc set_output_delay 0.075 -clock clk [get_ports y7]
+sdc set_output_delay 0.046 -clock clk [get_ports y8]
+sdc set_dont_touch [get_cells {s3 s6}]
+die 0 0 300000 300000
+row r0 unithd 0 0 N 652 460 0
+row r1 unithd 0 2720 FS 652 460 0
+row r2 unithd 0 5440 N 652 460 0
+row r3 unithd 0 8160 FS 652 460 0
+row r4 unithd 0 10880 N 652 460 0
+row r5 unithd 0 13600 FS 652 460 0
+row r6 unithd 0 16320 N 652 460 0
+row r7 unithd 0 19040 FS 652 460 0
+row r8 unithd 0 21760 N 652 460 0
+row r9 unithd 0 24480 FS 652 460 0
+row r10 unithd 0 27200 N 652 460 0
+row r11 unithd 0 29920 FS 652 460 0
+row r12 unithd 0 32640 N 652 460 0
+row r13 unithd 0 35360 FS 652 460 0
+row r14 unithd 0 38080 N 652 460 0
+row r15 unithd 0 40800 FS 652 460 0
+row r16 unithd 0 43520 N 652 460 0
+row r17 unithd 0 46240 FS 652 460 0
+row r18 unithd 0 48960 N 652 460 0
+row r19 unithd 0 51680 FS 652 460 0
+row r20 unithd 0 54400 N 652 460 0
+row r21 unithd 0 57120 FS 652 460 0
+row r22 unithd 0 59840 N 652 460 0
+row r23 unithd 0 62560 FS 652 460 0
+row r24 unithd 0 65280 N 652 460 0
+row r25 unithd 0 68000 FS 652 460 0
+row r26 unithd 0 70720 N 652 460 0
+row r27 unithd 0 73440 FS 652 460 0
+row r28 unithd 0 76160 N 652 460 0
+row r29 unithd 0 78880 FS 652 460 0
+row r30 unithd 0 81600 N 652 460 0
+row r31 unithd 0 84320 FS 652 460 0
+row r32 unithd 0 87040 N 652 460 0
+row r33 unithd 0 89760 FS 652 460 0
+row r34 unithd 0 92480 N 652 460 0
+row r35 unithd 0 95200 FS 652 460 0
+row r36 unithd 0 97920 N 652 460 0
+row r37 unithd 0 100640 FS 652 460 0
+row r38 unithd 0 103360 N 652 460 0
+row r39 unithd 0 106080 FS 652 460 0
+row r40 unithd 0 108800 N 652 460 0
+row r41 unithd 0 111520 FS 652 460 0
+row r42 unithd 0 114240 N 652 460 0
+row r43 unithd 0 116960 FS 652 460 0
+row r44 unithd 0 119680 N 652 460 0
+row r45 unithd 0 122400 FS 652 460 0
+row r46 unithd 0 125120 N 652 460 0
+row r47 unithd 0 127840 FS 652 460 0
+row r48 unithd 0 130560 N 652 460 0
+row r49 unithd 0 133280 FS 652 460 0
+row r50 unithd 0 136000 N 652 460 0
+row r51 unithd 0 138720 FS 652 460 0
+row r52 unithd 0 141440 N 652 460 0
+row r53 unithd 0 144160 FS 652 460 0
+row r54 unithd 0 146880 N 652 460 0
+row r55 unithd 0 149600 FS 652 460 0
+row r56 unithd 0 152320 N 652 460 0
+row r57 unithd 0 155040 FS 652 460 0
+row r58 unithd 0 157760 N 652 460 0
+row r59 unithd 0 160480 FS 652 460 0
+row r60 unithd 0 163200 N 652 460 0
+row r61 unithd 0 165920 FS 652 460 0
+row r62 unithd 0 168640 N 652 460 0
+row r63 unithd 0 171360 FS 652 460 0
+row r64 unithd 0 174080 N 652 460 0
+row r65 unithd 0 176800 FS 652 460 0
+row r66 unithd 0 179520 N 652 460 0
+row r67 unithd 0 182240 FS 652 460 0
+row r68 unithd 0 184960 N 652 460 0
+row r69 unithd 0 187680 FS 652 460 0
+row r70 unithd 0 190400 N 652 460 0
+row r71 unithd 0 193120 FS 652 460 0
+row r72 unithd 0 195840 N 652 460 0
+row r73 unithd 0 198560 FS 652 460 0
+row r74 unithd 0 201280 N 652 460 0
+row r75 unithd 0 204000 FS 652 460 0
+row r76 unithd 0 206720 N 652 460 0
+row r77 unithd 0 209440 FS 652 460 0
+row r78 unithd 0 212160 N 652 460 0
+row r79 unithd 0 214880 FS 652 460 0
+row r80 unithd 0 217600 N 652 460 0
+row r81 unithd 0 220320 FS 652 460 0
+row r82 unithd 0 223040 N 652 460 0
+row r83 unithd 0 225760 FS 652 460 0
+row r84 unithd 0 228480 N 652 460 0
+row r85 unithd 0 231200 FS 652 460 0
+row r86 unithd 0 233920 N 652 460 0
+row r87 unithd 0 236640 FS 652 460 0
+row r88 unithd 0 239360 N 652 460 0
+row r89 unithd 0 242080 FS 652 460 0
+row r90 unithd 0 244800 N 652 460 0
+row r91 unithd 0 247520 FS 652 460 0
+row r92 unithd 0 250240 N 652 460 0
+row r93 unithd 0 252960 FS 652 460 0
+row r94 unithd 0 255680 N 652 460 0
+row r95 unithd 0 258400 FS 652 460 0
+row r96 unithd 0 261120 N 652 460 0
+row r97 unithd 0 263840 FS 652 460 0
+row r98 unithd 0 266560 N 652 460 0
+row r99 unithd 0 269280 FS 652 460 0
+row r100 unithd 0 272000 N 652 460 0
+row r101 unithd 0 274720 FS 652 460 0
+row r102 unithd 0 277440 N 652 460 0
+row r103 unithd 0 280160 FS 652 460 0
+row r104 unithd 0 282880 N 652 460 0
+row r105 unithd 0 285600 FS 652 460 0
+row r106 unithd 0 288320 N 652 460 0
+row r107 unithd 0 291040 FS 652 460 0
+row r108 unithd 0 293760 N 652 460 0
+row r109 unithd 0 296480 FS 652 460 0
+pin a 0 150000
+pin y0 96000 268000
+pin y1 197000 184000
+pin y2 254000 142000
+pin y3 119000 69000
+pin y4 238000 91000
+pin y5 256000 217000
+pin y6 82000 178000
+pin y7 273000 285000
+pin y8 225000 199000
+place d 5000 150000
+place b0 59000 231000
+place b1 58000 102000
+place b2 35000 115000
+place s0 88000 268000
+place s1 189000 184000
+place s2 246000 142000
+place s3 111000 69000
+place s4 230000 91000
+place s5 248000 217000
+place s6 74000 178000
+place s7 265000 285000
+place s8 217000 199000
+module top (a, y0, y1, y2, y3, y4, y5, y6, y7, y8);
+  input a;
+  output y0, y1, y2, y3, y4, y5, y6, y7, y8;
+  wire w, n0, n1, n2;
+  sky130_fd_sc_hd__inv_1 d (.A(a), .Y(w));
+  sky130_fd_sc_hd__buf_1 b0 (.A(w), .X(n0));
+  sky130_fd_sc_hd__buf_1 b1 (.A(w), .X(n1));
+  sky130_fd_sc_hd__buf_1 b2 (.A(w), .X(n2));
+  sky130_fd_sc_hd__inv_1 s6 (.A(n0), .Y(y6));
+  sky130_fd_sc_hd__buf_1 s7 (.A(n0), .X(y7));
+  sky130_fd_sc_hd__buf_1 s8 (.A(n0), .X(y8));
+  sky130_fd_sc_hd__buf_1 s4 (.A(n1), .X(y4));
+  sky130_fd_sc_hd__inv_1 s0 (.A(n1), .Y(y0));
+  sky130_fd_sc_hd__buf_1 s3 (.A(n1), .X(y3));
+  sky130_fd_sc_hd__inv_1 s2 (.A(n2), .Y(y2));
+  sky130_fd_sc_hd__inv_1 s5 (.A(n2), .Y(y5));
+  sky130_fd_sc_hd__buf_1 s1 (.A(n2), .X(y1));
+endmodule
+# CHECK: sc.netlist 1
+# CHECK-NEXT: liberty ../../libs/sky130.lib
+# CHECK-NEXT: tech_lef ../../libs/sky130.tlef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+# CHECK-NEXT: wire_rc 0.001 0.2
+# CHECK-NEXT: sdc create_clock -name clk -period 0.3
+# CHECK-NEXT: sdc set_input_delay 0 -clock clk [get_ports a]
+# CHECK-NEXT: sdc set_input_transition 0.02 [get_ports a]
+# CHECK-NEXT: sdc set_output_delay 0.008 -clock clk [get_ports y0]
+# CHECK-NEXT: sdc set_output_delay 0.063 -clock clk [get_ports y1]
+# CHECK-NEXT: sdc set_output_delay 0.026 -clock clk [get_ports y2]
+# CHECK-NEXT: sdc set_output_delay 0.007 -clock clk [get_ports y3]
+# CHECK-NEXT: sdc set_output_delay 0.067 -clock clk [get_ports y4]
+# CHECK-NEXT: sdc set_output_delay 0.07 -clock clk [get_ports y5]
+# CHECK-NEXT: sdc set_output_delay 0.073 -clock clk [get_ports y6]
+# CHECK-NEXT: sdc set_output_delay 0.075 -clock clk [get_ports y7]
+# CHECK-NEXT: sdc set_output_delay 0.046 -clock clk [get_ports y8]
+# CHECK-NEXT: sdc set_dont_touch [get_cells {s3 s6}]
+# CHECK-NEXT: die 0 0 300000 300000
+# CHECK-NEXT: row r0 unithd 0 0 N 652 460 0
+# CHECK-NEXT: row r1 unithd 0 2720 FS 652 460 0
+# CHECK-NEXT: row r2 unithd 0 5440 N 652 460 0
+# CHECK-NEXT: row r3 unithd 0 8160 FS 652 460 0
+# CHECK-NEXT: row r4 unithd 0 10880 N 652 460 0
+# CHECK-NEXT: row r5 unithd 0 13600 FS 652 460 0
+# CHECK-NEXT: row r6 unithd 0 16320 N 652 460 0
+# CHECK-NEXT: row r7 unithd 0 19040 FS 652 460 0
+# CHECK-NEXT: row r8 unithd 0 21760 N 652 460 0
+# CHECK-NEXT: row r9 unithd 0 24480 FS 652 460 0
+# CHECK-NEXT: row r10 unithd 0 27200 N 652 460 0
+# CHECK-NEXT: row r11 unithd 0 29920 FS 652 460 0
+# CHECK-NEXT: row r12 unithd 0 32640 N 652 460 0
+# CHECK-NEXT: row r13 unithd 0 35360 FS 652 460 0
+# CHECK-NEXT: row r14 unithd 0 38080 N 652 460 0
+# CHECK-NEXT: row r15 unithd 0 40800 FS 652 460 0
+# CHECK-NEXT: row r16 unithd 0 43520 N 652 460 0
+# CHECK-NEXT: row r17 unithd 0 46240 FS 652 460 0
+# CHECK-NEXT: row r18 unithd 0 48960 N 652 460 0
+# CHECK-NEXT: row r19 unithd 0 51680 FS 652 460 0
+# CHECK-NEXT: row r20 unithd 0 54400 N 652 460 0
+# CHECK-NEXT: row r21 unithd 0 57120 FS 652 460 0
+# CHECK-NEXT: row r22 unithd 0 59840 N 652 460 0
+# CHECK-NEXT: row r23 unithd 0 62560 FS 652 460 0
+# CHECK-NEXT: row r24 unithd 0 65280 N 652 460 0
+# CHECK-NEXT: row r25 unithd 0 68000 FS 652 460 0
+# CHECK-NEXT: row r26 unithd 0 70720 N 652 460 0
+# CHECK-NEXT: row r27 unithd 0 73440 FS 652 460 0
+# CHECK-NEXT: row r28 unithd 0 76160 N 652 460 0
+# CHECK-NEXT: row r29 unithd 0 78880 FS 652 460 0
+# CHECK-NEXT: row r30 unithd 0 81600 N 652 460 0
+# CHECK-NEXT: row r31 unithd 0 84320 FS 652 460 0
+# CHECK-NEXT: row r32 unithd 0 87040 N 652 460 0
+# CHECK-NEXT: row r33 unithd 0 89760 FS 652 460 0
+# CHECK-NEXT: row r34 unithd 0 92480 N 652 460 0
+# CHECK-NEXT: row r35 unithd 0 95200 FS 652 460 0
+# CHECK-NEXT: row r36 unithd 0 97920 N 652 460 0
+# CHECK-NEXT: row r37 unithd 0 100640 FS 652 460 0
+# CHECK-NEXT: row r38 unithd 0 103360 N 652 460 0
+# CHECK-NEXT: row r39 unithd 0 106080 FS 652 460 0
+# CHECK-NEXT: row r40 unithd 0 108800 N 652 460 0
+# CHECK-NEXT: row r41 unithd 0 111520 FS 652 460 0
+# CHECK-NEXT: row r42 unithd 0 114240 N 652 460 0
+# CHECK-NEXT: row r43 unithd 0 116960 FS 652 460 0
+# CHECK-NEXT: row r44 unithd 0 119680 N 652 460 0
+# CHECK-NEXT: row r45 unithd 0 122400 FS 652 460 0
+# CHECK-NEXT: row r46 unithd 0 125120 N 652 460 0
+# CHECK-NEXT: row r47 unithd 0 127840 FS 652 460 0
+# CHECK-NEXT: row r48 unithd 0 130560 N 652 460 0
+# CHECK-NEXT: row r49 unithd 0 133280 FS 652 460 0
+# CHECK-NEXT: row r50 unithd 0 136000 N 652 460 0
+# CHECK-NEXT: row r51 unithd 0 138720 FS 652 460 0
+# CHECK-NEXT: row r52 unithd 0 141440 N 652 460 0
+# CHECK-NEXT: row r53 unithd 0 144160 FS 652 460 0
+# CHECK-NEXT: row r54 unithd 0 146880 N 652 460 0
+# CHECK-NEXT: row r55 unithd 0 149600 FS 652 460 0
+# CHECK-NEXT: row r56 unithd 0 152320 N 652 460 0
+# CHECK-NEXT: row r57 unithd 0 155040 FS 652 460 0
+# CHECK-NEXT: row r58 unithd 0 157760 N 652 460 0
+# CHECK-NEXT: row r59 unithd 0 160480 FS 652 460 0
+# CHECK-NEXT: row r60 unithd 0 163200 N 652 460 0
+# CHECK-NEXT: row r61 unithd 0 165920 FS 652 460 0
+# CHECK-NEXT: row r62 unithd 0 168640 N 652 460 0
+# CHECK-NEXT: row r63 unithd 0 171360 FS 652 460 0
+# CHECK-NEXT: row r64 unithd 0 174080 N 652 460 0
+# CHECK-NEXT: row r65 unithd 0 176800 FS 652 460 0
+# CHECK-NEXT: row r66 unithd 0 179520 N 652 460 0
+# CHECK-NEXT: row r67 unithd 0 182240 FS 652 460 0
+# CHECK-NEXT: row r68 unithd 0 184960 N 652 460 0
+# CHECK-NEXT: row r69 unithd 0 187680 FS 652 460 0
+# CHECK-NEXT: row r70 unithd 0 190400 N 652 460 0
+# CHECK-NEXT: row r71 unithd 0 193120 FS 652 460 0
+# CHECK-NEXT: row r72 unithd 0 195840 N 652 460 0
+# CHECK-NEXT: row r73 unithd 0 198560 FS 652 460 0
+# CHECK-NEXT: row r74 unithd 0 201280 N 652 460 0
+# CHECK-NEXT: row r75 unithd 0 204000 FS 652 460 0
+# CHECK-NEXT: row r76 unithd 0 206720 N 652 460 0
+# CHECK-NEXT: row r77 unithd 0 209440 FS 652 460 0
+# CHECK-NEXT: row r78 unithd 0 212160 N 652 460 0
+# CHECK-NEXT: row r79 unithd 0 214880 FS 652 460 0
+# CHECK-NEXT: row r80 unithd 0 217600 N 652 460 0
+# CHECK-NEXT: row r81 unithd 0 220320 FS 652 460 0
+# CHECK-NEXT: row r82 unithd 0 223040 N 652 460 0
+# CHECK-NEXT: row r83 unithd 0 225760 FS 652 460 0
+# CHECK-NEXT: row r84 unithd 0 228480 N 652 460 0
+# CHECK-NEXT: row r85 unithd 0 231200 FS 652 460 0
+# CHECK-NEXT: row r86 unithd 0 233920 N 652 460 0
+# CHECK-NEXT: row r87 unithd 0 236640 FS 652 460 0
+# CHECK-NEXT: row r88 unithd 0 239360 N 652 460 0
+# CHECK-NEXT: row r89 unithd 0 242080 FS 652 460 0
+# CHECK-NEXT: row r90 unithd 0 244800 N 652 460 0
+# CHECK-NEXT: row r91 unithd 0 247520 FS 652 460 0
+# CHECK-NEXT: row r92 unithd 0 250240 N 652 460 0
+# CHECK-NEXT: row r93 unithd 0 252960 FS 652 460 0
+# CHECK-NEXT: row r94 unithd 0 255680 N 652 460 0
+# CHECK-NEXT: row r95 unithd 0 258400 FS 652 460 0
+# CHECK-NEXT: row r96 unithd 0 261120 N 652 460 0
+# CHECK-NEXT: row r97 unithd 0 263840 FS 652 460 0
+# CHECK-NEXT: row r98 unithd 0 266560 N 652 460 0
+# CHECK-NEXT: row r99 unithd 0 269280 FS 652 460 0
+# CHECK-NEXT: row r100 unithd 0 272000 N 652 460 0
+# CHECK-NEXT: row r101 unithd 0 274720 FS 652 460 0
+# CHECK-NEXT: row r102 unithd 0 277440 N 652 460 0
+# CHECK-NEXT: row r103 unithd 0 280160 FS 652 460 0
+# CHECK-NEXT: row r104 unithd 0 282880 N 652 460 0
+# CHECK-NEXT: row r105 unithd 0 285600 FS 652 460 0
+# CHECK-NEXT: row r106 unithd 0 288320 N 652 460 0
+# CHECK-NEXT: row r107 unithd 0 291040 FS 652 460 0
+# CHECK-NEXT: row r108 unithd 0 293760 N 652 460 0
+# CHECK-NEXT: row r109 unithd 0 296480 FS 652 460 0
+# CHECK-NEXT: pin a 0 150000
+# CHECK-NEXT: pin y0 96000 268000
+# CHECK-NEXT: pin y1 197000 184000
+# CHECK-NEXT: pin y2 254000 142000
+# CHECK-NEXT: pin y3 119000 69000
+# CHECK-NEXT: pin y4 238000 91000
+# CHECK-NEXT: pin y5 256000 217000
+# CHECK-NEXT: pin y6 82000 178000
+# CHECK-NEXT: pin y7 273000 285000
+# CHECK-NEXT: pin y8 225000 199000
+# CHECK-NEXT: place d 5060 149600 FS
+# CHECK-NEXT: place b0 58880 231200 FS
+# CHECK-NEXT: place b1 57960 100640 FS
+# CHECK-NEXT: place b2 34960 114240
+# CHECK-NEXT: place s6 74000 178000
+# CHECK-NEXT: place s7 265000 285000
+# CHECK-NEXT: place s8 217000 199000
+# CHECK-NEXT: place s4 230000 91000
+# CHECK-NEXT: place s0 88000 268000
+# CHECK-NEXT: place s3 111000 69000
+# CHECK-NEXT: place s2 246100 141440
+# CHECK-NEXT: place s5 247940 217600
+# CHECK-NEXT: place s1 189000 184000
+# CHECK-NEXT: module top (a, y0, y1, y2, y3, y4, y5, y6, y7, y8);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   output y0;
+# CHECK-NEXT:   output y1;
+# CHECK-NEXT:   output y2;
+# CHECK-NEXT:   output y3;
+# CHECK-NEXT:   output y4;
+# CHECK-NEXT:   output y5;
+# CHECK-NEXT:   output y6;
+# CHECK-NEXT:   output y7;
+# CHECK-NEXT:   output y8;
+# CHECK-NEXT:   wire w;
+# CHECK-NEXT:   wire n0;
+# CHECK-NEXT:   wire n1;
+# CHECK-NEXT:   wire n2;
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_8 d (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .Y(w)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 b0 (
+# CHECK-NEXT:     .A(w),
+# CHECK-NEXT:     .X(n0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 b1 (
+# CHECK-NEXT:     .A(w),
+# CHECK-NEXT:     .X(n1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 b2 (
+# CHECK-NEXT:     .A(w),
+# CHECK-NEXT:     .X(n2)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s6 (
+# CHECK-NEXT:     .A(n0),
+# CHECK-NEXT:     .Y(y6)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 s7 (
+# CHECK-NEXT:     .A(n0),
+# CHECK-NEXT:     .X(y7)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 s8 (
+# CHECK-NEXT:     .A(n0),
+# CHECK-NEXT:     .X(y8)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 s4 (
+# CHECK-NEXT:     .A(n1),
+# CHECK-NEXT:     .X(y4)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s0 (
+# CHECK-NEXT:     .A(n1),
+# CHECK-NEXT:     .Y(y0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 s3 (
+# CHECK-NEXT:     .A(n1),
+# CHECK-NEXT:     .X(y3)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_2 s2 (
+# CHECK-NEXT:     .A(n2),
+# CHECK-NEXT:     .Y(y2)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_2 s5 (
+# CHECK-NEXT:     .A(n2),
+# CHECK-NEXT:     .Y(y5)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 s1 (
+# CHECK-NEXT:     .A(n2),
+# CHECK-NEXT:     .X(y1)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0425: 78 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__buf_1: A -> X rise, sky130_fd_sc_hd__buf_1: A -> X fall, sky130_fd_sc_hd__buf_2: A -> X rise)
+# CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
+# CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
+# CHECK-NEXT: // diag TIM0210: 9 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y0, y1, y2, y3, y4, ...)
+# CHECK-NEXT: // diag OPT0119: the design is not legal at the start, the cells of each pass are placed with no other cell moving: off_grid 13 (first: d at (5000, 150000) is not on a row boundary (row at y 149600)), orientation 8 (first: d is N, the row at y 149600 is FS)
+# CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0425: 78 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__buf_1: A -> X rise, sky130_fd_sc_hd__buf_1: A -> X fall, sky130_fd_sc_hd__buf_2: A -> X rise)
+# CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
+# CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
+# CHECK-NEXT: // diag TIM0210: 9 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y0, y1, y2, y3, y4, ...)
+# CHECK-NEXT: // diag OPT0149: the main phase left the worst endpoint stuck at pass 9, but this step places the cells it changes, so it does not rebuffer there: the rebuffer places its buffers off the sites
+# CHECK-NEXT: // diag OPT0125: 2 endpoints were left after 2 passes that did not improve, the first is endpoint 1
+# CHECK-NEXT: // diag OPT0126: 7 endpoints have no move at any driver of their worst path, the first is endpoint 2

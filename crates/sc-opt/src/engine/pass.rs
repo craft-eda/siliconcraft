@@ -8,13 +8,16 @@ use sc_core::id::LibCellId;
 use sc_kernel::{Cx, Env, fail_in};
 use sc_synth::DontUse;
 
+use crate::codes::STALL_REBUFFER;
 use crate::engine::read::site_area;
+use crate::hooks::{EngineFault, armed};
+use crate::setup::AREA_UNIT;
 use crate::{OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, usable_buffers};
 use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::NetlistSubject;
 use sc_timing::Rules;
 
-use super::legacy::{Changes, DECREASING_MAX, Search, SearchCfg, StopRule};
+use super::legacy::{Changes, DECREASING_MAX, Search, SearchCfg, Stall, StopRule};
 use super::report::StepReport;
 
 /// What a run of the pass did: its report and the changes it made. Before a run, and for a run
@@ -50,6 +53,10 @@ pub struct RepairSetup {
     pub stuck_passes: u32,
     /// How often the main phase goes back to a worst endpoint it left stuck.
     pub revisits: u32,
+    /// How often the step rebuffers where it stalled and starts again.
+    pub stall_rounds: u32,
+    /// The area bound per gain of that rebuffer.
+    pub stall_area_bound: f64,
     /// The label of the commits and the prefix of the metrics.
     pub label: &'static str,
     /// The clock nets and the objects the constraints name, which no buffer removal touches.
@@ -124,6 +131,8 @@ impl RepairSetup {
             // The ranges of both knobs start at 0 or 1 and end far below `u32::MAX`.
             stuck_passes: u32::try_from(rk.stuck_passes).unwrap_or(DECREASING_MAX),
             revisits: u32::try_from(rk.revisits).unwrap_or(0),
+            stall_rounds: u32::try_from(rk.stall_rounds).unwrap_or(0),
+            stall_area_bound: rk.stall_area_bound,
             label,
             out: Outcome::default(),
         })
@@ -139,12 +148,24 @@ impl RepairSetup {
         IrKind::Netlist,
     )
     .with_parts(&[Fact::Netlist, Fact::Placed], &[Fact::Netlist])
-    .with_knobs(&["opt", "timing", "wire", "run.self_check"])
+    .with_knobs(&[
+        "opt",
+        "timing",
+        "wire",
+        "run.self_check",
+        "synth",
+        "map",
+        "kernel.backend.sta",
+    ])
     .with_codes(&[
         "OPT0004", "OPT0117", "OPT0119", "OPT0123", "OPT0125", "OPT0126", "OPT0144", "OPT0142",
-        "OPT0143", "OPT0148",
+        "OPT0143", "OPT0147", "OPT0148", "OPT0149", "OPT0001", "OPT0002", "DB0225", "OPT0010",
+        "OPT0011", "OPT0012", "OPT0013", "OPT0021", "OPT0022", "OPT0023", "OPT0028", "OPT0029",
+        "OPT0030", "OPT0116", "OPT0094", "OPT0096", "OPT0097", "OPT0098", "OPT0090", "OPT0099",
+        "OPT0100", "OPT0104", "OPT0105", "OPT0106", "OPT0107", "OPT0140", "OPT0145", "OPT0146",
+        "TIM0108", "TIM0401", "APP1426", "KRN0002", "KRN0003",
     ])
-    .with_phases(&["repair"])
+    .with_phases(&["repair", "read", "plan", "strip", "build", "sync"])
     .with_facts(
         &[Fact::Library, Fact::Netlist, Fact::Constraints, Fact::Placed],
         &[],
@@ -166,31 +187,108 @@ impl Pass<NetlistSubject> for RepairSetup {
         self.out = Outcome::default();
         let check = sc_synth::self_check_on(&env.knobs)?;
         let live = env.live.clone();
-        let mut an = sc_kernel::take(env);
-        let cfg = SearchCfg {
-            margin_fs: self.margin_fs,
-            sizes: &self.sizes,
-            site_um2: self.site_um2,
-            rules: self.rules,
-            buffers: &self.buffers,
-            legalize: self.legalize,
-            check,
-            label: self.label,
-            stop: self.stop,
-            wns_band_pct: self.wns_band_pct,
-            stuck_passes: self.stuck_passes,
-            revisits: self.revisits,
-            remove_guard: &self.remove_guard,
+        // The area at the start, read only when a stall step can run (a sum over the design).
+        let area0 = if self.stall_rounds > 0 && !self.legalize {
+            crate::area::design_area(&subject.db_mut().snapshot())?
+        } else {
+            0.0
         };
-        let r =
-            Search::new(subject.db_mut(), &mut an, env, cfg).and_then(|search| search.run(&live));
-        match &r {
-            Ok(_) => {}
-            Err(_) => an.fail(),
+        let mut left = self.stall_rounds;
+        let mut acc: Option<Outcome> = None;
+        let mut offset_fp = 0_i64;
+        loop {
+            let mut an = sc_kernel::take(env);
+            let cfg = SearchCfg {
+                margin_fs: self.margin_fs,
+                sizes: &self.sizes,
+                site_um2: self.site_um2,
+                rules: self.rules,
+                buffers: &self.buffers,
+                legalize: self.legalize,
+                check,
+                label: self.label,
+                stop: self.stop,
+                wns_band_pct: self.wns_band_pct,
+                stuck_passes: self.stuck_passes,
+                revisits: self.revisits,
+                stall: match left {
+                    0 => Stall::Park,
+                    _ if self.legalize && !armed(EngineFault::StallWhenPlaced) => Stall::Placed,
+                    _ => Stall::Exit,
+                },
+                remove_guard: &self.remove_guard,
+            };
+            let r = Search::new(subject.db_mut(), &mut an, env, cfg)
+                .and_then(|search| search.run(&live));
+            if r.is_err() {
+                an.fail();
+            }
+            env.analyses = an;
+            let (report, changes) = r?;
+            let stalled = report.stalled;
+            let end_fp = report.area_fp;
+            acc = Some(match acc {
+                None => Outcome { report, changes },
+                Some(a) => {
+                    let area = crate::area::design_area(&subject.db_mut().snapshot())? - area0;
+                    Outcome {
+                        report: a.report.then(report, offset_fp),
+                        changes: a.changes.then(changes, subject.db_mut(), area),
+                    }
+                }
+            });
+            let Some((pass, violating)) = stalled else {
+                break;
+            };
+            left -= 1;
+            env.emit(Diagnostic::new(
+                STALL_REBUFFER,
+                format!(
+                    "the main phase left the worst endpoint stuck at pass {pass} with {violating} \
+                     endpoints below slack 0: the trees of the roots below slack 0 are \
+                     rebuffered under the area bound {} and the repair starts again ({} of {} \
+                     rounds left)",
+                    self.stall_area_bound, left, self.stall_rounds
+                ),
+            ));
+            // The rows of the next step count their area from its start: on top of this step
+            // and of the rebuffer.
+            let snap = subject.db_mut().snapshot();
+            let before = crate::area::design_area(&snap)?;
+            let e0 = snap.epoch;
+            drop(snap);
+            let mut cx = Cx {
+                db: subject.db_mut(),
+                env: &mut *env,
+            };
+            crate::buffering::rebuffer::run(
+                &mut cx,
+                self.label,
+                true,
+                Some(self.stall_area_bound),
+            )?;
+            // The resizes and buffers of the rebuffer join the changes of the step; the next
+            // search reads the counts again (`Changes::then`).
+            if let Some(a) = acc.as_mut() {
+                let db = subject.db_mut();
+                a.changes
+                    .note_groups(db.history().iter().filter(|g| g.epoch > e0));
+            }
+            let after = crate::area::design_area(&subject.db_mut().snapshot())?;
+            offset_fp += end_fp + fixed_sites(after - before, self.site_um2);
         }
-        env.analyses = an;
-        let (report, changes) = r?;
-        self.out = Outcome { report, changes };
+        self.out = acc.unwrap_or_default();
         Ok(())
     }
+}
+
+/// An area in um^2 in fixed point sites, as the rows count it.
+fn fixed_sites(um2: f64, site_um2: f64) -> i64 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "an area of a design in fixed point sites"
+    )]
+    let v = (um2 / site_um2 * AREA_UNIT as f64).round() as i64;
+    v
 }

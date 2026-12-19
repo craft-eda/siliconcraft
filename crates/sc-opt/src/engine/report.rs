@@ -122,6 +122,9 @@ pub struct StepReport {
     pub left: LeftOut,
     /// The slack histogram at the start.
     pub start_bins: [f64; 5],
+    /// The pass of the main phase at which it left the worst endpoint stuck and ended for a
+    /// rebuffer where it stalled, with the endpoints below 0 then; none when it ran to its end.
+    pub stalled: Option<(u64, u64)>,
 }
 
 impl Default for StepReport {
@@ -146,6 +149,106 @@ impl Default for StepReport {
             area_fp: 0,
             left: LeftOut::default(),
             start_bins: [0.0; 5],
+            stalled: None,
         }
+    }
+}
+
+impl StepReport {
+    /// The report of this step followed by `next` on the same design: the rows of `next` are
+    /// numbered on from the endpoints of this one and their area is counted from the start of
+    /// this one, `next` starting `offset_fp` (fixed point sites) above it; the moves add up by
+    /// name; the start is this one's, the end, the stop and the stall that of `next`.
+    #[must_use]
+    pub fn then(mut self, next: StepReport, offset_fp: i64) -> StepReport {
+        let base = self.rows.iter().map(|r| r.endpoint).max().unwrap_or(0);
+        self.rows.extend(next.rows.into_iter().map(|mut r| {
+            r.endpoint += base;
+            r.area_fp += offset_fp;
+            r
+        }));
+        for m in next.moves {
+            match self.moves.iter_mut().find(|x| x.name == m.name) {
+                Some(x) => {
+                    x.tried += m.tried;
+                    x.kept += m.kept;
+                    x.undone += m.undone;
+                }
+                None => self.moves.push(m),
+            }
+        }
+        self.stop = next.stop;
+        self.syncs += next.syncs;
+        self.restores += next.restores;
+        self.checkpoints += next.checkpoints;
+        self.end_fig = next.end_fig;
+        self.area_fp = next.area_fp + offset_fp;
+        self.left.clock += next.left.clock;
+        self.left.fixed += next.left.fixed;
+        self.left.shape += next.left.shape;
+        self.stalled = next.stalled;
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(endpoint: u32, area_fp: i64) -> PassRow {
+        PassRow {
+            phase: Phase::Legacy,
+            endpoint,
+            pass: 1,
+            mv: Some("size_up"),
+            verdict: Verdict::Better,
+            before: Fig::default(),
+            after: Fig::default(),
+            area_fp,
+            up_down: (1, 0),
+        }
+    }
+
+    fn mv(name: &'static str, tried: u64) -> MoveCount {
+        MoveCount {
+            name,
+            tried,
+            kept: tried,
+            undone: 0,
+        }
+    }
+
+    #[test]
+    fn a_second_step_is_numbered_and_counted_on_from_the_first() {
+        let mut a = StepReport {
+            rows: vec![row(1, 5), row(2, 9)],
+            moves: vec![mv("size_up", 2)],
+            syncs: 2,
+            area_fp: 9,
+            stalled: Some((2, 7)),
+            ..StepReport::default()
+        };
+        a.start_fig.violating = 7;
+        let mut b = StepReport {
+            rows: vec![row(1, 3)],
+            moves: vec![mv("buffer", 1), mv("size_up", 1)],
+            stop: Stop::Patience,
+            syncs: 1,
+            area_fp: 3,
+            ..StepReport::default()
+        };
+        b.start_fig.violating = 6;
+        b.end_fig.violating = 4;
+        let m = a.then(b, 20);
+        let ends: Vec<(u32, i64)> = m.rows.iter().map(|r| (r.endpoint, r.area_fp)).collect();
+        assert_eq!(ends, [(1, 5), (2, 9), (3, 23)]);
+        let moves: Vec<(&str, u64)> = m.moves.iter().map(|x| (x.name, x.tried)).collect();
+        assert_eq!(moves, [("size_up", 3), ("buffer", 1)]);
+        assert_eq!(m.syncs, 3);
+        assert_eq!(m.area_fp, 23);
+        assert_eq!(m.stop, Stop::Patience);
+        assert_eq!(m.stalled, None);
+        assert_eq!(m.start_fig.violating, 7);
+        assert_eq!(m.end_fig.violating, 4);
     }
 }

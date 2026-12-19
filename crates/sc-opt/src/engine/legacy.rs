@@ -62,7 +62,7 @@ use super::vt::{VtMap, better_drive, vt_equiv};
 use crate::buffers::buffer_set;
 use crate::codes::{
     BACK_FAILED, BACK_TO_BEST, ENDPOINT_NO_MOVE, ENDPOINT_STUCK, PASS_BUDGET_STOP, PATIENCE_STOP,
-    REVISITS,
+    REVISITS, STALL_PLACED,
 };
 use crate::hier_state::HierState;
 use crate::hooks::{EngineFault, armed};
@@ -257,6 +257,8 @@ pub struct SearchCfg<'a> {
     /// How often the main phase goes back to a worst endpoint it left stuck
     /// (`opt.repair_timing.revisits`).
     pub revisits: u32,
+    /// What the main phase does when it leaves the worst endpoint stuck.
+    pub stall: Stall,
     /// The clock nets and the objects the constraints name, which no buffer removal touches.
     pub remove_guard: &'a crate::remove::Guard,
 }
@@ -316,6 +318,98 @@ pub struct Changes {
     pub dbu_per_um: Option<u32>,
     /// The half-perimeter wirelength after the last check, when the cells were placed.
     pub wire: Option<f64>,
+    /// What the counts are read from.
+    pub(crate) ledger: Ledger,
+}
+
+/// What the counts of [`Changes`] are read from: the cell of each resized instance before the
+/// step and the buffers the step inserted.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Ledger {
+    masters0: BTreeMap<InstId, LibCellId>,
+    inserted: BTreeSet<InstId>,
+}
+
+impl Changes {
+    /// Sets the changed cells, the resizes and the area of the resizes and of the inserted
+    /// buffers from the ledger and the design as it is.
+    fn tally(&mut self, d: &sc_db::Design, libs: &sc_db::LibSet) {
+        let um2 = |c: LibCellId| libs.master(c).area_um2.unwrap_or(0.0);
+        let alive = |i: InstId| i.raw() < d.insts.len() && d.insts.is_alive(i);
+        self.changed.clear();
+        (self.upsized, self.downsized, self.area_delta_um2) = (0, 0, 0.0);
+        for (&i, &from) in &self.ledger.masters0 {
+            if !alive(i) {
+                continue;
+            }
+            let MasterRef::LibCell(now) = *d.insts.master.get(i.raw()) else {
+                continue;
+            };
+            if now == from {
+                continue;
+            }
+            self.changed.push(i);
+            let delta = um2(now) - um2(from);
+            if delta >= 0.0 {
+                self.upsized += 1;
+            } else {
+                self.downsized += 1;
+            }
+            self.area_delta_um2 += delta;
+        }
+        for &b in &self.ledger.inserted {
+            if alive(b) {
+                self.changed.push(b);
+                if let MasterRef::LibCell(c) = *d.insts.master.get(b.raw()) {
+                    self.area_delta_um2 += um2(c);
+                }
+            }
+        }
+        self.changed.sort();
+        self.changed.dedup();
+    }
+
+    /// The changes of two steps in a row on one design with no placement of the changed cells:
+    /// the cells of the first step's ledger win, the counts are read again from the design as
+    /// it is, and the area change is `area_delta_um2`, read by the caller from the design.
+    pub(crate) fn then(mut self, next: Changes, db: &Db, area_delta_um2: f64) -> Changes {
+        for (i, c) in next.ledger.masters0 {
+            self.ledger.masters0.entry(i).or_insert(c);
+        }
+        self.ledger.inserted.extend(next.ledger.inserted);
+        let snap = db.snapshot();
+        if let Some(libs) = snap.design.libs.as_deref() {
+            self.tally(&snap.design, libs);
+        }
+        self.area_delta_um2 = area_delta_um2;
+        self
+    }
+
+    /// Adds to the ledger the cells resized and the instances inserted by the commits of
+    /// another body of the step, such as the stall rebuffer, read from their operations: a cell
+    /// keeps the master it had before its first change, so the counts read by the next
+    /// [`Changes::then`] include them.
+    pub(crate) fn note_groups<'g>(&mut self, groups: impl IntoIterator<Item = &'g sc_db::Group>) {
+        for g in groups {
+            for op in &g.ops {
+                match *op {
+                    sc_db::Op::SetMaster {
+                        inst,
+                        prev: MasterRef::LibCell(c),
+                        ..
+                    } => {
+                        if !self.ledger.inserted.contains(&inst) {
+                            self.ledger.masters0.entry(inst).or_insert(c);
+                        }
+                    }
+                    sc_db::Op::AddInst { id, .. } => {
+                        self.ledger.inserted.insert(id);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 
 fn held<'x>(
@@ -346,6 +440,19 @@ struct Endpoint {
     /// Whether the endpoint follows the worst endpoint of the design: the first of a phase
     /// and each revisit.
     follows: bool,
+}
+
+/// What the main phase does when it leaves the worst endpoint stuck.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stall {
+    /// It parks the endpoint and goes back to it later: no rounds of
+    /// `opt.repair_timing.stall_rounds` are left.
+    Park,
+    /// It ends, so the caller rebuffers where the repair stalled and starts it again.
+    Exit,
+    /// Rounds are left, but the step places its changed cells and the rebuffer would put its
+    /// buffers off the sites: it says so once (`OPT0149`) and parks the endpoint.
+    Placed,
 }
 
 /// A worst endpoint the main phase left stuck: its key, index and its slack when it was left.
@@ -443,6 +550,11 @@ pub struct Search<'a> {
     /// `moves`: what going back to the best state takes back.
     since_best: Vec<usize>,
     stop: Stop,
+    /// The pass of the main phase at which it left the worst endpoint stuck and ended for the
+    /// rebuffer of the caller, with the endpoints below 0 then.
+    stalled: Option<(u64, u64)>,
+    /// Whether `OPT0149` was raised.
+    stall_noted: bool,
 }
 
 /// What one pass made.
@@ -549,6 +661,8 @@ impl<'a> Search<'a> {
             removed: BTreeMap::new(),
             since_best: Vec::new(),
             stop: Stop::Clean,
+            stalled: None,
+            stall_noted: false,
         })
     }
 
@@ -563,6 +677,11 @@ impl<'a> Search<'a> {
             self.stop = self
                 .phase(Phase::Legacy, &mut c, live)
                 .map_err(|mut d| d.remove(0))?;
+            // A main phase that ended where it stalled is followed by the rebuffer of the
+            // caller and a new step; the last gasp belongs to the last step.
+            if self.stalled.is_some() {
+                return self.finish();
+            }
             // The last gasp has a patience and a most passes of its own. Its patience stop is
             // its usual end (its passes take nothing back); its most passes and a clean end
             // are the stop of the step.
@@ -1111,6 +1230,29 @@ impl<'a> Search<'a> {
     /// A worst endpoint left stuck is parked: the main phase goes back to it once its slack
     /// has moved by more than the band since now ([`Search::revisit`]).
     fn leave_worst(&mut self, st: &mut Endpoint, c: &mut Phased) -> Result<(), Diagnostic> {
+        // The stall step rebuffers the roots below slack 0: with the worst slack between 0 and
+        // the margin it would plan nothing, so the endpoint is parked instead.
+        let fig = self.figures_now()?.0;
+        if self.cfg.stall == Stall::Exit
+            && exact_max(fig.wns) < 0
+            && !armed(EngineFault::NoStallRebuffer)
+        {
+            self.stalled = Some((c.passes, fig.violating));
+            c.stopped = Some(Stop::Done);
+            return Ok(());
+        }
+        if self.cfg.stall == Stall::Placed && !self.stall_noted {
+            self.stall_noted = true;
+            self.env.emit(Diagnostic::new(
+                STALL_PLACED,
+                format!(
+                    "the main phase left the worst endpoint stuck at pass {}, but this step \
+                     places the cells it changes, so it does not rebuffer there: the rebuffer \
+                     places its buffers off the sites",
+                    c.passes
+                ),
+            ));
+        }
         self.refresh(st)?;
         c.parked = Some(Parked {
             key: st.key,
@@ -1751,6 +1893,7 @@ impl<'a> Search<'a> {
             area_fp: self.area,
             left: self.left,
             start_bins: self.start_bins,
+            stalled: self.stalled,
         };
         let Search {
             an,
@@ -1775,42 +1918,19 @@ impl<'a> Search<'a> {
         let Some(libs) = d.libs.as_deref() else {
             return Ok(Changes::default());
         };
-        let um2 = |c: LibCellId| libs.master(c).area_um2.unwrap_or(0.0);
-        let mut out = Changes::default();
-        for (&i, &from) in &self.masters0 {
-            if i.raw() >= d.insts.len() || !d.insts.is_alive(i) {
-                continue;
-            }
-            let MasterRef::LibCell(now) = *d.insts.master.get(i.raw()) else {
-                continue;
-            };
-            if now == from {
-                continue;
-            }
-            out.changed.push(i);
-            let delta = um2(now) - um2(from);
-            if delta >= 0.0 {
-                out.upsized += 1;
-            } else {
-                out.downsized += 1;
-            }
-            out.area_delta_um2 += delta;
-        }
-        for &b in &self.inserted {
-            if b.raw() < d.insts.len() && d.insts.is_alive(b) {
-                out.changed.push(b);
-                if let MasterRef::LibCell(c) = *d.insts.master.get(b.raw()) {
-                    out.area_delta_um2 += um2(c);
-                }
-            }
-        }
+        let mut out = Changes {
+            ledger: Ledger {
+                masters0: self.masters0.clone(),
+                inserted: self.inserted.clone(),
+            },
+            ..Changes::default()
+        };
+        out.tally(d, libs);
         for (&i, &a) in &self.removed {
             if !(i.raw() < d.insts.len() && d.insts.is_alive(i)) {
                 out.area_delta_um2 -= a;
             }
         }
-        out.changed.sort();
-        out.changed.dedup();
         if let Some(pl) = self.placer.as_ref() {
             out.dbu_per_um = Some(pl.dbu_per_um());
             out.wire = Some(pl.finish(self.db, self.env)?);
@@ -2090,6 +2210,36 @@ pub fn fig_of(f: &Fig) -> SlackFigures {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The resizes and the buffers of commits outside the search (the stall rebuffer) join the
+    /// counts of the step.
+    #[test]
+    fn the_changes_take_the_resizes_and_buffers_of_other_commits() {
+        let (mut db, _, u2) = crate::rewrite::fixtures::chain(2);
+        let libs = crate::rewrite::fixtures::sky130();
+        let cell = |n: &str| libs.cell(&format!("sky130_fd_sc_hd__{n}")).unwrap();
+        let snap = db.snapshot();
+        let (e0, top) = (snap.epoch, snap.design.top.unwrap());
+        drop(snap);
+        let mut t = db.begin();
+        t.set_master(u2, MasterRef::LibCell(cell("inv_4"))).unwrap();
+        let b = t
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                "nb",
+                top,
+                MasterRef::LibCell(cell("buf_1")),
+            )
+            .unwrap();
+        let _ = t.commit("rebuffer");
+        let mut other = Changes::default();
+        other.note_groups(db.history().iter().filter(|g| g.epoch > e0));
+        let ch = Changes::default().then(other, &db, 0.0);
+        assert_eq!((ch.upsized, ch.downsized), (1, 0));
+        let mut want = vec![u2, b];
+        want.sort();
+        assert_eq!(ch.changed, want);
+    }
 
     #[test]
     fn a_buffer_that_a_move_touched_is_blocked_for_the_removal() {

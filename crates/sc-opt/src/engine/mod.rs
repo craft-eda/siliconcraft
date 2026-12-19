@@ -29,7 +29,7 @@ pub mod vt;
 pub use apply::{Applied, ApplyCx, apply, free};
 pub use family::Edit;
 pub use legacy::{
-    Changes, Due, Judged, Search, SearchCfg, StopRule, better, fig_of, improves,
+    Changes, Due, Judged, Search, SearchCfg, Stall, StopRule, better, fig_of, improves,
     last_gasp_better, revisit_due, stop_before,
 };
 pub use moves::{LAST_GASP, LEGACY, MoveKind};
