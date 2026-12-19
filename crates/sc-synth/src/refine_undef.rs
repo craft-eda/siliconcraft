@@ -215,7 +215,78 @@ fn plan_module(ir: &WordIr, m: WModuleId, fault: Option<RefineFault>) -> Result<
     Ok(plan)
 }
 
-fn refused(name: &str, what: &str, d: Diagnostic) -> Diagnostic {
+/// The constant of `width` bits that stands for a free value (0; 1 under the fault `ZeroIsOne`),
+/// one `const` for each width and module.
+fn constant(
+    out: &mut WordIr,
+    m: WModuleId,
+    made: &mut BTreeMap<u32, ValueId>,
+    width: u32,
+    fault: Option<RefineFault>,
+) -> Result<ValueId, Diagnostic> {
+    if let Some(c) = made.get(&width) {
+        return Ok(*c);
+    }
+    let bits = if fault == Some(RefineFault::ZeroIsOne) {
+        Bits::from_u64(width, 1)?
+    } else {
+        Bits::zero(width)
+    };
+    let c = out.add_op(m, OpSpec::Const(&bits), None, None)?;
+    let v = ValueId::new(out.op_results(c).start);
+    made.insert(width, v);
+    Ok(v)
+}
+
+/// The edits of one module: the constants, the other arms, the `freeze` ops, the removal. Gives
+/// the number of `freeze` ops removed.
+fn apply_module(
+    out: &mut WordIr,
+    m: WModuleId,
+    plan: &Plan,
+    fault: Option<RefineFault>,
+) -> Result<u32, Diagnostic> {
+    let mut consts: BTreeMap<u32, ValueId> = BTreeMap::new();
+    let mut map: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+    for (op, width) in &plan.zero {
+        let c = constant(out, m, &mut consts, *width, fault)?;
+        map.insert(ValueId::new(out.op_results(*op).start), c);
+    }
+    out.replace_uses_map(&map)?;
+    for (user, i, v) in &plan.arms {
+        out.set_arg(*user, *i, *v)?;
+    }
+    let mut dead: Vec<OpId> = plan.free.iter().chain(&plan.unread).copied().collect();
+    let mut frozen = 0;
+    if fault != Some(RefineFault::KeepFreeze) {
+        // A `freeze` is its operand, read after the constants went in; a chain of `freeze` ops
+        // is followed to the end.
+        let mut fmap: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+        for f in &plan.freezes {
+            let mut t = out.op_args(*f)[0];
+            while out.op_kind(out.value_op(t)) == OpKind::Freeze {
+                t = out.op_args(out.value_op(t))[0];
+            }
+            if fault == Some(RefineFault::FreezeIsZero) {
+                // The fault makes the constant 0 even where `ZeroIsOne` is not set.
+                let w = out.value_width(t);
+                t = constant(out, m, &mut consts, w, None)?;
+            }
+            fmap.insert(ValueId::new(out.op_results(*f).start), t);
+        }
+        out.replace_uses_map(&fmap)?;
+        dead.extend(plan.freezes.iter().copied());
+        frozen = u32::try_from(plan.freezes.len()).unwrap_or(u32::MAX);
+    }
+    out.kill_ops(&dead)?;
+    if !consts.is_empty() {
+        let order = out.topological_order(m);
+        out.reorder_module(m, &order)?;
+    }
+    Ok(frozen)
+}
+
+fn refused(name: &str, what: &str, d: &Diagnostic) -> Diagnostic {
     Diagnostic::new(SYN1726, format!("module {name}: {what}: {}", d.message))
 }
 
@@ -282,77 +353,9 @@ impl Pass<WordSubject> for RefineUndef {
                 continue;
             }
             let name = out.module_name(*m).to_owned();
-            // The constants, one for each width.
-            let mut consts: BTreeMap<u32, ValueId> = BTreeMap::new();
-            let mut map: BTreeMap<ValueId, ValueId> = BTreeMap::new();
-            for (op, width) in &plan.zero {
-                let c = match consts.get(width) {
-                    Some(c) => *c,
-                    None => {
-                        let bits = if fault == Some(RefineFault::ZeroIsOne) {
-                            Bits::from_u64(*width, 1)
-                        } else {
-                            Ok(Bits::zero(*width))
-                        }
-                        .map_err(|d| refused(&name, "a constant", d))?;
-                        let c = out
-                            .add_op(*m, OpSpec::Const(&bits), None, None)
-                            .map_err(|d| refused(&name, "a constant", d))?;
-                        let v = ValueId::new(out.op_results(c).start);
-                        consts.insert(*width, v);
-                        v
-                    }
-                };
-                map.insert(ValueId::new(out.op_results(*op).start), c);
-            }
-            out.replace_uses_map(&map)
-                .map_err(|d| refused(&name, "the constants", d))?;
-            for (user, i, v) in &plan.arms {
-                out.set_arg(*user, *i, *v)
-                    .map_err(|d| refused(&name, "the other arm", d))?;
-            }
-            let mut dead: Vec<OpId> = plan.free.iter().chain(&plan.unread).copied().collect();
-            if fault != Some(RefineFault::KeepFreeze) {
-                // A `freeze` is its operand, read after the constants went in; a chain of
-                // `freeze` ops is followed to the end.
-                let mut fmap: BTreeMap<ValueId, ValueId> = BTreeMap::new();
-                let zero_of = |out: &mut WordIr,
-                               consts: &mut BTreeMap<u32, ValueId>,
-                               w: u32|
-                 -> Result<ValueId, Diagnostic> {
-                    if let Some(c) = consts.get(&w) {
-                        return Ok(*c);
-                    }
-                    let bits = Bits::zero(w);
-                    let c = out.add_op(*m, OpSpec::Const(&bits), None, None)?;
-                    let v = ValueId::new(out.op_results(c).start);
-                    consts.insert(w, v);
-                    Ok(v)
-                };
-                for f in &plan.freezes {
-                    let mut t = out.op_args(*f)[0];
-                    while out.op_kind(out.value_op(t)) == OpKind::Freeze {
-                        t = out.op_args(out.value_op(t))[0];
-                    }
-                    if fault == Some(RefineFault::FreezeIsZero) {
-                        let w = out.value_width(t);
-                        t = zero_of(&mut out, &mut consts, w)
-                            .map_err(|d| refused(&name, "a constant", d))?;
-                    }
-                    fmap.insert(ValueId::new(out.op_results(*f).start), t);
-                }
-                out.replace_uses_map(&fmap)
-                    .map_err(|d| refused(&name, "the freeze ops", d))?;
-                dead.extend(plan.freezes.iter().copied());
-                counts.freeze += u32::try_from(plan.freezes.len()).unwrap_or(u32::MAX);
-            }
-            out.kill_ops(&dead)
-                .map_err(|d| refused(&name, "the removal", d))?;
-            if !consts.is_empty() {
-                let order = out.topological_order(*m);
-                out.reorder_module(*m, &order)
-                    .map_err(|d| refused(&name, "the order", d))?;
-            }
+            let frozen = apply_module(&mut out, *m, &plan, fault)
+                .map_err(|d| refused(&name, "an edit", &d))?;
+            counts.freeze += frozen;
             records.extend(plan.records);
             counts.other_arm += plan.counts.other_arm;
             counts.zero += plan.counts.zero;

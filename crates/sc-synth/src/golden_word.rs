@@ -23,15 +23,14 @@
 //! side (option C of the plan): every refinement a pass of `synthesize` made is a record (the
 //! anchor of the free value, a constant or "the other arm of its one `mux`", or an alias to the
 //! anchor that it was merged into, which is followed to the record of its representative), the
-//! golden side applies them, and the comparison stays two-valued. A constant is not an edit of
-//! the Word IR: the `undef` op lowers to the constant ([`GoldenWord::consts`],
-//! `LowerOpts::undef_consts`); the other arm is one `set_arg` of its `mux`. A record is a claim
+//! golden side applies them, and the comparison stays two-valued. A constant replaces the `undef` op
+//! (one `const` for each value and module); the other arm is one `set_arg` of its `mux`. A record is a claim
 //! the comparison tests: a wrong one makes the check fail. A record that no free value of the
 //! golden side reaches is [`SYN1717`]. A free value that is read and that no record refines is [`SYN1715`]: `lower` refuses
 //! `undef` and `freeze`, so none is left, and none is a free input. A free value that nothing
 //! reads needs no record. A `freeze` is its operand once the free values are refined.
 //!
-//! Cost: one parallel scan of the op kinds, one parallel scan of each module that has a record
+//! Cost: one parallel scan of the op kinds, one parallel scan of each module
 //! (`try_map_costed`, results in module order), then the edits, which are one `set_arg` for each
 //! record that takes the other arm and one table entry for each constant: linear in the records.
 //! Nothing is sized by the design except the scans, which hold no array per op. The passes are
@@ -193,7 +192,7 @@ pub fn golden_word_with(
         None => golden.thawed(),
     };
     for (m, p) in modules.iter().zip(plans) {
-        apply_plan(&mut ir, *m, p).map_err(|d| vec![d])?;
+        apply_plan(&mut ir, *m, &p).map_err(|d| vec![d])?;
     }
     Ok(Some(GoldenWord { ir, notes, open }))
 }
@@ -201,21 +200,20 @@ pub fn golden_word_with(
 /// The edits of one module: the free values become constants (one `const` for each value), the
 /// `mux` that takes the other arm reads it, every `freeze` is its operand, and the free values and
 /// the `freeze` ops go.
-fn apply_plan(ir: &mut WordIr, m: WModuleId, p: Plan) -> Result<(), Diagnostic> {
+fn apply_plan(ir: &mut WordIr, m: WModuleId, p: &Plan) -> Result<(), Diagnostic> {
     let mut made: BTreeMap<Vec<u32>, ValueId> = BTreeMap::new();
     let mut map: BTreeMap<ValueId, ValueId> = BTreeMap::new();
     for (op, bits) in &p.consts {
         let key: Vec<u32> = std::iter::once(bits.width())
             .chain(bits.words().iter().copied())
             .collect();
-        let c = match made.get(&key) {
-            Some(c) => *c,
-            None => {
-                let c = ir.add_op(m, OpSpec::Const(bits), None, None)?;
-                let v = ValueId::new(ir.op_results(c).start);
-                made.insert(key, v);
-                v
-            }
+        let c = if let Some(c) = made.get(&key) {
+            *c
+        } else {
+            let c = ir.add_op(m, OpSpec::Const(bits), None, None)?;
+            let v = ValueId::new(ir.op_results(c).start);
+            made.insert(key, v);
+            v
         };
         map.insert(ValueId::new(ir.op_results(*op).start), c);
     }

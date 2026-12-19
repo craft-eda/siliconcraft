@@ -969,10 +969,10 @@ fn r4_side(
             map.insert(u, *input);
         }
         // A free value that no anchor pairs is 0 on both sides: `lower` refuses `undef`.
-        if !map.contains_key(&u) {
+        if let std::collections::btree_map::Entry::Vacant(e) = map.entry(u) {
             let zero = Bits::zero(ir.value_width(u));
             let c = ir.add_op(m, OpSpec::Const(&zero), None, None)?;
-            map.insert(u, ValueId::new(ir.op_results(c).start));
+            e.insert(ValueId::new(ir.op_results(c).start));
         }
     }
     let map = resolve_chains(&map);
