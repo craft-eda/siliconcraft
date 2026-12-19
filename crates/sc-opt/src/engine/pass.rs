@@ -59,6 +59,9 @@ pub struct RepairSetup {
     pub stall_area_bound: f64,
     /// The label of the commits and the prefix of the metrics.
     pub label: &'static str,
+    /// The trial placement the pass reads in place of the committed one, and puts its new cells
+    /// on (`legalize` off). The pass gives it back with those cells.
+    pub overlay: Option<sc_db::PlacementOverlay>,
     /// The clock nets and the objects the constraints name, which no buffer removal touches.
     pub remove_guard: crate::remove::Guard,
     /// What the last run did.
@@ -134,6 +137,7 @@ impl RepairSetup {
             stall_rounds: u32::try_from(rk.stall_rounds).unwrap_or(0),
             stall_area_bound: rk.stall_area_bound,
             label,
+            overlay: None,
             out: Outcome::default(),
         })
     }
@@ -188,7 +192,13 @@ impl Pass<NetlistSubject> for RepairSetup {
         let check = sc_synth::self_check_on(&env.knobs)?;
         let live = env.live.clone();
         // The area at the start, read only when a stall step can run (a sum over the design).
-        let area0 = if self.stall_rounds > 0 && !self.legalize {
+        // A trial placement is never legalised: its cells are where the solver left them. The
+        // rebuffer of the stall step reads the committed placement only, so a step on a trial
+        // placement parks its stuck endpoint.
+        let mut overlay = self.overlay.take();
+        let trial = overlay.is_some();
+        let legalize = self.legalize && !trial;
+        let area0 = if self.stall_rounds > 0 && !legalize && !trial {
             crate::area::design_area(&subject.db_mut().snapshot())?
         } else {
             0.0
@@ -204,7 +214,7 @@ impl Pass<NetlistSubject> for RepairSetup {
                 site_um2: self.site_um2,
                 rules: self.rules,
                 buffers: &self.buffers,
-                legalize: self.legalize,
+                legalize,
                 check,
                 label: self.label,
                 stop: self.stop,
@@ -213,18 +223,20 @@ impl Pass<NetlistSubject> for RepairSetup {
                 revisits: self.revisits,
                 stall: match left {
                     0 => Stall::Park,
-                    _ if self.legalize && !armed(EngineFault::StallWhenPlaced) => Stall::Placed,
+                    _ if trial => Stall::Park,
+                    _ if legalize && !armed(EngineFault::StallWhenPlaced) => Stall::Placed,
                     _ => Stall::Exit,
                 },
                 remove_guard: &self.remove_guard,
             };
-            let r = Search::new(subject.db_mut(), &mut an, env, cfg)
+            let r = Search::new(subject.db_mut(), &mut an, env, cfg, overlay.take())
                 .and_then(|search| search.run(&live));
             if r.is_err() {
                 an.fail();
             }
             env.analyses = an;
-            let (report, changes) = r?;
+            let (report, changes, back) = r?;
+            overlay = back;
             let stalled = report.stalled;
             let end_fp = report.area_fp;
             acc = Some(match acc {
@@ -277,6 +289,7 @@ impl Pass<NetlistSubject> for RepairSetup {
             let after = crate::area::design_area(&subject.db_mut().snapshot())?;
             offset_fp += end_fp + fixed_sites(after - before, self.site_um2);
         }
+        self.overlay = overlay;
         self.out = acc.unwrap_or_default();
         Ok(())
     }

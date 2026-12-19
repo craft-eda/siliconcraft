@@ -172,6 +172,7 @@ impl BufferTrial {
         ("site", "synth.wire.site"),
         ("io_layers_horizontal", "synth.wire.io_layers_horizontal"),
         ("io_layers_vertical", "synth.wire.io_layers_vertical"),
+        ("setup", "opt.buffer.setup"),
     ])
     .with_codes(&[
         "OPT0090", "OPT0091", "APP1426", "OPT0001", "OPT0002", "DB0225", "OPT0004", "OPT0005", "OPT0141", "OPT0150",

@@ -61,6 +61,10 @@ sc_api::knobs! {
         /// the gain unit of the family of the driver) and builds their trees for the required
         /// times of their sinks (`OPT0150`).
         timing_trees: bool = true, any, proposed, experimental, semantic;
+        /// Whether the stage ends with the setup repair on its trial placement: the moves of the
+        /// phase `setup` of `optimize`, timed with the Steiner wires of the trial, so the netlist
+        /// leaves synthesis sized for the wire load it will have.
+        setup: bool = false, any, proposed, experimental, semantic;
     }
 }
 
@@ -190,6 +194,6 @@ mod tests {
         let defs = OptBufferKnobs::defs();
         assert_eq!(defs[0].name, "opt.buffer.mode");
         assert_eq!(defs[0].default, KnobValue::Str("threshold".into()));
-        assert_eq!(defs.len(), 12);
+        assert_eq!(defs.len(), 13);
     }
 }

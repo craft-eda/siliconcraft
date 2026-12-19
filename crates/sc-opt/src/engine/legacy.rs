@@ -43,7 +43,7 @@ use sc_buffer::Sizes;
 use sc_core::id::{InstId, LibCellId};
 use sc_db::dont_touch::DontTouch;
 use sc_db::library::MasterClass;
-use sc_db::{Db, DesignPlacement, InstOrigin, MasterRef};
+use sc_db::{Db, DesignPlacement, InstOrigin, MasterRef, PlacementOverlay, PlacementView};
 use sc_kernel::{Analyses, Env, Lease, Mark, Rollback};
 use sc_pass::rewrite::Fail;
 use sc_timing::path::{PointKind, TNS_SCALE};
@@ -227,6 +227,10 @@ fn shortest_period(t: &sc_timing::Timer) -> Option<f64> {
     }
     real.or(virt)
 }
+
+/// What a step ends with: its report, its changes and the trial placement it read, with its new
+/// cells on it.
+pub type Ended = (StepReport, Changes, Option<PlacementOverlay>);
 
 /// What a step reads besides the database and the timer.
 pub struct SearchCfg<'a> {
@@ -507,6 +511,9 @@ pub struct Search<'a> {
     timing: Lease<Timing>,
     hier: Lease<HierState>,
     placer: Option<Lease<PassPlacer>>,
+    /// The trial placement the step reads and puts its new cells on, in place of the committed
+    /// one.
+    overlay: Option<PlacementOverlay>,
     cfg: SearchCfg<'a>,
     journal: Option<Mark>,
     tgt: [f64; 2],
@@ -566,7 +573,9 @@ struct Made {
 
 impl<'a> Search<'a> {
     /// A step on `db`: leases the timer, the hierarchy index and, with `legalize`, the placement
-    /// model, and reads the start state.
+    /// model, and reads the start state. With `overlay` the step reads the trial placement in
+    /// place of the committed one and puts its new cells there; it places nothing in the design,
+    /// so `legalize` must be off.
     ///
     /// # Errors
     /// The errors of the knobs, of the leases and of the first read of the timer.
@@ -575,7 +584,12 @@ impl<'a> Search<'a> {
         an: &'a mut Analyses,
         env: &'a mut Env,
         cfg: SearchCfg<'a>,
+        overlay: Option<PlacementOverlay>,
     ) -> Result<Self, Diagnostic> {
+        debug_assert!(
+            overlay.is_none() || !cfg.legalize,
+            "a trial placement is never legalised"
+        );
         let mut key = TimingKey::of(env)?;
         key.bound = u32::try_from(HfnKnobs::from_values(&env.knobs)?.threshold).unwrap_or(u32::MAX);
         let mut timing = an.lease::<Timing>(db, env, (), key)?;
@@ -587,7 +601,7 @@ impl<'a> Search<'a> {
         };
         let margin = TNS_SCALE.to_fixed(cfg.margin_ps()).unwrap_or(0);
         let (start_fig, start_bins, tgt, pruned, period) =
-            with_ready(&mut timing, db, env, cfg.rules, |tr| {
+            with_ready(&mut timing, db, overlay.as_ref(), env, cfg.rules, |tr| {
                 let (fig, _) = tr.slack_figures(cfg.margin_ps())?;
                 let zero = if cfg.margin_fs == 0 {
                     fig
@@ -630,6 +644,7 @@ impl<'a> Search<'a> {
             timing,
             hier,
             placer,
+            overlay,
             cfg,
             journal: None,
             tgt,
@@ -670,7 +685,7 @@ impl<'a> Search<'a> {
     ///
     /// # Errors
     /// The diagnostics of the passes and of the end of the step.
-    pub fn run(mut self, live: &Live) -> Result<(StepReport, Changes), Diagnostic> {
+    pub fn run(mut self, live: &Live) -> Result<Ended, Diagnostic> {
         {
             let _p = live.phase("repair");
             let mut c = self.begin_phase()?;
@@ -725,7 +740,7 @@ impl<'a> Search<'a> {
     }
 
     fn figures_now(&mut self) -> Result<(Fig, (Option<i64>, i64)), Diagnostic> {
-        let f = with_ready(&mut self.timing, self.db, self.env, self.cfg.rules, |tr| {
+        let f = with_ready(&mut self.timing, self.db, self.overlay.as_ref(), self.env, self.cfg.rules, |tr| {
             let (w, t) = tr.wns_tns_fixed(El::Late)?;
             Ok(Fig {
                 wns: w,
@@ -743,7 +758,7 @@ impl<'a> Search<'a> {
     fn best_now(&mut self) -> Result<Best, Diagnostic> {
         let margin_ps = self.cfg.margin_ps();
         let margin = self.cfg.margin_fs > 0;
-        with_ready(&mut self.timing, self.db, self.env, self.cfg.rules, |tr| {
+        with_ready(&mut self.timing, self.db, self.overlay.as_ref(), self.env, self.cfg.rules, |tr| {
             let (w, t) = tr.wns_tns_fixed(El::Late)?;
             let below = if margin && t == 0 {
                 tr.slack_figures(margin_ps)?.0.tns
@@ -758,7 +773,7 @@ impl<'a> Search<'a> {
     /// index.
     fn violating(&mut self) -> Result<Vec<(u32, usize)>, Diagnostic> {
         let margin_ps = self.cfg.margin_ps();
-        with_ready(&mut self.timing, self.db, self.env, self.cfg.rules, |tr| {
+        with_ready(&mut self.timing, self.db, self.overlay.as_ref(), self.env, self.cfg.rules, |tr| {
             let t = tr.timer();
             let key = |ei: usize| {
                 t.endpoints()
@@ -776,7 +791,7 @@ impl<'a> Search<'a> {
     fn refresh(&mut self, st: &mut Endpoint) -> Result<(), Diagnostic> {
         let (key, hint) = (st.key, st.hint);
         let (ei, slack, worst) =
-            with_ready(&mut self.timing, self.db, self.env, self.cfg.rules, |tr| {
+            with_ready(&mut self.timing, self.db, self.overlay.as_ref(), self.env, self.cfg.rules, |tr| {
                 let ei = resolve(tr, key, hint);
                 let s = ei
                     .and_then(|e| tr.endpoint_slack(e, El::Late))
@@ -794,7 +809,7 @@ impl<'a> Search<'a> {
 
     /// The endpoint with the worst slack: its key and index.
     fn worst_endpoint(&mut self) -> Result<Option<(u32, usize)>, Diagnostic> {
-        with_ready(&mut self.timing, self.db, self.env, self.cfg.rules, |tr| {
+        with_ready(&mut self.timing, self.db, self.overlay.as_ref(), self.env, self.cfg.rules, |tr| {
             let Some(w) = tr.wns_tns_fixed(El::Late)?.0 else {
                 return Ok(None);
             };
@@ -1300,7 +1315,7 @@ impl<'a> Search<'a> {
     /// The slack of the endpoint with the pin key `key` in fixed point, `i64::MAX` when it is
     /// not timed.
     fn slack_of(&mut self, key: u32, hint: usize) -> Result<i64, Diagnostic> {
-        with_ready(&mut self.timing, self.db, self.env, self.cfg.rules, |tr| {
+        with_ready(&mut self.timing, self.db, self.overlay.as_ref(), self.env, self.cfg.rules, |tr| {
             Ok(resolve(tr, key, hint)
                 .and_then(|e| tr.endpoint_slack(e, El::Late))
                 .and_then(|s| TNS_SCALE.to_fixed(s))
@@ -1450,10 +1465,14 @@ impl<'a> Search<'a> {
         let edits: Vec<Edit>;
         {
             let _p = live.phase("paths");
-            let at = DesignPlacement::of(self.db.id(), &snap);
+            let committed = DesignPlacement::of(self.db.id(), &snap);
+            let at: &dyn PlacementView = match &self.overlay {
+                Some(o) => o,
+                None => &committed,
+            };
             let (view, notes) = self
                 .timing
-                .placed(self.db, &at, self.cfg.rules, &self.env.job)
+                .placed(self.db, at, self.cfg.rules, &self.env.job)
                 .map_err(one)?;
             for n in notes {
                 self.env.emit(n);
@@ -1463,7 +1482,7 @@ impl<'a> Search<'a> {
             marks = self.hier.marks(|| tr.timer().dont_touch());
             let mut probe = crate::guard::Guard::new(design, &marks);
             let basis =
-                Basis::new(tr, design, libs, &at, self.cfg.rules.fanout_fallback).map_err(one)?;
+                Basis::new(tr, design, libs, at, self.cfg.rules.fanout_fallback).map_err(one)?;
             let rd = basis.reader();
             let calc = basis.model().map_err(one)?;
             let margin_ps = self.cfg.margin_ps();
@@ -1550,10 +1569,14 @@ impl<'a> Search<'a> {
         let mut left = LeftOut::default();
         {
             let _p = live.phase("paths");
-            let at = DesignPlacement::of(self.db.id(), &snap);
+            let committed = DesignPlacement::of(self.db.id(), &snap);
+            let at: &dyn PlacementView = match &self.overlay {
+                Some(o) => o,
+                None => &committed,
+            };
             let (view, notes) = self
                 .timing
-                .placed(self.db, &at, self.cfg.rules, &self.env.job)
+                .placed(self.db, at, self.cfg.rules, &self.env.job)
                 .map_err(one)?;
             for n in notes {
                 self.env.emit(n);
@@ -1573,7 +1596,7 @@ impl<'a> Search<'a> {
                 let pv = pins(&path);
                 let pe = edges(&path);
                 if pv.len() > 1 {
-                    let basis = Basis::new(tr, design, libs, &at, self.cfg.rules.fanout_fallback)
+                    let basis = Basis::new(tr, design, libs, at, self.cfg.rules.fanout_fallback)
                         .map_err(one)?;
                     let rd = basis.reader();
                     let calc = basis.model().map_err(one)?;
@@ -1727,7 +1750,7 @@ impl<'a> Search<'a> {
             marks,
             hier: &hier,
             origin: InstOrigin::Repair,
-            place: true,
+            place: self.overlay.is_none(),
             check: self.cfg.check,
             remove_guard: self.cfg.remove_guard,
         };
@@ -1740,6 +1763,11 @@ impl<'a> Search<'a> {
             }
         };
         let crate::engine::apply::ApplyCx { guard, .. } = cx;
+        if let Some(o) = self.overlay.as_mut() {
+            for &(inst, at) in &applied.buffers {
+                o.place(inst, at, sc_core::geom::Orient::N);
+            }
+        }
         let delta = HierDelta::of(design, txn.design(), txn.ops());
         let change = txn.commit(self.cfg.label);
         self.hier.commit = Some((snap.epoch, change.epoch, delta));
@@ -1848,7 +1876,7 @@ impl<'a> Search<'a> {
         }
         let _sync = live.phase("sync");
         self.syncs += 1;
-        with_ready(&mut self.timing, self.db, self.env, self.cfg.rules, |_| {
+        with_ready(&mut self.timing, self.db, self.overlay.as_ref(), self.env, self.cfg.rules, |_| {
             Ok(())
         })?;
         self.timing.record(
@@ -1863,7 +1891,7 @@ impl<'a> Search<'a> {
     ///
     /// # Errors
     /// The errors of the last read of the timer.
-    fn finish(mut self) -> Result<(StepReport, Changes), Diagnostic> {
+    fn finish(mut self) -> Result<Ended, Diagnostic> {
         self.accept()?;
         let whole = self.whole.lock().map_or(0, |w| w.len());
         if whole > 0 {
@@ -1872,7 +1900,7 @@ impl<'a> Search<'a> {
                 format!("{whole} nets with a terminal of no known direction get no buffers"),
             ));
         }
-        let fig = with_ready(&mut self.timing, self.db, self.env, self.cfg.rules, |tr| {
+        let fig = with_ready(&mut self.timing, self.db, self.overlay.as_ref(), self.env, self.cfg.rules, |tr| {
             let (f, _) = tr.slack_figures(self.cfg.margin_ps())?;
             if self.cfg.margin_fs == 0 {
                 Ok(f)
@@ -1901,6 +1929,7 @@ impl<'a> Search<'a> {
             timing,
             hier,
             placer,
+            overlay,
             ..
         } = self;
         an.give_back(db, timing);
@@ -1908,7 +1937,7 @@ impl<'a> Search<'a> {
         if let Some(pl) = placer {
             an.discard(pl);
         }
-        Ok((report, changes))
+        Ok((report, changes, overlay))
     }
 
     /// What the step changed, read from the design as it is.
@@ -2101,17 +2130,23 @@ fn resolve(tr: &TimingReady<'_>, key: u32, hint: usize) -> Option<usize> {
     (0..t.endpoints().len()).find(|&i| has(i))
 }
 
-/// Runs `f` on the read view of the timer at the latest state of `db`.
+/// Runs `f` on the read view of the timer at the latest state of `db`, at the trial placement
+/// `overlay` or, with none, at the committed one.
 pub(super) fn with_ready<T>(
     timing: &mut Lease<Timing>,
     db: &Db,
+    overlay: Option<&PlacementOverlay>,
     env: &mut Env,
     rules: Rules,
     f: impl FnOnce(&TimingReady<'_>) -> Result<T, Diagnostic>,
 ) -> Result<T, Diagnostic> {
     let snap = db.snapshot();
-    let at = DesignPlacement::of(db.id(), &snap);
-    with_ready_at(timing, db, &at, env, rules, f)
+    let committed = DesignPlacement::of(db.id(), &snap);
+    let at: &dyn PlacementView = match overlay {
+        Some(o) => o,
+        None => &committed,
+    };
+    with_ready_at(timing, db, at, env, rules, f)
 }
 
 /// [`with_ready`] on the placement `at`: the committed one, or a trial overlay.

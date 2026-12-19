@@ -170,6 +170,8 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "trial.mode_drc_builds" => TrialFault::ModeDrcBuilds.into(),
         "trial.logical_placed" => TrialFault::LogicalPlaced.into(),
         "trial.no_repair" => TrialFault::NoRepair.into(),
+        "trial.no_setup" => TrialFault::NoSetup.into(),
+        "trial.setup_no_wire" => TrialFault::SetupNoWire.into(),
         _ => return Err(bad_request(format!("no fault `{name}`"))),
     })
 }

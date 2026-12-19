@@ -289,6 +289,11 @@ pub enum TrialFault {
     LogicalPlaced,
     /// The repair does not run (`trial.no_repair`).
     NoRepair,
+    /// The setup repair of `opt.buffer.setup` does not run (`trial.no_setup`).
+    NoSetup,
+    /// The setup repair of `opt.buffer.setup` reads the committed placement, which has no
+    /// position, in place of the trial placement (`trial.setup_no_wire`).
+    SetupNoWire,
 }
 
 /// A fault of the order of the phases of the command `optimize`, which is no pass.
@@ -589,6 +594,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "trial.mode_drc_builds",
     "trial.logical_placed",
     "trial.no_repair",
+    "trial.no_setup",
+    "trial.setup_no_wire",
 ];
 
 #[cfg(all(test, feature = "testing"))]
@@ -634,7 +641,7 @@ mod bit_tests {
             ),
             (
                 Fault::Trial(TrialFault::ModeDrcBuilds),
-                Fault::Trial(TrialFault::NoRepair),
+                Fault::Trial(TrialFault::SetupNoWire),
             ),
         ];
         for w in groups.windows(2) {
@@ -716,7 +723,7 @@ impl LogicalFault {
 
 #[cfg(feature = "testing")]
 impl TrialFault {
-    /// The number of variants: the last one plus one. A variant added after `NoRepair` changes
-    /// this line.
-    const COUNT: u8 = TrialFault::NoRepair as u8 + 1;
+    /// The number of variants: the last one plus one. A variant added after `SetupNoWire`
+    /// changes this line.
+    const COUNT: u8 = TrialFault::SetupNoWire as u8 + 1;
 }

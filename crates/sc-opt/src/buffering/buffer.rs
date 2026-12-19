@@ -161,6 +161,50 @@ pub struct RepairOut {
     pub area_um2: f64,
 }
 
+/// What the setup repair on the trial placement did (`opt.buffer.setup`). The slacks are those of
+/// the trial placement with its Steiner wires, in ps.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SetupOut {
+    /// The worst setup slack before the repair, `null` without a timed endpoint.
+    pub wns_before_ps: Option<f64>,
+    /// The total negative setup slack before the repair.
+    pub tns_before_ps: f64,
+    /// The endpoints below 0 before the repair.
+    pub violating_before: u64,
+    /// The worst setup slack after the repair.
+    pub wns_after_ps: Option<f64>,
+    /// The total negative setup slack after the repair.
+    pub tns_after_ps: f64,
+    /// The endpoints below 0 after the repair.
+    pub violating_after: u64,
+    /// The passes of the search.
+    pub passes: u64,
+    /// The cells resized to a larger cell.
+    pub upsized: u64,
+    /// The cells resized to a smaller cell.
+    pub downsized: u64,
+    /// The cell area the repair added, in um^2.
+    pub area_um2: f64,
+}
+
+/// The output of the setup repair from its outcome.
+fn setup_out(o: &crate::engine::Outcome) -> SetupOut {
+    let ps = |v: i64| sc_timing::path::TNS_SCALE.to_f64(v);
+    let (a, b) = (&o.report.start_fig, &o.report.end_fig);
+    SetupOut {
+        wns_before_ps: a.wns.map(ps),
+        tns_before_ps: ps(a.tns),
+        violating_before: a.violating,
+        wns_after_ps: b.wns.map(ps),
+        tns_after_ps: ps(b.tns),
+        violating_after: b.violating,
+        passes: u64::try_from(o.report.rows.len()).unwrap_or(u64::MAX),
+        upsized: o.changes.upsized,
+        downsized: o.changes.downsized,
+        area_um2: o.changes.area_delta_um2,
+    }
+}
+
 fn counts_of(c: Counts) -> DrcCounts {
     DrcCounts {
         transition: c.slew,
@@ -202,6 +246,8 @@ pub struct BufferOut {
     pub drc_after: Option<DrcCounts>,
     /// The repair of the violations by the pass `repair_design`.
     pub repair: Option<RepairOut>,
+    /// The setup repair on the trial placement (`opt.buffer.setup`), `null` when it did not run.
+    pub setup: Option<SetupOut>,
     /// The inserted buffer trees taken out first because a net of theirs violates a design
     /// rule, `null` when the design has no inserted buffer.
     pub removal: Option<RemovalOut>,
@@ -415,6 +461,20 @@ fn repair_pass(
     Ok((std::mem::take(&mut pass.out), pass.overlay.take()))
 }
 
+/// The pass `repair_setup` on the trial placement `overlay`, which it gives back with the cells
+/// it inserted on it: the setup repair of `opt.buffer.setup`.
+fn setup_pass(
+    ctx: &mut Cx<'_>,
+    overlay: Option<sc_db::PlacementOverlay>,
+) -> Result<(crate::engine::Outcome, Option<sc_db::PlacementOverlay>), Diagnostic> {
+    use sc_pass::Pass as _;
+    let mut pass = crate::engine::RepairSetup::from_knobs(ctx, false, "opt.buffer.setup")?;
+    pass.overlay = overlay;
+    let env = &mut *ctx.env;
+    sc_synth::with_subject(ctx.db, |s| pass.run(s, env))?;
+    Ok((std::mem::take(&mut pass.out), pass.overlay.take()))
+}
+
 /// The command on the analyses of the session: the timer and the hierarchy index of the command
 /// are leased from them, and what a failed command leaves out is dropped.
 fn run_inner(
@@ -462,6 +522,7 @@ fn run_body(
         drc_trees: None,
         drc_after: None,
         repair: None,
+        setup: None,
         removal: None,
         netlist: None,
     };
@@ -724,6 +785,27 @@ fn run_body(
     if o.buffers + o.resizes > 0 {
         rows.kept([o.resizes, o.buffers, 0], o.buffers, area1 - area0);
         rows.settle(&ctx.env.live, total(end_drc), &BTreeSet::new());
+    }
+    // The setup repair on the trial placement, with the wires of the trial.
+    let mut ov = ov;
+    if bk.setup && ov.is_some() && !armed(TrialFault::NoSetup) {
+        ctx.env.analyses = std::mem::take(an);
+        let ran = if armed(TrialFault::SetupNoWire) {
+            setup_pass(ctx, None).map(|(o, _)| (o, ov.take()))
+        } else {
+            setup_pass(ctx, ov.take())
+        };
+        *an = std::mem::take(&mut ctx.env.analyses);
+        match ran {
+            Ok((o, back)) => {
+                ov = back;
+                out.setup = Some(setup_out(&o));
+            }
+            Err(e) => {
+                rows.fail(&ctx.env.live);
+                return Err(undo_since(ctx, start_len, e));
+            }
+        }
     }
     if let Some((path, write)) = def_out
         && let Some(ov) = &ov

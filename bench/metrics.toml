@@ -1862,6 +1862,93 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "buffer.setup.wns_before_ps"
+stage = "synth"
+label = "buffer: setup wns before"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "buffer.setup.tns_before_ps"
+stage = "synth"
+label = "buffer: setup tns before"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "buffer.setup.violating_before"
+stage = "synth"
+label = "buffer: setup violating before"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.setup.wns_after_ps"
+stage = "synth"
+label = "buffer: setup wns after"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "buffer.setup.tns_after_ps"
+stage = "synth"
+label = "buffer: setup tns after"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "buffer.setup.violating_after"
+stage = "synth"
+label = "buffer: setup violating after"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.setup.passes"
+stage = "synth"
+label = "buffer: setup passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.setup.upsized"
+stage = "synth"
+label = "buffer: setup upsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.setup.downsized"
+stage = "synth"
+label = "buffer: setup downsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.setup.area_um2"
+stage = "synth"
+label = "buffer: setup area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
 key = "drc_after.transition.checked"
 stage = "synth"
 label = "drc_after: transition checked"
