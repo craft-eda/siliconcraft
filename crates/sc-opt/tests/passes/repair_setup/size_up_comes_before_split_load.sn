@@ -198,7 +198,7 @@ endmodule
 # CHECK-NEXT:     .A(wa),
 # CHECK-NEXT:     .X(u3)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_2 eb (
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 eb (
 # CHECK-NEXT:     .A(a),
 # CHECK-NEXT:     .X(vb)
 # CHECK-NEXT:   );
