@@ -9,8 +9,8 @@
 //!   (`Pad(0)`), shifted right by the low bits of the start, cut to `n` bits, and
 //!   `mux(s >= wa, d, cut)` with a free value `d` (`High`, the leaf that `expand_array_get` gives
 //!   the free value of an index past the end) when the start can reach `wa`;
-//! - the tree, when the start has an affine form `c * x + d` over a value `x` of at most
-//!   [`TREE_BITS`] bits (`sc_word::affine`) and the tree has fewer two-input selects than the
+//! - the tree, when the start has an affine form `c * x + d` over a value `x`
+//!   (`sc_word::affine`) and the tree has fewer two-input selects than the
 //!   shift ([`sc_word::select_form::tree_is_smaller`]): a balanced `mux` tree on the bits of `x`
 //!   with one leaf for each value of `x`, the bits of `a` at that start.
 //!
@@ -36,8 +36,8 @@
 //! (linear in the ops added) and the one clone of the Word IR (shared columns),
 //! `replace_uses_map`, `kill_unread_among` and reorder of each module that holds a `shiftx`: these
 //! are O(module) (a flat design is one module) and run only when the op exists. Peak memory is the
-//! terms of `4 * threads` chunks. A tree has at most `2^TREE_BITS` leaves, so the work of one op is
-//! bounded by that and by the cost of the shift it replaces.
+//! terms of `4 * threads` chunks. A tree has fewer leaf bits than the shift it replaces has selects, so the work of one
+//! op is bounded by the cost of the shift.
 //!
 //! The self-check is [`ExpandRefinement`](crate::expand_array_get::ExpandRefinement) (R4, `SYN1704`): the mechanical form with its records
 //! and the output are lowered by `lower` and compared, as for `expand_array_get`, with every free
@@ -53,7 +53,7 @@ use sc_kernel::Env;
 use sc_pass::rewrite::{RoundCfg, run_round};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 use sc_word::affine::affine;
-use sc_word::select_form::{TREE_BITS, tree_is_smaller};
+use sc_word::select_form::tree_is_smaller;
 use sc_word::{
     Anchor, Bits, Built, Leaf, Node, OpId, OpKind, Pred, Stage, TermBuilder, UndefRecord,
     UndefValue, ValueId, WModuleId, WordIr, check_stage,
@@ -334,7 +334,7 @@ fn amount_bits(wa: u32) -> u32 {
 fn plan_head(ir: &WordIr, start: ValueId) -> Option<(ValueId, u32, i128, i128)> {
     let f = affine(ir, start, false);
     let xw = ir.value_width(f.x);
-    (f.c != 0 && xw <= TREE_BITS).then_some((f.x, xw, f.c, f.d))
+    (f.c != 0).then_some((f.x, xw, f.c, f.d))
 }
 
 /// The cost of the terms that the pass builds for a `shiftx`: `2^xw * n` for a tree and

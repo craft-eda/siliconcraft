@@ -1,4 +1,5 @@
 # RUN: word(expand_shiftx)
+# MUTATE: expand_shiftx.flip_form
 sc.word 1
 module "top" {
   %0 = input "a" : i64

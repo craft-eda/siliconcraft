@@ -28,23 +28,17 @@ pub fn decoded_is_smaller(n: u64, w: u32) -> bool {
     n >= 3 && u64::from(w) * (n - 2) > decode_nodes(l, n)
 }
 
-/// The most bits of the value below the affine form of a computed start that a tree of selects
-/// reads. A tree has one leaf for each value of those bits, so this bounds the work of one op; it
-/// is no quality threshold.
-pub const TREE_BITS: u32 = 16;
-
 /// Whether the tree of a select of `n` bits over a start that is an affine form of `xw` bits is
 /// smaller than the shift of the padded value of `pw` bits. The tree has one leaf of `n` bits for
 /// each of the `2^xw` values of the form; the shift is a barrel shifter of `pw` bits by
 /// `bit_len(pw)` stages. The tree wins when `2^xw * n < pw * bit_len(pw)`: `v[8*i +: 8]` of a
 /// 256-bit `v` with a 5-bit `i` is a tree of 31 selects of 8 bits, not a shift of 263 bits by 9.
-/// `xw` above [`TREE_BITS`] is never a tree. This is the one definition: the frontend (a select of
-/// single bits) and the pass `expand_shiftx` call it.
+/// There is no bound on `xw`: the tree has at most as many leaf bits as the shift has selects, so
+/// the work of a tree is bounded by the cost of the form it replaces. This is the one definition,
+/// called by the pass `expand_shiftx`.
 #[must_use]
 pub fn tree_is_smaller(xw: u32, n: u32, pw: u32) -> bool {
-    if xw > TREE_BITS {
-        return false;
-    }
-    let stages = u64::from((32 - pw.leading_zeros()).max(1));
-    (1u64 << xw) * u64::from(n) < u64::from(pw) * stages
+    let stages = u128::from((32 - pw.leading_zeros()).max(1));
+    // `2^xw * n` over 127 bits is above any shift of 32 bits by 32 stages.
+    xw < 96 && (1u128 << xw) * u128::from(n) < u128::from(pw) * stages
 }

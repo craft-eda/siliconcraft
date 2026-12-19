@@ -598,10 +598,10 @@ guide = "synthesis/elaboration#decoders-and-array-reads"
 name = "Shift with free fill at a computed start"
 need = "Read a range of bits of a value at a start that is a signal (a part select), as a tree of selects over the bits below an affine start or as a shift, by the smaller one, with the free bits of a start past the value named by records"
 reference = "none"
-status = "in-progress"
-issues = [1689]
+status = "done"
+issues = [1689, 1696]
 own = true
-note = "The op `shiftx` of the Word IR and the pass `expand_shiftx` (stage `lower`) expand it into the tree or the shift; the frontend does not emit the op yet and builds its own tree or shift."
+note = "The op `shiftx` of the Word IR and the pass `expand_shiftx` (stage `lower`) expand it into the tree or the shift; the frontend emits the op for every part select with a computed start. The tree is chosen by the count of selects, with no bound on the width of the start."
 
 [[capability]]
 guide = "synthesis/mapping#registers"

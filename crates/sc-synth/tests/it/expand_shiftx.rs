@@ -18,7 +18,7 @@ use sc_synth::expand_array_get::fold_opts;
 use sc_synth::expand_shiftx::{MechShape, mech};
 use sc_synth::host::{Mutation, WordText, host_env, run_word};
 use sc_synth::{ExpandShiftx, ShiftxFault, WordSubject};
-use sc_word::select_form::{TREE_BITS, tree_is_smaller};
+use sc_word::select_form::tree_is_smaller;
 use sc_word::{
     Anchor, Bits, Evaluator, Leaf, OpKind, OpSpec, TermBuilder, UndefValue, ValueId, WordIr,
     refines,
@@ -181,7 +181,6 @@ fn the_output_refines_the_op_and_the_records_are_exactly_the_refined_free_values
                     let before = WordText::read(&text(wa, ws, n), "case").unwrap();
                     let t = run(&text(wa, ws, n), pipeline);
                     let tree = pipeline == "word(expand_shiftx)"
-                        && ws <= TREE_BITS
                         && tree_is_smaller(ws, n, wa + n);
                     let got: Vec<(Option<Leaf>, UndefValue)> = t
                         .undef
@@ -543,10 +542,14 @@ fn the_tree_knob_off_makes_the_shift_and_an_unknown_option_is_refused() {
 }
 
 #[test]
-fn the_work_of_a_tree_is_bounded_by_the_tree_bits() {
-    // Cheaper by the count of selects, yet never a tree above the bound.
-    assert!(!tree_is_smaller(TREE_BITS + 1, 1, 1 << 30));
-    assert!(tree_is_smaller(TREE_BITS, 1, 1 << 30));
+fn the_form_is_chosen_by_the_count_of_selects_at_any_start_width() {
+    // No width bound: a start of 17 bits over an operand of a million bits is a tree, and one
+    // of 64 or more bits never overflows the count.
+    assert!(tree_is_smaller(17, 1, 1 << 20));
+    assert!(tree_is_smaller(30, 1, u32::MAX));
+    assert!(!tree_is_smaller(17, 1, 64));
+    assert!(!tree_is_smaller(64, 1, u32::MAX));
+    assert!(!tree_is_smaller(120, 32, u32::MAX));
     // The one rule of the frontend: `2^xw * n < pw * bit_len(pw)`.
     assert!(!tree_is_smaller(4, 3, 11));
     // The rule: `2^xw - 1` selects of `n` bits against `(wa + n)` bits by `ceil(log2 wa)` stages.
@@ -554,6 +557,13 @@ fn the_work_of_a_tree_is_bounded_by_the_tree_bits() {
     assert!(!tree_is_smaller(5, 3, 11)); // 96 against 44
     assert!(tree_is_smaller(4, 1, 9)); // 16 against 36
     assert!(!tree_is_smaller(3, 9, 10)); // 72 against 40
+}
+
+#[test]
+fn a_start_of_seventeen_bits_over_a_wide_operand_is_a_tree() {
+    let t = run(&text(1 << 16, 17, 1), "word(expand_shiftx)");
+    // The tree reads 0 for a leaf at or past the operand, by record; the shift writes none.
+    assert_eq!(t.undef.rows().len(), 1);
 }
 
 /// Faults of the pass are each named and parse back.
