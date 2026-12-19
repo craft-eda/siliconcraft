@@ -350,6 +350,24 @@ pub(crate) fn hierarchy2() -> Case {
     }
 }
 
+/// A loop through an instance that no bit takes part in: the callee output `x` reads only `a`,
+/// the parent feeds `x` back to the input `b` that only `y` reads. The word graph of the
+/// parent has a cycle through the instance, so the export splits the instance by output.
+pub(crate) fn feedback() -> Case {
+    let text = "sc.word 1\n\
+        module \"cy_sub\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"a\" : i8\n  %2 = input \"b\" : i8\n  \
+        %3 = reg \"q[7:0]\" %0, %1 : i8\n  %4 = not %1 : i8\n  %5 = add %1, %2 : i8\n  %6 = add %5, %3 : i8\n  \
+        output \"x\" %4\n  output \"y\" %6\n}\n\
+        module \"cy_top\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"in1\" : i8\n  %2 = input \"in2\" : i8\n  \
+        %3, %4 = inst \"cy_sub\" \"u\" (%0, %1, %5) : i8, i8\n  %5 = xor %3, %2 : i8\n  \
+        %6 = reg \"r[7:0]\" %0, %4 : i8\n  output \"o\" %4\n  output \"p\" %6\n}\n";
+    Case {
+        top: "cy_top".to_owned(),
+        text: text.to_owned(),
+        vectors: 300,
+    }
+}
+
 /// A design with two clocks: one register on `ck0`, one in the callee on `ck1`.
 pub(crate) fn two_clocks() -> &'static str {
     "sc.word 1\n\

@@ -17,7 +17,7 @@ enum Root {
 }
 
 /// The input port number of each input op of a module, by the first value of the op.
-fn input_ports(ir: &WordIr, m: WModuleId) -> BTreeMap<u32, usize> {
+pub(crate) fn input_ports(ir: &WordIr, m: WModuleId) -> BTreeMap<u32, usize> {
     ir.ops_of(m)
         .into_iter()
         .filter(|o| ir.op_kind(*o) == OpKind::Input)

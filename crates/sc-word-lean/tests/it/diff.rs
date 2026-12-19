@@ -22,7 +22,7 @@ use sc_word::{
 };
 use sc_word_lean::{Interface, export_with_interface};
 
-use super::cases::{Case, generated, hierarchy, hierarchy2, ibex};
+use super::cases::{Case, feedback, generated, hierarchy, hierarchy2, ibex};
 use super::lean::Package;
 
 /// xorshift64*: a fixed-seed generator, so that CI runs the same vectors.
@@ -627,6 +627,7 @@ fn all_cases() -> Vec<Case> {
     cases.push(ibex());
     cases.push(hierarchy());
     cases.push(hierarchy2());
+    cases.push(feedback());
     cases
 }
 

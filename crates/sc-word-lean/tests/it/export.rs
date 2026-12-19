@@ -2,7 +2,7 @@
 
 use sc_word_lean::export_text;
 
-use super::cases::{ibex_alu_path, one_clock_through_instance, two_clocks};
+use super::cases::{feedback, ibex_alu_path, one_clock_through_instance, two_clocks};
 use super::lean::Package;
 
 fn ibex_text() -> String {
@@ -73,4 +73,13 @@ fn more_than_one_clock_below_the_top_is_refused_and_one_through_an_instance_is_n
     );
     export_text(one_clock_through_instance(), "oc.sw", "oc_top")
         .unwrap_or_else(|d| panic!("{d:#?}"));
+}
+
+#[test]
+fn an_instance_on_a_loop_that_no_bit_takes_part_in_is_split_by_output() {
+    let lean =
+        export_text(&feedback().text, "cy.sw", "cy_top").unwrap_or_else(|d| panic!("{d:#?}"));
+    // The output `x` is computed before the operand `b` exists: its call gets a zero for `b`.
+    assert!(lean.contains("b := 0#8"), "{lean}");
+    assert!(lean.contains("cy_sub.next a3 "), "{lean}");
 }
