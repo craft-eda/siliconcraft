@@ -452,6 +452,8 @@ pub const SYN1120: Code = Code::note("SYN1120");
 pub const SYN1121: Code = Code::warning("SYN1121");
 /// Recorded relations that `synth.check` could not decide after the escalation and assumed.
 pub const SYN1122: Code = Code::warning("SYN1122");
+/// The replay of the refinement of the register correspondence failed to allocate its values.
+pub const SYN1123: Code = Code::error("SYN1123");
 /// Register bits that share new clock gates by their enable.
 pub const SYN1201: Code = Code::note("SYN1201");
 /// Register bits that joined the gate of an enable that their own enable implies.
@@ -1634,6 +1636,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1122,
         summary: "recorded relations assumed by synth.check after the escalation",
         explanation: "`synth.check` could not decide a recorded relation in the step of the induction within `sat.inproc_conflicts` conflicts and the escalation of `check.escalation_conflicts` (the budget doubled while the allowance lasts). The relation is not refuted. It is assumed as the pass has it, not asked again, and the rest of the set is proved with it, so the comparison is made against the netlist and not against a register that the netlist lacks; the check is no proof of the relation, and the count joins the open results of the check. A relation that is open at the reference point is `SYN1112`; one that is refuted is `SYN1111`. The message names the module and the count. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN1123,
+        summary: "the register correspondence refinement failed to allocate its values",
+        explanation: "The refinement of the classes of the register correspondence replays the models of its checks on the kernel (`sc-sim`, one step for 64 lanes of a model of the cones of the members of the classes) and could not allocate the values that this takes (a row of one word for each node of those cones). The message names the allocator refusal. The Bit IR is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1201,

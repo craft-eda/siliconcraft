@@ -847,48 +847,6 @@ impl GoldBase {
         Ok(sim.key(r as usize, flip))
     }
 
-    /// Whether `reg == rep ^ inv` is already refuted by the free-start base simulation in some
-    /// occurrence on the golden side.
-    ///
-    /// # Errors
-    /// [`SYN1119`] if initializing `BaseSim` runs out of memory.
-    pub(crate) fn eq_fails_sim(
-        &self,
-        module: &str,
-        flat_row: bool,
-        reg: &str,
-        rep: &str,
-        inv: bool,
-    ) -> Result<bool, Diagnostic> {
-        if self.inputs.reset_steps == 0 {
-            return Ok(true);
-        }
-        let Ok(ts) = self.targets(module, flat_row, reg, rep) else {
-            return Ok(false);
-        };
-        for (gm, node, repn) in ts {
-            let Some(rep_node) = repn else {
-                continue;
-            };
-            let Some(mb) = self.per.get(&gm.raw()) else {
-                continue;
-            };
-            let Some(model) = mb.model.as_ref() else {
-                continue;
-            };
-            let (Some(r), Some(q)) = (model.reg_index(node), model.reg_index(rep_node)) else {
-                continue;
-            };
-            if mb
-                .sim(self.module_name(gm), gm.raw())?
-                .is_some_and(|sim| sim.fails(r as usize, Rel::Eq { rep: q, inv }))
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     /// The flat names that the register `reg` of module `module` has on the golden side, one
     /// for each occurrence (a test hook for the expansion of the check).
     #[must_use]

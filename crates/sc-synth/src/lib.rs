@@ -167,6 +167,8 @@ pub use resource_share::{ExclusiveCounts, ResourceShare, ShareFault, ShareOpts, 
 pub use retype_array_reg::{RetypeArrayReg, RetypeCounts, RetypeFault, RetypeRefinement};
 pub use row_check::{MemoryMapRefinement, RowHooks, SroaRefinement};
 pub use scan_pass::{Scan, ScanPorts, ScanSelect};
+#[cfg(feature = "testing")]
+pub use scorr::ScorrFault;
 pub use scorr::base::GoldBase;
 pub use scorr::check::{Copies, Occurrences, Placement, add_copies, occurrences_of};
 pub use scorr::{ModuleSweep, Scorr, SeqRefinement};

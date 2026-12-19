@@ -67,6 +67,15 @@ pub(super) const TASK_OBLIGATIONS: usize = 512;
 /// left also drops every obligation that reaches a dropped register through `dependents`, as
 /// far as they go; that is sound and loses what the next rounds would keep.
 pub(super) const MAX_ROUNDS: u32 = 64;
+/// The values of the leaves of one model: what a counterexample says of the free sources and
+/// of the registers that the hypothesis leaves free.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Witness {
+    /// `(key, value)` of the free sources and cut registers (the keys of `sim::seq_of`).
+    pub free: Vec<(u64, bool)>,
+    /// `(register, value)` of the registers with a free stored value.
+    pub regs: Vec<(u32, bool)>,
+}
 
 /// The relation of a register to the rest.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -77,15 +86,6 @@ pub(super) enum Rel {
     Const(bool),
     /// The register equals `rep` (a register index), complemented when `inv`.
     Eq { rep: u32, inv: bool },
-}
-
-/// One counterexample extracted from an induction SAT model for class splitting.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Cex {
-    /// `(local_node, value)` for free inputs and cut registers read by the task.
-    pub free: Vec<(u32, bool)>,
-    /// `(reg_index, value)` for `Rel::Keep` registers read by the task.
-    pub regs: Vec<(u32, bool)>,
 }
 
 /// The ladder of the escalation of a fixed point: the first rung is above `first`, with
@@ -114,9 +114,6 @@ pub(super) struct Outcome {
     pub tasks: u64,
     /// Every relation that was dropped, in the order of the rounds and by register.
     pub dropped: Vec<Dropped>,
-    /// Counterexamples from refuted equality obligations, used to split classes without
-    /// testing every member against every other member.
-    pub cex: Vec<Cex>,
 }
 
 /// Why a relation was dropped.
@@ -145,7 +142,6 @@ pub(super) struct Dropped {
 struct TaskOut {
     failed: Vec<u32>,
     undecided: Vec<u32>,
-    cex: Vec<Cex>,
     calls: u64,
     conflicts: u64,
     work: u64,
@@ -229,23 +225,24 @@ pub(super) fn tasks(m: &Model, rel: &[Rel], frozen: &[bool]) -> Vec<(Vec<u32>, u
 
 /// The encoder of one task: the cones of the next-state functions with the relations
 /// substituted.
-struct Enc<'a> {
+pub(super) struct Enc<'a> {
     m: &'a Model,
     rel: &'a [Rel],
-    ckt: SatCkt,
+    pub(super) ckt: SatCkt,
     map: HashMap<u32, SLit>,
     ns: HashMap<u32, SLit>,
     /// The stored value of each flop made so far.
     st: HashMap<u32, SLit>,
-    /// Free/cut node literals in creation order, for counterexample extraction.
-    free_lits: Vec<(u32, SLit)>,
-    /// `Rel::Keep` register literals in creation order, for counterexample extraction.
+    /// The free and cut leaves made so far, by key, for the witness of a model.
+    free_lits: Vec<(u64, SLit)>,
+    /// The registers whose stored value is a free variable (`Rel::Keep`).
     keep_lits: Vec<(u32, SLit)>,
     seen: Marks,
 }
 
 impl<'a> Enc<'a> {
-    fn new(m: &'a Model, rel: &'a [Rel]) -> Enc<'a> {
+    /// The encoder of a task over the model `m` with the relations `rel` substituted.
+    pub(super) fn new(m: &'a Model, rel: &'a [Rel]) -> Enc<'a> {
         Enc {
             m,
             rel,
@@ -269,13 +266,13 @@ impl<'a> Enc<'a> {
             Kind::Const => !self.ckt.tru,
             Kind::Reg if self.m.regs[self.m.reg_of[k] as usize].cut => {
                 let v = self.ckt.fresh();
-                self.free_lits.push((k as u32, v));
+                self.free_lits.push((k as u64 | super::sim::CUT_KEY, v));
                 v
             }
             Kind::Reg => self.stored(k),
             _ => {
                 let v = self.ckt.fresh();
-                self.free_lits.push((k as u32, v));
+                self.free_lits.push((k as u64, v));
                 v
             }
         };
@@ -312,6 +309,24 @@ impl<'a> Enc<'a> {
         l
     }
 
+    /// The values that a model gives to the leaves of the cones made so far: the keys of the
+    /// free sources (a cut register has its node with `CUT_KEY`) and the registers with a free
+    /// stored value.
+    pub(super) fn witness(&self, model: &sc_sat::Model) -> Witness {
+        Witness {
+            free: self
+                .free_lits
+                .iter()
+                .map(|&(k, l)| (k, model.lit_value(l)))
+                .collect(),
+            regs: self
+                .keep_lits
+                .iter()
+                .map(|&(r, l)| (r, model.lit_value(l)))
+                .collect(),
+        }
+    }
+
     fn lit(&mut self, l: Ll) -> SLit {
         let v = self.leaf(l.node());
         if l.neg() { !v } else { v }
@@ -319,7 +334,7 @@ impl<'a> Enc<'a> {
 
     /// The next-state literal of register `r`: asynchronous control over synchronous control
     /// over enable over data, as the simulation computes it.
-    fn next(&mut self, r: usize) -> SLit {
+    pub(super) fn next(&mut self, r: usize) -> SLit {
         if let Some(&l) = self.ns.get(&(r as u32)) {
             return l;
         }
@@ -394,7 +409,6 @@ fn run_task(
     let mut out = TaskOut {
         failed: Vec::new(),
         undecided: Vec::new(),
-        cex: Vec::new(),
         calls: 0,
         conflicts: 0,
         work: 0,
@@ -414,25 +428,6 @@ fn run_task(
                 e.ckt.s.add_clause(&[!viol[i]]);
             }
             SatResult::Sat(model) => {
-                let hit_eq = (i..obligations.len()).any(|j| {
-                    !done[j]
-                        && matches!(rel[obligations[j] as usize], Rel::Eq { .. })
-                        && model.lit_value(viol[j])
-                });
-                if hit_eq && out.cex.len() < 64 {
-                    out.cex.push(Cex {
-                        free: e
-                            .free_lits
-                            .iter()
-                            .map(|&(k, l)| (k, model.lit_value(l)))
-                            .collect(),
-                        regs: e
-                            .keep_lits
-                            .iter()
-                            .map(|&(r, l)| (r, model.lit_value(l)))
-                            .collect(),
-                    });
-                }
                 for (j, v) in viol.iter().enumerate() {
                     if !done[j] && model.lit_value(*v) {
                         done[j] = true;
@@ -477,10 +472,6 @@ fn round(
         out.conflicts += r.conflicts;
         failed.extend(r.failed);
         undecided.extend(r.undecided);
-        if out.cex.len() < 64 && !r.cex.is_empty() {
-            let take = 64 - out.cex.len();
-            out.cex.extend(r.cex.into_iter().take(take));
-        }
     }
     failed.sort_unstable();
     undecided.sort_unstable();

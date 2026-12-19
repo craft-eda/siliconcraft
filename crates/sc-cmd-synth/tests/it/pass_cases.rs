@@ -354,12 +354,15 @@ const FAULT_ENUMS: &[FaultEnum] = &[
 /// `plan` and `apply` (`tree_row::tests`), and the row of `FAULT_ENUMS` and the `MUTATE:` case
 /// come with the pass that rebuilds a sum region. `ProfileFault` is the same for the final adder
 /// built from an arrival profile (`prefix_profile`; its tests are `tests/it/prefix_profile.rs`).
+/// `ScorrFault` is the fault of the register correspondence, which has no IR-text cases (it needs
+/// a golden side); its mutation test is `tests/it/scorr.rs` of `sc-synth`.
 const NOT_HOOKS: &[&str] = &[
     "Mutation",
     "Fault",
     "PhaseFault",
     "TdmFault",
     "ProfileFault",
+    "ScorrFault",
 ];
 
 /// The crates whose source is read for fault enums.
