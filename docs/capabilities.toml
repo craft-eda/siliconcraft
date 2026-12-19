@@ -417,7 +417,7 @@ need = "Word-level restructuring"
 reference = "Yosys opt passes"
 status = "in-progress"
 issues = [67]
-note = "`elaborate` folds the constants of each Word IR module, drops identities, joins bit moves, simplifies selects and gives every compare one canonical predicate, before it freezes the golden, and keeps every arithmetic mark; a switch turns the pass off. The arms of a select are specialised where the clone joins a compare, decoders, minimum and maximum and add-and-compare have rules, and the lowering shares the predecoders of a decoder group."
+note = "`elaborate` folds the constants of each Word IR module, drops identities, joins bit moves, simplifies selects and gives every compare one canonical predicate, before it freezes the golden, and keeps every arithmetic mark; a switch turns the pass off. The arms of a select are specialised where the clone joins a compare, decoders, minimum and maximum and add-and-compare have rules, and the pass `predecode` shares the field compares of a decoder group."
 
 [[capability]]
 guide = "synthesis/datapath#finding-arithmetic"
@@ -5369,6 +5369,16 @@ reference = "none"
 status = "planned"
 issues = [1807]
 note = "No user flow for memory views yet."
+
+[[capability]]
+guide = "synthesis/elaboration#decoders-and-array-reads"
+name = "Predecoding of equality decoders before the lowering"
+need = "Build the equality tests of one value with constants through shared field compares chosen by gate count, in a pass, so the lowering makes no choice"
+reference = "Weste and Harris, CMOS VLSI Design, predecoding"
+status = "done"
+issues = [1697]
+own = true
+note = "The pass `predecode` (stage `lower`, after `expand_shiftx`, no knob) groups the `eq` ops of one value with two or more constants, splits the value into two or three fields when that has fewer gates than one AND tree for each constant, and shares the field compares itself; `lower` builds each `eq` as it is."
 
 [[capability]]
 guide = "synthesis/elaboration#decoders-and-array-reads"

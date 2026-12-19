@@ -22,6 +22,7 @@ pub const PASS_NAMES: &[&str] = &[
     "sroa",
     "expand_array_get",
     "expand_shiftx",
+    "predecode",
     "refine_undef",
     "csa_merge",
     // The Word IR to the Bit IR.

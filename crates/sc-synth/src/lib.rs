@@ -55,6 +55,7 @@ pub mod merge_modules;
 pub mod multipliers;
 pub mod netlist;
 mod passes;
+pub mod predecode;
 pub mod refine_undef;
 pub mod seq_constprop;
 pub mod stats;
@@ -136,7 +137,7 @@ pub use logic_opt::command::{
     RewriteFault, ScriptCommand, ScriptReport, StepFaults, StepReport, fault_hooks, run_script,
     run_script_into,
 };
-pub use lower::{DecoderFault, LowerOpts, Lowered, ValueMap, lower, lower_live, lower_with};
+pub use lower::{LowerOpts, Lowered, ValueMap, lower, lower_live, lower_with};
 pub use lower_pass::{Lower, LowerRefinement, LoweringRest};
 pub use map::net_region;
 pub use map::{
@@ -163,6 +164,7 @@ pub use memory_map::{MemoryMap, MemoryMapCfg, MemoryMapCounts, MemoryMapEvidence
 pub use merge_modules::{MergeFault, MergeModules, MergeOut};
 pub use netlist::{NetlistRefinement, NetlistSubject, netlist_codes, with_subject};
 pub use port_constants::{FactFault, PortConstants, PropagationRefinement};
+pub use predecode::{Predecode, PredecodeCounts, PredecodeFault};
 pub use progress::{CheckProgress, LiveProgress};
 pub use refine_undef::{RefineCounts, RefineFault, RefineUndef};
 pub use resource_share::{ExclusiveCounts, ResourceShare, ShareFault, ShareOpts, resource_share};

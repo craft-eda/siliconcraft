@@ -18,9 +18,9 @@ use sc_synth::{
     BoundaryPins, CopyMode, CsaMerge, CsaRecord, CsaRefinement, DatapathKnobs, DontUse,
     ExpandArrayGet, ExpandRefinement, ExpandShiftx, FfExtract, HierKnobs, Inline, InlineRefinement,
     Lower, LowerOpts, LowerRefinement, MatchLib, MemoryMap, MemoryMapRefinement, MergeModules,
-    PortConstants, PropagationRefinement, RefineUndef, RetypeArrayReg, RetypeRefinement, Sroa,
-    SroaRefinement, TOPS, Tops, WordPassKnobs, WordRefinement, WordSubject, applied_in, blocks_in,
-    has_unknown, pin_rows, registers_of, tops_in, word_ids_of,
+    PortConstants, Predecode, PropagationRefinement, RefineUndef, RetypeArrayReg, RetypeRefinement,
+    Sroa, SroaRefinement, TOPS, Tops, WordPassKnobs, WordRefinement, WordSubject, applied_in,
+    blocks_in, has_unknown, pin_rows, registers_of, tops_in, word_ids_of,
 };
 use sc_word::{UNDEF_RECORDS, UndefRecord, UndefRecords, WORD, WordIr};
 use schemars::JsonSchema;
@@ -392,7 +392,7 @@ impl Command<Ctx> for LowerCmd {
             "WRD0140",
             "SYN0003", "SYN0004",
             "SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119", "SYN0137",
-            "SYN1701", "SYN1702", "SYN1703", "SYN1704", "SYN1705", "SYN1706", "SYN1707", "SYN1708", "SYN1709", "SYN1710", "SYN1711", "SYN1712", "SYN1713", "SYN1723", "SYN1725", "SYN1726",
+            "SYN1701", "SYN1702", "SYN1703", "SYN1704", "SYN1705", "SYN1706", "SYN1707", "SYN1708", "SYN1709", "SYN1710", "SYN1711", "SYN1712", "SYN1713", "SYN1723", "SYN1725", "SYN1726", "SYN1727",
             "SYN0303", "SYN0304", "SYN1002", "SYN1004", "SYN1005", "SYN1006", "SYN1007",
             "SYN1008", "SYN1009", "SYN1011", "SYN1012", "SYN1013", "SYN1014", "SYN1015", "SYN1016", "SYN1017", "SYN1019", "SYN1020",
             "BIT0128",
@@ -401,7 +401,7 @@ impl Command<Ctx> for LowerCmd {
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["lower", "commit"])
-        .with_optional_phases(&["memory_map", "retype_array_reg", "sroa", "ff_extract", "expand_array_get", "r4", "expand_shiftx", "refine_undef", "csa_merge", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "pins", "inline_plan", "inline_build", "inline_check_sides", "inline_check_hash", "inline_check_cones", "scans", "scan", "plan", "apply", "structure", "specs", "pieces"])
+        .with_optional_phases(&["memory_map", "retype_array_reg", "sroa", "ff_extract", "expand_array_get", "r4", "expand_shiftx", "predecode", "refine_undef", "csa_merge", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "pins", "inline_plan", "inline_build", "inline_check_sides", "inline_check_hash", "inline_check_cones", "scans", "scan", "plan", "apply", "structure", "specs", "pieces"])
         .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
@@ -596,6 +596,18 @@ impl Command<Ctx> for LowerCmd {
             }
             if !ran?.skipped {
                 records.append(&mut expand.records);
+                expanded = Some(subject.ir);
+            }
+        }
+        if plan.has(Predecode::META.name) {
+            let mut predecode = Predecode::new();
+            let mut subject = WordSubject {
+                ir: expanded.as_ref().unwrap_or(word).clone(),
+                regions: design.dp_regions.clone(),
+                onehot_conflicts: 0,
+            };
+            let ran = run_pass(&mut ctx.env, &mut predecode, &mut subject, &WordRefinement)?;
+            if !ran.skipped {
                 expanded = Some(subject.ir);
             }
         }

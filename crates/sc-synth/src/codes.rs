@@ -605,6 +605,8 @@ pub const SYN1724: Code = Code::note("SYN1724");
 pub const SYN1725: Code = Code::error("SYN1725");
 /// `refine_undef` could not apply an edit.
 pub const SYN1726: Code = Code::error("SYN1726");
+/// `predecode` could not apply an edit.
+pub const SYN1727: Code = Code::error("SYN1727");
 
 /// The library has no tie cell for a constant that the design uses.
 pub const TIE_NO_CELL: Code = Code::error("APP0901");
@@ -2001,6 +2003,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1726,
         summary: "refine_undef could not apply an edit",
         explanation: "The pass `refine_undef` replaces each `undef` by a constant or by the other arm of the `mux` that reads it, and each `freeze` by its operand. The Word IR refused one of these edits (a width that differs, an op that is gone, an operand that is no operand). The pass finds each edit from the IR it was given, so this is an internal fault. The design is left as it was. The message names the module, the op and the refusal. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1727,
+        summary: "predecode could not apply an edit",
+        explanation: "The pass `predecode` builds the equality tests of one value with constants as joins of shared field compares, and removes the old tests. The Word IR refused one of these edits (a width that differs, a killed op that another op still reads, an operand that is no operand). The pass finds each edit from the IR it was given, so this is an internal fault. The design is left as it was. The message names the module and the refusal. Severity: error.",
     },
     CodeInfo {
         code: TIE_NO_CELL,

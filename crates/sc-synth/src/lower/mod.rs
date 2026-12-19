@@ -27,7 +27,6 @@ pub mod casts;
 pub mod check;
 mod cmp;
 pub(crate) mod dc;
-pub use cmp::DecoderFault;
 mod div;
 mod hier;
 mod logic;
@@ -82,8 +81,6 @@ pub struct LowerOpts {
     /// caller can prove it (`prove::prove_tree`); `None` (the flow of the stage `lower`) logs
     /// nothing and costs nothing.
     pub tree_proof: Option<prove::TreeProof>,
-    /// A fault of the decoder sharing for the tests of `decoders`: never set by a flow.
-    pub decoder_fault: Option<DecoderFault>,
     /// The work counters of the Bit IR the lowering builds; off by default. A test turns them on
     /// to read the rows the passes of the wires visited.
     pub probes: sc_bit::Probes,
@@ -120,7 +117,6 @@ impl Default for LowerOpts {
             region_offset: 0,
             arrays: false,
             tree_proof: None,
-            decoder_fault: None,
             probes: sc_bit::Probes::default(),
             scans: false,
             scan_fault: scan::ScanFault::None,
@@ -145,7 +141,6 @@ impl LowerOpts {
             region_offset: 0,
             arrays: false,
             tree_proof: None,
-            decoder_fault: None,
             probes: sc_bit::Probes::default(),
             scans: false,
             scan_fault: scan::ScanFault::None,
@@ -313,12 +308,6 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) arith_unopened: u64,
     /// Whether a marked array read opens a region.
     pub(crate) arrays: bool,
-    /// The `eq` ops of the module that are built through shared predecoders (`lower/cmp.rs`).
-    pub(crate) decoders: BTreeMap<OpId, cmp::DecoderPlan>,
-    /// The fault of the decoder sharing, a test hook.
-    pub(crate) decoder_fault: Option<DecoderFault>,
-    /// Whether the decoders are built through shared predecoders (`datapath.decoder_sharing`).
-    pub(crate) decoder_sharing: bool,
     /// The arithmetic regions opened so far.
     pub(crate) arith_new: Vec<(String, sc_db::ArithRecord)>,
     /// The addends of each of them, in the same order (empty for an adder of no tree).
@@ -407,8 +396,6 @@ pub fn lower_live(
         l.arith_base = opts.arith_regions;
         l.region_offset = opts.region_offset;
         l.arrays = opts.arrays;
-        l.decoder_fault = opts.decoder_fault;
-        l.decoder_sharing = opts.datapath.decoder_sharing;
         l.log_trees = opts.tree_proof.is_some();
         l.scans = opts.scans;
         l.scan_fault = opts.scan_fault;
@@ -488,9 +475,6 @@ impl<'a> Lowerer<'a> {
             region_offset: 0,
             arith_unopened: 0,
             arrays: false,
-            decoders: BTreeMap::new(),
-            decoder_fault: None,
-            decoder_sharing: true,
             arith_new: Vec::new(),
             arith_addends: Vec::new(),
             arith_count: BTreeMap::new(),
@@ -714,7 +698,6 @@ impl<'a> Lowerer<'a> {
 
     fn lower_body(&mut self, md: &mut ModState, body: &[OpId]) {
         let n = body.len();
-        self.plan_decoders(md.w, body);
         let mut remaining = vec![0usize; n];
         let mut waiting: BTreeMap<ValueId, Vec<usize>> = BTreeMap::new();
         let mut ready = BinaryHeap::new();

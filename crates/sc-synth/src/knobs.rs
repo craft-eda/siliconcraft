@@ -67,10 +67,6 @@ sc_api::knobs! {
         /// boundary signals, so that logic optimisation keeps its row grouping. Off: the read is
         /// ordinary logic.
         array_marks: bool = true, any, proposed, experimental, semantic;
-        /// Whether the lowering builds the equalities of one value with two or more constants (the
-        /// outputs of a decoder) through shared predecoders, when that has fewer gates than one
-        /// AND tree for each constant. Off: one tree for each constant.
-        decoder_sharing: bool = true, any, proposed, experimental, semantic;
         /// Whether the stage `datapath` chooses the architecture of every adder region of the Bit IR
         /// from the arrival and required times of a trial map. Off: every adder stays the
         /// Brent-Kung adder of the lowering and the step changes nothing.

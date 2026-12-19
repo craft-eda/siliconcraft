@@ -380,14 +380,14 @@ fn the_default_text_names_every_pass_in_order() {
     assert_eq!(
         default_text("synthesize", &json!({})).as_deref(),
         Some(
-            "word(memory_map,retype_array_reg,sroa,ff_extract,expand_array_get,expand_shiftx,refine_undef,csa_merge,lower),bit(merge_modules,port_constants,inline,legalize_dff,seq_constprop,scorr,dce,expand_xor,balance,rewrite,refactor,balance,rewrite,rewrite{zeros=true},balance,refactor{zeros=true},rewrite{zeros=true},balance,resub{k=6,n=2},fraig,dc2,clock_gating,datapath,techmap),netlist(uniquify,remap_timing,insert_ties,buffer_trial)"
+            "word(memory_map,retype_array_reg,sroa,ff_extract,expand_array_get,expand_shiftx,predecode,refine_undef,csa_merge,lower),bit(merge_modules,port_constants,inline,legalize_dff,seq_constprop,scorr,dce,expand_xor,balance,rewrite,refactor,balance,rewrite,rewrite{zeros=true},balance,refactor{zeros=true},rewrite{zeros=true},balance,resub{k=6,n=2},fraig,dc2,clock_gating,datapath,techmap),netlist(uniquify,remap_timing,insert_ties,buffer_trial)"
         )
     );
     // The pass `scan` is in the default text with `scan` on only.
     assert_eq!(
         default_text("synthesize", &json!({"scan": true})).as_deref(),
         Some(
-            "word(memory_map,retype_array_reg,sroa,ff_extract,expand_array_get,expand_shiftx,refine_undef,csa_merge,lower),bit(merge_modules,port_constants,inline,legalize_dff,seq_constprop,scorr,dce,expand_xor,balance,rewrite,refactor,balance,rewrite,rewrite{zeros=true},balance,refactor{zeros=true},rewrite{zeros=true},balance,resub{k=6,n=2},fraig,dc2,clock_gating,datapath,techmap),netlist(uniquify,scan,remap_timing,insert_ties,buffer_trial)"
+            "word(memory_map,retype_array_reg,sroa,ff_extract,expand_array_get,expand_shiftx,predecode,refine_undef,csa_merge,lower),bit(merge_modules,port_constants,inline,legalize_dff,seq_constprop,scorr,dce,expand_xor,balance,rewrite,refactor,balance,rewrite,rewrite{zeros=true},balance,refactor{zeros=true},rewrite{zeros=true},balance,resub{k=6,n=2},fraig,dc2,clock_gating,datapath,techmap),netlist(uniquify,scan,remap_timing,insert_ties,buffer_trial)"
         )
     );
     // The tail follows `buffering`: `logical_trees` with `logical`, neither with `off`.
@@ -514,7 +514,7 @@ fn the_lock_and_the_record_name_a_pipeline_only_when_it_is_not_the_default() {
     let named = Flow::parse(
         &step_text(
             "synthesize",
-            "word(memory_map,retype_array_reg,sroa,ff_extract,expand_array_get,expand_shiftx,refine_undef,csa_merge,lower),bit(merge_modules,port_constants,inline,legalize_dff,seq_constprop,scorr,dce,expand_xor,balance,rewrite,refactor,balance,rewrite,rewrite{zeros=true},balance,refactor{zeros=true},rewrite{zeros=true},balance,resub{k=6,n=2},fraig,dc2,clock_gating,datapath,techmap),netlist(uniquify,remap_timing,insert_ties,buffer_trial)",
+            "word(memory_map,retype_array_reg,sroa,ff_extract,expand_array_get,expand_shiftx,predecode,refine_undef,csa_merge,lower),bit(merge_modules,port_constants,inline,legalize_dff,seq_constprop,scorr,dce,expand_xor,balance,rewrite,refactor,balance,rewrite,rewrite{zeros=true},balance,refactor{zeros=true},rewrite{zeros=true},balance,resub{k=6,n=2},fraig,dc2,clock_gating,datapath,techmap),netlist(uniquify,remap_timing,insert_ties,buffer_trial)",
         ),
         "f",
         &reg,

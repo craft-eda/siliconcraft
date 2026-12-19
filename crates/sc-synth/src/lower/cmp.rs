@@ -17,86 +17,13 @@
 
 use sc_api::diag::Diagnostic;
 use sc_bit::Lit;
-use sc_word::{OpId, OpKind, Pred, WModuleId, decoder_groups};
+use sc_word::{OpId, Pred};
 
 use super::logic::Gate;
 use super::{Lowerer, ModState, R};
 use crate::codes::SYN0101;
 
-/// A fault of the decoder sharing that the tests put in, so that their oracle must reject it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DecoderFault {
-    /// The lowest bit of the first field has the wrong polarity.
-    Polarity,
-    /// The second field takes the field value of the first one.
-    SharedTerm,
-}
-
-/// An `eq` built through predecoders: the fields of the value and the constant.
-#[derive(Clone, Debug)]
-pub(crate) struct DecoderPlan {
-    pub(crate) split: Vec<(u32, u32)>,
-    pub(crate) value: u64,
-    pub(crate) x_first: bool,
-}
-
 impl Lowerer<'_> {
-    /// Finds the `eq` ops of the module that are built through shared predecoders.
-    pub(crate) fn plan_decoders(&mut self, _wm: WModuleId, body: &[OpId]) {
-        self.decoders.clear();
-        if !self.decoder_sharing {
-            return;
-        }
-        let ops: Vec<OpId> = body
-            .iter()
-            .copied()
-            .filter(|o| self.word.op_kind(*o) == OpKind::Icmp)
-            .collect();
-        for g in decoder_groups(self.word, &ops) {
-            if !g.shared() {
-                continue;
-            }
-            for m in &g.members {
-                self.decoders.insert(
-                    m.op,
-                    DecoderPlan {
-                        split: g.split.clone(),
-                        value: m.value,
-                        x_first: m.x_first,
-                    },
-                );
-            }
-        }
-    }
-
-    /// The `eq` of a value with a constant as the AND of its field terms. The terms are gates
-    /// that the hash shares among the constants of a group.
-    fn lower_decoded(
-        &mut self,
-        md: &mut ModState,
-        plan: &DecoderPlan,
-        x: &[Lit],
-        dp: Option<sc_core::id::DpRegionId>,
-    ) -> R<Lit> {
-        let mut terms = Vec::with_capacity(plan.split.len());
-        for (fi, (lo, fw)) in plan.split.iter().enumerate() {
-            let mut lits = Vec::with_capacity(*fw as usize);
-            for i in *lo..lo + fw {
-                let mut bit = (plan.value >> i) & 1 == 1;
-                if self.decoder_fault == Some(DecoderFault::Polarity) && fi == 0 && i == *lo {
-                    bit = !bit;
-                }
-                if self.decoder_fault == Some(DecoderFault::SharedTerm) && fi == 1 {
-                    bit = (plan.value >> (i - lo)) & 1 == 1;
-                }
-                let l = x[i as usize];
-                lits.push(if bit { l } else { l.not() });
-            }
-            terms.push(self.tree(Gate::And, md.b, &lits, dp)?);
-        }
-        self.tree(Gate::And, md.b, &terms, dp)
-    }
-
     /// The one-bit result of `icmp`.
     pub(crate) fn lower_icmp(&mut self, md: &mut ModState, op: OpId) -> R<Vec<Lit>> {
         let dp = self.word.op_dp_region(op);
@@ -114,13 +41,6 @@ impl Lowerer<'_> {
             ));
         };
         let m = md.b;
-        if let Some(plan) = self.decoders.get(&op).cloned()
-            && dp.is_none()
-        {
-            let x = if plan.x_first { &a } else { &b };
-            let r = self.lower_decoded(md, &plan, x, dp)?;
-            return Ok(vec![r]);
-        }
         let nb: Vec<Lit> = b.iter().map(|l| l.not()).collect();
         let res = match pred {
             Pred::Eq | Pred::Ne => {

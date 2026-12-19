@@ -60,8 +60,6 @@ const GAPS: &[Gap] = &[
     Gap::NoHooks("seq_constprop"),
     Gap::NoHooks("techmap"),
     Gap::NoHooks("uniquify"),
-    Gap::Unreachable("lower.decoder_polarity"),
-    Gap::Unreachable("lower.decoder_shared_term"),
     Gap::Unreachable("lower.scan_wrong_operator"),
     Gap::Unreachable("lower.scan_wrong_xor"),
 ];
@@ -192,13 +190,6 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "lower",
     },
     FaultEnum {
-        name: "DecoderFault",
-        file: "crates/sc-synth/src/lower/cmp.rs",
-        group: "lower",
-        prefix: "decoder_",
-        pass: "lower",
-    },
-    FaultEnum {
         name: "ScanFault",
         file: "crates/sc-synth/src/lower/scan.rs",
         group: "lower",
@@ -323,6 +314,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         group: "expand_shiftx",
         prefix: "",
         pass: "expand_shiftx",
+    },
+    FaultEnum {
+        name: "PredecodeFault",
+        file: "crates/sc-synth/src/predecode.rs",
+        group: "predecode",
+        prefix: "",
+        pass: "predecode",
     },
     FaultEnum {
         name: "RefineFault",
