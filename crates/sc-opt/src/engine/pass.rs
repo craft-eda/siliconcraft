@@ -163,7 +163,7 @@ impl RepairSetup {
     ])
     .with_codes(&[
         "OPT0004", "OPT0117", "OPT0119", "OPT0123", "OPT0125", "OPT0126", "OPT0144", "OPT0142",
-        "OPT0143", "OPT0147", "OPT0148", "OPT0149", "OPT0001", "OPT0002", "DB0225", "OPT0010",
+        "OPT0143", "OPT0147", "OPT0148", "OPT0149", "OPT0152", "OPT0001", "OPT0002", "DB0225", "OPT0010",
         "OPT0011", "OPT0012", "OPT0013", "OPT0021", "OPT0022", "OPT0023", "OPT0028", "OPT0029",
         "OPT0030", "OPT0116", "OPT0094", "OPT0096", "OPT0097", "OPT0098", "OPT0090", "OPT0099",
         "OPT0100", "OPT0104", "OPT0105", "OPT0106", "OPT0107", "OPT0140", "OPT0145", "OPT0146",
@@ -223,7 +223,7 @@ impl Pass<NetlistSubject> for RepairSetup {
                 revisits: self.revisits,
                 stall: match left {
                     0 => Stall::Park,
-                    _ if trial => Stall::Park,
+                    _ if trial => Stall::Trial,
                     _ if legalize && !armed(EngineFault::StallWhenPlaced) => Stall::Placed,
                     _ => Stall::Exit,
                 },

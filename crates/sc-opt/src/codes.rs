@@ -137,6 +137,8 @@ pub const REVISITS: Code = Code::note("OPT0148");
 pub const STALL_REBUFFER: Code = Code::note("OPT0147");
 /// The setup repair stalled in a step that places its cells, so it did not rebuffer there.
 pub const STALL_PLACED: Code = Code::note("OPT0149");
+/// The setup repair stalled in a step on a trial placement, so it did not rebuffer there.
+pub const STALL_TRIAL: Code = Code::note("OPT0152");
 /// `rebuffer` kept a narrower tree because the wider one gained too little per site.
 pub const REBUFFER_AREA_BOUND: Code = Code::note("OPT0145");
 /// `rebuffer` planned only the roots with a negative slack.
@@ -272,6 +274,11 @@ pub const CODES: &[CodeInfo] = &[
         code: STALL_PLACED,
         summary: "no rebuffer where the setup repair stalled: the step places its cells",
         explanation: "The main phase of the setup repair left the endpoint that follows the worst endpoint of the design stuck while rounds of `opt.repair_timing.stall_rounds` were left, but the step places the cells it changes (`legalize_changed`), and the pass `rebuffer` puts its buffers where its tree puts them, off the sites. The step does not rebuffer and goes on as it does with no rounds left (`OPT0148`). Raised once per step, with the pass. Severity: note.",
+    },
+    CodeInfo {
+        code: STALL_TRIAL,
+        summary: "no rebuffer where the setup repair stalled: the step reads a trial placement",
+        explanation: "The main phase of the setup repair left the endpoint that follows the worst endpoint of the design stuck while rounds of `opt.repair_timing.stall_rounds` were left, but the step runs on the trial placement of the stage `buffer` (`opt.buffer.setup`), and the pass `rebuffer` reads the committed placement only, which has no position there. The step does not rebuffer and goes on as it does with no rounds left (`OPT0148`). Raised once per step, with the pass. Severity: note.",
     },
     CodeInfo {
         code: REVISITS,
@@ -858,6 +865,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 108);
+        assert_eq!(CODES.len(), 109);
     }
 }

@@ -62,7 +62,7 @@ use super::vt::{VtMap, better_drive, vt_equiv};
 use crate::buffers::buffer_set;
 use crate::codes::{
     BACK_FAILED, BACK_TO_BEST, ENDPOINT_NO_MOVE, ENDPOINT_STUCK, PASS_BUDGET_STOP, PATIENCE_STOP,
-    REVISITS, STALL_PLACED,
+    REVISITS, STALL_PLACED, STALL_TRIAL,
 };
 use crate::hier_state::HierState;
 use crate::hooks::{EngineFault, armed};
@@ -457,6 +457,9 @@ pub enum Stall {
     /// Rounds are left, but the step places its changed cells and the rebuffer would put its
     /// buffers off the sites: it says so once (`OPT0149`) and parks the endpoint.
     Placed,
+    /// Rounds are left, but the step reads a trial placement, which the rebuffer cannot read
+    /// (it reads the committed placement): it says so once (`OPT0152`) and parks the endpoint.
+    Trial,
 }
 
 /// A worst endpoint the main phase left stuck: its key, index and its slack when it was left.
@@ -765,15 +768,22 @@ impl<'a> Search<'a> {
     fn best_now(&mut self) -> Result<Best, Diagnostic> {
         let margin_ps = self.cfg.margin_ps();
         let margin = self.cfg.margin_fs > 0;
-        with_ready(&mut self.timing, self.db, self.overlay.as_ref(), self.env, self.cfg.rules, |tr| {
-            let (w, t) = tr.wns_tns_fixed(El::Late)?;
-            let below = if margin && t == 0 {
-                tr.slack_figures(margin_ps)?.0.tns
-            } else {
-                0
-            };
-            Ok((w, t, below))
-        })
+        with_ready(
+            &mut self.timing,
+            self.db,
+            self.overlay.as_ref(),
+            self.env,
+            self.cfg.rules,
+            |tr| {
+                let (w, t) = tr.wns_tns_fixed(El::Late)?;
+                let below = if margin && t == 0 {
+                    tr.slack_figures(margin_ps)?.0.tns
+                } else {
+                    0
+                };
+                Ok((w, t, below))
+            },
+        )
     }
 
     /// The endpoints below the margin, worst first, ties by the key of the pin: their key and
@@ -1295,6 +1305,18 @@ impl<'a> Search<'a> {
                 ),
             ));
         }
+        if self.cfg.stall == Stall::Trial && !self.stall_noted {
+            self.stall_noted = true;
+            self.env.emit(Diagnostic::new(
+                STALL_TRIAL,
+                format!(
+                    "the main phase left the worst endpoint stuck at pass {}, but this step \
+                     reads a trial placement, so it does not rebuffer there: the rebuffer reads \
+                     the committed placement only",
+                    c.passes
+                ),
+            ));
+        }
         self.refresh(st)?;
         c.parked = Some(Parked {
             key: st.key,
@@ -1342,12 +1364,19 @@ impl<'a> Search<'a> {
     /// The slack of the endpoint with the pin key `key` in fixed point, `i64::MAX` when it is
     /// not timed.
     fn slack_of(&mut self, key: u32, hint: usize) -> Result<i64, Diagnostic> {
-        with_ready(&mut self.timing, self.db, self.overlay.as_ref(), self.env, self.cfg.rules, |tr| {
-            Ok(resolve(tr, key, hint)
-                .and_then(|e| tr.endpoint_slack(e, El::Late))
-                .and_then(|s| TNS_SCALE.to_fixed(s))
-                .unwrap_or(i64::MAX))
-        })
+        with_ready(
+            &mut self.timing,
+            self.db,
+            self.overlay.as_ref(),
+            self.env,
+            self.cfg.rules,
+            |tr| {
+                Ok(resolve(tr, key, hint)
+                    .and_then(|e| tr.endpoint_slack(e, El::Late))
+                    .and_then(|s| TNS_SCALE.to_fixed(s))
+                    .unwrap_or(i64::MAX))
+            },
+        )
     }
 
     /// An endpoint that follows the worst takes the worst endpoint of the design when that is
