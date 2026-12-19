@@ -62,6 +62,7 @@ use super::vt::{VtMap, better_drive, vt_equiv};
 use crate::buffers::buffer_set;
 use crate::codes::{
     BACK_FAILED, BACK_TO_BEST, ENDPOINT_NO_MOVE, ENDPOINT_STUCK, PASS_BUDGET_STOP, PATIENCE_STOP,
+    REVISITS,
 };
 use crate::hier_state::HierState;
 use crate::hooks::{EngineFault, armed};
@@ -71,7 +72,8 @@ use crate::plan::ResizePlan;
 use crate::segment::HierDelta;
 use crate::setup::{AREA_UNIT, Class};
 
-/// The passes at an endpoint that may not improve before it is left (`decreasing_slack_max_passes_`).
+/// The passes at an endpoint that may not improve before it is left
+/// (`decreasing_slack_max_passes_`), the default of `opt.repair_timing.stuck_passes`.
 pub const DECREASING_MAX: u32 = 50;
 /// The passes at one endpoint in the main phase (`max_passes`).
 pub const MAX_PASSES: u32 = 10_000;
@@ -170,6 +172,31 @@ pub fn improves(now: Best, best: Best, top: Option<i64>, band: i64) -> bool {
     w > bw || ((w == bw || in_band(now.0, top, band)) && (now.1, now.2) > (best.1, best.2))
 }
 
+/// What the main phase does with a parked worst endpoint after a later endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Due {
+    /// Its slack reached the margin: it is no longer parked.
+    Repaired,
+    /// Its slack moved by no more than the band since it was left: its neighbourhood is as it
+    /// was, so the moves that failed there would fail again.
+    Wait,
+    /// Its slack moved by more than the band: the phase goes back to it.
+    Now,
+}
+
+/// Whether the phase goes back to a parked worst endpoint whose slack is `now` and was `left`
+/// when it was left, with the band `band` and the margin `margin`, all exact at `TNS_SCALE`.
+#[must_use]
+pub fn revisit_due(now: i64, left: i64, band: i64, margin: i64) -> Due {
+    if now >= margin {
+        Due::Repaired
+    } else if now.abs_diff(left) <= band.unsigned_abs() {
+        Due::Wait
+    } else {
+        Due::Now
+    }
+}
+
 /// Why a phase stops before its next pass, after `passes` passes of which the last `idle` did
 /// not improve its best state: the most passes first, then the patience.
 #[must_use]
@@ -224,6 +251,12 @@ pub struct SearchCfg<'a> {
     /// The band of the worst slack in which a pass is judged by the total negative slack, in
     /// percent of the shortest clock period (`opt.repair_timing.wns_band_pct`).
     pub wns_band_pct: f64,
+    /// The passes in a row that do not improve an endpoint before it is left
+    /// (`opt.repair_timing.stuck_passes`).
+    pub stuck_passes: u32,
+    /// How often the main phase goes back to a worst endpoint it left stuck
+    /// (`opt.repair_timing.revisits`).
+    pub revisits: u32,
     /// The clock nets and the objects the constraints name, which no buffer removal touches.
     pub remove_guard: &'a crate::remove::Guard,
 }
@@ -310,6 +343,17 @@ struct Endpoint {
     prev_worst: Option<i64>,
     /// The total negative slack at the checkpoint.
     prev_tns: i64,
+    /// Whether the endpoint follows the worst endpoint of the design: the first of a phase
+    /// and each revisit.
+    follows: bool,
+}
+
+/// A worst endpoint the main phase left stuck: its key, index and its slack when it was left.
+#[derive(Clone, Copy, Debug)]
+struct Parked {
+    key: u32,
+    hint: usize,
+    slack: i64,
 }
 
 /// The counters of one phase.
@@ -341,6 +385,11 @@ struct Phased {
     first_stuck: Option<u32>,
     first_no_move: Option<u32>,
     stop: Stop,
+    /// The worst endpoint the main phase left stuck last, while it may still go back to it.
+    parked: Option<Parked>,
+    /// The revisits of the phase, and those that raised the worst slack.
+    revisits: u32,
+    revisit_gains: u32,
 }
 
 /// The step of one command: the leases, the journal and the counts.
@@ -550,6 +599,9 @@ impl<'a> Search<'a> {
             first_stuck: None,
             first_no_move: None,
             stop: Stop::Done,
+            parked: None,
+            revisits: 0,
+            revisit_gains: 0,
         })
     }
 
@@ -649,6 +701,7 @@ impl<'a> Search<'a> {
     ) -> Result<Endpoint, Diagnostic> {
         c.end_index += 1;
         let mut st = Endpoint {
+            follows: c.end_index == 1,
             key,
             hint,
             index: c.end_index,
@@ -913,6 +966,9 @@ impl<'a> Search<'a> {
                 }
                 Phase::CritVtSwap => {}
             }
+            if ph == Phase::Legacy && c.stopped.is_none() {
+                self.revisit(c, live)?;
+            }
             if let Some(why) = c.stopped {
                 stop = why;
                 break;
@@ -926,8 +982,21 @@ impl<'a> Search<'a> {
                     "{} endpoints were left after {} passes that did not improve, the first is \
                      endpoint {}",
                     c.stuck,
-                    DECREASING_MAX + 1,
+                    u64::from(self.cfg.stuck_passes) + 1,
                     c.first_stuck.unwrap_or(0)
+                ),
+            ));
+        }
+        if c.revisits > 0 {
+            self.env.emit(Diagnostic::new(
+                REVISITS,
+                format!(
+                    "the main phase went back to a worst endpoint it had left stuck {} times, \
+                     after its slack moved by more than the band of {:.3} ps; {} of them raised \
+                     the worst slack",
+                    c.revisits,
+                    TNS_SCALE.to_f64(self.band),
+                    c.revisit_gains
                 ),
             ));
         }
@@ -1016,14 +1085,17 @@ impl<'a> Search<'a> {
                 self.progress(c).map_err(one)?;
             } else {
                 st.decreasing += 1;
-                if st.decreasing > DECREASING_MAX {
+                if st.decreasing > self.cfg.stuck_passes {
                     c.stuck += 1;
                     c.first_stuck.get_or_insert(st.index);
                     self.restore(live).map_err(one)?;
+                    if st.follows {
+                        self.leave_worst(st, c).map_err(one)?;
+                    }
                     break;
                 }
             }
-            self.follow_worst(st, c.end_index == 1).map_err(one)?;
+            self.follow_worst(st, st.follows).map_err(one)?;
             st.pass += 1;
         }
         if self.journal.is_some() {
@@ -1036,7 +1108,66 @@ impl<'a> Search<'a> {
         Ok(())
     }
 
-    /// The first endpoint takes the worst endpoint of the design when that is another.
+    /// A worst endpoint left stuck is parked: the main phase goes back to it once its slack
+    /// has moved by more than the band since now ([`Search::revisit`]).
+    fn leave_worst(&mut self, st: &mut Endpoint, c: &mut Phased) -> Result<(), Diagnostic> {
+        self.refresh(st)?;
+        c.parked = Some(Parked {
+            key: st.key,
+            hint: st.hint,
+            slack: st.end_slack,
+        });
+        Ok(())
+    }
+
+    /// Goes back to the parked worst endpoint when it is due: its slack moved by more than the
+    /// band since it was left, so the edits at the other endpoints changed its neighbourhood,
+    /// and the phase has revisits left. The revisit follows the worst endpoint of the design,
+    /// as the first endpoint of the phase does, and parks again when it is left stuck.
+    fn revisit(&mut self, c: &mut Phased, live: &Live) -> Result<(), Fail> {
+        let one = |d: Diagnostic| vec![d];
+        while let Some(p) = c.parked {
+            if c.revisits >= self.cfg.revisits || armed(EngineFault::NoRevisit) {
+                return Ok(());
+            }
+            let now = self.slack_of(p.key, p.hint).map_err(one)?;
+            match revisit_due(now, p.slack, self.band, self.margin) {
+                Due::Repaired => {
+                    c.parked = None;
+                    return Ok(());
+                }
+                Due::Wait => return Ok(()),
+                Due::Now => {}
+            }
+            c.parked = None;
+            c.revisits += 1;
+            let before = self.figures_now().map_err(one)?.0.wns;
+            let mut st = self.begin_endpoint(p.key, p.hint, c).map_err(one)?;
+            st.follows = true;
+            self.repair_endpoint(&mut st, c, live)?;
+            if exact_max(self.figures_now().map_err(one)?.0.wns) > exact_max(before) {
+                c.revisit_gains += 1;
+            }
+            if c.stopped.is_some() {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    /// The slack of the endpoint with the pin key `key` in fixed point, `i64::MAX` when it is
+    /// not timed.
+    fn slack_of(&mut self, key: u32, hint: usize) -> Result<i64, Diagnostic> {
+        with_ready(&mut self.timing, self.db, self.env, self.cfg.rules, |tr| {
+            Ok(resolve(tr, key, hint)
+                .and_then(|e| tr.endpoint_slack(e, El::Late))
+                .and_then(|s| TNS_SCALE.to_fixed(s))
+                .unwrap_or(i64::MAX))
+        })
+    }
+
+    /// An endpoint that follows the worst takes the worst endpoint of the design when that is
+    /// another.
     fn follow_worst(&mut self, st: &mut Endpoint, first: bool) -> Result<(), Diagnostic> {
         if !first {
             return Ok(());
@@ -1101,7 +1232,7 @@ impl<'a> Search<'a> {
             }
             self.checkpoint().map_err(one)?;
             self.progress(c).map_err(one)?;
-            if c.end_index == 1
+            if st.follows
                 && let Some((k, ei)) = self.worst_endpoint().map_err(one)?
             {
                 st.key = k;
@@ -2044,6 +2175,22 @@ mod tests {
         // In the band below the highest worst slack the total decides.
         assert!(improves((Some(9), 0, 0), (Some(10), -10, 0), top, 1));
         assert!(!improves((Some(8), 0, 0), (Some(10), -10, 0), top, 1));
+    }
+
+    #[test]
+    fn a_parked_endpoint_is_taken_up_again_when_its_slack_moved_beyond_the_band() {
+        // At or above the margin it is repaired, whatever moved.
+        assert_eq!(revisit_due(0, -50, 3, 0), Due::Repaired);
+        assert_eq!(revisit_due(-50, -50, 3, -60), Due::Repaired);
+        // Within the band, up or down: nothing changed around it.
+        assert_eq!(revisit_due(-47, -50, 3, 0), Due::Wait);
+        assert_eq!(revisit_due(-53, -50, 3, 0), Due::Wait);
+        // Beyond it, up or down.
+        assert_eq!(revisit_due(-46, -50, 3, 0), Due::Now);
+        assert_eq!(revisit_due(-54, -50, 3, 0), Due::Now);
+        // With no band any change counts.
+        assert_eq!(revisit_due(-50, -50, 0, 0), Due::Wait);
+        assert_eq!(revisit_due(-49, -50, 0, 0), Due::Now);
     }
 
     #[test]

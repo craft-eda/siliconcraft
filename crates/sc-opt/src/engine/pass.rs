@@ -14,7 +14,7 @@ use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::NetlistSubject;
 use sc_timing::Rules;
 
-use super::legacy::{Changes, Search, SearchCfg, StopRule};
+use super::legacy::{Changes, DECREASING_MAX, Search, SearchCfg, StopRule};
 use super::report::StepReport;
 
 /// What a run of the pass did: its report and the changes it made. Before a run, and for a run
@@ -46,6 +46,10 @@ pub struct RepairSetup {
     pub stop: StopRule,
     /// The band of the judgement in percent of the shortest clock period.
     pub wns_band_pct: f64,
+    /// The passes in a row that do not improve an endpoint before it is left.
+    pub stuck_passes: u32,
+    /// How often the main phase goes back to a worst endpoint it left stuck.
+    pub revisits: u32,
     /// The label of the commits and the prefix of the metrics.
     pub label: &'static str,
     /// The clock nets and the objects the constraints name, which no buffer removal touches.
@@ -117,6 +121,9 @@ impl RepairSetup {
                 max_passes: rk.max_passes.unsigned_abs(),
             },
             wns_band_pct: rk.wns_band_pct,
+            // The ranges of both knobs start at 0 or 1 and end far below `u32::MAX`.
+            stuck_passes: u32::try_from(rk.stuck_passes).unwrap_or(DECREASING_MAX),
+            revisits: u32::try_from(rk.revisits).unwrap_or(0),
             label,
             out: Outcome::default(),
         })
@@ -133,7 +140,10 @@ impl RepairSetup {
     )
     .with_parts(&[Fact::Netlist, Fact::Placed], &[Fact::Netlist])
     .with_knobs(&["opt", "timing", "wire", "run.self_check"])
-    .with_codes(&["OPT0004", "OPT0117", "OPT0119", "OPT0123", "OPT0125", "OPT0126", "OPT0144", "OPT0142", "OPT0143"])
+    .with_codes(&[
+        "OPT0004", "OPT0117", "OPT0119", "OPT0123", "OPT0125", "OPT0126", "OPT0144", "OPT0142",
+        "OPT0143", "OPT0148",
+    ])
     .with_phases(&["repair"])
     .with_facts(
         &[Fact::Library, Fact::Netlist, Fact::Constraints, Fact::Placed],
@@ -168,6 +178,8 @@ impl Pass<NetlistSubject> for RepairSetup {
             label: self.label,
             stop: self.stop,
             wns_band_pct: self.wns_band_pct,
+            stuck_passes: self.stuck_passes,
+            revisits: self.revisits,
             remove_guard: &self.remove_guard,
         };
         let r =

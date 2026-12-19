@@ -114,6 +114,14 @@ sc_api::knobs! {
         /// default is that of the published batch policy (`checkpoint_wns_tolerance_period_pct`).
         /// 0 keeps a pass only at an equal or greater worst slack.
         wns_band_pct: f64 = 0.02, range(0.0, 100.0), literature("openroad-rsz-batch-code (checkpoint_wns_tolerance_period_pct 0.02)"), experimental, semantic;
+        /// The passes in a row at one endpoint of the main phase of the setup repair that do not
+        /// improve it before it is left (`OPT0125`): `decreasing_slack_max_passes_` of the
+        /// published search.
+        stuck_passes: i64 = 50, range(1, 100_000), literature("openroad-rsz-setup-code (decreasing_slack_max_passes_ 50)"), experimental, semantic;
+        /// How often the main phase of the setup repair goes back to a worst endpoint it left
+        /// stuck, once the slack of that endpoint has moved by more than the band of the worst
+        /// slack (`wns_band_pct`) since it was left (`OPT0148`). 0 never goes back.
+        revisits: i64 = 4, range(0, 100_000), proposed, experimental, semantic;
         /// The most rounds of the phase `hold` of `optimize` (its `max_rounds` default).
         hold_rounds: i64 = 40, range(1, 100_000), proposed, experimental, semantic;
         /// How far in ps an endpoint may end below its floor in the do-no-harm guards of the phase

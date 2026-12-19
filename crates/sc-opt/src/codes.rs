@@ -118,7 +118,8 @@ pub const PASS_START_ILLEGAL: Code = Code::note("OPT0119");
 pub const HOLD_ROUND_SETUP: Code = Code::note("OPT0061");
 /// A round of the hold repair was undone: the hold figures did not improve strictly.
 pub const HOLD_ROUND_NO_GAIN: Code = Code::note("OPT0062");
-/// An endpoint was left after more than 50 passes that did not improve.
+/// An endpoint was left after more passes in a row that did not improve than
+/// `opt.repair_timing.stuck_passes`.
 pub const ENDPOINT_STUCK: Code = Code::note("OPT0125");
 /// No driver of the worst path of an endpoint has a move.
 pub const ENDPOINT_NO_MOVE: Code = Code::note("OPT0126");
@@ -130,6 +131,8 @@ pub const PATIENCE_STOP: Code = Code::note("OPT0144");
 pub const PASS_BUDGET_STOP: Code = Code::warning("OPT0142");
 /// A phase of the setup repair ended on its best state, taking back the passes after it.
 pub const BACK_TO_BEST: Code = Code::note("OPT0143");
+/// The main phase of the setup repair went back to a worst endpoint it had left stuck.
+pub const REVISITS: Code = Code::note("OPT0148");
 /// `rebuffer` kept a narrower tree because the wider one gained too little per site.
 pub const REBUFFER_AREA_BOUND: Code = Code::note("OPT0145");
 /// `rebuffer` planned only the roots with a negative slack.
@@ -253,9 +256,14 @@ pub const DRV_LEFT_LATE: Code = Code::warning("OPT0138");
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
+        code: REVISITS,
+        summary: "worst endpoint revisited after it was left stuck",
+        explanation: "The main phase of the setup repair leaves an endpoint after `opt.repair_timing.stuck_passes` passes in a row that are not better (`OPT0125`). When that endpoint is the one that follows the worst endpoint of the design, the phase goes back to it after a later endpoint, once its slack has moved by more than the band of the worst slack (`opt.repair_timing.wns_band_pct`) since it was left, at most `opt.repair_timing.revisits` times in the phase. The message gives the revisits, the band in ps and how many of them raised the worst slack. Severity: note.",
+    },
+    CodeInfo {
         code: ENDPOINT_STUCK,
         summary: "endpoint left after passes that did not improve",
-        explanation: "The setup repair left an endpoint because 51 passes in a row did not raise the worst slack (nor the slack of the endpoint at an equal worst slack). The design went back to the last pass that did. The message gives the count of such endpoints and the first. Severity: note.",
+        explanation: "The setup repair left an endpoint because more passes in a row than `opt.repair_timing.stuck_passes` (51 at the default of 50) were not better than the last checkpoint by the judgement of the engine. The design went back to the last pass that did. The message gives the count of such endpoints and the first. Severity: note.",
     },
     CodeInfo {
         code: ENDPOINT_NO_MOVE,
@@ -822,6 +830,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 103);
+        assert_eq!(CODES.len(), 104);
     }
 }
