@@ -11756,6 +11756,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "sweep.seq.attempts"
+stage = "synth"
+label = "sweep: induction fixed points, first and retries"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "sweep.seq.calls"
 stage = "synth"
 label = "sweep: induction solver calls"

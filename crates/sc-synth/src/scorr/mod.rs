@@ -3,10 +3,11 @@
 //!
 //! The method is signal correspondence restricted to registers \[@vaneijk00; @mishchenko08,
 //! sections 3.2 and 3.3\]: random simulation forms the candidate classes (`sim.rs`), the
-//! classes are proved together by induction and refined to a fixed point (`induct.rs`), and
-//! the proved relations are applied: a constant register is replaced by its constant, an equal
-//! or opposite register by the representative of its class (or its complement). The gates and
-//! registers that nothing reads then go with `Dce`.
+//! classes are proved together by induction, and the counterexamples of its rounds cut the
+//! classes (`induct.rs`, `refine.rs`) until a round has none, and the proved relations are
+//! applied: a constant register is replaced by its constant, an equal or opposite register by
+//! the representative of its class (or its complement). The gates and registers that nothing
+//! reads then go with `Dce`.
 //!
 //! The reference point (design page "Register correspondence", rules "Free start", "Reset
 //! phase" and "Paired start" of the equivalence check): the relations are claimed from step
@@ -28,10 +29,11 @@
 //! Soundness: nothing is applied without the base and an induction in which every obligation is
 //! proved against the very set that is applied (`induct::fixed_point`: a round re-asks the
 //! dependents of the last drops, and `dependents` covers every register that enters an
-//! obligation). A candidate that is refuted or not decided within the conflict budget is dropped.
-//! `SeqRefinement`, the self-check of the runner, proves the final set again on the input with
-//! no search and rebuilds the result as the input with the proved registers replaced; `synth.check` proves the set again on the golden side
-//! (`check.rs`), where the registers that the netlist lacks are the ones to remove.
+//! obligation). A candidate that is refuted or not decided within the conflict budget is
+//! dropped. `SeqRefinement`, the self-check of the runner, proves the final set again on the
+//! input with no search and rebuilds the result as the input with the proved registers
+//! replaced; `synth.check` proves the set again on the golden side (`check.rs`), where the
+//! registers that the netlist lacks are the ones to remove.
 //!
 //! Parallel: one task per module (costed by node count), inside a module the simulation runs
 //! `sim::COLUMNS` columns in parallel and the induction runs one task per cost-packed group of
@@ -39,7 +41,10 @@
 //! topological order of a module (one pass over its gates), the sort of the class keys of a
 //! simulation round, the cutting of the obligations into tasks and the merge of verdicts, each
 //! one pass over the registers or the gates of the module. Memory: threads times the larger of
-//! the simulation tables (`COLUMNS * nodes * 8` bytes) and one induction task (`induct`).
+//! the simulation tables (`COLUMNS * nodes * 8` bytes) and one induction task (`induct`), plus
+//! the replay of a wave (`refine`: the cones and the values of the model of the classes that
+//! have a refuted member, one word a node, and the counterexamples of `induct::WAVE_TASKS`
+//! tasks).
 
 #![allow(
     clippy::many_single_char_names,
@@ -51,9 +56,10 @@ pub(crate) mod base;
 pub(crate) mod check;
 mod induct;
 mod model;
+mod refine;
 mod sim;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use sc_api::diag::Diagnostic;
@@ -63,7 +69,7 @@ use sc_kernel::{Env, Job, try_map, try_map_costed};
 
 use self::base::{GoldBase, Status, Want};
 use self::induct::{Rel, Verified};
-use self::model::{Kind, Model};
+use self::model::Model;
 use crate::codes::{SYN1101, SYN1102, SYN1103, SYN1120, SYN1121};
 use crate::dce::BitSubject;
 use crate::stored::{RelationKind, RelationRow};
@@ -120,6 +126,8 @@ pub struct ModuleSweep {
     pub sim_last_change: u32,
     /// Rounds of the fixed point.
     pub rounds: u32,
+    /// The fixed points run, one for the candidates and one for each retry of the refuted ones.
+    pub attempts: u32,
     /// Solver calls.
     pub calls: u64,
     /// Conflicts of all calls.
@@ -150,8 +158,12 @@ pub(crate) struct Scope {
     pub unread: BTreeSet<NodeId>,
 }
 
-/// The most times the refuted registers of a class are tried against another representative
-/// (our own value; a retry proves only the new relations, see `induct::fixed_point`).
+/// The key of a class: the simulation key and whether the registers never changed.
+type ClassKey = ((u64, u64), bool);
+
+/// The most fixed points of the outer loop: a fixed point cut by its counterexamples, again after a
+/// base failure or a round cap. A guard (our own value): the loop ends when a fixed point has no cap
+/// and nothing fails the base, two fixed points in the designs of the corpus.
 const RETRIES: u32 = 64;
 
 /// The candidates of `rel` (not frozen) that do not hold at the reference point on the golden
@@ -218,171 +230,165 @@ fn gold_base(
     Ok((failed, undecided))
 }
 
-/// Two 64-lane simulation words: word 0 holds SAT counterexamples, word 1 random inputs.
-type WordPair = (u64, u64);
-
-/// Buckets of class members keyed by `(base_sim_key, next_state_signature)`.
-type ClassBuckets = BTreeMap<(Option<u64>, Option<WordPair>), Vec<usize>>;
-
-/// Initializes 2x64-lane input and stored-register words from SAT counterexamples (`cex`, word 0)
-/// and deterministic random bits (word 1 and unused word-0 entries), respecting `next` and
-/// `before` equivalences.
-fn seed_cex_state(
-    m: &Model,
-    before: &[Rel],
-    next: &[Rel],
-    refuted: &[usize],
-    cex: &[induct::Cex],
-    seed: u64,
-) -> (Vec<WordPair>, Vec<WordPair>) {
-    let mut val: Vec<(u64, u64)> = Vec::with_capacity(m.kind.len());
-    for (k, kind) in m.kind.iter().enumerate() {
-        let w = if *kind == Kind::Const {
-            (0, 0)
-        } else {
-            let h = mix(seed ^ mix(k as u64 + 1));
-            (h, mix(h ^ 0xA5A5_5A5A_1234_5678))
-        };
-        val.push(w);
-    }
-    for (b, c) in cex.iter().take(64).enumerate() {
-        let mask = 1u64 << b;
-        for &(k, v) in &c.free {
-            let slot = &mut val[k as usize].0;
-            if v {
-                *slot |= mask;
-            } else {
-                *slot &= !mask;
+/// The base of the relations that the groups of `splitter` assume and that the base has not
+/// verified (`verified` holds the relation that each register was verified with): a member that
+/// fails leaves its class, and the groups give new relations, until none fails. Whether any
+/// failed.
+fn base_stage(
+    (gold, flat): (&GoldBase, bool),
+    (ir, m, model): (&BitIr, BModuleId, &Model),
+    (splitter, verified, total): (&mut refine::Splitter, &mut Vec<Rel>, &mut induct::Outcome),
+    (key_of, budget): (
+        &dyn Fn(u32) -> Result<Option<u64>, Diagnostic>,
+        sc_sat::Budget,
+    ),
+    job: &Job,
+) -> Result<bool, Diagnostic> {
+    let nr = model.regs.len();
+    let mut any = false;
+    loop {
+        let rel = splitter.hypothesis(nr);
+        let checked: Vec<bool> = (0..nr)
+            .map(|r| rel[r] != Rel::Keep && verified[r] == rel[r])
+            .collect();
+        let (failed, undecided) =
+            gold_base((gold, flat), (ir, m, model), &rel, &checked, budget, job)?;
+        // Each relation is asked alone and nothing is assumed, so a verdict stays while the
+        // relation does.
+        for (r, x) in rel.iter().enumerate() {
+            if *x != Rel::Keep
+                && failed.binary_search(&(r as u32)).is_err()
+                && undecided.binary_search(&(r as u32)).is_err()
+            {
+                verified[r] = *x;
             }
         }
-        for &(r, v) in &c.regs {
-            let k = m.regs[r as usize].node;
-            let slot = &mut val[k].0;
-            if v {
-                *slot |= mask;
-            } else {
-                *slot &= !mask;
-            }
+        if failed.is_empty() && undecided.is_empty() {
+            return Ok(any);
         }
-    }
-    let mut stored: Vec<(u64, u64)> = m.regs.iter().map(|g| val[g.node]).collect();
-    for (r, x) in next.iter().enumerate() {
-        if let Rel::Const(v) = *x {
-            stored[r] = if v { (!0, !0) } else { (0, 0) };
+        any = true;
+        total.refuted += u32::try_from(failed.len()).unwrap_or(u32::MAX);
+        total.undecided += u32::try_from(undecided.len()).unwrap_or(u32::MAX);
+        let mut keyed = Vec::with_capacity(failed.len());
+        for &r in &failed {
+            keyed.push((r, key_of(r)?));
         }
+        splitter.leave(&keyed, &undecided);
     }
-    for (r, x) in next.iter().enumerate() {
-        if let Rel::Eq { rep, inv } = *x {
-            let mut cur = rep as usize;
-            let mut parity = inv;
-            while let Rel::Eq { rep: nxt, inv: i2 } = next[cur] {
-                if cur == nxt as usize {
-                    break;
-                }
-                cur = nxt as usize;
-                parity ^= i2;
-            }
-            let base = if let Rel::Const(v) = next[cur] {
-                if v { (!0, !0) } else { (0, 0) }
-            } else {
-                stored[cur]
-            };
-            stored[r] = if parity { (!base.0, !base.1) } else { base };
-        }
-    }
-    // Every refuted register in `before` assumed `r == rep ^ inv` at the start of the step.
-    for &r in refuted {
-        if let Rel::Eq { rep, inv } = before[r]
-            && !m.regs[r].cut
-        {
-            let base = stored[rep as usize];
-            stored[r] = if inv { (!base.0, !base.1) } else { base };
-        }
-    }
-    for (r, g) in m.regs.iter().enumerate() {
-        if !g.cut {
-            val[g.node] = stored[r];
-        }
-    }
-    (val, stored)
 }
 
-/// Simulation class partition inputs passed to [`split_by_cex`].
-struct CandClasses<'a> {
-    by_key: &'a [(WordPair, u32)],
-    reference: &'a [bool],
-    key: &'a [WordPair],
+/// What a register is, by the relations the base verified: a register or the constant, and the
+/// parity (for a constant, its value).
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Root {
+    Reg(u32),
+    Const,
 }
 
-/// Evaluates 1 step of `m` over two 64-lane words from `seed_cex_state` and computes the next-state
-/// signature for each `Rel::Keep` register in classes with a refuted member.
-fn split_by_cex(
-    m: &Model,
-    before: &[Rel],
-    next: &[Rel],
-    cands: &CandClasses<'_>,
-    refuted: &[usize],
-    cex: &[induct::Cex],
-    seed: u64,
-) -> Vec<Option<WordPair>> {
-    let (by_key, cand_ref, cand_key) = (cands.by_key, cands.reference, cands.key);
-    let nr = m.regs.len();
-    let (mut val, stored) = seed_cex_state(m, before, next, refuted, cex, seed);
-    let lit = |val: &[(u64, u64)], l: model::Ll| -> (u64, u64) {
-        let v = val[l.node()];
-        if l.neg() { (!v.0, !v.1) } else { v }
-    };
-    let mux = |c: (u64, u64), a: (u64, u64), b: (u64, u64)| -> (u64, u64) {
-        ((c.0 & a.0) | (!c.0 & b.0), (c.1 & a.1) | (!c.1 & b.1))
-    };
-    for &g in &m.order {
-        let g = g as usize;
-        if m.kind[g] == Kind::Reg {
-            let r = m.reg_of[g] as usize;
-            if let Some((c, sets)) = m.regs[r].asynch {
-                let a = lit(&val, c);
-                let aval = if sets { (!0, !0) } else { (0, 0) };
-                val[g] = mux(a, aval, stored[r]);
+/// The root of register `r` under the verified relations, with its parity or value.
+fn verified_root(verified: &[Rel], mut r: u32) -> (Root, bool) {
+    let mut flip = false;
+    for _ in 0..=verified.len() {
+        match verified[r as usize] {
+            Rel::Keep => return (Root::Reg(r), flip),
+            Rel::Const(v) => return (Root::Const, v ^ flip),
+            Rel::Eq { rep, inv } => {
+                flip ^= inv;
+                r = rep;
             }
-            continue;
-        }
-        let [a, b] = m.fan[g];
-        let (x, y) = (lit(&val, a), lit(&val, b));
-        val[g] = if m.kind[g] == Kind::And {
-            (x.0 & y.0, x.1 & y.1)
-        } else {
-            (x.0 ^ y.0, x.1 ^ y.1)
-        };
-    }
-    let mut sig = vec![None; nr];
-    let mut done_class = BTreeSet::new();
-    for &r in refuted {
-        let lo = by_key.partition_point(|x| x.0 < cand_key[r]);
-        if !done_class.insert(lo) {
-            continue;
-        }
-        let hi = by_key.partition_point(|x| x.0 <= cand_key[r]);
-        for &(_, c) in &by_key[lo..hi] {
-            let c = c as usize;
-            if next[c] != Rel::Keep {
-                continue;
-            }
-            let g = &m.regs[c];
-            let mut n = lit(&val, g.d);
-            if let Some(e) = g.en {
-                n = mux(lit(&val, e), n, stored[c]);
-            }
-            for (ctrl, sets) in [g.sync, g.asynch].into_iter().flatten() {
-                let cval = if sets { (!0, !0) } else { (0, 0) };
-                n = mux(lit(&val, ctrl), cval, n);
-            }
-            if cand_ref[c] {
-                n = (!n.0, !n.1);
-            }
-            sig[c] = Some(n);
         }
     }
-    sig
+    (Root::Reg(r), flip)
+}
+
+/// Whether every relation of `rel` follows from the verified ones: the register and its
+/// representative (or the constant) have the same root and parity there.
+fn transitive(rel: &[Rel], verified: &[Rel]) -> bool {
+    rel.iter().enumerate().all(|(r, x)| match *x {
+        Rel::Keep => true,
+        Rel::Const(v) => verified_root(verified, r as u32) == (Root::Const, v),
+        Rel::Eq { rep, inv } => {
+            let (ra, fa) = verified_root(verified, r as u32);
+            let (rb, fb) = verified_root(verified, rep);
+            ra == rb && (fa == fb ^ inv)
+        }
+    })
+}
+
+/// The fixed point of the induction under the relations `rel` of the groups of `splitter`, whose
+/// counterexamples cut the groups. The fault proves one group at a time, the others free: a pair
+/// that holds only under a pair of another class is lost.
+fn prove_classes(
+    model: &Model,
+    rel: &[Rel],
+    splitter: &mut refine::Splitter,
+    (budget, one_by_one): (sc_sat::Budget, bool),
+    job: &Job,
+) -> Result<(Vec<Rel>, induct::Outcome), Diagnostic> {
+    // The pass never escalates: what it keeps is what the plain budget decides.
+    let mut ladder = induct::ladder(budget, 0);
+    let frozen = vec![false; rel.len()];
+    if !one_by_one {
+        return induct::fixed_point(
+            model,
+            rel.to_vec(),
+            &frozen,
+            budget,
+            &mut ladder,
+            (Some(splitter as &mut dyn induct::Refiner), job),
+        );
+    }
+    let mut next = rel.to_vec();
+    let mut all = induct::Outcome::default();
+    for class in splitter.classes() {
+        let mut alone = vec![Rel::Keep; rel.len()];
+        let mut mask = vec![false; rel.len()];
+        for &r in &class {
+            alone[r as usize] = rel[r as usize];
+            mask[r as usize] = true;
+        }
+        splitter.allow_only(Some(mask));
+        let (got, out) = induct::fixed_point(
+            model,
+            alone,
+            &frozen,
+            budget,
+            &mut ladder,
+            (Some(splitter as &mut dyn induct::Refiner), job),
+        )?;
+        for &r in &class {
+            next[r as usize] = got[r as usize];
+        }
+        all.rounds += out.rounds;
+        all.refuted += out.refuted;
+        all.undecided += out.undecided;
+        all.capped += out.capped;
+        all.calls += out.calls;
+        all.conflicts += out.conflicts;
+        all.tasks += out.tasks;
+        all.dropped.extend(out.dropped);
+    }
+    splitter.allow_only(None);
+    Ok((next, all))
+}
+
+/// The guard when the attempts run out: the relations that the base verified, proved again as
+/// they stand.
+fn rel_after_guard(
+    model: &Model,
+    mut rel: Vec<Rel>,
+    verified: &[Rel],
+    budget: sc_sat::Budget,
+    job: &Job,
+) -> Result<Vec<Rel>, Diagnostic> {
+    for (r, v) in rel.iter_mut().zip(verified) {
+        if r != v {
+            *r = Rel::Keep;
+        }
+    }
+    let frozen = vec![false; rel.len()];
+    let mut ladder = induct::ladder(budget, 0);
+    Ok(induct::fixed_point(model, rel, &frozen, budget, &mut ladder, (None, job))?.0)
 }
 
 /// Finds and proves the relations of module `m`.
@@ -398,7 +404,12 @@ pub(crate) fn analyse(
     m: BModuleId,
     opts: &CheckOpts,
     scope: &Scope,
-    (gold, flat, facts): (&GoldBase, bool, &crate::seq_constprop::facts::Facts),
+    (gold, flat, facts, fault): (
+        &GoldBase,
+        bool,
+        &crate::seq_constprop::facts::Facts,
+        Option<ScorrFault>,
+    ),
     job: &Job,
 ) -> Result<Option<Analysis>, Diagnostic> {
     let Some(model) = Model::new(ir, m) else {
@@ -428,82 +439,92 @@ pub(crate) fn analyse(
         sim_last_change: cand.last_change,
         ..ModuleSweep::default()
     };
-    // The classes: registers with equal keys that are not constant, in register order.
-    let mut by_key: Vec<((u64, u64), u32)> = (0..nr)
-        .filter(|&r| live(r) && !cand.constant[r])
-        .map(|r| (cand.key[r], u32::try_from(r).unwrap_or(u32::MAX)))
+    // The classes: live registers with equal simulation keys. The registers that never changed
+    // form the constant classes (the key folds the value against the reference value, so the
+    // constants of both values and one clock and control fall into one class); the others
+    // are asserted equal to the first member of their class.
+    let mut keyed: Vec<(ClassKey, u32)> = (0..nr)
+        .filter(|&r| live(r))
+        .map(|r| {
+            (
+                (cand.key[r], cand.constant[r]),
+                u32::try_from(r).unwrap_or(u32::MAX),
+            )
+        })
         .collect();
-    by_key.sort_unstable();
+    keyed.sort_unstable();
+    let mut blocks: Vec<(refine::Block, Vec<Option<u64>>)> = Vec::new();
+    let reg_label = |r: usize| ir.leaf_label(model.regs[r].id).map(|l| l.0);
+    let module_name = ir.module_name(m);
+    // The key of a register at the reference point of the base: members with another key are
+    // not equal there, so they start in other classes.
+    let key_of = |r: u32| -> Result<Option<u64>, Diagnostic> {
+        match reg_label(r as usize) {
+            Some(name) => gold.base_sim_key(module_name, flat, name, cand.reference[r as usize]),
+            None => Ok(None),
+        }
+    };
     let mut i = 0;
-    while i < by_key.len() {
+    while i < keyed.len() {
         let mut j = i + 1;
-        while j < by_key.len() && by_key[j].0 == by_key[i].0 {
+        while j < keyed.len() && keyed[j].0 == keyed[i].0 {
             j += 1;
         }
-        if j - i >= 2 {
-            let class = &by_key[i..j];
-            // The representative is the first register of the class.
-            let rep = class[0].1 as usize;
-            for &(_, r) in class {
-                let r = r as usize;
-                if r != rep {
-                    rel[r] = Rel::Eq {
-                        rep: u32::try_from(rep).unwrap_or(u32::MAX),
-                        inv: cand.reference[r] ^ cand.reference[rep],
-                    };
-                    sweep.candidate_merge += 1;
-                }
+        let konst = keyed[i].0.1;
+        if konst || j - i >= 2 {
+            let items: Vec<u32> = keyed[i..j].iter().map(|x| x.1).collect();
+            if konst {
+                sweep.candidate_const += u32::try_from(items.len()).unwrap_or(u32::MAX);
+            } else {
+                sweep.candidate_merge += u32::try_from(items.len() - 1).unwrap_or(u32::MAX);
             }
+            let mut keys = Vec::with_capacity(items.len());
+            for &r in &items {
+                keys.push(key_of(r)?);
+            }
+            blocks.push((refine::Block { items, konst }, keys));
         }
         i = j;
     }
-    for (r, slot) in rel.iter_mut().enumerate() {
-        if live(r) && cand.constant[r] {
-            *slot = Rel::Const(cand.reference[r]);
-            sweep.candidate_const += 1;
-        }
-    }
-    // The fixed point, then a new representative for each register that was refuted against its
-    // one: a class of the simulation can hold registers that differ (the simulation has not
-    // told them apart) and the representative is only the first of them. The refuted registers
-    // are tried against the next register of the class that has no relation of its own
-    // [@vaneijk00, p. 816: the class is refined]; the relations proved so far are proved again.
-    let mut tried: Vec<Vec<u32>> = vec![Vec::new(); nr];
-    for (r, x) in rel.iter().enumerate() {
-        if let Rel::Eq { rep, .. } = *x {
-            tried[r].push(rep);
-        }
-    }
+    // The classes are groups of a `Splitter`. The induction asks every relation of the groups
+    // together, and each round ends with the counterexamples cutting the groups (`refine.rs`), so
+    // the relations that replace the refuted ones are assumed from the next round on. Before the
+    // induction, each new relation holds at the reference point on the golden side; one that
+    // does not leaves its class.
+    let mut splitter = refine::Splitter::new(
+        &model,
+        &blocks,
+        &cand.reference,
+        refine::Faults {
+            blind: ScorrFault::blind_replay(fault),
+            drop_consts: ScorrFault::drops_refuted_constants(fault),
+            second_is_first: ScorrFault::second_is_first(fault),
+        },
+    );
+    drop(blocks);
     let mut total = induct::Outcome::default();
-    let mut frozen = vec![false; nr];
-    let module_name = ir.module_name(m);
-    let reg_label = |r: usize| ir.leaf_label(model.regs[r].id).map(|l| l.0);
-    // Lazily bucket a class's members by their golden free-start simulation key at step `N` so
-    // retries never re-test pairs that already differ in `BaseSim`.
-    let mut sim_buckets: BTreeMap<usize, BTreeMap<Option<u64>, Vec<usize>>> = BTreeMap::new();
-    for attempt in 0..RETRIES {
-        // The relations that are not proved yet must first hold at the reference point.
-        let before = rel.clone();
-        let (failed, undecided) = gold_base(
+    let mut verified = vec![Rel::Keep; nr];
+    let mut done = false;
+    let retries = if ScorrFault::one_attempt(fault) {
+        1
+    } else {
+        RETRIES
+    };
+    for attempt in 0..retries {
+        sweep.attempts = attempt + 1;
+        base_stage(
             (gold, flat),
             (ir, m, &model),
-            &rel,
-            &frozen,
-            opts.budget,
+            (&mut splitter, &mut verified, &mut total),
+            (&key_of, opts.budget),
             job,
         )?;
-        total.refuted += u32::try_from(failed.len()).unwrap_or(u32::MAX);
-        total.undecided += u32::try_from(undecided.len()).unwrap_or(u32::MAX);
-        for r in failed.iter().chain(&undecided) {
-            rel[*r as usize] = Rel::Keep;
-        }
-        let (next, out) = induct::fixed_point(
+        rel = splitter.hypothesis(nr);
+        let (next, out) = prove_classes(
             &model,
-            rel.clone(),
-            &frozen,
-            opts.budget,
-            // The pass never escalates: what it keeps is what the plain budget decides.
-            &mut induct::ladder(opts.budget, 0),
+            &rel,
+            &mut splitter,
+            (opts.budget, ScorrFault::refines_one_by_one(fault)),
             job,
         )?;
         total.rounds += out.rounds;
@@ -513,108 +534,23 @@ pub(crate) fn analyse(
         total.calls += out.calls;
         total.conflicts += out.conflicts;
         total.tasks += out.tasks;
-        let refuted: Vec<usize> = (0..nr)
-            .filter(|&r| matches!(before[r], Rel::Eq { .. }) && next[r] == Rel::Keep)
-            .collect();
         rel = next;
-        for (f, x) in frozen.iter_mut().zip(&rel) {
-            *f = *x != Rel::Keep;
-        }
-        if refuted.is_empty() || attempt + 1 == RETRIES {
+        // The relations that the cuts made were not asked at the base: each joins members that
+        // the base verified against one representative or one value, so it follows from those
+        // (`transitive`), and no solver call is made for it.
+        done = out.capped == 0 && rel == splitter.hypothesis(nr);
+        if done {
+            debug_assert!(
+                transitive(&rel, &verified),
+                "a relation of a cut is not verified"
+            );
             break;
         }
-        let ind_sig = split_by_cex(
-            &model,
-            &before,
-            &rel,
-            &CandClasses {
-                by_key: &by_key,
-                reference: &cand.reference,
-                key: &cand.key,
-            },
-            &refuted,
-            &out.cex,
-            seed ^ mix(u64::from(attempt) + 1),
-        );
-        let mut refuted_mark = vec![false; nr];
-        for &r in &refuted {
-            refuted_mark[r] = true;
-        }
-        let mut class_ind: BTreeMap<usize, ClassBuckets> = BTreeMap::new();
-        let mut any = false;
-        for &r in &refuted {
-            let lo = by_key.partition_point(|x| x.0 < cand.key[r]);
-            let hi = by_key.partition_point(|x| x.0 <= cand.key[r]);
-            if let std::collections::btree_map::Entry::Vacant(slot) = sim_buckets.entry(lo) {
-                let mut map: BTreeMap<Option<u64>, Vec<usize>> = BTreeMap::new();
-                for &(_, c) in &by_key[lo..hi] {
-                    let c = c as usize;
-                    let k = match reg_label(c) {
-                        Some(name) => {
-                            gold.base_sim_key(module_name, flat, name, cand.reference[c])?
-                        }
-                        None => None,
-                    };
-                    map.entry(k).or_default().push(c);
-                }
-                slot.insert(map);
-            }
-            let base_buckets = &sim_buckets[&lo];
-            let buckets = class_ind.entry(lo).or_insert_with(|| {
-                let mut map: ClassBuckets = BTreeMap::new();
-                for (&bk, list) in base_buckets {
-                    for &c in list {
-                        map.entry((bk, ind_sig[c])).or_default().push(c);
-                    }
-                }
-                map
-            });
-            let Some(my_name) = reg_label(r) else {
-                continue;
-            };
-            let my_base = gold.base_sim_key(module_name, flat, my_name, cand.reference[r])?;
-            let pick_from = |list: &[usize]| -> Result<Option<usize>, Diagnostic> {
-                for &c in list {
-                    if c != r
-                        && rel[c] == Rel::Keep
-                        && !tried[r].contains(&(c as u32))
-                        && (!refuted_mark[c] || c < r)
-                        && let Some(c_name) = reg_label(c)
-                        && !gold.eq_fails_sim(
-                            module_name,
-                            flat,
-                            my_name,
-                            c_name,
-                            cand.reference[r] ^ cand.reference[c],
-                        )?
-                    {
-                        return Ok(Some(c));
-                    }
-                }
-                Ok(None)
-            };
-            let mut rep = match buckets.get(&(my_base, ind_sig[r])) {
-                Some(list) => pick_from(list)?,
-                None => None,
-            };
-            if rep.is_none()
-                && my_base.is_some()
-                && let Some(list) = buckets.get(&(None, ind_sig[r]))
-            {
-                rep = pick_from(list)?;
-            }
-            if let Some(m) = rep {
-                rel[r] = Rel::Eq {
-                    rep: m as u32,
-                    inv: cand.reference[r] ^ cand.reference[m],
-                };
-                tried[r].push(m as u32);
-                any = true;
-            }
-        }
-        if !any {
-            break;
-        }
+    }
+    if !done {
+        // The guard: what is left is the proved set restricted to what the base verified, proved
+        // again as it stands.
+        rel = rel_after_guard(&model, rel, &verified, opts.budget, job)?;
     }
     let out = total;
     sweep.refuted = out.refuted;
@@ -707,9 +643,105 @@ pub struct Scorr {
     rows: Vec<Row>,
     /// What the last run did, by module in ID order, modules with a flop only.
     pub modules: Vec<ModuleSweep>,
+    /// The fault of a test, if any.
+    fault: Option<ScorrFault>,
+}
+
+/// Faults of the pass, for the mutation tests.
+#[cfg(feature = "testing")]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ScorrFault {
+    /// A refuted constant is not tried against the other registers of its class.
+    DropRefutedConstants,
+    /// The replay of the counterexamples fixes no leaf, so none tells a member from its
+    /// representative and every member that the induction refuted is put apart.
+    BlindReplay,
+    /// The induction proves each class alone, the others free, not all together under one
+    /// hypothesis.
+    RefinedOneByOne,
+    /// A cut takes the second member of a group for its representative, so a register without a
+    /// relation gets one.
+    SecondIsFirst,
+    /// The loop of fixed points ends after the first, as at its guard.
+    OneAttempt,
+}
+
+/// No fault without the feature `testing`.
+#[cfg(not(feature = "testing"))]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ScorrFault {}
+
+impl ScorrFault {
+    /// Whether the fault drops the refuted constants.
+    #[cfg(feature = "testing")]
+    fn drops_refuted_constants(f: Option<ScorrFault>) -> bool {
+        f == Some(ScorrFault::DropRefutedConstants)
+    }
+
+    /// Whether the fault drops the refuted constants.
+    #[cfg(not(feature = "testing"))]
+    fn drops_refuted_constants(_: Option<ScorrFault>) -> bool {
+        false
+    }
+
+    /// Whether the fault blinds the replay.
+    #[cfg(feature = "testing")]
+    fn blind_replay(f: Option<ScorrFault>) -> bool {
+        f == Some(ScorrFault::BlindReplay)
+    }
+
+    /// Whether the fault blinds the replay.
+    #[cfg(not(feature = "testing"))]
+    fn blind_replay(_: Option<ScorrFault>) -> bool {
+        false
+    }
+
+    /// Whether the fault refines the classes one by one.
+    #[cfg(feature = "testing")]
+    fn refines_one_by_one(f: Option<ScorrFault>) -> bool {
+        f == Some(ScorrFault::RefinedOneByOne)
+    }
+
+    /// Whether the fault refines the classes one by one.
+    #[cfg(not(feature = "testing"))]
+    fn refines_one_by_one(_: Option<ScorrFault>) -> bool {
+        false
+    }
+
+    /// Whether the fault takes the second member of a group for its representative.
+    #[cfg(feature = "testing")]
+    fn second_is_first(f: Option<ScorrFault>) -> bool {
+        f == Some(ScorrFault::SecondIsFirst)
+    }
+
+    /// Whether the fault takes the second member of a group for its representative.
+    #[cfg(not(feature = "testing"))]
+    fn second_is_first(_: Option<ScorrFault>) -> bool {
+        false
+    }
+
+    /// Whether the fault ends the loop of fixed points after one.
+    #[cfg(feature = "testing")]
+    fn one_attempt(f: Option<ScorrFault>) -> bool {
+        f == Some(ScorrFault::OneAttempt)
+    }
+
+    /// Whether the fault ends the loop of fixed points after one.
+    #[cfg(not(feature = "testing"))]
+    fn one_attempt(_: Option<ScorrFault>) -> bool {
+        false
+    }
 }
 
 impl Scorr {
+    /// The pass with a fault, for the mutation tests.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn with_fault(mut self, fault: ScorrFault) -> Scorr {
+        self.fault = Some(fault);
+        self
+    }
+
     /// The pass and its refinement. `opts.budget` is the conflict budget of one solver call;
     /// `gold` is the golden side before any substitution, on which the base of every relation
     /// is asked (`base.rs`); `flat` says that the module of the run is the flat body.
@@ -722,6 +754,7 @@ impl Scorr {
                 flat,
                 rows: Vec::new(),
                 modules: Vec::new(),
+                fault: None,
             },
             SeqRefinement::new(opts, gold, flat),
         )
@@ -855,7 +888,8 @@ impl Scorr {
         "sat",
     ])
     .with_codes(&[
-        "SYN1101", "SYN1102", "SYN1103", "SYN1119", "SYN1120", "SYN1121",
+        "SYN1101", "SYN1102", "SYN1103", "SYN1119", "SYN1120", "SYN1121", "SYN1123", "SYN1124",
+        "SYN1125",
     ])
     .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])
     .with_after(&["seq_constprop"])
@@ -901,7 +935,7 @@ impl Pass<BitSubject> for Scorr {
                     m,
                     &self.opts,
                     &scope,
-                    (&self.gold, self.flat, &facts),
+                    (&self.gold, self.flat, &facts, self.fault),
                     &child,
                 )
             },

@@ -564,8 +564,14 @@ fn close_assuming(
     let before = frozen.iter().filter(|f| **f).count();
     let mut refuted = vec![false; rel.len()];
     loop {
-        let (closing, outcome) =
-            induct::fixed_point(model, rel.to_vec(), &frozen, opts.budget, &mut ladder, job)?;
+        let (closing, outcome) = induct::fixed_point(
+            model,
+            rel.to_vec(),
+            &frozen,
+            opts.budget,
+            &mut ladder,
+            (None, job),
+        )?;
         for d in &outcome.dropped {
             if d.why == Why::Refuted {
                 refuted[d.reg as usize] = true;

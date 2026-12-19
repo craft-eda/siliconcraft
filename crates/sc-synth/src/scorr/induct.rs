@@ -67,6 +67,53 @@ pub(super) const TASK_OBLIGATIONS: usize = 512;
 /// left also drops every obligation that reaches a dropped register through `dependents`, as
 /// far as they go; that is sound and loses what the next rounds would keep.
 pub(super) const MAX_ROUNDS: u32 = 64;
+/// The values of the leaves of one model: what a counterexample says of the free sources and
+/// of the registers that the hypothesis leaves free.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Witness {
+    /// `(key, value)` of the free sources and cut registers (the keys of `sim::seq_of`).
+    pub free: Vec<(u64, bool)>,
+    /// `(register, value)` of the registers with a free stored value.
+    pub regs: Vec<(u32, bool)>,
+}
+
+/// The tasks of one wave of a round: the counterexamples of a wave are handed to the refiner
+/// before the next wave runs, so no more than a wave of them is held. Our own value; it does not
+/// depend on the thread count, so the cuts and the result do not either.
+pub(super) const WAVE_TASKS: usize = 32;
+
+/// What decides the relations that replace the dropped ones, round by round: the classes of the
+/// pass, cut by the counterexamples (`refine.rs`). Without one, a dropped relation is gone.
+pub(super) trait Refiner {
+    /// The counterexamples `witnesses` of one wave of tasks of a round, each cut to the leaves
+    /// of the cones of the obligations it violates, which refuted the registers `failed` under
+    /// `rel`.
+    ///
+    /// # Errors
+    /// The errors of the replay.
+    fn observe(
+        &mut self,
+        rel: &[Rel],
+        failed: &[u32],
+        witnesses: &[Witness],
+    ) -> Result<(), Diagnostic>;
+
+    /// The relations that the next round assumes, after a round that asked its obligations under
+    /// `rel`: `failed` were refuted, `undecided` were stopped by the budget (and are dropped).
+    /// The result lists the registers whose relation changes, including each failed one; the
+    /// fixed point asks again the obligations that read them. A register with no relation never
+    /// gets one here, since the lists of the registers that an obligation reads leave those out.
+    ///
+    /// # Errors
+    /// `SYN1124` for a refuted member that no counterexample told apart, `SYN1125` for a register
+    /// without a relation that would get one.
+    fn cut(
+        &mut self,
+        rel: &[Rel],
+        failed: &[u32],
+        undecided: &[u32],
+    ) -> Result<Vec<(u32, Rel)>, Diagnostic>;
+}
 
 /// The relation of a register to the rest.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -77,15 +124,6 @@ pub(super) enum Rel {
     Const(bool),
     /// The register equals `rep` (a register index), complemented when `inv`.
     Eq { rep: u32, inv: bool },
-}
-
-/// One counterexample extracted from an induction SAT model for class splitting.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Cex {
-    /// `(local_node, value)` for free inputs and cut registers read by the task.
-    pub free: Vec<(u32, bool)>,
-    /// `(reg_index, value)` for `Rel::Keep` registers read by the task.
-    pub regs: Vec<(u32, bool)>,
 }
 
 /// The ladder of the escalation of a fixed point: the first rung is above `first`, with
@@ -114,9 +152,6 @@ pub(super) struct Outcome {
     pub tasks: u64,
     /// Every relation that was dropped, in the order of the rounds and by register.
     pub dropped: Vec<Dropped>,
-    /// Counterexamples from refuted equality obligations, used to split classes without
-    /// testing every member against every other member.
-    pub cex: Vec<Cex>,
 }
 
 /// Why a relation was dropped.
@@ -145,10 +180,12 @@ pub(super) struct Dropped {
 struct TaskOut {
     failed: Vec<u32>,
     undecided: Vec<u32>,
-    cex: Vec<Cex>,
     calls: u64,
     conflicts: u64,
     work: u64,
+    /// The counterexamples (only when asked for), each cut to the leaves of the cones of the
+    /// obligations that it violates and of their representatives.
+    witnesses: Vec<Witness>,
 }
 
 /// The roots of the next-state function of register `r`.
@@ -229,23 +266,24 @@ pub(super) fn tasks(m: &Model, rel: &[Rel], frozen: &[bool]) -> Vec<(Vec<u32>, u
 
 /// The encoder of one task: the cones of the next-state functions with the relations
 /// substituted.
-struct Enc<'a> {
+pub(super) struct Enc<'a> {
     m: &'a Model,
     rel: &'a [Rel],
-    ckt: SatCkt,
+    pub(super) ckt: SatCkt,
     map: HashMap<u32, SLit>,
     ns: HashMap<u32, SLit>,
     /// The stored value of each flop made so far.
     st: HashMap<u32, SLit>,
-    /// Free/cut node literals in creation order, for counterexample extraction.
-    free_lits: Vec<(u32, SLit)>,
-    /// `Rel::Keep` register literals in creation order, for counterexample extraction.
+    /// The free and cut leaves made so far, by key, for the witness of a model.
+    free_lits: Vec<(u64, SLit)>,
+    /// The registers whose stored value is a free variable (`Rel::Keep`).
     keep_lits: Vec<(u32, SLit)>,
     seen: Marks,
 }
 
 impl<'a> Enc<'a> {
-    fn new(m: &'a Model, rel: &'a [Rel]) -> Enc<'a> {
+    /// The encoder of a task over the model `m` with the relations `rel` substituted.
+    pub(super) fn new(m: &'a Model, rel: &'a [Rel]) -> Enc<'a> {
         Enc {
             m,
             rel,
@@ -269,13 +307,13 @@ impl<'a> Enc<'a> {
             Kind::Const => !self.ckt.tru,
             Kind::Reg if self.m.regs[self.m.reg_of[k] as usize].cut => {
                 let v = self.ckt.fresh();
-                self.free_lits.push((k as u32, v));
+                self.free_lits.push((k as u64 | super::sim::CUT_KEY, v));
                 v
             }
             Kind::Reg => self.stored(k),
             _ => {
                 let v = self.ckt.fresh();
-                self.free_lits.push((k as u32, v));
+                self.free_lits.push((k as u64, v));
                 v
             }
         };
@@ -312,6 +350,24 @@ impl<'a> Enc<'a> {
         l
     }
 
+    /// The values that a model gives to the leaves of the cones made so far: the keys of the
+    /// free sources (a cut register has its node with `CUT_KEY`) and the registers with a free
+    /// stored value.
+    pub(super) fn witness(&self, model: &sc_sat::Model) -> Witness {
+        Witness {
+            free: self
+                .free_lits
+                .iter()
+                .map(|&(k, l)| (k, model.lit_value(l)))
+                .collect(),
+            regs: self
+                .keep_lits
+                .iter()
+                .map(|&(r, l)| (r, model.lit_value(l)))
+                .collect(),
+        }
+    }
+
     fn lit(&mut self, l: Ll) -> SLit {
         let v = self.leaf(l.node());
         if l.neg() { !v } else { v }
@@ -319,7 +375,7 @@ impl<'a> Enc<'a> {
 
     /// The next-state literal of register `r`: asynchronous control over synchronous control
     /// over enable over data, as the simulation computes it.
-    fn next(&mut self, r: usize) -> SLit {
+    pub(super) fn next(&mut self, r: usize) -> SLit {
         if let Some(&l) = self.ns.get(&(r as u32)) {
             return l;
         }
@@ -383,7 +439,7 @@ fn run_task(
     m: &Model,
     rel: &[Rel],
     obligations: &[u32],
-    budget: Budget,
+    (budget, want): (Budget, bool),
     job: &Job,
 ) -> Result<TaskOut, Diagnostic> {
     let mut e = Enc::new(m, rel);
@@ -394,12 +450,13 @@ fn run_task(
     let mut out = TaskOut {
         failed: Vec::new(),
         undecided: Vec::new(),
-        cex: Vec::new(),
         calls: 0,
         conflicts: 0,
         work: 0,
+        witnesses: Vec::new(),
     };
     let mut done = vec![false; obligations.len()];
+    let mut seen = Marks::new();
     for i in 0..obligations.len() {
         if done[i] {
             continue;
@@ -414,30 +471,32 @@ fn run_task(
                 e.ckt.s.add_clause(&[!viol[i]]);
             }
             SatResult::Sat(model) => {
-                let hit_eq = (i..obligations.len()).any(|j| {
-                    !done[j]
-                        && matches!(rel[obligations[j] as usize], Rel::Eq { .. })
-                        && model.lit_value(viol[j])
-                });
-                if hit_eq && out.cex.len() < 64 {
-                    out.cex.push(Cex {
-                        free: e
-                            .free_lits
-                            .iter()
-                            .map(|&(k, l)| (k, model.lit_value(l)))
-                            .collect(),
-                        regs: e
-                            .keep_lits
-                            .iter()
-                            .map(|&(r, l)| (r, model.lit_value(l)))
-                            .collect(),
-                    });
-                }
+                let mut leaves = std::collections::BTreeSet::new();
                 for (j, v) in viol.iter().enumerate() {
                     if !done[j] && model.lit_value(*v) {
                         done[j] = true;
                         out.failed.push(obligations[j]);
+                        if want {
+                            let r = obligations[j] as usize;
+                            leaves.extend(super::refine::cone_leaves(m, r, rel, &mut seen));
+                            if let Rel::Eq { rep, .. } = rel[r] {
+                                leaves.extend(super::refine::cone_leaves(
+                                    m,
+                                    rep as usize,
+                                    rel,
+                                    &mut seen,
+                                ));
+                            }
+                        }
                     }
+                }
+                if want {
+                    let mut w = e.witness(&model);
+                    w.free
+                        .retain(|&(key, _)| leaves.contains(&super::refine::Leaf::Free(key)));
+                    w.regs
+                        .retain(|&(r, _)| leaves.contains(&super::refine::Leaf::Reg(r)));
+                    out.witnesses.push(w);
                 }
             }
             SatResult::Exhausted => {
@@ -452,39 +511,97 @@ fn run_task(
 
 /// Runs one round on the relations `rel` and returns the obligations that did not hold and
 /// those that were not decided. A round that returns none of either has proved the whole set.
+/// The tasks run in waves of `WAVE_TASKS`; the counterexamples of a wave go to the refiner when
+/// it is done.
 fn round(
     m: &Model,
     rel: &[Rel],
     frozen: &[bool],
     budget: Budget,
-    job: &Job,
+    (refiner, job): (&mut Option<&mut dyn Refiner>, &Job),
     out: &mut Outcome,
 ) -> Result<(Vec<u32>, Vec<u32>), Diagnostic> {
     let ts = tasks(m, rel, frozen);
     out.tasks += ts.len() as u64;
-    let results = try_map_costed(
-        &ts,
-        |t| t.1,
-        |_, t| {
-            let child = job.child(None);
-            run_task(m, rel, &t.0, budget, &child)
-        },
-    )?;
+    let want = refiner.is_some();
     let (mut failed, mut undecided) = (Vec::new(), Vec::new());
-    for r in results {
-        job.charge(r.work)?;
-        out.calls += r.calls;
-        out.conflicts += r.conflicts;
-        failed.extend(r.failed);
-        undecided.extend(r.undecided);
-        if out.cex.len() < 64 && !r.cex.is_empty() {
-            let take = 64 - out.cex.len();
-            out.cex.extend(r.cex.into_iter().take(take));
+    for wave in ts.chunks(WAVE_TASKS) {
+        let results = try_map_costed(
+            wave,
+            |t| t.1,
+            |_, t| {
+                let child = job.child(None);
+                run_task(m, rel, &t.0, (budget, want), &child)
+            },
+        )?;
+        let (mut f_wave, mut witnesses) = (Vec::new(), Vec::new());
+        for r in results {
+            job.charge(r.work)?;
+            out.calls += r.calls;
+            out.conflicts += r.conflicts;
+            f_wave.extend(r.failed);
+            undecided.extend(r.undecided);
+            witnesses.extend(r.witnesses);
         }
+        f_wave.sort_unstable();
+        if let Some(rf) = refiner.as_deref_mut() {
+            rf.observe(rel, &f_wave, &witnesses)?;
+        }
+        failed.extend(f_wave);
     }
     failed.sort_unstable();
     undecided.sort_unstable();
     Ok((failed, undecided))
+}
+
+/// The scratch of `Support::of`.
+#[derive(Default)]
+struct Support {
+    seen_nodes: Marks,
+    seen_regs: Marks,
+    regs: Vec<u32>,
+    extra: Vec<u32>,
+    queue: Vec<u32>,
+}
+
+impl Support {
+    /// The registers whose relation enters the formula of obligation `r` (the ones of `rel` that
+    /// are not `skip`), sorted: those its cone reads, those the cone of its representative
+    /// reads, and the representatives that the chains of all of them pass.
+    fn of(&mut self, m: &Model, rel: &[Rel], skip: &[bool], r: u32) -> Vec<u32> {
+        let Support {
+            seen_nodes,
+            seen_regs,
+            regs,
+            extra,
+            queue,
+        } = self;
+        super::base::cone_regs_into(m, r as usize, seen_nodes, regs);
+        if let Rel::Eq { rep, .. } = rel[r as usize] {
+            super::base::cone_regs_into(m, rep as usize, seen_nodes, extra);
+            regs.extend(extra.iter().copied());
+        }
+        regs.sort_unstable();
+        regs.dedup();
+        seen_regs.next();
+        queue.clear();
+        for &y in regs.iter() {
+            seen_regs.set(y);
+            queue.push(y);
+        }
+        while let Some(y) = queue.pop() {
+            if let Rel::Eq { rep, .. } = rel[y as usize]
+                && !seen_regs.is_set(rep)
+            {
+                seen_regs.set(rep);
+                regs.push(rep);
+                queue.push(rep);
+            }
+        }
+        regs.retain(|&y| rel[y as usize] != Rel::Keep && !skip[y as usize]);
+        regs.sort_unstable();
+        std::mem::take(regs)
+    }
 }
 
 /// For each register, the obligations whose verdict can change when the relation of that
@@ -515,37 +632,9 @@ fn dependents(
         |_, t| {
             job.check()?;
             let mut out: Vec<(u32, Vec<u32>)> = Vec::with_capacity(t.0.len());
-            let mut seen_nodes = Marks::new();
-            let mut seen_regs = Marks::new();
-            let mut regs = Vec::new();
-            let mut extra = Vec::new();
-            let mut queue = Vec::new();
+            let mut scratch = Support::default();
             for &r in &t.0 {
-                super::base::cone_regs_into(m, r as usize, &mut seen_nodes, &mut regs);
-                if let Rel::Eq { rep, .. } = rel[r as usize] {
-                    super::base::cone_regs_into(m, rep as usize, &mut seen_nodes, &mut extra);
-                    regs.extend(extra.iter().copied());
-                }
-                regs.sort_unstable();
-                regs.dedup();
-                seen_regs.next();
-                queue.clear();
-                for &y in &regs {
-                    seen_regs.set(y);
-                    queue.push(y);
-                }
-                while let Some(y) = queue.pop() {
-                    if let Rel::Eq { rep, .. } = rel[y as usize]
-                        && !seen_regs.is_set(rep)
-                    {
-                        seen_regs.set(rep);
-                        regs.push(rep);
-                        queue.push(rep);
-                    }
-                }
-                regs.retain(|&y| rel[y as usize] != Rel::Keep && !skip[y as usize]);
-                regs.sort_unstable();
-                out.push((r, std::mem::take(&mut regs)));
+                out.push((r, scratch.of(m, rel, skip, r)));
             }
             Ok(out)
         },
@@ -577,23 +666,25 @@ pub(super) fn fixed_point(
     frozen: &[bool],
     budget: Budget,
     ladder: &mut Ladder,
-    job: &Job,
+    (refiner, job): (Option<&mut dyn Refiner>, &Job),
 ) -> Result<(Vec<Rel>, Outcome), Diagnostic> {
+    let mut refiner = refiner;
     let mut out = Outcome::default();
-    let rev = dependents(m, &rel, frozen, job)?;
+    let mut rev = dependents(m, &rel, frozen, job)?;
     // The obligations that are not asked in a round: frozen, or proved by an earlier one.
     let mut skip: Vec<bool> = frozen.to_vec();
     loop {
         job.check()?;
         out.rounds += 1;
-        let (mut failed, mut undecided) = round(m, &rel, &skip, budget, job, &mut out)?;
+        let (mut failed, mut undecided) =
+            round(m, &rel, &skip, budget, (&mut refiner, job), &mut out)?;
         // What the budget left open is asked again with more, before it is dropped.
         while let Some(more) = ladder.next(undecided.len()) {
             let mut only = vec![true; rel.len()];
             for &r in &undecided {
                 only[r as usize] = false;
             }
-            let (f, u) = round(m, &rel, &only, more, job, &mut out)?;
+            let (f, u) = round(m, &rel, &only, more, (&mut refiner, job), &mut out)?;
             failed.extend(f);
             undecided = u;
         }
@@ -603,6 +694,10 @@ pub(super) fn fixed_point(
         }
         out.refuted += u32::try_from(failed.len()).unwrap_or(u32::MAX);
         out.undecided += u32::try_from(undecided.len()).unwrap_or(u32::MAX);
+        let changes = match refiner.as_deref_mut() {
+            Some(rf) => rf.cut(&rel, &failed, &undecided)?,
+            None => Vec::new(),
+        };
         let mut gone: Vec<u32> = Vec::new();
         for (r, why) in failed
             .iter()
@@ -616,6 +711,21 @@ pub(super) fn fixed_point(
                 round: out.rounds,
                 why,
             });
+        }
+        // The relations that the classes give instead: the obligation of a new relation is in the
+        // lists of the registers that it reads, itself included (`cone_regs_into`), so it is asked
+        // in the next round, and again when one of them falls.
+        let mut scratch = Support::default();
+        for &(r, new) in &changes {
+            rel[r as usize] = new;
+            gone.push(r);
+        }
+        for &(r, new) in &changes {
+            if new != Rel::Keep && !frozen[r as usize] {
+                for y in scratch.of(m, &rel, frozen, r) {
+                    rev[y as usize].push(r);
+                }
+            }
         }
         // A representative or a constant that was dropped leaves its members without a
         // reference; a member of a class whose obligations all fail is dropped by its own
@@ -676,7 +786,14 @@ pub(super) fn verify(
     job: &Job,
 ) -> Result<Verified, Diagnostic> {
     let mut out = Outcome::default();
-    let (failed, undecided) = round(m, rel, &vec![false; rel.len()], budget, job, &mut out)?;
+    let (failed, undecided) = round(
+        m,
+        rel,
+        &vec![false; rel.len()],
+        budget,
+        (&mut None, job),
+        &mut out,
+    )?;
     let name = |r: u32| m.ids[m.regs[r as usize].node];
     if let Some(&r) = failed.first() {
         return Ok(Verified::Failed(format!(
@@ -799,7 +916,7 @@ mod tests {
             &frozen,
             Budget::conflicts(1000),
             &mut ladder(Budget::conflicts(1000), 0),
-            &Job::default(),
+            (None, &Job::default()),
         )
         .unwrap();
         assert!(
@@ -849,7 +966,7 @@ mod tests {
             &frozen,
             Budget::conflicts(1000),
             &mut ladder(Budget::conflicts(1000), 0),
-            &Job::default(),
+            (None, &Job::default()),
         )
         .unwrap();
         assert_eq!(
@@ -893,7 +1010,7 @@ mod tests {
             &frozen,
             Budget::conflicts(1000),
             &mut ladder(Budget::conflicts(1000), 0),
-            &Job::default(),
+            (None, &Job::default()),
         )
         .unwrap();
         assert_eq!(out[0], Rel::Keep);
@@ -975,7 +1092,7 @@ mod tests {
                 &frozen,
                 Budget::conflicts(8),
                 &mut ladder(Budget::conflicts(8), allowance),
-                &Job::default(),
+                (None, &Job::default()),
             )
             .unwrap()
         };

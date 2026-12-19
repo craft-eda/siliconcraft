@@ -454,6 +454,12 @@ pub const SYN1120: Code = Code::note("SYN1120");
 pub const SYN1121: Code = Code::warning("SYN1121");
 /// Recorded relations that `synth.check` could not decide after the escalation and assumed.
 pub const SYN1122: Code = Code::warning("SYN1122");
+/// The replay of the refinement of the register correspondence failed to allocate its values.
+pub const SYN1123: Code = Code::error("SYN1123");
+/// The replay of the register correspondence did not tell a refuted member from its class.
+pub const SYN1124: Code = Code::error("SYN1124");
+/// The classes of the register correspondence gave a register without a relation one.
+pub const SYN1125: Code = Code::error("SYN1125");
 /// Register bits that share new clock gates by their enable.
 pub const SYN1201: Code = Code::note("SYN1201");
 /// Register bits that joined the gate of an enable that their own enable implies.
@@ -1648,6 +1654,21 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1122,
         summary: "recorded relations assumed by synth.check after the escalation",
         explanation: "`synth.check` could not decide a recorded relation in the step of the induction within `sat.inproc_conflicts` conflicts and the escalation of `check.escalation_conflicts` (the budget doubled while the allowance lasts). The relation is not refuted. It is assumed as the pass has it, not asked again, and the rest of the set is proved with it, so the comparison is made against the netlist and not against a register that the netlist lacks; the check is no proof of the relation, and the count joins the open results of the check. A relation that is open at the reference point is `SYN1112`; one that is refuted is `SYN1111`. The message names the module and the count. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN1123,
+        summary: "the register correspondence refinement failed to allocate its values",
+        explanation: "The refinement of the classes of the register correspondence replays the models of its checks on the kernel (`sc-sim`, one step for 64 lanes of a model of the cones of the members of the classes) and could not allocate the values that this takes (a row of one word for each node of those cones). The message names the allocator refusal. The Bit IR is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1124,
+        summary: "the register correspondence replay did not tell a refuted member from its class",
+        explanation: "The register correspondence refutes the relation of a member of a class by a counterexample of the induction and replays that counterexample on the kernel to cut the class by the next-state values of its members. The replay under the relations of the round did not give the refuted member another value than its class has in any lane of any counterexample, so the cut would leave the same relation to be refuted again. The counterexample was missed or the replay and the encoding of the induction disagree about the next state: this is a fault of the pass, not of the design. The message names the register by its index in the module. The Bit IR is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1125,
+        summary: "the register correspondence classes gave a register without a relation one",
+        explanation: "Inside one fixed point of the induction of the register correspondence, a register that is the representative of its class (or has no relation) must keep none: the lists that decide which obligations are asked again after a drop are complete only under that rule, since they leave out the registers without a relation. The classes, after a cut, gave such a register a relation, so a class was merged where classes only split. This is a fault of the pass, not of the design. The message names the register by its index in the module. The Bit IR is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1201,

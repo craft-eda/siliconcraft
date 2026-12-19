@@ -43,10 +43,12 @@
 //!   step are folded in parallel over chunks of registers.
 
 use sc_kernel::{for_chunks_mut, sort_by};
+use sc_logic::window::Marks;
 use sc_sim::{
     Edge, Flow, Init, Input, Role, Schedule, SeqBuilder, Source, Stimulus, Tick, mix, run,
 };
 
+use super::induct::roots_of;
 use super::model::{Kind, Ll, Model};
 
 /// Steps before the reference point. Our own value (see the module documentation).
@@ -70,7 +72,7 @@ pub(super) const MAX_ROUNDS_RANDOM: u32 = 64;
 const HELD_SALT: u64 = 0x4845_4C44_5245_5345;
 
 /// The key bit of the input that stands for the output of a cut flop.
-const CUT_KEY: u64 = 1 << 40;
+pub(super) const CUT_KEY: u64 = 1 << 40;
 
 /// Registers per task of the hash fold.
 const CHUNK: usize = 512;
@@ -126,15 +128,146 @@ fn force_ctrl(b: &mut SeqBuilder, ctrl: Edge, sets: bool, cur: Edge) -> Edge {
     }
 }
 
+/// What a kernel model covers: the whole module, or the cones of the next states of some of its
+/// registers, with local numbers for the nodes and the registers they read, so a model costs its
+/// cones and not the module.
+pub(super) struct Scope {
+    /// The nodes in the model, ascending (`None`: all nodes of the module).
+    nodes: Option<Vec<u32>>,
+    /// The gates and flops with an asynchronous control of the model, each after what it reads.
+    order: Vec<u32>,
+    /// The registers of the model, ascending: the members and the registers their cones read.
+    regs: Vec<u32>,
+    /// Whether the next state of each register is modelled (else it holds).
+    nexts: Vec<bool>,
+}
+
+impl Scope {
+    fn all(m: &Model) -> Scope {
+        Scope {
+            nodes: None,
+            order: m.order.clone(),
+            regs: (0..m.regs.len() as u32).collect(),
+            nexts: vec![true; m.regs.len()],
+        }
+    }
+
+    /// The model of the next states of `members` (register indexes) and what their cones read.
+    /// Cost: the cones, shared gates once.
+    pub(super) fn of(m: &Model, members: &[u32]) -> Scope {
+        let mut seen = Marks::new();
+        seen.next();
+        let mut nodes: Vec<u32> = Vec::new();
+        let mut order: Vec<u32> = Vec::new();
+        let mut sorted: Vec<u32> = members.to_vec();
+        sorted.sort_unstable();
+        let mut regs: Vec<u32> = sorted.clone();
+        let mut stack: Vec<usize> = Vec::new();
+        for &r in members {
+            nodes.push(m.regs[r as usize].node as u32);
+            stack.extend(roots_of(m, r as usize));
+        }
+        while let Some(k) = stack.pop() {
+            let k32 = u32::try_from(k).unwrap_or(u32::MAX);
+            if seen.is_set(k32) {
+                continue;
+            }
+            seen.set(k32);
+            match m.kind[k] {
+                Kind::And | Kind::Xor => {
+                    let [a, b] = m.fan[k];
+                    stack.push(a.node());
+                    stack.push(b.node());
+                    nodes.push(k32);
+                    order.push(k32);
+                }
+                Kind::Free => nodes.push(k32),
+                Kind::Reg => {
+                    nodes.push(k32);
+                    regs.push(m.reg_of[k]);
+                    if let Some(c) = m.regs[m.reg_of[k] as usize].asynch {
+                        stack.push(c.0.node());
+                    }
+                    if m.is_item(k) {
+                        order.push(k32);
+                    }
+                }
+                Kind::Const => {}
+            }
+        }
+        order.sort_unstable_by_key(|&k| m.pos[k as usize]);
+        nodes.sort_unstable();
+        nodes.dedup();
+        regs.sort_unstable();
+        regs.dedup();
+        let nexts = regs
+            .iter()
+            .map(|r| sorted.binary_search(r).is_ok())
+            .collect::<Vec<bool>>();
+        Scope {
+            nodes: Some(nodes),
+            order,
+            regs,
+            nexts,
+        }
+    }
+
+    /// The row of register `r` of the model (it must be one: a member or read by one).
+    pub(super) fn slot(&self, r: u32) -> usize {
+        self.regs.partition_point(|&x| x < r)
+    }
+
+    /// The registers of the model, ascending: the row of `regs()[i]` is register `i`.
+    pub(super) fn regs(&self) -> &[u32] {
+        &self.regs
+    }
+
+    fn at(&self, k: usize) -> Option<usize> {
+        match &self.nodes {
+            None => Some(k),
+            Some(v) => v.binary_search(&(k as u32)).ok(),
+        }
+    }
+}
+
 /// The kernel model of `m`: the free sources are inputs keyed by their local number, the flops
 /// are registers started at `Init::Free` when `free_init` or at their set or reset value, else 0.
 pub(super) fn seq_of(m: &Model, forced: &[(u32, bool)], free_init: bool) -> sc_sim::Seq {
-    let free: Vec<usize> = (0..m.kind.len())
-        .filter(|&k| m.kind[k] == Kind::Free)
+    seq_in(m, &Scope::all(m), forced, free_init)
+}
+
+/// The free sources of a scope (nodes) and the cut registers (nodes), each ascending. The output
+/// of a flop whose control loops through it is a free value (`Reg::cut`): one more input, keyed
+/// apart from the free sources.
+fn sources(m: &Model, scope: &Scope) -> (Vec<usize>, Vec<usize>) {
+    let free: Vec<usize> = match &scope.nodes {
+        None => (0..m.kind.len())
+            .filter(|&k| m.kind[k] == Kind::Free)
+            .collect(),
+        Some(v) => v
+            .iter()
+            .map(|&k| k as usize)
+            .filter(|&k| m.kind[k] == Kind::Free)
+            .collect(),
+    };
+    let cut: Vec<usize> = scope
+        .regs
+        .iter()
+        .map(|&r| &m.regs[r as usize])
+        .filter(|r| r.cut)
+        .map(|r| r.node)
         .collect();
-    // The output of a flop whose control loops through it is a free value (`Reg::cut`): one more
-    // input, keyed apart from the free sources.
-    let cut: Vec<usize> = m.regs.iter().filter(|r| r.cut).map(|r| r.node).collect();
+    (free, cut)
+}
+
+/// The kernel model of `scope`; the flops start at 0 or their set or reset value.
+pub(super) fn seq_in(
+    m: &Model,
+    scope: &Scope,
+    forced: &[(u32, bool)],
+    free_init: bool,
+) -> sc_sim::Seq {
+    let (free, cut) = sources(m, scope);
     let inputs: Vec<Input> = free
         .iter()
         .map(|&k| (k as u64, true))
@@ -147,10 +280,11 @@ pub(super) fn seq_of(m: &Model, forced: &[(u32, bool)], free_init: bool) -> sc_s
                 .map_or(Role::Free, |f| Role::Reset { active: f.1 }),
         })
         .collect();
-    let regs: Vec<(u64, Init)> = m
+    let regs: Vec<(u64, Init)> = scope
         .regs
         .iter()
-        .map(|r| {
+        .map(|&r| {
+            let r = &m.regs[r as usize];
             (
                 r.node as u64,
                 if free_init {
@@ -163,35 +297,45 @@ pub(super) fn seq_of(m: &Model, forced: &[(u32, bool)], free_init: bool) -> sc_s
             )
         })
         .collect();
-    let mut b = SeqBuilder::new(inputs, regs, m.kind.len() + 1).unwrap_or_else(|e| panic!("{e}"));
-    let mut edge: Vec<Edge> = vec![b.zero(); m.kind.len()];
+    let len = scope.nodes.as_ref().map_or(m.kind.len(), Vec::len);
+    let mut b = SeqBuilder::new(inputs, regs, len + 1).unwrap_or_else(|e| panic!("{e}"));
+    let zero = b.zero();
+    let mut edge: Vec<Edge> = vec![zero; len];
     for (i, &k) in free.iter().enumerate() {
-        edge[k] = b.input(i);
+        if let Some(a) = scope.at(k) {
+            edge[a] = b.input(i);
+        }
     }
-    for (r, reg) in m.regs.iter().enumerate() {
-        edge[reg.node] = b.reg(r);
+    for (i, &r) in scope.regs.iter().enumerate() {
+        if let Some(a) = scope.at(m.regs[r as usize].node) {
+            edge[a] = b.reg(i);
+        }
     }
     for (i, &k) in cut.iter().enumerate() {
-        edge[k] = b.input(free.len() + i);
+        if let Some(a) = scope.at(k) {
+            edge[a] = b.input(free.len() + i);
+        }
     }
+    // A node that the scope does not hold is a constant (zero, complemented by the literal).
     let lit = |edge: &[Edge], l: Ll| {
-        let e = edge[l.node()];
+        let e = scope.at(l.node()).map_or(zero, |a| edge[a]);
         Edge::new(e.id(), e.inv() ^ l.neg())
     };
-    for &g in &m.order {
+    for &g in &scope.order {
         let g = g as usize;
+        let Some(at) = scope.at(g) else { continue };
         if m.kind[g] == Kind::Reg {
             // An asynchronous control acts on the output in the step it is active: the readers
             // see `mux(control, value, stored)`, the stored value stays the register row.
             let reg = &m.regs[m.reg_of[g] as usize];
             if let Some((a, sets)) = reg.asynch {
-                edge[g] = force_ctrl(&mut b, lit(&edge, a), sets, edge[g]);
+                edge[at] = force_ctrl(&mut b, lit(&edge, a), sets, edge[at]);
             }
             continue;
         }
         let [x, y] = m.fan[g];
         let (x, y) = (lit(&edge, x), lit(&edge, y));
-        edge[g] = if m.kind[g] == Kind::And {
+        edge[at] = if m.kind[g] == Kind::And {
             b.and(x, y)
         } else {
             b.xor(x, y)
@@ -200,14 +344,18 @@ pub(super) fn seq_of(m: &Model, forced: &[(u32, bool)], free_init: bool) -> sc_s
     }
     // The next state of a flop: asynchronous control, then synchronous control, then enable,
     // over the data.
-    let next: Vec<Edge> = m
+    let next: Vec<Edge> = scope
         .regs
         .iter()
         .enumerate()
-        .map(|(r, reg)| {
+        .map(|(i, &r)| {
+            let reg = &m.regs[r as usize];
+            if !scope.nexts[i] {
+                return b.reg(i);
+            }
             let mut next = lit(&edge, reg.d);
             if let Some(e) = reg.en {
-                let q = b.reg(r);
+                let q = b.reg(i);
                 next = b
                     .mux(lit(&edge, e), next, q)
                     .unwrap_or_else(|e| panic!("{e}"));
