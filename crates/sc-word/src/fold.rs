@@ -270,6 +270,10 @@ impl Graph for FoldGraph {
             .then(|| Pred::from_code(self.attr[n as usize][0]))
             .flatten()
     }
+
+    fn extract_low(&self, n: u32) -> Option<u32> {
+        (self.vk(n) == OpKind::Extract).then(|| self.attr[n as usize][0])
+    }
 }
 
 fn eval_const(kind: OpKind, attr: [u32; 2], width: u32, args: &[&Bits]) -> Option<Bits> {

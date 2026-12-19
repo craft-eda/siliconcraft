@@ -115,6 +115,11 @@ impl Graph for Values<'_> {
     fn pred(&self, n: u32) -> Option<Pred> {
         self.0.icmp_pred(OpId::new(self.producer(n)?))
     }
+
+    fn extract_low(&self, n: u32) -> Option<u32> {
+        let p = self.producer(n)?;
+        (*self.0.ops_kind.get(p) == OpKind::Extract).then(|| self.0.ops_attr.get(p)[0])
+    }
 }
 
 /// What the decode of a select proves.

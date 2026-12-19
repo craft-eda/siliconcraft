@@ -6,19 +6,27 @@
 //! it before it joins entries (`fold.rs`). All read their graph through [`Graph`], with a value
 //! (or node) as the key, so two results of one `inst` are two values, never one.
 //!
-//! A part is a set of cubes. A cube is a conjunction of tests `eq(x, k)` of values `x` against
-//! constants `k`: `eq(x, k)` is one cube, an `and` is the product of the cubes of its operands
-//! (one test of a value against two constants is no cube), an `or` is their union, and the `not`
-//! of such a part is its complement. A zero or sign extension of `x` is looked through
-//! (`eq(zext(y), k)` is `eq(y, low bits of k)`, and never true when `k` is no extension of those
-//! bits). `eq` of a concatenation, which `canonicalize` splits into an `and` of one `eq` for each
-//! part, is a cube of several tests, so the select of a `case` over a concatenation is a decode.
+//! A part is a set of cubes. A cube is a conjunction of tests of values `x` against patterns,
+//! `x & mask == value`: `eq(e, k)` is one cube, an `and` is the product of the cubes of its
+//! operands (two tests of one value that differ on a bit both care for are no cube), an `or` is
+//! their union, and the `not` of such a part is its complement. The value of a test is found by
+//! following `e` down through the ops that keep bits in place: `extract(y, low)` tests the bits
+//! of `y` from `low` up, `and(y, c)` with a constant `c` cares only for the ones of `c` (and is
+//! never true when `k` has a one where `c` has a zero), a zero extension cares for the low bits
+//! (never true when `k` has a one above them) and a sign extension for the low bits and the top
+//! bit of `y`, which all the upper bits of `k` that are cared for must agree on. So the item
+//! `5'b011??` of a `casez`, lowered as `eq(and(x, 11100), 01100)` or narrowed to
+//! `eq(extract(x, 2, 3), 011)`, is one pattern of `x`, as `eq(x, k)` is. `eq` of a
+//! concatenation, which `canonicalize` splits into an `and` of one `eq` for each part, is a cube
+//! of several tests, so the select of a `case` over a concatenation is a decode.
 //!
-//! Two parts are exclusive when every cube of one and every cube of the other test one value
-//! against two constants. A part that is the `not` of other parts (the else of a `case`) is
-//! exclusive of them when each of their cubes implies a cube that it excludes, and the parts
-//! are total with it when each cube that it excludes implies one of theirs. Without such a part
-//! the parts are total when they test one value and hold every constant of it.
+//! Two parts are exclusive when every cube of one and every cube of the other test one value on
+//! a bit that both patterns care for, with two values (the patterns are disjoint). A part that
+//! is the `not` of other parts (the else of a `case`) is exclusive of them when each of their
+//! cubes is inside a cube that it excludes, and the parts are total with it when each cube that
+//! it excludes is inside one of theirs. Without such a part the parts are total when they test
+//! one value and their patterns cover every value of it: a split on the bits the patterns care
+//! for, which ends at a part one pattern holds and fails at a part no pattern meets.
 //!
 //! Under assumptions. [`decode_under`] answers for the points where some one-bit values are
 //! known (assumed true or false), which is what a consumer knows when the select only matters on
@@ -31,8 +39,11 @@
 //! true value meets. `exclusive` does not read the assumptions.
 //!
 //! Cost. The walk visits each node once (`NODE_LIMIT` nodes in all, `CUBE_LIMIT` cubes: a
-//! precision bound, a select above it is no decode), and the exclusion test is the pairs of
-//! cubes.
+//! precision bound, a select above it is no decode), a test follows at most `DEPTH_LIMIT` ops
+//! down to its value, the exclusion test is the pairs of cubes (each a compare of the words of
+//! the patterns), and the cover test looks at no more than `COVER_LIMIT` patterns in all (each
+//! part of the split looks at the patterns that meet it); past that bound the select is not
+//! total. All bounds are per select.
 
 use std::collections::BTreeSet;
 
@@ -43,8 +54,11 @@ use crate::op::{OpKind, Pred};
 const NODE_LIMIT: usize = 1 << 16;
 /// The most cubes of the parts of one select.
 const CUBE_LIMIT: usize = 2048;
-/// The deepest nesting of `and` and `or` that the walk follows.
+/// The deepest nesting of `and` and `or` that the walk follows, and the most ops between a test
+/// and the value it masks.
 const DEPTH_LIMIT: u32 = 24;
+/// The most patterns the cover test of a select without an else looks at, over all its parts.
+const COVER_LIMIT: usize = 1 << 16;
 
 /// The read access to a graph of ops that the decode needs. A key is a value of the Word IR or a
 /// node of the fold graph; an answer of `None` is "not known", never a panic.
@@ -59,6 +73,8 @@ pub(crate) trait Graph {
     fn width(&self, n: u32) -> Option<u32>;
     /// The predicate of `n` when it is an `icmp`.
     fn pred(&self, n: u32) -> Option<Pred>;
+    /// The lowest bit that `n` takes when it is an `extract`.
+    fn extract_low(&self, n: u32) -> Option<u32>;
 }
 
 /// What the parts of a select say together.
@@ -70,8 +86,9 @@ pub(crate) struct Decode {
     pub total: bool,
 }
 
-/// One test `eq(x, k)`: the value and the constant, as its words.
-type Test = (u32, Vec<u32>);
+/// One test of a value `x` against a pattern: `x & mask == value`, the value, the mask and the
+/// value as words of the width of `x` (`value` zero outside `mask`, `mask` never zero).
+type Test = (u32, Vec<u32>, Vec<u32>);
 /// A conjunction of tests of different values, ordered by value.
 type Cube = Vec<Test>;
 
@@ -87,41 +104,173 @@ struct Walk<'a, G: Graph> {
     nodes: usize,
 }
 
-/// The value that `eq(var, k)` tests and the constant it tests it against (`None` for the
-/// constant when the test is never true).
-fn narrowed<G: Graph>(g: &G, var: u32, k: &Bits) -> Option<(u32, Option<Vec<u32>>)> {
-    let signed = match g.kind(var)? {
-        OpKind::Zext => false,
-        OpKind::Sext => true,
-        _ => return Some((var, Some(k.words().to_vec()))),
-    };
-    let inner = *g.args(var)?.first()?;
-    let w = g.width(inner)?;
-    if w == 0 || w > k.width() {
-        return None;
-    }
-    let fill = signed && k.bit(w - 1);
-    if (w..k.width()).any(|i| k.bit(i) != fill) {
-        return Some((inner, None));
-    }
-    let mut words = vec![0u32; usize::try_from(w.div_ceil(32)).ok()?];
-    for i in (0..w).filter(|i| k.bit(*i)) {
-        words[usize::try_from(i / 32).ok()?] |= 1 << (i % 32);
-    }
-    Some((inner, Some(words)))
+/// What one test `eq(var, k)` is once its value is followed down to the value it masks.
+enum Lit {
+    /// Never true: `k` has a one where the value has a zero.
+    Never,
+    /// Always true: no bit of the value below is tested.
+    Always,
+    /// A pattern of one value.
+    Test(Test),
 }
 
-/// The cube of both, or `None` when they test one value against two constants.
+fn get(w: &[u32], i: u32) -> bool {
+    usize::try_from(i / 32)
+        .ok()
+        .and_then(|k| w.get(k))
+        .is_some_and(|x| x >> (i % 32) & 1 == 1)
+}
+
+fn put(w: &mut [u32], i: u32, b: bool) {
+    if let Some(x) = usize::try_from(i / 32).ok().and_then(|k| w.get_mut(k)) {
+        if b {
+            *x |= 1 << (i % 32);
+        } else {
+            *x &= !(1 << (i % 32));
+        }
+    }
+}
+
+fn words_of(w: u32) -> Option<Vec<u32>> {
+    Some(vec![0u32; usize::try_from(w.div_ceil(32)).ok()?])
+}
+
+/// The bits `0..w` of `src` (of any width) moved up by `low`, in `width` bits.
+fn moved(src: &[u32], w: u32, low: u32, width: u32) -> Option<Vec<u32>> {
+    let mut out = words_of(width)?;
+    for i in (0..w).filter(|i| get(src, *i)) {
+        put(&mut out, low.checked_add(i)?, true);
+    }
+    Some(out)
+}
+
+/// The pattern that `eq(var, k)` tests: the value below `var` that it masks (through `extract`,
+/// an `and` with a constant, `zext` and `sext`), the bits of it that it cares for and their
+/// values. The walk follows at most `DEPTH_LIMIT` such ops.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the graph, the width, the constant and the operand read best as g, w, k and y"
+)]
+fn test_of<G: Graph>(g: &G, var: u32, k: &Bits) -> Option<Lit> {
+    let mut node = var;
+    let mut w = k.width();
+    let mut mask = words_of(w)?;
+    for i in 0..w {
+        put(&mut mask, i, true);
+    }
+    let mut val = k.words().to_vec();
+    for _ in 0..DEPTH_LIMIT {
+        match g.kind(node)? {
+            OpKind::Extract => {
+                let y = *g.args(node)?.first()?;
+                let wy = g.width(y)?;
+                let low = g.extract_low(node)?;
+                (low.checked_add(w)? <= wy).then_some(())?;
+                mask = moved(&mask, w, low, wy)?;
+                val = moved(&val, w, low, wy)?;
+                (node, w) = (y, wy);
+            }
+            OpKind::And => {
+                let args = g.args(node)?;
+                let consts: Vec<Bits> = args.iter().filter_map(|a| g.constant(*a)).collect();
+                let rest: Vec<u32> = args
+                    .iter()
+                    .copied()
+                    .filter(|a| g.constant(*a).is_none())
+                    .collect();
+                let ([c], [y]) = (&consts[..], &rest[..]) else {
+                    break;
+                };
+                for i in 0..w {
+                    if get(&mask, i) && !c.bit(i) {
+                        if get(&val, i) {
+                            return Some(Lit::Never);
+                        }
+                        put(&mut mask, i, false);
+                    }
+                }
+                node = *y;
+            }
+            OpKind::Zext | OpKind::Sext => {
+                let signed = g.kind(node)? == OpKind::Sext;
+                let y = *g.args(node)?.first()?;
+                let wy = g.width(y)?;
+                if wy == 0 || wy > w {
+                    return None;
+                }
+                // The bits that copy the top bit of `y` (only that bit for `zext`).
+                let from = if signed { wy - 1 } else { wy };
+                let mut fill = None;
+                for i in from..w {
+                    if !get(&mask, i) {
+                        continue;
+                    }
+                    let b = get(&val, i);
+                    if !signed && b {
+                        return Some(Lit::Never);
+                    }
+                    if *fill.get_or_insert(b) != b {
+                        return Some(Lit::Never);
+                    }
+                }
+                let mut m = moved(&mask, wy, 0, wy)?;
+                let mut v = moved(&val, wy, 0, wy)?;
+                if let (true, Some(b)) = (signed, fill) {
+                    put(&mut m, wy - 1, true);
+                    put(&mut v, wy - 1, b);
+                }
+                (mask, val, node, w) = (m, v, y, wy);
+            }
+            _ => break,
+        }
+    }
+    if mask.iter().all(|x| *x == 0) {
+        return Some(Lit::Always);
+    }
+    for (v, m) in val.iter_mut().zip(&mask) {
+        *v &= *m;
+    }
+    Some(Lit::Test((node, mask, val)))
+}
+
+/// The cube of both, or `None` when a bit that both care for differs.
 fn meet(a: &Cube, b: &Cube) -> Option<Cube> {
     let mut out = a.clone();
     for t in b {
         match out.binary_search_by_key(&t.0, |x| x.0) {
-            Ok(i) if out[i].1 != t.1 => return None,
-            Ok(_) => {}
+            Ok(i) => {
+                let o = &mut out[i];
+                if clash(o, t) {
+                    return None;
+                }
+                for (j, (m, v)) in t.1.iter().zip(&t.2).enumerate() {
+                    o.1[j] |= *m;
+                    o.2[j] |= *v;
+                }
+            }
             Err(i) => out.insert(i, t.clone()),
         }
     }
     Some(out)
+}
+
+/// Whether two tests of one value care for a bit and differ there.
+fn clash(a: &Test, b: &Test) -> bool {
+    a.1.iter()
+        .zip(&b.1)
+        .zip(a.2.iter().zip(&b.2))
+        .any(|((ma, mb), (va, vb))| ma & mb & (va ^ vb) != 0)
+}
+
+/// Whether every point of `inner` (a test of the same value) is in `outer`: `inner` cares for
+/// every bit `outer` cares for, with the same value.
+fn inside(inner: &Test, outer: &Test) -> bool {
+    inner
+        .1
+        .iter()
+        .zip(&outer.1)
+        .zip(inner.2.iter().zip(&outer.2))
+        .all(|((mi, mo), (vi, vo))| mo & !mi == 0 && (vi ^ vo) & mo == 0)
 }
 
 impl<G: Graph> Walk<'_, G> {
@@ -164,8 +313,11 @@ impl<G: Graph> Walk<'_, G> {
                     // Two constants, or none: no test of one value.
                     _ => return None,
                 };
-                let (var, key) = narrowed(self.g, var, &k)?;
-                Some(key.map(|k| vec![(var, k)]).into_iter().collect())
+                Some(match test_of(self.g, var, &k)? {
+                    Lit::Never => BTreeSet::new(),
+                    Lit::Always => BTreeSet::from([Cube::new()]),
+                    Lit::Test(t) => BTreeSet::from([vec![t]]),
+                })
             }
             _ => None,
         }
@@ -205,17 +357,75 @@ impl<G: Graph> Walk<'_, G> {
     }
 }
 
-/// Whether no point is in both cubes: they test one value against two constants.
+/// Whether no point is in both cubes: they test one value on a bit that both care for, against
+/// two values.
 fn apart(a: &Cube, b: &Cube) -> bool {
     a.iter().any(|t| {
         b.binary_search_by_key(&t.0, |x| x.0)
-            .is_ok_and(|i| b[i].1 != t.1)
+            .is_ok_and(|i| clash(&b[i], t))
     })
 }
 
-/// Whether every point of `inner` is in `outer`: `inner` has all the tests of `outer`.
+/// Whether every point of `inner` is in `outer`: each test of `outer` holds a test of `inner`
+/// on its value.
 fn within(inner: &Cube, outer: &Cube) -> bool {
-    outer.iter().all(|t| inner.contains(t))
+    outer.iter().all(|t| {
+        inner
+            .binary_search_by_key(&t.0, |x| x.0)
+            .is_ok_and(|i| inside(&inner[i], t))
+    })
+}
+
+/// Whether the patterns cover every value of their one value: a split on the bits they care for,
+/// depth first, that stops at a part one pattern holds and fails at a part none meets. `None`
+/// when the work (patterns looked at) passes `COVER_LIMIT`.
+fn covers(pats: &[&Test]) -> Option<bool> {
+    let Some(first) = pats.first() else {
+        return Some(false);
+    };
+    let words = first.1.len();
+    let mut work = 0usize;
+    let mut stack: Vec<(Vec<u32>, Vec<u32>, Vec<usize>)> =
+        vec![(vec![0; words], vec![0; words], (0..pats.len()).collect())];
+    while let Some((m, v, live)) = stack.pop() {
+        work += live.len();
+        (work <= COVER_LIMIT).then_some(())?;
+        let space: Test = (0, m, v);
+        if live.iter().any(|p| inside(&space, pats[*p])) {
+            continue;
+        }
+        // A pattern that meets the part and does not hold it cares for a bit the part does
+        // not fix; split on the lowest such bit.
+        let bit = live.iter().find_map(|p| {
+            let t = pats[*p];
+            let (j, free) =
+                t.1.iter()
+                    .zip(&space.1)
+                    .map(|(a, b)| a & !b)
+                    .enumerate()
+                    .find(|(_, f)| *f != 0)?;
+            Some(u32::try_from(j).ok()? * 32 + free.trailing_zeros())
+        });
+        let Some(bit) = bit else {
+            return Some(false);
+        };
+        for b in [false, true] {
+            let (mut m, mut v) = (space.1.clone(), space.2.clone());
+            put(&mut m, bit, true);
+            put(&mut v, bit, b);
+            let part: Test = (0, m, v);
+            let next: Vec<usize> = live
+                .iter()
+                .copied()
+                .filter(|p| !clash(pats[*p], &part))
+                .collect();
+            if next.is_empty() {
+                return Some(false);
+            }
+            stack.push((part.1, part.2, next));
+        }
+    }
+    Some(true)
 }
 
 /// The decode of the select made by `concat`, whose operands are its parts. Anything that is not
@@ -327,30 +537,25 @@ fn decode_parts<G: Graph>(g: &G, concat: u32, assumed: &[(u32, bool)]) -> Option
                 || facts.on.iter().any(|set| set.iter().all(|t| apart(s, t)))
         })
     } else {
-        // Without an else: one value tested by every cube, every constant of it held.
+        // Without an else: one value tested by every cube, its patterns (and the ones that
+        // cannot occur) cover every value of it.
         let mut x = None;
-        let mut union: BTreeSet<&Vec<u32>> = BTreeSet::new();
+        let mut pats: Vec<&Test> = Vec::new();
         let single = pos.iter().flat_map(|h| h.cubes.iter()).all(|c| {
-            let [(v, k)] = &c[..] else {
+            let [t] = &c[..] else {
                 return false;
             };
-            union.insert(k);
-            *x.get_or_insert(*v) == *v
+            pats.push(t);
+            *x.get_or_insert(t.0) == t.0
         });
         for c in &facts.off {
-            if let [(v, k)] = &c[..]
-                && Some(*v) == x
+            if let [t] = &c[..]
+                && Some(t.0) == x
             {
-                union.insert(k);
+                pats.push(t);
             }
         }
-        match x {
-            Some(v) if single => {
-                let w = g.width(v)?;
-                w < 64 && u64::try_from(union.len()) == Ok(1u64 << w)
-            }
-            _ => false,
-        }
+        single && x.is_some() && covers(&pats) == Some(true)
     };
     Some(Decode { exclusive, total })
 }

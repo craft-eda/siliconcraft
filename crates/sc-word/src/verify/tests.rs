@@ -1255,6 +1255,122 @@ fn onehot_decode_looks_through_extensions() {
     assert_eq!(codes(&build(0b011)), ["WRD0110"]);
 }
 
+/// A `onehot_mux` over a 4-bit input `x` whose select bits are the items of a `casez`: each item
+/// is the `or` of its patterns `(mask, value)`, and `else_` adds the `not` of all of them. A
+/// pattern of the whole value is `x == value`, one of the upper bits only is
+/// `extract(x, low) == value >> low` (the form after `narrow`), any other is
+/// `and(x, mask) == value` (the form of the frontend).
+fn patterned(items: &[&[(u64, u64)]], else_: bool) -> Report {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let x = input(&mut ir, m, "x", 4);
+    let mut hits = Vec::new();
+    for item in items {
+        let mut tests = Vec::new();
+        for (mask, v) in *item {
+            let (e, k, w) = if *mask == 0xf {
+                (x, *v, 4)
+            } else if [0x8, 0xc, 0xe].contains(mask) {
+                let low = mask.trailing_zeros();
+                let op = ir
+                    .add_op(
+                        m,
+                        OpSpec::Extract {
+                            a: x,
+                            low,
+                            width: 4 - low,
+                        },
+                        None,
+                        None,
+                    )
+                    .unwrap();
+                (val(&ir, op), v >> low, 4 - low)
+            } else {
+                let c = konst(&mut ir, m, 4, *mask);
+                (nv(&mut ir, m, OpKind::And, &[x, c]), *v, 4)
+            };
+            let c = konst(&mut ir, m, w, k);
+            let op = ir
+                .add_op(
+                    m,
+                    OpSpec::Icmp {
+                        pred: Pred::Eq,
+                        a: e,
+                        b: c,
+                    },
+                    None,
+                    None,
+                )
+                .unwrap();
+            tests.push(val(&ir, op));
+        }
+        hits.push(if tests.len() == 1 {
+            tests[0]
+        } else {
+            nv(&mut ir, m, OpKind::Or, &tests)
+        });
+    }
+    if else_ {
+        let any = nv(&mut ir, m, OpKind::Or, &hits);
+        hits.push(nv(&mut ir, m, OpKind::Not, &[any]));
+    }
+    let data: Vec<ValueId> = (0..hits.len())
+        .map(|i| input(&mut ir, m, &format!("d{i}"), 8))
+        .collect();
+    hits.reverse();
+    let sel = nv(&mut ir, m, OpKind::Concat, &hits);
+    ir.add_op(m, OpSpec::OnehotMux { sel, data: &data }, None, None)
+        .unwrap();
+    run(&ir, &table(0))
+}
+
+#[test]
+fn onehot_decode_of_disjoint_wildcard_items_is_proved() {
+    // casez (x) 4'b01??, 4'b0000, 4'b0010 or 4'b0011, default: the patterns are disjoint, and
+    // the else makes them total.
+    let items: [&[(u64, u64)]; 3] = [&[(0xc, 0x4)], &[(0xf, 0x0)], &[(0xf, 0x2), (0xf, 0x3)]];
+    assert_eq!(codes(&patterned(&items, true)), Vec::<String>::new());
+    // The same with the wildcard item as a mask of the low bits: 4'b?1?0.
+    let items: [&[(u64, u64)]; 2] = [&[(0x5, 0x4)], &[(0xf, 0x0), (0xf, 0x1)]];
+    assert_eq!(codes(&patterned(&items, true)), Vec::<String>::new());
+}
+
+#[test]
+fn onehot_decode_of_overlapping_wildcard_items_is_assumed() {
+    // 4'b01?? holds 4'b0101: both bits are set for x = 5.
+    let items: [&[(u64, u64)]; 2] = [&[(0xc, 0x4)], &[(0xf, 0x5)]];
+    assert_eq!(codes(&patterned(&items, true)), ["WRD0110"]);
+    // 4'b?1?0 and 4'b01?? meet at 4'b0100.
+    let items: [&[(u64, u64)]; 2] = [&[(0x5, 0x4)], &[(0xc, 0x4)]];
+    assert_eq!(codes(&patterned(&items, true)), ["WRD0110"]);
+}
+
+#[test]
+fn onehot_decode_of_wildcard_items_that_cover_every_value_is_total() {
+    // 4'b0???, 4'b10??, 4'b110?, 4'b1110, 4'b1111: every value, no else.
+    let items: [&[(u64, u64)]; 4] = [
+        &[(0x8, 0x0)],
+        &[(0xc, 0x8)],
+        &[(0xe, 0xc)],
+        &[(0xf, 0xe), (0xf, 0xf)],
+    ];
+    assert_eq!(codes(&patterned(&items, false)), Vec::<String>::new());
+    // Without 4'b1110 the value 14 sets no bit.
+    let items: [&[(u64, u64)]; 4] = [&[(0x8, 0x0)], &[(0xc, 0x8)], &[(0xe, 0xc)], &[(0xf, 0xf)]];
+    assert_eq!(codes(&patterned(&items, false)), ["WRD0110"]);
+    // Masks of the low bits: 4'b???0 and 4'b???1 cover every value.
+    let items: [&[(u64, u64)]; 2] = [&[(0x1, 0x0)], &[(0x1, 0x1)]];
+    assert_eq!(codes(&patterned(&items, false)), Vec::<String>::new());
+}
+
+#[test]
+fn onehot_decode_of_a_mask_that_drops_a_one_of_the_value_never_holds() {
+    // and(x, 4'b0100) == 4'b0101 is never true, so it covers nothing: with 4'b1???, 4'b00??
+    // and it, the values 4'b01?? set no bit.
+    let items: [&[(u64, u64)]; 3] = [&[(0x8, 0x8)], &[(0xc, 0x0)], &[(0x4, 0x5)]];
+    assert_eq!(codes(&patterned(&items, false)), ["WRD0110"]);
+}
+
 #[test]
 fn onehot_decode_of_two_results_of_one_instance_is_assumed() {
     // `q == 1` and `p == 0` over two 1-bit results of one `inst` test two values, not one: both
