@@ -36,6 +36,7 @@ sc-upf = { path = "../sc-upf" }
 sc-verilog = { path = "../sc-verilog" }
 sc-wave = { path = "../sc-wave" }
 sc-word = { path = "../sc-word" }
+sc-word-lean = { path = "../sc-word-lean" }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }

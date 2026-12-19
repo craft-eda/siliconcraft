@@ -1736,6 +1736,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_word::CODES],
         },
         CrateCodes {
+            krate: "sc-word-lean",
+            about: "The Lean export of the Word IR (`WLN`).",
+            codes: &[sc_word_lean::codes::CODES],
+        },
+        CrateCodes {
             krate: "sc-aiger",
             about: "AIGER reading and writing (`BIT`).",
             codes: &[sc_aiger::CODES],

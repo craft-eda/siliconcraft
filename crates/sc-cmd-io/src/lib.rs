@@ -19,6 +19,7 @@ mod stats;
 mod upf;
 mod verilog;
 mod waveform;
+mod word;
 mod write_sdc;
 mod write_spef;
 
@@ -49,6 +50,7 @@ pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>, tool_ve
     upf::add(reg);
     verilog::add(reg);
     waveform::add(reg);
+    word::add(reg);
     write_sdc::add(reg);
     write_spef::add(reg);
     hierarchy::add(reg);
