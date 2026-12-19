@@ -391,6 +391,8 @@ impl Rebuffer {
     ])
     .with_options(&[
         ("isolate", "opt.rebuffer.isolate"),
+        ("failing_only", "opt.rebuffer.failing_only"),
+        ("area_bound", "opt.rebuffer.area_bound"),
         ("dp_sinks", "opt.buffer.dp_sinks"),
         ("wire", "timing.wire"),
         ("delay_calc", "timing.delay_calc"),
@@ -399,7 +401,8 @@ impl Rebuffer {
         "OPT0001", "OPT0002", "DB0225", "OPT0004", "OPT0010", "OPT0011", "OPT0012", "OPT0013",
         "OPT0021", "OPT0022", "OPT0023", "OPT0028", "OPT0029", "OPT0030", "OPT0116", "OPT0094",
         "OPT0096", "OPT0097", "OPT0098", "OPT0090", "OPT0099", "OPT0100", "OPT0104", "OPT0105",
-        "OPT0106", "OPT0107", "OPT0140", "TIM0108", "TIM0401", "APP1426", "KRN0002", "KRN0003",
+        "OPT0106", "OPT0107", "OPT0140", "OPT0145", "OPT0146", "TIM0108", "TIM0401", "APP1426",
+        "KRN0002", "KRN0003",
     ])
     .with_phases(&["read", "plan", "strip", "build", "sync"])
     .with_facts(
@@ -425,7 +428,7 @@ impl Pass<NetlistSubject> for Rebuffer {
             db: subject.db_mut(),
             env,
         };
-        self.out = Some(run_rebuffer(&mut cx, self.label)?);
+        self.out = Some(run_rebuffer(&mut cx, self.label, false, None)?);
         Ok(())
     }
 }

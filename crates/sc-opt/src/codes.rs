@@ -130,6 +130,10 @@ pub const PATIENCE_STOP: Code = Code::note("OPT0144");
 pub const PASS_BUDGET_STOP: Code = Code::warning("OPT0142");
 /// A phase of the setup repair ended on its best state, taking back the passes after it.
 pub const BACK_TO_BEST: Code = Code::note("OPT0143");
+/// `rebuffer` kept a narrower tree because the wider one gained too little per site.
+pub const REBUFFER_AREA_BOUND: Code = Code::note("OPT0145");
+/// `rebuffer` planned only the roots with a negative slack.
+pub const REBUFFER_NOT_FAILING: Code = Code::note("OPT0146");
 /// Going back to the best state of the engine failed.
 pub const BACK_FAILED: Code = Code::error("OPT0123");
 /// The hold repair found no move.
@@ -694,6 +698,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`rebuffer` took the buffers out of every net and built a new buffer tree for the best required time at the driver, then recovered area within a floor. The message gives the number of roots rebuffered (a new tree), kept (the old tree won), trees above `opt.buffer.dp_sinks` and how many of those were rebuffered, and the number of nets left out for other reasons (each reason has a note of its own), the buffers out and in, and names the ten largest gains in the slack frame. Severity: note.",
     },
     CodeInfo {
+        code: REBUFFER_AREA_BOUND,
+        summary: "trees held back by the area bound per gain",
+        explanation: "`rebuffer` keeps a tree wider than the old tree of a root only when the required time it gains at the root is at least the area bound (`opt.rebuffer.area_bound`, or `opt.repair_timing.stall_area_bound` in the stall step of the setup repair) in unit delays per unit width it adds; the unit is the narrowest usable buffer, its delay driving ten times its own input capacitance at the target slew of the buffer list. The message gives the number of roots where the bound changed the tree kept (a narrower tree, or the old one), the bound in ps per site and the unit buffer. Severity: note.",
+    },
+    CodeInfo {
+        code: REBUFFER_NOT_FAILING,
+        summary: "roots with slack left as they are",
+        explanation: "`rebuffer` ran with `opt.rebuffer.failing_only` on, or as the stall step of the setup repair, and planned only the roots whose slack is below 0. The message gives the number of roots whose slack was 0 or more when their level was read; they keep their trees. Severity: note.",
+    },
+    CodeInfo {
         code: REBUFFER_PORT_NO_DRIVE,
         summary: "input port without a driving cell",
         explanation: "`rebuffer` rebuffers the net of a top-level input port with the limits of its driving cell (`set_driving_cell`). A port without one gives the dynamic program no driver cell, so the net is left as it is. The message gives the count and names the first port. Port buffers are not part of this command. Severity: note.",
@@ -808,6 +822,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 101);
+        assert_eq!(CODES.len(), 103);
     }
 }

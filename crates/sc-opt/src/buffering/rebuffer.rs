@@ -42,10 +42,10 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::codes::{
-    REBUFFER_DISAGREE, REBUFFER_DONE, REBUFFER_NO_SITES, REBUFFER_OUT_PORT, REBUFFER_PORT_NO_DRIVE,
-    REBUFFER_RESIZED, SKIP_BUFFER_SITES, SKIP_CLOCK, SKIP_CONSTANT, SKIP_FIXED, SKIP_GUARDED,
-    SKIP_IDEAL, SKIP_MULTI, SKIP_NO_VERTEX, SKIP_PORT_ENTRY, SKIP_SEGMENTS, SKIP_SHAPE,
-    SKIP_TRISTATE,
+    REBUFFER_AREA_BOUND, REBUFFER_DISAGREE, REBUFFER_DONE, REBUFFER_NO_SITES, REBUFFER_NOT_FAILING,
+    REBUFFER_OUT_PORT, REBUFFER_PORT_NO_DRIVE, REBUFFER_RESIZED, SKIP_BUFFER_SITES, SKIP_CLOCK,
+    SKIP_CONSTANT, SKIP_FIXED, SKIP_GUARDED, SKIP_IDEAL, SKIP_MULTI, SKIP_NO_VERTEX,
+    SKIP_PORT_ENTRY, SKIP_SEGMENTS, SKIP_SHAPE, SKIP_TRISTATE,
 };
 use crate::engine::moves::swappable;
 use crate::rebuffer::{
@@ -198,6 +198,11 @@ pub struct RebufferOut {
     pub vg_work_max: u64,
     /// The roots whose recovery pass gave up at the work cap.
     pub recover_capped: u64,
+    /// The roots where the area bound per gain changed the tree kept (`OPT0145`).
+    pub area_bounded: u64,
+    /// The roots left as they are because their slack is 0 or more (`opt.rebuffer.failing_only`,
+    /// `OPT0146`).
+    pub not_failing: u64,
     /// The roots by the work of their plan: bin `k` holds a work of `10^k` up to below `10^(k+1)`
     /// (the last bin everything above).
     pub work_decades: Vec<u64>,
@@ -382,6 +387,8 @@ struct Faults {
     no_cheapest: bool,
     two_outputs: bool,
     base_slack_ignored: bool,
+    no_area_bound: bool,
+    failing_only_off: bool,
 }
 
 impl Faults {
@@ -400,6 +407,8 @@ impl Faults {
             no_cheapest: armed(RebufferFault::NoCheapest),
             two_outputs: armed(RebufferFault::TwoOutputsResized),
             base_slack_ignored: armed(RebufferFault::BaseSlackIgnored),
+            no_area_bound: armed(RebufferFault::NoAreaBound),
+            failing_only_off: armed(RebufferFault::FailingOnlyOff),
         }
     }
 }
@@ -903,6 +912,12 @@ struct Setup {
     slew_ps: f64,
     isolate: bool,
     faults: Faults,
+    /// The area bound per gain in ps per site, 0 for none, and the unit buffer it was read
+    /// from (name, width in sites, delay in ps).
+    per_site_ps: f64,
+    unit: Option<(String, u32, f64)>,
+    /// Only the roots with a slack below 0 are planned.
+    failing_only: bool,
 }
 
 impl Setup {
@@ -910,6 +925,34 @@ impl Setup {
     fn cells(&self, tm: &sc_timing::drc::DrcReady<'_>, g: &GenericLimits) -> Vec<BufferCell> {
         cells_of(tm, g, &self.bufs, &self.widths, Some(&self.fast))
     }
+}
+
+/// The unit of the area bound per gain: the narrowest buffer of `all` with a width in sites
+/// (ties to the smaller area, then the list order) and its stage delay in ps, the worse edge,
+/// driving ten times its own input capacitance at the input slew `slew_ps`, the load of the
+/// characterisation of the buffers of the published resizer (`findBufferTargetSlews`). `None`
+/// without such a buffer or with a delay that is not positive.
+fn unit_buffer(
+    model: &dyn StageModel,
+    all: &[BufferCell],
+    slew_ps: f64,
+) -> Result<Option<(String, u32, f64)>, Diagnostic> {
+    let Some(b) = all.iter().filter(|b| b.width_sites > 0).min_by(|a, b| {
+        a.width_sites
+            .cmp(&b.width_sites)
+            .then(a.area_um2.total_cmp(&b.area_um2))
+    }) else {
+        return Ok(None);
+    };
+    let out = b.out_at(Point { x: 0, y: 0 });
+    let sink = [StageSink {
+        at: out,
+        cap_ff: 10.0 * b.in_cap_ff,
+        pin: None,
+    }];
+    let d = model.stage_detail(b.cell, out, &sink, slew_ps)?;
+    let delay = d.delay_ps.iter().copied().fold(0.0_f64, f64::max);
+    Ok((delay > 0.0 && delay.is_finite()).then(|| (b.name.clone(), b.width_sites, delay)))
 }
 
 /// The tree of stages of the old tree.
@@ -972,20 +1015,35 @@ struct Planned {
 ///
 /// # Errors
 /// The codes of the pass; a failed run takes back every commit it made.
-pub fn run(ctx: &mut Cx<'_>, name: &str) -> Result<RebufferOut, Diagnostic> {
+pub fn run(
+    ctx: &mut Cx<'_>,
+    name: &str,
+    failing_only: bool,
+    area_bound: Option<f64>,
+) -> Result<RebufferOut, Diagnostic> {
     sc_timing::ctx::note_first_scenario_in(ctx, name);
     let fail_after = armed(RebufferFault::FailAfterSecondLevel).then_some(2);
-    run_with(ctx, name, fail_after)
+    run_with(ctx, name, fail_after, failing_only, area_bound)
 }
 
 fn run_with(
     ctx: &mut Cx<'_>,
     name: &str,
     fail_after: Option<u32>,
+    failing_only: bool,
+    area_bound: Option<f64>,
 ) -> Result<RebufferOut, Diagnostic> {
     let mut an = sc_kernel::take(ctx.env);
     let mut commits = 0_u32;
-    let r = match body(ctx, name, &mut an, &mut commits, fail_after) {
+    let r = match body(
+        ctx,
+        name,
+        &mut an,
+        &mut commits,
+        fail_after,
+        failing_only,
+        area_bound,
+    ) {
         Ok(o) => Ok(o),
         Err(e) => Err(crate::buffering::undo_commits(&mut *ctx, commits, e)),
     };
@@ -999,6 +1057,8 @@ fn body(
     an: &mut sc_kernel::Analyses,
     commits: &mut u32,
     fail_after: Option<u32>,
+    failing_only: bool,
+    area_bound: Option<f64>,
 ) -> Result<RebufferOut, Diagnostic> {
     let ok = OptKnobs::from_values(&ctx.env.knobs)?;
     let bk = OptBufferKnobs::from_values(&ctx.env.knobs)?;
@@ -1168,14 +1228,28 @@ fn body(
             knobs.step_dbu = knobs.step_dbu.max(l / knobs.segments);
         }
         let rk = crate::OptRebufferKnobs::from_values(&ctx.env.knobs)?;
+        let faults = Faults::read();
+        let slew_ps = target_slew(&model, &fast_cells)?;
+        let bound = area_bound.unwrap_or(rk.area_bound);
+        let unit = if bound > 0.0 && !faults.no_area_bound {
+            unit_buffer(&model, &all, slew_ps)?
+        } else {
+            None
+        };
+        let per_site_ps = unit
+            .as_ref()
+            .map_or(0.0, |(_, w, d)| bound * d / f64::from(*w));
         setup = Setup {
             bufs,
             widths,
             fast,
             knobs,
-            slew_ps: target_slew(&model, &fast_cells)?,
+            slew_ps,
             isolate: rk.isolate && !armed(RebufferFault::IsolateOff),
-            faults: Faults::read(),
+            per_site_ps,
+            unit,
+            failing_only: (rk.failing_only || failing_only) && !faults.failing_only_off,
+            faults,
         };
         // The roots: every net of the graph that is no tree net.
         let _classify = ctx.env.live.phase("classify");
@@ -1371,6 +1445,9 @@ fn body(
         for p in prepared {
             match p {
                 Ok(p) => match read_times(tm, &p)? {
+                    Some(t) if setup.failing_only && t.slack_old >= 0.0 => {
+                        out.not_failing += 1;
+                    }
                     Some(t) => work.push((p, t)),
                     None => count_skip(
                         &mut out,
@@ -1506,6 +1583,7 @@ fn body(
                         always_new: setup.faults.always_new,
                         old_limits,
                         sizing,
+                        per_site_ps: setup.per_site_ps,
                     };
                     let over_cap = p.root.port.is_none()
                         && model
@@ -1551,6 +1629,7 @@ fn body(
             out.vg_work += pl.work;
             out.vg_work_max = out.vg_work_max.max(pl.work);
             out.recover_capped += u64::from(pl.capped);
+            out.area_bounded += u64::from(pl.bounded);
             if out.work_decades.is_empty() {
                 out.work_decades = vec![0; 9];
             }
@@ -1765,6 +1844,28 @@ fn body(
     out.model_diff_worst_ps = diffs.last().copied().unwrap_or(0.0);
     out.model_diff_median_ps = diffs.get(diffs.len() / 2).copied().unwrap_or(0.0);
     end_notes(ctx, &out, &first, dp_sinks);
+    if setup.failing_only && out.not_failing > 0 {
+        ctx.env.emit(Diagnostic::new(
+            REBUFFER_NOT_FAILING,
+            format!(
+                "{} roots with a slack of 0 or more keep their trees: only failing roots are rebuffered",
+                out.not_failing
+            ),
+        ));
+    }
+    if out.area_bounded > 0
+        && let Some((cell, w, d)) = &setup.unit
+    {
+        ctx.env.emit(Diagnostic::new(
+            REBUFFER_AREA_BOUND,
+            format!(
+                "{} roots keep a narrower tree than the one they would have taken: it gains less \
+                 than {:.3} ps per site it adds (the area bound times the delay {:.3} ps \
+                 of `{cell}` over its {w} sites)",
+                out.area_bounded, setup.per_site_ps, d
+            ),
+        ));
+    }
     for n in blocked.diagnostics(name, &snap0.design, &snap0.design) {
         ctx.env.emit(n);
     }
@@ -2141,6 +2242,7 @@ mod tests {
                 candidates: 0,
                 old_buffers: 0,
                 capped: false,
+                bounded: false,
             },
             slack_old: 0.0,
             over_cap: false,

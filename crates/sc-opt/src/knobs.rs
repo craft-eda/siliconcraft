@@ -66,6 +66,16 @@ sc_api::knobs! {
         /// critical sinks and clusters of the others as terminals. Off, such a root keeps its
         /// tree and only the small subtrees below it are rebuffered.
         isolate: bool = true, any, proposed, experimental, semantic;
+        /// Only the roots whose slack is below 0 are rebuffered; a root with a slack of 0 or
+        /// more keeps its tree (`OPT0146`). Off, every root is planned.
+        failing_only: bool = false, any, proposed, experimental, semantic;
+        /// The area bound per gain: a tree wider than the old tree is kept only when the
+        /// required time it gains at the root is at least this many unit delays for each unit
+        /// width it adds (`OPT0145`). The unit width is that of the narrowest usable buffer, the
+        /// unit delay its stage delay driving ten times its own input capacitance at the target
+        /// slew of the buffer list. 0 sets no bound. The stall step of the setup repair reads
+        /// `opt.repair_timing.stall_area_bound` instead.
+        area_bound: f64 = 0.0, range(0.0, 1.0e6), proposed, experimental, semantic;
     }
 }
 

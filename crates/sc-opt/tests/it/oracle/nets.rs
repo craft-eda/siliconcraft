@@ -337,6 +337,7 @@ pub fn plan_with_old(
         always_new: false,
         old_limits: Vec::new(),
         sizing: None,
+        per_site_ps: 0.0,
     };
     plan_net_with(
         &c,

@@ -17,7 +17,8 @@ use sc_core::geom::Point;
 use sc_core::id::{LibCellId, PinId};
 use sc_opt::Hier;
 use sc_opt::rebuffer::{
-    Case, Pick, RECOVER_SKIP_WORK, Strip, choose, plan_net_with, recover_bound, relax,
+    Case, Pick, RECOVER_SKIP_WORK, Strip, choose, choose_with, paying_reference, pays,
+    plan_net_with, recover_bound, relax,
 };
 use sc_opt::remove::{Guard, routed_nets};
 use sc_steiner::{Lut, SteinerKnobs};
@@ -85,6 +86,39 @@ fn without_a_recovery_tree_the_keep_rule_gives_the_timing_tree_or_the_old_one() 
     assert_eq!(choose(&ev(95.0, 6), &best, None, 10.0), Pick::Old);
     assert_eq!(choose(&ev(80.0, 6), &best, None, 10.0), Pick::Best);
     assert_eq!(choose(&ev(95.0, 12), &best, None, 10.0), Pick::Best);
+}
+
+/// The area bound per gain: a tree wider than the old one competes only when it gains at least
+/// `per_site_ps` per site it adds; with none left the old tree is kept, below the floor too.
+#[test]
+fn a_wider_tree_that_gains_too_little_per_site_loses_to_the_old_one() {
+    let old = ev(80.0, 6);
+    // Best gains 20 ps for 4 sites: 5 ps per site.
+    let best = ev(100.0, 10);
+    assert!(pays(&old, &best, 5.0));
+    assert!(!pays(&old, &best, 5.000_001));
+    // A narrower tree always pays.
+    assert!(pays(&old, &ev(70.0, 2), 1.0e9));
+    assert_eq!(choose_with(&old, &best, None, 10.0, false, 0.0), Pick::Best);
+    assert_eq!(choose_with(&old, &best, None, 10.0, false, 5.0), Pick::Best);
+    // At 6 ps per site best does not pay: the old tree stays although it is below the floor.
+    assert_eq!(choose_with(&old, &best, None, 10.0, false, 6.0), Pick::Old);
+    // A recovery tree of 8 sites at 95 ps pays 7.5 ps per site. The timing tree does not pay,
+    // so the floor comes from the old tree (70), which both meet: the narrower old tree wins.
+    let rec = ev(95.0, 8);
+    assert_eq!(paying_reference(&old, &best, 6.0).q_root, 80.0);
+    assert_eq!(
+        choose_with(&old, &best, Some(&rec), 10.0, false, 6.0),
+        Pick::Old
+    );
+    // When the timing tree pays it sets the floor (90): the old tree misses it and the
+    // recovery tree wins on width.
+    assert_eq!(
+        choose_with(&old, &best, Some(&rec), 10.0, false, 5.0),
+        Pick::Rec
+    );
+    // The fault that drops the old tree keeps the timing tree.
+    assert_eq!(choose_with(&old, &best, None, 10.0, true, 6.0), Pick::Best);
 }
 
 /// Delay = `d0 + res * load` per cell, slew = load, no wire. Cell 0 is the driver, 1 and 2 the
@@ -254,6 +288,7 @@ fn case<'a>(s: &'a Setup, model: &'a Lin, slack_old: f64) -> Case<'a> {
         always_new: false,
         old_limits: Vec::new(),
         sizing: None,
+        per_site_ps: 0.0,
     }
 }
 

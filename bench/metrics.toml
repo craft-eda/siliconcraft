@@ -15493,6 +15493,14 @@ key = "rebuffer_coarse.recover_capped"
 ignore = true
 
 [[metric]]
+key = "rebuffer_coarse.area_bounded"
+ignore = true
+
+[[metric]]
+key = "rebuffer_coarse.not_failing"
+ignore = true
+
+[[metric]]
 key = "rebuffer_coarse.vg_candidates"
 ignore = true
 
@@ -15664,6 +15672,14 @@ ignore = true
 
 [[metric]]
 key = "rebuffer_final.recover_capped"
+ignore = true
+
+[[metric]]
+key = "rebuffer_final.area_bounded"
+ignore = true
+
+[[metric]]
+key = "rebuffer_final.not_failing"
 ignore = true
 
 [[metric]]

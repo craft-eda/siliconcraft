@@ -83,10 +83,14 @@ const BUFFER_TREES_OPTIONS: &[(&str, &str)] = &[
     ("mode", "opt.buffer.mode"),
 ];
 
-/// The options of `rebuffer` and the knobs they set: `isolate` (`opt.rebuffer.isolate`), `dp_sinks` (`opt.buffer.dp_sinks`), `wire` and
-/// `delay_calc` (`timing.wire`, `timing.delay_calc`).
+/// The options of `rebuffer` and the knobs they set: `isolate` (`opt.rebuffer.isolate`),
+/// `failing_only` (`opt.rebuffer.failing_only`), `area_bound` (`opt.rebuffer.area_bound`),
+/// `dp_sinks` (`opt.buffer.dp_sinks`), `wire` and `delay_calc` (`timing.wire`,
+/// `timing.delay_calc`).
 const REBUFFER_OPTIONS: &[(&str, &str)] = &[
     ("isolate", "opt.rebuffer.isolate"),
+    ("failing_only", "opt.rebuffer.failing_only"),
+    ("area_bound", "opt.rebuffer.area_bound"),
     ("dp_sinks", "opt.buffer.dp_sinks"),
     ("wire", "timing.wire"),
     ("delay_calc", "timing.delay_calc"),

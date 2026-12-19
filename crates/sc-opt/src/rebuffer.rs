@@ -234,6 +234,10 @@ pub struct Case<'a> {
     /// The driver cells to choose from with the tree, `None` for a root that keeps its cell (a
     /// port, a marked driver, a cell with no other size).
     pub sizing: Option<Sizing>,
+    /// The area bound per gain in ps per site (`opt.rebuffer.area_bound` times the unit delay
+    /// over the unit width): a tree wider than the old one competes only when it gains at least
+    /// this much required time per site it adds. 0 sets no bound.
+    pub per_site_ps: f64,
 }
 
 /// What a sink of the stage of the driver demands of the driver cell.
@@ -377,6 +381,9 @@ pub struct NetPlan {
     /// The recovery pass gave up at [`RECOVER_WORK_CAP`], or did not run because the timing pass
     /// had spent [`RECOVER_SKIP_WORK`]: the timing tree or the old tree is kept.
     pub capped: bool,
+    /// The area bound per gain ([`Case::per_site_ps`]) changed the pick: without it another
+    /// tree would have been kept.
+    pub bounded: bool,
 }
 
 /// The relaxation: a quarter of a positive slack plus 1 % of the delay of the driver stage and
@@ -402,11 +409,43 @@ pub fn reference<'a>(old: &'a TreeEval, best: &'a TreeEval) -> &'a TreeEval {
 /// exact.
 #[must_use]
 pub fn choose(old: &TreeEval, best: &TreeEval, rec: Option<&TreeEval>, relax: f64) -> Pick {
-    choose_with(old, best, rec, relax, false)
+    choose_with(old, best, rec, relax, false, 0.0)
+}
+
+/// Whether a new tree pays for its width: a tree no wider than the old one always does, a
+/// wider one when it gains at least `per_site_ps` of required time at the root per site it
+/// adds. 0 sets no bound. The trade of delay gained per area added is the sensitivity of
+/// \[@fishburn85\]; the bound on it is ours.
+#[must_use]
+pub fn pays(old: &TreeEval, new: &TreeEval, per_site_ps: f64) -> bool {
+    if per_site_ps <= 0.0 || new.area_sites <= old.area_sites {
+        return true;
+    }
+    #[allow(clippy::cast_precision_loss, reason = "a width in sites")]
+    let added = (new.area_sites - old.area_sites) as f64;
+    new.q_root - old.q_root >= per_site_ps * added
+}
+
+/// The reference of the floor under the area bound `per_site_ps`: [`reference()`] when the
+/// timing tree pays for its width ([`pays`]), else the old tree, so a tree the bound leaves out
+/// does not set the floor of the others.
+#[must_use]
+pub fn paying_reference<'a>(
+    old: &'a TreeEval,
+    best: &'a TreeEval,
+    per_site_ps: f64,
+) -> &'a TreeEval {
+    if pays(old, best, per_site_ps) {
+        reference(old, best)
+    } else {
+        old
+    }
 }
 
 /// [`choose`], with the old tree left out of the competition when `drop_old` is set (the fault
-/// `rebuffer.always_new`).
+/// `rebuffer.always_new`), and the area bound per gain `per_site_ps` ([`pays`]): a new tree
+/// that does not pay for its width does not compete, and when no tree is left the old one is
+/// kept, whatever its required time.
 #[must_use]
 pub fn choose_with(
     old: &TreeEval,
@@ -414,8 +453,9 @@ pub fn choose_with(
     rec: Option<&TreeEval>,
     relax: f64,
     drop_old: bool,
+    per_site_ps: f64,
 ) -> Pick {
-    let floor = reference(old, best).q_root - relax;
+    let floor = paying_reference(old, best, per_site_ps).q_root - relax;
     let mut all = vec![(Pick::Old, old), (Pick::Best, best)];
     if let Some(r) = rec {
         all.push((Pick::Rec, r));
@@ -423,6 +463,9 @@ pub fn choose_with(
     let mut win: Option<(Pick, &TreeEval)> = None;
     for (p, e) in all {
         if p == Pick::Old && drop_old {
+            continue;
+        }
+        if p != Pick::Old && !pays(old, e, per_site_ps) {
             continue;
         }
         if e.q_root.total_cmp(&floor).is_lt() {
@@ -438,8 +481,13 @@ pub fn choose_with(
             win = Some((p, e));
         }
     }
-    // The reference meets the floor, so a winner exists.
-    win.map_or(Pick::Best, |(p, _)| p)
+    // Without a bound the reference meets the floor, so a winner exists; with one, no tree
+    // left keeps the old one.
+    match win {
+        Some((p, _)) => p,
+        None if per_site_ps > 0.0 && !drop_old => Pick::Old,
+        None => Pick::Best,
+    }
 }
 
 /// The strip of the old buffers of `case` by the removal planner.
@@ -687,6 +735,7 @@ impl NetPlan {
             candidates: 0,
             old_buffers: case.tree_insts.len(),
             capped: false,
+            bounded: false,
         }
     }
 }
@@ -762,7 +811,7 @@ pub fn plan_net_with(
         None => None,
     };
     plan.rec = rec.as_ref().map(|r| r.3);
-    plan.pick = choose_with(&old, &best, plan.rec.as_ref(), plan.relax, case.always_new);
+    (plan.pick, plan.bounded) = pick_bounded(&old, &best, plan.rec.as_ref(), plan.relax, case);
     // The driver cell is chosen with the tree among the old, timing, recovery and least trees.
     let mut pick_driver: Option<(LibCellId, Pick)> = None;
     let mut cheap: Option<Built> = None;
@@ -806,6 +855,20 @@ pub fn plan_net_with(
         plan.strip = strip_of(case, strip)?;
     }
     Ok(plan)
+}
+
+/// The keep rule under the area bound of `case`, and whether the bound changed what it keeps.
+fn pick_bounded(
+    old: &TreeEval,
+    best: &TreeEval,
+    rec: Option<&TreeEval>,
+    relax: f64,
+    case: &Case<'_>,
+) -> (Pick, bool) {
+    let pick = choose_with(old, best, rec, relax, case.always_new, case.per_site_ps);
+    let bounded =
+        case.per_site_ps > 0.0 && pick != choose_with(old, best, rec, relax, case.always_new, 0.0);
+    (pick, bounded)
 }
 
 /// A solution lowered to its edit and stages, and evaluated.
@@ -904,8 +967,12 @@ fn driver_pick(
             eval: trees.old,
         });
     }
+    // The area bound holds for the driver choice too: a tree that does not pay for its width is
+    // not offered, and the target comes from the trees that pay.
+    offers.retain(|o| o.pick == Pick::Old || pays(&trees.old, &o.eval, case.per_site_ps));
     let old_q = trees.old.q_root;
-    let target = case.slack_old + (reference(&trees.old, &be).q_root - plan.relax) - old_q;
+    let floor = paying_reference(&trees.old, &be, case.per_site_ps).q_root;
+    let target = case.slack_old + (floor - plan.relax) - old_q;
     choose_driver(case, sz, &mut offers, plan.pick, target, old_q)
 }
 

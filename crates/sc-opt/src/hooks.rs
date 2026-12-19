@@ -207,6 +207,12 @@ pub enum RebufferFault {
     /// A new driver cell need only meet the relaxed target, not keep the slack of the pair the
     /// keep rule chose (`rebuffer.base_slack_ignored`).
     BaseSlackIgnored,
+    /// `opt.rebuffer.area_bound` is read as 0: a wider tree is kept whatever it gains per site
+    /// (`rebuffer.no_area_bound`).
+    NoAreaBound,
+    /// `opt.rebuffer.failing_only` is read as off: a root with slack is planned too
+    /// (`rebuffer.failing_only_off`).
+    FailingOnlyOff,
 }
 /// A fault of the hold repair (pass `repair_hold`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -542,6 +548,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "rebuffer.no_cheapest",
     "rebuffer.two_outputs_resized",
     "rebuffer.base_slack_ignored",
+    "rebuffer.no_area_bound",
+    "rebuffer.failing_only_off",
     "hold.largest_buffer",
     "hold.driver_placed",
     "hold.no_setup_room",
@@ -592,7 +600,7 @@ mod bit_tests {
             (phase, phase),
             (
                 Fault::Rebuffer(RebufferFault::FailAfterSecondLevel),
-                Fault::Rebuffer(RebufferFault::BaseSlackIgnored),
+                Fault::Rebuffer(RebufferFault::FailingOnlyOff),
             ),
             (
                 Fault::Hold(HoldFault::LargestBuffer),
@@ -651,9 +659,9 @@ impl TreesFault {
 
 #[cfg(feature = "testing")]
 impl RebufferFault {
-    /// The number of variants: the last one plus one. A variant added after `BaseSlackIgnored`
+    /// The number of variants: the last one plus one. A variant added after `FailingOnlyOff`
     /// changes this line.
-    const COUNT: u8 = RebufferFault::BaseSlackIgnored as u8 + 1;
+    const COUNT: u8 = RebufferFault::FailingOnlyOff as u8 + 1;
 }
 
 #[cfg(feature = "testing")]
