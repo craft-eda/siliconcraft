@@ -1076,7 +1076,7 @@ fn a_load_with_the_constant_zero_is_legal_after_refine_undef_only() {
             got[0].message
         );
     }
-    assert!(crate::check_stage(&ir, crate::Stage::RefineUndef).is_empty());
+    assert_eq!(crate::check_stage(&ir, crate::Stage::RefineUndef), vec![]);
 }
 
 #[test]
