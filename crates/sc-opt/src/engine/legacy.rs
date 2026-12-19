@@ -753,8 +753,12 @@ impl<'a> Search<'a> {
         let now = self.best_now()?;
         let (t, h, pl) = (&mut self.timing, &mut self.hier, &mut self.placer);
         // The state now is kept when it is the best or improves on it (the best state is read
-        // at checkpoints only).
-        if now == c.best || improves(now, c.best) || armed(EngineFault::EndOnLast) {
+        // at checkpoints only). `engine.skip_restore` goes back to no mark, this one included.
+        if now == c.best
+            || improves(now, c.best)
+            || armed(EngineFault::EndOnLast)
+            || armed(EngineFault::SkipRestore)
+        {
             return self.an.release(self.db, m, &mut held(t, h, pl));
         }
         let _u = live.phase("undo");
