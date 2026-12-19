@@ -42,7 +42,10 @@ pub fn theorems(m: &InvModel, inv: &Invariant) -> String {
     let unfold = format!("sc_ops, {}", unfold.join(", "));
     let depth = 1000 + 8 * inv.nodes.len();
     let mut t = String::new();
-    let _ = writeln!(t, "\nnamespace ScInv\n");
+    let _ = writeln!(
+        t,
+        "\nset_option linter.unusedSimpArgs false\nset_option linter.unusedVariables false\n\nnamespace ScInv\n"
+    );
     let _ = writeln!(t, "set_option maxRecDepth {depth} in");
     let _ = writeln!(t, "def inv (s : {top}.State) : Bool :=");
     for (k, n) in inv.nodes.iter().enumerate() {
@@ -97,11 +100,7 @@ pub fn theorems(m: &InvModel, inv: &Invariant) -> String {
          (f : {top}.Free) (h : inv s = true) :\n    inv ({top}.next i s f) = true := by\n  \
          simp only [inv, {unfold}] at h ⊢\n  bv_decide\n"
     );
-    let prop = m
-        .layout
-        .outputs
-        .iter()
-        .find(|p| p.port == m.spec.property);
+    let prop = m.layout.outputs.iter().find(|p| p.port == m.spec.property);
     let (pfield, pw) = prop.map_or((m.spec.property.clone(), 1), |p| (p.field.clone(), p.width));
     let _ = writeln!(
         t,

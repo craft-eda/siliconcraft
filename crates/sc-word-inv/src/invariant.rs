@@ -99,7 +99,9 @@ pub fn from_certificate(m: &InvModel, cert: impl BufRead) -> Result<Invariant, V
             return Err(refuse("the mapping names a negated literal".to_owned()));
         }
         let Some(&g) = model_of_file.get(&u64::from(mv)) else {
-            return Err(refuse(format!("the mapping names the model variable {mv}, which is none")));
+            return Err(refuse(format!(
+                "the mapping names the model variable {mv}, which is none"
+            )));
         };
         shared.insert(wv, g);
     }
@@ -166,8 +168,11 @@ fn close_inputs(inv: Invariant) -> Result<Invariant, Vec<Diagnostic>> {
                 }
             };
         }
-        out.roots
-            .extend(inv.roots.iter().map(|r| lit_of[(r >> 1) as usize] ^ (r & 1)));
+        out.roots.extend(
+            inv.roots
+                .iter()
+                .map(|r| lit_of[(r >> 1) as usize] ^ (r & 1)),
+        );
     }
     Ok(out)
 }
@@ -175,7 +180,9 @@ fn close_inputs(inv: Invariant) -> Result<Invariant, Vec<Diagnostic>> {
 /// The pairs (witness literal, model literal) by the rules of the reference checker.
 fn mapping(w: &Aig, first_model_latch: u32) -> Result<Vec<(u32, u32)>, Vec<Diagnostic>> {
     if w.intervention {
-        return Err(refuse("the certificate names an intervention mapping".to_owned()));
+        return Err(refuse(
+            "the certificate names an intervention mapping".to_owned(),
+        ));
     }
     Ok(match &w.comment_map {
         Some(Some(v)) => v.clone(),
@@ -187,6 +194,10 @@ fn mapping(w: &Aig, first_model_latch: u32) -> Result<Vec<(u32, u32)>, Vec<Diagn
     })
 }
 
+#[allow(
+    clippy::many_single_char_names,
+    reason = "m the model, w the witness, l a literal, v a variable, as in the checker"
+)]
 /// The literal of the invariant circuit for the witness literal `l`, building its cone. The
 /// walk keeps its own stack: the cone of a lemma can be deep.
 fn visit(
@@ -237,20 +248,17 @@ fn visit(
             WNode::And(k) => {
                 let [a, b] = w.ands[k as usize];
                 let (ra, rb) = (done.get(&(a >> 1)).copied(), done.get(&(b >> 1)).copied());
-                match (ra, rb) {
-                    (Some(ra), Some(rb)) => {
-                        stack.pop();
-                        let id = u32::try_from(out.nodes.len()).unwrap_or(u32::MAX);
-                        out.nodes.push(Node::And(ra ^ (a & 1), rb ^ (b & 1)));
-                        done.insert(v, 2 * id);
+                if let (Some(ra), Some(rb)) = (ra, rb) {
+                    stack.pop();
+                    let id = u32::try_from(out.nodes.len()).unwrap_or(u32::MAX);
+                    out.nodes.push(Node::And(ra ^ (a & 1), rb ^ (b & 1)));
+                    done.insert(v, 2 * id);
+                } else {
+                    if ra.is_none() {
+                        stack.push(a >> 1);
                     }
-                    _ => {
-                        if ra.is_none() {
-                            stack.push(a >> 1);
-                        }
-                        if rb.is_none() {
-                            stack.push(b >> 1);
-                        }
+                    if rb.is_none() {
+                        stack.push(b >> 1);
                     }
                 }
             }

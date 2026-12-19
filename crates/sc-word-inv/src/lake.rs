@@ -83,6 +83,10 @@ impl Package {
     ///
     /// `WIV0005` when `lake` does not start. A file that Lean rejects is a result.
     pub fn check(&self, file: &Path) -> Result<Check, Vec<Diagnostic>> {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "the time of a tool process is reported, it is never a result"
+        )]
         let t = Instant::now();
         let out = Command::new("lake")
             .args(["env", "lean"])

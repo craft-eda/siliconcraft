@@ -54,7 +54,10 @@ fn the_chain_is_proved() {
 #[test]
 #[ignore = "needs SC_RIC3"]
 fn a_counter_in_an_instance_is_proved() {
-    assert_proved(&chain(WRAPPED, &spec("wrap", "clk_i", "rst_ni", true, "ok_o")));
+    assert_proved(&chain(
+        WRAPPED,
+        &spec("wrap", "clk_i", "rst_ni", true, "ok_o"),
+    ));
 }
 
 #[test]

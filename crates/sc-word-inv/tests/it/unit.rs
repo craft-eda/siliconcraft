@@ -1,5 +1,7 @@
 //! The certificate reader on hand-written witnesses.
 
+use std::fmt::Write as _;
+
 use sc_word_inv::{Invariant, Node, build, from_certificate};
 
 use crate::designs::CHAIN;
@@ -8,12 +10,18 @@ use crate::harness::{read, spec};
 /// The model of the chain and the literal of each of its registers in the written file.
 fn model() -> (sc_word_inv::InvModel, Vec<u32>) {
     let ir = read(CHAIN);
-    let m = build(&ir, &spec("chain", "clk", "rst", false, "ok")).unwrap_or_else(|d| panic!("{d:#?}"));
+    let m =
+        build(&ir, &spec("chain", "clk", "rst", false, "ok")).unwrap_or_else(|d| panic!("{d:#?}"));
     let file = sc_equiv_word::model::aig::file_vars(&m.aig);
     let lits = ["a", "b", "c"]
         .iter()
         .map(|n| {
-            let reg = m.layout.regs.iter().position(|r| r.name == *n).unwrap_or(99);
+            let reg = m
+                .layout
+                .regs
+                .iter()
+                .position(|r| r.name == *n)
+                .unwrap_or(99);
             let (var, _) = m
                 .latches
                 .iter()
@@ -27,20 +35,24 @@ fn model() -> (sc_word_inv::InvModel, Vec<u32>) {
 
 /// A witness of `latches` latches whose bads are the given literals, mapped to `model` literals.
 fn witness(latches: u32, inputs: u32, bads: &[u32], map: &[(u32, u32)]) -> String {
-    let mut t = format!("aag {} {inputs} {latches} 0 0 {}\n", inputs + latches, bads.len());
+    let mut t = format!(
+        "aag {} {inputs} {latches} 0 0 {}\n",
+        inputs + latches,
+        bads.len()
+    );
     for i in 0..inputs {
-        t.push_str(&format!("{}\n", 2 * (1 + i)));
+        let _ = writeln!(t, "{}", 2 * (1 + i));
     }
     for j in 0..latches {
         let l = 2 * (1 + inputs + j);
-        t.push_str(&format!("{l} {l}\n"));
+        let _ = writeln!(t, "{l} {l}");
     }
     for b in bads {
-        t.push_str(&format!("{b}\n"));
+        let _ = writeln!(t, "{b}");
     }
-    t.push_str(&format!("c\nMAPPING {}\n", map.len()));
+    let _ = writeln!(t, "c\nMAPPING {}", map.len());
     for (w, m) in map {
-        t.push_str(&format!("{w} {m}\n"));
+        let _ = writeln!(t, "{w} {m}");
     }
     t
 }
@@ -96,11 +108,14 @@ fn a_lemma_that_reads_an_input_is_closed_over_its_values() {
 #[test]
 fn the_first_latch_reads_as_zero() {
     let (m, lits) = model();
-    let first = u32::try_from(sc_equiv_word::model::aig::file_vars(&m.aig)[m.first as usize]).unwrap_or(0) * 2;
+    let first = u32::try_from(sc_equiv_word::model::aig::file_vars(&m.aig)[m.first as usize])
+        .unwrap_or(0)
+        * 2;
     let map = [(2, first), (4, lits[0])];
     // The lemma is the `first` latch: it holds in no state of the Lean side (the invariant
     // claims `!first`, which is true), so the root is the negation of a constant false.
-    let inv = from_certificate(&m, witness(2, 0, &[2], &map).as_bytes()).unwrap_or_else(|d| panic!("{d:#?}"));
+    let inv = from_certificate(&m, witness(2, 0, &[2], &map).as_bytes())
+        .unwrap_or_else(|d| panic!("{d:#?}"));
     assert_eq!(inv.roots, vec![1]);
     assert_eq!(inv.bits(), 0);
 }

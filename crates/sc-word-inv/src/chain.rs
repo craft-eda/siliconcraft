@@ -57,9 +57,7 @@ pub fn prove(
     pkg: &Package,
 ) -> Result<(InvModel, Outcome), Vec<Diagnostic>> {
     let m = build(ir, spec)?;
-    let io = |what: &str, e: std::io::Error| {
-        vec![Diagnostic::new(WIV0004, format!("{what}: {e}"))]
-    };
+    let io = |what: &str, e: std::io::Error| vec![Diagnostic::new(WIV0004, format!("{what}: {e}"))];
     std::fs::create_dir_all(work).map_err(|e| io("work folder", e))?;
     let model = work.join("model.aig");
     let cert = work.join("cert.aig");

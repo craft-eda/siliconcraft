@@ -47,7 +47,8 @@ fn failed_theorem(text: &str, output: &str) -> String {
 
 fn run(design: &str, inv: impl Fn(&InvModel) -> Invariant, name: &str) -> (bool, String, String) {
     let ir = read(design);
-    let m = build(&ir, &spec("chain", "clk", "rst", false, "ok")).unwrap_or_else(|d| panic!("{d:#?}"));
+    let m =
+        build(&ir, &spec("chain", "clk", "rst", false, "ok")).unwrap_or_else(|d| panic!("{d:#?}"));
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let pkg = package(dir.path());
     let text = format!(
@@ -82,7 +83,11 @@ fn lean_rejects_the_invariant_of_the_chain_with_a_clause_dropped() {
             &format!("drop{drop}"),
         );
         assert!(!ok, "dropping clause {drop} was accepted");
-        assert_eq!(failed_theorem(&text, &out), theorem, "dropping clause {drop}:\n{out}");
+        assert_eq!(
+            failed_theorem(&text, &out),
+            theorem,
+            "dropping clause {drop}:\n{out}"
+        );
     }
 }
 
@@ -105,7 +110,8 @@ fn lean_rejects_an_invariant_that_the_reset_does_not_establish() {
 #[test]
 fn the_counter_names_one_register_of_four_bits() {
     let ir = read(COUNTER);
-    let m = build(&ir, &spec("counter", "clk", "rst", false, "ok")).unwrap_or_else(|d| panic!("{d:#?}"));
+    let m = build(&ir, &spec("counter", "clk", "rst", false, "ok"))
+        .unwrap_or_else(|d| panic!("{d:#?}"));
     assert_eq!(m.layout.regs.len(), 1);
     assert_eq!(m.layout.regs[0].path, "q_3_0");
     assert_eq!(m.latches.len(), 4);

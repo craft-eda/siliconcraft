@@ -10,8 +10,8 @@ use sc_api::diag::Diagnostic;
 use sc_word::WordIr;
 use sc_word::text::{Detached, parse_with};
 
-pub use layout::{Layout, PortField, RegLeaf, layout};
 pub use emit::{Field, Interface, export, export_with_interface};
+pub use layout::{Layout, PortField, RegLeaf, layout};
 
 /// Reads a Word IR text with the text reader of the Word IR crate and exports it, with `top` as
 /// the root module.

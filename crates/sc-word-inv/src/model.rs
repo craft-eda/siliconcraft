@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
-use sc_equiv_word::model::aig::{Aig, AigBuilder, Init, Lit, file_vars, write, Form};
+use sc_equiv_word::model::aig::{Aig, AigBuilder, Form, Init, Lit, file_vars, write};
 use sc_equiv_word::model::blast::Encoding;
 use sc_equiv_word::model::ir::{Dir, Edge};
 use sc_equiv_word::model::rules::Rules;
@@ -111,6 +111,10 @@ fn port_error(what: &str, port: &str, why: &str) -> Vec<Diagnostic> {
 /// `WIV0001` for a port of the specification that is not one of the top, `WIV0002` when the
 /// registers of the model are not those of the Lean layout, the diagnostics of the layout
 /// (`WLN`) and of the mapping and the encoding (`EQV`).
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass: ports, clock, reset, encoding, registers, property"
+)]
 pub fn build(ir: &WordIr, spec: &InvSpec) -> Result<InvModel, Vec<Diagnostic>> {
     let lay = layout(ir, &spec.top)?;
     let (model, _notes) = to_model(ir, &spec.top)?.into_parts();
@@ -122,7 +126,11 @@ pub fn build(ir: &WordIr, spec: &InvSpec) -> Result<InvModel, Vec<Diagnostic>> {
     };
     let width = |p: &sc_equiv_word::model::ir::Port| top.sigs[p.sig.index()].width;
     let Some(clk) = find(&spec.clock, Dir::In) else {
-        return Err(port_error("clock", &spec.clock, "is not an input of the top module"));
+        return Err(port_error(
+            "clock",
+            &spec.clock,
+            "is not an input of the top module",
+        ));
     };
     if width(clk) != 1 {
         return Err(port_error("clock", &spec.clock, "is not one bit wide"));
@@ -131,7 +139,13 @@ pub fn build(ir: &WordIr, spec: &InvSpec) -> Result<InvModel, Vec<Diagnostic>> {
         match find(&r.port, Dir::In) {
             Some(p) if width(p) == 1 => {}
             Some(_) => return Err(port_error("reset", &r.port, "is not one bit wide")),
-            None => return Err(port_error("reset", &r.port, "is not an input of the top module")),
+            None => {
+                return Err(port_error(
+                    "reset",
+                    &r.port,
+                    "is not an input of the top module",
+                ));
+            }
         }
     }
     let Some(prop) = find(&spec.property, Dir::Out) else {
@@ -162,7 +176,14 @@ pub fn build(ir: &WordIr, spec: &InvSpec) -> Result<InvModel, Vec<Diagnostic>> {
         };
         shared.bind_top(&r.port, 0, lit)?;
     }
-    let enc = one_clock_shared(&model, &nets, Encoding::Two, &Rules::exact(), &mut b, &mut shared)?;
+    let enc = one_clock_shared(
+        &model,
+        &nets,
+        Encoding::Two,
+        &Rules::exact(),
+        &mut b,
+        &mut shared,
+    )?;
     // The registers of the model and those of the Lean layout, in the same order.
     if enc.regs.len() != lay.regs.len() {
         return Err(vec![Diagnostic::new(
@@ -209,7 +230,10 @@ pub fn build(ir: &WordIr, spec: &InvSpec) -> Result<InvModel, Vec<Diagnostic>> {
     };
     for (k, x) in bits.iter().enumerate() {
         let bad = b.and(!first, !x.v);
-        b.bad(bit_name(&spec.property, width(prop), u32::try_from(k).unwrap_or(0)), bad);
+        b.bad(
+            bit_name(&spec.property, width(prop), u32::try_from(k).unwrap_or(0)),
+            bad,
+        );
     }
     let aig = b.finish().map_err(|e| {
         vec![Diagnostic::new(

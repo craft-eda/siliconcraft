@@ -109,13 +109,12 @@ pub fn export_with_interface(
     }
 }
 
+/// The top module, the modules below it in post-order and the names of the modules.
+pub(crate) type Plan = (WModuleId, Vec<WModuleId>, BTreeMap<WModuleId, ModNames>);
+
 /// The top module, the modules below it in post-order and the Lean names of their ports and
 /// namespaces. With `check_clock`, also the single-clock rule of the export (`WLN0006`).
-pub(crate) fn plan(
-    ir: &WordIr,
-    top: &str,
-    check_clock: bool,
-) -> Result<(WModuleId, Vec<WModuleId>, BTreeMap<WModuleId, ModNames>), Vec<Diagnostic>> {
+pub(crate) fn plan(ir: &WordIr, top: &str, check_clock: bool) -> Result<Plan, Vec<Diagnostic>> {
     let Some(top_id) = ir
         .modules()
         .into_iter()
@@ -591,7 +590,10 @@ impl<'a> Module<'a> {
             .collect();
         let comps = csr_from_pairs(left.len(), &pairs)
             .and_then(|g| cyclic_components(left.len(), &g, || Ok(())))
-            .map_or_else(|_| vec![(0..u32::try_from(left.len()).unwrap_or(u32::MAX)).collect()], |c| c.comps);
+            .map_or_else(
+                |_| vec![(0..u32::try_from(left.len()).unwrap_or(u32::MAX)).collect()],
+                |c| c.comps,
+            );
         let mut insts: Vec<usize> = comps
             .iter()
             .flatten()

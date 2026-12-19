@@ -55,6 +55,10 @@ pub fn binary_from_env() -> Result<PathBuf, Vec<Diagnostic>> {
 ///
 /// `WIV0003` when the process does not start, does not exit with status 0, or prints no answer.
 pub fn run(ric3: &Path, model: &Path, cert: &Path) -> Result<Run, Vec<Diagnostic>> {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the time of a tool process is reported, it is never a result"
+    )]
     let t = Instant::now();
     let out = Command::new(ric3)
         .arg("check")
@@ -84,7 +88,12 @@ pub fn run(ric3: &Path, model: &Path, cert: &Path) -> Result<Run, Vec<Diagnostic
         )]);
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    let answer = match text.lines().rev().find(|l| !l.trim().is_empty()).map(str::trim) {
+    let answer = match text
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(str::trim)
+    {
         Some("UNSAT") => Answer::Safe,
         Some("SAT") => Answer::Unsafe,
         Some("UNKNOWN") => Answer::Unknown,
