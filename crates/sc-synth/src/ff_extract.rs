@@ -252,6 +252,38 @@ struct Plan {
     bypassed: Vec<OpId>,
 }
 
+/// What the peeling does at one step.
+#[derive(Clone, Copy)]
+enum Peel {
+    /// It takes the step; the kind of the reset after it.
+    Take(Option<ResetKind>),
+    /// It stops before the step.
+    Stop,
+}
+
+/// The rule of the peeling for one step: a hold (`hold`) or a reset branch, with `reset` the kind
+/// of the reset taken so far and `gated` whether an enable term is taken. A hold below a reset
+/// under the enable would gate that reset too, and a register has one reset, so the peeling stops
+/// there. A reset taken below an enable term acts under the enable (`rst sync_en`), else it wins
+/// over it (`rst sync`).
+fn peel(hold: bool, reset: Option<ResetKind>, gated: bool, fault: ControlFault) -> Peel {
+    if hold {
+        if fault == ControlFault::HoldBelowEnableReset || reset != Some(ResetKind::SyncEn) {
+            Peel::Take(reset)
+        } else {
+            Peel::Stop
+        }
+    } else if reset.is_none() {
+        Peel::Take(Some(if gated {
+            ResetKind::SyncEn
+        } else {
+            ResetKind::Sync
+        }))
+    } else {
+        Peel::Stop
+    }
+}
+
 fn plan(ir: &WordIr, op: OpId, fault: ControlFault) -> Option<Plan> {
     let shape = ir.reg_shape(op)?;
     let args = ir.op_args(op);
@@ -268,27 +300,21 @@ fn plan(ir: &WordIr, op: OpId, fault: ControlFault) -> Option<Plan> {
     let mut bypassed = Vec::new();
     while let Some(s) = step(ir, d, q) {
         let mux = ir.value_op(d);
+        let hold = matches!(s, Step::Hold(..));
+        let Peel::Take(after) = peel(hold, reset.map(|r| r.3), !terms.is_empty(), fault) else {
+            break;
+        };
         match s {
-            // A hold below a reset under the enable would gate that reset too.
-            Step::Hold(sel, take, x)
-                if fault == ControlFault::HoldBelowEnableReset
-                    || !matches!(reset, Some((_, _, _, ResetKind::SyncEn))) =>
-            {
+            Step::Hold(sel, take, x) => {
                 terms.push((sel, take));
                 holds += 1;
                 d = x;
             }
-            Step::Reset(sel, active, c, x) if reset.is_none() => {
-                let kind = if terms.is_empty() {
-                    ResetKind::Sync
-                } else {
-                    ResetKind::SyncEn
-                };
-                reset = Some((sel, active, c, kind));
+            Step::Reset(sel, active, c, x) => {
+                reset = after.map(|kind| (sel, active, c, kind));
                 taken_reset = true;
                 d = x;
             }
-            _ => break,
         }
         bypassed.push(mux);
     }

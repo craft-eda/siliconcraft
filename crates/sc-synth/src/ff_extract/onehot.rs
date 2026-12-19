@@ -81,10 +81,11 @@
 //! every op of the path keeps its value. The walk goes only into an entry that nothing else
 //! reads: a shared node stays for its other readers and the register keeps it as data. It goes
 //! down only where the controls would take the hold (not below a reset that acts under the
-//! enable, nor past a step that ends the peeling), and it looks at most at [`NEST_WORK`] entries
-//! of one register in one round; past that the register keeps what the earlier rounds made. A
-//! round of one register costs at most `MAX_DEPTH + NEST_WORK` steps, and each round makes one
-//! split, so the work of a register is bounded by the nodes of its data tree times that bound.
+//! enable, nor past a step that ends the peeling: the rule of `plan`, `peel`), and it looks at
+//! most at [`NEST_WORK`] entries of one register in one round, counted before a node is read;
+//! past that the register keeps what the earlier rounds made. A round of one register costs at
+//! most `MAX_DEPTH + NEST_WORK` steps, and each round makes one split, so the work of a register
+//! is bounded by the nodes of its data tree times that bound.
 //!
 //! The run-time check (`verify_splits` of `split_check.rs`) compares the module before and after
 //! exactly, two-valued under one completion of every free value: the outputs, the operands of
@@ -100,26 +101,29 @@
 //! conditions of the path is made only where one entry is left, where totality decides. The
 //! edits are applied in register order in rounds: a register whose walk a shared op made stale
 //! is walked again in the next round, and a round applies at least the first edit, so the rounds
-//! are at most the `onehot_mux` ops on the data of one register plus one. Each edit builds `O(K)`
+//! are at most the nodes split on the data of one register plus one. Each edit builds `O(K)`
 //! ops (the hold bits, the rest of the entries, one `not` for each value, shared by the rows);
 //! the entries of a wide op that the rows share are listed for removal once, `O(K R)` in all,
 //! and `kill_unread_among` keeps what a row still reads. A plain `mux` costs the walk and a few
 //! ops. In all `O(K R log R)` time and `O(K R)` memory for the file, which is the size of the
 //! rows' own data. The reader counts of a module are one sorted list of its operands, made only
-//! when a split needs them. The check runs only on modules that were split: the patterns times
-//! twice the ops of the module, with one task for each module.
+//! when a split or a walk below an entry needs them, once in a round (one task makes them, the
+//! others wait). After a round with edits the ops it left unread are removed (one scan of the
+//! module) and the counts are made again in the next round that needs them, so the serial part
+//! of a round is the module once; the rounds are few (the depth of the nesting of one register).
+//! The check runs only on modules that were split: the patterns times twice the ops of the
+//! module, with one task for each module.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use sc_api::diag::Diagnostic;
 use sc_word::{
-    OpId, OpKind, OpSpec, SelectDecode, ValueId, WModuleId, WordIr, select_decode_under,
+    OpId, OpKind, OpSpec, ResetKind, SelectDecode, ValueId, WModuleId, WordIr, select_decode_under,
 };
 
 use super::holds::{Concats, part_at};
-use super::{ControlFault, Step, step};
-use sc_word::ResetKind;
+use super::{ControlFault, Peel, Step, peel, step};
 
 /// The most multiplexers of the data of one register that the walk goes through.
 const MAX_DEPTH: usize = 256;
@@ -198,6 +202,11 @@ fn rest_count(n: usize, held: &[Held], fault: ControlFault) -> usize {
     } else {
         n - held.iter().filter(|h| h.cond.is_none()).count()
     }
+}
+
+/// Every one of the `n` entries is `q` itself.
+fn all_q(held: &[Held], n: usize) -> bool {
+    held.len() == n && held.iter().all(|h| h.cond.is_none())
 }
 
 /// The entries of `onehot` (operands after the select) that keep `q` in the window.
@@ -301,15 +310,14 @@ fn find(walk: &Walk<'_>, op: OpId) -> Option<Hold> {
     if shape.is_some_and(|s| s.enable) {
         path.push((ir.op_args(op)[2], true));
     }
-    // Whether the controls, which peel the chain as `plan` does, would take a hold at the end of
-    // the chain walked so far: not below a reset that acts under the enable, and not past a
-    // step they stop at (a second reset).
+    // Whether the controls, which peel the chain by the rule of `plan` ([`peel`]), would take
+    // a hold at the end of the chain walked so far.
     let mut taken_reset = shape.and_then(|s| s.reset);
     let mut gated = shape.is_some_and(|s| s.enable);
     let mut peeled = true;
     let takes_hold = |kind: Option<ResetKind>, peeled: bool| {
         fault == ControlFault::NestedUnderEnableReset
-            || (peeled && kind != Some(ResetKind::SyncEn))
+            || (peeled && matches!(peel(true, kind, false, fault), Peel::Take(_)))
     };
     let below = |chain: Vec<(OpId, u32)>, node: OpId, takes: bool| {
         if !takes || fault == ControlFault::NestedNoDescend {
@@ -350,7 +358,7 @@ fn find(walk: &Walk<'_>, op: OpId) -> Option<Hold> {
                 }
                 // Every entry is `q`: the last stays as the one residual entry, which is exact
                 // where the select is total.
-                if held.len() == args.len() - 1 && held.iter().all(|h| h.cond.is_none()) {
+                if all_q(&held, args.len() - 1) {
                     held.pop();
                 }
                 let rest = rest_count(args.len() - 1, &held, fault);
@@ -400,26 +408,23 @@ fn find(walk: &Walk<'_>, op: OpId) -> Option<Hold> {
                         exact: false,
                     });
                 };
+                let hold = matches!(st, Step::Hold(..));
+                if peeled {
+                    match peel(hold, taken_reset, gated, fault) {
+                        Peel::Take(after) => {
+                            taken_reset = after;
+                            gated |= hold;
+                        }
+                        Peel::Stop => peeled = false,
+                    }
+                }
                 let next = match st {
                     Step::Hold(sel, take, x) => {
                         path.push((sel, take != (fault == ControlFault::OnehotFlipHold)));
-                        if taken_reset == Some(ResetKind::SyncEn) {
-                            peeled = false;
-                        }
-                        gated = true;
                         x
                     }
                     Step::Reset(sel, active, _, x) => {
                         path.push((sel, active == (fault == ControlFault::OnehotFlipReset)));
-                        if taken_reset.is_some() {
-                            peeled = false;
-                        } else {
-                            taken_reset = Some(if gated {
-                                ResetKind::SyncEn
-                            } else {
-                                ResetKind::Sync
-                            });
-                        }
                         x
                     }
                 };
@@ -475,20 +480,22 @@ fn nested(
         if whole.is_some_and(|d| !d.exclusive) && fault != ControlFault::OnehotUnproved {
             continue;
         }
-        chain.push((node, u32::try_from(at).unwrap_or(u32::MAX)));
         *work += a.len() - 1;
+        if *work > NEST_WORK && fault != ControlFault::NestedNoBudget {
+            return None;
+        }
+        chain.push((node, u32::try_from(at).unwrap_or(u32::MAX)));
         let held = held_entries(ir, walk.idx, &a, q, None, fault);
         if !held.is_empty() {
             // A split that leaves one entry is an equality only where the select is total; a
             // node whose every entry is `q` is left alone.
             let n = a.len() - 1;
-            let all_q = held.len() == n && held.iter().all(|h| h.cond.is_none());
             let rest = rest_count(n, &held, fault);
             let exact = !onehot
                 || rest > 1
                 || whole.is_some_and(|d| d.total)
                 || fault == ControlFault::OnehotTotal;
-            if !all_q && exact {
+            if !all_q(&held, n) && exact {
                 return Some((o, held));
             }
         } else if let Some(found) = nested(walk, o, chain, work) {
@@ -900,7 +907,7 @@ pub(super) fn normalise_module(
     while !active.is_empty() {
         // A split takes every `q` entry of its `onehot_mux`; a register whose walk a split
         // made stale is walked again in the next round. The reads of the values are made when a
-        // walk first needs them and kept up to date by the edits.
+        // walk first needs them in the round; the edits of the round add theirs.
         let reads = OnceLock::new();
         if let Some(r) = edits.reads.take() {
             let _ = reads.set(r);
@@ -938,6 +945,13 @@ pub(super) fn normalise_module(
         if done == before {
             break;
         }
+        // The ops that the splits of the round left unread go now, so the reads that the next
+        // round counts are those of live ops: a node that only a replaced op read is no shared
+        // node. The counts are made again when a walk or a split needs them.
+        let dead = std::mem::take(&mut edits.dead);
+        ir.kill_unread_among(m, dead.clone())?;
+        edits.dead = dead.into_iter().filter(|o| ir.is_alive(*o)).collect();
+        edits.reads = None;
         active = next;
     }
     if !edits.dead.is_empty() {
