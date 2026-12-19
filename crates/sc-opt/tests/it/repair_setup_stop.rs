@@ -141,7 +141,7 @@ fn the_repair_sizes_every_weak_driver_behind_a_thousand_endpoints_with_no_move()
     // The main phase walked every endpoint: no stop ended it. (The last gasp, which has no
     // move at any endpoint, stops after its patience.)
     assert!(
-        !out.contains("OPT0140: the main phase") && !out.contains("OPT0142"),
+        !out.contains("OPT0144: the main phase") && !out.contains("OPT0142"),
         "{out}"
     );
     // The main phase found no move at every register of the chains and at the one of `c`.
@@ -176,7 +176,7 @@ fn a_phase_stops_at_the_same_pass_at_one_and_four_threads() {
     let one = print_at(&format!("{run} threads=1"), &input, name, &dir);
     let four = print_at(&format!("{run} threads=4"), &input, name, &dir);
     assert!(
-        one.contains("// diag OPT0140: the main phase stopped"),
+        one.contains("// diag OPT0144: the main phase stopped"),
         "{one}"
     );
     assert_eq!(one, four);

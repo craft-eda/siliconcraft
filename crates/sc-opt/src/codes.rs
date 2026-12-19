@@ -123,9 +123,9 @@ pub const ENDPOINT_STUCK: Code = Code::note("OPT0125");
 /// No driver of the worst path of an endpoint has a move.
 pub const ENDPOINT_NO_MOVE: Code = Code::note("OPT0126");
 // `OPT0127` (a phase stopped on the fix rate of the total negative slack) is retired and never
-// reused: the setup repair stops by `OPT0140` and `OPT0142`.
+// reused: the setup repair stops by `OPT0144` and `OPT0142`.
 /// A phase of the setup repair stopped: its best state did not improve for its patience.
-pub const PATIENCE_STOP: Code = Code::note("OPT0140");
+pub const PATIENCE_STOP: Code = Code::note("OPT0144");
 /// A phase of the setup repair stopped at its most passes.
 pub const PASS_BUDGET_STOP: Code = Code::warning("OPT0142");
 /// A phase of the setup repair ended on its best state, taking back the passes after it.
@@ -271,7 +271,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BACK_TO_BEST,
         summary: "setup repair phase ended on its best state",
-        explanation: "A phase of the setup repair keeps its best state (see `OPT0140`) and a mark of the journal at it. When the phase ends on a state that is not as good as its best, the journal goes back to that mark, so the kept passes after the best state are taken back. The message gives the phase, the pass of the best state, the passes made, the kept passes taken back and the figures of both states. Severity: note.",
+        explanation: "A phase of the setup repair keeps its best state (see `OPT0144`) and a mark of the journal at it. When the phase ends on a state that is not as good as its best, the journal goes back to that mark, so the kept passes after the best state are taken back. The message gives the phase, the pass of the best state, the passes made, the kept passes taken back and the figures of both states. Severity: note.",
     },
     CodeInfo {
         code: BACK_FAILED,

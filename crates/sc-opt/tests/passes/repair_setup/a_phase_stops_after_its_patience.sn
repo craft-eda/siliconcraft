@@ -361,6 +361,6 @@ endmodule
 # CHECK-NEXT: // diag TIM0509: 13 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `fc/CLK`, `fa_0_0/CLK`, `fb_0_0/CLK`, `fx_0/CLK`, `fa_1_0/CLK`, `fb_1_0/CLK`, `fx_1/CLK`, `fa_2_0/CLK`, `fb_2_0/CLK`, `fx_2/CLK`
 # CHECK-NEXT: // diag TIM0436: 13 nets have a driver waveform read below the first load point of the library and continued linearly; first: qc, qa_0_0, qb_0_0
 # CHECK-NEXT: // diag TIM0439: 13 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: qc, qa_0_0, qb_0_0
-# CHECK-NEXT: // diag OPT0140: the main phase stopped after pass 14: 2 passes in a row gave no better state; best: worst slack -19610.08013153076 ps, total negative slack -26265.91259098053 ps, total below the margin 0 ps
+# CHECK-NEXT: // diag OPT0144: the main phase stopped after pass 14: 2 passes in a row gave no better state; best: worst slack -19610.08013153076 ps, total negative slack -26265.91259098053 ps, total below the margin 0 ps
 # CHECK-NEXT: // diag OPT0126: 5 endpoints have no move at any driver of their worst path, the first is endpoint 1
-# CHECK-NEXT: // diag OPT0140: the last gasp stopped after pass 2: 2 passes in a row gave no better state; best: worst slack -19610.08013153076 ps, total negative slack -26265.91259098053 ps, total below the margin 0 ps
+# CHECK-NEXT: // diag OPT0144: the last gasp stopped after pass 2: 2 passes in a row gave no better state; best: worst slack -19610.08013153076 ps, total negative slack -26265.91259098053 ps, total below the margin 0 ps

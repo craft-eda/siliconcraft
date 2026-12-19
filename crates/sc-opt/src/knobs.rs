@@ -91,7 +91,7 @@ sc_api::knobs! {
         setup_margin: f64 = 0.0, range(0.0, 1.0e12), literature("openroad repair_setup -setup_margin default"), experimental, semantic;
         /// The passes a phase of the setup repair may make without improving its best state
         /// (the worst slack, then the total negative slack, then the total below the margin)
-        /// before it stops (`OPT0140`): the stop of a search after a number of iterations
+        /// before it stops (`OPT0144`): the stop of a search after a number of iterations
         /// without an improvement of the best solution. The default is the 1000 passes the
         /// published search makes before its own stop may act.
         patience: i64 = 1000, range(1, 100_000_000), literature("hertz-tabu (the rule); openroad-rsz-setup-code (1000: no stop before pass 1000, terminateProgress)"), experimental, semantic;

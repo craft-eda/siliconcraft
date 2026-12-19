@@ -130,7 +130,7 @@ impl RepairSetup {
     )
     .with_parts(&[Fact::Netlist, Fact::Placed], &[Fact::Netlist])
     .with_knobs(&["opt", "timing", "wire", "run.self_check"])
-    .with_codes(&["OPT0004", "OPT0117", "OPT0119", "OPT0123", "OPT0125", "OPT0126", "OPT0140", "OPT0142", "OPT0143"])
+    .with_codes(&["OPT0004", "OPT0117", "OPT0119", "OPT0123", "OPT0125", "OPT0126", "OPT0144", "OPT0142", "OPT0143"])
     .with_phases(&["repair"])
     .with_facts(
         &[Fact::Library, Fact::Netlist, Fact::Constraints, Fact::Placed],
