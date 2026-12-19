@@ -347,7 +347,7 @@ fn flow_result(reg: &Registry, ctx: &mut Ctx) -> (f64, f64, f64, Vec<(u32, f64)>
 ///
 /// `SC_TD_CELLS` (default 20000), `SC_TD_PERIOD` in ps (default 10000) and `SC_TD_CONFIGS`, a
 /// comma list of `start_iter:start_overflow:interval:weight_max:alpha[:net_share]` (default
-/// `1:0.5:15:5:0.5:0.1`, the defaults of the knobs; `net_share` is the default when left out). The
+/// `1:0.5:15:3:0.5`, the defaults of the knobs; `net_share` is the default when left out). The
 /// first update, the number of updates and the weighted, critical and capped nets are printed.
 #[test]
 #[ignore = "measurement; needs SC_SKY130_HD (nix develop)"]
@@ -355,7 +355,7 @@ fn measure_timing_driven() {
     let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_owned());
     let cells: usize = env("SC_TD_CELLS", "20000").parse().unwrap();
     let period: u32 = env("SC_TD_PERIOD", "10000").parse().unwrap();
-    let configs = env("SC_TD_CONFIGS", "1:0.5:15:5:0.5:0.1");
+    let configs = env("SC_TD_CONFIGS", "1:0.5:15:3:0.5");
     let ms = Measure::from_env();
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();

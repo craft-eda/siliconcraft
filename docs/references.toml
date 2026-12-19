@@ -1596,6 +1596,29 @@ title = "OpenROAD: global placement, pin density area adjustment in the construc
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/gpl/src/placerBase.cpp"
 note = "src/gpl/src/placerBase.cpp at commit 6556255d82c707820dd400e9b8cf331b378b735e: the mean signal pin density of the movable instances, the linear scale sqrt(pins per density over area) of every movable instance with more than two signal pins clamped to 0.95 and 1.2, the box grown about its centre (Instance::extendSizeByScale), the option -disable_pin_density_adjust. No publication describes it."
 
+[openroad-gpl-timing]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: global placement, timing-driven net weights"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/gpl/src/timingBase.cpp"
+note = "src/gpl/src/timingBase.cpp and timingBase.h, src/gpl/include/gpl/Replace.h and src/rsz/src/Resizer.cc at commit 6556255d82c707820dd400e9b8cf331b378b735e: at each overflow of timingNetWeightOverflows (default 64 and 20 percent) the resizer ranks the constrained nets by the slack of their driver (unconstrained, clock and constant nets left out, ties broken by ID) and keeps the worst ceil of timingDrivenNetsPercentage (default 10) percent; every net weight is set to 1 again, then each net of two pins or more with a slack below slack_max, the best slack of that list, gets 1 + (net_weight_max - 1) clamp((slack_max - s) / (slack_max - slack_min), 0, 1), with slack_min the slack of the net at 0.2 percent of the constrained nets (kSlackMinPercent) and net_weight_max 5 (timingNetWeightMax). No publication describes it."
+
+[efficient-tdp25]
+authors = [
+  "Yunqi Shi",
+  "Siyuan Xu",
+  "Shixiong Kai",
+  "Xi Lin",
+  "Ke Xue",
+  "Mingxuan Yuan",
+  "Chao Qian",
+]
+title = "Timing-Driven Global Placement by Efficient Critical Path Extraction"
+venue = "Design, Automation and Test in Europe Conference (DATE)"
+year = 2025
+doi = "10.23919/DATE64628.2025.10993273"
+url = "https://arxiv.org/abs/2503.11674"
+summary = "Builds on the momentum net weighting of DREAMPlace 4.0 and replaces it by a pin-to-pin attraction on the pins of extracted critical paths, with a quadratic distance loss that follows the RC delay. The timing-driven placement page names it as the path-level alternative to net weights; it is not implemented."
+
 [orfs-sky130hd-pdn]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD-flow-scripts: power grid script of the sky130hd platform"

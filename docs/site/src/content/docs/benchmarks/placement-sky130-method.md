@@ -19,7 +19,7 @@ Release build, one host.
 | Command | What it measures |
 | --- | --- |
 | `nix develop -c cargo nextest run --cargo-profile release -p sc-app --run-ignored only measure_convergence --no-capture` | Overflow and HPWL per iteration and stage; `SC_GP_CONFIGS` sets `place.global` knobs per run, `SC_GP_EVERY` the print interval. |
-| `nix develop -c cargo nextest run --cargo-profile release -p sc-app --run-ignored only measure_timing_driven --no-capture` | Timing-driven placement; `SC_TD_CELLS`, `SC_TD_PERIOD` and `SC_TD_CONFIGS` (`start_iter:start_overflow:interval:weight_max:alpha`) set the generated design and the knobs, `SC_TD_NETLIST` and `SC_TD_SDC` replace it by a netlist and a constraint file, `SC_TD_DELAY_CALC` sets `timing.delay_calc`, `SC_GP_KNOBS` sets `place.global` knobs. |
+| `nix develop -c cargo nextest run --cargo-profile release -p sc-app --run-ignored only measure_timing_driven --no-capture` | Timing-driven placement; `SC_TD_CELLS`, `SC_TD_PERIOD` and `SC_TD_CONFIGS` (`start_iter:start_overflow:interval:weight_max:alpha[:net_share]`) set the generated design and the knobs, `SC_TD_NETLIST` and `SC_TD_SDC` replace it by a netlist and a constraint file, `SC_TD_DELAY_CALC` sets `timing.delay_calc`, `SC_GP_KNOBS` sets `place.global` knobs. |
 
 WNS and TNS are those of the setup check on the final placement, from a `Timer` with `timing.wire = steiner`. HPWL is the one `place.detailed` reports. A change is given as a share of the absolute value of the figure with the weights off.
 

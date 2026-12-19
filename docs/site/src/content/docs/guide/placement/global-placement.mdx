@@ -490,6 +490,7 @@ A net weight multiplies the wirelength of a net in the objective. The weight of 
 
 The knobs that shape the weights:
 
+- `place.timing.net_share` (1) is the share of the constrained nets an update may weight: the worst ones by slack. Their criticality runs from the slack of the best net outside the share to the worst slack. 1 weights every net with a negative slack; when the target is far out of reach, that weights most nets alike, and a smaller share keeps the weights on the worst nets.
 - `place.timing.weight_max` (3) is the largest weight. 1 keeps every weight at 1. A higher value pulls the critical nets tighter and costs more wirelength.
 - `place.timing.alpha` (0.5) is the share of the earlier step in the next step. Higher is slower to change.
 - `place.timing.interval` (15) is the number of iterations between two updates, and `place.timing.start_overflow` (0.5) is the overflow below which the first update runs. Before that, the cells are too uneven for the timing to mean anything.

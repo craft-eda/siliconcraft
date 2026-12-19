@@ -1039,8 +1039,8 @@ name = "Timing-driven placement (net weights)"
 need = "Slack-aware net weighting"
 reference = "gpl -timing_driven"
 status = "done"
-issues = [125]
-note = "`place.timing.enabled` weights nets by slack from the timer during global placement, with momentum weights from the first iteration at moderate overflow. It is on by default."
+issues = [125, 1872]
+note = "`place.timing.enabled` weights nets by slack from the timer during global placement, with momentum weights from the first iteration at moderate overflow. `place.timing.net_share` limits an update to the worst share of the nets, measured from the slack at the edge of that share; by default it is the whole share, every late net. It is on by default."
 
 [[capability]]
 guide = "placement/global-placement#buffer-aware-delay"
