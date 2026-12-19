@@ -11,6 +11,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::{Orient, Point};
 use sc_core::hier_name::{Form, respell};
 use sc_core::id::{InstId, LibCellId, ModuleId, NameId, NetId, PinId, PortId};
+use sc_core::names::bus_bit_readings;
 use sc_db::library::{MasterClass, PinUse};
 use sc_db::{Design, MasterRef, PlaceStatus, PortDir};
 
@@ -93,8 +94,8 @@ impl Loader<'_> {
             return Some((nk, p, false));
         }
         let bit = nk.1?;
-        let (open, close) = self.def.busbits;
-        let scalar = (format!("{}{open}{bit}{close}", nk.0), None);
+        let whole = bus_bit_readings(&nk.0, Some(bit), self.def.busbits).whole;
+        let scalar = (whole.into_owned(), None);
         let &p = ann.port_by_key.get(&scalar)?;
         Some((scalar, p, true))
     }
