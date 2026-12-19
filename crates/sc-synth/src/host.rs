@@ -1345,7 +1345,7 @@ const INLINE: &str = Inline::META.name;
 /// The name of the pass `port_constants`: the facts of the ports of the instances; the option
 /// `pins` names the port bits that take none.
 const PORT_CONSTANTS: &str = PortConstants::META.name;
-/// The name of the pass `merge_modules`: the option `min_gates` is `hier.share_min_gates`.
+/// The name of the pass `merge_modules`: the option `min_gates` is the share threshold.
 const MERGE_MODULES: &str = MergeModules::META.name;
 
 /// The patterns of the option `pins` of `spec`; any other option is `SYN1504`.
@@ -1476,18 +1476,16 @@ fn merge_modules_pass(
     env: &mut Env,
 ) -> Result<(), Diagnostic> {
     let mut min_gates = 0u32;
-    let mut copy: Vec<String> = Vec::new();
     let mut blocks: Vec<String> = Vec::new();
     for (k, v) in &spec.options {
         match (k.as_str(), v) {
             ("min_gates", KnobValue::Int(n)) => min_gates = u32::try_from(*n).unwrap_or(u32::MAX),
-            ("copy", KnobValue::List(l)) => copy.clone_from(l),
             ("blocks", KnobValue::List(l)) => blocks.clone_from(l),
             _ => {
                 return Err(err(
                     SYN1504,
                     format!(
-                        "column {}: `merge_modules` has no option `{k}` of this type; the options are `min_gates`, an integer, `copy` and `blocks`, lists of definition names",
+                        "column {}: `merge_modules` has no option `{k}` of this type; the options are `min_gates`, an integer, and `blocks`, a list of definition names",
                         spec.column
                     ),
                 ));
@@ -1508,7 +1506,6 @@ fn merge_modules_pass(
     }
     let snap = db.snapshot();
     let mut pass = MergeModules::new(&snap.design, min_gates);
-    pass.copy = copy;
     if let Some(Mutation::Merge(f)) = mutation {
         pass.fault = Some(f);
     }

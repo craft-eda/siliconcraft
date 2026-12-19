@@ -13,14 +13,13 @@ use sc_synth::TreeCounts;
 use sc_synth::codes::{SYN0110, SYN1116};
 use sc_synth::lower::prove::TreeProof;
 use sc_synth::{
-    DatapathKnobs, DontUse, GoldBase, GoldMode, HierKnobs, HoldInputs, LowerOpts, MatchLib,
-    golden_bit,
+    DatapathKnobs, DontUse, GoldBase, GoldMode, HoldInputs, LowerOpts, MatchLib, golden_bit,
 };
 use sc_word::{WORD_GOLDEN, WordIr};
 
-/// The frozen Word IR lowered with the constants of the instances propagated and, under
-/// `hier.mode = flat`, every instance copied into one module, with the models of its flops for
-/// the base of the register correspondence (`GoldBase`).
+/// The frozen Word IR lowered with the constants of the instances propagated and every instance
+/// copied into one module (the instances of blocks stay), with the models of its flops for the
+/// base of the register correspondence (`GoldBase`).
 ///
 /// # Errors
 /// `SYN1116` without a frozen Word IR, `SYN0110` without a library set, the first error of the
@@ -48,10 +47,6 @@ pub(super) fn golden_side(ctx: &mut Ctx, inputs: &HoldInputs) -> Result<GoldenSi
     let dont_use = DontUse::from_knobs(&ctx.env.knobs).map_err(first)?;
     let lib = MatchLib::new(libs, &dont_use).map_err(first)?;
     let datapath = DatapathKnobs::from_values(&ctx.env.knobs)?;
-    let mode = match HierKnobs::from_values(&ctx.env.knobs)?.mode.as_str() {
-        "flat" => GoldMode::Flat,
-        _ => GoldMode::Shared,
-    };
     // The lowering of the stage `lower`, so the hold facts and the relations are asked of the same circuit.
     let proof = TreeProof::from_knobs(
         &SatKnobs::from_values(&ctx.env.knobs)?,
@@ -64,7 +59,7 @@ pub(super) fn golden_side(ctx: &mut Ctx, inputs: &HoldInputs) -> Result<GoldenSi
         design,
         (libs, &lib),
         &lower,
-        mode,
+        GoldMode::Flat,
         &ctx.env.job,
         None,
     )

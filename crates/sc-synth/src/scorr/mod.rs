@@ -168,7 +168,7 @@ const RETRIES: u32 = 64;
 
 /// The candidates of `rel` (not frozen) that do not hold at the reference point on the golden
 /// side before any substitution, and those that are not decided (`base.rs`): the registers are
-/// found there by name, in every occurrence of the module under `hier.mode = flat`. A name the
+/// found there by name, in every occurrence of the module. A name the
 /// golden side does not have counts as failing.
 fn gold_base(
     (gold, flat): (&GoldBase, bool),

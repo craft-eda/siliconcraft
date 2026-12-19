@@ -51,7 +51,7 @@ pub struct GateInst {
 
 /// The cells the RTL instantiates: a region never holds one, whatever it is called.
 ///
-/// A cell of a body with a scope tree (the inline of `hier.mode = flat`) is kept by its full
+/// A cell of a body with a scope tree (the inline) is kept by its full
 /// flat name, so the RTL cell `u0/g3` leaves `u1/g3` alone. A cell of a module that is no
 /// inlined body is kept by its local name in every scope, because the module may be flattened
 /// into a scope later and then has the name `<path>/<name>` (over-excluding is safe: a gate

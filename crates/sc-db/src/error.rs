@@ -891,7 +891,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0046,
         summary: "hierarchy record has a dissolved scope",
-        explanation: "`unflatten`, and so `io.write_verilog` with `hierarchy = recorded`, was given a design whose `hier` record has a scope in the state dissolved, which lists no port, pin or net. Flat synthesis (`hier.mode = flat`) inlines the hierarchy before the netlist is made and the stage `map` records only the scopes, so that cells keep their place for the macro placer and the views; the instance boundaries are gone, the scopes are dissolved and no module can be written for them. The message names the first dissolved scope. The call had no effect. Write the netlist with `hierarchy = stored`, or synthesise with `hier.mode = shared` to keep boundaries. Severity: error.",
+        explanation: "`unflatten`, and so `io.write_verilog` with `hierarchy = recorded`, was given a design whose `hier` record has a scope in the state dissolved, which lists no port, pin or net. Flat synthesis inlines the hierarchy before the netlist is made and the stage `map` records only the scopes, so that cells keep their place for the macro placer and the views; the instance boundaries are gone, the scopes are dissolved and no module can be written for them. The message names the first dissolved scope. The call had no effect. Write the netlist with `hierarchy = stored`, or make a module a block with `design.block` before the synthesis to keep its boundary. Severity: error.",
     },
     CodeInfo {
         code: DB0047,

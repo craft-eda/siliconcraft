@@ -329,7 +329,7 @@ pub fn check_golden_hooked(
     )
 }
 
-/// [`check_golden_held`] for `hier.mode = flat`: the lowered Word IR side is inlined by
+/// [`check_golden_held`] for the flat copy: the lowered Word IR side is inlined by
 /// [`crate::inline::build_flat`], the function of the stage `lower`, after the propagation of the
 /// constants and its check, so the netlist (one module) is compared with one module of the same
 /// copy. The registers pair by flat name.
@@ -362,7 +362,7 @@ pub fn check_golden_inlined(
     )
 }
 
-/// [`check_golden_held`] for `hier.mode = shared`: the lowered Word IR side gets the partial copy
+/// [`check_golden_held`] for the shared copy: the lowered Word IR side gets the partial copy
 /// of the stage `lower` (every instance copied except those of the boundaries), so each module of
 /// the netlist is compared with the module of the same copy, the instances of the boundaries
 /// being cut points.
@@ -401,16 +401,16 @@ pub fn check_golden_shared(
 pub enum GoldMode {
     /// The modules as lowered, the kept ones apart.
     Held,
-    /// Every instance copied into the top (`hier.mode = flat`).
+    /// Every instance copied into the top.
     Flat,
-    /// Every instance copied except those of the boundaries (`hier.mode = shared`): the top and
+    /// Every instance copied except those of the boundaries: the top and
     /// each boundary that has instances get the partial copy of the stage `lower`.
     Shared,
 }
 
 /// The golden side as `synth.check` compares it before the hold step: the frozen Word IR
 /// lowered, the constants of the instances propagated (checked as in the stage `lower` when `check`
-/// is given), and under `hier.mode = flat` every instance copied into one module, with the
+/// is given), and every instance copied into one module, with the
 /// instance paths of the occurrences of each module.
 #[derive(Debug)]
 pub struct GoldenBit {
@@ -729,7 +729,7 @@ fn recorded_copy(design: &Design, mode: GoldMode) -> Result<Option<CopyMode>, Ve
         Some((did, now)) => Err(vec![Diagnostic::new(
             SYN1118,
             format!(
-                "stage `lower` copied with hier.mode = {did} and hier.mode is {now} now: the golden side cannot make the same copy"
+                "stage `lower` recorded a {did} copy and the golden side makes a {now} copy: it cannot make the same copy"
             ),
         )]),
         None => Ok(recorded),
@@ -769,8 +769,8 @@ fn check_golden_mode(
             return Err(vec![Diagnostic::new(
                 SYN1117,
                 format!(
-                    "synth.check: hier.mode = flat compares one module, but the netlist has {live} \
-                     modules: lower the design with `hier.mode = flat` before the check"
+                    "synth.check: the design has no block and the check compares one module, but the \
+                     netlist has {live} modules: lower the design before the check"
                 ),
             )]);
         }

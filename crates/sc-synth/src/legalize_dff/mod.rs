@@ -24,7 +24,7 @@
 //! The gates the fold needs are made with the gate sink of the adders ([`BitSink`]): constants
 //! fold and equal gates are made once for each module among the gates of the pass. A gate that
 //! the lowering made for the same operands is not found (that would need a table of the gates of
-//! the module, the size of the design under `hier.mode = flat`); the structural hashing of the
+//! the module, the size of the flat design); the structural hashing of the
 //! logic optimisation merges it. The node numbers differ from the numbers of a lowering that
 //! built the folds itself, and the counts of AND and XOR gates are those of the lowering once
 //! `dce` has removed the control gates that no flop reads any more (a reset `a & en` that was

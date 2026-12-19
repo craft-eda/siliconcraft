@@ -29,9 +29,8 @@ pub(super) struct Trial {
     pub(super) prov: sc_kernel::Lease<Timing>,
     pub(super) fork: Db,
     pub(super) nets: LitNets,
-    /// The nets of the copies that the trial made of a module that several instances share
-    /// (`hier.mode = shared`), with the Bit IR module of the original. Empty for one instance
-    /// of each module.
+    /// The nets of the copies that the trial made of a module that several instances share, with
+    /// the Bit IR module of the original. Empty for one instance of each module.
     pub(super) copies: Vec<ModuleNets>,
 }
 
@@ -57,7 +56,7 @@ pub(super) fn trial(
     };
     let _ = t.commit("synth.datapath trial");
     drop(map_phase);
-    // Under `hier.mode = shared` the trial holds a module that several instances share, and the
+    // With a block that several instances use the trial holds a module that they share, and the
     // timer needs one instance of each module. The first instance keeps the original module
     // and its nets; every later instance gets a copy. A site is timed in the original and in
     // each copy and keeps the worst of them (`site_times`). The fork is scratch: the design of

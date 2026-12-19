@@ -14,8 +14,8 @@ use sc_kernel::Env;
 
 /// Flattens the design of `db` and commits it with the label `design.flatten`. A design with
 /// nothing to expand is not changed and commits nothing. The notes of the hooks and the note
-/// of the nets that a boundary joined (`DB0033`) go to `env`. A design that the stage `lower` copied
-/// with `hier.mode = shared` is recorded in `Tops` as expanded in the same commit whenever the
+/// of the nets that a boundary joined (`DB0033`) go to `env`. A design whose copy is recorded as
+/// shared is recorded in `Tops` as expanded in the same commit whenever the
 /// flatten expanded something (`CopyMode::Expanded`), so one undo takes both back and
 /// `synth.check` copies the golden side the way the netlist is now.
 ///

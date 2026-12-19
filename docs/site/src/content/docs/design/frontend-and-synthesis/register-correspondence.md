@@ -5,7 +5,7 @@ description: How dce finds flops that stay at one constant and flops that stay e
 
 ## Decision
 
-`dce` stage runs the register correspondence after the hold step and before the removal of unread nodes, on the body that `lower` stage made: with `hier.mode = flat` the one module, with `shared` every module that is no boundary. The knob `synth.scorr` (default on, see "Evidence") switches it, in the pass and in `synth.check`.
+`dce` stage runs the register correspondence after the hold step and before the removal of unread nodes, on the body that `lower` stage made: the one module, plus the blocks. The knob `synth.scorr` (default on, see "Evidence") switches it, in the pass and in `synth.check`.
 
 The step is on by default because on every variant and mode measured (see "Evidence") the area falls or holds, `synth.check` proves the record with no dropped relation, and the step costs time and memory as measured in "Evidence" (on the largest runs it is a few percent to a third of the CPU time of the flow).
 
@@ -93,7 +93,7 @@ The papers give no pattern count. A simulation round is 8 steps of 4 x 64 lanes;
 
 ## Evidence
 
-`cargo xtask bench corpus synth --variant <v>... --threads 4 --buffering off --set synth.scorr=<false|true>` on sky130, one run each, no record; flat adds `--set hier.mode="flat"`. The runs were made on the job path of the logic optimisation, which no longer exists. The host load at the start of a run was 15 to 100, so times are indicative and counts are exact. Flops, cells and area are those of the final netlist (every instance counted).
+`cargo xtask bench corpus synth --variant <v>... --threads 4 --buffering off --set synth.scorr=<false|true>` on sky130, one run each, no record. The runs were made on the job path of the logic optimisation, which no longer exists. The host load at the start of a run was 15 to 100, so times are indicative and counts are exact. Flops, cells and area are those of the final netlist (every instance counted).
 
 Table 1. Per module (the modules as lowered, no inline), off, then on:
 
@@ -107,7 +107,7 @@ Table 1. Per module (the modules as lowered, no inline), off, then on:
 | cvfpu.full | 6554, 6243 | 200023, 198657 | 1314403, 1302133 | -0.93 % |
 | snitch_cluster.minimal | 210011, 209102 | 1044753, 1040920 | 9135206, 9101025 | -0.37 % |
 
-Table 2. The same runs with `hier.mode = flat`, off, then on:
+Table 2. The same runs flat, off, then on:
 
 | Variant | Flops off, on | Cells off, on | Area um2 off, on | Change |
 |---|---|---|---|---|

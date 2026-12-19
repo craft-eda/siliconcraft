@@ -97,35 +97,6 @@ sc_api::knobs! {
 }
 
 sc_api::knobs! {
-    /// Knobs of the hierarchy handling.
-    pub struct HierKnobs in "hier" {
-        /// What happens to the module hierarchy: `flat` (the default) makes one body of the
-        /// design (the stage `lower`) before the logic optimisation, which then runs on that
-        /// body; `shared` merges the modules with equal content after the
-        /// lowering (the stage `lower`), keeps the modules that stay shared as boundaries (no
-        /// constant crosses their ports) and works once for each distinct content.
-        mode: String = "flat", one_of("flat", "shared"), proposed, experimental, semantic;
-        /// With `hier.mode = shared`: the fewest AND and XOR gates that sharing a repeated
-        /// content must save: the gates that a copy into its parents would duplicate (the
-        /// module's own and those of its children that are no boundary), times its occurrences
-        /// less one. A content that saves less is copied into its parents. Blocks
-        /// (`design.block`, kept under every mode) and modules with a tri-state or `inout`
-        /// port are boundaries at any size. The default mode, `flat`, shares nothing. The
-        /// value is provisional: the measurement of shared synthesis sets it.
-        share_min_gates: i64 = 1000, range(0, 1_000_000_000), proposed, experimental, semantic;
-        /// With `hier.mode = shared`: definitions (the RTL names that `design.block` takes) that
-        /// the stage `lower` copies into their parents although the share rule would keep them
-        /// shared. A name selects the whole content (every parameter set and copy of the
-        /// definition), never one occurrence. It never turns a parent from copied to shared (the
-        /// gates a parent counts for a child are those of the plan without the list), and a block
-        /// stays (`SYN0142`). A name that no module has is `SYN0141`. The record (`tops.forced_copy`)
-        /// holds the modules that the list changed: a name whose content the rule copies anyway
-        /// leaves no row. The default is the empty list: the share rule decides.
-        copy: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
-    }
-}
-
-sc_api::knobs! {
     /// Knobs of the trial placement behind the wire model `trial` and the command
     /// `place.trial`. Registered by the first command that reads them. The other knobs of the
     /// placement are those of `place.global` and `place.mlg`.
@@ -397,7 +368,6 @@ mod tests {
         let mut v = SynthKnobs::defs();
         v.extend(RunSelfCheck::defs());
         v.extend(DatapathKnobs::defs());
-        v.extend(HierKnobs::defs());
         v.extend(MapKnobs::defs());
         v.extend(LogicOptKnobs::defs());
         v.extend(ClockGateKnobs::defs());
@@ -466,8 +436,6 @@ mod tests {
     fn names_defaults_and_ranges_follow_the_plan() {
         assert_eq!(by("run.self_check").default, KnobValue::Bool(false));
         assert_eq!(by("synth.self_check_patterns").default, KnobValue::Int(64));
-        assert_eq!(by("hier.mode").default, KnobValue::Str("flat".into()));
-        assert_eq!(by("hier.share_min_gates").default, KnobValue::Int(1000));
         assert_eq!(by("map.cut_size").default, KnobValue::Int(6));
         assert_eq!(by("map.cut_size").ty, KnobType::Int { min: 2, max: 6 });
         assert_eq!(by("map.priority_cuts").default, KnobValue::Int(8));
@@ -501,16 +469,6 @@ mod tests {
         assert!(
             by("synth.self_check_patterns")
                 .check(&KnobValue::Int(1))
-                .is_err()
-        );
-        assert!(
-            by("hier.mode")
-                .check(&KnobValue::Str("flatten".into()))
-                .is_err()
-        );
-        assert!(
-            by("hier.mode")
-                .check(&KnobValue::Str("keep".into()))
                 .is_err()
         );
     }

@@ -89,14 +89,8 @@ pub const SYN0138: Code = Code::note("SYN0138");
 pub const SYN0139: Code = Code::error("SYN0139");
 /// Input bits tied to one constant at every occurrence are not used because a constraint names them.
 pub const SYN0140: Code = Code::note("SYN0140");
-/// `hier.copy` names a definition that no module of the design is.
-pub const SYN0141: Code = Code::error("SYN0141");
-/// `hier.copy` names a block or a module with a tri-state or `inout` port, which stays.
-pub const SYN0142: Code = Code::warning("SYN0142");
-/// `hier.copy` is given with `hier.mode = flat`, where every module is copied already.
-pub const SYN0143: Code = Code::note("SYN0143");
-/// `hier.copy` is given, and the pipeline of the stage `lower` leaves out `merge_modules`.
-pub const SYN0144: Code = Code::note("SYN0144");
+// `SYN0141` to `SYN0144` (a list of forced definitions that is unknown, refused or not read) are
+// retired and never reused: the list is gone.
 /// The design has no Bit IR to optimise.
 pub const SYN0206: Code = Code::error("SYN0206");
 /// The design has no library set to price the logic optimisation with.
@@ -407,8 +401,8 @@ pub const SYN1015: Code = Code::error("SYN1015");
 pub const SYN1016: Code = Code::error("SYN1016");
 /// Pin queries of the constraints have a shape that cannot name a pin of a dissolved scope.
 pub const SYN1017: Code = Code::note("SYN1017");
-// `SYN1018` (a constraint names a pin of a hierarchy and `hier.mode` is `shared`) is retired and
-// never reused: the shared copy keeps a buffer on each pin of a scope that it dissolves.
+// `SYN1018` (a constraint names a pin of a hierarchy under the shared copy) is retired and
+// never reused: the copy keeps a buffer on each pin of a scope that it dissolves.
 /// Matching the pin patterns of the constraints against the ports of the scopes ran over its budget.
 pub const SYN1019: Code = Code::error("SYN1019");
 /// The buffers of the hierarchy pins were planned for a module that the copy did not write.
@@ -439,12 +433,12 @@ pub const SYN1112: Code = Code::warning("SYN1112");
 pub const SYN1113: Code = Code::error("SYN1113");
 /// A module with recorded relations has no model of its flops.
 pub const SYN1114: Code = Code::error("SYN1114");
-/// The golden side under `hier.mode = flat` is not one module.
+/// The golden side of a design without blocks is not one module.
 pub const SYN1115: Code = Code::error("SYN1115");
 pub const SYN1116: Code = Code::error("SYN1116");
-/// The netlist under `hier.mode = flat` has more than one module at the check.
+/// The netlist of a design without blocks has more than one module at the check.
 pub const SYN1117: Code = Code::error("SYN1117");
-/// The stage `lower` copied in one `hier.mode` and the check runs in the other.
+/// The stage `lower` recorded a copy that the golden side cannot make.
 pub const SYN1118: Code = Code::error("SYN1118");
 /// The base simulation of the register correspondence failed to allocate its buffers.
 pub const SYN1119: Code = Code::error("SYN1119");
@@ -826,26 +820,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A constraint can name a pin of an instance, and a pin that a constraint names keeps its meaning at every occurrence of its module: no fact of the ports is applied to the bit. This note counts, for one module, the input bits that every occurrence ties to the same constant and that a constraint names, so the module keeps the logic that the constant would fold, and names the first of them. The count is read from the instance pins after the propagation. One note for each module with such bits. Severity: note.",
     },
     CodeInfo {
-        code: SYN0141,
-        summary: "hier.copy names a definition that no module of the design is",
-        explanation: "With `hier.mode = shared`, `hier.copy` lists definitions (the RTL names that `design.block` takes) that the stage `lower` copies into their parents although the share rule would keep them shared. A name selects every module that is the definition or a copy of it by the parameter-set and copy links of the hierarchy record, so a name selects a whole content, never one occurrence. This name is the name or the definition of no module of the Bit IR, so nothing is copied for it and the list is wrong. The message names the definition. The command stops and the design is as it was. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0142,
-        summary: "hier.copy names a block or a module with a tri-state or inout port, which stays",
-        explanation: "A block (`design.block`) is a kept scope under every policy, so `hier.copy` does not copy it. The name is left out of the list and the module stays an instance (a module with a tri-state or `inout` port is also a boundary at any size, and the Bit IR cannot instantiate one, so only a top can have one). The message names the definition. Severity: warning.",
-    },
-    CodeInfo {
-        code: SYN0143,
-        summary: "hier.copy has no effect with hier.mode = flat",
-        explanation: "`hier.copy` forces definitions to be copied into their parents. With `hier.mode = flat` every instance that is no block is copied into its parent already, so the list changes nothing. The message gives the number of names. One note for the stage. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0144,
-        summary: "hier.copy is not read: the pipeline leaves out merge_modules",
-        explanation: "`hier.copy` is read by the pass `merge_modules`, which makes the share plan. The pipeline of the stage `lower` leaves the pass out, so the names are not checked and nothing is copied for them. The message gives the number of names. One note for the stage. Severity: note.",
-    },
-    CodeInfo {
         code: SYN0138,
         summary: "regions could not open: their adders, sums, carry chains and array reads are not marked",
         explanation: "The lowering opens a region for every adder, carry chain, sum and marked array read, and numbers the regions from the first free region of the design. The tag of a region is its number plus one and the key of the gate hash holds at most `sc_bit::hash::MAX_TAG`, so a region whose number is past that limit, whose number overflows 32 bits, or whose count does not fit 32 bits cannot open. Its gates are built without a region of their own and carry the region of the op, so the circuit is the same and the later passes that read the marks see no adder there. A region is counted only when its build made a gate, as an open region would have been kept. The note is raised once per lowering run and gives the count of regions that could not open. Severity: note.",
@@ -853,7 +827,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0136,
         summary: "a merged module is not a boundary",
-        explanation: "With `hier.mode = shared` only a content that stays shared may be merged: the merge keeps apart each module of a group of equal content that the share rule copies into its parents, and every top, so a merged module has two or more occurrences and saves enough gates to be a boundary. After the merge the stage `lower` checks this, because a module that is merged and then copied into its parents has lost the constants that each of its members could use, and a pipeline of the stage that leaves out the pass `inline` would leave it as a module. This is a fault of the merge or of the boundary set, not of the design; the command stops and the design is as it was. Report it with the design. Severity: error.",
+        explanation: "Only a content that stays shared may be merged: the merge keeps apart each module of a group of equal content that the share rule copies into its parents, and every top, so a merged module has two or more occurrences and saves enough gates to be a boundary. After the merge the stage `lower` checks this, because a module that is merged and then copied into its parents has lost the constants that each of its members could use, and a pipeline of the stage that leaves out the pass `inline` would leave it as a module. This is a fault of the merge or of the boundary set, not of the design; the command stops and the design is as it was. Report it with the design. Severity: error.",
     },
     CodeInfo {
         code: SYN0540,
@@ -1333,7 +1307,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0910,
         summary: "registers whose reset enters through a kept boundary",
-        explanation: "Per module, the register bits whose reset control comes through the input pins of a module kept as a boundary in some instance: a block (`design.block`) or, with `hier.mode = shared`, a shared content that the stage `lower` kept as a boundary. No reset fact crosses the ports of a boundary, so these registers are not claimed. The message names the module and the count. Severity: note.",
+        explanation: "Per module, the register bits whose reset control comes through the input pins of a module kept as a boundary in some instance: a block (`design.block`). No reset fact crosses the ports of a boundary, so these registers are not claimed. The message names the module and the count. Severity: note.",
     },
     CodeInfo {
         code: SYN0911,
@@ -1618,7 +1592,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1115,
         summary: "the golden side under flat synthesis is not one module",
-        explanation: "With `hier.mode = flat` the golden side is copied into one module and the recorded relations are resolved there. The copy has another number of modules, so no name can be resolved. The message names the row. Severity: error.",
+        explanation: "The golden side of a design without blocks is copied into one module and the recorded relations are resolved there. The copy has another number of modules, so no name can be resolved. The message names the row. Severity: error.",
     },
     CodeInfo {
         code: SYN1116,
@@ -1628,12 +1602,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1117,
         summary: "the netlist under flat synthesis has more than one module at the check",
-        explanation: "With `hier.mode = flat` `synth.check` copies the golden side into one module and compares it with the netlist. The netlist still has several modules (the netlist was not made from one module), so the modules cannot be paired and the comparison would report lost registers. The message names the module count. Lower the design with `hier.mode = flat` (the stage `lower`) before the check. Severity: error.",
+        explanation: "`synth.check` copies the golden side of a design without blocks into one module and compares it with the netlist. The netlist still has several modules (the netlist was not made from one module), so the modules cannot be paired and the comparison would report lost registers. The message names the module count. Lower the design (the stage `lower`) before the check. Severity: error.",
     },
     CodeInfo {
         code: SYN1118,
-        summary: "the copy that the stage `lower` made is not the one of hier.mode",
-        explanation: "The stage `lower` records in the design what it copied: every instance into the top (`hier.mode = flat`) or every instance but those of the boundaries (`shared`). `synth.check` and the golden side of the stage `dce` make the same copy of the frozen Word IR from that record. Here the record names the other mode than `hier.mode` has now, so the two sides would not be the same circuit. The message names both. Set `hier.mode` as it was for the stage `lower`, or run the stage `lower` and the flow again. Severity: error.",
+        summary: "the copy that the stage `lower` recorded is not one that the golden side makes",
+        explanation: "The stage `lower` records in the design what it copied. `synth.check` and the golden side of the stage `dce` make the same copy of the frozen Word IR from that record. Here the record names a copy that the golden side does not make, so the two sides would not be the same circuit. The message names both. Run the stage `lower` and the flow again. Severity: error.",
     },
     CodeInfo {
         code: SYN1119,

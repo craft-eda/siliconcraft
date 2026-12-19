@@ -135,7 +135,6 @@ pub(crate) fn label(p: &HostedPipeline) -> String {
 /// or full name. A pass option cannot set one of them: the two commands must read one value.
 const REPLAYED: &[&str] = &[
     "equiv",
-    "hier",
     "synth.seq_constprop",
     "synth.scorr",
     "synth.clock_gating.enable",

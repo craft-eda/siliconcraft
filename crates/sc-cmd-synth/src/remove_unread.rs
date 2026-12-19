@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use super::rtl::contract;
 
-/// The parameters of the stage `dce`: none. The knobs `synth` and `hier` steer it.
+/// The parameters of the stage `dce`: none. The knob `synth` steers it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RemoveUnreadParams {}
@@ -290,8 +290,7 @@ fn hold_step(
 
 /// The register facts of this run for sign-off (`equiv_record`): the proved hold claims and the
 /// applied relations, named by flat register name on the golden side and expanded over the
-/// occurrences of their module in the whole design (under `hier.mode = shared` also those of a
-/// module that the stage `lower` copied into its parents). Without the golden side
+/// occurrences of their module in the whole design. Without the golden side
 /// (`synth.scorr` off) nothing is recorded: the record is a hint, so a missing entry costs
 /// only a proof.
 fn record_entries(
@@ -390,7 +389,7 @@ impl Command<Ctx> for RemoveUnreadCmd {
             "Remove the registers that nothing reads from the Bit IR",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["synth", "run.self_check", "hier", "equiv.resets", "equiv.clock", "equiv.reset_steps", "check", "sat", "datapath"],
+            &["synth", "run.self_check", "equiv.resets", "equiv.clock", "equiv.reset_steps", "check", "sat", "datapath"],
             &[],
         )
         .with_description(
@@ -400,8 +399,8 @@ impl Command<Ctx> for RemoveUnreadCmd {
             The command first runs the pass `legalize_dff`: the enable and the synchronous reset or set to a constant of each register that no usable flop of the library carries go into the data of the flop, exactly (`next = rst ? v : en ? d : q`); the controls that a usable flop carries stay, the asynchronous controls always stay, and with `synth.clock_gating.enable` on every enable stays on its flop (a clock gate carries it), counted by the note `SYN0130` for each module with the bits that no library flop carries (a mapping builds those as logic in front of the data pin, after the logic optimisation). The check of the pass compares the next state of every flop with its controls unfolded, and finds a flop that keeps a control that no usable flop carries (`SYN0139`).
 
             With `synth.seq_constprop` on, which is the default, the command first reads the reset and clock facts: which input bit of which module is, through instance pins and complements only, a port of the top listed in `equiv.resets` at its active level, or the port of `equiv.clock`. The meet over all instances decides, a kept module gets no reset or clock fact on its inputs, and the trace ends at the ports of the modules that nothing instantiates. Then the claims of the fixpoint across modules and the constants it finds at module ports are proved with SAT within `sat.inproc_conflicts` conflicts a query (each register's exact next state is its reset value, with every claim and port constant substituted; an item that is not decided is dropped with the note `SYN0913` and the fixpoint runs again without it, a refuted one is the error `SYN0912`), every proven register is replaced by its constant, the constants are propagated across the modules as in the stage `lower` (a port bit that a constraint names takes none, and a merged group takes only the facts that the stage recorded; checked as in the stage `lower`) and the result is compared with the input by proving the final claims again (`SYN0914`); the registers and cones that nothing reads then go with the removal below. The note `SYN0901` gives the register bits replaced and the gates folded for each module. It raises the notes `SYN0903` (no reset listed), `SYN0904`, `SYN0909` and `SYN0910` (registers whose reset is not a listed port, comes from a synchroniser or enters through a kept boundary, by module) and the warnings `SYN0911` and `SYN0916` (a listed name that the top lacks).\n\n\
-            The output counts the register bits replaced by their reset constant (`registers_held`), the register bits removed because nothing reads them (`registers_unread`) and the gates the constants folded (`gates_folded`), beside the totals. The step runs on the body that the stage `lower` made: with `hier.mode = flat` the body is one module, so every instance is specialised by its own context, and what holds in one instance of a module and not in another is found; with `hier.mode = shared` it runs on the shared modules with the boundaries kept, so no fact crosses a boundary.\n\n\
-            With `synth.scorr` on, which is the default, the command first makes the golden side as `synth.check` makes it: the frozen Word IR lowered again (`SYN1116` without one, `SYN0110` without a library set), the constants propagated, and the copy that the stage `lower` recorded made again (`SYN1118` when the record is of the other `hier.mode`). The register correspondence asks the base of each candidate there, and the facts the command proves are recorded for sign-off (`equiv_record`) by their flat names on that golden side, over every occurrence of their module; with the knob off they are not recorded and `SYN0608` says so.",
+            The output counts the register bits replaced by their reset constant (`registers_held`), the register bits removed because nothing reads them (`registers_unread`) and the gates the constants folded (`gates_folded`), beside the totals. The step runs on the body that the stage `lower` made: the body is one module plus the blocks, so every instance is specialised by its own context, and what holds in one instance of a module and not in another is found; the instances of the blocks are kept as they are.\n\n\
+            With `synth.scorr` on, which is the default, the command first makes the golden side as `synth.check` makes it: the frozen Word IR lowered again (`SYN1116` without one, `SYN0110` without a library set), the constants propagated, and the copy that the stage `lower` recorded made again (`SYN1118` when the record is of a copy that the golden side cannot make). The register correspondence asks the base of each candidate there, and the facts the command proves are recorded for sign-off (`equiv_record`) by their flat names on that golden side, over every occurrence of their module; with the knob off they are not recorded and `SYN0608` says so.",
         )
         .with_see_also(&["synthesize", "synth.check"])
         .with_diagnostics(&[
@@ -438,8 +437,8 @@ impl Command<Ctx> for RemoveUnreadCmd {
                 "the design holds no Bit IR: run the stage `lower` of `synthesize` first",
             ));
         };
-        // The body is the copy that the stage `lower` made: with `hier.mode = flat` the flat body,
-        // with `shared` the shared modules with the boundaries (`applied_in`) kept.
+        // The body is the copy that the stage `lower` made: the flat body, with the
+        // boundaries (`applied_in`) kept.
         // The port bits that a constraint names, from the record of the stage `lower`.
         let pins = design
             .ext::<WordIr>(&WORD)
@@ -478,8 +477,7 @@ impl Command<Ctx> for RemoveUnreadCmd {
         } else {
             HoldCounts::default()
         };
-        // The body is flat when the stage `lower` copied every instance into the top, which also
-        // holds for `shared` with no boundary below the top.
+        // The body is flat when the stage `lower` copied every instance into the top.
         let flat = design.ext::<WordIr>(&WORD).is_some_and(|w| {
             let tops = design.ext::<Tops>(&TOPS);
             let top = tops_in(bit, w, tops);

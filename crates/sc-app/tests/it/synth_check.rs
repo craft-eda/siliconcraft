@@ -332,8 +332,7 @@ fn contract_and_knobs() {
             "sat",
             "equiv.resets",
             "equiv.clock",
-            "equiv.reset_steps",
-            "hier"
+            "equiv.reset_steps"
         ]
     );
     assert_eq!(m.kind, CommandKind::Query);

@@ -23,8 +23,7 @@
 //! queue (at most 4 bytes per node, each node queued once at a time) and the [`ModIndex`] (see
 //! `cone.rs`). All of it is built for one module and dropped with it, so a thread holds the
 //! module it works on. Modules run in parallel (`sc_kernel::try_map`) and the results come in
-//! module order. The part that is serial is one module's own fixpoint. Under `hier.mode = flat`
-//! the body is one module, so this part is as large as the design; it is a small share of the
+//! module order. The part that is serial is one module's own fixpoint. The body is one module (plus the blocks), so this part is as large as the design; it is a small share of the
 //! step (the phase split is on the page `unread-registers`). Independent register groups, the
 //! connected components of the register dependency graph, could each run it as one task.
 

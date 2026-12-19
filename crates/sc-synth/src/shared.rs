@@ -1,4 +1,4 @@
-//! `hier.mode = shared`: the classes of the merge, the boundary set and the facts that do not
+//! the shared copy: the classes of the merge, the boundary set and the facts that do not
 //! cross it.
 //!
 //! After the lowering, `sc_bit::merge::merge_equal` makes one module of each distinct content.
@@ -7,7 +7,7 @@
 //!
 //! Gates are counted as the stage `lower` counts them: the `And` and `Xor` nodes of a module
 //! ([`gates_of`]). A content stays shared when the gates that a copy into its parents would
-//! duplicate, times its occurrences less one, reach `hier.share_min_gates` ([`ShareRule`],
+//! duplicate, times its occurrences less one, reach the share threshold ([`ShareRule`],
 //! [`share_plan`]); a child that stays shared is not duplicated.
 //!
 //! Cost and parallelism: the gates of the modules of a level of the definition graph are one
@@ -164,7 +164,7 @@ pub fn own_gates(ir: &BitIr) -> Vec<u64> {
     own
 }
 
-/// The modules that `hier.copy` names ([`forced_modules`]).
+/// The modules that the list of forced definitions names ([`forced_modules`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Forced {
     /// A flag for each module ID, true for a module of a named definition that the set may copy
@@ -176,7 +176,7 @@ pub struct Forced {
     pub refused: Vec<String>,
 }
 
-/// Resolves the definition names `names` of `hier.copy` on the modules of `ir`: a module is
+/// Resolves the definition names `names` of the list of forced definitions on the modules of `ir`: a module is
 /// selected by a name that is its own or that of its definition (`HierRecord::definition`, through
 /// the copy and parameter-set links), so a name selects the whole content group, never one
 /// occurrence. A name that selects a module in `blocks` or with a tri-state or `inout` port is
@@ -229,13 +229,13 @@ pub fn forced_modules(
 
 /// What decides that a repeated content stays shared: copying it into its parents would
 /// duplicate its gates once for each occurrence but one, and it stays shared when that reaches
-/// `min_gates` (`hier.share_min_gates`). The gates that a copy duplicates are the module's own
+/// `min_gates` (the share threshold). The gates that a copy duplicates are the module's own
 /// and those of the children that are no boundary; a child that is a boundary stays an
 /// instance and is not copied. The flags are the test-only faults of the pass
 /// `merge_modules`, one for each part of the rule.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShareRule {
-    /// `hier.share_min_gates`.
+    /// the share threshold.
     pub min_gates: u32,
     /// A test-only break of one part of the rule; none in every flow.
     pub fault: Option<RuleBreak>,
@@ -259,7 +259,7 @@ pub enum RuleBreak {
 }
 
 impl ShareRule {
-    /// The rule of `hier.share_min_gates`, without a fault.
+    /// The rule of the share threshold, without a fault.
     #[must_use]
     pub fn new(min_gates: u32) -> Self {
         ShareRule {
@@ -306,7 +306,7 @@ impl ShareRule {
 /// or when `rule` keeps it for the gates that a copy would duplicate: the own gates of the
 /// module (`own`) and those of each child that does not stay, once for each instance.
 ///
-/// `forced` (`hier.copy`, a flag for each module ID, empty for none) copies a group that holds a
+/// `forced` (the list of forced definitions, a flag for each module ID, empty for none) copies a group that holds a
 /// flagged module, whatever the rule says, unless it holds a block or a module with a tri-state
 /// or `inout` port. The set only ever removes boundaries: `stays = keep_first && !forced`, where
 /// `keep_first` is the decision of the plan without the set, and the gates that a parent counts

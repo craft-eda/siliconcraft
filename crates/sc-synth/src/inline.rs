@@ -1,4 +1,4 @@
-//! The inline of flat synthesis (`hier.mode = flat`): the design as one body.
+//! The inline of flat synthesis: the design as one body.
 //!
 //! [`plan_flat`] and [`build_flat`] are `sc_bit::flat::FlatPlan` behind the refusals of the step:
 //! each case that the copy refuses, with a code of its own ([`FlatRefusal`]). The copy runs on

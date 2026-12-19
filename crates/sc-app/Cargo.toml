@@ -109,8 +109,6 @@ sc-opt = { path = "../sc-opt", features = ["testing"] }
 proptest = "1.12.0"
 sc-alloc-probe = { path = "../sc-alloc-probe" }
 sc-api = { path = "../sc-api", features = ["testing"] }
-# The merge with a wrong compare (`merge_equal_with_wrong_compare`) of `tests/it/synth_shared.rs`.
-sc-bit = { path = "../sc-bit", features = ["testing"] }
 sc-equiv = { path = "../sc-equiv", features = ["testing"] }
 # The seeded rule mutations, for the ignored synthesis tests of `equiv/dont_care_real.rs`.
 sc-equiv-model = { path = "../sc-equiv-model", features = ["mutation-controls"] }

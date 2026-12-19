@@ -127,8 +127,8 @@ pub use inline_pass::{BoundaryPins, Inline, InlineOut, PlanRegions, boundary_pin
 pub use insert_ties::{InsertTies, TieFault, TieKnobs, TiesReport};
 pub use knobs::{
     ClockGateKnobs, CsaMergeKnobs, DatapathKnobs, DftKnobs, EquivPortKnobs, ExpandArrayGetKnobs,
-    ExpandShiftxKnobs, HierKnobs, LogicOptKnobs, MapKnobs, RunSelfCheck, SynthKnobs,
-    WireTrialKnobs, WordPassKnobs, dev_knob_defs, self_check_on,
+    ExpandShiftxKnobs, LogicOptKnobs, MapKnobs, RunSelfCheck, SynthKnobs, WireTrialKnobs,
+    WordPassKnobs, dev_knob_defs, self_check_on,
 };
 pub use legalize_dff::{DffFault, DffReport, LegalizeDff, LegalizeRefinement, carriers_of};
 #[cfg(feature = "testing")]

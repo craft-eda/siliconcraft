@@ -77,7 +77,7 @@ datapath               (adder architecture from the times of a trial map)
 map                    (first netlist; the timer view reads it)
 logic_opt              (slack mode: cone replacement moves)
 map    scope=critical
-expand                (shared content flat, before the stage buffer)
+expand                (a block used more than once gets one copy per use, before the stage buffer)
 buffer                                 (trial placement inside; wire model refreshed after it)
 opt.size
 map    scope=noncritical

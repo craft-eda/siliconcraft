@@ -79,7 +79,7 @@ use crate::codes::{
 use crate::seq_constprop::HoldInputs;
 use crate::stored::{RelationKind, RelationRow};
 
-/// The paths of the occurrences of each module in the flat body (`hier.mode = flat`), by module
+/// The paths of the occurrences of each module in the flat body, by module
 /// name; the path of the top is empty.
 pub type Occurrences = BTreeMap<String, Vec<String>>;
 
@@ -96,7 +96,7 @@ pub fn occurrences_of(plan: &sc_bit::flat::FlatPlan<'_>, ir: &BitIr) -> Occurren
     occ
 }
 
-/// The occurrences of the modules that the shared copy of `hier.mode = shared` copied into a
+/// The occurrences of the modules that the shared copy copied into a
 /// parent content, by module name: for each occurrence, the parent (a module of the golden side
 /// after the copy) and the path of the occurrence inside it. The check expands a recorded row of
 /// such a module over them, as it expands a row over the occurrences of the flat body.
@@ -117,9 +117,9 @@ pub fn add_copies(plan: &sc_bit::flat::FlatPlan<'_>, ir: &BitIr, out: &mut Copie
 /// Where the golden side holds the registers of the modules that the record names.
 #[derive(Clone, Debug)]
 pub enum Placement {
-    /// `hier.mode = flat`: one flat body, with the occurrences of every module in it.
+    /// One flat body, with the occurrences of every module in it.
     Flat(Occurrences),
-    /// `hier.mode = shared`: the modules of the golden side, and the occurrences of each module
+    /// The modules of the golden side, and the occurrences of each module
     /// that the copy put into a parent (empty before the stage `lower`).
     Shared(Copies),
 }

@@ -29,6 +29,6 @@ Lines that are ignored for any of these three reasons are reported once as `EQV0
 
 ## Where the entries come from
 
-Each entry names registers of the golden side by flat name. A fact that holds for a module is written once for every occurrence of the module in the whole design, with the path of the occurrence in front of the name; under `hier.mode = shared` this holds for a module that `lower` stage copied into its parents too. Entries that cannot be named on one line are counted in `unnamed` of the output of `io.write_equiv_record` and left out. Facts are recorded only with `synth.scorr` on, under `hier.mode = flat` or `shared`; with facts and the knob off, `dce` stage says so with `SYN0608`.
+Each entry names registers of the golden side by flat name. A fact that holds for a module is written once for every occurrence of the module in the whole design, with the path of the occurrence in front of the name. Entries that cannot be named on one line are counted in `unnamed` of the output of `io.write_equiv_record` and left out. Facts are recorded only with `synth.scorr` on; with facts and the knob off, `dce` stage says so with `SYN0608`.
 
 The design page [Equivalence check](/design/equivalence-check/) says where the candidates of the record come in the order of the search.

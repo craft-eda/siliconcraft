@@ -90,7 +90,7 @@ impl Command<Ctx> for WriteRecordCmd {
         )
         .with_description(
             "Writes the register facts that the stage `dce` applied (a register that holds a constant, a register equal to another or to its complement) as the file `equiv-record` (see the format reference), for the `record` parameter of `equiv.netlist`. Each register is named by its flat name on the golden side (`/` between instances). A register in a module that is instantiated several times is written once for each occurrence. The file is untrusted input of the sign-off: its entries only propose lemmas, and each is proved like any other.\n\n\
-            It changes no design state. A design with no record gives a file with the header only: the stage `dce` records facts only with `synth.scorr` on (under `hier.mode = flat` or `shared`), and says so in a note (`SYN0608`) when it has facts it cannot name. `unnamed` counts the entries left out because a name cannot be written on one line.",
+            It changes no design state. A design with no record gives a file with the header only: the stage `dce` records facts only with `synth.scorr` on, and says so in a note (`SYN0608`) when it has facts it cannot name. `unnamed` counts the entries left out because a name cannot be written on one line.",
         )
         .with_examples(const { &[
             Example::script(

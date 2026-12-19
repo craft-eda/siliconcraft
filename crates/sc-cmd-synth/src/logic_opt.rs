@@ -161,7 +161,6 @@ impl Command<Ctx> for LogicOptCmd {
             &[
                 "logic_opt",
                 "synth.dont_use",
-                "hier",
                 "synth.self_check_patterns",
                 "run.self_check",
             ],

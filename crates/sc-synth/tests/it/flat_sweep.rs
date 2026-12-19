@@ -1,4 +1,4 @@
-//! The sweep after the inline (`hier.mode = flat`): a register that holds its reset value in one
+//! The sweep after the inline: a register that holds its reset value in one
 //! instance of a module and not in another is replaced in the first only, and the flat body
 //! behaves as the hierarchy.
 #![allow(

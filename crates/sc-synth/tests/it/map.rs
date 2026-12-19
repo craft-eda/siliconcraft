@@ -2236,7 +2236,7 @@ fn a_body_with_a_scope_tree_names_its_gates_by_scope_and_records_the_scopes() {
 /// The scopes inside a module that stays are rows of the scope table that the module owns: the
 /// instance `gen/u_leaf` of the module `blk` is the instance `u_leaf` in its scope `gen`, and a
 /// flatten that expands the two instances of `blk` copies the scope under each of them (the
-/// shape that `hier.mode = shared` makes of a boundary module with a dissolved scope).
+/// shape of a block with a dissolved scope).
 #[test]
 fn the_scopes_inside_a_module_are_written_and_a_flatten_copies_them() {
     let mut ir = BitIr::new();

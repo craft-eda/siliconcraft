@@ -80,7 +80,7 @@ pub(crate) enum StageName {
     /// One copy of every module that is instantiated more than once. It runs only when `from`
     /// or `to` names it: the stage `expand` copies what its flatten leaves.
     Uniquify,
-    /// The shared content expanded into one flat netlist (`design.flatten`).
+    /// Each use of a block given its own copy (the stage `uniquify`, after `design.flatten`).
     Expand,
     /// The scannable flops stitched into scan chains (`scan` on).
     Scan,

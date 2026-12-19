@@ -1,5 +1,5 @@
 //! The body of one module replaced by the body of another value: the write-back of a partial
-//! copy (`hier.mode = shared`).
+//! copy.
 //!
 //! A partial copy ([`crate::flat::FlatPlan`] with a stop set) is a value of one module whose
 //! instances name modules of the design it was made from. [`BitIr::replace_body`] puts its rows

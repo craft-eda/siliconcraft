@@ -73,7 +73,6 @@ pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     rtl::add(reg);
     elaborate::add(reg);
     check::add(reg);
-    map::add(reg);
     tie::add(reg);
     synthesize::add(reg);
     dft::add_all(reg);

@@ -157,7 +157,6 @@ fn live_modules(ctx: &Ctx) -> usize {
 fn knob_defaults() {
     let reg = registry();
     let knob = |n: &str| reg.knob(n).unwrap().default.clone();
-    assert_eq!(knob("hier.mode"), KnobValue::Str("flat".into()));
     assert_eq!(knob("map.cut_size"), KnobValue::Int(6));
     assert_eq!(knob("map.priority_cuts"), KnobValue::Int(8));
 }

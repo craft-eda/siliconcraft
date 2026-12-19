@@ -1,7 +1,7 @@
 //! The inlining of the stage `lower`: the commit of what the passes `inline` made and the
 //! search for the hierarchy pins that the constraints name.
 //!
-//! The passes (`merge_modules`, `port_constants`, `inline`, `sc-synth`) run on the Bit IR
+//! The passes (`port_constants`, `inline`, `sc-synth`) run on the Bit IR
 //! subject of the stage; this file adds the regions of the copy to the transaction of the
 //! stage, sets the record of the copy and reports the counts, so one undo takes back the
 //! lowering and the copy together.
@@ -19,8 +19,8 @@ use serde::Serialize;
 /// What the stage `lower` reports about the inlining.
 #[derive(Debug, Default, Serialize, JsonSchema)]
 pub(crate) struct Inlining {
-    /// Whether the Bit IR was replaced by its copy (`hier.mode = flat`: one module; `shared`: the
-    /// top and the boundaries that had an instance to copy).
+    /// Whether the Bit IR was replaced by its copy (the top and the blocks that had an instance to
+    /// copy).
     pub inlined: bool,
     /// The occurrences of modules copied, the top included; 0 when nothing was copied. Each is
     /// one origin of the flat body.

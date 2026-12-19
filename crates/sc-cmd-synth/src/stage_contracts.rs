@@ -41,7 +41,6 @@ fn lower_contract_and_knobs() {
             "datapath",
             "check",
             "sat",
-            "hier",
             "frontend"
         ]
     );
@@ -60,7 +59,6 @@ fn dce_contract_and_knobs() {
         [
             "synth",
             "run.self_check",
-            "hier",
             "equiv.resets",
             "equiv.clock",
             "equiv.reset_steps",
@@ -84,7 +82,6 @@ fn logic_opt_contract_and_knobs() {
         [
             "logic_opt",
             "synth.dont_use",
-            "hier",
             "synth.self_check_patterns",
             "run.self_check"
         ]
@@ -116,7 +113,6 @@ fn map_contract_and_knobs() {
             "synth",
             "run.self_check",
             "dft",
-            "hier",
             "check",
             "sat",
             "opt",

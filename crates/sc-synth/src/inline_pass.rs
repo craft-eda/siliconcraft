@@ -1,7 +1,7 @@
 //! The pass `inline` of the stage `lower`: the instances copied into their parents.
 //!
 //! [`Inline`] reads the scope plan from its fields and its [`BitSubject`]: `shared` says whether
-//! the instances of the boundaries in [`BitSubject::kept`] stay (`hier.mode = shared`) or every
+//! the instances of the boundaries in [`BitSubject::kept`] stay or every
 //! instance is copied (`flat`), `tops` has the one top, and [`BoundaryPins`] says which port
 //! bits of the scopes a constraint names and keep as buffers. The copy is `sc_bit::flat` (parallel
 //! by block of rows, the same at any thread count); the pass adds no region itself, because
@@ -145,7 +145,7 @@ impl Inline {
         IrKind::Bit,
     )
     .with_parts(&[Fact::Bit], &[Fact::Bit])
-    .with_knobs(&["run.self_check", "synth", "hier"])
+    .with_knobs(&["run.self_check", "synth"])
     .with_codes(&[
         "SYN1002", "SYN1004", "SYN1005", "SYN1006", "SYN1007", "SYN1008", "SYN1009",
         "SYN1011", "SYN1012", "SYN1013", "SYN1014", "SYN1015", "SYN1016", "SYN1019", "SYN1020",

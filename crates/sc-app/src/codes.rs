@@ -1448,7 +1448,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PASS_OPTION_REPLAYED,
         summary: "a pass option sets a knob that another command replays",
-        explanation: "The option table of a pass gives an option the name of a knob that `synth.check` reads to replay what the pass did (`equiv.*`, `hier.*`, `synth.seq_constprop`, `synth.scorr`, `synth.clock_gating.enable`). The two commands must read one value, so the knob stays a flow or step knob. The message names the pass, the option and the knob. Severity: error.",
+        explanation: "The option table of a pass gives an option the name of a knob that `synth.check` reads to replay what the pass did (`equiv.*`, `synth.seq_constprop`, `synth.scorr`, `synth.clock_gating.enable`). The two commands must read one value, so the knob stays a flow or step knob. The message names the pass, the option and the knob. Severity: error.",
     },
     CodeInfo {
         code: PASS_FACTS,

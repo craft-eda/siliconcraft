@@ -1,7 +1,7 @@
 //! The boundary pin cells: the buffers that the inline puts on the port bits of the scopes that a
 //! constraint names.
 //!
-//! The inline (`hier.mode = flat`) replaces every port of an instance by the literal of the
+//! The inline replaces every port of an instance by the literal of the
 //! parent, so a pin of a scope (`top/u_div/clk_o`) has no object left. A constraint can name
 //! such a pin (a generated clock on the output of a divider). The inline keeps that port bit as a
 //! fixed library buffer, and this table names the buffers: for each, the scope it stands in,

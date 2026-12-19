@@ -669,7 +669,7 @@ impl FlopNames {
 
 /// The flat path of every occurrence of every module of `ir`, each followed by `/` (empty for a
 /// root), by module: the walk of `sc_db::occurrence` from each root (a module that no live
-/// instance names). On the copy of `hier.mode = shared` an instance of a boundary is named by its
+/// instance names). On the shared copy an instance of a boundary is named by its
 /// path in the parent, so the joined names are the flat path. One table of the occurrences of
 /// modules (not of cells), made once by [`GoldBase::new_naming`] and kept for the step.
 fn occurrence_prefixes(ir: &BitIr) -> BTreeMap<BModuleId, Vec<String>> {
@@ -693,8 +693,8 @@ impl std::fmt::Debug for GoldBase {
 
 impl GoldBase {
     /// Whether the record can name the registers of this golden side: it was made by
-    /// [`GoldBase::new_naming`] and is the flat body (`hier.mode = flat`) or the modules of
-    /// `hier.mode = shared`, whose occurrence paths are known. A golden side of the modules as
+    /// [`GoldBase::new_naming`] and is the flat body or the modules of
+    /// the shared copy, whose occurrence paths are known. A golden side of the modules as
     /// lowered and nothing more (`GoldMode::Held`), and a base made by [`GoldBase::new`], name
     /// none.
     #[must_use]
@@ -703,8 +703,8 @@ impl GoldBase {
     }
 
     /// The base of `ir`. `occ` says where the registers of a recorded module are: the
-    /// occurrences of the modules in the flat body when `ir` is one (`hier.mode = flat`), or
-    /// the occurrences that the shared copy put into each parent (`hier.mode = shared`); `kept`
+    /// occurrences of the modules in the flat body when `ir` is one, or
+    /// the occurrences that the shared copy put into each parent; `kept`
     /// are the keep boundaries (never swept).
     ///
     /// This base asks the questions of the check and never names a register for the record

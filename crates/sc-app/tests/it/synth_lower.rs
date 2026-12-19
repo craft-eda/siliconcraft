@@ -329,7 +329,7 @@ fn self_check_off_is_syn0005() {
         .collect();
     // One note for each pass that ran: `retype_array_reg` (the design has a register), `refine_undef` (the design has a free value), `lower`,
     // `port_constants` and `inline`. The second `ff_extract` takes only the registers that
-    // `sroa` made, and the design has none; `merge_modules` runs only with `hier.mode = shared`.
+    // `sroa` made, and the design has none.
     assert_eq!(off.len(), 5, "{notes:?}");
     assert!(
         off[0].message.contains("pass retype_array_reg "),

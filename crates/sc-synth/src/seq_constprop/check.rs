@@ -57,8 +57,8 @@ pub struct HoldCheck<'a> {
     /// lacking registers. They pass the same base as the hint, and the prover decides them.
     #[doc(hidden)]
     pub extra: &'a [(String, String, bool)],
-    /// Where the registers of each module are (the occurrences in the flat body with
-    /// `hier.mode = flat`, those of the shared copy with `shared`): the register correspondence
+    /// Where the registers of each module are (the occurrences in the flat body,
+    /// or those of the shared copy): the register correspondence
     /// step expands the recorded rows of a module over them.
     pub occurrences: Option<&'a crate::scorr::check::Placement>,
     /// The port bits that a constraint names, as modules of the golden Bit IR of this check

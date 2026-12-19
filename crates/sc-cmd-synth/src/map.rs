@@ -18,7 +18,7 @@ use sc_sat::SatKnobs;
 use sc_synth::codes::{SYN0001, SYN0005, SYN0414, SYN0506, SYN0507};
 use sc_synth::net_region::design_gates;
 use sc_synth::{
-    BitSubject, DftKnobs, DontUse, HierKnobs, LIT_NETS, MapKnobs, MapOpts, MatchLib, Techmap,
+    BitSubject, DftKnobs, DontUse, LIT_NETS, MapKnobs, MapOpts, MatchLib, Techmap,
     TechmapRefinement,
 };
 use schemars::JsonSchema;
@@ -30,11 +30,7 @@ use super::scoped;
 use sc_kernel::fail;
 use sc_synth::stats::{NetlistStats, netlist_stats};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    sc_api::command::Registry::add_knobs(reg, HierKnobs::defs());
-}
-
-/// The parameters of the `map` stage: `scan`. The knobs `map`, `synth`, `dft` and `hier` steer it.
+/// The parameters of the `map` stage: `scan`. The knobs `map`, `synth` and `dft` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MapParams {
@@ -674,7 +670,6 @@ impl Command<Ctx> for MapCmd {
                 "map",
                 "synth", "run.self_check",
                 "dft",
-                "hier",
                 "check",
                 "sat",
                 "opt",
@@ -736,7 +731,6 @@ impl Command<Ctx> for MapCmd {
         };
         let check = CheckKnobs::from_values(&ctx.env.knobs)?;
         let sat = SatKnobs::from_values(&ctx.env.knobs)?;
-        HierKnobs::from_values(&ctx.env.knobs)?;
         let dont_use = match DontUse::from_knobs(&ctx.env.knobs) {
             Ok(d) => d,
             Err(diags) => return Err(fail(ctx, diags, "reading synth.dont_use")),

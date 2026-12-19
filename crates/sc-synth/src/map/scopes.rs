@@ -1,7 +1,7 @@
 //! The scopes of a flat body in the netlist: the path of each scope, the name of a cell made in
 //! a scope and the scope tree of a region read back from the netlist.
 //!
-//! The inline of `hier.mode = flat` keeps the instance tree as the scope tree of the body.
+//! The inline keeps the instance tree as the scope tree of the body.
 //! Every name here is built and split through [`sc_core::hier_name`]: a path is a [`HierPath`],
 //! the name of an object of a scope is [`HierPath::object`], and the scope of a flat name is the
 //! scope part of [`sc_core::hier_name::split_leaf`], so no code splits a name at a separator by hand.

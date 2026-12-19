@@ -25,7 +25,7 @@ pub static TOPS: ExtensionDef = ExtensionDef {
         SectionDoc {
             name: "tops.copied",
             kind: ElemKind::U32,
-            doc: "What the stage `lower` copied: one row (no row in a design that holds none), 1 for `hier.mode = flat` (every instance into the top), 2 for `shared` (every instance but those of the boundaries) and 3 for `shared` after a flatten (only the blocks are modules of the netlist). `synth.check` and the golden side read it to make the same copy.",
+            doc: "What the stage `lower` copied: one row (no row in a design that holds none), 1 for the flat copy (every instance into the top), 2 for the shared copy (every instance but those of the boundaries) and 3 for the shared copy after a flatten (only the blocks are modules of the netlist). `synth.check` and the golden side read it to make the same copy.",
         },
         SectionDoc {
             name: "tops.csa",
@@ -50,7 +50,7 @@ pub static TOPS: ExtensionDef = ExtensionDef {
         SectionDoc {
             name: "tops.forced_copy",
             kind: ElemKind::U32,
-            doc: "The Word IR module of each module that the stage `lower` copied into its parents because `hier.copy` named its definition, although the plan without the list keeps its content shared (a name whose group is copied anyway, a block and a name of no module leave no row); strictly ascending. The golden side of `synth.check` does not read it: it reads the boundaries in `tops.applied`.",
+            doc: "The Word IR module of each module that the stage `lower` copied into its parents because a list of forced definitions named it, although the plan without the list keeps its content shared (a name whose group is copied anyway, a block and a name of no module leave no row); strictly ascending. The golden side of `synth.check` does not read it: it reads the boundaries in `tops.applied`.",
         },
         SectionDoc {
             name: "tops.group_member",
@@ -152,11 +152,11 @@ impl CsaRecord {
 /// What the stage `lower` copied (see [`Tops::copied`]).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum CopyMode {
-    /// `hier.mode = flat`: every instance into the top.
+    /// Every instance into the top.
     Flat,
-    /// `hier.mode = shared`: every instance but those of the boundaries.
+    /// Every instance but those of the boundaries.
     Shared,
-    /// `hier.mode = shared`, and a flatten (the stage `expand` or `design.flatten`) has since
+    /// The shared copy, and a flatten (the stage `expand` or `design.flatten`) has since
     /// moved the instances that are no block into the top: the netlist has the modules of the
     /// blocks, as a flat copy with blocks has.
     Expanded,
@@ -202,7 +202,7 @@ impl Tops {
         s
     }
 
-    /// `self` with the modules that `hier.copy` forced to be copied (Word IR modules, see the
+    /// `self` with the modules that a list of forced definitions made copied (Word IR modules, see the
     /// section `tops.forced_copy`). Put in order and without repeats here.
     #[must_use]
     pub fn with_forced_copy(&self, modules: &[u32]) -> Tops {
@@ -217,7 +217,7 @@ impl Tops {
         s
     }
 
-    /// The Word IR modules that `hier.copy` forced to be copied, ascending.
+    /// The Word IR modules that a list of forced definitions made copied, ascending.
     #[must_use]
     pub fn forced_copy(&self) -> Vec<u32> {
         self.forced_copy.iter().copied().collect()

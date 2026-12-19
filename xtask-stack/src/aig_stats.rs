@@ -12,7 +12,7 @@
 //! - inlined: the AIG of the design with every instance copied into one module
 //!   (`sc_bit::flat::inline_all`). The logic is that of the netlist, so the copy changes no gate,
 //!   its AND count equals the per-module sum and only its depth differs. The stage `lower` makes
-//!   the same copy with `hier.mode = flat`, before the logic optimisation, which this tool does
+//!   the same copy, before the logic optimisation, which this tool does
 //!   not run,
 //!
 //! each plain and after recipe B (`&fraig -x; &dc2` of the `yosys-abc` next to `SC_YOSYS`, run as

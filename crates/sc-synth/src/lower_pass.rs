@@ -69,14 +69,7 @@ impl<'a> Lower<'a> {
         PassMeta::new("lower", "Lower the Word IR to the Bit IR", IrKind::Word)
             .with_produces(IrKind::Bit)
             .with_parts(&[Fact::Word, Fact::Library], &[Fact::Bit])
-            .with_knobs(&[
-                "synth",
-                "run.self_check",
-                "datapath",
-                "check",
-                "sat",
-                "hier",
-            ])
+            .with_knobs(&["synth", "run.self_check", "datapath", "check", "sat"])
             .with_codes(&["SYN0101", "SYN0103", "SYN0105", "WRD0140"])
             .with_phases(&["lower", "self_check"])
             .with_facts(&[Fact::Word, Fact::Library], &[Fact::Bit], &[Fact::Netlist])

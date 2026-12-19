@@ -2332,7 +2332,7 @@ pub fn check_netlist_units(
 }
 
 /// The module of the netlist that each golden member of a merged group is compared with
-/// (`hier.mode = shared`: the lowering merged modules of equal content, and the instances of each
+/// (the lowering merged modules of equal content, and the instances of each
 /// member name the survivor in the netlist), by the name of the member.
 ///
 /// A golden module `G` that is a boundary (in `applied`) and has no module of its name in the

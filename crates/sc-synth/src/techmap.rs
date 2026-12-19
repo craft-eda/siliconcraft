@@ -86,15 +86,7 @@ impl<'a> Techmap<'a> {
         &[Fact::Bit, Fact::Library, Fact::Constraints],
         &[Fact::Netlist],
     )
-    .with_knobs(&[
-        "map",
-        "synth",
-        "run.self_check",
-        "dft",
-        "hier",
-        "check",
-        "sat",
-    ])
+    .with_knobs(&["map", "synth", "run.self_check", "dft", "check", "sat"])
     .with_codes(&["SYN0546"])
     .with_phases(&["map", "check", "commit"])
     .with_facts(
