@@ -732,3 +732,47 @@ fn a_recorded_fact_that_an_instance_does_not_show_is_refused_by_the_premises() {
     let e = got.verify_premises(&ir, &[]).unwrap_err();
     assert_eq!(*e.code(), SYN0122, "{e:?}");
 }
+
+#[test]
+fn a_constant_that_holds_at_some_occurrences_is_counted_as_lost() {
+    let mut ir = BitIr::new();
+    let (c, _) = child(&mut ir, "child");
+    // de is 0 at two of three instances: no fact applies, one is lost.
+    parent(&mut ir, c, &[Lit::FALSE, Lit::FALSE, Lit::TRUE]);
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
+    assert_eq!(got.ports(), 0);
+    let l = &got.lost;
+    assert_eq!(l.len(), 1);
+    assert_eq!((l[0].module, l[0].occurrences), (c, 3));
+    assert_eq!((l[0].constants, l[0].equal, l[0].opposite), (1, 0, 0));
+}
+
+#[test]
+fn a_fact_that_holds_at_every_occurrence_is_not_lost() {
+    let mut ir = BitIr::new();
+    let (c, _) = child(&mut ir, "child");
+    parent(&mut ir, c, &[Lit::FALSE, Lit::FALSE]);
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
+    assert_eq!(got.ports(), 1);
+    assert_eq!(got.lost, []);
+}
+
+#[test]
+fn equal_and_opposite_inputs_at_some_occurrences_are_counted_as_lost() {
+    let mut ir = BitIr::new();
+    let (c, _) = child(&mut ir, "child");
+    let t = ir.add_module("top");
+    let p = ir.add_input(t, "p", 0).unwrap();
+    let q = ir.add_input(t, "q", 0).unwrap();
+    // u0: a == de, u1: a == !de, u2: a != de (independent), u3: a == de.
+    for (k, pins) in [[p, p], [p, p.not()], [p, q], [p, p]]
+        .into_iter()
+        .enumerate()
+    {
+        ir.inst(t, c, &format!("u{k}"), &pins).unwrap();
+    }
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
+    let l = &got.lost[0];
+    assert_eq!((l.occurrences, l.constants), (4, 0));
+    assert_eq!((l.equal, l.opposite), (1, 1));
+}

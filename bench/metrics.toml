@@ -691,6 +691,38 @@ digits = 1
 better = "none"
 
 [[metric]]
+key = "lower.facts_lost_at_meet"
+stage = "synth"
+label = "lower: facts that hold at some occurrences of a module and not at all (all)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.facts_lost_constants"
+stage = "synth"
+label = "lower: facts that hold at some occurrences of a module and not at all (constants)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.facts_lost_equal"
+stage = "synth"
+label = "lower: facts that hold at some occurrences of a module and not at all (equal input pairs)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.facts_lost_opposite"
+stage = "synth"
+label = "lower: facts that hold at some occurrences of a module and not at all (opposite input pairs)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "lower.pin_kept_bits"
 stage = "synth"
 label = "lower: input bits tied to one constant at every occurrence and kept out by a named pin"

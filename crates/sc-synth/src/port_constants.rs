@@ -126,6 +126,20 @@ impl Pass<BitSubject> for PortConstants {
             env.events
                 .metric(None, &format!("synth.lower.{name}"), f64::from(v));
         }
+        let lost = |f: fn(&crate::specialise::ModuleLost) -> u32| -> f64 {
+            f64::from(tied.lost.iter().map(f).sum::<u32>())
+        };
+        for (name, v) in [
+            (
+                "facts_lost_at_meet",
+                lost(crate::specialise::ModuleLost::total),
+            ),
+            ("facts_lost_constants", lost(|m| m.constants)),
+            ("facts_lost_equal", lost(|m| m.equal)),
+            ("facts_lost_opposite", lost(|m| m.opposite)),
+        ] {
+            env.events.metric(None, &format!("synth.lower.{name}"), v);
+        }
         for d in tied.notes(&subject.ir) {
             env.emit(d);
         }

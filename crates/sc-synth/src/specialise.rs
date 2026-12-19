@@ -166,6 +166,86 @@ pub struct Propagated {
     pub forced: Vec<Forced>,
     /// The replacements by another signal of the module, in node order.
     pub equated: Vec<Equated>,
+    /// The facts that hold at some occurrences of a module and not at all, by module in ID
+    /// order: what the meet loses. Read-only; no result rests on it.
+    pub lost: Vec<ModuleLost>,
+}
+
+/// The input facts of one module that hold at some of its occurrences and not at every one:
+/// what the meet over the occurrences loses (a constant, two equal bits, two opposite bits).
+/// Counted per input bit (a constant) and per pair of a bit with the first earlier bit of the
+/// same signal at an occurrence (an equality); the later bit of a group is the one counted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleLost {
+    /// The module.
+    pub module: BModuleId,
+    /// The occurrences of the module.
+    pub occurrences: u32,
+    /// The input bits tied to a constant at some occurrences and not at all of them.
+    pub constants: u32,
+    /// The equalities of two input bits that hold at some occurrences and not at all of them.
+    pub equal: u32,
+    /// The same for complements.
+    pub opposite: u32,
+}
+
+impl ModuleLost {
+    /// All lost facts of the module.
+    #[must_use]
+    pub fn total(&self) -> u32 {
+        self.constants + self.equal + self.opposite
+    }
+}
+
+/// The lost facts of one module from the final literals that each occurrence connects to its
+/// input bits (`pins[i][k]`: occurrence `i`, input bit `k`; `kept(k)`: the bit takes no fact).
+fn lost_in(module: BModuleId, pins: &[Vec<Lit>], kept: impl Fn(usize) -> bool) -> ModuleLost {
+    let n = pins.len();
+    let width = pins.first().map_or(0, Vec::len);
+    let mut constants = 0;
+    for k in (0..width).filter(|&k| !kept(k)) {
+        let zeros = pins
+            .iter()
+            .filter(|p| p.get(k) == Some(&Lit::FALSE))
+            .count();
+        let ones = pins.iter().filter(|p| p.get(k) == Some(&Lit::TRUE)).count();
+        if zeros + ones > 0 && zeros != n && ones != n {
+            constants += 1;
+        }
+    }
+    let mut seen: BTreeMap<(usize, usize, bool), usize> = BTreeMap::new();
+    for p in pins {
+        let mut first: BTreeMap<u32, (usize, bool)> = BTreeMap::new();
+        for (k, l) in p.iter().enumerate() {
+            if l.node() == NodeId::new(0) || kept(k) {
+                continue;
+            }
+            let key = Lit::new(l.node(), false).raw();
+            match first.get(&key) {
+                Some(&(j, f)) => *seen.entry((k, j, f != l.is_compl())).or_default() += 1,
+                None => {
+                    first.insert(key, (k, l.is_compl()));
+                }
+            }
+        }
+    }
+    let (mut equal, mut opposite) = (0, 0);
+    for (&(_, _, flip), &c) in &seen {
+        if c < n {
+            if flip {
+                opposite += 1;
+            } else {
+                equal += 1;
+            }
+        }
+    }
+    ModuleLost {
+        module,
+        occurrences: u32::try_from(n).unwrap_or(u32::MAX),
+        constants,
+        equal,
+        opposite,
+    }
 }
 
 impl Propagated {
@@ -1066,6 +1146,40 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// The facts that hold at some occurrences of a module and not at all of them, from the
+    /// final literals of the instance pins. The pins are read once, serially (linear in the
+    /// pins); the count of each module runs in parallel and the rows come in module order. A
+    /// module with fewer than two occurrences, a top and a module of a record lose nothing.
+    fn lost(&self) -> Vec<ModuleLost> {
+        let work: Vec<(BModuleId, Vec<Vec<Lit>>)> = self
+            .users
+            .iter()
+            .filter(|(c, u)| {
+                u.len() >= 2 && !self.tops.contains(c) && !self.selected.contains_key(c)
+            })
+            .map(|(&c, u)| {
+                let pins = u
+                    .iter()
+                    .map(|&(_, i)| {
+                        self.ir
+                            .inst_inputs(i)
+                            .into_iter()
+                            .map(|l| self.resolve(l))
+                            .collect()
+                    })
+                    .collect();
+                (c, pins)
+            })
+            .collect();
+        sc_kernel::map_range(work.len(), |w| {
+            let (c, pins) = &work[w];
+            lost_in(*c, pins, |k| self.pins.contains(&(*c, false, k)))
+        })
+        .into_iter()
+        .filter(|l| l.total() > 0)
+        .collect()
+    }
+
     /// The result: the counts, the forced replacements and the pairs to rewrite.
     fn finish(&mut self) -> (Propagated, Vec<(Lit, Lit)>) {
         let ir = self.ir;
@@ -1140,6 +1254,7 @@ impl<'a> Engine<'a> {
                 modules: per.into_values().collect(),
                 forced,
                 equated,
+                lost: self.lost(),
             },
             pairs,
         )
