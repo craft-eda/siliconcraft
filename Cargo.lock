@@ -5067,6 +5067,7 @@ dependencies = [
  "sc-core",
  "sc-db",
  "sc-format",
+ "sc-frontend",
  "sc-kernel",
  "sc-liberty",
  "sc-mmap",

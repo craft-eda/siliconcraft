@@ -64,6 +64,7 @@ sc-tcl = { path = "../sc-tcl" }
 sc-tiles = { path = "../sc-tiles" }
 rayon = "1.12.0"
 sc-format = { path = "../sc-format" }
+sc-frontend = { path = "../sc-frontend" }
 sc-liberty = { path = "../sc-liberty" }
 sc-kernel = { path = "../sc-kernel" }
 sc-worker = { path = "../sc-worker" }

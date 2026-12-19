@@ -63,7 +63,9 @@ impl Fold {
 const MAX_SEEN: usize = 4_096;
 
 /// The diagnostics already drawn in the run, by key: a diagnostic whose key a step before it
-/// drew (or counted in its fold) is not drawn again. The record keeps it.
+/// drew (or counted in its fold) is not drawn again. The record keeps it. The note of the
+/// seccomp sandbox (`RTL0436`) is drawn in every step that has it: each says that a worker of
+/// that step ran without Landlock.
 #[derive(Debug, Default)]
 pub(crate) struct Seen {
     /// The hash of the key and the hash of the step that first had it.
@@ -144,6 +146,9 @@ impl Seen {
     /// note: the same text with its standing-alone numbers replaced). An error never repeats.
     /// Reads only.
     pub(crate) fn is_repeat(&self, step: &str, d: &Diagnostic) -> bool {
+        if d.code() == sc_frontend::codes::SECCOMP_SANDBOX {
+            return false;
+        }
         let (Some(key), step) = (key_of(d), hash_of(|h| step.hash(h))) else {
             return false;
         };
@@ -265,5 +270,22 @@ mod tests {
         assert!(!s.is_repeat("b", &past), "a key past the cap is drawn");
         assert_eq!(s.take_repeated(), 1);
         assert_eq!(s.take_repeated(), 0);
+    }
+
+    #[test]
+    fn the_note_of_the_seccomp_sandbox_is_drawn_in_every_step() {
+        let sandbox = Diagnostic::new(
+            sc_frontend::codes::SECCOMP_SANDBOX,
+            "the slang worker denied itself file access with seccomp, because Landlock is unavailable",
+        );
+        let other = Diagnostic::new(Code::note("RTL0435"), sandbox.message.clone());
+        let mut s = Seen::default();
+        s.remember("elaborate", &sandbox);
+        s.remember("elaborate", &other);
+        assert!(!s.is_repeat("check", &sandbox));
+        assert!(
+            s.is_repeat("check", &other),
+            "another code with the same text folds"
+        );
     }
 }
