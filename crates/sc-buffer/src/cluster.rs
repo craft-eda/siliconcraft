@@ -216,6 +216,27 @@ impl Cx<'_> {
         }
     }
 
+    /// The band of required time in ps within which a sink counts as critical next to the most
+    /// critical one: the delay of the largest buffer at `at` driving half the load of a timed
+    /// stage ([`Cx::cap_limit`]) at the input slew `slew`, since a sink behind a cluster buffer
+    /// loses about that delay. The rule of the critical-sink isolation (\[@alpert07\]); the
+    /// number is ours.
+    ///
+    /// # Errors
+    /// What the stage model reports.
+    pub fn isolation_band(&self, at: Point, slew: f64) -> Result<f64, Diagnostic> {
+        let big = self.bmax;
+        let probe = [StageSink {
+            at: big.out_at(at),
+            cap_ff: self.cap_limit() / 2.0,
+            pin: None,
+        }];
+        Ok(self
+            .model
+            .estimate(big.cell, big.out_at(at), &probe, slew)?
+            .delay_ps)
+    }
+
     /// The first limit that one stage of the largest buffer breaks for `terms` at their
     /// centroid, `None` when the stage carries them. The tests run in the order pin load,
     /// fanout, load with the wire (which holds the effort bound, [`Cx::cap_limit_of`], when a

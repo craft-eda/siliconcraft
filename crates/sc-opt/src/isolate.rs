@@ -85,17 +85,7 @@ pub(crate) fn isolate(case: &Case<'_>) -> Result<Option<Isolation>, Diagnostic> 
     let mut rank: Vec<usize> = (0..count).collect();
     rank.sort_by(|&a, &b| req(a).total_cmp(&req(b)).then(a.cmp(&b)));
     // A sink behind a cluster buffer loses about the delay of that buffer at half its load.
-    let at0 = case.entry;
-    let big = &case.buffers[bmax];
-    let probe = [StageSink {
-        at: big.out_at(at0),
-        cap_ff: cx.cap_limit() / 2.0,
-        pin: None,
-    }];
-    let band = case
-        .model
-        .estimate(big.cell, big.out_at(at0), &probe, cx.in_slew(big))?
-        .delay_ps;
+    let band = cx.isolation_band(case.entry, cx.in_slew(cx.bmax))?;
     let q_min = req(rank[0]);
     let near = rank.iter().take_while(|&&i| req(i) <= q_min + band).count();
     let mut crit_n = near.min(limit / 2).max(1);
