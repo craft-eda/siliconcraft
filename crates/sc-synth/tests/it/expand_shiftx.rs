@@ -180,8 +180,7 @@ fn the_output_refines_the_op_and_the_records_are_exactly_the_refined_free_values
                 for pipeline in ["word(expand_shiftx)", "word(expand_shiftx{tree=false})"] {
                     let before = WordText::read(&text(wa, ws, n), "case").unwrap();
                     let t = run(&text(wa, ws, n), pipeline);
-                    let tree = pipeline == "word(expand_shiftx)"
-                        && tree_is_smaller(ws, n, wa + n);
+                    let tree = pipeline == "word(expand_shiftx)" && tree_is_smaller(ws, n, wa + n);
                     let got: Vec<(Option<Leaf>, UndefValue)> = t
                         .undef
                         .rows()
