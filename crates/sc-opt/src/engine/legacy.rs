@@ -740,14 +740,21 @@ impl<'a> Search<'a> {
     }
 
     fn figures_now(&mut self) -> Result<(Fig, (Option<i64>, i64)), Diagnostic> {
-        let f = with_ready(&mut self.timing, self.db, self.overlay.as_ref(), self.env, self.cfg.rules, |tr| {
-            let (w, t) = tr.wns_tns_fixed(El::Late)?;
-            Ok(Fig {
-                wns: w,
-                tns: t,
-                violating: tr.violating_count(El::Late) as u64,
-            })
-        })?;
+        let f = with_ready(
+            &mut self.timing,
+            self.db,
+            self.overlay.as_ref(),
+            self.env,
+            self.cfg.rules,
+            |tr| {
+                let (w, t) = tr.wns_tns_fixed(El::Late)?;
+                Ok(Fig {
+                    wns: w,
+                    tns: t,
+                    violating: tr.violating_count(El::Late) as u64,
+                })
+            },
+        )?;
         Ok((f, (f.wns, f.tns)))
     }
 
@@ -773,32 +780,45 @@ impl<'a> Search<'a> {
     /// index.
     fn violating(&mut self) -> Result<Vec<(u32, usize)>, Diagnostic> {
         let margin_ps = self.cfg.margin_ps();
-        with_ready(&mut self.timing, self.db, self.overlay.as_ref(), self.env, self.cfg.rules, |tr| {
-            let t = tr.timer();
-            let key = |ei: usize| {
-                t.endpoints()
-                    .get(ei)
-                    .and_then(|e| t.vertex_key(e.vertex))
-                    .unwrap_or(u32::MAX)
-            };
-            let mut v = tr.endpoints_below(El::Late, margin_ps);
-            v.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| key(a.0).cmp(&key(b.0))));
-            Ok(v.into_iter().map(|(ei, _)| (key(ei), ei)).collect())
-        })
+        with_ready(
+            &mut self.timing,
+            self.db,
+            self.overlay.as_ref(),
+            self.env,
+            self.cfg.rules,
+            |tr| {
+                let t = tr.timer();
+                let key = |ei: usize| {
+                    t.endpoints()
+                        .get(ei)
+                        .and_then(|e| t.vertex_key(e.vertex))
+                        .unwrap_or(u32::MAX)
+                };
+                let mut v = tr.endpoints_below(El::Late, margin_ps);
+                v.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| key(a.0).cmp(&key(b.0))));
+                Ok(v.into_iter().map(|(ei, _)| (key(ei), ei)).collect())
+            },
+        )
     }
 
     /// Reads the slack of the endpoint and the worst slack into `st`.
     fn refresh(&mut self, st: &mut Endpoint) -> Result<(), Diagnostic> {
         let (key, hint) = (st.key, st.hint);
-        let (ei, slack, worst) =
-            with_ready(&mut self.timing, self.db, self.overlay.as_ref(), self.env, self.cfg.rules, |tr| {
+        let (ei, slack, worst) = with_ready(
+            &mut self.timing,
+            self.db,
+            self.overlay.as_ref(),
+            self.env,
+            self.cfg.rules,
+            |tr| {
                 let ei = resolve(tr, key, hint);
                 let s = ei
                     .and_then(|e| tr.endpoint_slack(e, El::Late))
                     .and_then(|s| TNS_SCALE.to_fixed(s))
                     .unwrap_or(i64::MAX);
                 Ok((ei, s, tr.wns_tns_fixed(El::Late)?.0))
-            })?;
+            },
+        )?;
         if let Some(e) = ei {
             st.hint = e;
         }
@@ -809,22 +829,29 @@ impl<'a> Search<'a> {
 
     /// The endpoint with the worst slack: its key and index.
     fn worst_endpoint(&mut self) -> Result<Option<(u32, usize)>, Diagnostic> {
-        with_ready(&mut self.timing, self.db, self.overlay.as_ref(), self.env, self.cfg.rules, |tr| {
-            let Some(w) = tr.wns_tns_fixed(El::Late)?.0 else {
-                return Ok(None);
-            };
-            // Every endpoint whose fixed-point slack is `w` has an f64 slack below the next
-            // fixed value; the choice then compares in fixed point only.
-            let limit = TNS_SCALE.to_f64(w.saturating_add(1));
-            let t = tr.timer();
-            let key = |ei: usize| {
-                t.endpoints()
-                    .get(ei)
-                    .and_then(|e| t.vertex_key(e.vertex))
-                    .unwrap_or(u32::MAX)
-            };
-            Ok(pick_worst(&tr.endpoints_below(El::Late, limit), w, key))
-        })
+        with_ready(
+            &mut self.timing,
+            self.db,
+            self.overlay.as_ref(),
+            self.env,
+            self.cfg.rules,
+            |tr| {
+                let Some(w) = tr.wns_tns_fixed(El::Late)?.0 else {
+                    return Ok(None);
+                };
+                // Every endpoint whose fixed-point slack is `w` has an f64 slack below the next
+                // fixed value; the choice then compares in fixed point only.
+                let limit = TNS_SCALE.to_f64(w.saturating_add(1));
+                let t = tr.timer();
+                let key = |ei: usize| {
+                    t.endpoints()
+                        .get(ei)
+                        .and_then(|e| t.vertex_key(e.vertex))
+                        .unwrap_or(u32::MAX)
+                };
+                Ok(pick_worst(&tr.endpoints_below(El::Late, limit), w, key))
+            },
+        )
     }
 
     fn begin_endpoint(
@@ -1876,9 +1903,14 @@ impl<'a> Search<'a> {
         }
         let _sync = live.phase("sync");
         self.syncs += 1;
-        with_ready(&mut self.timing, self.db, self.overlay.as_ref(), self.env, self.cfg.rules, |_| {
-            Ok(())
-        })?;
+        with_ready(
+            &mut self.timing,
+            self.db,
+            self.overlay.as_ref(),
+            self.env,
+            self.cfg.rules,
+            |_| Ok(()),
+        )?;
         self.timing.record(
             self.env,
             &format!("{}.sync", self.cfg.label),
@@ -1900,14 +1932,21 @@ impl<'a> Search<'a> {
                 format!("{whole} nets with a terminal of no known direction get no buffers"),
             ));
         }
-        let fig = with_ready(&mut self.timing, self.db, self.overlay.as_ref(), self.env, self.cfg.rules, |tr| {
-            let (f, _) = tr.slack_figures(self.cfg.margin_ps())?;
-            if self.cfg.margin_fs == 0 {
-                Ok(f)
-            } else {
-                Ok(tr.slack_figures(0.0)?.0)
-            }
-        })?;
+        let fig = with_ready(
+            &mut self.timing,
+            self.db,
+            self.overlay.as_ref(),
+            self.env,
+            self.cfg.rules,
+            |tr| {
+                let (f, _) = tr.slack_figures(self.cfg.margin_ps())?;
+                if self.cfg.margin_fs == 0 {
+                    Ok(f)
+                } else {
+                    Ok(tr.slack_figures(0.0)?.0)
+                }
+            },
+        )?;
         let changes = self.changes()?;
         let report = StepReport {
             rows: std::mem::take(&mut self.rows),

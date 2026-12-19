@@ -636,6 +636,12 @@ fn run_body(
             "the topology is logical: the design has no placement, so the design rules are not repaired",
         ));
     }
+    if ex.repair && logical && bk.setup {
+        ctx.env.emit(Diagnostic::new(
+            crate::codes::LOGICAL_NO_SETUP,
+            "`opt.buffer.setup` is on and the topology is logical: the design has no placement, so the setup is not repaired",
+        ));
+    }
     let rows = if repair {
         super::buffer_rows::Rows::new(crate::area::design_area(&snap)?, !drc_mode)
     } else {

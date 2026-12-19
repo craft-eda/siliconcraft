@@ -105,7 +105,7 @@ impl Command<Ctx> for BufferCmd {
             &[],
         )
         .with_description(
-            "The stage `buffer` of `synthesize`: the pass `buffer_trial`. The page `timing-driven/sizing-and-buffering` describes the trees and the repair.",
+            "The stage `buffer` of `synthesize`: the pass `buffer_trial`. The page `timing-driven/sizing-and-buffering` describes the trees and the repair. With `opt.buffer.setup` the stage ends with the setup repair of the phase `setup` of `optimize` on the trial placement, timed with its Steiner wires; the output `setup` has the worst and total setup slack before and after on that placement (the slack with wires that synthesis hands over), the resizes and the area. Without it the stage reports no slack with wires.",
         )
         .with_analyses(&["timing"])
         .with_diagnostics(&[
@@ -115,12 +115,13 @@ impl Command<Ctx> for BufferCmd {
             "OPT0012", "OPT0013", "OPT0014", "OPT0015", "OPT0016", "OPT0017", "OPT0018", "OPT0020",
             "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028", "OPT0029", "OPT0030", "OPT0031", "OPT0032", "OPT0036", "OPT0037", "OPT0038", "OPT0039", "OPT0040", "OPT0045", "DEF0201", "DEF0202", "DEF0203", "DEF0205", "DEF0206", "DEF0207", "DEF0208", "DEF0210", "DEF0211", "DEF0212", "FLP0010", "FLP0040", "FLP0045", "FLP0047", "FLP0048", "IO0002", "TIM0419", "KRN0002",
             "KRN0003", "OPT0025", "OPT0026", "OPT0027", "OPT0044", "OPT0117", "OPT0119", "OPT0128", "OPT0129", "OPT0130", "OPT0134", "OPT0135",
+            "OPT0123", "OPT0125", "OPT0126", "OPT0127", "OPT0094", "OPT0116", "OPT0151",
         ])
         .with_outputs(&["def_out"])
         .with_phases(&["build", "verify", "commit", "repair"])
         .with_optional_phases(&[
             "trial", "density", "global", "mlg", "filler", "cgp", "timing", "classify", "trees",
-            "rules", "propose", "resolve", "edit", "read", "sync", "update", "clamp",
+            "rules", "propose", "resolve", "edit", "read", "sync", "update", "clamp", "paths", "undo",
         ])
         .with_progress(&[
             ("trees", "nets"),

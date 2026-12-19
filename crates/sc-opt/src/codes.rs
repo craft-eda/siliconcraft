@@ -241,6 +241,8 @@ pub const PHASES_EMPTY: Code = Code::error("OPT0132");
 pub const PHASE_PARAM_UNUSED: Code = Code::error("OPT0133");
 /// The stage `buffer` repairs on a trial placement and the topology is logical: there is none.
 pub const LOGICAL_NO_REPAIR: Code = Code::warning("OPT0134");
+/// `opt.buffer.setup` is on and the topology is logical: there is no trial placement to repair on.
+pub const LOGICAL_NO_SETUP: Code = Code::warning("OPT0151");
 /// The incremental forward clamp of `repair_design` differed from a fresh rebuild (`run.self_check`).
 pub const DRV_CLAMP_CHECK: Code = Code::error("OPT0135");
 /// Drivers got the fallback fanout limit.
@@ -805,6 +807,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The stage `buffer` repairs the design rules that are left after its trees with the pass `repair_design` on the trial placement, and `opt.buffer.topology = logical` makes no trial placement, so the pass has no wire to read. The trees are built and the violations stay. Use `opt.buffer.topology = placed` to repair them. Severity: warning.",
     },
     CodeInfo {
+        code: LOGICAL_NO_SETUP,
+        summary: "setup not repaired on a logical topology",
+        explanation: "With `opt.buffer.setup` the stage `buffer` ends with the setup repair on its trial placement, and `opt.buffer.topology = logical` makes no trial placement, so the setup repair does not run and the output `setup` is empty. Use `opt.buffer.topology = placed` to run it. Severity: warning.",
+    },
+    CodeInfo {
         code: PHASES_EMPTY,
         summary: "optimize has no phase to run",
         explanation: "`optimize` was given `phases = []`, so it would change nothing. Leave `phases` out to run the preset of `stage`, or name at least one of `unbuffer`, `trees`, `design_rules`, `rebuffer`, `setup`, `hold` and `recovery`. Severity: error.",
@@ -851,6 +858,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 107);
+        assert_eq!(CODES.len(), 108);
     }
 }
