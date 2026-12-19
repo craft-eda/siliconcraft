@@ -4,9 +4,11 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::fmt::Write as _;
 
+use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
 use sc_word::{Ext, OpId, OpKind, Pred, ResetKind, StrId, Ty, ValueId, WModuleId, WordIr};
 
+use crate::clock;
 use crate::codes::{WLN0001, WLN0002, WLN0003, WLN0004, WLN0005};
 use crate::names::Pool;
 
@@ -22,15 +24,18 @@ struct ModNames {
 /// Exports module `top` of `ir` and the modules it instantiates as one Lean file.
 ///
 /// For each module `M` the file has a namespace with the structures `Inputs`, `State`, `Free`
-/// and `Outputs` and `def step (i : Inputs) (s : State) (f : Free) : Outputs × State`. The
+/// and `Outputs`, the irreducible functions `outputs` and `next` (each a chain of `let`s over
+/// the cone of what it returns; an instance calls the `outputs` and `next` of the callee) and
+/// `def step (i : Inputs) (s : State) (f : Free) : Outputs × State`, the pair of the two. The
 /// output is deterministic: modules in post-order of the hierarchy, ops in a stable
-/// topological order.
+/// topological order. The modules are written in parallel.
 ///
 /// # Errors
 ///
 /// `WLN0001` when `top` is no module with a body, `WLN0002` for an op without Lean semantics,
-/// `WLN0003` for a combinational cycle, `WLN0004` for `inout` ports and `WLN0005` for an
-/// instance of a library module. All errors found are returned.
+/// `WLN0003` for a combinational cycle, `WLN0004` for `inout` ports, `WLN0005` for an
+/// instance of a library module and `WLN0006` when the registers below the top use more than
+/// one clock. All errors found are returned.
 pub fn export(ir: &WordIr, top: &str) -> Result<String, Vec<Diagnostic>> {
     export_with_interface(ir, top).map(|(text, _)| text)
 }
@@ -87,6 +92,10 @@ pub fn export_with_interface(
     if !errs.is_empty() {
         return Err(errs);
     }
+    errs.extend(clock::check(ir, top_id, &order));
+    if !errs.is_empty() {
+        return Err(errs);
+    }
     let mut pool = Pool::default();
     let mut names: BTreeMap<WModuleId, ModNames> = BTreeMap::new();
     for m in &order {
@@ -97,8 +106,12 @@ pub fn export_with_interface(
          import ScWord\n"
     );
     let mut top_iface = Interface::default();
-    for m in &order {
-        match Module::new(ir, *m, &names).emit() {
+    let parts: Vec<Result<(String, Interface), Vec<Diagnostic>>> = order
+        .par_iter()
+        .map(|m| Module::new(ir, *m, &names).emit())
+        .collect();
+    for part in parts {
+        match part {
             Ok((text, iface)) => {
                 out.push_str(&text);
                 top_iface = iface;
@@ -221,6 +234,34 @@ fn deps(ir: &WordIr, op: OpId) -> Vec<ValueId> {
     }
 }
 
+/// One `let` of a function body: its name, its type when it is written, its value.
+struct Entry {
+    name: String,
+    ty: Option<String>,
+    rhs: String,
+}
+
+/// The identifiers of `text` that are not a field access (`s.name`), in order.
+fn idents(text: &str) -> Vec<&str> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_alphanumeric() || b[i] == b'_' {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            if start == 0 || b[start - 1] != b'.' {
+                out.push(&text[start..i]);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 struct Module<'a> {
     ir: &'a WordIr,
     m: WModuleId,
@@ -229,7 +270,7 @@ struct Module<'a> {
     /// The local index of each value of the module: the `N` of its name `vN`.
     vidx: BTreeMap<u32, usize>,
     errs: Vec<Diagnostic>,
-    body: String,
+    entries: Vec<Entry>,
     /// The fields of `Free`: name, type.
     free: Vec<(String, String)>,
     /// The fields of `State` by op: name, type.
@@ -253,7 +294,7 @@ impl<'a> Module<'a> {
             ops,
             vidx,
             errs: Vec::new(),
-            body: String::new(),
+            entries: Vec::new(),
             free: Vec::new(),
             state: BTreeMap::new(),
         }
@@ -288,7 +329,60 @@ impl<'a> Module<'a> {
     }
 
     fn line(&mut self, name: &str, w: u32, rhs: &str) {
-        let _ = writeln!(self.body, "  let {name} : BitVec {w} := {rhs}");
+        self.bind(name, Some(format!("BitVec {w}")), rhs);
+    }
+
+    fn bind(&mut self, name: &str, ty: Option<String>, rhs: &str) {
+        self.entries.push(Entry {
+            name: name.to_owned(),
+            ty,
+            rhs: rhs.to_owned(),
+        });
+    }
+
+    /// The `let`s that the expressions `roots` need, in order.
+    fn cone(&self, roots: &[(String, String)]) -> String {
+        let index: BTreeMap<&str, usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(k, e)| (e.name.as_str(), k))
+            .collect();
+        let mut need = vec![false; self.entries.len()];
+        for (_, e) in roots {
+            for id in idents(e) {
+                if let Some(k) = index.get(id) {
+                    need[*k] = true;
+                }
+            }
+        }
+        for k in (0..self.entries.len()).rev() {
+            if need[k] {
+                for id in idents(&self.entries[k].rhs) {
+                    if let Some(d) = index.get(id) {
+                        need[*d] = true;
+                    }
+                }
+            }
+        }
+        let mut t = String::new();
+        for e in self
+            .entries
+            .iter()
+            .zip(&need)
+            .filter(|(_, n)| **n)
+            .map(|(e, _)| e)
+        {
+            match &e.ty {
+                Some(ty) => {
+                    let _ = writeln!(t, "  let {} : {ty} := {}", e.name, e.rhs);
+                }
+                None => {
+                    let _ = writeln!(t, "  let {} := {}", e.name, e.rhs);
+                }
+            }
+        }
+        t
     }
 
     fn free_field(&mut self, base: &str, w: u32) -> String {
@@ -476,13 +570,22 @@ impl<'a> Module<'a> {
                 .map(|(n, w)| (n.as_str(), format!("BitVec {w}")))
                 .collect(),
         );
-        t.push_str("set_option linter.unusedVariables false in\ndef step (i : Inputs) (s : State) (f : Free) : Outputs × State :=\n");
-        t.push_str(&self.body);
         let record = |items: &[(String, String)]| {
             let inner: Vec<String> = items.iter().map(|(f, e)| format!("{f} := {e}")).collect();
             format!("{{ {} }}", inner.join(", "))
         };
-        let _ = writeln!(t, "  ({}, {})", record(outs), record(next));
+        for (name, ty, items) in [("outputs", "Outputs", outs), ("next", "State", next)] {
+            let _ = writeln!(
+                t,
+                "set_option linter.unusedVariables false in\n@[irreducible] def {name} (i : Inputs) (s : State) (f : Free) : {ty} :="
+            );
+            t.push_str(&self.cone(items));
+            let _ = writeln!(t, "  {}\n", record(items));
+        }
+        t.push_str(
+            "def step (i : Inputs) (s : State) (f : Free) : Outputs × State :=\n  (outputs i s f, next i s f)\n\n\
+             theorem step_eq (i : Inputs) (s : State) (f : Free) :\n    step i s f = (outputs i s f, next i s f) := rfl\n",
+        );
         let _ = writeln!(t, "\nend {ns}");
         t
     }
@@ -521,7 +624,7 @@ impl<'a> Module<'a> {
             let expr = match ir.op_kind(op) {
                 OpKind::Reg => self.reg_next(op, &cur, w, &args),
                 OpKind::Latch => self.nm(self.res(op)),
-                OpKind::Inst => format!("c{at}.2"),
+                OpKind::Inst => format!("m{at}"),
                 OpKind::Memory => {
                     let Ty::Array { len, elem } = ir.value_ty(self.res(op)) else {
                         self.fail(WLN0002, "a memory with no array type".to_owned());
@@ -919,15 +1022,18 @@ impl<'a> Module<'a> {
         };
         let free = format!("x_{field}");
         self.free.push((free.clone(), format!("{ns}.Free")));
-        let _ = writeln!(
-            self.body,
-            "  let c{at} := {ns}.step ({{ {} }} : {ns}.Inputs) s.{field} f.{free}",
-            fields.join(", ")
+        let args = format!("a{at} s.{field} f.{free}");
+        self.bind(
+            &format!("a{at}"),
+            Some(format!("{ns}.Inputs")),
+            &format!("{{ {} }}", fields.join(", ")),
         );
+        self.bind(&format!("o{at}"), None, &format!("{ns}.outputs {args}"));
+        self.bind(&format!("m{at}"), None, &format!("{ns}.next {args}"));
         for (k, r) in ir.op_results(op).enumerate() {
             let name = self.nm(ValueId::new(r));
             let (f, w) = &outs[k];
-            self.line(&name, *w, &format!("c{at}.1.{f}"));
+            self.line(&name, *w, &format!("o{at}.{f}"));
         }
     }
 }

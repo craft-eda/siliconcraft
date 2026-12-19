@@ -12,6 +12,8 @@ pub const WLN0003: Code = Code::error("WLN0003");
 pub const WLN0004: Code = Code::error("WLN0004");
 /// An instance of a library module.
 pub const WLN0005: Code = Code::error("WLN0005");
+/// The registers and write ports of the top use more than one clock.
+pub const WLN0006: Code = Code::error("WLN0006");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -54,5 +56,16 @@ pub const CODES: &[CodeInfo] = &[
                       instance is a free value in every step, and the Lean export has no \
                       field for it. The message names the module, the instance and the \
                       cell. Severity: error.",
+    },
+    CodeInfo {
+        code: WLN0006,
+        summary: "more than one clock below the top",
+        explanation: "One step of the Lean model is one clock period, and every `reg` and \
+                      `write_port` takes its edge in each step. The registers and write ports \
+                      of the top and of the instances below it do not all take one clock (a \
+                      clock is followed through `freeze`, `bitcast` and the ports of \
+                      instances), so the steps of the model would not be the \
+                      behaviour of the module. The message names the clocks found. Severity: \
+                      error.",
     },
 ];

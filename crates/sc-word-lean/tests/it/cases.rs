@@ -324,8 +324,48 @@ pub(crate) fn hierarchy() -> Case {
     Case {
         top: "hier_top".to_owned(),
         text: text.to_owned(),
-        vectors: 0,
+        vectors: 300,
     }
+}
+
+/// Two levels of hierarchy: a middle module with two instances of a callee in a chain and a
+/// register of its own, and a top with two instances of the middle module in a chain.
+pub(crate) fn hierarchy2() -> Case {
+    let text = "sc.word 1\n\
+        module \"h2_sub\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"d\" : i8\n  %2 = input \"e\" : i1\n  \
+        %3 = reg \"q[7:0]\" %0, %1 en %2 : i8\n  %4 = add %3, %1 : i8\n  output \"sum\" %4\n  output \"q\" %3\n}\n\
+        module \"h2_mid\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"d\" : i8\n  %2 = input \"e\" : i1\n  \
+        %3, %4 = inst \"h2_sub\" \"u0\" (%0, %1, %2) : i8, i8\n  %5 = xor %3, %1 : i8\n  \
+        %6, %7 = inst \"h2_sub\" \"u1\" (%0, %5, %2) : i8, i8\n  %8 = reg \"r[7:0]\" %0, %7 : i8\n  \
+        output \"y\" %6\n  output \"r\" %8\n  output \"t\" %4\n}\n\
+        module \"h2_top\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"d\" : i8\n  %2 = input \"e\" : i1\n  \
+        %3, %4, %5 = inst \"h2_mid\" \"m0\" (%0, %1, %2) : i8, i8, i8\n  \
+        %6, %7, %8 = inst \"h2_mid\" \"m1\" (%0, %3, %2) : i8, i8, i8\n  \
+        %9 = reg \"acc[7:0]\" %0, %8 en %2 : i8\n  %10 = add %9, %6 : i8\n  \
+        output \"o\" %10\n  output \"p\" %7\n}\n";
+    Case {
+        top: "h2_top".to_owned(),
+        text: text.to_owned(),
+        vectors: 300,
+    }
+}
+
+/// A design with two clocks: one register on `ck0`, one in the callee on `ck1`.
+pub(crate) fn two_clocks() -> &'static str {
+    "sc.word 1\n\
+     module \"tc_sub\" {\n  %0 = input \"c\" : i1\n  %1 = input \"d\" : i8\n  \
+     %2 = reg \"q[7:0]\" %0, %1 : i8\n  output \"y\" %2\n}\n\
+     module \"tc_top\" {\n  %0 = input \"ck0\" : i1\n  %1 = input \"ck1\" : i1\n  %2 = input \"d\" : i8\n  \
+     %3 = reg \"a[7:0]\" %0, %2 : i8\n  %4 = inst \"tc_sub\" \"u\" (%1, %3) : i8\n  output \"y\" %4\n}\n"
+}
+
+/// The same hierarchy with one clock: the callee gets the clock of the top through a `freeze`.
+pub(crate) fn one_clock_through_instance() -> &'static str {
+    "sc.word 1\n\
+     module \"oc_sub\" {\n  %0 = input \"c\" : i1\n  %1 = input \"d\" : i8\n  \
+     %2 = reg \"q[7:0]\" %0, %1 : i8\n  output \"y\" %2\n}\n\
+     module \"oc_top\" {\n  %0 = input \"ck0\" : i1\n  %1 = input \"d\" : i8\n  \
+     %2 = reg \"a[7:0]\" %0, %1 : i8\n  %3 = freeze %0 : i1\n  %4 = inst \"oc_sub\" \"u\" (%3, %2) : i8\n  output \"y\" %4\n}\n"
 }
 
 pub(crate) fn ibex() -> Case {

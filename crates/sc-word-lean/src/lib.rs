@@ -1,5 +1,6 @@
 //! Export of a Word IR to Lean 4: a shallow embedding. See `AGENTS.md`.
 
+mod clock;
 pub mod codes;
 mod emit;
 mod names;
