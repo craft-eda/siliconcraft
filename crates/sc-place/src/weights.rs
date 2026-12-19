@@ -213,6 +213,32 @@ impl MomentumWeights {
     }
 }
 
+/// How well the weights rank the nets by criticality: the mean weight of the nets with
+/// `c >= 0.9` over the mean weight of the nets with `0.45 <= c <= 0.55`, `c` the criticality of
+/// the update (see [`criticality`]). It is 1 when a bound holds both sets at one weight, and
+/// above 1 while the more critical nets weigh more. `None` when either set is empty.
+///
+/// # Panics
+///
+/// When `weights` and `c` differ in length.
+#[must_use]
+pub fn rank(weights: &[f64], c: &[f64]) -> Option<f64> {
+    assert_eq!(weights.len(), c.len(), "one entry per net");
+    let (mut hi, mut mid) = ((0.0, 0_usize), (0.0, 0_usize));
+    for (&w, &c) in weights.iter().zip(c) {
+        if c >= 0.9 {
+            hi = (hi.0 + w, hi.1 + 1);
+        } else if (0.45..=0.55).contains(&c) {
+            mid = (mid.0 + w, mid.1 + 1);
+        }
+    }
+    if hi.1 == 0 || mid.1 == 0 {
+        return None;
+    }
+    #[allow(clippy::cast_precision_loss, reason = "a count far below 2^53")]
+    Some((hi.0 / hi.1 as f64) / (mid.0 / mid.1 as f64))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,5 +329,23 @@ mod tests {
             [0, 0, 0, 1, 1, 1]
         );
         assert_eq!(w.weights()[1], 1.0);
+    }
+
+    #[test]
+    fn rank_hand_values() {
+        // Three nets at the bound: both sets weigh the same.
+        assert_eq!(rank(&[3.0, 3.0, 3.0], &[1.0, 0.5, 0.5]), Some(1.0));
+        // After one update: c = 1 gives 2, c = 0.5 gives 1.5.
+        let r = rank(&[2.0, 1.5, 1.0], &[1.0, 0.5, 0.0]).unwrap();
+        assert!((r - 2.0 / 1.5).abs() < 1e-12, "{r}");
+        // The edges of both ranges count; just outside they do not.
+        assert_eq!(rank(&[4.0, 2.0], &[0.9, 0.45]), Some(2.0));
+        assert_eq!(rank(&[4.0, 2.0], &[0.55, 0.9]), Some(0.5));
+        assert_eq!(rank(&[4.0, 2.0], &[0.89, 0.44]), None);
+        assert_eq!(rank(&[4.0, 2.0], &[0.56, 0.9]), None);
+        // Either set empty.
+        assert_eq!(rank(&[2.0, 1.0], &[1.0, 0.0]), None);
+        assert_eq!(rank(&[2.0, 1.0], &[0.5, 0.0]), None);
+        assert_eq!(rank(&[], &[]), None);
     }
 }

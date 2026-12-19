@@ -399,6 +399,15 @@ fn missing_constraints_is_the_note_plc0807_and_an_untimed_run() {
 
 /// Places `small.v` (no timing), then the weights of one timing update on that placement.
 fn one_update(sdc_text: &str, weight_max: f64) -> (Vec<(String, f64)>, Vec<super::UpdateStat>) {
+    updates(sdc_text, weight_max, 1)
+}
+
+/// As [`one_update`] with `count` updates at the same placement.
+fn updates(
+    sdc_text: &str,
+    weight_max: f64,
+    count: usize,
+) -> (Vec<(String, f64)>, Vec<super::UpdateStat>) {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = session(&reg, dir.path(), Some(sdc_text));
@@ -425,7 +434,10 @@ fn one_update(sdc_text: &str, weight_max: f64) -> (Vec<(String, f64)>, Vec<super
     .unwrap();
     let x: Vec<f64> = m.objs.at.iter().map(|p| f64::from(p.x)).collect();
     let y: Vec<f64> = m.objs.at.iter().map(|p| f64::from(p.y)).collect();
-    let weights = w.weights(1, &x, &y, &m, &job).unwrap();
+    let mut weights = Vec::new();
+    for k in 1..=count {
+        weights = w.weights(k, &x, &y, &m, &job).unwrap();
+    }
     let d = &snap.design;
     let named = (0..m.net_count())
         .filter(|&n| !m.nets.row(n).is_empty())
@@ -1559,4 +1571,20 @@ fn detailed_placement_reports_the_figures_of_its_timer_before_and_after() {
         f("timing", "wns_ps"),
         "the step moved cells and the figure did not follow: {dp}"
     );
+}
+
+#[test]
+fn rank_metric_per_update() {
+    // Output delay 717 ps on y: the worst path (y, m1, q1) has criticality 1 and the path of c
+    // (c, x1, x2) has 145.56 / 291.1 = 0.5. With the bound 1.5 both sets sit at it after the
+    // first update, so the rank is 1; with a bound of 1000 the second update separates them.
+    let (_, capped) = updates(&sdc(717), 1.5, 2);
+    assert_eq!(capped.len(), 2);
+    for s in &capped {
+        let r = s.rank.expect("both sets are populated");
+        assert!(close(r, 1.0), "{r}");
+    }
+    let (_, free) = updates(&sdc(717), 1000.0, 2);
+    let (r1, r2) = (free[0].rank.unwrap(), free[1].rank.unwrap());
+    assert!(r1 > 1.3 && r2 > r1, "{r1} {r2}");
 }

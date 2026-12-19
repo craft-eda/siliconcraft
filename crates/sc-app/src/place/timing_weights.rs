@@ -24,7 +24,7 @@ use sc_place::codes::{
     TIMING_PORTS_UNPLACED, TIMING_UNCONSTRAINED, TIMING_WIRE_OVERRIDDEN,
 };
 use sc_place::knobs::PlaceTimingKnobs;
-use sc_place::{MomentumWeights, NetWeigher, PinOrigin, PlaceModel, criticality};
+use sc_place::{MomentumWeights, NetWeigher, PinOrigin, PlaceModel, criticality, rank};
 use sc_timing::codes::NO_LIBRARY;
 use sc_timing::para::Placed;
 use sc_timing::source::netlist::NetlistSource;
@@ -130,6 +130,9 @@ pub(crate) struct UpdateStat {
     pub weighted: usize,
     /// The number of nets at `place.timing.weight_max`.
     pub capped: usize,
+    /// How well the weights rank the nets by criticality ([`sc_place::rank`]); `None`
+    /// when no net is near criticality 1 or none near 0.5.
+    pub rank: Option<f64>,
 }
 
 /// A [`NetWeigher`] that times the placement every `interval` iterations from the first
@@ -371,6 +374,9 @@ impl TimerWeigher {
                 env.events
                     .metric(Some(it), &format!("{base}.capped"), u.capped as f64);
             }
+            if let Some(r) = u.rank {
+                env.events.metric(Some(it), &format!("{base}.rank"), r);
+            }
         }
         #[allow(clippy::cast_precision_loss, reason = "work units far below 2^53")]
         env.events
@@ -496,7 +502,8 @@ impl TimerWeigher {
                     .fold(f64::INFINITY, |a, &v| a.min(pin_slack[v as usize]))
             })
             .collect();
-        self.state.update(wns, &criticality(&net_slack, wns));
+        let c = criticality(&net_slack, wns);
+        self.state.update(wns, &c);
         self.weights = self.state.weights();
         self.stats.push(UpdateStat {
             phase: self.phase.clone(),
@@ -505,6 +512,7 @@ impl TimerWeigher {
             tns,
             weighted: self.weights.iter().filter(|&&w| w > 1.0).count(),
             capped: self.state.capped(),
+            rank: rank(&self.weights, &c),
         });
         Ok(())
     }
