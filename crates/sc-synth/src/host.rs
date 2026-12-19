@@ -1420,14 +1420,18 @@ fn merge_modules_pass(
     env: &mut Env,
 ) -> Result<(), Diagnostic> {
     let mut min_gates = 0u32;
+    let mut copy: Vec<String> = Vec::new();
+    let mut blocks: Vec<String> = Vec::new();
     for (k, v) in &spec.options {
         match (k.as_str(), v) {
             ("min_gates", KnobValue::Int(n)) => min_gates = u32::try_from(*n).unwrap_or(u32::MAX),
+            ("copy", KnobValue::List(l)) => copy.clone_from(l),
+            ("blocks", KnobValue::List(l)) => blocks.clone_from(l),
             _ => {
                 return Err(err(
                     SYN1504,
                     format!(
-                        "column {}: `merge_modules` has no option `{k}` of this type; the option is `min_gates`, an integer",
+                        "column {}: `merge_modules` has no option `{k}` of this type; the options are `min_gates`, an integer, `copy` and `blocks`, lists of definition names",
                         spec.column
                     ),
                 ));
@@ -1435,8 +1439,20 @@ fn merge_modules_pass(
         }
     }
     subject.tops = subject.ir.roots();
-    let design = sc_db::Design::new();
-    let mut pass = MergeModules::new(&design, min_gates);
+    // The blocks of the case are the markers of a hierarchy record in an empty database.
+    let mut db = sc_db::Db::new();
+    if !blocks.is_empty() {
+        let rec = blocks
+            .iter()
+            .fold(sc_db::HierRecord::default(), |r, b| r.with_block(b));
+        let mut t = db.begin();
+        t.set_extension(Arc::new(rec))
+            .map_err(|e| err(SYN1504, format!("column {}: {e}", spec.column)))?;
+        let _ = t.commit("blocks");
+    }
+    let snap = db.snapshot();
+    let mut pass = MergeModules::new(&snap.design, min_gates);
+    pass.copy = copy;
     if let Some(Mutation::Merge(f)) = mutation {
         pass.fault = Some(f);
     }

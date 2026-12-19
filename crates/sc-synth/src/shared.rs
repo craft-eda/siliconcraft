@@ -3,7 +3,7 @@
 //!
 //! After the lowering, `sc_bit::merge::merge_equal` makes one module of each distinct content.
 //! This module says what the merge may not join ([`merge_classes`]), which merged modules stay
-//! shared ([`shared_boundaries`]) and which constants a named pin keeps out ([`port_meet_bits`]).
+//! shared ([`apart_modules`]) and which constants a named pin keeps out ([`port_meet_bits`]).
 //!
 //! Gates are counted as the stage `lower` counts them: the `And` and `Xor` nodes of a module
 //! ([`gates_of`]). A content stays shared when the gates that a copy into its parents would
@@ -150,7 +150,7 @@ fn has_tri(ir: &BitIr, m: BModuleId) -> bool {
 
 /// The AND and XOR gates of every live module ([`gates_of`]), by module ID (a dead module has
 /// 0). One parallel map over the modules; a pass run computes it once and hands it to
-/// [`apart_modules`] and [`shared_boundaries`].
+/// [`apart_modules`].
 #[must_use]
 pub fn own_gates(ir: &BitIr) -> Vec<u64> {
     let mods = ir.modules();
@@ -162,6 +162,69 @@ pub fn own_gates(ir: &BitIr) -> Vec<u64> {
         own[m.index()] = g;
     }
     own
+}
+
+/// The modules that `hier.copy` names ([`forced_modules`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Forced {
+    /// A flag for each module ID, true for a module of a named definition that the set may copy
+    /// (a block or a module with a tri-state or `inout` port is never flagged).
+    pub flags: Vec<bool>,
+    /// The names that no module of the design is, or is a copy of.
+    pub unknown: Vec<String>,
+    /// The names of a block or of a module with a tri-state or `inout` port: they stay.
+    pub refused: Vec<String>,
+}
+
+/// Resolves the definition names `names` of `hier.copy` on the modules of `ir`: a module is
+/// selected by a name that is its own or that of its definition (`HierRecord::definition`, through
+/// the copy and parameter-set links), so a name selects the whole content group, never one
+/// occurrence. A name that selects a module in `blocks` or with a tri-state or `inout` port is
+/// refused and flags nothing (with `refuse` false it flags them: a test-only fault); a name that
+/// selects no module is unknown. One pass over the modules with a set lookup of the two names of
+/// each, so the cost is the modules and not the modules times the names.
+#[must_use]
+pub fn forced_modules(
+    ir: &BitIr,
+    hier: Option<&sc_db::HierRecord>,
+    names: &[String],
+    (blocks, refuse): (&[BModuleId], bool),
+) -> Forced {
+    let mods = ir.modules();
+    let len = mods.iter().map(|m| m.index() + 1).max().unwrap_or(0);
+    let mut out = Forced {
+        flags: vec![false; len],
+        ..Forced::default()
+    };
+    let wanted: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    let blocks: BTreeSet<BModuleId> = blocks.iter().copied().collect();
+    let mut hits: BTreeMap<&str, Vec<BModuleId>> = BTreeMap::new();
+    for &m in &mods {
+        let name = ir.module_name(m);
+        let def = hier.map_or(name, |h| h.definition(name));
+        for key in [name, def] {
+            if let Some(&w) = wanted.get(key) {
+                let list = hits.entry(w).or_default();
+                if list.last() != Some(&m) {
+                    list.push(m);
+                }
+            }
+        }
+    }
+    for &name in &wanted {
+        match hits.get(name) {
+            None => out.unknown.push(name.to_owned()),
+            Some(ms) if refuse && ms.iter().any(|m| blocks.contains(m) || has_tri(ir, *m)) => {
+                out.refused.push(name.to_owned());
+            }
+            Some(ms) => {
+                for &m in ms {
+                    out.flags[m.index()] = true;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// What decides that a repeated content stays shared: copying it into its parents would
@@ -189,6 +252,10 @@ pub enum RuleBreak {
     NoThreshold,
     /// The content of a child that is a boundary counts as copied.
     BoundaryChildrenCount,
+    /// The forced copy set is not applied.
+    ForcedIgnored,
+    /// A forced group counts as copied for its parent, so copying it can keep the parent.
+    ForcedCounted,
 }
 
 impl ShareRule {
@@ -239,27 +306,46 @@ impl ShareRule {
 /// or when `rule` keeps it for the gates that a copy would duplicate: the own gates of the
 /// module (`own`) and those of each child that does not stay, once for each instance.
 ///
+/// `forced` (`hier.copy`, a flag for each module ID, empty for none) copies a group that holds a
+/// flagged module, whatever the rule says, unless it holds a block or a module with a tri-state
+/// or `inout` port. The set only ever removes boundaries: `stays = keep_first && !forced`, where
+/// `keep_first` is the decision of the plan without the set, and the gates that a parent counts
+/// for a child read `keep_first` too. A forced child therefore never turns a parent from copied
+/// to shared.
+///
 /// The decision of a module reads the decisions of its children, so the modules go by level of
 /// the definition graph, children first. Within a level the gates of the modules are one
 /// parallel map and the groups are decided in one serial pass over the level's modules (a map
 /// lookup each, so the serial part is the module count). The result does not depend on the
-/// thread count. Memory: two vectors of one entry for each module.
+/// thread count. Memory: four vectors of one entry for each module.
+///
+/// `forced` must not flag a block or a module with a tri-state or `inout` port: [`forced_modules`]
+/// never does.
 #[must_use]
 pub fn share_plan(
     ir: &BitIr,
     (own, group): (&[u64], &[u32]),
     (blocks, counts): (&[BModuleId], &BTreeMap<BModuleId, u64>),
     rule: ShareRule,
-) -> Vec<bool> {
+    forced: &[bool],
+) -> SharePlan {
     let blocks: BTreeSet<BModuleId> = blocks.iter().copied().collect();
+    // The decision of the plan without the forced set, which the gates of the parents read.
+    let mut first = vec![false; own.len()];
     let mut stays = vec![false; own.len()];
+    let mut forced_out = vec![false; own.len()];
     let mut copied = vec![0u64; own.len()];
     for level in ir.modules_by_depth() {
         let gates: Vec<u64> = sc_kernel::rows::map_range(level.len(), |k| {
             let m = level[k];
             ir.insts_of(m).into_iter().fold(own[m.index()], |acc, i| {
                 let c = ir.inst_callee(i).index();
-                if stays[c] && rule.fault != Some(RuleBreak::BoundaryChildrenCount) {
+                let child_stays = if rule.fault == Some(RuleBreak::ForcedCounted) {
+                    stays[c]
+                } else {
+                    first[c]
+                };
+                if child_stays && rule.fault != Some(RuleBreak::BoundaryChildrenCount) {
                     acc
                 } else {
                     acc.saturating_add(copied[c])
@@ -272,44 +358,50 @@ pub fn share_plan(
             by_group.entry(group[m.index()]).or_default().push(k);
         }
         for members in by_group.values() {
-            let first = level[members[0]];
+            let first_m = level[members[0]];
             let occ = members.iter().fold(0u64, |acc, &k| {
                 acc.saturating_add(counts.get(&level[k]).copied().unwrap_or(0))
             });
-            let keep = members
+            let hard = members
                 .iter()
-                .any(|&k| blocks.contains(&level[k]) || has_tri(ir, level[k]))
-                || rule.keeps(own[first.index()], copied[first.index()], occ);
+                .any(|&k| blocks.contains(&level[k]) || has_tri(ir, level[k]));
+            let keep_first = hard || rule.keeps(own[first_m.index()], copied[first_m.index()], occ);
+            let wants_copy = rule.fault != Some(RuleBreak::ForcedIgnored)
+                && members
+                    .iter()
+                    .any(|&k| forced.get(level[k].index()).copied().unwrap_or(false));
+            let keep = keep_first && !wants_copy;
             for &k in members {
+                first[level[k].index()] = keep_first;
                 stays[level[k].index()] = keep;
+                forced_out[level[k].index()] = keep_first && !keep;
             }
         }
     }
-    stays
+    SharePlan {
+        stays,
+        forced: forced_out,
+    }
 }
 
-/// The modules that stay shared after the merge: the share plan with each module a group of
-/// its own ([`share_plan`]). Ascending, without repeats.
-#[must_use]
-pub fn shared_boundaries(
-    ir: &BitIr,
-    own: &[u64],
-    (blocks, counts): (&[BModuleId], &BTreeMap<BModuleId, u64>),
-    rule: ShareRule,
-) -> Vec<BModuleId> {
-    let alone: Vec<u32> = (0..u32::try_from(own.len()).unwrap_or(u32::MAX)).collect();
-    let stays = share_plan(ir, (own, &alone), (blocks, counts), rule);
-    ir.modules()
-        .into_iter()
-        .filter(|m| stays[m.index()])
-        .collect()
+/// The result of [`share_plan`], a flag for each module ID.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SharePlan {
+    /// The module stays shared (a boundary).
+    pub stays: Vec<bool>,
+    /// The forced set copies the module: the plan without the set keeps it, and the set names its
+    /// group.
+    pub forced: Vec<bool>,
 }
 
 /// The modules that the merge keeps apart: the members of each group of equal content (the
 /// same class and content digest, `digests`) that the share plan does not keep ([`share_plan`]).
 /// `counts` are the occurrences before the merge; the merge keeps the occurrences of a content,
 /// so the sum over the members is the occurrences of the merged module. A module that is alone
-/// in its group is never apart.
+/// in its group is never apart. The plan is returned with the flags: the modules that stay shared
+/// after the merge are the live modules with `plan.stays` (a merged module has the decision of
+/// its group), so the boundaries and the merge come from one plan and a forced group is judged
+/// by the occurrences it has before the merge.
 #[must_use]
 pub fn apart_modules(
     ir: &BitIr,
@@ -317,7 +409,8 @@ pub fn apart_modules(
     digests: &sc_bit::ModuleDigests,
     (blocks, counts): (&[BModuleId], &BTreeMap<BModuleId, u64>),
     rule: ShareRule,
-) -> Vec<bool> {
+    forced: &[bool],
+) -> (Vec<bool>, SharePlan) {
     let mut ids: BTreeMap<(u32, [u8; 32]), u32> = BTreeMap::new();
     let mut group = vec![0u32; own.len()];
     let mut size: BTreeMap<u32, u32> = BTreeMap::new();
@@ -328,12 +421,12 @@ pub fn apart_modules(
         group[m.index()] = g;
         *size.entry(g).or_default() += 1;
     }
-    let stays = share_plan(ir, (own, &group), (blocks, counts), rule);
+    let plan = share_plan(ir, (own, &group), (blocks, counts), rule, forced);
     let mut apart = vec![false; own.len()];
     for m in ir.modules() {
-        apart[m.index()] = !stays[m.index()] && size[&group[m.index()]] > 1;
+        apart[m.index()] = !plan.stays[m.index()] && size[&group[m.index()]] > 1;
     }
-    apart
+    (apart, plan)
 }
 
 /// For each module that is no top and has a bit in `pins`, the input bits of `pins` (by position
@@ -546,6 +639,54 @@ mod tests {
         (ir, [leaf, mid, top])
     }
 
+    /// The forced set copies the `leaf` (it would stay), and the `mid` stays copied: a forced
+    /// child is not counted for its parent. With the fault the `leaf` counts as copied for the
+    /// `mid`, which then saves 3 and stays; with the set ignored the `leaf` stays.
+    #[test]
+    fn a_forced_copy_never_turns_a_parent_from_copied_to_shared() {
+        let (ir, [leaf, mid, top]) = tree();
+        let counts = ir.occurrence_counts();
+        let own = own_gates(&ir);
+        let alone: Vec<u32> = (0..u32::try_from(own.len()).unwrap()).collect();
+        let mut forced = vec![false; own.len()];
+        forced[leaf.index()] = true;
+        let plan = |rule| share_plan(&ir, (&own, &alone), (&[], &counts), rule, &forced).stays;
+        let at = |s: &[bool]| [s[leaf.index()], s[mid.index()], s[top.index()]];
+        assert_eq!(at(&plan(ShareRule::new(3))), [false, false, false]);
+        // Only the leaf is a forced copy: the plan without the set keeps it.
+        let forced_out = share_plan(
+            &ir,
+            (&own, &alone),
+            (&[], &counts),
+            ShareRule::new(3),
+            &forced,
+        )
+        .forced;
+        assert_eq!(at(&forced_out), [true, false, false]);
+        let counted = plan(ShareRule::new(3).with_break(Some(RuleBreak::ForcedCounted)));
+        assert_eq!(at(&counted), [false, true, false]);
+        let ignored = plan(ShareRule::new(3).with_break(Some(RuleBreak::ForcedIgnored)));
+        assert_eq!(at(&ignored), [true, false, false]);
+        // The same at any thread count.
+        let n = |k| sc_kernel::run_at(k, || plan(ShareRule::new(3))).unwrap();
+        assert_eq!(n(1), n(4));
+    }
+
+    /// A name selects the modules of its definition; a block is refused and flags nothing, a
+    /// name that no module has is unknown; with `refuse` off (a test-only fault) the block is
+    /// flagged.
+    #[test]
+    fn a_forced_name_selects_its_modules_and_refuses_a_block() {
+        let (ir, [leaf, mid, _top]) = tree();
+        let names = |n: &[&str]| n.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        let f = forced_modules(&ir, None, &names(&["leaf", "gone", "mid"]), (&[mid], true));
+        assert!(f.flags[leaf.index()] && !f.flags[mid.index()]);
+        assert_eq!(f.unknown, ["gone"]);
+        assert_eq!(f.refused, ["mid"]);
+        let g = forced_modules(&ir, None, &names(&["mid"]), (&[mid], false));
+        assert!(g.flags[mid.index()] && g.refused.is_empty());
+    }
+
     /// A child that stays shared is not duplicated by a copy, so it does not count for its
     /// parent: the `leaf` (4 uses of one gate) saves 3 and stays; the `mid` copies one gate of
     /// its own, saves 1 and goes. With the content of the boundary child counted the `mid`
@@ -557,7 +698,7 @@ mod tests {
         assert_eq!(counts[&leaf], 4);
         let own = own_gates(&ir);
         let alone: Vec<u32> = (0..u32::try_from(own.len()).unwrap()).collect();
-        let plan = |rule| share_plan(&ir, (&own, &alone), (&[], &counts), rule);
+        let plan = |rule| share_plan(&ir, (&own, &alone), (&[], &counts), rule, &[]).stays;
         let stays = plan(ShareRule::new(3));
         assert_eq!(
             [stays[leaf.index()], stays[mid.index()], stays[top.index()]],
@@ -568,10 +709,6 @@ mod tests {
         // The same at any thread count.
         let at = |n| sc_kernel::run_at(n, || plan(ShareRule::new(3))).unwrap();
         assert_eq!(at(1), at(4));
-        assert_eq!(
-            shared_boundaries(&ir, &own, (&[], &counts), ShareRule::new(3)),
-            vec![leaf]
-        );
     }
 
     /// The modules of a block definition share one class, whether they are content copies or

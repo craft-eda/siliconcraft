@@ -655,6 +655,149 @@ fn shared_with_every_instance_copied_gives_flat_bytes() {
     assert!(a.contains("u0/q"), "{a}");
 }
 
+/// `hier.copy` copies a content that the threshold keeps shared: the boundary goes, the record
+/// names the forced module, and the check proves the netlist. The same list under flat changes
+/// nothing (a note), and a name that no module has is `SYN0141`.
+#[test]
+fn hier_copy_copies_a_content_the_threshold_keeps() {
+    let reg = registry();
+    let copy = |names: &[&str]| KnobValue::List(names.iter().map(|n| (*n).to_owned()).collect());
+    let tops = |c: &Ctx| c.db.snapshot().design.ext::<Tops>(&TOPS).unwrap().clone();
+    let mut kept = ctx(&reg, &shared(0));
+    lower(&reg, &mut kept).unwrap();
+    assert_eq!(tops(&kept).applied(), [0, 1]);
+    assert_eq!(tops(&kept).forced_copy(), Vec::<u32>::new());
+
+    let mut set = shared(0).to_vec();
+    set.push(("hier.copy", copy(&["leaf"])));
+    let mut c = ctx(&reg, &set);
+    lower(&reg, &mut c).unwrap();
+    // Both parameter sets of `leaf` (Word IR modules 0 and 1): the boundary is gone, the record says why.
+    assert!(tops(&c).applied().is_empty(), "{:?}", tops(&c).applied());
+    assert_eq!(tops(&c).forced_copy(), [0, 1]);
+    let mut c = ctx(&reg, &set);
+    steps(&reg, &mut c, &["lower", "map", "expand"]);
+    let out = call(&reg, &mut c, "synth.check", json!({}))
+        .unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
+    assert_eq!(out["outputs_different"], 0, "{out}");
+
+    // Under flat the list does nothing.
+    let mut flat = ctx(&reg, &[("hier.copy", copy(&["leaf"]))]);
+    lower(&reg, &mut flat).unwrap();
+    let n = notes(&mut flat, "SYN0143");
+    assert_eq!(n.len(), 1);
+    assert!(
+        n[0].contains("1 definition") && n[0].contains("flat"),
+        "{}",
+        n[0]
+    );
+    assert_eq!(tops(&flat).forced_copy(), Vec::<u32>::new());
+
+    // A name that no module has stops the stage and leaves the design as it was.
+    let mut bad = shared(0).to_vec();
+    bad.push(("hier.copy", copy(&["nothing"])));
+    let mut c = ctx(&reg, &bad);
+    let e = lower(&reg, &mut c).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0141", "{}", e.message);
+    assert!(e.message.contains("nothing"), "{}", e.message);
+}
+
+/// A block named in `hier.copy` stays (`SYN0142` names it), and a list under a pipeline that
+/// leaves out `merge_modules` is not read (`SYN0144`). A tri-state or `inout` module cannot be
+/// named in a flow test: the Bit IR cannot instantiate one (`BIT0112`), so only a top has such a
+/// port and a top is never copied; the guard on blocks is the same flag.
+#[test]
+fn hier_copy_leaves_a_block_and_says_when_it_is_not_read() {
+    let reg = registry();
+    let mut set = shared(0).to_vec();
+    set.push(("hier.copy", KnobValue::List(vec!["leaf".to_owned()])));
+    let mut c = ctx(&reg, &set);
+    crate::synth_check::call(&reg, &mut c, "design.block", json!({"module": "leaf"})).unwrap();
+    lower(&reg, &mut c).unwrap();
+    let n = notes(&mut c, "SYN0142");
+    assert_eq!(n.len(), 1);
+    assert!(n[0].contains("`leaf`"), "{}", n[0]);
+    let t = c.db.snapshot().design.ext::<Tops>(&TOPS).unwrap().clone();
+    assert_eq!(t.applied(), [0, 1], "the block stays a boundary");
+    assert_eq!(t.forced_copy(), Vec::<u32>::new());
+
+    let mut c = ctx(&reg, &set);
+    c.env.pipeline = Some(Arc::new(sc_api::pipeline::PipelinePlan {
+        passes: ["port_constants", "inline"]
+            .iter()
+            .map(|n| sc_api::pipeline::PassPlan {
+                name: (*n).to_owned(),
+                options: Vec::new(),
+                defaults: Vec::new(),
+            })
+            .collect(),
+    }));
+    lower(&reg, &mut c).unwrap();
+    let n = notes(&mut c, "SYN0144");
+    assert_eq!(n.len(), 1);
+    assert!(
+        n[0].contains("1 definition") && n[0].contains("merge_modules"),
+        "{}",
+        n[0]
+    );
+}
+
+/// A name whose content the rule copies anyway changes nothing: the same netlist bytes and no
+/// row in the record.
+#[test]
+fn hier_copy_of_a_content_the_rule_copies_anyway_changes_nothing() {
+    let reg = registry();
+    let bytes = |names: &[&str]| {
+        let mut set = shared(1_000_000).to_vec();
+        set.push((
+            "hier.copy",
+            KnobValue::List(names.iter().map(|n| (*n).to_owned()).collect()),
+        ));
+        let rig = crate::synth_check::rig();
+        let mut c = ctx_of(&reg, &set, design());
+        rig.attach(&mut c);
+        steps(&reg, &mut c, &["lower", "dce", "logic_opt", "map"]);
+        let forced =
+            c.db.snapshot()
+                .design
+                .ext::<Tops>(&TOPS)
+                .unwrap()
+                .forced_copy();
+        (verilog(&reg, &mut c), forced)
+    };
+    let (plain, none) = bytes(&[]);
+    let (named, forced) = bytes(&["leaf"]);
+    assert_eq!(plain, named);
+    assert_eq!(none, Vec::<u32>::new());
+    assert_eq!(forced, Vec::<u32>::new());
+}
+
+/// The forced flow is the same at one and eight threads, and an empty list is the flow without
+/// it, byte for byte.
+#[test]
+fn hier_copy_is_deterministic_and_an_empty_list_changes_nothing() {
+    let reg = registry();
+    let list = |n: &[&str]| KnobValue::List(n.iter().map(|x| (*x).to_owned()).collect());
+    let run = |threads: usize, names: &[&str]| {
+        sc_kernel::run_at(threads, || {
+            let mut set = shared(0).to_vec();
+            set.push(("hier.copy", list(names)));
+            let mut c = ctx_of(&reg, &set, deep_like());
+            steps(&reg, &mut c, &["lower", "map"]);
+            let record = format!("{:?}", c.db.snapshot().design.ext::<Tops>(&TOPS).unwrap());
+            (verilog(&reg, &mut c), record)
+        })
+        .unwrap()
+    };
+    assert_eq!(run(1, &["small"]), run(8, &["small"]));
+    assert_eq!(run(1, &[]), {
+        let mut c = ctx_of(&reg, &shared(0), deep_like());
+        steps(&reg, &mut c, &["lower", "map"]);
+        let record = format!("{:?}", c.db.snapshot().design.ext::<Tops>(&TOPS).unwrap());
+        (verilog(&reg, &mut c), record)
+    });
+}
+
 /// A block stops the copy at any depth and a shared content keeps its instances: the wrap is
 /// copied into the top, the `mid`s stay instances (a boundary of more than one occurrence), and
 /// below them the `small` that is a block stays an instance in `mid`.
@@ -689,7 +832,7 @@ fn copy_stops_at_blocks_and_shared_contents_at_any_depth() {
 
 /// A module with an `inout` port is a boundary at any size (the copy would refuse it), so below
 /// the default threshold it stays an instance with its wire while a plain module next to it is
-/// copied: the stage `lower` with the boundaries `shared_boundaries` computes.
+/// copied: the stage `lower` with the boundaries the share plan computes.
 #[test]
 fn an_inout_content_stays_shared_below_the_threshold() {
     use sc_word::{Member, MemberOf};

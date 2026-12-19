@@ -48,6 +48,11 @@ pub static TOPS: ExtensionDef = ExtensionDef {
             doc: "The input bit that kinds 2 and 3 of `tops.fact_code` name (0 for a constant); parallel to `tops.fact_code`.",
         },
         SectionDoc {
+            name: "tops.forced_copy",
+            kind: ElemKind::U32,
+            doc: "The Word IR module of each module that the stage `lower` copied into its parents because `hier.copy` named its definition, although the plan without the list keeps its content shared (a name whose group is copied anyway, a block and a name of no module leave no row); strictly ascending. The golden side of `synth.check` does not read it: it reads the boundaries in `tops.applied`.",
+        },
+        SectionDoc {
             name: "tops.group_member",
             kind: ElemKind::U32,
             doc: "The Word IR module that the merge of equal modules joined into another, one row for each; parallel to `tops.group_survivor`. The netlist has the survivor only, so the golden side applies to a member the input facts that the netlist applied to its survivor. Strictly ascending.",
@@ -86,6 +91,7 @@ pub static TOPS: ExtensionDef = ExtensionDef {
 pub struct Tops {
     module: Column<u32>,
     applied: Column<u32>,
+    forced_copy: Column<u32>,
     copied: Column<u32>,
     csa: Column<u32>,
     pin_module: Column<u32>,
@@ -181,6 +187,7 @@ impl Tops {
         s.copied = Column::default();
         s.csa = Column::default();
         s.applied = Column::default();
+        s.forced_copy = Column::default();
         s.pin_module = Column::default();
         s.pin_code = Column::default();
         s.pin_files = Column::default();
@@ -193,6 +200,27 @@ impl Tops {
             s.applied.push(m);
         }
         s
+    }
+
+    /// `self` with the modules that `hier.copy` forced to be copied (Word IR modules, see the
+    /// section `tops.forced_copy`). Put in order and without repeats here.
+    #[must_use]
+    pub fn with_forced_copy(&self, modules: &[u32]) -> Tops {
+        let mut sorted = modules.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let mut s = self.clone();
+        s.forced_copy = Column::default();
+        for m in sorted {
+            s.forced_copy.push(m);
+        }
+        s
+    }
+
+    /// The Word IR modules that `hier.copy` forced to be copied, ascending.
+    #[must_use]
+    pub fn forced_copy(&self) -> Vec<u32> {
+        self.forced_copy.iter().copied().collect()
     }
 
     /// `self` with the record that the stage `lower` copied in `mode`.
@@ -389,6 +417,7 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     let s = Tops {
         module: r.column("tops.module", Some::<u32>)?,
         applied: r.column("tops.applied", Some::<u32>)?,
+        forced_copy: r.column("tops.forced_copy", Some::<u32>)?,
         copied: r.column("tops.copied", Some::<u32>)?,
         csa: r.column("tops.csa", Some::<u32>)?,
         pin_module: r.column("tops.pin_module", Some::<u32>)?,
@@ -441,6 +470,9 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     if (1..s.module.len()).any(|k| s.module.get(k - 1) >= s.module.get(k)) {
         return Err(r.malformed("tops.module", "the modules do not ascend strictly"));
     }
+    if (1..s.forced_copy.len()).any(|k| s.forced_copy.get(k - 1) >= s.forced_copy.get(k)) {
+        return Err(r.malformed("tops.forced_copy", "the modules do not ascend strictly"));
+    }
     if (1..s.applied.len()).any(|k| s.applied.get(k - 1) >= s.applied.get(k)) {
         return Err(r.malformed("tops.applied", "the modules do not ascend strictly"));
     }
@@ -460,6 +492,7 @@ impl Extension for Tops {
             RawSection::pod("tops.fact_code", ElemKind::U32, &self.fact_code),
             RawSection::pod("tops.fact_module", ElemKind::U32, &self.fact_module),
             RawSection::pod("tops.fact_with", ElemKind::U32, &self.fact_with),
+            RawSection::pod("tops.forced_copy", ElemKind::U32, &self.forced_copy),
             RawSection::pod("tops.group_member", ElemKind::U32, &self.group_member),
             RawSection::pod("tops.group_survivor", ElemKind::U32, &self.group_survivor),
             RawSection::pod("tops.module", ElemKind::U32, &self.module),
@@ -475,6 +508,7 @@ impl Extension for Tops {
                 && self.module.iter().eq(o.module.iter())
                 && self.applied.len() == o.applied.len()
                 && self.applied.iter().eq(o.applied.iter())
+                && self.forced_copy.iter().eq(o.forced_copy.iter())
                 && self.copied.len() == o.copied.len()
                 && self.copied.iter().eq(o.copied.iter())
                 && self.csa.len() == o.csa.len()
@@ -746,10 +780,19 @@ mod tests {
 
     /// A checkpoint of a `Tops` with the copy record `rows` written and read again.
     fn round_trip(rows: &[u32]) -> Result<Tops, sc_db::checkpoint::CheckpointError> {
+        round_trip_with(|tops| {
+            for &r in rows {
+                tops.copied.push(r);
+            }
+        })
+    }
+
+    /// A checkpoint of the `Tops` that `fill` makes, written and read again.
+    fn round_trip_with(
+        fill: impl FnOnce(&mut Tops),
+    ) -> Result<Tops, sc_db::checkpoint::CheckpointError> {
         let mut tops = Tops::default();
-        for &r in rows {
-            tops.copied.push(r);
-        }
+        fill(&mut tops);
         let mut db = sc_db::Db::new();
         let mut t = db.begin();
         t.set_extension(std::sync::Arc::new(tops)).unwrap();
@@ -801,5 +844,39 @@ mod tests {
                 "{rows:?}"
             );
         }
+    }
+
+    /// The forced copy rows load when they ascend strictly and are `DB0106` naming the section
+    /// when they do not.
+    #[test]
+    fn the_forced_copy_rows_load_only_when_they_ascend_strictly() {
+        let load = |rows: &[u32]| {
+            round_trip_with(|t| {
+                for &r in rows {
+                    t.forced_copy.push(r);
+                }
+            })
+        };
+        assert_eq!(load(&[1, 4, 9]).unwrap().forced_copy(), [1, 4, 9]);
+        for rows in [&[4, 1][..], &[2, 2][..]] {
+            let Err(err) = load(rows) else {
+                panic!("{rows:?} loaded");
+            };
+            let sc_db::checkpoint::CheckpointError::Malformed { what } = &err else {
+                panic!("{err:?}");
+            };
+            assert!(what.contains("tops.forced_copy"), "{what}");
+            assert_eq!(
+                sc_api::diag::Diagnostic::from(err).code().as_str(),
+                "DB0106"
+            );
+        }
+        // The builder puts the rows in order and drops repeats.
+        assert_eq!(
+            Tops::default()
+                .with_forced_copy(&[9, 1, 9, 4])
+                .forced_copy(),
+            [1, 4, 9]
+        );
     }
 }

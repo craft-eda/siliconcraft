@@ -93,6 +93,14 @@ pub const SYN0138: Code = Code::note("SYN0138");
 pub const SYN0139: Code = Code::error("SYN0139");
 /// Input bits tied to one constant at every occurrence are not used because a constraint names them.
 pub const SYN0140: Code = Code::note("SYN0140");
+/// `hier.copy` names a definition that no module of the design is.
+pub const SYN0141: Code = Code::error("SYN0141");
+/// `hier.copy` names a block or a module with a tri-state or `inout` port, which stays.
+pub const SYN0142: Code = Code::warning("SYN0142");
+/// `hier.copy` is given with `hier.mode = flat`, where every module is copied already.
+pub const SYN0143: Code = Code::note("SYN0143");
+/// `hier.copy` is given, and the pipeline of the stage `lower` leaves out `merge_modules`.
+pub const SYN0144: Code = Code::note("SYN0144");
 /// The design has no Bit IR to optimise.
 pub const SYN0206: Code = Code::error("SYN0206");
 /// The design has no library set to price the logic optimisation with.
@@ -819,6 +827,26 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0140,
         summary: "constants at the inputs of a module are not used because a constraint names the pins",
         explanation: "A constraint can name a pin of an instance, and a pin that a constraint names keeps its meaning at every occurrence of its module: no fact of the ports is applied to the bit. This note counts, for one module, the input bits that every occurrence ties to the same constant and that a constraint names, so the module keeps the logic that the constant would fold, and names the first of them. The count is read from the instance pins after the propagation. One note for each module with such bits. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0141,
+        summary: "hier.copy names a definition that no module of the design is",
+        explanation: "With `hier.mode = shared`, `hier.copy` lists definitions (the RTL names that `design.block` takes) that the stage `lower` copies into their parents although the share rule would keep them shared. A name selects every module that is the definition or a copy of it by the parameter-set and copy links of the hierarchy record, so a name selects a whole content, never one occurrence. This name is the name or the definition of no module of the Bit IR, so nothing is copied for it and the list is wrong. The message names the definition. The command stops and the design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0142,
+        summary: "hier.copy names a block or a module with a tri-state or inout port, which stays",
+        explanation: "A block (`design.block`) is a kept scope under every policy, so `hier.copy` does not copy it. The name is left out of the list and the module stays an instance (a module with a tri-state or `inout` port is also a boundary at any size, and the Bit IR cannot instantiate one, so only a top can have one). The message names the definition. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0143,
+        summary: "hier.copy has no effect with hier.mode = flat",
+        explanation: "`hier.copy` forces definitions to be copied into their parents. With `hier.mode = flat` every instance that is no block is copied into its parent already, so the list changes nothing. The message gives the number of names. One note for the stage. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0144,
+        summary: "hier.copy is not read: the pipeline leaves out merge_modules",
+        explanation: "`hier.copy` is read by the pass `merge_modules`, which makes the share plan. The pipeline of the stage `lower` leaves the pass out, so the names are not checked and nothing is copied for them. The message gives the number of names. One note for the stage. Severity: note.",
     },
     CodeInfo {
         code: SYN0138,

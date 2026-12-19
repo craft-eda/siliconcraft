@@ -117,6 +117,15 @@ sc_api::knobs! {
         /// port are boundaries at any size. The default mode, `flat`, shares nothing. The
         /// value is provisional: the measurement of shared synthesis sets it.
         share_min_gates: i64 = 1000, range(0, 1_000_000_000), proposed, experimental, semantic;
+        /// With `hier.mode = shared`: definitions (the RTL names that `design.block` takes) that
+        /// the stage `lower` copies into their parents although the share rule would keep them
+        /// shared. A name selects the whole content (every parameter set and copy of the
+        /// definition), never one occurrence. It never turns a parent from copied to shared (the
+        /// gates a parent counts for a child are those of the plan without the list), and a block
+        /// stays (`SYN0142`). A name that no module has is `SYN0141`. The record (`tops.forced_copy`)
+        /// holds the modules that the list changed: a name whose content the rule copies anyway
+        /// leaves no row. The default is the empty list: the share rule decides.
+        copy: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
     }
 }
 
