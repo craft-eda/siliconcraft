@@ -67,6 +67,25 @@
 //! `onehot_mux` or such a `mux`; a wide reset or hold under it is a step, which the walk would
 //! have to put on the chain below the window.
 //!
+//! Holds below an entry. A register written under nested conditions (an `if` inside a branch of
+//! a `case` inside another `case`) holds in an entry of an entry: the first node that is no step
+//! has no entry that is `q` or `mux(c, x, q)`, and the hold is deeper. As the generic register
+//! passes collect every pattern of selects under which the data is the register \[@yosys-dff\],
+//! the walk then goes down the entries of that node, depth first in entry order, to the first
+//! node that has a hold entry and splits as an equality with no condition of the path (a `mux`,
+//! or a `onehot_mux` with a select proved exclusive and, when one entry is left, total). That
+//! split makes the entry of its parent `mux(bit, q, rest)`, a conditional hold entry, and the
+//! parent splits in the next round, up to the first node. In the end the data is
+//! `mux(h, q, d')`, with `h` the condition under which the data is `q` and `d'` the tree without
+//! the arms that hold, and the controls take `!h` as the enable. Each split is an equality, so
+//! every op of the path keeps its value. The walk goes only into an entry that nothing else
+//! reads: a shared node stays for its other readers and the register keeps it as data. It goes
+//! down only where the controls would take the hold (not below a reset that acts under the
+//! enable, nor past a step that ends the peeling), and it looks at most at [`NEST_WORK`] entries
+//! of one register in one round; past that the register keeps what the earlier rounds made. A
+//! round of one register costs at most `MAX_DEPTH + NEST_WORK` steps, and each round makes one
+//! split, so the work of a register is bounded by the nodes of its data tree times that bound.
+//!
 //! The run-time check (`verify_splits` of `split_check.rs`) compares the module before and after
 //! exactly, two-valued under one completion of every free value: the outputs, the operands of
 //! the other sinks and the next state of each register, on the same patterns.
@@ -100,9 +119,14 @@ use sc_word::{
 
 use super::holds::{Concats, part_at};
 use super::{ControlFault, Step, step};
+use sc_word::ResetKind;
 
 /// The most multiplexers of the data of one register that the walk goes through.
 const MAX_DEPTH: usize = 256;
+
+/// The most entries that the walk below a node without a hold entry looks at, for one register
+/// in one round: each entry it passes and each entry of a node it reads for holds counts one.
+const NEST_WORK: usize = 128;
 
 /// An entry of a `onehot_mux` that keeps the register.
 #[derive(Clone)]
@@ -129,6 +153,9 @@ struct Hold {
     window: Option<(OpId, u32, u32)>,
     /// Every entry of the `onehot_mux` that keeps the register, ascending.
     held: Vec<Held>,
+    /// The split is an equality without the conditions of the path (a node found below an entry,
+    /// see [`nested`]): a multiplexer of the path that another op reads needs no copy.
+    exact: bool,
 }
 
 /// The part of `v` at bits `low..low + width` when it is `v` itself or one part of a `concat`
@@ -233,17 +260,36 @@ fn window_operand(ir: &WordIr, v: ValueId, q: ValueId) -> bool {
     }
 }
 
-/// The first `onehot_mux` on the peeled data of register `op` that holds its output, if the
-/// select proves exclusive (and total, under the conditions of the path, when the rest is one
-/// entry).
-fn find(
-    ir: &WordIr,
-    idx: &Concats,
-    decodes: &Decodes,
-    op: OpId,
+/// What the walk of one register reads besides the module: the index of the `concat` ops, the
+/// decodes of the selects, the reads of each value (made on first use) and the fault.
+struct Walk<'a> {
+    ir: &'a WordIr,
+    idx: &'a Concats,
+    decodes: &'a Decodes,
+    reads: &'a OnceLock<Reads>,
+    m: WModuleId,
     q: ValueId,
     fault: ControlFault,
-) -> Option<Hold> {
+}
+
+impl Walk<'_> {
+    fn reads_of(&self, v: ValueId) -> usize {
+        self.reads
+            .get_or_init(|| Reads::of(self.ir, self.m))
+            .count(v)
+    }
+}
+
+/// The first `onehot_mux` on the peeled data of register `op` that holds its output, if the
+/// select proves exclusive (and total, under the conditions of the path, when the rest is one
+/// entry). When the first node that is no step has no hold entry, the node below one of its
+/// entries that has one (see [`nested`]).
+#[allow(
+    clippy::too_many_lines,
+    reason = "one walk down the chain of the register, as the controls peel it"
+)]
+fn find(walk: &Walk<'_>, op: OpId) -> Option<Hold> {
+    let (ir, idx, decodes, q, fault) = (walk.ir, walk.idx, walk.decodes, walk.q, walk.fault);
     let top = ir.op_args(op)[1];
     let mut d = top;
     let mut chain = Vec::new();
@@ -251,9 +297,36 @@ fn find(
     // What holds wherever the value of the data is read: the enable of the register, and the
     // select of each multiplexer on the path with the value that takes the arm on the path.
     let mut path: Vec<(ValueId, bool)> = Vec::new();
-    if ir.reg_shape(op).is_some_and(|s| s.enable) {
+    let shape = ir.reg_shape(op);
+    if shape.is_some_and(|s| s.enable) {
         path.push((ir.op_args(op)[2], true));
     }
+    // Whether the controls, which peel the chain as `plan` does, would take a hold at the end of
+    // the chain walked so far: not below a reset that acts under the enable, and not past a
+    // step they stop at (a second reset).
+    let mut taken_reset = shape.and_then(|s| s.reset);
+    let mut gated = shape.is_some_and(|s| s.enable);
+    let mut peeled = true;
+    let takes_hold = |kind: Option<ResetKind>, peeled: bool| {
+        fault == ControlFault::NestedUnderEnableReset
+            || (peeled && kind != Some(ResetKind::SyncEn))
+    };
+    let below = |chain: Vec<(OpId, u32)>, node: OpId, takes: bool| {
+        if !takes || fault == ControlFault::NestedNoDescend {
+            return None;
+        }
+        let mut chain = chain;
+        let mut work = 0;
+        let (onehot, held) = nested(walk, node, &mut chain, &mut work)?;
+        Some(Hold {
+            top,
+            chain,
+            onehot,
+            window: None,
+            held,
+            exact: true,
+        })
+    };
     for _ in 0..MAX_DEPTH {
         let o = ir.value_op(d);
         match ir.op_kind(o) {
@@ -268,12 +341,13 @@ fn find(
             OpKind::OnehotMux => {
                 let args = ir.op_args(o);
                 let mut held = held_entries(ir, idx, &args, q, window, fault);
-                if held.is_empty() {
-                    return None;
-                }
                 // `exclusive` does not read the assumptions: it is made once for the select.
                 let proved =
                     decodes.whole(ir, args[0]).exclusive || fault == ControlFault::OnehotUnproved;
+                if held.is_empty() {
+                    let takes = window.is_none() && proved && takes_hold(taken_reset, peeled);
+                    return below(chain, o, takes);
+                }
                 // Every entry is `q`: the last stays as the one residual entry, which is exact
                 // where the select is total.
                 if held.len() == args.len() - 1 && held.iter().all(|h| h.cond.is_none()) {
@@ -298,6 +372,7 @@ fn find(
                     onehot: o,
                     window,
                     held,
+                    exact: false,
                 });
             }
             OpKind::Mux => {
@@ -309,24 +384,42 @@ fn find(
                         return None;
                     }
                     let mut held = held_entries(ir, idx, &args, q, window, fault);
+                    if held.is_empty() {
+                        let takes = window.is_none() && takes_hold(taken_reset, peeled);
+                        return below(chain, o, takes);
+                    }
                     if held.len() == 2 && held.iter().all(|h| h.cond.is_none()) {
                         held.pop();
                     }
-                    return (!held.is_empty()).then_some(Hold {
+                    return Some(Hold {
                         top,
                         chain,
                         onehot: o,
                         window,
                         held,
+                        exact: false,
                     });
                 };
                 let next = match st {
                     Step::Hold(sel, take, x) => {
                         path.push((sel, take != (fault == ControlFault::OnehotFlipHold)));
+                        if taken_reset == Some(ResetKind::SyncEn) {
+                            peeled = false;
+                        }
+                        gated = true;
                         x
                     }
                     Step::Reset(sel, active, _, x) => {
                         path.push((sel, active == (fault == ControlFault::OnehotFlipReset)));
+                        if taken_reset.is_some() {
+                            peeled = false;
+                        } else {
+                            taken_reset = Some(if gated {
+                                ResetKind::SyncEn
+                            } else {
+                                ResetKind::Sync
+                            });
+                        }
                         x
                     }
                 };
@@ -336,6 +429,75 @@ fn find(
             }
             _ => return None,
         }
+    }
+    None
+}
+
+/// Below `node`, which has no entry that holds: the first node, in the order of the entries and
+/// depth first, that has a hold entry and splits as an equality without the conditions of the
+/// path, with the path to it pushed on `chain` (each node and the operand that leads on). The
+/// split gives the entry of its parent the form `mux(bit, q, rest)`, a conditional hold entry,
+/// so the parent splits in the next round, and so on up to the first node, whose split the
+/// controls take as a hold: the enable is the negation of the condition under which the data
+/// is `q`, and the data is the tree without the arms that hold.
+///
+/// The walk goes only into an entry that is a `mux` (no arm `q`) or a `onehot_mux` whose select
+/// is proved exclusive, that nothing but its node reads (a shared node stays as it is for its
+/// other readers, as the multiplexer trees of the generic register passes do \[@yosys-dff\]), and
+/// it stops after [`NEST_WORK`] entries: the register keeps what the earlier rounds made.
+fn nested(
+    walk: &Walk<'_>,
+    node: OpId,
+    chain: &mut Vec<(OpId, u32)>,
+    work: &mut usize,
+) -> Option<(OpId, Vec<Held>)> {
+    let (ir, q, fault) = (walk.ir, walk.q, walk.fault);
+    let args = ir.op_args(node);
+    for (at, e) in args.iter().enumerate().skip(1) {
+        *work += 1;
+        if *work > NEST_WORK && fault != ControlFault::NestedNoBudget {
+            return None;
+        }
+        if *e == q {
+            continue;
+        }
+        let o = ir.value_op(*e);
+        let a = ir.op_args(o);
+        let onehot = match ir.op_kind(o) {
+            OpKind::Mux if a[1] != a[2] && a[1] != q && a[2] != q => false,
+            OpKind::OnehotMux => true,
+            _ => continue,
+        };
+        if fault != ControlFault::NestedShared && walk.reads_of(*e) > 1 {
+            continue;
+        }
+        let whole = onehot.then(|| walk.decodes.whole(ir, a[0]));
+        if whole.is_some_and(|d| !d.exclusive) && fault != ControlFault::OnehotUnproved {
+            continue;
+        }
+        chain.push((node, u32::try_from(at).unwrap_or(u32::MAX)));
+        *work += a.len() - 1;
+        let held = held_entries(ir, walk.idx, &a, q, None, fault);
+        if !held.is_empty() {
+            // A split that leaves one entry is an equality only where the select is total; a
+            // node whose every entry is `q` is left alone.
+            let n = a.len() - 1;
+            let all_q = held.len() == n && held.iter().all(|h| h.cond.is_none());
+            let rest = rest_count(n, &held, fault);
+            let exact = !onehot
+                || rest > 1
+                || whole.is_some_and(|d| d.total)
+                || fault == ControlFault::OnehotTotal;
+            if !all_q && exact {
+                return Some((o, held));
+            }
+        } else if let Some(found) = nested(walk, o, chain, work) {
+            return Some(found);
+        }
+        if *work > NEST_WORK && fault != ControlFault::NestedNoBudget {
+            return None;
+        }
+        chain.pop();
     }
     None
 }
@@ -675,6 +837,7 @@ fn apply(
     // The split of the last two entries holds under the conditions of the path only: a
     // multiplexer of the path that something else reads stays as it is.
     let shared = single
+        && !hold.exact
         && fault != ControlFault::OnehotInPlace
         && edits.reads.as_ref().is_some_and(|r| {
             hold.chain
@@ -709,7 +872,8 @@ fn apply(
 }
 
 /// Splits the hold entries off the `onehot_mux` of the data of every register of module `m`.
-/// Returns the number of entries split.
+/// Returns the number of entries split and, of those, the splits of a node found below an entry
+/// ([`nested`]).
 ///
 /// # Errors
 /// A diagnostic of the Word IR builder, which would be a fault of this pass: an input that the
@@ -718,13 +882,13 @@ pub(super) fn normalise_module(
     ir: &mut WordIr,
     m: WModuleId,
     fault: ControlFault,
-) -> Result<u32, Diagnostic> {
+) -> Result<(u32, u32), Diagnostic> {
     let mut active: Vec<OpId> = ir
         .ops_of(m)
         .into_iter()
         .filter(|o| ir.op_kind(*o) == OpKind::Reg && ir.reg_shape(*o).is_some())
         .collect();
-    let mut done = 0;
+    let (mut done, mut nested_done) = (0, 0);
     let idx = Concats::of_module(ir, m);
     let decodes = Decodes::default();
     let mut edits = Edits {
@@ -735,14 +899,28 @@ pub(super) fn normalise_module(
     };
     while !active.is_empty() {
         // A split takes every `q` entry of its `onehot_mux`; a register whose walk a split
-        // made stale is walked again in the next round.
+        // made stale is walked again in the next round. The reads of the values are made when a
+        // walk first needs them and kept up to date by the edits.
+        let reads = OnceLock::new();
+        if let Some(r) = edits.reads.take() {
+            let _ = reads.set(r);
+        }
         let found = {
             let r: &WordIr = ir;
             sc_kernel::try_map(&active, |_, op| {
-                let q = ValueId::new(r.op_results(*op).start);
-                Ok(find(r, &idx, &decodes, *op, q, fault))
+                let walk = Walk {
+                    ir: r,
+                    idx: &idx,
+                    decodes: &decodes,
+                    reads: &reads,
+                    m,
+                    q: ValueId::new(r.op_results(*op).start),
+                    fault,
+                };
+                Ok(find(&walk, *op))
             })?
         };
+        edits.reads = reads.into_inner();
         let tables = Tables {
             idx: &idx,
             decodes: &decodes,
@@ -754,6 +932,7 @@ pub(super) fn normalise_module(
             next.push(*op);
             if apply(ir, m, *op, &hold, &tables, &mut edits, fault)? {
                 done += 1;
+                nested_done += u32::from(hold.exact);
             }
         }
         if done == before {
@@ -764,5 +943,5 @@ pub(super) fn normalise_module(
     if !edits.dead.is_empty() {
         ir.kill_unread_among(m, edits.dead)?;
     }
-    Ok(done)
+    Ok((done, nested_done))
 }

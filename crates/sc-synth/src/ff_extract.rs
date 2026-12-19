@@ -95,6 +95,8 @@ pub struct ControlCounts {
     pub hold_arms: u32,
     /// Hold entries split off a `onehot_mux` into a `mux` (`onehot`).
     pub onehot_holds: u32,
+    /// Of those, the splits of a node below an entry that holds nowhere itself (`onehot`).
+    pub nested_holds: u32,
 }
 
 /// What one usable flop of the library has, as the mapping reads it.
@@ -489,11 +491,19 @@ pub enum ControlFault {
     EnableUnproved,
     /// The enable is removed even when a reset acts under it.
     EnableUnderResetDropped,
+    /// The walk does not look for a hold below an entry that holds nowhere itself.
+    NestedNoDescend,
+    /// The walk goes into an entry that another op reads too.
+    NestedShared,
+    /// The walk below the first node goes on past its bound of work.
+    NestedNoBudget,
+    /// The walk looks for a nested hold below a reset that acts under the enable.
+    NestedUnderEnableReset,
 }
 
 impl ControlFault {
     /// Every fault but `None`, in a fixed order.
-    pub const ALL: [ControlFault; 20] = [
+    pub const ALL: [ControlFault; 24] = [
         ControlFault::OnehotUnproved,
         ControlFault::OnehotNoAssumptions,
         ControlFault::OnehotTotal,
@@ -514,6 +524,10 @@ impl ControlFault {
         ControlFault::HoldUnproved,
         ControlFault::EnableUnproved,
         ControlFault::EnableUnderResetDropped,
+        ControlFault::NestedNoDescend,
+        ControlFault::NestedShared,
+        ControlFault::NestedNoBudget,
+        ControlFault::NestedUnderEnableReset,
     ];
 
     /// The name as the `MUTATE:` line of a case writes it after `ff_extract.`.
@@ -541,6 +555,10 @@ impl ControlFault {
             ControlFault::HoldUnproved => "hold_unproved",
             ControlFault::EnableUnproved => "enable_unproved",
             ControlFault::EnableUnderResetDropped => "enable_under_reset_dropped",
+            ControlFault::NestedNoDescend => "nested_no_descend",
+            ControlFault::NestedShared => "nested_shared",
+            ControlFault::NestedNoBudget => "nested_no_budget",
+            ControlFault::NestedUnderEnableReset => "nested_under_enable_reset",
         }
     }
 }
@@ -620,8 +638,9 @@ pub fn take_controls_among(
     let mut split_modules = Vec::new();
     for m in word.modules() {
         if !word.is_library(m) {
-            let n = onehot::normalise_module(&mut split, m, fault)?;
+            let (n, nested) = onehot::normalise_module(&mut split, m, fault)?;
             counts.onehot_holds += n;
+            counts.nested_holds += nested;
             if n > 0 {
                 split_modules.push(m);
             }

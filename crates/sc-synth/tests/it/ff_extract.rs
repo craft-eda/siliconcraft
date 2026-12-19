@@ -308,6 +308,7 @@ fn a_hold_in_either_phase_is_the_enable() {
             fold_unproven: 0,
             hold_arms: 0,
             onehot_holds: 0,
+            nested_holds: 0,
         }
     );
     for k in 0..2 {
@@ -2137,4 +2138,92 @@ fn an_array_register_takes_a_hold_and_a_reset_as_a_whole() {
         (counts.registers, counts.holds, counts.resets, counts.bits),
         (1, 1, 1, 4)
     );
+}
+
+/// Every op of every module of `ir`: kind, operands and attributes, in module and op order.
+fn ops_text(ir: &WordIr) -> Vec<String> {
+    let mut out = Vec::new();
+    for m in ir.modules() {
+        for op in ir.ops_of(m) {
+            out.push(format!(
+                "{:?} {:?} {:?}",
+                ir.op_kind(op),
+                ir.op_args(op),
+                ir.op_attr(op)
+            ));
+        }
+    }
+    out
+}
+
+#[test]
+fn random_nested_holds_keep_the_next_state_at_any_thread_count() {
+    // Trees of multiplexers with the register output at random leaves, several registers in a
+    // module, with and without a reset. The runner checks the next states against the input,
+    // `exact_holds` checks them run by run, and the result is the same at 1 and 8 threads.
+    let mut nested = 0;
+    for seed in 0..200u64 {
+        let mut rng = Rng(seed);
+        let mut ir = WordIr::new();
+        let m = ir.add_module("top").unwrap();
+        let clk = input(&mut ir, m, "clk", 1);
+        let sels: Vec<ValueId> = (0..5)
+            .map(|i| input(&mut ir, m, &format!("s{i}"), 1))
+            .collect();
+        let data: Vec<ValueId> = (0..3)
+            .map(|i| input(&mut ir, m, &format!("x{i}"), 2))
+            .collect();
+        let zero = konst(&mut ir, m, 2, 0);
+        for r in 0..3 {
+            let reset = (rng.below(3) == 0).then(|| Reset {
+                kind: ResetKind::Sync,
+                signal: sels[4],
+                value: zero,
+            });
+            // A full tree of depth 2 to 4: each leaf is `q` or a data input.
+            let depth = 2 + rng.below(3);
+            let leaves: Vec<u64> = (0..1u64 << depth).map(|_| rng.below(4)).collect();
+            let picks: Vec<usize> = (0..depth).map(|_| rng.below(4) as usize).collect();
+            let q = fed_reg(
+                &mut ir,
+                m,
+                &format!("q{r}[1:0]"),
+                clk,
+                2,
+                None,
+                reset,
+                |ir, q| {
+                    let mut level: Vec<ValueId> = leaves
+                        .iter()
+                        .map(|l| if *l == 0 { q } else { data[*l as usize - 1] })
+                        .collect();
+                    for s in &picks {
+                        level = level
+                            .chunks(2)
+                            .map(|p| {
+                                if p[0] == p[1] {
+                                    p[0]
+                                } else {
+                                    mux(ir, m, sels[*s], p[0], p[1])
+                                }
+                            })
+                            .collect();
+                    }
+                    level[0]
+                },
+            );
+            output(&mut ir, m, &format!("q{r}"), q);
+        }
+        let (out, c, _) = take(&ir);
+        assert_eq!(exact_holds(&ir, &out).unwrap(), 0, "seed {seed}");
+        nested += c.nested_holds;
+        let run = |threads: usize| {
+            sc_kernel::pool(threads).unwrap().install(|| {
+                let t = take_controls_with(&ir, ProofBudget::DEFAULT, &Job::default()).unwrap();
+                (ops_text(&t.ir), t.counts)
+            })
+        };
+        assert_eq!(run(1), run(8), "seed {seed}");
+    }
+    assert!(nested > 50, "{nested}");
 }
