@@ -391,6 +391,14 @@ mod tests {
     }
 
     #[test]
+    fn the_bound_of_the_hold_splits_is_the_default_width_of_a_gate_group() {
+        assert_eq!(
+            by("synth.clock_gating.min_width").default,
+            KnobValue::Int(i64::from(crate::ff_extract::HOLD_MIN_BITS))
+        );
+    }
+
+    #[test]
     fn every_default_passes_its_own_check_and_has_help() {
         for d in all() {
             assert_eq!(d.check(&d.default).unwrap(), d.default, "{}", d.name);

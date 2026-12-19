@@ -23,7 +23,8 @@
 //! the pass against the input, like the rest of the pass.
 //!
 //! Narrow registers. No split is made in a register of fewer than [`HOLD_MIN_BITS`] bits, unless
-//! the walk went through the `extract` of an array row: the enable of such a register may get no
+//! the walk goes through the `extract` of an array row or went through it in an earlier round
+//! (a split removes the `extract`): the enable of such a register may get no
 //! clock gate, and is then logic in front of the data pin that reads the whole hold condition.
 //! The hold stays an entry of the data, where the mapper weighs it with the rest of the cone.
 //!
@@ -63,8 +64,9 @@
 //!
 //! Two arms of a `mux`. After `canonicalize` has joined the equal entries, the two paths of a
 //! `case` are `mux(c, a, b)`, not a `onehot_mux`. The rule is general, not tied to a `case`: it
-//! takes every `mux` on the data of a register (or its row, through an `extract`) that is no step
-//! of the register (no arm is `q` or a constant) and has an arm that holds, for example the data
+//! takes every `mux` on the data of a register of at least [`HOLD_MIN_BITS`] bits (or of a row,
+//! through an `extract`) that is no step of the register (no arm is `q` or a constant) and has an
+//! arm that holds, for example the data
 //! of `if (a) r <= x; else if (b) r <= y;`. The `mux` is the same split with the select `(c, !c)`,
 //! which is exclusive and total: the hold bit is the `or` of `c` (or `!c`) and the condition of
 //! each arm that holds, and the rest is `mux(c, x_a, x_b)`. It is an equality everywhere, so a
@@ -146,10 +148,10 @@ const NEST_WORK: usize = 128;
 /// register may get no gate of its own, and its enable is then built as logic in front of the
 /// data pin where no library flop carries it; the condition of the hold (often the stall and
 /// branch logic) then lengthens the data path it was meant to leave. A row of an array
-/// register, read through an `extract`, is split at any width: the rows of one file share the
-/// form of their enable and the file is what the split is for. The pass runs in `elaborate`,
+/// register, read through an `extract` in this round or an earlier one, is split at any width:
+/// the rows of one file share the form of their enable and the file is what the split is for. The pass runs in `elaborate`,
 /// before the library and the gating knobs are known, so the bound is fixed.
-const HOLD_MIN_BITS: u32 = 4;
+pub(crate) const HOLD_MIN_BITS: u32 = 4;
 
 /// An entry of a `onehot_mux` that keeps the register.
 #[derive(Clone)]
@@ -297,6 +299,9 @@ struct Walk<'a> {
     reads: &'a OnceLock<Reads>,
     m: WModuleId,
     q: ValueId,
+    /// The register is a row of an array register: an earlier round split it through the
+    /// `extract` of its row, so it is split at any width.
+    row: bool,
     fault: ControlFault,
 }
 
@@ -338,10 +343,11 @@ fn find(walk: &Walk<'_>, op: OpId) -> Option<Hold> {
         fault == ControlFault::NestedUnderEnableReset
             || (peeled && matches!(peel(true, kind, false, fault), Peel::Take(_)))
     };
-    // A split with no window in a register below the bound is not made ([`HOLD_MIN_BITS`]).
+    // A split in a register below the bound is made only for a row of an array register: the
+    // walk went through the `extract` of the row, now or in an earlier round ([`HOLD_MIN_BITS`]).
     let narrow = ir.value_width(q) < HOLD_MIN_BITS;
     let split_ok = |window: Option<(OpId, u32, u32)>| {
-        window.is_some() || !narrow || fault == ControlFault::OnehotNarrow
+        window.is_some() || walk.row || !narrow || fault == ControlFault::OnehotNarrow
     };
     let below = |chain: Vec<(OpId, u32)>, node: OpId, takes: bool| {
         if !takes || fault == ControlFault::NestedNoDescend {
@@ -928,6 +934,9 @@ pub(super) fn normalise_module(
     let (mut done, mut nested_done) = (0, 0);
     let idx = Concats::of_module(ir, m);
     let decodes = Decodes::default();
+    // The registers a round split through the `extract` of a row: the split removes the
+    // `extract`, and the later rounds still know the register as a row.
+    let mut rows: BTreeSet<OpId> = BTreeSet::new();
     let mut edits = Edits {
         reads: None,
         nots: BTreeMap::new(),
@@ -952,6 +961,7 @@ pub(super) fn normalise_module(
                     reads: &reads,
                     m,
                     q: ValueId::new(r.op_results(*op).start),
+                    row: rows.contains(op),
                     fault,
                 };
                 Ok(find(&walk, *op))
@@ -967,6 +977,9 @@ pub(super) fn normalise_module(
         for (op, hold) in active.iter().zip(found) {
             let Some(hold) = hold else { continue };
             next.push(*op);
+            if hold.window.is_some() && fault != ControlFault::OnehotRowForgotten {
+                rows.insert(*op);
+            }
             if apply(ir, m, *op, &hold, &tables, &mut edits, fault)? {
                 done += 1;
                 nested_done += u32::from(hold.exact);

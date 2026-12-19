@@ -62,6 +62,8 @@ use crate::codes::{SYN0114, SYN0115, SYN0116};
 mod arms;
 pub mod holds;
 mod onehot;
+#[cfg(test)]
+pub(crate) use onehot::HOLD_MIN_BITS;
 mod split_check;
 use crate::word::WordSubject;
 use sc_api::fact::Fact;
@@ -536,11 +538,13 @@ pub enum ControlFault {
     /// A hold entry is split off the data of a register narrower than the bound, with no
     /// `extract` of a row on the way.
     OnehotNarrow,
+    /// A row of an array register is not known as a row once a split removed its `extract`.
+    OnehotRowForgotten,
 }
 
 impl ControlFault {
     /// Every fault but `None`, in a fixed order.
-    pub const ALL: [ControlFault; 26] = [
+    pub const ALL: [ControlFault; 27] = [
         ControlFault::OnehotUnproved,
         ControlFault::OnehotNoAssumptions,
         ControlFault::OnehotTotal,
@@ -567,6 +571,7 @@ impl ControlFault {
         ControlFault::NestedUnderEnableReset,
         ControlFault::NestedNarrow,
         ControlFault::OnehotNarrow,
+        ControlFault::OnehotRowForgotten,
     ];
 
     /// The name as the `MUTATE:` line of a case writes it after `ff_extract.`.
@@ -600,6 +605,7 @@ impl ControlFault {
             ControlFault::NestedUnderEnableReset => "nested_under_enable_reset",
             ControlFault::NestedNarrow => "nested_narrow",
             ControlFault::OnehotNarrow => "onehot_narrow",
+            ControlFault::OnehotRowForgotten => "onehot_row_forgotten",
         }
     }
 }
