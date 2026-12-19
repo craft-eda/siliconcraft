@@ -835,7 +835,7 @@ fn a_load_with_an_operand_from_the_graph_is_wrd0129() {
     assert_eq!(got[0].0, "WRD0129");
     assert_eq!(
         got[0].1,
-        "u_adc.ai is a load on the wire \"io\" of module \"top\": it must be an input of a cell, with an `undef` operand"
+        "u_adc.ai is a load on the wire \"io\" of module \"top\": it must be an input of a cell, with an `undef` or a constant operand"
     );
 }
 

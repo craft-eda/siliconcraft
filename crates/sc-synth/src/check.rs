@@ -525,7 +525,7 @@ fn lower_golden(
     design: &Design,
     (libs, lib): (&LibSet, &MatchLib),
     lower_opts: &LowerOpts,
-    (undef, check): (crate::golden_word::Undef, Option<&CheckOpts>),
+    check: Option<&CheckOpts>,
     job: &Job,
 ) -> Result<(Lowered, TreeCounts, Vec<Diagnostic>, u64), Vec<Diagnostic>> {
     let faults = crate::golden_word::GoldenFaults {
@@ -533,11 +533,8 @@ fn lower_golden(
         conflicts: check.and_then(|c| c.budget.conflicts),
         ..crate::golden_word::GoldenFaults::default()
     };
-    let expanded = crate::golden_word::golden_word_with(golden, design, undef, job, faults)?;
-    let mut opts = lower_opts.clone();
-    if let Some(g) = &expanded {
-        opts.undef_consts = std::sync::Arc::clone(&g.consts);
-    }
+    let expanded = crate::golden_word::golden_word_with(golden, design, job, faults)?;
+    let opts = lower_opts.clone();
     // The snapshot of the Word IR right before `csa_merge`: the truth of the merge.
     let thawed = expanded.is_none().then(|| golden.thawed());
     let word = expanded
@@ -611,7 +608,7 @@ pub fn golden_bit(
     design: &Design,
     (libs, lib): (&LibSet, &MatchLib),
     lower_opts: &LowerOpts,
-    (mode, undef): (GoldMode, crate::golden_word::Undef),
+    mode: GoldMode,
     job: &Job,
     check: Option<&CheckOpts>,
 ) -> Result<GoldenBit, Vec<Diagnostic>> {
@@ -619,7 +616,7 @@ pub fn golden_bit(
     // part of the check is measured; they cost nothing without a subscriber.
     let lower_span = tracing::info_span!("phase", name = "golden_lower").entered();
     let (mut lowered, trees, notes, open) =
-        lower_golden(golden, design, (libs, lib), lower_opts, (undef, check), job)?;
+        lower_golden(golden, design, (libs, lib), lower_opts, check, job)?;
     // The stage `lower` propagates the constants of the instances into the modules, so the netlist
     // is compared with the propagated modules, as the Bit IR of the stage `map` is. The pass is
     // checked here as it is in the stage `lower`, so its folding rules are not trusted: the facts
@@ -795,7 +792,7 @@ fn check_golden_mode(
         &lower_opts.into(),
         // The records are claims that the comparison tests; the fill of `lower` is the same on
         // both sides for what no pass refined.
-        (mode, crate::golden_word::Undef::Fill),
+        mode,
         job,
         Some(opts),
     )?;

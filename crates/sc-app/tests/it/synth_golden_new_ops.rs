@@ -125,15 +125,16 @@ fn a_decoded_read_with_padding_passes_by_its_records() {
 }
 
 #[test]
-fn dropping_the_records_of_a_decoded_read_fails_with_a_difference() {
+fn dropping_the_records_of_a_decoded_read_is_syn1715() {
     // The netlist reads 0 where the tree has padding; without the records the golden side
-    // leaves the padding to the fill of `lower` (the other arm), which is another value.
+    // has no value for the padding: `SYN1715`.
     let reg = registry();
     let mut c = design(&reg, READ5, READ5);
     flow(&reg, &mut c);
     check(&reg, &mut c).unwrap();
     set_records(&mut c, &[]);
-    differs(&check(&reg, &mut c).unwrap_err());
+    let e = check(&reg, &mut c).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN1715", "{e:?}");
 }
 
 const MEMORY: &str = "sc.word 1
@@ -204,34 +205,31 @@ module \"top\" {
 }
 ";
 
-/// The netlist: the first free value became 9, the second took the other arm.
-const REFINED: &str = "sc.word 1
-module \"top\" {
-  %0 = input \"s\" : i1
-  %1 = input \"a\" : i4
-  %2 = input \"b\" : i4
-  %3 = const 0x9 : i4
-  %4 = mux %0, %1, %3 : i4
-  output \"y1\" %4
-  output \"y2\" %2
-}
-";
-
 #[test]
 fn two_free_values_refined_by_records_pass_and_a_dropped_or_wrong_record_fails() {
     let reg = registry();
-    let mut c = design(&reg, TWO_UNDEFS, REFINED);
+    let mut c = design(&reg, TWO_UNDEFS, TWO_UNDEFS);
     flow(&reg, &mut c);
     let a = Anchor::source;
     let nine = UndefValue::Const(Bits::from_u64(4, 9).unwrap());
-    set_records(
-        &mut c,
-        &[row(a(0), nine.clone()), row(a(1), UndefValue::OtherArm)],
+    // `refine_undef` took the other arm of each, and wrote the records.
+    let lines: Vec<String> = records(&c).iter().map(ToString::to_string).collect();
+    assert_eq!(
+        lines,
+        [
+            "// undef: top anchor 0 = other_arm",
+            "// undef: top anchor 1 = other_arm"
+        ]
     );
     check(&reg, &mut c).unwrap_or_else(|e| panic!("{e:?}"));
-    // The record of the first free value dropped: the fill gives the other arm, not the 9.
+    // The record of the first free value dropped: the golden side has no value for it.
     set_records(&mut c, &[row(a(1), UndefValue::OtherArm)]);
-    differs(&check(&reg, &mut c).unwrap_err());
+    let e = check(&reg, &mut c).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN1715", "{e:?}");
+    assert_eq!(
+        e.message,
+        "module top: the free value of anchor 0 has no record of its refinement"
+    );
     // A record that says another constant.
     set_records(
         &mut c,

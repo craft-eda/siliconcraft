@@ -87,6 +87,8 @@ fn word_design(with_add: bool) -> WordIr {
     let dc = ir
         .add_op(m, OpSpec::Undef { width: 2 }, None, None)
         .unwrap();
+    ir.set_op_anchor(dc, Some(sc_word::Anchor::source(0)))
+        .unwrap();
     let dc = ValueId::new(ir.op_results(dc).start);
     let and = nary(&mut ir, m, OpKind::And, &[a, b]);
     let xor = nary(&mut ir, m, OpKind::Xor, &[dc, b]);
@@ -245,14 +247,17 @@ fn lower_commits_the_bit_ir() {
         .count();
     assert_eq!(flops, 2);
     assert_ne!(c.db.snapshot().epoch, before);
-    // The note about the `undef` is emitted once, and the metrics are recorded.
-    let notes = emitted(&mut c);
-    let dc: Vec<_> = notes
-        .iter()
-        .filter(|d| d.code().as_str() == "SYN0102")
-        .collect();
-    assert_eq!(dc.len(), 1, "{notes:?}");
-    assert!(dc[0].message.contains("2 bits"), "{}", dc[0].message);
+    // The free value is refined by `refine_undef` and recorded, and the metrics are recorded.
+    let rows: Vec<String> =
+        c.db.snapshot()
+            .design
+            .ext::<sc_word::UndefRecords>(&sc_word::UNDEF_RECORDS)
+            .unwrap()
+            .rows()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+    assert_eq!(rows, ["// undef: top anchor 0 = const 0x0 : i2"]);
     // One undo removes the Bit IR.
     c.db.undo().unwrap();
     assert!(bit_of(&c).is_none());
@@ -322,16 +327,21 @@ fn self_check_off_is_syn0005() {
         .iter()
         .filter(|d| d.code().as_str() == "SYN0005")
         .collect();
-    // One note for each pass that ran: `retype_array_reg` (the design has a register), `lower`,
+    // One note for each pass that ran: `retype_array_reg` (the design has a register), `refine_undef` (the design has a free value), `lower`,
     // `port_constants` and `inline`. The second `ff_extract` takes only the registers that
     // `sroa` made, and the design has none; `merge_modules` runs only with `hier.mode = shared`.
-    assert_eq!(off.len(), 4, "{notes:?}");
+    assert_eq!(off.len(), 5, "{notes:?}");
     assert!(
         off[0].message.contains("pass retype_array_reg "),
         "{}",
         off[0].message
     );
-    assert!(off[1].message.contains("pass lower "), "{}", off[1].message);
+    assert!(
+        off[1].message.contains("pass refine_undef "),
+        "{}",
+        off[1].message
+    );
+    assert!(off[2].message.contains("pass lower "), "{}", off[2].message);
 }
 
 #[test]
@@ -985,6 +995,9 @@ fn a_pipeline_without_inline_records_no_copy() {
     assert!(copied_after(None).is_some());
     // The choice is a pass: leaving `inline` out copies nothing, so nothing is recorded as
     // copied (the golden side of `synth.check` then makes no copy either).
-    assert_eq!(copied_after(Some(&["lower", "port_constants"])), None);
-    assert!(copied_after(Some(&["lower", "inline"])).is_some());
+    assert_eq!(
+        copied_after(Some(&["refine_undef", "lower", "port_constants"])),
+        None
+    );
+    assert!(copied_after(Some(&["refine_undef", "lower", "inline"])).is_some());
 }

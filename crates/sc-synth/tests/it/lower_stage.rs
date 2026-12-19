@@ -14,51 +14,51 @@ const HEAD: &str = "sc.word 1\nmodule \"top\" {\n  %0 = input \"a\" : i4\n  %1 =
 const CASES: &[(&str, &str)] = &[
     (
         "  %3 = shiftx %0, %1 : i2\n",
-        "word.shiftx of wop#3 after expand_shiftx: a `shiftx` is not legal",
+        "word.shiftx of wop#3 after refine_undef: a `shiftx` is not legal",
     ),
     (
         "  %3 = array_create %0, %0 : !array<2 x i4>\n",
-        "word.array_create of wop#3 after expand_shiftx: an array op is not legal",
+        "word.array_create of wop#3 after refine_undef: an array op is not legal",
     ),
     (
         "  %3 = array_create %0, %0 : !array<2 x i4>\n  %4 = array_get %3, %1 : i4\n",
-        "word.array_get of wop#4 after expand_shiftx: an array op is not legal",
+        "word.array_get of wop#4 after refine_undef: an array op is not legal",
     ),
     (
         "  %3 = array_create %0, %0 : !array<2 x i4>\n  %4 = array_inject %3, %1, %0 : !array<2 x i4>\n",
-        "word.array_inject of wop#4 after expand_shiftx: an array op is not legal",
+        "word.array_inject of wop#4 after refine_undef: an array op is not legal",
     ),
     (
         "  %3 = memory \"mem[0:1][3:0]\" keep : !array<2 x i4>\n",
-        "word.memory of wop#3 after expand_shiftx: a memory op is not legal",
+        "word.memory of wop#3 after refine_undef: a memory op is not legal",
     ),
     (
         "  %3 = memory \"mem[0:1][3:0]\" keep : !array<2 x i4>\n  %4 = read_port %3, %1 : i4\n",
-        "word.read_port of wop#4 after expand_shiftx: a memory op is not legal",
+        "word.read_port of wop#4 after refine_undef: a memory op is not legal",
     ),
     (
         "  %3 = memory \"mem[0:1][3:0]\" keep : !array<2 x i4>\n  write_port %3, %2, %1, %2, %0, %0 prio 0\n",
-        "word.write_port of wop#4 after expand_shiftx: a memory op is not legal",
+        "word.write_port of wop#4 after refine_undef: a memory op is not legal",
     ),
     (
         "  %3 = bitcast %0 : !array<2 x i2>\n",
-        "word.bitcast of wop#3 after expand_shiftx: an array type is not legal",
+        "word.bitcast of wop#3 after refine_undef: an array type is not legal",
     ),
     (
         "  %3 = const 0xff : !array<2 x i4>\n",
-        "word.const of wop#3 after expand_shiftx: an array type is not legal",
+        "word.const of wop#3 after refine_undef: an array type is not legal",
     ),
     (
         "  %3 = const 0xff : !array<2 x i4>\n  %4 = freeze %3 : !array<2 x i4>\n",
-        "word.freeze of wop#4 after expand_shiftx: an array type is not legal",
+        "word.freeze of wop#4 after refine_undef: an array type is not legal",
     ),
     (
         "  %3 = const 0xff : !array<2 x i4>\n  %4 = const 0x0 : !array<2 x i4>\n  %5 = mux %1, %3, %4 : !array<2 x i4>\n",
-        "word.mux of wop#5 after expand_shiftx: an array type is not legal",
+        "word.mux of wop#5 after refine_undef: an array type is not legal",
     ),
     (
         "  %3 = const 0xff : !array<2 x i4>\n  %4 = reg \"q[7:0]\" %2, %3 : !array<2 x i4>\n",
-        "word.reg of wop#4 after expand_shiftx: an array type is not legal",
+        "word.reg of wop#4 after refine_undef: an array type is not legal",
     ),
 ];
 

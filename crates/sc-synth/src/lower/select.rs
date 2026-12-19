@@ -15,26 +15,10 @@ impl Lowerer<'_> {
         let s = self.operand(md, args[0])?[0];
         let t = self.operand(md, args[1])?;
         let f = self.operand(md, args[2])?;
-        // A bit that one arm leaves open takes the other arm: the don't care may be either value.
-        let (dt, df) = (md.dc.get(&args[1]), md.dc.get(&args[2]));
-        let open = |m: Option<&Vec<bool>>, k: usize| m.is_some_and(|m| m[k]);
         let mut out = Vec::with_capacity(t.len());
         for k in 0..t.len() {
-            out.push(match (open(dt, k), open(df, k)) {
-                (true, true) => Lit::FALSE,
-                (true, false) => {
-                    md.dc_arm_bits += 1;
-                    f[k]
-                }
-                (false, true) => {
-                    md.dc_arm_bits += 1;
-                    t[k]
-                }
-                (false, false) => self.mux(md.b, s, t[k], f[k], dp)?,
-            });
+            out.push(self.mux(md.b, s, t[k], f[k], dp)?);
         }
-        // The bits that both arms leave open stay open: the one rule of `dc::mask_of`.
-        self.record_dc(md, op);
         Ok(out)
     }
 

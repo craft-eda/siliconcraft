@@ -968,11 +968,23 @@ fn r4_side(
         {
             map.insert(u, *input);
         }
+        // A free value that no anchor pairs is 0 on both sides: `lower` refuses `undef`.
+        if !map.contains_key(&u) {
+            let zero = Bits::zero(ir.value_width(u));
+            let c = ir.add_op(m, OpSpec::Const(&zero), None, None)?;
+            map.insert(u, ValueId::new(ir.op_results(c).start));
+        }
     }
     let map = resolve_chains(&map);
     value = map.get(&value).copied().unwrap_or(value);
     ir.add_op(m, OpSpec::Output { name: "o", value }, None, None)?;
     ir.replace_uses_map(&map)?;
+    let free_ops: Vec<OpId> = ir
+        .ops_of(m)
+        .into_iter()
+        .filter(|o| ir.op_kind(*o) == OpKind::Undef)
+        .collect();
+    ir.kill_ops(&free_ops)?;
     let order = ir.topological_order(m);
     ir.reorder_module(m, &order)?;
     Ok(())

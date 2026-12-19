@@ -22,7 +22,6 @@ pub const SYN0006: Code = Code::error("SYN0006");
 /// An op has no lowering to the Bit IR.
 pub const SYN0101: Code = Code::error("SYN0101");
 /// An `undef` was lowered to 0.
-pub const SYN0102: Code = Code::note("SYN0102");
 /// No usable cell drives a tri-state port.
 pub const SYN0103: Code = Code::error("SYN0103");
 /// A tri-state driver does not drive a port.
@@ -72,7 +71,6 @@ pub const SYN0127: Code = Code::error("SYN0127");
 /// A wire of the Word IR cannot be lowered.
 pub const SYN0128: Code = Code::error("SYN0128");
 /// A select took the other arm of an `undef` arm.
-pub const SYN0129: Code = Code::note("SYN0129");
 /// Register enables kept on the flop only for clock gating.
 pub const SYN0130: Code = Code::note("SYN0130");
 /// A counter tree of the golden side of `synth.check` is not proved and is lowered as chained
@@ -106,7 +104,6 @@ pub const SYN0206: Code = Code::error("SYN0206");
 /// The design has no library set to price the logic optimisation with.
 pub const SYN0207: Code = Code::error("SYN0207");
 /// A divide or remainder by the constant 0 was lowered to 0.
-pub const SYN0113: Code = Code::note("SYN0113");
 /// No usable cell implements a function the synthesis needs.
 pub const SYN0301: Code = Code::error("SYN0301");
 /// A cell that the RTL instantiates is not usable (no pass raises it yet).
@@ -607,6 +604,11 @@ pub const SYN1723: Code = Code::error("SYN1723");
 /// The sweep of the miter of a web of the row check of `sroa` proved nothing.
 pub const SYN1724: Code = Code::note("SYN1724");
 
+/// A free value that `refine_undef` refines has no anchor, so no record can name it.
+pub const SYN1725: Code = Code::error("SYN1725");
+/// `refine_undef` could not apply an edit.
+pub const SYN1726: Code = Code::error("SYN1726");
+
 /// The library has no tie cell for a constant that the design uses.
 pub const TIE_NO_CELL: Code = Code::error("APP0901");
 /// The tie cell named by the `tie.cell` knob does not give a needed constant.
@@ -677,11 +679,6 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0101,
         summary: "op has no lowering to the Bit IR",
         explanation: "The lowering from the Word IR to the Bit IR has no rule for this op or for this `icmp` predicate. Ops that are not legal at the expand stage (array and memory ops, array types) are refused before the rule match with `WRD0140`; every other op kind and predicate of a Word IR that passes its verifier has a rule, so the code reports an IR that the verifier would have refused. The message names the module, the op, its kind and its number of operands. The command fails and the design is unchanged. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0102,
-        summary: "undef lowered to 0",
-        explanation: "An `undef` value may take any value, and the lowering takes 0, the value that costs the least: every candidate has the same cost, so the tie goes to 0. The note is raised once per module and counts the bits. The Word IR leaves the bit open, so the self-check does not compare it. Severity: note.",
     },
     CodeInfo {
         code: SYN0103,
@@ -789,11 +786,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The lowering writes each entry of the attach list of a Word module as one wire for each bit, with the `inout` ports of the module as `inout` port bits. A member has no place in the Bit IR when the callee of an instance failed to lower, when the cell of the library lacks the pin that the `inout` port names (a port `p` of one bit is the pin `p`, or `p[0]`; a port of `w` bits is the pins `p[0]` to `p[w-1]`), or when the instance has no output or input bit of that number. The wire is not dropped: the module fails. The message names the module, the wire and the member. Severity: error.",
     },
     CodeInfo {
-        code: SYN0129,
-        summary: "select took the other arm of an undef",
-        explanation: "A `mux` has don't-care bits in one arm. An `undef` may take any value, so the lowering takes the bits of the other arm there, which makes no gate. The note is raised once per module and counts the bits of the selects that did so. The Word IR leaves the don't-care bits open, so the self-check does not compare them. Severity: note.",
-    },
-    CodeInfo {
         code: SYN0130,
         summary: "enables kept on the flop for clock gating",
         explanation: "With `synth.clock_gating.enable` on, the pass `legalize_dff` keeps the enable of a register on its flop whether or not a library flop carries it, so that the stage `clock_gating` reads it as a literal. Per module, the flop bits whose enable no usable library flop carries together with their asynchronous controls: a register that the stage `clock_gating` does not gate has the enable built by the stage `map` as logic in front of the data pin, which the logic optimisation did not see. The message names the module, the bits and the first names. Severity: note.",
@@ -877,11 +869,6 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0543,
         summary: "the check against the frozen Word IR left outputs unproved",
         explanation: "`synth.check` compared the netlist with the frozen Word IR and found no output that differs, but did not prove every output equal within its budgets: `sat.inproc_conflicts` a call, the rounds of doubled budgets within `check.escalation_conflicts` per module. A warning `CHK0002` names each open output. The command ends ok. The message gives the number of open outputs and of outputs compared; the step counts them in `outputs_unproved`. A difference is still `CHK0001` and fails the command. Severity: warning.",
-    },
-    CodeInfo {
-        code: SYN0113,
-        summary: "divide by the constant 0 lowered to 0",
-        explanation: "A `divu`, `divs`, `modu` or `mods` has the constant 0 as divisor. The Word IR leaves every bit of the result open, and the lowering takes 0 for each bit. The note is raised once per module and counts the bits. The self-check does not compare the open bits. A divisor that is not constant is not reported: no gate is made for zero. Severity: note.",
     },
     CodeInfo {
         code: SYN0109,
@@ -2007,6 +1994,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1724,
         summary: "the sweep of the miter of a web of the row check of sroa proved nothing",
         explanation: "The row check of `sroa` sweeps the miter of each web once (a SAT sweep, serial for one web) before it asks one call for each bit, and a bit that merged with the constant 0 needs no call. A web that the sweep could not take (a network that does not fit the numbering of the sweep, a simulation graph that is too large) is not swept: nothing is proved by it, every bit of the web has a call of its own under `sat.inproc_conflicts`, and the result of `sroa` is kept. The message names the module and the reason. A cancelled job or an exhausted work budget is not this note: it ends the step with its own code. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1725,
+        summary: "a free value that refine_undef refines has no anchor",
+        explanation: "The pass `refine_undef` gives every `undef` a value and writes a record of it (`UNDEF_RECORDS`), so that the golden side of `synth.check` can apply the same refinement. A record names the free value by its anchor (`undef.rs`, the column `ops_anchor`), and this `undef` has none, so the refinement could not be named and the pass leaves the design as it was. The frontend gives an anchor to every `undef` before the frozen copy; an `undef` made by a pass of its own must carry one too. The message names the module and the op. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1726,
+        summary: "refine_undef could not apply an edit",
+        explanation: "The pass `refine_undef` replaces each `undef` by a constant or by the other arm of the `mux` that reads it, and each `freeze` by its operand. The Word IR refused one of these edits (a width that differs, an op that is gone, an operand that is no operand). The pass finds each edit from the IR it was given, so this is an internal fault. The design is left as it was. The message names the module, the op and the refusal. Severity: error.",
     },
     CodeInfo {
         code: TIE_NO_CELL,

@@ -296,7 +296,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WRD0129,
         summary: "a load on a wire has a value from the graph",
-        explanation: "A member of an attach entry is an input pin of an instance (a load, such as an analog input on a pad wire) and it is not an input of a library module (a cell), or its operand is not a `word.undef`. The bits of a load come from the wire, not from the graph, so its operand is a placeholder that no logic fills; a value from the graph would put the bit in the graph and on the wire. The message names the wire and the pin. Severity: error.",
+        explanation: "A member of an attach entry is an input pin of an instance (a load, such as an analog input on a pad wire) and it is not an input of a library module (a cell), or its operand is neither a `word.undef` nor a `word.const`. The bits of a load come from the wire, not from the graph, so its operand is a placeholder that no logic fills (the pass `refine_undef` turns an `undef` into a constant); a value from the graph would put the bit in the graph and on the wire. The message names the wire and the pin. Severity: error.",
     },
     CodeInfo {
         code: WRD0130,

@@ -676,10 +676,13 @@ pub fn expand_item(cfg: &ShiftxCfg, item: &ShiftxItem) -> Result<Done, Diagnosti
             cfg.fault != Some(ShiftxFault::SkipClean),
         );
         let zero = Bits::zero(item.n);
-        if used.partial {
-            records.push((Leaf::Pad(0), UndefValue::Const(zero.clone())));
-        }
-        if used.past {
+        // The golden side holds the free values of the shift form whether or not a leaf of the
+        // tree reads them, and a free value with no record is refused there (`SYN1715`): the
+        // padding and, when the start can reach the width of the operand, the free value of a
+        // start past it are each a record, `0` as the leaves read.
+        let _ = (used.partial, used.past);
+        records.push((Leaf::Pad(0), UndefValue::Const(zero.clone())));
+        if item.ws >= 32 || (1u64 << item.ws) > u64::from(item.wa) {
             records.push((Leaf::High, UndefValue::Const(zero)));
         }
         root

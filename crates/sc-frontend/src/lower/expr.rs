@@ -2539,6 +2539,10 @@ fn build_binary(
                 (_, true) => OpKind::ModS,
                 (_, false) => OpKind::ModU,
             };
+            // A four-state division by the constant 0 is x: `undef`, which `refine_undef` fills.
+            if rt.four && cval(cx, b)?.is_some_and(|c| !c.has_xz() && c.v.iter().all(|w| *w == 0)) {
+                return unknown(cx, rt, rt.width, span);
+            }
             let q = nary(cx, kind, args, span)?;
             if rt.four {
                 // The op is x for a zero divisor.

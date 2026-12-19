@@ -1027,7 +1027,7 @@ impl CsaMerge {
     .with_codes(&["SYN1723", "WRD0140"])
     .with_facts(&[Fact::Word], &[], &[])
     .with_input_kinds(&["add", "sub", "neg"])
-    .with_after(&["expand_shiftx"])
+    .with_after(&["refine_undef"])
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",

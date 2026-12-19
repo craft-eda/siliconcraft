@@ -325,6 +325,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "expand_shiftx",
     },
     FaultEnum {
+        name: "RefineFault",
+        file: "crates/sc-synth/src/refine_undef.rs",
+        group: "refine_undef",
+        prefix: "",
+        pass: "refine_undef",
+    },
+    FaultEnum {
         name: "CsaFault",
         file: "crates/sc-synth/src/csa_merge.rs",
         group: "csa_merge",

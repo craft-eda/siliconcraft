@@ -64,7 +64,7 @@ pub(super) fn golden_side(ctx: &mut Ctx, inputs: &HoldInputs) -> Result<GoldenSi
         design,
         (libs, &lib),
         &lower,
-        (mode, sc_synth::golden_word::Undef::Fill),
+        mode,
         &ctx.env.job,
         None,
     )

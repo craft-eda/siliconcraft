@@ -1,8 +1,8 @@
 //! `divu`, `divs`, `modu` and `mods`.
 //!
-//! - A divisor that is the constant 0 is a don't-care in the Word IR: the result is 0 and the
-//!   note `SYN0113` counts the bits. A divisor that is not constant makes no extra gates for
-//!   zero: the array gives whatever it gives, and the bits are don't-care.
+//! - A divisor that is the constant 0 is a free value of the Word IR (`undef` from the frontend,
+//!   filled by `refine_undef`); a divisor that is not constant makes no extra gates for zero: the
+//!   array gives whatever it gives, and the bits are don't-care.
 //! - A divisor `2^k` and a dividend with constant zero top bits are rules of the Word IR
 //!   (`canonicalize`: `div_pow2_u`, `mod_pow2_u`, `div_pow2_s`, `mod_pow2_s`; `width_reduce`:
 //!   `div_dividend`), not choices of this lowering.
@@ -101,14 +101,6 @@ impl Lowerer<'_> {
         let w = a.len();
         let signed = matches!(kind, OpKind::DivS | OpKind::ModS);
         let quotient = matches!(kind, OpKind::DivU | OpKind::DivS);
-        // The constant 0 divisor is the one literal-constant form left here; #1699 turns it into
-        // `undef` and `refine_undef`.
-        if let Some(c) = const_bits(&b)
-            && c.iter().all(|x| !*x)
-        {
-            md.div_zero_bits += w as u64;
-            return Ok(vec![Lit::FALSE; w]);
-        }
         if !signed {
             let (q, r) = self.divider(m, &a, &b, !quotient, dp)?;
             return Ok(if quotient { q } else { r });
@@ -124,20 +116,4 @@ impl Lowerer<'_> {
             self.cond_neg(m, &r, sa, dp)
         }
     }
-}
-
-/// The value of `l` when every bit is a constant. A literal pattern that is left here: the
-/// constant zero divisor is turned into `undef` by #1699.
-fn const_bits(l: &[Lit]) -> Option<Vec<bool>> {
-    l.iter()
-        .map(|x| {
-            if *x == Lit::FALSE {
-                Some(false)
-            } else if *x == Lit::TRUE {
-                Some(true)
-            } else {
-                None
-            }
-        })
-        .collect()
 }

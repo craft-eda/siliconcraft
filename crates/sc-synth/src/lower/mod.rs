@@ -52,7 +52,7 @@ use sc_bit::{BModuleId, BitIr, Lit};
 use sc_db::LibSet;
 use sc_word::{OpId, OpKind, StrId, ValueId, WModuleId, WordIr};
 
-use crate::codes::{SYN0101, SYN0102, SYN0107, SYN0113, SYN0129, SYN0138};
+use crate::codes::{SYN0101, SYN0107, SYN0138};
 use crate::knobs::DatapathKnobs;
 use crate::matchlib::MatchLib;
 
@@ -110,10 +110,6 @@ pub struct LowerOpts {
     /// (`None` in every flow; the lowering itself never reads it).
     #[doc(hidden)]
     pub csa_fault: Option<crate::csa_merge::CsaFault>,
-    /// The free values (`undef` ops) that the golden side of `synth.check` refines to a
-    /// constant by a record (`golden_word`): the op lowers to the constant, not to the fill.
-    /// Empty in every flow.
-    pub undef_consts: std::sync::Arc<BTreeMap<OpId, sc_word::Bits>>,
 }
 
 impl Default for LowerOpts {
@@ -132,7 +128,6 @@ impl Default for LowerOpts {
             csa_trees: true,
             csa_exact: true,
             csa_fault: None,
-            undef_consts: std::sync::Arc::default(),
         }
     }
 }
@@ -158,7 +153,6 @@ impl LowerOpts {
             csa_trees: true,
             csa_exact: true,
             csa_fault: None,
-            undef_consts: std::sync::Arc::default(),
         }
     }
 
@@ -262,18 +256,6 @@ pub(crate) struct TriBit {
 pub(crate) struct ModState {
     pub(crate) w: WModuleId,
     pub(crate) b: BModuleId,
-    /// The bits of the `undef` ops of the module.
-    pub(crate) undef_bits: u64,
-    /// The bits where a `mux` took the other arm of a don't-care arm.
-    pub(crate) dc_arm_bits: u64,
-    /// The bits of divides by the constant 0 that were lowered to 0.
-    pub(crate) div_zero_bits: u64,
-    /// The don't-care bits of the values that have some: `undef`, the bit moves of those,
-    /// and a `mux` whose two arms are don't care at a bit. A `mux` takes the other arm at such
-    /// a bit; every other reader sees the literal 0. Only values with a don't-care bit are
-    /// here, and a value is at most as wide as its op, so the map is bounded by the ops of the
-    /// module that move bits of a don't care.
-    pub(crate) dc: BTreeMap<ValueId, Vec<bool>>,
     /// The placeholders of values that an op read before it was lowered.
     holders: BTreeMap<ValueId, Vec<Lit>>,
     /// The placeholders whose value exists, with the literal that replaces each. They are
@@ -349,8 +331,6 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) scans: bool,
     pub(crate) scan_fault: scan::ScanFault,
     pub(crate) cast_fault: casts::CastFault,
-    /// The refined free values (`LowerOpts::undef_consts`).
-    pub(crate) undef_consts: std::sync::Arc<BTreeMap<OpId, sc_word::Bits>>,
     /// Whether the adders of the Dadda stage are logged now: while the matrix of a logged tree
     /// is summed.
     pub(crate) log_cells: bool,
@@ -409,7 +389,7 @@ pub fn lower_live(
     progress: &dyn Fn(u64, u64),
     live: &Live,
 ) -> Result<Lowered, Vec<Diagnostic>> {
-    let illegal = sc_word::check_stage(word, sc_word::Stage::ExpandShiftx);
+    let illegal = sc_word::check_stage(word, sc_word::Stage::RefineUndef);
     if !illegal.is_empty() {
         return Err(illegal);
     }
@@ -433,7 +413,6 @@ pub fn lower_live(
         l.scans = opts.scans;
         l.scan_fault = opts.scan_fault;
         l.cast_fault = opts.cast_fault;
-        l.undef_consts = std::sync::Arc::clone(&opts.undef_consts);
         l
     };
     let order = {
@@ -519,7 +498,6 @@ impl<'a> Lowerer<'a> {
             scans: false,
             scan_fault: scan::ScanFault::None,
             cast_fault: casts::CastFault::None,
-            undef_consts: std::sync::Arc::default(),
             log_cells: false,
             cell_log: Vec::new(),
             last_rows: None,
@@ -622,10 +600,6 @@ impl<'a> Lowerer<'a> {
         let mut md = ModState {
             w: wm,
             b,
-            undef_bits: 0,
-            dc_arm_bits: 0,
-            div_zero_bits: 0,
-            dc: BTreeMap::new(),
             holders: BTreeMap::new(),
             pending: Vec::new(),
             late: Vec::new(),
@@ -679,7 +653,6 @@ impl<'a> Lowerer<'a> {
         }
         self.lower_wires(&mut md);
         self.check_tri_unused(&mut md);
-        self.module_notes(&md, wm);
         if md.has_tri {
             self.tri_modules.insert(wm);
         }
@@ -688,38 +661,6 @@ impl<'a> Lowerer<'a> {
         }
         span.record("bit_nodes", self.bit.node_count() - nodes_before);
         self.failed |= was_failed;
-    }
-
-    /// The notes of a module about the bits that were lowered to a fixed value.
-    fn module_notes(&mut self, md: &ModState, wm: WModuleId) {
-        let name = self.word.module_name(wm);
-        if md.undef_bits > 0 {
-            self.diags.push(Diagnostic::new(
-                SYN0102,
-                format!(
-                    "module {name}: {} bits of undef were lowered to 0",
-                    md.undef_bits
-                ),
-            ));
-        }
-        if md.dc_arm_bits > 0 {
-            self.diags.push(Diagnostic::new(
-                SYN0129,
-                format!(
-                    "module {name}: {} bits of a select took the other arm of an undef",
-                    md.dc_arm_bits
-                ),
-            ));
-        }
-        if md.div_zero_bits > 0 {
-            self.diags.push(Diagnostic::new(
-                SYN0113,
-                format!(
-                    "module {name}: {} bits of a divide by the constant 0 were lowered to 0",
-                    md.div_zero_bits
-                ),
-            ));
-        }
     }
 
     fn lower_input(&mut self, md: &mut ModState, op: OpId) {
@@ -882,12 +823,9 @@ impl<'a> Lowerer<'a> {
         let one = |r: R<Vec<Lit>>| r.map(|l| vec![l]);
         let _heavy = self.heavy_span(op, kind);
         let result = match kind {
-            OpKind::Const
-            | OpKind::Undef
-            | OpKind::Extract
-            | OpKind::Replicate
-            | OpKind::Zext
-            | OpKind::Sext => one(self.lower_bits(md, op, kind)),
+            OpKind::Const | OpKind::Extract | OpKind::Replicate | OpKind::Zext | OpKind::Sext => {
+                one(self.lower_bits(md, op, kind))
+            }
             OpKind::Concat => {
                 let r = self.lower_bits(md, op, kind);
                 self.concat_tri(md, op);
@@ -910,7 +848,7 @@ impl<'a> Lowerer<'a> {
             }
             OpKind::Icmp => one(self.lower_icmp(md, op)),
             OpKind::Shl | OpKind::ShrU | OpKind::ShrS => one(self.lower_shift(md, op, kind)),
-            OpKind::Bitcast | OpKind::Freeze => one(self.lower_cast(md, op, kind)),
+            OpKind::Bitcast => one(self.lower_cast(md, op)),
             OpKind::Mux => one(self.lower_mux(md, op)),
             OpKind::OnehotMux => one(self.lower_onehot(md, op)),
             OpKind::Tristate => one(self.lower_tristate(md, op)),

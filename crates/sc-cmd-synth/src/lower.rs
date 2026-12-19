@@ -18,9 +18,9 @@ use sc_synth::{
     BoundaryPins, CopyMode, CsaMerge, CsaRecord, CsaRefinement, DatapathKnobs, DontUse,
     ExpandArrayGet, ExpandRefinement, ExpandShiftx, FfExtract, HierKnobs, Inline, InlineRefinement,
     Lower, LowerOpts, LowerRefinement, MatchLib, MemoryMap, MemoryMapRefinement, MergeModules,
-    PortConstants, PropagationRefinement, RetypeArrayReg, RetypeRefinement, Sroa, SroaRefinement,
-    TOPS, Tops, WordPassKnobs, WordRefinement, WordSubject, applied_in, blocks_in, has_unknown,
-    pin_rows, registers_of, tops_in, word_ids_of,
+    PortConstants, PropagationRefinement, RefineUndef, RetypeArrayReg, RetypeRefinement, Sroa,
+    SroaRefinement, TOPS, Tops, WordPassKnobs, WordRefinement, WordSubject, applied_in, blocks_in,
+    has_unknown, pin_rows, registers_of, tops_in, word_ids_of,
 };
 use sc_word::{UNDEF_RECORDS, UndefRecord, UndefRecords, WORD, WordIr};
 use schemars::JsonSchema;
@@ -375,7 +375,7 @@ impl Command<Ctx> for LowerCmd {
         )
         .with_description(
             "Lowers the Word IR of the design to the Bit IR: one module for each module that is not a library module, with the same name and one port per bit. A module is lowered after the modules it instantiates.\n\n\
-            The rules: constants and `extract`, `concat`, `replicate`, `zext` and `sext` make no node. `and`, `or` and `xor` of any number of operands, and the reductions, are balanced trees. `mux` is `(s & t) | (!s & f)` per bit. `onehot_mux` is the OR of the data ANDed with their select bits. `undef` is 0 (`SYN0102`, one note per module), except that a `mux` takes the other arm at a bit where one arm is don't care (`SYN0129`, one note per module). A register is one named flop per bit, a latch one named latch per bit and a clock gate one named element. Every control of a register stays a control of its flops, whatever the library: the enable, the asynchronous reset to a constant and the synchronous reset to a constant; the pass `legalize_dff` of the stage `dce` puts into the data the controls that no usable flop carries. A synchronous reset to a value that is not a constant goes into the data. The name is the declared name of the bit, such as `q[5]`. An instance of a library cell is a fixed cell whose pins are named by their index in the master. A `tristate` that drives an output port is a tri-state port node on the smallest usable cell with a three-state output (`SYN0103` when there is none). Any other `tristate` is `SYN0105`. `add` of two operands, `sub` and `neg` are one Brent-Kung adder (`a - b` is `a + !b + 1`). `icmp` is an XOR and a balanced OR for equality and the carry of `a - b` for the orderings, with the overflow correction for the signed ones. `shl`, `shru` and `shrs` are a logarithmic barrel shifter, and an amount at or above the width gives 0, or the sign fill for `shrs`. `macc` (made by the pass `csa_merge` of each sum of three terms or more, or with a product), `add` of more than two operands and `mul` are a Dadda counter tree of full and half adders followed by the Brent-Kung adder; a product of two sign extensions is a Baugh-Wooley array and a constant factor is a sum of shifts by canonical signed digits. `divu`, `divs`, `modu` and `mods` are an extract or a shift for a power of two and a restoring array otherwise; a divisor that is the constant 0 gives 0 (`SYN0113`). An op without a rule is `SYN0101`. Every node carries the datapath region tag of its op.\n\n\
+            The rules: constants and `extract`, `concat`, `replicate`, `zext` and `sext` make no node. `and`, `or` and `xor` of any number of operands, and the reductions, are balanced trees. `mux` is `(s & t) | (!s & f)` per bit. `onehot_mux` is the OR of the data ANDed with their select bits. `undef` and `freeze` are refused (`WRD0140`): the pass `refine_undef` of this stage removes them. A register is one named flop per bit, a latch one named latch per bit and a clock gate one named element. Every control of a register stays a control of its flops, whatever the library: the enable, the asynchronous reset to a constant and the synchronous reset to a constant; the pass `legalize_dff` of the stage `dce` puts into the data the controls that no usable flop carries. A synchronous reset to a value that is not a constant goes into the data. The name is the declared name of the bit, such as `q[5]`. An instance of a library cell is a fixed cell whose pins are named by their index in the master. A `tristate` that drives an output port is a tri-state port node on the smallest usable cell with a three-state output (`SYN0103` when there is none). Any other `tristate` is `SYN0105`. `add` of two operands, `sub` and `neg` are one Brent-Kung adder (`a - b` is `a + !b + 1`). `icmp` is an XOR and a balanced OR for equality and the carry of `a - b` for the orderings, with the overflow correction for the signed ones. `shl`, `shru` and `shrs` are a logarithmic barrel shifter, and an amount at or above the width gives 0, or the sign fill for `shrs`. `macc` (made by the pass `csa_merge` of each sum of three terms or more, or with a product), `add` of more than two operands and `mul` are a Dadda counter tree of full and half adders followed by the Brent-Kung adder; a product of two sign extensions is a Baugh-Wooley array and a constant factor is a sum of shifts by canonical signed digits. `divu`, `divs`, `modu` and `mods` are an extract or a shift for a power of two and a restoring array otherwise;. An op without a rule is `SYN0101`. Every node carries the datapath region tag of its op.\n\n\
             After the lowering, constants are propagated across module boundaries (interprocedural constant propagation, Callahan et al. 1986): a constant that every instance of a module ties to the same input bit replaces the input node in the module, and an output bit of a module that is a constant makes the matching output of each instance a constant. Two input bits that every instance connects to the same literal (or to complements of one literal) become one signal in the module, and two output bits that a module drives with the same literal (or complements) become one signal at each instance. The gates a constant or an equality decides are folded and the facts that follow cross the next boundary, until nothing new is found. The ports and the instance connections do not change; an input bit that two instances tie to different values, or that one instance drives with a signal, is left alone. One note `SYN0120` for each module that got constant inputs, `SYN0121` for each that got constant instance outputs, `SYN0124` for equal inputs and `SYN0125` for equal instance outputs. A top (`elaborate` records them) gets no constants on its inputs. The pass checks itself, with `run.self_check`: the facts are read again from the result (`SYN0122`, `SYN0126` for an input equality, `SYN0127` for an output equality) and each changed module is compared by SAT (`sat.inproc_conflicts`) with the module before the pass with only those constants and equalities substituted, in the optional phase `propagation_check` (`SYN0122`, `SYN0123`). `synth.check` runs the same pass and the same checks on the lowered Word IR before it compares.\n\n\
             With `hier.mode = shared` the modules with equal content are merged first, after the comparison with the Word IR and before the propagation (phase `merge`): two modules have equal content when every field a pass reads is equal, a top never merges and a block only with a module of its own definition, and a group of equal modules that the share rule copies into its parents is not merged, so each of its modules keeps the constants of its own instances; `SYN0134` is the note (merged modules, contents and occurrences). The modules that stay shared are the boundaries: the blocks, each module that more than one place uses and whose gates that a copy would duplicate (its own AND and XOR gates and those of the children that are no boundary) times its uses less one reach `hier.share_min_gates`, and each module with a tri-state or `inout` port. They are recorded as the applied boundaries. `hier.copy` lists definitions that are copied into their parents whatever the rule says (`SYN0141` for a name no module has, `SYN0142` for a block, which stays, `SYN0143` under `flat`, where it does nothing); a forced child never keeps its parent shared, and `tops.forced_copy` records the modules. A boundary takes the facts that hold at every one of its occurrences like any module (a constant, equal or opposite inputs, constant or equal outputs); only a port bit that a constraint names takes none, at any occurrence of its module, and `SYN0140` counts, for each module, the input bits that every occurrence ties to the same constant and that a constraint names. The stage records the groups of merged modules and the input facts applied to each survivor (`tops.group_member`, `tops.fact_code`): the golden side of `synth.check` applies those and no other to each member. The datapath regions that only merged modules used end with the merge. The output then has `contents` and `occurrences`.\n\n\
             A block (`design.block`) is a kept scope under every `hier.mode`: the copy stops at the blocks as the shared copy does (the top and each block that has an instance get their body copied, the instances of the blocks stay). With `flat` the step records the flat copy, with the buffers of the hierarchy pins in the plan of the top.\n\n\
@@ -385,14 +385,14 @@ impl Command<Ctx> for LowerCmd {
         )
         .with_see_also(&["elaborate", "lib.load", "synthesize"])
         .with_diagnostics(&[
-            "SYN0001", "SYN0002", "SYN0005", "SYN0006", "SYN0101", "SYN0102", "SYN0103", "SYN0105",
-            "SYN0106", "SYN0107", "SYN0108", "SYN0109", "SYN0110", "SYN0111", "SYN0113",
+            "SYN0001", "SYN0002", "SYN0005", "SYN0006", "SYN0101", "SYN0103", "SYN0105",
+            "SYN0106", "SYN0107", "SYN0108", "SYN0109", "SYN0110", "SYN0111",
             "SYN0120", "SYN0121", "SYN0122", "SYN0123", "SYN0124", "SYN0125", "SYN0126", "SYN0127", "SYN0128",
-            "SYN0129", "SYN0134", "SYN0136", "SYN0138", "SYN0140", "SYN0141", "SYN0142", "SYN0143", "SYN0144",
+            "SYN0134", "SYN0136", "SYN0138", "SYN0140", "SYN0141", "SYN0142", "SYN0143", "SYN0144",
             "WRD0140",
             "SYN0003", "SYN0004",
             "SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119", "SYN0137",
-            "SYN1701", "SYN1702", "SYN1703", "SYN1704", "SYN1705", "SYN1706", "SYN1707", "SYN1708", "SYN1709", "SYN1710", "SYN1711", "SYN1712", "SYN1713", "SYN1723",
+            "SYN1701", "SYN1702", "SYN1703", "SYN1704", "SYN1705", "SYN1706", "SYN1707", "SYN1708", "SYN1709", "SYN1710", "SYN1711", "SYN1712", "SYN1713", "SYN1723", "SYN1725", "SYN1726",
             "SYN0303", "SYN0304", "SYN1002", "SYN1004", "SYN1005", "SYN1006", "SYN1007",
             "SYN1008", "SYN1009", "SYN1011", "SYN1012", "SYN1013", "SYN1014", "SYN1015", "SYN1016", "SYN1017", "SYN1019", "SYN1020",
             "BIT0128",
@@ -401,7 +401,7 @@ impl Command<Ctx> for LowerCmd {
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["lower", "commit"])
-        .with_optional_phases(&["memory_map", "retype_array_reg", "sroa", "ff_extract", "expand_array_get", "r4", "expand_shiftx", "csa_merge", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "pins", "inline_plan", "inline_build", "inline_check_sides", "inline_check_hash", "inline_check_cones", "scans", "scan", "plan", "apply", "structure", "specs", "pieces"])
+        .with_optional_phases(&["memory_map", "retype_array_reg", "sroa", "ff_extract", "expand_array_get", "r4", "expand_shiftx", "refine_undef", "csa_merge", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "pins", "inline_plan", "inline_build", "inline_check_sides", "inline_check_hash", "inline_check_cones", "scans", "scan", "plan", "apply", "structure", "specs", "pieces"])
         .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
@@ -596,6 +596,19 @@ impl Command<Ctx> for LowerCmd {
             }
             if !ran?.skipped {
                 records.append(&mut expand.records);
+                expanded = Some(subject.ir);
+            }
+        }
+        if plan.has(RefineUndef::META.name) {
+            let mut refine = RefineUndef::new();
+            let mut subject = WordSubject {
+                ir: expanded.as_ref().unwrap_or(word).clone(),
+                regions: design.dp_regions.clone(),
+                onehot_conflicts: 0,
+            };
+            let ran = run_pass(&mut ctx.env, &mut refine, &mut subject, &WordRefinement)?;
+            if !ran.skipped {
+                records.append(&mut refine.records);
                 expanded = Some(subject.ir);
             }
         }

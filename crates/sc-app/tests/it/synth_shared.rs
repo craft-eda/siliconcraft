@@ -1492,7 +1492,7 @@ fn the_golden_side_gives_every_member_the_facts_of_its_survivor() {
         design,
         (libs, &lib),
         &opts,
-        (GoldMode::Shared, sc_synth::golden_word::Undef::Fill),
+        GoldMode::Shared,
         &sc_kernel::Job::default(),
         None,
     )

@@ -728,7 +728,7 @@ fn the_golden_side_of_the_check_lowers_proved_plain_sums_as_trees() {
             &design,
             (sky130(), match_lib()),
             &LowerOpts::for_golden(sc_synth::DatapathKnobs::default(), TreeProof::default()),
-            (sc_synth::GoldMode::Held, sc_synth::golden_word::Undef::Fill),
+            sc_synth::GoldMode::Held,
             &Job::default(),
             None,
         )
@@ -1088,7 +1088,7 @@ mod prove {
             &design,
             (sky130(), match_lib()),
             &LowerOpts::for_golden(sc_synth::DatapathKnobs::default(), proof),
-            (sc_synth::GoldMode::Held, sc_synth::golden_word::Undef::Fill),
+            sc_synth::GoldMode::Held,
             &Job::default(),
             None,
         )
@@ -1208,7 +1208,7 @@ mod prove {
             &design,
             (sky130(), match_lib()),
             &LowerOpts::default(),
-            (sc_synth::GoldMode::Held, sc_synth::golden_word::Undef::Fill),
+            sc_synth::GoldMode::Held,
             &Job::default(),
             None,
         )
@@ -1599,7 +1599,7 @@ mod golden_csa {
             &design,
             (sky130(), match_lib()),
             &opts,
-            (sc_synth::GoldMode::Held, sc_synth::golden_word::Undef::Fill),
+            sc_synth::GoldMode::Held,
             &Job::default(),
             None,
         )
@@ -1894,7 +1894,7 @@ fn the_golden_side_merges_nothing_when_the_flow_does_not() {
             &design,
             (sky130(), match_lib()),
             &opts,
-            (sc_synth::GoldMode::Held, sc_synth::golden_word::Undef::Fill),
+            sc_synth::GoldMode::Held,
             &Job::default(),
             None,
         )
@@ -2120,7 +2120,7 @@ mod golden_exact {
                 &design,
                 (sky130(), match_lib()),
                 &opts,
-                (sc_synth::GoldMode::Held, sc_synth::golden_word::Undef::Fill),
+                sc_synth::GoldMode::Held,
                 &Job::default(),
                 None,
             )

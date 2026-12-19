@@ -686,14 +686,6 @@ fn div_const(width: u32, kind: OpKind, c: u64) -> (WordIr, ValueId, ValueId) {
     (ir, a, v)
 }
 
-fn note_messages(l: &Lowered, code: &str) -> Vec<String> {
-    l.diags
-        .iter()
-        .filter(|d| d.code().as_str() == code)
-        .map(|d| d.message.clone())
-        .collect()
-}
-
 #[test]
 fn divs_min_by_minus_one() {
     for width in 2..=8u32 {
@@ -769,7 +761,7 @@ fn signed_division_rounds_toward_zero() {
 
 #[test]
 fn div_by_zero_is_undef() {
-    // A constant zero divisor: zeros, and the note SYN0113 counts the bits.
+    // A constant zero divisor is the divider like any other.
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let a = input(&mut ir, m, "a", 8);
@@ -778,24 +770,14 @@ fn div_by_zero_is_undef() {
     let r = nary(&mut ir, m, OpKind::ModS, &[a, z]);
     output(&mut ir, m, "q", q);
     output(&mut ir, m, "r", r);
-    let l = lowered(&ir);
-    for v in [q, r] {
-        assert!(l.map.get(v).unwrap().iter().all(|x| *x == Lit::FALSE));
-    }
-    let notes = note_messages(&l, "SYN0113");
-    assert_eq!(
-        notes,
-        ["module top: 16 bits of a divide by the constant 0 were lowered to 0"]
-    );
-    assert_eq!(note_messages(&l, "SYN0102"), Vec::<String>::new());
-    assert_eq!(gates(&l.bit), (0, 0));
+    // The lowering has no rule for it: the restoring array, whatever it gives for the open bits
+    // (the self-check of `lowered` skips them).
+    let _ = lowered(&ir);
     // A divisor that is not constant: the evaluator holds every result bit open at b = 0 and
     // the lowering matches it everywhere else (the self-check in `lowered` and the exhaustive
     // comparison both skip the open bits).
     let (ir, ins, outs) = shaped(4, Pat::Plain, Pat::Plain, &ARITH[1..]);
     let l = lowered(&ir);
-    assert_eq!(note_messages(&l, "SYN0113"), Vec::<String>::new());
-    assert_eq!(note_messages(&l, "SYN0102"), Vec::<String>::new());
     let cases: Vec<Vec<u64>> = (0..16).map(|a| vec![a, 0]).collect();
     let (compared, skipped) = compare(&ir, &l, &ins, &outs, &cases, "b = 0");
     assert_eq!((compared, skipped), (0, 4 * 4 * 16));

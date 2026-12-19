@@ -273,68 +273,26 @@ fn reductions_are_balanced() {
 // ---- bits -------------------------------------------------------------------------------------
 
 #[test]
-fn undef_is_zero_with_one_note_per_module() {
+fn undef_and_freeze_are_refused_with_wrd0140() {
+    // `lower` fills nothing: the pass `refine_undef` removes both ops first.
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let a = input(&mut ir, m, "a", 4);
-    let d1 = ir
+    let d = ir
         .add_op(m, OpSpec::Undef { width: 4 }, None, None)
         .unwrap();
-    let d2 = ir
-        .add_op(m, OpSpec::Undef { width: 2 }, None, None)
-        .unwrap();
-    let x = nary_of(&mut ir, m, OpKind::Xor, a, d1);
+    let x = nary_of(&mut ir, m, OpKind::Xor, a, d);
     output(&mut ir, m, "x", x);
-    output_of(&mut ir, m, "d", d2);
-    let other = ir.add_module("other").unwrap();
-    let o = input(&mut ir, other, "o", 1);
-    output(&mut ir, other, "o2", o);
-    let l = lowered(&ir);
-    let notes: Vec<_> = l
-        .diags
-        .iter()
-        .filter(|d| d.code().as_str() == "SYN0102")
-        .collect();
-    assert_eq!(notes.len(), 1, "{:?}", l.diags);
-    assert_eq!(notes[0].severity(), Severity::Note);
+    let e = lower_err(&ir);
+    assert_eq!(codes(&e), ["WRD0140"]);
     assert!(
-        notes[0].message.contains("module top") && notes[0].message.contains("6 bits"),
+        e[0].message.contains("after refine_undef"),
         "{}",
-        notes[0].message
+        e[0].message
     );
-    let top = module(&l.bit, "top");
-    assert_eq!(driver(&l.bit, top, "d", 1), Lit::FALSE);
 }
 
 // ---- don't-care arms of a select --------------------------------------------------------------
-
-fn dc(ir: &mut WordIr, m: WModuleId, width: u32) -> ValueId {
-    let op = ir.add_op(m, OpSpec::Undef { width }, None, None).unwrap();
-    value(ir, op)
-}
-
-#[test]
-fn a_select_arm_of_undef_bits_counts_the_bits_in_one_note() {
-    let mut ir = WordIr::new();
-    let m = ir.add_module("top").unwrap();
-    let s = input(&mut ir, m, "s", 1);
-    let a = input(&mut ir, m, "a", 4);
-    let d = dc(&mut ir, m, 4);
-    let f = mux(&mut ir, m, s, a, d);
-    let r = mux(&mut ir, m, s, d, a);
-    output(&mut ir, m, "f", f);
-    output(&mut ir, m, "r", r);
-    let l = lowered(&ir);
-    // The note counts the bits where a select took the other arm: two selects of four bits.
-    let notes: Vec<_> = l
-        .diags
-        .iter()
-        .filter(|d| d.code().as_str() == "SYN0129")
-        .collect();
-    assert_eq!(notes.len(), 1, "{:?}", l.diags);
-    assert_eq!(notes[0].severity(), Severity::Note);
-    assert!(notes[0].message.contains("8 bits"), "{}", notes[0].message);
-}
 
 // ---- selects ----------------------------------------------------------------------------------
 
@@ -1401,15 +1359,12 @@ fn self_check_finds_a_wrong_lowering() {
 
 #[test]
 fn self_check_compares_care_bits_only() {
-    // The evaluator leaves the bits of the `undef` open; the Bit IR has 0 there. The XOR
-    // with an input is open as well, so the check passes whatever the input is.
+    // The evaluator leaves the bits of a division by zero open; the Bit IR has a value there.
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let a = input(&mut ir, m, "a", 3);
-    let d = ir
-        .add_op(m, OpSpec::Undef { width: 3 }, None, None)
-        .unwrap();
-    let x = nary_of(&mut ir, m, OpKind::Xor, a, d);
+    let d = input(&mut ir, m, "d", 3);
+    let x = nary(&mut ir, m, OpKind::DivU, &[a, d]);
     output(&mut ir, m, "x", x);
     let l = lowered(&ir);
     let found = self_check(&ir, &l, 4, 1).unwrap();

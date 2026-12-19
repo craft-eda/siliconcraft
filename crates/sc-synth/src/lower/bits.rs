@@ -1,4 +1,4 @@
-//! Ops that move bits: constants, `undef`, extracts, `concat`, `replicate` and extensions.
+//! Ops that move bits: constants, extracts, `concat`, `replicate` and extensions.
 //! They make no node.
 
 use sc_bit::Lit;
@@ -7,12 +7,9 @@ use sc_word::{OpId, OpKind, ValueId};
 use super::{Lowerer, ModState, R};
 
 impl Lowerer<'_> {
-    /// The literals of `const`, `undef`, `extract`, `concat`, `replicate`, `zext` and `sext`.
-    /// An `undef` is 0 and is counted for the note of its module.
+    /// The literals of `const`, `extract`, `concat`, `replicate`, `zext` and `sext`.
     pub(crate) fn lower_bits(&mut self, md: &mut ModState, op: OpId, kind: OpKind) -> R<Vec<Lit>> {
-        let lits = self.bit_lits(md, op, kind)?;
-        self.record_dc(md, op);
-        Ok(lits)
+        self.bit_lits(md, op, kind)
     }
 
     fn bit_lits(&mut self, md: &mut ModState, op: OpId, kind: OpKind) -> R<Vec<Lit>> {
@@ -26,16 +23,6 @@ impl Lowerer<'_> {
                 Ok((0..width)
                     .map(|k| if bits.bit(k) { Lit::TRUE } else { Lit::FALSE })
                     .collect())
-            }
-            OpKind::Undef => {
-                // A free value that the golden side refined by a record is the constant.
-                if let Some(bits) = self.undef_consts.get(&op) {
-                    return Ok((0..width)
-                        .map(|k| if bits.bit(k) { Lit::TRUE } else { Lit::FALSE })
-                        .collect());
-                }
-                md.undef_bits += u64::from(width);
-                Ok(vec![Lit::FALSE; width as usize])
             }
             OpKind::Extract => {
                 let a = self.operand(md, args[0])?;

@@ -21,14 +21,13 @@ use sc_db::{Db, Design, LibSet};
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget};
 use sc_synth::expand_array_get::ExpandFault;
-use sc_synth::golden_word::{GoldenFaults, Undef, golden_word, golden_word_with};
+use sc_synth::golden_word::{GoldenFaults, golden_word, golden_word_with};
 use sc_synth::host::{WordText, run_word};
 use sc_synth::memory_map::MemoryMapFault;
 use sc_synth::{LowerOpts, MatchLib, lower};
-use sc_word::{Anchor, Bits, Leaf, OpId, OpKind, UndefRecord, UndefRecords, UndefValue, WordIr};
-use std::collections::BTreeMap;
+use sc_word::{Anchor, Bits, Leaf, OpKind, UndefRecord, UndefRecords, UndefValue, WordIr};
 
-const PASSES: &str = "word(memory_map,sroa,expand_array_get,expand_shiftx)";
+const PASSES: &str = "word(memory_map,sroa,expand_array_get,expand_shiftx,refine_undef)";
 
 fn design(rows: &[UndefRecord]) -> Design {
     let mut db = Db::new();
@@ -58,19 +57,20 @@ fn bits(width: u32, v: u64) -> Bits {
     Bits::from_u64(width, v).unwrap()
 }
 
+fn free(f: GoldenFaults) -> GoldenFaults {
+    GoldenFaults { free_ok: true, ..f }
+}
+
 fn frozen(text: &str) -> WordIr {
     WordText::read(text, "case").unwrap().ir.golden()
 }
 
-fn lowered(ir: &WordIr, consts: Arc<BTreeMap<OpId, Bits>>) -> BitIr {
+fn lowered(ir: &WordIr) -> BitIr {
     let libs = LibSet {
         corner: String::new(),
         libs: Vec::new(),
     };
-    let opts = LowerOpts {
-        undef_consts: consts,
-        ..LowerOpts::default()
-    };
+    let opts = LowerOpts::default();
     lower(ir, &libs, &MatchLib::cellless(), &opts)
         .unwrap_or_else(|d| panic!("{d:#?}"))
         .bit
@@ -81,15 +81,15 @@ fn working(text: &str) -> (BitIr, Vec<UndefRecord>) {
     let mut t = WordText::read(text, "case").unwrap();
     run_word(&mut t, PASSES, None).unwrap_or_else(|d| panic!("{d:?}"));
     let rows = t.undef.rows();
-    (lowered(&t.ir, Arc::default()), rows)
+    (lowered(&t.ir), rows)
 }
 
 /// The golden side of `text` under `rows`, lowered.
-fn golden_bit(text: &str, rows: &[UndefRecord], undef: Undef) -> Result<BitIr, String> {
+fn golden_bit(text: &str, rows: &[UndefRecord]) -> Result<BitIr, String> {
     let ir = frozen(text);
-    match golden_word(&ir, &design(rows), undef, &Job::default()) {
-        Ok(Some(g)) => Ok(lowered(&g.ir, g.consts)),
-        Ok(None) => Ok(lowered(&ir, Arc::default())),
+    match golden_word(&ir, &design(rows), &Job::default()) {
+        Ok(Some(g)) => Ok(lowered(&g.ir)),
+        Ok(None) => Ok(lowered(&ir)),
         Err(d) => Err(format!("{}: {}", d[0].code().as_str(), d[0].message)),
     }
 }
@@ -127,9 +127,9 @@ fn same(a: &BitIr, b: &BitIr) -> bool {
 }
 
 /// The golden side of `golden` with the records of the passes on `work`, against `work`.
-fn matches(golden: &str, work: &str, undef: Undef) -> bool {
+fn matches(golden: &str, work: &str) -> bool {
     let (w, rows) = working(work);
-    same(&golden_bit(golden, &rows, undef).unwrap(), &w)
+    same(&golden_bit(golden, &rows).unwrap(), &w)
 }
 
 // ---- the records ----------------------------------------------------------------------------
@@ -162,13 +162,19 @@ module \"top\" {
 ";
 
 fn lower_text(text: &str) -> BitIr {
-    lowered(&WordText::read(text, "case").unwrap().ir, Arc::default())
+    lowered(&WordText::read(text, "case").unwrap().ir)
 }
 
 #[test]
 fn a_design_with_none_of_the_new_ops_and_no_record_is_read_as_it_is() {
     let golden = frozen(TWO_UNDEFS);
-    let out = golden_word(&golden, &design(&[]), Undef::Fill, &Job::default()).unwrap();
+    let out = golden_word_with(
+        &golden,
+        &design(&[]),
+        &Job::default(),
+        free(GoldenFaults::default()),
+    )
+    .unwrap();
     assert!(out.is_none());
 }
 
@@ -178,14 +184,13 @@ fn a_constant_and_the_other_arm_refine_two_free_values_as_the_netlist_has_them()
         row(src(0), UndefValue::Const(bits(4, 9))),
         row(src(1), UndefValue::OtherArm),
     ];
-    let g = golden_bit(TWO_UNDEFS, &rows, Undef::Strict).unwrap();
+    let g = golden_bit(TWO_UNDEFS, &rows).unwrap();
     assert!(same(&g, &lower_text(REFINED_9)));
     // The frozen copy is not edited.
     let frozen_ir = frozen(TWO_UNDEFS);
-    let out = golden_word(&frozen_ir, &design(&rows), Undef::Strict, &Job::default())
+    let _out = golden_word(&frozen_ir, &design(&rows), &Job::default())
         .unwrap()
         .unwrap();
-    assert_eq!(out.consts.len(), 1);
     assert_eq!(
         frozen_ir
             .ops_of(frozen_ir.modules()[0])
@@ -202,22 +207,20 @@ fn a_constant_the_netlist_does_not_have_is_a_difference() {
         row(src(0), UndefValue::Const(bits(4, 3))),
         row(src(1), UndefValue::OtherArm),
     ];
-    let g = golden_bit(TWO_UNDEFS, &rows, Undef::Strict).unwrap();
+    let g = golden_bit(TWO_UNDEFS, &rows).unwrap();
     assert!(!same(&g, &lower_text(REFINED_9)));
 }
 
 #[test]
-fn a_dropped_record_is_the_fill_or_syn1715() {
-    // Without the record of anchor 0 the fill gives the other arm, which is not the 9.
+fn a_dropped_record_is_syn1715() {
+    // Without the record of anchor 0 no value is left.
     let rows = [row(src(1), UndefValue::OtherArm)];
-    let g = golden_bit(TWO_UNDEFS, &rows, Undef::Fill).unwrap();
-    assert!(!same(&g, &lower_text(REFINED_9)));
-    let e = golden_bit(TWO_UNDEFS, &rows, Undef::Strict).unwrap_err();
+    let e = golden_bit(TWO_UNDEFS, &rows).unwrap_err();
     assert_eq!(
         e,
         "SYN1715: module top: the free value of anchor 0 has no record of its refinement"
     );
-    let e = golden_bit(TWO_UNDEFS, &[], Undef::Strict).unwrap_err();
+    let e = golden_bit(TWO_UNDEFS, &[]).unwrap_err();
     assert_eq!(
         e,
         "SYN1715: module top: the free value of anchor 0 has no record of its refinement (1 more)"
@@ -231,7 +234,7 @@ fn an_alias_takes_the_record_of_its_representative() {
         row(src(0), UndefValue::Const(bits(4, 9))),
         row(src(1), UndefValue::Alias(src(0))),
     ];
-    let g = golden_bit(TWO_UNDEFS, &rows, Undef::Strict).unwrap();
+    let g = golden_bit(TWO_UNDEFS, &rows).unwrap();
     let both_nine = "sc.word 1
 module \"top\" {
   %0 = input \"s\" : i1
@@ -251,7 +254,7 @@ module \"top\" {
         row(src(1), UndefValue::Alias(src(2))),
         row(src(2), UndefValue::Alias(src(0))),
     ];
-    let g = golden_bit(TWO_UNDEFS, &chain, Undef::Strict).unwrap();
+    let g = golden_bit(TWO_UNDEFS, &chain).unwrap();
     assert!(same(&g, &lower_text(both_nine)));
 }
 
@@ -261,7 +264,7 @@ fn an_alias_loop_is_no_record() {
         row(src(0), UndefValue::Alias(src(1))),
         row(src(1), UndefValue::Alias(src(0))),
     ];
-    let e = golden_bit(TWO_UNDEFS, &rows, Undef::Strict).unwrap_err();
+    let e = golden_bit(TWO_UNDEFS, &rows).unwrap_err();
     assert_eq!(
         e,
         "SYN1715: module top: the free value of anchor 0 has no record of its refinement (1 more)"
@@ -275,7 +278,7 @@ fn a_record_that_no_free_value_reaches_is_syn1717() {
         row(src(1), UndefValue::OtherArm),
         row(src(7), UndefValue::OtherArm),
     ];
-    let e = golden_bit(TWO_UNDEFS, &rows, Undef::Fill).unwrap_err();
+    let e = golden_bit(TWO_UNDEFS, &rows).unwrap_err();
     assert_eq!(
         e,
         "SYN1717: module top: the record of anchor 7 names no free value of the golden side"
@@ -284,12 +287,7 @@ fn a_record_that_no_free_value_reaches_is_syn1717() {
         module: "other".into(),
         ..row(src(0), UndefValue::OtherArm)
     };
-    let e = golden_bit(
-        TWO_UNDEFS,
-        &[row(src(0), UndefValue::OtherArm), other],
-        Undef::Fill,
-    )
-    .unwrap_err();
+    let e = golden_bit(TWO_UNDEFS, &[row(src(0), UndefValue::OtherArm), other]).unwrap_err();
     assert!(
         e.starts_with("SYN1717: module other: the record of anchor 0"),
         "{e}"
@@ -298,12 +296,7 @@ fn a_record_that_no_free_value_reaches_is_syn1717() {
 
 #[test]
 fn a_record_of_another_width_or_for_a_value_that_is_no_arm_is_syn1716() {
-    let e = golden_bit(
-        TWO_UNDEFS,
-        &[row(src(0), UndefValue::Const(bits(2, 0)))],
-        Undef::Fill,
-    )
-    .unwrap_err();
+    let e = golden_bit(TWO_UNDEFS, &[row(src(0), UndefValue::Const(bits(2, 0)))]).unwrap_err();
     assert_eq!(
         e,
         "SYN1716: module top: the record of anchor 0 has another width than the free value"
@@ -316,7 +309,7 @@ module \"top\" {
   output \"o\" %2
 }
 ";
-    let e = golden_bit(text, &[row(src(0), UndefValue::OtherArm)], Undef::Fill).unwrap_err();
+    let e = golden_bit(text, &[row(src(0), UndefValue::OtherArm)]).unwrap_err();
     assert_eq!(
         e,
         "SYN1716: module top: the record of anchor 0 says the other arm, and the free value is not an arm of a `mux`"
@@ -356,16 +349,13 @@ fn a_read_with_padding_matches_the_decoded_netlist_by_its_records() {
             "// undef: top anchor 3 pad 1 = const 0x0 : i4",
         ]
     );
-    assert!(same(&golden_bit(READ5, &rows, Undef::Strict).unwrap(), &w));
-    // Dropped, the padding is the fill, which is not the 0.
-    assert!(!same(&golden_bit(READ5, &[], Undef::Fill).unwrap(), &w));
+    assert!(same(&golden_bit(READ5, &rows).unwrap(), &w));
+    // Dropped, the padding has no value.
+    assert!(golden_bit(READ5, &[]).unwrap_err().starts_with("SYN1715"));
     // Wrong.
     let mut wrong = rows.clone();
     wrong[0].value = UndefValue::Const(bits(4, 1));
-    assert!(!same(
-        &golden_bit(READ5, &wrong, Undef::Strict).unwrap(),
-        &w
-    ));
+    assert!(!same(&golden_bit(READ5, &wrong).unwrap(), &w));
 }
 
 #[test]
@@ -375,7 +365,7 @@ fn a_read_of_another_order_or_a_constant_index_of_another_entry_is_a_difference(
         "%6 = array_create %0, %1, %2, %3, %4",
         "%6 = array_create %1, %0, %2, %3, %4",
     );
-    assert!(!matches(&swapped, READ5, Undef::Fill));
+    assert!(!matches(&swapped, READ5));
     let at = |i: &str| {
         replace(
             READ5,
@@ -383,7 +373,7 @@ fn a_read_of_another_order_or_a_constant_index_of_another_entry_is_a_difference(
             &format!("%5 = const {i} : i3"),
         )
     };
-    assert!(!matches(&at("0x1"), &at("0x2"), Undef::Fill));
+    assert!(!matches(&at("0x1"), &at("0x2")));
 }
 
 #[test]
@@ -394,7 +384,7 @@ fn a_constant_index_is_the_element_or_the_padding() {
             "%5 = input \"i\" : i3",
             &format!("%5 = const {idx} : i3"),
         );
-        assert!(matches(&text, &text, Undef::Fill), "{idx}");
+        assert!(matches(&text, &text), "{idx}");
     }
 }
 
@@ -433,7 +423,7 @@ module \"top\" {
 fn the_free_value_of_the_high_index_bits_is_in_the_golden_side_and_needs_its_record() {
     // No padding, one free value for the index above the tree: with no record it is SYN1715
     // naming `anchor 5 high`.
-    let e = golden_bit(READ_WIDE, &[], Undef::Strict).unwrap_err();
+    let e = golden_bit(READ_WIDE, &[]).unwrap_err();
     assert_eq!(
         e,
         "SYN1715: module top: the free value of anchor 5 high has no record of its refinement"
@@ -442,10 +432,7 @@ fn the_free_value_of_the_high_index_bits_is_in_the_golden_side_and_needs_its_rec
     let (w, rows) = working(READ_WIDE);
     let lines: Vec<String> = rows.iter().map(ToString::to_string).collect();
     assert_eq!(lines, ["// undef: top anchor 5 high = other_arm"]);
-    assert!(same(
-        &golden_bit(READ_WIDE, &rows, Undef::Strict).unwrap(),
-        &w
-    ));
+    assert!(same(&golden_bit(READ_WIDE, &rows).unwrap(), &w));
 }
 
 #[test]
@@ -453,16 +440,10 @@ fn a_netlist_that_reads_zero_past_the_end_needs_the_constant_record_of_the_high_
     let high = Anchor::source(5).with_leaf(Leaf::High);
     let (w, _) = working(READ_WIDE_ZERO);
     let zero = [row(high, UndefValue::Const(bits(2, 0)))];
-    assert!(same(
-        &golden_bit(READ_WIDE, &zero, Undef::Strict).unwrap(),
-        &w
-    ));
+    assert!(same(&golden_bit(READ_WIDE, &zero).unwrap(), &w));
     // The other arm is the tree, which is not 0 past the end.
     let arm = [row(high, UndefValue::OtherArm)];
-    assert!(!same(
-        &golden_bit(READ_WIDE, &arm, Undef::Strict).unwrap(),
-        &w
-    ));
+    assert!(!same(&golden_bit(READ_WIDE, &arm).unwrap(), &w));
 }
 
 const MEMORY: &str = "sc.word 1
@@ -482,9 +463,9 @@ module \"top\" {
 
 #[test]
 fn a_memory_with_ports_matches_and_another_mask_does_not() {
-    assert!(matches(MEMORY, MEMORY, Undef::Fill));
+    assert!(matches(MEMORY, MEMORY));
     let other = replace(MEMORY, "const 0x3", "const 0x1");
-    assert!(!matches(&other, MEMORY, Undef::Fill));
+    assert!(!matches(&other, MEMORY));
 }
 
 const ARRAY_REG: &str = "sc.word 1
@@ -503,13 +484,13 @@ module \"top\" {
 
 #[test]
 fn an_array_register_with_an_inject_matches_and_another_row_does_not() {
-    assert!(matches(ARRAY_REG, ARRAY_REG, Undef::Fill));
+    assert!(matches(ARRAY_REG, ARRAY_REG));
     let other = replace(
         ARRAY_REG,
         "array_inject %4, %2, %3",
         "array_inject %4, %5, %3",
     );
-    assert!(!matches(&other, ARRAY_REG, Undef::Fill));
+    assert!(!matches(&other, ARRAY_REG));
 }
 
 const SHIFTX: &str = "sc.word 1
@@ -523,14 +504,14 @@ module \"top\" {
 
 #[test]
 fn an_extract_at_a_computed_or_constant_start_matches() {
-    assert!(matches(SHIFTX, SHIFTX, Undef::Fill));
+    assert!(matches(SHIFTX, SHIFTX));
     for s in ["0x3", "0xa"] {
         let text = replace(
             SHIFTX,
             "%1 = input \"s\" : i4",
             &format!("%1 = const {s} : i4"),
         );
-        assert!(matches(&text, &text, Undef::Fill), "{s}");
+        assert!(matches(&text, &text), "{s}");
     }
     let at = |s: &str| {
         replace(
@@ -539,7 +520,7 @@ fn an_extract_at_a_computed_or_constant_start_matches() {
             &format!("%1 = const {s} : i4"),
         )
     };
-    assert!(!matches(&at("0x3"), &at("0x2"), Undef::Fill));
+    assert!(!matches(&at("0x3"), &at("0x2")));
 }
 
 /// The part select `v[j +: 4]` of a four-state `v` as the frontend gives it: the operand has a
@@ -567,11 +548,7 @@ fn a_tree_over_an_operand_with_free_bits_reads_zero_where_the_shift_reads_the_fi
     // reads 0 as the fill does, so the forms agree for every start.
     let (w, rows) = working(PADDED_SELECT);
     assert!(
-        rows.is_empty(),
-        "no free value of the form is refined: {rows:?}"
-    );
-    assert!(
-        same(&golden_bit(PADDED_SELECT, &rows, Undef::Fill).unwrap(), &w),
+        same(&golden_bit(PADDED_SELECT, &rows).unwrap(), &w),
         "the netlist side and the golden side differ"
     );
 }
@@ -620,12 +597,8 @@ module \"top\" {
 #[test]
 fn a_tree_over_an_operand_whose_free_bits_come_through_a_mux_reads_zero_there() {
     let (w, rows) = working(PADDED_SELECT_THROUGH_MUX);
-    assert!(rows.is_empty(), "{rows:?}");
     assert!(
-        same(
-            &golden_bit(PADDED_SELECT_THROUGH_MUX, &rows, Undef::Fill).unwrap(),
-            &w
-        ),
+        same(&golden_bit(PADDED_SELECT_THROUGH_MUX, &rows).unwrap(), &w),
         "the netlist side and the golden side differ"
     );
 }
@@ -633,10 +606,9 @@ fn a_tree_over_an_operand_whose_free_bits_come_through_a_mux_reads_zero_there() 
 #[test]
 fn a_tree_over_an_operand_whose_free_bits_come_through_a_bitcast_reads_zero_there() {
     let (w, rows) = working(PADDED_SELECT_THROUGH_BITCAST);
-    assert!(rows.is_empty(), "{rows:?}");
     assert!(
         same(
-            &golden_bit(PADDED_SELECT_THROUGH_BITCAST, &rows, Undef::Fill).unwrap(),
+            &golden_bit(PADDED_SELECT_THROUGH_BITCAST, &rows).unwrap(),
             &w
         ),
         "the netlist side and the golden side differ"
@@ -683,7 +655,7 @@ fn a_read_with_a_free_entry_matches_in_both_forms() {
         let text = read_with_free_entry(n, w, 7, n / 2);
         let (work, rows) = working(&text);
         assert!(
-            same(&golden_bit(&text, &rows, Undef::Fill).unwrap(), &work),
+            same(&golden_bit(&text, &rows).unwrap(), &work),
             "n={n} w={w}: the netlist side and the golden side differ"
         );
         // The same read with every entry defined takes the decoded form (its records name the
@@ -717,9 +689,14 @@ fn the_proof_of_a_read_of_a_register_file_is_decided_within_the_default_budget()
     // the copies are one and the solver proves only what differs; without it the 32 bits of the
     // read use the whole budget and the proof stays open.
     let ir = frozen(WIDE_FILE_READ);
-    let g = golden_word(&ir, &design(&[]), Undef::Fill, &Job::default())
-        .unwrap()
-        .unwrap();
+    let g = golden_word_with(
+        &ir,
+        &design(&[]),
+        &Job::default(),
+        free(GoldenFaults::default()),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(g.open, 0, "{:?}", g.notes);
     assert!(g.notes.is_empty(), "{:?}", g.notes);
 }
@@ -733,7 +710,7 @@ fn a_fault_in_the_shared_mech_is_syn1718() {
         expand: Some(ExpandFault::SwapLeaves),
         ..GoldenFaults::default()
     };
-    let e = golden_word_with(&ir, &design(&[]), Undef::Fill, &Job::default(), faults).unwrap_err();
+    let e = golden_word_with(&ir, &design(&[]), &Job::default(), free(faults)).unwrap_err();
     assert_eq!(e[0].code().as_str(), "SYN1718", "{e:?}");
     assert!(
         e[0].message.starts_with(
@@ -743,7 +720,15 @@ fn a_fault_in_the_shared_mech_is_syn1718() {
         e[0].message
     );
     // The same read without the fault passes its check.
-    assert!(golden_word(&ir, &design(&[]), Undef::Fill, &Job::default()).is_ok());
+    assert!(
+        golden_word_with(
+            &ir,
+            &design(&[]),
+            &Job::default(),
+            free(GoldenFaults::default())
+        )
+        .is_ok()
+    );
 }
 
 const MEMORY_TWO_PORTS: &str = "sc.word 1
@@ -766,12 +751,20 @@ module \"top\" {
 #[test]
 fn a_fault_in_memory_map_is_found_by_its_row_check() {
     let ir = frozen(MEMORY_TWO_PORTS);
-    assert!(golden_word(&ir, &design(&[]), Undef::Fill, &Job::default()).is_ok());
+    assert!(
+        golden_word_with(
+            &ir,
+            &design(&[]),
+            &Job::default(),
+            free(GoldenFaults::default())
+        )
+        .is_ok()
+    );
     let faults = GoldenFaults {
         memory_map: Some(MemoryMapFault::SwapPriority),
         ..GoldenFaults::default()
     };
-    let e = golden_word_with(&ir, &design(&[]), Undef::Fill, &Job::default(), faults).unwrap_err();
+    let e = golden_word_with(&ir, &design(&[]), &Job::default(), free(faults)).unwrap_err();
     assert_eq!(e[0].code().as_str(), "SYN1701", "{e:?}");
 }
 
@@ -795,12 +788,17 @@ fn a_proof_of_a_golden_form_that_the_budget_does_not_decide_is_counted_open() {
         ("array register", ARRAY_REG),
     ] {
         let ir = frozen(text);
-        let full = golden_word(&ir, &design(&[]), Undef::Fill, &Job::default())
-            .unwrap()
-            .unwrap();
+        let full = golden_word_with(
+            &ir,
+            &design(&[]),
+            &Job::default(),
+            free(GoldenFaults::default()),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(full.open, 0, "{name}");
         assert!(full.notes.is_empty(), "{name}: {:?}", full.notes);
-        let low = golden_word_with(&ir, &design(&[]), Undef::Fill, &Job::default(), starved())
+        let low = golden_word_with(&ir, &design(&[]), &Job::default(), free(starved()))
             .unwrap()
             .unwrap();
         seen.push((name, low.open));
@@ -840,7 +838,7 @@ fn the_budget_of_the_check_is_the_budget_of_the_golden_proofs() {
             &design(&[]),
             (&libs, &lib),
             &LowerOpts::default(),
-            (sc_synth::GoldMode::Held, Undef::Fill),
+            sc_synth::GoldMode::Held,
             &Job::default(),
             Some(&opts),
         )
@@ -863,16 +861,20 @@ fn wide_array_get_with_wide_index_proves_and_catches_fault() {
         "sc.word 1\nmodule \"top\" {{\n{elems}  %4 = input \"i\" : i6\n  %5 = array_create %0, %1, %2, %3 : !array<4 x i64>\n  %6 = array_get %5, %4 : i64 anchor 9\n  output \"o\" %6\n}}\n"
     );
     let ir = frozen(&text);
-    let full = golden_word(&ir, &design(&[]), Undef::Fill, &Job::default())
-        .unwrap()
-        .unwrap();
+    let full = golden_word_with(
+        &ir,
+        &design(&[]),
+        &Job::default(),
+        free(GoldenFaults::default()),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(full.open, 0);
     assert_eq!(full.notes, []);
 
     let bad = golden_word_with(
         &ir,
         &design(&[]),
-        Undef::Fill,
         &Job::default(),
         GoldenFaults {
             expand: Some(sc_synth::ExpandFault::SwapLeaves),
@@ -882,7 +884,7 @@ fn wide_array_get_with_wide_index_proves_and_catches_fault() {
     .unwrap_err();
     assert_eq!(bad[0].code().as_str(), "SYN1718", "{bad:?}");
 
-    let low = golden_word_with(&ir, &design(&[]), Undef::Fill, &Job::default(), starved())
+    let low = golden_word_with(&ir, &design(&[]), &Job::default(), free(starved()))
         .unwrap()
         .unwrap();
     assert!(low.open > 0);

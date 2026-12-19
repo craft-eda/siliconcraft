@@ -5369,3 +5369,13 @@ reference = "none"
 status = "planned"
 issues = [1807]
 note = "No user flow for memory views yet."
+
+[[capability]]
+guide = "synthesis/elaboration#decoders-and-array-reads"
+name = "Refinement of free values before the lowering"
+need = "Give every free value (`undef`) a value, recorded for the golden side, and remove `freeze`, so the lowering to the Bit IR makes no choice"
+reference = "LLVM undef and freeze"
+status = "in-progress"
+issues = [1699]
+own = true
+note = "The pass `refine_undef` (stage `lower`, after `expand_shiftx`) gives each free value the other arm of the `mux` that reads it or the constant 0, writes one record for each, and removes `freeze`; `lower` refuses `undef` and `freeze`, and the golden side of `synth.check` refuses a free value that no record refines."

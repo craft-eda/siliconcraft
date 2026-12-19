@@ -1,15 +1,10 @@
 //! The don't-care mask of a value: the one rule.
 //!
-//! The lowering marks the bits of a value that are free (`undef`) and lets a `mux` take the other
-//! arm of such a bit. A mark is made by `undef` (unless a record of the golden side gave it a
-//! constant) and followed through the ops that move bits (`extract`, `concat`, `replicate`,
-//! `zext`, `sext`, `bitcast`) and through a `mux`, where a bit is free when it is free in both
-//! arms. Every other op closes its bits (`freeze` too), so a later select never takes their other
-//! arm.
-//!
-//! [`mask_of`] is the only place that says it. The lowering (`lower_bits`, `lower_mux`,
-//! `lower_cast`) calls it for each op it lowers, and `expand_shiftx` calls it to find the bits of
-//! an operand that the lowering would mark, so the two cannot differ.
+//! A bit of a value is free when it comes from an `undef`, moved by `extract`, `concat`,
+//! `replicate`, `zext`, `sext` and `bitcast`, and kept by a `mux` where both arms are free; every
+//! other op closes its bits (`freeze` too). `refine_undef` lets a `mux` take the other arm of a
+//! free arm. [`mask_of`] is the only place that says which bits are free; `expand_shiftx` calls it
+//! to find the free bits of its operand.
 
 use sc_word::{OpId, OpKind, ValueId, WordIr};
 
@@ -157,17 +152,4 @@ pub(crate) fn free_runs(ir: &WordIr, v: ValueId, budget: u64) -> Option<Vec<(u32
         }
     }
     Some(runs)
-}
-
-impl super::Lowerer<'_> {
-    /// Records the don't-care bits of the result of `op` by [`mask_of`]; every lowering of an op
-    /// that moves bits or selects calls it, so the rule is made nowhere else.
-    pub(crate) fn record_dc(&mut self, md: &mut super::ModState, op: OpId) {
-        let open = !self.undef_consts.contains_key(&op);
-        let mask = mask_of(self.word, op, open, &|v| md.dc.get(&v));
-        if let Some(m) = mask {
-            md.dc
-                .insert(ValueId::new(self.word.op_results(op).start), m);
-        }
-    }
 }

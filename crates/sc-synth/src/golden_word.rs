@@ -27,9 +27,9 @@
 //! the Word IR: the `undef` op lowers to the constant ([`GoldenWord::consts`],
 //! `LowerOpts::undef_consts`); the other arm is one `set_arg` of its `mux`. A record is a claim
 //! the comparison tests: a wrong one makes the check fail. A record that no free value of the
-//! golden side reaches is [`SYN1717`]. With [`Undef::Strict`] a free value that no record refines
-//! is [`SYN1715`]; with [`Undef::Fill`] it is left to the fill of `lower`, which the netlist side
-//! uses for the same ops (the passes write no record for what they leave to the fill).
+//! golden side reaches is [`SYN1717`]. A free value that is read and that no record refines is [`SYN1715`]: `lower` refuses
+//! `undef` and `freeze`, so none is left, and none is a free input. A free value that nothing
+//! reads needs no record. A `freeze` is its operand once the free values are refined.
 //!
 //! Cost: one parallel scan of the op kinds, one parallel scan of each module that has a record
 //! (`try_map_costed`, results in module order), then the edits, which are one `set_arg` for each
@@ -39,7 +39,6 @@
 //! the row checks.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::KnobValue;
@@ -47,7 +46,7 @@ use sc_db::Design;
 use sc_kernel::{Job, try_map_costed};
 use sc_pass::run_pass;
 use sc_word::{
-    Anchor, Bits, OpId, OpKind, UNDEF_RECORDS, UndefRecords, ValueId, WModuleId, WordIr,
+    Anchor, Bits, OpId, OpKind, OpSpec, UNDEF_RECORDS, UndefRecords, ValueId, WModuleId, WordIr,
     undef::Value,
 };
 
@@ -61,17 +60,6 @@ use crate::row_check::{MemoryMapRefinement, SroaRefinement};
 use crate::sroa::{Sroa, SroaCfg};
 use crate::word::WordSubject;
 
-/// What the golden side does with a free value that no record refines.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub enum Undef {
-    /// Leave it to the fill of `lower`, the one the netlist side uses for the free values its
-    /// passes did not refine.
-    #[default]
-    Fill,
-    /// [`SYN1715`]: no free value is left without a record.
-    Strict,
-}
-
 /// Faults of the tests: a pass of the golden side with a bug in code that the netlist side
 /// shares.
 #[derive(Copy, Clone, Debug, Default)]
@@ -83,6 +71,9 @@ pub struct GoldenFaults {
     /// The conflict budget of the checks of the passes (`sat.inproc_conflicts`); the default
     /// budget of the knob when `None`. A test gives 0 to leave every proof open.
     pub conflicts: Option<u64>,
+    /// A test hook: a free value with no record is left in the Word IR, not `SYN1715`. The
+    /// result is not lowerable.
+    pub free_ok: bool,
 }
 
 /// The golden Word IR ready for the lowering.
@@ -90,8 +81,6 @@ pub struct GoldenFaults {
 pub struct GoldenWord {
     /// The Word IR with the mechanical forms and the records of the other arm applied.
     pub ir: WordIr,
-    /// The free values that a record refines to a constant, for `LowerOpts::undef_consts`.
-    pub consts: Arc<BTreeMap<OpId, Bits>>,
     /// The warnings of the checks of the passes (budgets that left an op open).
     pub notes: Vec<Diagnostic>,
     /// The proofs of the checks that the budget did not decide (`SYN1719`, `SYN1720`). The netlist
@@ -135,14 +124,13 @@ fn holds_new_ops(ir: &WordIr) -> Result<bool, Diagnostic> {
 /// # Errors
 /// The first error of a mechanical pass or of its check ([`SYN1718`](crate::codes::SYN1718) for a
 /// form that differs from its op), [`SYN1716`] for a record that cannot be applied, [`SYN1717`]
-/// for a record no free value reaches and [`SYN1715`] under [`Undef::Strict`].
+/// for a record no free value reaches and [`SYN1715`] for a free value that is read and has no record.
 pub fn golden_word(
     golden: &WordIr,
     design: &Design,
-    undef: Undef,
     job: &Job,
 ) -> Result<Option<GoldenWord>, Vec<Diagnostic>> {
-    golden_word_with(golden, design, undef, job, GoldenFaults::default())
+    golden_word_with(golden, design, job, GoldenFaults::default())
 }
 
 /// [`golden_word`] with the faults of the tests.
@@ -152,15 +140,11 @@ pub fn golden_word(
 pub fn golden_word_with(
     golden: &WordIr,
     design: &Design,
-    undef: Undef,
     job: &Job,
     faults: GoldenFaults,
 ) -> Result<Option<GoldenWord>, Vec<Diagnostic>> {
     let records = design.ext::<UndefRecords>(&UNDEF_RECORDS);
     let new_ops = holds_new_ops(golden).map_err(|d| vec![d])?;
-    if !new_ops && records.is_none() && undef == Undef::Fill {
-        return Ok(None);
-    }
     let mut notes = Vec::new();
     let mut open = 0u64;
     let expanded = if new_ops {
@@ -170,14 +154,11 @@ pub fn golden_word_with(
     };
     let rows = records.map(by_module).unwrap_or_default();
     let ir_ref = expanded.as_ref().map_or(golden, |s| &s.ir);
-    // One read-only scan of each module that has a record (or of all, under Strict), in parallel.
+    // One read-only scan of each module, in parallel.
     let modules: Vec<WModuleId> = ir_ref
         .modules()
         .into_iter()
-        .filter(|m| {
-            !ir_ref.is_library(*m)
-                && (undef == Undef::Strict || rows.contains_key(ir_ref.module_name(*m)))
-        })
+        .filter(|m| !ir_ref.is_library(*m))
         .collect();
     let plans = try_map_costed(
         &modules,
@@ -186,46 +167,84 @@ pub fn golden_word_with(
     )
     .map_err(|d| vec![d])?;
     unmatched(ir_ref, &rows, &modules, &plans)?;
-    if undef == Undef::Strict {
-        let total: usize = plans.iter().map(|p| p.left.len()).sum();
-        if let Some((m, p)) = modules.iter().zip(&plans).find(|(_, p)| !p.left.is_empty()) {
-            return Err(vec![Diagnostic::new(
-                SYN1715,
-                format!(
-                    "module {}: the free value of anchor {} has no record of its refinement{}",
-                    ir_ref.module_name(*m),
-                    p.left[0],
-                    if total == 1 {
-                        String::new()
-                    } else {
-                        format!(" ({} more)", total - 1)
-                    }
-                ),
-            )]);
-        }
+    let total: usize = plans.iter().map(|p| p.left.len()).sum();
+    if !faults.free_ok
+        && let Some((m, p)) = modules.iter().zip(&plans).find(|(_, p)| !p.left.is_empty())
+    {
+        return Err(vec![Diagnostic::new(
+            SYN1715,
+            format!(
+                "module {}: the free value of anchor {} has no record of its refinement{}",
+                ir_ref.module_name(*m),
+                p.left[0],
+                if total == 1 {
+                    String::new()
+                } else {
+                    format!(" ({} more)", total - 1)
+                }
+            ),
+        )]);
     }
-    let mut consts: BTreeMap<OpId, Bits> = BTreeMap::new();
-    let mut edits: Vec<(OpId, u32, ValueId)> = Vec::new();
-    for p in plans {
-        consts.extend(p.consts);
-        edits.extend(p.arms);
-    }
-    if edits.is_empty() && consts.is_empty() && expanded.is_none() {
+    if plans.iter().all(Plan::is_empty) && expanded.is_none() {
         return Ok(None);
     }
     let mut ir = match expanded {
         Some(s) => s.ir,
         None => golden.thawed(),
     };
-    for (user, i, other) in &edits {
-        ir.set_arg(*user, *i, *other).map_err(|d| vec![d])?;
+    for (m, p) in modules.iter().zip(plans) {
+        apply_plan(&mut ir, *m, p).map_err(|d| vec![d])?;
     }
-    Ok(Some(GoldenWord {
-        ir,
-        consts: Arc::new(consts),
-        notes,
-        open,
-    }))
+    Ok(Some(GoldenWord { ir, notes, open }))
+}
+
+/// The edits of one module: the free values become constants (one `const` for each value), the
+/// `mux` that takes the other arm reads it, every `freeze` is its operand, and the free values and
+/// the `freeze` ops go.
+fn apply_plan(ir: &mut WordIr, m: WModuleId, p: Plan) -> Result<(), Diagnostic> {
+    let mut made: BTreeMap<Vec<u32>, ValueId> = BTreeMap::new();
+    let mut map: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+    for (op, bits) in &p.consts {
+        let key: Vec<u32> = std::iter::once(bits.width())
+            .chain(bits.words().iter().copied())
+            .collect();
+        let c = match made.get(&key) {
+            Some(c) => *c,
+            None => {
+                let c = ir.add_op(m, OpSpec::Const(bits), None, None)?;
+                let v = ValueId::new(ir.op_results(c).start);
+                made.insert(key, v);
+                v
+            }
+        };
+        map.insert(ValueId::new(ir.op_results(*op).start), c);
+    }
+    ir.replace_uses_map(&map)?;
+    for (user, i, other) in &p.arms {
+        ir.set_arg(*user, *i, *other)?;
+    }
+    let mut fmap: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+    for f in &p.freezes {
+        let mut t = ir.op_args(*f)[0];
+        while ir.op_kind(ir.value_op(t)) == OpKind::Freeze {
+            t = ir.op_args(ir.value_op(t))[0];
+        }
+        fmap.insert(ValueId::new(ir.op_results(*f).start), t);
+    }
+    ir.replace_uses_map(&fmap)?;
+    let dead: Vec<OpId> = p
+        .consts
+        .iter()
+        .map(|(o, _)| *o)
+        .chain(p.dead.iter().copied())
+        .chain(p.freezes.iter().copied())
+        .collect();
+    ir.kill_ops(&dead)?;
+    if !made.is_empty() {
+        let order = ir.topological_order(m);
+        ir.reorder_module(m, &order)?;
+    }
+    Ok(())
 }
 
 /// The passes, through the runner with their checks always on.
@@ -333,6 +352,20 @@ struct Plan {
     used: BTreeSet<Anchor>,
     /// The free values with no record, by anchor.
     left: Vec<String>,
+    /// The `freeze` ops.
+    freezes: Vec<OpId>,
+    /// The free values that go with no constant: the ones that take the other arm or that
+    /// nothing reads.
+    dead: Vec<OpId>,
+}
+
+impl Plan {
+    fn is_empty(&self) -> bool {
+        self.consts.is_empty()
+            && self.arms.is_empty()
+            && self.freezes.is_empty()
+            && self.dead.is_empty()
+    }
 }
 
 fn plan_module(ir: &WordIr, m: WModuleId, rows: Option<&Rows>) -> Result<Plan, Diagnostic> {
@@ -346,7 +379,21 @@ fn plan_module(ir: &WordIr, m: WModuleId, rows: Option<&Rows>) -> Result<Plan, D
     let mut plan = Plan::default();
     let ops = ir.ops_of(m);
     let mut arm_ops: Vec<(OpId, Anchor)> = Vec::new();
+    let free: BTreeSet<ValueId> = ops
+        .iter()
+        .filter(|o| ir.op_kind(**o) == OpKind::Undef)
+        .map(|o| ValueId::new(ir.op_results(*o).start))
+        .collect();
+    let mut read: BTreeSet<ValueId> = BTreeSet::new();
+    if !free.is_empty() {
+        for &op in &ops {
+            read.extend(ir.op_args(op).into_iter().filter(|v| free.contains(v)));
+        }
+    }
     for &op in &ops {
+        if ir.op_kind(op) == OpKind::Freeze {
+            plan.freezes.push(op);
+        }
         if ir.op_kind(op) != OpKind::Undef {
             continue;
         }
@@ -354,6 +401,10 @@ fn plan_module(ir: &WordIr, m: WModuleId, rows: Option<&Rows>) -> Result<Plan, D
             .op_anchor(op)
             .and_then(|a| rows.and_then(|r| resolve(r, a)).map(|(rep, v)| (a, rep, v)));
         let Some((anchor, rep, value)) = record else {
+            if !read.contains(&ValueId::new(ir.op_results(op).start)) {
+                plan.dead.push(op);
+                continue;
+            }
             plan.left.push(
                 ir.op_anchor(op)
                     .map_or_else(|| format!("(op {op})"), |a| a.to_string()),
@@ -413,6 +464,7 @@ fn plan_module(ir: &WordIr, m: WModuleId, rows: Option<&Rows>) -> Result<Plan, D
         }
         plan.arms
             .push((*user, u32::try_from(*i).unwrap_or(1), other));
+        plan.dead.push(op);
     }
     Ok(plan)
 }

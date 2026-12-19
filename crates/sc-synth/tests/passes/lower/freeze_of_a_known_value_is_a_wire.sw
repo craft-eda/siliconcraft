@@ -1,4 +1,4 @@
-# RUN: word(lower)
+# RUN: word(refine_undef,lower)
 sc.word 1
 module "top" {
   %0 = input "a" : i4

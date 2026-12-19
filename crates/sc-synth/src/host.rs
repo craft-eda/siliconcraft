@@ -83,9 +83,9 @@ use crate::techmap::{Techmap, TechmapRefinement};
 use crate::word::{WordRefinement, WordSubject};
 use crate::{
     Canonicalize, CsaFault, CsaMerge, CsaRefinement, ExpandArrayGet, ExpandFault, ExpandRefinement,
-    ExpandShiftx, Gvn, MemoryMap, MemoryMapFault, MemoryMapRefinement, ResourceShare,
-    RetypeArrayReg, RetypeFault, RetypeRefinement, ShareFault, ShiftxFault, Sroa, SroaFault,
-    SroaRefinement, WidthReduce,
+    ExpandShiftx, Gvn, MemoryMap, MemoryMapFault, MemoryMapRefinement, RefineFault, RefineUndef,
+    ResourceShare, RetypeArrayReg, RetypeFault, RetypeRefinement, ShareFault, ShiftxFault, Sroa,
+    SroaFault, SroaRefinement, WidthReduce,
 };
 
 /// A test-only fault of a pass, by name.
@@ -120,6 +120,8 @@ pub enum Mutation {
     ExpandArrayGet(ExpandFault),
     /// A fault of `expand_shiftx`.
     ExpandShiftx(ShiftxFault),
+    /// A fault of `refine_undef`.
+    RefineUndef(RefineFault),
     /// A fault of `csa_merge`.
     CsaMerge(CsaFault),
     /// A fault of `sroa`.
@@ -207,10 +209,6 @@ impl Mutation {
             },
             "lower" => match rest {
                 "bitcast_swaps_low_bits" => Some(Mutation::Lower(CastFault::BitcastSwapsLowBits)),
-                "bitcast_closes_open_bits" => {
-                    Some(Mutation::Lower(CastFault::BitcastClosesOpenBits))
-                }
-                "freeze_keeps_open_bits" => Some(Mutation::Lower(CastFault::FreezeKeepsOpenBits)),
                 "macc_sign_dropped" => Some(Mutation::Lower(CastFault::MaccSignDropped)),
                 "macc_baugh_wooley_sign_positive" => {
                     Some(Mutation::Lower(CastFault::MaccBaughWooleySignPositive))
@@ -240,6 +238,7 @@ impl Mutation {
             "resource_share" => ShareFault::parse(rest).map(Mutation::ResourceShare),
             "expand_array_get" => ExpandFault::parse(rest).map(Mutation::ExpandArrayGet),
             "expand_shiftx" => ShiftxFault::parse(rest).map(Mutation::ExpandShiftx),
+            "refine_undef" => RefineFault::parse(rest).map(Mutation::RefineUndef),
             "csa_merge" => CsaFault::parse(rest).map(Mutation::CsaMerge),
             "sroa" => SroaFault::parse(rest).map(Mutation::Sroa),
             "retype_array_reg" => RetypeFault::parse(rest).map(Mutation::RetypeArrayReg),
@@ -288,12 +287,6 @@ impl Mutation {
             Mutation::Lower(CastFault::BitcastSwapsLowBits) => {
                 "lower.bitcast_swaps_low_bits".to_owned()
             }
-            Mutation::Lower(CastFault::BitcastClosesOpenBits) => {
-                "lower.bitcast_closes_open_bits".to_owned()
-            }
-            Mutation::Lower(CastFault::FreezeKeepsOpenBits) => {
-                "lower.freeze_keeps_open_bits".to_owned()
-            }
             Mutation::Lower(CastFault::MaccSignDropped) => "lower.macc_sign_dropped".to_owned(),
             Mutation::Lower(CastFault::MaccBaughWooleySignPositive) => {
                 "lower.macc_baugh_wooley_sign_positive".to_owned()
@@ -318,6 +311,7 @@ impl Mutation {
             Mutation::ResourceShare(f) => format!("resource_share.{}", f.name()),
             Mutation::ExpandArrayGet(f) => format!("expand_array_get.{}", f.name()),
             Mutation::ExpandShiftx(f) => format!("expand_shiftx.{}", f.name()),
+            Mutation::RefineUndef(f) => format!("refine_undef.{}", f.name()),
             Mutation::CsaMerge(f) => format!("csa_merge.{}", f.name()),
             Mutation::Sroa(f) => format!("sroa.{}", f.name()),
             Mutation::RetypeArrayReg(f) => format!("retype_array_reg.{}", f.name()),
@@ -353,6 +347,7 @@ impl Mutation {
                 .map(|f| Mutation::ExpandArrayGet(*f)),
         );
         v.extend(ShiftxFault::ALL.iter().map(|f| Mutation::ExpandShiftx(*f)));
+        v.extend(RefineFault::ALL.iter().map(|f| Mutation::RefineUndef(*f)));
         v.extend(CsaFault::ALL.iter().map(|f| Mutation::CsaMerge(*f)));
         v.extend(SroaFault::ALL.iter().map(|f| Mutation::Sroa(*f)));
         v.extend(
@@ -373,8 +368,6 @@ impl Mutation {
         v.push(Mutation::Ties(TieFault::SkipLoad));
         v.extend(ControlFault::ALL.iter().map(|f| Mutation::FfExtract(*f)));
         v.push(Mutation::Lower(CastFault::BitcastSwapsLowBits));
-        v.push(Mutation::Lower(CastFault::BitcastClosesOpenBits));
-        v.push(Mutation::Lower(CastFault::FreezeKeepsOpenBits));
         v.push(Mutation::Lower(CastFault::MaccSignDropped));
         v.push(Mutation::Lower(CastFault::MaccBaughWooleySignPositive));
         v.push(Mutation::Lower(CastFault::MaccSubPowNoop));
@@ -604,6 +597,7 @@ enum WordPass {
     RetypeArrayReg(RetypeArrayReg),
     ExpandArrayGet(ExpandArrayGet),
     ExpandShiftx(ExpandShiftx),
+    RefineUndef(RefineUndef),
     CsaMerge(CsaMerge),
     /// The pass that hands the Bit IR over; it ends its segment.
     Lower(CastFault),
@@ -621,6 +615,7 @@ pub const WORD_PASSES: &[PassMeta] = &[
     Sroa::META,
     ExpandArrayGet::META,
     ExpandShiftx::META,
+    RefineUndef::META,
     CsaMerge::META,
     Lower::META,
 ];
@@ -813,6 +808,14 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
         n if n == RetypeArrayReg::META.name => retype_pass(spec, mutation),
         n if n == ExpandArrayGet::META.name => expand_pass(spec, mutation),
         n if n == ExpandShiftx::META.name => extract_pass(spec, mutation),
+        n if n == RefineUndef::META.name => {
+            no_options(spec)?;
+            let mut p = RefineUndef::new();
+            if let Some(Mutation::RefineUndef(f)) = mutation {
+                p.fault = Some(f);
+            }
+            Ok(WordPass::RefineUndef(p))
+        }
         n if n == CsaMerge::META.name => csa_pass(spec, mutation),
         n if n == Lower::META.name => {
             no_options(spec)?;
@@ -939,6 +942,7 @@ fn word_segment(
                 }
                 ran?
             }
+            WordPass::RefineUndef(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::CsaMerge(p) => run_pass(env, p, subject, &CsaRefinement)?,
             WordPass::Lower(fault) => {
                 if i + 1 != n {
@@ -996,6 +1000,7 @@ pub fn run_word(
             WordPass::Gvn(g) => &g.records,
             WordPass::ExpandArrayGet(e) => &e.records,
             WordPass::ExpandShiftx(e) => &e.records,
+            WordPass::RefineUndef(e) => &e.records,
             _ => continue,
         };
         if !records.is_empty() {

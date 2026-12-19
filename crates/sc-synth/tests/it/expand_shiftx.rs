@@ -159,16 +159,13 @@ fn the_mechanical_form_refines_the_op_for_every_start() {
 
 /// The leaves a tree reads for a start that is an input: a leaf with bits above the operand and
 /// a leaf at or past the operand.
-fn expected_records(wa: u32, ws: u32, n: u32) -> Vec<Leaf> {
+fn expected_records(wa: u32, ws: u32) -> Vec<Leaf> {
     let reach = if ws >= 32 { u64::MAX } else { (1u64 << ws) - 1 };
     let mut v = Vec::new();
-    let low = u64::from(wa + 1).saturating_sub(u64::from(n));
     if reach >= u64::from(wa) {
         v.push(Leaf::High);
     }
-    if n > 1 && low < u64::from(wa) && low <= reach {
-        v.push(Leaf::Pad(0));
-    }
+    v.push(Leaf::Pad(0));
     v
 }
 
@@ -188,7 +185,7 @@ fn the_output_refines_the_op_and_the_records_are_exactly_the_refined_free_values
                         .map(|r| (r.anchor.leaf, r.value))
                         .collect();
                     let want: Vec<Leaf> = if tree {
-                        expected_records(wa, ws, n)
+                        expected_records(wa, ws)
                     } else {
                         Vec::new()
                     };
@@ -479,8 +476,10 @@ fn a_tree_over_an_operand_with_free_bits_reads_zero_there_and_stays_a_tree() {
         );
     }
     assert!(out.contains("const 0x0"), "{out}");
-    // The tree reads no pad of the shiftx, so there are no records.
-    assert_eq!(t.undef.rows(), vec![]);
+    // The tree reads no pad of the shiftx; the records name the pads of the shift form that the
+    // golden side holds: both are 0.
+    let leaves: Vec<_> = t.undef.rows().into_iter().map(|r| r.anchor.leaf).collect();
+    assert_eq!(leaves, [Some(Leaf::High), Some(Leaf::Pad(0))]);
     // With the knob off the form is the shift.
     let shift = run(PADDED_SELECT, "word(expand_shiftx{tree=false})");
     assert!(
