@@ -327,19 +327,19 @@ note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does no
 note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[APP1316]: before: WNS -751 ps, TNS -10399 ps, 18 failing
-✓ setup  optimize   WNS −0.751 → −0.207 ns   TNS −10.40 → −2.47 ns   violators 18 → 17   area +18.91 %   748 iterations · stopped: no move is left in the total phase
+✓ setup  optimize   WNS −0.751 → −0.212 ns   TNS −10.40 → −2.47 ns   violators 18 → 17   area +19.68 %   658 iterations · stopped: no move is left in the total phase
     iter   accepted   WNS ns   TNS ns   violators   area µm²   moves
        0          0   −0.751   −10.40          18      5 868
-      81          0   −0.337    −4.26          17      6 306   upsize 1
-     163          0   −0.262    −3.52          17      6 615   upsize 1
-     245          0   −0.229    −2.97          18      6 938   upsize 1
-     331          0   −0.276    −3.48          18      6 929
-     414          0   −0.219    −3.04          18      6 937   upsize 1
-     498          0   −0.231    −3.03          18      6 920
-     580          0   −0.320    −3.89          18      7 041
-     665          0   −0.212    −2.79          18      6 940   upsize 1
-     748          0   −0.207    −2.47          17      6 978   upsize 1
-    10 of 749 rows; all of them are in the run record
+      71          0   −0.367    −4.63          18      6 259   upsize 1
+     143          1   −0.286    −3.52          17      6 545   upsize 1
+     214          1   −0.229    −3.13          18      6 842   downsize 1
+     289          0   −0.218    −3.05          18      6 920   upsize 1
+     362          0   −0.226    −3.00          18      6 943   upsize 1
+     435          0   −0.231    −3.14          18      7 017   upsize 1
+     508          0   −0.278    −3.17          18      7 104   upsize 1
+     583          0   −0.221    −2.68          18      7 046   upsize 1
+     658          1   −0.212    −2.47          17      7 023   upsize 1
+    10 of 659 rows; all of them are in the run record
 note[PLC0605]: 1 changed cells needed a window of twice the width
 note[PLC0605]: 1 changed cells needed a window of twice the width
 note[PLC0605]: 1 changed cells needed a window of twice the width
@@ -348,14 +348,13 @@ note[PLC0608]: 1 changed cells were still over the limit or without room on the 
 note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
 note[OPT0056]: window result not legal, placed with only the changed cells: PLC0601: cell `g370` of width 1380 fits in no row segment of its window: the cells that are not named must be legal
 note[OPT0056]: window result not legal, placed with only the changed cells: PLC0601: cell `g364` of width 5980 fits in no row segment of its window: the cells that are not named must be legal
-note[OPT0056]: window result not legal, placed with only the changed cells: PLC0601: cell `g312` of width 3220 fits in no row segment of its window: the cells that are not named must be legal
+note[OPT0143]: the main phase ends on its best state of pass 633 of 639: 2 kept passes taken back; best: worst slack -211.66436195373535 ps, total negative slack -2496.05904006958 ps, total below the margin 0 ps; last: worst slack -211.66436195373535 ps, total negative slack -2513.1235761642456 ps, total below the margin 0 ps
 note[OPT0126]: 15 endpoints have no move at any driver of their worst path, the first is endpoint 1
-note[OPT0044]: 157 of 192 cells the repair inserted or resized moved to the nearest free sites: median 1.9 um, largest 43.2 um (`g349`)
-note: 67 more PLC0605 in the run record
-note: 20 more PLC0608 in the run record
-note: 2 more OPT0056 in the run record
+note[OPT0044]: 168 of 204 cells the repair inserted or resized moved to the nearest free sites: median 1.9 um, largest 43.2 um (`g349`)
+note: 56 more PLC0605 in the run record
+note: 14 more PLC0608 in the run record
 ✓ wns.after
-note[APP1316]: after: WNS -207 ps, TNS -2475 ps, 17 failing
+note[APP1316]: after: WNS -212 ps, TNS -2473 ps, 17 failing
 25 repeated diagnostics not shown; all are in the run record
 ```
 
@@ -395,19 +394,19 @@ siliconcraft run out/mac/rounds.tcl --run-dir out/mac/rounds 2>&1
 ```
 
 ```text out
-✓ setup  optimize   WNS −0.751 → −0.207 ns   TNS −10.40 → −2.47 ns   violators 18 → 17   area +18.91 %   748 iterations · stopped: no move is left in the total phase
+✓ setup  optimize   WNS −0.751 → −0.212 ns   TNS −10.40 → −2.47 ns   violators 18 → 17   area +19.68 %   658 iterations · stopped: no move is left in the total phase
     iter   accepted   WNS ns   TNS ns   violators   area µm²   moves
        0          0   −0.751   −10.40          18      5 868
-      81          0   −0.337    −4.26          17      6 306   upsize 1
-     163          0   −0.262    −3.52          17      6 615   upsize 1
-     245          0   −0.229    −2.97          18      6 938   upsize 1
-     331          0   −0.276    −3.48          18      6 929
-     414          0   −0.219    −3.04          18      6 937   upsize 1
-     498          0   −0.231    −3.03          18      6 920
-     580          0   −0.320    −3.89          18      7 041
-     665          0   −0.212    −2.79          18      6 940   upsize 1
-     748          0   −0.207    −2.47          17      6 978   upsize 1
-    10 of 749 rows; all of them are in the run record
+      71          0   −0.367    −4.63          18      6 259   upsize 1
+     143          1   −0.286    −3.52          17      6 545   upsize 1
+     214          1   −0.229    −3.13          18      6 842   downsize 1
+     289          0   −0.218    −3.05          18      6 920   upsize 1
+     362          0   −0.226    −3.00          18      6 943   upsize 1
+     435          0   −0.231    −3.14          18      7 017   upsize 1
+     508          0   −0.278    −3.17          18      7 104   upsize 1
+     583          0   −0.221    −2.68          18      7 046   upsize 1
+     658          1   −0.212    −2.47          17      7 023   upsize 1
+    10 of 659 rows; all of them are in the run record
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
 note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
 note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
@@ -429,13 +428,12 @@ note[PLC0608]: 1 changed cells were still over the limit or without room on the 
 note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
 note[OPT0056]: window result not legal, placed with only the changed cells: PLC0601: cell `g370` of width 1380 fits in no row segment of its window: the cells that are not named must be legal
 note[OPT0056]: window result not legal, placed with only the changed cells: PLC0601: cell `g364` of width 5980 fits in no row segment of its window: the cells that are not named must be legal
-note[OPT0056]: window result not legal, placed with only the changed cells: PLC0601: cell `g312` of width 3220 fits in no row segment of its window: the cells that are not named must be legal
+note[OPT0143]: the main phase ends on its best state of pass 633 of 639: 2 kept passes taken back; best: worst slack -211.66436195373535 ps, total negative slack -2496.05904006958 ps, total below the margin 0 ps; last: worst slack -211.66436195373535 ps, total negative slack -2513.1235761642456 ps, total below the margin 0 ps
 note[OPT0126]: 15 endpoints have no move at any driver of their worst path, the first is endpoint 1
-note[OPT0044]: 157 of 192 cells the repair inserted or resized moved to the nearest free sites: median 1.9 um, largest 43.2 um (`g349`)
+note[OPT0044]: 168 of 204 cells the repair inserted or resized moved to the nearest free sites: median 1.9 um, largest 43.2 um (`g349`)
 note: 3 more TIM0304 in the run record
-note: 67 more PLC0605 in the run record
-note: 20 more PLC0608 in the run record
-note: 2 more OPT0056 in the run record
+note: 56 more PLC0605 in the run record
+note: 14 more PLC0608 in the run record
 note[APP1316]: round 1: size_up, better, WNS -751 -> -747 ps
 note[APP1316]: round 2: size_up, better, WNS -747 -> -719 ps
 note[APP1316]: round 3: size_up, better, WNS -719 -> -712 ps
@@ -740,36 +738,37 @@ note[PIN0037]: max_move_um is not given: a pin may move any distance
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
 ✓ legalize  place.lg.disp.max 7 790.33  place.hpwl.dbu 11 890 537.50
 ✓ detailed  place.dp.gain.dbu 283 565  place.hpwl.dbu 11 606 972.50
-✓ setup  optimize   WNS −1.260 → −0.595 ns   TNS −20.41 → −9.39 ns   violators 21 → 19   area +20.59 %   1 011 iterations · stopped: no move is left in the total phase
+✓ setup  optimize   WNS −1.260 → −0.595 ns   TNS −20.41 → −9.18 ns   violators 21 → 19   area +20.65 %   987 iterations · stopped: no move is left in the total phase
     iter   accepted   WNS ns   TNS ns   violators   area µm²   moves
-       0          0   −1.260   −20.41          21      5 859
-     111          0   −0.695   −11.74          21      6 395   upsize 1
-     222          0   −0.640   −11.22          22      6 847
-     336          0   −0.687   −11.48          22      6 838
-     448          0   −0.690   −11.05          22      6 733
-     560          0   −0.735   −11.84          22      6 838
-     673          0   −0.747   −12.00          22      6 842   upsize 1
-     784          0   −0.623   −10.73          22      6 730
-     899          0   −0.601   −10.49          22      6 889   upsize 1
-    1011          0   −0.595    −9.39          19      7 066   upsize 1
-    10 of 1 012 rows; all of them are in the run record
+       0          0   −1.260   −20.41          21      5 871
+     108          1   −0.700   −11.74          21      6 392   upsize 1
+     217          0   −0.648   −11.30          22      6 845
+     328          0   −0.687   −11.61          22      6 839
+     437          0   −0.758   −11.80          22      6 922
+     547          0   −0.738   −11.55          22      6 793
+     656          0   −0.648   −10.72          22      6 778
+     764          0   −0.653   −10.26          22      6 827   upsize 1
+     875          1   −0.607   −10.20          22      6 938
+     987          0   −0.595    −9.18          19      7 083   upsize 1
+    10 of 988 rows; all of them are in the run record
 note[PLC0605]: 1 changed cells needed a window of twice the width
 note[PLC0605]: 1 changed cells needed a window of twice the width
 note[PLC0605]: 1 changed cells needed a window of twice the width
 note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
+note[OPT0149]: the main phase left the worst endpoint stuck at pass 236, but this step places the cells it changes, so it does not rebuffer there: the rebuffer places its buffers off the sites
 note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
 note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
 note[OPT0056]: window result not legal, placed with only the changed cells: PLC0601: cell `g344` of width 1380 fits in no row segment of its window: the cells that are not named must be legal
 note[OPT0056]: window result not legal, placed with only the changed cells: PLC0601: cell `ra_reg[3]` of width 11040 fits in no row segment of its window: the cells that are not named must be legal
-note[OPT0056]: window result not legal, placed with only the changed cells: PLC0601: cell `g353` of width 2300 fits in no row segment of its window: the cells that are not named must be legal
+note[OPT0056]: window result not legal, placed with only the changed cells: PLC0601: cell `g324` of width 4600 fits in no row segment of its window: the cells that are not named must be legal
 note[OPT0125]: 7 endpoints were left after 51 passes that did not improve, the first is endpoint 1
 note[OPT0126]: 12 endpoints have no move at any driver of their worst path, the first is endpoint 2
-note[OPT0044]: 165 of 210 cells the repair inserted or resized moved to the nearest free sites: median 2.3 um, largest 34.7 um (`g336`)
-note: 104 more PLC0605 in the run record
+note[OPT0044]: 170 of 213 cells the repair inserted or resized moved to the nearest free sites: median 2.3 um, largest 33.1 um (`g432`)
+note: 106 more PLC0605 in the run record
 note: 36 more PLC0608 in the run record
-note: 3 more OPT0056 in the run record
-note[APP1316]: sized up 163, loads split 0, pins swapped 30
-note[APP1316]: rounds kept 162, undone 40, stop: no_gain
+note: 4 more OPT0056 in the run record
+note[APP1316]: sized up 168, loads split 0, pins swapped 27
+note[APP1316]: rounds kept 179, undone 40, stop: no_gain
 35 repeated diagnostics not shown; all are in the run record
 ```
 
