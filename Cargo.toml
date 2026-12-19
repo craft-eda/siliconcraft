@@ -88,6 +88,7 @@ default-members = [
   "crates/sc-replay",
   "crates/sc-wave",
   "crates/sc-word",
+  "crates/sc-word-lean",
   "crates/sc-worker",
 ]
 

@@ -70,6 +70,7 @@
 "sc-equiv-aig" = 3
 "sc-equiv-rtl" = 3
 "sc-equiv-word" = 3
+"sc-word-lean" = 3
 "sc-equiv-model" = 3
 "sc-equiv-net" = 3
 "sc-equiv-search" = 3
