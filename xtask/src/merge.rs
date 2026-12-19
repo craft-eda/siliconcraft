@@ -83,6 +83,10 @@ struct Conflict {
     commit: String,
 }
 
+/// Config of every git call of the merge: no background `gc --auto` or `maintenance run --auto`
+/// (a fetch starts one). Its `rerere gc` holds `MERGE_RR.lock` and fails the amend of `publish`.
+const NO_MAINTENANCE: [&str; 4] = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
 #[derive(Clone)]
 struct Git {
     dir: PathBuf,
@@ -91,7 +95,7 @@ struct Git {
 impl Git {
     fn cmd(&self, args: &[&str]) -> Command {
         let mut c = Command::new("git");
-        c.arg("-C").arg(&self.dir).args(args);
+        c.args(NO_MAINTENANCE).arg("-C").arg(&self.dir).args(args);
         c
     }
 
@@ -774,6 +778,25 @@ fn exit_status(r: &Report) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn git_calls_start_no_background_maintenance() {
+        let g = Git {
+            dir: PathBuf::from("/x"),
+        };
+        let args: Vec<String> = g
+            .cmd(&["fetch", "-q", "origin"])
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let at = |a: &str| args.iter().position(|x| x == a);
+        assert_eq!(
+            args[..4],
+            ["-c", "gc.auto=0", "-c", "maintenance.auto=false"]
+        );
+        assert!(at("-C") > at("maintenance.auto=false"));
+        assert_eq!(args[args.len() - 3..], ["fetch", "-q", "origin"]);
+    }
+
     use std::cell::Cell;
     /// The CI of a merge runs in the dev shell of the merge worktree, not of the checkout that
     /// started the merge.
