@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use sc_core::id::{InstId, NameId, PinId, ScopeId};
+use sc_core::id::{InstId, ModuleId, NameId, PinId, ScopeId};
 use sc_core::names::NameLookup;
 use sc_db::{Absorbed, CommitCx, HIER, HierRecord};
 
@@ -39,22 +39,32 @@ pub(crate) fn absorb(rec: &ScanRecord, cx: &CommitCx<'_>) -> Absorbed {
     let (before, after) = (cx.before, cx.after);
     let mut moved: HashMap<InstId, InstId> = HashMap::new();
     let mut added: Option<HashMap<(ScopeId, NameId), InstId>> = None;
-    // The scope of each module that has exactly one, by module name: one pass over the scopes.
-    // Only the scopes of expanded instances count (kept ones): a dissolved scope inside a block
-    // names the module it was an instance of in the RTL, which may be the name of a real module.
+    // The scope of the instance of each module that has exactly one occurrence below the top,
+    // by the path of that occurrence in the design before the flatten: a module that two
+    // instances share has no one scope for its cells, so its cells are left (a chain cell
+    // would have to be two cells).
     let tops = sc_db::TopScopes::of(after);
-    let mut scopes: HashMap<&str, Option<ScopeId>> = HashMap::new();
-    for h in tops
-        .iter()
-        .skip(1)
-        .filter(|h| h.state == sc_db::hierarchy::ScopeState::Kept)
-    {
-        scopes
-            .entry(h.module)
-            .and_modify(|e| *e = None)
-            .or_insert(Some(h.id));
-    }
     let by_path = tops.by_path();
+    let mut scopes: HashMap<ModuleId, ScopeId> = HashMap::new();
+    {
+        let h = sc_db::occurrence::DesignHier::new(before);
+        let counts = sc_db::occurrence::occurrence_counts(&h);
+        let occ = sc_db::occurrence::occurrences_once(&h);
+        for (o, &m) in (0_u32..).zip(occ.modules()) {
+            if occ.parents()[o as usize] == sc_db::occurrence::NO_PARENT
+                || counts.get(&m).copied() != Some(1)
+            {
+                continue;
+            }
+            let joined = occ.joined(o, &sc_core::hier_name::SEP.to_string());
+            let path = joined
+                .strip_suffix(sc_core::hier_name::SEP)
+                .unwrap_or(&joined);
+            if let Some(&scope) = by_path.get(path) {
+                scopes.insert(m, scope);
+            }
+        }
+    }
     for old in rec.insts() {
         if old.raw() >= before.insts.len()
             || !before.insts.is_alive(old)
@@ -66,8 +76,7 @@ pub(crate) fn absorb(rec: &ScanRecord, cx: &CommitCx<'_>) -> Absorbed {
         if module.raw() >= before.modules.len() {
             continue;
         }
-        let module_name = before.name(*before.modules.name.get(module.raw()));
-        let Some(&Some(scope)) = scopes.get(module_name) else {
+        let Some(&scope) = scopes.get(&module) else {
             continue;
         };
         // The cell lies in the scope of the expanded instance, or in the copy of the scope of its

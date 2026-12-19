@@ -135,7 +135,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Run directory | The output directory of one run: `config.lock`, `config.local`, `checkpoints/`, `events.jsonl`, `metrics.parquet`, `report/`. Profiling traces go next to it, not inside. | |
 | SAT solver | An engine behind the `SatSolver` trait: clauses added once, many solves under assumptions. A call gives a model, a core of assumptions, or an exhausted result. | `sc_sat::SatSolver` |
 | Scenario | A corner and a mode analysed together. M1a has one, `Scenario(0)`. | `sc_timing::Scenario` |
-| Scope | One expanded module instance of a flatten; a flat cell or net belongs to the scope whose path is the longest prefix of its name that ends in `/`. | `db::HierRecord::scope_of` |
+| Scope | One expanded module instance of a flatten, or a level that the synthesis kept inside a module; a row of the scope table of the design. A flat cell or net belongs to the scope its `scope` column says, never to one found by reading its name. | `db::ScopeTable`, `db::TopScopes` |
 | Scope state | What the hierarchy record holds of the border of a scope: kept (its ports, pins and nets are listed, so it can be written back as a module) or dissolved (the inline took it out of the body, and only the boundary buffers of the pins a constraint named are left). The top is always kept. | `db::hierarchy::ScopeState` |
 | Section | One column stored in a checkpoint as an aligned little-endian plain array. | `db::checkpoint::SectionEntry` |
 | Section registry | The list of extension definitions a build reads. A checkpoint section that is neither a core section nor listed by a registered extension is an error. | `db::ext::SectionRegistry` |
