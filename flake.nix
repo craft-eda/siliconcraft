@@ -158,6 +158,8 @@
             vale
             nodejs_24
             pnpm
+            # Lean 4 with Lake: the Word IR semantics library (`crates/sc-word-lean/lean`).
+            lean4
           ] ++ nativeLibraries;
           # The sky130_fd_sc_hd Liberty file, tech LEF and per-cell LEF files.
           SC_SKY130_HD = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-hd;
