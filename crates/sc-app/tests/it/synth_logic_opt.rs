@@ -91,7 +91,6 @@ fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>) -> Ctx {
     }
     // The tests run the self-checks (`run.self_check` is off by default).
     knobs.insert("run.self_check".into(), KnobValue::Bool(true));
-    knobs.insert("hier.mode".into(), KnobValue::Str("shared".into()));
     c.env.knobs = knobs;
     let mut t = c.db.begin();
     if libs {

@@ -74,7 +74,6 @@ pub(super) fn setup_with(
     let set = |c: &mut Ctx, k: &str, v: KnobValue| {
         c.env.knobs.insert(k.to_owned(), v);
     };
-    set(&mut c, "hier.mode", KnobValue::Str("shared".into()));
     // The cases are pinned at the packed trial placement of the density 1.
     set(&mut c, "place.global.target_density", KnobValue::Float(1.0));
     set(
@@ -778,7 +777,17 @@ fn a_punch_over_ports_that_carry_one_signal_passes_synth_check() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup(dir.path(), &same_signal(30, 40), 1000);
     let golden = same_signal_golden(30);
+    // The netlist keeps `child` as a block: the check compares the hierarchy.
+    call(&reg, &mut c, "design.block", json!({"module": "child"})).unwrap();
+    let child = golden
+        .modules()
+        .into_iter()
+        .find(|&m| golden.module_name(m) == "child")
+        .unwrap()
+        .raw();
+    let tops = crate::synth_lower::tops_of(&golden).with_applied(&[child]);
     let mut t = c.db.begin();
+    t.set_extension(std::sync::Arc::new(tops)).unwrap();
     t.set_extension(std::sync::Arc::new(golden)).unwrap();
     let _ = t.commit("golden");
     // The sinks reach no endpoint, so they have no required time and their clusters would be

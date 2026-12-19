@@ -9,7 +9,6 @@
 )]
 
 use sc_api::diag::Diagnostic;
-use sc_api::knob::KnobValue;
 use sc_core::id::{ModuleId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::{Design, LibSet, MasterRef};
@@ -227,28 +226,15 @@ fn a_buffer_with_another_name_is_not_logic() {
     assert!(e.message.contains("buf_x"), "{}", e.message);
 }
 
-/// Uniquifies the mapped `hier_uniquify`. With `block`, `leaf` is a block: its parameter sets
-/// `leaf`, `leaf_1` and `leaf_2` (parameter-set links of the frontend) stay modules of their own
-/// below `top`, and the stage `uniquify` copies the ones that more than one instance uses (a
-/// block module that more than one place uses cannot be edited). Without it, the two equal
-/// modules merge into the boundary `leaf`, which the stage `uniquify` copies again.
-fn uniquified(block: bool) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+/// Uniquifies the mapped `hier_uniquify` with `leaf` as a block: its parameter sets `leaf`,
+/// `leaf_1` and `leaf_2` (parameter-set links of the frontend) stay modules of their own below
+/// `top`, and the stage `uniquify` copies the ones that more than one instance uses (a block
+/// module that more than one place uses cannot be edited).
+fn uniquified() -> (std::sync::Arc<sc_app::Registry>, Ctx) {
     let reg = registry();
     let r = rig();
-    let mut c = crate::synth_check::flow_with(
-        &reg,
-        &r,
-        "hier_uniquify",
-        &[],
-        &[
-            ("hier.mode", KnobValue::Str("shared".into())),
-            ("hier.share_min_gates", KnobValue::Int(0)),
-        ],
-        None,
-    );
-    if block {
-        call(&reg, &mut c, "design.block", json!({"module": "leaf"})).unwrap();
-    }
+    let mut c = crate::synth_check::flow_with(&reg, &r, "hier_uniquify", &[], &[], None);
+    call(&reg, &mut c, "design.block", json!({"module": "leaf"})).unwrap();
     for id in ["lower", "dce", "logic_opt", "map", "uniquify"] {
         crate::synth_check::stage(&reg, &mut c, id, json!({})).unwrap();
     }
@@ -260,7 +246,7 @@ fn uniquified(block: bool) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
 /// pins move to its net. No port is touched.
 #[test]
 fn a_buffer_for_child_pins_keeps_the_check() {
-    let (reg, mut c) = uniquified(true);
+    let (reg, mut c) = uniquified();
     let snap = c.db.snapshot();
     let libs = libs_of(&c);
     let (_, segs) = find_net(&snap.design, &libs, |s| {
@@ -278,11 +264,110 @@ fn a_buffer_for_child_pins_keeps_the_check() {
     check(&reg, &mut c).unwrap();
 }
 
+/// A hierarchical sky130 netlist read from Verilog: `child` inverts `a` onto the output port `y`
+/// (the driver is in the child, its net is bound to a port), and `top` has `c1` and two inverters
+/// on `y`. Every cell is a `g<k>`, which the import reads as logic. The golden is built by hand,
+/// the module `child` is a block, and `synth.check` proves the netlist.
+const CHILD_NETLIST: &str = "module child (input a, output y);\n  \
+     sky130_fd_sc_hd__inv_1 g1 (.A(a), .Y(y));\nendmodule\n\
+     module top (input a, output z0, output z1);\n  wire w;\n  child c1 (.a(a), .y(w));\n  \
+     sky130_fd_sc_hd__inv_1 g2 (.A(w), .Y(z0));\n  sky130_fd_sc_hd__inv_1 g3 (.A(w), .Y(z1));\n\
+     endmodule\n";
+
+/// The Word IR of `CHILD_NETLIST`: `y` is `!a`, every `z` is `!y`.
+fn child_golden() -> sc_word::WordIr {
+    use sc_word::{OpKind, OpSpec, ValueId, WordIr};
+    let value = |ir: &WordIr, op| ValueId::new(ir.op_results(op).start);
+    let not = |ir: &mut WordIr, m, v| {
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::Nary {
+                    kind: OpKind::Not,
+                    args: &[v],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        value(ir, op)
+    };
+    let input = |ir: &mut WordIr, m| {
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::Input {
+                    name: "a",
+                    width: 1,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        value(ir, op)
+    };
+    let output = |ir: &mut WordIr, m, name: &str, v| {
+        ir.add_op(m, OpSpec::Output { name, value: v }, None, None)
+            .unwrap();
+    };
+    let mut ir = WordIr::new();
+    let child = ir.add_module("child").unwrap();
+    let a = input(&mut ir, child);
+    let y = not(&mut ir, child, a);
+    output(&mut ir, child, "y", y);
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top);
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: child,
+                name: "c1",
+                args: &[a],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let w = ValueId::new(ir.op_results(u).start);
+    for name in ["z0", "z1"] {
+        let z = not(&mut ir, top, w);
+        output(&mut ir, top, name, z);
+    }
+    ir.golden()
+}
+
+/// `CHILD_NETLIST` read from Verilog with its golden: the hierarchy has one block instance, so its
+/// module can be edited (a block used several times cannot).
+fn child_netlist() -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    let reg = registry();
+    let mut c = ctx(&reg, None, true);
+    let dir = tempfile::tempdir().unwrap();
+    let v = dir.path().join("d.v");
+    std::fs::write(&v, CHILD_NETLIST).unwrap();
+    call(&reg, &mut c, "io.read_verilog", json!({"files": [v]})).unwrap();
+    call(&reg, &mut c, "design.block", json!({"module": "child"})).unwrap();
+    let golden = child_golden();
+    let child = golden
+        .modules()
+        .into_iter()
+        .find(|&m| golden.module_name(m) == "child")
+        .unwrap()
+        .raw();
+    let tops = crate::synth_lower::tops_of(&golden).with_applied(&[child]);
+    let mut t = c.db.begin();
+    t.set_extension(std::sync::Arc::new(tops)).unwrap();
+    t.set_extension(std::sync::Arc::new(golden)).unwrap();
+    let _ = t.commit("golden");
+    check(&reg, &mut c).unwrap();
+    (reg, c)
+}
+
 /// The driver is in a child and its net is bound to an output port: the driver pin moves to a new
 /// net that feeds a buffer, and the buffer drives the port net.
 #[test]
 fn the_upward_insert_keeps_the_check() {
-    let (reg, mut c) = uniquified(false);
+    let (reg, mut c) = child_netlist();
     let snap = c.db.snapshot();
     let libs = libs_of(&c);
     let top: ModuleId = snap.design.top.unwrap();
@@ -305,7 +390,7 @@ fn the_upward_insert_keeps_the_check() {
 /// The stored hierarchy written after the upward insert reads back to the same connections.
 #[test]
 fn the_written_netlist_reads_back_with_the_same_connections() {
-    let (reg, mut c) = uniquified(false);
+    let (reg, mut c) = child_netlist();
     let snap = c.db.snapshot();
     let libs = libs_of(&c);
     let top = snap.design.top.unwrap();

@@ -35,13 +35,10 @@ fn flow_dont_use(
         &r,
         TOP,
         &[],
-        &[
-            ("hier.mode", KnobValue::Str("shared".into())),
-            (
-                "synth.dont_use",
-                KnobValue::List(dont_use.iter().map(|s| (*s).to_owned()).collect()),
-            ),
-        ],
+        &[(
+            "synth.dont_use",
+            KnobValue::List(dont_use.iter().map(|s| (*s).to_owned()).collect()),
+        )],
         None,
     );
     for name in ["lower", "dce", "logic_opt"] {

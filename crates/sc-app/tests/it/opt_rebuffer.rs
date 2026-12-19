@@ -63,7 +63,6 @@ fn start(dir: &Path, v: &str, s: &str, util: f64) -> (std::sync::Arc<sc_app::Reg
         "timing.delay_calc",
         KnobValue::Str("correlate".into()),
     );
-    knob(&mut c, "hier.mode", KnobValue::Str("shared".into()));
     let (vf, sf) = (dir.join("d.v"), dir.join("d.sdc"));
     std::fs::write(&vf, v).unwrap();
     std::fs::write(&sf, s).unwrap();

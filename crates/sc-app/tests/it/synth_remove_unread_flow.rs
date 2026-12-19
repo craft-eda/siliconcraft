@@ -150,8 +150,6 @@ fn ctx_with(reg: &Registry, ir: WordIr) -> Ctx {
     }
     // The tests run the self-checks (`run.self_check` is off by default).
     knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
-    // The flow lowers with `hier.mode = shared`: it compares the hierarchy.
-    knobs.insert("hier.mode".into(), KnobValue::Str("shared".into()));
     c.env.knobs = knobs;
     let golden = ir.golden();
     let mut t = c.db.begin();

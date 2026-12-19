@@ -32,22 +32,19 @@ fn clock() -> (&'static str, KnobValue) {
     )
 }
 
-fn flat() -> [(&'static str, KnobValue); 1] {
-    [("hier.mode", KnobValue::Str("flat".into()))]
+fn run(top: &str, set: &[(&str, KnobValue)]) -> Run {
+    run_blocks(top, &[], set)
 }
 
-fn run(top: &str, is_flat: bool, set: &[(&str, KnobValue)]) -> Run {
+/// `run` with the modules `blocks` marked by `design.block`: each stays a module of its own.
+fn run_blocks(top: &str, blocks: &[&str], set: &[(&str, KnobValue)]) -> Run {
     let reg = registry();
     let rig = rig();
-    let mut knobs = set.to_vec();
-    if is_flat {
-        knobs.extend(flat());
-    } else {
-        knobs.push(("hier.mode", KnobValue::Str("shared".into())));
-        // Every module that two places use stays a boundary, so the step works per module.
-        knobs.push(("hier.share_min_gates", KnobValue::Int(0)));
+    let mut c = flow_with(&reg, &rig, top, &[], set, None);
+    for b in blocks {
+        crate::synth_check::call(&reg, &mut c, "design.block", json!({"module": b})).unwrap();
     }
-    let mut c = flow_with(&reg, &rig, top, &["lower"], &knobs, None);
+    crate::synth_check::stage(&reg, &mut c, "lower", json!({})).unwrap();
     let _ = emitted(&mut c);
     let sweep = crate::synth_check::stage(&reg, &mut c, "dce", json!({})).unwrap();
     let sweep_diags = emitted(&mut c);
@@ -85,10 +82,10 @@ fn proved(r: &Run) -> Value {
 fn the_default_flow_runs_the_step_and_the_check_proves_it() {
     // No `synth.scorr` is set: the default is on.
     let set = [reset("rst", "high"), clock()];
-    let on = run("seq_sweep_sync", false, &set);
+    let on = run("seq_sweep_sync", &set);
     assert_eq!(count(&on.sweep, "merged"), 4, "{}", on.sweep);
     assert_eq!(count(&on.sweep, "no_async"), 4);
-    // Under `hier.mode = shared` the golden side names its registers too: every merge is recorded.
+    // Every merge is recorded: the golden side names its registers.
     assert!(unrecorded(&on).is_empty(), "{:?}", unrecorded(&on));
     // The flop carries no synchronous control here (the library has no such flop, so the reset
     // is in the data), and a flop with no asynchronous reset is unpaired in the sign-off either way.
@@ -97,7 +94,7 @@ fn the_default_flow_runs_the_step_and_the_check_proves_it() {
     // The same flow with the knob off keeps the four registers: the step is what removes them.
     let mut off_set = set.to_vec();
     off_set.push(("synth.scorr", KnobValue::Bool(false)));
-    let off = run("seq_sweep_sync", false, &off_set);
+    let off = run("seq_sweep_sync", &off_set);
     assert_eq!(count(&off.sweep, "merged"), 0);
     // No fact is proved with the step off and no hold constant, so there is nothing to note.
     assert!(unrecorded(&off).is_empty(), "{:?}", unrecorded(&off));
@@ -110,20 +107,10 @@ fn the_default_flow_runs_the_step_and_the_check_proves_it() {
 }
 
 #[test]
-fn the_default_flat_flow_runs_the_step_and_the_check_proves_it() {
-    let set = [reset("rst", "high"), clock()];
-    let on = run("seq_sweep_sync", true, &set);
-    assert_eq!(count(&on.sweep, "merged"), 4, "{}", on.sweep);
-    // Under `hier.mode = flat` the golden side is flat, so every fact is recorded.
-    assert!(unrecorded(&on).is_empty(), "{:?}", unrecorded(&on));
-    proved(&on);
-}
-
-#[test]
 fn an_empty_reset_list_still_runs_the_step_and_the_check_proves_it() {
     // `equiv.resets` has its default (empty): nothing is a reset, the base starts from free
     // inputs, and the two registers are still equal in every step from step 1.
-    let on = run("seq_sweep_sync", false, &[clock()]);
+    let on = run("seq_sweep_sync", &[clock()]);
     assert_eq!(count(&on.sweep, "merged"), 4, "{}", on.sweep);
     proved(&on);
 }
@@ -131,7 +118,7 @@ fn an_empty_reset_list_still_runs_the_step_and_the_check_proves_it() {
 #[test]
 fn a_reset_port_that_is_also_data_gives_no_constant() {
     let set = [reset("rst_n", "low"), clock()];
-    let on = run("seq_sweep_reset_data", false, &set);
+    let on = run("seq_sweep_reset_data", &set);
     // `p1` and `p2` load the reset port itself: equal, and not constant after the reset phase.
     assert_eq!(count(&on.sweep, "merged"), 1, "{}", on.sweep);
     assert_eq!(count(&on.sweep, "proved_const"), 0, "{}", on.sweep);
@@ -139,36 +126,39 @@ fn a_reset_port_that_is_also_data_gives_no_constant() {
 }
 
 #[test]
-fn a_leaf_with_two_different_reset_wirings_is_swept_per_instance() {
+fn a_leaf_with_two_different_reset_wirings_is_swept_flat_and_as_a_block() {
     let set = [reset("rst_n", "low"), clock()];
-    for is_flat in [false, true] {
-        let on = run("seq_sweep_two_resets", is_flat, &set);
-        let check = proved(&on);
-        // The `h` of the instance whose reset is data stays (a free start); per module the reset is no
-        // fact of the leaf and all 8 stay, flat the hold step takes the `h` of the first instance.
-        assert_eq!(
-            check["registers"].as_u64().unwrap(),
-            if is_flat { 12 } else { 8 },
-            "{is_flat} {check} {}",
-            on.sweep
-        );
-        // Per module the reset is no fact of the leaf, so no `h` is a constant by the reset.
-        if !is_flat {
-            assert_eq!(count(&on.sweep, "proved_const"), 0, "{}", on.sweep);
-        }
-    }
+    // Flat: the hold step takes the `h` of the first instance.
+    let flat = run("seq_sweep_two_resets", &set);
+    let check = proved(&flat);
+    assert_eq!(
+        check["registers"].as_u64().unwrap(),
+        12,
+        "{check} {}",
+        flat.sweep
+    );
+    // As a block: the reset is no fact of the leaf, so no `h` is a constant by the reset and all 8
+    // stay (the `h` of the instance whose reset is data is a free start).
+    let block = run_blocks("seq_sweep_two_resets", &["seq_sweep_leaf"], &set);
+    let check = proved(&block);
+    assert_eq!(
+        check["registers"].as_u64().unwrap(),
+        8,
+        "{check} {}",
+        block.sweep
+    );
+    assert_eq!(count(&block.sweep, "proved_const"), 0, "{}", block.sweep);
 }
 
 #[test]
 fn a_two_state_register_without_a_reset_is_a_constant_only_after_the_reset_phase() {
-    let on = run("seq_sweep_two_state", false, &[clock()]);
+    let on = run("seq_sweep_two_state", &[clock()]);
     assert_eq!(count(&on.sweep, "proved_const"), 1, "{}", on.sweep);
     assert_eq!(count(&on.sweep, "no_reset"), 1);
     proved(&on);
     // With no reset phase nothing is kept: the base case has no step to start from.
     let none = run(
         "seq_sweep_two_state",
-        false,
         &[clock(), ("equiv.reset_steps", KnobValue::Int(0))],
     );
     assert_eq!(count(&none.sweep, "proved_const"), 0, "{}", none.sweep);
@@ -180,8 +170,7 @@ fn a_two_state_register_without_a_reset_is_a_constant_only_after_the_reset_phase
 fn the_record_file_names_the_merged_registers_as_the_golden_registers_and_the_reader_pairs_them() {
     let reg = registry();
     let rig = rig();
-    let mut knobs = vec![reset("rst", "high"), clock()];
-    knobs.extend(flat());
+    let knobs = vec![reset("rst", "high"), clock()];
     let mut c = flow_with(&reg, &rig, "seq_sweep_sync", &["lower"], &knobs, None);
     crate::synth_check::stage(&reg, &mut c, "dce", json!({})).unwrap();
     let dir = tempfile::tempdir().unwrap();

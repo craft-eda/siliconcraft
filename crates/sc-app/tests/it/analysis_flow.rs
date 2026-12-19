@@ -134,7 +134,7 @@ fn flow(dir: &Path) -> String {
     .unwrap();
     let mut text = String::from(
         "[knobs]\n\"timing.wire\" = \"steiner\"\n\"timing.delay_calc\" = \"correlate\"\n\
-         \"hier.mode\" = \"shared\"\n\"place.timing.enabled\" = false\n",
+         \"place.timing.enabled\" = false\n",
     );
     for s in [
         step(

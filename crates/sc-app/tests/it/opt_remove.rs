@@ -298,12 +298,11 @@ fn scope_all_keeps_a_liberty_dont_touch_buffer() {
         "create_clock -name clk -period 10 [get_ports clk]\nset_input_delay 1 -clock clk [get_ports a]\n",
     )
     .unwrap();
-    for (k, val) in [
-        ("hier.mode", KnobValue::Str("shared".into())),
-        ("synth.wire.site", KnobValue::List(vec!["unithd".into()])),
-    ] {
-        knob(&mut c, k, val);
-    }
+    knob(
+        &mut c,
+        "synth.wire.site",
+        KnobValue::List(vec!["unithd".into()]),
+    );
     call(&reg, &mut c, "io.read_verilog", json!({"files": [v]})).unwrap();
     call(&reg, &mut c, "io.read_sdc", json!({"files": [s]})).unwrap();
     crate::synth_check::stage(&reg, &mut c, "uniquify", json!({})).unwrap();

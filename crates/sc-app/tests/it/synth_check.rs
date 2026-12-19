@@ -254,11 +254,7 @@ fn flow_top(reg: &Registry, rig: &Rig, top: &str, listener: Option<Arc<StreamLog
         rig,
         top,
         &["lower", "dce", "logic_opt", "map"],
-        // The flow lowers with `hier.mode = shared`, so `synth.check` must compare the hierarchy.
-        &[
-            ("hier.mode", KnobValue::Str("shared".into())),
-            ("hier.share_min_gates", KnobValue::Int(0)),
-        ],
+        &[],
         listener,
     )
 }
@@ -726,10 +722,7 @@ fn check_passes_after_a_flow() {
         &r,
         "ff_async_reset",
         &["lower", "dce", "logic_opt", "map"],
-        &[
-            ("hier.mode", KnobValue::Str("shared".into())),
-            ("hier.share_min_gates", KnobValue::Int(0)),
-        ],
+        &[],
         None,
     );
     let out = proved(call(&reg, &mut c, "synth.check", json!({})).unwrap());

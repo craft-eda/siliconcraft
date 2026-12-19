@@ -231,19 +231,3 @@ fn hold_constants_off_raises_no_hold_note_and_on_raises_the_notes() {
     );
     assert_eq!(call(&reg, &mut c).unwrap_err().code().as_str(), "APP1002");
 }
-
-/// With `hier.mode = shared` the step runs on the shared modules; the removal is the same.
-#[test]
-fn it_runs_under_shared_and_removes_what_nothing_reads() {
-    let reg = registry();
-    let mut c = ctx(&reg, Some(design()));
-    c.env
-        .knobs
-        .insert("hier.mode".into(), KnobValue::Str("shared".into()));
-    let before = c.db.snapshot().epoch;
-    let out = call(&reg, &mut c).unwrap();
-    assert_eq!(out["registers_removed"], 3, "{out}");
-    assert_eq!(out["registers_before"], 4);
-    assert_eq!(out["registers_after"], 1);
-    assert_ne!(c.db.snapshot().epoch, before);
-}
