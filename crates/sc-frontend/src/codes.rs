@@ -896,7 +896,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0247,
         summary: "tri-state drivers merged",
-        explanation: "Two or more tri-state drivers (`assign y = en ? d : 'z;`, a net declaration assignment or an instance output that exports its enable, see `RTL0246`) write the same bits of a `wire` or `tri` net. The net takes one value: the data of the first driver, in the order of the drivers, whose enable is set, and a don't care when no enable is set; the drivers are merged into one `word.tristate` whose enable is the `or` of the enables and whose data is a priority `mux`. IEEE 1800-2023 6.6.1 (Table 6-2) gives x for two enabled drivers with different data, a don't care in the two-state Word IR, so the priority is one choice of it; two enabled drivers with the same data give that data. The note is folded: one per merged range, with the net, the bits and the driver count. Severity: note.",
+        explanation: "Two or more tri-state drivers (`assign y = en ? d : 'z;`, a net declaration assignment or an instance output that exports its enable, see `RTL0246`) write the same bits of a `wire` or `tri` net. The net takes one value: the data of the enabled drivers, and a free value (`undef`) when no enable is set; the drivers are merged into one `word.tristate` whose enable is the `or` of the enables and whose data is a priority `mux` in the order of the drivers. IEEE 1800-2023 6.6.1 (Table 6-2) gives x for two enabled drivers with different data, a free value in the two-state Word IR that `refine_undef` refines and records; two enabled drivers with the same data give that data. The note is folded: one per merged range, with the net, the bits and the driver count. Severity: note.",
     },
     CodeInfo {
         code: RTL0248,

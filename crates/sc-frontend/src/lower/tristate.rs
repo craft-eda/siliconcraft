@@ -11,9 +11,10 @@
 //! result is one `word.tristate` whose enable is the `or` of the enables and whose data is a
 //! priority `mux` chain in driver order (see `merge`): the data of the first enabled driver, and
 //! a don't care when none is enabled. The x of two enabled drivers with different data is a
-//! don't care in the two-state Word IR, so the priority is one choice of it. The chain is not a
-//! `onehot_mux`: that op makes two or more enables a don't care, which would also free the case
-//! of enabled drivers that agree, and Table 6-2 gives their common value. The data of a driver
+//! free value in the two-state Word IR: one `undef` with an anchor, selected where an enabled
+//! driver differs from the chain, and `refine_undef` gives it a value and a record. The chain is
+//! not a `onehot_mux`: that op makes two or more enables a don't care, which would also free the
+//! case of enabled drivers that agree, and Table 6-2 gives their common value. The data of a driver
 //! may not read a net that can be z (`RTL0249`, `RTL0261` for an instance output): a z there is
 //! no data. The drivers are collected in `driver`.
 //!
@@ -30,7 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
-use sc_word::{OpId, OpKind, OpSpec, ValueId, WordIr};
+use sc_word::{OpId, OpKind, OpSpec, Pred, ValueId, WordIr};
 
 use super::expr::support::{emit_op, expr_kids, expr_node, extract_value, taken_arm, truth_value};
 use super::expr::{ty_info, z_const};
@@ -208,8 +209,10 @@ pub(super) fn reads(cx: &Cx<'_>, root: u32) -> R<Vec<u32>> {
     Ok(out.into_iter().collect())
 }
 
-/// The value of several tri-state drivers of the same bits: `tristate(or(en_i), mux(en_0, d_0,
-/// mux(en_1, d_1, ... d_n)))`. `parts` holds the enable and the data of each driver, in driver
+/// The value of several tri-state drivers of the same bits: `tristate(or(en_i), mux(clash,
+/// undef, mux(en_0, d_0, mux(en_1, d_1, ... d_n))))`, where `clash` is true when an enabled
+/// driver carries data that differs from the chain (two enabled drivers with different data, x in
+/// IEEE 1800-2023 Table 6-2). `parts` holds the enable and the data of each driver, in driver
 /// order, and has at least two entries.
 ///
 /// # Errors
@@ -230,6 +233,51 @@ pub(super) fn merge(cx: &mut Cx<'_>, parts: &[(ValueId, ValueId)], span: &Span) 
             span,
         )?;
     }
+    // The first driver never differs from the chain where it is enabled.
+    let chain = data;
+    let width = super::expr::support::value_width(cx, chain);
+    let mut clashes = Vec::with_capacity(parts.len());
+    for (en, d) in parts.iter().skip(1) {
+        let differs = emit_op(
+            cx,
+            OpSpec::Icmp {
+                pred: Pred::Ne,
+                a: *d,
+                b: chain,
+            },
+            span,
+        )?;
+        clashes.push(emit_op(
+            cx,
+            OpSpec::Nary {
+                kind: OpKind::And,
+                args: &[*en, differs],
+            },
+            span,
+        )?);
+    }
+    let clash = if let [one] = clashes.as_slice() {
+        *one
+    } else {
+        emit_op(
+            cx,
+            OpSpec::Nary {
+                kind: OpKind::Or,
+                args: &clashes,
+            },
+            span,
+        )?
+    };
+    let free = emit_op(cx, OpSpec::Undef { width }, span)?;
+    let data = emit_op(
+        cx,
+        OpSpec::Mux {
+            sel: clash,
+            t: free,
+            f: chain,
+        },
+        span,
+    )?;
     let ens: Vec<ValueId> = parts.iter().map(|p| p.0).collect();
     let en = emit_op(
         cx,

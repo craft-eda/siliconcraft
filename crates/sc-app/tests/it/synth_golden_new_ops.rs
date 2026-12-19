@@ -384,3 +384,35 @@ fn the_golden_side_reads_what_the_stage_lower_did_with_csa_merge() {
     assert_eq!(record(&c), Some(sc_synth::CsaRecord::NOT_RUN));
     assert!(walked(&mut c).abs() < f64::EPSILON);
 }
+
+const TRISTATE_CONFLICT: &str = "sc.word 1
+module \"top\" {
+  %0 = input \"e0\" : i1
+  %1 = input \"d0\" : i4
+  %2 = input \"e1\" : i1
+  %3 = input \"d1\" : i4
+  %4 = mux %0, %1, %3 : i4
+  %5 = icmp ne %3, %4 : i1
+  %6 = and %2, %5 : i1
+  %7 = undef : i4 anchor 0
+  %8 = mux %6, %7, %4 : i4
+  output \"y\" %8
+}
+";
+
+#[test]
+fn a_tristate_conflict_is_refined_by_a_record_and_a_dropped_record_is_syn1715() {
+    let reg = registry();
+    let mut c = design(&reg, TRISTATE_CONFLICT, TRISTATE_CONFLICT);
+    flow(&reg, &mut c);
+    let lines: Vec<String> = records(&c).iter().map(ToString::to_string).collect();
+    assert_eq!(lines, ["// undef: top anchor 0 = other_arm"]);
+    check(&reg, &mut c).unwrap_or_else(|e| panic!("{e:?}"));
+    set_records(&mut c, &[]);
+    let e = check(&reg, &mut c).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN1715", "{e:?}");
+    assert_eq!(
+        e.message,
+        "module top: the free value of anchor 0 has no record of its refinement"
+    );
+}

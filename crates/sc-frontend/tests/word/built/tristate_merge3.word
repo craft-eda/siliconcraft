@@ -8,7 +8,14 @@ module "t" {
   %5 = input "d2" : i4 loc "test.sv" 0..0
   %6 = mux %2, %3, %5 : i4 loc "test.sv" 40..50
   %7 = mux %0, %1, %6 : i4 loc "test.sv" 40..50
-  %8 = or %0, %2, %4 : i1 loc "test.sv" 40..50
-  %9 = tristate %8, %7 : i4 loc "test.sv" 40..50
-  output "y" %9 loc "test.sv" 0..0
+  %8 = icmp ne %3, %7 : i1 loc "test.sv" 40..50
+  %9 = and %2, %8 : i1 loc "test.sv" 40..50
+  %10 = icmp ne %5, %7 : i1 loc "test.sv" 40..50
+  %11 = and %4, %10 : i1 loc "test.sv" 40..50
+  %12 = or %9, %11 : i1 loc "test.sv" 40..50
+  %13 = undef : i4 loc "test.sv" 40..50
+  %14 = mux %12, %13, %7 : i4 loc "test.sv" 40..50
+  %15 = or %0, %2, %4 : i1 loc "test.sv" 40..50
+  %16 = tristate %15, %14 : i4 loc "test.sv" 40..50
+  output "y" %16 loc "test.sv" 0..0
 }

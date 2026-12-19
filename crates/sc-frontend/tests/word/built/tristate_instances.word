@@ -14,7 +14,11 @@ module "top" {
   %4, %5 = inst "drv" "u0" (%0, %1) : i4, i1 loc "test.sv" 0..0
   %6, %7 = inst "drv" "u1" (%2, %3) : i4, i1 loc "test.sv" 0..0
   %8 = mux %5, %4, %6 : i4 loc "test.sv" 0..0
-  %9 = or %5, %7 : i1 loc "test.sv" 0..0
-  %10 = tristate %9, %8 : i4 loc "test.sv" 0..0
-  output "y" %10 loc "test.sv" 0..0
+  %9 = icmp ne %6, %8 : i1 loc "test.sv" 0..0
+  %10 = and %7, %9 : i1 loc "test.sv" 0..0
+  %11 = undef : i4 loc "test.sv" 0..0
+  %12 = mux %10, %11, %8 : i4 loc "test.sv" 0..0
+  %13 = or %5, %7 : i1 loc "test.sv" 0..0
+  %14 = tristate %13, %12 : i4 loc "test.sv" 0..0
+  output "y" %14 loc "test.sv" 0..0
 }

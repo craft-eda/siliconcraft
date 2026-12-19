@@ -305,13 +305,16 @@ fn bus(n: usize, kind: VarKind, how: How) -> Exchange {
     ex
 }
 
-/// What the bus resolves to for the enables `en` and the data `d`: the data of the first driver
-/// that is enabled, and `dc` when none is.
+/// What the bus resolves to for the enables `en` and the data `d`: the data of the enabled
+/// drivers when they agree, and `dc` when none is enabled or two enabled drivers differ.
 fn first_enabled(en: &[u128], d: &[u128], dc: Dc) -> u128 {
-    en.iter()
-        .zip(d)
-        .find(|(e, _)| **e == 1)
-        .map_or(if dc == Dc::Ones { 15 } else { 0 }, |(_, d)| *d)
+    let free = if dc == Dc::Ones { 15 } else { 0 };
+    let mut on = en.iter().zip(d).filter(|(e, _)| **e == 1).map(|(_, d)| *d);
+    match on.next() {
+        None => free,
+        Some(first) if on.all(|x| x == first) => first,
+        Some(_) => free,
+    }
 }
 
 /// Runs the bus of `n` drivers over every enable pattern, with data that differs per driver,
@@ -345,15 +348,16 @@ fn two_tristate_drivers_merge() {
     let b = built(&l);
     // One driver of the net: the enables are or-ed, the data is a priority mux.
     assert_eq!(b.count(OpKind::Tristate), 1);
-    assert_eq!(b.count(OpKind::Mux), 1);
+    assert_eq!(b.count(OpKind::Mux), 2);
     assert_eq!(b.count(OpKind::Or), 1);
+    assert_eq!(b.count(OpKind::Undef), 1, "the conflict is one free value");
     check_bus(&l, 2);
     let notes = merge_notes(&l);
     assert_eq!(notes.len(), 1, "{:#?}", l.diags);
     assert_eq!(notes[0].severity(), Severity::Note);
     assert_eq!(
         notes[0].message,
-        "bits [3:0] of `y` have 2 tri-state drivers; the first driver in this order whose enable is set drives them, and they are a don't care when no driver is enabled: the continuous assignment at test.sv:3..13, the continuous assignment at test.sv:20..30"
+        "bits [3:0] of `y` have 2 tri-state drivers; the enabled drivers give their data, and they are a free value when no driver is enabled or two enabled drivers differ: the continuous assignment at test.sv:3..13, the continuous assignment at test.sv:20..30"
     );
     assert_eq!(
         notes[0].payload,
@@ -367,9 +371,14 @@ fn three_tristate_drivers_merge_in_driver_order() {
         let l = lowered(&bus(3, kind, How::Assigns));
         let b = built(&l);
         assert_eq!(b.count(OpKind::Tristate), 1);
-        assert_eq!(b.count(OpKind::Mux), 2, "a chain of two muxes");
-        let or = b.ops(OpKind::Or)[0];
-        assert_eq!(l.ir.op_args(or).len(), 3, "the enable is the or of three");
+        assert_eq!(b.count(OpKind::Mux), 3, "a chain of two muxes and the conflict");
+        assert_eq!(b.count(OpKind::Undef), 1);
+        let wide = |o: &&sc_word::OpId| l.ir.op_args(**o).len() == 3;
+        assert_eq!(
+            b.ops(OpKind::Or).iter().filter(wide).count(),
+            1,
+            "the enable is the or of three"
+        );
         check_bus(&l, 3);
         assert_eq!(merge_notes(&l).len(), 1);
     }
@@ -403,11 +412,11 @@ fn tristate_contention_and_all_off() {
     // Two drivers enabled with the same data: that data (IEEE 1800-2023 Table 6-2).
     assert_eq!(go(1, 1, 6, 6, Dc::Zero), 6);
     assert_eq!(go(1, 1, 6, 6, Dc::Ones), 6);
-    // Two drivers enabled with different data: x in the standard, a don't care here; the
-    // lowering takes the first driver, whatever the don't care choice is.
-    assert_eq!(go(1, 1, 5, 10, Dc::Zero), 5);
-    assert_eq!(go(1, 1, 5, 10, Dc::Ones), 5);
-    assert_eq!(go(1, 1, 10, 5, Dc::Zero), 10);
+    // Two drivers enabled with different data: x in the standard, a free value here that
+    // `refine_undef` refines; the evaluation picks 0 or all ones.
+    assert_eq!(go(1, 1, 5, 10, Dc::Zero), 0);
+    assert_eq!(go(1, 1, 5, 10, Dc::Ones), 15);
+    assert_eq!(go(1, 1, 10, 5, Dc::Zero), 0);
     // One driver enabled: its data.
     assert_eq!(go(0, 1, 5, 10, Dc::Zero), 10);
     assert_eq!(go(1, 0, 5, 10, Dc::Zero), 5);
@@ -779,7 +788,7 @@ fn two_instances_on_one_bus_merge() {
     assert_eq!(notes.len(), 1, "{:#?}", l.diags);
     assert_eq!(
         notes[0].message,
-        "bits [3:0] of `y` have 2 tri-state drivers; the first driver in this order whose enable is set drives them, and they are a don't care when no driver is enabled: the instance `u0` at test.sv:5..9, the instance `u1` at test.sv:11..15"
+        "bits [3:0] of `y` have 2 tri-state drivers; the enabled drivers give their data, and they are a free value when no driver is enabled or two enabled drivers differ: the instance `u0` at test.sv:5..9, the instance `u1` at test.sv:11..15"
     );
     // The top is not instantiated, so its output is the only one it has; the callee has the
     // enable after its declared output.
@@ -881,9 +890,9 @@ fn three_instances_on_one_bus_merge() {
     let b = built(&l);
     assert_eq!(b.count(OpKind::Inst), 3);
     assert_eq!(b.count(OpKind::Tristate), 1);
-    assert_eq!(b.count(OpKind::Mux), 2, "a chain of two muxes");
-    let or = b.ops(OpKind::Or)[0];
-    assert_eq!(l.ir.op_args(or).len(), 3);
+    assert_eq!(b.count(OpKind::Mux), 3, "a chain of two muxes and the conflict");
+    let wide = |o: &&sc_word::OpId| l.ir.op_args(**o).len() == 3;
+    assert_eq!(b.ops(OpKind::Or).iter().filter(wide).count(), 1);
     check_bus(&l, 3);
     assert_eq!(merge_notes(&l).len(), 1);
 }
@@ -1198,7 +1207,10 @@ fn a_concat_target_merges_and_leaves_no_dead_slice() {
     assert_eq!(bl.count(OpKind::Extract), 2);
     let want = |e0: u128, e1: u128, dc: Dc| {
         let dcv = if dc == Dc::Ones { 15 } else { 0 };
-        let y = if e0 == 1 {
+        let y = if e0 == 1 && e1 == 1 {
+            // Two enabled drivers with different data: a free value.
+            dcv
+        } else if e0 == 1 {
             0xA
         } else if e1 == 1 {
             3
@@ -1326,7 +1338,8 @@ fn a_plain_output_before_the_tristate_output_merges() {
     let got = run(&l, &[("e0", 0), ("d0", 5), ("e1", 1), ("d1", 9)], Dc::Zero);
     assert_eq!((got["a0"], got["a1"], got["y"]), (5, 9, 9));
     let got = run(&l, &[("e0", 1), ("d0", 5), ("e1", 1), ("d1", 9)], Dc::Zero);
-    assert_eq!(got["y"], 5);
+    // Two enabled drivers with different data: a free value, 0 for `Dc::Zero`.
+    assert_eq!(got["y"], 0);
 }
 
 #[test]
@@ -1598,8 +1611,8 @@ fn a_callee_with_two_exported_outputs_merges_both() {
     for (e0, e1, f0, f1, p, q) in [
         (1, 0, 0, 1, 5, 9),
         (0, 1, 1, 0, 9, 5),
-        (1, 1, 0, 0, 5, 0),
-        (0, 0, 1, 1, 0, 5),
+        (1, 1, 0, 0, 0, 0),
+        (0, 0, 1, 1, 0, 0),
     ] {
         let got = run(&l, &ins(e0, e1, f0, f1), Dc::Zero);
         assert_eq!((got["p"], got["q"]), (p, q), "{e0}{e1}{f0}{f1}");
@@ -1614,7 +1627,7 @@ fn a_tristate_output_without_an_enable_before_an_exported_one() {
     let callee = sc_word::WModuleId::new(l.ir.op_attr(bl.ops(OpKind::Inst)[0])[0]);
     assert_eq!(outs_of(&l, callee), ["w", "y0", "y1", "y0#en", "y1#en"]);
     assert_eq!(merge_notes(&l).len(), 2);
-    for (e0, e1, f0, f1, p, q) in [(1, 0, 0, 1, 5, 9), (0, 1, 1, 0, 9, 5), (1, 1, 0, 0, 5, 0)] {
+    for (e0, e1, f0, f1, p, q) in [(1, 0, 0, 1, 5, 9), (0, 1, 1, 0, 9, 5), (1, 1, 0, 0, 0, 0)] {
         let got = run(
             &l,
             &[

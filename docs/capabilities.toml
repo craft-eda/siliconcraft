@@ -381,7 +381,7 @@ need = "Tri-state and inout handling"
 reference = "Yosys tribuf"
 status = "in-progress"
 issues = [198, 1318]
-note = "Merge of several drivers exists. Logic that reads or drives an inout port is refused."
+note = "Merge of several drivers exists; two enabled drivers with different data give a free value that `refine_undef` refines and records. Logic that reads or drives an inout port is refused."
 
 [[capability]]
 guide = "synthesis/elaboration#other-source-languages"
@@ -5397,4 +5397,4 @@ reference = "LLVM undef and freeze"
 status = "in-progress"
 issues = [1699]
 own = true
-note = "The pass `refine_undef` (stage `lower`, after `expand_shiftx`) gives each free value the other arm of the `mux` that reads it or the constant 0, writes one record for each, and removes `freeze`; `lower` refuses `undef` and `freeze`, and the golden side of `synth.check` refuses a free value that no record refines."
+note = "The pass `refine_undef` (stage `lower`, after `expand_shiftx`) gives each free value the other arm of the `mux` that reads it or the constant 0, writes one record for each, and removes `freeze`; the frontend gives the conflict of two enabled tri-state drivers as such a free value; `lower` refuses `undef` and `freeze`, and the golden side of `synth.check` refuses a free value that no record refines."

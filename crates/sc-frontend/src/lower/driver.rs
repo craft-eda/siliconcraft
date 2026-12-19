@@ -1762,7 +1762,7 @@ impl Drivers<'_> {
             let mut d = Diagnostic::new(
                 RTL0247,
                 format!(
-                    "bits [{}:{}] of `{name}` have {} tri-state drivers; the first driver in this order whose enable is set drives them, and they are a don't care when no driver is enabled: {}",
+                    "bits [{}:{}] of `{name}` have {} tri-state drivers; the enabled drivers give their data, and they are a free value when no driver is enabled or two enabled drivers differ: {}",
                     m.hi - 1,
                     m.lo,
                     m.units.len(),
