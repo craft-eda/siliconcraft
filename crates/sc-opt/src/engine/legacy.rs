@@ -555,6 +555,8 @@ pub struct Search<'a> {
     blocked: BTreeSet<InstId>,
     /// The nets a move left whole for a terminal of no known direction (`OPT0028`).
     whole: std::sync::Mutex<BTreeSet<sc_core::id::NetId>>,
+    /// The nets a buffer plan left at a block, with the block module (`OPT0156`).
+    block_stops: std::sync::Mutex<std::collections::BTreeMap<sc_core::id::NetId, String>>,
     margin: i64,
     /// The band of the judgement in fixed point (`SearchCfg::wns_band_pct` of the shortest
     /// clock period).
@@ -695,6 +697,7 @@ impl<'a> Search<'a> {
             swapped_pending: Vec::new(),
             blocked: BTreeSet::new(),
             whole: std::sync::Mutex::new(BTreeSet::new()),
+            block_stops: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             margin,
             band,
             window,
@@ -1822,6 +1825,7 @@ impl<'a> Search<'a> {
                         bidir_clone: armed(EngineFault::BidirClone),
                         bidir_split: armed(EngineFault::BidirSplit),
                         whole: &self.whole,
+                        block_stops: &self.block_stops,
                         guard: self.cfg.remove_guard,
                     };
                     'drivers: for (k, (_, rq)) in ranked.iter().enumerate() {
@@ -2065,6 +2069,14 @@ impl<'a> Search<'a> {
                 crate::codes::SKIP_SHAPE,
                 format!("{whole} nets with a terminal of no known direction get no buffers"),
             ));
+        }
+        if let Ok(b) = self.block_stops.lock()
+            && !b.is_empty()
+            && !armed(EngineFault::NoBlockNote)
+        {
+            let modules: BTreeSet<String> = b.values().cloned().collect();
+            self.env
+                .emit(super::cross::block_stop_note(b.len(), &modules));
         }
         let fig = with_ready(
             &mut self.timing,

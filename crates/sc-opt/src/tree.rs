@@ -29,6 +29,8 @@ pub struct SegInput {
     /// The one instance of the module, `None` for the top. A port can be punched on a module
     /// that has one.
     pub parent_inst: Option<InstId>,
+    /// The module is a block (or a copy of one): its ports are fixed, so no port is punched.
+    pub block: bool,
     /// Per port of the segment, parallel to `Segment::ports`: whether it is a scalar output.
     pub port_out: Vec<bool>,
 }
@@ -97,4 +99,7 @@ pub struct NetBuild {
     /// share), and whether it is the backstop of the repair (no limit from the largest buffer
     /// or `opt.max_fanout`).
     pub untimed_fanout: (f64, bool),
+    /// The block module whose port a punch would have added: the net stopped at the block
+    /// (`OPT0156`, counted by the caller).
+    pub block_stop: Option<String>,
 }

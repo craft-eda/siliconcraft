@@ -69,6 +69,7 @@ pub(crate) fn input_at<'a>(
             port_loads: vec![(0.0, 0.0); s.ports.len()],
             port_at: vec![None; s.ports.len()],
             parent_inst: None,
+            block: false,
             port_out: vec![true; s.ports.len()],
             entry_at: if matches!(s.entry, Entry::Driver(_)) {
                 drv

@@ -341,6 +341,10 @@ fn insert(
             env.note_whole(t.stage.net);
             None
         }
+        Err(Left::Block(m)) => {
+            env.note_block(t.stage.net, super::cross::module_name(env.design, m));
+            None
+        }
         Err(Left::Punch | Left::Unplanned) => None,
     }
 }

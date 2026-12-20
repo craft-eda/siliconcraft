@@ -8,6 +8,8 @@ pub const ADDER_TRUTH_FAILED: Code = Code::error("APP1450");
 pub const ADDER_PROFILE_NO_MODEL: Code = Code::note("OPT0154");
 /// The stage `datapath` built no graph for the arrival profile of regions above its width bound.
 pub const ADDER_PROFILE_TOO_WIDE: Code = Code::note("OPT0155");
+/// A buffer tree or repair plan that needed a new port stopped at a block.
+pub const BLOCK_STOP: Code = Code::note("OPT0156");
 /// A repeater cell left out of the buffered-net model.
 pub const BUFFERED_CELL_DROPPED: Code = Code::note("APP1213");
 /// The buffer list has no usable buffer.
@@ -785,6 +787,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The stage `datapath` builds prefix graphs for the arrival profile of an adder region that misses a required time with every candidate of the catalogue (`datapath.profile`). The levels of those graphs need the delay of an AND and an XOR cell of the usable library and the delay of one serial step of an adder covered with it, and the library gave none. The regions keep the candidates of the catalogue. The message gives the number of regions and what the library lacks: an AND and an XOR cell of two inputs, or a ripple adder of 32 bits that is slower than one of 16. Severity: note.",
     },
     CodeInfo {
+        code: BLOCK_STOP,
+        summary: "a buffer tree stopped at a block",
+        explanation: "A block is a fixed boundary: no step adds, removes or changes its ports. A buffer tree or a repair plan of the stage `buffer` or of the design-rule and setup repair would have needed a new port on a block module (a punched port, to serve loads on the other side of its boundary), so it stopped at the block: the tree stays on its side of the boundary and the loads behind the ports keep their nets. The message gives the number of nets that stopped and the first block modules. Severity: note.",
+    },
+    CodeInfo {
         code: ADDER_PROFILE_TOO_WIDE,
         summary: "no graph of an arrival profile for a wide adder",
         explanation: "The stage `datapath` builds prefix graphs for the arrival profile of an adder region that misses a required time with every candidate of the catalogue (`datapath.profile`). The search for those graphs grows faster than the width of the adder, so a region of more live positions than `datapath.profile_max_width` gets none and keeps the candidates of the catalogue. The message gives the number of such regions, the first of them and its positions. Severity: note.",
@@ -886,6 +893,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 112);
+        assert_eq!(CODES.len(), 113);
     }
 }

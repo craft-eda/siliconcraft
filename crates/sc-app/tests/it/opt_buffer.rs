@@ -646,9 +646,20 @@ fn a_punched_net_is_the_same_at_1_8_and_16_threads() {
     }
 }
 
+/// The output `z<i>` of copy `k` of the block (`z<i>` for the first copy).
+fn z_name(i: usize, k: usize) -> String {
+    if k == 0 {
+        format!("z{i}")
+    } else {
+        format!("z{i}_c{k}")
+    }
+}
+
 /// `child` buffers `a` onto `ports` output ports that carry one signal; each leads to a net of
-/// `top` that one gate reads (an output of `top`) and `n` gates that nothing reads.
-fn same_signal(ports: usize, n: usize) -> String {
+/// `top` that one gate reads (an output of `top`) and `n` gates that nothing reads. `child` is
+/// instantiated `copies` times (`c1`, `c2`, ...), each
+/// copy with its own wires and outputs.
+fn same_signal_copies(ports: usize, n: usize, copies: usize) -> String {
     let mut child = String::from("module child (input a");
     for i in 0..ports {
         write!(child, ", output y{i}").unwrap();
@@ -659,31 +670,46 @@ fn same_signal(ports: usize, n: usize) -> String {
     }
     child.push_str("endmodule\n");
     let mut top = String::from("module top (input clk, input a");
-    for i in 0..ports {
-        write!(top, ", output z{i}").unwrap();
+    for k in 0..copies {
+        for i in 0..ports {
+            write!(top, ", output {}", z_name(i, k)).unwrap();
+        }
     }
     top.push_str(");\n");
-    for i in 0..ports {
-        writeln!(top, "  wire w{i};").unwrap();
-    }
-    write!(top, "  child c1 (.a(a)").unwrap();
-    for i in 0..ports {
-        write!(top, ", .y{i}(w{i})").unwrap();
-    }
-    top.push_str(");\n");
-    for i in 0..ports {
-        writeln!(top, "  {INV} g{} (.A(w{i}), .Y(z{i}));", 1 + i).unwrap();
-        for j in 0..n {
-            let id = 1000 + i * n + j;
-            writeln!(top, "  wire u{id};\n  {INV} g{id} (.A(w{i}), .Y(u{id}));").unwrap();
+    for k in 0..copies {
+        for i in 0..ports {
+            writeln!(top, "  wire w{i}_{k};").unwrap();
+        }
+        write!(top, "  child c{} (.a(a)", k + 1).unwrap();
+        for i in 0..ports {
+            write!(top, ", .y{i}(w{i}_{k})").unwrap();
+        }
+        top.push_str(");\n");
+        for i in 0..ports {
+            let base = k * 100_000;
+            writeln!(
+                top,
+                "  {INV} g{} (.A(w{i}_{k}), .Y({}));",
+                base + 1 + i,
+                z_name(i, k)
+            )
+            .unwrap();
+            for j in 0..n {
+                let id = base + 1000 + i * n + j;
+                writeln!(
+                    top,
+                    "  wire u{id};\n  {INV} g{id} (.A(w{i}_{k}), .Y(u{id}));"
+                )
+                .unwrap();
+            }
         }
     }
     top.push_str("endmodule\n");
     format!("{child}{top}")
 }
 
-/// The Word IR of `same_signal`: every `y` is `a`, every `z` is `!y`.
-fn same_signal_golden(ports: usize) -> sc_word::WordIr {
+/// The Word IR of `same_signal_copies`: every `y` is `a`, every `z` is `!y`.
+fn same_signal_golden_copies(ports: usize, copies: usize) -> sc_word::WordIr {
     use sc_word::{OpKind, OpSpec, ValueId, WordIr};
     let value = |ir: &WordIr, op| ValueId::new(ir.op_results(op).start);
     let mut ir = WordIr::new();
@@ -728,55 +754,57 @@ fn same_signal_golden(ports: usize) -> sc_word::WordIr {
         )
         .unwrap();
     let a = value(&ir, op);
-    let u = ir
-        .add_op(
-            top,
-            OpSpec::Inst {
-                callee: leaf,
-                name: "c1",
-                args: &[a],
-            },
-            None,
-            None,
-        )
-        .unwrap();
-    let rs: Vec<ValueId> = ir.op_results(u).map(ValueId::new).collect();
-    for (i, r) in rs.iter().enumerate() {
-        let op = ir
+    for k in 0..copies {
+        let cname = format!("c{}", k + 1);
+        let u = ir
             .add_op(
                 top,
-                OpSpec::Nary {
-                    kind: OpKind::Not,
-                    args: &[*r],
+                OpSpec::Inst {
+                    callee: leaf,
+                    name: &cname,
+                    args: &[a],
                 },
                 None,
                 None,
             )
             .unwrap();
-        let v = value(&ir, op);
-        let name = format!("z{i}");
-        ir.add_op(
-            top,
-            OpSpec::Output {
-                name: &name,
-                value: v,
-            },
-            None,
-            None,
-        )
-        .unwrap();
+        let rs: Vec<ValueId> = ir.op_results(u).map(ValueId::new).collect();
+        for (i, r) in rs.iter().enumerate() {
+            let op = ir
+                .add_op(
+                    top,
+                    OpSpec::Nary {
+                        kind: OpKind::Not,
+                        args: &[*r],
+                    },
+                    None,
+                    None,
+                )
+                .unwrap();
+            let v = value(&ir, op);
+            let name = z_name(i, k);
+            ir.add_op(
+                top,
+                OpSpec::Output {
+                    name: &name,
+                    value: v,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        }
     }
     ir.golden()
 }
 
-/// Two or more output ports of a module carry one signal and their loads join on one new port:
-/// The stage `buffer` punches, and `synth.check` still passes, because the instance pins of ports
-/// that carry one signal are one signal in both circuits.
-#[test]
-fn a_punch_over_ports_that_carry_one_signal_passes_synth_check() {
+/// Two or more output ports of a block carry one signal and their loads would join on one new
+/// port, but a block keeps its ports: the stage `buffer` punches none, every copy of the block
+/// has the ports of the Word IR, and `synth.check` passes.
+fn a_block_keeps_its_ports(copies: usize) {
     let dir = tempfile::tempdir().unwrap();
-    let (reg, mut c) = setup(dir.path(), &same_signal(30, 40), 1000);
-    let golden = same_signal_golden(30);
+    let (reg, mut c) = setup(dir.path(), &same_signal_copies(30, 40, copies), 1000);
+    let golden = same_signal_golden_copies(30, copies);
     // The netlist keeps `child` as a block: the check compares the hierarchy.
     call(&reg, &mut c, "design.block", json!({"module": "child"})).unwrap();
     let child = golden
@@ -791,18 +819,56 @@ fn a_punch_over_ports_that_carry_one_signal_passes_synth_check() {
     t.set_extension(std::sync::Arc::new(golden)).unwrap();
     let _ = t.commit("golden");
     // The sinks reach no endpoint, so they have no required time and their clusters would be
-    // sized by the limits alone, which leaves the ports little load and no punch. The case is
-    // about the punch: the fault reads them as timed, so the trees keep the gain bound.
-    let out = {
+    // sized by the limits alone, which leaves the ports little load and no punch. The fault
+    // reads them as timed, so the trees keep the gain bound and ask for a punch.
+    let _out = {
         let _armed = sc_opt::hooks::arm(sc_opt::hooks::TreesFault::UntimedByGain);
         call(&reg, &mut c, "buffer", json!({})).unwrap()
     };
-    assert_eq!(out["nets_buffered"], 1, "{out}");
-    assert!(codes(&mut c).contains(&"OPT0032".to_owned()));
+    let diags = emitted(&mut c);
+    assert!(diags.iter().all(|d| d.code().as_str() != "OPT0032"));
+    // One note, with the count of the nets that stopped at the block (one for each copy of it).
+    let stops: Vec<&Diagnostic> = diags
+        .iter()
+        .filter(|d| d.code().as_str() == "OPT0156")
+        .collect();
+    assert_eq!(stops.len(), 1, "{diags:?}");
+    assert!(
+        stops[0]
+            .message
+            .starts_with(&format!("{copies} nets stopped at a block boundary")),
+        "{}",
+        stops[0].message
+    );
+    let d = c.db.snapshot().design;
+    let mut seen = 0;
+    for m in 0..d.modules.len() {
+        let m = sc_core::id::ModuleId::new(m);
+        if !d.modules.is_alive(m) || !d.name(*d.modules.name.get(m.raw())).starts_with("child") {
+            continue;
+        }
+        let ports = (0..d.ports.len())
+            .map(sc_core::id::PortId::new)
+            .filter(|&p| d.ports.is_alive(p) && *d.ports.module.get(p.raw()) == m)
+            .count();
+        assert_eq!(ports, 31, "{}", d.name(*d.modules.name.get(m.raw())));
+        seen += 1;
+    }
+    assert_eq!(seen, copies);
     let checked = super::synth_check::proved(
         call(&reg, &mut c, "synth.check", json!({})).unwrap_or_else(|e| panic!("{e:?}")),
     );
     assert_eq!(checked["modules"], 2, "{checked}");
+}
+
+#[test]
+fn a_block_keeps_its_ports_through_the_buffer_stage() {
+    a_block_keeps_its_ports(1);
+}
+
+#[test]
+fn a_block_used_twice_keeps_its_ports_and_passes_synth_check() {
+    a_block_keeps_its_ports(2);
 }
 
 /// Two ports lead to nets with nothing behind them and thirty more reach ports of `top` with a

@@ -53,7 +53,31 @@ fn run_builder(u: &mut TwoPorts, punch: bool, limit: f64) -> sc_opt::NetBuild {
     kn.punch = punch;
     let mut input = input_of(&u.w, &segs, &at, 1.0, Some(driver(limit)), kn, &m);
     input.segments[0].parent_inst = hier.parent_inst(u.m1);
+    input.segments[0].block = hier.is_block(u.m1);
     build_net(&input).unwrap()
+}
+
+/// A block keeps its ports: with `m1` a block the builder makes no port in it and serves the
+/// two ports as it does with the knob off (a buffer at the driver of each net, in `top`).
+#[test]
+fn no_port_is_punched_into_a_block() {
+    let mut u = two_ports(5);
+    let mut t = u.w.db.begin();
+    sc_db::set_block(&mut t, "m1").unwrap();
+    let _ = t.commit("block");
+    let b = run_builder(&mut u, true, 4.0);
+    assert_eq!(b.plan.punches.len(), 0, "{:?}", b.notes);
+    assert_eq!(count("OPT0032", &b), 0, "{:?}", b.notes);
+    assert_eq!(b.root_load_ff, 2.0);
+    // The net is marked as stopped at the block (the module of the mock input), for the note `OPT0156`.
+    assert_eq!(b.block_stop.as_deref(), Some("m"));
+    let n = sc_opt::engine::cross::block_stop_note(1, &["m1".to_owned()].into_iter().collect());
+    assert_eq!(n.code().as_str(), "OPT0156");
+    assert!(
+        n.message.starts_with("1 nets stopped at a block boundary"),
+        "{}",
+        n.message
+    );
 }
 
 /// The ten sinks behind the two ports are served by buffers in `top`, one buffer in `m1`

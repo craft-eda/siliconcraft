@@ -4,7 +4,7 @@
 //!
 //! A `RUN:` line that starts with `netlist(` is a pipeline (`netlist(repair_design{legalize=true})`)
 //! run by `sc_opt::host::run_netlist`, the code `pass.run` calls.
-//! The `RUN:` line is `repair_design [<knob>=<value> ...] [serial] [legalize] [twice] [threads=<n>]`:
+//! The `RUN:` line is `repair_design [<knob>=<value> ...] [serial] [legalize] [twice] [threads=<n>] [block=<module>]`:
 //! `serial` runs one net per wave, `legalize` places the new cells, `twice` runs the pass again on its own result and prints the notes of the second run, `threads` is the pool size
 //! (default 1). `run.self_check` is on.
 
@@ -125,6 +125,7 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "engine.no_stall_rebuffer" => EngineFault::NoStallRebuffer.into(),
         "engine.stall_when_placed" => EngineFault::StallWhenPlaced.into(),
         "engine.no_tabu" => EngineFault::NoTabu.into(),
+        "engine.no_block_note" => EngineFault::NoBlockNote.into(),
         "drv.no_clamp" => DrvFault::NoClamp.into(),
         "drv.no_clamp_propagate" => DrvFault::NoClampPropagate.into(),
         "drv.clamp_no_update" => DrvFault::ClampNoUpdate.into(),
@@ -149,6 +150,7 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "drv.port_no_fanout" => DrvFault::PortNoFanout.into(),
         "drv.cross_no_reuse" => DrvFault::CrossNoReuse.into(),
         "drv.cross_reuse_any" => DrvFault::CrossReuseAny.into(),
+        "drv.no_block_note" => DrvFault::NoBlockNote.into(),
         "remove.fixed_goes" => RemoveFault::FixedGoes.into(),
         "remove.port_net_goes" => RemoveFault::PortNetGoes.into(),
         "remove.netlist_candidate" => RemoveFault::NetlistCandidate.into(),
@@ -195,6 +197,19 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
     })
 }
 
+/// Marks the modules of the `block=<module>` options of a `RUN:` line as blocks (`design.block`).
+fn mark_blocks(text: &mut NetlistText, run: &str) -> Result<(), Failure> {
+    for name in run
+        .split_whitespace()
+        .filter_map(|w| w.strip_prefix("block="))
+    {
+        let mut t = text.db_mut().begin();
+        sc_db::set_block(&mut t, name).map_err(|e| bad_request(format!("block `{name}`: {e}")))?;
+        let _ = t.commit("block");
+    }
+    Ok(())
+}
+
 /// Runs the pass on `text` with the options of the `RUN:` line; the printed netlist and the
 /// diagnostics, with the database after.
 fn execute(
@@ -203,7 +218,10 @@ fn execute(
     fault: Option<Fault>,
     remap_fault: Option<RemapFault>,
 ) -> Result<Vec<Diagnostic>, Failure> {
+    mark_blocks(text, run)?;
     if run.trim_start().starts_with("netlist(") {
+        // `block=<module>` is the last option, and not part of the pipeline text.
+        let run = run.split(" block=").next().unwrap_or(run);
         // A pipeline, as `pass.run` runs it: `sc_opt::host::run_netlist` with the options of the
         // pass in braces. A trailing ` threads=N` sets the size of the pool (default 1).
         let (run, threads) = match run.trim().rsplit_once(" threads=") {
@@ -249,6 +267,7 @@ fn execute(
             None if w == "serial" => serial = true,
             None if w == "legalize" => legalize = true,
             None if w == "twice" => twice = true,
+            Some(("block", _)) => {}
             Some(("threads", n)) => {
                 threads = n
                     .parse()

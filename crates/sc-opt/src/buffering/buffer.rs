@@ -1497,7 +1497,14 @@ fn trees(
     // Plans in net order, and the notes.
     let mut plans = Vec::new();
     let mut touched: Vec<ModuleId> = Vec::new();
+    // The nets whose tree stopped at a block (`OPT0156`), with the block modules.
+    let mut at_blocks = 0_usize;
+    let mut block_modules: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for (job, b) in jobs.iter().zip(builds) {
+        if let Some(m) = &b.block_stop {
+            at_blocks += 1;
+            block_modules.insert(m.clone());
+        }
         let name = tm.net_name(job.flat);
         out.vg_work += b.vg_work;
         out.vg_candidates += b.vg_candidates;
@@ -1552,6 +1559,12 @@ fn trees(
             ));
         }
         plans.push(plan);
+    }
+    if at_blocks > 0 {
+        ctx.env.emit(crate::engine::cross::block_stop_note(
+            at_blocks,
+            &block_modules,
+        ));
     }
     skip_notes(ctx, &out.skipped);
     // The edit, its check and the commit.

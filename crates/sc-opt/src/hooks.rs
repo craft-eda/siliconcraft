@@ -54,6 +54,9 @@ pub enum EngineFault {
     /// A step that places the cells it changes still ends its main phase where it leaves the
     /// worst endpoint stuck and rebuffers there (`engine.stall_when_placed`).
     StallWhenPlaced,
+    /// The note `OPT0156` for the nets whose buffer plan stopped at a block is not raised
+    /// (`engine.no_block_note`).
+    NoBlockNote,
     /// A move that was not better and was taken back is made again at the next endpoint: the
     /// search keeps no tabu list (`engine.no_tabu`).
     NoTabu,
@@ -103,6 +106,9 @@ pub enum DrvFault {
     /// A pin of a child instance that leads to loads of the buffer only is never reused: its
     /// loads get a new input port (`drv.cross_no_reuse`).
     CrossNoReuse,
+    /// The note `OPT0156` for the nets whose plan stopped at a block is not raised
+    /// (`drv.no_block_note`).
+    NoBlockNote,
     /// A pin of a child instance is reused whatever else is behind it (`drv.cross_reuse_any`).
     CrossReuseAny,
     /// Every key of a flat net that several keys of the work name plans it
@@ -560,6 +566,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "drv.no_requeue",
     "drv.cross_no_reuse",
     "drv.cross_reuse_any",
+    "drv.no_block_note",
     "drv.no_dedupe",
     "drv.port_no_fanout",
     "drv.no_clamp_propagate",
@@ -581,6 +588,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.no_stall_rebuffer",
     "engine.stall_when_placed",
     "engine.no_tabu",
+    "engine.no_block_note",
     "engine.no_crit_window",
     "remap.corrupt_splices",
     "remap.band_of_slack",

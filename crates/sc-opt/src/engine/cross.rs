@@ -60,6 +60,31 @@ pub enum Left {
     /// check of an edit refuses a net that keeps one. The trees leave such a net whole
     /// (`SKIP_SHAPE`), read from the same module segments.
     Bidirectional,
+    /// The plan needs a new port on this block module, and a block keeps its ports.
+    Block(ModuleId),
+}
+
+/// The note `OPT0156` for `count` nets that stopped at the block modules `modules`.
+#[must_use]
+pub fn block_stop_note(count: usize, modules: &BTreeSet<String>) -> sc_api::diag::Diagnostic {
+    let first: Vec<&str> = modules.iter().take(3).map(String::as_str).collect();
+    sc_api::diag::Diagnostic::new(
+        crate::codes::BLOCK_STOP,
+        format!(
+            "{count} nets stopped at a block boundary: a block keeps its ports and gets no \
+             new one, first {} of {} block modules: {}",
+            first.len(),
+            modules.len(),
+            first.join(", ")
+        ),
+    )
+}
+
+/// The name of module `m`.
+#[must_use]
+pub fn module_name(d: &sc_db::Design, m: ModuleId) -> String {
+    use sc_core::names::NameLookup;
+    d.name(*d.modules.name.get(m.raw())).to_owned()
 }
 
 /// A terminal of a buffer: a load pin or the input of a buffer behind it.
@@ -80,6 +105,8 @@ struct Build<'a> {
     moves: Vec<PinMove>,
     punches: Vec<Punch>,
     input: Vec<Option<NetRef>>,
+    /// The block module a punch stopped at.
+    blocked: Option<ModuleId>,
 }
 
 impl Build<'_> {
@@ -196,6 +223,11 @@ impl Build<'_> {
                         }
                     }
                 } else {
+                    // A block keeps its ports: no tree reaches into it through a new one.
+                    if self.hier.is_block(child_module) {
+                        self.blocked = Some(child_module);
+                        return None;
+                    }
                     let inst = *self.hier.design.pins.inst.get(edge.pin.raw());
                     let net = self.new_net(child_module);
                     self.punches.push(Punch {
@@ -210,6 +242,10 @@ impl Build<'_> {
             } else {
                 // Up through a port: one new output port from the net of the buffer.
                 if !at_buffer || *up_used {
+                    return None;
+                }
+                if self.hier.is_block(module) {
+                    self.blocked = Some(module);
                     return None;
                 }
                 *up_used = true;
@@ -242,8 +278,17 @@ pub fn plan(
     bufs: &[BufferOut],
     cells: &[LibCellId],
 ) -> Result<BufferPlan, Left> {
-    let p =
-        build(across.hier, across.faults, net, sink_pins, bufs, cells).ok_or(Left::Unplanned)?;
+    let mut blocked = None;
+    let p = build(
+        across.hier,
+        across.faults,
+        net,
+        sink_pins,
+        bufs,
+        cells,
+        &mut blocked,
+    )
+    .ok_or_else(|| blocked.map_or(Left::Unplanned, Left::Block))?;
     if !across.punches && !p.punches.is_empty() {
         return Err(Left::Punch);
     }
@@ -257,6 +302,7 @@ fn build(
     sink_pins: &[Option<PinId>],
     bufs: &[BufferOut],
     cells: &[LibCellId],
+    blocked: &mut Option<ModuleId>,
 ) -> Option<BufferPlan> {
     let segs = hier.segments(net).ok()?;
     if segs.segs[0].net != net {
@@ -284,6 +330,7 @@ fn build(
         moves: Vec::new(),
         punches: Vec::new(),
         input: vec![None; bufs.len()],
+        blocked: None,
     };
     let mut parent: Vec<Option<usize>> = vec![None; bufs.len()];
     for (j, o) in bufs.iter().enumerate() {
@@ -337,8 +384,22 @@ fn build(
         }
         let idx: Vec<usize> = (0..b.terms[j].len()).collect();
         let here = u32::try_from(j).ok()?;
-        b.serve(j, loc[j], here, true, &idx, &mut false)?;
+        if b.serve(j, loc[j], here, true, &idx, &mut false).is_none() {
+            *blocked = b.blocked;
+            return None;
+        }
     }
+    finish(b, bufs, cells, &loc, net)
+}
+
+/// The plan from the served buffers.
+fn finish(
+    b: Build<'_>,
+    bufs: &[BufferOut],
+    cells: &[LibCellId],
+    loc: &[u32],
+    net: NetId,
+) -> Option<BufferPlan> {
     let buffers = bufs
         .iter()
         .enumerate()

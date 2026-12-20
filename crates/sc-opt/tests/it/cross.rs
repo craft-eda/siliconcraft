@@ -190,6 +190,24 @@ fn a_port_with_other_loads_behind_it_gets_a_new_input_port() {
     assert_ne!(n_x0, n_x2);
 }
 
+/// A block keeps its ports: the plan that would punch a port into `m1` is refused when `m1` is
+/// a block, and the plan that needs no port is still made.
+#[test]
+fn no_port_is_punched_into_a_block() {
+    let mut u = world();
+    assert!(one_buffer(&u, &[0, 1, 2], Faults::default()).is_some());
+    let mut t = u.w.db.begin();
+    sc_db::set_block(&mut t, "m1").unwrap();
+    let _ = t.commit("block");
+    assert_eq!(
+        buffer_with(&u, &[0, 1, 2], Faults::default(), true),
+        Err(Left::Block(u.m1))
+    );
+    // Every load of `m1` is a load of the buffer: the port is reused, none is added.
+    let p = one_buffer(&u, &[0, 1, 2, 3], Faults::default()).unwrap();
+    assert_eq!(p.punches, Vec::new());
+}
+
 #[test]
 fn the_reuse_fault_punches_a_port_that_can_be_reused() {
     let u = world();

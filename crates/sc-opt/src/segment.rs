@@ -798,6 +798,15 @@ impl<'a> Hier<'a> {
         self.idx.parent_inst.get(module.index()).copied().flatten()
     }
 
+    /// True when `module` is a block or a copy of one: its ports are a fixed boundary, so no
+    /// step adds a port to it. A design with no hierarchy record has no block.
+    #[must_use]
+    pub fn is_block(&self, module: ModuleId) -> bool {
+        let d = self.design;
+        d.ext::<sc_db::HierRecord>(&sc_db::HIER)
+            .is_some_and(|r| r.is_block(d.name(*d.modules.name.get(module.raw()))))
+    }
+
     /// The pin of the one instance of the module of `port` that stands for it, in the snapshot
     /// of the index; `None` for a port of the top and for a port with no pin there.
     #[must_use]

@@ -198,6 +198,8 @@ struct Builder<'a> {
     /// For a segment in `roots`: the segments behind its ports that have a load, in port order.
     behind: Vec<Vec<u32>>,
     punched: u32,
+    /// The block module a punch stopped at (`OPT0156`).
+    block_stop: Option<String>,
     levels: u32,
     root_load: f64,
     vg_work: u64,
@@ -263,6 +265,7 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
         roots: vec![None; input.segs.segs.len()],
         behind: vec![Vec::new(); input.segs.segs.len()],
         punched: 0,
+        block_stop: None,
         levels: 0,
         root_load: 0.0,
         vg_work: 0,
@@ -280,6 +283,7 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
     Ok(NetBuild {
         plan: b.plan,
         notes: b.notes,
+        block_stop: b.block_stop,
         levels: b.levels,
         root_load_ff: b.root_load,
         vg_work: b.vg_work,
@@ -345,6 +349,7 @@ fn run_builder<'a>(
         roots: Vec::new(),
         behind: Vec::new(),
         punched: 0,
+        block_stop: None,
         levels: 0,
         root_load: 0.0,
         vg_work: 0,
@@ -1073,6 +1078,11 @@ impl Builder<'_> {
         let Some(inst) = inp.parent_inst else {
             return Ok(Err("the module is the top".to_owned()));
         };
+        if inp.block {
+            self.block_stop
+                .get_or_insert_with(|| inp.module_name.clone());
+            return Ok(Err("the module is a block".to_owned()));
+        }
         if !input.knobs.punch {
             return Ok(Err("`opt.buffer.punch` is off".to_owned()));
         }

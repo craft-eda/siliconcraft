@@ -165,6 +165,7 @@ pub(crate) fn input_of<'a>(
             port_loads: vec![(0.0, 0.0); s.ports.len()],
             port_at: vec![None; s.ports.len()],
             parent_inst: None,
+            block: false,
             port_out: vec![true; s.ports.len()],
             // The driver is at the origin; any other entry is among its sinks.
             entry_at: if s.sinks.is_empty() || matches!(s.entry, sc_opt::Entry::Driver(_)) {

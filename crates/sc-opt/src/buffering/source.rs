@@ -461,6 +461,7 @@ impl Source<'_> {
                 port_at,
                 entry_at,
                 parent_inst: self.hier.parent_inst(seg.module),
+                block: self.hier.is_block(seg.module),
                 port_out: seg
                     .ports
                     .iter()

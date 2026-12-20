@@ -328,6 +328,8 @@ struct Drv<'a> {
     left_module: BTreeSet<NetId>,
     left_guard: BTreeSet<NetId>,
     left_shape: BTreeSet<NetId>,
+    /// The nets whose plan stopped at a block, with the block module.
+    left_block: std::collections::BTreeMap<NetId, String>,
     /// The buffers the waves inserted.
     new_bufs: Vec<InstId>,
     bufs: Vec<Buf>,
@@ -502,6 +504,7 @@ impl<'a> Drv<'a> {
             left_module: BTreeSet::new(),
             left_guard: BTreeSet::new(),
             left_shape: BTreeSet::new(),
+            left_block: std::collections::BTreeMap::new(),
             new_bufs: Vec::new(),
             bufs: Vec::new(),
             tgt: [0.0; 2],
@@ -1020,6 +1023,9 @@ impl<'a> Drv<'a> {
             if p.shape {
                 self.left_shape.insert(id);
             }
+            if let Some(m) = &p.block {
+                self.left_block.insert(id, m.clone());
+            }
             if p.left && self.left_module.insert(id) && self.out.first_left_module.is_none() {
                 self.out.first_left_module = Some(id);
             }
@@ -1275,6 +1281,9 @@ impl<'a> Drv<'a> {
             );
             self.env.emit(Diagnostic::new(DRV_LEFT_OVER, msg));
         }
+        if let Some(n) = block_note(&self.left_block) {
+            self.env.emit(n);
+        }
         if self.out.left_shape > 0 {
             let msg = format!(
                 "{} nets with a terminal of no known direction get no buffers",
@@ -1368,4 +1377,13 @@ impl Pass<NetlistSubject> for RepairDesign {
             }
         }
     }
+}
+
+/// The note `OPT0156` for the nets whose plan stopped at a block, when there are any.
+fn block_note(stops: &std::collections::BTreeMap<NetId, String>) -> Option<Diagnostic> {
+    if stops.is_empty() || armed(DrvFault::NoBlockNote) {
+        return None;
+    }
+    let modules: BTreeSet<String> = stops.values().cloned().collect();
+    Some(super::cross::block_stop_note(stops.len(), &modules))
 }

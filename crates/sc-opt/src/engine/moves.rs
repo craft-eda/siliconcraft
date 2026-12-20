@@ -132,6 +132,9 @@ pub struct MoveEnv<'a> {
     pub bidir_split: bool,
     /// The nets a move left whole for a terminal of no known direction, for the note `OPT0028`.
     pub whole: &'a std::sync::Mutex<BTreeSet<sc_core::id::NetId>>,
+    /// The nets a buffer plan left at a block (a block keeps its ports) with the block module,
+    /// for the note `OPT0156`.
+    pub block_stops: &'a std::sync::Mutex<std::collections::BTreeMap<sc_core::id::NetId, String>>,
     /// What a buffer removal leaves alone.
     pub guard: &'a crate::remove::Guard,
 }
@@ -559,6 +562,13 @@ impl MoveEnv<'_> {
         }
         self.note_whole(net);
         true
+    }
+
+    /// Notes that the plan of `net` stopped at the block module `module`.
+    pub(super) fn note_block(&self, net: sc_core::id::NetId, module: String) {
+        if let Ok(mut b) = self.block_stops.lock() {
+            b.insert(net, module);
+        }
     }
 
     /// Notes that `net` was left whole.
