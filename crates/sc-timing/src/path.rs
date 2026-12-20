@@ -58,8 +58,8 @@ use crate::timer::{LISTED, Timer, invariant};
 use crate::types::{ArcId, ClockId, El, Rf, Scenario, TagId, VertexId};
 
 /// The scale of the fixed-point sums of slacks: 20 fractional bits of a picosecond (about
-/// 1e-6 ps). An `i64` then holds 8.7e12 ps, so 1 000 000 endpoints of 1e6 ps each cannot
-/// overflow; the test `tns_scale_cannot_overflow` asserts it.
+/// 1e-6 ps). An `i64` then holds 8.7e12 ps: one slack must fit it, and the sums are held in 128
+/// bits, so no number of endpoints overflows; the test `tns_scale_cannot_overflow` asserts it.
 pub const TNS_SCALE: FixedScale = match FixedScale::new(20) {
     Some(s) => s,
     None => panic!("20 fractional bits are a valid scale"),
@@ -1917,7 +1917,8 @@ pub(crate) struct Acc {
     scale: FixedScale,
     /// The worst slack in ps.
     pub(crate) wns: f64,
-    tns: i64,
+    /// The sum in 128 bits: one slack fits 64 bits, the sum over endpoints does not have to.
+    tns: i128,
     /// The number of negative slacks.
     pub(crate) violators: u32,
 }
@@ -1934,13 +1935,13 @@ impl Acc {
 
     /// The total negative slack in ps.
     pub(crate) fn tns_ps(&self) -> f64 {
-        self.scale.to_f64(self.tns)
+        self.scale.to_f64_wide(self.tns)
     }
 
     /// Adds one endpoint slack.
     ///
     /// # Errors
-    /// `TIM0001` when the slack or the sum does not fit the fixed-point scale.
+    /// `TIM0001` when the slack does not fit the fixed-point scale.
     pub(crate) fn add(&mut self, slack: f64) -> Result<(), Diagnostic> {
         self.wns = self.wns.min(slack);
         if slack < 0.0 {
@@ -1948,10 +1949,7 @@ impl Acc {
                 .scale
                 .to_fixed(slack)
                 .ok_or_else(|| invariant(format!("a slack of {slack} ps does not fit the sum")))?;
-            self.tns = self
-                .tns
-                .checked_add(q)
-                .ok_or_else(|| invariant("the total negative slack does not fit the sum"))?;
+            self.tns += i128::from(q);
             self.violators += 1;
         }
         Ok(())

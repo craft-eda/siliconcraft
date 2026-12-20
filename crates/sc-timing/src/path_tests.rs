@@ -808,17 +808,15 @@ fn tns_scale_cannot_overflow() {
 }
 
 #[test]
-fn the_sum_of_slacks_reports_an_overflow_instead_of_wrapping() {
-    // 40 fractional bits: 1e6 ps is 1.1e18, and the ninth of them passes 2^63.
+fn the_sum_of_slacks_is_wider_than_one_slack() {
+    // 40 fractional bits: 1e6 ps is 1.1e18, and the ninth of them passes 2^63. The sum holds
+    // them all; only one slack outside the scale is an error.
     let scale = sc_kernel::FixedScale::new(40).unwrap();
     let mut acc = Acc::new(scale);
-    for _ in 0..8 {
+    for _ in 0..9 {
         acc.add(-1.0e6).unwrap();
     }
-    let e = acc.add(-1.0e6).unwrap_err();
-    assert_eq!(e.code().as_str(), "TIM0001");
-    assert_eq!(e.message, "the total negative slack does not fit the sum");
-    // A slack outside the scale is an error too.
+    assert_eq!(acc.tns_ps(), -9.0e6);
     let wide = sc_kernel::FixedScale::new(62).unwrap();
     let e = Acc::new(wide).add(-1.0e6).unwrap_err();
     assert_eq!(e.code().as_str(), "TIM0001");

@@ -119,7 +119,7 @@ impl<'a> TimingReady<'a> {
     /// [`TNS_SCALE`]: the exact figures that two states compare by.
     ///
     /// # Errors
-    /// `TIM0001` when the worst slack does not fit the fixed point.
+    /// `TIM0001` when the worst slack or the total does not fit the fixed point.
     pub fn wns_tns_fixed(&self, el: El) -> Result<(Option<i64>, i64), Diagnostic> {
         self.t.figure_fixed(el)
     }

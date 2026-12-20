@@ -38,8 +38,9 @@ fn order_key(x: f64) -> i64 {
 struct Side {
     slack: Vec<f64>,
     set: BTreeSet<(i64, u32)>,
-    /// The sum of the negative slacks at `TNS_SCALE`.
-    tns: i64,
+    /// The sum of the negative slacks at `TNS_SCALE`, in 128 bits: one slack fits 64 bits, the
+    /// sum of the endpoints of a design with long wires does not.
+    tns: i128,
 }
 
 fn fixed(slack: f64) -> Result<i64, Diagnostic> {
@@ -55,7 +56,7 @@ impl Side {
         if !old.is_nan() {
             self.set.remove(&(order_key(old), e));
             if old < 0.0 {
-                self.tns -= fixed(old)?;
+                self.tns -= i128::from(fixed(old)?);
             }
         }
         let x = new.unwrap_or(f64::NAN);
@@ -63,10 +64,7 @@ impl Side {
         if !x.is_nan() {
             self.set.insert((order_key(x), e));
             if x < 0.0 {
-                self.tns = self
-                    .tns
-                    .checked_add(fixed(x)?)
-                    .ok_or_else(|| invariant("the total negative slack does not fit the sum"))?;
+                self.tns += i128::from(fixed(x)?);
             }
         }
         Ok(())
@@ -74,7 +72,7 @@ impl Side {
 
     /// The state from the slacks `all`, in endpoint order.
     fn build(all: Vec<Option<f64>>) -> Result<Side, Diagnostic> {
-        let mut tns = 0_i64;
+        let mut tns = 0_i128;
         let mut keys: Vec<(i64, u32)> = Vec::new();
         let mut slack = Vec::with_capacity(all.len());
         for (e, s) in all.into_iter().enumerate() {
@@ -82,9 +80,7 @@ impl Side {
             if let Some(x) = s {
                 keys.push((order_key(x), u32::try_from(e).unwrap_or(u32::MAX)));
                 if x < 0.0 {
-                    tns = tns.checked_add(fixed(x)?).ok_or_else(|| {
-                        invariant("the total negative slack does not fit the sum")
-                    })?;
+                    tns += i128::from(fixed(x)?);
                 }
             }
         }
@@ -227,7 +223,7 @@ impl Timer {
             "the figures are not current"
         );
         let s = &self.sv[self.cur].figures.sides[el.idx()];
-        (s.wns(), TNS_SCALE.to_f64(s.tns))
+        (s.wns(), TNS_SCALE.to_f64_wide(s.tns))
     }
 
     /// The violating endpoints of `el`; the figures are current.
@@ -276,7 +272,9 @@ impl Timer {
         );
         let s = &self.sv[self.cur].figures.sides[el.idx()];
         let w = s.wns().map(fixed).transpose()?;
-        Ok((w, s.tns))
+        let t = i64::try_from(s.tns)
+            .map_err(|_| invariant("the total negative slack does not fit the sum"))?;
+        Ok((w, t))
     }
 
     /// The worst slack and the total negative slack of the constrained endpoints for `el`.
@@ -306,7 +304,7 @@ impl Timer {
             t.ensure()?;
             t.flush_figures()?;
             let s = &t.sv[t.cur].figures.sides[el.idx()];
-            Ok((s.wns(), TNS_SCALE.to_f64(s.tns)))
+            Ok((s.wns(), TNS_SCALE.to_f64_wide(s.tns)))
         })
     }
 
@@ -422,3 +420,7 @@ impl Timer {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+#[path = "figures_tests.rs"]
+mod tests;

@@ -59,6 +59,17 @@ impl FixedScale {
         let f = v as f64;
         f / self.scale
     }
+
+    /// Converts a sum of fixed-point values held in 128 bits back to `f64`.
+    #[must_use]
+    pub fn to_f64_wide(self, v: i128) -> f64 {
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "fixed point to float is lossy by design"
+        )]
+        let f = v as f64;
+        f / self.scale
+    }
 }
 
 /// Adds two fixed-point values with wrapping. Overflow is a bug: debug builds assert.
@@ -146,6 +157,14 @@ mod tests {
     #[should_panic(expected = "fixed-point overflow")]
     fn fixed_add_overflow_asserts_in_debug() {
         let _ = fixed_add(i64::MAX, 1);
+    }
+
+    #[test]
+    fn a_wide_sum_converts_without_wrapping() {
+        let s = sc(20);
+        let one = i128::from(i64::MAX);
+        assert_eq!(s.to_f64_wide(one * 2), 2.0 * s.to_f64(i64::MAX));
+        assert_eq!(s.to_f64_wide(-one * 2), -2.0 * s.to_f64(i64::MAX));
     }
 
     #[test]
