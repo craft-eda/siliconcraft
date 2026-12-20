@@ -13788,6 +13788,93 @@ better = "lower"
 change = { pct = 0.5 }
 
 [[metric]]
+key = "trees_logical.setup.wns_before_ps"
+stage = "synth"
+label = "trees_logical: setup wns before"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "trees_logical.setup.tns_before_ps"
+stage = "synth"
+label = "trees_logical: setup tns before"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "trees_logical.setup.violating_before"
+stage = "synth"
+label = "trees_logical: setup violating before"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.setup.wns_after_ps"
+stage = "synth"
+label = "trees_logical: setup wns after"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "trees_logical.setup.tns_after_ps"
+stage = "synth"
+label = "trees_logical: setup tns after"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "trees_logical.setup.violating_after"
+stage = "synth"
+label = "trees_logical: setup violating after"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees_logical.setup.passes"
+stage = "synth"
+label = "trees_logical: setup passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.setup.upsized"
+stage = "synth"
+label = "trees_logical: setup upsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.setup.downsized"
+stage = "synth"
+label = "trees_logical: setup downsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.setup.area_um2"
+stage = "synth"
+label = "trees_logical: setup area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
 key = "trees_logical.repair.buffered_nets"
 stage = "synth"
 label = "trees_logical: repair buffered nets"
@@ -15282,6 +15369,93 @@ change = { pct = 0.5 }
 key = "trees.repair.area_um2"
 stage = "placement"
 label = "trees: repair area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "trees.setup.wns_before_ps"
+stage = "placement"
+label = "trees: setup wns before"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "trees.setup.tns_before_ps"
+stage = "placement"
+label = "trees: setup tns before"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "trees.setup.violating_before"
+stage = "placement"
+label = "trees: setup violating before"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.setup.wns_after_ps"
+stage = "placement"
+label = "trees: setup wns after"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "trees.setup.tns_after_ps"
+stage = "placement"
+label = "trees: setup tns after"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "trees.setup.violating_after"
+stage = "placement"
+label = "trees: setup violating after"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "trees.setup.passes"
+stage = "placement"
+label = "trees: setup passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.setup.upsized"
+stage = "placement"
+label = "trees: setup upsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.setup.downsized"
+stage = "placement"
+label = "trees: setup downsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.setup.area_um2"
+stage = "placement"
+label = "trees: setup area"
 unit = "um2"
 digits = 1
 better = "lower"
