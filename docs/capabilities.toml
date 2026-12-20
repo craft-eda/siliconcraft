@@ -1147,7 +1147,7 @@ status = "in-progress"
 issues = [1196]
 note = "`route.global.engine` `nthu` routes on a plane with the capacity summed per direction over the layers: every two-pin segment is checked at its own turn and rerouted when its path crosses an overflowed edge, the rest of the net a free source and sink, the two-pin sets rebuilt from the edges each iteration, then a refinement stage and a simple per-layer assignment. Off by default; the reroute of the segments is serial and the published layer assignment is not built."
 [[capability]]
-docs = "benchmarks/ispd2008-method"
+docs = "design/routing/verification"
 name = "Global router quality per stage (ISPD 2008)"
 need = "Judge each stage of the global router alone"
 reference = "eval2008.pl, NTHU-Route 2.0"

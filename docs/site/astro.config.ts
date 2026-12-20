@@ -81,6 +81,7 @@ export default defineConfig({
                 "benchmarks/ispd2005-method",
                 "benchmarks/placement-sky130-method",
                 "benchmarks/routing-method",
+                "benchmarks/ispd2008-method",
                 "benchmarks/cts-method",
                 "benchmarks/ref-pnr-method",
                 "benchmarks/place-eval-method",

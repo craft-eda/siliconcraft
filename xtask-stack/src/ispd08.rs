@@ -630,6 +630,63 @@ fn to_router(s: Stage) -> sc_route::Stage {
     }
 }
 
+/// The first and last stage of rip-up and reroute of a run from `from` to `to` (`to` is at least
+/// `Main`).
+fn negotiate_range(from: Stage, to: Stage) -> (Stage, Stage) {
+    (
+        if from <= Stage::Main {
+            Stage::Main
+        } else {
+            Stage::Refine
+        },
+        if to == Stage::Refine {
+            Stage::Refine
+        } else {
+            Stage::Main
+        },
+    )
+}
+
+/// Writes the iteration rows of a stage.
+fn write_iterations(path: &Path, rows: &[String]) -> Result<()> {
+    let mut text = format!("{}\n", stage::ITER_HEADER);
+    for l in rows {
+        text.push_str(l);
+        text.push('\n');
+    }
+    std::fs::write(path, text).with_context(|| path.display().to_string())
+}
+
+/// Loads the state saved at the end of `prev` into `s` for a run that starts at `from`.
+fn load_previous(
+    s: &mut Session<'_>,
+    name: &str,
+    dir: &Path,
+    from: Stage,
+    prev: Stage,
+) -> Result<()> {
+    let path = stage::state_path(dir, name, prev);
+    let t = Instant::now();
+    let saved = Saved::load(&path).with_context(|| {
+        format!(
+            "`--from-stage {}` needs the state at the end of `{}`; run that stage first",
+            from.name(),
+            prev.name()
+        )
+    })?;
+    if saved.stage != Some(prev) {
+        bail!("{} holds the state of another stage", path.display());
+    }
+    s.load(&saved)?;
+    eprintln!(
+        "{name}: loaded the state of `{}` ({} nets) in {:.1} s",
+        prev.name(),
+        saved.routes.len(),
+        t.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
 /// Runs the stages `from` to `to` of one design, writes the state and the TSV files of each
 /// stage into `dir`, and returns the rows and the routes at the end of the last stage.
 fn run_stages<'a>(
@@ -644,25 +701,7 @@ fn run_stages<'a>(
     s.estimate()?;
     let est = t0.elapsed().as_secs_f64();
     if let Some(prev) = from.before() {
-        let path = stage::state_path(dir, name, prev);
-        let t = Instant::now();
-        let saved = Saved::load(&path).with_context(|| {
-            format!(
-                "`--from-stage {}` needs the state at the end of `{}`; run that stage first",
-                from.name(),
-                prev.name()
-            )
-        })?;
-        if saved.stage != Some(prev) {
-            bail!("{} holds the state of another stage", path.display());
-        }
-        s.load(&saved)?;
-        eprintln!(
-            "{name}: loaded the state of `{}` ({} nets) in {:.1} s",
-            prev.name(),
-            saved.routes.len(),
-            t.elapsed().as_secs_f64()
-        );
+        load_previous(&mut s, name, dir, from, prev)?;
     }
     let side = u64::from(problem.tile.0.min(problem.tile.1));
     let mut rows = Vec::new();
@@ -677,13 +716,10 @@ fn run_stages<'a>(
         let m = stage::evaluate(problem, &s.route_nets(maze))?;
         s.saved(stage, maze, tries)
             .save(&stage::state_path(dir, name, stage))?;
-        let mut text = format!("{}\n", stage::ITER_HEADER);
-        for l in iter_rows {
-            text.push_str(l);
-            text.push('\n');
-        }
-        let p = dir.join(format!("{name}.{}.iters.tsv", stage.name()));
-        std::fs::write(&p, text).with_context(|| p.display().to_string())?;
+        write_iterations(
+            &dir.join(format!("{name}.{}.iters.tsv", stage.name())),
+            iter_rows,
+        )?;
         Ok(StageRow {
             stage,
             metrics: m,
@@ -696,18 +732,7 @@ fn run_stages<'a>(
         rows.push(row);
     }
     if to >= Stage::Main {
-        let (a, b) = (
-            if from <= Stage::Main {
-                Stage::Main
-            } else {
-                Stage::Refine
-            },
-            if to == Stage::Refine {
-                Stage::Refine
-            } else {
-                Stage::Main
-            },
-        );
+        let (a, b) = negotiate_range(from, to);
         let mut snap: Option<(MazeStore, Vec<u8>, Instant)> = None;
         let t = Instant::now();
         let rep = s.negotiate(to_router(a), to_router(b), &mut |m, tr| {
@@ -762,6 +787,46 @@ fn run_stages<'a>(
     }
     stage::merge_rows(&dir.join(format!("{name}.stages.tsv")), &rows)?;
     Ok((rows, s))
+}
+
+/// Writes the final routes, has the contest script score them and requires its numbers to equal
+/// those of the harness evaluator on the last stage. `paths` are the script folder, the input
+/// file and the folder for the route file.
+fn final_check(
+    name: &str,
+    session: &Session<'_>,
+    rows: &[StageRow],
+    paths: (&Path, &Path, &Path),
+    remove: bool,
+) -> Result<Verdict> {
+    let (eval, file, dir) = paths;
+    let out_path = dir.join(format!("{name}.route"));
+    {
+        let nets = session.route_nets(None);
+        let f = std::fs::File::create(&out_path)?;
+        let mut w = std::io::BufWriter::new(f);
+        sc_routefmt::ispd08::write(&mut w, &nets)?;
+        std::io::Write::flush(&mut w)?;
+    }
+    let v = evaluate(eval, file, &out_path)?;
+    if let Some(last) = rows.last() {
+        let m = last.metrics;
+        if (m.tof, m.mof, m.wl) != (v.tof, v.mof, v.wl) {
+            bail!(
+                "{name}: the harness evaluator gives TOF {} MOF {} WL {} where eval2008.pl gives {} {} {}",
+                m.tof,
+                m.mof,
+                m.wl,
+                v.tof,
+                v.mof,
+                v.wl
+            );
+        }
+    }
+    if remove {
+        std::fs::remove_file(&out_path).ok();
+    }
+    Ok(v)
 }
 
 /// Runs the suite and applies the gate.
@@ -837,36 +902,17 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
             session.wrong_way,
             peak_rss_mib()
         );
-        let mut verdict = None;
-        if opts.to_stage == Stage::Refine && !opts.no_eval {
-            let out_path = dir.join(format!("{name}.route"));
-            {
-                let nets = session.route_nets(None);
-                let f = std::fs::File::create(&out_path)?;
-                let mut w = std::io::BufWriter::new(f);
-                sc_routefmt::ispd08::write(&mut w, &nets)?;
-                std::io::Write::flush(&mut w)?;
-            }
-            let v = evaluate(&eval, &file, &out_path)?;
-            if let Some(last) = rows.last() {
-                let m = last.metrics;
-                if (m.tof, m.mof, m.wl) != (v.tof, v.mof, v.wl) {
-                    bail!(
-                        "{name}: the harness evaluator gives TOF {} MOF {} WL {} where eval2008.pl gives {} {} {}",
-                        m.tof,
-                        m.mof,
-                        m.wl,
-                        v.tof,
-                        v.mof,
-                        v.wl
-                    );
-                }
-            }
-            verdict = Some(v);
-            if opts.keep.is_none() {
-                std::fs::remove_file(&out_path).ok();
-            }
-        }
+        let verdict = if opts.to_stage == Stage::Refine && !opts.no_eval {
+            Some(final_check(
+                name,
+                &session,
+                &rows,
+                (&eval, &file, &dir),
+                opts.keep.is_none(),
+            )?)
+        } else {
+            None
+        };
         results.push(Result1 {
             name: name.to_owned(),
             verdict,
@@ -1027,6 +1073,7 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "test code")]
 
     use super::*;
+    use std::fmt::Write as _;
 
     type P = (u32, u32, u32);
 
@@ -1213,13 +1260,14 @@ minimum width 1 1 1 1\nminimum spacing 0 0 0 0\nvia spacing 0 0 0 0\n0 0 10 10\n
         for k in 0..120 {
             let (a, b) = (next(4), 8 + next(4));
             let (ra, rb) = (next(12), next(12));
-            t.push_str(&format!(
+            let _ = write!(
+                t,
                 "n{k} {k} 2 1\n{} {} 1\n{} {} 1\n",
                 a * 10 + 5,
                 ra * 10 + 5,
                 b * 10 + 5,
                 rb * 10 + 5
-            ));
+            );
         }
         t.push_str("0\n");
         t

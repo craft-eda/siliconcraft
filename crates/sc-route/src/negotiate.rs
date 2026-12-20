@@ -1488,7 +1488,7 @@ impl PatternRouter {
         let nl = self.p.grid.layers();
         let nt = self.p.grid.tiles().len();
         let mut hist = vec![0_u32; nl * nt];
-        let mut tries = if self.tries.len() == self.nets {
+        let mut tries = if self.stages.keep_tries && self.tries.len() == self.nets {
             self.tries.clone()
         } else {
             vec![0_u8; self.nets]

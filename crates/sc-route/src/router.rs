@@ -336,6 +336,8 @@ pub enum Stage {
 pub(crate) struct StageRun {
     pub(crate) start_refine: bool,
     pub(crate) end_after_main: bool,
+    /// Start from the margin counts the router holds (a staged run), not from none.
+    pub(crate) keep_tries: bool,
 }
 
 /// A net of `R` with its order key and `GCell` box.
@@ -364,6 +366,7 @@ impl PatternRouter {
             stages: StageRun {
                 start_refine: false,
                 end_after_main: false,
+                keep_tries: false,
             },
             tries: Vec::new(),
         }
@@ -388,7 +391,7 @@ impl PatternRouter {
     ) -> Result<NegotiationReport, Diagnostic> {
         if from == Stage::Initial
             || to == Stage::Initial
-            || (from == Stage::Refine) > (to == Stage::Refine)
+            || (from == Stage::Refine && to == Stage::Main)
         {
             return Err(Diagnostic::new(
                 NET_COUNT,
@@ -398,11 +401,13 @@ impl PatternRouter {
         self.stages = StageRun {
             start_refine: from == Stage::Refine,
             end_after_main: to == Stage::Main,
+            keep_tries: true,
         };
         let r = self.negotiate(job, live, main_end);
         self.stages = StageRun {
             start_refine: false,
             end_after_main: false,
+            keep_tries: false,
         };
         r?;
         Ok(self.report.clone().unwrap_or(NegotiationReport {

@@ -2187,6 +2187,11 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
     Ok(())
 }
 
+/// The stage named on the command line of `bench ispd2008`.
+fn parse_stage(s: &str) -> Result<crate::ispd08::stage::Stage, String> {
+    crate::ispd08::stage::Stage::parse(s).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2435,9 +2440,4 @@ mod tests {
         let e = benchmark_files(dir.path(), "tiny").unwrap_err().to_string();
         assert!(e.contains("tiny.scl"), "{e}");
     }
-}
-
-/// The stage named on the command line of `bench ispd2008`.
-fn parse_stage(s: &str) -> Result<crate::ispd08::stage::Stage, String> {
-    crate::ispd08::stage::Stage::parse(s).map_err(|e| e.to_string())
 }
