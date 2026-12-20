@@ -318,6 +318,11 @@ fn leaf(t: &mut Txn<'_>, top: ModuleId, name: &str, cell: &str, pins: &[(&str, N
 /// The netlist of the module comment. `nets` are `a`, `b`, `clk`, `n1`, `n2`, `q`, `y`;
 /// `insts` are `u1`, `u2`, `u3`.
 fn fixture() -> Fixture {
+    fixture_with(SDC)
+}
+
+/// The netlist of the module comment under the constraints `sdc`.
+fn fixture_with(sdc: &str) -> Fixture {
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libs()).unwrap();
@@ -348,7 +353,7 @@ fn fixture() -> Fixture {
         &[("CK", clk), ("D", n2), ("Q", q)],
     );
     let u3 = leaf(&mut t, top, "u3", "INV", &[("A", q), ("Y", y)]);
-    let (cmds, _) = sc_io::sdc::read(SDC.as_bytes(), "t.sdc").unwrap();
+    let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
     t.add_constraints("t.sdc", "default", cmds).unwrap();
     let _ = t.commit("fixture");
     Fixture {
@@ -437,6 +442,33 @@ fn net_slack_and_figures_are_the_hand_values_of_the_gain_regime() {
     assert_eq!(bits(&i[..2]), bits(&[871.0, 734.0]));
     assert!(i[2].is_nan());
     assert!(!p.is_constant(n1));
+}
+
+/// The delay of the worst path is its arrival at the endpoint less the arrival at its first
+/// pin, so it is the same at every clock period. By hand: the worst endpoint is `y` (slack
+/// 734), its path starts at the clock pin of `f1` at 0 and arrives at 66. With no output delay
+/// on `y` (slack 934) the worst endpoint is `f1/D` (slack 871): its path starts at the port `a`
+/// at the input delay 100 and arrives at 124, a delay of 24.
+#[test]
+fn the_worst_path_delay_is_the_arrival_less_the_start_of_the_path_at_any_period() {
+    let env = env();
+    let delay = |sdc: &str| {
+        let f = fixture_with(sdc);
+        let mut t = Timing::new(&f.db, &env).unwrap();
+        t.gain(&f.db, &env).unwrap().worst_path_delay_ps().unwrap()
+    };
+    assert_eq!(delay(SDC), Some(66.0));
+    assert_eq!(
+        delay(&SDC.replace("-period 1000", "-period 50")),
+        Some(66.0)
+    );
+    let no_output_delay = SDC.replace("set_output_delay 200", "set_output_delay 0");
+    assert_ne!(no_output_delay, SDC);
+    assert_eq!(delay(&no_output_delay), Some(24.0));
+    assert_eq!(
+        delay(&no_output_delay.replace("-period 1000", "-period 100")),
+        Some(24.0)
+    );
 }
 
 /// The patch of the tables and the timer after a commit: the view equals a fresh one and

@@ -55,6 +55,30 @@ impl Timer {
         );
         Ok(TimingGuard(Held::new(self, usize::from(s))))
     }
+
+    /// The delay in ps of the worst path for `el` over the scenarios a query for `sc` reads
+    /// ([`Scenario::WORST`]: those that check the side): [`TimingReady::worst_path_delay`] of
+    /// the scenario with the least worst slack, the first on a tie. `None` without a timed
+    /// endpoint. The scenario is chosen by its worst slack first, so one path is walked.
+    ///
+    /// # Errors
+    /// The errors of [`Timer::timing_ready`] and of the walk.
+    pub fn worst_path_delay(&mut self, sc: Scenario, el: El) -> Result<Option<f64>, Diagnostic> {
+        let mut best: Option<(f64, u16)> = None;
+        for s in self.scenario_list(sc, Some(el))? {
+            let guard = self.timing_ready(Scenario(s))?;
+            if let Some(wns) = guard.ready().wns_tns(el).0
+                && best.is_none_or(|(w, _)| wns < w)
+            {
+                best = Some((wns, s));
+            }
+        }
+        let Some((_, s)) = best else {
+            return Ok(None);
+        };
+        let guard = self.timing_ready(Scenario(s))?;
+        guard.ready().worst_path_delay(el)
+    }
 }
 
 impl<'a> TimingReady<'a> {
@@ -185,6 +209,34 @@ impl<'a> TimingReady<'a> {
             .t
             .walk(self.t.endpoints()[ei].vertex, c.slot, el, c.rf)?;
         self.t.build_path(ei, &walk, el).map(Some)
+    }
+
+    /// The delay in ps of the worst path for `el`: of the worst path of the endpoint with the
+    /// least slack (the lowest endpoint index on a tie), the arrival at the endpoint less the
+    /// arrival at the first pin of the path. `None` without a timed endpoint. It does not move
+    /// when every required time moves by one amount, which the worst slack does. One walk of
+    /// one path; the endpoint is read from the kept figures.
+    ///
+    /// # Errors
+    /// `TIM0001` when the walk finds no arc, and for a timer that keeps no path points.
+    pub fn worst_path_delay(&self, el: El) -> Result<Option<f64>, Diagnostic> {
+        let Some(wns) = self.wns_tns(el).0 else {
+            return Ok(None);
+        };
+        let Some(&(ei, _)) = self.endpoints_below(el, wns.next_up()).first() else {
+            return Ok(None);
+        };
+        let Some(p) = self.worst_path(ei, el)? else {
+            return Ok(None);
+        };
+        // A timer that keeps no path points (`Timer::set_path_points`) cannot give the start.
+        let Some(start) = p.points.first() else {
+            return Err(Diagnostic::new(
+                crate::codes::INVARIANT,
+                "the worst path has no points: the timer was set to keep none",
+            ));
+        };
+        Ok(Some(p.arrival - start.at))
     }
 
     /// The worst paths of the endpoints `eis` for `el`, walked in parallel, one result per

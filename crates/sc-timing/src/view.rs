@@ -965,6 +965,15 @@ impl GainView {
         Ok(out)
     }
 
+    /// The delay in ps of the worst setup path over the scenarios
+    /// ([`Timer::worst_path_delay`]). `None` without a timed endpoint.
+    ///
+    /// # Errors
+    /// The errors of the timer.
+    pub fn worst_path_delay_ps(&mut self) -> Result<Option<f64>, Diagnostic> {
+        self.timer.worst_path_delay(Scenario::WORST, El::Late)
+    }
+
     /// The times at the boundary of the region of `inside` instances of `module`: the arrival
     /// at each leaf net (`None`: NaN) and the required time and load at each root net (`None`:
     /// no required time, no load). The sinks that count for a root are those of its net that
