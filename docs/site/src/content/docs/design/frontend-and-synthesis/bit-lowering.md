@@ -204,6 +204,20 @@ The pairing of a value with its literals is the `ValueMap` that `lower` returns,
 - The self-check can fail: `self_check_finds_a_wrong_lowering` breaks one AND node after lowering and expects `CHK0001` with the module, the op and the bit. Reversing the operand order of `concat`, using XOR in place of OR in `onehot_mux`, cutting the trees at the first element and swapping set and reset in the asynchronous controls each make tests fail.
 - `crates/sc-app/tests/it/synth_lower.rs` runs the command: the contract row, the registered knobs, the Bit IR it commits and its counts, the errors that leave the epoch as it was, `SYN0005` when the self-check is off, and the work of the self-check set by `check.sim_words`.
 
+- **The row minimum of the array mark.** The pass `mark_array_reads` and the decoded read of `expand_array_get` mark a read only from 16 rows. A minimum of 2 is the structural rule with no threshold. Both were measured on the five sky130 designs with `bench synth-compare --no-equiv --threads 8`, full buffering, on four node orders of the Bit IR before the first `balance` (the order band; the order is a seeded permutation of the node numbers, a measurement patch that is not in the tree). The mean of the four orders (the range in brackets):
+
+  | Design | Area at 16 (um2) | Area at 2 (um2) | Area change | Path at 16 (ns) | Path at 2 (ns) | Path change |
+  |---|---|---|---|---|---|---|
+  | ibex.minimal | 108237 [107882, 108610] | 108263 [107538, 108821] | +0.02 % | 10.22 [9.60, 10.79] | 10.33 [9.81, 10.85] | +1.05 % |
+  | cv32e40p.default | 153676 [153506, 153988] | 153755 [153257, 154168] | +0.05 % | 9.11 [8.62, 9.50] | 9.22 [8.96, 9.47] | +1.19 % |
+  | cvfpu.full | 1091722 [1087160, 1094741] | 1139213 [1136606, 1141896] | +4.35 % | 37.41 [36.55, 39.45] | 37.34 [36.84, 38.08] | -0.18 % |
+  | ibex.full | 2229459 [2212142, 2267239] | 2214114 [2209917, 2219611] | -0.69 % | 17.26 [15.74, 18.09] | 17.16 [15.63, 18.31] | -0.58 % |
+  | snitch_cluster.minimal | 29668458 [29642967, 29729445] | 29731511 [29669121, 29769168] | +0.21 % | 22.57 [22.01, 23.25] | 23.23 [21.40, 25.45] | +2.92 % |
+
+  The mean path of the five designs is 0.88 % worse and the mean area 0.79 % larger at 2, and the area of cvfpu.full at 2 lies outside the band of 16. The marks come mostly from the decoded read: at 2 rows `expand_array_get` marks 169 reads of cvfpu.full (4 at 16) and 197 of snitch_cluster.minimal (19 at 16), and a marked read is a region that `logic_opt` leaves alone. The reads that `mark_array_reads` marks are few at 2 (none in cvfpu.full, 2 to 7 in the other four) and none at 16 outside the c910 register file (11 reads there at both values). The EPFL circuits have no marked read at either value and the same AND and level counts. The c910 register file module has 11 marked reads of 97 rows at 16 and one more of 4 rows at 2; its mapped area is 508325 um2 at 16 and 507906 um2 at 2, with the same 136441 AND nodes after `lower`, so the register file does not decide the value.
+
+Two rows is no threshold that wins, so the minimum stays at the measured 16.
+
 ## Revisit when
 
 Per-instance selection of the multiplier recoding or the adder lands. Booth recoding, and non-restoring or radix-4 dividers, are measured against the Dadda tree and the restoring array on area and depth. A check can pair the internal nodes of a Dadda tree with a ripple-rows reference, which would bring the 17 x 17 proof back. A design needs tri-state nets inside a module. A measurement shows that the three AND nodes of a `mux` or the structure of the trees cost more after optimisation than another lowering of the same op. The self-check becomes the bottleneck of a large design again.

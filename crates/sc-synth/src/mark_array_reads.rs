@@ -42,7 +42,10 @@ use crate::word::WordSubject;
 
 /// The fewest entries a `onehot_mux` must have to be marked as the read of an array.
 ///
-/// A smaller read keeps no region. Slice R3 of the work on the pass measures it against 2 on the corpus.
+/// A smaller read keeps no region. The value is measured, not a rule of the structure: a minimum
+/// of 2 (no threshold) was worse on the five sky130 designs under the node-order band (the mean
+/// path 0.9 % longer, the area of cvfpu.full 4 % larger; page "Bit lowering", evidence). It is no
+/// knob, and `expand_array_get` marks its decoded form from the same value.
 pub const MIN_ROWS: usize = 16;
 
 /// A test-only fault of the pass.
