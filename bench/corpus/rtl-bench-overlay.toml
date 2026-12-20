@@ -48,6 +48,16 @@ identifier (a syntax error where it is used) unless one of DC, CDS_TOOL_DEFINE, 
 defined. The tools define SYNTHESIS, so one of the four is needed."""
 redundant_in = "rtl-bench v0.2.1 (the synthesis defines of the variant)"
 
+[[cpu_limit]]
+variant = "saturn.rocketv256d128"
+kit = "sky130"
+measured_cpu_s = 3120
+margin_percent = 125
+commit = "6302ad7b1a"
+date = "2026-12-20"
+loadavg = "2.6/3.1"
+reason = "run 20261220T205439Z on a quiet host, one job, 8 threads: the whole flow with run.self_check costs about 3120 CPU s (check 2216, opt 354, buffer 154, map 137), above the default of 2200 s; the check runs on 7.4 of 8 threads and its cost follows the wide vector datapath, not the cell count (covered by the issue of the check run time)"
+
 [[macro]]
 variant = "wally.rv64gc"
 module = "ram1p1rwe"
@@ -352,6 +362,16 @@ commit = "d92369ea28"
 date = "2026-12-13"
 loadavg = "14.64/13.82"
 reason = "run 20261213T174527Z on a loaded host: the whole flow with run.self_check costs about 4338 CPU s (buffer 1475, check 1265, opt 627, map 461), above the default of 2200 s; no step grows faster than the design (audit of 2026-12-13)"
+
+[[cpu_limit]]
+variant = "bsg-manycore.pod_1x1"
+kit = "sky130"
+measured_cpu_s = 4677
+margin_percent = 125
+commit = "11f2195241"
+date = "2026-12-20"
+loadavg = "1.6/3.5"
+reason = "run 20261220T200213Z on a quiet host, one job, 8 threads: the whole flow with run.self_check costs about 4677 CPU s (buffer 1928, map 846, opt 605, datapath 412, check 365), above the default of 2200 s; against bsg-manycore.pod_1x1_4x2y (274 s, a tenth of the area) every step costs 13 to 19 times more, so no one step grows faster than the others (audit of 2026-12-20)"
 
 [[cpu_limit]]
 variant = "taxi.kc705_gmii"
