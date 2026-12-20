@@ -4949,7 +4949,6 @@ uncited = true
 authors = ["Jhih-Rong Gao", "Pei-Ci Wu", "Ting-Chi Wang"]
 title = "A New Global Router for Modern Designs"
 summary = "The first NTHU-Route: iterative rip-up and reroute with a history-based cost, an adaptive multi-source multi-sink maze search, an order of nets taken from the identified congested regions, and a last refinement when the loop stalls. It is relevant as the base of the later version that the global router design cites for its cost schedule and edge capacity."
-uncited = true
 
 [routeplacer-kdd24]
 authors = ["Yunbo Hou", "Haoran Ye", "Yingxue Zhang", "Siyuan Xu", "Guojie Song"]
