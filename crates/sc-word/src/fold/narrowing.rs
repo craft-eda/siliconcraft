@@ -204,7 +204,8 @@ impl FoldGraph {
         st.fired[r as usize] += 1;
     }
 
-    fn extract_of(&mut self, a: u32, low: u32, w: u32) -> u32 {
+    /// Bits `low` to `low + w` of `a`: `a` itself when that is all of it.
+    pub(super) fn extract_of(&mut self, a: u32, low: u32, w: u32) -> u32 {
         if low == 0 && w == self.width[a as usize] {
             a
         } else {

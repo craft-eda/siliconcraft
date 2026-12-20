@@ -149,8 +149,6 @@ struct SumWindow {
     cin: CarryIn,
     low: u32,
     width: u32,
-    /// The width of the sum.
-    full: u32,
     /// Another op reads the sum (or its `extract`, or the inner `add`), so it stays.
     shared: bool,
 }
@@ -314,7 +312,7 @@ impl FoldGraph {
             return None;
         }
         shared |= self.readers[sum as usize] > 1;
-        let (width, full) = (self.w(s), self.w(sum));
+        let width = self.w(s);
         let window = |x, y, y_not, cin, shared| SumWindow {
             x,
             y,
@@ -322,7 +320,6 @@ impl FoldGraph {
             cin,
             low,
             width,
-            full,
             shared,
         };
         if let Some(ops) = self.as_op(sum, OpKind::Sub) {
@@ -369,25 +366,19 @@ impl FoldGraph {
         if !sum.y_not || sum.low != 0 || !zero {
             return None;
         }
-        let (x, y) = (self.part(sum.x, sum), self.part(sum.y, sum));
+        let (x, y) = (
+            self.extract_of(sum.x, sum.low, sum.width),
+            self.extract_of(sum.y, sum.low, sum.width),
+        );
         Some((Rule::SubEqZero, Out::Term(Term::icmp(Pred::Eq, x, y))))
-    }
-
-    /// The bits of operand `n` that the window of `sum` reads.
-    fn part(&mut self, n: u32, sum: &SumWindow) -> u32 {
-        if sum.low == 0 && sum.width == sum.full {
-            n
-        } else {
-            self.mk(Term::extract(n, sum.low, sum.width), None)
-        }
     }
 
     /// The carry-free test of the window `sum` against `k`: bit `i` of `x ^ y ^ k` must be the
     /// carry into bit `i` of a sum whose lower bits equal `k`.
     fn carry_free(&mut self, sum: &SumWindow, k: u32) -> (Rule, Out) {
         let w = sum.width;
-        let x = self.part(sum.x, sum);
-        let mut y = self.part(sum.y, sum);
+        let x = self.extract_of(sum.x, sum.low, sum.width);
+        let mut y = self.extract_of(sum.y, sum.low, sum.width);
         if sum.y_not && !self.mutated(FoldMutation::AddEqSubPlain) {
             y = self.mk(Term::not(w, y), None);
         }
