@@ -27,6 +27,7 @@ pub const PASS_NAMES: &[&str] = &[
     "predecode",
     "refine_undef",
     "csa_merge",
+    "expand_mul",
     // The Word IR to the Bit IR.
     "lower",
     // The Bit IR, structural: the constants that every instance ties at a port moved into the

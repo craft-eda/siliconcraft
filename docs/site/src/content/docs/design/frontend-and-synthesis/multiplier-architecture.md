@@ -61,14 +61,18 @@ The order in which the bits of a column were placed is part of the architecture:
 - `t = 1` and `c_(i+1) = 1`: the digit `-1` at `i`, `y = 1`;
 - `t = 1` and `c_(i+1) = 0`: the digit `+1` at `i`, `y = 0`.
 
-Digits at `i >= w` are not made. `s_k` is `x` shifted up by `k` with constant 0 bits below, `w` bits, and `~v` complements every bit of `v`. With the digits in ascending position:
+Digits at `i >= w` are not made. `s_k` is `x` shifted up by `k` with constant 0 bits below, `w` bits, and `~v` complements every bit of `v`.
+
+`lower` builds every `mul` by a constant as the matrix: for each digit in ascending position, every bit `i` of `s_k` (complemented for `-1`) is placed at column `i`, and for a `-1` the constant $2^0$ is added; the result is the sum of the matrix. It makes no choice. The pass `expand_mul` (stage `lower`, after `csa_merge`) chooses, for a `mul` that `csa_merge` left alone, between the matrix and Word ops that `lower` makes of one fixed form each, by the count of gates (below). The forms are, with the digits in ascending position:
 
 - no digit: the result is 0;
 - one `+1` at `k`: `s_k` (a shift [@bernstein86], no gate);
 - one `-1` at `k`: the adder of `0` and `~s_k` with carry-in 1;
 - `+1` at `k1` and `+1` at `k2`: the adder of `s_k1` and `s_k2`, carry-in 0;
 - one `+1` at `k1` and one `-1` at `k2` (in either order): the adder of `s_k1` and `~s_k2` with carry-in 1;
-- any other list (three or more digits, or two `-1` digits, which occur when a carry past the top is dropped: `c = 11` at `w = 4` is `-1` at 0 and `-1` at 2): a matrix of `m = w` columns. For each digit in ascending position, every bit `i` of `s_k` (complemented for `-1`) is placed at column `i`, the bits of `s_k` from 0 up, and for a `-1` the constant $2^0$ is added. The result is the sum of the matrix.
+- any other list (three or more digits, or two `-1` digits, which occur when a carry past the top is dropped: `c = 11` at `w = 4` is `-1` at 0 and `-1` at 2): the matrix of `m = w` columns.
+
+The pass takes the form of the first five lines (`shl`, `neg` of a `shl`, `add` and `sub` of two `shl`) instead of the matrix when it has no more gates. The count is the AND nodes of each form for `x` of `w` free bits, made by the builders of the lowering in a scratch lowering (`lower::const_form_gates`), so it is the count `lower` makes for the same ops. It does not see constant or shared bits of `x`. The shift has no gate, so it always wins or ties; a tie goes to the Word ops. Measured on `x * c` at sky130 for widths 4 to 32 and 1063 constants (0, every power of two with either sign, $2^a \pm 2^b$, $2^w - 2^k$): the model equals the gates of the lowering in all 1063 cases for both forms (matrix and Word ops). The Word ops had more gates than the matrix in 348 of those cases and fewer in 307; the pass takes the smaller in each.
 
 ## The sum of a matrix
 

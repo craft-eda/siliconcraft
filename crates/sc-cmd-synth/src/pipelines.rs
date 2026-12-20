@@ -21,10 +21,11 @@ use crate::tie::InsertTiesCmd;
 use crate::uniquify::UniquifyCmd;
 use sc_opt::datapath::Datapath;
 use sc_synth::{
-    Canonicalize, ClockGating, CsaMerge, Dce, ExpandArrayGet, ExpandShiftx, ExpandXor, FfExtract,
-    Gvn, Inline, InsertTies, LegalizeDff, LogicCommand, Lower, MarkArrayReads, MemoryMap,
-    MemoryShare, PortConstants, Predecode, RefineUndef, ResourceShare, RetypeArrayReg, Scan, Scorr,
-    SeqConstprop, Sroa, Techmap, Uniquify, WidthReduce, netlist_codes, runner_codes, techmap_codes,
+    Canonicalize, ClockGating, CsaMerge, Dce, ExpandArrayGet, ExpandMul, ExpandShiftx, ExpandXor,
+    FfExtract, Gvn, Inline, InsertTies, LegalizeDff, LogicCommand, Lower, MarkArrayReads,
+    MemoryMap, MemoryShare, PortConstants, Predecode, RefineUndef, ResourceShare, RetypeArrayReg,
+    Scan, Scorr, SeqConstprop, Sroa, Techmap, Uniquify, WidthReduce, netlist_codes, runner_codes,
+    techmap_codes,
 };
 
 /// The default pipeline of `elaborate`.
@@ -60,6 +61,7 @@ pub(crate) const LOWER: HostedPipeline = HostedPipeline {
         Predecode::META,
         RefineUndef::META,
         CsaMerge::META,
+        ExpandMul::META,
         Lower::META,
         PortConstants::META,
         Inline::META,

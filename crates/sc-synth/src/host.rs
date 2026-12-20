@@ -83,11 +83,11 @@ use crate::techmap::{Techmap, TechmapRefinement};
 use crate::uniquify::UniquifyFault;
 use crate::word::{WordRefinement, WordSubject};
 use crate::{
-    Canonicalize, CsaFault, CsaMerge, CsaRefinement, ExpandArrayGet, ExpandFault, ExpandRefinement,
-    ExpandShiftx, Gvn, MarkArrayReads, MarkFault, MemoryMap, MemoryMapFault, MemoryMapRefinement,
-    MemoryShare, MemoryShareFault, Predecode, PredecodeFault, RefineFault, RefineUndef,
-    ResourceShare, RetypeArrayReg, RetypeFault, RetypeRefinement, ShareFault, ShiftxFault, Sroa,
-    SroaFault, SroaRefinement, WidthReduce,
+    Canonicalize, CsaFault, CsaMerge, CsaRefinement, ExpandArrayGet, ExpandFault, ExpandMul,
+    ExpandRefinement, ExpandShiftx, Gvn, MarkArrayReads, MarkFault, MemoryMap, MemoryMapFault,
+    MemoryMapRefinement, MemoryShare, MemoryShareFault, MulFault, Predecode, PredecodeFault,
+    RefineFault, RefineUndef, ResourceShare, RetypeArrayReg, RetypeFault, RetypeRefinement,
+    ShareFault, ShiftxFault, Sroa, SroaFault, SroaRefinement, WidthReduce,
 };
 
 /// A test-only fault of a pass, by name.
@@ -124,6 +124,8 @@ pub enum Mutation {
     ExpandShiftx(ShiftxFault),
     /// A fault of `predecode`.
     Predecode(PredecodeFault),
+    /// A fault of `expand_mul`.
+    ExpandMul(MulFault),
     /// A fault of `mark_array_reads`.
     MarkArrayReads(MarkFault),
     /// A fault of `refine_undef`.
@@ -252,6 +254,7 @@ impl Mutation {
             "expand_array_get" => ExpandFault::parse(rest).map(Mutation::ExpandArrayGet),
             "expand_shiftx" => ShiftxFault::parse(rest).map(Mutation::ExpandShiftx),
             "predecode" => PredecodeFault::parse(rest).map(Mutation::Predecode),
+            "expand_mul" => MulFault::parse(rest).map(Mutation::ExpandMul),
             "mark_array_reads" => MarkFault::parse(rest).map(Mutation::MarkArrayReads),
             "refine_undef" => RefineFault::parse(rest).map(Mutation::RefineUndef),
             "csa_merge" => CsaFault::parse(rest).map(Mutation::CsaMerge),
@@ -328,6 +331,7 @@ impl Mutation {
             Mutation::ExpandArrayGet(f) => format!("expand_array_get.{}", f.name()),
             Mutation::ExpandShiftx(f) => format!("expand_shiftx.{}", f.name()),
             Mutation::Predecode(f) => format!("predecode.{}", f.name()),
+            Mutation::ExpandMul(f) => format!("expand_mul.{}", f.name()),
             Mutation::MarkArrayReads(f) => format!("mark_array_reads.{}", f.name()),
             Mutation::RefineUndef(f) => format!("refine_undef.{}", f.name()),
             Mutation::CsaMerge(f) => format!("csa_merge.{}", f.name()),
@@ -367,6 +371,7 @@ impl Mutation {
         );
         v.extend(ShiftxFault::ALL.iter().map(|f| Mutation::ExpandShiftx(*f)));
         v.extend(PredecodeFault::ALL.iter().map(|f| Mutation::Predecode(*f)));
+        v.extend(MulFault::ALL.iter().map(|f| Mutation::ExpandMul(*f)));
         v.extend(MarkFault::ALL.iter().map(|f| Mutation::MarkArrayReads(*f)));
         v.extend(RefineFault::ALL.iter().map(|f| Mutation::RefineUndef(*f)));
         v.extend(CsaFault::ALL.iter().map(|f| Mutation::CsaMerge(*f)));
@@ -625,6 +630,7 @@ enum WordPass {
     ExpandArrayGet(ExpandArrayGet),
     ExpandShiftx(ExpandShiftx),
     Predecode(Predecode),
+    ExpandMul(ExpandMul),
     MarkArrayReads(MarkArrayReads),
     RefineUndef(RefineUndef),
     CsaMerge(CsaMerge),
@@ -646,6 +652,7 @@ pub const WORD_PASSES: &[PassMeta] = &[
     ExpandArrayGet::META,
     ExpandShiftx::META,
     Predecode::META,
+    ExpandMul::META,
     MarkArrayReads::META,
     RefineUndef::META,
     CsaMerge::META,
@@ -796,6 +803,26 @@ fn sroa_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
     Ok(WordPass::Sroa(p))
 }
 
+/// The pass `predecode` of a pipeline text.
+fn predecode_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
+    no_options(spec)?;
+    let mut p = Predecode::new();
+    if let Some(Mutation::Predecode(f)) = mutation {
+        p.fault = Some(f);
+    }
+    Ok(WordPass::Predecode(p))
+}
+
+/// The pass `expand_mul` of a pipeline text.
+fn mul_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
+    no_options(spec)?;
+    let mut p = ExpandMul::new();
+    if let Some(Mutation::ExpandMul(f)) = mutation {
+        p.fault = Some(f);
+    }
+    Ok(WordPass::ExpandMul(p))
+}
+
 fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
     match spec.name.as_str() {
         n if n == FfExtract::META.name => {
@@ -862,14 +889,8 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
         n if n == RetypeArrayReg::META.name => retype_pass(spec, mutation),
         n if n == ExpandArrayGet::META.name => expand_pass(spec, mutation),
         n if n == ExpandShiftx::META.name => extract_pass(spec, mutation),
-        n if n == Predecode::META.name => {
-            no_options(spec)?;
-            let mut p = Predecode::new();
-            if let Some(Mutation::Predecode(f)) = mutation {
-                p.fault = Some(f);
-            }
-            Ok(WordPass::Predecode(p))
-        }
+        n if n == Predecode::META.name => predecode_pass(spec, mutation),
+        n if n == ExpandMul::META.name => mul_pass(spec, mutation),
         n if n == MarkArrayReads::META.name => {
             no_options(spec)?;
             let mut p = MarkArrayReads::new();
@@ -1013,6 +1034,7 @@ fn word_segment(
                 ran?
             }
             WordPass::Predecode(p) => run_pass(env, p, subject, &WordRefinement)?,
+            WordPass::ExpandMul(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::MarkArrayReads(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::RefineUndef(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::CsaMerge(p) => run_pass(env, p, subject, &CsaRefinement)?,

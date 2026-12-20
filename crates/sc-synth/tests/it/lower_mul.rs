@@ -612,36 +612,8 @@ fn csd_constant_mul() {
             assert_eq!(compared, 6 * 64);
         }
     }
-    // 7 is 8 - 1: the gates of one subtract of a shifted operand, and no more.
-    let (ir, _, _) = const_mul(8, 7, false);
-    let seven = gates(&lowered(&ir).bit);
-    let mut sub_ir = WordIr::new();
-    let m = sub_ir.add_module("top").unwrap();
-    let a = input(&mut sub_ir, m, "a", 8);
-    let three = konst(&mut sub_ir, m, 8, 3);
-    let sh = nary(&mut sub_ir, m, OpKind::Shl, &[a, three]);
-    let d = nary(&mut sub_ir, m, OpKind::Sub, &[sh, a]);
-    output(&mut sub_ir, m, "y", d);
-    let sub = gates(&lowered(&sub_ir).bit);
-    assert_eq!(seven, sub, "x * 7 against (x << 3) - x");
-    // A power of two is a shift: no gate. 0 is zeros.
-    for c in [0u64, 1, 2, 4, 64, 128] {
-        let (ir, _, _) = const_mul(8, c, false);
-        assert_eq!(gates(&lowered(&ir).bit), (0, 0), "x * {c}");
-    }
-    // -1 is a negation.
-    let (ir, _, _) = const_mul(8, 255, false);
-    let minus_one = gates(&lowered(&ir).bit);
-    let mut neg_ir = WordIr::new();
-    let m = neg_ir.add_module("top").unwrap();
-    let a = input(&mut neg_ir, m, "a", 8);
-    let n = nary(&mut neg_ir, m, OpKind::Neg, &[a]);
-    output(&mut neg_ir, m, "y", n);
-    assert_eq!(
-        minus_one,
-        gates(&lowered(&neg_ir).bit),
-        "x * -1 against neg x"
-    );
+    // The form of a product by a constant is the counter tree whatever the constant: the pass
+    // `expand_mul` takes a shift or one adder out of it, see its cases.
 }
 
 #[test]

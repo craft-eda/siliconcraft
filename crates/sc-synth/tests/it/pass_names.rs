@@ -3,8 +3,8 @@
 
 use sc_pass::names::{banned_spelling, camel, is_pass_name, is_snake};
 use sc_synth::{
-    Canonicalize, ClockGating, Dce, ExpandArrayGet, ExpandShiftx, ExpandXor, FfExtract, Gvn,
-    InsertTies, LogicCommand, Lower, MarkArrayReads, MemoryMap, MemoryShare, Predecode,
+    Canonicalize, ClockGating, Dce, ExpandArrayGet, ExpandMul, ExpandShiftx, ExpandXor, FfExtract,
+    Gvn, InsertTies, LogicCommand, Lower, MarkArrayReads, MemoryMap, MemoryShare, Predecode,
     RefineUndef, ResourceShare, Scan, Scorr, SeqConstprop, Sroa, Techmap, WidthReduce,
 };
 
@@ -29,6 +29,7 @@ fn registered() -> Vec<(&'static str, String)> {
         row::<ExpandArrayGet>(ExpandArrayGet::META.name),
         row::<ExpandShiftx>(ExpandShiftx::META.name),
         row::<Predecode>(Predecode::META.name),
+        row::<ExpandMul>(ExpandMul::META.name),
         row::<RefineUndef>(RefineUndef::META.name),
         row::<Lower<'static>>(Lower::META.name),
         row::<SeqConstprop>(SeqConstprop::META.name),
@@ -76,6 +77,7 @@ fn the_ids_of_the_passes_are_the_expected_ones() {
             "expand_array_get",
             "expand_shiftx",
             "predecode",
+            "expand_mul",
             "refine_undef",
             "lower",
             "seq_constprop",

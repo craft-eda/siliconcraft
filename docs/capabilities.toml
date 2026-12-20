@@ -5400,6 +5400,16 @@ note = "The pass `predecode` (stage `lower`, after `expand_shiftx`, no knob) gro
 
 [[capability]]
 guide = "synthesis/elaboration#decoders-and-array-reads"
+name = "Form of a product by a constant chosen by gate count before the lowering"
+need = "Choose a shift, one adder or the counter tree for each product by a constant by the count of gates, in a pass, so the lowering makes no choice"
+reference = "Reitwiesner 1960; Avizienis 1961; Bernstein 1986"
+status = "done"
+issues = [1899]
+own = true
+note = "The pass `expand_mul` (stage `lower`, after `csa_merge`, no knob) takes each product by a constant that `csa_merge` left alone out of the counter tree into a shift, a `neg` of a shift, or an `add` or `sub` of two shifts when that form has no more gates; `lower` builds every such product as the counter tree."
+
+[[capability]]
+guide = "synthesis/elaboration#decoders-and-array-reads"
 name = "Refinement of free values before the lowering"
 need = "Give every free value (`undef`) a value, recorded for the golden side, and remove `freeze`, so the lowering to the Bit IR makes no choice"
 reference = "LLVM undef and freeze"

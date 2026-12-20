@@ -34,6 +34,7 @@ pub mod datapath;
 pub mod equiv_record;
 pub mod exact;
 pub mod expand_array_get;
+pub mod expand_mul;
 pub mod expand_shiftx;
 pub mod ff_extract;
 pub mod golden_check;
@@ -111,6 +112,7 @@ pub use expand_array_get::{
     ExpandArrayGet, ExpandCfg, ExpandCounts, ExpandEvidence, ExpandFault, ExpandRefinement,
     MechOpts, MechShape, mech,
 };
+pub use expand_mul::{ExpandMul, MulCounts, MulFault};
 pub use expand_shiftx::{ExpandShiftx, ShiftxCfg, ShiftxFault};
 pub use expand_xor::{ExpandXor, ExpandXorFault, ExpandXorReport};
 pub use ff_extract::{
