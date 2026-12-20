@@ -1073,6 +1073,7 @@ fn crit_nets(
     late: &[f64],
     critical: f64,
     range: f64,
+    misses: bool,
 ) -> Result<Vec<(u32, f64)>, Diagnostic> {
     // The worst late slack of the design: a minimum, so any order gives the same bits; a fixed
     // tree in parallel.
@@ -1112,7 +1113,7 @@ fn crit_nets(
                 .iter()
                 .filter_map(|&v| late.get(v as usize).copied())
                 .fold(f64::INFINITY, f64::min);
-            if worst >= critical {
+            if !takes_tree(misses, worst, critical) {
                 return Ok(None);
             }
             let load = tm.sinks_load_ff(sc_timing::Scenario(0), sinks)?;
@@ -1121,6 +1122,23 @@ fn crit_nets(
         },
     )?;
     Ok(hits.into_iter().flatten().collect())
+}
+
+/// Whether a net whose worst sink has the trial slack `worst` takes a tree for its timing:
+/// only when the step model misses the setup target (`misses`) and the slack is below
+/// `critical` (`opt.critical_slack`). The slacks of the trial placement are negative on a design
+/// whose target is met, so they cannot decide alone.
+fn takes_tree(misses: bool, worst: f64, critical: f64) -> bool {
+    misses && worst < critical
+}
+
+/// Whether the step model of the remap (gain mode, the timer knobs of the step) misses the
+/// setup target of the design: its worst slack is below zero, the rule the remap starts on
+/// (`OPT0081`). No worst slack, no timed endpoint, is no miss.
+fn step_model_misses(ctx: &mut Cx<'_>) -> Result<bool, Diagnostic> {
+    let mut model = Timing::new(ctx.db, ctx.env)?;
+    let figures = model.gain(ctx.db, ctx.env)?.figures()?;
+    Ok(figures.wns_fixed.is_some_and(|w| w < 0))
 }
 
 /// Whether a net of `sinks` load terminals is at `timing.hfn.threshold`: the rule of
@@ -1255,7 +1273,11 @@ fn trees(
     // Mode `full` keeps its own rule of the critical sinks.
     let crit_on =
         by_slack && t.bk.timing_trees && t.bk.mode != "full" && !armed(TreesFault::CritNotSelected);
-    let (late, early) = if any_net || crit_on {
+    // The trees are for a target that the step model misses. A target that it meets needs no
+    // tree for its timing: the slacks of the trial placement, read before the design-rule
+    // repair, are negative on the unbuffered nets whatever the target, so they cannot say it.
+    let crit_sel = crit_on && step_model_misses(ctx)?;
+    let (late, early) = if any_net || crit_sel {
         (
             tm.pin_slack_all(sc_timing::Scenario::WORST, sc_timing::El::Late)?,
             tm.pin_slack_all(sc_timing::Scenario::WORST, sc_timing::El::Early)?,
@@ -1294,7 +1316,7 @@ fn trees(
     // The nets of the tree regime of the step model, with the load at which the regime starts
     // on their driver, in net order. One unit per net with two load terminals or more, costed by
     // its terminals; the result is the same at any thread count.
-    let crit_nets: Vec<(u32, f64)> = if crit_on {
+    let crit_nets: Vec<(u32, f64)> = if crit_sel {
         let regime = tm.timer().tree_regime(libs, t.tk.gain_target)?;
         crit_nets(
             tm.timer(),
@@ -1302,6 +1324,7 @@ fn trees(
             &late,
             t.ok.critical_slack,
             t.critical_range,
+            crit_sel,
         )?
     } else {
         Vec::new()
@@ -1641,5 +1664,30 @@ impl Drop for Tick<'_, '_> {
         if n.is_multiple_of(t.step) || n == t.total {
             t.live.progress(n, t.total);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::takes_tree;
+
+    /// Every trial slack negative, as before the repair on a large design: a met target takes
+    /// no tree, a missed one takes the nets below `critical`.
+    #[test]
+    fn a_met_target_takes_no_tree_whatever_the_trial_slacks() {
+        let slacks = [-3000.0, -50.0, -0.5];
+        let taken = |misses: bool, critical: f64| -> Vec<usize> {
+            (0..slacks.len())
+                .filter(|&i| takes_tree(misses, slacks[i], critical))
+                .collect()
+        };
+        assert_eq!(taken(false, 0.0), Vec::<usize>::new(), "met: no tree");
+        assert_eq!(taken(true, 0.0), vec![0, 1, 2], "missed: all below 0");
+        assert_eq!(taken(true, -10.0), vec![0, 1], "missed: below -10 only");
+        assert_eq!(
+            taken(true, -3000.0),
+            Vec::<usize>::new(),
+            "bound is exclusive"
+        );
     }
 }
