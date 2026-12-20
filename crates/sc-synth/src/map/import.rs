@@ -335,6 +335,9 @@ struct TriWork {
 struct Scope {
     bm: BModuleId,
     module: String,
+    /// The module of the Bit IR whose hints (`ModHint`) hold for this one: the module itself, or
+    /// for a copy of the stage `uniquify` the module it was copied from (`Imp::gold_name`).
+    hint: Option<String>,
     prefix: String,
     known: BTreeMap<u32, Lit>,
     gates: Vec<GateDef>,
@@ -667,11 +670,15 @@ impl Imp<'_> {
     /// `g<k>`, or, with the hints of the Bit IR at hand, `<scope path>/g<k>` where the path is
     /// a scope of the module's scope tree. Without hints a name with a path is no gate, so a
     /// cell of the RTL called `u0/g3` stays a fixed cell.
-    fn is_gate_inst(&self, module: &str, name: &str) -> bool {
+    fn is_gate_inst(&self, hint: Option<&str>, name: &str) -> bool {
         if is_gate_name(name) {
             return true;
         }
-        let Some(hint) = self.hints.and_then(|h| h.modules.get(module)) else {
+        let Some(hint) = self
+            .hints
+            .zip(hint)
+            .and_then(|(h, module)| h.modules.get(module))
+        else {
             return false;
         };
         let (scope, leaf) = hier_name::split_leaf(name);
@@ -778,7 +785,7 @@ impl Imp<'_> {
         // order of the first appearance of the name and ascending bits.
         let hint_pos: Option<BTreeMap<(String, u32, bool), usize>> = self
             .hints
-            .and_then(|h| h.modules.get(&self.mname(dm)))
+            .and_then(|h| self.gold_name(dm).and_then(|n| h.modules.get(&n)))
             .map(|m| {
                 m.ports
                     .iter()
@@ -1034,6 +1041,7 @@ impl Imp<'_> {
         let mut sc = Scope {
             bm,
             module: self.mname(dm),
+            hint: self.gold_name(dm),
             prefix: prefix.to_owned(),
             known: BTreeMap::new(),
             gates: Vec::new(),
@@ -1274,7 +1282,8 @@ impl Imp<'_> {
                     // names the writer makes decide.
                     let rtl = self
                         .hints
-                        .and_then(|h| h.modules.get(&sc.module))
+                        .zip(sc.hint.as_deref())
+                        .and_then(|(h, module)| h.modules.get(module))
                         .is_some_and(|m| m.fixed.contains(&iname));
                     // A buffer on a hierarchy pin that the Bit IR it is compared with does not
                     // hold as a cell: it is the buffer of its library function.
@@ -1298,7 +1307,7 @@ impl Imp<'_> {
                         || (!is_seq
                             && !rtl
                             && (pin_buffer
-                                || self.is_gate_inst(&sc.module, &iname)
+                                || self.is_gate_inst(sc.hint.as_deref(), &iname)
                                 || is_scan_mux_name(&iname)));
                     if logic
                         && let Some((_, _, Some(net))) = pins
@@ -1392,7 +1401,7 @@ impl Imp<'_> {
                     } else if !is_seq
                         && !rtl
                         && (pin_buffer
-                            || self.is_gate_inst(&sc.module, &iname)
+                            || self.is_gate_inst(sc.hint.as_deref(), &iname)
                             || is_scan_mux_name(&iname))
                     {
                         let cf = self

@@ -2117,6 +2117,75 @@ fn a_gate_in_a_scope_is_logic_with_hints_and_a_cell_of_the_rtl_called_so_is_neve
     assert_eq!(fixed.len(), 2, "{fixed:?}");
 }
 
+/// `top` instantiates `leaf` twice (`i0`, `i1`); `leaf` has a scope tree (`top`, `u0`) and one
+/// XOR gate in scope `u0`, which the mapper names `u0/g<k>`.
+fn two_scoped_leaves() -> BitIr {
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    ir.set_module_scopes(leaf, 2).unwrap();
+    ir.set_scope_tree(leaf, &[u32::MAX, 0], &["", "u0"])
+        .unwrap();
+    let a = input(&mut ir, leaf, "a", 0);
+    let b = input(&mut ir, leaf, "b", 0);
+    let x = ir.xor(leaf, a, b, None).unwrap();
+    ir.set_node_origin(x.node(), 1).unwrap();
+    ir.add_output(leaf, "y", 0, x).unwrap();
+    let top = ir.add_module("top");
+    let ta = input(&mut ir, top, "a", 0);
+    let tb = input(&mut ir, top, "b", 0);
+    let (_, y0) = ir.inst(top, leaf, "i0", &[ta, tb]).unwrap();
+    let (_, y1) = ir.inst(top, leaf, "i1", &[tb, ta]).unwrap();
+    ir.add_output(top, "o0", 0, y0[0]).unwrap();
+    ir.add_output(top, "o1", 0, y1[0]).unwrap();
+    ir
+}
+
+/// The copy `leaf_1` of the stage `uniquify` has no entry in the hints of the Bit IR, which are
+/// by module name; it reads them of `leaf`, the module it was copied from. Without that its
+/// gate `u0/g<k>` is read as a cell, and a copy that no longer has the structure of its origin
+/// (the two inputs of its XOR gate are swapped: the same function) is refused with `CHK0101`
+/// for a cut input with no partner.
+#[test]
+fn a_copy_checked_on_its_own_reads_the_scoped_gates_by_the_hints_of_its_origin() {
+    let ir = two_scoped_leaves();
+    let mut db = mapped(&ir);
+    let mut t = db.begin();
+    assert_eq!(sc_db::uniquify(&mut t).unwrap(), 1);
+    let _ = t.commit("uniquify");
+    let mut t = db.begin();
+    let d = t.design();
+    let copy = module_id(d, "leaf_1");
+    let gate = (0..d.insts.len())
+        .map(sc_core::id::InstId::new)
+        .find(|&i| {
+            d.insts.is_alive(i)
+                && *d.insts.parent.get(i.raw()) == copy
+                && d.inst_name(i.raw()).starts_with("u0/g")
+        })
+        .expect("the gate of the scope u0 in the copy");
+    let pin = |name: &str| {
+        d.pins_of(gate)
+            .into_iter()
+            .find(|&p| d.name(*d.pins.port.get(p.raw())) == name)
+            .unwrap()
+    };
+    let (pa, pb) = (pin("A"), pin("B"));
+    let (na, nb) = (*d.pins.net.get(pa.raw()), *d.pins.net.get(pb.raw()));
+    assert_ne!(na, nb);
+    t.connect(pa, nb).unwrap();
+    t.connect(pb, na).unwrap();
+    let _ = t.commit("swap the inputs of the gate of the copy");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let origins = sc_synth::copy_origins(d);
+    let ix = sc_synth::ModIndex::new(d);
+    assert!(
+        sc_synth::same_structure(d, &ix, &origins, copy, module_id(d, "leaf")).is_err(),
+        "the copy is checked on its own"
+    );
+    check(&ir, d).unwrap_or_else(|e| panic!("{e:#?}"));
+}
+
 #[test]
 fn vector_register_clashes_keep_the_pairing() {
     // `state_reg[0]` and `state_reg[1]` take those net names in `source_nets`, so `state[0]` and
