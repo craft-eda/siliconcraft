@@ -141,6 +141,10 @@ pub struct Rep {
     /// of its branch. It applies only under global-route parasitics; under placement parasitics
     /// the sizing reads the load of the new net. In fF.
     pub hint: f64,
+    /// The slew the repeater may give at its own output pin on the load `hint`, in ps: the
+    /// margined limit of what it drives less the slew of the wire between it and that. The walk
+    /// judges a driver of resistance `r` by `r * hint * shape` against it.
+    pub slew_room: f64,
     /// What it drives: loads and earlier repeaters (`Item::Buffer(j)` is `reps[j]`).
     pub items: Vec<Item>,
 }
@@ -272,7 +276,7 @@ impl Walk<'_> {
         &mut self,
         reason: Reason,
         at: Point,
-        loads: (f64, f64),
+        loads: (f64, f64, f64),
         items: &mut Vec<Item>,
     ) -> Option<Rpt> {
         let rep = Rep {
@@ -280,6 +284,7 @@ impl Walk<'_> {
             at,
             target_load: loads.0,
             hint: loads.1,
+            slew_room: loads.2,
             items: items.clone(),
         };
         let r = self.maker.make(&rep)?;
@@ -319,7 +324,6 @@ impl Walk<'_> {
         let mut length = dist(n.at, below.at);
         let mut wire_len = ref_len + length;
         let mut to = below.at;
-        let from = n.at;
         let mut limit = self.margined(max_slew);
         // The load seen at the driver end of the wire, its Elmore slew, and the wire itself.
         let figures = |length: i64, ref_cap: f64| {
@@ -368,11 +372,12 @@ impl Walk<'_> {
             };
             #[allow(clippy::cast_possible_truncation, reason = "a coordinate, truncated")]
             let at = Point {
-                x: (f64::from(to.x) + d * (f64::from(from.x) - f64::from(to.x))) as i32,
-                y: (f64::from(to.y) + d * (f64::from(from.y) - f64::from(to.y))) as i32,
+                x: (f64::from(to.x) + d * (f64::from(n.at.x) - f64::from(to.x))) as i32,
+                y: (f64::from(to.y) + d * (f64::from(n.at.y) - f64::from(to.y))) as i32,
             };
             let hint = buf_dist * cw + ref_cap;
-            let Some(rpt) = self.repeater(Reason::Wire, at, (load_cap, hint), items) else {
+            let room = limit - wire_slew(buf_dist * rw, buf_dist * cw, ref_cap, k);
+            let Some(rpt) = self.repeater(Reason::Wire, at, (load_cap, hint, room), items) else {
                 break;
             };
             #[allow(
@@ -465,7 +470,8 @@ impl Walk<'_> {
             if !flag {
                 continue;
             }
-            let made = self.repeater(reason, n.at, (load_cap, up.cap), its);
+            let room = self.margined(up.max_slew);
+            let made = self.repeater(reason, n.at, (load_cap, up.cap, room), its);
             *up = match made {
                 Some(x) => Up {
                     cap: x.cap,

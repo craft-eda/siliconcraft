@@ -1,10 +1,17 @@
 //! The plan of one driver net: what the three sub-waves of the design-rule repair read of it and
 //! the edit each makes (`RepairDesign::repairNet` \[@openroad-rsz-design-code\]).
 //!
-//! - [`plan_fanout`]: the fanout repair, repeaters by bisection of the load box (`region`).
-//! - [`plan_resize`]: the driver takes the cell of least violation (`size`).
+//! - [`plan_fanout`]: the fanout repair, repeaters by bisection of the load box (`region`), or
+//!   the cell of the size group of the driver whose own fanout limit holds the net, when that
+//!   adds no more area.
+//! - [`plan_resize`]: the one decision of the net by area. For every violation of the net (the
+//!   slew of the driver pin, the slew of a load pin, the capacitance) the driver may take the cell
+//!   of least area of its size group that clears it; the other candidates are the repeaters of
+//!   the walk behind the present driver and behind each larger cell that does not clear the net
+//!   alone. The candidate of least added area wins and its resize, if it has one, is the edit.
 //! - [`plan_tree`]: the repair of the Steiner tree of the net from its loads to its driver
-//!   (`wire`), for a load slew, a capacitance, or a length.
+//!   (`wire`), for a load slew, a capacitance, or a length. A repeater is the smallest buffer of
+//!   the ladder ([`ladder`]) that meets the limits of its segment.
 //!
 //! A plan reads the timer shared (`DrcReader`, `StageCalc`) and the design, and makes plain data, so
 //! the nets of a sub-wave are planned in parallel. The memory of a plan is the arrays of its own
@@ -33,7 +40,7 @@ use crate::buffers::Buf;
 use crate::engine::buftree::{Bn, BufferOut, Kind, LoadIn, dist, from_tree};
 use crate::engine::elmore::load_at_slew;
 use crate::engine::family::Edit;
-use crate::engine::moves::{swappable, target_cell_of};
+use crate::engine::moves::{swappable_data, target_cell_of};
 use crate::engine::read::DrcReader;
 use crate::engine::rebuf::{plan as plan_buffers, tree_of};
 use crate::plan::ResizePlan;
@@ -71,6 +78,14 @@ pub struct DrvFaults {
     pub port_no_fanout: bool,
     /// The loads that stay on the driver do not count against the repeater groups.
     pub port_load_free: bool,
+    /// A driver is resized only when the slew of its own pin is over the limit.
+    pub resize_slew_only: bool,
+    /// A resize that clears the net is taken whatever the repeaters would cost.
+    pub resize_no_area: bool,
+    /// A repeater is the buffer whose target load is nearest the load of the whole segment.
+    pub buffer_nearest_load: bool,
+    /// The buffers of every family stay in the list.
+    pub any_family: bool,
     /// The walk's faults.
     pub walk: Faults,
     /// The faults of the plan across modules.
@@ -115,10 +130,45 @@ pub struct Cx<'a> {
     pub sizes: &'a Sizes,
     /// The buffers a repeater may be, the pruned list: the lowest drive is the last.
     pub bufs: &'a [Buf],
+    /// The same buffers from the smallest, each stronger than the ones before it ([`ladder`]).
+    pub ladder: &'a [Rung],
     /// The target slews of the buffers.
     pub tgt: [f64; 2],
     /// The shared parameters.
     pub p: &'a Params,
+}
+
+/// A buffer of the ladder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rung {
+    /// Its position in the buffer list.
+    pub buf: usize,
+    /// The drive resistance of its output in kOhm.
+    pub r: f64,
+}
+
+/// The ladder of `bufs`: the buffers by (area, cell), without a buffer that is no stronger (no
+/// lower drive resistance) than a smaller one. Such a buffer is never the smallest that meets a
+/// limit. The walk from the first rung up finds the smallest buffer that meets the limits of a
+/// segment.
+#[must_use]
+pub fn ladder(bufs: &[Buf], drive_res: impl Fn(&Buf) -> f64) -> Vec<Rung> {
+    let mut order: Vec<usize> = (0..bufs.len()).collect();
+    order.sort_by(|&a, &b| {
+        bufs[a]
+            .area
+            .total_cmp(&bufs[b].area)
+            .then(bufs[a].cell.cmp(&bufs[b].cell))
+    });
+    let mut out: Vec<Rung> = Vec::new();
+    for i in order {
+        let r = drive_res(&bufs[i]);
+        // A buffer with no known drive resistance (0) is no rung: it would end the ladder.
+        if r > 0.0 && out.last().is_none_or(|l| r < l.r) {
+            out.push(Rung { buf: i, r });
+        }
+    }
+    out
 }
 
 /// The net of the root segment of the flat net of `id`, for a net with no driver pin (a top
@@ -207,6 +257,9 @@ pub struct Planned {
     pub block: Option<String>,
     /// The nets on the input pins of a resized driver, with their level.
     pub upstream: Vec<(NetId, u32)>,
+    /// The resize of the edit clears every violation of the net by the stage model, so the slew
+    /// the clamp hid at the first read of the net is repaired.
+    pub cleared: Option<NetId>,
     /// The net, when a load pin of it had a slew over its limit at this read: the clamp of the
     /// published repair hides that from the later checks, so the repair remembers it.
     pub hidden: Option<NetId>,
@@ -513,6 +566,19 @@ pub fn plan_fanout(cx: &Cx<'_>, n: &Net, f: &Facts) -> Result<Planned, Diagnosti
     if fan.repeaters.is_empty() {
         return Ok(out);
     }
+    #[allow(clippy::cast_precision_loss, reason = "a count of repeaters")]
+    let cost = fan.repeaters.len() as f64 * low.area;
+    if let Some(to) = fanout_resize(cx, n, f, cost)
+        && let Some(inst) = n.inst
+    {
+        out.edit = Some(Edit::Resize(ResizePlan {
+            inst,
+            from: n.cell,
+            to,
+        }));
+        out.upstream = n.inputs.iter().filter_map(|i| i.net).collect();
+        return Ok(out);
+    }
     let bufs: Vec<BufferOut> = fan
         .repeaters
         .iter()
@@ -526,6 +592,47 @@ pub fn plan_fanout(cx: &Cx<'_>, n: &Net, f: &Facts) -> Result<Planned, Diagnosti
     let r = plan_buffers(Some(&cx.across()), cx.design, n.id, &pins, &bufs, &cells);
     note_plan(&mut out, cx.design, r);
     Ok(out)
+}
+
+/// The resize of the driver for its fanout: the cell of least area of its size group whose own
+/// fanout limit (the library's or the constraints', never the fallback of the run, which is the
+/// same for every cell) is at or above the fanout of the net, when it adds no more area than
+/// `repeaters`, the area of the repeaters of the fanout repair.
+fn fanout_resize(cx: &Cx<'_>, n: &Net, f: &Facts, repeaters: f64) -> Option<LibCellId> {
+    if n.inst.is_none() || n.fixed || cx.p.faults.resize_slew_only {
+        return None;
+    }
+    // A cell with one output only: a second output would plan its own cell for the same
+    // instance, and the fanout of a net that loses that choice is not read again.
+    let outputs = cx
+        .libs
+        .master(n.cell)
+        .pins
+        .iter()
+        .filter(|p| p.direction == PinDirection::Output)
+        .count();
+    if outputs != 1 {
+        return None;
+    }
+    let out_name = &cx.libs.master(n.cell).pins[usize::from(n.out_pin)].name;
+    let cur_area = cx.libs.master(n.cell).area_um2.unwrap_or(0.0);
+    resize_list(cx, n)
+        .into_iter()
+        .filter(|&c| c != n.cell)
+        .filter_map(|c| {
+            let m = cx.libs.master(c);
+            let pin = m.pins.iter().position(|p| &p.name == out_name)?;
+            let limit = cx
+                .rd
+                .drc
+                .pin_limits(&n.nl.driver_sdc, c, u16::try_from(pin).ok()?)
+                .max_fanout?;
+            let area = m.area_um2.unwrap_or(0.0);
+            (limit >= f.fanout).then_some((area, c))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .filter(|&(a, _)| a - cur_area <= repeaters)
+        .map(|(_, c)| c)
 }
 
 /// Takes the plan of the buffers into `out`: the edit, or why there is none. A net with a
@@ -572,94 +679,357 @@ fn stage_slews(
     Ok(d.out_slew_ps.into_iter().filter(|s| !s.is_nan()).collect())
 }
 
-/// The resize of the driver for its output slew: of every swappable cell, the one with the least
-/// violation at the present load, ties by area (`repairDriverSlew`); every arc to every output
-/// of the cell counts.
+/// A cell standing for the driver of a net: what the walk and the checks read of it.
+#[derive(Clone, Copy)]
+struct Drvr {
+    cell: LibCellId,
+    out_pin: u16,
+    limits: Limits,
+}
+
+impl Drvr {
+    fn of(n: &Net) -> Drvr {
+        Drvr {
+            cell: n.cell,
+            out_pin: n.out_pin,
+            limits: n.limits,
+        }
+    }
+}
+
+/// What the stage of the net gives with a cell standing for its driver, as [`facts`] reads the
+/// present cell: at the slews the forward pass leaves at the inputs.
+struct Trial {
+    /// The slew at the driver pin in ps, 0 for none.
+    out_slew: f64,
+    /// Whether a load pin is over its margined slew limit.
+    load_viol: bool,
+}
+
+fn trial(
+    cx: &Cx<'_>,
+    n: &Net,
+    tree: &StageTree,
+    cell: LibCellId,
+    out_pin: u16,
+) -> Result<Trial, Diagnostic> {
+    let driver = n.nl.driver.0;
+    let mut slew = f64::NAN;
+    let mut sinks: Vec<f64> = vec![f64::NAN; n.ns.sinks.len()];
+    let mut take = |d: &sc_buffer::StageDetail| {
+        for rf in 0..2 {
+            slew = nan_max(slew, d.out_slew_ps[rf]);
+            for (k, w) in d.sink[rf].iter().enumerate() {
+                if let Some(s) = sinks.get_mut(k) {
+                    *s = nan_max(*s, w.slew_ps);
+                }
+            }
+        }
+    };
+    if n.inputs.iter().any(|i| i.over && i.has_arc) {
+        for i in n.inputs.iter().filter(|i| i.has_arc) {
+            take(&cx.calc.driver_arc_detail_on(
+                tree,
+                (cell, out_pin, driver),
+                n.at,
+                &n.ns.sinks,
+                (i.lib_pin, i.slew),
+            )?);
+        }
+    } else {
+        take(
+            &cx.calc
+                .driver_stage_detail_on(tree, cell, out_pin, driver, n.at, &n.ns.sinks)?,
+        );
+    }
+    let load_viol = sinks.iter().enumerate().any(|(i, &s)| {
+        n.nl.sinks
+            .get(i)
+            .and_then(sc_timing::drc::SinkLimit::min_transition)
+            .is_some_and(|l| s > l)
+    });
+    Ok(Trial {
+        out_slew: if slew.is_nan() { 0.0 } else { slew },
+        load_viol,
+    })
+}
+
+/// A cell the driver may become, with what the decision reads of it.
+struct Choice {
+    cell: LibCellId,
+    drvr: Option<Drvr>,
+    area: f64,
+    cand: Cand,
+    /// The stage of the net with this cell.
+    trial: Option<Trial>,
+    /// Whether the cell leaves the net without a violation.
+    clears: bool,
+}
+
+/// The cells the driver of `n` may become: a driver that is a buffer stays in the family of the
+/// buffer list (`swappable_data`).
+fn resize_list(cx: &Cx<'_>, n: &Net) -> Vec<LibCellId> {
+    swappable_data(cx.libs, cx.sizes, cx.bufs, n.cell)
+}
+
+/// What the decision reads of the cell `c` standing for the driver of `n` (`Choice`): `tree` is
+/// the stage tree of the net, `by_stage` whether the stage slews join the table slews.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the names of the plans of this module"
+)]
+fn choice(
+    cx: &Cx<'_>,
+    n: &Net,
+    f: &Facts,
+    tree: &StageTree,
+    by_stage: bool,
+    c: LibCellId,
+) -> Result<Choice, Diagnostic> {
+    let out_name = &cx.libs.master(n.cell).pins[usize::from(n.out_pin)].name;
+    let fanout_ok = f.fanout <= n.limits.max_fanout;
+    let m = cx.libs.master(c);
+    let out_pin = m
+        .pins
+        .iter()
+        .position(|p| &p.name == out_name)
+        .and_then(|p| u16::try_from(p).ok());
+    let lim = out_pin.map(|p| cx.rd.drc.pin_limits(&n.nl.driver_sdc, c, p));
+    // The arcs at the lumped load, and the driven pin as the timer reads it (the stage
+    // with its wire and the waveform of the driver), the figure that decided the net
+    // violates: a cell that either one puts over the limit is not taken. With a clamped
+    // input the stage is that of a slew no timer has, and the arcs stay the only reading.
+    let mut arc_slews = cx.calc.arc_slews_ps(
+        c,
+        |from| {
+            m.pins
+                .get(usize::from(from))
+                .map_or([f64::NAN; 2], |p| in_slew_of(n, &p.name))
+        },
+        f.load_ff,
+    );
+    if let (Some(p), true) = (out_pin, by_stage) {
+        arc_slews.extend(stage_slews(cx, n, tree, c, p)?);
+    }
+    let cand = Cand {
+        area: m.area_um2.unwrap_or(0.0),
+        limit: lim.and_then(|l| l.max_transition),
+        arc_slews,
+    };
+    // The stage of the net with the cell, which decides whether it clears the net (under
+    // the test fault the table slews above decide alone).
+    let trial = match out_pin {
+        Some(p) if !cx.p.faults.resize_slew_only && !cx.p.faults.resize_table_only => {
+            Some(trial(cx, n, tree, c, p)?)
+        }
+        _ => None,
+    };
+    let drvr = out_pin.zip(lim).map(|(p, l)| Drvr {
+        cell: c,
+        out_pin: p,
+        limits: Limits {
+            max_cap_ff: l.max_cap.unwrap_or(f64::INFINITY),
+            max_trans_ps: l.max_transition.unwrap_or(f64::INFINITY),
+            max_fanout: l.max_fanout.unwrap_or(n.limits.max_fanout),
+        },
+    });
+    let clears = size::violation(&cand, 0.0) == 0.0
+        && trial.as_ref().map_or(cx.p.faults.resize_table_only, |t| {
+            !t.load_viol && cand.limit.is_none_or(|l| t.out_slew <= l)
+        })
+        && drvr.is_some_and(|d| {
+            f.load_ff <= d.limits.max_cap_ff && (!fanout_ok || f.fanout <= d.limits.max_fanout)
+        });
+    Ok(Choice {
+        cell: c,
+        drvr,
+        area: cand.area,
+        cand,
+        trial,
+        clears,
+    })
+}
+
+/// The candidate of a net: the added area in um2, the new cells and the cell the driver takes.
+type Offer = (f64, usize, Option<usize>);
+
+/// The candidate of least added area among the cell `alone` that clears the net, the repeaters
+/// behind the present driver and each larger cell of `opts` with its repeaters; the first wins a
+/// tie on area and new cells. None when no candidate clears the net.
+fn by_area(
+    cx: &Cx<'_>,
+    n: &Net,
+    f: &Facts,
+    opts: &[Choice],
+    alone: Option<usize>,
+    load_over: bool,
+) -> Result<Option<Offer>, Diagnostic> {
+    let cur_area = cx.libs.master(n.cell).area_um2.unwrap_or(0.0);
+    // (added area, new cells, the cell of the driver): the least wins, the first on a tie.
+    let offer = |best: &mut Option<Offer>, c: Offer| {
+        if best.is_none_or(|b| c.0.total_cmp(&b.0).then(c.1.cmp(&b.1)).is_lt()) {
+            *best = Some(c);
+        }
+    };
+    let mut best: Option<Offer> = None;
+    if let Some(k) = alone {
+        offer(&mut best, (opts[k].area - cur_area, 0, Some(k)));
+    }
+    let present = Drvr::of(n);
+    if let Some((area, cells)) = repeaters_cost(cx, n, &present, f, load_over)? {
+        offer(&mut best, (area, cells, None));
+    }
+    for (k, o) in opts.iter().enumerate() {
+        let added = o.area - cur_area;
+        if o.clears || added <= 0.0 || best.is_some_and(|b| added >= b.0) {
+            continue;
+        }
+        let (Some(d), Some(t)) = (o.drvr.as_ref(), o.trial.as_ref()) else {
+            continue;
+        };
+        let with = Facts {
+            fanout: f.fanout,
+            drvr_slew: t.out_slew,
+            load_ff: f.load_ff,
+            load_viol: t.load_viol,
+            clamped: f.clamped,
+        };
+        if let Some((area, cells)) = repeaters_cost(cx, n, d, &with, t.load_viol)? {
+            offer(&mut best, (added + area, cells, Some(k)));
+        }
+    }
+    Ok(best)
+}
+
+/// The one decision of the net by area (module doc): the resize of the driver, if the candidate
+/// of least added area has one. `hidden`: a load slew was over its limit when the repair first
+/// read the net.
+///
+/// The candidates: the cell of least area of the size group of the driver that clears every
+/// violation of the net at its present load (the slew of the driver pin on every arc, the slew
+/// of each load pin through the wire, the capacitance limit of the cell, and its fanout limit
+/// when the present cell meets its own); the repeaters of the walk behind the present driver;
+/// and each larger cell that does not clear the net with the repeaters the walk then asks for.
+/// Ties go to the fewer new cells, then to the smaller cell. When nothing clears the net the
+/// driver takes the cell of least violation of its own slew (`repairDriverSlew`).
 ///
 /// # Errors
 /// What the stage model reports.
-pub fn plan_resize(cx: &Cx<'_>, n: &Net, f: &Facts) -> Result<Planned, Diagnostic> {
+pub fn plan_resize(cx: &Cx<'_>, n: &Net, f: &Facts, hidden: bool) -> Result<Planned, Diagnostic> {
     let mut out = Planned::default();
     let (Some(inst), false) = (n.inst, n.fixed) else {
         return Ok(out);
     };
+    let faults = &cx.p.faults;
     let limit = n.limits.max_trans_ps;
-    if !(limit.is_finite() && f.drvr_slew > limit) {
+    let drv_over = limit.is_finite() && f.drvr_slew > limit;
+    let cap_over = n.limits.max_cap_ff.is_finite() && f.load_ff > n.limits.max_cap_ff;
+    let load_over = f.load_viol || hidden;
+    let any = if faults.resize_slew_only {
+        drv_over
+    } else {
+        drv_over || cap_over || load_over
+    };
+    if !any {
         return Ok(out);
     }
-    let list = swappable(cx.libs, cx.sizes, n.cell);
+    let list = resize_list(cx, n);
     if list.len() < 2 {
         return Ok(out);
     }
-    let out_name = &cx.libs.master(n.cell).pins[usize::from(n.out_pin)].name;
     // The stage of the net is the same for every candidate: its tree is built once.
-    let by_stage = !n.inputs.iter().any(|i| i.over && i.has_arc) && !cx.p.faults.resize_table_only;
-    let tree = if by_stage {
-        Some(cx.calc.stage_tree(n.at, &n.ns.sinks)?)
-    } else {
-        None
-    };
-    let cands: Vec<Cand> = list
+    let clamped = n.inputs.iter().any(|i| i.over && i.has_arc);
+    let by_stage = !clamped && !faults.resize_table_only;
+    let tree = cx.calc.stage_tree(n.at, &n.ns.sinks)?;
+    let opts: Vec<Choice> = list
         .iter()
-        .map(|&c| -> Result<Cand, Diagnostic> {
-            let m = cx.libs.master(c);
-            let pin = m.pins.iter().position(|p| &p.name == out_name);
-            let lim = pin
-                .and_then(|p| u16::try_from(p).ok())
-                .and_then(|p| cx.rd.drc.pin_limits(&n.nl.driver_sdc, c, p).max_transition);
-            let out_pin = pin.and_then(|p| u16::try_from(p).ok());
-            // The arcs at the lumped load, and the driven pin as the timer reads it (the stage
-            // with its wire and the waveform of the driver), the figure that decided the net
-            // violates: a cell that either one puts over the limit is not taken. With a clamped
-            // input the stage is that of a slew no timer has, and the arcs stay the only reading.
-            let mut arc_slews = cx.calc.arc_slews_ps(
-                c,
-                |from| {
-                    m.pins
-                        .get(usize::from(from))
-                        .map_or([f64::NAN; 2], |p| in_slew_of(n, &p.name))
-                },
-                f.load_ff,
-            );
-            if let (Some(p), Some(tree)) = (out_pin, tree.as_ref()) {
-                arc_slews.extend(stage_slews(cx, n, tree, c, p)?);
-            }
-            Ok(Cand {
-                area: m.area_um2.unwrap_or(0.0),
-                limit: lim,
-                arc_slews,
-            })
-        })
+        .map(|&c| choice(cx, n, f, &tree, by_stage, c))
         .collect::<Result<_, _>>()?;
-    let best = if cx.p.faults.resize_largest {
-        cands
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.area.total_cmp(&b.1.area))
-            .map(|(i, _)| i)
-    } else {
-        size::least_violation(&cands, 0.0)
+    let resize_to = |out: &mut Planned, k: usize, cleared: bool| {
+        if opts[k].cell != n.cell {
+            out.edit = Some(Edit::Resize(ResizePlan {
+                inst,
+                from: n.cell,
+                to: opts[k].cell,
+            }));
+            out.upstream = n.inputs.iter().filter_map(|i| i.net).collect();
+            out.cleared = cleared.then_some(n.id);
+        }
     };
-    let Some(best) = best else {
+    // The published resize: the least violation of the slew of the driver pin.
+    let least = |out: &mut Planned| {
+        let cands: Vec<Cand> = opts.iter().map(|o| o.cand.clone()).collect();
+        let best = if faults.resize_largest {
+            cands
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.area.total_cmp(&b.1.area))
+                .map(|(i, _)| i)
+        } else {
+            size::least_violation(&cands, 0.0)
+        };
+        if let Some(b) = best {
+            resize_to(out, b, false);
+        }
+    };
+    if faults.resize_slew_only || faults.resize_largest {
+        least(&mut out);
         return Ok(out);
-    };
-    if list[best] != n.cell {
-        out.edit = Some(Edit::Resize(ResizePlan {
-            inst,
-            from: n.cell,
-            to: list[best],
-        }));
-        out.upstream = n.inputs.iter().filter_map(|i| i.net).collect();
+    }
+    // The cell of least area that clears the net, the first in (area, cell) order. It may be
+    // smaller than the present cell when the limits of the smaller cell hold the net.
+    let alone = (0..opts.len())
+        .filter(|&k| opts[k].clears)
+        .min_by(|&a, &b| opts[a].area.total_cmp(&opts[b].area));
+    if faults.resize_no_area {
+        match alone {
+            Some(k) => resize_to(&mut out, k, true),
+            None => least(&mut out),
+        }
+        return Ok(out);
+    }
+    let best = by_area(cx, n, f, &opts, alone, load_over)?;
+    match best {
+        Some((_, cells, Some(k))) => resize_to(&mut out, k, cells == 0),
+        Some((_, _, None)) => {}
+        None => least(&mut out),
     }
     Ok(out)
 }
 
+/// The area in um2 and the count of the repeaters the walk asks for behind the driver `d` of the
+/// net `n`; none when the walk makes none, gives a segment up, or a limit is below what a buffer
+/// meets: the repeaters then do not clear the net.
+fn repeaters_cost(
+    cx: &Cx<'_>,
+    n: &Net,
+    d: &Drvr,
+    f: &Facts,
+    repair_load: bool,
+) -> Result<Option<(f64, usize)>, Diagnostic> {
+    if n.tristate && !cx.p.faults.tristate_tree {
+        return Ok(None);
+    }
+    let Some(w) = walk_net(cx, n, d, f, repair_load)? else {
+        return Ok(None);
+    };
+    if w.cells.is_empty() || !w.stalls.is_empty() || !w.below.is_empty() {
+        return Ok(None);
+    }
+    let area = w
+        .cells
+        .iter()
+        .map(|&c| cx.libs.master(c).area_um2.unwrap_or(0.0))
+        .sum();
+    Ok(Some((area, w.cells.len())))
+}
+
 /// The capacitance at which the output slew of the driver reaches `limit` (`findSlewLoadCap`),
 /// the gates read at the target slews of the buffers as the published code reads them.
-fn slew_cap(cx: &Cx<'_>, n: &Net, limit: f64) -> f64 {
-    let res = cx.calc.drive_resistance_pin(n.cell, n.out_pin, None);
+fn slew_cap(cx: &Cx<'_>, d: &Drvr, limit: f64) -> f64 {
+    let res = cx.calc.drive_resistance_pin(d.cell, d.out_pin, None);
     load_at_slew(
-        |load| cx.calc.gate_slew_edges_ps(n.cell, n.out_pin, cx.tgt, load),
+        |load| cx.calc.gate_slew_edges_ps(d.cell, d.out_pin, cx.tgt, load),
         limit,
         res,
     )
@@ -675,26 +1045,78 @@ fn max_load_len(b: &Bn) -> i64 {
     }
 }
 
-/// The repeaters of the walk made as cells: the cell of the lowest drive, then the cell of its
-/// footprint nearest the load it drives (`findTargetCell`, then `resizeToTargetSlew`).
+/// The repeaters of the walk made as cells: the smallest buffer of the ladder that meets the
+/// limits of its segment. A rung meets them when the load of the segment is within the
+/// capacitance limit of its output pin, and its output slew at that load is within the room of
+/// the segment (`Rep::slew_room`) and the limit of its own pin, by both measures: its drive
+/// resistance, as the walk judges a driver, and its table, read at the slew limit of its input
+/// pin, the slowest input the walk lets the wire in front of it give (the target slews of the
+/// buffers when the pin has no limit). When no rung meets them the last one, the strongest, is
+/// taken.
 struct Repeaters<'a> {
     cx: &'a Cx<'a>,
+    /// The generic limits of the net, under which the pins of the buffers are read.
+    generic: &'a GenericLimits,
     cells: Vec<LibCellId>,
 }
 
-impl Maker for Repeaters<'_> {
-    fn make(&mut self, rep: &Rep) -> Option<Rpt> {
+impl Repeaters<'_> {
+    /// Whether the buffer `b` of drive resistance `r` meets the limits of the segment of `rep`.
+    fn meets(&self, b: &Buf, r: f64, rep: &Rep) -> bool {
+        let cx = self.cx;
+        let lim = cx.rd.drc.pin_limits(self.generic, b.cell, b.timing.out_pin);
+        let load = rep.hint;
+        let room = lim
+            .max_transition
+            .map_or(rep.slew_room, |l| l.min(rep.slew_room));
+        if lim.max_cap.is_some_and(|c| load > c) || r * load * cx.p.shape > room {
+            return false;
+        }
+        let in_slew = cx
+            .rd
+            .drc
+            .pin_limits(self.generic, b.cell, b.timing.in_pin)
+            .max_transition
+            .map_or(cx.tgt, |l| [l, l]);
+        cx.calc
+            .gate_slew_edges_ps(b.cell, b.timing.out_pin, in_slew, load)
+            .is_none_or(|s| s <= room)
+    }
+
+    fn smallest(&self, rep: &Rep) -> Option<LibCellId> {
+        let cx = self.cx;
+        cx.ladder
+            .iter()
+            .find(|g| self.meets(&cx.bufs[g.buf], g.r, rep))
+            .or(cx.ladder.last())
+            .map(|g| cx.bufs[g.buf].cell)
+    }
+
+    /// The published choice: the cell of the lowest drive, then the buffer whose target load is
+    /// nearest the load (`findTargetCell`, then `resizeToTargetSlew`).
+    fn nearest(&self, rep: &Rep) -> Option<LibCellId> {
         let cx = self.cx;
         let low = lowest(cx)?;
         let target = |buf: LibCellId, load: f64| {
             if load > 0.0 {
-                target_cell_of(cx.calc, cx.bufs, cx.sizes, cx.tgt, buf, load)
+                target_cell_of(cx.calc, cx.bufs, cx.tgt, buf, load)
             } else {
                 buf
             }
         };
         let first = target(low.cell, rep.target_load);
-        let cell = target(first, rep.hint);
+        Some(target(first, rep.hint))
+    }
+}
+
+impl Maker for Repeaters<'_> {
+    fn make(&mut self, rep: &Rep) -> Option<Rpt> {
+        let cx = self.cx;
+        let cell = if cx.p.faults.buffer_nearest_load {
+            self.nearest(rep)?
+        } else {
+            self.smallest(rep)?
+        };
         let bt = cx.calc.buffer_timing(cell)?;
         let none = GenericLimits {
             cap: None,
@@ -719,7 +1141,7 @@ impl Maker for Repeaters<'_> {
 /// The limits no buffer can meet (`PreChecks`): a load whose slew limit is below the best slew a
 /// buffer gives at its capacitance, a driver whose capacitance limit is below the smallest input
 /// capacitance of a buffer; each as the limit and what a buffer gives.
-fn limits_below(cx: &Cx<'_>, n: &Net, loads: &[LoadIn]) -> Vec<(f64, f64)> {
+fn limits_below(cx: &Cx<'_>, d: &Drvr, loads: &[LoadIn]) -> Vec<(f64, f64)> {
     let p = cx.p;
     let mut below = Vec::new();
     let tgt_in = cx.tgt[0].max(cx.tgt[1]);
@@ -736,42 +1158,26 @@ fn limits_below(cx: &Cx<'_>, n: &Net, loads: &[LoadIn]) -> Vec<(f64, f64)> {
             below.push((l.max_slew, best));
         }
     }
-    if n.limits.max_cap_ff.is_finite() && n.limits.max_cap_ff < p.min_buf_cap {
-        below.push((n.limits.max_cap_ff, p.min_buf_cap));
+    if d.limits.max_cap_ff.is_finite() && d.limits.max_cap_ff < p.min_buf_cap {
+        below.push((d.limits.max_cap_ff, p.min_buf_cap));
     }
     below
 }
 
-/// The least capacitance limit of the output pins of the cells a repeater may become, in fF, under
-/// the generic limits of the net `n`; 0 when there are no buffers or none has a limit. The walk makes a repeater of a
-/// buffer of `cx.bufs`, and `Repeaters::make` moves it to the cell of its size group that suits
-/// its load (`target_cell_of`), so the least is taken over the buffers and their size groups: any
+/// The least capacitance limit of the output pins of the buffers a repeater may be, in fF,
+/// under the generic limits of the net `n`; 0 when there are no buffers or none has a limit.
+/// The walk makes a repeater of a buffer of `cx.bufs` only, so the least is taken over them: any
 /// of them drives its segment within it.
 fn repeater_cap_limit(cx: &Cx<'_>, n: &Net) -> f64 {
-    let limit = |c: LibCellId, out_pin: u16| {
-        cx.rd
-            .drc
-            .pin_limits(&n.nl.generic, c, out_pin)
-            .max_cap
-            .unwrap_or(f64::INFINITY)
-    };
     let least = cx
         .bufs
         .iter()
-        .flat_map(|b| {
-            let out_pin = b.timing.out_pin;
-            std::iter::once(b.cell)
-                .chain(cx.sizes.group(b.cell).iter().map(|&(_, c)| c))
-                .map(move |c| (c, out_pin))
-        })
-        .map(|(c, op)| {
-            // A cell of the group that is a buffer of the list has its own output pin.
-            let op = cx
-                .bufs
-                .iter()
-                .find(|b| b.cell == c)
-                .map_or(op, |b| b.timing.out_pin);
-            limit(c, op)
+        .map(|b| {
+            cx.rd
+                .drc
+                .pin_limits(&n.nl.generic, b.cell, b.timing.out_pin)
+                .max_cap
+                .unwrap_or(f64::INFINITY)
         })
         .fold(f64::INFINITY, f64::min);
     if least.is_finite() { least } else { 0.0 }
@@ -783,7 +1189,14 @@ fn repeater_cap_limit(cx: &Cx<'_>, n: &Net) -> f64 {
 /// driver and are not in the tree. A limit the ports use up is 0, which the walk reads as no
 /// capacitance rule on a wire; the published tree counts the port as a load, which is the
 /// deviation.
-fn walk_env(cx: &Cx<'_>, n: &Net, wire: (f64, f64), max_cap: f64, idx: &[usize]) -> wire::Env {
+fn walk_env(
+    cx: &Cx<'_>,
+    n: &Net,
+    d: &Drvr,
+    wire: (f64, f64),
+    max_cap: f64,
+    idx: &[usize],
+) -> wire::Env {
     let p = cx.p;
     let port_cap: f64 = (0..n.ns.sinks.len())
         .filter(|i| !idx.contains(i))
@@ -795,7 +1208,7 @@ fn walk_env(cx: &Cx<'_>, n: &Net, wire: (f64, f64), max_cap: f64, idx: &[usize])
             .drc
             .port_driving_cell(port)
             .map_or(0.0, |(c, pin)| cx.calc.drive_resistance_pin(c, pin, None)),
-        None => cx.calc.drive_resistance_pin(n.cell, n.out_pin, None),
+        None => cx.calc.drive_resistance_pin(d.cell, d.out_pin, None),
     };
     wire::Env {
         r_drvr,
@@ -814,32 +1227,44 @@ fn walk_env(cx: &Cx<'_>, n: &Net, wire: (f64, f64), max_cap: f64, idx: &[usize])
     }
 }
 
-/// The repair of the Steiner tree of the net: repeaters where the wire so far breaks the slew,
-/// the capacitance or the length (`repairNet` on the buffered net). `hidden`: a load slew was over
-/// its limit when the repair began, which the clamp of the published repair hides.
-///
-/// # Errors
-/// What the stage model reports.
-pub fn plan_tree(cx: &Cx<'_>, n: &Net, f: &Facts, hidden: bool) -> Result<Planned, Diagnostic> {
-    let mut out = Planned::default();
-    if n.tristate && !cx.p.faults.tristate_tree {
-        return Ok(out);
-    }
+/// The repeaters the walk asks for on a net, as cells.
+struct NetWalk {
+    /// The repeaters in creation order.
+    reps: Vec<Rep>,
+    /// The cell of each.
+    cells: Vec<LibCellId>,
+    /// The segments given up.
+    stalls: Vec<Stall>,
+    /// The limits below what a buffer meets.
+    below: Vec<(f64, f64)>,
+    /// The pin of each load of the walk.
+    pins: Vec<Option<PinId>>,
+}
+
+/// The walk over the Steiner tree of the net `n` with `d` standing for its driver and `f` the
+/// figures of the net with it; none when the net has nothing to repair or cannot be walked.
+/// `repair_load`: a load slew is over its limit.
+fn walk_net(
+    cx: &Cx<'_>,
+    n: &Net,
+    d: &Drvr,
+    f: &Facts,
+    repair_load: bool,
+) -> Result<Option<NetWalk>, Diagnostic> {
     let p = cx.p;
     let mut max_cap = f64::INFINITY;
     let mut repair_cap = false;
-    let slew_limit = n.limits.max_trans_ps;
+    let slew_limit = d.limits.max_trans_ps;
     if n.inst.is_some()
         && slew_limit.is_finite()
         && f.drvr_slew > slew_limit
         && !p.faults.no_slew_cap
     {
-        max_cap = slew_cap(cx, n, slew_limit);
+        max_cap = slew_cap(cx, d, slew_limit);
         repair_cap = true;
     }
-    let repair_load = f.load_viol || hidden;
-    if n.limits.max_cap_ff.is_finite() {
-        let lim = n.limits.max_cap_ff;
+    if d.limits.max_cap_ff.is_finite() {
+        let lim = d.limits.max_cap_ff;
         if f.load_ff > lim {
             max_cap = lim;
             repair_cap = true;
@@ -847,7 +1272,7 @@ pub fn plan_tree(cx: &Cx<'_>, n: &Net, f: &Facts, hidden: bool) -> Result<Planne
     }
     let idx = pin_loads(n);
     if idx.is_empty() {
-        return Ok(out);
+        return Ok(None);
     }
     let loads: Vec<LoadIn> = idx
         .iter()
@@ -868,29 +1293,60 @@ pub fn plan_tree(cx: &Cx<'_>, n: &Net, f: &Facts, hidden: bool) -> Result<Planne
     let tree = tree_of(n.at, &loads)?;
     // The rate of the net the timer will judge: the table at its Steiner length.
     let Some(wire) = cx.calc.wire_rc_per_dbu_at(tree.length()) else {
-        return Ok(out);
+        return Ok(None);
     };
     let Some(root) = from_tree(&tree, &loads, wire, p.shape) else {
-        return Ok(out);
+        return Ok(None);
     };
     let repair_wire = p.max_length > 0 && max_load_len(&root) > p.max_length;
     if !(repair_cap || repair_load || repair_wire) {
-        return Ok(out);
+        return Ok(None);
     }
-    out.below = limits_below(cx, n, &loads);
-    let env = walk_env(cx, n, wire, max_cap, &idx);
+    let below = limits_below(cx, d, &loads);
+    let env = walk_env(cx, n, d, wire, max_cap, &idx);
     let mut maker = Repeaters {
         cx,
+        generic: &n.nl.generic,
         cells: Vec::new(),
     };
     let Ok(walked) = wire::repair(&env, &root, &mut maker) else {
-        return Ok(out);
+        return Ok(Some(NetWalk {
+            reps: Vec::new(),
+            cells: Vec::new(),
+            stalls: Vec::new(),
+            below,
+            pins,
+        }));
     };
-    out.stalls = walked.stalls;
-    if walked.reps.is_empty() {
+    Ok(Some(NetWalk {
+        reps: walked.reps,
+        cells: maker.cells,
+        stalls: walked.stalls,
+        below,
+        pins,
+    }))
+}
+
+/// The repair of the Steiner tree of the net: repeaters where the wire so far breaks the slew,
+/// the capacitance or the length (`repairNet` on the buffered net). `hidden`: a load slew was over
+/// its limit when the repair began, which the clamp of the published repair hides.
+///
+/// # Errors
+/// What the stage model reports.
+pub fn plan_tree(cx: &Cx<'_>, n: &Net, f: &Facts, hidden: bool) -> Result<Planned, Diagnostic> {
+    let mut out = Planned::default();
+    if n.tristate && !cx.p.faults.tristate_tree {
         return Ok(out);
     }
-    let bufs: Vec<BufferOut> = walked
+    let Some(w) = walk_net(cx, n, &Drvr::of(n), f, f.load_viol || hidden)? else {
+        return Ok(out);
+    };
+    out.below = w.below;
+    out.stalls = w.stalls;
+    if w.reps.is_empty() {
+        return Ok(out);
+    }
+    let bufs: Vec<BufferOut> = w
         .reps
         .iter()
         .enumerate()
@@ -904,9 +1360,9 @@ pub fn plan_tree(cx: &Cx<'_>, n: &Net, f: &Facts, hidden: bool) -> Result<Planne
         Some(&cx.across()),
         cx.design,
         n.id,
-        &pins,
+        &w.pins,
         &bufs,
-        &maker.cells,
+        &w.cells,
     );
     note_plan(&mut out, cx.design, r);
     Ok(out)

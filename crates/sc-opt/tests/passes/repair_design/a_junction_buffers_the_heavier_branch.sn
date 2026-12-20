@@ -24,6 +24,7 @@ wire_rc 0.0001 0.01
 sdc create_clock -name clk -period 10
 sdc set_input_delay 0 -clock clk [get_ports {a}]
 sdc set_output_delay 0 -clock clk [get_ports {y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15}]
+sdc set_dont_touch [get_cells {d}]
 die 0 0 400000 100000
 pin a 0 50000
 pin y0 300000 0
@@ -120,6 +121,7 @@ endmodule
 # CHECK-NEXT: sdc create_clock -name clk -period 10
 # CHECK-NEXT: sdc set_input_delay 0 -clock clk [get_ports {a}]
 # CHECK-NEXT: sdc set_output_delay 0 -clock clk [get_ports {y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15}]
+# CHECK-NEXT: sdc set_dont_touch [get_cells {d}]
 # CHECK-NEXT: die 0 0 400000 100000
 # CHECK-NEXT: pin a 0 50000
 # CHECK-NEXT: pin y0 300000 0
@@ -244,7 +246,7 @@ endmodule
 # CHECK-NEXT:     .A(w0),
 # CHECK-NEXT:     .Y(y15)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g0 (
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g0 (
 # CHECK-NEXT:     .A(w0),
 # CHECK-NEXT:     .X(sc_hfn0)
 # CHECK-NEXT:   );
@@ -258,4 +260,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0436: 9 nets have a driver waveform read below the first load point of the library and continued linearly; first: y0, y1, y2
 # CHECK-NEXT: // diag TIM0439: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: w0
 # CHECK-NEXT: // diag OPT0139: 18 drivers have no fanout limit from the constraints or the library; they get 50 from the built-in backstop (`opt.max_fanout` is 0)
-# CHECK-NEXT: // diag OPT0130: repaired 1 nets over 1 levels: 1 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 1 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with 50 as the fanout limit of a driver with none, the transition limits scaled by 1 and the capacitance limits by 0.19999999999999996)
+# CHECK-NEXT: // diag OPT0130: repaired 1 nets over 2 levels: 1 buffers, 0 resizes; left: 0 nets with a load in another module, 1 nets with a marked object (first `w0`); slew 0 -> 0, capacitance 1 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with 50 as the fanout limit of a driver with none, the transition limits scaled by 1 and the capacitance limits by 0.19999999999999996)

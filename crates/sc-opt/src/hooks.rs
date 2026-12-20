@@ -133,6 +133,18 @@ pub enum DrvFault {
     PortLoadFree,
     /// The nets left over after their edit are not named (`drv.no_left_over`).
     NoLeftOver,
+    /// A driver is resized only when the slew of its own pin is over the limit, not for a load
+    /// slew or a capacitance (`drv.resize_slew_only`).
+    ResizeSlewOnly,
+    /// A resize that clears the net is taken whatever the repeaters would cost
+    /// (`drv.resize_no_area`).
+    ResizeNoArea,
+    /// A repeater is the buffer whose target load is nearest the load of its whole segment, not
+    /// the smallest that meets its limits (`drv.buffer_nearest_load`).
+    BufferNearestLoad,
+    /// The buffers of every family and the buffers with no family stay in the list
+    /// (`drv.any_family`).
+    AnyFamily,
 }
 
 /// A fault of the tree step (pass `buffer_trees`).
@@ -576,6 +588,10 @@ pub const MUTATION_NAMES: &[&str] = &[
     "drv.no_left_late",
     "drv.port_load_free",
     "drv.no_left_over",
+    "drv.resize_slew_only",
+    "drv.resize_no_area",
+    "drv.buffer_nearest_load",
+    "drv.any_family",
     "engine.bidir_moves",
     "engine.bidir_clone",
     "engine.bidir_split",
@@ -671,7 +687,7 @@ mod bit_tests {
             ),
             (
                 Fault::Drv(DrvFault::NoClamp),
-                Fault::Drv(DrvFault::NoLeftOver),
+                Fault::Drv(DrvFault::AnyFamily),
             ),
             (
                 Fault::Trees(TreesFault::ThresholdExclusive),
@@ -736,9 +752,9 @@ impl EngineFault {
 
 #[cfg(feature = "testing")]
 impl DrvFault {
-    /// The number of variants: the last one plus one. A variant added after `NoLeftOver` changes
+    /// The number of variants: the last one plus one. A variant added after `AnyFamily` changes
     /// this line.
-    const COUNT: u8 = DrvFault::NoLeftOver as u8 + 1;
+    const COUNT: u8 = DrvFault::AnyFamily as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

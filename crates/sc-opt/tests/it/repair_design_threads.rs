@@ -256,8 +256,10 @@ fn diamond_dag_forward_clamp_scales_linearly_and_is_thread_deterministic() {
     );
     // Clamping alters the repair on a chain where input slew violation reaches a downstream gate.
     let (_, clamp_sn, _) = case("a_violating_input_slew_is_clamped_for_its_driver.sn");
-    let (clamped_out, _) = run_dag_with(&clamp_sn, 1, 0.01, false);
-    let (no_clamp_out, _) = run_dag_with(&clamp_sn, 1, 0.01, true);
+    // The margin of the `RUN:` line of the case.
+    let run = |fault| run_pass_on_sn(&clamp_sn, "clamp.sn", 1, true, 0.01, Some(40.0), fault).0;
+    let clamped_out = run(None);
+    let no_clamp_out = run(Some(sc_opt::hooks::DrvFault::NoClamp));
     assert_ne!(clamped_out, no_clamp_out);
 }
 

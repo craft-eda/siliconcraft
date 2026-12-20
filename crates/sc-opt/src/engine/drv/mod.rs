@@ -16,8 +16,13 @@
 //! order (the level of the driver pin in the timer, which keeps it up to date through the edits),
 //! so a driver sees the loads its fan-out already repaired. Each level runs three sub-waves: the
 //! fanout repair (its repeaters join the level, as the published repair repairs the net of each
-//! repeater without the fanout check), the driver resizes at the input slews the forward pass
-//! leaves, and the repair of the Steiner tree from the driver's net. A sub-wave reads its nets
+//! repeater without the fanout check), the decision of each net by area with its driver resize
+//! (`net::plan_resize`: a resize, repeaters, or both, whichever adds the least area and clears
+//! the net; the published repair resizes for the slew of the driver pin only and never weighs
+//! the two), and the repair of the Steiner tree from the driver's net, which makes the
+//! repeaters of that decision from the timer state the resize left. A repeater is the smallest
+//! buffer that meets the limits of its segment, of one list: the pruned list of `bufsel`, with
+//! the data family only. A sub-wave reads its nets
 //! in parallel from one state of the timer, applies the edits in net order through
 //! `engine::apply` (one transaction), places the new cells with the shared placer when
 //! legalising, and syncs the timer only when it made an edit. The output is the same at any
@@ -58,14 +63,15 @@ use sc_timing::{Rules, Timing, TimingKey};
 use super::apply::{Applied, ApplyCx, apply};
 use super::elmore::shape_factor;
 use super::family::Edit;
-use super::legacy::{pruned_buffers, with_drc_ready_at, with_drc_ready_until_at, with_placed_at};
+use super::legacy::{pruned_list, with_drc_ready_at, with_drc_ready_until_at, with_placed_at};
 use super::moves::TARGET_LOAD_FACTOR;
 use super::read::DrcBasis;
 use crate::buffering::place_changed::emit_moves;
 use crate::buffers::{Buf, buffer_set, usable_buffers};
 use crate::codes::{
-    DRV_FALLBACK_FANOUT, DRV_LEFT_LATE, DRV_LEFT_OVER, DRV_LIMIT_BELOW_BUFFER, DRV_NO_PROGRESS,
-    DRV_SUMMARY, SKIP_SHAPE,
+    DRV_BUFFER_FAMILY_PER_SIZE, DRV_BUFFER_OTHER_FAMILY, DRV_BUFFER_UNCLASSIFIED,
+    DRV_FALLBACK_FANOUT, DRV_LEFT_LATE, DRV_LEFT_OVER, DRV_LIMIT_BELOW_BUFFER,
+    DRV_NO_BUFFER_FAMILIES, DRV_NO_PROGRESS, DRV_SUMMARY, SKIP_SHAPE,
 };
 use crate::hier_state::HierState;
 use crate::hooks::{DrvFault, armed};
@@ -74,7 +80,7 @@ use crate::names::Names;
 use crate::pass_placer::{Moved, PassPlacer};
 use crate::segment::HierDelta;
 use clamp::{ClampState, CommitDelta};
-use net::{Cx, DrvFaults, Facts, Params, Planned};
+use net::{Cx, DrvFaults, Facts, Params, Planned, Rung};
 
 mod clamp;
 pub mod net;
@@ -254,7 +260,7 @@ impl RepairDesign {
     .with_knobs(&["opt", "timing", "wire", "run.self_check"])
     .with_codes(&[
         "OPT0004", "OPT0025", "OPT0026", "OPT0027", "OPT0028", "OPT0044", "OPT0117", "OPT0119", "OPT0128", "OPT0129",
-        "OPT0130", "OPT0135", "OPT0139",
+        "OPT0130", "OPT0135", "OPT0139", "OPT0170", "OPT0171", "OPT0172", "OPT0173",
     ])
     .with_phases(&["repair", "rules", "read", "edit", "sync", "update", "clamp", "verify"])
     .with_facts(
@@ -299,6 +305,8 @@ struct Start {
     fallback_drivers: u64,
     work: BTreeMap<u32, BTreeSet<NetId>>,
     bufs: Vec<Buf>,
+    ladder: Vec<Rung>,
+    families: Families,
     tgt: [f64; 2],
     marks: DontTouch,
     r_strongest: f64,
@@ -333,6 +341,8 @@ struct Drv<'a> {
     /// The buffers the waves inserted.
     new_bufs: Vec<InstId>,
     bufs: Vec<Buf>,
+    ladder: Vec<Rung>,
+    families: Families,
     tgt: [f64; 2],
     marks: DontTouch,
     params: Option<Params>,
@@ -427,6 +437,68 @@ fn collect_start_work(
     work
 }
 
+/// What the pruning says of the families of the buffer list, for the notes.
+#[derive(Clone, Debug, Default)]
+struct Families {
+    /// The buffers with no family: their count and the first names (`OPT0170`).
+    unclassified: (usize, Vec<String>),
+    /// The buffers of another family: their count and the first names (`OPT0172`).
+    other: (usize, Vec<String>),
+    /// The count of the buffers when none has a family (`OPT0171`).
+    none: Option<usize>,
+    /// The count of the buffers when the footprints name one size each (`OPT0173`).
+    per_size: Option<usize>,
+}
+
+/// The buffers of the run: the pruned list as cells and with what the timer knows of them, the
+/// ladder, the buffers with no family (their count and the first names) and, when no buffer has
+/// a family, the count of the buffers.
+fn data_buffers(
+    tm: &sc_timing::Timer,
+    libs: &sc_db::LibSet,
+    calc: &sc_timing::stage::StageCalc<'_>,
+    ids: &[LibCellId],
+    any_family: bool,
+) -> (Vec<LibCellId>, Vec<Buf>, Vec<Rung>, Families) {
+    let list = pruned_list(
+        tm,
+        libs,
+        calc,
+        ids,
+        crate::engine::bufsel::Faults { any_family },
+    );
+    let named = |cells: &[LibCellId]| {
+        (
+            cells.len(),
+            cells
+                .iter()
+                .take(3)
+                .map(|&c| libs.master(c).name.clone())
+                .collect::<Vec<String>>(),
+        )
+    };
+    let usable = || buffer_set(tm, libs, ids).0.len();
+    let families = Families {
+        unclassified: list
+            .as_ref()
+            .map_or((0, Vec::new()), |p| named(&p.unclassified)),
+        other: list
+            .as_ref()
+            .map_or((0, Vec::new()), |p| named(&p.other_family)),
+        none: list
+            .as_ref()
+            .filter(|p| p.no_families && !any_family)
+            .map(|_| usable()),
+        per_size: list.as_ref().filter(|p| p.per_size).map(|_| usable()),
+    };
+    let pruned = list.map_or_else(Vec::new, |p| p.cells);
+    let (bufs, _) = buffer_set(tm, libs, &pruned);
+    let ladder = net::ladder(&bufs, |b| {
+        calc.drive_resistance_pin(b.cell, b.timing.out_pin, None)
+    });
+    (pruned, bufs, ladder, families)
+}
+
 /// The key of a graph net: the net of its driver pin, else its first net.
 fn key_of(tr: &sc_timing::Timer, design: &sc_db::Design, flat: u32) -> Option<NetId> {
     tr.net_driver(flat)
@@ -479,6 +551,10 @@ impl<'a> Drv<'a> {
                 no_dedupe: armed(DrvFault::NoDedupe),
                 port_no_fanout: armed(DrvFault::PortNoFanout),
                 port_load_free: armed(DrvFault::PortLoadFree),
+                resize_slew_only: armed(DrvFault::ResizeSlewOnly),
+                resize_no_area: armed(DrvFault::ResizeNoArea),
+                buffer_nearest_load: armed(DrvFault::BufferNearestLoad),
+                any_family: armed(DrvFault::AnyFamily),
                 resize_largest: armed(DrvFault::ResizeLargest),
                 resize_table_only: armed(DrvFault::ResizeTableOnly),
                 no_slew_cap: armed(DrvFault::NoSlewCap),
@@ -507,6 +583,8 @@ impl<'a> Drv<'a> {
             left_block: std::collections::BTreeMap::new(),
             new_bufs: Vec::new(),
             bufs: Vec::new(),
+            ladder: Vec::new(),
+            families: Families::default(),
             tgt: [0.0; 2],
             marks: DontTouch::default(),
             params: None,
@@ -551,8 +629,13 @@ impl<'a> Drv<'a> {
                 fanout: count(DrcClass::Fanout),
             };
             let calc_raw = drc.stage()?;
-            let pruned = pruned_buffers(drc.timer(), libs, &calc_raw, &pass.buffers);
-            let (bufs, _) = buffer_set(drc.timer(), libs, &pruned);
+            let (pruned, bufs, ladder, families) = data_buffers(
+                drc.timer(),
+                libs,
+                &calc_raw,
+                &pass.buffers,
+                faults.any_family,
+            );
             let tgt = calc_raw.target_slews(&pruned, TARGET_LOAD_FACTOR);
             let positive = |x: &f64| *x > 0.0;
             let r_strongest = bufs
@@ -592,6 +675,8 @@ impl<'a> Drv<'a> {
                 fallback_drivers: rep.fallback_fanout_limits,
                 work,
                 bufs,
+                ladder,
+                families,
                 tgt,
                 marks,
                 r_strongest: if r_strongest.is_finite() {
@@ -616,6 +701,8 @@ impl<'a> Drv<'a> {
         self.out.start = st.counts;
         self.out.fallback_drivers = st.fallback_drivers;
         self.bufs = st.bufs;
+        self.ladder = st.ladder;
+        self.families = st.families;
         self.tgt = st.tgt;
         self.marks = st.marks;
         self.params = Some(Params {
@@ -827,21 +914,43 @@ impl<'a> Drv<'a> {
         g: &mut Vec<NetId>,
         work: &mut BTreeMap<u32, BTreeSet<NetId>>,
     ) -> Result<(), Diagnostic> {
-        // Fanout: the repeaters join the level.
+        // Fanout: the repeaters join the level; a driver resized for its fanout loads the nets on
+        // its input pins as any resized driver does.
         let planned = self.read(Kind::Fanout, g)?;
         if let Some(a) = self.commit(lvl, &planned, g)? {
+            for p in planned.iter().filter(|p| p.edit.is_some()) {
+                if self.faults.no_requeue {
+                    continue;
+                }
+                for &(net, l) in &p.upstream {
+                    if l < lvl {
+                        work.entry(l).or_default().insert(net);
+                    }
+                }
+            }
             let outs = self.out_nets(&a.buffers.iter().map(|b| b.0).collect::<Vec<_>>())?;
             g.extend(outs);
         }
-        // Resize: the nets on the input pins load more and join the work at their level.
+        // The decision of each net by area, with its resize: the nets on the input pins load
+        // more and join the work at their level.
         let planned = self.read(Kind::Resize, g)?;
-        if self.commit(lvl, &planned, g)?.is_some() && !self.faults.no_requeue {
-            for p in &planned {
-                if p.edit.is_some() {
-                    for &(net, l) in &p.upstream {
-                        if l < lvl {
-                            work.entry(l).or_default().insert(net);
-                        }
+        if self.commit(lvl, &planned, g)?.is_some() {
+            for (p, id) in planned.iter().zip(g.iter()) {
+                if p.edit.is_none() {
+                    continue;
+                }
+                // A resize that clears the net repaired the slew the clamp hid at its first read.
+                if let Some(n) = p.cleared
+                    && !self.left_guard.contains(id)
+                {
+                    self.hidden.remove(&n);
+                }
+                if self.faults.no_requeue {
+                    continue;
+                }
+                for &(net, l) in &p.upstream {
+                    if l < lvl {
+                        work.entry(l).or_default().insert(net);
                     }
                 }
             }
@@ -916,6 +1025,7 @@ impl<'a> Drv<'a> {
         let hier = self.hier.get(snap.epoch, design, libs)?;
         let hier_ref = &hier;
         let (pass, bufs, tgt, hidden) = (self.pass, &self.bufs, self.tgt, &self.hidden);
+        let ladder = &self.ladder;
         let faults = self.faults;
         let Some(params) = self.params.as_ref() else {
             return Ok(Vec::new());
@@ -953,6 +1063,7 @@ impl<'a> Drv<'a> {
                     libs,
                     sizes: &pass.sizes,
                     bufs,
+                    ladder,
                     tgt,
                     p: params,
                 };
@@ -977,7 +1088,7 @@ impl<'a> Drv<'a> {
                         let f: Facts = net::facts(&cx, &n)?;
                         match kind {
                             Kind::Fanout => net::plan_fanout(&cx, &n, &f),
-                            Kind::Resize => net::plan_resize(&cx, &n, &f),
+                            Kind::Resize => net::plan_resize(&cx, &n, &f, hidden.contains(&n.id)),
                             Kind::Tree => net::plan_tree(&cx, &n, &f, hidden.contains(&n.id)),
                         }
                     },
@@ -991,7 +1102,7 @@ impl<'a> Drv<'a> {
     }
 
     fn finish_read(&mut self, kind: Kind, nets: &[NetId], planned: &mut [Planned]) {
-        if kind == Kind::Resize {
+        if kind != Kind::Tree {
             // A cell with two outputs is resized once: the first net in net order; the other
             // net reads the new cell in the next wave.
             let mut seen = BTreeSet::new();
@@ -1001,6 +1112,7 @@ impl<'a> Drv<'a> {
                 {
                     p.edit = None;
                     p.upstream.clear();
+                    p.cleared = None;
                 }
             }
         }
@@ -1232,8 +1344,43 @@ impl<'a> Drv<'a> {
         self.timing.record(self.env, &prefix, round);
     }
 
+    /// The notes on the families of the buffer list (`OPT0170`, `OPT0171`).
+    fn report_families(&mut self) {
+        let fam = std::mem::take(&mut self.families);
+        if fam.unclassified.0 > 0 {
+            let msg = format!(
+                "{} buffers have no `cell_footprint` in a library that gives its buffers one; they cannot be put in a family and are kept out of the list (first: {})",
+                fam.unclassified.0,
+                fam.unclassified.1.join(", ")
+            );
+            self.env.emit(Diagnostic::new(DRV_BUFFER_UNCLASSIFIED, msg));
+        }
+        if fam.other.0 > 0 {
+            let msg = format!(
+                "{} buffers have another `cell_footprint` than the data family and are kept out of the list (first: {})",
+                fam.other.0,
+                fam.other.1.join(", ")
+            );
+            self.env.emit(Diagnostic::new(DRV_BUFFER_OTHER_FAMILY, msg));
+        }
+        if let Some(k) = fam.none {
+            let msg = format!(
+                "no buffer of the list has a `cell_footprint`: the library does not tell its buffer families apart and each of the {k} buffers may be put on a data net"
+            );
+            self.env.emit(Diagnostic::new(DRV_NO_BUFFER_FAMILIES, msg));
+        }
+        if let Some(k) = fam.per_size {
+            let msg = format!(
+                "every cell of the `cell_footprint` that the most buffers have has one area: the footprints name sizes, not families, and each of the {k} buffers may be put on a data net"
+            );
+            self.env
+                .emit(Diagnostic::new(DRV_BUFFER_FAMILY_PER_SIZE, msg));
+        }
+    }
+
     /// The notes of the run.
     fn report(&mut self) {
+        self.report_families();
         let name = |id: NetId| {
             let d = self.db.snapshot().design;
             d.net_name(id).to_string()

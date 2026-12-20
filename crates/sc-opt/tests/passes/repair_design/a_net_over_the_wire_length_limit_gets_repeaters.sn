@@ -82,15 +82,15 @@ endmodule
 # CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(y0)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g0 (
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g0 (
 # CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .X(sc_hfn0)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g1 (
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g1 (
 # CHECK-NEXT:     .A(sc_hfn2),
 # CHECK-NEXT:     .X(sc_hfn1)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g2 (
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g2 (
 # CHECK-NEXT:     .A(w0),
 # CHECK-NEXT:     .X(sc_hfn2)
 # CHECK-NEXT:   );

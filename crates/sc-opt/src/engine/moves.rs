@@ -305,6 +305,29 @@ pub fn swappable(libs: &LibSet, sizes: &Sizes, cell: LibCellId) -> Vec<LibCellId
     limit_group(src.area_um2.unwrap_or(0.0), cell_leakage(src), &group)
 }
 
+/// [`swappable`] for a driver that may be a buffer. The size group of a buffer holds every cell
+/// of the buffer function, the clock buffers and delay cells with it, so a buffer takes only
+/// the cells of the family of the buffer list `bufs` (the Liberty `cell_footprint` of the pruned
+/// list of `bufsel`, which is one family, or no footprint at all), and itself.
+/// The design-rule repair resizes a buffer with it; the size-up move of the setup repair still
+/// reads [`swappable`].
+#[must_use]
+pub fn swappable_data(
+    libs: &LibSet,
+    sizes: &Sizes,
+    bufs: &[Buf],
+    cell: LibCellId,
+) -> Vec<LibCellId> {
+    let list = swappable(libs, sizes, cell);
+    if bufs.is_empty() || crate::edit::buffer_pins(libs.master(cell)).is_none() {
+        return list;
+    }
+    let family = |c: LibCellId| libs.master(c).liberty_footprint.as_deref().unwrap_or("");
+    list.into_iter()
+        .filter(|&c| c == cell || bufs.iter().any(|b| family(b.cell) == family(c)))
+        .collect()
+}
+
 /// The cells of `group` (area, leakage, cell) within the limits of a source cell of area `area`
 /// and leakage `leak`. When no larger cell is left and the leakage alone removed some, the
 /// smallest of those stays, so a cell always has one step up.
@@ -511,19 +534,20 @@ pub fn swap_pins(env: &MoveEnv<'_>, t: &Target<'_>) -> Result<Option<Edit>, Diag
 }
 
 /// The cell the inserted buffer is resized to for the load it drives (`findTargetCell`): the
-/// cell of its footprint whose target load is nearest the load; a buffer is also judged by its
-/// delay, a slower delay cell being taken only when the match gains clearly.
+/// buffer of the list whose target load is nearest the load; a buffer is also judged by its
+/// delay, a slower cell being taken only when the match gains clearly.
 fn target_cell(env: &MoveEnv<'_>, buf: LibCellId, load: f64) -> LibCellId {
-    target_cell_of(env.calc, env.bufs, env.sizes, env.tgt, buf, load)
+    target_cell_of(env.calc, env.bufs, env.tgt, buf, load)
 }
 
-/// `target_cell` on what it reads: the stage model, the buffer list, the cells of a footprint
-/// and the target slews.
+/// `target_cell` on what it reads: the stage model, the buffer list and the target slews. The
+/// candidates are the buffers of the list only (the pruned list of `bufsel`), in list order:
+/// the size group of a buffer holds every cell of its function, the clock buffers and delay
+/// cells with it, which the list keeps out.
 #[must_use]
 pub fn target_cell_of(
     calc: &StageCalc<'_>,
     bufs: &[Buf],
-    sizes: &Sizes,
     tgt: [f64; 2],
     buf: LibCellId,
     load: f64,
@@ -533,19 +557,17 @@ pub fn target_cell_of(
         .find(|b| b.cell == buf)
         .map_or(0, |b| b.timing.out_pin);
     let dist = |c: LibCellId| (load - calc.target_load_ff(c, tgt)).abs();
-    let delay = |c: LibCellId| {
-        let op = bufs
-            .iter()
-            .find(|b| b.cell == c)
-            .map_or(out_pin, |b| b.timing.out_pin);
+    let delay = |c: LibCellId, op: u16| {
         calc.gate_delay_ps(c, op, None, tgt, load)
             .unwrap_or(f64::INFINITY)
     };
-    let (mut best, mut best_dist, mut best_delay) = (buf, dist(buf), delay(buf));
-    for &(_, c) in sizes.group(buf) {
-        let (d, dl) = (dist(c), delay(c));
+    let (mut best, mut best_dist, mut best_delay) = (buf, dist(buf), delay(buf, out_pin));
+    let mut list: Vec<&Buf> = bufs.iter().collect();
+    list.sort_by(|a, b| a.area.total_cmp(&b.area).then(a.cell.cmp(&b.cell)));
+    for b in list {
+        let (d, dl) = (dist(b.cell), delay(b.cell, b.timing.out_pin));
         if (dl < best_delay && d < best_dist * 1.1) || (d < best_dist && dl < best_delay * 1.1) {
-            best = c;
+            best = b.cell;
             best_dist = d;
             best_delay = dl;
         }

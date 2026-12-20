@@ -74,7 +74,6 @@ endmodule
 # CHECK-NEXT: place d 1000 50000
 # CHECK-NEXT: place s0 1600000 20000
 # CHECK-NEXT: place s1 1600000 80000
-# CHECK-NEXT: place g0 5800 51365
 # CHECK-NEXT: module top (a, b, y0, y1);
 # CHECK-NEXT:   input a;
 # CHECK-NEXT:   input b;
@@ -82,7 +81,6 @@ endmodule
 # CHECK-NEXT:   output y1;
 # CHECK-NEXT:   wire w0;
 # CHECK-NEXT:   wire w1;
-# CHECK-NEXT:   wire sc_hfn0;
 # CHECK-NEXT:   sky130_fd_sc_hd__ha_2 d (
 # CHECK-NEXT:     .A(a),
 # CHECK-NEXT:     .B(b),
@@ -90,16 +88,12 @@ endmodule
 # CHECK-NEXT:     .SUM(w1)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s0 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(w0),
 # CHECK-NEXT:     .Y(y0)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s1 (
 # CHECK-NEXT:     .A(w1),
 # CHECK-NEXT:     .Y(y1)
-# CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g0 (
-# CHECK-NEXT:     .A(w0),
-# CHECK-NEXT:     .X(sc_hfn0)
 # CHECK-NEXT:   );
 # CHECK-NEXT: endmodule
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
@@ -112,4 +106,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0439: 2 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: w0, w1
 # CHECK-NEXT: // diag TIM0440: 1 nets have a driver waveform read above the last input slew point of the library and continued linearly; first: y0
 # CHECK-NEXT: // diag OPT0139: 6 drivers have no fanout limit from the constraints or the library; they get 50 from the built-in backstop (`opt.max_fanout` is 0)
-# CHECK-NEXT: // diag OPT0130: repaired 1 nets over 2 levels: 1 buffers, 1 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 4 -> 0, capacitance 1 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with 50 as the fanout limit of a driver with none, the transition limits scaled by 0.6 and the capacitance limits by 1)
+# CHECK-NEXT: // diag OPT0130: repaired 1 nets over 2 levels: 0 buffers, 1 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 4 -> 0, capacitance 1 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with 50 as the fanout limit of a driver with none, the transition limits scaled by 0.6 and the capacitance limits by 1)

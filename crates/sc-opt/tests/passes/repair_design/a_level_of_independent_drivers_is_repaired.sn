@@ -260,21 +260,37 @@ endmodule
 # CHECK-NEXT: place d15 1000 60000
 # CHECK-NEXT: place s15 2000000 61000
 # CHECK-NEXT: place g0 1210714 1865
-# CHECK-NEXT: place g1 1210714 5865
-# CHECK-NEXT: place g2 1210714 9865
-# CHECK-NEXT: place g3 1210714 13865
-# CHECK-NEXT: place g4 1210714 17865
-# CHECK-NEXT: place g5 1210714 21865
-# CHECK-NEXT: place g6 1210714 25865
-# CHECK-NEXT: place g7 1210714 29865
-# CHECK-NEXT: place g8 1210714 33865
-# CHECK-NEXT: place g9 1210714 37865
-# CHECK-NEXT: place g10 1210714 41865
-# CHECK-NEXT: place g11 1210714 45865
-# CHECK-NEXT: place g12 1210714 49865
-# CHECK-NEXT: place g13 1210714 53865
-# CHECK-NEXT: place g14 1210714 57865
-# CHECK-NEXT: place g15 1210714 61865
+# CHECK-NEXT: place g1 422184 1535
+# CHECK-NEXT: place g2 1210714 5865
+# CHECK-NEXT: place g3 422184 5535
+# CHECK-NEXT: place g4 1210714 9865
+# CHECK-NEXT: place g5 422184 9535
+# CHECK-NEXT: place g6 1210714 13865
+# CHECK-NEXT: place g7 422184 13535
+# CHECK-NEXT: place g8 1210714 17865
+# CHECK-NEXT: place g9 422184 17535
+# CHECK-NEXT: place g10 1210714 21865
+# CHECK-NEXT: place g11 422184 21535
+# CHECK-NEXT: place g12 1210714 25865
+# CHECK-NEXT: place g13 422184 25535
+# CHECK-NEXT: place g14 1210714 29865
+# CHECK-NEXT: place g15 422184 29535
+# CHECK-NEXT: place g16 1210714 33865
+# CHECK-NEXT: place g17 422184 33535
+# CHECK-NEXT: place g18 1210714 37865
+# CHECK-NEXT: place g19 422184 37535
+# CHECK-NEXT: place g20 1210714 41865
+# CHECK-NEXT: place g21 422184 41535
+# CHECK-NEXT: place g22 1210714 45865
+# CHECK-NEXT: place g23 422184 45535
+# CHECK-NEXT: place g24 1210714 49865
+# CHECK-NEXT: place g25 422184 49535
+# CHECK-NEXT: place g26 1210714 53865
+# CHECK-NEXT: place g27 422184 53535
+# CHECK-NEXT: place g28 1210714 57865
+# CHECK-NEXT: place g29 422184 57535
+# CHECK-NEXT: place g30 1210714 61865
+# CHECK-NEXT: place g31 422184 61535
 # CHECK-NEXT: module top (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10, y11, y12, y13, y14, y15);
 # CHECK-NEXT:   input a0;
 # CHECK-NEXT:   input a1;
@@ -340,6 +356,22 @@ endmodule
 # CHECK-NEXT:   wire sc_hfn13;
 # CHECK-NEXT:   wire sc_hfn14;
 # CHECK-NEXT:   wire sc_hfn15;
+# CHECK-NEXT:   wire sc_hfn16;
+# CHECK-NEXT:   wire sc_hfn17;
+# CHECK-NEXT:   wire sc_hfn18;
+# CHECK-NEXT:   wire sc_hfn19;
+# CHECK-NEXT:   wire sc_hfn20;
+# CHECK-NEXT:   wire sc_hfn21;
+# CHECK-NEXT:   wire sc_hfn22;
+# CHECK-NEXT:   wire sc_hfn23;
+# CHECK-NEXT:   wire sc_hfn24;
+# CHECK-NEXT:   wire sc_hfn25;
+# CHECK-NEXT:   wire sc_hfn26;
+# CHECK-NEXT:   wire sc_hfn27;
+# CHECK-NEXT:   wire sc_hfn28;
+# CHECK-NEXT:   wire sc_hfn29;
+# CHECK-NEXT:   wire sc_hfn30;
+# CHECK-NEXT:   wire sc_hfn31;
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 d0 (
 # CHECK-NEXT:     .A(a0),
 # CHECK-NEXT:     .Y(w0)
@@ -353,7 +385,7 @@ endmodule
 # CHECK-NEXT:     .Y(w1)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s1 (
-# CHECK-NEXT:     .A(sc_hfn1),
+# CHECK-NEXT:     .A(sc_hfn2),
 # CHECK-NEXT:     .Y(y1)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 d2 (
@@ -361,7 +393,7 @@ endmodule
 # CHECK-NEXT:     .Y(w2)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s2 (
-# CHECK-NEXT:     .A(sc_hfn2),
+# CHECK-NEXT:     .A(sc_hfn4),
 # CHECK-NEXT:     .Y(y2)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 d3 (
@@ -369,7 +401,7 @@ endmodule
 # CHECK-NEXT:     .Y(w3)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s3 (
-# CHECK-NEXT:     .A(sc_hfn3),
+# CHECK-NEXT:     .A(sc_hfn6),
 # CHECK-NEXT:     .Y(y3)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 d4 (
@@ -377,7 +409,7 @@ endmodule
 # CHECK-NEXT:     .Y(w4)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s4 (
-# CHECK-NEXT:     .A(sc_hfn4),
+# CHECK-NEXT:     .A(sc_hfn8),
 # CHECK-NEXT:     .Y(y4)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 d5 (
@@ -385,7 +417,7 @@ endmodule
 # CHECK-NEXT:     .Y(w5)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s5 (
-# CHECK-NEXT:     .A(sc_hfn5),
+# CHECK-NEXT:     .A(sc_hfn10),
 # CHECK-NEXT:     .Y(y5)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 d6 (
@@ -393,7 +425,7 @@ endmodule
 # CHECK-NEXT:     .Y(w6)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s6 (
-# CHECK-NEXT:     .A(sc_hfn6),
+# CHECK-NEXT:     .A(sc_hfn12),
 # CHECK-NEXT:     .Y(y6)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 d7 (
@@ -401,7 +433,7 @@ endmodule
 # CHECK-NEXT:     .Y(w7)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s7 (
-# CHECK-NEXT:     .A(sc_hfn7),
+# CHECK-NEXT:     .A(sc_hfn14),
 # CHECK-NEXT:     .Y(y7)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 d8 (
@@ -409,7 +441,7 @@ endmodule
 # CHECK-NEXT:     .Y(w8)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s8 (
-# CHECK-NEXT:     .A(sc_hfn8),
+# CHECK-NEXT:     .A(sc_hfn16),
 # CHECK-NEXT:     .Y(y8)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 d9 (
@@ -417,7 +449,7 @@ endmodule
 # CHECK-NEXT:     .Y(w9)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s9 (
-# CHECK-NEXT:     .A(sc_hfn9),
+# CHECK-NEXT:     .A(sc_hfn18),
 # CHECK-NEXT:     .Y(y9)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 d10 (
@@ -425,7 +457,7 @@ endmodule
 # CHECK-NEXT:     .Y(w10)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s10 (
-# CHECK-NEXT:     .A(sc_hfn10),
+# CHECK-NEXT:     .A(sc_hfn20),
 # CHECK-NEXT:     .Y(y10)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 d11 (
@@ -433,7 +465,7 @@ endmodule
 # CHECK-NEXT:     .Y(w11)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s11 (
-# CHECK-NEXT:     .A(sc_hfn11),
+# CHECK-NEXT:     .A(sc_hfn22),
 # CHECK-NEXT:     .Y(y11)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 d12 (
@@ -441,7 +473,7 @@ endmodule
 # CHECK-NEXT:     .Y(w12)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s12 (
-# CHECK-NEXT:     .A(sc_hfn12),
+# CHECK-NEXT:     .A(sc_hfn24),
 # CHECK-NEXT:     .Y(y12)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 d13 (
@@ -449,7 +481,7 @@ endmodule
 # CHECK-NEXT:     .Y(w13)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s13 (
-# CHECK-NEXT:     .A(sc_hfn13),
+# CHECK-NEXT:     .A(sc_hfn26),
 # CHECK-NEXT:     .Y(y13)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 d14 (
@@ -457,7 +489,7 @@ endmodule
 # CHECK-NEXT:     .Y(w14)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s14 (
-# CHECK-NEXT:     .A(sc_hfn14),
+# CHECK-NEXT:     .A(sc_hfn28),
 # CHECK-NEXT:     .Y(y14)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 d15 (
@@ -465,72 +497,136 @@ endmodule
 # CHECK-NEXT:     .Y(w15)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s15 (
-# CHECK-NEXT:     .A(sc_hfn15),
+# CHECK-NEXT:     .A(sc_hfn30),
 # CHECK-NEXT:     .Y(y15)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g0 (
-# CHECK-NEXT:     .A(w0),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g0 (
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .X(sc_hfn0)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g1 (
-# CHECK-NEXT:     .A(w1),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g1 (
+# CHECK-NEXT:     .A(w0),
 # CHECK-NEXT:     .X(sc_hfn1)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g2 (
-# CHECK-NEXT:     .A(w2),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g2 (
+# CHECK-NEXT:     .A(sc_hfn3),
 # CHECK-NEXT:     .X(sc_hfn2)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g3 (
-# CHECK-NEXT:     .A(w3),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g3 (
+# CHECK-NEXT:     .A(w1),
 # CHECK-NEXT:     .X(sc_hfn3)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g4 (
-# CHECK-NEXT:     .A(w4),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g4 (
+# CHECK-NEXT:     .A(sc_hfn5),
 # CHECK-NEXT:     .X(sc_hfn4)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g5 (
-# CHECK-NEXT:     .A(w5),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g5 (
+# CHECK-NEXT:     .A(w2),
 # CHECK-NEXT:     .X(sc_hfn5)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g6 (
-# CHECK-NEXT:     .A(w6),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g6 (
+# CHECK-NEXT:     .A(sc_hfn7),
 # CHECK-NEXT:     .X(sc_hfn6)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g7 (
-# CHECK-NEXT:     .A(w7),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g7 (
+# CHECK-NEXT:     .A(w3),
 # CHECK-NEXT:     .X(sc_hfn7)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g8 (
-# CHECK-NEXT:     .A(w8),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g8 (
+# CHECK-NEXT:     .A(sc_hfn9),
 # CHECK-NEXT:     .X(sc_hfn8)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g9 (
-# CHECK-NEXT:     .A(w9),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g9 (
+# CHECK-NEXT:     .A(w4),
 # CHECK-NEXT:     .X(sc_hfn9)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g10 (
-# CHECK-NEXT:     .A(w10),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g10 (
+# CHECK-NEXT:     .A(sc_hfn11),
 # CHECK-NEXT:     .X(sc_hfn10)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g11 (
-# CHECK-NEXT:     .A(w11),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g11 (
+# CHECK-NEXT:     .A(w5),
 # CHECK-NEXT:     .X(sc_hfn11)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g12 (
-# CHECK-NEXT:     .A(w12),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g12 (
+# CHECK-NEXT:     .A(sc_hfn13),
 # CHECK-NEXT:     .X(sc_hfn12)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g13 (
-# CHECK-NEXT:     .A(w13),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g13 (
+# CHECK-NEXT:     .A(w6),
 # CHECK-NEXT:     .X(sc_hfn13)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g14 (
-# CHECK-NEXT:     .A(w14),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g14 (
+# CHECK-NEXT:     .A(sc_hfn15),
 # CHECK-NEXT:     .X(sc_hfn14)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g15 (
-# CHECK-NEXT:     .A(w15),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g15 (
+# CHECK-NEXT:     .A(w7),
 # CHECK-NEXT:     .X(sc_hfn15)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g16 (
+# CHECK-NEXT:     .A(sc_hfn17),
+# CHECK-NEXT:     .X(sc_hfn16)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g17 (
+# CHECK-NEXT:     .A(w8),
+# CHECK-NEXT:     .X(sc_hfn17)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g18 (
+# CHECK-NEXT:     .A(sc_hfn19),
+# CHECK-NEXT:     .X(sc_hfn18)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g19 (
+# CHECK-NEXT:     .A(w9),
+# CHECK-NEXT:     .X(sc_hfn19)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g20 (
+# CHECK-NEXT:     .A(sc_hfn21),
+# CHECK-NEXT:     .X(sc_hfn20)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g21 (
+# CHECK-NEXT:     .A(w10),
+# CHECK-NEXT:     .X(sc_hfn21)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g22 (
+# CHECK-NEXT:     .A(sc_hfn23),
+# CHECK-NEXT:     .X(sc_hfn22)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g23 (
+# CHECK-NEXT:     .A(w11),
+# CHECK-NEXT:     .X(sc_hfn23)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g24 (
+# CHECK-NEXT:     .A(sc_hfn25),
+# CHECK-NEXT:     .X(sc_hfn24)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g25 (
+# CHECK-NEXT:     .A(w12),
+# CHECK-NEXT:     .X(sc_hfn25)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g26 (
+# CHECK-NEXT:     .A(sc_hfn27),
+# CHECK-NEXT:     .X(sc_hfn26)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g27 (
+# CHECK-NEXT:     .A(w13),
+# CHECK-NEXT:     .X(sc_hfn27)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g28 (
+# CHECK-NEXT:     .A(sc_hfn29),
+# CHECK-NEXT:     .X(sc_hfn28)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g29 (
+# CHECK-NEXT:     .A(w14),
+# CHECK-NEXT:     .X(sc_hfn29)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g30 (
+# CHECK-NEXT:     .A(sc_hfn31),
+# CHECK-NEXT:     .X(sc_hfn30)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g31 (
+# CHECK-NEXT:     .A(w15),
+# CHECK-NEXT:     .X(sc_hfn31)
 # CHECK-NEXT:   );
 # CHECK-NEXT: endmodule
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
@@ -543,4 +639,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0439: 16 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: w0, w1, w2
 # CHECK-NEXT: // diag TIM0440: 16 nets have a driver waveform read above the last input slew point of the library and continued linearly; first: y0, y1, y2
 # CHECK-NEXT: // diag OPT0139: 48 drivers have no fanout limit from the constraints or the library; they get 50 from the built-in backstop (`opt.max_fanout` is 0)
-# CHECK-NEXT: // diag OPT0130: repaired 16 nets over 1 levels: 16 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 16 -> 0, capacitance 0 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with 50 as the fanout limit of a driver with none, the transition limits scaled by 1 and the capacitance limits by 1)
+# CHECK-NEXT: // diag OPT0130: repaired 16 nets over 1 levels: 32 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 16 -> 0, capacitance 0 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with 50 as the fanout limit of a driver with none, the transition limits scaled by 1 and the capacitance limits by 1)

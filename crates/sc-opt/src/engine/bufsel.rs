@@ -1,11 +1,20 @@
 //! The buffer list of the legacy setup repair: the buffers the published resizer keeps out of
 //! the library before any move reads them \[@openroad-rsz-setup-code\] (`Resizer::findBuffers`,
-//! `getBufferList`): the clock buffers go, the list is ordered by Vt class and drive resistance,
-//! the dominant footprint and the second most leaky Vt class are kept, and of each of five
-//! drive buckets the two buffers of least drive resistance times input capacitance (one per
-//! dominant site when the library has two sites). The buffer move searches over the fast buffers
-//! of this list ([`super::rebuf::Sizes`]), the split takes its last cell, the target slews are the
-//! mean of its cells. A user list (`opt.buffers`) is the input of the pruning.
+//! `getBufferList`): the list is ordered by Vt class and drive resistance, the data family and
+//! the second most leaky Vt class are kept, and of each of five drive buckets the two buffers of
+//! least drive resistance times input capacitance (one per dominant site when the library has
+//! two sites). The buffer move searches over the fast buffers of this list
+//! ([`super::rebuf::Sizes`]), the split takes its last cell, the target slews are the mean of its
+//! cells. A user list (`opt.buffers`) is the input of the pruning.
+//!
+//! The family of a buffer is its Liberty `cell_footprint`, never its name. The data family is
+//! the footprint that the most buffers have (ties: the one with the smallest cell, then the
+//! footprint text); the buffers of another footprint (clock buffers, delay cells) go. A buffer
+//! with no footprint in a library that gives its buffers one cannot be classified: it goes and
+//! is listed in [`Pruned::unclassified`]. When no buffer has a footprint the library does not
+//! tell its families apart and every buffer stays ([`Pruned::no_families`]). The published code
+//! keeps a footprint only when more than half of the buffers have it and drops the cells with
+//! `CLKBUF` in their name.
 
 use std::collections::BTreeMap;
 
@@ -28,8 +37,8 @@ pub struct BufCand {
     pub in_cap: f64,
     /// The leakage in nW.
     pub leak: Option<f64>,
-    /// The cell is a clock buffer (`CLKBUF` in its name).
-    pub clock: bool,
+    /// The area in um2.
+    pub area: f64,
 }
 
 /// The kept buffers, in the order of the published list, and the one of lowest drive.
@@ -39,6 +48,46 @@ pub struct Pruned {
     pub cells: Vec<LibCellId>,
     /// The last of them (`buffer_lowest_drive_`).
     pub lowest: LibCellId,
+    /// The buffers with no footprint in a library that gives its buffers one, in cell order:
+    /// they cannot be classified and are kept out.
+    pub unclassified: Vec<LibCellId>,
+    /// The buffers of a footprint other than the data family, in cell order, which are kept out.
+    pub other_family: Vec<LibCellId>,
+    /// The footprints of the library name one size each (every cell of the largest one has the
+    /// same area), so they are no families and every buffer is a candidate.
+    pub per_size: bool,
+    /// No buffer has a footprint: the library does not tell its families apart and every
+    /// buffer is a candidate.
+    pub no_families: bool,
+}
+
+/// The test faults of the pruning.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Faults {
+    /// Every family and the unclassified buffers stay in the list.
+    pub any_family: bool,
+}
+
+/// The data family of `cands`: the footprint the most of them have; ties go to the footprint
+/// with the smallest cell, then to the footprint text. None when no buffer has a footprint.
+fn data_family<'a>(cands: &[&'a BufCand]) -> Option<&'a str> {
+    let mut families: BTreeMap<&str, (usize, f64)> = BTreeMap::new();
+    for c in cands.iter().filter(|c| !c.footprint.is_empty()) {
+        let e = families
+            .entry(c.footprint.as_str())
+            .or_insert((0, f64::INFINITY));
+        e.0 += 1;
+        e.1 = e.1.min(c.area);
+    }
+    families
+        .iter()
+        .max_by(|a, b| {
+            a.1.0
+                .cmp(&b.1.0)
+                .then(b.1.1.total_cmp(&a.1.1))
+                .then(b.0.cmp(a.0))
+        })
+        .map(|(f, _)| *f)
 }
 
 /// The number of drive buckets.
@@ -47,7 +96,35 @@ const BUCKETS: usize = 5;
 /// The pruned buffer list of `cands`; none when no buffer is left.
 #[must_use]
 pub fn find_buffers(cands: &[BufCand]) -> Option<Pruned> {
-    let mut list: Vec<&BufCand> = cands.iter().filter(|c| !c.clock).collect();
+    find_buffers_with(cands, Faults::default())
+}
+
+/// [`find_buffers`] under the test faults `faults`.
+#[must_use]
+pub fn find_buffers_with(cands: &[BufCand], faults: Faults) -> Option<Pruned> {
+    let all: Vec<&BufCand> = cands.iter().collect();
+    let named = data_family(&all);
+    // A family holds the sizes of one function. A footprint whose cells all have one area names
+    // a size, not a family: such a library is taken whole.
+    let per_size = named.is_some_and(|f| {
+        let mut areas = cands.iter().filter(|c| c.footprint == f).map(|c| c.area);
+        let first = areas.next();
+        cands.len() > 1 && areas.all(|a| Some(a) == first)
+    });
+    let family = named.filter(|_| !faults.any_family && !per_size);
+    let no_families = cands.iter().all(|c| c.footprint.is_empty());
+    let mut unclassified: Vec<LibCellId> = Vec::new();
+    let mut other_family: Vec<LibCellId> = Vec::new();
+    let mut list: Vec<&BufCand> = Vec::new();
+    for c in all {
+        match family {
+            Some(_) if c.footprint.is_empty() => unclassified.push(c.cell),
+            Some(f) if c.footprint != f => other_family.push(c.cell),
+            _ => list.push(c),
+        }
+    }
+    unclassified.sort_unstable();
+    other_family.sort_unstable();
     list.sort_by(|a, b| {
         a.vt.cmp(&b.vt)
             .then(a.drive_res.total_cmp(&b.drive_res))
@@ -57,29 +134,16 @@ pub fn find_buffers(cands: &[BufCand]) -> Option<Pruned> {
         return None;
     }
     let n = list.len();
-    let mut footprints: BTreeMap<&str, usize> = BTreeMap::new();
     let mut sites: BTreeMap<u32, usize> = BTreeMap::new();
     let mut vts: BTreeMap<u32, (usize, f64)> = BTreeMap::new();
     for c in &list {
         *sites.entry(c.site.unwrap_or(u32::MAX)).or_default() += 1;
-        if !c.footprint.is_empty() {
-            *footprints.entry(&c.footprint).or_default() += 1;
-        }
         let e = vts.entry(c.vt).or_default();
         e.0 += 1;
         e.1 += c.leak.unwrap_or(0.0);
     }
     #[allow(clippy::cast_precision_loss, reason = "a cell count")]
     let ratio = |k: usize| k as f64 / n as f64;
-    // The footprint that most of the buffers have, when there are several.
-    let best_footprint = if footprints.len() > 1 {
-        footprints
-            .iter()
-            .find(|&(_, &k)| ratio(k) > 0.5)
-            .map(|(f, _)| (*f).to_owned())
-    } else {
-        None
-    };
     // The second most leaky Vt class, or the only one.
     #[allow(clippy::cast_precision_loss, reason = "a cell count")]
     let mut classes: Vec<(u32, f64)> = vts
@@ -100,10 +164,7 @@ pub fn find_buffers(cands: &[BufCand]) -> Option<Pruned> {
     let kept: Vec<&BufCand> = list
         .iter()
         .copied()
-        .filter(|c| {
-            best_footprint.as_deref().is_none_or(|f| c.footprint == f)
-                && best_vt.is_none_or(|v| c.vt == v)
-        })
+        .filter(|c| best_vt.is_none_or(|v| c.vt == v))
         .collect();
     let (bucket_size, remainder) = (kept.len() / BUCKETS, kept.len() % BUCKETS);
     let mut out: Vec<LibCellId> = Vec::new();
@@ -128,7 +189,14 @@ pub fn find_buffers(cands: &[BufCand]) -> Option<Pruned> {
         }
     }
     let lowest = *out.last()?;
-    Some(Pruned { cells: out, lowest })
+    Some(Pruned {
+        cells: out,
+        lowest,
+        unclassified,
+        other_family,
+        per_size: per_size && !faults.any_family,
+        no_families,
+    })
 }
 
 #[cfg(test)]
@@ -138,13 +206,13 @@ mod tests {
     fn cand(i: u32, drive: f64, cap: f64, clock: bool) -> BufCand {
         BufCand {
             cell: LibCellId::new(i),
-            footprint: String::new(),
+            footprint: if clock { "ckb" } else { "buf" }.to_owned(),
             vt: 0,
             site: Some(0),
             drive_res: drive,
             in_cap: cap,
             leak: Some(1.0),
-            clock,
+            area: 1.0 + f64::from(i),
         }
     }
 
@@ -180,9 +248,6 @@ mod tests {
     #[test]
     fn the_footprint_most_buffers_have_is_kept() {
         let mut l = library();
-        for c in &mut l {
-            c.footprint = "buf".to_owned();
-        }
         // Two delay cells of another footprint.
         let mut a = cand(8, 20.0, 1.0, false);
         a.footprint = "dly".to_owned();
@@ -191,6 +256,80 @@ mod tests {
         l.extend([a, b]);
         let p = find_buffers(&l).unwrap();
         assert!(p.cells.iter().all(|c| c.raw() < 7), "{:?}", p.cells);
+        assert_eq!(p.other_family.len(), 3);
+        assert!(p.unclassified.is_empty() && !p.no_families);
+        let any = find_buffers_with(&l, Faults { any_family: true }).unwrap();
+        assert!(any.cells.iter().any(|c| c.raw() >= 7), "{:?}", any.cells);
+    }
+
+    #[test]
+    fn the_data_family_is_the_largest_one_without_a_majority() {
+        // Three plain buffers, two clock buffers and two delay cells: no footprint has more than
+        // half of the cells, and the plain buffers are the most.
+        let mut l: Vec<BufCand> = (0..7)
+            .map(|i| cand(i, 8.0 - f64::from(i), 1.0, false))
+            .collect();
+        for c in &mut l[3..5] {
+            c.footprint = "ckb".to_owned();
+        }
+        for c in &mut l[5..7] {
+            c.footprint = "dly".to_owned();
+        }
+        let p = find_buffers(&l).unwrap();
+        let mut ids: Vec<u32> = p.cells.iter().map(|c| c.raw()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![0, 1, 2]);
+        assert_eq!(p.other_family.len(), 4);
+        // Two families of two cells: the one with the smaller cell is the data family.
+        let mut t: Vec<BufCand> = (0..4)
+            .map(|i| cand(i, 4.0 - f64::from(i), 1.0, i >= 2))
+            .collect();
+        t[3].area = 0.5;
+        let p = find_buffers(&t).unwrap();
+        let mut ids: Vec<u32> = p.cells.iter().map(|c| c.raw()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![2, 3]);
+    }
+
+    #[test]
+    fn footprints_that_name_one_size_each_are_no_families() {
+        // Three sizes, each with its own footprint and two cells of one area: the largest
+        // footprint has one area, so no buffer goes.
+        let l: Vec<BufCand> = (0..6)
+            .map(|i| {
+                let mut c = cand(i, 6.0 - f64::from(i), 1.0, false);
+                c.footprint = format!("size{}", i / 2);
+                c.area = f64::from(i / 2 + 1);
+                c
+            })
+            .collect();
+        let p = find_buffers(&l).unwrap();
+        assert!(p.per_size && !p.no_families);
+        assert!(p.other_family.is_empty() && p.unclassified.is_empty());
+        assert_eq!(p.cells.len(), 6);
+    }
+
+    #[test]
+    fn a_buffer_with_no_footprint_among_footprints_is_unclassified() {
+        let mut l = library();
+        l[2].footprint = String::new();
+        l[4].footprint = String::new();
+        let p = find_buffers(&l).unwrap();
+        assert_eq!(p.unclassified, vec![LibCellId::new(2), LibCellId::new(4)]);
+        assert!(!p.cells.contains(&LibCellId::new(2)) && !p.cells.contains(&LibCellId::new(4)));
+        assert!(!p.no_families);
+    }
+
+    #[test]
+    fn a_library_with_no_footprint_keeps_every_buffer() {
+        let mut l = library();
+        for c in &mut l {
+            c.footprint = String::new();
+        }
+        let p = find_buffers(&l).unwrap();
+        assert!(p.no_families && p.unclassified.is_empty());
+        assert_eq!(p.other_family, Vec::<LibCellId>::new());
+        assert_eq!(p.cells.len(), 8);
     }
 
     #[test]
@@ -230,6 +369,7 @@ mod tests {
     #[test]
     fn no_buffer_is_none() {
         assert!(find_buffers(&[]).is_none());
-        assert!(find_buffers(&[cand(0, 1.0, 1.0, true)]).is_none());
+        // A single family is the data family, whatever it is.
+        assert!(find_buffers(&[cand(0, 1.0, 1.0, true)]).is_some());
     }
 }

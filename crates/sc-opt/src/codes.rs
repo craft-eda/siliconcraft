@@ -271,6 +271,18 @@ pub const DRV_LEFT_OVER: Code = Code::warning("OPT0137");
 /// Nets were moved over a limit by an edit made after the design-rule repair read them.
 pub const DRV_LEFT_LATE: Code = Code::warning("OPT0138");
 
+/// Buffers the design-rule repair could not classify by family and kept out of its list.
+pub const DRV_BUFFER_UNCLASSIFIED: Code = Code::note("OPT0170");
+
+/// The library gives its buffers no family, so the design-rule repair takes every buffer.
+pub const DRV_NO_BUFFER_FAMILIES: Code = Code::note("OPT0171");
+
+/// Buffers of a family other than the data family, kept out of the list of the design-rule repair.
+pub const DRV_BUFFER_OTHER_FAMILY: Code = Code::note("OPT0172");
+
+/// The footprints of the buffers name one size each, so the design-rule repair takes every buffer.
+pub const DRV_BUFFER_FAMILY_PER_SIZE: Code = Code::note("OPT0173");
+
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -867,6 +879,26 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The design-rule repair ends with nets that still break a slew, capacitance or fanout limit: it read each of them again after its edits and made no gain, so no move is left (the strongest cell of the size list and buffers on the wire do not meet the limit); a driver too weak for its input slews is the usual cause. The note OPT0130 counts the violations. Severity: warning.",
     },
     CodeInfo {
+        code: DRV_BUFFER_UNCLASSIFIED,
+        summary: "buffers with no family kept out of the design-rule repair",
+        explanation: "The design-rule repair puts only the buffers of the data family on a net: the family of a buffer is its Liberty `cell_footprint`, and the data family is the footprint that the most buffers of the list have, so clock buffers and delay cells, which have their own footprint, stay off data nets. A buffer with no `cell_footprint` in a library that gives its other buffers one cannot be put in a family. It is kept out of the list. The message gives the number of such buffers and names the first three. To use one, name the buffers in `opt.buffers`; a list with one family, or with no footprint at all, is taken as it is. Severity: note.",
+    },
+    CodeInfo {
+        code: DRV_NO_BUFFER_FAMILIES,
+        summary: "the library gives its buffers no family",
+        explanation: "The design-rule repair tells the plain buffers from the clock buffers and delay cells of a library by the Liberty `cell_footprint` of each (see `OPT0170`). No buffer of the list has one, so the library does not tell its families apart and every buffer of the list may be put on a data net. The message gives the number of buffers. Keep a family out with `synth.dont_use` or name the buffers in `opt.buffers`. Severity: note.",
+    },
+    CodeInfo {
+        code: DRV_BUFFER_OTHER_FAMILY,
+        summary: "buffers of another family kept out of the design-rule repair",
+        explanation: "The design-rule repair puts only the buffers of the data family on a net: the Liberty `cell_footprint` that the most buffers of the list have (see `OPT0170`). The buffers of every other footprint, such as clock buffers and delay cells, are kept out of the list. The message gives their number and names the first three. To use them, name the buffers in `opt.buffers`: a list with one footprint is taken as it is. Severity: note.",
+    },
+    CodeInfo {
+        code: DRV_BUFFER_FAMILY_PER_SIZE,
+        summary: "the buffer footprints name one size each",
+        explanation: "The design-rule repair takes the Liberty `cell_footprint` of a buffer as its family (see `OPT0170`). In this library every cell of the footprint that the most buffers have has the same area, so a footprint names one size and not a family of sizes; choosing one would leave the repair a single size. No buffer is kept out for its footprint and every buffer of the list may be put on a data net. The message gives the number of buffers. Keep a family out with `synth.dont_use` or name the buffers in `opt.buffers`. Severity: note.",
+    },
+    CodeInfo {
         code: DRV_LEFT_LATE,
         summary: "nets moved over a limit after the design-rule repair read them",
         explanation: "The design-rule repair reads the nets from the outputs to the inputs. These nets were within their limits when it read them and break one at the end: an edit made after it (a buffer that gave their loads another slew, a legalised cell that moved a wire) moved them over. The repair does not read them again, as the published repair does not: a resize to fix one loads the nets in front of it. Severity: warning.",
@@ -893,6 +925,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 113);
+        assert_eq!(CODES.len(), 117);
     }
 }

@@ -27,6 +27,8 @@ fn excluded(m: &Master, dont_use: &DontUse) -> Option<&'static str> {
         Some("it is sequential")
     } else if !m.special.is_empty() {
         Some("it is a special-purpose cell")
+    } else if m.low_power.is_decap == Some(true) {
+        Some("it is a decoupling cell (`is_decap_cell`)")
     } else if !m.area_um2.is_some_and(f64::is_finite) {
         Some("it has no area")
     } else {

@@ -301,6 +301,18 @@ pub(super) fn pruned_buffers(
     calc: &sc_timing::stage::StageCalc<'_>,
     ids: &[LibCellId],
 ) -> Vec<LibCellId> {
+    pruned_list(tm, libs, calc, ids, super::bufsel::Faults::default())
+        .map_or_else(Vec::new, |p| p.cells)
+}
+
+/// [`pruned_buffers`] with what the pruning says of the families of the library.
+pub(super) fn pruned_list(
+    tm: &sc_timing::Timer,
+    libs: &sc_db::LibSet,
+    calc: &sc_timing::stage::StageCalc<'_>,
+    ids: &[LibCellId],
+    faults: super::bufsel::Faults,
+) -> Option<super::bufsel::Pruned> {
     let vt = VtMap::new(libs, ids);
     let (bufs, _) = buffer_set(tm, libs, ids);
     let cands: Vec<super::bufsel::BufCand> = bufs
@@ -315,11 +327,11 @@ pub(super) fn pruned_buffers(
                 drive_res: calc.drive_resistance_pin(b.cell, b.timing.out_pin, None),
                 in_cap: b.timing.in_cap_ff,
                 leak: super::moves::cell_leakage(m),
-                clock: m.name.to_ascii_lowercase().contains("clkbuf"),
+                area: b.area,
             }
         })
         .collect();
-    super::bufsel::find_buffers(&cands).map_or_else(Vec::new, |p| p.cells)
+    super::bufsel::find_buffers_with(&cands, faults)
 }
 
 /// What the step changed in the design, read at its end.
