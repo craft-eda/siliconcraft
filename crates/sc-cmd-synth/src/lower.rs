@@ -363,10 +363,9 @@ impl Command<Ctx> for LowerCmd {
             Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),
         };
         let arith_base = design.dp_regions.len().max(ctx.db.high_water().dp_regions);
-        let scans = WordPassKnobs::from_values(&ctx.env.knobs)?.lower_scans;
         // The pass `lower` runs through the runner: it verifies the Word IR, lowers, verifies
         // the Bit IR, charges the job and compares each module with the Word IR.
-        let opts = LowerOpts::in_flow(datapath.clone(), arith_base, scans);
+        let opts = LowerOpts::in_flow(datapath.clone(), arith_base);
         // The memories as registers of array type, the split of those registers and the expansion of
         // the array reads, before the lowering: each pass runs through the runner (`memory_map` is
         // skipped when the Word IR holds no `memory`, `sroa` is skipped when the Word IR

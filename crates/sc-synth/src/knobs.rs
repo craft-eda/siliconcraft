@@ -273,11 +273,6 @@ sc_api::knobs! {
         /// With `synth.word.count_scans`, also map the logic that those structures cover, alone,
         /// and report its area. Off by default (it maps scratch circuits).
         scan_area: bool = false, any, proposed, experimental, semantic;
-        /// Lower an increment, a decrement and a negation as a prefix scan (AND, or OR for the
-        /// negation) over the bits and one xor, on the prefix engine, in place of the adder with a
-        /// constant operand. The marks of the adder (region, roles) stay. The golden side of
-        /// `synth.check` keeps the adder form. Off by default until the measured numbers win.
-        lower_scans: bool = false, any, proposed, experimental, semantic;
     }
 }
 

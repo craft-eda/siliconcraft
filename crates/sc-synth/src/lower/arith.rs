@@ -308,11 +308,6 @@ impl Lowerer<'_> {
     ) -> R<Vec<Lit>> {
         let dp = self.word.op_dp_region(op);
         let args = self.word.op_args(op);
-        if self.scans
-            && let Some(sum) = self.lower_scan_op(md, op, kind)?
-        {
-            return Ok(sum);
-        }
         let a = self.operand(md, args[0])?;
         match kind {
             OpKind::Add => {

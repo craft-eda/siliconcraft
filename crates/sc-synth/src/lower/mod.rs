@@ -34,7 +34,6 @@ mod macc;
 mod mul;
 pub(crate) use mul::{Matrix, ProductForm};
 pub mod prove;
-pub mod scan;
 mod select;
 mod shift;
 mod state;
@@ -84,14 +83,6 @@ pub struct LowerOpts {
     /// The work counters of the Bit IR the lowering builds; off by default. A test turns them on
     /// to read the rows the passes of the wires visited.
     pub probes: sc_bit::Probes,
-    /// Lower an increment, a decrement and a negation as a prefix scan and an xor
-    /// (`synth.word.lower_scans`, `lower/scan.rs`). Off for the golden side of `synth.check`,
-    /// which keeps the adder form, so the two sides are built apart.
-    pub scans: bool,
-    /// A fault in the scan lowering, for the tests that must fail (`ScanFault::None` in every
-    /// flow).
-    #[doc(hidden)]
-    pub scan_fault: scan::ScanFault,
     /// A fault in the cast lowering, for the tests that must fail (`CastFault::None` in every
     /// flow).
     #[doc(hidden)]
@@ -118,8 +109,6 @@ impl Default for LowerOpts {
             arrays: false,
             tree_proof: None,
             probes: sc_bit::Probes::default(),
-            scans: false,
-            scan_fault: scan::ScanFault::None,
             cast_fault: casts::CastFault::None,
             csa_trees: true,
             csa_exact: true,
@@ -142,8 +131,6 @@ impl LowerOpts {
             arrays: false,
             tree_proof: None,
             probes: sc_bit::Probes::default(),
-            scans: false,
-            scan_fault: scan::ScanFault::None,
             cast_fault: casts::CastFault::None,
             csa_trees: true,
             csa_exact: true,
@@ -153,15 +140,14 @@ impl LowerOpts {
 
     /// [`LowerOpts::for_flow`] as the stage `lower` of `synthesize` runs it: the regions of the
     /// adders (and of the array reads, with `datapath.array_marks`) go after the regions of the
-    /// design, from `arith_base`, and `scans` is `synth.word.lower_scans`. The stage and the
+    /// design, from `arith_base`. The stage and the
     /// pass test of `datapath` build their options here.
     #[must_use]
-    pub fn in_flow(datapath: DatapathKnobs, arith_base: u32, scans: bool) -> Self {
+    pub fn in_flow(datapath: DatapathKnobs, arith_base: u32) -> Self {
         let arrays = datapath.array_marks;
         LowerOpts {
             arith_regions: Some(arith_base),
             arrays,
-            scans,
             ..LowerOpts::for_flow(datapath)
         }
     }
@@ -316,9 +302,6 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) arith_count: BTreeMap<(u32, sc_db::ArithKind), u32>,
     /// Whether the counter trees are logged (`LowerOpts::tree_proof`).
     pub(crate) log_trees: bool,
-    /// Whether increments, decrements and negations are lowered as scans.
-    pub(crate) scans: bool,
-    pub(crate) scan_fault: scan::ScanFault,
     pub(crate) cast_fault: casts::CastFault,
     /// Whether the adders of the Dadda stage are logged now: while the matrix of a logged tree
     /// is summed.
@@ -397,8 +380,6 @@ pub fn lower_live(
         l.region_offset = opts.region_offset;
         l.arrays = opts.arrays;
         l.log_trees = opts.tree_proof.is_some();
-        l.scans = opts.scans;
-        l.scan_fault = opts.scan_fault;
         l.cast_fault = opts.cast_fault;
         l
     };
@@ -479,8 +460,6 @@ impl<'a> Lowerer<'a> {
             arith_addends: Vec::new(),
             arith_count: BTreeMap::new(),
             log_trees: false,
-            scans: false,
-            scan_fault: scan::ScanFault::None,
             cast_fault: casts::CastFault::None,
             log_cells: false,
             cell_log: Vec::new(),

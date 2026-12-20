@@ -60,8 +60,6 @@ const GAPS: &[Gap] = &[
     Gap::NoHooks("seq_constprop"),
     Gap::NoHooks("techmap"),
     Gap::NoHooks("uniquify"),
-    Gap::Unreachable("lower.scan_wrong_operator"),
-    Gap::Unreachable("lower.scan_wrong_xor"),
 ];
 
 /// The crates that have case files, and the types of file their harness runs. A file of another
@@ -187,13 +185,6 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         file: "crates/sc-synth/src/lower/casts.rs",
         group: "lower",
         prefix: "",
-        pass: "lower",
-    },
-    FaultEnum {
-        name: "ScanFault",
-        file: "crates/sc-synth/src/lower/scan.rs",
-        group: "lower",
-        prefix: "scan_",
         pass: "lower",
     },
     FaultEnum {
