@@ -18,12 +18,12 @@ reason = "run 20261220T085209Z, one job, 8 threads, with a merge gate on the hos
 [[cpu_limit]]
 variant = "snitch_cluster.default_latch"
 kit = "sky130"
-measured_cpu_s = 7536
+measured_cpu_s = 10558
 margin_percent = 125
-commit = "58aa848c08"
-date = "2026-12-17"
-loadavg = "2.2/4.9"
-reason = "run 20261217T001159Z on a quiet host, one job, 8 threads: the whole flow with run.self_check costs about 7536 CPU s (buffer 2949, check 2384, opt 1057, map 545), above the default of 2200 s; audits of opt, map, buffer and check of 2026-12-16 found no step that grows faster than the design"
+commit = "9cb71a9e09"
+date = "2026-12-20"
+loadavg = "14.6/20.7"
+reason = "run 20261220T110958Z, one job, 8 threads, with an agent build on the host: the whole flow with run.self_check costs about 10558 CPU s (check 4240, buffer 3433, opt 1571, map 588), above the default of 2200 s; check grew from 2384 and buffer from 2949 since 2026-12-17, both covered by the issue of the check and buffer run time"
 
 [[cpu_limit]]
 variant = "spatz.default"
@@ -38,9 +38,9 @@ reason = "run 20261220T081321Z, one job, 8 threads, with a merge gate on the hos
 [[cpu_limit]]
 variant = "redmule.default"
 kit = "sky130"
-measured_cpu_s = 15378
+measured_cpu_s = 20056
 margin_percent = 125
-commit = "58aa848c08"
-date = "2026-12-17"
-loadavg = "2.8/6.2"
-reason = "run 20261217T094423Z, one job, 8 threads, a build ran alongside during the first steps: the whole flow with run.self_check costs about 15378 CPU s (check 5630, buffer 4594, map 2738, datapath 784, opt 745) for 6.85M cells, above the default of 2200 s; audits of opt, map, buffer and check of 2026-12-16 found no step that grows faster than the design"
+commit = "9cb71a9e09"
+date = "2026-12-20"
+loadavg = "10.0/9.9"
+reason = "run 20261220T095128Z, one job, 8 threads; a stray partial synthesis ran alongside for about 20 minutes: the whole flow with run.self_check costs about 20056 CPU s (check 9105, buffer 5390, map 2847, opt 850), above the default of 2200 s; check grew from 5630 and buffer from 4594 since 2026-12-17, both covered by the issue of the check and buffer run time"
