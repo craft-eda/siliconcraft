@@ -3231,11 +3231,11 @@ measured = 1.967
 max = 29.841
 measured = 28.410
 [stages.limit."timer_vs_judge.delay.median_abs_ps"]
-max = 2.190
-measured = 2.076
+max = 0.615
+measured = 0.576
 [stages.limit."timer_vs_judge.delay.p95_abs_ps"]
-max = 158.854
-measured = 151.280
+max = 88.517
+measured = 84.292
 [stages.limit."timer_vs_judge.in_slew.median_abs_ps"]
 max = 0.069
 measured = 0.056
@@ -3243,35 +3243,35 @@ measured = 0.056
 max = 15.472
 measured = 14.725
 [stages.limit."timer_vs_judge.path.median_abs_ps"]
-max = 8.491
-measured = 8.078
+max = 3.390
+measured = 3.219
 [stages.limit."timer_vs_judge.path.p95_abs_ps"]
-max = 177.098
-measured = 168.656
+max = 107.370
+measured = 102.248
 [stages.limit."timer_vs_judge.sink_slew.median_abs_ps"]
-max = 11.654
-measured = 11.090
+max = 13.964
+measured = 13.290
 [stages.limit."timer_vs_judge.sink_slew.p95_abs_ps"]
-max = 152.076
-measured = 144.825
+max = 187.146
+measured = 178.225
 [stages.limit."timer_vs_judge.slew.median_abs_ps"]
 max = 5.276
 measured = 5.015
 [stages.limit."timer_vs_judge.slew.p95_abs_ps"]
-max = 91.620
-measured = 87.248
+max = 104.082
+measured = 99.116
 [stages.limit."timer_vs_judge.wire.median_abs_ps"]
 max = 3.510
 measured = 3.333
 [stages.limit."timer_vs_judge.wire.p95_abs_ps"]
-max = 149.979
-measured = 142.828
+max = 118.724
+measured = 113.061
 [stages.limit."timer_vs_sta_on_our_spef.delay.median_abs_ps"]
-max = 0.954
-measured = 0.899
+max = 0.216
+measured = 0.196
 [stages.limit."timer_vs_sta_on_our_spef.delay.p95_abs_ps"]
-max = 166.723
-measured = 158.775
+max = 73.810
+measured = 70.286
 [stages.limit."timer_vs_sta_on_our_spef.in_slew.median_abs_ps"]
 max = 0.019
 measured = 0.009
@@ -3279,32 +3279,32 @@ measured = 0.009
 max = 15.206
 measured = 14.473
 [stages.limit."timer_vs_sta_on_our_spef.path.median_abs_ps"]
-max = 6.705
-measured = 6.376
+max = 1.650
+measured = 1.562
 [stages.limit."timer_vs_sta_on_our_spef.path.p95_abs_ps"]
-max = 177.607
-measured = 169.140
+max = 63.495
+measured = 60.462
 [stages.limit."timer_vs_sta_on_our_spef.sink_slew.median_abs_ps"]
-max = 8.393
-measured = 7.984
+max = 9.371
+measured = 8.915
 [stages.limit."timer_vs_sta_on_our_spef.sink_slew.p95_abs_ps"]
-max = 107.238
-measured = 102.122
+max = 138.456
+measured = 131.853
 [stages.limit."timer_vs_sta_on_our_spef.slew.median_abs_ps"]
-max = 4.182
-measured = 3.973
+max = 4.713
+measured = 4.479
 [stages.limit."timer_vs_sta_on_our_spef.slew.p95_abs_ps"]
-max = 69.102
-measured = 65.802
+max = 91.313
+measured = 86.955
 [stages.limit."timer_vs_sta_on_our_spef.wire.median_abs_ps"]
-max = 0.417
-measured = 0.388
+max = 1.290
+measured = 1.219
 [stages.limit."timer_vs_sta_on_our_spef.wire.p95_abs_ps"]
-max = 115.325
-measured = 109.824
+max = 102.836
+measured = 97.929
 [stages.limit."tree_vs_timer.path.median_abs_ps"]
-max = 0.063
-measured = 0.051
+max = 0.060
+measured = 0.048
 [stages.limit."tree_vs_timer.path.p95_abs_ps"]
-max = 40.377
-measured = 38.445
+max = 39.029
+measured = 37.161

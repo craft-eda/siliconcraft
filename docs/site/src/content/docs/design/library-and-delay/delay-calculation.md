@@ -341,6 +341,24 @@ What the example shows:
 
 This is a modelling choice and not a defect: the driver delay of correlate mode comes from the waveform model, which charges the pi from the record of the arc and takes the shielding of the load as the physics of the circuit gives it, and the delay of both OpenSTA and the `ceff` arm depends on a fitted `Rd`. The judge of the driver models is SPICE (the sections above); OpenSTA is reported next to it, so the bench reports the difference and no knob moves it. The `[stages]` limits of `bench/reference/timing.toml` follow the measured values.
 
+### Measurement: the stage bench against OpenSTA
+
+`cargo xtask bench timing-correlate --stages` ([Timing correlation](/design/timing/timing-correlation/)) times 288 generated sky130 nets with OpenSTA on our SPEF, with OpenSTA on the trees of OpenROAD and with the timer, per edge and term. The limits of `[stages]` in `bench/reference/timing.toml` are 5 percent above the measured number plus 0.01 ps (`--print-limits` prints them). The table gives the absolute difference of the timer (waveform model) to OpenSTA on our SPEF and to the judge (OpenSTA on the trees of OpenROAD) in ps, median and 95th percentile, with the driver as the effective capacitance rule (`ceff`) for the three terms that the driver model changes.
+
+| Term | vs OpenSTA, `waveform` | vs OpenSTA, `ceff` | vs judge, `waveform` |
+|---|---|---|---|
+| sink slew | 8.92 / 131.9 | 7.98 / 102.1 | 13.29 / 178.2 |
+| driver slew | 4.48 / 87.0 | 3.97 / 65.8 | 5.11 / 99.1 |
+| wire delay | 1.22 / 97.9 | 0.39 / 109.8 | 3.45 / 113.1 |
+| delay | 0.20 / 70.3 | | 0.58 / 84.3 |
+| path | 1.56 / 60.5 | | 3.22 / 102.2 |
+
+The limits of the eight rows the waveform model moves are: sink slew median and 95th percentile against OpenSTA 9.371 and 138.456, and against the judge 13.964 and 187.146; driver slew against OpenSTA 4.713 and 91.313, and its 95th percentile against the judge 104.082; wire delay median against OpenSTA 1.290.
+
+Why the sink slew, the driver slew and the wire delay differ from OpenSTA. OpenSTA gives the driver a ramp with the slew of the effective capacitance and adds the Elmore delay of the wire at each sink (`dmp_ceff_elmore`). The waveform model gives the sinks the driving-point waveform of the driver on the pi, passed through the pole of the sink (`wire::shape`), so a sink sees the shape of the waveform and not a ramp: its slew and its delay at the threshold are read on that shape. The driver slew of the waveform model is the table slew scaled by the ratio of the waveform slews on the pi and on a capacitor, which is not the slew of the effective capacitance ramp either. The two shapes agree on a capacitive load and part on shielded nets, so the median moves by about 1 ps and the 95th percentile by 20 to 30 ps. The waveform shape is the one that follows SPICE (the measurements on shielded nets and on the sink behind a large resistance above, where the sink delay is within 4.4 percent of SPICE and the ramp rule is 11 to 19 percent fast), so the numbers against OpenSTA are reported and the limits follow them.
+
+The clock-to-output delay of a flop reads the clock slew of its pin: the transition of `set_clock_transition` for an ideal clock (200 ps on the bench), as OpenSTA does. The delay and path rows above include it.
+
 ### Measurement: design-rule agreement with OpenSTA after placement
 
 `serial_link.default` on sky130, our corpus placement (12645 cells, `bench corpus pnr`) and the ORFS placement with `repair_design` (`bench ref-pnr`), each timed by `siliconcraft` (`timing.wire = steiner`, `timing.delay_calc = correlate`, the RC of the platform `setRC.tcl`) and by OpenSTA in OpenROAD, once on its own wires (`estimate_parasitics -placement`) and once on our SPEF (`io.write_spef`), so that the delay calculation and the wires are compared apart. Violators pin by pin (`report_check_types -max_slew -max_capacitance -violators -digits 5` against `timing.drc`): matched, missed (OpenSTA only) and extra (`siliconcraft` only), with the largest ratio to the limit:
