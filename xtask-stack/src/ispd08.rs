@@ -1340,7 +1340,11 @@ minimum width 1 1 1 1\nminimum spacing 0 0 0 0\nvia spacing 0 0 0 0\n0 0 10 10\n
         assert_eq!(stages, Stage::ALL);
         // The estimate overflows, and a stage never ends worse than the one before it.
         assert!(rows[0].metrics.tof > 0, "the design must overflow at first");
-        assert!(rows[2].metrics.tof <= rows[0].metrics.tof, "{:?}", rows.iter().map(|r| r.metrics).collect::<Vec<_>>());
+        assert!(
+            rows[2].metrics.tof <= rows[0].metrics.tof,
+            "{:?}",
+            rows.iter().map(|r| r.metrics).collect::<Vec<_>>()
+        );
         assert!(rows[2].metrics.tof <= rows[1].metrics.tof);
         assert_eq!(rows[0].iterations, 0);
         assert!(rows[1].iterations > 0 && rows[1].iterations <= 6);
@@ -1442,7 +1446,11 @@ minimum width 1 1 1 1\nminimum spacing 0 0 0 0\nvia spacing 0 0 0 0\n0 0 10 10\n
         let stages: Vec<Stage> = rows.iter().map(|r| r.stage).collect();
         assert_eq!(stages, [Stage::Initial, Stage::Main, Stage::Refine]);
         assert!(rows[0].metrics.tof > 0);
-        assert!(rows[2].metrics.tof <= rows[0].metrics.tof, "{:?}", rows.iter().map(|r| r.metrics).collect::<Vec<_>>());
+        assert!(
+            rows[2].metrics.tof <= rows[0].metrics.tof,
+            "{:?}",
+            rows.iter().map(|r| r.metrics).collect::<Vec<_>>()
+        );
         // The last row is the final route as the evaluator takes it.
         let m = stage::evaluate(&p, &s.route_nets(None)).unwrap();
         assert_eq!(rows[2].metrics, m);

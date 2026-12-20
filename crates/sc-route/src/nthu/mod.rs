@@ -35,8 +35,8 @@ use sc_api::live::Live;
 use sc_grid::capacity::TRACK_FRAC_BITS;
 use sc_kernel::{Job, try_map};
 
-use crate::grid::{DemandMap, GIdx};
 use crate::codes::NET_COUNT;
+use crate::grid::{DemandMap, GIdx};
 use crate::negotiate::{IterStat, MainEnd, MazeStore, NegotiationReport, Stop};
 use crate::router::PatternRouter;
 use plane::{Faults, Net, Plane, Tile, Tp};
@@ -114,7 +114,7 @@ fn net_of(cells: &[(GIdx, GIdx)], edges: &[[u32; 2]], pins: usize, nx: usize) ->
     Net { npins, nodes, tps }
 }
 
-fn stat(k: u32, o: &plane::Overflow, rerouted: u64, refine: bool) -> IterStat {
+fn stat(k: u32, o: &plane::Overflow, rerouted: u64, refine: bool, pitch: u64) -> IterStat {
     let unit = f64::from(1_u32 << TRACK_FRAC_BITS);
     #[allow(
         clippy::cast_possible_truncation,
@@ -125,7 +125,7 @@ fn stat(k: u32, o: &plane::Overflow, rerouted: u64, refine: bool) -> IterStat {
         overflow: (o.tracks * unit) as i128,
         overflowed: o.edges,
         max_overflow: (o.max * unit) as i64,
-        demand: o.wire,
+        demand: o.wire * pitch,
         refine,
         rerouted,
         ..IterStat::default()
@@ -155,40 +155,11 @@ impl PatternRouter {
         let neg = self.p.negotiation.clone();
         let s = neg.nthu;
         let grid = &self.p.grid;
-        let (nx, ny) = (grid.tiles().nx(), grid.tiles().ny());
-        let nt = nx * ny;
-        let cap = grid.cap();
-        let (mut hcap, mut vcap) = (vec![0.0_f64; nt], vec![0.0_f64; nt]);
-        let unit = f64::from(1_u32 << TRACK_FRAC_BITS);
-        for l in 0..grid.layers() {
-            let sum = if grid.horizontal(l) {
-                &mut hcap
-            } else {
-                &mut vcap
-            };
-            for (t, c) in sum.iter_mut().enumerate() {
-                #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
-                let tile = t as sc_grid::Tile;
-                *c += f64::from(cap.tracks(l, tile)) / unit;
-            }
-        }
-        let ids: Vec<usize> = (0..self.nets.div_ceil(crate::router::NET_GRAIN)).collect();
-        let parts = try_map(&ids, |_, &c| {
-            let mut out = Vec::new();
-            let mut cells = Vec::new();
-            let lo = c * crate::router::NET_GRAIN;
-            for net in lo..(lo + crate::router::NET_GRAIN).min(self.nets) {
-                out.push(
-                    self.with_first(net, &mut cells, |t, _| net_of(t.cells, t.edges, t.pins, nx)),
-                );
-            }
-            Ok(out)
-        })?;
-        let nets: Vec<Net> = parts.into_iter().flatten().collect();
-        let mut plane = Plane::new(nx, ny, &hcap, &vcap, nets, Faults::default());
+        let nt = grid.tiles().len();
+        let (mut plane, pitch) = self.build_plane()?;
         plane.initial();
         let mut o = plane.overflow();
-        let mut iters = vec![stat(0, &o, 0, false)];
+        let mut iters = vec![stat(0, &o, 0, false, pitch)];
         let mut main_end = None;
         let mut ran = 0_u32;
         for it in 1..=s.iterations {
@@ -200,7 +171,7 @@ impl PatternRouter {
             plane.rebuild(&r.dirty)?;
             ran = it;
             o = plane.overflow();
-            iters.push(stat(it, &o, r.rerouted, false));
+            iters.push(stat(it, &o, r.rerouted, false, pitch));
             job.charge(r.rerouted.saturating_add(1))?;
             if o.edges > 0 && o.tracks <= s.switch_tracks {
                 main_end = Some(MainEnd::Threshold);
@@ -226,7 +197,7 @@ impl PatternRouter {
             let dexp = d0 + usize::from(neg.refine_margin_growth) * r as usize;
             let rerouted = plane.refine(dexp);
             o = plane.overflow();
-            iters.push(stat(k, &o, rerouted, true));
+            iters.push(stat(k, &o, rerouted, true, pitch));
             job.charge(rerouted.saturating_add(1))?;
         }
         let cur = DemandMap::new(grid.layers(), nt);
@@ -259,4 +230,45 @@ impl PatternRouter {
         });
         Ok(())
     }
+    /// The plane of the nets the router holds (the capacity of the layers of a direction summed
+    /// per edge, the trees of the estimate as segments) and the length of a tile in DBU, which
+    /// the report counts the wire length of the plane in.
+    fn build_plane(&self) -> Result<(Plane, u64), Diagnostic> {
+        let grid = &self.p.grid;
+        let (nx, ny) = (grid.tiles().nx(), grid.tiles().ny());
+        let nt = nx * ny;
+        let cap = grid.cap();
+        let (mut hcap, mut vcap) = (vec![0.0_f64; nt], vec![0.0_f64; nt]);
+        let unit = f64::from(1_u32 << TRACK_FRAC_BITS);
+        for l in 0..grid.layers() {
+            let sum = if grid.horizontal(l) {
+                &mut hcap
+            } else {
+                &mut vcap
+            };
+            for (t, c) in sum.iter_mut().enumerate() {
+                #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+                let tile = t as sc_grid::Tile;
+                *c += f64::from(cap.tracks(l, tile)) / unit;
+            }
+        }
+        // The wire length of the plane is in tiles; the report counts DBU, as the 3D scan does.
+        let [ax, ay] = grid.tiles().axis();
+        let pitch = u64::try_from(ax.len(0).min(ay.len(0))).unwrap_or(1);
+        let ids: Vec<usize> = (0..self.nets.div_ceil(crate::router::NET_GRAIN)).collect();
+        let parts = try_map(&ids, |_, &c| {
+            let mut out = Vec::new();
+            let mut cells = Vec::new();
+            let lo = c * crate::router::NET_GRAIN;
+            for net in lo..(lo + crate::router::NET_GRAIN).min(self.nets) {
+                out.push(
+                    self.with_first(net, &mut cells, |t, _| net_of(t.cells, t.edges, t.pins, nx)),
+                );
+            }
+            Ok(out)
+        })?;
+        let nets: Vec<Net> = parts.into_iter().flatten().collect();
+        Ok((Plane::new(nx, ny, &hcap, &vcap, nets, Faults::default()), pitch))
+    }
+
 }
