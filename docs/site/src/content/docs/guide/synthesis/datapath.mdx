@@ -245,6 +245,8 @@ The stage reads the constraints, so `io.read_sdc` comes before `synthesize`. The
 
 - `datapath.select` (on) turns the choice off: every adder stays Brent-Kung.
 - `datapath.max_candidates` bounds the candidates per adder, and with it the time of the stage.
+- `datapath.corners` (off) keeps Sklansky and Kogge-Stone among the candidates of every adder, whatever the thinning leaves.
+- `datapath.profile` (off) gives an adder that misses with every candidate prefix graphs built for the arrival times of its operand bits; the best of them is the candidate `profile`. It takes most of the time of the stage on a design that misses its clock. Try both on a design whose worst path ends behind an adder, and compare the paths after `synthesize`.
 - `datapath.force` sets the architecture of a region by its name, as `{adder.add0=kogge_stone}`, and `datapath.exclude` leaves a region as it is. Both are for experiments: compare the result with the choice of the stage.
 
 The report of the stage in [Finding arithmetic](#finding-arithmetic) shows the candidates of each region with their slack and area. The method is on [Logic and datapath](/design/frontend-and-synthesis/timing-driven/logic-and-datapath/#datapath-by-slack).
