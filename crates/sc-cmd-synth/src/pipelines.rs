@@ -90,7 +90,7 @@ pub(crate) const DCE: HostedPipeline = HostedPipeline {
 /// one place that says the order: the XOR rows are three ANDs first, then `balance`, `rewrite`,
 /// `refactor`, `balance`, `rewrite`, `rewrite -z`, `balance`, `refactor -z`, `rewrite -z`,
 /// `balance`, `resub -K 6 -N 2`, the sweep (`fraig`, budget `logic_opt.conflicts`) and `dc2`;
-/// then `area_extract` (the area cover and the extraction of common divisors) and the thirteen
+/// then `fx` (the area cover and the extraction of common divisors) and the thirteen
 /// commands of the script once more.
 pub(crate) const LOGIC_OPT: HostedPipeline = HostedPipeline {
     command: "synthesize",
@@ -111,7 +111,7 @@ pub(crate) const LOGIC_OPT: HostedPipeline = HostedPipeline {
         LogicCommand::RESUB,
         LogicCommand::FRAIG,
         LogicCommand::DC2,
-        LogicCommand::AREA_EXTRACT,
+        LogicCommand::FX,
         LogicCommand::BALANCE,
         LogicCommand::REWRITE,
         LogicCommand::REFACTOR,

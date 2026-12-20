@@ -52,6 +52,8 @@ pub const PASS_NAMES: &[&str] = &[
     "resub",
     "fraig",
     "dc2",
+    // The area cover by cuts and the fast extraction of common divisors (`fx` of SIS and ABC).
+    "fx",
     "choices",
     // Clock gating, the Bit IR to the netlist, and the netlist.
     "clock_gating",

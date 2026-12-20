@@ -276,6 +276,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "dc2",
     },
     FaultEnum {
+        name: "FxFault",
+        file: "crates/sc-synth/src/logic_opt/command.rs",
+        group: "fx",
+        prefix: "",
+        pass: "fx",
+    },
+    FaultEnum {
         name: "NumberFault",
         file: "crates/sc-word/src/numbering.rs",
         group: "gvn",

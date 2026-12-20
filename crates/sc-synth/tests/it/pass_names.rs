@@ -191,7 +191,9 @@ fn the_commands_of_the_script_are_in_the_table() {
     let ids: Vec<&str> = LogicCommand::METAS.iter().map(|m| m.name).collect();
     assert_eq!(
         ids,
-        ["balance", "rewrite", "refactor", "resub", "fraig", "dc2"]
+        [
+            "balance", "rewrite", "refactor", "resub", "fraig", "dc2", "fx"
+        ]
     );
     for id in ids {
         assert!(is_pass_name(id), "`{id}` is not in the table of pass names");

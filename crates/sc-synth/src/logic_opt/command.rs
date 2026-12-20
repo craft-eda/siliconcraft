@@ -103,7 +103,7 @@ pub enum ScriptCommand {
     Dc2,
     /// The area cover and the extraction of common divisors on the logic without a region tag,
     /// at most `rounds` rounds for each unit.
-    AreaExtract {
+    Fx {
         /// The most rounds of a unit, at least 1.
         rounds: u32,
     },
@@ -122,7 +122,7 @@ impl ScriptCommand {
             ScriptCommand::Resub,
             ScriptCommand::Fraig { conflicts },
             ScriptCommand::Dc2,
-            ScriptCommand::AreaExtract {
+            ScriptCommand::Fx {
                 rounds: AreaExtractParams::default().rounds,
             },
         ]
@@ -140,7 +140,7 @@ impl ScriptCommand {
             ScriptCommand::Resub => "resub",
             ScriptCommand::Fraig { .. } => "fraig",
             ScriptCommand::Dc2 => "dc2",
-            ScriptCommand::AreaExtract { .. } => "area_extract",
+            ScriptCommand::Fx { .. } => "fx",
         }
     }
 
@@ -156,7 +156,7 @@ impl ScriptCommand {
             ScriptCommand::Resub => "resub -K 6 -N 2",
             ScriptCommand::Fraig { .. } => "&get -n; &fraig",
             ScriptCommand::Dc2 => "&dc2",
-            ScriptCommand::AreaExtract { .. } => "&if -a -K 4; &fx; &st; &dc2",
+            ScriptCommand::Fx { .. } => "&if -a -K 4; &fx; &st; &dc2",
         }
     }
 
@@ -247,13 +247,13 @@ pub enum HookSwitch {
     /// The refactoring of `dc2` marks the nodes a replacement frees by the cone alone, also in a
     /// window of 12 leaves or fewer.
     DarRefactorMarksMffcOnly,
-    /// The cover of `area_extract` gives every node the first cut of its set.
+    /// The cover of `fx` gives every node the first cut of its set.
     AreaCoverTakesFirstCut,
-    /// The extraction of `area_extract` takes the divisor with the smallest saving each time.
+    /// The extraction of `fx` takes the divisor with the smallest saving each time.
     AreaLeastDivisorFirst,
-    /// `area_extract` keeps a round that does not have fewer AND gates.
+    /// `fx` keeps a round that does not have fewer AND gates.
     AreaKeepsAnyRound,
-    /// A unit of `area_extract` may hold gates with a region tag.
+    /// A unit of `fx` may hold gates with a region tag.
     AreaWorksInRegions,
 }
 
@@ -485,10 +485,10 @@ pub enum Dc2Fault {
     DarRefactorMarksMffcOnly,
 }
 
-/// The test-only faults of the pass `area_extract` (the `MUTATE:` line of a case writes
-/// `area_extract.<name>`).
+/// The test-only faults of the pass `fx` (the `MUTATE:` line of a case writes
+/// `fx.<name>`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AreaExtractFault {
+pub enum FxFault {
     /// The cover gives every node the first cut of its set, with no ranking and no area recovery.
     CoverTakesFirstCut,
     /// The extraction takes the divisor with the smallest saving each time.
@@ -499,23 +499,23 @@ pub enum AreaExtractFault {
     WorksInRegions,
 }
 
-impl AreaExtractFault {
+impl FxFault {
     /// Every fault, in a fixed order.
-    pub const ALL: &'static [AreaExtractFault] = &[
-        AreaExtractFault::CoverTakesFirstCut,
-        AreaExtractFault::LeastDivisorFirst,
-        AreaExtractFault::KeepsAnyRound,
-        AreaExtractFault::WorksInRegions,
+    pub const ALL: &'static [FxFault] = &[
+        FxFault::CoverTakesFirstCut,
+        FxFault::LeastDivisorFirst,
+        FxFault::KeepsAnyRound,
+        FxFault::WorksInRegions,
     ];
 
     /// The name of the fault in the `MUTATE:` line.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
-            AreaExtractFault::CoverTakesFirstCut => "cover_takes_first_cut",
-            AreaExtractFault::LeastDivisorFirst => "least_divisor_first",
-            AreaExtractFault::KeepsAnyRound => "keeps_any_round",
-            AreaExtractFault::WorksInRegions => "works_in_regions",
+            FxFault::CoverTakesFirstCut => "cover_takes_first_cut",
+            FxFault::LeastDivisorFirst => "least_divisor_first",
+            FxFault::KeepsAnyRound => "keeps_any_round",
+            FxFault::WorksInRegions => "works_in_regions",
         }
     }
 
@@ -523,10 +523,10 @@ impl AreaExtractFault {
     #[must_use]
     pub fn step(self) -> HookSwitch {
         match self {
-            AreaExtractFault::CoverTakesFirstCut => HookSwitch::AreaCoverTakesFirstCut,
-            AreaExtractFault::LeastDivisorFirst => HookSwitch::AreaLeastDivisorFirst,
-            AreaExtractFault::KeepsAnyRound => HookSwitch::AreaKeepsAnyRound,
-            AreaExtractFault::WorksInRegions => HookSwitch::AreaWorksInRegions,
+            FxFault::CoverTakesFirstCut => HookSwitch::AreaCoverTakesFirstCut,
+            FxFault::LeastDivisorFirst => HookSwitch::AreaLeastDivisorFirst,
+            FxFault::KeepsAnyRound => HookSwitch::AreaKeepsAnyRound,
+            FxFault::WorksInRegions => HookSwitch::AreaWorksInRegions,
         }
     }
 }
@@ -593,11 +593,7 @@ pub fn fault_hooks() -> Vec<(&'static str, &'static str, HookSwitch)> {
             .map(|f| ("fraig", f.name(), f.step())),
     );
     v.extend(Dc2Fault::ALL.iter().map(|f| ("dc2", f.name(), f.step())));
-    v.extend(
-        AreaExtractFault::ALL
-            .iter()
-            .map(|f| ("area_extract", f.name(), f.step())),
-    );
+    v.extend(FxFault::ALL.iter().map(|f| ("fx", f.name(), f.step())));
     v
 }
 
@@ -720,11 +716,11 @@ impl From<HookSwitch> for StepFaults {
                 ..Faults::default()
             }),
             HookSwitch::AreaKeepsAnyRound => session_fault(Faults {
-                area_extract_keeps_any_round: true,
+                fx_keeps_any_round: true,
                 ..Faults::default()
             }),
             HookSwitch::AreaWorksInRegions => session_fault(Faults {
-                area_extract_in_regions: true,
+                fx_in_regions: true,
                 ..Faults::default()
             }),
         }
@@ -734,9 +730,9 @@ impl From<HookSwitch> for StepFaults {
 /// What a command that works per unit counted on one module.
 #[derive(Clone, Debug, Default)]
 struct CommandStats {
-    /// The units of `dc2` or `area_extract`.
+    /// The units of `dc2` or `fx`.
     units: Option<Dc2Stats>,
-    /// The rounds of `area_extract`.
+    /// The rounds of `fx`.
     area: Option<AreaExtractStats>,
 }
 
@@ -792,18 +788,18 @@ pub struct StepReport {
     pub unit_gates: u64,
     /// The units of `dc2` that an earlier write made stale and a later round ran again.
     pub units_retried: u64,
-    /// The rounds of `area_extract` that were kept, over the units (0 for another command).
-    pub area_rounds_kept: u64,
-    /// The rounds of `area_extract` that were not kept.
-    pub area_rounds_dropped: u64,
-    /// The nodes of the covers of `area_extract`, over the rounds.
-    pub area_cover_nodes: u64,
-    /// The divisors that `area_extract` extracted, over the rounds.
-    pub area_divisors: u64,
-    /// The AND gates of the units of `area_extract` that kept a round, before.
-    pub area_ands_before: u64,
+    /// The rounds of `fx` that were kept, over the units (0 for another command).
+    pub fx_rounds_kept: u64,
+    /// The rounds of `fx` that were not kept.
+    pub fx_rounds_dropped: u64,
+    /// The nodes of the covers of `fx`, over the rounds.
+    pub fx_cover_nodes: u64,
+    /// The divisors that `fx` extracted, over the rounds.
+    pub fx_divisors: u64,
+    /// The AND gates of the units of `fx` that kept a round, before.
+    pub fx_ands_before: u64,
     /// The AND gates of the same units after their last kept round.
-    pub area_ands_after: u64,
+    pub fx_ands_after: u64,
 }
 
 impl StepReport {
@@ -959,13 +955,13 @@ impl LogicCommand {
                 },
             },
             "dc2" => ScriptCommand::Dc2,
-            "area_extract" => match int("logic_opt.area_rounds")? {
+            "fx" => match int("logic_opt.fx_rounds")? {
                 0 => {
                     return Err(bad(
-                        "the knob `logic_opt.area_rounds` is at least 1".to_owned()
+                        "the knob `logic_opt.fx_rounds` is at least 1".to_owned()
                     ));
                 }
-                rounds => ScriptCommand::AreaExtract { rounds },
+                rounds => ScriptCommand::Fx { rounds },
             },
             other => {
                 return Err(bad(format!(
@@ -1212,12 +1208,12 @@ impl LogicCommand {
     )
     .with_repeatable();
 
-    /// The description of the pass `area_extract`: option `rounds` bounds the rounds of a unit.
-    pub const AREA_EXTRACT: PassMeta = command_meta!(
-        "area_extract",
+    /// The description of the pass `fx`: option `rounds` bounds the rounds of a unit.
+    pub const FX: PassMeta = command_meta!(
+        "fx",
         "Cover the logic without a region tag by cuts of four inputs for area and extract the common divisors of the nodes, by unit"
     )
-    .with_options(&[("rounds", "logic_opt.area_rounds")])
+    .with_options(&[("rounds", "logic_opt.fx_rounds")])
     .with_repeatable();
 
     /// The passes of the script, in the order of the table of names.
@@ -1228,7 +1224,7 @@ impl LogicCommand {
         LogicCommand::RESUB,
         LogicCommand::FRAIG,
         LogicCommand::DC2,
-        LogicCommand::AREA_EXTRACT,
+        LogicCommand::FX,
     ];
 
     /// The description of the pass that runs `command`.
@@ -1241,7 +1237,7 @@ impl LogicCommand {
             ScriptCommand::Resub => LogicCommand::RESUB,
             ScriptCommand::Fraig { .. } => LogicCommand::FRAIG,
             ScriptCommand::Dc2 => LogicCommand::DC2,
-            ScriptCommand::AreaExtract { .. } => LogicCommand::AREA_EXTRACT,
+            ScriptCommand::Fx { .. } => LogicCommand::FX,
         }
     }
 
@@ -1346,7 +1342,7 @@ impl LogicCommand {
                         e @ Dc2Error::Unit { .. } => failed(&e),
                     })
             }
-            ScriptCommand::AreaExtract { rounds } => {
+            ScriptCommand::Fx { rounds } => {
                 par_area_extract_in(net, AreaExtractParams { rounds }, job)
                     .map(|area| CommandStats {
                         units: Some(area.units.clone()),
@@ -1394,12 +1390,12 @@ impl Pass<BitSubject> for LogicCommand {
                     r.units_retried += u64::from(d.retried);
                 }
                 if let Some(a) = ran.area {
-                    r.area_rounds_kept += a.rounds_kept;
-                    r.area_rounds_dropped += a.rounds_dropped;
-                    r.area_cover_nodes += a.cover_nodes;
-                    r.area_divisors += a.divisors;
-                    r.area_ands_before += a.ands_before;
-                    r.area_ands_after += a.ands_after;
+                    r.fx_rounds_kept += a.rounds_kept;
+                    r.fx_rounds_dropped += a.rounds_dropped;
+                    r.fx_cover_nodes += a.cover_nodes;
+                    r.fx_divisors += a.divisors;
+                    r.fx_ands_before += a.ands_before;
+                    r.fx_ands_after += a.ands_after;
                 }
                 net
             };

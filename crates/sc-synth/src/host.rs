@@ -247,12 +247,10 @@ impl Mutation {
                 .map(|f| Mutation::FfExtract(*f)),
             "strash" => StrashFault::parse(rest).map(Mutation::Strash),
             "expand_xor" => ExpandXorFault::parse(rest).map(Mutation::ExpandXor),
-            "balance" | "rewrite" | "refactor" | "resub" | "fraig" | "dc2" | "area_extract" => {
-                fault_hooks()
-                    .into_iter()
-                    .find(|(p, n, _)| *p == group && *n == rest)
-                    .map(|(p, n, f)| Mutation::Command(p, n, f))
-            }
+            "balance" | "rewrite" | "refactor" | "resub" | "fraig" | "dc2" | "fx" => fault_hooks()
+                .into_iter()
+                .find(|(p, n, _)| *p == group && *n == rest)
+                .map(|(p, n, f)| Mutation::Command(p, n, f)),
             "resource_share" => ShareFault::parse(rest).map(Mutation::ResourceShare),
             "expand_array_get" => ExpandFault::parse(rest).map(Mutation::ExpandArrayGet),
             "expand_shiftx" => ShiftxFault::parse(rest).map(Mutation::ExpandShiftx),
@@ -1129,7 +1127,7 @@ pub const BIT_PASSES: &[PassMeta] = &[
     LogicCommand::RESUB,
     LogicCommand::FRAIG,
     LogicCommand::DC2,
-    LogicCommand::AREA_EXTRACT,
+    LogicCommand::FX,
 ];
 
 fn bit_subject(text: &BitText, libs: Option<&Arc<LibSet>>) -> BitSubject {

@@ -150,7 +150,7 @@ fn a_round_that_does_not_shrink_the_unit_is_not_kept() {
     let (_, st, ands, sim) = run(
         &m,
         Faults {
-            area_extract_keeps_any_round: true,
+            fx_keeps_any_round: true,
             ..Faults::default()
         },
     );
@@ -183,7 +183,7 @@ fn the_gates_with_a_region_tag_are_left_alone() {
     let (_, st, _, sim) = run(
         &m,
         Faults {
-            area_extract_in_regions: true,
+            fx_in_regions: true,
             ..Faults::default()
         },
     );

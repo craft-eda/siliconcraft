@@ -135,7 +135,7 @@ pub use legalize_dff::{DffFault, DffReport, LegalizeDff, LegalizeRefinement, car
 #[cfg(feature = "testing")]
 pub use logic_opt::command::run_script_serial;
 pub use logic_opt::command::{
-    AreaExtractFault, BalanceFault, Dc2Fault, FraigFault, HookSwitch, LogicCommand, RefactorFault,
+    BalanceFault, Dc2Fault, FraigFault, FxFault, HookSwitch, LogicCommand, RefactorFault,
     ResubFault, RewriteFault, ScriptCommand, ScriptReport, StepFaults, StepReport, fault_hooks,
     run_script, run_script_into,
 };

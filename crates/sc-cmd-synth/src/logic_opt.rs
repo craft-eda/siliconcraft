@@ -1,7 +1,7 @@
 //! The stage `logic_opt`: technology-independent optimisation of the Bit IR by the native passes.
 //!
 //! The stage runs the pipeline of [`crate::pipelines::LOGIC_OPT`] on the stored body: each entry is
-//! one pass (`expand_xor`, or one command of the script: `balance`, `rewrite`, `refactor`, `resub`, `fraig`, `dc2`, `area_extract`) on the whole body of
+//! one pass (`expand_xor`, or one command of the script: `balance`, `rewrite`, `refactor`, `resub`, `fraig`, `dc2`, `fx`) on the whole body of
 //! each module, with its own phase, its own metric keys and a compaction at its commit. It builds
 //! the new Bit IR on a copy and opens its transaction only at the end, so a failure of any pass
 //! leaves the design as it was. The roles of the arithmetic regions that a pass takes out are
@@ -123,12 +123,12 @@ fn step_counts(steps: &[StepReport]) -> [(&'static str, u64); 26] {
         ("largest_unit", largest(|s| s.largest_unit)),
         ("unit_gates", sum(|s| s.unit_gates)),
         ("units_retried", sum(|s| s.units_retried)),
-        ("area_rounds_kept", sum(|s| s.area_rounds_kept)),
-        ("area_rounds_dropped", sum(|s| s.area_rounds_dropped)),
-        ("area_cover_nodes", sum(|s| s.area_cover_nodes)),
-        ("area_divisors", sum(|s| s.area_divisors)),
-        ("area_ands_before", sum(|s| s.area_ands_before)),
-        ("area_ands_after", sum(|s| s.area_ands_after)),
+        ("fx_rounds_kept", sum(|s| s.fx_rounds_kept)),
+        ("fx_rounds_dropped", sum(|s| s.fx_rounds_dropped)),
+        ("fx_cover_nodes", sum(|s| s.fx_cover_nodes)),
+        ("fx_divisors", sum(|s| s.fx_divisors)),
+        ("fx_ands_before", sum(|s| s.fx_ands_before)),
+        ("fx_ands_after", sum(|s| s.fx_ands_after)),
     ]
 }
 
@@ -173,7 +173,7 @@ impl Command<Ctx> for LogicOptCmd {
             &[],
         )
         .with_description(
-            "Optimises the logic between the cut points of the Bit IR as a pipeline of passes, one pass for each command of the script, each on the whole stored body of the module and ending in a compaction of its rows. The pipeline is the `pipeline` key of the step or the default one: `expand_xor` (every XOR row as three AND rows, the form the passes after it see), then `balance, rewrite, refactor, balance, rewrite, rewrite{zeros=true}, balance, refactor{zeros=true}, rewrite{zeros=true}, balance, resub{k=6,n=2}, fraig, dc2` (ABC: `balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2; &fraig -x -C <logic_opt.conflicts>; &dc2`). The sweep `fraig` merges the nodes that SAT proves equal, with at most `logic_opt.conflicts` conflicts at a node; `dc2` is heavy rewriting of the AIG. After that script come `area_extract` and the thirteen commands of the script once more. `area_extract` works on the gates without a region tag, by unit: it covers the unit by cuts of four inputs for area, extracts the common divisors of the nodes of the cover (single cubes of two literals and sums of two cubes), builds AND gates again and runs `dc2`; a round is kept only when the unit has fewer AND gates after it, and a unit gets at most `logic_opt.area_rounds` rounds. A pass that leaves the pipeline is not run, so the pipeline text is the one way to choose the passes. Flops, latches, clock gates, cells and instances are never changed. Gates of an array region or of an arithmetic region, and with `logic_opt.keep_mux` the four-way multiplexer shapes that the library has a cell for, are left alone by every command.\n\n\
+            "Optimises the logic between the cut points of the Bit IR as a pipeline of passes, one pass for each command of the script, each on the whole stored body of the module and ending in a compaction of its rows. The pipeline is the `pipeline` key of the step or the default one: `expand_xor` (every XOR row as three AND rows, the form the passes after it see), then `balance, rewrite, refactor, balance, rewrite, rewrite{zeros=true}, balance, refactor{zeros=true}, rewrite{zeros=true}, balance, resub{k=6,n=2}, fraig, dc2` (ABC: `balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2; &fraig -x -C <logic_opt.conflicts>; &dc2`). The sweep `fraig` merges the nodes that SAT proves equal, with at most `logic_opt.conflicts` conflicts at a node; `dc2` is heavy rewriting of the AIG. After that script come `fx` and the thirteen commands of the script once more. `fx` works on the gates without a region tag, by unit: it covers the unit by cuts of four inputs for area, extracts the common divisors of the nodes of the cover (single cubes of two literals and sums of two cubes), builds AND gates again and runs `dc2`; a round is kept only when the unit has fewer AND gates after it, and a unit gets at most `logic_opt.fx_rounds` rounds. A pass that leaves the pipeline is not run, so the pipeline text is the one way to choose the passes. Flops, latches, clock gates, cells and instances are never changed. Gates of an array region or of an arithmetic region, and with `logic_opt.keep_mux` the four-way multiplexer shapes that the library has a cell for, are left alone by every command.\n\n\
             Each pass runs in parallel on the whole body and gives the same result at any thread count. It has its own phase and its own metric keys (`synth.<pass>.<k>.*`), numbered by its place among the entries of its name. A role of an arithmetic region that a compaction would drop is taken out first and noted (`SYN0918`, `SYN0921`, `SYN0923`); the regions that lost a boundary signal are dissolved at the end of the stage. With `run.self_check` each pass is compared with its input by simulation. The pass count and the gate counts before and after are in the output; the area is estimated by pricing each AND at the smallest usable 2-input AND cell in any phase and each XOR at the smallest usable XOR or XNOR cell, an XOR being found by its shape of three ANDs. A pass that fails is an error and the design is as it was. `synth.check` and the external checker decide equivalence.",
         )
         .with_see_also(&["synthesize", "lib.load"])
@@ -191,7 +191,7 @@ impl Command<Ctx> for LogicOptCmd {
             "resub",
             "fraig",
             "dc2",
-            "area_extract",
+            "fx",
         ])
         .with_summary(&["synth.logic_opt.aig_ands_after", "synth.logic_opt.area_after_um2"])
         .with_facts(

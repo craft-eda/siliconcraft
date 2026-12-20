@@ -188,9 +188,9 @@ pub struct Faults {
     pub fx_least_divisor: bool,
     /// `area_extract` ([`crate::area_extract`]) keeps a round that does not have fewer AND gates
     /// than the job it started from.
-    pub area_extract_keeps_any_round: bool,
+    pub fx_keeps_any_round: bool,
     /// A unit of `area_extract` may hold gates with a region tag.
-    pub area_extract_in_regions: bool,
+    pub fx_in_regions: bool,
     /// The proofs of the parallel sweep read the network as it was, not reduced by the merges
     /// of the earlier rounds.
     pub par_sweep_plain_view: bool,

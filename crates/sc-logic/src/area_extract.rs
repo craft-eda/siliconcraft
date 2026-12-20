@@ -1,5 +1,5 @@
 //! The area cover and the extraction of common divisors on the logic without a region tag: the
-//! command `area_extract` of the stage `logic_opt`.
+//! command `fx` of the stage `logic_opt`.
 //!
 //! **A round** on the job of a unit: the area-oriented cover by cuts of four leaves
 //! ([`crate::area_cover`]), each node of the cover as an irredundant sum of products
@@ -292,7 +292,7 @@ fn run_job(
         let (next, luts, divisors) = round(&cur, faults, part_nodes).map_err(fail)?;
         n.cover_nodes.fetch_add(luts, Ordering::Relaxed);
         n.divisors.fetch_add(divisors, Ordering::Relaxed);
-        if next.ands.len() < cur.ands.len() || faults.area_extract_keeps_any_round {
+        if next.ands.len() < cur.ands.len() || faults.fx_keeps_any_round {
             cur = next;
             kept += 1;
         } else {
@@ -337,7 +337,7 @@ pub fn par_area_extract_with<S: Storage + Sync>(
     let n = Counters::default();
     let run = |aig: &Aig, k: u32| run_job(aig, params, k, faults, part_nodes, job, &n);
     let unit = UnitRun {
-        untagged_only: !faults.area_extract_in_regions,
+        untagged_only: !faults.fx_in_regions,
         run: &run,
     };
     let units = par_units_with(s, &unit, job, chunk_cost)?;

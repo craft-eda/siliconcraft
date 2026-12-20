@@ -1,5 +1,5 @@
-# RUN: bit(area_extract)
-# MUTATE: area_extract.works_in_regions
+# RUN: bit(fx)
+# MUTATE: fx.works_in_regions
 sc.bit 1
 dp_region #0 "r"
 module "m" {

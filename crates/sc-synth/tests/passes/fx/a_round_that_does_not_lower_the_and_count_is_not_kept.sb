@@ -1,5 +1,5 @@
-# RUN: bit(area_extract)
-# MUTATE: area_extract.keeps_any_round
+# RUN: bit(fx)
+# MUTATE: fx.keeps_any_round
 sc.bit 1
 module "m" {
   %1 = input "a" 0
