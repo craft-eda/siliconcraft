@@ -238,6 +238,216 @@ fn clock_slew_changes_the_clock_to_output_delay_and_the_setup() {
     );
 }
 
+/// The early or late arrival `[rise, fall]` of the one tag at `name`.
+fn arrival_of(t: &mut Timer, name: &str, el: El) -> [f64; 2] {
+    let v = at(t, name);
+    let a = t.arrival(v, SC).unwrap();
+    assert_eq!(a.len(), 1, "{name}: {a:?}");
+    a[0].1[el.idx()]
+}
+
+/// `set_clock_transition` is the slew at the clock pins of an ideal clock: the clock-to-output
+/// arc and the setup table read it (late side `-max`, early side `-min`, edge at the pin).
+#[test]
+fn the_clock_transition_of_an_ideal_clock_is_the_slew_at_its_clock_pins() {
+    let (mut t, d) = timer(
+        &tree(),
+        &format!(
+            "{HEAD}{CLK_SLEW}set_clock_transition -max 40 [get_clocks clk]\n\
+             set_clock_transition -min 10 [get_clocks clk]\n"
+        ),
+    );
+    assert!(!codes(&d).contains(&"SDC0015"), "{d:?}");
+    let v = at(&mut t, "u_ff1/CK");
+    let s = t.slew(v, SC).unwrap();
+    // The pin slew itself stays the ideal 0; the flop reads the transition.
+    close2(s[El::Late.idx()], [0.0, 0.0]);
+    close2(
+        arrival_of(&mut t, "u_ff1/Q", El::Late),
+        [ckq_d(true, 40.0, 1.5), ckq_d(false, 40.0, 1.5)],
+    );
+    close2(
+        arrival_of(&mut t, "u_ff1/Q", El::Early),
+        [ckq_d(true, 10.0, 1.5), ckq_d(false, 10.0, 1.5)],
+    );
+    // Setup at `u_ff2/D`: the setup table reads the late clock slew at the capture pin.
+    let q = late(&mut t, "u_ff1/Q");
+    let d2 = at(&mut t, "u_ff2/D");
+    let s = t.slack(d2, SC, El::Late).unwrap().unwrap();
+    let ds = [ckq_s(true, 1.5), ckq_s(false, 1.5)];
+    close2(
+        s,
+        [
+            1000.0 - setup(true, ds[0], 40.0) - q[0],
+            1000.0 - setup(false, ds[1], 40.0) - q[1],
+        ],
+    );
+}
+
+/// The transition of a clock with a rise and a fall value is read at the edge at the clock pin,
+/// and a propagated clock ignores it (SDC 2.2: the transition applies to ideal clocks).
+#[test]
+fn the_clock_transition_is_per_edge_and_ignored_by_a_propagated_clock() {
+    let (mut t, _) = timer(
+        &tree(),
+        &format!(
+            "{HEAD}{CLK_SLEW}set_clock_transition -rise 40 [get_clocks clk]\n\
+             set_clock_transition -fall 90 [get_clocks clk]\n"
+        ),
+    );
+    // The flop launches at the rising edge at its pin.
+    close2(
+        late(&mut t, "u_ff1/Q"),
+        [ckq_d(true, 40.0, 1.5), ckq_d(false, 40.0, 1.5)],
+    );
+    let (mut p, _) = timer(
+        &tree(),
+        &format!(
+            "{HEAD}{CLK_SLEW}set_clock_transition 90 [get_clocks clk]\n\
+             set_propagated_clock [get_clocks clk]\n"
+        ),
+    );
+    let (lat, slew) = tree_lat();
+    close2(
+        late(&mut p, "u_ff1/Q"),
+        [
+            lat[0] + ckq_d(true, slew[0], 1.5),
+            lat[0] + ckq_d(false, slew[0], 1.5),
+        ],
+    );
+}
+
+/// The clock slew `[rf]` of the timer at `name` for `el`, as the checks read it.
+fn clock_slew_at(t: &mut Timer, name: &str, el: El) -> [f64; 2] {
+    let v = at(t, name);
+    t.forward_ready(&sc_kernel::Job::new(None)).unwrap();
+    t.clock_slew_ready(v, SC, el).unwrap()
+}
+
+const TWO_CLOCKS: &str = "create_clock -name clkb -period 800 -add [get_ports clk]\n\
+     set_clock_transition -rise -max 40 [get_clocks clk]\n\
+     set_clock_transition -rise -min 10 [get_clocks clk]\n\
+     set_clock_transition -fall -max 55 [get_clocks clk]\n\
+     set_clock_transition -fall -min 15 [get_clocks clk]\n\
+     set_clock_transition -rise -max 90 [get_clocks clkb]\n\
+     set_clock_transition -rise -min 20 [get_clocks clkb]\n\
+     set_clock_transition -fall -max 65 [get_clocks clkb]\n\
+     set_clock_transition -fall -min 5 [get_clocks clkb]\n";
+
+/// Two ideal clocks reach one pin: the late side takes the larger transition of the clocks and
+/// the early side the smaller, per edge at the pin (behind one inverter, so that the edge at
+/// the pin is not the edge at the source).
+#[test]
+fn two_ideal_clocks_at_a_pin_give_the_larger_late_and_the_smaller_early_transition() {
+    let snap = design(
+        &[
+            ("u_i1", "INV", &[("A", "n_clk"), ("Y", "n1")]),
+            ("u_ff1", "DFF", &[("CK", "n1"), ("D", "n_d"), ("Q", "n_o")]),
+        ],
+        PORTS,
+    );
+    let (mut t, _) = timer(&snap, &format!("{HEAD}{CLK_SLEW}{TWO_CLOCKS}"));
+    close2(clock_slew_at(&mut t, "u_ff1/CK", El::Late), [90.0, 65.0]);
+    close2(clock_slew_at(&mut t, "u_ff1/CK", El::Early), [10.0, 5.0]);
+}
+
+/// The early side of the transition is the one hold reads: the early clock-to-output arrival
+/// takes `-min`, so the hold slack follows it.
+#[test]
+fn the_hold_side_reads_the_minimum_transition() {
+    let (mut t, _) = timer(
+        &tree(),
+        &format!(
+            "{HEAD}{CLK_SLEW}set_clock_transition -max 40 [get_clocks clk]\n\
+             set_clock_transition -min 10 [get_clocks clk]\n"
+        ),
+    );
+    let d2 = at(&mut t, "u_ff2/D");
+    let h = t.slack(d2, SC, El::Early).unwrap().unwrap();
+    let ds = [ckq_s(true, 1.5), ckq_s(false, 1.5)];
+    close2(
+        h,
+        [
+            ckq_d(true, 10.0, 1.5) - hold(true, ds[0]),
+            ckq_d(false, 10.0, 1.5) - hold(false, ds[1]),
+        ],
+    );
+}
+
+/// A flop clocked on the falling edge reads the transition of the falling edge at its pin.
+#[test]
+fn a_falling_edge_flop_reads_the_fall_transition() {
+    let snap = design(
+        &[
+            (
+                "u_ff1",
+                "DFFN",
+                &[("CK", "n_clk"), ("D", "n_d"), ("Q", "n_q")],
+            ),
+            (
+                "u_ff2",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_q"), ("Q", "n_o")],
+            ),
+        ],
+        PORTS,
+    );
+    let (mut t, _) = timer(
+        &snap,
+        &format!(
+            "{HEAD}{CLK_SLEW}set_clock_transition -rise 40 [get_clocks clk]\n\
+             set_clock_transition -fall 90 [get_clocks clk]\n"
+        ),
+    );
+    close2(
+        late(&mut t, "u_ff1/Q"),
+        [
+            500.0 + ckq_d(true, 90.0, 1.5),
+            500.0 + ckq_d(false, 90.0, 1.5),
+        ],
+    );
+    close2(
+        late(&mut t, "u_ff2/Q"),
+        [ckq_d(true, 40.0, 0.0), ckq_d(false, 40.0, 0.0)],
+    );
+}
+
+/// A pin that an ideal and a propagated clock both reach is an ideal pin: the transition of the
+/// ideal clock is its slew.
+#[test]
+fn a_pin_of_an_ideal_and_a_propagated_clock_has_the_ideal_transition() {
+    let (mut t, _) = timer(
+        &tree(),
+        &format!(
+            "{HEAD}{CLK_SLEW}create_clock -name clkb -period 800 -add [get_ports clk]\n\
+             set_propagated_clock [get_clocks clk]\n\
+             set_clock_transition -rise 40 [get_clocks clkb]\n\
+             set_clock_transition -fall 55 [get_clocks clkb]\n"
+        ),
+    );
+    let (_, slew) = tree_lat();
+    assert!(
+        (slew[0] - 40.0).abs() > 1.0,
+        "the cases must differ: {slew:?}"
+    );
+    close2(clock_slew_at(&mut t, "u_ff1/CK", El::Late), [40.0, 55.0]);
+}
+
+/// A pin that only a propagated clock reaches keeps the propagated slew whatever the transition
+/// says.
+#[test]
+fn a_propagated_pin_ignores_the_transition_in_the_accessor() {
+    let (mut t, _) = timer(
+        &tree(),
+        &format!(
+            "{HEAD}{CLK_SLEW}set_clock_transition 90 [get_clocks clk]\n\
+             set_propagated_clock [get_clocks clk]\n"
+        ),
+    );
+    let (_, slew) = tree_lat();
+    close2(clock_slew_at(&mut t, "u_ff1/CK", El::Late), slew);
+}
+
 /// A pin of `set_propagated_clock`: the clock is propagated from that pin on, with its delay
 /// from the source (the reading of the reference timer on the harness case), and the pins
 /// before it stay ideal.

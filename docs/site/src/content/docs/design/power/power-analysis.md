@@ -185,7 +185,7 @@ The nets form a graph with an arc from each net a net reads. Reads of the same c
 - **Output pins no net carries.** Internal power at the load 0, from the activity of the pin (see Activity); no switching power.
 - **Groups.** A macro block, an I/O pad, the clock network (every output pin of the cell is in it, so also a cell with no output), the registers (a cell with a sequential description, which a clock gate has) and the combinational cells, in this order. An output pin no net carries is in the clock network when an input pin its function reads is, or the clock pin of a clock gate that drives it; a register output reads no pin, so it is not.
 
-The slews of the clock network come from the timer's clock times. An ideal clock has slew 0, as in the timer, and a note counts the uses (`PWR0027`).
+The slews of the clock network are those of the timer's clock slew at each pin: the propagated slew, or the largest `set_clock_transition` of the ideal clocks that reach the pin (0 without one), as the timer reads it for the clock-to-output arcs.
 
 ## Differences from the reference tool
 
@@ -207,7 +207,6 @@ Each difference is a decision. The reference tool is the OpenSTA of `nix/opensta
 | Inout pin | output rule for groups with a related pin, input rule for the others | adds input power for any pin that can be an input (lines 1150-1157) |
 | Overlapping leakage conditions | the first group wins, with a warning | the sum of the groups; the duty of a group of value 0 is left out of the rest (lines 1534-1564) |
 | Probability of a state that names the output | the joint probability of the assignment of the cell: a condition on the output pin is rewritten over the inputs the function reads, so the states of a cell add up to 1 | the product of the probabilities of the pins in the condition, the output pin taken as independent of the inputs; the weights of an inverter with the states `A * !Y` and `!A * Y` add up to 0.5 and the unconditional value is not added. The leakage of such cells is lower there (an inverter: half) |
-| Ideal clock slew | 0 | the clock transition (lines 1231-1242) |
 | Macro and pad | by LEF class | by Liberty attributes (line 445) |
 | Voltage | `nom_voltage` | voltage of the operating conditions |
 | Cells without Liberty | left out, counted | skipped |

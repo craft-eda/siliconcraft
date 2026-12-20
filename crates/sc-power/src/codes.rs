@@ -62,8 +62,6 @@ pub const STATE_VARIABLE: Code = Code::note("PWR0023");
 pub const NO_LIBERTY: Code = Code::note("PWR0025");
 /// A condition of a power group reads an input pin the design does not connect.
 pub const UNCONNECTED_PIN: Code = Code::note("PWR0026");
-/// A pin of the clock network has no clock times, so its slew is 0.
-pub const NO_CLOCK_TIMES: Code = Code::note("PWR0027");
 /// A register has an asynchronous clear or preset on a net that takes the default activity.
 pub const ASYNC_DEFAULT: Code = Code::note("PWR0024");
 
@@ -456,16 +454,6 @@ pub const CODES: &[CodeInfo] = &[
                       the design does not connect, so no net gives its probability. It is \
                       taken as 0.5. The message gives the number of uses and the first cell. \
                       Severity: note.",
-    },
-    CodeInfo {
-        code: NO_CLOCK_TIMES,
-        summary: "Clock pins without clock times",
-        explanation: "The related pin of an internal power group, or an input pin with \
-                      internal power, is a pin of the clock network that has no propagated \
-                      clock (a pin of an ideal clock), so the timer has no clock slew for it. \
-                      The slew 0 is used, as the timer does for the clock-to-output arcs. A \
-                      propagated clock gives its own slews. The message gives the number of \
-                      uses and the first cell. Severity: note.",
     },
     CodeInfo {
         code: ASYNC_DEFAULT,
@@ -861,7 +849,7 @@ mod tests {
 
     #[test]
     fn power_codes_are_valid() {
-        const RETIRED: [u32; 4] = [20, 58, 91, 104];
+        const RETIRED: [u32; 5] = [20, 27, 58, 91, 104];
         let mut seen = std::collections::BTreeSet::new();
         for c in CODES {
             let s = c.code.as_str();
@@ -872,9 +860,9 @@ mod tests {
             let want = format!("Severity: {sev}.");
             assert!(c.explanation.ends_with(&want), "{s}");
         }
-        // PWR0001 to PWR0108 with no gap, except the retired `PWR0020` and the codes that
+        // PWR0001 to PWR0108 with no gap, except the retired `PWR0020` and `PWR0027` and the codes that
         // `DB0225` replaced.
-        assert_eq!(CODES.len(), 104);
+        assert_eq!(CODES.len(), 103);
         for n in (1..=108).filter(|n| !RETIRED.contains(n)) {
             assert!(
                 seen.contains(&format!("PWR{n:04}")),

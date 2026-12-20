@@ -441,6 +441,27 @@ mod tests {
     }
 
     #[test]
+    fn clock_transition_is_stored() {
+        let src = "set_clock_transition -fall -max 0.2 [get_clocks c]";
+        assert_eq!(
+            one(src),
+            Cmd::SetClockTransition {
+                value: 0.2,
+                rf: RiseFall::Fall,
+                mm: MinMax::Max,
+                clocks: vec![query(src, "", "[get_clocks c]", QueryKind::Clocks, &["c"])],
+            }
+        );
+        let (_, d) = run("set_clock_transition 0.1 [get_clocks c]").unwrap();
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(codes(&errs("set_clock_transition 1")), ["SDC0010"]);
+        assert_eq!(
+            codes(&errs("set_clock_transition 1 [get_ports p]")),
+            ["SDC0005"]
+        );
+    }
+
+    #[test]
     fn latency_and_uncertainty() {
         let src = "set_clock_latency -source -late -rise -clock [get_clocks c] -1.5 [get_ports p]";
         assert_eq!(
@@ -1037,7 +1058,7 @@ mod tests {
 
     #[test]
     fn ignored_commands_fold() {
-        let src = "set_max_area 4\nset_max_area 5\nset_max_area 6\nset_clock_transition 0.1 [get_clocks c]\ncurrent_design t";
+        let src = "set_max_area 4\nset_max_area 5\nset_max_area 6\nset_ideal_transition 0.1 [get_pins c]\ncurrent_design t";
         let (c, d) = run(src).unwrap();
         assert_eq!(c.len(), 1);
         assert_eq!(codes(&d), ["SDC0003", "SDC0015"]);
@@ -1047,21 +1068,17 @@ mod tests {
         assert_eq!(d[1].payload["count"], 1);
         assert_eq!(d[1].severity(), Severity::Warning);
         assert!(
-            d[1].message.contains("the clock transition is not applied"),
+            d[1].message.contains("the ideal transition is not applied"),
             "{}",
             d[1].message
         );
         assert!(!d[1].message.contains('#'), "{}", d[1].message);
-        assert_eq!(text(src, &d[1]), "set_clock_transition");
+        assert_eq!(text(src, &d[1]), "set_ideal_transition");
     }
 
     #[test]
     fn commands_that_can_make_timing_optimistic_warn() {
         let rows = [
-            (
-                "set_clock_transition 0.1 [get_clocks c]",
-                "the clock transition is not applied",
-            ),
             (
                 "set_ideal_latency 1 [get_pins p]",
                 "the ideal latency is not applied",
@@ -1393,6 +1410,7 @@ mod tests {
                 Cmd::CreateClock { .. } => "create_clock",
                 Cmd::CreateGeneratedClock { .. } => "create_generated_clock",
                 Cmd::SetClockLatency { .. } => "set_clock_latency",
+                Cmd::SetClockTransition { .. } => "set_clock_transition",
                 Cmd::SetClockUncertainty { .. } => "set_clock_uncertainty",
                 Cmd::SetClockGroups { .. } => "set_clock_groups",
                 Cmd::SetIoDelay {

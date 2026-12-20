@@ -1053,7 +1053,7 @@ fn launch(
                 from: Origin::Internal,
                 exc,
             };
-            // The slew of a propagated clock at the pin, or 0 at an ideal clock pin.
+            // The slew of a propagated clock at the pin, or the transition of the ideal clocks.
             let (s_in, _) = cv.clock_slew(uid, el, pin_edge);
             for &out_rf in out_edges(rec.sense, pin_edge) {
                 let Some(r) = eval_cell(env, rec, v, s_in, el, out_rf, out) else {

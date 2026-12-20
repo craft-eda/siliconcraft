@@ -1,0 +1,39 @@
+sc.netlist 1
+liberty ../libs/sky130.lib
+tech_lef ../libs/sky130.tlef
+cell_lef ../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.02 0.1
+sdc create_clock -name clk -period 1 [get_ports clk]
+sdc set_clock_transition -rise 0.2 [get_clocks clk]
+sdc set_clock_transition -fall 0.1 [get_clocks clk]
+sdc set_input_delay 0.1 -clock clk [get_ports a]
+sdc set_input_transition 0.02 [get_ports a]
+die 0 0 100000 100000
+pin clk 0 10000
+pin a 0 50000
+place d 5000 5000
+place f0 7000 6000
+module top (clk, a);
+  input clk;
+  input a;
+  wire w;
+  wire q0;
+  sky130_fd_sc_hd__inv_1 d (.A(a), .Y(w));
+  sky130_fd_sc_hd__dfxtp_1 f0 (.CLK(clk), .D(w), .Q(q0));
+endmodule

@@ -13,8 +13,8 @@ use sc_db::library::{
 };
 use sc_kernel::{Job, run_at};
 use sc_power::codes::{
-    CONDITION_TOO_LARGE, NO_CLOCK_TIMES, NO_LEAKAGE, NO_LIBERTY, NO_RELATED_PIN, NO_SLEW,
-    NO_VOLTAGE, STATE_VARIABLE, UNCONNECTED_PIN,
+    CONDITION_TOO_LARGE, NO_LEAKAGE, NO_LIBERTY, NO_RELATED_PIN, NO_SLEW, NO_VOLTAGE,
+    STATE_VARIABLE, UNCONNECTED_PIN,
 };
 use sc_power::{
     Activity, ActivitySource, Group, InstPower, PowerKnobs, PowerReport, analyse, propagate,
@@ -426,27 +426,26 @@ fn a_group_with_two_related_pins_counts_once() {
     );
 }
 
-/// A pin of an ideal clock has no clock times: it takes the slew 0, like the timer, and a note
-/// counts these pins. A propagated clock has times at every pin and no note.
+/// A pin of an ideal clock has the transition of `set_clock_transition` as its slew, as the
+/// timer reads it for the clock-to-output arcs: the internal power of the clock buffer and of
+/// the flop follows it.
 #[test]
-fn clock_pins_without_clock_times_are_a_note_not_a_silent_zero() {
+fn an_ideal_clock_pin_has_the_clock_transition_as_its_slew() {
     let sdc =
         format!("{SDC}set_input_delay 0 -clock clk [get_ports d]\nset_load 0.01 [get_ports q]\n");
-    let snap = design_on(common::sky130(), MIX, &sdc);
-    let (rep, notes, _) = run_power(&snap, &[("d", 1.0, 0.5)]).unwrap();
-    let n = notes.iter().find(|d| d.code() == NO_CLOCK_TIMES).unwrap();
-    // The clock buffer reads its input pin, the flop its clock pin for the input power and for
-    // the group of Q.
-    assert!(n.message.contains("3 uses"), "{}", n.message);
-    assert!(n.message.contains("clkbuf_1"), "{}", n.message);
-    assert!(of(&rep, inst(&snap, "cb")).internal_nw > 0.0);
-    let propagated = format!("{sdc}set_propagated_clock [get_clocks clk]\n");
-    let snap = design_on(common::sky130(), MIX, &propagated);
-    let (_, notes, _) = run_power(&snap, &[("d", 1.0, 0.5)]).unwrap();
-    assert!(
-        notes.iter().all(|d| d.code() != NO_CLOCK_TIMES),
-        "{notes:?}"
-    );
+    let run = |sdc: &str| {
+        let snap = design_on(common::sky130(), MIX, sdc);
+        let (rep, _, _) = run_power(&snap, &[("d", 1.0, 0.5)]).unwrap();
+        (
+            of(&rep, inst(&snap, "cb")).internal_nw,
+            of(&rep, inst(&snap, "ff")).internal_nw,
+        )
+    };
+    let (cb0, f0) = run(&sdc);
+    let (cb1, f1) = run(&format!("{sdc}set_clock_transition 0.3 [get_clocks clk]\n"));
+    assert!(cb0 > 0.0 && f0 > 0.0);
+    assert!((cb1 - cb0).abs() > 1e-6 * cb0, "{cb0} {cb1}");
+    assert!((f1 - f0).abs() > 1e-6 * f0, "{f0} {f1}");
 }
 
 /// The groups of an output pin share its transitions by the density of the related pin times

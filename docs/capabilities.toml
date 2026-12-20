@@ -1309,11 +1309,20 @@ note = "Tie cells and `set_case_analysis` values propagate through cells and dis
 
 [[capability]]
 guide = "preparing/timing-constraints#clock-transition-and-path-segments"
-name = "set_clock_transition, path segmentation for internal pins"
+name = "Path segmentation for internal pins"
 need = "Constraint semantics"
 reference = "OpenSTA"
 status = "planned"
-issues = [150, 134]
+issues = [134]
+
+[[capability]]
+guide = "preparing/timing-constraints#clock-transition-and-path-segments"
+name = "set_clock_transition on ideal clocks"
+need = "Constraint semantics"
+reference = "OpenSTA"
+status = "done"
+issues = [150]
+note = "The transition of an ideal clock, per edge and per `-min` or `-max`, is the slew at its register clock pins, read by the clock-to-output arcs and the setup and hold tables; a propagated clock ignores it."
 
 [[capability]]
 guide = "timing/corners-and-modes#multi-voltage-timing"
@@ -4490,9 +4499,9 @@ guide = "clock-tree/defining-clocks#clock-constraints-in-the-flow"
 name = "Clock latency, uncertainty and transition in the flow"
 need = "Apply the clock constraints in the analysis"
 reference = "none"
-status = "in-progress"
+status = "done"
 issues = [150]
-note = "Latency and uncertainty apply in the analysis, and `timing.clock_latency` and `timing.clock_skew` report them; `set_clock_transition` is not applied."
+note = "Latency and uncertainty apply in the analysis, and the transition of an ideal clock is read by the clock-to-output arcs and the setup and hold tables; `timing.clock_latency` and `timing.clock_skew` report them."
 
 [[capability]]
 guide = "clock-tree/multi-source-trees#topology-search"

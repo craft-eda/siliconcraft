@@ -2631,6 +2631,26 @@ impl Timer {
         Ok(s)
     }
 
+    /// The clock slew `[rf]` (the edge at the pin) of clock pin `v` for the analysis kind `el`,
+    /// as the clock-to-output arcs and the check tables of scenario `sc` read it
+    /// ([`crate::prop::clock::ClockView::clock_slew`]): the propagated slew, or the transition
+    /// of the ideal clocks that reach the pin. [`Timer::slew_ready`] has 0 at an ideal pin. The
+    /// forward pass is up to date, as for [`Timer::slew_ready`], which the caller has run.
+    ///
+    /// # Errors
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have.
+    pub fn clock_slew_ready(
+        &self,
+        v: VertexId,
+        sc: Scenario,
+        el: El,
+    ) -> Result<[f64; 2], Diagnostic> {
+        let sn = usize::from(self.one_scenario(sc)?);
+        let env = self.env_of(sn);
+        let cv = env.clocks();
+        Ok(Rf::ALL.map(|rf| cv.clock_slew(v, el, rf).0))
+    }
+
     /// The late slews of every vertex of scenario `sc` with those that no launch reaches
     /// (`Timer::slew_ready` gives NaN there): the slews of the design-rule check
     /// ([`crate::prop::untimed`]). A pin the timer has a slew at keeps it unless a source no

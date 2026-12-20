@@ -103,6 +103,7 @@ fn plain(cmds: &[Constraint]) -> Vec<Constraint> {
             | Cmd::SetMaxFanout { objects, .. }
             | Cmd::SetDisableClockGatingCheck { objects }
             | Cmd::SetDontTouch { objects, .. } => strip_objs(objects),
+            Cmd::SetClockTransition { clocks, .. } => strip_objs(clocks),
             Cmd::SetIoLatency { clock, .. } => strip_obj(clock),
             Cmd::SetFalsePath { path, .. }
             | Cmd::SetMulticyclePath { path, .. }
@@ -266,6 +267,23 @@ fn settings_without_an_sdc_command_are_left_out_with_a_diagnostic() {
     assert_eq!(w.text, "set sdc_version 2.2\n");
     let codes: Vec<&str> = w.diags.iter().map(|d| d.code().as_str()).collect();
     assert_eq!(codes, ["SDC0028", "SDC0029"]);
+}
+
+#[test]
+fn clock_transition_round_trips_with_its_edge_and_side() {
+    let src = "set_clock_transition 0.2 [get_clocks c]\nset_clock_transition -rise -min 0.1 [get_clocks c]\nset_clock_transition -fall -max 0.3 [get_clocks {c d}]";
+    let a = read(src);
+    assert_eq!(a.len(), 3);
+    let text = write(a.clone());
+    assert!(
+        text.contains("set_clock_transition -rise -min 0.1"),
+        "{text}"
+    );
+    assert!(
+        text.contains("set_clock_transition -fall -max 0.3"),
+        "{text}"
+    );
+    assert_eq!(plain(&a), plain(&read(&text)));
 }
 
 #[test]

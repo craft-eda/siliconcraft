@@ -700,6 +700,17 @@ fn cmd_to_db_misc(cmd: sdc::Cmd) -> db::Cmd {
             value,
             objects: objs_to_db(objects),
         },
+        sdc::Cmd::SetClockTransition {
+            value,
+            rf,
+            mm,
+            clocks,
+        } => db::Cmd::SetClockTransition {
+            value,
+            rf: rf_to_db(rf),
+            mm: mm_to_db(mm),
+            clocks: objs_to_db(clocks),
+        },
         other => cmd_to_db(other),
     }
 }
@@ -984,6 +995,17 @@ fn cmd_from_db_misc(cmd: &db::Cmd) -> sdc::Cmd {
         db::Cmd::SetDontTouch { value, objects } => sdc::Cmd::SetDontTouch {
             value: *value,
             objects: objs_from_db(objects),
+        },
+        db::Cmd::SetClockTransition {
+            value,
+            rf,
+            mm,
+            clocks,
+        } => sdc::Cmd::SetClockTransition {
+            value: *value,
+            rf: rf_from_db(*rf),
+            mm: mm_from_db(*mm),
+            clocks: objs_from_db(clocks),
         },
         other => cmd_from_db(other),
     }

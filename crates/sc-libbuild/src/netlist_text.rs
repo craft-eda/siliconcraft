@@ -20,10 +20,11 @@ use crate::codes::{
     LB0148, LB0149, LB0150, LB0151, LB0152, LB0153, LB0154, LB0155, LB0160, LB0164,
 };
 
-/// The SDC commands a `sdc` line may hold: the clocks, the input and output delays and the
-/// loads of the ports. Every other command is `LB0151`.
+/// The SDC commands a `sdc` line may hold: the clocks and their transition, the input and
+/// output delays and the loads of the ports. Every other command is `LB0151`.
 const SDC_COMMANDS: &[&str] = &[
     "create_clock",
+    "set_clock_transition",
     "set_input_delay",
     "set_output_delay",
     "set_input_transition",

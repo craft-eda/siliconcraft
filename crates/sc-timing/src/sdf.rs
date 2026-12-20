@@ -937,6 +937,12 @@ impl Cx<'_, '_> {
                 if !slew.is_finite() {
                     return None;
                 }
+                // At a clock pin the width is read at the clock slew of the check.
+                let slew = sh
+                    .timer
+                    .env_of(s)
+                    .clocks()
+                    .pin_slew(VertexId(v), El::Late, rf, slew);
                 sh.calc.check(&st.lib, rec, slew, slew, rf)
             };
             let rec0 = &sh.timer.sv[sh.used[0]].lib.arcs[global as usize];

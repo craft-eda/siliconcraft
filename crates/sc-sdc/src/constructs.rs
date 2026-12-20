@@ -22,6 +22,7 @@ pub const PARSED: &[&str] = &[
     "create_clock",
     "create_generated_clock",
     "set_clock_latency",
+    "set_clock_transition",
     "set_clock_uncertainty",
     "set_clock_groups",
     "set_input_delay",
@@ -93,7 +94,7 @@ pub const EVALUATED: &[&str] = &[
 pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("top", "stored as a constraint";
         "set_driving_cell", "set_input_transition", "set_load", "create_clock",
-        "create_generated_clock", "set_clock_groups", "set_clock_latency", "set_clock_uncertainty",
+        "create_generated_clock", "set_clock_groups", "set_clock_latency", "set_clock_transition", "set_clock_uncertainty",
         "set_ideal_network", "set_propagated_clock", "set_case_analysis", "set_max_transition", "set_max_capacitance", "set_max_fanout",
         "set_input_delay", "set_output_delay", "set_false_path", "set_max_delay",
         "set_multicycle_path", "current_design", "set_units");
@@ -110,7 +111,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("set_dont_touch argument", ""; "object_list", "value");
     Ignored("top", "printing has no effect on timing"; "puts");
     Ignored("top", "an optimisation directive, it does not change timing"; "set_size_only");
-    Warned("top", "the clock transition is not applied"; "set_clock_transition");
     Warned("top", "the check is not done"; "set_data_check", "set_min_pulse_width");
     Warned("top", "the ideal latency is not applied, so the ideal network keeps zero latency";
         "set_ideal_latency");
@@ -270,11 +270,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
 
     Supported("set_clock_latency argument", ""; "value", "objects");
 
-    Warned("set_clock_transition", "the clock transition is not applied";
-        "-rise", "-fall", "-min", "-max");
+    Supported("set_clock_transition", ""; "-rise", "-fall", "-min", "-max");
 
-    Warned("set_clock_transition argument", "the clock transition is not applied";
-        "transition", "clock_list");
+    Supported("set_clock_transition argument", ""; "transition", "clock_list");
 
     Supported("set_clock_uncertainty", "";
         "-from", "-rise_from", "-fall_from", "-to", "-rise_to", "-fall_to", "-setup", "-hold");
@@ -597,8 +595,9 @@ mod tests {
         assert_eq!(row("set_timing_derate").support, Support::Error);
         assert!(!row("set_timing_derate").note.contains('#'));
         assert_eq!(row("set_propagated_clock").support, Support::Supported);
-        assert_eq!(row("set_clock_transition").support, Support::Warned);
-        assert!(!row("set_clock_transition").note.contains('#'));
+        assert_eq!(row("set_clock_transition").support, Support::Supported);
+        assert_eq!(row("set_ideal_transition").support, Support::Warned);
+        assert!(!row("set_ideal_transition").note.contains('#'));
         for cmd in ["foreach", "proc", "source"] {
             let row = find("top", cmd).unwrap();
             assert_eq!(row.support, Support::Error, "{cmd}");
@@ -627,6 +626,7 @@ mod tests {
                         | "set_sense"
                         | "set_disable_clock_gating_check"
                         | "set_dont_touch"
+                        | "set_clock_transition"
                 )
             })
         {
@@ -789,6 +789,16 @@ mod tests {
                     ],
                 ),
                 args("set_clock_latency", &["value", "objects"]),
+            ]
+            .concat(),
+            Cmd::SetClockTransition {
+                value: _,
+                rf: _,
+                mm: _,
+                clocks: _,
+            } => [
+                opts("set_clock_transition", &["-rise", "-fall", "-min", "-max"]),
+                args("set_clock_transition", &["transition", "clock_list"]),
             ]
             .concat(),
             Cmd::SetClockUncertainty {
@@ -1150,6 +1160,12 @@ mod tests {
                 el: EarlyLate::Both,
                 clocks: o.clone(),
                 objects: o.clone(),
+            },
+            Cmd::SetClockTransition {
+                value: 0.0,
+                rf: RiseFall::Both,
+                mm: MinMax::Both,
+                clocks: o.clone(),
             },
             Cmd::SetClockUncertainty {
                 value: 0.0,

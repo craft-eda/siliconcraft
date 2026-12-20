@@ -101,6 +101,13 @@ source = "pass tests of sc-opt"
 how = "IR text with CHECK lines, and small SDC files, written by hand"
 
 [[data]]
+path = "crates/sc-opt/tests/data/*.sn"
+origin = "written"
+licence = "Apache-2.0"
+source = "integration tests of sc-opt"
+how = "netlist text of one flop on a clock with a clock transition, written by hand"
+
+[[data]]
 path = "crates/sc-cmd-*/tests/passes/**"
 origin = "written"
 licence = "Apache-2.0"

@@ -468,7 +468,16 @@ fn per_edge_terms(
         _ => format!("{}/{}", n.driver_name(), n.in_pin),
     };
     let v = t.vertex(&input).unwrap();
-    let in_slew = t.slew(v, sc).unwrap()[El::Late.idx()];
+    let in_slew = if n.kind == DriverKind::Flop {
+        // The clock pin of a flop: the transition of its ideal clock, as the clock-to-output
+        // arc reads it.
+        let job = Job::new(None);
+        let at = t.clock_latency_at(sc, &[v], &job).unwrap();
+        assert_eq!(at[0].len(), 1, "{input}");
+        at[0][0].slew[El::Late.idx()]
+    } else {
+        t.slew(v, sc).unwrap()[El::Late.idx()]
+    };
     let snap = db.snapshot();
     let placement = sc_db::DesignPlacement::of(db.id(), &snap);
     let flat = t.flat_net(ids[&n.out_net()]).unwrap();

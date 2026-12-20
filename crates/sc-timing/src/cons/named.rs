@@ -172,6 +172,7 @@ fn specs_of(cmd: &Cmd) -> Option<(&'static str, Vec<&ObjSpec>)> {
         | Cmd::SetDrivingCell { .. }
         | Cmd::SetInputTransition { .. }
         | Cmd::SetIoLatency { .. }
+        | Cmd::SetClockTransition { .. }
         | Cmd::SetDontTouch { .. }
         | Cmd::KnownMissing { .. } => return None,
         // The ports of the delay cannot be buffers (a net with a port stays); the reference

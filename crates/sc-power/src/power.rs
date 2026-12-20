@@ -110,8 +110,8 @@ use sc_timing::{El, Rf, Scenario, Timer};
 
 use crate::activity::Activities;
 use crate::codes::{
-    CONDITION_TOO_LARGE, NO_CLOCK_TIMES, NO_LEAKAGE, NO_LIBERTY, NO_RELATED_PIN, NO_SLEW,
-    NO_VOLTAGE, STATE_VARIABLE, UNCONNECTED_PIN,
+    CONDITION_TOO_LARGE, NO_LEAKAGE, NO_LIBERTY, NO_RELATED_PIN, NO_SLEW, NO_VOLTAGE,
+    STATE_VARIABLE, UNCONNECTED_PIN,
 };
 use crate::counted::{
     CellCounts, CellParts, InstCounts, Item as CountItem, Part as CountPart, PartKind, SPLIT,
@@ -686,11 +686,10 @@ struct Counts {
     no_slew: u16,
     state_var: u16,
     unconnected: u16,
-    no_clock_times: u16,
     stale_parts: u16,
 }
 
-const NOTES: usize = 8;
+const NOTES: usize = 7;
 
 impl Counts {
     fn all(&self) -> [u16; NOTES] {
@@ -701,7 +700,6 @@ impl Counts {
             self.no_slew,
             self.state_var,
             self.unconnected,
-            self.no_clock_times,
             self.stale_parts,
         ]
     }
@@ -804,7 +802,7 @@ struct Shared<'a> {
     /// The counts of a replay for the cells.
     cells: &'a CellCounts,
     /// The late slew by edge of the pins of the clock network, by vertex.
-    clock_slews: &'a [(u32, [f64; 2], bool)],
+    clock_slews: &'a [(u32, [f64; 2])],
     /// The late slews of the design-rule check by edge, by vertex: those of the timer and the
     /// slews of the pins no launch reaches.
     untimed: &'a [[f64; 2]],
@@ -864,18 +862,12 @@ struct Pair {
 impl Shared<'_> {
     /// The late slews of a pin by edge: the clock network's or the timer's, and where the pin
     /// has none the slew of the design-rule check, which NaN says no source reaches.
-    fn late_slews(&self, vertex: u32, counts: &mut Counts) -> Result<[f64; 2], Diagnostic> {
+    fn late_slews(&self, vertex: u32) -> Result<[f64; 2], Diagnostic> {
         if vertex == NONE {
             return Ok([f64::NAN; 2]);
         }
         let mut s = match self.clock_slews.binary_search_by_key(&vertex, |c| c.0) {
-            Ok(k) => {
-                // A pin of an ideal clock has the slew 0 and no clock times: a note counts it.
-                if !self.clock_slews[k].2 {
-                    bump(&mut counts.no_clock_times);
-                }
-                self.clock_slews[k].1
-            }
+            Ok(k) => self.clock_slews[k].1,
             Err(_) => self.timer.slew_ready(VertexId(vertex), self.sc)?[El::Late.idx()],
         };
         for (e, x) in s.iter_mut().enumerate() {
@@ -974,7 +966,7 @@ impl Shared<'_> {
                     group: g,
                     a: d * c,
                     negative: s.is_some_and(|s| s.negative),
-                    slews: self.late_slews(me.map_or(NONE, |p| p.vertex), counts)?,
+                    slews: self.late_slews(me.map_or(NONE, |p| p.vertex))?,
                 });
             }
         }
@@ -1033,7 +1025,7 @@ impl Shared<'_> {
         } else {
             w = ip.weights(&pr.vars, counts);
         }
-        let slews = self.late_slews(me.vertex, counts)?;
+        let slews = self.late_slews(me.vertex)?;
         let mut e = 0.0;
         for (g, arc) in arcs.iter().enumerate() {
             if !take.has(arc) {
@@ -1360,10 +1352,10 @@ impl Shared<'_> {
                 let s = match (related, output) {
                     (Some(r), _) => {
                         let vertex = ip.pa.get(usize::from(r)).map_or(NONE, |p| p.vertex);
-                        self.late_slews(vertex, counts)?
+                        self.late_slews(vertex)?
                     }
                     (None, true) => [0.0; 2],
-                    (None, false) => self.late_slews(me.vertex, counts)?,
+                    (None, false) => self.late_slews(me.vertex)?,
                 };
                 slews.push((related, s));
                 s
@@ -1447,20 +1439,13 @@ pub fn analyse(
     timer.sinks_load_ff(sc, &[])?;
     timer.forward_ready(job)?;
     // The clock network has no data slew: a propagated clock has its own, an ideal clock the
-    // slew 0, as the timer reads them for the clock-to-output arcs. A pin without clock times
-    // (a pin of an ideal clock) takes the slew 0, and each use of it is counted in a note
-    // (`PWR0027`).
+    // transition of `set_clock_transition` (the larger of the clocks at the pin), as the timer
+    // reads them for the clock-to-output arcs and the checks.
     let cpins = timer.clock_network_pins();
-    let clock_times = timer.clock_pin_times(sc, &cpins, job)?;
-    let clock_slews: Vec<(u32, [f64; 2], bool)> = cpins
+    let clock_slews: Vec<(u32, [f64; 2])> = cpins
         .iter()
-        .zip(&clock_times)
-        .map(|(v, t)| match t {
-            Some(t) => (v.0, t.slew[El::Late.idx()], true),
-            None => (v.0, [0.0; 2], false),
-        })
-        .collect();
-    drop(clock_times);
+        .map(|v| Ok((v.0, timer.clock_slew_ready(*v, sc, El::Late)?)))
+        .collect::<Result<_, Diagnostic>>()?;
     // The slews of the pins no launch reaches (an input with no input delay): the design-rule
     // check's, which hold the timer's own where there are any.
     let untimed = timer.untimed_slews_ready(sc)?.slew;
@@ -1685,13 +1670,6 @@ pub fn analyse(
     note(
         &mut diags,
         6,
-        NO_CLOCK_TIMES,
-        "{} uses of the slew of a clock pin with no propagated clock (an ideal clock): the slew \
-         0, as the timer does",
-    );
-    note(
-        &mut diags,
-        7,
         crate::codes::COUNTS_STALE,
         "{} instances have counts made for another library cell or with another layout of the parts \
          than the library cell has now, so the counts were made with other library data: they take \

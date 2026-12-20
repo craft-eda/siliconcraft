@@ -1664,7 +1664,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: LB0151,
         summary: "a sdc line of a netlist text holds a command outside the subset",
-        explanation: "A `sdc` line of a netlist text is one SDC command: `create_clock`, `set_input_delay`, `set_output_delay`, `set_input_transition`, `set_load`, `set_dont_touch` or `set_max_fanout`. Another command is not read, because the text form is for small cases. The message names the line and the command. The SDC reader reports an error in the command itself with its own code. Nothing runs. Severity: error.",
+        explanation: "A `sdc` line of a netlist text is one SDC command: `create_clock`, `set_clock_transition`, `set_input_delay`, `set_output_delay`, `set_input_transition`, `set_load`, `set_dont_touch` or `set_max_fanout`. Another command is not read, because the text form is for small cases. The message names the line and the command. The SDC reader reports an error in the command itself with its own code. Nothing runs. Severity: error.",
     },
     CodeInfo {
         code: LB0152,

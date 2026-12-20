@@ -298,6 +298,10 @@ pub struct Resolved {
     /// The latency of a clock at ports from `Cmd::SetIoLatency`, in ps, by clock, in clock
     /// order; at most one per clock.
     pub io_latency: Vec<(ClockId, f64)>,
+    /// The transition of the ideal clocks from `set_clock_transition`, in ps, `[el][rf]` with
+    /// `rf` the edge at the clock pin; a clock with no command is not listed (it has 0). Sorted
+    /// by clock, at most one row per clock; a later command overwrites the sides it names.
+    pub clock_transition: Vec<(ClockId, [[f64; 2]; 2])>,
     /// The objects of `set_propagated_clock`, clocks and pins, in command order.
     pub propagated: Vec<Target>,
     /// The clock groups, in command order.
@@ -787,6 +791,7 @@ compared_tables!(
     uncertainty,
     latency,
     io_latency,
+    clock_transition,
     propagated,
     groups,
     ideal,
@@ -985,6 +990,12 @@ impl Cx<'_> {
                 ports,
             ),
             Cmd::SetIoLatency { value, clock } => self.io_latency(k, r, *value, clock),
+            Cmd::SetClockTransition {
+                value,
+                rf,
+                mm,
+                clocks,
+            } => self.clock_transition(k, r, *value, *rf, *mm, clocks),
             Cmd::SetLoad {
                 value,
                 mm,
@@ -1671,6 +1682,39 @@ impl Cx<'_> {
             r.io_latency.push((c, ps));
         }
         r.io_latency.sort_by_key(|&(c, _)| c);
+    }
+
+    /// `Cmd::SetClockTransition`: the transition of the ideal clocks named, for the edges and
+    /// sides the command selects; a later command overwrites those and keeps the others.
+    fn clock_transition(
+        &mut self,
+        k: &Constraint,
+        r: &mut Resolved,
+        value: f64,
+        rf: RiseFall,
+        mm: MinMax,
+        clocks: &[ObjSpec],
+    ) {
+        let ps = self.ps(value, k.file, k.at);
+        let list = self.object_list(clocks, k.file, "set_clock_transition", &[&[Want::Clock]]);
+        let (Some(ps), Some(list)) = (ps, list) else {
+            return;
+        };
+        for c in list {
+            let Obj::Clock(c) = c else { continue };
+            let at = match r.clock_transition.binary_search_by_key(&c, |&(x, _)| x) {
+                Ok(i) => i,
+                Err(i) => {
+                    r.clock_transition.insert(i, (c, [[0.0; 2]; 2]));
+                    i
+                }
+            };
+            for &el in els(mm) {
+                for &rf in rfs(rf) {
+                    r.clock_transition[at].1[el.idx()][rf.idx()] = ps;
+                }
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments, reason = "the fields of one command")]

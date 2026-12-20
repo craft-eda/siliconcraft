@@ -447,25 +447,60 @@ impl ClockView<'_> {
         any.then_some(s)
     }
 
-    /// The clock slew at clock pin `v` for analysis kind `el` and edge `rf`, as the
-    /// clock-to-output arcs and the check tables read it: the slew of the member when a
-    /// propagated clock reaches it, else 0 (an ideal clock). The second value says which.
+    /// The clock slew at clock pin `v` for analysis kind `el` and edge `rf` at the pin, as the
+    /// clock-to-output arcs, the check tables and the reports read it. A pin that any ideal
+    /// clock reaches is an ideal pin: it has the transition of `set_clock_transition` of the
+    /// ideal clocks that reach it (the largest for late, the smallest for early; 0 for a clock
+    /// with none, the SDC default). Otherwise it has the slew of the member when a propagated
+    /// clock reaches it. The transition of a propagated clock is ignored (SDC 2.2: it applies
+    /// to ideal clocks). The second value says whether the slew is propagated.
     #[must_use]
     pub fn clock_slew(&self, v: VertexId, el: El, rf: Rf) -> (f64, bool) {
-        if !self.ct.lat.is_empty() {
-            let r = &self.clk.reach;
-            let lo = r.partition_point(|p| p.0 < v);
-            let hi = r.partition_point(|p| p.0 <= v);
-            if (lo..hi).any(|i| self.ct.prop[i])
-                && let Some(s) = self.member_slew(v)
-            {
-                let x = s[el.idx()][rf.idx()];
-                if !x.is_nan() {
-                    return (x, true);
-                }
+        let r = &self.clk.reach;
+        let lo = r.partition_point(|p| p.0 < v);
+        let hi = r.partition_point(|p| p.0 <= v);
+        let any_ideal = (lo..hi).any(|i| self.ct.lat.is_empty() || !self.ct.prop[i]);
+        if !any_ideal && let Some(s) = self.member_slew(v) {
+            let x = s[el.idx()][rf.idx()];
+            if !x.is_nan() {
+                return (x, true);
             }
         }
-        (0.0, false)
+        (self.ideal_slew(v, el, rf), false)
+    }
+
+    /// The slew a check reads at pin `v`: [`ClockView::clock_slew`] at a pin of the clock
+    /// network, `stored` (the slew of the timer) at any other pin.
+    #[must_use]
+    pub fn pin_slew(&self, v: VertexId, el: El, rf: Rf, stored: f64) -> f64 {
+        if self.clk.reach_at(v).is_empty() {
+            stored
+        } else {
+            self.clock_slew(v, el, rf).0
+        }
+    }
+
+    /// The transition of the ideal clocks that reach `v`, merged by `el`: 0 with none.
+    fn ideal_slew(&self, v: VertexId, el: El, rf: Rf) -> f64 {
+        if self.res.clock_transition.is_empty() {
+            return 0.0;
+        }
+        let r = &self.clk.reach;
+        let lo = r.partition_point(|p| p.0 < v);
+        let hi = r.partition_point(|p| p.0 <= v);
+        let mut s = f64::NAN;
+        for (i, entry) in r.iter().enumerate().take(hi).skip(lo) {
+            if !self.ct.lat.is_empty() && self.ct.prop[i] {
+                continue;
+            }
+            let x = self
+                .res
+                .clock_transition
+                .binary_search_by_key(&entry.1, |&(c, _)| c)
+                .map_or(0.0, |k| self.res.clock_transition[k].1[el.idx()][rf.idx()]);
+            merge_into(el, &mut s, x);
+        }
+        if s.is_nan() { 0.0 } else { s }
     }
 }
 

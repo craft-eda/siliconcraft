@@ -31,6 +31,8 @@ set_clock_groups -name g1 -asynchronous -group [get_clocks clk] -group [get_cloc
 set_clock_groups -logically_exclusive -group {clk} -group {mul2} -allow_paths
 set_clock_groups -physically_exclusive -group {clk} -group {edg}
 set_clock_transition 0.1 [get_clocks clk]
+set_clock_transition -rise -min 0.05 [get_clocks clk]
+set_clock_transition -fall -max 0.15 [get_clocks clk]
 ",
     r"
 set_input_delay -clock clk -max 1.0 [all_inputs]

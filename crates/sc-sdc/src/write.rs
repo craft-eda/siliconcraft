@@ -28,6 +28,7 @@ pub const WRITES: &[(&str, &str)] = &[
     ("top", "create_clock"),
     ("top", "create_generated_clock"),
     ("top", "set_clock_latency"),
+    ("top", "set_clock_transition"),
     ("top", "set_clock_uncertainty"),
     ("top", "set_clock_groups"),
     ("top", "set_input_delay"),
@@ -537,6 +538,19 @@ impl Writer {
                 self.opt_objs(&mut l, "-clock", clocks)?;
                 l.pos(num("set_clock_latency", *value)?);
                 self.objs(&mut l, objects)?;
+                l
+            }
+            Cmd::SetClockTransition {
+                value,
+                rf: r,
+                mm: m,
+                clocks,
+            } => {
+                let mut l = Line::new("set_clock_transition");
+                rf(*r, &mut l);
+                mm(*m, &mut l);
+                l.pos(num("set_clock_transition", *value)?);
+                self.objs(&mut l, clocks)?;
                 l
             }
             Cmd::SetClockUncertainty {

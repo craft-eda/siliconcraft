@@ -413,6 +413,17 @@ pub enum Cmd {
         /// The pins or ports.
         objects: Vec<ObjSpec>,
     },
+    /// `set_clock_transition`.
+    SetClockTransition {
+        /// The transition time.
+        value: f64,
+        /// The transition.
+        rf: RiseFall,
+        /// Minimum or maximum.
+        mm: MinMax,
+        /// The clocks.
+        clocks: Vec<ObjSpec>,
+    },
     /// `set_clock_uncertainty`.
     SetClockUncertainty {
         /// The uncertainty.

@@ -610,7 +610,8 @@ fn register_required(
                 if !slew.is_finite() {
                     continue;
                 }
-                // The clock slew of the side at the pin: propagated, or 0 for an ideal clock.
+                // The clock slew of the side at the pin: propagated, or the transition of an ideal
+                // clock.
                 let (clk_slew, _) = env.clocks().clock_slew(ck, el, pin_edge);
                 let Some(value) = env.calc.check(env.lib, rec, slew, clk_slew, rf) else {
                     continue;

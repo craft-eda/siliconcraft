@@ -14,6 +14,8 @@ create_generated_clock -name clk_edges -source [get_ports clk] -edges {1 3 5} [g
 
 set_clock_latency -source -rise -min -early -clock [get_clocks clk] 0.3 [get_ports clk]
 set_clock_latency -fall -max -late 0.5 [get_ports clk]
+set_clock_transition -rise -max 0.15 [get_clocks clk]
+set_clock_transition -fall -min 0.05 [get_clocks clk]
 set_clock_uncertainty -setup 0.2 [get_clocks clk]
 set_clock_uncertainty -hold -from [get_clocks clk] -to [get_clocks vclk] 0.1
 set_clock_uncertainty -rise_from [get_clocks clk] -rise_to [get_clocks clk_div] 0.1

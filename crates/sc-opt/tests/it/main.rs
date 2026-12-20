@@ -7,6 +7,7 @@
 mod buffers;
 #[path = "../../../sc-synth/tests/shared/case_checks.rs"]
 mod case_checks;
+mod clock_transition;
 mod clone_filter;
 mod common;
 mod cross;

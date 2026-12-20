@@ -489,11 +489,24 @@ pub struct Extra {
     pub setup: Option<SetupRead>,
 }
 
+/// The late clock slew at clock pin `ck` in ps, the larger of the two edges: the slew the timer
+/// reads at the pin for the setup table (the transition of an ideal clock, the propagated
+/// slew otherwise); `None` for a scenario the timer does not have.
+#[must_use]
+pub fn setup_clock_slew_ps(timer: &sc_timing::Timer, ck: VertexId) -> Option<f64> {
+    let s = timer
+        .clock_slew_ready(ck, sc_timing::Scenario(0), El::Late)
+        .ok()?;
+    let m = s[0].max(s[1]);
+    Some(if m.is_finite() { m } else { 0.0 })
+}
+
 /// What the setup time of a flop is read from (the data slews come from the stages).
 pub struct SetupRead {
     /// The data pin of the cell.
     pub d_pin: u16,
-    /// The late clock slew at the clock pin of the stage in ps.
+    /// The late clock slew at the clock pin of the stage in ps, as the timer reads it for the
+    /// setup table (the transition of an ideal clock, the propagated slew otherwise).
     pub clk_slew_ps: f64,
 }
 
@@ -655,18 +668,9 @@ impl Reader<'_> {
             .flatten()
             .and_then(|dp| {
                 side_pins.iter().find(|p| p.2 == dp)?;
-                let late = |v: u32| {
-                    let s = self
-                        .tr
-                        .timer()
-                        .slew_ready(VertexId(v), sc_timing::Scenario(0))
-                        .ok()?[El::Late.idx()];
-                    let m = s[0].max(s[1]);
-                    Some(if m.is_finite() { m } else { 0.0 })
-                };
                 Some(SetupRead {
                     d_pin: dp,
-                    clk_slew_ps: late(pv[rq.input].0)?,
+                    clk_slew_ps: setup_clock_slew_ps(self.tr.timer(), VertexId(pv[rq.input].0))?,
                 })
             });
         let stage = Stage {

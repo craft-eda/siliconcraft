@@ -53,6 +53,7 @@ pub(super) const PARSERS: &[(&str, ParseFn)] = &[
     ("create_clock", create_clock),
     ("create_generated_clock", create_generated_clock),
     ("set_clock_latency", set_clock_latency),
+    ("set_clock_transition", set_clock_transition),
     ("set_clock_uncertainty", set_clock_uncertainty),
     ("set_clock_groups", set_clock_groups),
     ("set_input_delay", |cx, c| io_delay(cx, c, IoDir::Input)),
@@ -642,6 +643,25 @@ fn set_clock_latency(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
         ),
         clocks,
         objects,
+    })
+}
+
+fn set_clock_transition(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &["-rise", "-fall", "-min", "-max"], &[])?;
+    a.at_most(cx, 2)?;
+    let value = {
+        let v = a.need(cx, 0, "a transition value")?;
+        cx.number(v, "the transition")?
+    };
+    let clocks = {
+        let v = a.need(cx, 1, "the clocks")?;
+        cx.clock_objects(v, "the clock list")?
+    };
+    Ok(Cmd::SetClockTransition {
+        value,
+        rf: a.rf(),
+        mm: a.mm(),
+        clocks,
     })
 }
 

@@ -31,7 +31,7 @@ flowchart TD
 | ID | The timer must | Current state |
 |---|---|---|
 | T1 | Time the clock network from each clock source: delay through clock buffers, inverters, gates and clock wires, per clock pin, per edge, early and late, in a clock pre-pass before the data pass (C0-D1). Each clock is `ideal` or `propagated`; `set_propagated_clock` on clocks, ports and pins is supported [@sdc22, p. 23]; the knob `timing.clocks` (`sdc`, `propagated` or `ideal`; default `sdc`) forces the mode (C0-D2) | Done: the clock pre-pass, `set_propagated_clock` on clocks, ports and pins, and the knob |
-| T2 | Propagate slew to clock pins and use it in clock-to-output arcs and in setup and hold tables; support `set_clock_transition` for ideal clocks (C0-D4) | The propagated slew feeds the clock-to-output arcs and the check tables; ideal clocks have slew 0 and `set_clock_transition` is skipped with a warning |
+| T2 | Propagate slew to clock pins and use it in clock-to-output arcs and in setup and hold tables; support `set_clock_transition` for ideal clocks (C0-D4) | The propagated slew feeds the clock-to-output arcs and the check tables; an ideal clock has the slew of its `set_clock_transition` at its register clock pins (per edge and per `-min` or `-max`), 0 without one; a propagated clock ignores the command |
 | T3 | Replace the network latency of a propagated clock by the propagated delay and keep its source latency [@bc09, section 7.2, p. 189]; take the propagated delay of the master to the generated clock's source pin as the segment that a generated clock's source latency models [@bc09, section 7.3, p. 200] (C0-D3) | Done, with the notes `TIM0286` and `TIM0287` for the latencies the constraints give and the propagated delay replaces |
 | T4 | Keep a latency annotation table with two kinds, `Absolute` and `Offset`, per `ClockSinkKey`, clock, edge and early or late, that commands set without rewriting the constraints (C0-D5) | Only SDC `set_clock_latency` on pins |
 | T5 | Take the RC tree of each net from a per-net wire source (`NetWireSource`): Steiner trees on clock nets as on data nets, then the stored embedding of a net listed in `ctree`, then a global route (C0-D6) | `timing.wire = steiner` builds its own tree per net, on the nets of a propagated clock too, and the SPEF writer emits those; there is no per-net source trait and an ideal clock net has no tree |
@@ -90,9 +90,9 @@ The reference timer reads the two commands in order instead: a `set_clock_latenc
 
 ### C0-D4 Clock slew
 
-**Decision.** The propagated slew at a clock pin feeds the clock-to-output arcs and the setup and hold tables. Ideal clocks take `set_clock_transition`, else 0.
+**Decision.** The propagated slew at a clock pin feeds the clock-to-output arcs and the setup and hold tables. Ideal clocks take `set_clock_transition`, else 0. The edge of the command is the edge at the clock pin, `-max` is the late side and `-min` the early side. Where several ideal clocks reach a pin the late side takes the largest and the early side the smallest. A pin that only propagated clocks reach keeps the propagated slew: the command applies to ideal clocks only [@sdc22].
 
-**Evidence.** A library default ideal slew has no source in SDC.
+**Evidence.** A library default ideal slew has no source in SDC. On the stage bench net 3 (`dfxtp_1`, `set_clock_transition` of 200 ps) the clock-to-output delay is 411.4 ps in the reference timer; the timer reads the flop at the 200 ps. A pin that an ideal and a propagated clock both reach is an ideal pin, as in the reference timer, so its slew is the transition.
 
 **What would change it.** The ideal clock slew default of OpenSTA at the pinned commit is not 0.
 

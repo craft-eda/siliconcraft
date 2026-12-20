@@ -214,7 +214,7 @@ siliconcraft run out/cts/latency.tcl --run-dir out/cts-latency --print-output 2>
 }
 ```
 
-`"propagated": false` and `network` of 300 ps say that the clock is ideal and that the value is the latency of the constraints (the library time unit is ns). The slew of an ideal clock is 0. With `set_propagated_clock` or `timing.clocks` set to `propagated` the network latency is the delay through the cells and wires of the tree, and the constraint latency is no longer used at the sinks.
+`"propagated": false` and `network` of 300 ps say that the clock is ideal and that the value is the latency of the constraints (the library time unit is ns). The slew of an ideal clock is 0, or the value of `set_clock_transition`. With `set_propagated_clock` or `timing.clocks` set to `propagated` the network latency is the delay through the cells and wires of the tree, and the constraint latency is no longer used at the sinks.
 
-After a tree is built, `timing.set_io_latency` gives the clock latency at the ports of the design: it takes the median latency of the register clock pins, so that an input delay counts from the clock at the registers and not from the port. The kit does this after `cts.refine` ([Commands and flows](/guide/working/commands-and-flows/#flows-and-steps)). `set_clock_transition` is not applied.
+After a tree is built, `timing.set_io_latency` gives the clock latency at the ports of the design: it takes the median latency of the register clock pins, so that an input delay counts from the clock at the registers and not from the port. The kit does this after `cts.refine` ([Commands and flows](/guide/working/commands-and-flows/#flows-and-steps)).
 </GuideSection>
