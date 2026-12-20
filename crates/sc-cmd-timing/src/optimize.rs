@@ -1,7 +1,7 @@
 //! `optimize`: the one optimisation command. It picks, for a flow stage, which passes run
-//! and in which order: unbuffer, trees, design rules, rebuffer, setup, hold, recovery. Every optimisation
+//! and in which order: unbuffer, trees, design rules, rebuffer, setup, restructure, hold, recovery. Every optimisation
 //! stays its own pass (`sc_opt::buffering::RemoveBuffers`, `sc_opt::buffering::BufferTrees`,
-//! `sc_opt::RepairDesign`, `sc_opt::buffering::Rebuffer`, the setup search `sc_opt::engine::RepairSetup`, the hold repair
+//! `sc_opt::RepairDesign`, the restructuring `sc_opt::restructure::RestructureTiming`, `sc_opt::buffering::Rebuffer`, the setup search `sc_opt::engine::RepairSetup`, the hold repair
 //! `sc_opt::hold::RepairHold`); this file is the
 //! order and the report. A phase with no pass yet is a warning (`OPT0131`), never a silent
 //! skip.
@@ -19,6 +19,7 @@ use sc_opt::codes::{PHASE_NO_PASS, PHASE_PARAM_UNUSED, PHASES_EMPTY};
 use sc_opt::engine::drv::{Counts, DrvOutcome};
 use sc_opt::hold::{HoldParams, RepairHold};
 use sc_opt::hooks::{PhaseFault, armed};
+use sc_opt::restructure::{RestructureOut, RestructureTiming};
 use sc_pass::{NoCheck, run_pass};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -31,11 +32,14 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 }
 
 /// The flow stage whose preset of phases runs when `phases` is not given. Every stage runs
-/// `design_rules` and `setup`; no preset names `unbuffer`, `trees`, `rebuffer`, `hold` or `recovery`.
+/// `design_rules` and `setup`, and the stage `placed` runs `restructure` after them when
+/// `opt.restructure.enabled` is on; no preset names `unbuffer`, `trees`, `rebuffer`, `hold` or
+/// `recovery`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Stage {
-    /// On the placement, before the clock tree: design rules, then setup.
+    /// On the placement, before the clock tree: design rules, then setup, then (with
+    /// `opt.restructure.enabled`) the restructuring.
     #[default]
     Placed,
     /// After the clock tree is built.
@@ -62,6 +66,10 @@ pub(crate) enum Phase {
     Rebuffer,
     /// Setup violations: the legacy setup search of the engine.
     Setup,
+    /// Cover the logic within a band of the worst setup slack again for delay on the placed
+    /// timer, repair its setup timing and keep it when the timer is better: the pass
+    /// `restructure_timing`.
+    Restructure,
     /// Hold violations: the pass `repair_hold`.
     Hold,
     /// Area and power recovery. No pass yet.
@@ -78,6 +86,7 @@ pub fn phase_passes() -> Vec<(&'static str, &'static str)> {
         Phase::DesignRules,
         Phase::Rebuffer,
         Phase::Setup,
+        Phase::Restructure,
         Phase::Hold,
         Phase::Recovery,
     ]
@@ -94,6 +103,7 @@ impl Phase {
             Phase::Unbuffer => Some(RemoveBuffers::META.name),
             Phase::Trees => Some(BufferTrees::META.name),
             Phase::DesignRules => Some(RepairDesign::META.name),
+            Phase::Restructure => Some(RestructureTiming::META.name),
             Phase::Rebuffer => Some(Rebuffer::META.name),
             Phase::Setup => Some(sc_opt::engine::RepairSetup::META.name),
             Phase::Hold => Some(RepairHold::META.name),
@@ -106,6 +116,7 @@ impl Phase {
             Phase::Unbuffer => "unbuffer",
             Phase::Trees => "trees",
             Phase::DesignRules => "design_rules",
+            Phase::Restructure => "restructure",
             Phase::Rebuffer => "rebuffer",
             Phase::Setup => "setup",
             Phase::Hold => "hold",
@@ -115,9 +126,12 @@ impl Phase {
 }
 
 impl Stage {
-    /// The phases of the preset: only phases that have a pass.
-    fn preset(self) -> &'static [Phase] {
+    /// The phases of the preset: only phases that have a pass. `restructure` is
+    /// `opt.restructure.enabled`: on, the stage `placed` runs the phase `restructure` after
+    /// `design_rules` and `setup`.
+    fn preset(self, restructure: bool) -> &'static [Phase] {
         match self {
+            Stage::Placed if restructure => &[Phase::DesignRules, Phase::Setup, Phase::Restructure],
             Stage::Placed | Stage::PostCts | Stage::Final => &[Phase::DesignRules, Phase::Setup],
         }
     }
@@ -128,11 +142,12 @@ impl Stage {
 #[serde(deny_unknown_fields)]
 pub(crate) struct OptimizeParams {
     /// The flow stage: its preset names the phases that run when `phases` is not given. Every
-    /// stage runs `design_rules` and `setup`; no preset names `hold`, and `recovery` has no pass.
+    /// stage runs `design_rules` and `setup`, and `placed` runs `restructure` after them when
+    /// `opt.restructure.enabled` is on; no preset names `hold`, and `recovery` has no pass.
     #[serde(default)]
     pub stage: Stage,
     /// The phases to run, instead of the preset of `stage`. They always run in the order
-    /// `unbuffer`, `trees`, `design_rules`, `rebuffer`, `setup`, `hold`, `recovery`, whatever the order given; a phase given
+    /// `unbuffer`, `trees`, `design_rules`, `rebuffer`, `setup`, `restructure`, `hold`, `recovery`, whatever the order given; a phase given
     /// twice runs once. An empty list is `OPT0132`. `recovery` has no pass yet and gives `OPT0131`.
     #[serde(default)]
     pub phases: Option<Vec<Phase>>,
@@ -221,6 +236,11 @@ pub(crate) struct PhaseOut {
     /// The design-rule phase.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub design_rules: Option<DesignRulesOut>,
+    /// The phase `restructure`: the rounds with their figures after the covers and after the
+    /// repair, the regions and cells of the kept rounds and the figures of the placed timer
+    /// and the area before and after.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restructure: Option<RestructureOut>,
     /// The phase `rebuffer`: the roots rebuffered, kept and skipped, and the levels.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rebuffer: Option<RebufferOut>,
@@ -278,16 +298,17 @@ fn raises_scenario_note(phases: &[Phase]) -> bool {
     !self_noting && phases.iter().any(|ph| !matches!(ph, Phase::Unbuffer))
 }
 
-/// The phases to run, in order, once each.
-fn plan(p: &OptimizeParams) -> Result<Vec<Phase>, Diagnostic> {
+/// The phases to run, in order, once each. `restructure` is `opt.restructure.enabled`, which
+/// only the preset reads: a phase named in `phases` runs whatever the knob says.
+fn plan(p: &OptimizeParams, restructure: bool) -> Result<Vec<Phase>, Diagnostic> {
     let mut v: Vec<Phase> = p
         .phases
         .clone()
-        .unwrap_or_else(|| p.stage.preset().to_vec());
+        .unwrap_or_else(|| p.stage.preset(restructure).to_vec());
     if v.is_empty() {
         return Err(Diagnostic::new(
             PHASES_EMPTY,
-            "`phases` is empty: name at least one of unbuffer, trees, design_rules, rebuffer, setup, hold and recovery, or leave it out for the preset of `stage`",
+            "`phases` is empty: name at least one of unbuffer, trees, design_rules, rebuffer, setup, restructure, hold and recovery, or leave it out for the preset of `stage`",
         ));
     }
     v.sort();
@@ -390,6 +411,9 @@ impl Command<Ctx> for OptimizeCmd {
                 "opt.rebuffer",
                 "opt.repair_design",
                 "opt.repair_timing",
+                "opt.restructure",
+                "check",
+                "sat",
                 "synth",
                 "map",
                 "run.self_check",
@@ -400,10 +424,10 @@ impl Command<Ctx> for OptimizeCmd {
             &[],
         )
         .with_description(
-            "The one optimisation command of the placed flow. It only picks, for a flow stage, which passes run and in which order; each phase is its own pass and its own result. The phases run in a fixed order: `unbuffer`, `trees`, `design_rules`, `rebuffer`, `setup`, `hold`, `recovery`. `stage` gives a preset of the phases that have a pass: every stage runs design rules and setup, and no preset names unbuffer, trees, rebuffer, hold or recovery; a flow names `unbuffer`, `trees`, `rebuffer` and `hold` in `phases`. `phases` names the phases instead; an empty list is `OPT0132`.\n\n\
-            `unbuffer` runs the pass `remove_buffers` (`unbuffer_scope`: `marked`, the buffers a design-rule step inserted, or `all`, every plain buffer the guard leaves to the removal; its own independent check runs in every run). `trees` runs the pass `buffer_trees` on the committed placement (`trees_select`: `threshold`, the nets at `timing.hfn.threshold` load terminals, or `stage`, the nets one stage of the largest allowed buffer cannot carry): the trees and nothing else, no repair round and no resize; it needs a place for every cell (`OPT0071`) and for every connected port (`OPT0073`). `design_rules` runs the pass `repair_design`: the slew, capacitance, fanout and (with `opt.repair_design.max_wire_length_um`) length violations are repaired from the outputs to the inputs by fanout repeaters, driver resizes and buffers on the Steiner tree of each net, as the published resizer does. `rebuffer` runs the pass `rebuffer` on the committed placement, from the last level of the timing graph to the first: the buffers of each tree (the root net and the nets of the plain buffers that `remove_buffers` with scope `all` takes out below it) are taken out and the tree for the largest required time at the driver is built (the dynamic program of `opt.buffer.builder = vg` in mode `full`, over the Steiner tree of the driver and the leaves, with the delay-pruned buffer list), then a second tree that gives back part of that required time for less buffer width; the old, the best and the recovered tree are judged by the same model of a tree of stages and the one with the least width within the floor wins, so a tree that is already good stays as it is. The required time of a leaf is its late required time minus the late arrival at the root, per clock, edge and exception state. A tree with more than `opt.buffer.dp_sinks` leaves has its root planned with the sinks of least required time as terminals of their own and the other sinks in clusters (`opt.rebuffer.isolate`; off, the root keeps its tree). Clock nets, ideal nets, constant nets, nets with several drivers, a fixed or three-state driver and nets in a guarded module are left out and counted (`OPT0098`, `OPT0099`), and a tree with a buffer or net that `set_dont_touch` marks is left as it is (`OPT0090`). Each level is one barrier: its trees are planned in parallel, the old buffers are taken out in one transaction and the new trees built in a second, each checked with `run.self_check` on (`OPT0094`, `OPT0004`); new buffers are marked as inserted by a repair step and placed where the program puts them, not on a site. The result is the same at any thread count. `setup` runs the legacy setup search of the engine on the committed placement: the endpoints below the margin (`opt.repair_timing.setup_margin`) worst first, one edit per pass from the sequence unbuffer, Vt swap, size up, pin swap, buffer, clone and split, each pass kept when the worst slack, then the endpoint slack, rises, or when the total negative slack rises while the worst slack stays within `opt.repair_timing.wns_band_pct` percent of the period below the highest of the phase, and a last gasp at the end. An endpoint is left after `opt.repair_timing.stuck_passes` passes that are not better (`OPT0125`); when it is the one that follows the worst endpoint, the main phase ends, the pass `rebuffer` rebuilds the trees of the roots below slack 0 under the area bound per gain `opt.repair_timing.stall_area_bound` and the search starts again, at most `opt.repair_timing.stall_rounds` times (`OPT0147`; not with `legalize_changed`, `OPT0149`), and after that the endpoint is taken up again once its slack has moved by more than the band, at most `opt.repair_timing.revisits` times (`OPT0148`). While the worst slack is below the margin, an endpoint other than the one that follows the worst endpoint is repaired only up to `opt.repair_timing.crit_window_pct` percent of the shortest clock period above the worst slack, since the worst slack sets the achieved period (`OPT0153`). Each of the two phases stops when its best state (the worst slack in that band, then the total negative slack, then the total below the margin) has not risen for `opt.repair_timing.patience` passes (`OPT0144`) or after `opt.repair_timing.max_passes` passes (`OPT0142`). Both need a placed, uniquified design and constraints; the timer reads the knobs `timing.*` and `wire.*` as they are set.\n\n\
+            "The one optimisation command of the placed flow. It only picks, for a flow stage, which passes run and in which order; each phase is its own pass and its own result. The phases run in a fixed order: `unbuffer`, `trees`, `design_rules`, `rebuffer`, `setup`, `restructure`, `hold`, `recovery`. `stage` gives a preset of the phases that have a pass: every stage runs design rules and setup, the stage `placed` runs `restructure` after them when `opt.restructure.enabled` is on (off by default), and no preset names unbuffer, trees, rebuffer, hold or recovery; a flow names `unbuffer`, `trees`, `restructure`, `rebuffer` and `hold` in `phases`, and a phase named there runs whatever the knob says. `phases` names the phases instead; an empty list is `OPT0132`.\n\n\
+            `unbuffer` runs the pass `remove_buffers` (`unbuffer_scope`: `marked`, the buffers a design-rule step inserted, or `all`, every plain buffer the guard leaves to the removal; its own independent check runs in every run). `trees` runs the pass `buffer_trees` on the committed placement (`trees_select`: `threshold`, the nets at `timing.hfn.threshold` load terminals, or `stage`, the nets one stage of the largest allowed buffer cannot carry): the trees and nothing else, no repair round and no resize; it needs a place for every cell (`OPT0071`) and for every connected port (`OPT0073`). `design_rules` runs the pass `repair_design`: the slew, capacitance, fanout and (with `opt.repair_design.max_wire_length_um`) length violations are repaired from the outputs to the inputs by fanout repeaters, driver resizes and buffers on the Steiner tree of each net, as the published resizer does. `restructure` runs the pass `restructure_timing` on the committed placement, at most `opt.restructure.rounds` rounds. A round is a block: the gates whose slack on the placed timer is below zero and within `opt.restructure.band_pct` percent of the shortest clock period of the worst setup slack are the seeds, the regions grow from them by `map.scope_halo` levels of fan-in gates and are cut by `opt.restructure.region_cost`, and each region is covered again for delay and then for area under the required times, with the arrivals, required times and loads the placed timer has at its boundary, the wire of the placement included; the cover prices each cell at the gain `timing.gain_target` (the cover carries no slews, and a net inside a cover is its pins), an output of a region above the band is covered for area, and a region whose cover misses a required time is also covered with its AND trees built again by the arrivals of their inputs, the latest nearest the output. So a complex gate is split into simpler cells or made from them, an inverter or a buffer goes into the cell beside it and a cell with two outputs is made or split (`map.multi_output`). The new cells are placed in the commit of the covers, not on a site: the new driver of an output net of a region where the old one was, the others at the centroid of the cells they are connected to. Then the passes of `design_rules` and `setup` run on the result with their own knobs, since a new cell is the smallest of its function until the repair sizes it. The round is kept when the placed timer after that repair is better than before the round by the rule of `setup` (the worst slack rises, or the total negative slack rises with the worst slack in the band of `opt.repair_timing.wns_band_pct`) and the nets the covers touched break no more design rules (`OPT0168`); otherwise the whole round, covers and repair, is taken back and the rounds end (`OPT0160`, `OPT0167` for the design rules). A round costs about one run of `setup`. Marked cells and nets (`OPT0090`), constants, the clock network, cells the hold repair inserted, cells with a fixed place, sequential cells and cells the RTL instantiates are in no region; `OPT0161` says the design met its timing at the start, `OPT0164` that a round found nothing to change, `OPT0162` that the round limit ended rounds that still gained. With `run.self_check` each region is compared with the one before it by simulation (`SYN0429`). The result is the same at any thread count. `rebuffer` runs the pass `rebuffer` on the committed placement, from the last level of the timing graph to the first: the buffers of each tree (the root net and the nets of the plain buffers that `remove_buffers` with scope `all` takes out below it) are taken out and the tree for the largest required time at the driver is built (the dynamic program of `opt.buffer.builder = vg` in mode `full`, over the Steiner tree of the driver and the leaves, with the delay-pruned buffer list), then a second tree that gives back part of that required time for less buffer width; the old, the best and the recovered tree are judged by the same model of a tree of stages and the one with the least width within the floor wins, so a tree that is already good stays as it is. The required time of a leaf is its late required time minus the late arrival at the root, per clock, edge and exception state. A tree with more than `opt.buffer.dp_sinks` leaves has its root planned with the sinks of least required time as terminals of their own and the other sinks in clusters (`opt.rebuffer.isolate`; off, the root keeps its tree). Clock nets, ideal nets, constant nets, nets with several drivers, a fixed or three-state driver and nets in a guarded module are left out and counted (`OPT0098`, `OPT0099`), and a tree with a buffer or net that `set_dont_touch` marks is left as it is (`OPT0090`). Each level is one barrier: its trees are planned in parallel, the old buffers are taken out in one transaction and the new trees built in a second, each checked with `run.self_check` on (`OPT0094`, `OPT0004`); new buffers are marked as inserted by a repair step and placed where the program puts them, not on a site. The result is the same at any thread count. `setup` runs the legacy setup search of the engine on the committed placement: the endpoints below the margin (`opt.repair_timing.setup_margin`) worst first, one edit per pass from the sequence unbuffer, Vt swap, size up, pin swap, buffer, clone and split, each pass kept when the worst slack, then the endpoint slack, rises, or when the total negative slack rises while the worst slack stays within `opt.repair_timing.wns_band_pct` percent of the period below the highest of the phase, and a last gasp at the end. An endpoint is left after `opt.repair_timing.stuck_passes` passes that are not better (`OPT0125`); when it is the one that follows the worst endpoint, the main phase ends, the pass `rebuffer` rebuilds the trees of the roots below slack 0 under the area bound per gain `opt.repair_timing.stall_area_bound` and the search starts again, at most `opt.repair_timing.stall_rounds` times (`OPT0147`; not with `legalize_changed`, `OPT0149`), and after that the endpoint is taken up again once its slack has moved by more than the band, at most `opt.repair_timing.revisits` times (`OPT0148`). While the worst slack is below the margin, an endpoint other than the one that follows the worst endpoint is repaired only up to `opt.repair_timing.crit_window_pct` percent of the shortest clock period above the worst slack, since the worst slack sets the achieved period (`OPT0153`). Each of the two phases stops when its best state (the worst slack in that band, then the total negative slack, then the total below the margin) has not risen for `opt.repair_timing.patience` passes (`OPT0144`) or after `opt.repair_timing.max_passes` passes (`OPT0142`). Both need a placed, uniquified design and constraints; the timer reads the knobs `timing.*` and `wire.*` as they are set.\n\n\
             `hold` runs the pass `repair_hold` and no preset names it. Each round takes every endpoint with a hold slack below zero, worst first (target slack 0, no margin), walks its worst early path in parallel and gives it one move: a delay buffer in front of its sink pin, put at the midpoint of the driver and the sink, of the smallest delay that covers the deficit by the stage estimate (the buffer and delay cells of the library, `synth.dont_use` and the Liberty flag respected); when the pin is already driven by a buffer this phase inserted, that buffer is sized to a slower cell; when no buffer meets the slew and capacitance limits (the output of the buffer and its sink within `opt.buffer.limit_share` of them, and the driver above it) the launch register is sized down. New buffers carry the mark `Hold`, which the design-rule repair and the phase `unbuffer` leave alone. A round is kept only when the hold figures are strictly better, no hold endpoint is below zero and below its slack at the start of the phase, and no setup endpoint is below zero and below its slack at the start (`OPT0061`; otherwise the round is undone and the rounds end, `OPT0062` for no gain, `OPT0068` for hold endpoints); `legalize_changed` places the new buffers and the sized cells at the end of the rounds with the window scope, and when that harms a hold or setup endpoint takes the newest half of the kept rounds back and places again, halving what is left, until the largest prefix of the kept rounds whose placement does no harm stays (`OPT0066`), or takes all back when none does (`OPT0065`). At the end the buffers marked `Hold` whose hold slack is above their delay are taken out in one transaction under the same rule. The report has the counts, the area added and the list of inserted buffers (name, cell, driver pin, sink pin), and the rows of the rounds carry the hold and setup endpoints that undid them. `hold_max_rounds` (default `opt.repair_timing.hold_rounds`) bounds the rounds (`OPT0064`, `OPT0067`).\n\n\
-            `recovery` has no pass yet, so no preset names it; when `phases` names it, the command says so with `OPT0131` and goes on with the other phases. The output has one entry per phase, with the figures of the pass that ran. Each phase opens its own phase of the live view (`unbuffer`, `trees`, `design_rules`, `rebuffer`, `setup`, `hold`), with the `repair` phase of its pass inside the phases that have one. A failed or cancelled run takes back the commits of every phase, so the design is as it was before the command.",
+            `recovery` has no pass yet, so no preset names it; when `phases` names it, the command says so with `OPT0131` and goes on with the other phases. The output has one entry per phase, with the figures of the pass that ran. Each phase opens its own phase of the live view (`unbuffer`, `trees`, `design_rules`, `rebuffer`, `setup`, `restructure`, `hold`), with the `repair` phase of its pass inside the phases that have one. A failed or cancelled run takes back the commits of every phase, so the design is as it was before the command.",
         )
         .with_examples(EXAMPLES)
         .with_see_also(&["place.legalize", "timing.report"])
@@ -421,10 +445,12 @@ impl Command<Ctx> for OptimizeCmd {
             "OPT0029", "OPT0030", "OPT0096", "OPT0097", "OPT0098", "OPT0099", "OPT0100", "OPT0104", "OPT0140",
             "OPT0052", "OPT0061", "OPT0062", "OPT0063", "OPT0064", "OPT0065", "OPT0066", "OPT0067", "OPT0068", "OPT0070", "PLC0601", "PLC0602", "PLC0603", "PLC0604",
             "OPT0105", "OPT0106", "OPT0107", "TIM0108", "TIM0401",
+            "OPT0160", "OPT0161", "OPT0162", "OPT0163", "OPT0164", "OPT0165", "OPT0166", "OPT0167", "OPT0168", "SYN0416", "SYN0418", "SYN0436", "SYN0437",
+            "SYN0429", "SYN0432", "SYN0433",
         ])
         .with_phases(&[])
         .with_optional_phases(&[
-            "unbuffer", "trees", "rebuffer", "read", "plan", "strip", "remove", "verify", "commit", "classify", "design_rules", "setup", "hold", "repair", "build", "timing", "update", "paths", "stages",
+            "unbuffer", "trees", "restructure", "bounds", "grow", "import", "cover", "check", "splice", "rebuffer", "read", "plan", "strip", "remove", "verify", "commit", "classify", "design_rules", "setup", "hold", "repair", "build", "timing", "update", "paths", "stages",
             "rewrite", "resolve", "edit", "sync", "undo", "legalize", "rules", "clamp",
         ])
         .with_progress(&[("repair", "rounds"), ("trees", "nets")])
@@ -438,9 +464,15 @@ impl Command<Ctx> for OptimizeCmd {
     }
 
     fn run(&self, ctx: &mut Ctx, p: OptimizeParams) -> Result<OptimizeOut, Diagnostic> {
-        let phases = plan(&p)?;
+        use sc_api::knob::Knobs as _;
+        let mut phases = plan(&p, false)?;
+        // The note of the scenario comes before any other read of the command. The phase
+        // `restructure` raises none of its own, so the preset has the same answer with it.
         if raises_scenario_note(&phases) {
             sc_timing::ctx::note_first_scenario(ctx, "optimize");
+        }
+        if p.phases.is_none() && sc_opt::OptRestructureKnobs::from_values(&ctx.env.knobs)?.enabled {
+            phases = plan(&p, true)?;
         }
         let start = ctx.db.history().len();
         match run_phases(ctx, &p, &phases) {
@@ -476,6 +508,7 @@ fn run_phases(
             unbuffer: None,
             trees: None,
             design_rules: None,
+            restructure: None,
             rebuffer: None,
             setup: None,
             hold: None,
@@ -509,6 +542,13 @@ fn run_phases(
                 let env = &mut ctx.env;
                 sc_synth::with_subject(&mut ctx.db, |s| run_pass(env, &mut pass, s, &NoCheck))?;
                 o.design_rules = Some(design_rules_out(&pass.out));
+            }
+            Phase::Restructure => {
+                let _p = ctx.env.live.phase("restructure");
+                let mut pass = RestructureTiming::default();
+                let env = &mut ctx.env;
+                sc_synth::with_subject(&mut ctx.db, |s| run_pass(env, &mut pass, s, &NoCheck))?;
+                o.restructure = pass.out;
             }
             Phase::Rebuffer => {
                 let _p = ctx.env.live.phase("rebuffer");
@@ -562,7 +602,37 @@ mod tests {
     use super::*;
 
     fn names(p: &OptimizeParams) -> Vec<&'static str> {
-        plan(p).unwrap().into_iter().map(Phase::name).collect()
+        plan(p, false)
+            .unwrap()
+            .into_iter()
+            .map(Phase::name)
+            .collect()
+    }
+
+    #[test]
+    fn the_placed_preset_has_restructure_only_with_its_knob() {
+        for stage in [Stage::Placed, Stage::PostCts, Stage::Final] {
+            let p = OptimizeParams {
+                stage,
+                ..OptimizeParams::default()
+            };
+            let got: Vec<_> = plan(&p, true)
+                .unwrap()
+                .into_iter()
+                .map(Phase::name)
+                .collect();
+            if stage == Stage::Placed {
+                assert_eq!(got, ["design_rules", "setup", "restructure"]);
+            } else {
+                assert_eq!(got, ["design_rules", "setup"], "{stage:?}");
+            }
+        }
+        // A phase named in `phases` runs whatever the knob says, in the fixed order.
+        let p = OptimizeParams {
+            phases: Some(vec![Phase::Setup, Phase::Rebuffer, Phase::Restructure]),
+            ..OptimizeParams::default()
+        };
+        assert_eq!(names(&p), ["rebuffer", "setup", "restructure"]);
     }
 
     #[test]
@@ -589,7 +659,7 @@ mod tests {
             hold_max_rounds: Some(3),
             ..OptimizeParams::default()
         };
-        let e = plan(&p).unwrap_err();
+        let e = plan(&p, false).unwrap_err();
         assert_eq!(e.code().as_str(), "OPT0133");
         assert!(e.message.contains("`hold_max_rounds`"), "{}", e.message);
     }
@@ -609,7 +679,7 @@ mod tests {
             phases: Some(Vec::new()),
             ..OptimizeParams::default()
         };
-        let e = plan(&p).unwrap_err();
+        let e = plan(&p, false).unwrap_err();
         assert_eq!(e.code().as_str(), "OPT0132");
         assert!(e.message.contains("`phases` is empty"), "{}", e.message);
     }
@@ -633,7 +703,7 @@ mod tests {
             trees_select: Some(Select::Stage),
             ..OptimizeParams::default()
         };
-        let e = plan(&p).unwrap_err();
+        let e = plan(&p, false).unwrap_err();
         assert_eq!(e.code().as_str(), "OPT0133");
         assert!(e.message.contains("`trees_select`"), "{}", e.message);
         let p = OptimizeParams {
@@ -641,7 +711,7 @@ mod tests {
             unbuffer_scope: Some(ScopeParam::All),
             ..OptimizeParams::default()
         };
-        assert!(plan(&p).is_ok());
+        assert!(plan(&p, false).is_ok());
     }
 
     #[test]
@@ -650,7 +720,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("unknown variant `power`"), "{e}");
-        for v in ["design_rules", "setup", "hold", "recovery"] {
+        for v in ["design_rules", "restructure", "setup", "hold", "recovery"] {
             assert!(e.contains(&format!("`{v}`")), "{e}");
         }
     }

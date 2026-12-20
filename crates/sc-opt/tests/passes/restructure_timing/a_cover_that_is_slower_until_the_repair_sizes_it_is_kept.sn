@@ -1,0 +1,57 @@
+# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate"})
+# MUTATE: restructure.no_repair
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.02 0.05
+sdc create_clock -name clk -period 0.2
+sdc set_input_delay 0 -clock clk [get_ports a]
+sdc set_input_transition 0.02 [get_ports a]
+sdc set_output_delay 0 -clock clk [get_ports y]
+sdc set_load 0.05 [get_ports y]
+die 0 0 600000 100000
+pin a 0 50000
+pin y 100000 50000
+place g0 400000 50000
+place g1 410000 50000
+module top (a, y);
+  input a;
+  output y;
+  wire n1;
+  sky130_fd_sc_hd__inv_1 g0 (.A(a), .Y(n1));
+  sky130_fd_sc_hd__inv_1 g1 (.A(n1), .Y(y));
+endmodule
+# CHECK: die 0 0 600000 100000
+# CHECK-NEXT: pin a 0 50000
+# CHECK-NEXT: pin y 100000 50000
+# CHECK-NEXT: place g2 410000 50000
+# CHECK-NEXT: module top (a, y);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   wire n1;
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g2 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .X(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK: // diag OPT0130: repaired 0 nets over 0 levels: 0 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 0 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 1 and the capacitance limits by 1)
+# CHECK: // diag OPT0126: 1 endpoints have no move at any driver of their worst path, the first is endpoint 1
+# CHECK-NEXT: // diag OPT0168: round 1 of the restructuring covered 1 regions again (2 cells replaced by 1) and repaired the design rules and the setup timing of the result: worst slack -446.954 -> -562.745 ps after the covers -> -343.040 ps after the repair, total negative slack -446.954 -> -343.040 ps, area 7.507 -> 3.754 um2 after the covers -> 7.507 um2; the round is kept
+# CHECK-NEXT: // diag OPT0164: round 2 of the restructuring made no edit: every one of 1 regions has the cells its cover gives; the rounds end

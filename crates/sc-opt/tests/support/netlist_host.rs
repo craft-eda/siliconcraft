@@ -21,7 +21,7 @@ use sc_lit::{Case, Failure, Outcome};
 use sc_opt::RepairDesign;
 use sc_opt::hooks::{
     DrvFault, EditFault, EngineFault, Fault, HoldFault, LogicalFault, RebufferFault, RemapFault,
-    RemoveFault, TreesFault, TrialFault, arm, arm_remap,
+    RemoveFault, RestructureFault, TreesFault, TrialFault, arm, arm_remap,
 };
 use sc_pass::{NoCheck, run_pass};
 
@@ -101,8 +101,32 @@ fn trees_fault_of(name: &str) -> Option<TreesFault> {
     })
 }
 
+/// The fault of the restructuring that a `MUTATE:` name is.
+fn restructure_fault_of(name: &str) -> Option<RestructureFault> {
+    Some(match name {
+        "restructure.corrupt_splices" => RestructureFault::CorruptSplices,
+        "restructure.keep_without_gain" => RestructureFault::KeepWithoutGain,
+        "restructure.start_when_met" => RestructureFault::StartWhenMet,
+        "restructure.cells_unplaced" => RestructureFault::CellsUnplaced,
+        "restructure.no_decompose" => RestructureFault::NoDecompose,
+        "restructure.buffers_no_gates" => RestructureFault::BuffersNoGates,
+        "restructure.rules_unchecked" => RestructureFault::RulesUnchecked,
+        "restructure.no_anchor" => RestructureFault::NoAnchor,
+        "restructure.unbounded_regions" => RestructureFault::UnboundedRegions,
+        "restructure.no_repair" => RestructureFault::NoRepair,
+        "restructure.no_hold" => RestructureFault::NoHold,
+        "restructure.uncovered_fails" => RestructureFault::UncoveredFails,
+        "restructure.keep_undone_notes" => RestructureFault::KeepUndoneNotes,
+        "restructure.no_die_clamp" => RestructureFault::NoDieClamp,
+        _ => return None,
+    })
+}
+
 fn fault_of(name: &str) -> Result<Fault, Failure> {
     if let Some(f) = trees_fault_of(name) {
+        return Ok(f.into());
+    }
+    if let Some(f) = restructure_fault_of(name) {
         return Ok(f.into());
     }
     Ok(match name {

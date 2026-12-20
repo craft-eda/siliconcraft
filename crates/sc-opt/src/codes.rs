@@ -184,6 +184,24 @@ pub const REMAP_UNDO_FAILED: Code = Code::error("OPT0084");
 pub const REMAP_NO_GATE: Code = Code::note("OPT0085");
 /// The design has no worst setup slack; nothing is remapped.
 pub const REMAP_NO_SLACK: Code = Code::note("OPT0086");
+/// A restructure round was not judged better by the placed timer; it is undone and the rounds end.
+pub const RESTRUCTURE_NO_GAIN: Code = Code::note("OPT0160");
+/// The worst slack on the placed timer is met at the start; nothing is restructured.
+pub const RESTRUCTURE_MET: Code = Code::note("OPT0161");
+/// The round limit ended restructure rounds that still gained.
+pub const RESTRUCTURE_ROUND_LIMIT: Code = Code::note("OPT0162");
+/// A restructure round could not be taken back.
+pub const RESTRUCTURE_UNDO_FAILED: Code = Code::error("OPT0163");
+/// A restructure round made no edit; the rounds end.
+pub const RESTRUCTURE_NO_GATE: Code = Code::note("OPT0164");
+/// The design has no worst setup slack on the placed timer; nothing is restructured.
+pub const RESTRUCTURE_NO_SLACK: Code = Code::note("OPT0165");
+/// The cover model has no gate delay to turn arrivals into levels; no region is decomposed.
+pub const RESTRUCTURE_NO_UNIT: Code = Code::warning("OPT0166");
+/// A restructure round with better timing was undone: it added design-rule violations.
+pub const RESTRUCTURE_RULES: Code = Code::note("OPT0167");
+/// A restructure round was kept.
+pub const RESTRUCTURE_KEPT: Code = Code::note("OPT0168");
 /// A pass of the area recovery could not be taken back.
 pub const REMAP_RECOVER_UNDO_FAILED: Code = Code::error("OPT0087");
 /// Nets that need more than one stage of the largest allowed buffer (`select = stage`).
@@ -636,6 +654,51 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A round of the phase `hold` of `optimize` was taken back because at least one hold endpoint had a slack below zero and below its slack at the start of the command (a new violation or a worse one; there is no tolerance). The message gives the count and the worst slack; the row of the round has both. The command goes on to the removal of surplus hold buffers. Severity: note.",
     },
     CodeInfo {
+        code: RESTRUCTURE_NO_GAIN,
+        summary: "a restructure round was not judged better by the placed timer",
+        explanation: "A round of the phase `restructure` of `optimize` covered the regions around the gates within the band of the worst setup slack again, placed the new cells and ran the design-rule repair and the setup repair on the result, and the placed timer did not judge the design better than before the round: the worst setup slack did not rise, and the total negative slack did not rise with the worst slack within `opt.repair_timing.wns_band_pct` of the highest of the phase (the figures are fixed-point). The whole round, its covers and its repair, is taken back and the rounds end, since the same round would be made again. The message gives the regions and cells of the round, the worst slack before the round, after the covers and after the repair, the total negative slack and the area before and after. Severity: note.",
+    },
+    CodeInfo {
+        code: RESTRUCTURE_MET,
+        summary: "the worst slack is met at the start of the restructuring",
+        explanation: "The worst setup slack of the design on the placed timer is zero or more before any round of the phase `restructure` of `optimize`. No gate is below zero, so nothing is restructured and the design is as it was. Severity: note.",
+    },
+    CodeInfo {
+        code: RESTRUCTURE_ROUND_LIMIT,
+        summary: "the round limit ended restructure rounds that still gained",
+        explanation: "`opt.restructure.rounds` rounds of the phase `restructure` of `optimize` ran and the last of them was kept. The limit is a cost cap: a round costs one run of the design-rule repair and of the setup repair. The message gives the limit and the worst slack at its end. Severity: note.",
+    },
+    CodeInfo {
+        code: RESTRUCTURE_UNDO_FAILED,
+        summary: "a restructure round could not be taken back",
+        explanation: "A round of the phase `restructure` of `optimize` was not judged better and the database could not undo its transactions. The command fails and takes back the commits it made. Report it with the design. Severity: error.",
+    },
+    CodeInfo {
+        code: RESTRUCTURE_RULES,
+        summary: "a restructure round was undone for the design rules",
+        explanation: "A round of the phase `restructure` of `optimize` made the placed timing better by the rule of the phase, and the nets its covers touched (the nets its regions read and the nets on the pins of the cells the covers made) have more violations of the transition, capacitance and fanout limits after the repair of the round than before the round, or the design as a whole has more (the repair of the round moves sinks to new nets, which the first count does not read). A buffer that a cover took out was needed for a limit. The whole round is taken back and the rounds end. The message gives the figures of the round and both counts, each before and after. Severity: note.",
+    },
+    CodeInfo {
+        code: RESTRUCTURE_KEPT,
+        summary: "a restructure round was kept",
+        explanation: "A round of the phase `restructure` of `optimize` covered the regions around the gates within the band of the worst setup slack again, placed the new cells and ran the design-rule repair and the setup repair on the result, and the placed timer judged the design better than before the round: the worst setup slack rose, or the total negative slack rose with the worst slack within `opt.repair_timing.wns_band_pct` of the highest of the phase. The round stays. The message gives the regions and cells of the round, the worst slack before the round, after the covers and after the repair, the total negative slack and the area before and after. Severity: note.",
+    },
+    CodeInfo {
+        code: RESTRUCTURE_NO_UNIT,
+        summary: "the restructuring has no gate delay for the decomposition",
+        explanation: "The phase `restructure` of `optimize` orders the inputs of the logic of a region by their arrival before it covers the region, with arrivals counted in gate delays: the delay of the smallest usable 2-input AND cell of any phase (else of the inverter) at the reference load. The cover model gives no delay above zero for that cell, so no region is decomposed and each is covered in the form its cells have. Check the timing tables of that cell. Severity: warning.",
+    },
+    CodeInfo {
+        code: RESTRUCTURE_NO_GATE,
+        summary: "a restructure round made no edit",
+        explanation: "A round of the phase `restructure` of `optimize` made no edit: no gate was within the band of the worst setup slack (the gates a guard holds are not counted: marked cells, constants, the clock network, cells the hold repair inserted, cells with a fixed place), no region was covered (the message gives the regions found and how many could not be read, needed a buffer the libraries lack or had a cover that reads a constant), or every region has the cells its cover gives. The rounds end without a repair. The round is in the output with the same counts. Severity: note.",
+    },
+    CodeInfo {
+        code: RESTRUCTURE_NO_SLACK,
+        summary: "no worst setup slack for the restructuring",
+        explanation: "The design has no setup endpoint with a constrained path on the placed timer, so the phase `restructure` of `optimize` has no worst slack to improve. Nothing is restructured and the output says `no_slack`. Severity: note.",
+    },
+    CodeInfo {
         code: REMAP_NO_GAIN,
         summary: "a remap round did not improve the worst slack",
         explanation: "A round of the stage `remap` of `synthesize` remapped the critical region and sized the cells it touched, and the worst setup slack under the step model was not strictly better than before the round (the figures are fixed-point). The round is taken back and the rounds end, since the same round would be made again. The message gives the slack before and after. Severity: note.",
@@ -925,6 +988,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 117);
+        assert_eq!(CODES.len(), 126);
     }
 }

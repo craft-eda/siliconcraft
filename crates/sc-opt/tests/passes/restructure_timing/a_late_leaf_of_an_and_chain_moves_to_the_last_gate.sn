@@ -1,0 +1,84 @@
+# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate"})
+# MUTATE: restructure.no_decompose
+# MUTATE: restructure.no_anchor
+sc.netlist 1
+liberty ../../../../sc-cmd-timing/tests/libs/timing.lib
+tech_lef ../../../../sc-cmd-timing/tests/libs/timing.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../../../sc-cmd-timing/tests/libs/sky130_fd_sc_hd__and2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+wire_rc 0.02 0.05
+sdc create_clock -name clk -period 0.9
+sdc set_input_delay 0.7 -clock clk [get_ports a]
+sdc set_input_delay 0 -clock clk [get_ports {b c d e}]
+sdc set_input_transition 0.02 [get_ports {a b c d e}]
+sdc set_output_delay 0 -clock clk [get_ports y]
+die 0 0 100000 100000
+pin a 0 50000
+pin b 0 20000
+pin c 0 40000
+pin d 0 60000
+pin e 0 80000
+pin y 100000 50000
+place g0 40000 50000
+place g1 50000 50000
+place g2 60000 50000
+place g3 70000 50000
+module top (a, b, c, d, e, y);
+  input a, b, c, d, e;
+  output y;
+  wire n1, n2, n3;
+  sky130_fd_sc_hd__and2_1 g0 (.A(a), .B(b), .X(n1));
+  sky130_fd_sc_hd__and2_1 g1 (.A(n1), .B(c), .X(n2));
+  sky130_fd_sc_hd__and2_1 g2 (.A(n2), .B(d), .X(n3));
+  sky130_fd_sc_hd__and2_1 g3 (.A(n3), .B(e), .X(y));
+endmodule
+# CHECK: die 0 0 100000 100000
+# CHECK-NEXT: pin a 0 50000
+# CHECK-NEXT: pin b 0 20000
+# CHECK-NEXT: pin c 0 40000
+# CHECK-NEXT: pin d 0 60000
+# CHECK-NEXT: pin e 0 80000
+# CHECK-NEXT: pin y 100000 50000
+# CHECK-NEXT: place g4 0 35306
+# CHECK-NEXT: place g5 0 61973
+# CHECK-NEXT: place g6 23333 49093
+# CHECK-NEXT: place g7 70000 50000
+# CHECK-NEXT: module top (a, b, c, d, e, y);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   input b;
+# CHECK-NEXT:   input c;
+# CHECK-NEXT:   input d;
+# CHECK-NEXT:   input e;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   wire n1;
+# CHECK-NEXT:   wire n2;
+# CHECK-NEXT:   wire n3;
+# CHECK-NEXT:   sky130_fd_sc_hd__and2_1 g4 (
+# CHECK-NEXT:     .A(b),
+# CHECK-NEXT:     .B(c),
+# CHECK-NEXT:     .X(n1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__and2_1 g5 (
+# CHECK-NEXT:     .A(d),
+# CHECK-NEXT:     .B(e),
+# CHECK-NEXT:     .X(n2)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__and2_1 g6 (
+# CHECK-NEXT:     .A(n1),
+# CHECK-NEXT:     .B(n2),
+# CHECK-NEXT:     .X(n3)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__and2_1 g7 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .B(n3),
+# CHECK-NEXT:     .X(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK: // diag OPT0130: repaired 0 nets over 0 levels: 0 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 0 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 1 and the capacitance limits by 1)
+# CHECK: // diag OPT0168: round 1 of the restructuring covered 1 regions again (4 cells replaced by 4) and repaired the design rules and the setup timing of the result: worst slack -279.315 -> 81.105 ps after the covers -> 81.105 ps after the repair, total negative slack -279.315 -> 0.000 ps, area 25.024 -> 25.024 um2 after the covers -> 25.024 um2; the round is kept

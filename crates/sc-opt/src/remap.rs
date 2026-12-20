@@ -878,7 +878,7 @@ impl RemapRounds<'_> {
 }
 
 impl RoundHooks for RemapRounds<'_> {
-    fn parts(&mut self) -> (&mut GainView, &mut EngineState) {
+    fn parts(&mut self) -> (&mut dyn sc_timing::RegionTimer, &mut EngineState) {
         (&mut *self.prov, &mut *self.st)
     }
 
@@ -1150,7 +1150,7 @@ struct AreaRemap<'a> {
 }
 
 impl RoundHooks for AreaRemap<'_> {
-    fn parts(&mut self) -> (&mut GainView, &mut EngineState) {
+    fn parts(&mut self) -> (&mut dyn sc_timing::RegionTimer, &mut EngineState) {
         (&mut *self.prov, &mut *self.st)
     }
 

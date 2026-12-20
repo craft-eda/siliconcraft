@@ -182,6 +182,34 @@ sc_api::knobs! {
     }
 }
 
+sc_api::knobs! {
+    /// Knobs of the phase `restructure` of `optimize`.
+    pub struct OptRestructureKnobs in "opt.restructure" {
+        /// Whether the preset of the stage `placed` of `optimize` has the phase `restructure`
+        /// after `setup`. Off by default. A phase named in `phases` runs whatever this knob
+        /// says.
+        enabled: bool = false, any, proposed, experimental, semantic;
+        /// The most rounds: a cost cap, not a target. A round is the covers of the critical
+        /// regions and one run of the design-rule repair and of the setup repair on them; a
+        /// round that the placed timer does not judge better after its repair is taken back and
+        /// ends the rounds earlier (`OPT0160`, or `OPT0167` for the design rules); `OPT0162`
+        /// says the cap ended rounds that still gained.
+        rounds: i64 = 4, range(1, 64), proposed, experimental, semantic;
+        /// The band of the worst setup slack, in percent of the shortest clock period: the
+        /// gates whose slack is below zero and at most this far above the worst slack seed the
+        /// regions of a round, and an output of a region above the band is covered for area.
+        /// 0 takes the gates at the worst slack only, and so does a design with no clock of a
+        /// finite period.
+        band_pct: f64 = 2.0, range(0.0, 100.0), proposed, experimental, semantic;
+        /// The cost bound of one region: a larger region is cut. The cost of a gate is one plus
+        /// its pins, so the default gives regions of about seven cells. It also bounds the
+        /// memory of a wave of regions, as `map.region_cost` does for the remap of synthesis
+        /// (design page "Restructuring on the placed netlist", which states the memory of the
+        /// phase).
+        region_cost: i64 = 60, range(1, 100_000_000), proposed, experimental, semantic;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use sc_api::knob::{KnobValue, Knobs};

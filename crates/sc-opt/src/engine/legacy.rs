@@ -226,7 +226,7 @@ pub fn stop_before(passes: u64, idle: u64, rule: StopRule) -> Option<Stop> {
 
 /// The shortest clock period of the constraints in ps: of the clocks with source pins, else of
 /// the virtual clocks (`referencePeriod` of the published batch policy); none without a clock.
-fn shortest_period(t: &sc_timing::Timer) -> Option<f64> {
+pub(crate) fn shortest_period(t: &sc_timing::Timer) -> Option<f64> {
     let (mut real, mut virt): (Option<f64>, Option<f64>) = (None, None);
     for c in &t.resolved().clocks {
         if !(c.period.is_finite() && c.period > 0.0) {

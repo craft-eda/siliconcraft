@@ -63,6 +63,7 @@ pub const PASS_NAMES: &[&str] = &[
     "insert_ties",
     // The netlist, placed.
     "repair_design",
+    "restructure_timing",
     "repair_setup",
     "logical_trees",
     "buffer_trial",

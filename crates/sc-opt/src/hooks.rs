@@ -359,6 +359,52 @@ pub enum DatapathFault {
     ProfileAnyWidth,
 }
 
+/// A fault of the restructuring on the placed timer (pass `restructure_timing`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestructureFault {
+    /// Every splice of a region is corrupted, so the check of the region must fail
+    /// (`restructure.corrupt_splices`).
+    CorruptSplices,
+    /// A round is kept whatever the placed timer says after its repair
+    /// (`restructure.keep_without_gain`).
+    KeepWithoutGain,
+    /// A design whose worst slack is met is restructured all the same, the gates within the
+    /// band of the worst slack as seeds (`restructure.start_when_met`).
+    StartWhenMet,
+    /// The new cells of a round get no place (`restructure.cells_unplaced`).
+    CellsUnplaced,
+    /// No region is decomposed by the arrivals of its leaves before its cover
+    /// (`restructure.no_decompose`).
+    NoDecompose,
+    /// A buffer is no gate of a region and an inverter only under the name `g<k>`, as in the
+    /// synthesis remap (`restructure.buffers_no_gates`).
+    BuffersNoGates,
+    /// A round that adds design-rule violations on the nets its covers touched is kept when its
+    /// timing is better (`restructure.rules_unchecked`).
+    RulesUnchecked,
+    /// The new driver of an output net of a region is placed at the centroid of its pins, not
+    /// where the cell that drove the net was (`restructure.no_anchor`).
+    NoAnchor,
+    /// A region is never cut by `opt.restructure.region_cost`
+    /// (`restructure.unbounded_regions`).
+    UnboundedRegions,
+    /// A round is judged right after its covers: no setup repair runs on them
+    /// (`restructure.no_repair`).
+    NoRepair,
+    /// Every output of a region is asked for its own required time, also one whose slack is
+    /// above the band of the worst slack (`restructure.no_hold`).
+    NoHold,
+    /// A region with logic no usable cell covers fails the round with the error of its cover
+    /// (`restructure.uncovered_fails`).
+    UncoveredFails,
+    /// The notes of the two repairs of a round that is taken back stay in the output
+    /// (`restructure.keep_undone_notes`).
+    KeepUndoneNotes,
+    /// A new cell is placed where its centroid or anchor says, also when a part of it is then
+    /// outside the die (`restructure.no_die_clamp`).
+    NoDieClamp,
+}
+
 /// A fault of the edit or of the engine, whichever pass it belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -384,6 +430,8 @@ pub enum Fault {
     Trial(TrialFault),
     /// A fault of the choice of the adder architecture.
     Datapath(DatapathFault),
+    /// A fault of the pass `restructure_timing`.
+    Restructure(RestructureFault),
 }
 
 impl From<DatapathFault> for Fault {
@@ -436,6 +484,11 @@ impl From<TrialFault> for Fault {
         Fault::Trial(f)
     }
 }
+impl From<RestructureFault> for Fault {
+    fn from(f: RestructureFault) -> Fault {
+        Fault::Restructure(f)
+    }
+}
 impl From<PhaseFault> for Fault {
     fn from(f: PhaseFault) -> Fault {
         Fault::Phase(f)
@@ -450,7 +503,7 @@ impl From<PhaseFault> for Fault {
 mod bits {
     use super::{
         DatapathFault, DrvFault, EditFault, EngineFault, HoldFault, LogicalFault, PhaseFault,
-        RebufferFault, RemoveFault, TreesFault, TrialFault,
+        RebufferFault, RemoveFault, RestructureFault, TreesFault, TrialFault,
     };
 
     pub(super) const EDIT: u8 = 0;
@@ -465,9 +518,10 @@ mod bits {
     pub(super) const HOLD: u8 = REBUFFER + RebufferFault::COUNT;
     pub(super) const LOGICAL: u8 = HOLD + HoldFault::COUNT;
     pub(super) const TRIAL: u8 = LOGICAL + LogicalFault::COUNT;
-    /// One past the last bit in use.
     pub(super) const DATAPATH: u8 = TRIAL + TrialFault::COUNT;
-    pub(super) const END: u8 = DATAPATH + DatapathFault::COUNT;
+    pub(super) const RESTRUCTURE: u8 = DATAPATH + DatapathFault::COUNT;
+    /// One past the last bit in use.
+    pub(super) const END: u8 = RESTRUCTURE + RestructureFault::COUNT;
 
     const _: () = assert!(END <= 128, "the faults need more than 128 bits");
 }
@@ -488,6 +542,7 @@ impl Fault {
                 Fault::Logical(f) => bits::LOGICAL + f as u8,
                 Fault::Trial(f) => bits::TRIAL + f as u8,
                 Fault::Datapath(f) => bits::DATAPATH + f as u8,
+                Fault::Restructure(f) => bits::RESTRUCTURE + f as u8,
             }
     }
 }
@@ -609,6 +664,20 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.no_crit_window",
     "remap.corrupt_splices",
     "remap.band_of_slack",
+    "restructure.corrupt_splices",
+    "restructure.keep_without_gain",
+    "restructure.start_when_met",
+    "restructure.cells_unplaced",
+    "restructure.no_decompose",
+    "restructure.buffers_no_gates",
+    "restructure.rules_unchecked",
+    "restructure.no_anchor",
+    "restructure.unbounded_regions",
+    "restructure.no_repair",
+    "restructure.no_hold",
+    "restructure.uncovered_fails",
+    "restructure.keep_undone_notes",
+    "restructure.no_die_clamp",
     "trees.threshold_exclusive",
     "trees.corner_placed",
     "remove.fixed_goes",
@@ -715,6 +784,10 @@ mod bit_tests {
                 Fault::Trial(TrialFault::ModeDrcBuilds),
                 Fault::Trial(TrialFault::SetupNoWire),
             ),
+            (
+                Fault::Restructure(RestructureFault::CorruptSplices),
+                Fault::Restructure(RestructureFault::NoDieClamp),
+            ),
         ];
         for w in groups.windows(2) {
             assert!(
@@ -805,4 +878,11 @@ impl TrialFault {
     /// The number of variants: the last one plus one. A variant added after `SetupNoWire`
     /// changes this line.
     const COUNT: u8 = TrialFault::SetupNoWire as u8 + 1;
+}
+
+#[cfg(feature = "testing")]
+impl RestructureFault {
+    /// The number of variants: the last one plus one. A variant added after
+    /// `UnboundedRegions` changes this line.
+    const COUNT: u8 = RestructureFault::NoDieClamp as u8 + 1;
 }

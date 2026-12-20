@@ -122,6 +122,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "remap_timing",
     },
     FaultEnum {
+        name: "RestructureFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "restructure",
+        prefix: "",
+        pass: "restructure_timing",
+    },
+    FaultEnum {
         name: "TreesFault",
         file: "crates/sc-opt/src/hooks.rs",
         group: "trees",

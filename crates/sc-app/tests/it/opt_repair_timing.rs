@@ -2265,3 +2265,68 @@ fn a_cross_module_buffer_move_with_a_punch_is_rolled_back() {
     assert_eq!(r.rebuilds(), 0.0, "{:?}", r.metrics);
     assert_eq!(r.sum("hier.builds", None), 1.0, "{:?}", r.metrics);
 }
+
+/// The phase `restructure` through `optimize`: the preset of the stage `placed` has it only with
+/// `opt.restructure.enabled`, after `design_rules` and `setup`, and a phase named in `phases`
+/// runs whatever the knob says and reports its figures.
+#[test]
+fn the_phase_restructure_runs_by_its_knob_or_by_name() {
+    let v = format!(
+        "module top (input clk, input a, input b, input c, output z);\n  wire w, n1, n2;\n  \
+         {BUF} d (.A(a), .X(w));\n  {NAND} g0 (.A(w), .B(b), .Y(n1));\n  \
+         {NAND} g1 (.A(n1), .B(c), .Y(n2));\n  {DFF} f (.CLK(clk), .D(n2), .Q(z));\nendmodule\n"
+    );
+    let s = "create_clock -name clk -period 0.05 [get_ports clk]\n\
+             set_input_delay 0 -clock clk [get_ports {a b c}]\n\
+             set_input_transition 0.02 [get_ports {a b c}]\n\
+             set_output_delay 0 -clock clk [get_ports z]\n";
+    let names = |out: &Value| -> Vec<String> {
+        out["phases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["phase"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let optimize = |c: &mut Ctx, reg: &sc_app::Registry, params: Value| {
+        call(reg, c, "optimize", params)
+            .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
+    };
+    // Off by default: the preset is as it was.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_v(dir.path(), &v, s, false);
+    let out = optimize(&mut c, &reg, json!({}));
+    assert_eq!(names(&out), ["design_rules", "setup"]);
+    // With the knob the preset of `placed` has the phase, and only that preset.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_v(dir.path(), &v, s, false);
+    knob(&mut c, "opt.restructure.enabled", KnobValue::Bool(true));
+    let out = optimize(&mut c, &reg, json!({}));
+    assert_eq!(names(&out), ["design_rules", "setup", "restructure"]);
+    let r = &out["phases"][2]["restructure"];
+    assert!(f(&r["start"]["wns_ps"]) < 0.0, "{r}");
+    assert!(r["start"]["area_um2"].as_f64().unwrap() > 0.0, "{r}");
+    let stop = r["stop"].as_str().unwrap();
+    assert!(
+        ["no_gain", "rules", "no_gate", "limit"].contains(&stop),
+        "{r}"
+    );
+    assert_eq!(
+        r["kept_rounds"].as_u64().unwrap()
+            + r["undone_rounds"].as_u64().unwrap()
+            + u64::from(stop == "no_gate"),
+        r["rounds"].as_array().unwrap().len() as u64,
+        "{r}"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_v(dir.path(), &v, s, false);
+    knob(&mut c, "opt.restructure.enabled", KnobValue::Bool(true));
+    let out = optimize(&mut c, &reg, json!({"stage": "post_cts"}));
+    assert_eq!(names(&out), ["design_rules", "setup"]);
+    // Named in `phases`, it runs with the knob off.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_v(dir.path(), &v, s, false);
+    let out = optimize(&mut c, &reg, json!({"phases": ["restructure"]}));
+    assert_eq!(names(&out), ["restructure"]);
+    assert!(out["phases"][0]["restructure"]["stop"].is_string(), "{out}");
+}

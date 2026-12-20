@@ -22,12 +22,14 @@ use crate::buffering::{
 use crate::engine::RepairSetup;
 use crate::hold::{HoldParams, RepairHold};
 use crate::remap::RemapTiming;
+use crate::restructure::RestructureTiming;
 
 /// The passes of this crate that run on a netlist text.
 pub const NETLIST_PASSES: &[PassMeta] = &[
     RepairDesign::META,
     RemapTiming::META,
     RepairSetup::META,
+    RestructureTiming::META,
     LogicalTrees::META,
     BufferTrial::META,
     BufferTrees::META,
@@ -70,6 +72,21 @@ const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
     ("max_fanout", "opt.max_fanout"),
     ("slew_margin", "opt.buffer.slew_margin"),
     ("cap_margin", "opt.buffer.cap_margin"),
+];
+
+/// The options of `restructure_timing` and the knobs they set: `rounds`, `band_pct` and
+/// `region_cost` (`opt.restructure.*`), `halo` and `multi_output` (`map.scope_halo`,
+/// `map.multi_output`), `wns_band_pct` (`opt.repair_timing.wns_band_pct`, the band of the
+/// judge), `wire` and `delay_calc` (`timing.wire`, `timing.delay_calc`).
+const RESTRUCTURE_OPTIONS: &[(&str, &str)] = &[
+    ("rounds", "opt.restructure.rounds"),
+    ("band_pct", "opt.restructure.band_pct"),
+    ("region_cost", "opt.restructure.region_cost"),
+    ("halo", "map.scope_halo"),
+    ("multi_output", "map.multi_output"),
+    ("wns_band_pct", "opt.repair_timing.wns_band_pct"),
+    ("wire", "timing.wire"),
+    ("delay_calc", "timing.delay_calc"),
 ];
 
 /// The options of `repair_hold` and the knobs they set, besides `legalize` and `max_rounds` (the
@@ -115,6 +132,7 @@ fn knob_defs() -> Vec<KnobDef> {
     k.extend(crate::OptRebufferKnobs::defs());
     k.extend(crate::OptRemapTimingKnobs::defs());
     k.extend(crate::OptRepairTimingKnobs::defs());
+    k.extend(crate::OptRestructureKnobs::defs());
     k.extend(sc_synth::MapKnobs::defs());
     k.extend(sc_timing::TimingKnobs::defs());
     k.extend(sc_timing::WireKnobs::defs());
@@ -202,7 +220,7 @@ fn parse_netlist_pipeline(pipeline: &str) -> Result<Pipeline, Diagnostic> {
         return Err(Diagnostic::new(
             SYN1503,
             format!(
-                "pipeline `{pipeline}` names no pass; the passes are repair_design, repair_setup, repair_hold, remap_timing, logical_trees, buffer_trial, buffer_trees, remove_buffers and rebuffer"
+                "pipeline `{pipeline}` names no pass; the passes are repair_design, repair_setup, restructure_timing, repair_hold, remap_timing, logical_trees, buffer_trial, buffer_trees, remove_buffers and rebuffer"
             ),
         ));
     }
@@ -290,6 +308,12 @@ fn run_call(
         Call::RemapTiming => {
             run_pass(env, &mut RemapTiming::default(), subject, &NoCheck)?;
         }
+        Call::RestructureTiming(knobs) => {
+            for (k, v) in knobs {
+                env.knobs.insert(k.clone(), v.clone());
+            }
+            run_pass(env, &mut RestructureTiming::default(), subject, &NoCheck)?;
+        }
     }
     Ok(())
 }
@@ -302,6 +326,8 @@ enum Call {
     RepairSetup(bool, Vec<(String, KnobValue)>),
     /// `remap_timing`: no option.
     RemapTiming,
+    /// `restructure_timing`: the knobs of its options.
+    RestructureTiming(Vec<(String, KnobValue)>),
     /// `logical_trees`: the rule that chooses the nets (none given: the default of the pass) and the knobs of its options.
     LogicalTrees(Option<Select>, Vec<(String, KnobValue)>),
     /// `buffer_trial`: the knobs of its options.
@@ -474,6 +500,20 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
             Item::Pass(p) if p.name == RemoveBuffers::META.name => {
                 calls.push(remove_buffers_call(p)?);
             }
+            Item::Pass(p) if p.name == RestructureTiming::META.name => {
+                let (legalize, knobs) =
+                    read_options(p, "restructure_timing", RESTRUCTURE_OPTIONS, defs)?;
+                if legalize {
+                    return Err(Diagnostic::new(
+                        SYN1504,
+                        format!(
+                            "column {}: `restructure_timing` does not place its cells on sites; its new cells are placed at the centroid of their pins, for a later legalisation",
+                            p.column
+                        ),
+                    ));
+                }
+                calls.push(Call::RestructureTiming(knobs));
+            }
             Item::Pass(p) if p.name == RemapTiming::META.name => {
                 if let Some((k, _)) = p.options.first() {
                     return Err(Diagnostic::new(
@@ -490,7 +530,7 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
                 return Err(Diagnostic::new(
                     SYN1503,
                     format!(
-                        "pipeline `{pipeline}`, column {}: `{}` is no pass that runs here; the passes are repair_design, repair_setup, repair_hold, remap_timing, logical_trees, buffer_trial, buffer_trees, remove_buffers and rebuffer",
+                        "pipeline `{pipeline}`, column {}: `{}` is no pass that runs here; the passes are repair_design, repair_setup, restructure_timing, repair_hold, remap_timing, logical_trees, buffer_trial, buffer_trees, remove_buffers and rebuffer",
                         p.column, p.name
                     ),
                 ));
