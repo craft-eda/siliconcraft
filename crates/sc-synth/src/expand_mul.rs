@@ -172,7 +172,8 @@ fn plan_module(ir: &WordIr, m: WModuleId, fault: Option<MulFault>) -> (Vec<Plan>
 /// The ops made so far in one module, so that equal ones are made once.
 #[derive(Default)]
 struct Built {
-    amounts: BTreeMap<usize, ValueId>,
+    /// Shift amounts by (width of the shifted value, amount).
+    amounts: BTreeMap<(u32, usize), ValueId>,
     shifts: BTreeMap<(ValueId, usize), ValueId>,
 }
 
@@ -195,14 +196,15 @@ impl Built {
         if let Some(v) = self.shifts.get(&(x, k)) {
             return Ok(*v);
         }
-        let amount = if let Some(a) = self.amounts.get(&k) {
+        let width = out.value_width(x);
+        let amount = if let Some(a) = self.amounts.get(&(width, k)) {
             *a
         } else {
             // `shl` takes operands of one width.
-            let bits = Bits::from_u64(out.value_width(x), k as u64)?;
+            let bits = Bits::from_u64(width, k as u64)?;
             let o = out.add_op(m, OpSpec::Const(&bits), None, None)?;
             let a = result(out, o);
-            self.amounts.insert(k, a);
+            self.amounts.insert((width, k), a);
             a
         };
         let o = out.add_op(
