@@ -64,7 +64,7 @@ fn synth_check_proves_a_stitched_netlist() {
     let ir = design_ir(false);
     let l = lower(&ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
     let mut bit = l.bit;
-    propagate_port_constants(&mut bit, &[]).unwrap();
+    propagate_port_constants(&mut bit, sc_synth::Fixed::tops(&[])).unwrap();
     let registers = |scanned: bool| {
         let s = scanned.then(|| scan(NoScanTwin::Mux, &[]));
         let (mut db, _) = map_in(&bit, match_lib(), libs(), s.flatten()).unwrap();

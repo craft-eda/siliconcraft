@@ -506,8 +506,8 @@ impl Command<Ctx> for RemoveUnreadCmd {
         }
         let mut pass = Dce::default();
         if plan.has(Dce::META.name) {
-            // The walk of unread nodes crosses every boundary but the sealed modules (a port bit
-            // that a constraint names): a shared module is read when any occurrence reads it.
+            // The walk of unread nodes crosses no block and no module with a port bit that a
+            // constraint names (`sealed_in`).
             subject.kept = design
                 .ext::<WordIr>(&WORD)
                 .map(|w| sealed_in(bit, w, design.ext::<Tops>(&TOPS)))

@@ -176,7 +176,7 @@ fn no_groups() -> MapOpts {
 pub(crate) fn mapped(ir: &WordIr) -> Db {
     let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
     // As the stage `lower` does: what the parents tell the modules is in the Bit IR that is mapped.
-    propagate_port_constants(&mut l.bit, &[]).unwrap();
+    propagate_port_constants(&mut l.bit, sc_synth::Fixed::tops(&[])).unwrap();
     let mut db = new_db();
     let mut t = db.begin();
     map_design(&l.bit, match_lib(), libs(), &no_groups(), &mut t)
@@ -430,7 +430,7 @@ fn an_undecided_output_is_a_warning_and_a_count_and_not_a_failure() {
 /// The netlist that `ir` maps to, the Bit IR it was mapped from and the literal table.
 fn mapped_with_table(ir: &WordIr) -> (Db, BitIr, LitNets) {
     let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
-    propagate_port_constants(&mut l.bit, &[]).unwrap();
+    propagate_port_constants(&mut l.bit, sc_synth::Fixed::tops(&[])).unwrap();
     let mut db = new_db();
     let mut t = db.begin();
     let out = map_design(&l.bit, match_lib(), libs(), &no_groups(), &mut t)
@@ -1955,7 +1955,7 @@ fn mapped_after_removal_keeping(ir: &WordIr, kept: &[&str]) -> Db {
         .into_iter()
         .filter(|&m| kept.contains(&l.bit.module_name(m)))
         .collect();
-    propagate_port_constants(&mut l.bit, &[]).unwrap();
+    propagate_port_constants(&mut l.bit, sc_synth::Fixed::new(&[], &kept)).unwrap();
     let mut s = BitSubject {
         ir: l.bit,
         regions: sc_db::DpRegionTable::default(),
@@ -1994,7 +1994,8 @@ fn mapped_after_removal_with_pins(ir: &WordIr, pinned: &[&str]) -> Db {
             pins.extend((0..n).map(|k| (m, false, k)));
         }
     }
-    sc_synth::propagate_port_constants_keeping(&mut l.bit, &[], &[], &pins).unwrap();
+    sc_synth::propagate_port_constants_keeping(&mut l.bit, sc_synth::Fixed::tops(&[]), &[], &pins)
+        .unwrap();
     let mut s = BitSubject {
         ir: l.bit,
         regions: sc_db::DpRegionTable::default(),
@@ -2123,14 +2124,15 @@ fn a_netlist_that_dropped_registers_behind_a_sealed_boundary_is_syn0530() {
 }
 
 #[test]
-fn a_netlist_that_dropped_registers_behind_an_applied_boundary_passes_the_check() {
-    // No constraint names a pin of the boundary: the walk crosses it, as in the pass.
+fn a_netlist_that_dropped_registers_behind_an_applied_boundary_is_syn0530() {
+    // A block is a fixed boundary: the walk of unread nodes does not cross it, so the check
+    // expects the registers behind its unread output.
     let ir = tree_ir(true, Use::Dangling);
     let mut db = mapped_after_removal(&ir);
     apply_kept(&mut db, &ir, &["leaf"]);
     let snap = db.snapshot();
-    let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
-    assert_eq!((c.registers, c.unread), (0, 2));
+    let errs = check(&ir, &snap.design, 200_000).unwrap_err();
+    assert!(errs.iter().any(|e| *e.code() == SYN0530), "{errs:?}");
 }
 
 #[test]
@@ -2178,17 +2180,19 @@ fn tied_ir() -> WordIr {
 }
 
 #[test]
-fn the_check_propagates_across_an_applied_boundary_as_the_lowering_does() {
+fn the_check_propagates_no_fact_across_an_applied_boundary_as_the_lowering_does() {
     let ir = tied_ir();
-    // Made with the boundary: the constant folds the leaf, and so does the check.
+    // Made with the boundary: nothing crosses the leaf, and the check reads the same record.
     let mut db = mapped_after_removal_keeping(&ir, &["leaf"]);
     apply_kept(&mut db, &ir, &["leaf"]);
     let snap = db.snapshot();
     check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
-    // With no boundary applied it is the same netlist and the same verdict.
+    // A check that does not know the boundary folds the leaf and differs in it.
     let db = mapped_after_removal_keeping(&ir, &["leaf"]);
     let snap = db.snapshot();
-    check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    let errs = check(&ir, &snap.design, 200_000).unwrap_err();
+    assert!(errs.iter().any(|e| e.message.contains("leaf")), "{errs:?}");
+    // With no boundary on either side the leaf folds on both.
     let db = mapped_after_removal(&ir);
     let snap = db.snapshot();
     check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
@@ -2203,9 +2207,8 @@ fn a_named_pin_keeps_a_constant_out_of_the_module_in_the_check_too() {
     apply_sealed(&mut db, &ir, &["leaf"]);
     let snap = db.snapshot();
     check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
-    // A check that does not know the pin folds the leaf and differs in it.
-    let mut db = mapped_after_removal_with_pins(&ir, &["leaf"]);
-    apply_kept(&mut db, &ir, &["leaf"]);
+    // A check that knows neither the pin nor a boundary folds the leaf and differs in it.
+    let db = mapped_after_removal_with_pins(&ir, &["leaf"]);
     let snap = db.snapshot();
     let errs = check(&ir, &snap.design, 200_000).unwrap_err();
     assert!(errs.iter().any(|e| e.message.contains("leaf")), "{errs:?}");

@@ -309,7 +309,7 @@ fn synth_check_proves_a_test_ready_netlist() {
     let ir = design_ir(false);
     let l = lower(&ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
     let mut bit = l.bit;
-    propagate_port_constants(&mut bit, &[]).unwrap();
+    propagate_port_constants(&mut bit, sc_synth::Fixed::tops(&[])).unwrap();
     let registers = |scan| {
         let (db, out) = map_in(&bit, match_lib(), libs(), scan).unwrap();
         let snap = db.snapshot();

@@ -150,6 +150,9 @@ pub enum DceFault {
     /// What the walk across the instance tree finds unread is removed only in a module that
     /// loses a register that way (the rule before it covered every module).
     RegisterFilter,
+    /// The blocks are no boundary: the walk crosses them, so a block output that no instance
+    /// reads is removed with its cone.
+    CrossesBlock,
 }
 
 /// The pass that removes what nothing reads.
@@ -223,10 +226,16 @@ impl Pass<BitSubject> for Dce {
         env.job.check()?;
         let _phase = env.live.phase("unread");
         self.removed.clear();
+        // The fault takes the blocks for ordinary modules.
+        let kept: &[BModuleId] = if self.fault == Some(DceFault::CrossesBlock) {
+            &[]
+        } else {
+            &subject.kept
+        };
         let mut unread = unread_to_remove(
             &subject.ir,
             &subject.tops,
-            &subject.kept,
+            kept,
             (
                 self.fault != Some(DceFault::IgnoreKeep),
                 self.fault == Some(DceFault::RegisterFilter),
@@ -245,7 +254,7 @@ impl Pass<BitSubject> for Dce {
                 unread.sort();
             }
         }
-        blank_dead(&mut subject.ir, &unread, &subject.tops, &subject.kept)?;
+        blank_dead(&mut subject.ir, &unread, &subject.tops, kept)?;
         let mut by_module: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
         for &n in &unread {
             let Some(m) = subject.ir.node_module(n) else {

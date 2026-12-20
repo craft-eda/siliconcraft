@@ -42,7 +42,7 @@ fn the_list_of_mutations_is_every_name_once() {
             + sc_word::NumberFault::ALL.len()
             + sc_word::NarrowRule::ALL.len()
             + sc_word::FactRule::ALL.len()
-            + 4
+            + 5
             + 2
             + 9
             + sc_synth::ControlFault::ALL.len()
@@ -95,6 +95,8 @@ fn a_bit_pipeline_refuses_what_it_cannot_run() {
     };
     assert_eq!(code("bit(width_reduce)"), "SYN1503");
     assert_eq!(code("bit(dce{x=true})"), "SYN1504");
+    // `pins` means nothing to `dce`.
+    assert_eq!(code("bit(dce{pins=[\"u/b\"]})"), "SYN1504");
     assert_eq!(code("word(width_reduce)"), "SYN1502");
     assert_eq!(code("bit(scopes(dce))"), "SYN1505");
     assert_eq!(code("bit("), "SYN1501");

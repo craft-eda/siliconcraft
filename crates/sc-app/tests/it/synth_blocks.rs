@@ -219,10 +219,11 @@ fn flat_mode_is_unchanged() {
     assert_eq!(gates(&bit(&c), "top"), 4);
 }
 
-/// A block takes the facts that hold at every occurrence. The sign-off of the netlist with the
-/// block as a module passes.
+/// A block is a fixed boundary: the constant that every occurrence ties stays outside it, and
+/// the gates of the block do not depend on it. The sign-off of the netlist with the block as a
+/// module passes.
 #[test]
-fn a_block_takes_the_facts_that_every_occurrence_ties() {
+fn a_block_takes_no_fact_from_its_occurrences() {
     let reg = registry();
     let mut c = ctx(&reg, &[]);
     crate::synth_check::call(&reg, &mut c, "design.block", json!({"module": "leaf"})).unwrap();
@@ -234,9 +235,74 @@ fn a_block_takes_the_facts_that_every_occurrence_ties() {
             .any(|m| ir.module_name(m) == "leaf"),
         "the block stays a module"
     );
-    assert!(gates(&ir, "leaf") < 4, "{}", gates(&ir, "leaf"));
+    assert_eq!(gates(&ir, "leaf"), 4, "the block keeps its `flush` logic");
     steps(&reg, &mut c, &["map"]);
     call(&reg, &mut c, "synth.check", json!({})).unwrap();
+}
+
+/// `leaf` (`y = flush ? 0 : a & b`) with three instances `u0` to `u2`; `ties[k]` is the constant
+/// that `u<k>` ties `flush` to, or a top input when `None`.
+fn leaf_used_three_times(ties: [Option<u64>; 3]) -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let l = leaf(&mut ir, "leaf");
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 2);
+    let b = input(&mut ir, top, "b", 2);
+    let free = input(&mut ir, top, "flush", 1);
+    for (k, tie) in ties.into_iter().enumerate() {
+        let flush = tie.map_or(free, |v| constant(&mut ir, top, 1, v));
+        let name = format!("u{k}");
+        let u = ir
+            .add_op(
+                top,
+                OpSpec::Inst {
+                    callee: l,
+                    name: &name,
+                    args: &[a, b, flush],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let y = ValueId::new(ir.op_results(u).start);
+        let out = format!("y{k}");
+        ir.add_op(
+            top,
+            OpSpec::Output {
+                name: &out,
+                value: y,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    (ir, top)
+}
+
+/// A block used three times is one Bit IR module through `map`, and its gate count does not
+/// depend on the constants that its instances tie.
+#[test]
+fn a_block_used_three_times_is_one_module_whatever_its_instances_tie() {
+    let reg = registry();
+    let mut counts = Vec::new();
+    for ties in [
+        [Some(0), Some(0), Some(0)],
+        [Some(0), Some(1), None],
+        [None, None, None],
+    ] {
+        let mut c = ctx_of(&reg, &[], leaf_used_three_times(ties));
+        block(&reg, &mut c, "leaf");
+        steps(&reg, &mut c, &["lower", "dce", "map"]);
+        let ir = bit(&c);
+        let leaves: Vec<String> = live_names(&ir)
+            .into_iter()
+            .filter(|n| n.starts_with("leaf"))
+            .collect();
+        assert_eq!(leaves, ["leaf"], "{ties:?}");
+        counts.push(gates(&ir, "leaf"));
+    }
+    assert_eq!(counts, [4, 4, 4]);
 }
 
 /// Runs the commands in order, each with no parameters.
@@ -828,18 +894,21 @@ fn hold_knobs() -> Vec<(&'static str, KnobValue)> {
     ]
 }
 
-/// A hold constant folds into a port bit of an instance of a block that no constraint names, and
-/// not into one that a constraint names: the pin keeps its meaning.
+/// A hold constant does not fold into a port bit of an instance of a block, whether or not a
+/// constraint names the pin: a block is a fixed boundary.
 #[test]
-fn a_hold_constant_does_not_fold_into_a_named_pin_of_a_block_instance() {
+fn a_hold_constant_does_not_fold_into_a_block_instance() {
     let reg = registry();
-    // No constraint: both instances tie the hold constant, so the module folds `flush`.
+    // No constraint: both instances tie the hold constant, and the module keeps `flush`.
     let mut c = ctx_of(&reg, &hold_knobs(), held_block_design());
     block(&reg, &mut c, "leaf");
     steps(&reg, &mut c, &["lower", "dce"]);
-    let folded = gates(&bit(&c), "leaf");
-    assert!(folded < 4, "the hold constant did not reach the module");
-    // A constraint names the pin at one instance: the whole module keeps the bit.
+    assert_eq!(
+        gates(&bit(&c), "leaf"),
+        4,
+        "the hold constant reached the block"
+    );
+    // A constraint names the pin at one instance: the same.
     let mut c = ctx_of(&reg, &hold_knobs(), held_block_design());
     block(&reg, &mut c, "leaf");
     let dir = tempfile::tempdir().unwrap();

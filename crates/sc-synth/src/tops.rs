@@ -399,7 +399,8 @@ pub fn pins_in(
         .collect()
 }
 
-/// The modules of `bit` that the walk of unread nodes does not cross: the modules with a port
+/// The modules of `bit` that the walk of unread nodes does not cross: the blocks that the stage
+/// `lower` applied ([`applied_in`]), whose ports no fact crosses, and the modules with a port
 /// bit that a constraint names ([`pins_in`]), so the pin keeps its meaning at every occurrence.
 /// Ascending.
 #[must_use]
@@ -411,6 +412,7 @@ pub fn sealed_in(
     let set: std::collections::BTreeSet<sc_bit::BModuleId> = pins_in(bit, word, tops)
         .into_iter()
         .map(|(m, _, _)| m)
+        .chain(applied_in(bit, word, tops))
         .collect();
     set.into_iter().collect()
 }

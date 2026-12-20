@@ -1,4 +1,4 @@
-# RUN: bit(port_constants{blocks=["leaf"],pins=["*/b"]})
+# RUN: bit(port_constants{pins=["*/b"]})
 # MUTATE: port_constants.kept_bit_takes_fact
 sc.bit 1
 module "leaf" {

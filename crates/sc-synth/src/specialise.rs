@@ -24,9 +24,11 @@
 //! drives with a signal, is left alone (no cloning). A top never gets constants on its inputs,
 //! even when another module instantiates it; a module that nothing instantiates has none.
 //!
-//! A module that stays shared or is a block takes the same facts: the meet over its instances
-//! decides, so a fact that holds at some instances only is left alone. Only the port bits that a
-//! constraint names ([`PinKeep`]) and the tops take none.
+//! A block is a fixed boundary ([`Fixed`]): no fact crosses its ports. A block input takes
+//! no constant or equality, as a top input does, and an instance output of a block takes none
+//! from the block. Every other module takes the facts that hold at every instance: the meet
+//! over its instances decides, so a fact that holds at some instances only is left alone. The
+//! port bits that a constraint names ([`PinKeep`]) take none either.
 //!
 //! The ports stay as they are, so the interface and the instance connections do not change. The
 //! gates that lose their readers are left in place: the stage `dce` and the cover ignore
@@ -381,7 +383,8 @@ impl Propagated {
     ///
     /// # Errors
     /// `SYN0122` for the first fact that does not hold.
-    pub fn verify_premises(&self, after: &BitIr, tops: &[BModuleId]) -> Result<(), Diagnostic> {
+    pub fn verify_premises(&self, after: &BitIr, bounds: Fixed<'_>) -> Result<(), Diagnostic> {
+        let (tops, blocks) = (bounds.tops, bounds.blocks);
         let mut users: BTreeMap<BModuleId, Vec<BInstId>> = BTreeMap::new();
         if self
             .forced
@@ -424,7 +427,7 @@ impl Propagated {
             match f.premise {
                 Premise::Input { index } => {
                     let insts = users.get(&f.module).map_or(&[][..], Vec::as_slice);
-                    if insts.is_empty() || tops.contains(&f.module) {
+                    if insts.is_empty() || tops.contains(&f.module) || blocks.contains(&f.module) {
                         return Err(Diagnostic::new(
                             SYN0122,
                             format!(
@@ -447,6 +450,16 @@ impl Propagated {
                 }
                 Premise::Output { inst, pin } => {
                     let callee = after.inst_callee(inst);
+                    if blocks.contains(&callee) {
+                        return Err(Diagnostic::new(
+                            SYN0122,
+                            format!(
+                                "module {name}: the instance {} has a constant output {pin} but module {} is a block",
+                                after.str(after.inst_name(inst)),
+                                after.module_name(callee),
+                            ),
+                        ));
+                    }
                     let driver = ports(after, callee, BitPortDir::Out).get(pin).copied();
                     if driver != Some(want) {
                         return Err(Diagnostic::new(
@@ -463,7 +476,7 @@ impl Propagated {
             }
         }
         for e in &self.equated {
-            Self::verify_equated(after, tops, &users, e)?;
+            Self::verify_equated(after, bounds, &users, e)?;
         }
         Ok(())
     }
@@ -471,10 +484,11 @@ impl Propagated {
     /// One equated node: it is the node its fact is about, and the fact holds in `after`.
     fn verify_equated(
         after: &BitIr,
-        tops: &[BModuleId],
+        bounds: Fixed<'_>,
         users: &BTreeMap<BModuleId, Vec<BInstId>>,
         e: &Equated,
     ) -> Result<(), Diagnostic> {
+        let (tops, blocks) = (bounds.tops, bounds.blocks);
         let name = after.module_name(e.module);
         let flip = e.to.is_compl();
         match e.premise {
@@ -491,7 +505,7 @@ impl Propagated {
                     ));
                 }
                 let insts = users.get(&e.module).map_or(&[][..], Vec::as_slice);
-                if insts.is_empty() || tops.contains(&e.module) {
+                if insts.is_empty() || tops.contains(&e.module) || blocks.contains(&e.module) {
                     return Err(Diagnostic::new(
                         SYN0126,
                         format!(
@@ -535,6 +549,16 @@ impl Propagated {
                     ));
                 }
                 let callee = after.inst_callee(inst);
+                if blocks.contains(&callee) {
+                    return Err(Diagnostic::new(
+                        SYN0127,
+                        format!(
+                            "module {name}: the instance {} has equated outputs but module {} is a block",
+                            after.str(after.inst_name(inst)),
+                            after.module_name(callee)
+                        ),
+                    ));
+                }
                 let outs = ports(after, callee, BitPortDir::Out);
                 let (a, b) = (outs.get(pin).copied(), outs.get(with).copied());
                 let want = b.map(|b| if flip { b.not() } else { b });
@@ -627,6 +651,33 @@ struct Index {
     instouts: BTreeMap<(u32, u32), NodeId>,
 }
 
+/// The modules that no fact crosses.
+///
+/// A top takes no fact on its inputs (a module that nothing instantiates has none anyway). A
+/// block takes none on its inputs and gives none at its instance outputs: what a block does at
+/// its ports is the same at every instance, whatever the instances tie.
+#[derive(Clone, Copy, Debug)]
+pub struct Fixed<'a> {
+    /// The tops of the elaboration.
+    pub tops: &'a [BModuleId],
+    /// The blocks (`design.block`) that the lowering applied.
+    pub blocks: &'a [BModuleId],
+}
+
+impl<'a> Fixed<'a> {
+    /// The tops `tops` and no block.
+    #[must_use]
+    pub const fn tops(tops: &'a [BModuleId]) -> Fixed<'a> {
+        Fixed { tops, blocks: &[] }
+    }
+
+    /// The tops and the blocks.
+    #[must_use]
+    pub const fn new(tops: &'a [BModuleId], blocks: &'a [BModuleId]) -> Fixed<'a> {
+        Fixed { tops, blocks }
+    }
+}
+
 /// The port bits that carry a boundary pin of a constraint: (module, output, position among the
 /// input bits or the output bits of the module). No fact is applied to such a bit, and no
 /// equality of two bits that has one of them as a member.
@@ -636,6 +687,8 @@ pub type PinKeep = BTreeSet<(BModuleId, bool, usize)>;
 struct Engine<'a> {
     ir: &'a BitIr,
     tops: BTreeSet<BModuleId>,
+    /// The blocks: no fact crosses their ports.
+    blocks: BTreeSet<BModuleId>,
     /// The port bits that carry a boundary pin ([`PinKeep`]).
     pins: PinKeep,
     rep: BTreeMap<NodeId, Lit>,
@@ -660,10 +713,11 @@ struct Engine<'a> {
 }
 
 impl<'a> Engine<'a> {
-    fn new(ir: &'a BitIr, tops: &[BModuleId], pins: &PinKeep) -> Engine<'a> {
+    fn new(ir: &'a BitIr, bounds: Fixed<'_>, pins: &PinKeep) -> Engine<'a> {
         Engine {
             ir,
-            tops: tops.iter().copied().collect(),
+            tops: bounds.tops.iter().copied().collect(),
+            blocks: bounds.blocks.iter().copied().collect(),
             pins: pins.clone(),
             rep: BTreeMap::new(),
             queue: VecDeque::new(),
@@ -678,6 +732,18 @@ impl<'a> Engine<'a> {
             fold_in: Vec::new(),
             fault: None,
         }
+    }
+
+    /// True when no fact reaches the inputs of `c`: a block (the fault `BlockInputTakesFact`
+    /// takes it for any module).
+    fn fixed_input(&self, c: BModuleId) -> bool {
+        self.fault != Some(FactFault::BlockInputTakesFact) && self.blocks.contains(&c)
+    }
+
+    /// True when no fact leaves the outputs of `m`: a block (the fault `BlockOutputTakesFact`
+    /// takes it for any module).
+    fn fixed_output(&self, m: BModuleId) -> bool {
+        self.fault != Some(FactFault::BlockOutputTakesFact) && self.blocks.contains(&m)
     }
 
     /// Follows the replacements from `l` to a literal that has none.
@@ -815,7 +881,7 @@ impl<'a> Engine<'a> {
 
     /// Replaces input bit `pin` of `c` when every instance ties it to the same constant.
     fn tied(&mut self, c: BModuleId, pin: usize) {
-        if self.tops.contains(&c) || self.pins.contains(&(c, false, pin)) {
+        if self.tops.contains(&c) || self.fixed_input(c) || self.pins.contains(&(c, false, pin)) {
             return;
         }
         let total = self.users.get(&c).map_or(0, Vec::len);
@@ -840,7 +906,7 @@ impl<'a> Engine<'a> {
 
     /// Makes output `k` of every instance of `m` the constant `value`.
     fn expose(&mut self, m: BModuleId, k: usize, value: bool) {
-        if self.pins.contains(&(m, true, k)) {
+        if self.fixed_output(m) || self.pins.contains(&(m, true, k)) {
             return;
         }
         let users = self.users.get(&m).cloned().unwrap_or_default();
@@ -921,7 +987,7 @@ impl<'a> Engine<'a> {
     /// one literal, are one signal: the later input node is replaced by the earlier one.
     fn equal_inputs(&mut self, c: BModuleId) {
         let users = self.users.get(&c).cloned().unwrap_or_default();
-        if users.is_empty() || self.tops.contains(&c) {
+        if users.is_empty() || self.tops.contains(&c) || self.fixed_input(c) {
             return;
         }
         let nodes: Vec<Lit> = self.input_lits(c).to_vec();
@@ -978,7 +1044,7 @@ impl<'a> Engine<'a> {
     /// replaced by the earlier one that the instance has.
     fn equal_outputs(&mut self, m: BModuleId) {
         let users = self.users.get(&m).cloned().unwrap_or_default();
-        if users.is_empty() {
+        if users.is_empty() || self.fixed_output(m) {
             return;
         }
         let drivers: Vec<Lit> = self.output_lits(m).to_vec();
@@ -1048,7 +1114,7 @@ impl<'a> Engine<'a> {
         let work: Vec<(BModuleId, Vec<Vec<Lit>>)> = self
             .users
             .iter()
-            .filter(|(c, u)| u.len() >= 2 && !self.tops.contains(c))
+            .filter(|(c, u)| u.len() >= 2 && !self.tops.contains(c) && !self.blocks.contains(c))
             .map(|(&c, u)| {
                 let pins = u
                     .iter()
@@ -1179,17 +1245,17 @@ pub fn tops_in(
 }
 
 /// Propagates constants across the module boundaries of `ir` (see the module documentation).
-/// `tops` are the modules that get no constants on their inputs. Every other module, the
-/// boundaries that stay shared and the blocks included, takes the facts that hold at every one of
-/// its instances.
+/// `bounds` are the modules that no fact crosses: the tops get no constants on their inputs, the
+/// blocks neither, and their instance outputs take none from them. Every other module takes the
+/// facts that hold at every one of its instances.
 ///
 /// # Errors
 /// The errors of [`BitIr::replace_uses_many`]; the Bit IR is then as it was.
 pub fn propagate_port_constants(
     ir: &mut BitIr,
-    tops: &[BModuleId],
+    bounds: Fixed<'_>,
 ) -> Result<Propagated, Diagnostic> {
-    propagate_port_constants_in(ir, tops, &[])
+    propagate_port_constants_in(ir, bounds, &[])
 }
 
 /// [`propagate_port_constants`] that first folds, in each module of `fold_in`, every gate with
@@ -1201,10 +1267,10 @@ pub fn propagate_port_constants(
 /// The errors of [`BitIr::replace_uses_many`]; the Bit IR is then as it was.
 pub fn propagate_port_constants_in(
     ir: &mut BitIr,
-    tops: &[BModuleId],
+    bounds: Fixed<'_>,
     fold_in: &[BModuleId],
 ) -> Result<Propagated, Diagnostic> {
-    propagate_port_constants_keeping(ir, tops, fold_in, &PinKeep::new())
+    propagate_port_constants_keeping(ir, bounds, fold_in, &PinKeep::new())
 }
 
 /// [`propagate_port_constants_in`] that applies no fact to the port bits in `pins` (the bits
@@ -1215,11 +1281,11 @@ pub fn propagate_port_constants_in(
 /// The errors of [`BitIr::replace_uses_many`]; the Bit IR is then as it was.
 pub fn propagate_port_constants_keeping(
     ir: &mut BitIr,
-    tops: &[BModuleId],
+    bounds: Fixed<'_>,
     fold_in: &[BModuleId],
     pins: &PinKeep,
 ) -> Result<Propagated, Diagnostic> {
-    run_engine(ir, tops, fold_in, pins, None)
+    run_engine(ir, bounds, fold_in, pins, None)
 }
 
 /// [`propagate_port_constants_keeping`] with a fault of a rule, for the pass cases.
@@ -1228,22 +1294,22 @@ pub fn propagate_port_constants_keeping(
 /// The errors of [`BitIr::replace_uses_many`]; the Bit IR is then as it was.
 pub fn propagate_port_constants_faulty(
     ir: &mut BitIr,
-    tops: &[BModuleId],
+    bounds: Fixed<'_>,
     pins: &PinKeep,
     fault: Option<FactFault>,
 ) -> Result<Propagated, Diagnostic> {
-    run_engine(ir, tops, &[], pins, fault)
+    run_engine(ir, bounds, &[], pins, fault)
 }
 
 fn run_engine(
     ir: &mut BitIr,
-    tops: &[BModuleId],
+    bounds: Fixed<'_>,
     fold_in: &[BModuleId],
     pins: &PinKeep,
     fault: Option<FactFault>,
 ) -> Result<Propagated, Diagnostic> {
     let (done, pairs) = {
-        let mut e = Engine::new(ir, tops, pins);
+        let mut e = Engine::new(ir, bounds, pins);
         e.fold_in = fold_in.to_vec();
         e.fault = fault;
         e.run();

@@ -104,7 +104,7 @@ A module that the design uses more than once is a problem for steps that edit ce
 <GuideSection id="boundary-optimisation-and-ungrouping" written>
 `synthesize` works on one flat body: the stage `lower` inlines every module, and the logic optimisation then works across the old boundaries. Constants, equal signals and unread logic cross the old boundaries. The instance tree stays in the record.
 
-To keep one module apart, make it a block with `design.block -module <name>`, by the name of the module in the RTL, before `synthesize`. A block is not dissolved: the optimisation works inside it as in any module (with the facts that hold at every occurrence), and `design.flatten` does not expand it. It stays one cell of the flat view, and its module with its inside stays in the design. A port bit that a constraint names takes no fact.
+To keep one module apart, make it a block with `design.block -module <name>`, by the name of the module in the RTL, before `synthesize`. A block is not dissolved: the optimisation works inside it as in any module, but nothing crosses its ports. A constant that every instance ties stays outside the block, a constant output of the block does not fold in its parent, and an output that no instance reads stays. `design.flatten` does not expand it. It stays one cell of the flat view, and its module with its inside stays in the design. A port bit that a constraint names takes no fact in any module.
 
 ```tcl write title="out/hier/block.tcl"
 lib.load -corner tt -sclib out/tt.sclib

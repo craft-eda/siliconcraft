@@ -609,12 +609,11 @@ impl Command<Ctx> for LowerCmd {
         let (mut subject, _) = made?;
         let rest = std::mem::take(&mut pass.rest);
         ctx.env.job.check()?;
-        // The scope plan: the boundaries are the blocks of the design. The facts of the ports
-        // reach them as they reach any module.
+        // The scope plan: the boundaries are the blocks of the design. No fact of the ports
+        // crosses them.
         subject.tops = tops_in(&subject.ir, word, design.ext::<Tops>(&TOPS));
         let tops_before = subject.tops.clone();
-        subject.kept = blocks_in(&subject.ir, design);
-        let kept = subject.kept.clone();
+        let blocks = blocks_in(&subject.ir, design);
         let mut out = counts(&subject.ir);
         trees(&mut out, &rest);
         let words = WordPassKnobs::from_values(&ctx.env.knobs)?;
@@ -638,17 +637,18 @@ impl Command<Ctx> for LowerCmd {
         subject.tops = tops_in(&subject.ir, word, design.ext::<Tops>(&TOPS));
         // The boundaries as the record will say them, once: the search for the pins and the copy
         // read this one list, so the plan the pins are found on is the plan the copy makes.
-        let kept = applied_in(
+        subject.kept = applied_in(
             &subject.ir,
             word,
             Some(&tops_record(
                 design,
                 &subject.ir,
                 word,
-                &kept,
+                &blocks,
                 &sc_synth::PinKeep::new(),
             )),
         );
+        let kept = subject.kept.clone();
         let pins = find_boundary_pins(
             &mut ctx.env,
             &subject.ir,
@@ -703,7 +703,6 @@ impl Command<Ctx> for LowerCmd {
         };
         if plan.has(Inline::META.name) {
             subject.tops = tops_in(&subject.ir, word, Some(&tops_rec));
-            subject.kept.clone_from(&kept);
             let check = InlineRefinement::default();
             run_pass(&mut ctx.env, &mut inline, &mut subject, &check)?;
             check.emit_metrics(&mut ctx.env);

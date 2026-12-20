@@ -335,7 +335,8 @@ fn the_port_constants_pass_keeps_the_wires() {
         l.bit.wires_of(btop).len(),
         l.bit.wires_of(bit_module(&l, &w, "mid")).len(),
     );
-    sc_synth::specialise::propagate_port_constants(&mut l.bit, &[btop]).unwrap();
+    sc_synth::specialise::propagate_port_constants(&mut l.bit, sc_synth::Fixed::tops(&[btop]))
+        .unwrap();
     let after = (
         l.bit.wires_of(btop).len(),
         l.bit.wires_of(bit_module(&l, &w, "mid")).len(),

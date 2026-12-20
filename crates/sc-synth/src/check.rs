@@ -530,10 +530,16 @@ fn propagate_golden(
     // The port bits that carry a boundary pin take no fact: the record of the stage `lower` says
     // which, and the golden side never derives them again from the constraints.
     let pins = crate::tops::pins_in(bit, golden, record);
-    let tied = crate::specialise::propagate_port_constants_keeping(bit, &tops, &[], &pins)
-        .map_err(|d| vec![d])?;
+    let tied = crate::specialise::propagate_port_constants_keeping(
+        bit,
+        crate::specialise::Fixed::new(&tops, &kept),
+        &[],
+        &pins,
+    )
+    .map_err(|d| vec![d])?;
     // The premises are read again from the result whatever the caller asks of the comparison.
-    tied.verify_premises(bit, &tops).map_err(|d| vec![d])?;
+    tied.verify_premises(bit, crate::specialise::Fixed::new(&tops, &kept))
+        .map_err(|d| vec![d])?;
     if let (Some(opts), Some(before)) = (check, before) {
         crate::specialise::check_propagation(
             &tied.reference(&before).map_err(|d| vec![d])?,
@@ -689,7 +695,8 @@ fn check_golden_mode(
         Some(opts),
     )?;
     let lowered = LoweredBit { bit };
-    // The modules with a named port bit: the walk of unread nodes does not cross them.
+    // The blocks and the modules with a named port bit: the walk of unread nodes does not
+    // cross them.
     let sealed = crate::tops::sealed_in(
         &lowered.bit,
         golden,

@@ -368,8 +368,9 @@ fn undo_removes_the_block() {
 }
 
 #[test]
-fn a_constant_on_a_block_input_folds_inside_and_the_port_stays() {
-    // `child(a, de)`: `o1 = a & de`; `top` ties both inputs of two instances to 0.
+fn a_constant_on_a_block_input_stays_outside_the_block() {
+    // `child(a, de)`: `o1 = a & de`; `top` ties both inputs of two instances to 0. An unmarked
+    // module takes the facts, a block is a fixed boundary and takes none.
     let reg = registry();
     for marked in [false, true] {
         let mut c = ctx_with(&reg, false, false, 0);
@@ -402,15 +403,10 @@ fn a_constant_on_a_block_input_folds_inside_and_the_port_stays() {
         }
         let kept = blocks_in(&ir, &c.db.snapshot().design);
         assert_eq!(kept.len(), usize::from(marked));
-        let got = propagate_port_constants(&mut ir, &[]).unwrap();
-        // A block keeps its scope, not unoptimised content: the constants that every instance
-        // ties fold the gate inside it, marked or not, and the two ports stay.
-        assert_eq!(got.ports(), 2, "marked {marked}");
-        assert_eq!(
-            driver(&ir, child, "o1"),
-            sc_bit::Lit::FALSE,
-            "marked {marked}"
-        );
+        let got = propagate_port_constants(&mut ir, sc_synth::Fixed::new(&[], &kept)).unwrap();
+        assert_eq!(got.ports(), if marked { 0 } else { 2 }, "marked {marked}");
+        let folded = driver(&ir, child, "o1") == sc_bit::Lit::FALSE;
+        assert_eq!(folded, !marked, "marked {marked}");
         assert_eq!(
             ir.ports_of(child)
                 .into_iter()

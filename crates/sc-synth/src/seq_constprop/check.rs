@@ -45,6 +45,7 @@ use super::facts::{Facts, HoldInputs};
 use super::prove::{Hyp, ProofSet, Prover};
 use super::rounds::{Options, rounds};
 use crate::codes::SYN0536;
+use crate::specialise::Fixed;
 
 /// What the hold step of `synth.check` is given.
 #[derive(Copy, Clone, Debug)]
@@ -237,7 +238,15 @@ pub(crate) fn hold_golden(
     if proven.is_empty() {
         return Ok(held);
     }
-    substitute_checked(gold, &proven, hc.tops, hc.pins, opts, job, true)?;
+    substitute_checked(
+        gold,
+        &proven,
+        Fixed::new(hc.tops, kept),
+        hc.pins,
+        opts,
+        job,
+        true,
+    )?;
     held.registers = proven.len() as u64;
     held.replaced.clone_from(&proven);
     for m in gold.modules() {

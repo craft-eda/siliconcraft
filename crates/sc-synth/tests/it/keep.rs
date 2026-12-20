@@ -72,7 +72,8 @@ fn a_constant_crosses_a_boundary_unless_a_pin_names_the_bits() {
         let c = child(&mut ir);
         parent(&mut ir, c, &[Some(Lit::FALSE), Some(Lit::FALSE)]);
         let pins = pins_if(named, &[(c, false, 0), (c, false, 1)]);
-        let got = propagate_port_constants_keeping(&mut ir, &[], &[], &pins).unwrap();
+        let got = propagate_port_constants_keeping(&mut ir, sc_synth::Fixed::tops(&[]), &[], &pins)
+            .unwrap();
         // `a` and `de` are 0 at both instances: `a & de` folds to 0 inside the module.
         assert_eq!(got.ports(), if named { 0 } else { 2 }, "named {named}");
         assert_eq!(driver(&ir, c, "o1") == Lit::FALSE, !named, "named {named}");
@@ -98,7 +99,8 @@ fn a_constant_output_crosses_a_boundary_unless_a_pin_names_the_bit() {
         let mut ir = BitIr::new();
         let leaf = constant_output(&mut ir);
         let pins = pins_if(named, &[(leaf, true, 0)]);
-        let got = propagate_port_constants_keeping(&mut ir, &[], &[], &pins).unwrap();
+        let got = propagate_port_constants_keeping(&mut ir, sc_synth::Fixed::tops(&[]), &[], &pins)
+            .unwrap();
         assert_eq!(got.outputs(), u32::from(!named), "named {named}");
         assert_eq!(got.gates(), u32::from(!named), "named {named}");
     }
@@ -111,7 +113,8 @@ fn equal_inputs_cross_a_boundary_unless_a_pin_names_a_bit() {
         let c = child(&mut ir);
         parent(&mut ir, c, &[None, None]);
         let pins = pins_if(named, &[(c, false, 1)]);
-        let got = propagate_port_constants_keeping(&mut ir, &[], &[], &pins).unwrap();
+        let got = propagate_port_constants_keeping(&mut ir, sc_synth::Fixed::tops(&[]), &[], &pins)
+            .unwrap();
         assert_eq!(got.equal_ports(), u32::from(!named), "named {named}");
     }
 }
@@ -132,7 +135,8 @@ fn equal_outputs_cross_a_boundary_unless_a_pin_names_a_bit() {
         let e = equal_outputs(&mut ir);
         parent(&mut ir, e, &[None]);
         let pins = pins_if(named, &[(e, true, 1)]);
-        let got = propagate_port_constants_keeping(&mut ir, &[], &[], &pins).unwrap();
+        let got = propagate_port_constants_keeping(&mut ir, sc_synth::Fixed::tops(&[]), &[], &pins)
+            .unwrap();
         assert_eq!(
             got.equal_outputs(),
             if named { 0 } else { 2 },
@@ -147,16 +151,21 @@ fn the_check_refuses_a_fact_on_a_top() {
     let mut ir = BitIr::new();
     let c = child(&mut ir);
     parent(&mut ir, c, &[Some(Lit::FALSE), Some(Lit::FALSE)]);
-    let got = propagate_port_constants(&mut ir, &[]).unwrap();
-    got.verify_premises(&ir, &[]).unwrap();
-    let e = got.verify_premises(&ir, &[c]).unwrap_err();
+    let got = propagate_port_constants(&mut ir, sc_synth::Fixed::tops(&[])).unwrap();
+    got.verify_premises(&ir, sc_synth::Fixed::tops(&[]))
+        .unwrap();
+    let e = got
+        .verify_premises(&ir, sc_synth::Fixed::tops(&[c]))
+        .unwrap_err();
     assert_eq!(*e.code(), SYN0122, "{e:?}");
 
     let mut ir = BitIr::new();
     let c = child(&mut ir);
     parent(&mut ir, c, &[None, None]);
-    let got = propagate_port_constants(&mut ir, &[]).unwrap();
-    let e = got.verify_premises(&ir, &[c]).unwrap_err();
+    let got = propagate_port_constants(&mut ir, sc_synth::Fixed::tops(&[])).unwrap();
+    let e = got
+        .verify_premises(&ir, sc_synth::Fixed::tops(&[c]))
+        .unwrap_err();
     assert_eq!(*e.code(), SYN0126, "{e:?}");
 }
 

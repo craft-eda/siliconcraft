@@ -1,7 +1,7 @@
 //! The pass `port_constants` of the stage `lower`: the facts that cross module boundaries.
 //!
 //! [`PortConstants`] runs `propagate_port_constants_keeping` on the Bit IR of a [`BitSubject`]
-//! (`tops` and the pins say which ports take no fact), reads the facts again from the result
+//! (the tops, the blocks and the pins say which ports take no fact), reads the facts again from the result
 //! (`SYN0122`, `SYN0126`, `SYN0127`) and reports the counts as metrics and the notes `SYN0120`,
 //! `SYN0121`, `SYN0124` and `SYN0125`. Its check ([`PropagationRefinement`]) compares each
 //! changed module with the module before the pass with only the facts substituted.
@@ -17,7 +17,9 @@ use sc_pass::{Check, CheckKind, IrKind, Mismatch, OutputBy, Pass, PassMeta};
 use sc_sat::{Budget, SatKnobs};
 
 use crate::dce::BitSubject;
-use crate::specialise::{PinKeep, Propagated, check_propagation, propagate_port_constants_faulty};
+use crate::specialise::{
+    Fixed, PinKeep, Propagated, check_propagation, propagate_port_constants_faulty,
+};
 
 /// A test-only fault of the propagation, by rule (a `MUTATE:` line of a pass case).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,14 +32,21 @@ pub enum FactFault {
     /// The equality rule takes two input bits as one signal when the first instance connects
     /// them alike, not every instance.
     EqualityFromOneInstance,
+    /// A block input takes the constants and equalities that every instance ties, as any other
+    /// module does.
+    BlockInputTakesFact,
+    /// An instance output of a block takes the constant and the equality that the block drives.
+    BlockOutputTakesFact,
 }
 
 impl FactFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [FactFault; 3] = [
+    pub const ALL: [FactFault; 5] = [
         FactFault::KeptBitTakesFact,
         FactFault::ConstantFromOneInstance,
         FactFault::EqualityFromOneInstance,
+        FactFault::BlockInputTakesFact,
+        FactFault::BlockOutputTakesFact,
     ];
 
     /// The name of the fault, as a `MUTATE:` line writes it after `port_constants.`.
@@ -47,6 +56,8 @@ impl FactFault {
             FactFault::KeptBitTakesFact => "kept_bit_takes_fact",
             FactFault::ConstantFromOneInstance => "constant_from_one_instance",
             FactFault::EqualityFromOneInstance => "equality_from_one_instance",
+            FactFault::BlockInputTakesFact => "block_input_takes_fact",
+            FactFault::BlockOutputTakesFact => "block_output_takes_fact",
         }
     }
 
@@ -107,13 +118,13 @@ impl Pass<BitSubject> for PortConstants {
         } else {
             &self.keep
         };
-        let tied =
-            propagate_port_constants_faulty(&mut subject.ir, &subject.tops, keep, self.fault)
-                .map_err(|d| fail_in(env, vec![d], "propagating the constants"))?;
+        let bounds = Fixed::new(&subject.tops, &subject.kept);
+        let tied = propagate_port_constants_faulty(&mut subject.ir, bounds, keep, self.fault)
+            .map_err(|d| fail_in(env, vec![d], "propagating the constants"))?;
         // The facts are read again from the result: a self-check of the pass (no result rests
         // on it; the proofs that decide are the ones of `synth.check`), so it follows the knob.
         if crate::knobs::self_check_on(&env.knobs)? {
-            tied.verify_premises(&subject.ir, &subject.tops)
+            tied.verify_premises(&subject.ir, bounds)
                 .map_err(|d| fail_in(env, vec![d], "checking the constant propagation"))?;
         }
         for (name, v) in [

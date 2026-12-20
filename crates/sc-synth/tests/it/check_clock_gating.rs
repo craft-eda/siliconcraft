@@ -181,7 +181,7 @@ fn gate(
 
 /// The database holding the netlist of `bit`.
 fn netlist(mut bit: BitIr) -> Db {
-    propagate_port_constants(&mut bit, &[]).unwrap();
+    propagate_port_constants(&mut bit, sc_synth::Fixed::tops(&[])).unwrap();
     let mut db = new_db();
     let mut t = db.begin();
     let o = sc_synth::MapOpts {

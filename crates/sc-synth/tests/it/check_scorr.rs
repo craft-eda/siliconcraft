@@ -115,7 +115,7 @@ fn mapped(ir: &WordIr, stages: usize, steps: u32) -> (Db, u32, SeqRelations) {
 
 fn mapped_with(ir: &WordIr, stages: usize, inputs: &HoldInputs) -> (Db, u32, SeqRelations) {
     let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
-    propagate_port_constants(&mut l.bit, &[]).unwrap();
+    propagate_port_constants(&mut l.bit, sc_synth::Fixed::tops(&[])).unwrap();
     // The golden side as lowered, before any run of the pass.
     let gold = Arc::new(GoldBase::new(l.bit.clone(), inputs, &[], None).unwrap());
     let mut s = BitSubject {

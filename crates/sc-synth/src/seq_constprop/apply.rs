@@ -26,7 +26,9 @@ use super::prove::{Dropped, Hyp, Proof, ProofSet, Prover};
 use super::rounds::{Options as RoundOptions, rounds};
 use crate::codes::{SYN0901, SYN0912, SYN0914};
 use crate::dce::BitSubject;
-use crate::specialise::{PinKeep, Propagated, check_propagation, propagate_port_constants_keeping};
+use crate::specialise::{
+    Fixed, PinKeep, Propagated, check_propagation, propagate_port_constants_keeping,
+};
 use sc_pass::{Check, Mismatch};
 
 /// Replaces the registers of `claims` by their constants in `ir` and propagates the constants
@@ -38,7 +40,7 @@ use sc_pass::{Check, Mismatch};
 pub fn substitute(
     ir: &mut BitIr,
     claims: &[(BModuleId, NodeId, bool)],
-    tops: &[BModuleId],
+    bounds: Fixed<'_>,
     pins: &PinKeep,
 ) -> Result<(BitIr, Propagated), Diagnostic> {
     let pairs: Vec<(Lit, Lit)> = claims
@@ -60,7 +62,7 @@ pub fn substitute(
         .into_iter()
         .collect();
     let _span = tracing::info_span!("phase", name = "propagate").entered();
-    let tied = propagate_port_constants_keeping(ir, tops, &modules, pins)?;
+    let tied = propagate_port_constants_keeping(ir, bounds, &modules, pins)?;
     Ok((before, tied))
 }
 
@@ -162,18 +164,18 @@ pub(super) fn houdini(job: &Job, p: HoudiniIn<'_>) -> Result<Proof, Diagnostic> 
 pub(crate) fn substitute_checked(
     ir: &mut BitIr,
     claims: &[(BModuleId, NodeId, bool)],
-    tops: &[BModuleId],
+    bounds: Fixed<'_>,
     pins: &PinKeep,
     opts: &CheckOpts,
     job: &Job,
     checked: bool,
 ) -> Result<Propagated, Vec<Diagnostic>> {
-    let (subst, tied) = substitute(ir, claims, tops, pins).map_err(|d| vec![d])?;
+    let (subst, tied) = substitute(ir, claims, bounds, pins).map_err(|d| vec![d])?;
     if !checked {
         return Ok(tied);
     }
     let span = tracing::info_span!("phase", name = "premises").entered();
-    tied.verify_premises(ir, tops).map_err(|d| vec![d])?;
+    tied.verify_premises(ir, bounds).map_err(|d| vec![d])?;
     drop(span);
     let span = tracing::info_span!("phase", name = "reference").entered();
     let reference = tied.reference_from(subst).map_err(|d| vec![d])?;
@@ -276,7 +278,7 @@ pub(super) fn run_proof(
     let tied = substitute_checked(
         &mut subject.ir,
         &claims,
-        &tops,
+        Fixed::new(&tops, &kept),
         &h.inputs.pins,
         opts,
         &env.job,
@@ -356,9 +358,10 @@ impl Check<BitSubject> for HoldRefinement {
         let claims = set.all_claims();
         let mut expect = before.ir.clone();
         if !claims.is_empty() {
-            let (subst, tied) = substitute(&mut expect, &claims, tops, &self.inputs.pins)?;
+            let bounds = Fixed::new(tops, kept);
+            let (subst, tied) = substitute(&mut expect, &claims, bounds, &self.inputs.pins)?;
             let span = tracing::info_span!("phase", name = "premises").entered();
-            tied.verify_premises(&expect, tops)?;
+            tied.verify_premises(&expect, bounds)?;
             drop(span);
             let span = tracing::info_span!("phase", name = "reference").entered();
             let reference = tied.reference_from(subst)?;
