@@ -63,7 +63,7 @@ A test must be able to fail. `MUTATE:` names a fault that the pass carries for i
 
 | Name | Fault |
 |---|---|
-| `fold.<fault>` | A compare rule of `canonicalise` (`decoder_off_by_one`, `decoder_any_base`, `min_max_arms`, `borrow_low`, `add_eq_plain_k`, `add_ult_no_one`, `shift_off`, `arm_complement`, `onehot_same_first`, `onehot_same_unproved`, `onehot_pair_swap`). |
+| `fold.<fault>` | A compare rule of `canonicalise` (`decoder_off_by_one`, `decoder_any_base`, `min_max_arms`, `borrow_low`, `add_eq_plain_k`, `add_eq_no_carry_in`, `add_eq_window_no_carry`, `add_eq_sub_plain`, `add_eq_own_bit`, `sub_eq_any_k`, `add_ult_no_one`, `shift_off`, `arm_complement`, `onehot_same_first`, `onehot_same_unproved`, `onehot_pair_swap`). |
 | `fold.array_get_<fault>` | A fault of the fold of `array_get` through `array_create` and `array_inject` (`create_off_by_one`, `inject_always_hit`, `wraps_index`, `keeps_undef`, `inject_keeps_undef`). |
 | `ff_extract.<fault>` | A fault of `ff_extract`: the hold entries of a `onehot_mux` (`onehot_unproved`, `onehot_no_assumptions`, `onehot_total`, `onehot_flip_hold`, `onehot_flip_reset`, `onehot_in_place`, `onehot_drop_hold_bit`, `onehot_no_cond_entry`, `onehot_cond_flip`, `onehot_no_window`, `onehot_rest_held`, `onehot_join_cond`), the controls it takes (`enable_polarity`, `reset_polarity`, `reset_over_enable`, `hold_below_enable_reset`, `lost_enable_term`) and the holds it removes (`hold_unproved`, `enable_unproved`, `enable_under_reset_dropped`). |
 | `width_reduce.<rule>` | A rule of `narrow` (`NarrowRule::name`: `known_const`, `add_narrow`, ...). |

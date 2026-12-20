@@ -3770,6 +3770,17 @@ year = 1997
 doi = "10.1109/iccad.1997.643538"
 note = "Not read; cited for sharing an operator among operations that are never active together."
 
+[cortadella92]
+authors = ["J. Cortadella", "J.M. Llaberia"]
+title = "Evaluation of A+B=K conditions without carry propagation"
+venue = "IEEE Transactions on Computers"
+volume = "41(11)"
+pages = "1484-1488"
+year = 1992
+doi = "10.1109/12.177318"
+note = "Not read; authors, title, volume and pages are those of the DOI record."
+summary = "Shows that a sum equals a given value exactly when, at every bit, the xor of the two operand bits and the value bit is the carry that the bit below sends up in a sum equal to the value, which needs only the two operand bits and the value bit of the bit below. So the test is one row of gates and one AND over all bits, with no carry chain. The compare rule `add_eq_carry_free` of the canonicalization builds it for an equality of a sum, a difference or a sum with a carry in, also when the compare reads the sum without its lowest bit."
+
 [warren12]
 authors = ["H. S. Warren Jr."]
 title = "Hacker's Delight"

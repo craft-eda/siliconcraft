@@ -38,7 +38,7 @@ fn the_list_of_mutations_is_every_name_once() {
     let all = Mutation::all();
     assert_eq!(
         all.len(),
-        (12 + 6 + 6)
+        (17 + 6 + 6)
             + sc_word::NumberFault::ALL.len()
             + sc_word::NarrowRule::ALL.len()
             + sc_word::FactRule::ALL.len()

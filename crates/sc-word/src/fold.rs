@@ -156,6 +156,7 @@ rules! {
     MinMaxOrder => "min_max_order",
     SubCompare => "sub_compare",
     AddEqCarryFree => "add_eq_carry_free",
+    SubEqZero => "sub_eq_zero",
     AddUltBorrow => "add_ult_borrow",
     DivPow2U => "div_pow2_u",
     ModPow2U => "mod_pow2_u",

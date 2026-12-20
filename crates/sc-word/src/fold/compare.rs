@@ -32,7 +32,7 @@ use crate::ids::ValueId;
 use crate::numbering::ValueKey;
 use crate::op::{OpKind, Pred};
 
-use super::{FoldGraph, NONE, Out, Rule, Term, zeros};
+use super::{FoldGraph, NONE, Out, Rule, Term, ones, zeros};
 
 /// A fault that a test puts into one rule, so that the oracle must reject it. Never set outside
 /// tests.
@@ -48,6 +48,16 @@ pub enum FoldMutation {
     BorrowLow,
     /// Rule 12b: `k` where the test has `not k`.
     AddEqPlainK,
+    /// Rule 12b: the carry in of the sum (the bit of `a + b + c`, the 1 of a `sub`) is dropped.
+    AddEqNoCarryIn,
+    /// Rule 12b: a window from bit 1 takes 0 as the carry out of bit 0.
+    AddEqWindowNoCarry,
+    /// Rule 12b: the subtrahend of a `sub` is not complemented.
+    AddEqSubPlain,
+    /// Rule 12b: bit `i` is compared with the carry out of bit `i`, not of bit `i - 1`.
+    AddEqOwnBit,
+    /// `sub_eq_zero`: any `k` is taken for 0.
+    SubEqAnyK,
     /// Rule 12c: the carry in `+ 1` is dropped.
     AddUltNoOne,
     /// Shifts by a constant: one bit too many.
@@ -112,6 +122,32 @@ pub enum FoldFlag {
     /// `FoldOpts::default()` keeps it. A padding `undef` that a pass makes survives the fold
     /// when this is set.
     NoUndefArm,
+}
+
+/// The carry in of a sum that rule 12b reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CarryIn {
+    Zero,
+    /// A `sub`: `a - b` is `a + not b + 1`.
+    One,
+    /// The one-bit node that the sum adds.
+    Bit(u32),
+}
+
+/// Bits `low` to `low + width` of `x + y + cin`, the sum that an `eq` reads (rule 12b).
+#[derive(Clone, Copy, Debug)]
+struct SumWindow {
+    x: u32,
+    y: u32,
+    /// `y` is subtracted: the sum reads `not y`.
+    y_not: bool,
+    cin: CarryIn,
+    low: u32,
+    width: u32,
+    /// The width of the sum.
+    full: u32,
+    /// Another op reads the sum (or its `extract`, or the inner `add`), so it stays.
+    shared: bool,
 }
 
 impl FoldFlag {
@@ -237,24 +273,122 @@ impl FoldGraph {
         ))
     }
 
-    /// Rule 12b on `eq(a, b)` where one side is a two-operand `add`.
+    /// Rule 12b on `eq(a, b)` where one side is a sum (see [`SumWindow`]).
     pub(super) fn add_eq(&mut self, a: u32, b: u32) -> Option<(Rule, Out)> {
         if !self.opts.has(FoldFlag::AddEq) {
             return None;
         }
         for (s, k) in [(a, b), (b, a)] {
-            let Some(ops) = self.as_op(s, OpKind::Add) else {
+            let Some(sum) = self.sum_window(s) else {
                 continue;
             };
-            if ops.len() != 2
-                || self.readers[s as usize] > 1 && !self.opts.has(FoldFlag::AddEqShared)
-                || self.cb(s).is_some()
-            {
+            if sum.shared && !self.opts.has(FoldFlag::AddEqShared) {
                 continue;
             }
-            let (x, y) = (ops[0], ops[1]);
-            let w = self.w(s);
-            let sum = Term::nary(OpKind::Xor, w, vec![x, y, k]);
+            if let Some(hit) = self.sub_eq_zero(&sum, k) {
+                return Some(hit);
+            }
+            return Some(self.carry_free(&sum, k));
+        }
+        None
+    }
+
+    /// Reads `s` as bits `low` to `low + width` of `x + y + cin`: an `add` of two operands, an
+    /// `add` with a zero-extended bit as one more operand (in one op or in two), a `sub` (the
+    /// subtrahend complemented, carry in 1), or an `extract` of one of them that starts at bit 0
+    /// or 1. A window that starts higher is not read: the carry into it is a carry chain.
+    fn sum_window(&self, s: u32) -> Option<SumWindow> {
+        if self.cb(s).is_some() {
+            return None;
+        }
+        let (sum, low, mut shared) = match self.as_op(s, OpKind::Extract) {
+            Some(e) => (e[0], self.attr[s as usize][0], self.readers[s as usize] > 1),
+            None => (s, 0, false),
+        };
+        if low > 1 {
+            return None;
+        }
+        shared |= self.readers[sum as usize] > 1;
+        let (width, full) = (self.w(s), self.w(sum));
+        let window = |x, y, y_not, cin, shared| SumWindow {
+            x,
+            y,
+            y_not,
+            cin,
+            low,
+            width,
+            full,
+            shared,
+        };
+        if let Some(ops) = self.as_op(sum, OpKind::Sub) {
+            return Some(window(ops[0], ops[1], true, CarryIn::One, shared));
+        }
+        let ops = self.as_op(sum, OpKind::Add)?;
+        let bit = |n: u32| {
+            self.as_op(n, OpKind::Zext)
+                .map(|z| z[0])
+                .filter(|z| self.w(*z) == 1)
+        };
+        match *ops {
+            [p, q] => {
+                // `add(add(x, y), zext(c))` is `x + y + c`. An inner sum that another op reads
+                // is read so only by the timing rule; else it is an operand like any other.
+                let keeps = self.opts.has(FoldFlag::AddEqShared);
+                for (inner, c) in [(p, q), (q, p)] {
+                    let lone = self.readers[inner as usize] == 1;
+                    if let (Some(c), Some(&[x, y])) = (bit(c), self.as_op(inner, OpKind::Add))
+                        && (lone || keeps)
+                    {
+                        return Some(window(x, y, false, CarryIn::Bit(c), shared || !lone));
+                    }
+                }
+                Some(window(p, q, false, CarryIn::Zero, shared))
+            }
+            [p, q, r] => {
+                let (x, y, c) = if let Some(c) = bit(r) {
+                    (p, q, c)
+                } else if let Some(c) = bit(q) {
+                    (p, r, c)
+                } else {
+                    (q, r, bit(p)?)
+                };
+                Some(window(x, y, false, CarryIn::Bit(c), shared))
+            }
+            _ => None,
+        }
+    }
+
+    /// `eq(sub(a, b), 0)` is `eq(a, b)`, for a difference read from bit 0.
+    fn sub_eq_zero(&mut self, sum: &SumWindow, k: u32) -> Option<(Rule, Out)> {
+        let zero = self.is_zero(k) || self.mutated(FoldMutation::SubEqAnyK);
+        if !sum.y_not || sum.low != 0 || !zero {
+            return None;
+        }
+        let (x, y) = (self.part(sum.x, sum), self.part(sum.y, sum));
+        Some((Rule::SubEqZero, Out::Term(Term::icmp(Pred::Eq, x, y))))
+    }
+
+    /// The bits of operand `n` that the window of `sum` reads.
+    fn part(&mut self, n: u32, sum: &SumWindow) -> u32 {
+        if sum.low == 0 && sum.width == sum.full {
+            n
+        } else {
+            self.mk(Term::extract(n, sum.low, sum.width), None)
+        }
+    }
+
+    /// The carry-free test of the window `sum` against `k`: bit `i` of `x ^ y ^ k` must be the
+    /// carry into bit `i` of a sum whose lower bits equal `k`.
+    fn carry_free(&mut self, sum: &SumWindow, k: u32) -> (Rule, Out) {
+        let w = sum.width;
+        let x = self.part(sum.x, sum);
+        let mut y = self.part(sum.y, sum);
+        if sum.y_not && !self.mutated(FoldMutation::AddEqSubPlain) {
+            y = self.mk(Term::not(w, y), None);
+        }
+        let carries = if w == 1 {
+            self.carry_into_window(sum)
+        } else {
             let g = self.mk(Term::nary(OpKind::And, w, vec![x, y]), None);
             let p = self.mk(Term::nary(OpKind::Or, w, vec![x, y]), None);
             let nk = if self.mutated(FoldMutation::AddEqPlainK) {
@@ -264,20 +398,46 @@ impl FoldGraph {
             };
             let pk = self.mk(Term::nary(OpKind::And, w, vec![p, nk]), None);
             let t = self.mk(Term::nary(OpKind::Or, w, vec![g, pk]), None);
-            let carries = if w == 1 {
-                self.konst(zeros(1))
-            } else {
-                let low = self.mk(Term::extract(t, 0, w - 1), None);
-                let z = self.konst(zeros(1));
-                self.mk(Term::nary(OpKind::Concat, w, vec![low, z]), None)
-            };
-            let sum = self.mk(sum, None);
-            return Some((
-                Rule::AddEqCarryFree,
-                Out::Term(Term::icmp(Pred::Eq, sum, carries)),
-            ));
+            let from = u32::from(self.mutated(FoldMutation::AddEqOwnBit));
+            let low = self.mk(Term::extract(t, from, w - 1), None);
+            let first = self.carry_into_window(sum);
+            self.mk(Term::nary(OpKind::Concat, w, vec![low, first]), None)
+        };
+        let bits = self.mk(Term::nary(OpKind::Xor, w, vec![x, y, k]), None);
+        (
+            Rule::AddEqCarryFree,
+            Out::Term(Term::icmp(Pred::Eq, bits, carries)),
+        )
+    }
+
+    /// The carry into the lowest bit of the window, one bit: the carry in of the sum for a
+    /// window from bit 0, the carry out of bit 0 (a majority) for a window from bit 1.
+    fn carry_into_window(&mut self, sum: &SumWindow) -> u32 {
+        let cin = match sum.cin {
+            CarryIn::Bit(c) if !self.mutated(FoldMutation::AddEqNoCarryIn) => Some(c),
+            CarryIn::One if !self.mutated(FoldMutation::AddEqNoCarryIn) => {
+                Some(self.konst(ones(1)))
+            }
+            _ => None,
+        };
+        if sum.low == 0 {
+            return cin.unwrap_or_else(|| self.konst(zeros(1)));
         }
-        None
+        if self.mutated(FoldMutation::AddEqWindowNoCarry) {
+            return self.konst(zeros(1));
+        }
+        let x0 = self.mk(Term::extract(sum.x, 0, 1), None);
+        let mut y0 = self.mk(Term::extract(sum.y, 0, 1), None);
+        if sum.y_not {
+            y0 = self.mk(Term::not(1, y0), None);
+        }
+        let g = self.mk(Term::nary(OpKind::And, 1, vec![x0, y0]), None);
+        let Some(c) = cin else {
+            return g;
+        };
+        let p = self.mk(Term::nary(OpKind::Or, 1, vec![x0, y0]), None);
+        let pc = self.mk(Term::nary(OpKind::And, 1, vec![p, c]), None);
+        self.mk(Term::nary(OpKind::Or, 1, vec![g, pc]), None)
     }
 
     /// Rule 12c on `ult(a, b)`.
