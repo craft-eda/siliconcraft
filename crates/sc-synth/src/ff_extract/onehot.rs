@@ -313,16 +313,125 @@ impl Walk<'_> {
     }
 }
 
+/// Where the walk of [`find`] stands at the first node that is no step of the register.
+struct At<'a> {
+    /// The value the register reads as its data.
+    top: ValueId,
+    /// The multiplexers from the register down.
+    chain: Vec<(OpId, u32)>,
+    /// The `extract` of the row the walk went through.
+    window: Option<(OpId, u32, u32)>,
+    /// What holds wherever the value of the data is read.
+    path: &'a [(ValueId, bool)],
+    /// The controls would take a hold at the end of the chain.
+    takes: bool,
+}
+
+impl At<'_> {
+    /// A split in a register below the bound is made only for a row of an array register: the
+    /// walk went through the `extract` of the row, now or in an earlier round
+    /// ([`HOLD_MIN_BITS`]).
+    fn split_ok(&self, walk: &Walk<'_>) -> bool {
+        self.window.is_some()
+            || walk.row
+            || !narrow(walk)
+            || walk.fault == ControlFault::OnehotNarrow
+    }
+
+    fn hold(self, onehot: OpId, held: Vec<Held>) -> Hold {
+        Hold {
+            top: self.top,
+            chain: self.chain,
+            onehot,
+            window: self.window,
+            held,
+            exact: false,
+        }
+    }
+
+    /// The node below an entry of `node`, which has no hold entry itself ([`nested`]).
+    fn below(self, walk: &Walk<'_>, node: OpId, takes: bool) -> Option<Hold> {
+        if !takes || walk.fault == ControlFault::NestedNoDescend {
+            return None;
+        }
+        if narrow(walk) && walk.fault != ControlFault::NestedNarrow {
+            return None;
+        }
+        let mut chain = self.chain;
+        let mut work = 0;
+        let (onehot, held) = nested(walk, node, &mut chain, &mut work)?;
+        Some(Hold {
+            top: self.top,
+            chain,
+            onehot,
+            window: None,
+            held,
+            exact: true,
+        })
+    }
+
+    /// The split of the `onehot_mux` `o`, the first node that is no step.
+    fn onehot(self, walk: &Walk<'_>, o: OpId) -> Option<Hold> {
+        let (ir, fault) = (walk.ir, walk.fault);
+        let args = ir.op_args(o);
+        let mut held = held_entries(ir, walk.idx, &args, walk.q, self.window, fault);
+        // `exclusive` does not read the assumptions: it is made once for the select.
+        let proved =
+            walk.decodes.whole(ir, args[0]).exclusive || fault == ControlFault::OnehotUnproved;
+        if held.is_empty() {
+            let takes = self.window.is_none() && proved && self.takes;
+            return self.below(walk, o, takes);
+        }
+        // Every entry is `q`: the last stays as the one residual entry, which is exact where
+        // the select is total.
+        if all_q(&held, args.len() - 1) {
+            held.pop();
+        }
+        let rest = rest_count(args.len() - 1, &held, fault);
+        // Totality is read only when it decides: one entry is left.
+        let total = rest > 1 || {
+            let assumed: &[(ValueId, bool)] = if fault == ControlFault::OnehotNoAssumptions {
+                &[]
+            } else {
+                self.path
+            };
+            select_decode_under(ir, args[0], assumed).total || fault == ControlFault::OnehotTotal
+        };
+        let ok = !held.is_empty() && proved && total && self.split_ok(walk);
+        ok.then(|| self.hold(o, held))
+    }
+
+    /// The split of the `mux` `o` that is no step: no arm is `q` (or only a part of the row
+    /// is), and two arms that may each hold are the two entries of a select `(c, !c)`,
+    /// exclusive and total.
+    fn mux(self, walk: &Walk<'_>, o: OpId) -> Option<Hold> {
+        let args = walk.ir.op_args(o);
+        if self.window.is_none() && args[1] == args[2] {
+            return None;
+        }
+        let mut held = held_entries(walk.ir, walk.idx, &args, walk.q, self.window, walk.fault);
+        if held.is_empty() {
+            let takes = self.window.is_none() && self.takes;
+            return self.below(walk, o, takes);
+        }
+        if held.len() == 2 && held.iter().all(|h| h.cond.is_none()) {
+            held.pop();
+        }
+        self.split_ok(walk).then(|| self.hold(o, held))
+    }
+}
+
+/// The register of the walk is narrower than the bound of the splits.
+fn narrow(walk: &Walk<'_>) -> bool {
+    walk.ir.value_width(walk.q) < HOLD_MIN_BITS
+}
+
 /// The first `onehot_mux` on the peeled data of register `op` that holds its output, if the
 /// select proves exclusive (and total, under the conditions of the path, when the rest is one
 /// entry). When the first node that is no step has no hold entry, the node below one of its
 /// entries that has one (see [`nested`]).
-#[allow(
-    clippy::too_many_lines,
-    reason = "one walk down the chain of the register, as the controls peel it"
-)]
 fn find(walk: &Walk<'_>, op: OpId) -> Option<Hold> {
-    let (ir, idx, decodes, q, fault) = (walk.ir, walk.idx, walk.decodes, walk.q, walk.fault);
+    let (ir, q, fault) = (walk.ir, walk.q, walk.fault);
     let top = ir.op_args(op)[1];
     let mut d = top;
     let mut chain = Vec::new();
@@ -343,34 +452,25 @@ fn find(walk: &Walk<'_>, op: OpId) -> Option<Hold> {
         fault == ControlFault::NestedUnderEnableReset
             || (peeled && matches!(peel(true, kind, false, fault), Peel::Take(_)))
     };
-    // A split in a register below the bound is made only for a row of an array register: the
-    // walk went through the `extract` of the row, now or in an earlier round ([`HOLD_MIN_BITS`]).
-    let narrow = ir.value_width(q) < HOLD_MIN_BITS;
-    let split_ok = |window: Option<(OpId, u32, u32)>| {
-        window.is_some() || walk.row || !narrow || fault == ControlFault::OnehotNarrow
-    };
-    let below = |chain: Vec<(OpId, u32)>, node: OpId, takes: bool| {
-        if !takes || fault == ControlFault::NestedNoDescend {
-            return None;
-        }
-        if narrow && fault != ControlFault::NestedNarrow {
-            return None;
-        }
-        let mut chain = chain;
-        let mut work = 0;
-        let (onehot, held) = nested(walk, node, &mut chain, &mut work)?;
-        Some(Hold {
-            top,
-            chain,
-            onehot,
-            window: None,
-            held,
-            exact: true,
-        })
-    };
     for _ in 0..MAX_DEPTH {
         let o = ir.value_op(d);
-        match ir.op_kind(o) {
+        let kind = ir.op_kind(o);
+        let first = kind == OpKind::OnehotMux || (kind == OpKind::Mux && step(ir, d, q).is_none());
+        if first {
+            let at = At {
+                top,
+                chain,
+                window,
+                path: &path,
+                takes: takes_hold(taken_reset, peeled),
+            };
+            return if kind == OpKind::OnehotMux {
+                at.onehot(walk, o)
+            } else {
+                at.mux(walk, o)
+            };
+        }
+        match kind {
             OpKind::Extract
                 if window.is_none()
                     && fault != ControlFault::OnehotNoWindow
@@ -379,71 +479,9 @@ fn find(walk: &Walk<'_>, op: OpId) -> Option<Hold> {
                 window = Some((o, ir.op_attr(o)[0], ir.value_width(d)));
                 d = ir.op_args(o)[0];
             }
-            OpKind::OnehotMux => {
-                let args = ir.op_args(o);
-                let mut held = held_entries(ir, idx, &args, q, window, fault);
-                // `exclusive` does not read the assumptions: it is made once for the select.
-                let proved =
-                    decodes.whole(ir, args[0]).exclusive || fault == ControlFault::OnehotUnproved;
-                if held.is_empty() {
-                    let takes = window.is_none() && proved && takes_hold(taken_reset, peeled);
-                    return below(chain, o, takes);
-                }
-                // Every entry is `q`: the last stays as the one residual entry, which is exact
-                // where the select is total.
-                if all_q(&held, args.len() - 1) {
-                    held.pop();
-                }
-                let rest = rest_count(args.len() - 1, &held, fault);
-                // Totality is read only when it decides: one entry is left.
-                let total = rest > 1 || {
-                    let assumed: &[(ValueId, bool)] = if fault == ControlFault::OnehotNoAssumptions
-                    {
-                        &[]
-                    } else {
-                        &path
-                    };
-                    select_decode_under(ir, args[0], assumed).total
-                        || fault == ControlFault::OnehotTotal
-                };
-                let ok = !held.is_empty() && proved && total && split_ok(window);
-                return ok.then_some(Hold {
-                    top,
-                    chain,
-                    onehot: o,
-                    window,
-                    held,
-                    exact: false,
-                });
-            }
             OpKind::Mux => {
                 let args = ir.op_args(o);
-                let Some(st) = step(ir, d, q) else {
-                    // No arm is `q` (or only a part of the row is): two arms that may each hold
-                    // are the two entries of a select `(c, !c)`, exclusive and total.
-                    if window.is_none() && args[1] == args[2] {
-                        return None;
-                    }
-                    let mut held = held_entries(ir, idx, &args, q, window, fault);
-                    if held.is_empty() {
-                        let takes = window.is_none() && takes_hold(taken_reset, peeled);
-                        return below(chain, o, takes);
-                    }
-                    if held.len() == 2 && held.iter().all(|h| h.cond.is_none()) {
-                        held.pop();
-                    }
-                    if !split_ok(window) {
-                        return None;
-                    }
-                    return Some(Hold {
-                        top,
-                        chain,
-                        onehot: o,
-                        window,
-                        held,
-                        exact: false,
-                    });
-                };
+                let st = step(ir, d, q)?;
                 let hold = matches!(st, Step::Hold(..));
                 if peeled {
                     match peel(hold, taken_reset, gated, fault) {
