@@ -70,6 +70,7 @@ The knobs:
 - `logic_opt.zeros` accepts rewrites that keep the size, which can open later gains.
 - `logic_opt.resub_cut` and `logic_opt.resub_steps` are the cut size and the most added nodes of `resub`.
 - `logic_opt.fx_rounds` (3) is the most rounds of `fx` on one piece of logic. A round is kept only when it leaves fewer gates.
+- `logic_opt.fx_dc` (on) lets each round of `fx` simplify a gate group by the input patterns on which its value does not matter. `logic_opt.fx_dc_conflicts` (1000) is the budget of one proof of such a change; a change that is not proved in it is not made.
 - `logic_opt.keep_mux` keeps four-way multiplexers out of the optimisation ([Mapping](/guide/synthesis/mapping/#four-way-multiplexer-cells)).
 
 Flops, latches, clock gates, library cells and instances are never changed by the stage, and the gates of an adder or an array read stay as the earlier stages built them. Each pass checks its result ([Checks inside the tool](/guide/synthesis/equivalence-checking/#checks-inside-the-tool)). The design is on [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/).

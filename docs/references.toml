@@ -1265,6 +1265,16 @@ year = 2011
 doi = "10.1109/ICCAD.2011.6105357"
 summary = "Reduces the depth of a mapped circuit by taking the cuts on the critical paths, writing their function as a sum of products and rebuilding each as a balanced tree of ANDs and ORs, then recovering area where the paths have slack. The delay recipes of the timing-driven `logic_opt` jobs run SOP balancing before depth-preserving rewriting and balancing. We take the method for critical cones only, not the full flow of the paper."
 
+[mishchenko11b]
+authors = ["Alan Mishchenko", "Robert Brayton", "Jie-Hong R. Jiang", "Stephen Jang"]
+title = "Scalable don't-care-based logic optimization and resynthesis"
+venue = "ACM Transactions on Reconfigurable Technology and Systems"
+volume = "4(4)"
+pages = "1-23"
+year = 2011
+doi = "10.1145/2068716.2068720"
+summary = "Optimises a mapped network node by node in a window: the don't cares of a node are never computed as a function, they are part of a satisfiability problem over two copies of the window, and a node is given a function of fewer or other fanins when the solver finds no care pattern that tells the two apart (resubstitution with don't cares). The pass `fx` of the `logic_opt` stage takes the window, the care condition and the proof by satisfiability for the nodes of its cover. We filter the candidates by simulation first and read the new function from the patterns, not from an interpolant."
+
 [zimmermann09]
 authors = ["Reto Zimmermann"]
 title = "Datapath Synthesis for Standard-Cell Design"
