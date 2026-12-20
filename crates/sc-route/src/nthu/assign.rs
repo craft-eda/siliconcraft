@@ -180,27 +180,21 @@ fn edge_cost(
         }
 }
 
-/// The layer of each edge of one net, in the order of the sorted `edges`.
-///
-/// The net's edges form a tree on its tiles (an edge that closes a cycle takes its cheapest
-/// layer on its own). For a tile `v` and the layer `l` of the edge to its parent, `f(v, l)` is
-/// the least cost of the subtree below, where the tile pays `VIA_COST` for each level of the
-/// stack from the lowest to the highest layer that touches it (the layer of a pin included),
-/// and each child edge on layer `l'` pays its own cost and `f(child, l')`. For a range of
-/// layers `[lo, hi]` the children choose independently the best layer in it, so each tile
-/// tries every range.
-#[allow(clippy::too_many_lines, reason = "one dynamic program in two sweeps")]
-pub fn solve_net(
-    grid: &RouteGrid,
-    cur: &DemandMap,
-    nx: usize,
-    edges: &[usize],
-    pins: &[Tile],
-    pin: usize,
-    faults: Faults,
-) -> Vec<u8> {
-    let nl = grid.layers();
-    let geo: Vec<(usize, bool, i64)> = edges.iter().map(|&e| edge_geo(grid, nx, e)).collect();
+/// The tiles of a net's edges as a spanning forest.
+struct Forest {
+    n: usize,
+    /// The parent tile of each tile, `usize::MAX` for a root.
+    parent: Vec<usize>,
+    /// The index of the edge to the parent.
+    pedge: Vec<usize>,
+    /// The tiles by breadth first search, parents first.
+    order: Vec<usize>,
+    children: Vec<Vec<usize>>,
+    is_pin: Vec<bool>,
+}
+
+/// The forest of the sorted `edges`, grown from the pin tiles first.
+fn forest(nx: usize, edges: &[usize], pins: &[Tile]) -> Forest {
     let mut tiles: Vec<usize> = Vec::with_capacity(edges.len() * 2);
     for &e in edges {
         let t = e / 2;
@@ -225,7 +219,6 @@ pub fn solve_net(
             is_pin[i] = true;
         }
     }
-    // Spanning forest by BFS, from the pins first.
     let mut parent = vec![usize::MAX; n];
     let mut pedge = vec![usize::MAX; n];
     let mut seen = vec![false; n];
@@ -251,35 +244,58 @@ pub fn solve_net(
             }
         }
     }
-    let ecost: Vec<Vec<i64>> = geo
-        .iter()
-        .map(|&g| {
-            (0..nl)
-                .map(|l| edge_cost(grid, cur, g, l, faults))
-                .collect()
-        })
-        .collect();
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
     for &v in &order {
         if parent[v] != usize::MAX {
             children[parent[v]].push(v);
         }
     }
-    let mut f: Vec<Vec<i64>> = vec![Vec::new(); n];
-    let mut range: Vec<Vec<[u8; 2]>> = vec![Vec::new(); n];
-    let mut best_root: Vec<[u8; 2]> = vec![[0, 0]; n];
+    Forest {
+        n,
+        parent,
+        pedge,
+        order,
+        children,
+        is_pin,
+    }
+}
+
+/// What the upward sweep found: for each tile and layer of its parent edge the least cost of
+/// the subtree and the range of layers that gives it, and the range at each root.
+struct Sweep {
+    f: Vec<Vec<i64>>,
+    range: Vec<Vec<[u8; 2]>>,
+    best_root: Vec<[u8; 2]>,
+}
+
+/// The costs of the net's edges per layer and whether each edge is horizontal.
+struct Costs {
+    ecost: Vec<Vec<i64>>,
+    horizontal: Vec<bool>,
+}
+
+/// The upward sweep: `f(v, l)` of every tile, children before parents.
+fn sweep_up(grid: &RouteGrid, pin: usize, fo: &Forest, c: &Costs, faults: Faults) -> Sweep {
+    let nl = grid.layers();
+    let n = fo.n;
+    let mut sw = Sweep {
+        f: vec![Vec::new(); n],
+        range: vec![Vec::new(); n],
+        best_root: vec![[0, 0]; n],
+    };
     let mut cost = vec![0_i64; nl * nl];
     let mut m = vec![(INF, [0_u8; 2]); nl * nl];
-    for &v in order.iter().rev() {
+    for &v in fo.order.iter().rev() {
+        let pin_on = fo.is_pin[v] && !faults.no_pin_stack;
         // cost[lo][hi]: the stack plus the best layer of each child inside the range.
         for lo in 0..nl {
             for hi in lo..nl {
                 cost[lo * nl + hi] = VIA_COST * (hi - lo) as i64;
             }
         }
-        for &c in &children[v] {
-            let k = pedge[c];
-            let g: Vec<i64> = (0..nl).map(|l| add(ecost[k][l], f[c][l])).collect();
+        for &ch in &fo.children[v] {
+            let k = fo.pedge[ch];
+            let g: Vec<i64> = (0..nl).map(|l| add(c.ecost[k][l], sw.f[ch][l])).collect();
             for lo in 0..nl {
                 let mut run = INF;
                 for hi in lo..nl {
@@ -288,86 +304,81 @@ pub fn solve_net(
                 }
             }
         }
+        // at(l): the least cost with the parent edge on layer `l` and its range.
+        let mut own: Vec<i64> = Vec::new();
         if faults.parent_only {
-            let own = |l: usize| -> i64 {
-                let mut c = pin_pay(is_pin[v] && !faults.no_pin_stack, pin, l, nl);
-                for &ch in &children[v] {
-                    let k = pedge[ch];
-                    let best = (0..nl)
-                        .map(|l2| {
-                            add(
-                                add(ecost[k][l2], f[ch][l2]),
-                                VIA_COST * l.abs_diff(l2) as i64,
-                            )
-                        })
-                        .min()
-                        .unwrap_or(INF);
-                    c = add(c, best);
-                }
-                c
-            };
-            if parent[v] == usize::MAX {
-                let l = (0..nl).min_by_key(|&l| (own(l), l)).unwrap_or(0);
-                best_root[v] = [l as u8, l as u8];
-            } else {
-                let mut fv = vec![INF; nl];
-                let mut rv = vec![[0_u8; 2]; nl];
-                for l in 0..nl {
-                    if grid.horizontal(l) == geo[pedge[v]].1 {
-                        fv[l] = own(l);
-                        rv[l] = [l as u8, l as u8];
+            own = (0..nl)
+                .map(|l| {
+                    let mut cost = pin_pay(pin_on, pin, l, nl);
+                    for &ch in &fo.children[v] {
+                        let k = fo.pedge[ch];
+                        let best = (0..nl)
+                            .map(|l2| {
+                                let up = add(c.ecost[k][l2], sw.f[ch][l2]);
+                                add(up, VIA_COST * l.abs_diff(l2) as i64)
+                            })
+                            .min()
+                            .unwrap_or(INF);
+                        cost = add(cost, best);
                     }
+                    cost
+                })
+                .collect();
+        } else {
+            // m[a][b]: the least cost of a range with `lo <= a` and `hi >= b`.
+            for a in 0..nl {
+                for b in (a..nl).rev() {
+                    let mut best = (cost[a * nl + b], [a as u8, b as u8]);
+                    if a > 0 && m[(a - 1) * nl + b].0 < best.0 {
+                        best = m[(a - 1) * nl + b];
+                    }
+                    if b + 1 < nl && m[a * nl + b + 1].0 < best.0 {
+                        best = m[a * nl + b + 1];
+                    }
+                    m[a * nl + b] = best;
                 }
-                f[v] = fv;
-                range[v] = rv;
             }
-            continue;
         }
-        // m[a][b]: the least cost of a range with `lo <= a` and `hi >= b`.
-        for a in 0..nl {
-            for b in (a..nl).rev() {
-                let mut best = (cost[a * nl + b], [a as u8, b as u8]);
-                if a > 0 && m[(a - 1) * nl + b].0 < best.0 {
-                    best = m[(a - 1) * nl + b];
-                }
-                if b + 1 < nl && m[a * nl + b + 1].0 < best.0 {
-                    best = m[a * nl + b + 1];
-                }
-                m[a * nl + b] = best;
-            }
-        }
-        let p = (is_pin[v] && !faults.no_pin_stack).then(|| pin.min(nl - 1));
+        let p = pin_on.then(|| pin.min(nl - 1));
         let at = |l: usize| -> (i64, [u8; 2]) {
-            match p {
-                Some(p) => m[l.min(p) * nl + l.max(p)],
-                None => m[l * nl + l],
+            if faults.parent_only {
+                (own[l], [l as u8, l as u8])
+            } else if let Some(p) = p {
+                m[l.min(p) * nl + l.max(p)]
+            } else {
+                m[l * nl + l]
             }
         };
-        if parent[v] == usize::MAX {
-            best_root[v] = (0..nl).map(at).min_by_key(|x| x.0).map_or([0, 0], |x| x.1);
+        if fo.parent[v] == usize::MAX {
+            sw.best_root[v] = (0..nl).map(&at).min_by_key(|x| x.0).map_or([0, 0], |x| x.1);
         } else {
             let mut fv = vec![INF; nl];
             let mut rv = vec![[0_u8; 2]; nl];
             for l in 0..nl {
-                if grid.horizontal(l) == geo[pedge[v]].1 {
+                if grid.horizontal(l) == c.horizontal[fo.pedge[v]] {
                     (fv[l], rv[l]) = at(l);
                 }
             }
-            f[v] = fv;
-            range[v] = rv;
+            sw.f[v] = fv;
+            sw.range[v] = rv;
         }
     }
-    // From the roots down: each child edge takes its best layer inside its parent's range.
-    let mut out = vec![0_u8; edges.len()];
-    let mut chosen: Vec<[u8; 2]> = vec![[0, 0]; n];
-    for &v in &order {
-        let r = if parent[v] == usize::MAX {
-            best_root[v]
+    sw
+}
+
+/// The downward sweep: from the roots, each child edge takes its best layer inside its
+/// parent's range; the layer of every tree edge.
+fn sweep_down(nl: usize, fo: &Forest, c: &Costs, sw: &Sweep, faults: Faults) -> Vec<u8> {
+    let mut out = vec![0_u8; c.ecost.len()];
+    let mut chosen: Vec<[u8; 2]> = vec![[0, 0]; fo.n];
+    for &v in &fo.order {
+        let r = if fo.parent[v] == usize::MAX {
+            sw.best_root[v]
         } else {
             chosen[v]
         };
-        for &c in &children[v] {
-            let k = pedge[c];
+        for &ch in &fo.children[v] {
+            let k = fo.pedge[ch];
             let (mut bl, mut bc) = (usize::from(r[0]), INF + 1);
             let span = if faults.parent_only {
                 0..nl
@@ -375,7 +386,7 @@ pub fn solve_net(
                 usize::from(r[0])..usize::from(r[1]) + 1
             };
             for l in span {
-                let mut g = add(ecost[k][l], f[c][l]);
+                let mut g = add(c.ecost[k][l], sw.f[ch][l]);
                 if faults.parent_only {
                     g = add(g, VIA_COST * usize::from(r[0]).abs_diff(l) as i64);
                 }
@@ -384,19 +395,56 @@ pub fn solve_net(
                 }
             }
             out[k] = u8::try_from(bl).unwrap_or(u8::MAX);
-            chosen[c] = range[c][bl];
+            chosen[ch] = sw.range[ch][bl];
         }
     }
+    out
+}
+
+/// The layer of each edge of one net, in the order of the sorted `edges`.
+///
+/// The net's edges form a tree on its tiles (an edge that closes a cycle takes its cheapest
+/// layer on its own). For a tile `v` and the layer `l` of the edge to its parent, `f(v, l)` is
+/// the least cost of the subtree below, where the tile pays `VIA_COST` for each level of the
+/// stack from the lowest to the highest layer that touches it (the layer of a pin included),
+/// and each child edge on layer `l'` pays its own cost and `f(child, l')`. For a range of
+/// layers `[lo, hi]` the children choose independently the best layer in it, so each tile
+/// tries every range.
+pub fn solve_net(
+    grid: &RouteGrid,
+    cur: &DemandMap,
+    nx: usize,
+    edges: &[usize],
+    pins: &[Tile],
+    pin: usize,
+    faults: Faults,
+) -> Vec<u8> {
+    let nl = grid.layers();
+    let geo: Vec<(usize, bool, i64)> = edges.iter().map(|&e| edge_geo(grid, nx, e)).collect();
+    let fo = forest(nx, edges, pins);
+    let costs = Costs {
+        ecost: geo
+            .iter()
+            .map(|&g| {
+                (0..nl)
+                    .map(|l| edge_cost(grid, cur, g, l, faults))
+                    .collect()
+            })
+            .collect(),
+        horizontal: geo.iter().map(|g| g.1).collect(),
+    };
+    let sw = sweep_up(grid, pin, &fo, &costs, faults);
+    let mut out = sweep_down(nl, &fo, &costs, &sw, faults);
     // Edges that close a cycle take the cheapest layer.
     let mut tree = vec![false; edges.len()];
-    for &v in &order {
-        if pedge[v] != usize::MAX {
-            tree[pedge[v]] = true;
+    for &v in &fo.order {
+        if fo.pedge[v] != usize::MAX {
+            tree[fo.pedge[v]] = true;
         }
     }
     for k in 0..edges.len() {
         if !tree[k] {
-            let l = (0..nl).min_by_key(|&l| (ecost[k][l], l)).unwrap_or(0);
+            let l = (0..nl).min_by_key(|&l| (costs.ecost[k][l], l)).unwrap_or(0);
             out[k] = u8::try_from(l).unwrap_or(u8::MAX);
         }
     }
