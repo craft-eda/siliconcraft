@@ -21,23 +21,28 @@
     reason = "a benchmark command prints wall time; it never reaches a result"
 )]
 
+pub mod stage;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
+use sc_api::live::Live;
 use sc_core::geom::{Point, Rect};
 use sc_core::id::LayerId;
 use sc_grid::capacity::{CapacityMap, LayerMap, TRACK_FRAC_BITS};
 use sc_grid::tiles::TileGrid;
 use sc_kernel::Job;
 use sc_route::{
-    LogisticCost, Negotiation, PatternDp, PatternRouter, PlacedView, RouteEstimateKnobs,
-    RouteGlobalKnobs, RouteGrid, RouteMazeKnobs, RouterParts, RowUnits, SteinerTopology,
+    GVia, GridRun, LogisticCost, MazeStore, Negotiation, PatternDp, PatternRouter, PlacedView,
+    RouteEstimateKnobs, RouteGlobalKnobs, RouteGrid, RouteMazeKnobs, RouterParts, RowUnits,
+    SteinerTopology,
 };
 use sc_routefmt::ispd08::{Problem, RouteNet, Segment};
 use sc_steiner::SteinerKnobs;
 use serde::Deserialize;
+use stage::{Saved, Stage, StageRow};
 
 /// The 16 benchmarks of the contest.
 pub const NAMES: [&str; 16] = [
@@ -88,11 +93,19 @@ pub struct Options {
     pub read_only: bool,
     /// Keep the route files in this folder.
     pub keep: Option<PathBuf>,
-    /// The engine of `route.global` (`maze` or `nthu`; the knob default when `None`).
-    pub engine: Option<String>,
-    /// Print the overflow after each iteration of the engine.
-    pub curve: bool,
+    /// The stage to start at: the state saved at the end of the stage before it is loaded.
+    pub from_stage: Stage,
+    /// The stage to stop after.
+    pub to_stage: Stage,
+    /// Where the state, stage and iteration files of each design go.
+    pub state_dir: PathBuf,
+    /// The fast set of designs (when no `only` is given).
+    pub quick: bool,
 }
+
+/// The designs of the fast set: they route in about two minutes or less at full thread count on
+/// an idle host (measured per design, see the benchmark page).
+pub const QUICK: [&str; 4] = ["adaptec2", "adaptec4", "newblue1", "newblue2"];
 
 /// The pins of the nets that need a route, as the router's view.
 struct View<'a> {
@@ -262,133 +275,204 @@ fn routed_nets(p: &Problem<'_>) -> Vec<u32> {
         .collect()
 }
 
-/// The result of routing one problem.
-pub struct Routed<'a> {
-    /// The routes of the nets that needed one, in net order.
-    pub nets: Vec<RouteNet<'a>>,
-    /// The nets without a route (a single tile or more than 1000 pins).
-    pub skipped: usize,
-    /// Adjustments in the non-preferred direction of their layer, which the router ignores.
-    pub wrong_way: usize,
-    /// Rip-up and reroute iterations run.
-    pub iterations: u32,
-    /// Via levels of the routes.
-    pub vias: u64,
-    /// What each iteration left: (iteration, overflowed edges, overflow in tracks of the
-    /// plane or DBU times 256 of the grid, refinement stage).
-    pub curve: Vec<(u32, u64, i128, bool)>,
+/// The routes of a test run.
+#[cfg(test)]
+struct Routed<'a> {
+    nets: Vec<RouteNet<'a>>,
 }
 
-/// Routes `p` with `route.global`'s engine on the capacity of the problem.
+/// A router on one problem, whose stages run one at a time.
+struct Session<'a> {
+    p: &'a Problem<'a>,
+    router: PatternRouter,
+    view: View<'a>,
+    skipped: usize,
+    wrong_way: usize,
+}
+
+impl<'a> Session<'a> {
+    /// The router of `route.global` on the capacity of the problem.
+    fn new(p: &'a Problem<'a>, iterations: Option<i64>) -> Result<Session<'a>> {
+        if p.pins.iter().any(|q| q.layer != 1) {
+            bail!("a pin is not on layer 1; the router takes its pins on the lowest layer");
+        }
+        if let Some(k) = (0..p.nets.len()).find(|&k| p.is_wide(k)) {
+            let wide = (0..p.nets.len()).filter(|&k| p.is_wide(k)).count();
+            bail!(
+                "IGR0006: {wide} nets are wider than the minimum width of a layer (the first is `{}` with width {}); the evaluator charges them their own width and the capacity model does not",
+                p.nets[k].name,
+                p.nets[k].minimum_width
+            );
+        }
+        let (cap, wrong_way) = capacity(p)?;
+        let grid = RouteGrid::from_edges(cap).map_err(|d| anyhow::anyhow!("{}", d.message))?;
+        let ek = RouteEstimateKnobs::default();
+        let mut gk = RouteGlobalKnobs::default();
+        if let Some(i) = iterations {
+            gk.iterations = i;
+        }
+        let mk = RouteMazeKnobs::default();
+        // The contest counts one tile of wire per via, so a via costs one tile side.
+        let side = u64::from(p.tile.0.min(p.tile.1));
+        let base = LogisticCost::new(ek.congestion_weight, ek.slope, side);
+        // The contest has no units or layer names: the rows count in tiles on layers M1, M2, ...
+        let rows = RowUnits {
+            dbu_per_um: 1,
+            layers: (1..=p.layers()).map(|i| format!("M{i}")).collect(),
+        };
+        let negotiation = Negotiation::from_knobs(&gk, &mk, base.clone(), side, rows);
+        let router = PatternRouter::new(RouterParts {
+            grid,
+            cost: Box::new(base),
+            topology: Box::new(
+                SteinerTopology::new(SteinerKnobs::new(11, 0.45))
+                    .map_err(|d| anyhow::anyhow!("{}", d.message))?,
+            ),
+            assign: Box::new(PatternDp),
+            pin_layer: 0,
+            z: ek.z,
+            window: sc_route::router::WINDOW,
+            negotiation,
+        });
+        let nets = routed_nets(p);
+        let skipped = p.nets.len() - nets.len();
+        Ok(Session {
+            p,
+            router,
+            view: View { problem: p, nets },
+            skipped,
+            wrong_way,
+        })
+    }
+
+    /// The first stage: the pattern routes.
+    fn estimate(&mut self) -> Result<()> {
+        self.router
+            .estimate(&self.view, &Job::default())
+            .map_err(|d| anyhow::anyhow!("{}", d.message))
+    }
+
+    /// Rip-up and reroute from `from` to `to`; the report of its iterations.
+    fn negotiate(
+        &mut self,
+        from: sc_route::Stage,
+        to: sc_route::Stage,
+        main_end: &mut dyn FnMut(&MazeStore, &[u8]),
+    ) -> Result<sc_route::NegotiationReport> {
+        self.router
+            .route_stages(&Job::default(), &Live::none(), from, to, main_end)
+            .map_err(|d| anyhow::anyhow!("{}", d.message))
+    }
+
+    /// The routes of `maze` (the current ones when `None`) as the state a later stage starts
+    /// from.
+    fn saved(&self, stage: Stage, maze: Option<&MazeStore>, tries: &[u8]) -> Saved {
+        let mut routes = Vec::new();
+        let (mut runs, mut vias) = (Vec::new(), Vec::new());
+        for k in 0..self.view.nets.len() {
+            self.wires(maze, k, &mut runs, &mut vias);
+            if !runs.is_empty() || !vias.is_empty() {
+                routes.push((
+                    u32::try_from(k).unwrap_or(u32::MAX),
+                    runs.clone(),
+                    vias.clone(),
+                ));
+            }
+        }
+        Saved {
+            stage: Some(stage),
+            tries: tries.to_vec(),
+            routes,
+        }
+    }
+
+    /// Puts a saved state in place of the routes (after `estimate`, which gives the pins).
+    fn load(&mut self, s: &Saved) -> Result<()> {
+        if let Some(l) = s.routes.last()
+            && l.0 as usize >= self.view.nets.len()
+        {
+            bail!(
+                "the state holds net {} of a design with {} nets",
+                l.0,
+                self.view.nets.len()
+            );
+        }
+        self.router.load_routes(s.store(), &s.tries);
+        Ok(())
+    }
+
+    /// The route of net `k` of the view in `maze` (the current routes when `None`).
+    fn wires(
+        &self,
+        maze: Option<&MazeStore>,
+        k: usize,
+        runs: &mut Vec<GridRun>,
+        vias: &mut Vec<GVia>,
+    ) {
+        match maze {
+            Some(m) => self.router.wires_in(m, k, runs, vias),
+            None => self.router.wires(k, runs, vias),
+        }
+    }
+
+    /// The routes of the nets that needed one, in the contest form, from `maze` (the current
+    /// routes when `None`).
+    fn route_nets(&self, maze: Option<&MazeStore>) -> Vec<RouteNet<'a>> {
+        let (p, router, view) = (self.p, &self.router, &self.view);
+        let mut out = Vec::with_capacity(view.nets.len());
+        let (mut runs, mut vias) = (Vec::new(), Vec::new());
+        for (k, &pn) in view.nets.iter().enumerate() {
+            self.wires(maze, k, &mut runs, &mut vias);
+            let net = &p.nets[pn as usize];
+            let at = |c: u16, r: u16| p.centre(u32::from(c), u32::from(r));
+            let mut segments = Vec::with_capacity(runs.len() + vias.len());
+            for r in &runs {
+                let l = u32::from(r.layer) + 1;
+                let (a, b) = if router.grid().horizontal(usize::from(r.layer)) {
+                    (at(r.lo, r.line), at(r.hi, r.line))
+                } else {
+                    (at(r.line, r.lo), at(r.line, r.hi))
+                };
+                segments.push(Segment {
+                    from: (a.0, a.1, l),
+                    to: (b.0, b.1, l),
+                });
+            }
+            for (x, y, lo, hi) in
+                merge_vias(&vias.iter().map(|g| (g.x, g.y, g.layer)).collect::<Vec<_>>())
+            {
+                let c = at(x, y);
+                segments.push(Segment {
+                    from: (c.0, c.1, u32::from(lo) + 1),
+                    to: (c.0, c.1, u32::from(hi) + 2),
+                });
+            }
+            out.push(RouteNet {
+                name: net.name,
+                id: net.id,
+                segments,
+            });
+        }
+        out
+    }
+}
+
+/// Routes `p` with `route.global`'s engine on the capacity of the problem, all stages at once.
 ///
 /// # Errors
 /// A problem the router cannot take (pins not on layer 1, a grid beyond the router's limits)
 /// or a router error.
-pub fn route<'a>(
-    p: &'a Problem<'a>,
-    iterations: Option<i64>,
-    engine: Option<&str>,
-) -> Result<Routed<'a>> {
-    if p.pins.iter().any(|q| q.layer != 1) {
-        bail!("a pin is not on layer 1; the router takes its pins on the lowest layer");
-    }
-    if let Some(k) = (0..p.nets.len()).find(|&k| p.is_wide(k)) {
-        let wide = (0..p.nets.len()).filter(|&k| p.is_wide(k)).count();
-        bail!(
-            "IGR0006: {wide} nets are wider than the minimum width of a layer (the first is `{}` with width {}); the evaluator charges them their own width and the capacity model does not",
-            p.nets[k].name,
-            p.nets[k].minimum_width
-        );
-    }
-    let (cap, wrong_way) = capacity(p)?;
-    let grid = RouteGrid::from_edges(cap).map_err(|d| anyhow::anyhow!("{}", d.message))?;
-    let ek = RouteEstimateKnobs::default();
-    let mut gk = RouteGlobalKnobs::default();
-    if let Some(i) = iterations {
-        gk.iterations = i;
-        gk.nthu_iterations = i;
-    }
-    if let Some(e) = engine {
-        e.clone_into(&mut gk.engine);
-    }
-    let mk = RouteMazeKnobs::default();
-    // The contest counts one tile of wire per via, so a via costs one tile side.
-    let side = u64::from(p.tile.0.min(p.tile.1));
-    let base = LogisticCost::new(ek.congestion_weight, ek.slope, side);
-    // The contest has no units or layer names: the rows count in tiles on layers M1, M2, ...
-    let rows = RowUnits {
-        dbu_per_um: 1,
-        layers: (1..=p.layers()).map(|i| format!("M{i}")).collect(),
-    };
-    let negotiation = Negotiation::from_knobs(&gk, &mk, base.clone(), side, rows);
-    let mut router = PatternRouter::new(RouterParts {
-        grid,
-        cost: Box::new(base),
-        topology: Box::new(
-            SteinerTopology::new(SteinerKnobs::new(11, 0.45))
-                .map_err(|d| anyhow::anyhow!("{}", d.message))?,
-        ),
-        assign: Box::new(PatternDp),
-        pin_layer: 0,
-        z: ek.z,
-        window: sc_route::router::WINDOW,
-        negotiation,
-    });
-    let nets = routed_nets(p);
-    let skipped = p.nets.len() - nets.len();
-    let view = View { problem: p, nets };
-    let rep = router
-        .route(&view, &Job::default())
-        .map_err(|d| anyhow::anyhow!("{}", d.message))?;
-    let via_levels = router
-        .totals()
-        .map_err(|d| anyhow::anyhow!("{}", d.message))?
-        .vias;
-    let mut out = Vec::with_capacity(view.nets.len());
-    let (mut runs, mut vias) = (Vec::new(), Vec::new());
-    for (k, &pn) in view.nets.iter().enumerate() {
-        router.wires(k, &mut runs, &mut vias);
-        let net = &p.nets[pn as usize];
-        let at = |c: u16, r: u16| p.centre(u32::from(c), u32::from(r));
-        let mut segments = Vec::with_capacity(runs.len() + vias.len());
-        for r in &runs {
-            let l = u32::from(r.layer) + 1;
-            let (a, b) = if router.grid().horizontal(usize::from(r.layer)) {
-                (at(r.lo, r.line), at(r.hi, r.line))
-            } else {
-                (at(r.line, r.lo), at(r.line, r.hi))
-            };
-            segments.push(Segment {
-                from: (a.0, a.1, l),
-                to: (b.0, b.1, l),
-            });
-        }
-        for (x, y, lo, hi) in
-            merge_vias(&vias.iter().map(|g| (g.x, g.y, g.layer)).collect::<Vec<_>>())
-        {
-            let c = at(x, y);
-            segments.push(Segment {
-                from: (c.0, c.1, u32::from(lo) + 1),
-                to: (c.0, c.1, u32::from(hi) + 2),
-            });
-        }
-        out.push(RouteNet {
-            name: net.name,
-            id: net.id,
-            segments,
-        });
-    }
+#[cfg(test)]
+fn route<'a>(p: &'a Problem<'a>, iterations: Option<i64>) -> Result<Routed<'a>> {
+    let mut s = Session::new(p, iterations)?;
+    s.estimate()?;
+    s.negotiate(
+        sc_route::Stage::Main,
+        sc_route::Stage::Refine,
+        &mut |_, _| {},
+    )?;
     Ok(Routed {
-        nets: out,
-        skipped,
-        wrong_way,
-        iterations: rep.runs(),
-        vias: via_levels,
-        curve: rep
-            .iterations
-            .iter()
-            .map(|i| (i.iteration, i.overflowed, i.overflow, i.refine))
-            .collect(),
+        nets: s.route_nets(None),
     })
 }
 
@@ -495,9 +579,189 @@ fn peak_rss_mib() -> u64 {
 
 struct Result1 {
     name: String,
+    /// What the contest script printed for the final routes (when the run reached the end).
     verdict: Option<Verdict>,
+    /// The stages this run did, with the metrics at their end.
+    stages: Vec<StageRow>,
     wall: f64,
     iterations: u32,
+}
+
+/// The iteration rows of one stage in router units: overflow in wires (the demand above the
+/// capacity of the edges in wires of the layer, summed), the wire length estimated from the
+/// demand in tiles, a via level one tile.
+fn iteration_rows(stage: Stage, rep: &sc_route::NegotiationReport, side: u64) -> Vec<String> {
+    #[allow(clippy::cast_precision_loss, reason = "reporting")]
+    let side_f = side.max(1) as f64;
+    rep.iterations
+        .iter()
+        .filter(|s| match stage {
+            Stage::Initial => s.iteration == 0,
+            Stage::Main => s.iteration > 0 && !s.refine,
+            Stage::Refine => s.iteration > 0 && s.refine,
+        })
+        .map(|s| {
+            #[allow(clippy::cast_precision_loss, reason = "reporting")]
+            let (of, mof, wl) = (
+                s.overflow as f64 / (256.0 * side_f),
+                s.max_overflow as f64 / (256.0 * side_f),
+                s.demand as f64 / side_f + s.vias as f64,
+            );
+            format!(
+                "{}\t{}\t{}\t{:.1}\t{:.1}\t{:.0}\t{}\t{}",
+                stage.name(),
+                s.iteration,
+                s.overflowed,
+                of,
+                mof,
+                wl,
+                s.vias,
+                s.rerouted
+            )
+        })
+        .collect()
+}
+
+fn to_router(s: Stage) -> sc_route::Stage {
+    match s {
+        Stage::Initial => sc_route::Stage::Initial,
+        Stage::Main => sc_route::Stage::Main,
+        Stage::Refine => sc_route::Stage::Refine,
+    }
+}
+
+/// Runs the stages `from` to `to` of one design, writes the state and the TSV files of each
+/// stage into `dir`, and returns the rows and the routes at the end of the last stage.
+fn run_stages<'a>(
+    name: &str,
+    problem: &'a Problem<'a>,
+    opts: &Options,
+    dir: &Path,
+) -> Result<(Vec<StageRow>, Session<'a>)> {
+    let (from, to) = (opts.from_stage, opts.to_stage);
+    let mut s = Session::new(problem, opts.iterations)?;
+    let t0 = Instant::now();
+    s.estimate()?;
+    let est = t0.elapsed().as_secs_f64();
+    if let Some(prev) = from.before() {
+        let path = stage::state_path(dir, name, prev);
+        let t = Instant::now();
+        let saved = Saved::load(&path).with_context(|| {
+            format!(
+                "`--from-stage {}` needs the state at the end of `{}`; run that stage first",
+                from.name(),
+                prev.name()
+            )
+        })?;
+        if saved.stage != Some(prev) {
+            bail!("{} holds the state of another stage", path.display());
+        }
+        s.load(&saved)?;
+        eprintln!(
+            "{name}: loaded the state of `{}` ({} nets) in {:.1} s",
+            prev.name(),
+            saved.routes.len(),
+            t.elapsed().as_secs_f64()
+        );
+    }
+    let side = u64::from(problem.tile.0.min(problem.tile.1));
+    let mut rows = Vec::new();
+    let finish = |s: &Session<'_>,
+                  stage: Stage,
+                  maze: Option<&MazeStore>,
+                  tries: &[u8],
+                  iterations: u32,
+                  wall_s: f64,
+                  iter_rows: &[String]|
+     -> Result<StageRow> {
+        let m = stage::evaluate(problem, &s.route_nets(maze))?;
+        s.saved(stage, maze, tries)
+            .save(&stage::state_path(dir, name, stage))?;
+        let mut text = format!("{}\n", stage::ITER_HEADER);
+        for l in iter_rows {
+            text.push_str(l);
+            text.push('\n');
+        }
+        let p = dir.join(format!("{name}.{}.iters.tsv", stage.name()));
+        std::fs::write(&p, text).with_context(|| p.display().to_string())?;
+        Ok(StageRow {
+            stage,
+            metrics: m,
+            iterations,
+            wall_s,
+        })
+    };
+    if from == Stage::Initial {
+        let row = finish(&s, Stage::Initial, None, &[], 0, est, &[])?;
+        rows.push(row);
+    }
+    if to >= Stage::Main {
+        let (a, b) = (
+            if from <= Stage::Main {
+                Stage::Main
+            } else {
+                Stage::Refine
+            },
+            if to == Stage::Refine {
+                Stage::Refine
+            } else {
+                Stage::Main
+            },
+        );
+        let mut snap: Option<(MazeStore, Vec<u8>, Instant)> = None;
+        let t = Instant::now();
+        let rep = s.negotiate(to_router(a), to_router(b), &mut |m, tr| {
+            snap = Some((m.clone(), tr.to_vec(), Instant::now()));
+        })?;
+        let end = Instant::now();
+        let tries = s.router.tries().to_vec();
+        let count =
+            |st: Stage| u32::try_from(iteration_rows(st, &rep, side).len()).unwrap_or(u32::MAX);
+        if a == Stage::Main {
+            let (maze, trs, at) = match &snap {
+                Some((m, tr, at)) => (Some(m), tr.as_slice(), *at),
+                None => (None, tries.as_slice(), end),
+            };
+            let it = iteration_rows(Stage::Main, &rep, side);
+            let row = finish(
+                &s,
+                Stage::Main,
+                maze,
+                trs,
+                count(Stage::Main),
+                at.duration_since(t).as_secs_f64(),
+                &it,
+            )?;
+            rows.push(row);
+            if b == Stage::Refine {
+                let it = iteration_rows(Stage::Refine, &rep, side);
+                let row = finish(
+                    &s,
+                    Stage::Refine,
+                    None,
+                    &tries,
+                    count(Stage::Refine),
+                    end.duration_since(at).as_secs_f64(),
+                    &it,
+                )?;
+                rows.push(row);
+            }
+        } else {
+            let it = iteration_rows(Stage::Refine, &rep, side);
+            let row = finish(
+                &s,
+                Stage::Refine,
+                None,
+                &tries,
+                count(Stage::Refine),
+                end.duration_since(t).as_secs_f64(),
+                &it,
+            )?;
+            rows.push(row);
+        }
+    }
+    stage::merge_rows(&dir.join(format!("{name}.stages.tsv")), &rows)?;
+    Ok((rows, s))
 }
 
 /// Runs the suite and applies the gate.
@@ -514,10 +778,23 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
             bail!("unknown benchmark `{n}`");
         }
     }
+    if opts.from_stage > opts.to_stage {
+        bail!(
+            "`--from-stage {}` is after `--to-stage {}`",
+            opts.from_stage.name(),
+            opts.to_stage.name()
+        );
+    }
     let names: Vec<&str> = NAMES
         .iter()
         .copied()
-        .filter(|n| opts.only.is_empty() || opts.only.iter().any(|o| o == n))
+        .filter(|n| {
+            if opts.only.is_empty() {
+                !opts.quick || QUICK.contains(n)
+            } else {
+                opts.only.iter().any(|o| o == n)
+            }
+        })
         .collect();
     let dir = match &opts.keep {
         Some(d) => {
@@ -526,6 +803,7 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
         }
         None => tempfile::tempdir()?.keep(),
     };
+    std::fs::create_dir_all(&opts.state_dir)?;
     let mut results = Vec::new();
     for name in names {
         let file = bench.join(format!("{name}.gr"));
@@ -549,46 +827,52 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
             );
             continue;
         }
-        let t1 = Instant::now();
-        let routed = route(&problem, opts.iterations, opts.engine.as_deref())?;
-        let wall = t1.elapsed().as_secs_f64();
-        let out_path = dir.join(format!("{name}.route"));
-        {
-            let f = std::fs::File::create(&out_path)?;
-            let mut w = std::io::BufWriter::new(f);
-            sc_routefmt::ispd08::write(&mut w, &routed.nets)?;
-            std::io::Write::flush(&mut w)?;
-        }
-        if opts.curve {
-            for (k, pairs, over, refine) in &routed.curve {
-                eprintln!(
-                    "{name}: curve iteration {k}{} overflowed {pairs} overflow {over}",
-                    if *refine { " (refine)" } else { "" }
-                );
-            }
-        }
+        let (rows, session) = run_stages(name, &problem, opts, &opts.state_dir)?;
+        let wall: f64 = rows.iter().map(|r| r.wall_s).sum();
+        let iterations: u32 = rows.iter().map(|r| r.iterations).sum();
         eprintln!(
-            "{name}: read {read:.1} s, route {wall:.1} s, {} iterations, {} vias, {} nets routed, {} skipped, {} wrong-way adjustments ignored, peak {} MiB",
-            routed.iterations,
-            routed.vias,
-            routed.nets.len(),
-            routed.skipped,
-            routed.wrong_way,
+            "{name}: read {read:.1} s, route {wall:.1} s, {iterations} iterations, {} nets routed, {} skipped, {} wrong-way adjustments ignored, peak {} MiB",
+            session.view.nets.len(),
+            session.skipped,
+            session.wrong_way,
             peak_rss_mib()
         );
-        let verdict = if opts.no_eval {
-            None
-        } else {
-            Some(evaluate(&eval, &file, &out_path)?)
-        };
-        if opts.keep.is_none() {
-            std::fs::remove_file(&out_path).ok();
+        let mut verdict = None;
+        if opts.to_stage == Stage::Refine && !opts.no_eval {
+            let out_path = dir.join(format!("{name}.route"));
+            {
+                let nets = session.route_nets(None);
+                let f = std::fs::File::create(&out_path)?;
+                let mut w = std::io::BufWriter::new(f);
+                sc_routefmt::ispd08::write(&mut w, &nets)?;
+                std::io::Write::flush(&mut w)?;
+            }
+            let v = evaluate(&eval, &file, &out_path)?;
+            if let Some(last) = rows.last() {
+                let m = last.metrics;
+                if (m.tof, m.mof, m.wl) != (v.tof, v.mof, v.wl) {
+                    bail!(
+                        "{name}: the harness evaluator gives TOF {} MOF {} WL {} where eval2008.pl gives {} {} {}",
+                        m.tof,
+                        m.mof,
+                        m.wl,
+                        v.tof,
+                        v.mof,
+                        v.wl
+                    );
+                }
+            }
+            verdict = Some(v);
+            if opts.keep.is_none() {
+                std::fs::remove_file(&out_path).ok();
+            }
         }
         results.push(Result1 {
             name: name.to_owned(),
             verdict,
+            stages: rows,
             wall,
-            iterations: routed.iterations,
+            iterations,
         });
     }
     if opts.keep.is_none() {
@@ -597,7 +881,51 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
     if opts.read_only {
         return Ok(());
     }
-    report(&reference, &results)
+    stage_table(&reference, &results);
+    if opts.to_stage == Stage::Refine && !opts.no_eval {
+        report(&reference, &results)
+    } else {
+        Ok(())
+    }
+}
+
+/// Prints the stage table: per design and stage the contest metrics at the end of the stage,
+/// the iterations and wall time, and the pinned reference row (the final result of NTHU-Route
+/// 2.0, which is the end of the last stage).
+fn stage_table(reference: &Reference, results: &[Result1]) {
+    println!(
+        "{:<10} {:<8} {:>7} {:>9} {:>6} {:>11} {:>9} {:>5} {:>8}",
+        "design", "stage", "pairs", "TOF", "MOF", "WL", "vias", "iter", "wall s"
+    );
+    for r in results {
+        for row in &r.stages {
+            let m = &row.metrics;
+            println!(
+                "{:<10} {:<8} {:>7} {:>9} {:>6} {:>11} {:>9} {:>5} {:>8.1}",
+                r.name,
+                row.stage.name(),
+                m.pairs,
+                m.tof,
+                m.mof,
+                m.wl,
+                m.vias,
+                row.iterations,
+                row.wall_s
+            );
+        }
+        if let Some(refrow) = reference.benchmark.get(&r.name) {
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a pinned table value"
+            )]
+            let wl = (refrow.wl * reference.source.scale).round() as u64;
+            println!(
+                "{:<10} {:<8} {:>7} {:>9} {:>6} {:>11} {:>9} {:>5} {:>8}",
+                r.name, "ref", "-", refrow.tof, "-", wl, "-", "-", "-"
+            );
+        }
+    }
 }
 
 /// A miss per design whose route leaves a pin unattached: the script prints a line for it and
@@ -734,6 +1062,7 @@ File Names(In, Out)   Tot OF   Max OF   WL\n3d.txt, o.txt   0   0   12\n";
         let r = |verdict| Result1 {
             name: "adaptec1".into(),
             verdict,
+            stages: Vec::new(),
             wall: 0.0,
             iterations: 1,
         };
@@ -777,7 +1106,7 @@ File Names(In, Out)   Tot OF   Max OF   WL\n3d.txt, o.txt   0   0   12\n";
         let text = SAMPLE.replace("A 0 2 1", "A 0 2 3");
         let (p, notes) = sc_routefmt::ispd08::read(&text, "p").unwrap();
         assert_eq!(notes[0].code(), sc_routefmt::ispd08::IGR0006);
-        let e = route(&p, Some(1), None).err().unwrap();
+        let e = route(&p, Some(1)).err().unwrap();
         assert_eq!(
             e.to_string(),
             "IGR0006: 1 nets are wider than the minimum width of a layer (the first is `A` with width 3); the evaluator charges them their own width and the capacity model does not"
@@ -817,7 +1146,7 @@ File Names(In, Out)   Tot OF   Max OF   WL\n3d.txt, o.txt   0   0   12\n";
     #[test]
     fn a_routed_net_connects_its_pins() {
         let (p, _) = sc_routefmt::ispd08::read(SAMPLE, "p").unwrap();
-        let r = route(&p, Some(5), None).unwrap();
+        let r = route(&p, Some(5)).unwrap();
         assert_eq!(r.nets.len(), 1);
         // Walk the segments as a graph of (x, y, layer) points and check both pins.
         let mut edges: Vec<(P, P)> = Vec::new();
@@ -865,5 +1194,150 @@ File Names(In, Out)   Tot OF   Max OF   WL\n3d.txt, o.txt   0   0   12\n";
             seen.contains(&(25, 5, 1)),
             "the second pin is not reached: {seen:?}"
         );
+    }
+
+    /// A 12 by 12 grid with four layers and 120 nets that cross the middle: more wires than the
+    /// edges of any cut hold, so the router has overflow to negotiate.
+    fn crowded() -> String {
+        let mut t = String::from(
+            "grid 12 12 4\nvertical capacity 0 2 0 2\nhorizontal capacity 2 0 2 0\n\
+minimum width 1 1 1 1\nminimum spacing 0 0 0 0\nvia spacing 0 0 0 0\n0 0 10 10\nnum net 120\n",
+        );
+        let mut x = 12345_u64;
+        let mut next = |m: u64| {
+            x = x
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (x >> 33) % m
+        };
+        for k in 0..120 {
+            let (a, b) = (next(4), 8 + next(4));
+            let (ra, rb) = (next(12), next(12));
+            t.push_str(&format!(
+                "n{k} {k} 2 1\n{} {} 1\n{} {} 1\n",
+                a * 10 + 5,
+                ra * 10 + 5,
+                b * 10 + 5,
+                rb * 10 + 5
+            ));
+        }
+        t.push_str("0\n");
+        t
+    }
+
+    fn options(dir: &Path, from: Stage, to: Stage) -> Options {
+        Options {
+            only: Vec::new(),
+            iterations: Some(6),
+            no_eval: true,
+            read_only: false,
+            keep: None,
+            from_stage: from,
+            to_stage: to,
+            state_dir: dir.to_path_buf(),
+            quick: false,
+        }
+    }
+
+    #[test]
+    fn every_stage_has_a_row_a_state_and_iteration_rows_and_the_state_reloads_to_the_row() {
+        let text = crowded();
+        let (p, _) = sc_routefmt::ispd08::read(&text, "crowded").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let o = options(dir.path(), Stage::Initial, Stage::Refine);
+        let (rows, _) = run_stages("crowded", &p, &o, dir.path()).unwrap();
+        let stages: Vec<Stage> = rows.iter().map(|r| r.stage).collect();
+        assert_eq!(stages, Stage::ALL);
+        // The estimate overflows, and a stage never ends worse than the one before it.
+        assert!(rows[0].metrics.tof > 0, "the design must overflow at first");
+        assert!(rows[1].metrics.tof <= rows[0].metrics.tof);
+        assert!(rows[2].metrics.tof <= rows[1].metrics.tof);
+        assert_eq!(rows[0].iterations, 0);
+        assert!(rows[1].iterations > 0 && rows[1].iterations <= 6);
+        for r in &rows {
+            let m = r.metrics;
+            assert!(m.wl > 0 && m.vias > 0 && m.mof <= m.tof && m.pairs <= m.tof);
+            // The state of the stage reloads into a fresh router to the same metrics.
+            let saved = Saved::load(&stage::state_path(dir.path(), "crowded", r.stage)).unwrap();
+            assert_eq!(saved.stage, Some(r.stage));
+            let mut s = Session::new(&p, Some(6)).unwrap();
+            s.estimate().unwrap();
+            s.load(&saved).unwrap();
+            let again = stage::evaluate(&p, &s.route_nets(None)).unwrap();
+            assert_eq!(again, m, "stage {}", r.stage.name());
+        }
+        // The files next to the run: rows by stage, iterations per stage.
+        let tsv = std::fs::read_to_string(dir.path().join("crowded.stages.tsv")).unwrap();
+        assert_eq!(stage::read_rows(&tsv).unwrap().len(), 3);
+        let iters = std::fs::read_to_string(dir.path().join("crowded.main.iters.tsv")).unwrap();
+        assert_eq!(iters.lines().count(), 1 + rows[1].iterations as usize);
+        assert!(iters.starts_with(stage::ITER_HEADER));
+    }
+
+    #[test]
+    fn a_later_stage_starts_from_the_saved_one_and_is_the_same_each_time() {
+        let text = crowded();
+        let (p, _) = sc_routefmt::ispd08::read(&text, "crowded").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (full, _) = run_stages(
+            "crowded",
+            &p,
+            &options(dir.path(), Stage::Initial, Stage::Main),
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(full.len(), 2);
+        let refine = options(dir.path(), Stage::Refine, Stage::Refine);
+        let (a, _) = run_stages("crowded", &p, &refine, dir.path()).unwrap();
+        let (b, _) = run_stages("crowded", &p, &refine, dir.path()).unwrap();
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].stage, Stage::Refine);
+        assert_eq!(
+            (a[0].metrics, a[0].iterations),
+            (b[0].metrics, b[0].iterations)
+        );
+        // It starts from the main stage: no worse than it, and the main row is kept.
+        assert!(a[0].metrics.tof <= full[1].metrics.tof);
+        let tsv = std::fs::read_to_string(dir.path().join("crowded.stages.tsv")).unwrap();
+        let rows = stage::read_rows(&tsv).unwrap();
+        assert_eq!(rows[&Stage::Main].metrics, full[1].metrics);
+        assert_eq!(rows[&Stage::Refine].metrics, a[0].metrics);
+    }
+
+    #[test]
+    fn a_stage_with_no_state_before_it_says_which_stage_to_run_first() {
+        let text = crowded();
+        let (p, _) = sc_routefmt::ispd08::read(&text, "crowded").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let e = run_stages(
+            "crowded",
+            &p,
+            &options(dir.path(), Stage::Main, Stage::Main),
+            dir.path(),
+        )
+        .err()
+        .unwrap();
+        assert!(
+            format!("{e:#}").contains("needs the state at the end of `initial`"),
+            "{e:#}"
+        );
+    }
+
+    #[test]
+    fn the_stages_of_one_run_end_where_the_whole_run_ends() {
+        // The staged run is the run of `route.global`: its last stage is the whole route.
+        let text = crowded();
+        let (p, _) = sc_routefmt::ispd08::read(&text, "crowded").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (rows, _) = run_stages(
+            "crowded",
+            &p,
+            &options(dir.path(), Stage::Initial, Stage::Refine),
+            dir.path(),
+        )
+        .unwrap();
+        let whole = route(&p, Some(6)).unwrap();
+        let m = stage::evaluate(&p, &whole.nets).unwrap();
+        assert_eq!(rows[2].metrics, m);
     }
 }

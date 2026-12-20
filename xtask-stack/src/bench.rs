@@ -94,14 +94,24 @@ pub enum Suite {
         #[arg(long, value_name = "DIR")]
         keep: Option<std::path::PathBuf>,
         /// Only read the benchmarks and print their size.
-        #[arg(long, conflicts_with_all = ["no_eval", "keep", "iterations"])]
+        #[arg(long, conflicts_with_all = ["no_eval", "keep", "iterations", "from_stage", "to_stage", "quick"])]
         read_only: bool,
-        /// The engine of `route.global`: `maze` or `nthu` (the knob default when not given).
-        #[arg(long, value_name = "ENGINE", value_parser = ["maze", "nthu"])]
-        engine: Option<String>,
-        /// Print the overflow after each iteration of the engine.
+        /// The fast set of designs (adaptec2, adaptec4, newblue1, newblue2) when no `--only` is
+        /// given.
         #[arg(long)]
-        curve: bool,
+        quick: bool,
+        /// Start at this stage (initial, main or refine) from the state saved at the end of the
+        /// stage before it in `--state-dir`.
+        #[arg(long, value_name = "STAGE", default_value = "initial", value_parser = parse_stage)]
+        from_stage: crate::ispd08::stage::Stage,
+        /// Stop after this stage (initial, main or refine). The contest script and the gate run
+        /// only after `refine`.
+        #[arg(long, value_name = "STAGE", default_value = "refine", value_parser = parse_stage)]
+        to_stage: crate::ispd08::stage::Stage,
+        /// Where the saved state, the stage rows (`<design>.stages.tsv`) and the iteration rows
+        /// (`<design>.<stage>.iters.tsv`) go.
+        #[arg(long, value_name = "DIR", default_value = "target/bench/ispd2008")]
+        state_dir: std::path::PathBuf,
     },
     /// Smoke test of the external timing references: `OpenSTA` and `OpenROAD` read the sky130
     /// Liberty file, time one buffer and must agree on the slack. Needs `SC_OPENSTA` and
@@ -1472,8 +1482,10 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             no_eval,
             keep,
             read_only,
-            engine,
-            curve,
+            quick,
+            from_stage,
+            to_stage,
+            state_dir,
         } => {
             return crate::ispd08::run(
                 root,
@@ -1483,8 +1495,10 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     no_eval: *no_eval,
                     keep: keep.clone(),
                     read_only: *read_only,
-                    engine: engine.clone(),
-                    curve: *curve,
+                    from_stage: *from_stage,
+                    to_stage: *to_stage,
+                    state_dir: root.join(state_dir),
+                    quick: *quick,
                 },
             );
         }
@@ -2421,4 +2435,9 @@ mod tests {
         let e = benchmark_files(dir.path(), "tiny").unwrap_err().to_string();
         assert!(e.contains("tiny.scl"), "{e}");
     }
+}
+
+/// The stage named on the command line of `bench ispd2008`.
+fn parse_stage(s: &str) -> Result<crate::ispd08::stage::Stage, String> {
+    crate::ispd08::stage::Stage::parse(s).map_err(|e| e.to_string())
 }
