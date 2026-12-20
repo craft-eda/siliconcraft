@@ -232,49 +232,35 @@ fn gold_base(
 
 /// The base of the relations that the groups of `splitter` assume and that the base has not
 /// verified (`verified` holds the relation that each register was verified with): a member that
-/// fails leaves its class, and the groups give new relations, until none fails. Whether any
-/// failed.
+/// fails or is not decided leaves its classes. One call: a member that leaves takes no relation
+/// of another member with it, so no other relation is new.
 fn base_stage(
     (gold, flat): (&GoldBase, bool),
     (ir, m, model): (&BitIr, BModuleId, &Model),
     (splitter, verified, total): (&mut refine::Splitter, &mut Vec<Rel>, &mut induct::Outcome),
-    (key_of, budget): (
-        &dyn Fn(u32) -> Result<Option<u64>, Diagnostic>,
-        sc_sat::Budget,
-    ),
+    budget: sc_sat::Budget,
     job: &Job,
-) -> Result<bool, Diagnostic> {
+) -> Result<(), Diagnostic> {
     let nr = model.regs.len();
-    let mut any = false;
-    loop {
-        let rel = splitter.hypothesis(nr);
-        let checked: Vec<bool> = (0..nr)
-            .map(|r| rel[r] != Rel::Keep && verified[r] == rel[r])
-            .collect();
-        let (failed, undecided) =
-            gold_base((gold, flat), (ir, m, model), &rel, &checked, budget, job)?;
-        // Each relation is asked alone and nothing is assumed, so a verdict stays while the
-        // relation does.
-        for (r, x) in rel.iter().enumerate() {
-            if *x != Rel::Keep
-                && failed.binary_search(&(r as u32)).is_err()
-                && undecided.binary_search(&(r as u32)).is_err()
-            {
-                verified[r] = *x;
-            }
+    let rel = splitter.hypothesis(nr);
+    let checked: Vec<bool> = (0..nr)
+        .map(|r| rel[r] != Rel::Keep && verified[r] == rel[r])
+        .collect();
+    let (failed, undecided) = gold_base((gold, flat), (ir, m, model), &rel, &checked, budget, job)?;
+    // Each relation is asked alone and nothing is assumed, so a verdict stays while the
+    // relation does.
+    for (r, x) in rel.iter().enumerate() {
+        if *x != Rel::Keep
+            && failed.binary_search(&(r as u32)).is_err()
+            && undecided.binary_search(&(r as u32)).is_err()
+        {
+            verified[r] = *x;
         }
-        if failed.is_empty() && undecided.is_empty() {
-            return Ok(any);
-        }
-        any = true;
-        total.refuted += u32::try_from(failed.len()).unwrap_or(u32::MAX);
-        total.undecided += u32::try_from(undecided.len()).unwrap_or(u32::MAX);
-        let mut keyed = Vec::with_capacity(failed.len());
-        for &r in &failed {
-            keyed.push((r, key_of(r)?));
-        }
-        splitter.leave(&keyed, &undecided);
     }
+    total.refuted += u32::try_from(failed.len()).unwrap_or(u32::MAX);
+    total.undecided += u32::try_from(undecided.len()).unwrap_or(u32::MAX);
+    splitter.leave(&failed, &undecided);
+    Ok(())
 }
 
 /// What a register is, by the relations the base verified: a register or the constant, and the
@@ -516,7 +502,7 @@ pub(crate) fn analyse(
             (gold, flat),
             (ir, m, &model),
             (&mut splitter, &mut verified, &mut total),
-            (&key_of, opts.budget),
+            opts.budget,
             job,
         )?;
         rel = splitter.hypothesis(nr);

@@ -1082,6 +1082,34 @@ fn a_pair_that_a_cut_leaves_together_is_asked_in_the_next_round() {
     }
 }
 
+#[test]
+fn members_that_fail_the_base_against_their_representative_are_not_asked_against_each_other() {
+    // `a` loads `x ^ (g & h)`, `b` and `c` load `x`, all with no reset; `g & h` is 1 in no sampled
+    // state (20 inputs each), so the three are one class with one base key. `b == a` and `c == a` fail the base;
+    // `b == c` would hold, but a second base round for the members that failed together costs
+    // the cones of every relation (`spatz.default`: 216 s at 8 threads for nine relations that
+    // held), so the members that failed are in no class and `b == c` is not found.
+    let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
+        let (mut g, mut h) = (x, en);
+        for i in 0..20 {
+            let u = ir.add_input(m, &format!("u{i}"), 0).unwrap();
+            let v = ir.add_input(m, &format!("v{i}"), 0).unwrap();
+            g = ir.and(m, g, u, None).unwrap();
+            h = ir.and(m, h, v, None).unwrap();
+        }
+        let gh = ir.and(m, g, h, None).unwrap();
+        let da = ir.xor(m, x, gh, None).unwrap();
+        let _ = rst;
+        let a = dff(ir, m, "a", plain(clk, da, None));
+        let b = dff(ir, m, "b", plain(clk, x, None));
+        let c = dff(ir, m, "c", plain(clk, x, None));
+        vec![a, b, c]
+    });
+    let r = run(ir, m);
+    assert_eq!((r.pass.constants(), r.pass.merged()), (0, 0));
+    assert_eq!(names(&r.s.ir, top_of(&r.s.ir)), ["a", "b", "c"]);
+}
+
 /// `pairs` pairs of registers on each of two clocks, each pair with an enable of its own that
 /// the simulation never draws: two classes of more than 16 members.
 fn many_classes(pairs: usize) -> (BitIr, BModuleId) {
@@ -1312,11 +1340,10 @@ fn the_guard_of_the_attempts_keeps_only_what_the_base_verified_and_proves_it_aga
 }
 
 #[test]
-fn registers_that_the_base_refutes_twice_are_in_no_class() {
+fn registers_that_the_base_refutes_are_in_no_class() {
     // `n1` to `n4` have no reset and never change in the simulation: their start is free, so no
-    // relation among them holds at the reference point. The base refutes them once as constants
-    // and once as a class of their own, and then they are in no class: none is merged or
-    // constant. `a == b` holds.
+    // relation among them holds at the reference point. The base refutes them as constants and
+    // they are in no class: none is merged or constant. `a == b` holds.
     let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
         let mut t = en;
         for i in 0..38 {

@@ -64,10 +64,6 @@ pub(super) struct Block {
     pub konst: bool,
 }
 
-/// The times the base may refute the relations of a member before it is in no class (our own
-/// value: the second chance is the class of the members that failed together).
-const MAX_STRIKES: u8 = 2;
-
 /// The witnesses that one batch of the replay holds.
 const WITNESSES_PER_BATCH: usize = 16;
 
@@ -111,8 +107,6 @@ pub(super) struct Splitter<'a> {
     /// Whether the member is out of every class: the budget left it open, or the base refuted
     /// its relations twice.
     excluded: Vec<bool>,
-    /// How many times the base refuted a relation of the member.
-    strikes: Vec<u8>,
     /// The reference value of each register.
     reference: Vec<bool>,
     /// The members of the groups that this round replayed (whole groups, ascending).
@@ -151,7 +145,6 @@ impl<'a> Splitter<'a> {
             fresh: u32::try_from(ids.len()).unwrap_or(u32::MAX),
             konst: at.iter().map(|a| a.2).collect(),
             excluded: vec![false; at.len()],
-            strikes: vec![0; at.len()],
             reference: reference.to_vec(),
             items: at.iter().map(|a| a.0).collect(),
             group,
@@ -229,32 +222,16 @@ impl<'a> Splitter<'a> {
         rel
     }
 
-    /// The members whose base failed leave their classes: with the others that failed (and have
-    /// the same group and key) they are a class of their own, none of them a constant, and the
-    /// base asks their relations once more. A member whose base fails a second time is in no
-    /// class (`MAX_STRIKES`): the groups of equal key that the base refutes all the way down
-    /// would otherwise take a base round for each member of them, and a round costs the module.
-    /// The members that the budget left open are in no class.
-    pub(super) fn leave(&mut self, failed: &[(u32, Option<u64>)], open: &[u32]) {
-        let mut by_key: BTreeMap<(u32, Option<u64>), u32> = BTreeMap::new();
-        for &(r, k) in failed {
+    /// The members whose base failed or was left open are in no class: no other relation of
+    /// theirs is asked at the base. A class of the members that failed together would take a
+    /// second round of the base, which costs the unrolled cones of every relation whatever its
+    /// budget (`spatz.default`: 1783 relations, 216 s of wall time at 8 threads, and the nine
+    /// that held are no merge that the pass needs), and the members that hold against each
+    /// other but not against their representative are rare.
+    pub(super) fn leave(&mut self, failed: &[u32], open: &[u32]) {
+        for &r in failed.iter().chain(open) {
             if let Some(x) = self.pos(r) {
                 self.konst[x] = false;
-                self.strikes[x] = self.strikes[x].saturating_add(1);
-                if self.strikes[x] >= MAX_STRIKES {
-                    self.excluded[x] = true;
-                } else {
-                    let old = self.group[x];
-                    let fresh = &mut self.fresh;
-                    self.group[x] = *by_key.entry((old, k)).or_insert_with(|| {
-                        *fresh += 1;
-                        *fresh - 1
-                    });
-                }
-            }
-        }
-        for &r in open {
-            if let Some(x) = self.pos(r) {
                 self.excluded[x] = true;
             }
         }
