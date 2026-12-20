@@ -310,6 +310,37 @@ What the rows show. The delay at the sink is within 4.4 percent of SPICE, where 
 
 The cost, `timing.report` and `timing.drc` resumed from the checkpoint after the constraints on the flow placements of `ibex.full` and `cvfpu.full` (the read of the checkpoint included), against the ramp rule back to back, load average 12 to 21 at the start of each run: at 1 thread 56.8 against 43.8 s of CPU on `ibex.full` (+30 percent) and 40.3 against 42.7 s on `cvfpu.full`; at 8 threads 57.8 against 51.9 s of CPU (wall 10.2 against 10.0 s, parallel efficiency 0.71 against 0.65) and 50.9 against 44.3 s (wall 10.6 against 11.4 s); peak resident set 1.0 to 1.2 GiB in all runs. The driver resistance and the ramp of a net are solved again for each of its sinks.
 
+### Measurement: the delay of a loaded driver against OpenSTA
+
+On the generated stage nets (`bench timing-correlate --stages`, sky130, 288 nets, both timers on our SPEF, OpenSTA with `dmp_ceff_elmore`) our driver delay is below OpenSTA's on every stage with a delay above 15 ps (384 of 384 edges that are not a flop clock to output or a port with a driving cell). The relative difference grows with the shielding of the net and is not a bias of the tables:
+
+| Spread of the sinks | Edges | Median of (ours - OpenSTA) / OpenSTA |
+|---|---|---|
+| cluster near the driver | 72 | -0.06 % |
+| points over a box | 72 | -0.30 % |
+| line | 72 | -0.38 % |
+| cluster far away | 72 | -3.2 % |
+
+Worked stage (net 1 of the bench: `inv_8` rising output, input slew 80 ps, nets from our SPEF, `nand2_1` load; pi `C2` 6.164 fF, `R` 86.2 Ohm, `C1` 6.164 fF plus the pin 2.375 fF; total 14.70 fF; the Liberty delay is read from the `tt` table by bilinear interpolation):
+
+| Term | Delay (ps) | Effective capacitance read back from the table (fF) |
+|---|---|---|
+| table at the total capacitance, input slew 80.1 | 65.51 | 14.70 |
+| OpenSTA | 65.33 | 14.55 |
+| `ceff` arm with `Rd` from the tail of the table (eq. 22) | 65.21 | 14.46 |
+| `ceff` arm with the `Rd` of OpenSTA (`ln 2` times the slope of the delay in the load at the total load) | 65.30 | 14.53 |
+| waveform model (the default of correlate mode) | 65.27 | 14.51 |
+| waveform model in the timer, input slew 80.0 (the bench value) | 65.19 | 14.51 |
+
+What the example shows:
+
+- The table value, the thresholds (20, 50, 80 percent, derate 1), the interpolation and the pin capacitance are not the cause: at the total capacitance our value equals the table, and a stage with no wire (`near`) differs by 0.06 percent.
+- The whole gap is how much of `C1` the resistance hides, that is the effective capacitance, and it grows with `R C1`. OpenSTA hides 0.15 fF of 14.70 here, the `ceff` arm of ours 0.25 fF, the waveform model 0.20 fF; the difference to OpenSTA grows with `R C1`, as the rows by spread show.
+- In the `ceff` arm most of the difference to OpenSTA is `Rd`. DMP eq. 22 takes `Rd` from the exponential tail of the table, 1.44 kOhm here; OpenSTA takes `ln 2` times the slope of the delay in the load, 0.84 kOhm. A smaller `Rd` makes the pi shield less in the model of DMP (the same stage with the `Rd` of OpenSTA gives 65.30 against 65.33).
+- The input slew of the stage is a second, small term: OpenSTA reads 80.10 ps at the pin behind an input port with a 3.9 Ohm wire where ours reads 80.00 ps, which is 0.04 ps of the delay.
+
+This is a modelling choice and not a defect: the driver delay of correlate mode comes from the waveform model, which charges the pi from the record of the arc and takes the shielding of the load as the physics of the circuit gives it, and the delay of both OpenSTA and the `ceff` arm depends on a fitted `Rd`. The judge of the driver models is SPICE (the sections above); OpenSTA is reported next to it, so the bench reports the difference and no knob moves it. The `[stages]` limits of `bench/reference/timing.toml` follow the measured values.
+
 ### Measurement: design-rule agreement with OpenSTA after placement
 
 `serial_link.default` on sky130, our corpus placement (12645 cells, `bench corpus pnr`) and the ORFS placement with `repair_design` (`bench ref-pnr`), each timed by `siliconcraft` (`timing.wire = steiner`, `timing.delay_calc = correlate`, the RC of the platform `setRC.tcl`) and by OpenSTA in OpenROAD, once on its own wires (`estimate_parasitics -placement`) and once on our SPEF (`io.write_spef`), so that the delay calculation and the wires are compared apart. Violators pin by pin (`report_check_types -max_slew -max_capacitance -violators -digits 5` against `timing.drc`): matched, missed (OpenSTA only) and extra (`siliconcraft` only), with the largest ratio to the limit:
