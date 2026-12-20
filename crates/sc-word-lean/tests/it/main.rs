@@ -3,6 +3,7 @@
 mod cases;
 mod diff;
 mod export;
+mod layout;
 mod lean;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build

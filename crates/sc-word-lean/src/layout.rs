@@ -64,12 +64,13 @@ pub fn layout(ir: &WordIr, top: &str) -> Result<Layout, Vec<Diagnostic>> {
     let mut outputs = Vec::new();
     let (mut ni, mut no) = (names[&top_id].inputs.iter(), names[&top_id].outputs.iter());
     for op in ir.ops_of(top_id) {
-        let port = str_of(ir, ir.op_attr(op)[0]).to_owned();
+        // Only a port names a string in its first attribute; other ops keep numbers there.
+        let port = || str_of(ir, ir.op_attr(op)[0]).to_owned();
         match ir.op_kind(op) {
             OpKind::Input => {
                 if let Some((field, width)) = ni.next() {
                     inputs.push(PortField {
-                        port,
+                        port: port(),
                         field: field.clone(),
                         width: *width,
                     });
@@ -78,7 +79,7 @@ pub fn layout(ir: &WordIr, top: &str) -> Result<Layout, Vec<Diagnostic>> {
             OpKind::Output => {
                 if let Some((field, width)) = no.next() {
                     outputs.push(PortField {
-                        port,
+                        port: port(),
                         field: field.clone(),
                         width: *width,
                     });
