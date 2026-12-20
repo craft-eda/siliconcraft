@@ -99,8 +99,10 @@ pub struct Options {
     pub to_stage: Stage,
     /// Where the state, stage and iteration files of each design go.
     pub state_dir: PathBuf,
-    /// The fast set of designs (when no `only` is given).
-    pub quick: bool,
+    /// The engine of `route.global` (`maze` or `nthu`; the knob default when `None`).
+    pub engine: Option<String>,
+    /// Print the overflow after each iteration of the engine.
+    pub curve: bool,
 }
 
 /// The designs of the fast set: they route in about two minutes or less at full thread count on
@@ -288,11 +290,17 @@ struct Session<'a> {
     view: View<'a>,
     skipped: usize,
     wrong_way: usize,
+    /// The report of the last rip-up and reroute.
+    report: Option<sc_route::NegotiationReport>,
 }
 
 impl<'a> Session<'a> {
     /// The router of `route.global` on the capacity of the problem.
-    fn new(p: &'a Problem<'a>, iterations: Option<i64>) -> Result<Session<'a>> {
+    fn new(
+        p: &'a Problem<'a>,
+        iterations: Option<i64>,
+        engine: Option<&str>,
+    ) -> Result<Session<'a>> {
         if p.pins.iter().any(|q| q.layer != 1) {
             bail!("a pin is not on layer 1; the router takes its pins on the lowest layer");
         }
@@ -310,6 +318,10 @@ impl<'a> Session<'a> {
         let mut gk = RouteGlobalKnobs::default();
         if let Some(i) = iterations {
             gk.iterations = i;
+            gk.nthu_iterations = i;
+        }
+        if let Some(e) = engine {
+            e.clone_into(&mut gk.engine);
         }
         let mk = RouteMazeKnobs::default();
         // The contest counts one tile of wire per via, so a via costs one tile side.
@@ -342,6 +354,7 @@ impl<'a> Session<'a> {
             view: View { problem: p, nets },
             skipped,
             wrong_way,
+            report: None,
         })
     }
 
@@ -359,9 +372,12 @@ impl<'a> Session<'a> {
         to: sc_route::Stage,
         main_end: &mut dyn FnMut(&MazeStore, &[u8]),
     ) -> Result<sc_route::NegotiationReport> {
-        self.router
+        let rep = self
+            .router
             .route_stages(&Job::default(), &Live::none(), from, to, main_end)
-            .map_err(|d| anyhow::anyhow!("{}", d.message))
+            .map_err(|d| anyhow::anyhow!("{}", d.message))?;
+        self.report = Some(rep.clone());
+        Ok(rep)
     }
 
     /// The routes of `maze` (the current ones when `None`) as the state a later stage starts
@@ -464,7 +480,7 @@ impl<'a> Session<'a> {
 /// or a router error.
 #[cfg(test)]
 fn route<'a>(p: &'a Problem<'a>, iterations: Option<i64>) -> Result<Routed<'a>> {
-    let mut s = Session::new(p, iterations)?;
+    let mut s = Session::new(p, iterations, None)?;
     s.estimate()?;
     s.negotiate(
         sc_route::Stage::Main,
@@ -590,14 +606,19 @@ struct Result1 {
 /// The iteration rows of one stage in router units: overflow in wires (the demand above the
 /// capacity of the edges in wires of the layer, summed), the wire length estimated from the
 /// demand in tiles, a via level one tile.
-fn iteration_rows(stage: Stage, rep: &sc_route::NegotiationReport, side: u64) -> Vec<String> {
+fn iteration_rows(
+    stage: Stage,
+    rep: &sc_route::NegotiationReport,
+    side: u64,
+    whole: bool,
+) -> Vec<String> {
     #[allow(clippy::cast_precision_loss, reason = "reporting")]
     let side_f = side.max(1) as f64;
     rep.iterations
         .iter()
         .filter(|s| match stage {
             Stage::Initial => s.iteration == 0,
-            Stage::Main => s.iteration > 0 && !s.refine,
+            Stage::Main => s.iteration > 0 && (whole || !s.refine),
             Stage::Refine => s.iteration > 0 && s.refine,
         })
         .map(|s| {
@@ -696,7 +717,11 @@ fn run_stages<'a>(
     dir: &Path,
 ) -> Result<(Vec<StageRow>, Session<'a>)> {
     let (from, to) = (opts.from_stage, opts.to_stage);
-    let mut s = Session::new(problem, opts.iterations)?;
+    let nthu = opts.engine.as_deref() == Some("nthu");
+    if nthu && from != Stage::Initial {
+        bail!("the `nthu` engine runs as one stage: `--from-stage` is `initial` only");
+    }
+    let mut s = Session::new(problem, opts.iterations, opts.engine.as_deref())?;
     let t0 = Instant::now();
     s.estimate()?;
     let est = t0.elapsed().as_secs_f64();
@@ -740,14 +765,15 @@ fn run_stages<'a>(
         })?;
         let end = Instant::now();
         let tries = s.router.tries().to_vec();
-        let count =
-            |st: Stage| u32::try_from(iteration_rows(st, &rep, side).len()).unwrap_or(u32::MAX);
+        let count = |st: Stage| {
+            u32::try_from(iteration_rows(st, &rep, side, nthu).len()).unwrap_or(u32::MAX)
+        };
         if a == Stage::Main {
             let (maze, trs, at) = match &snap {
                 Some((m, tr, at)) => (Some(m), tr.as_slice(), *at),
                 None => (None, tries.as_slice(), end),
             };
-            let it = iteration_rows(Stage::Main, &rep, side);
+            let it = iteration_rows(Stage::Main, &rep, side, nthu);
             let row = finish(
                 &s,
                 Stage::Main,
@@ -758,8 +784,8 @@ fn run_stages<'a>(
                 &it,
             )?;
             rows.push(row);
-            if b == Stage::Refine {
-                let it = iteration_rows(Stage::Refine, &rep, side);
+            if b == Stage::Refine && !nthu {
+                let it = iteration_rows(Stage::Refine, &rep, side, nthu);
                 let row = finish(
                     &s,
                     Stage::Refine,
@@ -772,7 +798,7 @@ fn run_stages<'a>(
                 rows.push(row);
             }
         } else {
-            let it = iteration_rows(Stage::Refine, &rep, side);
+            let it = iteration_rows(Stage::Refine, &rep, side, nthu);
             let row = finish(
                 &s,
                 Stage::Refine,
@@ -829,6 +855,26 @@ fn final_check(
     Ok(v)
 }
 
+/// Prints the overflow of each iteration when asked, and returns the via levels of the routes.
+fn report_curve(name: &str, session: &Session<'_>, curve: bool) -> Result<u64> {
+    if curve && let Some(rep) = &session.report {
+        for i in &rep.iterations {
+            eprintln!(
+                "{name}: curve iteration {}{} overflowed {} overflow {}",
+                i.iteration,
+                if i.refine { " (refine)" } else { "" },
+                i.overflowed,
+                i.overflow
+            );
+        }
+    }
+    Ok(session
+        .router
+        .totals()
+        .map_err(|d| anyhow::anyhow!("{}", d.message))?
+        .vias)
+}
+
 /// Runs the suite and applies the gate.
 ///
 /// # Errors
@@ -853,13 +899,7 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
     let names: Vec<&str> = NAMES
         .iter()
         .copied()
-        .filter(|n| {
-            if opts.only.is_empty() {
-                !opts.quick || QUICK.contains(n)
-            } else {
-                opts.only.iter().any(|o| o == n)
-            }
-        })
+        .filter(|n| opts.only.is_empty() || opts.only.iter().any(|o| o == n))
         .collect();
     let dir = match &opts.keep {
         Some(d) => {
@@ -895,8 +935,9 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
         let (rows, session) = run_stages(name, &problem, opts, &opts.state_dir)?;
         let wall: f64 = rows.iter().map(|r| r.wall_s).sum();
         let iterations: u32 = rows.iter().map(|r| r.iterations).sum();
+        let via_levels = report_curve(name, &session, opts.curve)?;
         eprintln!(
-            "{name}: read {read:.1} s, route {wall:.1} s, {iterations} iterations, {} nets routed, {} skipped, {} wrong-way adjustments ignored, peak {} MiB",
+            "{name}: read {read:.1} s, route {wall:.1} s, {iterations} iterations, {via_levels} vias, {} nets routed, {} skipped, {} wrong-way adjustments ignored, peak {} MiB",
             session.view.nets.len(),
             session.skipped,
             session.wrong_way,
@@ -1283,7 +1324,8 @@ minimum width 1 1 1 1\nminimum spacing 0 0 0 0\nvia spacing 0 0 0 0\n0 0 10 10\n
             from_stage: from,
             to_stage: to,
             state_dir: dir.to_path_buf(),
-            quick: false,
+            engine: None,
+            curve: false,
         }
     }
 
@@ -1308,7 +1350,7 @@ minimum width 1 1 1 1\nminimum spacing 0 0 0 0\nvia spacing 0 0 0 0\n0 0 10 10\n
             // The state of the stage reloads into a fresh router to the same metrics.
             let saved = Saved::load(&stage::state_path(dir.path(), "crowded", r.stage)).unwrap();
             assert_eq!(saved.stage, Some(r.stage));
-            let mut s = Session::new(&p, Some(6)).unwrap();
+            let mut s = Session::new(&p, Some(6), None).unwrap();
             s.estimate().unwrap();
             s.load(&saved).unwrap();
             let again = stage::evaluate(&p, &s.route_nets(None)).unwrap();
@@ -1387,5 +1429,28 @@ minimum width 1 1 1 1\nminimum spacing 0 0 0 0\nvia spacing 0 0 0 0\n0 0 10 10\n
         let whole = route(&p, Some(6)).unwrap();
         let m = stage::evaluate(&p, &whole.nets).unwrap();
         assert_eq!(rows[2].metrics, m);
+    }
+
+    #[test]
+    fn the_nthu_engine_has_the_initial_row_and_one_row_for_its_whole_run() {
+        let text = crowded();
+        let (p, _) = sc_routefmt::ispd08::read(&text, "crowded").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut o = options(dir.path(), Stage::Initial, Stage::Refine);
+        o.engine = Some("nthu".to_owned());
+        let (rows, s) = run_stages("crowded", &p, &o, dir.path()).unwrap();
+        let stages: Vec<Stage> = rows.iter().map(|r| r.stage).collect();
+        assert_eq!(stages, [Stage::Initial, Stage::Main]);
+        assert!(rows[0].metrics.tof > 0);
+        assert!(rows[1].metrics.tof <= rows[0].metrics.tof);
+        // The row is the final route as the evaluator takes it.
+        let m = stage::evaluate(&p, &s.route_nets(None)).unwrap();
+        assert_eq!(rows[1].metrics, m);
+        // The iterations of the stage are those of the plane and the assignment together.
+        let it = std::fs::read_to_string(dir.path().join("crowded.main.iters.tsv")).unwrap();
+        assert_eq!(it.lines().count(), 1 + rows[1].iterations as usize);
+        o.from_stage = Stage::Refine;
+        let e = run_stages("crowded", &p, &o, dir.path()).err().unwrap();
+        assert!(format!("{e:#}").contains("`initial` only"), "{e:#}");
     }
 }

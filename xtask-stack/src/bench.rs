@@ -94,7 +94,7 @@ pub enum Suite {
         #[arg(long, value_name = "DIR")]
         keep: Option<std::path::PathBuf>,
         /// Only read the benchmarks and print their size.
-        #[arg(long, conflicts_with_all = ["no_eval", "keep", "iterations", "from_stage", "to_stage", "quick"])]
+        #[arg(long, conflicts_with_all = ["no_eval", "keep", "iterations", "from_stage", "to_stage", "quick", "engine", "curve"])]
         read_only: bool,
         /// The fast set of designs (adaptec2, adaptec4, newblue1, newblue2) when no `--only` is
         /// given.
@@ -108,6 +108,13 @@ pub enum Suite {
         /// only after `refine`.
         #[arg(long, value_name = "STAGE", default_value = "refine", value_parser = parse_stage)]
         to_stage: crate::ispd08::stage::Stage,
+        /// The engine of `route.global`: `maze` or `nthu` (the knob default when not given). The
+        /// `nthu` engine has no stage rows beyond `initial` and one row for the whole run.
+        #[arg(long, value_name = "ENGINE", value_parser = ["maze", "nthu"])]
+        engine: Option<String>,
+        /// Print the overflow after each iteration of the engine.
+        #[arg(long)]
+        curve: bool,
         /// Where the saved state, the stage rows (`<design>.stages.tsv`) and the iteration rows
         /// (`<design>.<stage>.iters.tsv`) go.
         #[arg(long, value_name = "DIR", default_value = "target/bench/ispd2008")]
@@ -1486,11 +1493,20 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             from_stage,
             to_stage,
             state_dir,
+            engine,
+            curve,
         } => {
             return crate::ispd08::run(
                 root,
                 &crate::ispd08::Options {
-                    only: only.clone(),
+                    only: if *quick && only.is_empty() {
+                        crate::ispd08::QUICK
+                            .iter()
+                            .map(|n| (*n).to_owned())
+                            .collect()
+                    } else {
+                        only.clone()
+                    },
                     iterations: *iterations,
                     no_eval: *no_eval,
                     keep: keep.clone(),
@@ -1498,7 +1514,8 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     from_stage: *from_stage,
                     to_stage: *to_stage,
                     state_dir: root.join(state_dir),
-                    quick: *quick,
+                    engine: engine.clone(),
+                    curve: *curve,
                 },
             );
         }

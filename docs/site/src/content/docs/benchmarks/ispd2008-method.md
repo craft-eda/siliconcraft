@@ -50,6 +50,8 @@ All inside `nix develop .#bench`. The harness is `xtask-stack/src/ispd08.rs` and
 | `cargo xtask bench ispd2008 --only NAME[,NAME]` | These designs. |
 | `cargo xtask bench ispd2008 --to-stage main` | Stops after the main stage; no script, no gate. |
 | `cargo xtask bench ispd2008 --from-stage refine` | Loads the state saved at the end of `main` and runs `refine` only. |
+| `cargo xtask bench ispd2008 --engine nthu` | The `nthu` engine of `route.global`. It has the `initial` row and one `main` row for the whole run (the 2D stages and the layer assignment are not split), and no `--from-stage`. The final row is checked against the script as for `maze`. |
+| `cargo xtask bench ispd2008 --curve` | Also prints the overflow after each iteration of the engine. |
 | `cargo xtask bench ispd2008 --read-only` | Reads the designs and prints their size. |
 
 `--state-dir DIR` (default `target/bench/ispd2008`) holds, per design:
