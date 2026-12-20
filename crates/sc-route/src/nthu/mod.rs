@@ -1,0 +1,242 @@
+//! The 2D negotiation stage of NTHU-Route 3.0 (`route.global.engine` `nthu`): the nets are
+//! routed on a plane whose capacity is summed per direction over the layers, by rip-up and
+//! reroute of one two-pin segment at a time, then handed to the layers.
+//!
+//! Stages, in order:
+//! 1. The trees of the estimate become two-pin segments ([`Net`]) on the plane, whose edges
+//!    hold the capacity of every layer of their direction ([`plane`]).
+//! 2. The initial stage: each segment on the cheaper of its two L shapes, smaller boxes first.
+//! 3. The main stage: up to `route.global.nthu_iterations` iterations; each checks every
+//!    segment at its own turn in the order of the congested regions and reroutes the ones whose
+//!    path crosses an overflowed edge then, the rest of the net a free source and sink; the
+//!    box margin starts at `route.global.nthu_box` and grows by 1 per iteration; after each
+//!    iteration the two-pin set of each changed net is rebuilt from the edges it occupies. The
+//!    stage ends at overflow zero or when the overflow in tracks falls to
+//!    `route.global.nthu_switch`.
+//! 4. The refinement stage: at most `route.global.refine_iterations` iterations at the cost of
+//!    1 per overflowed edge.
+//! 5. The layer assignment (`assign.rs`), which gives the routes and the demand of the 3D grid.
+//!
+//! **Parallelism.** The trees (the estimate), the plane's inputs and the rebuild of the
+//! two-pin sets run in parallel; the reroute of the segments of an iteration is serial (each
+//! reads the demand the earlier ones left), as is the layer assignment. The result does not
+//! depend on the thread count. The serial part grows with the design: a known departure, named
+//! on the design page.
+//!
+//! **Memory.** The plane holds 2 edges per tile (capacity 8 bytes, demand 4, history 4, cost
+//! 8), 3 search states per tile (20 bytes each) and per segment its route tiles (4 bytes each);
+//! it is sized by the design, as the demand map is.
+
+pub(crate) mod assign;
+pub mod plane;
+
+use sc_api::diag::Diagnostic;
+use sc_api::live::Live;
+use sc_grid::capacity::TRACK_FRAC_BITS;
+use sc_kernel::{Job, try_map};
+
+use crate::grid::{DemandMap, GIdx};
+use crate::negotiate::{IterStat, MainEnd, NegotiationReport, Stop};
+use crate::router::PatternRouter;
+use plane::{Faults, Net, Plane, Tile, Tp};
+
+/// The engine of `route.global`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Engine {
+    /// 3D rip-up and reroute of whole nets by maze ([`crate::negotiate`]).
+    #[default]
+    Maze,
+    /// The 2D negotiation of NTHU-Route 3.0 with a layer assignment after it.
+    Nthu,
+}
+
+/// The settings of the stage (knobs `route.global.nthu_*`).
+#[derive(Clone, Copy, Debug)]
+pub struct NthuSettings {
+    /// The most iterations of the main stage.
+    pub iterations: u32,
+    /// The overflow in tracks at or below which the main stage ends.
+    pub switch_tracks: f64,
+    /// The box margin of iteration 1, in `GCell`s.
+    pub box_base: usize,
+}
+
+/// The net of a tree: the nodes by `GCell` with the pins first (distinct `GCell`s), the edges
+/// between distinct `GCell`s once, as segments with no route yet. A net with fewer than two
+/// pin `GCell`s needs none.
+fn net_of(cells: &[(GIdx, GIdx)], edges: &[[u32; 2]], pins: usize, nx: usize) -> Net {
+    #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+    let tile = |c: (GIdx, GIdx)| (usize::from(c.1) * nx + usize::from(c.0)) as Tile;
+    let mut nodes: Vec<Tile> = Vec::new();
+    let mut of = vec![0_usize; cells.len()];
+    let mut place = |k: usize, c: (GIdx, GIdx), nodes: &mut Vec<Tile>| {
+        let t = tile(c);
+        of[k] = nodes.iter().position(|&n| n == t).unwrap_or_else(|| {
+            nodes.push(t);
+            nodes.len() - 1
+        });
+    };
+    for (k, &c) in cells.iter().enumerate().take(pins.min(cells.len())) {
+        place(k, c, &mut nodes);
+    }
+    let npins = nodes.len();
+    if npins < 2 {
+        return Net::default();
+    }
+    for (k, &c) in cells.iter().enumerate().skip(pins) {
+        place(k, c, &mut nodes);
+    }
+    // Merging nodes of one `GCell` can close a cycle; a segment that joins two nodes already
+    // joined is left out, so the segments form a tree on the nodes.
+    let mut root: Vec<usize> = (0..nodes.len()).collect();
+    let find = |root: &mut Vec<usize>, mut x: usize| {
+        while root[x] != x {
+            root[x] = root[root[x]];
+            x = root[x];
+        }
+        x
+    };
+    let mut tps: Vec<Tp> = Vec::new();
+    for &[a, b] in edges {
+        let (a, b) = (of[a as usize], of[b as usize]);
+        let (ra, rb) = (find(&mut root, a), find(&mut root, b));
+        if ra == rb {
+            continue;
+        }
+        root[ra] = rb;
+        tps.push(Tp {
+            a,
+            b,
+            route: Vec::new(),
+        });
+    }
+    Net { npins, nodes, tps }
+}
+
+fn stat(k: u32, o: &plane::Overflow, rerouted: u64, refine: bool) -> IterStat {
+    let unit = f64::from(1_u32 << TRACK_FRAC_BITS);
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "tracks of overflow in the units of the report"
+    )]
+    IterStat {
+        iteration: k,
+        overflow: (o.tracks * unit) as i128,
+        overflowed: o.edges,
+        max_overflow: (o.max * unit) as i64,
+        demand: o.wire,
+        refine,
+        rerouted,
+        ..IterStat::default()
+    }
+}
+
+impl PatternRouter {
+    /// The 2D stage in place of the maze stage of [`PatternRouter::negotiate`]: the plane, the
+    /// stages of the module docs, the layer assignment, the routes in the maze store and the
+    /// demand in `cur`.
+    ///
+    /// # Errors
+    /// A spent budget or a cancel.
+    pub(crate) fn negotiate_nthu(&mut self, job: &Job, _live: &Live) -> Result<(), Diagnostic> {
+        let neg = self.p.negotiation.clone();
+        let s = neg.nthu;
+        let grid = &self.p.grid;
+        let (nx, ny) = (grid.tiles().nx(), grid.tiles().ny());
+        let nt = nx * ny;
+        let cap = grid.cap();
+        let (mut hcap, mut vcap) = (vec![0.0_f64; nt], vec![0.0_f64; nt]);
+        let unit = f64::from(1_u32 << TRACK_FRAC_BITS);
+        for l in 0..grid.layers() {
+            let sum = if grid.horizontal(l) {
+                &mut hcap
+            } else {
+                &mut vcap
+            };
+            for (t, c) in sum.iter_mut().enumerate() {
+                #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+                let tile = t as sc_grid::Tile;
+                *c += f64::from(cap.tracks(l, tile)) / unit;
+            }
+        }
+        let ids: Vec<usize> = (0..self.nets.div_ceil(crate::router::NET_GRAIN)).collect();
+        let parts = try_map(&ids, |_, &c| {
+            let mut out = Vec::new();
+            let mut cells = Vec::new();
+            let lo = c * crate::router::NET_GRAIN;
+            for net in lo..(lo + crate::router::NET_GRAIN).min(self.nets) {
+                out.push(
+                    self.with_first(net, &mut cells, |t, _| net_of(t.cells, t.edges, t.pins, nx)),
+                );
+            }
+            Ok(out)
+        })?;
+        let nets: Vec<Net> = parts.into_iter().flatten().collect();
+        let mut plane = Plane::new(nx, ny, &hcap, &vcap, nets, Faults::default());
+        plane.initial();
+        let mut o = plane.overflow();
+        let mut iters = vec![stat(0, &o, 0, false)];
+        let mut main_end = None;
+        let mut ran = 0_u32;
+        for it in 1..=s.iterations {
+            if o.edges == 0 {
+                break;
+            }
+            let dexp = s.box_base + (it as usize - 1);
+            let r = plane.iterate(it, dexp);
+            plane.rebuild(&r.dirty)?;
+            ran = it;
+            o = plane.overflow();
+            iters.push(stat(it, &o, r.rerouted, false));
+            job.charge(r.rerouted.saturating_add(1))?;
+            if o.edges > 0 && o.tracks <= s.switch_tracks {
+                main_end = Some(MainEnd::Threshold);
+                break;
+            }
+        }
+        if o.edges > 0 && main_end.is_none() {
+            main_end = Some(MainEnd::Bound);
+        }
+        let d0 = s.box_base + ran as usize;
+        let mut k = ran;
+        for r in 1..=neg.refine_iterations {
+            if o.edges == 0 {
+                break;
+            }
+            k += 1;
+            let dexp = d0 + usize::from(neg.refine_margin_growth) * r as usize;
+            let rerouted = plane.refine(dexp);
+            o = plane.overflow();
+            iters.push(stat(k, &o, rerouted, true));
+            job.charge(rerouted.saturating_add(1))?;
+        }
+        let cur = DemandMap::new(grid.layers(), nt);
+        self.maze = assign::assign(&self.p.grid, &plane, self.p.pin_layer, &cur);
+        self.cur = cur;
+        self.cur.check()?;
+        let (scan, _) = self.scan(None)?;
+        let vias = self.totals()?.vias;
+        iters.push(IterStat {
+            iteration: k + 1,
+            overflow: scan.overflow,
+            overflowed: scan.overflowed,
+            max_overflow: scan.max,
+            demand: scan.demand,
+            vias,
+            ..IterStat::default()
+        });
+        let best = u32::try_from(iters.len() - 1).unwrap_or(u32::MAX);
+        let stop = if scan.overflowed == 0 {
+            Stop::Clean
+        } else {
+            Stop::Bound
+        };
+        self.report = Some(NegotiationReport {
+            iterations: iters,
+            best,
+            stop,
+            main_end: if stop == Stop::Clean { None } else { main_end },
+        });
+        Ok(())
+    }
+}

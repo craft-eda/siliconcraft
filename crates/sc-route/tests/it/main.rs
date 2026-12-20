@@ -19,6 +19,7 @@ mod detailed;
 mod edges;
 mod estimator;
 mod maze;
+mod nthu;
 mod obs;
 mod pattern;
 mod reserve;

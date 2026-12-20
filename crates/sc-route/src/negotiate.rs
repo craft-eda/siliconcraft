@@ -80,6 +80,7 @@ use crate::cost::{CostModel, LogisticCost, MAX_HISTORY, NthuCost, RefineCost, UN
 use crate::grid::{GIdx, RouteGrid};
 use crate::knobs::{RouteGlobalKnobs, RouteMazeKnobs};
 use crate::maze::{GVia, MazeBox, MazeStats, MazeUnits, MazeWork, for_wire_demand, route_net_kept};
+use crate::nthu::{Engine, NthuSettings};
 use crate::pattern::{DpCtx, GridRun, LengthWork, NetLengths, for_demand, net_vias};
 use crate::router::{NET_GRAIN, PatternRouter};
 use crate::rows::{RowUnits, Track};
@@ -138,6 +139,10 @@ pub struct Negotiation {
     /// of the window changed nothing it read, so the routes are those of one net at a time
     /// whatever the value; 1 is one net at a time. Not a knob: a constant of the algorithm.
     pub spec_window: usize,
+    /// The engine: the maze stage of this module or the 2D stage of [`crate::nthu`].
+    pub engine: Engine,
+    /// The settings of the 2D stage.
+    pub nthu: NthuSettings,
 }
 
 /// Why the iterations stopped.
@@ -385,6 +390,16 @@ impl Negotiation {
             via_weight,
             rows,
             spec_window: SPEC_WINDOW,
+            engine: if g.engine == "nthu" {
+                Engine::Nthu
+            } else {
+                Engine::Maze
+            },
+            nthu: NthuSettings {
+                iterations: u32_of(g.nthu_iterations),
+                switch_tracks: g.nthu_switch,
+                box_base: usize::try_from(g.nthu_box.max(0)).unwrap_or(0),
+            },
         }
     }
 
@@ -606,7 +621,7 @@ impl MazeStore {
         (self.nets.clone(), self.runs.clone(), self.vias.clone())
     }
 
-    fn push(&mut self, net: u32, runs: &[GridRun], vias: &[GVia]) {
+    pub(crate) fn push(&mut self, net: u32, runs: &[GridRun], vias: &[GVia]) {
         if self.roff.is_empty() {
             self.roff.push(0);
             self.voff.push(0);
@@ -645,11 +660,11 @@ impl MazeStore {
 
 /// The sums of one scan of the demand.
 #[derive(Clone, Debug, Default)]
-struct Scan {
-    overflow: i128,
-    overflowed: u64,
-    max: i64,
-    demand: u64,
+pub(crate) struct Scan {
+    pub(crate) overflow: i128,
+    pub(crate) overflowed: u64,
+    pub(crate) max: i64,
+    pub(crate) demand: u64,
     /// The demand in DBU and the free track length in DBU times 256 of each layer.
     layers: Vec<(u64, i128)>,
 }
@@ -794,7 +809,10 @@ impl MazeEnv<'_> {
 impl PatternRouter {
     /// The overflow and demand sums of the current demand; with `hist`, the history grown by one
     /// ([`UNIT`]) on every overflowed edge and layer as well.
-    fn scan(&self, hist: Option<&[u32]>) -> Result<(Scan, Option<Vec<u32>>), Diagnostic> {
+    pub(crate) fn scan(
+        &self,
+        hist: Option<&[u32]>,
+    ) -> Result<(Scan, Option<Vec<u32>>), Diagnostic> {
         let grid = &self.p.grid;
         let cap = grid.cap();
         let nt = grid.tiles().len();
@@ -1421,6 +1439,9 @@ impl PatternRouter {
         reason = "the iterations, the batches and the best state in one place"
     )]
     pub(crate) fn negotiate(&mut self, job: &Job, live: &Live) -> Result<(), Diagnostic> {
+        if self.p.negotiation.engine == Engine::Nthu {
+            return self.negotiate_nthu(job, live);
+        }
         let track = Track::default();
         let r = self.negotiate_rows(job, live, &track);
         if r.is_err() {

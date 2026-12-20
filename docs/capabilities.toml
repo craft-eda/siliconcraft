@@ -1139,6 +1139,15 @@ issues = [1196, 83]
 note = "`cargo xtask bench ispd2008` routes the suite with `route.global` and applies the contest gate outside CI; the gate is met on some designs and missed on others."
 
 [[capability]]
+docs = "design/routing/global-routing"
+name = "2D negotiation global routing stage (NTHU-Route 3.0 form)"
+need = "Close global routing overflow where rip-up of whole nets by 3D maze stalls"
+reference = "NTHU-Route 3.0"
+status = "in-progress"
+issues = [1196]
+note = "`route.global.engine` `nthu` routes on a plane with the capacity summed per direction over the layers: every two-pin segment is checked at its own turn and rerouted when its path crosses an overflowed edge, the rest of the net a free source and sink, the two-pin sets rebuilt from the edges each iteration, then a refinement stage and a simple per-layer assignment. Off by default; the reroute of the segments is serial and the published layer assignment is not built."
+
+[[capability]]
 guide = "timing/timing-analysis#the-timing-graph"
 name = "Levelised timing graph from a netlist source"
 need = "Timing graph with levels and loop handling"

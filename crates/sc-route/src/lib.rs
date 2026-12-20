@@ -9,6 +9,7 @@
 //! - [`pattern`]: the [`LayerAssign`] trait and the pattern dynamic program [`PatternDp`].
 //! - [`maze`]: 3D maze routing of one net with a bucket queue.
 //! - [`negotiate`]: rip-up and reroute by maze under negotiated congestion, the `full` mode.
+//! - [`nthu`]: the 2D negotiation stage of NTHU-Route 3.0, `route.global.engine` `nthu`.
 //! - [`schedule`]: the order and the parallel units of the nets of a maze iteration.
 //! - [`router`]: [`PlacedView`], the [`GlobalRouter`] trait and [`PatternRouter`].
 //! - [`access`]: pin access analysis: access points per pin, patterns and the choice per cluster.
@@ -32,6 +33,7 @@ pub mod host;
 pub mod knobs;
 pub mod maze;
 pub mod negotiate;
+pub mod nthu;
 pub mod pattern;
 pub mod router;
 pub mod rows;

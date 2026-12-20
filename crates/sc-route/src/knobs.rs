@@ -61,6 +61,26 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of `route.global`: rip-up and reroute by maze under negotiated congestion.
     pub struct RouteGlobalKnobs in "route.global" {
+        /// The engine of rip-up and reroute: `maze` reroutes whole nets by 3D maze under negotiated
+        /// congestion; `nthu` negotiates on a 2D plane with the capacity summed per direction over
+        /// the layers, one two-pin segment at a time, as NTHU-Route 3.0 does, then assigns layers.
+        /// Temporary: `maze` stays the default until `nthu` passes the ISPD 2008 gate on the
+        /// designs the reference routes clean (milestone gate of the global routing plan); if it
+        /// does not by 2027-02-01 the knob and the engine that loses are removed.
+        engine: String = "maze", one_of("maze", "nthu"), proposed, experimental, semantic;
+        /// The most iterations of the main stage of the `nthu` engine. The published source of
+        /// NTHU-Route 3.0 runs 150.
+        nthu_iterations: i64 = 150, range(0, 1000), literature("nthuroute3"), experimental, semantic;
+        /// The overflow of the `nthu` plane in tracks at or below which its main stage ends and
+        /// the refinement stage begins. The published source ends its main stage at a threshold
+        /// of total overflow chosen per design. Proposed: our own value, see the global routing
+        /// page.
+        nthu_switch: f64 = 20.0, range(0.0, 1.0e9), proposed, experimental, semantic;
+        /// The box margin of the first iteration of the `nthu` engine, in GCells around the box
+        /// of a segment; it grows by 1 per iteration. The paper gives 10 (TCAD 2010, p. 1935);
+        /// the published source takes a base per design. Proposed: our own value, see the global
+        /// routing page.
+        nthu_box: i64 = 12, range(0, 65535), proposed, experimental, semantic;
         /// The most iterations of the main stage of rip-up and reroute. NTHU-Route 2.0 gives no
         /// count (TCAD 2010, p. 1934: "a pre-defined number of iterations"). Proposed: our own value, see the
         /// global routing page.

@@ -2360,6 +2360,12 @@ year = 2010
 doi = "10.1109/TCAD.2010.2061590"
 summary = "The journal version of NTHU-Route 2.0, with each enhancement measured alone on the ISPD 1998, 2007 and 2008 designs. We use it for the resource definition (one edge between two neighbouring GCell centres per layer direction), for the history-based cost schedule behind the cost model of the global router, and as a result to compare overflow with."
 
+[nthuroute3]
+authors = ["Yen-Jung Chang", "Yu-Ting Lee", "Jhih-Rong Gao", "Pei-Ci Wu", "Ting-Chi Wang"]
+title = "NTHU-Route 3.0: the published source of the NTHU-Route global router"
+url = "https://github.com/luckyrantanplan/nthu-route"
+note = "The published source of NTHU-Route, version 3.0, a cleanup of NTHU-Route 2.0. Read for fidelity only, nothing copied: the global routing page takes from it the defaults the paper leaves open (the amplifier inside the fifth power, the bend cost of floor(4 b) on new edges, the box margin growing by 1 per iteration, the check of every two-pin segment at its own turn, the rebuild of the two-pin set of a changed net from the edges it occupies, 150 main iterations)."
+
 [nctugr12]
 authors = ["Ke-Ren Dai", "Wen-Hao Liu", "Yih-Lang Li"]
 title = "NCTU-GR: Efficient Simulated Evolution-Based Rerouting and Congestion-Relaxed Layer Assignment on 3-D Global Routing"
