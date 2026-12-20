@@ -872,7 +872,7 @@ fn lower_inlines_under_flat() {
 }
 
 /// A design of one module has nothing to copy, and the record of the copy is still made, so
-/// `synth.check` does not report `SYN1118` or `SYN1117`.
+/// `synth.check` does not report `SYN1117`.
 #[test]
 fn a_flat_design_without_instances_checks() {
     let reg = registry();
@@ -882,7 +882,7 @@ fn a_flat_design_without_instances_checks() {
     let out = lower(&reg, &mut c).unwrap();
     assert_eq!(out["inline"]["modules_after"], 1, "{out}");
     let rec = c.db.snapshot().design.ext::<Tops>(&TOPS).unwrap().copied();
-    assert_eq!(rec, Some(sc_synth::CopyMode::Flat));
+    assert!(rec);
     steps(&reg, &mut c, &["map"]);
     let checked = call(&reg, &mut c, "synth.check", json!({})).unwrap();
     assert_eq!(checked["outputs_different"], 0, "{checked}");
@@ -902,7 +902,7 @@ fn undo_of_lower_takes_back_the_inlining() {
     // The regions of the lowering and of the copy are gone with the Bit IR.
     assert_eq!(snap.design.dp_regions.len(), regions);
     assert!(snap.design.ext::<BitIr>(&BIT).is_none());
-    assert_eq!(snap.design.ext::<Tops>(&TOPS).unwrap().copied(), None);
+    assert!(!snap.design.ext::<Tops>(&TOPS).unwrap().copied());
 }
 
 /// A block is a kept scope under the default policy: the copy stops at it and nothing is
@@ -921,10 +921,7 @@ fn a_block_keeps_its_scope_under_the_default_policy() {
         "{names:?}"
     );
     let snap = c.db.snapshot();
-    assert_eq!(
-        snap.design.ext::<Tops>(&TOPS).unwrap().copied(),
-        Some(sc_synth::CopyMode::Flat)
-    );
+    assert!(snap.design.ext::<Tops>(&TOPS).unwrap().copied());
     drop(snap);
     steps(&reg, &mut c, &["map"]);
     let out = call(&reg, &mut c, "synth.check", json!({})).unwrap();
@@ -952,10 +949,7 @@ fn flat_with_a_block_copies_the_top_and_keeps_the_block() {
         ]
     );
     let snap = c.db.snapshot();
-    assert_eq!(
-        snap.design.ext::<Tops>(&TOPS).unwrap().copied(),
-        Some(sc_synth::CopyMode::Flat)
-    );
+    assert!(snap.design.ext::<Tops>(&TOPS).unwrap().copied());
 }
 
 /// The modules below a block are copied into it: the block `mid` keeps
@@ -992,10 +986,7 @@ fn a_block_at_the_top_changes_nothing() {
     assert_eq!(out["inline"]["modules_after"], 1, "{out}");
     assert_eq!(live_names(&bit(&c)), ["top"]);
     let snap = c.db.snapshot();
-    assert_eq!(
-        snap.design.ext::<Tops>(&TOPS).unwrap().copied(),
-        Some(sc_synth::CopyMode::Flat)
-    );
+    assert!(snap.design.ext::<Tops>(&TOPS).unwrap().copied());
 }
 
 /// A hierarchy pin that a constraint names outside the block keeps its buffer, as in the flat

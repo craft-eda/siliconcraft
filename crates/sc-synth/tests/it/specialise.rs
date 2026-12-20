@@ -11,10 +11,7 @@ use sc_check::CheckOpts;
 use sc_kernel::Job;
 use sc_sat::Budget;
 use sc_synth::codes::{SYN0120, SYN0121, SYN0122, SYN0124, SYN0125, SYN0126, SYN0127};
-use sc_synth::{
-    PinKeep, PortFact, Selected, check_propagation, propagate_port_constants,
-    propagate_port_constants_recorded,
-};
+use sc_synth::{check_propagation, propagate_port_constants};
 
 /// The driver of the output port bit `name` of `m`.
 fn driver(ir: &BitIr, m: BModuleId, name: &str) -> Lit {
@@ -644,93 +641,6 @@ fn an_equality_that_points_forward_is_refused() {
     }
     let e = got.verify_premises(&ir, &[]).unwrap_err();
     assert_eq!(*e.code(), SYN0126, "{e:?}");
-}
-
-// ---- the facts of a merged group: the record and the golden side ---------------------------------
-
-#[test]
-fn the_facts_that_were_applied_are_listed_by_module_in_port_order() {
-    let mut ir = BitIr::new();
-    let (c, _) = child(&mut ir, "child");
-    parent(&mut ir, c, &[Lit::FALSE, Lit::FALSE]);
-    let got = propagate_port_constants(&mut ir, &[]).unwrap();
-    let facts = got.port_facts();
-    // Input bit 1 (`de`) is 0 at both instances; `a` is the signal `p`.
-    assert_eq!(
-        facts.get(&c).map(Vec::as_slice),
-        Some(
-            &[PortFact::Tied {
-                index: 1,
-                value: false
-            }][..]
-        ),
-        "{facts:?}"
-    );
-}
-
-#[test]
-fn the_golden_side_applies_the_recorded_facts_and_no_other() {
-    // Both inputs of the child are 0 at every instance, and only the first is recorded.
-    let mut ir = BitIr::new();
-    let c = ir.add_module("child");
-    let a = ir.add_input(c, "a", 0).unwrap();
-    let b = ir.add_input(c, "b", 0).unwrap();
-    let y = ir.xor(c, a, b, None).unwrap();
-    ir.add_output(c, "y", 0, y).unwrap();
-    let t = ir.add_module("top");
-    for k in 0..2 {
-        let (_, outs) = ir
-            .inst(t, c, &format!("u{k}"), &[Lit::FALSE, Lit::FALSE])
-            .unwrap();
-        ir.add_output(t, &format!("o{k}"), 0, outs[0]).unwrap();
-    }
-    let before = ir.clone();
-    let mut selected = Selected::new();
-    selected.insert(
-        c,
-        vec![PortFact::Tied {
-            index: 0,
-            value: false,
-        }],
-    );
-    let got = propagate_port_constants_recorded(&mut ir, &[], &PinKeep::new(), &selected).unwrap();
-    assert_eq!(got.ports(), 1, "only the recorded bit is applied");
-    got.verify_premises(&ir, &[]).unwrap();
-    // The unrecorded fact is not used: `y` is `b` now, not the constant.
-    assert_ne!(driver(&ir, c, "y"), Lit::FALSE);
-    // An empty record applies nothing, whatever the instances tie.
-    let mut ir2 = before;
-    let got = propagate_port_constants_recorded(&mut ir2, &[], &PinKeep::new(), &{
-        let mut s = Selected::new();
-        s.insert(c, Vec::new());
-        s
-    })
-    .unwrap();
-    assert_eq!(got.ports(), 0);
-}
-
-#[test]
-fn a_recorded_fact_that_an_instance_does_not_show_is_refused_by_the_premises() {
-    let mut ir = BitIr::new();
-    let (c, _) = child(&mut ir, "child");
-    // The second instance ties `de` to the signal `p`: no constant at every instance.
-    let t = ir.add_module("top");
-    let p = ir.add_input(t, "p", 0).unwrap();
-    for (k, tie) in [Lit::FALSE, p].into_iter().enumerate() {
-        let (_, outs) = ir.inst(t, c, &format!("u{k}"), &[p, tie]).unwrap();
-        ir.add_output(t, &format!("r{k}"), 0, outs[0]).unwrap();
-    }
-    let mut selected = Selected::new();
-    selected.insert(
-        c,
-        vec![PortFact::Tied {
-            index: 1,
-            value: false,
-        }],
-    );
-    let got = propagate_port_constants_recorded(&mut ir, &[], &PinKeep::new(), &selected).unwrap();
-    let e = got.verify_premises(&ir, &[]).unwrap_err();
-    assert_eq!(*e.code(), SYN0122, "{e:?}");
 }
 
 #[test]

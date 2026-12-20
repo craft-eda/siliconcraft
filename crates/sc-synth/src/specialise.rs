@@ -26,9 +26,7 @@
 //!
 //! A module that stays shared or is a block takes the same facts: the meet over its instances
 //! decides, so a fact that holds at some instances only is left alone. Only the port bits that a
-//! constraint names ([`PinKeep`]) and the tops take none. The golden side of `synth.check`, which
-//! never merges modules, applies to each member of a merged group the facts that the netlist
-//! applied to the survivor ([`Selected`], [`Propagated::port_facts`]).
+//! constraint names ([`PinKeep`]) and the tops take none.
 //!
 //! The ports stay as they are, so the interface and the instance connections do not change. The
 //! gates that lose their readers are left in place: the stage `dce` and the cover ignore
@@ -327,36 +325,6 @@ impl Propagated {
                     ),
                 ));
             }
-        }
-        out
-    }
-
-    /// The input facts that this result applied, by module: what the stage `lower` records for a
-    /// module that the netlist keeps shared, in port order.
-    #[must_use]
-    pub fn port_facts(&self) -> Selected {
-        let mut out = Selected::new();
-        for f in &self.forced {
-            if let Premise::Input { index } = f.premise
-                && index != usize::MAX
-            {
-                out.entry(f.module).or_default().push(PortFact::Tied {
-                    index,
-                    value: f.value,
-                });
-            }
-        }
-        for e in &self.equated {
-            if let EqPremise::Inputs { index, with } = e.premise {
-                out.entry(e.module).or_default().push(PortFact::Equal {
-                    index,
-                    with,
-                    flip: e.to.is_compl(),
-                });
-            }
-        }
-        for v in out.values_mut() {
-            v.sort_unstable();
         }
         out
     }
@@ -664,33 +632,6 @@ struct Index {
 /// equality of two bits that has one of them as a member.
 pub type PinKeep = BTreeSet<(BModuleId, bool, usize)>;
 
-/// A fact about the input bits of a module that every instance of it meets: the meet over the
-/// occurrences of a shared module, as the stage `lower` recorded it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum PortFact {
-    /// Input bit `index` (in port order) is the constant `value` at every instance.
-    Tied {
-        /// The position of the bit among the input bits of the module.
-        index: usize,
-        /// The constant.
-        value: bool,
-    },
-    /// Input bit `index` is the literal of input bit `with` (`with < index`), complemented when
-    /// `flip`, at every instance.
-    Equal {
-        /// The position of the replaced bit.
-        index: usize,
-        /// The position of the bit that replaces it.
-        with: usize,
-        /// The bits are complements.
-        flip: bool,
-    },
-}
-
-/// The facts that the modules of a golden Bit IR take, by module: a module in the map takes these
-/// input facts and no others.
-pub type Selected = BTreeMap<BModuleId, Vec<PortFact>>;
-
 /// The state of the worklist.
 struct Engine<'a> {
     ir: &'a BitIr,
@@ -714,8 +655,6 @@ struct Engine<'a> {
     dirty_out: BTreeSet<BModuleId>,
     /// The modules whose gates with a constant fanin are folded at the start.
     fold_in: Vec<BModuleId>,
-    /// The modules that take the facts of a record and no other input fact.
-    selected: Selected,
     /// A fault of the rules for the tests; `None` in every flow.
     fault: Option<FactFault>,
 }
@@ -737,7 +676,6 @@ impl<'a> Engine<'a> {
             dirty_in: BTreeSet::new(),
             dirty_out: BTreeSet::new(),
             fold_in: Vec::new(),
-            selected: Selected::new(),
             fault: None,
         }
     }
@@ -855,7 +793,6 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        self.apply_selected();
         let keys: Vec<(BModuleId, usize)> = self.tally.keys().copied().collect();
         for (c, pin) in keys {
             self.tied(c, pin);
@@ -876,52 +813,9 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Applies the facts of the record to the modules of `selected`: no tally decides them. A
-    /// bit that a pin keeps takes none.
-    fn apply_selected(&mut self) {
-        let selected = std::mem::take(&mut self.selected);
-        for (&c, facts) in &selected {
-            if self.tops.contains(&c) {
-                continue;
-            }
-            let lits: Vec<Lit> = self.input_lits(c).to_vec();
-            for f in facts {
-                match *f {
-                    PortFact::Tied { index, value } => {
-                        if self.pins.contains(&(c, false, index)) {
-                            continue;
-                        }
-                        if let Some(l) = lits.get(index) {
-                            self.set(c, l.node(), constant_lit(value));
-                        }
-                    }
-                    PortFact::Equal { index, with, flip } => {
-                        if self.pins.contains(&(c, false, index))
-                            || self.pins.contains(&(c, false, with))
-                        {
-                            continue;
-                        }
-                        if let (Some(a), Some(b)) = (lits.get(index), lits.get(with)) {
-                            self.equate(
-                                c,
-                                a.node(),
-                                Lit::new(b.node(), flip),
-                                EqPremise::Inputs { index, with },
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        self.selected = selected;
-    }
-
     /// Replaces input bit `pin` of `c` when every instance ties it to the same constant.
     fn tied(&mut self, c: BModuleId, pin: usize) {
-        if self.tops.contains(&c)
-            || self.pins.contains(&(c, false, pin))
-            || self.selected.contains_key(&c)
-        {
+        if self.tops.contains(&c) || self.pins.contains(&(c, false, pin)) {
             return;
         }
         let total = self.users.get(&c).map_or(0, Vec::len);
@@ -1027,7 +921,7 @@ impl<'a> Engine<'a> {
     /// one literal, are one signal: the later input node is replaced by the earlier one.
     fn equal_inputs(&mut self, c: BModuleId) {
         let users = self.users.get(&c).cloned().unwrap_or_default();
-        if users.is_empty() || self.tops.contains(&c) || self.selected.contains_key(&c) {
+        if users.is_empty() || self.tops.contains(&c) {
             return;
         }
         let nodes: Vec<Lit> = self.input_lits(c).to_vec();
@@ -1154,9 +1048,7 @@ impl<'a> Engine<'a> {
         let work: Vec<(BModuleId, Vec<Vec<Lit>>)> = self
             .users
             .iter()
-            .filter(|(c, u)| {
-                u.len() >= 2 && !self.tops.contains(c) && !self.selected.contains_key(c)
-            })
+            .filter(|(c, u)| u.len() >= 2 && !self.tops.contains(c))
             .map(|(&c, u)| {
                 let pins = u
                     .iter()
@@ -1315,45 +1207,6 @@ pub fn propagate_port_constants_in(
     propagate_port_constants_keeping(ir, tops, fold_in, &PinKeep::new())
 }
 
-/// What decides the facts of the ports besides the instances: the port bits that a constraint
-/// names and the facts that a record selects for the modules of a merged group. The stage and
-/// the netlist side of a check give the pins and no record; the golden side gives both.
-#[derive(Clone, Copy, Debug)]
-pub struct FactScope<'a> {
-    /// The port bits that take no fact.
-    pub pins: &'a PinKeep,
-    /// The modules that take exactly the facts of a record.
-    pub selected: &'a Selected,
-}
-
-impl FactScope<'_> {
-    /// No pin and no record.
-    #[must_use]
-    pub fn none() -> FactScope<'static> {
-        static PINS: PinKeep = PinKeep::new();
-        static SELECTED: Selected = Selected::new();
-        FactScope {
-            pins: &PINS,
-            selected: &SELECTED,
-        }
-    }
-}
-
-/// [`propagate_port_constants_in`] under `scope`: the pins keep their bits out of the facts and
-/// the selected modules take the recorded facts only (the hold step runs the engine again
-/// after it replaced registers by constants, and must treat the ports as the lowering did).
-///
-/// # Errors
-/// The errors of [`BitIr::replace_uses_many`]; the Bit IR is then as it was.
-pub fn propagate_port_constants_scoped(
-    ir: &mut BitIr,
-    tops: &[BModuleId],
-    fold_in: &[BModuleId],
-    scope: FactScope<'_>,
-) -> Result<Propagated, Diagnostic> {
-    run_engine(ir, tops, fold_in, scope.pins, scope.selected, None)
-}
-
 /// [`propagate_port_constants_in`] that applies no fact to the port bits in `pins` (the bits
 /// that a constraint names, see [`PinKeep`]): no constant, and no equality of two input bits or
 /// two output bits that has one of them as a member.
@@ -1366,24 +1219,7 @@ pub fn propagate_port_constants_keeping(
     fold_in: &[BModuleId],
     pins: &PinKeep,
 ) -> Result<Propagated, Diagnostic> {
-    run_engine(ir, tops, fold_in, pins, &Selected::new(), None)
-}
-
-/// [`propagate_port_constants_keeping`] where the modules of `selected` take exactly the input
-/// facts listed for them, whatever their own instances say, and no other: the golden side of
-/// `synth.check` gives a module that the netlist merged into a shared one the facts the
-/// netlist applied to it. The facts are not trusted: [`Propagated::verify_premises`] reads
-/// them again from the result.
-///
-/// # Errors
-/// The errors of [`BitIr::replace_uses_many`]; the Bit IR is then as it was.
-pub fn propagate_port_constants_recorded(
-    ir: &mut BitIr,
-    tops: &[BModuleId],
-    pins: &PinKeep,
-    selected: &Selected,
-) -> Result<Propagated, Diagnostic> {
-    run_engine(ir, tops, &[], pins, selected, None)
+    run_engine(ir, tops, fold_in, pins, None)
 }
 
 /// [`propagate_port_constants_keeping`] with a fault of a rule, for the pass cases.
@@ -1396,7 +1232,7 @@ pub fn propagate_port_constants_faulty(
     pins: &PinKeep,
     fault: Option<FactFault>,
 ) -> Result<Propagated, Diagnostic> {
-    run_engine(ir, tops, &[], pins, &Selected::new(), fault)
+    run_engine(ir, tops, &[], pins, fault)
 }
 
 fn run_engine(
@@ -1404,12 +1240,10 @@ fn run_engine(
     tops: &[BModuleId],
     fold_in: &[BModuleId],
     pins: &PinKeep,
-    selected: &Selected,
     fault: Option<FactFault>,
 ) -> Result<Propagated, Diagnostic> {
     let (done, pairs) = {
         let mut e = Engine::new(ir, tops, pins);
-        e.selected.clone_from(selected);
         e.fold_in = fold_in.to_vec();
         e.fault = fault;
         e.run();

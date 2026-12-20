@@ -2154,11 +2154,7 @@ fn compare_structure(
     gm: BModuleId,
     imp: &BitIr,
     im: BModuleId,
-    (libs, canon, members): (
-        &LibSet,
-        &BTreeMap<String, String>,
-        &BTreeMap<String, String>,
-    ),
+    (libs, canon): (&LibSet, &BTreeMap<String, String>),
 ) -> Res<()> {
     let module = gold.module_name(gm);
     let (pname, side) = (pass.name(), pass.side());
@@ -2215,15 +2211,7 @@ fn compare_structure(
             })
             .collect()
     };
-    // A golden member of a merged group stands for the module of the netlist that it is
-    // compared with ([`member_pairs`]).
-    let gi: BTreeMap<String, String> = insts(gold, gm)
-        .into_iter()
-        .map(|(n, c)| {
-            let c = members.get(&c).cloned().unwrap_or(c);
-            (n, c)
-        })
-        .collect();
+    let gi = insts(gold, gm);
     // A copy that the `uniquify` stage of `synthesize` made is its origin here; the copy itself is compared
     // with the origin or checked on its own (see `compare_netlist`).
     let ii: BTreeMap<String, String> = insts(imp, im)
@@ -2329,59 +2317,6 @@ pub fn check_netlist_units(
         unproved: c.unproved,
         notes: c.notes,
     })
-}
-
-/// The module of the netlist that each golden member of a merged group is compared with
-/// (the lowering merged modules of equal content, and the instances of each
-/// member name the survivor in the netlist), by the name of the member.
-///
-/// A golden module `G` that is a boundary (in `applied`) and has no module of its name in the
-/// netlist is paired through its instances, top down: an instance of `G` in a golden module `P`
-/// that is paired already (by name, or as a member itself), and the instance of the same name in
-/// the netlist module of `P`, which names the module `S` of the netlist. `G` is then compared on
-/// its own with `S`, by the same per-module compare and cut points as every module, so the check
-/// does not rest on the merge: a member that is not equal to its survivor fails that compare.
-/// The first pairing in the order of the walk (golden modules in ID order, then the members as
-/// they are paired) wins; an instance of `G` that names another module of the netlist is
-/// `SYN0527` in the compare of its parent. A member that no instance pairs stays without a
-/// partner and is `CHK0101`. One pass over the instances of the paired modules.
-fn member_pairs(
-    gold: &BitIr,
-    imp: &BitIr,
-    by_name: &BTreeMap<String, BModuleId>,
-    applied: &[BModuleId],
-) -> BTreeMap<String, BModuleId> {
-    let is_applied: BTreeSet<BModuleId> = applied.iter().copied().collect();
-    let mut pair: BTreeMap<BModuleId, BModuleId> = BTreeMap::new();
-    let mut queue: std::collections::VecDeque<BModuleId> = std::collections::VecDeque::new();
-    for p in gold.modules() {
-        if let Some(&ip) = by_name.get(gold.module_name(p)) {
-            pair.insert(p, ip);
-            queue.push_back(p);
-        }
-    }
-    let mut members = BTreeMap::new();
-    while let Some(p) = queue.pop_front() {
-        let ip = pair[&p];
-        let theirs: BTreeMap<&str, BModuleId> = imp
-            .insts_of(ip)
-            .into_iter()
-            .map(|i| (imp.str(imp.inst_name(i)), imp.inst_callee(i)))
-            .collect();
-        for i in gold.insts_of(p) {
-            let g = gold.inst_callee(i);
-            if !is_applied.contains(&g) || pair.contains_key(&g) {
-                continue;
-            }
-            let Some(&s) = theirs.get(gold.str(gold.inst_name(i))) else {
-                continue;
-            };
-            pair.insert(g, s);
-            members.insert(gold.module_name(g).to_owned(), s);
-            queue.push_back(g);
-        }
-    }
-    members
 }
 
 /// What [`check_netlist`] found when no output differs.
@@ -2845,13 +2780,13 @@ fn pair_registers(
 fn classify(
     diags: Vec<Diagnostic>,
     pass: Pass,
-    (module, label): (&str, &str),
+    module: &str,
     undecided: &mut Vec<Diagnostic>,
 ) -> Vec<Diagnostic> {
     let pname = pass.name();
     let mut errors = Vec::new();
     for d in diags {
-        let msg = format!("{pname}: module {label}: {}", d.message);
+        let msg = format!("{pname}: module {module}: {}", d.message);
         if *d.code() == CHK0001 {
             errors.push(
                 Diagnostic::new(CHK0001, msg).with_payload(serde_json::json!({
@@ -2885,9 +2820,6 @@ struct Side<'a> {
     nets: &'a NetLits,
     /// The origin of each copy of the netlist, by module name.
     canon: &'a BTreeMap<String, String>,
-    /// The netlist module (by its origin's name) that each golden member of a merged group is
-    /// compared with, by the member's name ([`member_pairs`]).
-    members: &'a BTreeMap<String, String>,
     /// The design, for the hints of a copy checked on its own.
     design: &'a Design,
     /// The module index of the design, when the hints of a copy need it.
@@ -3085,8 +3017,7 @@ fn prepare_module(
         )]);
     };
     if pass == Pass::Check {
-        compare_structure(pass, gold, gm, imp, im, (ctx.libs, ctx.canon, ctx.members))
-            .map_err(|e| vec![e])?;
+        compare_structure(pass, gold, gm, imp, im, (ctx.libs, ctx.canon)).map_err(|e| vec![e])?;
         join_equal_outputs((gold, gm), (imp, im), ctx.blanked).map_err(|e| vec![e])?;
     }
     let cg = folded_cut(gold, gm).map_err(|e| vec![e])?;
@@ -3361,28 +3292,6 @@ pub(crate) fn compare_netlist(
         _ => None,
     };
     let mut gold = gold.clone();
-    // The netlist module of each golden module: its namesake, or for a member of a merged group
-    // the survivor its instance names (`member_pairs`).
-    let members = if pass == Pass::Check {
-        member_pairs(&gold, &imp, &by_name, applied)
-    } else {
-        BTreeMap::new()
-    };
-    let paired: BTreeMap<String, BModuleId> = by_name
-        .iter()
-        .map(|(n, &m)| (n.clone(), m))
-        .chain(members.iter().map(|(n, &m)| (n.clone(), m)))
-        .collect();
-    let member_names: BTreeMap<String, String> = members
-        .iter()
-        .map(|(g, &m)| {
-            let n = imp.module_name(m);
-            (
-                g.clone(),
-                canon.get(n).cloned().unwrap_or_else(|| n.to_owned()),
-            )
-        })
-        .collect();
     // The registers that the netlist lacks and that something reads: when they hold their reset
     // value, the golden side is compared without them (`hold::check`).
     if pass == Pass::Check
@@ -3392,7 +3301,7 @@ pub(crate) fn compare_netlist(
         let held = if hc.inputs.skip_hold {
             crate::seq_constprop::Held::default()
         } else {
-            let hint = lacking(&gold, &imp, &paired);
+            let hint = lacking(&gold, &imp, &by_name);
             crate::seq_constprop::check::hold_golden(
                 &mut gold,
                 &hint,
@@ -3450,7 +3359,7 @@ pub(crate) fn compare_netlist(
         done.unread = drop_unread(
             &mut gold,
             &mut imp,
-            &paired,
+            &by_name,
             &canon,
             (&top_name, &mut blanked),
             boundaries,
@@ -3482,12 +3391,12 @@ pub(crate) fn compare_netlist(
         // What a name does not decide, in every module, before any cut point is paired.
         for gm in gold.modules() {
             if let Some(&im) = by_name.get(gold.module_name(gm)) {
-                compare_structure(pass, &gold, gm, &imp, im, (libs, &canon, &member_names))
+                compare_structure(pass, &gold, gm, &imp, im, (libs, &canon))
                     .map_err(|e| vec![e])?;
             }
             // A copy proved on its own: against the module it was copied from.
             for (_, im, _) in extra.iter().filter(|(on, ..)| on == gold.module_name(gm)) {
-                compare_structure(pass, &gold, gm, &imp, *im, (libs, &canon, &member_names))
+                compare_structure(pass, &gold, gm, &imp, *im, (libs, &canon))
                     .map_err(|e| vec![e])?;
             }
         }
@@ -3505,7 +3414,6 @@ pub(crate) fn compare_netlist(
         base,
         nets: &nets,
         canon: &canon,
-        members: &member_names,
         design,
         copy_ix: copy_ix.as_ref(),
         copies: &copies,
@@ -3522,7 +3430,7 @@ pub(crate) fn compare_netlist(
     // origin with the module of `gold` it was copied from.
     let pairs = gold_modules
         .iter()
-        .map(|&gm| (gm, paired.get(gold.module_name(gm)).copied()))
+        .map(|&gm| (gm, by_name.get(gold.module_name(gm)).copied()))
         .chain({
             let gold_of: BTreeMap<&str, BModuleId> = gold_modules
                 .iter()
@@ -3557,18 +3465,8 @@ pub(crate) fn compare_netlist(
                     done.second_skipped += u64::from(rep.second_skipped);
                     done.hints = done.hints.plus(rep.hints);
                     let name = imp.module_name(p.im).to_owned();
-                    // A member compared with its survivor names both.
-                    let label = if members.contains_key(gold.module_name(p.gm)) {
-                        format!(
-                            "{name} (the {} module {})",
-                            pass.side(),
-                            gold.module_name(p.gm)
-                        )
-                    } else {
-                        name.clone()
-                    };
                     let kg = sc_bit::name_key(&gold, p.gm);
-                    classify(rep.diagnostics(&kg), pass, (&name, &label), &mut undecided)
+                    classify(rep.diagnostics(&kg), pass, &name, &mut undecided)
                 }
                 Some(Err(e)) => vec![e],
                 None => Vec::new(),

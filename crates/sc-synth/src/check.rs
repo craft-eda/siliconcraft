@@ -20,7 +20,7 @@ use sc_db::{Design, LibSet};
 use sc_kernel::Job;
 use sc_word::WordIr;
 
-use crate::codes::{SYN1117, SYN1118};
+use crate::codes::SYN1117;
 use crate::lower::prove::{chain_unproved, prove_lowered};
 use crate::seq_constprop::{HoldCheck, HoldInputs};
 
@@ -48,7 +48,6 @@ use crate::map::units::UNIT_COST;
 use crate::matchlib::MatchLib;
 use crate::progress::CheckProgress;
 use crate::timing::{LitNets, ModuleNets};
-use crate::tops::CopyMode;
 
 /// What the check covered.
 #[derive(Clone, Debug, Default)]
@@ -362,50 +361,13 @@ pub fn check_golden_inlined(
     )
 }
 
-/// [`check_golden_held`] for the shared copy: the lowered Word IR side gets the partial copy
-/// of the stage `lower` (every instance copied except those of the boundaries), so each module of
-/// the netlist is compared with the module of the same copy, the instances of the boundaries
-/// being cut points.
-///
-/// # Errors
-/// The errors of [`check_golden_held`]; `SYN1002`, `SYN1004` to `SYN1009` for what the copy
-/// refuses.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "check_golden_held plus the inline switch"
-)]
-pub fn check_golden_shared(
-    golden: &WordIr,
-    design: &Design,
-    libs: (&LibSet, &MatchLib),
-    lower_opts: impl Into<LowerOpts>,
-    subject: Option<(&BitIr, &LitNets)>,
-    (opts, unit_cost, hold): (&CheckOpts, u64, Option<&HoldInputs>),
-    job: &Job,
-    progress: &dyn CheckProgress,
-) -> Result<Checked, Vec<Diagnostic>> {
-    check_golden_mode(
-        golden,
-        design,
-        libs,
-        lower_opts,
-        subject,
-        ((opts, unit_cost, hold, &[]), GoldMode::Shared),
-        job,
-        progress,
-    )
-}
-
 /// How the golden side treats the hierarchy.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum GoldMode {
     /// The modules as lowered, the kept ones apart.
     Held,
-    /// Every instance copied into the top.
+    /// Every instance copied into the top, the blocks kept as modules.
     Flat,
-    /// Every instance copied except those of the boundaries: the top and
-    /// each boundary that has instances get the partial copy of the stage `lower`.
-    Shared,
 }
 
 /// The golden side as `synth.check` compares it before the hold step: the frozen Word IR
@@ -421,8 +383,8 @@ pub struct GoldenBit {
     /// The keep boundaries that stay (none after the inline).
     pub kept: Vec<BModuleId>,
     /// Where the registers of each module are: the occurrences in the flat body
-    /// (`GoldMode::Flat`), or the occurrences that the shared copy put into each parent
-    /// (`GoldMode::Shared`); none for `GoldMode::Held`.
+    /// (`GoldMode::Flat`), or the occurrences that the copy of the top put in the parent of a
+    /// block; none for `GoldMode::Held`.
     pub occurrences: Option<crate::scorr::check::Placement>,
     /// The counter trees of the lowering and their proofs.
     pub trees: TreeCounts,
@@ -436,10 +398,6 @@ pub struct GoldenBit {
     /// retires modules but never renumbers one, so the IDs are those of `bit`). A module that
     /// the copy dissolved has no instance left and its entries are never read.
     pub pins: crate::specialise::PinKeep,
-    /// The facts that the golden side gives the modules of a merged group, by module of `bit`
-    /// (empty without groups, so a pure flat run applies no record and every module takes the
-    /// facts of its own instances, as the netlist does).
-    pub selected: crate::specialise::Selected,
 }
 
 /// Merges the trees of `snapshot` with `csa_merge`, proves each root against it, and lowers the
@@ -549,12 +507,11 @@ fn lower_golden(
 }
 
 /// What the propagation on the golden side used: the tops, the boundaries, the port bits that a
-/// constraint names and the facts of the merged groups.
+/// constraint names.
 struct GoldenFacts {
     tops: Vec<sc_bit::BModuleId>,
     kept: Vec<sc_bit::BModuleId>,
     pins: crate::specialise::PinKeep,
-    selected: crate::specialise::Selected,
 }
 
 /// The propagation of the constants across the ports on the lowered golden side, as the stage
@@ -573,13 +530,9 @@ fn propagate_golden(
     // The port bits that carry a boundary pin take no fact: the record of the stage `lower` says
     // which, and the golden side never derives them again from the constraints.
     let pins = crate::tops::pins_in(bit, golden, record);
-    // The modules that the netlist merged take the facts that it applied to their survivor and no
-    // other; the others take the facts that hold at every one of their instances.
-    let selected = crate::tops::selected_in(bit, golden, record);
-    let tied = crate::specialise::propagate_port_constants_recorded(bit, &tops, &pins, &selected)
+    let tied = crate::specialise::propagate_port_constants_keeping(bit, &tops, &[], &pins)
         .map_err(|d| vec![d])?;
-    // The record selects facts and never justifies them: the premises are read again from the
-    // result whatever the caller asks of the comparison.
+    // The premises are read again from the result whatever the caller asks of the comparison.
     tied.verify_premises(bit, &tops).map_err(|d| vec![d])?;
     if let (Some(opts), Some(before)) = (check, before) {
         crate::specialise::check_propagation(
@@ -590,12 +543,7 @@ fn propagate_golden(
             job,
         )?;
     }
-    Ok(GoldenFacts {
-        tops,
-        kept,
-        pins,
-        selected,
-    })
+    Ok(GoldenFacts { tops, kept, pins })
 }
 
 /// The body of `check_golden_mode` that makes the golden side. The register correspondence
@@ -624,40 +572,17 @@ pub fn golden_bit(
     // module with only those constants substituted.
     drop(lower_span);
     let propagate_span = tracing::info_span!("phase", name = "golden_propagate").entered();
-    let GoldenFacts {
-        tops,
-        kept,
-        pins,
-        selected,
-    } = propagate_golden(&mut lowered.bit, golden, design, job, check)?;
+    let GoldenFacts { tops, kept, pins } =
+        propagate_golden(&mut lowered.bit, golden, design, job, check)?;
     drop(propagate_span);
     let inline_span = tracing::info_span!("phase", name = "golden_inline").entered();
     let mut occurrences: Option<crate::scorr::check::Placement> = None;
-    // What the stage `lower` recorded decides what the golden side copies.
-    let recorded = recorded_copy(design, mode)?;
-    let shared_copy = mode == GoldMode::Shared && recorded == Some(CopyMode::Shared);
-    // The stage `expand` moved the shared content into the top: what is left of the hierarchy is
-    // the blocks, as after a flat copy with blocks, so the golden side is copied that way.
-    let expanded = mode == GoldMode::Shared && recorded == Some(CopyMode::Expanded);
-    let kept = if expanded {
-        let mut stay = crate::tops::blocks_in(&lowered.bit, design);
-        stay.retain(|m| kept.contains(m));
-        stay
-    } else {
-        kept
-    };
-    let as_flat = if shared_copy {
-        let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
-        !crate::inline::reaches_boundary(&lowered.bit, top, &kept)
-    } else {
-        false
-    };
     // The flat policy with blocks below the top copies the top only and keeps the blocks.
-    let flat_blocks = (mode == GoldMode::Flat || expanded) && !kept.is_empty() && {
+    let flat_blocks = mode == GoldMode::Flat && !kept.is_empty() && {
         let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
         crate::inline::reaches_boundary(&lowered.bit, top, &kept)
     };
-    let (tops, kept) = if (shared_copy && !as_flat) || flat_blocks {
+    let (tops, kept) = if flat_blocks {
         // The same partial copy as the stage `lower`: the instances of the boundaries stay.
         let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
         // The occurrences each plan puts into its parent, by the rule that names the copy.
@@ -672,7 +597,7 @@ pub fn golden_bit(
         lowered.bit = bit;
         occurrences = Some(crate::scorr::check::Placement::Shared(copies));
         (tops, kept)
-    } else if mode == GoldMode::Flat || expanded || as_flat {
+    } else if mode == GoldMode::Flat {
         let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
         let plan =
             crate::inline::plan_flat(&lowered.bit, top, &[], Some(libs)).map_err(|d| vec![d])?;
@@ -690,12 +615,6 @@ pub fn golden_bit(
         );
         (tops, Vec::new())
     } else {
-        if mode == GoldMode::Shared {
-            // Nothing copied yet: every module is a module of the golden side.
-            occurrences = Some(crate::scorr::check::Placement::Shared(
-                crate::scorr::check::Copies::new(),
-            ));
-        }
         (tops, kept)
     };
     drop(inline_span);
@@ -708,32 +627,7 @@ pub fn golden_bit(
         notes,
         open,
         pins,
-        selected,
     })
-}
-
-/// What the stage `lower` recorded in `Tops`, for the golden side of `mode`.
-///
-/// # Errors
-/// `SYN1118` when the record is of the other mode.
-fn recorded_copy(design: &Design, mode: GoldMode) -> Result<Option<CopyMode>, Vec<Diagnostic>> {
-    let recorded = design
-        .ext::<crate::tops::Tops>(&crate::tops::TOPS)
-        .and_then(crate::tops::Tops::copied);
-    let wrong = match (mode, recorded) {
-        (GoldMode::Flat, Some(CopyMode::Shared | CopyMode::Expanded)) => Some(("shared", "flat")),
-        (GoldMode::Shared, Some(CopyMode::Flat)) => Some(("flat", "shared")),
-        _ => None,
-    };
-    match wrong {
-        Some((did, now)) => Err(vec![Diagnostic::new(
-            SYN1118,
-            format!(
-                "stage `lower` recorded a {did} copy and the golden side makes a {now} copy: it cannot make the same copy"
-            ),
-        )]),
-        None => Ok(recorded),
-    }
 }
 
 /// The lowered Bit IR of the check, named for the code below.
@@ -756,7 +650,6 @@ fn check_golden_mode(
     job: &Job,
     progress: &dyn CheckProgress,
 ) -> Result<Checked, Vec<Diagnostic>> {
-    recorded_copy(design, mode)?;
     if mode == GoldMode::Flat {
         let live = (0..design.modules.len())
             .filter(|&m| *design.modules.alive.get(m))
@@ -784,7 +677,6 @@ fn check_golden_mode(
         notes: tree_notes,
         open: golden_open,
         pins,
-        selected,
     } = golden_bit(
         golden,
         design,
@@ -813,7 +705,6 @@ fn check_golden_mode(
         extra,
         occurrences: occurrences.as_ref(),
         pins: &pins,
-        selected: &selected,
     });
     let c = compare_netlist(
         &lowered.bit,

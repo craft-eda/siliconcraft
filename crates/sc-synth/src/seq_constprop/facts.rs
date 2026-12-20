@@ -31,9 +31,6 @@ pub struct HoldInputs {
     /// The port bits of the netlist side that a constraint names (`tops::pins_in`): the
     /// constants that the hold step replaces registers by never fold into them.
     pub pins: crate::specialise::PinKeep,
-    /// The facts that the stage `lower` recorded for the survivors of merged groups: the hold
-    /// step gives those modules these facts and no new ones, as the golden side does.
-    pub selected: crate::specialise::Selected,
     /// Whether `synth.scorr` is on: `synth.check` then also proves the registers that the
     /// register correspondence removed.
     pub scorr: bool,

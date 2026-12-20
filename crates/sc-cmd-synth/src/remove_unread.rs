@@ -19,7 +19,7 @@ use sc_synth::{
     BitRefinement, BitSubject, ClockGateKnobs, Dce, DontUse, EQUIV_RECORD, EquivPortKnobs,
     EquivRecord, HoldInputs, LegalizeDff, LegalizeRefinement, MatchLib, RecordKind, RecordRow,
     RelationKind, RelationRow, SEQ_RELATIONS, Scorr, SeqConstprop, SeqRelations, SynthKnobs, TOPS,
-    Tops, applied_in, pins_in, sealed_in, selected_in, tops_in,
+    Tops, applied_in, pins_in, sealed_in, tops_in,
 };
 use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;
@@ -257,12 +257,11 @@ fn legalize_step(ctx: &mut Ctx, subject: &mut BitSubject) -> Result<bool, Diagno
 fn hold_step(
     ctx: &mut Ctx,
     subject: &mut BitSubject,
-    (pins, selected): (&sc_synth::PinKeep, &sc_synth::Selected),
+    pins: &sc_synth::PinKeep,
 ) -> Result<HoldCounts, Diagnostic> {
     let mut inputs = hold_inputs(&ctx.env.knobs)?;
     // The constants that replace registers never fold into a port bit that a constraint names.
     inputs.pins.clone_from(pins);
-    inputs.selected.clone_from(selected);
     let check = CheckKnobs::from_values(&ctx.env.knobs)?;
     let sat = SatKnobs::from_values(&ctx.env.knobs)?;
     let opts = CheckOpts {
@@ -374,7 +373,6 @@ pub(super) fn hold_inputs(values: &sc_api::knob::KnobValues) -> Result<HoldInput
             .collect(),
         clock,
         pins: sc_synth::PinKeep::new(),
-        selected: sc_synth::Selected::new(),
         scorr: SynthKnobs::from_values(values)?.scorr,
         reset_steps: u32::try_from(k.reset_steps).unwrap_or(u32::MAX),
         skip_hold: !SynthKnobs::from_values(values)?.seq_constprop,
@@ -404,14 +402,14 @@ impl Command<Ctx> for RemoveUnreadCmd {
 
             With `synth.seq_constprop` on, which is the default, the command first reads the reset and clock facts: which input bit of which module is, through instance pins and complements only, a port of the top listed in `equiv.resets` at its active level, or the port of `equiv.clock`. The meet over all instances decides, a kept module gets no reset or clock fact on its inputs, and the trace ends at the ports of the modules that nothing instantiates. Then the claims of the fixpoint across modules and the constants it finds at module ports are proved with SAT within `sat.inproc_conflicts` conflicts a query (each register's exact next state is its reset value, with every claim and port constant substituted; an item that is not decided is dropped with the note `SYN0913` and the fixpoint runs again without it, a refuted one is the error `SYN0912`), every proven register is replaced by its constant, the constants are propagated across the modules as in the stage `lower` (a port bit that a constraint names takes none, and a merged group takes only the facts that the stage recorded; checked as in the stage `lower`) and the result is compared with the input by proving the final claims again (`SYN0914`); the registers and cones that nothing reads then go with the removal below. The note `SYN0901` gives the register bits replaced and the gates folded for each module. It raises the notes `SYN0903` (no reset listed), `SYN0904`, `SYN0909` and `SYN0910` (registers whose reset is not a listed port, comes from a synchroniser or enters through a kept boundary, by module) and the warnings `SYN0911` and `SYN0916` (a listed name that the top lacks).\n\n\
             The output counts the register bits replaced by their reset constant (`registers_held`), the register bits removed because nothing reads them (`registers_unread`) and the gates the constants folded (`gates_folded`), beside the totals. The step runs on the body that the stage `lower` made: the body is one module plus the blocks, so every instance is specialised by its own context, and what holds in one instance of a module and not in another is found; the instances of the blocks are kept as they are.\n\n\
-            With `synth.scorr` on, which is the default, the command first makes the golden side as `synth.check` makes it: the frozen Word IR lowered again (`SYN1116` without one, `SYN0110` without a library set), the constants propagated, and the copy that the stage `lower` recorded made again (`SYN1118` when the record is of a copy that the golden side cannot make). The register correspondence asks the base of each candidate there, and the facts the command proves are recorded for sign-off (`equiv_record`) by their flat names on that golden side, over every occurrence of their module; with the knob off they are not recorded and `SYN0608` says so.",
+            With `synth.scorr` on, which is the default, the command first makes the golden side as `synth.check` makes it: the frozen Word IR lowered again (`SYN1116` without one, `SYN0110` without a library set), the constants propagated, and the copy that the stage `lower` recorded made again. The register correspondence asks the base of each candidate there, and the facts the command proves are recorded for sign-off (`equiv_record`) by their flat names on that golden side, over every occurrence of their module; with the knob off they are not recorded and `SYN0608` says so.",
         )
         .with_see_also(&["synthesize", "synth.check"])
         .with_diagnostics(&[
             "SYN0001", "SYN0002", "SYN0005", "SYN0006", "SYN0601", "SYN0602", "SYN0603", "SYN0604",
             "SYN0605", "SYN0606", "SYN0607", "SYN0608", "SYN0901", "SYN0902", "SYN0903", "SYN0904", "SYN0905", "SYN0906", "SYN0907", "SYN0908",
             "SYN0909", "SYN0910", "SYN0911", "SYN0912", "SYN0913", "SYN0914", "SYN0915", "SYN0132", "SYN0133", "SYN1721", "SYN1722", "SYN1723", "WRD0140",
-            "SYN0130", "SYN0139", "SYN0916", "SYN1101", "SYN1102", "SYN1103", "SYN1119", "SYN1123", "SYN1124", "SYN1125", "SYN1120", "SYN1121", "SYN0110", "SYN1116", "SYN1118", "APP1002",
+            "SYN0130", "SYN0139", "SYN0916", "SYN1101", "SYN1102", "SYN1103", "SYN1119", "SYN1123", "SYN1124", "SYN1125", "SYN1120", "SYN1121", "SYN0110", "SYN1116", "APP1002",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -448,10 +446,6 @@ impl Command<Ctx> for RemoveUnreadCmd {
             .ext::<WordIr>(&WORD)
             .map(|w| pins_in(bit, w, design.ext::<Tops>(&TOPS)))
             .unwrap_or_default();
-        let selected = design
-            .ext::<WordIr>(&WORD)
-            .map(|w| selected_in(bit, w, design.ext::<Tops>(&TOPS)))
-            .unwrap_or_default();
         let mut subject = BitSubject {
             ir: bit.clone(),
             regions: design.dp_regions.clone(),
@@ -477,25 +471,19 @@ impl Command<Ctx> for RemoveUnreadCmd {
         let held = if plan.has(SeqConstprop::META.name)
             && SynthKnobs::from_values(&ctx.env.knobs)?.seq_constprop
         {
-            hold_step(ctx, &mut subject, (&pins, &selected))?
+            hold_step(ctx, &mut subject, &pins)?
         } else {
             HoldCounts::default()
         };
-        // The body is flat when the stage `lower` copied every instance into the top.
+        // The body is flat when the stage `lower` copied every instance into the top; a block
+        // that the flat policy kept is an instance of the body too.
         let flat = design.ext::<WordIr>(&WORD).is_some_and(|w| {
             let tops = design.ext::<Tops>(&TOPS);
             let top = tops_in(bit, w, tops);
-            match tops.and_then(Tops::copied) {
-                // A block that the flat policy kept is an instance of the body too.
-                Some(sc_synth::CopyMode::Flat | sc_synth::CopyMode::Expanded) => !top
+            tops.is_some_and(Tops::copied)
+                && !top
                     .first()
-                    .is_some_and(|&t| sc_synth::inline::reaches_boundary(bit, t, &subject.kept)),
-                Some(sc_synth::CopyMode::Shared) => {
-                    top.len() == 1
-                        && !sc_synth::inline::reaches_boundary(bit, top[0], &subject.kept)
-                }
-                None => false,
-            }
+                    .is_some_and(|&t| sc_synth::inline::reaches_boundary(bit, t, &subject.kept))
         });
         let (seq, rows, gold) = if plan.has(Scorr::META.name) {
             scorr(ctx, &mut subject, flat)?

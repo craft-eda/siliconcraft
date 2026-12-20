@@ -2,7 +2,7 @@
 //!
 //! `run_proof` takes the claims R and the port hypotheses H of the rounds across modules, proves them with [`Prover`], replaces every proven register
 //! output by its constant (`BitIr::replace_uses_many`), then runs the constant propagation across
-//! the modules ([`propagate_port_constants_scoped`], with the modules that got constants as the ones
+//! the modules ([`propagate_port_constants_keeping`], with the modules that got constants as the ones
 //! whose gates with a constant fanin are folded) and checks it with `Propagated::verify_premises`,
 //! `Propagated::reference` and `check_propagation`: the folding is never trusted. The registers
 //! and the cones they kept alive are left for `Dce`.
@@ -26,9 +26,7 @@ use super::prove::{Dropped, Hyp, Proof, ProofSet, Prover};
 use super::rounds::{Options as RoundOptions, rounds};
 use crate::codes::{SYN0901, SYN0912, SYN0914};
 use crate::dce::BitSubject;
-use crate::specialise::{
-    FactScope, Propagated, check_propagation, propagate_port_constants_scoped,
-};
+use crate::specialise::{PinKeep, Propagated, check_propagation, propagate_port_constants_keeping};
 use sc_pass::{Check, Mismatch};
 
 /// Replaces the registers of `claims` by their constants in `ir` and propagates the constants
@@ -41,7 +39,7 @@ pub fn substitute(
     ir: &mut BitIr,
     claims: &[(BModuleId, NodeId, bool)],
     tops: &[BModuleId],
-    scope: FactScope<'_>,
+    pins: &PinKeep,
 ) -> Result<(BitIr, Propagated), Diagnostic> {
     let pairs: Vec<(Lit, Lit)> = claims
         .iter()
@@ -62,7 +60,7 @@ pub fn substitute(
         .into_iter()
         .collect();
     let _span = tracing::info_span!("phase", name = "propagate").entered();
-    let tied = propagate_port_constants_scoped(ir, tops, &modules, scope)?;
+    let tied = propagate_port_constants_keeping(ir, tops, &modules, pins)?;
     Ok((before, tied))
 }
 
@@ -165,12 +163,12 @@ pub(crate) fn substitute_checked(
     ir: &mut BitIr,
     claims: &[(BModuleId, NodeId, bool)],
     tops: &[BModuleId],
-    scope: FactScope<'_>,
+    pins: &PinKeep,
     opts: &CheckOpts,
     job: &Job,
     checked: bool,
 ) -> Result<Propagated, Vec<Diagnostic>> {
-    let (subst, tied) = substitute(ir, claims, tops, scope).map_err(|d| vec![d])?;
+    let (subst, tied) = substitute(ir, claims, tops, pins).map_err(|d| vec![d])?;
     if !checked {
         return Ok(tied);
     }
@@ -275,15 +273,11 @@ pub(super) fn run_proof(
     }
     let _rewrite_phase = env.live.phase("rewrite");
     let checked = crate::self_check_on(&env.knobs)?;
-    let scope = FactScope {
-        pins: &h.inputs.pins,
-        selected: &h.inputs.selected,
-    };
     let tied = substitute_checked(
         &mut subject.ir,
         &claims,
         &tops,
-        scope,
+        &h.inputs.pins,
         opts,
         &env.job,
         checked,
@@ -362,15 +356,7 @@ impl Check<BitSubject> for HoldRefinement {
         let claims = set.all_claims();
         let mut expect = before.ir.clone();
         if !claims.is_empty() {
-            let (subst, tied) = substitute(
-                &mut expect,
-                &claims,
-                tops,
-                FactScope {
-                    pins: &self.inputs.pins,
-                    selected: &self.inputs.selected,
-                },
-            )?;
+            let (subst, tied) = substitute(&mut expect, &claims, tops, &self.inputs.pins)?;
             let span = tracing::info_span!("phase", name = "premises").entered();
             tied.verify_premises(&expect, tops)?;
             drop(span);

@@ -15,12 +15,12 @@ use sc_pass::{run_pass, run_pass_at, run_transition};
 use sc_synth::codes::{SYN0001, SYN0109, SYN0110};
 use sc_synth::pins::{meet_notes, port_meet_bits};
 use sc_synth::{
-    BoundaryPins, CopyMode, CsaMerge, CsaRecord, CsaRefinement, DatapathKnobs, DontUse,
-    ExpandArrayGet, ExpandRefinement, ExpandShiftx, FfExtract, Inline, InlineRefinement, Lower,
-    LowerOpts, LowerRefinement, MatchLib, MemoryMap, MemoryMapRefinement, MemoryShare,
-    PortConstants, Predecode, PropagationRefinement, RefineUndef, RetypeArrayReg, RetypeRefinement,
-    Sroa, SroaRefinement, TOPS, Tops, WordPassKnobs, WordRefinement, WordSubject, applied_in,
-    blocks_in, has_unknown, pin_rows, registers_of, tops_in, word_ids_of,
+    BoundaryPins, CsaMerge, CsaRecord, CsaRefinement, DatapathKnobs, DontUse, ExpandArrayGet,
+    ExpandRefinement, ExpandShiftx, FfExtract, Inline, InlineRefinement, Lower, LowerOpts,
+    LowerRefinement, MatchLib, MemoryMap, MemoryMapRefinement, MemoryShare, PortConstants,
+    Predecode, PropagationRefinement, RefineUndef, RetypeArrayReg, RetypeRefinement, Sroa,
+    SroaRefinement, TOPS, Tops, WordPassKnobs, WordRefinement, WordSubject, applied_in, blocks_in,
+    has_unknown, pin_rows, registers_of, tops_in, word_ids_of,
 };
 use sc_word::{UNDEF_RECORDS, UndefRecord, UndefRecords, WORD, WordIr};
 use schemars::JsonSchema;
@@ -696,7 +696,7 @@ impl Command<Ctx> for LowerCmd {
             check.emit_metrics(&mut ctx.env);
             // The record is the mode of the copy, whether or not it had something to copy: the
             // check makes the same (possibly empty) copy.
-            tops_rec = tops_rec.with_copied(CopyMode::Flat);
+            tops_rec = tops_rec.with_copied();
         }
         let _commit = ctx.env.live.phase("commit");
         let (notes, inlined) = commit(

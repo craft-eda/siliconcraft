@@ -967,7 +967,7 @@ fn a_cycle_through_an_un_arced_black_box_emits_bit0128_even_with_self_check_off(
 }
 
 /// What the stage recorded as copied after a run with the pipeline `names` (`None`: the default).
-fn copied_after(names: Option<&[&str]>) -> Option<sc_synth::CopyMode> {
+fn copied_after(names: Option<&[&str]>) -> bool {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(word_design(false)));
     if let Some(names) = names {
@@ -986,18 +986,19 @@ fn copied_after(names: Option<&[&str]>) -> Option<sc_synth::CopyMode> {
     c.db.snapshot()
         .design
         .ext::<sc_synth::Tops>(&sc_synth::TOPS)
-        .and_then(sc_synth::Tops::copied)
+        .is_some_and(sc_synth::Tops::copied)
 }
 
 #[test]
 fn a_pipeline_without_inline_records_no_copy() {
     // The default plan runs the copy and records it.
-    assert!(copied_after(None).is_some());
+    assert!(copied_after(None));
     // The choice is a pass: leaving `inline` out copies nothing, so nothing is recorded as
     // copied (the golden side of `synth.check` then makes no copy either).
-    assert_eq!(
-        copied_after(Some(&["refine_undef", "lower", "port_constants"])),
-        None
-    );
-    assert!(copied_after(Some(&["refine_undef", "lower", "inline"])).is_some());
+    assert!(!copied_after(Some(&[
+        "refine_undef",
+        "lower",
+        "port_constants"
+    ])));
+    assert!(copied_after(Some(&["refine_undef", "lower", "inline"])));
 }

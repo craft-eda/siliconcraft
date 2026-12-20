@@ -436,8 +436,8 @@ pub const SYN1115: Code = Code::error("SYN1115");
 pub const SYN1116: Code = Code::error("SYN1116");
 /// The netlist of a design without blocks has more than one module at the check.
 pub const SYN1117: Code = Code::error("SYN1117");
-/// The stage `lower` recorded a copy that the golden side cannot make.
-pub const SYN1118: Code = Code::error("SYN1118");
+// `SYN1118` (the copy that the stage `lower` recorded is not one that the golden side makes) is
+// retired and never reused: the golden side makes the one copy of flat synthesis.
 /// The base simulation of the register correspondence failed to allocate its buffers.
 pub const SYN1119: Code = Code::error("SYN1119");
 /// Flops of the register correspondence whose asynchronous control reads their own output.
@@ -1595,11 +1595,6 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1117,
         summary: "the netlist under flat synthesis has more than one module at the check",
         explanation: "`synth.check` copies the golden side of a design without blocks into one module and compares it with the netlist. The netlist still has several modules (the netlist was not made from one module), so the modules cannot be paired and the comparison would report lost registers. The message names the module count. Lower the design (the stage `lower`) before the check. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN1118,
-        summary: "the copy that the stage `lower` recorded is not one that the golden side makes",
-        explanation: "The stage `lower` records in the design what it copied. `synth.check` and the golden side of the stage `dce` make the same copy of the frozen Word IR from that record. Here the record names a copy that the golden side does not make, so the two sides would not be the same circuit. The message names both. Run the stage `lower` and the flow again. Severity: error.",
     },
     CodeInfo {
         code: SYN1119,

@@ -97,8 +97,7 @@ pub mod word;
 pub use canonicalize::{CanonCounts, Canonicalize, canonicalize, canonicalize_with};
 pub use check::{
     Checked, GoldMode, GoldenBit, TreeCounts, check_golden, check_golden_held, check_golden_hooked,
-    check_golden_inlined, check_golden_shared, check_golden_units, check_golden_with, check_opts,
-    golden_bit,
+    check_golden_inlined, check_golden_units, check_golden_with, check_opts, golden_bit,
 };
 pub use clock_gating::{
     ClassCount, ClockGateOpts, ClockGateRefinement, ClockGating, EqualOpen, GateClass, GateEn,
@@ -180,10 +179,9 @@ pub use scorr::check::{Copies, Occurrences, Placement, add_copies, occurrences_o
 pub use scorr::{ModuleSweep, Scorr, SeqRefinement};
 pub use seq_constprop::{Facts, HoldInputs, ProofSet, SeqConstprop};
 pub use specialise::{
-    EqPremise, Equated, FactScope, Forced, ModuleConstants, PinKeep, PortFact, Premise, Propagated,
-    Selected, check_propagation, propagate_port_constants, propagate_port_constants_in,
-    propagate_port_constants_keeping, propagate_port_constants_recorded,
-    propagate_port_constants_scoped, tops_in,
+    EqPremise, Equated, Forced, ModuleConstants, PinKeep, Premise, Propagated, check_propagation,
+    propagate_port_constants, propagate_port_constants_in, propagate_port_constants_keeping,
+    tops_in,
 };
 pub use sroa::{Sroa, SroaCfg, SroaCounts, SroaEvidence, SroaFault};
 pub use stored::{LIT_NETS, RelationKind, RelationRow, SEQ_RELATIONS, SeqRelations, StoredLitNets};
@@ -193,8 +191,8 @@ pub use timing::{
     LitNets, ModuleNets, NetShape, NetWire, NoWire, SpanWire, WireModel, region_times,
 };
 pub use tops::{
-    CopyMode, CsaRecord, TOPS, Tops, applied_in, blocks_in, is_module_of, pin_rows, pins_in,
-    sealed_in, selected_in, word_ids_of,
+    CsaRecord, TOPS, Tops, applied_in, blocks_in, is_module_of, pin_rows, pins_in, sealed_in,
+    word_ids_of,
 };
 pub use uniquify::Uniquify;
 pub use width_reduce::{NarrowCounts, WidthReduce, narrow};
