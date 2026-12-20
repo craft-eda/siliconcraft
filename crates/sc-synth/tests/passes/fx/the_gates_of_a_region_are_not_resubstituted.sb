@@ -1,0 +1,60 @@
+# RUN: bit(fx)
+# MUTATE: fx.works_in_regions
+sc.bit 1
+dp_region #0 "r"
+module "m" {
+  %1 = input "x1" 0
+  %2 = input "x2" 0
+  %3 = input "x3" 0
+  %4 = input "x4" 0
+  %5 = input "x5" 0
+  %6 = input "x6" 0
+  %7 = and %3, %5 #0
+  %8 = and %2, ~%3 #0
+  %9 = and ~%1, %8 #0
+  %10 = and %7, %8 #0
+  %11 = and ~%4, %10 #0
+  %12 = and %3, %4 #0
+  %13 = and ~%9, %10 #0
+  %14 = and ~%12, %13 #0
+  %15 = and %8, ~%9 #0
+  %16 = and ~%7, ~%9 #0
+  %17 = and ~%11, ~%14 #0
+  %18 = and ~%10, ~%17 #0
+  %19 = and %12, %18 #0
+  %20 = and %11, %12 #0
+  %21 = and %12, ~%16 #0
+  output "o0" 0 %15
+  output "o1" 0 %19
+  output "o2" 0 %20
+  output "o3" 0 %21
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: dp_region #0 "r"
+# CHECK-NEXT: module "m" {
+# CHECK-NEXT:   %1 = input "x1" 0
+# CHECK-NEXT:   %2 = input "x2" 0
+# CHECK-NEXT:   %3 = input "x3" 0
+# CHECK-NEXT:   %4 = input "x4" 0
+# CHECK-NEXT:   %5 = input "x5" 0
+# CHECK-NEXT:   %6 = input "x6" 0
+# CHECK-NEXT:   %7 = and %3, %5 #0
+# CHECK-NEXT:   %8 = and %2, ~%3 #0
+# CHECK-NEXT:   %9 = and ~%1, %8 #0
+# CHECK-NEXT:   %10 = and %7, %8 #0
+# CHECK-NEXT:   %11 = and ~%4, %10 #0
+# CHECK-NEXT:   %12 = and %3, %4 #0
+# CHECK-NEXT:   %13 = and ~%9, %10 #0
+# CHECK-NEXT:   %14 = and ~%12, %13 #0
+# CHECK-NEXT:   %15 = and %8, ~%9 #0
+# CHECK-NEXT:   %16 = and ~%7, ~%9 #0
+# CHECK-NEXT:   %17 = and ~%11, ~%14 #0
+# CHECK-NEXT:   %18 = and ~%10, ~%17 #0
+# CHECK-NEXT:   %19 = and %12, %18 #0
+# CHECK-NEXT:   %20 = and %11, %12 #0
+# CHECK-NEXT:   %21 = and %12, ~%16 #0
+# CHECK-NEXT:   output "o0" 0 %15
+# CHECK-NEXT:   output "o1" 0 %19
+# CHECK-NEXT:   output "o2" 0 %20
+# CHECK-NEXT:   output "o3" 0 %21
+# CHECK-NEXT: }

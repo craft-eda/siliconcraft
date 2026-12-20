@@ -1,0 +1,88 @@
+# RUN: bit(fx)
+# MUTATE: fx.dc_takes_refuted
+sc.bit 1
+module "m" {
+  %1 = input "x1" 0
+  %2 = input "x2" 0
+  %3 = input "x3" 0
+  %4 = input "x4" 0
+  %5 = input "x5" 0
+  %6 = input "x6" 0
+  %7 = input "x7" 0
+  %8 = input "x8" 0
+  %9 = input "x9" 0
+  %10 = input "x10" 0
+  %11 = input "x11" 0
+  %12 = input "x12" 0
+  %13 = input "x13" 0
+  %14 = input "x14" 0
+  %15 = input "x15" 0
+  %16 = input "x16" 0
+  %17 = input "x17" 0
+  %18 = input "x18" 0
+  %19 = input "x19" 0
+  %20 = input "x20" 0
+  %21 = and %1, %2
+  %22 = and %3, %21
+  %23 = and %4, %22
+  %24 = and %5, %23
+  %25 = and %6, %24
+  %26 = and %7, %25
+  %27 = and %8, %26
+  %28 = and %9, %27
+  %29 = and %10, %28
+  %30 = and %11, %29
+  %31 = and %12, %30
+  %32 = and %13, %31
+  %33 = and %14, %32
+  %34 = and %15, %33
+  %35 = and %16, %34
+  %36 = and %17, %35
+  %37 = and %18, %36
+  %38 = and %19, %37
+  %39 = and %20, %38
+  output "o" 0 %39
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "m" {
+# CHECK-NEXT:   %1 = input "x1" 0
+# CHECK-NEXT:   %2 = input "x2" 0
+# CHECK-NEXT:   %3 = input "x3" 0
+# CHECK-NEXT:   %4 = input "x4" 0
+# CHECK-NEXT:   %5 = input "x5" 0
+# CHECK-NEXT:   %6 = input "x6" 0
+# CHECK-NEXT:   %7 = input "x7" 0
+# CHECK-NEXT:   %8 = input "x8" 0
+# CHECK-NEXT:   %9 = input "x9" 0
+# CHECK-NEXT:   %10 = input "x10" 0
+# CHECK-NEXT:   %11 = input "x11" 0
+# CHECK-NEXT:   %12 = input "x12" 0
+# CHECK-NEXT:   %13 = input "x13" 0
+# CHECK-NEXT:   %14 = input "x14" 0
+# CHECK-NEXT:   %15 = input "x15" 0
+# CHECK-NEXT:   %16 = input "x16" 0
+# CHECK-NEXT:   %17 = input "x17" 0
+# CHECK-NEXT:   %18 = input "x18" 0
+# CHECK-NEXT:   %19 = input "x19" 0
+# CHECK-NEXT:   %20 = input "x20" 0
+# CHECK-NEXT:   %21 = and %1, %2
+# CHECK-NEXT:   %22 = and %3, %21
+# CHECK-NEXT:   %23 = and %4, %22
+# CHECK-NEXT:   %24 = and %5, %23
+# CHECK-NEXT:   %25 = and %6, %24
+# CHECK-NEXT:   %26 = and %7, %25
+# CHECK-NEXT:   %27 = and %8, %26
+# CHECK-NEXT:   %28 = and %9, %27
+# CHECK-NEXT:   %29 = and %10, %28
+# CHECK-NEXT:   %30 = and %11, %29
+# CHECK-NEXT:   %31 = and %12, %30
+# CHECK-NEXT:   %32 = and %13, %31
+# CHECK-NEXT:   %33 = and %14, %32
+# CHECK-NEXT:   %34 = and %15, %33
+# CHECK-NEXT:   %35 = and %16, %34
+# CHECK-NEXT:   %36 = and %17, %35
+# CHECK-NEXT:   %37 = and %18, %36
+# CHECK-NEXT:   %38 = and %19, %37
+# CHECK-NEXT:   %39 = and %20, %38
+# CHECK-NEXT:   output "o" 0 %39
+# CHECK-NEXT: }

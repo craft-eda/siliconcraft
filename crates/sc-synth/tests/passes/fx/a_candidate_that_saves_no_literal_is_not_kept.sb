@@ -1,0 +1,62 @@
+# RUN: bit(fx)
+# MUTATE: fx.dc_keeps_any
+sc.bit 1
+module "m" {
+  %1 = input "x1" 0
+  %2 = input "x2" 0
+  %3 = input "x3" 0
+  %4 = input "x4" 0
+  %5 = input "x5" 0
+  %6 = input "x6" 0
+  %7 = and %2, %4
+  %8 = and %4, %6
+  %9 = and %2, ~%5
+  %10 = and %1, %2
+  %11 = and %2, ~%6
+  %12 = and %9, ~%10
+  %13 = and %5, ~%8
+  %14 = and ~%8, ~%13
+  %15 = and %12, %14
+  %16 = and ~%9, %13
+  %17 = and %9, ~%13
+  %18 = and ~%10, %14
+  %19 = and ~%10, ~%11
+  %20 = and ~%11, %14
+  %21 = and ~%13, %16
+  %22 = and %17, %20
+  %23 = and %15, %19
+  %24 = and %16, ~%18
+  %25 = and %23, %24
+  %26 = and %19, %23
+  %27 = and %24, ~%25
+  %28 = and %23, ~%25
+  %29 = and %20, %26
+  %30 = and %22, ~%28
+  output "o0" 0 %7
+  output "o1" 0 %21
+  output "o2" 0 %27
+  output "o3" 0 %29
+  output "o4" 0 %30
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "m" {
+# CHECK-NEXT:   %1 = input "x1" 0
+# CHECK-NEXT:   %2 = input "x2" 0
+# CHECK-NEXT:   %3 = input "x3" 0
+# CHECK-NEXT:   %4 = input "x4" 0
+# CHECK-NEXT:   %5 = input "x5" 0
+# CHECK-NEXT:   %6 = input "x6" 0
+# CHECK-NEXT:   %7 = and %2, %4
+# CHECK-NEXT:   %8 = and %4, %6
+# CHECK-NEXT:   %9 = and %5, ~%8
+# CHECK-NEXT:   %10 = and %2, ~%4
+# CHECK-NEXT:   %11 = and ~%5, %6
+# CHECK-NEXT:   %12 = and %10, %11
+# CHECK-NEXT:   %13 = and ~%1, %12
+# CHECK-NEXT:   %14 = and %1, %12
+# CHECK-NEXT:   output "o0" 0 %7
+# CHECK-NEXT:   output "o1" 0 %0
+# CHECK-NEXT:   output "o2" 0 %9
+# CHECK-NEXT:   output "o3" 0 %13
+# CHECK-NEXT:   output "o4" 0 %14
+# CHECK-NEXT: }
