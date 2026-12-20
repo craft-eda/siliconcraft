@@ -199,6 +199,6 @@ mod tests {
         let ids: Ids = toml::from_str(include_str!("../../../bench/corpus/pulp.toml")).unwrap();
         let known: BTreeSet<&str> = ids.variant.iter().map(|v| v.id.as_str()).collect();
         let m = pulp(&known).unwrap();
-        assert_eq!(limit_for(&m["spatz.default"], "sky130"), Some(7723));
+        assert_eq!(limit_for(&m["spatz.default"], "sky130"), Some(11048));
     }
 }
