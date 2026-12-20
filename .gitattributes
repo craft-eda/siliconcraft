@@ -1,1 +1,3 @@
+# Rust files merge with git's text merge in this repository, so a conflicting cherry-pick fails visibly instead of being auto-merged by a global driver.
+*.rs merge=text
 crates/sc-steiner/data/flute/*.dat -text
