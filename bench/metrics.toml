@@ -17382,6 +17382,30 @@ better = "lower"
 change = { abs = 1 }
 
 [[metric]]
+key = "datapath.profile_sites"
+stage = "synth"
+label = "datapath: adder regions with a candidate built for their arrival profile"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "datapath.profile_graphs"
+stage = "synth"
+label = "datapath: ranks asked for graphs of arrival profiles"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "datapath.profile_too_wide"
+stage = "synth"
+label = "datapath: adder regions too wide for a graph of their arrival profile"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "datapath.distinct"
 stage = "synth"
 label = "datapath: distinct candidate adders mapped and timed alone"
