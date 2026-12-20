@@ -2,15 +2,15 @@
 //! `route.detailed` can follow the route of another tool on the same placement.
 //!
 //! The format does not state the grid, so the command takes the `GCell` side, as `route.global`
-//! does, and a rectangle must cover whole `GCell`s of that grid (`RTE0032`). A rectangle becomes one
-//! wire per row or column of its layer. The guide stores a `GCell` on one layer as a via to a
-//! neighbouring layer on which the net has that `GCell`, or as a pin on the lowest layer; the other
-//! cells that lie on no wire join nothing and are counted (`RTE0030`). Rectangles on the routing
-//! layers below `min_layer` are the stack down to a pin, which the pin access of detailed routing
-//! makes itself: they are skipped and counted (`RTE0031`).
+//! does, and a rectangle must cover whole `GCell`s of that grid (`RTE0032`). The rectangles of a
+//! net are the region its route may use, not the route: patches around pins and wide rectangles
+//! are common. The reader stores one tree per net inside the region that joins the `GCell`s of its
+//! pins (`sc_route::guide_tree`); a net whose guide does not join its pins is `RTE0052`.
+//! Rectangles on the routing layers below `min_layer` are the stack down to a pin, which the pin
+//! access of detailed routing makes itself: they are skipped and counted (`RTE0031`).
 //!
-//! **Parallel work.** The checks and the conversion run per chunk of nets, in file order of the
-//! nets, so the first error does not depend on the thread count. Serial: reading the text, which is
+//! **Parallel work.** The checks and the trees run per chunk of nets, in file order of the nets,
+//! so the first error does not depend on the thread count. Serial: reading the text, which is
 //! ordered, and one pass over the nets of the design for their names and for those without a guide,
 //! each linear in the nets and small beside the rectangles of a real file.
 
@@ -27,16 +27,20 @@ use sc_format::IO0002;
 use sc_grid::layers::routing_layers;
 use sc_kernel::{Ctx, try_map};
 use sc_route::codes::{
-    GRID_TOO_LARGE, GUIDE_BELOW_MIN, GUIDE_CELLS_DROPPED, GUIDE_LAYER_UNKNOWN, GUIDE_NET_MISSING,
+    GRID_TOO_LARGE, GUIDE_BELOW_MIN, GUIDE_LAYER_UNKNOWN, GUIDE_NET_MISSING, GUIDE_NET_SPLIT,
     GUIDE_NET_UNKNOWN, GUIDE_OFF_GRID, GUIDE_OUTSIDE_DIE, NO_LAYER_PAIR, TOO_MANY_LAYERS,
 };
 use sc_route::grid::MAX_LAYERS;
+use sc_route::guide_tree::{CellRect, area as cell_area, region_tree};
 use sc_routefmt::guides::{GDE0003, GuideNet, read};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::place::maps::{die, die_grid};
-use sc_route::groute::{GViaRow, GWire, Groute, GrouteGrid, GrouteLayer};
+use sc_grid::SourceFactory as _;
+use sc_grid::congestion::PlacedView as _;
+use sc_place::{ModelSource, SharedView};
+use sc_route::groute::{Groute, GrouteGrid, GrouteLayer};
 
 /// Nets per task of the conversion.
 const NET_GRAIN: usize = 1 << 10;
@@ -75,79 +79,10 @@ pub struct GuidesRead {
     pub rows: u64,
     /// The nets with two or more connections and no guide.
     pub missing: u64,
-    /// The cells that join nothing.
-    pub dropped: u64,
+    /// The nets whose guide does not join their pins.
+    pub split: u64,
     /// The rectangles below `min_layer`.
     pub below: u64,
-}
-
-/// One rectangle in `GCell`s: layer, first and last column, first and last row.
-pub(crate) type CellRect = (u8, u16, u16, u16, u16);
-
-/// The wires, vias, pin cells and the count of cells that join nothing of one net.
-pub(crate) type NetFromRects = (Vec<GWire>, Vec<GViaRow>, Vec<(u16, u16)>, u64);
-
-/// The route of one net from its rectangles: wires, vias, pin cells and the cells that join
-/// nothing. `horizontal` is the direction per layer.
-pub(crate) fn route_of(horizontal: &[bool], rects: &[CellRect]) -> NetFromRects {
-    // Runs (layer, line, lo, hi) along the layer's direction, merged.
-    let mut runs: Vec<GWire> = Vec::new();
-    for &(l, x0, x1, y0, y1) in rects {
-        if horizontal[usize::from(l)] {
-            runs.extend((y0..=y1).map(|y| (l, y, x0, x1)));
-        } else {
-            runs.extend((x0..=x1).map(|x| (l, x, y0, y1)));
-        }
-    }
-    runs.sort_unstable();
-    let mut merged: Vec<GWire> = Vec::with_capacity(runs.len());
-    for r in runs {
-        if let Some(m) = merged.last_mut()
-            && (m.0, m.1) == (r.0, r.1)
-            && u32::from(r.2) <= u32::from(m.3) + 1
-        {
-            m.3 = m.3.max(r.3);
-            continue;
-        }
-        merged.push(r);
-    }
-    let holds = |l: u8, x: u16, y: u16| {
-        let (line, at) = if horizontal[usize::from(l)] {
-            (y, x)
-        } else {
-            (x, y)
-        };
-        let k = merged.partition_point(|r| (r.0, r.1, r.3) < (l, line, at));
-        merged
-            .get(k)
-            .is_some_and(|r| (r.0, r.1) == (l, line) && r.2 <= at)
-    };
-    let (mut wires, mut vias, mut pins, mut dropped) = (Vec::new(), Vec::new(), Vec::new(), 0);
-    let top = horizontal.len() - 1;
-    for &(l, line, lo, hi) in &merged {
-        if lo < hi {
-            wires.push((l, line, lo, hi));
-            continue;
-        }
-        let (x, y) = if horizontal[usize::from(l)] {
-            (lo, line)
-        } else {
-            (line, lo)
-        };
-        if usize::from(l) < top && holds(l + 1, x, y) {
-            vias.push((l, x, y));
-        } else if l > 0 && holds(l - 1, x, y) {
-            vias.push((l - 1, x, y));
-        } else if l == 0 {
-            pins.push((x, y));
-        } else {
-            dropped += 1;
-        }
-    }
-    vias.sort_unstable();
-    vias.dedup();
-    pins.sort_unstable();
-    (wires, vias, pins, dropped)
 }
 
 /// The limits of the stored route and of `route.global`.
@@ -219,7 +154,7 @@ impl Command<Ctx> for ReadGuidesCmd {
         .with_plain_strings(&["min_layer", "max_layer"])
         .with_keeps_power_intent()
         .with_description(
-            "Reads a guide file in the format of the ISPD 2018 detailed routing contest, per net its name as the DEF names it, `(`, one line `x1 y1 x2 y2 layer` per rectangle in database units, and `)`, and stores it as the global route, in place of `route.global`, so `route.detailed` can follow the route of another tool on the same placement. The format does not state its grid: `tile_um` gives the side of a GCell, as for `route.global`, and every rectangle must cover whole GCells. A rectangle becomes one wire per row or column of its layer. A single GCell on a layer becomes a via to a neighbouring layer on which the net has the GCell, or a pin on the lowest layer; a single GCell with neither joins nothing and is counted in the note `RTE0030`. A rectangle on a routing layer below `min_layer` is the stack down to a pin, which pin access makes itself, and is counted in the note `RTE0031`.\n\n\
+            "Reads a guide file in the format of the ISPD 2018 detailed routing contest, per net its name as the DEF names it, `(`, one line `x1 y1 x2 y2 layer` per rectangle in database units, and `)`, and stores it as the global route, in place of `route.global`, so `route.detailed` can follow the route of another tool on the same placement. The format does not state its grid: `tile_um` gives the side of a GCell, as for `route.global`, and every rectangle must cover whole GCells. The rectangles of a net are the region its route may use: the command stores one tree inside it that joins the GCells of the pins of the net, the shortest-path Steiner heuristic over the GCells and layers of the region (a step along a layer costs one GCell side, a via 0.435 of it), so patches around pins and wide rectangles add no wire. A net whose guide does not join its pins keeps the pins it joins and is the warning `RTE0052`. A rectangle on a routing layer below `min_layer` is the stack down to a pin, which pin access makes itself, and is counted in the note `RTE0031`.\n\n\
             A line of another form is `GDE0001`, a rectangle with bad corners `GDE0002`, a net named twice `GDE0003`, a net the design does not have `RTE0026`, any other layer outside `min_layer` to `max_layer` `RTE0027`, a rectangle outside the die `RTE0028`, a rectangle that does not cover whole GCells `RTE0032`. Nets with two or more connections and no guide are the warning `RTE0029`.",
         )
         .with_examples(const { &[
@@ -242,7 +177,7 @@ io.read_guides -guides out/help/read_guides.guide \
             "IO0001", "IO0002", "GDE0001", "GDE0002", "GDE0003", "GRD0001", "GRD0002", "GRD0003",
             "GRD0011", "GRD0012", "GRD0013", "GRD0014", "GRD0015", "GRD0016", "GRD0017", "RTE0001",
             "RTE0002", "RTE0003",
-            "RTE0026", "RTE0027", "RTE0028", "RTE0029", "RTE0030", "RTE0031", "RTE0032",
+            "RTE0026", "RTE0027", "RTE0028", "RTE0029", "RTE0031", "RTE0032", "RTE0052",
             "DEF0206",
         ])
         .with_undoable(true)
@@ -348,8 +283,21 @@ io.read_guides -guides out/help/read_guides.guide \
             .filter(|l| l.kind == LayerKind::Routing)
             .map(|l| l.name.as_str())
             .collect();
-        // Per chunk of nets their routes, in file order; rows and columns are charged first,
-        // because a wide rectangle makes one wire per line.
+        // The pins of the nets, where the placement has them.
+        let opened = ModelSource::open(&snap, &ctx.env.job)?;
+        for n in opened.notes {
+            ctx.env.emit(n);
+        }
+        let view = SharedView(opened.extra);
+        let source = opened.source;
+        let pin_cell = |c: sc_core::geom::Point| {
+            (
+                u16::try_from(ax.at(i64::from(c.x))).unwrap_or(u16::MAX),
+                u16::try_from(ay.at(i64::from(c.y))).unwrap_or(u16::MAX),
+            )
+        };
+        // Per chunk of nets their trees, in file order; the cells of a net are charged before its
+        // tree is built, because a wide rectangle holds a node per cell.
         let cell = |v: &[i64], c: i32| {
             u16::try_from(v.binary_search(&i64::from(c)).unwrap_or(0)).unwrap_or(u16::MAX)
         };
@@ -358,6 +306,7 @@ io.read_guides -guides out/help/read_guides.guide \
         let routes = try_map(&chunks, |_, chunk| {
             let mut out = Vec::with_capacity(chunk.len());
             let mut cells: Vec<CellRect> = Vec::new();
+            let (mut pts, mut pins) = (Vec::new(), Vec::new());
             for &(row, k) in *chunk {
                 let n = &nets[k];
                 cells.clear();
@@ -407,14 +356,23 @@ io.read_guides -guides out/help/read_guides.guide \
                     };
                     let (x0, x1) = (cell(&xs, r.lo.0), cell(&xs, r.hi.0) - 1);
                     let (y0, y1) = (cell(&ys, r.lo.1), cell(&ys, r.hi.1) - 1);
-                    job.charge(u64::from(if horizontal[l] { y1 - y0 } else { x1 - x0 }))?;
                     cells.push((u8::try_from(l).unwrap_or(u8::MAX), x0, x1, y0, y1));
                 }
-                out.push((row, below, route_of(&horizontal, &cells)));
+                job.charge(cell_area(&cells))?;
+                pins.clear();
+                if let Some(i) = source.net_index(NetId::new(row)) {
+                    view.pins(i as usize, &mut pts);
+                    pins.extend(pts.iter().map(|&c| pin_cell(c)));
+                    pins.sort_unstable();
+                    pins.dedup();
+                }
+                let t = region_tree(&horizontal, &cells, &pins);
+                out.push((row, below, t, pins.clone()));
             }
             Ok(out)
         })?;
-        let (mut count_rects, mut dropped, mut below_min) = (0, 0, 0);
+        let (mut count_rects, mut split, mut below_min) = (0, 0_u64, 0);
+        let (mut cut_pins, mut first_split) = (0_u64, Vec::new());
         let mut g = Groute::new(GrouteGrid {
             xs: xs.clone(),
             ys: ys.clone(),
@@ -430,11 +388,19 @@ io.read_guides -guides out/help/read_guides.guide \
             capacity: None,
         });
         let mut with_guide = vec![false; d.nets.len() as usize];
-        for (row, below, (wires, vias, pins, gone)) in routes.into_iter().flatten() {
+        for (row, below, tree, pins) in routes.into_iter().flatten() {
             with_guide[row as usize] = true;
-            dropped += gone;
             below_min += below;
-            g.push(row, &wires, &vias, &pins);
+            if tree.unreached > 0 {
+                split += 1;
+                cut_pins += u64::from(tree.unreached);
+                if first_split.len() < 5
+                    && let Ok(n) = sc_io::def::write::net_name(d, NetId::new(row))
+                {
+                    first_split.push(n);
+                }
+            }
+            g.push(row, &tree.wires, &tree.vias, &pins);
         }
         for n in &nets {
             count_rects += n.rects.len() as u64;
@@ -450,10 +416,13 @@ io.read_guides -guides out/help/read_guides.guide \
                 ),
             ));
         }
-        if dropped > 0 {
+        if split > 0 {
             ctx.env.emit(Diagnostic::new(
-                GUIDE_CELLS_DROPPED,
-                format!("{dropped} single GCells of the guide file join nothing and are left out"),
+                GUIDE_NET_SPLIT,
+                format!(
+                    "{split} nets have a guide that does not join their pins ({cut_pins} pins left out); first: {}",
+                    first_split.join(", ")
+                ),
             ));
         }
         if below_min > 0 {
@@ -479,7 +448,7 @@ io.read_guides -guides out/help/read_guides.guide \
             columns,
             rows,
             missing,
-            dropped,
+            split,
             below: below_min,
         })
     }
@@ -489,7 +458,7 @@ io.read_guides -guides out/help/read_guides.guide \
 mod tests {
     #![allow(clippy::unwrap_used, reason = "test code")]
 
-    use super::{grid_limits, route_of};
+    use super::grid_limits;
 
     #[test]
     fn the_limits_of_the_grid_are_named() {
@@ -503,40 +472,5 @@ mod tests {
         let e = grid_limits(2, 2, 33).unwrap_err();
         assert_eq!(e.code().as_str(), "RTE0003");
         assert!(e.message.contains("33 routing layers"), "{}", e.message);
-    }
-
-    #[test]
-    fn rectangles_become_wires_vias_and_pins_by_hand() {
-        // met1 horizontal, met2 vertical, met3 horizontal. A wire on met1 in row 0 from column 0
-        // to 2, a single cell on met2 over its column 2 (a via), a wire on met2 in column 5 from
-        // row 1 to 2, a single cell on met1 under it (a via from below), a lone cell on met1 (a
-        // pin) and a lone cell on met3 (nothing).
-        let h = [true, false, true];
-        let (wires, vias, pins, dropped) = route_of(
-            &h,
-            &[
-                (0, 0, 2, 0, 0),
-                (1, 2, 2, 0, 0),
-                (1, 5, 5, 1, 2),
-                (0, 5, 5, 2, 2),
-                (0, 9, 9, 9, 9),
-                (2, 7, 7, 7, 7),
-            ],
-        );
-        assert_eq!(wires, [(0, 0, 0, 2), (1, 5, 1, 2)]);
-        assert_eq!(vias, [(0, 2, 0), (0, 5, 2)]);
-        assert_eq!(pins, [(9, 9)]);
-        assert_eq!(dropped, 1);
-    }
-
-    #[test]
-    fn touching_rectangles_merge_and_wide_ones_give_a_wire_per_line() {
-        let h = [true, false];
-        // Two pieces of row 1 that touch, then a rectangle over rows 3 and 4.
-        let (wires, vias, pins, dropped) =
-            route_of(&h, &[(0, 0, 1, 1, 1), (0, 2, 4, 1, 1), (0, 0, 2, 3, 4)]);
-        assert_eq!(wires, [(0, 1, 0, 4), (0, 3, 0, 2), (0, 4, 0, 2)]);
-        assert!(vias.is_empty() && pins.is_empty());
-        assert_eq!(dropped, 0);
     }
 }

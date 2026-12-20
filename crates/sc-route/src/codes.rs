@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net. `RTE0030` is retired and never reused.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -61,8 +61,6 @@ pub const GUIDE_LAYER_UNKNOWN: Code = Code::error("RTE0027");
 pub const GUIDE_OUTSIDE_DIE: Code = Code::error("RTE0028");
 /// Nets with two or more connections have no route guide.
 pub const GUIDE_NET_MISSING: Code = Code::warning("RTE0029");
-/// Single `GCell`s of a route guide file that join nothing.
-pub const GUIDE_CELLS_DROPPED: Code = Code::note("RTE0030");
 /// Rectangles of a route guide file on routing layers below the lowest layer of the route.
 pub const GUIDE_BELOW_MIN: Code = Code::note("RTE0031");
 /// A route guide rectangle does not cover whole `GCell`s of the grid given.
@@ -105,6 +103,8 @@ pub const ESTIMATOR_NET_COUNT: Code = Code::error("RTE0049");
 pub const RESERVE_ACCESS_LAYER: Code = Code::warning("RTE0050");
 /// The repair of the detailed route was stopped by a cancel and kept its best state.
 pub const REPAIR_CANCELLED: Code = Code::warning("RTE0051");
+/// The guide of a net does not join its pins.
+pub const GUIDE_NET_SPLIT: Code = Code::warning("RTE0052");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -122,11 +122,6 @@ pub const CODES: &[CodeInfo] = &[
         code: GUIDE_OUTSIDE_DIE,
         summary: "route guide outside the die",
         explanation: "A rectangle of a route guide file reaches outside the die of the design. The message names the net and gives the rectangle. Severity: error.",
-    },
-    CodeInfo {
-        code: GUIDE_CELLS_DROPPED,
-        summary: "route guide cells left out",
-        explanation: "A rectangle of a route guide file covers one GCell, the net has that GCell on neither neighbouring layer and the layer is not the lowest, so the cell joins nothing and is left out. The message gives the count. Severity: note.",
     },
     CodeInfo {
         code: GUIDE_BELOW_MIN,
@@ -157,6 +152,11 @@ pub const CODES: &[CodeInfo] = &[
         code: REPAIR_CANCELLED,
         summary: "the repair of the detailed route was cancelled and kept its best state",
         explanation: "`route.detailed` was cancelled (SIGINT or SIGTERM of `siliconcraft run`, or a cancel of the session) while its repair ran, after its first iteration ended. The repair stopped at its next check, dropped the iteration it was in and ended as at its last row: the state with the fewest violations of the iterations that ended is stored, checked and written with its violation report and metrics. The message gives the last iteration that ended, the iteration whose state is kept and its violations. The step ends, and the run ends after it as cancelled, so no later step runs on a route that did not finish. Run the step again, or set `route.detailed.iterations`, to route further. Severity: warning.",
+    },
+    CodeInfo {
+        code: GUIDE_NET_SPLIT,
+        summary: "route guide that does not join the pins of its net",
+        explanation: "`io.read_guides` stores, per net, one tree inside its guide that joins its pins. The guide of some nets does not: a pin lies in a GCell that the guide does not cover, or the cells of the guide that hold pins are not connected through the cells and layers of the guide. The pins the tree does not reach are left out of it, and the detailed router joins them without the guide. The message gives the count of such nets, their pins left out and the first net names. Severity: warning.",
     },
     CodeInfo {
         code: WRONG_WAY_RULES,

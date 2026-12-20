@@ -8,6 +8,7 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::Path;
 
 use sc_api::knob::Knobs as _;
@@ -18,6 +19,10 @@ use crate::timing_driven::{new_ctx, run, sclib, standard};
 const SIDE: i64 = 6900;
 
 fn placed() -> sc_kernel::Ctx {
+    placed_from(&Path::new(crate::manifest_dir()).join("../sc-io/testdata/def/sky130_flat.def"))
+}
+
+fn placed_from(def: &Path) -> sc_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RouteEstimateKnobs::defs()
@@ -40,7 +45,6 @@ fn placed() -> sc_kernel::Ctx {
         json!({"corner": "tt", "sclib": [sclib(&reg)]}),
     )
     .unwrap();
-    let def = Path::new(crate::manifest_dir()).join("../sc-io/testdata/def/sky130_flat.def");
     run(
         &reg,
         "io.read_placed_def",
@@ -121,7 +125,7 @@ fn guides_read_back_cover_the_same_gcells_and_route_with_no_open() {
     let blocks = text.lines().filter(|l| *l == "(").count() as u64;
     assert_eq!(out["nets"].as_u64(), Some(blocks));
     assert_eq!(out["missing"].as_u64(), Some(0), "{out}");
-    assert_eq!(out["dropped"].as_u64(), Some(0), "{out}");
+    assert_eq!(out["split"].as_u64(), Some(0), "{out}");
     assert_eq!(out["below"].as_u64(), Some(0), "{out}");
     let again = dir.path().join("again.guide");
     run(
@@ -261,7 +265,7 @@ fn nets_without_a_guide_and_the_pin_stack_give_their_diagnostics() {
     assert_eq!(out["nets"].as_u64(), Some(1));
     assert_eq!(out["missing"].as_u64(), Some(nets - 1), "{out}");
     assert_eq!(out["below"].as_u64(), Some(1), "{out}");
-    assert_eq!(out["dropped"].as_u64(), Some(1), "{out}");
+    assert_eq!(out["split"].as_u64(), Some(1), "{out}");
     let (diags, _) = ctx.env.events.take_sorted();
     let message = |code: &str| {
         diags
@@ -273,6 +277,127 @@ fn nets_without_a_guide_and_the_pin_stack_give_their_diagnostics() {
     assert!(
         message("RTE0029").starts_with(&format!("{} nets with two or more connections", nets - 1)),
     );
-    assert!(message("RTE0030").starts_with("1 single GCells"));
+    assert!(message("RTE0052").starts_with("1 nets have a guide that does not join their pins"));
     assert!(message("RTE0031").contains("below `met1`"));
+}
+
+/// The stored route of the database.
+fn stored(ctx: &sc_kernel::Ctx) -> sc_route::groute::Groute {
+    let snap = ctx.db.snapshot();
+    snap.design
+        .ext::<sc_route::groute::Groute>(&sc_route::groute::GROUTE)
+        .unwrap()
+        .clone()
+}
+
+/// The length of a net's wires in `GCell`s.
+fn length(g: &sc_route::groute::Groute, net: u32) -> u32 {
+    let r = g.routes().find(|r| r.net == net).unwrap();
+    r.wires.iter().map(|w| u32::from(w.3 - w.2)).sum()
+}
+
+/// The guide file of `route.global` on the DEF, and the context that wrote it.
+fn written_in(dir: &Path) -> (sc_kernel::Ctx, std::path::PathBuf) {
+    let reg = standard();
+    let mut a = placed();
+    run(
+        &reg,
+        "route.global",
+        &mut a,
+        json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
+    )
+    .unwrap();
+    let path = dir.join("a.guide");
+    run(
+        &reg,
+        "io.write_guides",
+        &mut a,
+        json!({"out": path.display().to_string()}),
+    )
+    .unwrap();
+    (a, path)
+}
+
+#[test]
+fn the_guides_of_route_global_read_back_as_the_route_they_came_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, path) = written_in(dir.path());
+    let mut b = placed();
+    read(&mut b, &path).unwrap();
+    assert_eq!(stored(&a).nets, stored(&b).nets);
+}
+
+#[test]
+fn patches_around_the_pins_add_no_wire() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, path) = written_in(dir.path());
+    let text = std::fs::read_to_string(&path).unwrap();
+    let g = stored(&a);
+    // The net with the most pins and wire; its guide gets a 3x3 patch on met1 and met2 around
+    // every pin.
+    let net = g
+        .routes()
+        .max_by_key(|r| (r.pins.len(), r.wires.len()))
+        .unwrap();
+    let mut b = placed();
+    read(&mut b, &path).unwrap();
+    let plain = length(&stored(&b), net.net);
+    let name = {
+        let snap = a.db.snapshot();
+        sc_io::def::write::net_name(&snap.design, sc_core::id::NetId::new(net.net)).unwrap()
+    };
+    let mut rects = String::new();
+    let mut take = false;
+    for line in text.lines() {
+        if line == name {
+            take = true;
+        } else if take && line == ")" {
+            break;
+        } else if take && line != "(" {
+            rects.push_str(line);
+            rects.push('\n');
+        }
+    }
+    let (cols, rows) = (g.grid.xs.len() - 1, g.grid.ys.len() - 1);
+    for &(x, y) in net.pins {
+        let (x, y) = (usize::from(x), usize::from(y));
+        for layer in ["met1", "met2"] {
+            let (x0, y0) = (
+                g.grid.xs[x.saturating_sub(1)],
+                g.grid.ys[y.saturating_sub(1)],
+            );
+            let (x1, y1) = (g.grid.xs[(x + 2).min(cols)], g.grid.ys[(y + 2).min(rows)]);
+            writeln!(rects, "{x0} {y0} {x1} {y1} {layer}").unwrap();
+        }
+    }
+    let patched = dir.path().join("patched.guide");
+    std::fs::write(&patched, format!("{name}\n(\n{rects})\n")).unwrap();
+    let mut c = placed();
+    read(&mut c, &patched).unwrap();
+    let got = stored(&c);
+    assert_eq!(got.routes().count(), 1);
+    assert!(
+        length(&got, net.net) <= plain,
+        "{} against {plain}",
+        length(&got, net.net)
+    );
+    assert!(got.routes().next().unwrap().wires.len() <= net.wires.len() + net.pins.len());
+}
+
+#[test]
+fn a_guide_that_misses_a_pin_is_rte0052_and_names_the_pins_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = written(dir.path());
+    let (file, _) = with_first_net(&text, "0 0 6900 6900 met1\n");
+    let path = dir.path().join("one.guide");
+    std::fs::write(&path, file).unwrap();
+    let mut ctx = placed();
+    read(&mut ctx, &path).unwrap();
+    let (diags, _) = ctx.env.events.take_sorted();
+    let d = diags
+        .iter()
+        .map(|(_, _, d)| d)
+        .find(|d| d.code().as_str() == "RTE0052")
+        .unwrap();
+    assert!(d.message.contains("pins left out"), "{}", d.message);
 }

@@ -172,7 +172,7 @@ clk
 )
 ```
 
-This is the start of the guide file of the counter. `io.read_guides -guides <file> -min_layer <layer> -max_layer <layer> -tile_um <side>` goes the other way: it stores the guides of another router as the global route, so that `route.detailed` follows them on the same placement. Every rectangle must cover whole GCells of the `tile_um` you give. The options are on the reference pages of [`route.global`](/reference/commands/route-global/), [`io.write_guides`](/reference/commands/io-write_guides/) and [`io.read_guides`](/reference/commands/io-read_guides/); the method is on [Global routing](/design/routing/global-routing/).
+This is the start of the guide file of the counter. `io.read_guides -guides <file> -min_layer <layer> -max_layer <layer> -tile_um <side>` goes the other way: it stores the guides of another router as the global route, so that `route.detailed` follows them on the same placement. The guide of a net is the region its route may use: the command stores one tree inside it that joins the pins, so patches around pins add no wire. Every rectangle must cover whole GCells of the `tile_um` you give. The options are on the reference pages of [`route.global`](/reference/commands/route-global/), [`io.write_guides`](/reference/commands/io-write_guides/) and [`io.read_guides`](/reference/commands/io-read_guides/); the method is on [Global routing](/design/routing/global-routing/).
 </GuideSection>
 
 ### Maze search

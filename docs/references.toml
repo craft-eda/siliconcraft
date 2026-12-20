@@ -5026,3 +5026,12 @@ authors = ["The OpenROAD Project"]
 title = "OpenROAD: detailed placement, the displacement limit of improve_placement"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/bc091d12d254c358c3fa97e435343ca59c46a01f/openroad/dpl/src/optimization/detailed_manager.cxx"
 note = "At commit bc091d12d254c358c3fa97e435343ca59c46a01f: Opendp.tcl improve_placement passes the two values unchanged, Optdp.cpp Opendp::improvePlacement calls DetailedMgr::setMaxDisplacement, which multiplies each by the row height; DetailedMgr::addToMoveList refuses a move whose distance from the original position (getOrigLeft, getOrigBottom) exceeds the limit; detailed_global.cxx builds the search box of global swap and of random moves from the limits."
+
+[takahashi80]
+authors = ["H. Takahashi", "A. Matsuyama"]
+title = "An Approximate Solution for the Steiner Problem in Graphs"
+venue = "Mathematica Japonica"
+volume = "24(6)"
+pages = "573-577"
+year = 1980
+summary = "A heuristic for the Steiner tree in a graph: start from one terminal and repeatedly join the nearest terminal not yet in the tree by a shortest path, which is within a factor of two of the optimum. `io.read_guides` uses it to connect the pins of a net inside the region of its route guide."

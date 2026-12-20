@@ -29,6 +29,7 @@ pub mod detailed;
 pub mod estimator;
 pub mod grid;
 pub mod groute;
+pub mod guide_tree;
 pub mod host;
 pub mod knobs;
 pub mod maze;
