@@ -44,3 +44,13 @@ commit = "9cb71a9e09"
 date = "2026-12-20"
 loadavg = "10.0/9.9"
 reason = "run 20261220T095128Z, one job, 8 threads; a stray partial synthesis ran alongside for about 20 minutes: the whole flow with run.self_check costs about 20056 CPU s (check 9105, buffer 5390, map 2847, opt 850), above the default of 2200 s; check grew from 5630 and buffer from 4594 since 2026-12-17, both covered by the issue of the check and buffer run time"
+
+[[cpu_limit]]
+variant = "snitch_cluster.default_blocks"
+kit = "sky130"
+measured_cpu_s = 5773
+margin_percent = 125
+commit = "862e22d928"
+date = "2026-12-20"
+loadavg = "4.6/6.4"
+reason = "run 20261220T155340Z, one job, 8 threads: the whole flow with run.self_check and the core complex as a block costs about 5773 CPU s (check 3394, buffer 1753, opt 152), above the default of 2200 s"
