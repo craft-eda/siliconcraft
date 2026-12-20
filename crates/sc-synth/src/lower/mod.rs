@@ -18,6 +18,13 @@
 //! `cmp`, `shift`, `mul` (`mul`, `add` of more than two operands and the counter tree) and
 //! `div` (divide and remainder) hold the rules by op family.
 //!
+//! Every register control stays on its flop except one: a synchronous reset to a value that is
+//! not a constant. The Bit IR flop (`sc_bit::DffSpec`, `SeqInfo`) holds a synchronous control
+//! only as `(literal, SetReset)`, a set or a reset, so no field carries a reset value. The
+//! lowering folds that reset into the data (`state.rs`: `rst ? value : d`); it is the one
+//! mechanical form of that construct, not a choice. The choice of the other controls belongs
+//! to the pass `legalize_dff`.
+//!
 //! [`check::self_check`] compares the result with the reference evaluator on random patterns.
 
 mod arith;
