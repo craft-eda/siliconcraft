@@ -826,7 +826,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: UNTIMED_SINKS,
         summary: "sinks with no required time",
-        explanation: "The tree step found sinks of the net that no constrained setup or hold path reaches (the timer has no slack for them: an asynchronous pin whose recovery and removal checks have no launch, a pin behind a false path, a pin that reaches no endpoint). A cluster with none of the timed sinks of the net is sized by the capacitance, transition and fanout limits of the largest buffer, not by the gain `opt.fanout_gain`. The message names the net, the count of such sinks and of all its sinks, and the fanout bound of those clusters with its source: the limit of the largest buffer or `opt.max_fanout`, or, with neither, the backstop of the design-rule repair. Set `set_max_fanout` or `opt.max_fanout` to choose it. Severity: note.",
+        explanation: "The tree step found sinks of the net that no constrained setup or hold path reaches (the timer has no slack for them: an asynchronous pin whose recovery and removal checks have no launch, a pin behind a false path, a pin that reaches no endpoint). A cluster with none of the timed sinks of the net is sized by the capacitance, transition and fanout limits of the largest buffer, not by the gain `opt.fanout_gain`. The message names the net, the count of such sinks and of all its sinks, and the fanout bound of those clusters with its source: the limit of the largest buffer or `opt.max_fanout`, or, with neither, the built-in bound of the trees for untimed sinks (50). Set `set_max_fanout` or `opt.max_fanout` to choose it. Severity: note.",
     },
     CodeInfo {
         code: TIMING_TREES,
@@ -836,7 +836,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DRV_FALLBACK_FANOUT,
         summary: "drivers got the fallback fanout limit",
-        explanation: "The design-rule repair gives a driver that has no fanout limit from the constraints (`set_max_fanout`) or the library (`max_fanout`, `default_max_fanout`) a fallback limit: `opt.max_fanout` when it is above 0, else the built-in backstop of 50. The message gives the count of such drivers at the start of the run, the value and its source. Set `set_max_fanout` or `opt.max_fanout` to choose the limit. Severity: note.",
+        explanation: "The design-rule repair gives a driver that has no fanout limit from the constraints (`set_max_fanout`) or the library (`max_fanout`, `default_max_fanout`) a fallback limit: `opt.max_fanout` when it is above 0. The message gives the count of such drivers at the start of the run and the value. With `opt.max_fanout` at 0 there is no fallback limit and no such note: the fanout of such a driver is not checked, and the summary `OPT0130` says so. Set `set_max_fanout` or `opt.max_fanout` to choose the limit. Severity: note.",
     },
     CodeInfo {
         code: PHASE_NO_PASS,

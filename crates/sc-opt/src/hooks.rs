@@ -96,8 +96,9 @@ pub enum DrvFault {
     /// The drive resistance of the strongest buffer is no floor for the walk of a net an input
     /// port drives (`drv.port_no_floor`).
     PortNoFloor,
-    /// A driver with no fanout limit has none, not the backstop (`drv.no_backstop`).
-    NoBackstop,
+    /// A driver with no fanout limit from the constraints, the library or `opt.max_fanout` gets
+    /// a built-in limit of 50 loads (`drv.backstop`).
+    Backstop,
     /// The note of the fallback fanout limit is not given (`drv.no_fallback_note`).
     NoFallbackNote,
     /// The nets on the input pins of a resized driver are not repaired again
@@ -573,7 +574,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "drv.no_length_margin",
     "drv.tristate_tree",
     "drv.port_no_floor",
-    "drv.no_backstop",
+    "drv.backstop",
     "drv.no_fallback_note",
     "drv.no_requeue",
     "drv.cross_no_reuse",

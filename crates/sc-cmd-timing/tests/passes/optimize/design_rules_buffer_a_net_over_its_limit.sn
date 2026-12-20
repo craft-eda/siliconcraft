@@ -148,5 +148,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a)
 # CHECK-NEXT: // diag TIM0210: 8 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y0, y1, y2, y3, y4, ...)
 # CHECK-NEXT: // diag TIM0501: 8 endpoints have no capture clock and are not timed; first: `y0`, `y1`, `y2`, `y3`, `y4`, `y5`, `y6`, `y7`
-# CHECK-NEXT: // diag OPT0139: 10 drivers have no fanout limit from the constraints or the library; they get 50 from the built-in backstop (`opt.max_fanout` is 0)
-# CHECK-NEXT: // diag OPT0130: repaired 1 nets over 1 levels: 3 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 1 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with 50 as the fanout limit of a driver with none, the transition limits scaled by 1 and the capacitance limits by 1)
+# CHECK-NEXT: // diag OPT0130: repaired 1 nets over 1 levels: 3 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 1 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 1 and the capacitance limits by 1)

@@ -1544,8 +1544,8 @@ fn trees(
         if b.untimed_sinks > 0 {
             let (fo, backstop) = b.untimed_fanout;
             let source = if backstop {
-                "the backstop of the design-rule repair: no limit from the library, the \
-                 constraints or `opt.max_fanout`"
+                "the built-in bound of the trees: no limit from the library, the constraints \
+                 or `opt.max_fanout`"
             } else {
                 "the limit of the largest buffer or `opt.max_fanout`"
             };

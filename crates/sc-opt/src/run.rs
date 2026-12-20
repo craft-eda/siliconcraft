@@ -469,7 +469,7 @@ impl Builder<'_> {
             let sinks = stage_sinks(terms, fixed);
             return self.cx.stage_over(cap, fo, &sinks, mt, entry, true);
         };
-        // A driver with no limit takes the fallback of the repair when no sink is timed, as a
+        // A driver with no limit takes the built-in bound of the trees when no sink is timed, as a
         // cluster of untimed terminals does (`Cx::fanout_limit_of`).
         let drv_fo = d_fanout.min(k.max_fanout);
         let drv_fo = if timed(terms, fixed) {
@@ -750,7 +750,7 @@ impl Builder<'_> {
             } else {
                 f64::INFINITY
             },
-            // The backstop only when no buffer and no knob gives a limit, the rule of
+            // The built-in bound only when no buffer and no knob gives a limit, the rule of
             // `Cx::fanout_limit_of`; a buffer with a limit of its own keeps it.
             max_fanout: if any_timed
                 || input.knobs.max_fanout.is_finite()

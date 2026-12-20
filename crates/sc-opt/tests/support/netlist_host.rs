@@ -147,7 +147,7 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "drv.no_length_margin" => DrvFault::NoLengthMargin.into(),
         "drv.tristate_tree" => DrvFault::TristateTree.into(),
         "drv.port_no_floor" => DrvFault::PortNoFloor.into(),
-        "drv.no_backstop" => DrvFault::NoBackstop.into(),
+        "drv.backstop" => DrvFault::Backstop.into(),
         "drv.no_fallback_note" => DrvFault::NoFallbackNote.into(),
         "drv.no_requeue" => DrvFault::NoRequeue.into(),
         "drv.no_dedupe" => DrvFault::NoDedupe.into(),

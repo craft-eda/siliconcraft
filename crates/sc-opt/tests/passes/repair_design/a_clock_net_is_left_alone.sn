@@ -1,4 +1,5 @@
 # RUN: repair_design opt.max_fanout=4
+# MUTATE: drv.no_fallback_note
 sc.netlist 1
 liberty ../../libs/sky130.lib
 tech_lef ../../libs/sky130.tlef

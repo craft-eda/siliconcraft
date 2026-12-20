@@ -106,5 +106,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0437: 1 nets have a driver waveform read above the last load point of the library and continued linearly; first: w0
 # CHECK-NEXT: // diag TIM0439: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: w0
 # CHECK-NEXT: // diag TIM0440: 1 nets have a driver waveform read above the last input slew point of the library and continued linearly; first: y0
-# CHECK-NEXT: // diag OPT0139: 3 drivers have no fanout limit from the constraints or the library; they get 50 from the built-in backstop (`opt.max_fanout` is 0)
-# CHECK-NEXT: // diag OPT0130: repaired 1 nets over 1 levels: 3 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 2 -> 0, capacitance 1 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with 50 as the fanout limit of a driver with none, the transition limits scaled by 0.6 and the capacitance limits by 1)
+# CHECK-NEXT: // diag OPT0130: repaired 1 nets over 1 levels: 3 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 2 -> 0, capacitance 1 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 0.6 and the capacitance limits by 1)

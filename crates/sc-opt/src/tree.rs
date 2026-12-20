@@ -96,7 +96,7 @@ pub struct NetBuild {
     pub sinks: u64,
     pub untimed_sinks: u64,
     /// The fanout bound of a cluster of untimed terminals (`Cx::fanout_limit_of` before the
-    /// share), and whether it is the backstop of the repair (no limit from the largest buffer
+    /// share), and whether it is the built-in bound of the trees (no limit from the largest buffer
     /// or `opt.max_fanout`).
     pub untimed_fanout: (f64, bool),
     /// The block module whose port a punch would have added: the net stopped at the block

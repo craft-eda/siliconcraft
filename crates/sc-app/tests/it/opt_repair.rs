@@ -196,7 +196,7 @@ fn without_set_max_fanout_the_fanout_limit_is_opt_max_fanout() {
 }
 
 #[test]
-fn with_no_fanout_limit_below_the_backstop_nothing_is_a_fanout_violation() {
+fn with_no_fanout_limit_nothing_is_a_fanout_violation() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(dir.path(), &ten(), 1000, "");
     let before = c.db.snapshot().epoch;

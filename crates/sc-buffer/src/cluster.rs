@@ -24,12 +24,12 @@
 //! to the gain as well; a cluster of untimed terminals only to the limits, since its delay meets
 //! no requirement: the largest cluster one stage of the largest buffer carries within them
 //! (the design-rule bound of a buffer tree of \[@alpert02\], without the delay objective). With
-//! no fanout limit from the library or `max_fanout` such a cluster takes the fallback of the
-//! design-rule repair ([`crate::FANOUT_BACKSTOP`]), which the gain does not replace there.
+//! no fanout limit from the library or `max_fanout` such a cluster takes the built-in
+//! bound of the trees ([`crate::FANOUT_BACKSTOP`]), which the gain does not replace there.
 //! Whether a member is timed only lowers the capacitance bound of a longer prefix, so the load
 //! that the bisection tests still grows with the prefix against a bound that can only fall. The
 //! fanout bound is tested only by the scan before the bisection, which stops at the first
-//! terminal over it; a timed member lifts the backstop there, as a timed cluster has never had
+//! terminal over it; a timed member lifts the built-in bound there, as a timed cluster has never had
 //! it (its gain bound holds the load).
 //!
 //! The arrays of one level are sized by its terminals: the order, one cluster list and one
@@ -106,7 +106,7 @@ pub fn curve_order(terms: &[Term]) -> Vec<usize> {
 }
 
 /// The fanout limit `lim` of a stage with no timed sink: `lim`, or [`crate::FANOUT_BACKSTOP`]
-/// when it is unbounded, the fallback the design-rule repair gives a driver with no limit.
+/// when it is unbounded, the built-in bound of the trees.
 #[must_use]
 pub fn untimed_fanout(lim: f64) -> f64 {
     if lim.is_finite() {
@@ -188,7 +188,7 @@ impl Cx<'_> {
 
     /// The fanout load that one stage of the largest buffer may drive: the share of the limit of
     /// the buffer and of `max_fanout`; for a stage with no `timed` sink, which the gain does
-    /// not bound, the fallback of the design-rule repair ([`untimed_fanout`]) when neither gives
+    /// not bound, the built-in bound of the trees ([`untimed_fanout`]) when neither gives
     /// one.
     #[must_use]
     pub fn fanout_limit_of(&self, timed: bool) -> f64 {

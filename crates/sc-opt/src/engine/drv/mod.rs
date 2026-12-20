@@ -88,10 +88,6 @@ pub mod region;
 pub mod size;
 pub mod wire;
 
-/// The fanout limit of a driver that has none from the constraints, the library or
-/// `opt.max_fanout` (in `sc-buffer`, which the trees share).
-pub use sc_buffer::FANOUT_BACKSTOP;
-
 /// The violations of the three classes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -179,8 +175,6 @@ pub struct RepairDesign {
     pub rules: Rules,
     /// The margin of the slew limits in percent, which `rules` applies in the timer.
     pub slew_margin: f64,
-    /// Whether the fanout limit of a driver that has none is the backstop, not `opt.max_fanout`.
-    pub backstop: bool,
     /// The longest wire in um, 0 for none.
     pub max_wire_length_um: f64,
     /// Whether the new cells are placed in each wave.
@@ -200,7 +194,8 @@ pub struct RepairDesign {
 impl RepairDesign {
     /// The pass for the knobs of `db`'s run: the buffers of `opt.buffers`, the margins of
     /// The stage `buffer` (the margins of every limit the timer reads), the fanout limit of
-    /// `opt.max_fanout` (the backstop without it) and `opt.repair_design.max_wire_length_um`.
+    /// `opt.max_fanout` (none without it: a driver with no limit from the constraints or the
+    /// library then has no fanout check) and `opt.repair_design.max_wire_length_um`.
     ///
     /// # Errors
     /// The errors of the knobs, of `synth.dont_use` and of the buffer list.
@@ -221,21 +216,19 @@ impl RepairDesign {
             ));
         };
         let buffers = usable_buffers(libs, &ok.buffers, &dont_use).map_err(|mut d| d.remove(0))?;
-        #[allow(clippy::cast_precision_loss, reason = "a limit")]
-        let fallback = if ok.max_fanout > 0 {
-            ok.max_fanout as f64
-        } else {
-            FANOUT_BACKSTOP
-        };
+        let fallback = (ok.max_fanout > 0).then(|| {
+            #[allow(clippy::cast_precision_loss, reason = "a limit")]
+            let v = ok.max_fanout as f64;
+            v
+        });
         Ok(RepairDesign {
             sizes: Sizes::new(libs, |n| dont_use.matches(n)),
             buffers,
             rules: Rules {
-                fanout_fallback: Some(fallback),
+                fanout_fallback: fallback,
                 margin: LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
             },
             slew_margin: bk.slew_margin,
-            backstop: ok.max_fanout <= 0,
             max_wire_length_um: rk.max_wire_length_um,
             legalize,
             overlay: None,
@@ -1442,14 +1435,9 @@ impl<'a> Drv<'a> {
             && !armed(DrvFault::NoFallbackNote)
             && let Some(limit) = self.pass.rules.fanout_fallback
         {
-            let source = if self.pass.backstop {
-                "the built-in backstop (`opt.max_fanout` is 0)"
-            } else {
-                "`opt.max_fanout`"
-            };
             let msg = format!(
-                "{} drivers have no fanout limit from the constraints or the library; they get {} from {}",
-                self.out.fallback_drivers, limit, source
+                "{} drivers have no fanout limit from the constraints or the library; they get {} from `opt.max_fanout`",
+                self.out.fallback_drivers, limit
             );
             self.env.emit(Diagnostic::new(DRV_FALLBACK_FANOUT, msg));
         }
@@ -1457,7 +1445,7 @@ impl<'a> Drv<'a> {
             |id: Option<NetId>| id.map_or_else(String::new, |i| format!(" (first `{}`)", name(i)));
         let o = &self.out;
         let msg = format!(
-            "repaired {} nets over {} levels: {} buffers, {} resizes; left: {} nets with a load in another module{}, {} nets with a marked object{}; slew {} -> {}, capacitance {} -> {}, fanout {} -> {} (counted as `timing.drc` counts, with {} as the fanout limit of a driver with none, the transition limits scaled by {} and the capacitance limits by {})",
+            "repaired {} nets over {} levels: {} buffers, {} resizes; left: {} nets with a load in another module{}, {} nets with a marked object{}; slew {} -> {}, capacitance {} -> {}, fanout {} -> {} (counted as `timing.drc` counts, with {}, the transition limits scaled by {} and the capacitance limits by {})",
             o.nets,
             o.levels,
             o.buffers,
@@ -1472,10 +1460,10 @@ impl<'a> Drv<'a> {
             o.end.cap,
             o.start.fanout,
             o.end.fanout,
-            self.pass
-                .rules
-                .fanout_fallback
-                .map_or("no".to_owned(), |f| f.to_string()),
+            self.pass.rules.fanout_fallback.map_or_else(
+                || "no fanout check of a driver with no limit".to_owned(),
+                |f| format!("{f} as the fanout limit of a driver with none")
+            ),
             self.pass.rules.margin.transition,
             self.pass.rules.margin.capacitance
         );
@@ -1492,8 +1480,8 @@ impl Pass<NetlistSubject> for RepairDesign {
 
     fn run(&mut self, subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
         self.out = DrvOutcome::default();
-        if self.backstop && armed(DrvFault::NoBackstop) {
-            self.rules.fanout_fallback = None;
+        if self.rules.fanout_fallback.is_none() && armed(DrvFault::Backstop) {
+            self.rules.fanout_fallback = Some(50.0);
         }
         let check = sc_synth::self_check_on(&env.knobs)?;
         let overlay = self.overlay.take();

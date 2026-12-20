@@ -80,7 +80,7 @@ note[PLC0605]: 1 changed cells needed a window of twice the width
 note[OPT0044]: 103 of 182 cells the repair inserted or resized moved to the nearest free sites: median 0.9 um, largest 9.6 um (`g1019`)
 note[OPT0172]: 10 buffers have another `cell_footprint` than the data family and are kept out of the list (first: sky130_fd_sc_hd__clkbuf_1, sky130_fd_sc_hd__clkbuf_16, sky130_fd_sc_hd__clkbuf_2)
 warning[OPT0137]: 1 nets still break a limit and no move is left, first `n321`
-note[OPT0130]: repaired 133 nets over 20 levels: 80 buffers, 102 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 566 -> 2, capacitance 0 -> 0, fanout 31 -> 0 (counted as `timing.drc` counts, with 50 as the fanout limit of a driver with none, the transition limits scaled by 1 and the capacitance limits by 1)
+note[OPT0130]: repaired 133 nets over 20 levels: 80 buffers, 102 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 566 -> 2, capacitance 0 -> 0, fanout 31 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 1 and the capacitance limits by 1)
 ✓ drc.after
 warning[TIM0708]: 2 pins above their transition limit; worst: `g321/Y` (rise edge) value 261.9984505234479 ps, limit 250 ps (sdc_design)
 note[APP1316]: after: 2 slew and 0 fanout violations
@@ -112,10 +112,9 @@ siliconcraft run out/mac/full.tcl --run-dir out/mac/full 2>&1
 
 ```text out
 ✓ constraints
-✓ full  synthesize   DRV 0 → 0   area +0.07 %   1 iteration · stopped: no design-rule violation is left
+✓ full  synthesize   DRV 0 → 0   area +0.00 %   0 iterations · stopped: no design-rule violation is left
     iter   nets_fixed   buffers   DRV   area µm²   moves
        0            0         0     0      7 089
-       1            0         1     0      7 094   resize 1 · buffer 1
     2 more loops in the run record
 note[SYN0005]: pass retype_array_reg was not compared with its input
 note[SYN0005]: pass csa_merge was not compared with its input
@@ -153,8 +152,7 @@ note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the li
 note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[OPT0172]: 10 buffers have another `cell_footprint` than the data family and are kept out of the list (first: sky130_fd_sc_hd__clkbuf_1, sky130_fd_sc_hd__clkbuf_16, sky130_fd_sc_hd__clkbuf_2)
-note[OPT0139]: 853 drivers have no fanout limit from the constraints or the library; they get 50 from the built-in backstop (`opt.max_fanout` is 0)
-note[OPT0130]: repaired 2 nets over 1 levels: 1 buffers, 1 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 0 -> 0, fanout 1 -> 0 (counted as `timing.drc` counts, with 50 as the fanout limit of a driver with none, the transition limits scaled by 1 and the capacitance limits by 1)
+note[OPT0130]: repaired 0 nets over 0 levels: 0 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 0 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 1 and the capacitance limits by 1)
 note: 22 more SYN0005 in the run record
 note: 9 more TIM0304 in the run record
 note: 1 more TIM0110 in the run record
@@ -162,7 +160,7 @@ note: 1 more TIM0209 in the run record
 note: 1 more TIM0509 in the run record
 ```
 
-The step line says that no design-rule violation is left, after one iteration and 0.07 percent of area. The step model of the remap meets the clock of this unit, so the tree step takes no net (`OPT0150`); a unit that misses its clock under the model gets a tree on the nets with a failing sink, so that their critical sinks stay near the driver (one `OPT0005` for each tree). The iteration is the repair: 2 nets needed it on the trial placement, with one buffer and one resize (`OPT0130`).
+The step line says that no design-rule violation is left: the unit had none, so the repair made no iteration and added no area. The step model of the remap meets the clock of this unit, so the tree step takes no net (`OPT0150`); a unit that misses its clock under the model gets a tree on the nets with a failing sink, so that their critical sinks stay near the driver (one `OPT0005` for each tree). The iteration is the repair: 2 nets needed it on the trial placement, with one buffer and one resize (`OPT0130`).
 
 **Taking buffers out and building them again.** Three more phases work on the buffers of a placed design.
 

@@ -22,9 +22,9 @@ pub mod vg;
 
 pub use codes::CODES;
 
-/// The fanout limit of a driver that has none from the constraints, the library or
-/// `opt.max_fanout`: the backstop of the design-rule repair of `sc-opt` (its note `OPT0139`), and
-/// of a cluster of untimed terminals (`cluster::untimed_fanout`).
+/// The fanout bound of a cluster of untimed terminals of a buffer tree when the constraints, the
+/// library and `opt.max_fanout` give none (`cluster::untimed_fanout`). It is a bound of the trees
+/// only: the design-rule repair of `sc-opt` checks fanout only where a limit exists.
 pub const FANOUT_BACKSTOP: f64 = 50.0;
 pub use sizes::Sizes;
 pub use stage::{
