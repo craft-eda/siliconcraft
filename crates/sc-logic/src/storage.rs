@@ -186,10 +186,10 @@ pub struct Faults {
     /// The extraction ([`crate::fx`]) takes the divisor with the smallest saving above 0 each
     /// time, not the one with the largest.
     pub fx_least_divisor: bool,
-    /// `area_extract` ([`crate::area_extract`]) keeps a round that does not have fewer AND gates
-    /// than the job it started from.
+    /// The command `fx` ([`crate::area_extract`]) keeps a round that does not have fewer AND
+    /// gates than the job it started from.
     pub fx_keeps_any_round: bool,
-    /// A unit of `area_extract` may hold gates with a region tag.
+    /// A unit of the command `fx` ([`crate::area_extract`]) may hold gates with a region tag.
     pub fx_in_regions: bool,
     /// The proofs of the parallel sweep read the network as it was, not reduced by the merges
     /// of the earlier rounds.

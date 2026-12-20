@@ -95,8 +95,9 @@ struct Counters {
 }
 
 /// The cover as a network of sums of products, and the literal of each output of the job
-/// (`Err` for a constant output: its value).
-fn sop_of(net: &Plain, luts: &[Lut]) -> (SopNet, Vec<Result<u32, bool>>) {
+/// (`Err` for a constant output: its value). An error when the sum of products of a node cannot
+/// be made: the round then fails, no node is given another function.
+fn sop_of(net: &Plain, luts: &[Lut]) -> Result<(SopNet, Vec<Result<u32, bool>>), String> {
     let n_in = net.n_in();
     // the variable of a node of the job: an input, or the node of the cover with this root
     let var = |node: u32| -> u32 {
@@ -112,10 +113,9 @@ fn sop_of(net: &Plain, luts: &[Lut]) -> (SopNet, Vec<Result<u32, bool>>) {
             let n = l.leaves().len() as u8;
             let f = Tt::from_u64(n, u64::from(l.tt));
             // four variables: the cover always fits the memory of the ISOP
-            let r = isop(&f, true).unwrap_or_else(|| crate::isop::Isop {
-                cubes: Vec::new(),
-                complemented: false,
-            });
+            let r = isop(&f, true).ok_or_else(|| {
+                format!("no sum of products for the cover node of gate {}", l.root)
+            })?;
             let cubes = r
                 .cubes
                 .iter()
@@ -133,12 +133,12 @@ fn sop_of(net: &Plain, luts: &[Lut]) -> (SopNet, Vec<Result<u32, bool>>) {
                     cube
                 })
                 .collect();
-            SopNode {
+            Ok(SopNode {
                 cubes,
                 compl: r.complemented,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<Vec<SopNode>, String>>()?;
     let outs = net
         .outs()
         .iter()
@@ -150,7 +150,7 @@ fn sop_of(net: &Plain, luts: &[Lut]) -> (SopNet, Vec<Result<u32, bool>>) {
             }
         })
         .collect();
-    (SopNet { n_in, nodes }, outs)
+    Ok((SopNet { n_in, nodes }, outs))
 }
 
 /// The AND of `lits` as a balanced tree.
@@ -189,6 +189,15 @@ fn build_node(b: &mut Builder, node: &SopNode, lit_of: &[u32]) -> u32 {
                     })
                 })
                 .collect();
+            // `factor` needs a cover in which no cube contains another: the ISOP gives one and
+            // every step of the extraction keeps it
+            debug_assert!(
+                cover
+                    .iter()
+                    .enumerate()
+                    .all(|(i, a)| cover.iter().enumerate().all(|(j, b)| i == j || a & b != *a)),
+                "a cube of the node contains another"
+            );
             let g = factor(&cover, false, vars.len() as u8);
             let mut val: Vec<u32> = vars.iter().map(|&v| lit_of[v as usize]).collect();
             for [x, y] in &g.nodes {
@@ -260,7 +269,7 @@ fn aig_of_sops(net: &SopNet, outs: &[Result<u32, bool>]) -> Result<Aig, NetError
 fn round(cur: &Aig, faults: Faults, part_nodes: usize) -> Result<(Aig, u64, u64), String> {
     let plain = Plain::from_aig(cur).map_err(|e| e.0)?;
     let luts = area_cover(&plain, faults.area_cover_first_cut);
-    let (mut sops, outs) = sop_of(&plain, &luts);
+    let (mut sops, outs) = sop_of(&plain, &luts)?;
     let fx = fast_extract(&mut sops, faults.fx_least_divisor, part_nodes);
     let built = aig_of_sops(&sops, &outs).map_err(|e| e.0)?;
     let mut net =

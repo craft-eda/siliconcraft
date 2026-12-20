@@ -1,4 +1,4 @@
-//! The command `area_extract` (`sc_logic::area_extract`): the function is kept, a round is kept
+//! The command `fx` (`sc_logic::area_extract`): the function is kept, a round is kept
 //! only when the AND count falls, the gates with a region tag are left alone, and the result is
 //! the same at 1, 8 and 16 threads. Each rule has a fault that fails its test.
 

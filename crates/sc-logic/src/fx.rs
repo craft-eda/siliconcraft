@@ -40,7 +40,7 @@
 )]
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BinaryHeap};
 
 use sc_kernel::map_range;
 
@@ -82,7 +82,7 @@ pub(crate) struct FxStats {
 }
 
 /// A candidate: the cube `x * y`, or the sum of two cubes with no common literal.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Cube(u32, u32),
     Sum(Vec<u32>, Vec<u32>),
@@ -119,7 +119,7 @@ struct Part {
     /// The live cubes of each node of the part, then of each new node.
     node_cubes: Vec<Vec<u32>>,
     divs: Vec<Div>,
-    index: HashMap<Key, u32>,
+    index: BTreeMap<Key, u32>,
     occs: Vec<Occ>,
     heap: BinaryHeap<(i64, Reverse<u32>, i64)>,
     least: bool,
@@ -332,7 +332,7 @@ fn run_part(nodes: &[SopNode], base: u32, least: bool) -> PartOut {
         cubes: Vec::new(),
         node_cubes: vec![Vec::new(); nodes.len()],
         divs: Vec::new(),
-        index: HashMap::new(),
+        index: BTreeMap::new(),
         occs: Vec::new(),
         heap: BinaryHeap::new(),
         least,
