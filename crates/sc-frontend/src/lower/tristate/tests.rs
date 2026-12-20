@@ -311,9 +311,8 @@ fn first_enabled(en: &[u128], d: &[u128], dc: Dc) -> u128 {
     let free = if dc == Dc::Ones { 15 } else { 0 };
     let mut on = en.iter().zip(d).filter(|(e, _)| **e == 1).map(|(_, d)| *d);
     match on.next() {
-        None => free,
         Some(first) if on.all(|x| x == first) => first,
-        Some(_) => free,
+        None | Some(_) => free,
     }
 }
 
@@ -371,7 +370,11 @@ fn three_tristate_drivers_merge_in_driver_order() {
         let l = lowered(&bus(3, kind, How::Assigns));
         let b = built(&l);
         assert_eq!(b.count(OpKind::Tristate), 1);
-        assert_eq!(b.count(OpKind::Mux), 3, "a chain of two muxes and the conflict");
+        assert_eq!(
+            b.count(OpKind::Mux),
+            3,
+            "a chain of two muxes and the conflict"
+        );
         assert_eq!(b.count(OpKind::Undef), 1);
         let wide = |o: &&sc_word::OpId| l.ir.op_args(**o).len() == 3;
         assert_eq!(
@@ -781,7 +784,7 @@ fn two_instances_on_one_bus_merge() {
     // The callee exports its enable, the top merges the two instances like two assigns.
     assert_eq!(b.count(OpKind::Inst), 2);
     assert_eq!(b.count(OpKind::Tristate), 1);
-    assert_eq!(b.count(OpKind::Mux), 1);
+    assert_eq!(b.count(OpKind::Mux), 2);
     assert_eq!(b.count(OpKind::Or), 1);
     check_bus(&l, 2);
     let notes = merge_notes(&l);
@@ -890,7 +893,11 @@ fn three_instances_on_one_bus_merge() {
     let b = built(&l);
     assert_eq!(b.count(OpKind::Inst), 3);
     assert_eq!(b.count(OpKind::Tristate), 1);
-    assert_eq!(b.count(OpKind::Mux), 3, "a chain of two muxes and the conflict");
+    assert_eq!(
+        b.count(OpKind::Mux),
+        3,
+        "a chain of two muxes and the conflict"
+    );
     let wide = |o: &&sc_word::OpId| l.ir.op_args(**o).len() == 3;
     assert_eq!(b.ops(OpKind::Or).iter().filter(wide).count(), 1);
     check_bus(&l, 3);
