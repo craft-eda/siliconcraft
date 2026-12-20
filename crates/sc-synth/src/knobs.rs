@@ -62,8 +62,8 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of the datapath lowering.
     pub struct DatapathKnobs in "datapath" {
-        /// Whether lowering opens a region for each `onehot_mux` that the frontend marked as the
-        /// read of an array (`frontend.array_marks`), with the row selects and the data bits as
+        /// Whether lowering opens a region for each `onehot_mux` that is marked as the
+        /// read of an array, with the row selects and the data bits as
         /// boundary signals, so that logic optimisation keeps its row grouping. Off: the read is
         /// ordinary logic.
         array_marks: bool = true, any, proposed, experimental, semantic;

@@ -10,8 +10,9 @@
 //!   significant, `l = ceil(log2 n)` of them. An odd chunk is padded with a free value (`undef`):
 //!   `mux(sel, d, lo)`. An index of more than `l` bits has `mux(or_r(high), d_high, tree)`.
 //! - the decoded form: the AND-OR of the entries over the hits `eq(low, k)` of the low `l` bits,
-//!   marked as the read of an array (one `onehot_mux`) as the frontend marks it
-//!   (`frontend.array_marks`, `frontend.array_min_rows`, a table of constants never).
+//!   marked as the read of an array (one `onehot_mux`) when it has at least
+//!   [`crate::mark_array_reads::MIN_ROWS`] rows, the one threshold of `mark_array_reads` (a table
+//!   of constants never).
 //!
 //! The mechanical form, the tree with its free values, is the one place that says what an
 //! `array_get` is; `golden_bit` of `synth.check` reuses it. The output is the mechanical form with
@@ -140,10 +141,6 @@ pub struct ExpandCfg {
     /// Take the decoded form where it has fewer AND nodes (`synth.word.expand_array_get.decoded`);
     /// off, every read is the tree.
     pub decoded: bool,
-    /// Mark a large decoded read as the read of an array (`frontend.array_marks`).
-    pub marks: bool,
-    /// The fewest rows that get the mark (`frontend.array_min_rows`).
-    pub min_rows: u64,
     /// A fault for the tests.
     pub fault: Option<ExpandFault>,
     /// Keep what the check needs: the mechanical form of each op.
@@ -163,8 +160,6 @@ impl ExpandCfg {
     pub fn for_golden() -> ExpandCfg {
         ExpandCfg {
             decoded: false,
-            marks: false,
-            min_rows: u64::MAX,
             fault: None,
             evidence: true,
             chunk: CHUNK,
@@ -581,7 +576,9 @@ fn decoded_root(
         let kk = b.konst(Bits::from_u64(l, u64::from(k))?);
         hits.push(b.icmp(Pred::Eq, pos, kk));
     }
-    if cfg.marks && u64::from(n_eff) >= cfg.min_rows && !item.all_const {
+    if usize::try_from(n_eff).is_ok_and(|n| n >= crate::mark_array_reads::MIN_ROWS)
+        && !item.all_const
+    {
         let rev: Vec<Node> = hits.iter().rev().copied().collect();
         let sel = b.nary(OpKind::Concat, n_eff, &rev);
         return Ok(if cfg.fault == Some(ExpandFault::DropMark) {
@@ -683,20 +680,16 @@ impl ExpandArrayGet {
         }
     }
 
-    /// The pass with the settings of the knobs: `synth.word.expand_array_get.decoded`, the
-    /// frontend knobs `frontend.array_marks` and `frontend.array_min_rows` (typed, as
-    /// `sc_frontend::FrontendKnobs`) and the self-check knob. A knob that is missing is an error
+    /// The pass with the settings of the knobs: `synth.word.expand_array_get.decoded` and the
+    /// self-check knob. A knob that is missing is an error
     /// of the caller: the hosted environment registers them all.
     ///
     /// # Errors
     /// `API0003` for a knob that is missing or has a bad value.
     pub fn from_knobs(knobs: &sc_api::knob::KnobValues) -> Result<ExpandArrayGet, Diagnostic> {
-        let fe = sc_frontend::FrontendKnobs::from_values(knobs)?;
         let own = crate::knobs::ExpandArrayGetKnobs::from_values(knobs)?;
         Ok(ExpandArrayGet::with(ExpandCfg {
             decoded: own.decoded,
-            marks: fe.array_marks,
-            min_rows: u64::try_from(fe.array_min_rows).unwrap_or(u64::MAX),
             fault: None,
             evidence: crate::knobs::self_check_on(knobs)?,
             chunk: CHUNK,

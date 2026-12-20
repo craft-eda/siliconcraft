@@ -22,7 +22,6 @@ sc-core = { path = "../sc-core" }
 sc-dft = { path = "../sc-dft" }
 sc-db = { path = "../sc-db" }
 sc-equiv-word = { path = "../sc-equiv-word" }
-sc-frontend = { path = "../sc-frontend" }
 sc-kernel = { path = "../sc-kernel" }
 sc-logic = { path = "../sc-logic" }
 sc-pass = { path = "../sc-pass" }

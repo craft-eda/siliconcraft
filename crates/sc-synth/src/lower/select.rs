@@ -34,7 +34,7 @@ impl Lowerer<'_> {
             data.push(self.operand(md, *d)?);
         }
         let width = data[0].len();
-        // The read of a memory (an op that the frontend marked: an array read or a `case` over constant labels of one index, never a table of constants)
+        // The read of a memory (an op that `mark_array_reads` or `expand_array_get` marked, never a table of constants)
         // is a region of its own (the region of the op is its parent):
         // the gates of all bits carry its tag, the row selects and the data bits are its roles.
         let open = if self.arrays && self.word.is_array_read(op) {

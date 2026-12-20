@@ -573,7 +573,7 @@ reference = "none"
 status = "done"
 issues = [1524]
 own = true
-note = "The decoded read of an array of 16 rows or more, made by `expand_array_get` with `frontend.array_marks` and `frontend.array_min_rows`, and a `case` over constant labels of one index with that many arms, is one marked `onehot_mux` and a region with the row selects and data bits as boundary signals (`datapath.array_marks`); logic optimisation does not run its job. On by default."
+note = "The decoded read of an array of 16 rows or more, made by `expand_array_get`, and a `case` table read marked by `mark_array_reads`, is one marked `onehot_mux` and a region with the row selects and data bits as boundary signals (`datapath.array_marks`); logic optimisation does not run its job. On by default."
 
 [[capability]]
 guide = "synthesis/elaboration#decoders-and-array-reads"
@@ -5404,7 +5404,7 @@ guide = "synthesis/elaboration#decoders-and-array-reads"
 name = "Array read mark by a pass"
 need = "Set the array-read mark from the structure of the Word IR in a pass, so the frontend makes no choice"
 reference = "none"
-status = "in-progress"
+status = "done"
 issues = [1694]
 own = true
-note = "The pass `mark_array_reads` (first pass of `elaborate`, no knob) marks a `onehot_mux` whose select is a `concat` of at least 16 hits of `index == constant`, distinct constants, with distinct signals as entries; a read that is marked stays marked. The frontend still sets the same mark."
+note = "The pass `mark_array_reads` (first pass of `elaborate`, no knob) marks a `onehot_mux` whose select is a `concat` of at least 16 hits of `index == constant`, distinct constants, with distinct signals as entries. It is the only place that marks a `case` merge; the frontend sets no mark."

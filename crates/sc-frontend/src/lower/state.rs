@@ -212,7 +212,7 @@ impl Cond {
         for c in conds {
             data.push(c.value(cx, span)?);
         }
-        Ok(Cond::Val(pick_value(cx, sel, &data, false, span)?))
+        Ok(Cond::Val(pick_value(cx, sel, &data, span)?))
     }
 
     fn exclusive(hits: &[ValueId], conds: &[Cond], cx: &mut Cx<'_>, span: &Span) -> R<Cond> {
@@ -230,90 +230,10 @@ impl Cond {
 /// The value of the path that is taken, `data[k]` being the value of path `k`: one `onehot_mux`
 /// on the select `sel`, which has one bit for each path. The runs of bits that no path writes
 /// differently are that signal.
-///
-/// With `table` the merge is the read of a table (see [`is_table_read`]) and each `onehot_mux`
-/// carries the array mark, as the decoded read of an unpacked array does.
-fn pick_value(
-    cx: &mut Cx<'_>,
-    sel: ValueId,
-    data: &[ValueId],
-    table: bool,
-    span: &Span,
-) -> R<ValueId> {
+fn pick_value(cx: &mut Cx<'_>, sel: ValueId, data: &[ValueId], span: &Span) -> R<ValueId> {
     by_runs(cx, data, span, &mut |cx, cut, _| {
-        let v = emit_op(cx, OpSpec::OnehotMux { sel, data: cut }, span)?;
-        if table
-            && cut
-                .split_last()
-                .is_some_and(|(_, rows)| rows_are_signals(cx, rows))
-        {
-            let op = cx.ir.value_op(v);
-            if cx.ir.op_kind(op) == OpKind::OnehotMux {
-                cx.ir.set_array_read(op)?;
-            }
-        }
-        Ok(v)
+        emit_op(cx, OpSpec::OnehotMux { sel, data: cut }, span)
     })
-}
-
-/// The signal that `v` reads, when `v` is a signal and no computed value: a net that is not
-/// driven yet (the read of a net is a free value until the drivers resolve), an input, or a part
-/// of one; the signal is the whole net or input, so parts of one vector have one root.
-fn signal_root(cx: &Cx<'_>, v: ValueId) -> Option<ValueId> {
-    let mut v = v;
-    loop {
-        let op = cx.ir.value_op(v);
-        match cx.ir.op_kind(op) {
-            OpKind::Undef | OpKind::Input => return Some(v),
-            OpKind::Extract => v = cx.ir.op_args(op)[0],
-            _ => return None,
-        }
-    }
-}
-
-/// Whether the rows of a table are distinct signals. A table whose rows are parts of one value
-/// (a case that selects a bit or a field of one vector by a constant offset) is a shifter, and a
-/// table of computed or constant rows is logic: `logic_opt` shrinks both, so neither is a read
-/// of rows and neither gets the mark.
-fn rows_are_signals(cx: &Cx<'_>, rows: &[ValueId]) -> bool {
-    let mut seen = std::collections::BTreeSet::new();
-    rows.iter()
-        .all(|d| signal_root(cx, *d).is_some_and(|r| seen.insert(r)))
-}
-
-/// Whether the exclusive `hits` of a `case` are the decode of one index: at least
-/// `frontend.array_min_rows` arms, all of them but the last `index == constant` of the same
-/// index with distinct constants, the last one being the else (`not(or(..))`) or a label. A merge on
-/// such hits reads a table, the same as the decoded read of an unpacked array with a computed
-/// index, and takes its mark (`frontend.array_marks`); `pick_value` gives it to a run of bits only
-/// when every arm but the last (the else) is a signal and the signals are distinct
-/// (`rows_are_signals`).
-fn is_table_read(cx: &Cx<'_>, hits: &[ValueId]) -> bool {
-    let opts = cx.opts;
-    let Some((_, rows)) = hits.split_last() else {
-        return false;
-    };
-    if !opts.array_marks || (hits.len() as u64) < opts.array_min_rows.max(2) {
-        return false;
-    }
-    let mut index: Option<ValueId> = None;
-    let mut seen = std::collections::BTreeSet::new();
-    for h in rows {
-        let op = cx.ir.value_op(*h);
-        if cx.ir.op_kind(op) != OpKind::Icmp || cx.ir.icmp_pred(op) != Some(sc_word::Pred::Eq) {
-            return false;
-        }
-        let args = cx.ir.op_args(op);
-        let (x, c) = match (const_of(cx, args[0]), const_of(cx, args[1])) {
-            (None, Some(c)) => (args[0], c),
-            (Some(c), None) => (args[1], c),
-            _ => return false,
-        };
-        if *index.get_or_insert(x) != x || !seen.insert(c) {
-            return false;
-        }
-    }
-    true
 }
 
 /// How the bits of a run are merged: the extracts of the entries and their width.
@@ -698,8 +618,7 @@ fn onehot_segs(
         let value = if values.iter().all(|v| same(*v)) {
             values[0]
         } else {
-            let table = pick.1.is_some_and(|h| is_table_read(cx, h));
-            pick_value(cx, pick.0, &values, table, span)?
+            pick_value(cx, pick.0, &values, span)?
         };
         out.push(Seg {
             lo: a,

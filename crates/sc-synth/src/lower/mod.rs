@@ -80,7 +80,7 @@ pub struct LowerOpts {
     /// the exits of the region number (`SYN0138`) with real input sizes. 0 in every flow.
     #[doc(hidden)]
     pub region_offset: usize,
-    /// Open a region for each `onehot_mux` that the frontend marked as the read of an array
+    /// Open a region for each `onehot_mux` that is marked as the read of an array
     /// (with `arith_regions`).
     pub arrays: bool,
     /// With a budget the lowering logs every counter tree (`Lowered::tree_log`), so that the

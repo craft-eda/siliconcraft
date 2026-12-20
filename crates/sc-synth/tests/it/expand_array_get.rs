@@ -573,13 +573,10 @@ fn the_decoded_knob_off_makes_every_read_the_tree() {
 }
 
 #[test]
-fn the_frontend_knobs_decide_the_mark() {
-    let text = read_text(16, 2, 4);
-    assert!(expand_with(&text, &[]).contains("onehot_mux array"));
-    let no_marks = expand_with(&text, &[("frontend.array_marks", KnobValue::Bool(false))]);
-    assert!(!no_marks.contains("onehot_mux"), "{no_marks}");
-    let min = expand_with(&text, &[("frontend.array_min_rows", KnobValue::Int(17))]);
-    assert!(!min.contains("onehot_mux"), "{min}");
+fn a_decoded_read_of_16_rows_is_marked_and_one_of_15_is_not() {
+    assert!(expand_with(&read_text(16, 2, 4), &[]).contains("onehot_mux array"));
+    let small = expand_with(&read_text(15, 2, 4), &[]);
+    assert!(!small.contains("onehot_mux"), "{small}");
 }
 
 #[test]

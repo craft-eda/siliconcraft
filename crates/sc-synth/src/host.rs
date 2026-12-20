@@ -920,7 +920,6 @@ pub fn host_env(step: &str) -> Env {
         .chain(DftKnobs::defs())
         .chain(CheckKnobs::defs())
         .chain(SatKnobs::defs())
-        .chain(sc_frontend::FrontendKnobs::defs())
     {
         env.knobs.insert(d.name, d.default);
     }

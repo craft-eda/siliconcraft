@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 214] = [
+const CASES: [&str; 212] = [
     "array_reg_2d",
     "array_reg_async",
     "array_reg_case",
@@ -203,8 +203,6 @@ const CASES: [&str; 214] = [
     "struct_init_unsupported",
     "struct_member_init",
     "synthesis_define",
-    "table_read_array",
-    "table_read_case",
     "time_values",
     "too_many_errors",
     "translate_off_ifdef",
@@ -887,8 +885,6 @@ fn a_static_block_variable_is_a_register() {
     let opts = LowerOptions {
         array_warn_bits: 4096,
         unroll_limit: 65536,
-        array_marks: true,
-        array_min_rows: 16,
     };
     let l = lower(&ex, &opts, None).unwrap_or_else(|d| panic!("{d:?}"));
     let regs =
@@ -941,8 +937,6 @@ fn a_static_variable_in_a_loop_generate_is_one_register_per_iteration() {
     let opts = LowerOptions {
         array_warn_bits: 4096,
         unroll_limit: 65536,
-        array_marks: true,
-        array_min_rows: 16,
     };
     let l = lower(&ex, &opts, None).unwrap_or_else(|d| panic!("{d:?}"));
     let regs =

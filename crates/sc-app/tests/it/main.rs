@@ -116,7 +116,6 @@ mod synth_map;
 mod synth_remove_unread;
 mod synth_remove_unread_flow;
 mod synth_seq_sweep;
-mod synth_table_read;
 mod timing_driven;
 mod timing_scenarios;
 mod timing_sync;

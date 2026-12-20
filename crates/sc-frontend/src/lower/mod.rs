@@ -59,10 +59,6 @@ pub struct LowerOptions {
     /// The most loop iterations, and the most subroutine calls, that one procedure unrolls
     /// (`frontend.unroll_limit`).
     pub unroll_limit: u64,
-    /// Whether a table read gets the array mark (`frontend.array_marks`).
-    pub array_marks: bool,
-    /// The fewest rows a table read must have for the mark (`frontend.array_min_rows`).
-    pub array_min_rows: u64,
 }
 
 /// A module definition of the RTL that stands for a library cell: each module of definition
@@ -532,8 +528,6 @@ mod tests {
     const OPTS: LowerOptions = LowerOptions {
         array_warn_bits: 4096,
         unroll_limit: 65536,
-        array_marks: true,
-        array_min_rows: 16,
     };
 
     fn with_construct(context: &str, name: &str) -> Exchange {

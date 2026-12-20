@@ -13,9 +13,9 @@
 //! - every hit but the last is `icmp eq` of one index against a constant, the constants being
 //!   distinct (the last hit is the else or one more label);
 //! - the entries that go with those hits are distinct signals: an input, a free value, a
-//!   register, a latch or an instance output, or an `extract` of one. Rows that are parts of
-//!   one value are a shifter, and rows that are constants or computed values are logic: neither
-//!   is a read of rows.
+//!   register, a latch or an instance output, or an `extract` of one, with at most one constant
+//!   row (the register file entry that is tied to zero). Rows that are parts of one value are a
+//!   shifter, and rows that are constants or computed values are logic: neither is a read of rows.
 //!
 //! A `onehot_mux` that is marked already stays marked, so the pass is idempotent. The mark
 //! changes no value, so the check is `WordRefinement`; the ops that got the mark are in
@@ -42,8 +42,7 @@ use crate::word::WordSubject;
 
 /// The fewest entries a `onehot_mux` must have to be marked as the read of an array.
 ///
-/// This is the value of the former frontend knob `frontend.array_min_rows`; a smaller read keeps
-/// no region. Slice R3 of the work on the pass measures it against 2 on the corpus.
+/// A smaller read keeps no region. Slice R3 of the work on the pass measures it against 2 on the corpus.
 pub const MIN_ROWS: usize = 16;
 
 /// A test-only fault of the pass.
@@ -126,13 +125,21 @@ fn signal_root(ir: &WordIr, v: ValueId, constants: bool) -> Option<ValueId> {
     }
 }
 
-/// Whether `rows` are distinct signals.
+/// Whether `rows` are distinct signals, with at most one constant row: the register that is tied
+/// to zero in a register file is a row of the table that no signal drives. Two or more constant
+/// rows make a table of logic that `logic_opt` shrinks.
 fn rows_are_signals(ir: &WordIr, rows: &[ValueId], fault: Option<MarkFault>) -> bool {
     let constants = fault == Some(MarkFault::MarkConstantRows);
     let shared = fault == Some(MarkFault::MarkSharedRows);
     let mut seen = BTreeSet::new();
-    rows.iter()
-        .all(|d| signal_root(ir, *d, constants).is_some_and(|r| shared || seen.insert(r)))
+    let mut tied = 0u32;
+    rows.iter().all(|d| {
+        if !constants && ir.op_kind(ir.value_op(*d)) == OpKind::Const {
+            tied += 1;
+            return tied <= 1;
+        }
+        signal_root(ir, *d, constants).is_some_and(|r| shared || seen.insert(r))
+    })
 }
 
 /// Whether `hits` are the decode of one index: `index == constant` with distinct constants.
