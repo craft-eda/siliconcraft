@@ -599,6 +599,18 @@ fn off32(v: usize) -> u32 {
 }
 
 impl MazeStore {
+    /// The store of these routes: `(net, runs, vias)` with the nets ascending.
+    #[must_use]
+    pub fn from_routes<'a>(
+        routes: impl IntoIterator<Item = (u32, &'a [GridRun], &'a [GVia])>,
+    ) -> MazeStore {
+        let mut out = MazeStore::default();
+        for (net, runs, vias) in routes {
+            out.push(net, runs, vias);
+        }
+        out
+    }
+
     /// The nets, ascending.
     #[must_use]
     pub fn nets(&self) -> &[u32] {
@@ -1438,12 +1450,17 @@ impl PatternRouter {
         clippy::too_many_lines,
         reason = "the iterations, the batches and the best state in one place"
     )]
-    pub(crate) fn negotiate(&mut self, job: &Job, live: &Live) -> Result<(), Diagnostic> {
+    pub(crate) fn negotiate(
+        &mut self,
+        job: &Job,
+        live: &Live,
+        main_end: &mut dyn FnMut(&MazeStore, &[u8]),
+    ) -> Result<(), Diagnostic> {
         if self.p.negotiation.engine == Engine::Nthu {
             return self.negotiate_nthu(job, live);
         }
         let track = Track::default();
-        let r = self.negotiate_rows(job, live, &track);
+        let r = self.negotiate_rows(job, live, &track, main_end);
         if r.is_err() {
             track.stop(live, route_global_iter(), "failed");
         }
@@ -1460,12 +1477,23 @@ impl PatternRouter {
         clippy::too_many_lines,
         reason = "the iterations, the batches, the best state and the rows in one place"
     )]
-    fn negotiate_rows(&mut self, job: &Job, live: &Live, track: &Track) -> Result<(), Diagnostic> {
+    fn negotiate_rows(
+        &mut self,
+        job: &Job,
+        live: &Live,
+        track: &Track,
+        on_main_end: &mut dyn FnMut(&MazeStore, &[u8]),
+    ) -> Result<(), Diagnostic> {
         let neg = self.p.negotiation.clone();
         let nl = self.p.grid.layers();
         let nt = self.p.grid.tiles().len();
         let mut hist = vec![0_u32; nl * nt];
-        let mut tries = vec![0_u8; self.nets];
+        let mut tries = if self.tries.len() == self.nets {
+            self.tries.clone()
+        } else {
+            vec![0_u8; self.nets]
+        };
+        let (start_refine, end_after_main) = (self.stages.start_refine, self.stages.end_after_main);
         // The pops of the last search of each net: the work the schedule expects of it.
         let mut last_pops = vec![0_u32; self.nets];
         let mut vias = self.totals()?.vias;
@@ -1515,11 +1543,14 @@ impl PatternRouter {
         let mut stop = Stop::Bound;
         let mut stall_end = false;
         let mut main_end = None;
-        let (mut k, mut main_done, mut round) = (0_u32, false, 0_u32);
+        let (mut k, mut main_done, mut round) = (0_u32, start_refine, 0_u32);
         // The least overflow after each iteration, for the stall rule, and the iteration the
         // main stage ended at.
         let mut floor = vec![best.0.0];
         let mut main_at = 0_u32;
+        if start_refine {
+            main_end = Some(MainEnd::Bound);
+        }
         loop {
             if last.overflowed == 0 {
                 break;
@@ -1546,6 +1577,10 @@ impl PatternRouter {
                     } else {
                         MainEnd::Stall
                     });
+                    on_main_end(&best.3, &tries);
+                    if end_after_main {
+                        break;
+                    }
                 }
             }
             if main_done {
@@ -1750,6 +1785,7 @@ impl PatternRouter {
             self.cur = cur;
             self.maze = maze;
         }
+        self.tries = tries;
         // The state kept is not that of the last row: one more row of its figures at the
         // iteration of the last row, then the stop.
         let (shown_of, kept_of) = (

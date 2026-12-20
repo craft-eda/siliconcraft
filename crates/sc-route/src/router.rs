@@ -313,6 +313,29 @@ pub struct PatternRouter {
     pub(crate) maze: MazeStore,
     /// The report of the last rip-up and reroute.
     pub(crate) report: Option<NegotiationReport>,
+    /// Which stages the next rip-up and reroute runs.
+    pub(crate) stages: StageRun,
+    /// The maze routes of each net taken by the stages so far, per net, as the margin of its box.
+    pub(crate) tries: Vec<u8>,
+}
+
+/// The stage at which a rip-up and reroute starts and ends: the main stage, then the refinement
+/// stage ([`crate::negotiate`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Pattern routing: the estimate.
+    Initial,
+    /// The main stage of rip-up and reroute.
+    Main,
+    /// The refinement stage.
+    Refine,
+}
+
+/// The first and last stage of the next rip-up and reroute (default: main to refinement).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StageRun {
+    pub(crate) start_refine: bool,
+    pub(crate) end_after_main: bool,
 }
 
 /// A net of `R` with its order key and `GCell` box.
@@ -338,7 +361,92 @@ impl PatternRouter {
             built: false,
             maze: MazeStore::default(),
             report: None,
+            stages: StageRun {
+                start_refine: false,
+                end_after_main: false,
+            },
+            tries: Vec::new(),
         }
+    }
+
+    /// Runs the stages from `from` (`Main` or `Refine`) to `to` (`Main` or `Refine`) of rip-up
+    /// and reroute on the routes the router holds (after [`PatternRouter::estimate`] or
+    /// [`PatternRouter::load_routes`]) and returns their report. `route_with` is `Main` to
+    /// `Refine` after the estimate. When the main stage ends, `main_end` is called once with the
+    /// maze routes of the state it keeps (the best so far) and the margin counts; it is not
+    /// called when the run ends clean first or starts at `Refine`.
+    ///
+    /// # Errors
+    /// As [`PatternRouter::estimate`]; `RTE0008` when `from` is after `to` or is `Initial`.
+    pub fn route_stages(
+        &mut self,
+        job: &Job,
+        live: &Live,
+        from: Stage,
+        to: Stage,
+        main_end: &mut dyn FnMut(&MazeStore, &[u8]),
+    ) -> Result<NegotiationReport, Diagnostic> {
+        if from == Stage::Initial
+            || to == Stage::Initial
+            || (from == Stage::Refine) > (to == Stage::Refine)
+        {
+            return Err(Diagnostic::new(
+                NET_COUNT,
+                "the stages of rip-up and reroute run from main or refine to main or refine, in order",
+            ));
+        }
+        self.stages = StageRun {
+            start_refine: from == Stage::Refine,
+            end_after_main: to == Stage::Main,
+        };
+        let r = self.negotiate(job, live, main_end);
+        self.stages = StageRun {
+            start_refine: false,
+            end_after_main: false,
+        };
+        r?;
+        Ok(self.report.clone().unwrap_or(NegotiationReport {
+            iterations: Vec::new(),
+            best: 0,
+            stop: crate::negotiate::Stop::Clean,
+            main_end: None,
+        }))
+    }
+
+    /// Replaces the maze routes with `routes` (after [`PatternRouter::estimate`], which gives
+    /// the pins) and the demand with the demand of the routes; a net that `routes` lacks keeps
+    /// its pattern route. `tries` is [`PatternRouter::tries`] of the router the routes were saved
+    /// from, empty for none. The nets of `routes` are routed by maze from then on.
+    pub fn load_routes(&mut self, routes: MazeStore, tries: &[u8]) {
+        let (nl, nt) = (self.p.grid.layers(), self.p.grid.tiles().len());
+        self.cur = DemandMap::new(nl, nt);
+        let mut legs = Vec::new();
+        for net in 0..self.nets {
+            if let Some((runs, _)) = routes.get(off32(net)) {
+                crate::maze::for_wire_demand(&self.p.grid, runs, |l, t, len| {
+                    self.cur.add(l, t, len);
+                });
+            } else {
+                self.with_route(net, |tree, recs| {
+                    for_demand(&self.p.grid, tree, recs, &mut legs, |l, t, len| {
+                        self.cur.add(l, t, len);
+                    });
+                });
+            }
+        }
+        self.maze = routes;
+        self.tries = if tries.len() == self.nets {
+            tries.to_vec()
+        } else {
+            vec![0; self.nets]
+        };
+        self.report = None;
+    }
+
+    /// The count of maze routes of each net, which sets the margin of its search box.
+    #[must_use]
+    pub fn tries(&self) -> &[u8] {
+        &self.tries
     }
 
     /// The report of the last rip-up and reroute by maze, if one ran since the last estimate.
@@ -368,7 +476,19 @@ impl PatternRouter {
     /// The final route of `net` as `GCell` wires and vias (sorted, without repeats), the form of
     /// a stored global route: the maze route, or the pattern route by [`pattern_wires`].
     pub fn wires(&self, net: usize, runs: &mut Vec<GridRun>, vias: &mut Vec<GVia>) {
-        if let Some((r, v)) = self.maze.get(off32(net)) {
+        self.wires_in(&self.maze, net, runs, vias);
+    }
+
+    /// [`PatternRouter::wires`] with `maze` as the maze routes: a net that is not in it has its
+    /// pattern route.
+    pub fn wires_in(
+        &self,
+        maze: &MazeStore,
+        net: usize,
+        runs: &mut Vec<GridRun>,
+        vias: &mut Vec<GVia>,
+    ) {
+        if let Some((r, v)) = maze.get(off32(net)) {
             runs.clear();
             runs.extend_from_slice(r);
             vias.clear();
@@ -406,7 +526,7 @@ impl PatternRouter {
         live: &Live,
     ) -> Result<NegotiationReport, Diagnostic> {
         self.estimate(view, job)?;
-        self.negotiate(job, live)?;
+        self.negotiate(job, live, &mut |_, _| {})?;
         Ok(self.report.clone().unwrap_or(NegotiationReport {
             iterations: Vec::new(),
             best: 0,
@@ -465,6 +585,7 @@ impl PatternRouter {
     /// budget or a cancel.
     pub fn estimate(&mut self, view: &dyn PlacedView, job: &Job) -> Result<(), Diagnostic> {
         self.nets = view.net_count();
+        self.tries.clear();
         let (nl, nt) = (self.p.grid.layers(), self.p.grid.tiles().len());
         self.d1 = DemandMap::new(nl, nt);
         let ids: Vec<usize> = (0..self.nets.div_ceil(NET_GRAIN)).collect();
@@ -818,7 +939,7 @@ impl GlobalRouter for PatternRouter {
         if !self.built {
             self.estimate(view, job)?;
             if mode == Mode::Full {
-                self.negotiate(job, &Live::none())?;
+                self.negotiate(job, &Live::none(), &mut |_, _| {})?;
             }
             return Ok((0..off32(self.nets)).collect());
         }
@@ -871,7 +992,7 @@ impl GlobalRouter for PatternRouter {
         let old_maze = std::mem::take(&mut self.maze);
         self.second_pass(job)?;
         if mode == Mode::Full {
-            self.negotiate(job, &Live::none())?;
+            self.negotiate(job, &Live::none(), &mut |_, _| {})?;
         }
         // Changed: the dirty nets, and every net whose final route moved between the two
         // second passes.

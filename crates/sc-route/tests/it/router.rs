@@ -1110,3 +1110,101 @@ fn the_default_rips_up_the_whole_net() {
     assert!(!RouteGlobalKnobs::default().rip_connections);
     assert!(!negotiation().rip_connections);
 }
+
+#[test]
+fn the_stages_run_one_at_a_time_and_a_saved_main_state_loads_into_a_new_router() {
+    use sc_api::live::Live;
+    use sc_route::{MazeStore, Stage};
+    let (main, refine) = (3_u32, 3_u32);
+    let mut compared = 0;
+    for (seed, nets) in [(3, 200), (5, 200), (7, 150)] {
+        let (g, view) = hotspot_case(seed, nets);
+        let job = Job::new(None);
+        // The whole run, with the state its main stage ends in handed out.
+        let mut whole = router_with(&g, WINDOW, (main, 0.0, refine));
+        whole.estimate(&view, &job).unwrap();
+        let mut at_main_end: Option<(MazeStore, Vec<u8>)> = None;
+        let rep = whole
+            .route_stages(
+                &job,
+                &Live::none(),
+                Stage::Main,
+                Stage::Refine,
+                &mut |m, t| {
+                    at_main_end = Some((m.clone(), t.to_vec()));
+                },
+            )
+            .unwrap();
+        let in_main = rep.iterations[1..].iter().filter(|s| !s.refine).count();
+        // `route` is the same run.
+        let mut plain = router_with(&g, WINDOW, (main, 0.0, refine));
+        assert_eq!(plain.route(&view, &job).unwrap(), rep);
+        assert_eq!(plain.state(), whole.state());
+        let Some((maze, tries)) = at_main_end else {
+            assert_eq!(rep.stop, sc_route::Stop::Clean, "{rep:?}");
+            continue;
+        };
+        // The main stage alone runs the iterations the whole run's main stage ran.
+        let mut first = router_with(&g, WINDOW, (main, 0.0, refine));
+        first.estimate(&view, &job).unwrap();
+        let mut called = 0;
+        let m = first
+            .route_stages(
+                &job,
+                &Live::none(),
+                Stage::Main,
+                Stage::Main,
+                &mut |_, _| {
+                    called += 1;
+                },
+            )
+            .unwrap();
+        assert_eq!(called, 1);
+        assert_eq!(m.iterations[..], rep.iterations[..=in_main]);
+        // The state handed out is the state that stage keeps.
+        assert_eq!(first.maze_nets(), maze.nets());
+        let (mut ra, mut va, mut rb, mut vb) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for k in 0..view.net_count() {
+            first.wires(k, &mut ra, &mut va);
+            first.wires_in(&maze, k, &mut rb, &mut vb);
+            assert_eq!((&ra, &va), (&rb, &vb), "net {k}");
+        }
+        // A new router loaded with those routes starts the refinement stage at the overflow
+        // the main stage kept, and never ends above it.
+        let kept = *m.kept();
+        let mut next = router_with(&g, WINDOW, (main, 0.0, refine));
+        next.estimate(&view, &job).unwrap();
+        next.load_routes(maze, &tries);
+        let r = next
+            .route_stages(
+                &job,
+                &Live::none(),
+                Stage::Refine,
+                Stage::Refine,
+                &mut |_, _| {},
+            )
+            .unwrap();
+        assert_eq!(
+            (r.iterations[0].overflow, r.iterations[0].overflowed),
+            (kept.overflow, kept.overflowed)
+        );
+        assert!(r.iterations.iter().skip(1).all(|s| s.refine), "{r:?}");
+        assert!(r.kept().overflow <= kept.overflow, "{r:?}");
+        compared += 1;
+    }
+    assert!(compared > 0, "a case must reach the end of its main stage");
+    // The stages run in order only.
+    let (g, view) = hotspot_case(3, 50);
+    let mut r = router_with(&g, WINDOW, (main, 0.0, refine));
+    r.estimate(&view, &Job::new(None)).unwrap();
+    let e = r
+        .route_stages(
+            &Job::new(None),
+            &Live::none(),
+            Stage::Refine,
+            Stage::Main,
+            &mut |_, _| {},
+        )
+        .unwrap_err();
+    assert!(e.message.contains("in order"), "{}", e.message);
+}

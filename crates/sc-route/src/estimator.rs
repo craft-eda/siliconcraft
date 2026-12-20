@@ -170,7 +170,8 @@ impl CongestionEstimator for PatternEstimator {
                 // A fresh estimate: every net, and for `global` the negotiation after it.
                 self.router.estimate(view, job)?;
                 if self.mode == Mode::Full {
-                    self.router.negotiate(job, &sc_api::live::Live::none())?;
+                    self.router
+                        .negotiate(job, &sc_api::live::Live::none(), &mut |_, _| {})?;
                 }
                 (0..u32::try_from(self.router.net_count()).unwrap_or(u32::MAX)).collect()
             }
