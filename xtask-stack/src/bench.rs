@@ -96,6 +96,12 @@ pub enum Suite {
         /// Only read the benchmarks and print their size.
         #[arg(long, conflicts_with_all = ["no_eval", "keep", "iterations"])]
         read_only: bool,
+        /// The engine of `route.global`: `maze` or `nthu` (the knob default when not given).
+        #[arg(long, value_name = "ENGINE", value_parser = ["maze", "nthu"])]
+        engine: Option<String>,
+        /// Print the overflow after each iteration of the engine.
+        #[arg(long)]
+        curve: bool,
     },
     /// Smoke test of the external timing references: `OpenSTA` and `OpenROAD` read the sky130
     /// Liberty file, time one buffer and must agree on the slack. Needs `SC_OPENSTA` and
@@ -1466,6 +1472,8 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             no_eval,
             keep,
             read_only,
+            engine,
+            curve,
         } => {
             return crate::ispd08::run(
                 root,
@@ -1475,6 +1483,8 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     no_eval: *no_eval,
                     keep: keep.clone(),
                     read_only: *read_only,
+                    engine: engine.clone(),
+                    curve: *curve,
                 },
             );
         }

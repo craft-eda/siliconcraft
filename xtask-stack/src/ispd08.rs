@@ -88,6 +88,10 @@ pub struct Options {
     pub read_only: bool,
     /// Keep the route files in this folder.
     pub keep: Option<PathBuf>,
+    /// The engine of `route.global` (`maze` or `nthu`; the knob default when `None`).
+    pub engine: Option<String>,
+    /// Print the overflow after each iteration of the engine.
+    pub curve: bool,
 }
 
 /// The pins of the nets that need a route, as the router's view.
@@ -268,6 +272,11 @@ pub struct Routed<'a> {
     pub wrong_way: usize,
     /// Rip-up and reroute iterations run.
     pub iterations: u32,
+    /// Via levels of the routes.
+    pub vias: u64,
+    /// What each iteration left: (iteration, overflowed edges, overflow in tracks of the
+    /// plane or DBU times 256 of the grid, refinement stage).
+    pub curve: Vec<(u32, u64, i128, bool)>,
 }
 
 /// Routes `p` with `route.global`'s engine on the capacity of the problem.
@@ -275,7 +284,11 @@ pub struct Routed<'a> {
 /// # Errors
 /// A problem the router cannot take (pins not on layer 1, a grid beyond the router's limits)
 /// or a router error.
-pub fn route<'a>(p: &'a Problem<'a>, iterations: Option<i64>) -> Result<Routed<'a>> {
+pub fn route<'a>(
+    p: &'a Problem<'a>,
+    iterations: Option<i64>,
+    engine: Option<&str>,
+) -> Result<Routed<'a>> {
     if p.pins.iter().any(|q| q.layer != 1) {
         bail!("a pin is not on layer 1; the router takes its pins on the lowest layer");
     }
@@ -293,6 +306,10 @@ pub fn route<'a>(p: &'a Problem<'a>, iterations: Option<i64>) -> Result<Routed<'
     let mut gk = RouteGlobalKnobs::default();
     if let Some(i) = iterations {
         gk.iterations = i;
+        gk.nthu_iterations = i;
+    }
+    if let Some(e) = engine {
+        e.clone_into(&mut gk.engine);
     }
     let mk = RouteMazeKnobs::default();
     // The contest counts one tile of wire per via, so a via costs one tile side.
@@ -323,6 +340,10 @@ pub fn route<'a>(p: &'a Problem<'a>, iterations: Option<i64>) -> Result<Routed<'
     let rep = router
         .route(&view, &Job::default())
         .map_err(|d| anyhow::anyhow!("{}", d.message))?;
+    let via_levels = router
+        .totals()
+        .map_err(|d| anyhow::anyhow!("{}", d.message))?
+        .vias;
     let mut out = Vec::with_capacity(view.nets.len());
     let (mut runs, mut vias) = (Vec::new(), Vec::new());
     for (k, &pn) in view.nets.iter().enumerate() {
@@ -362,6 +383,12 @@ pub fn route<'a>(p: &'a Problem<'a>, iterations: Option<i64>) -> Result<Routed<'
         skipped,
         wrong_way,
         iterations: rep.runs(),
+        vias: via_levels,
+        curve: rep
+            .iterations
+            .iter()
+            .map(|i| (i.iteration, i.overflowed, i.overflow, i.refine))
+            .collect(),
     })
 }
 
@@ -523,7 +550,7 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
             continue;
         }
         let t1 = Instant::now();
-        let routed = route(&problem, opts.iterations)?;
+        let routed = route(&problem, opts.iterations, opts.engine.as_deref())?;
         let wall = t1.elapsed().as_secs_f64();
         let out_path = dir.join(format!("{name}.route"));
         {
@@ -532,9 +559,18 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
             sc_routefmt::ispd08::write(&mut w, &routed.nets)?;
             std::io::Write::flush(&mut w)?;
         }
+        if opts.curve {
+            for (k, pairs, over, refine) in &routed.curve {
+                eprintln!(
+                    "{name}: curve iteration {k}{} overflowed {pairs} overflow {over}",
+                    if *refine { " (refine)" } else { "" }
+                );
+            }
+        }
         eprintln!(
-            "{name}: read {read:.1} s, route {wall:.1} s, {} iterations, {} nets routed, {} skipped, {} wrong-way adjustments ignored, peak {} MiB",
+            "{name}: read {read:.1} s, route {wall:.1} s, {} iterations, {} vias, {} nets routed, {} skipped, {} wrong-way adjustments ignored, peak {} MiB",
             routed.iterations,
+            routed.vias,
             routed.nets.len(),
             routed.skipped,
             routed.wrong_way,
@@ -741,7 +777,7 @@ File Names(In, Out)   Tot OF   Max OF   WL\n3d.txt, o.txt   0   0   12\n";
         let text = SAMPLE.replace("A 0 2 1", "A 0 2 3");
         let (p, notes) = sc_routefmt::ispd08::read(&text, "p").unwrap();
         assert_eq!(notes[0].code(), sc_routefmt::ispd08::IGR0006);
-        let e = route(&p, Some(1)).err().unwrap();
+        let e = route(&p, Some(1), None).err().unwrap();
         assert_eq!(
             e.to_string(),
             "IGR0006: 1 nets are wider than the minimum width of a layer (the first is `A` with width 3); the evaluator charges them their own width and the capacity model does not"
@@ -781,7 +817,7 @@ File Names(In, Out)   Tot OF   Max OF   WL\n3d.txt, o.txt   0   0   12\n";
     #[test]
     fn a_routed_net_connects_its_pins() {
         let (p, _) = sc_routefmt::ispd08::read(SAMPLE, "p").unwrap();
-        let r = route(&p, Some(5)).unwrap();
+        let r = route(&p, Some(5), None).unwrap();
         assert_eq!(r.nets.len(), 1);
         // Walk the segments as a graph of (x, y, layer) points and check both pins.
         let mut edges: Vec<(P, P)> = Vec::new();
