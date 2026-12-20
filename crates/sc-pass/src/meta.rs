@@ -61,6 +61,10 @@ pub enum CheckKind {
         /// The knob that gives the conflict budget of the proofs.
         conflicts: &'static str,
     },
+    /// Structural check of a pass that rewrites the shape of its subject and no function: the
+    /// check compares the structure of the result with the input by rule, with no pattern
+    /// count and no budget. A difference rejects the result and fails the step.
+    Structural,
     /// No check; the reason is shown in help.
     Exempt {
         /// Why the pass needs none.
@@ -297,7 +301,7 @@ impl PassMeta {
                 by: OutputBy::Prove { conflicts },
             }
             | CheckKind::Claims { conflicts, .. } => Some(conflicts),
-            CheckKind::Exempt { .. } => None,
+            CheckKind::Structural | CheckKind::Exempt { .. } => None,
         }
     }
 }

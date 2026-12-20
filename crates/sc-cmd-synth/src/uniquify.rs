@@ -1,14 +1,16 @@
 //! The `uniquify` stage of `synthesize`: gives every module exactly one instance.
 //!
 //! The pass is [`sc_synth::Uniquify`]; the stage body is the subject, the pass and the output.
+//! A design where every module has one instance returns before the pass runs: no clone, no
+//! transaction, the epoch stays.
 //! The stage keeps the power intent, as its meta says (`with_keeps_power_intent`).
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_kernel::Ctx;
-use sc_pass::{NoCheck, run_pass};
-use sc_synth::{Uniquify, with_subject};
+use sc_pass::run_pass;
+use sc_synth::{Uniquify, UniquifyRefinement, needs_copies, with_subject};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -45,8 +47,8 @@ impl Command<Ctx> for UniquifyCmd {
         )
         .with_keeps_power_intent()
         .with_description(
-            "Copies each module that is instantiated more than once, so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original module. The other instances get a copy named `<name>_<k>`.\n\n\
-            Use it before a step that needs a flat, unique netlist, such as timing. A design in which every module already has one instance is not changed, and the command reports zero copies.\n\n\
+            "Copies each module that is instantiated more than once, so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original module. The other instances get a copy named `<name>_<k>`. A copy is a module of its own: a block that was instantiated several times is several blocks after the stage, and the later stages (`remap`, `ties`, `scan`, `buffer`) may change each copy for its own context, so copies may differ.\n\n\
+            The stage runs after `map` in every `synthesize`. A design in which every module already has one instance is not touched, and the stage reports zero copies.\n\n\
             The command can be undone. It invalidates `placed`, `legal` and `parasitics`, because the copies are new objects. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",
         )
         .with_see_also(&["io.read_verilog", "db.stats"])
@@ -60,11 +62,18 @@ impl Command<Ctx> for UniquifyCmd {
     }
 
     fn run(&self, ctx: &mut Ctx, _: DesignUniquifyParams) -> Result<DesignUniquified, Diagnostic> {
-        // The pipeline of the step may leave the pass out.
+        // Copies are made under the top, so a design without one is refused before anything else,
+        // as the copy itself would refuse it.
+        if ctx.db.snapshot().design.top.is_none() {
+            return Err(sc_db::DbError::NoTop.into());
+        }
+        // The pipeline of the step may leave the pass out, and a design where every module has one
+        // instance has nothing to copy: no clone, no transaction.
         if !ctx
             .env
             .pipeline_plan(&[Uniquify::META.name])
             .has(Uniquify::META.name)
+            || !needs_copies(&ctx.db.snapshot().design)
         {
             return Ok(DesignUniquified {
                 copies: 0,
@@ -76,7 +85,7 @@ impl Command<Ctx> for UniquifyCmd {
         // happens, a panic included.
         let env = &mut ctx.env;
         with_subject(&mut ctx.db, |subject| {
-            run_pass(env, &mut pass, subject, &NoCheck)
+            run_pass(env, &mut pass, subject, &UniquifyRefinement)
         })?;
         Ok(DesignUniquified {
             copies: pass.copies,

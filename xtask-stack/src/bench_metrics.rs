@@ -690,7 +690,7 @@ host_bound = true
         let reg = Registry::parse(
             r#"
 [[metric]]
-key = "expand.copies"
+key = "uniquify.copies"
 stage = "synth"
 label = "copies"
 unit = ""
@@ -706,12 +706,12 @@ better = "none"
         let flat = reg.flatten(&old, &steps, 1).unwrap();
         assert!(flat.is_empty(), "{flat:?}");
         // The step of the current flow is there.
-        let new = outs(json!({"expand": {"copies": 2}}));
-        assert_eq!(reg.flatten(&new, &[], 1).unwrap()["expand.copies"], 2.0);
+        let new = outs(json!({"uniquify": {"copies": 2}}));
+        assert_eq!(reg.flatten(&new, &[], 1).unwrap()["uniquify.copies"], 2.0);
         // A step of the flow with a leaf that has no entry is still refused.
-        let bad = outs(json!({"expand": {"surprise": 2}}));
+        let bad = outs(json!({"uniquify": {"surprise": 2}}));
         let e = reg.flatten(&bad, &[], 1).unwrap_err().to_string();
-        assert!(e.contains("expand.surprise"), "{e}");
+        assert!(e.contains("uniquify.surprise"), "{e}");
     }
 
     #[test]

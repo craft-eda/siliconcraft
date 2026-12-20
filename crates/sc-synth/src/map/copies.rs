@@ -56,7 +56,7 @@ impl ModIndex {
         ix
     }
 
-    fn insts(&self, m: ModuleId) -> &[InstId] {
+    pub(crate) fn insts(&self, m: ModuleId) -> &[InstId] {
         self.insts.get(m.index()).map_or(&[], Vec::as_slice)
     }
 
@@ -106,11 +106,13 @@ struct NetPairs {
 }
 
 impl NetPairs {
-    fn pair(&mut self, d: &Design, a: Option<NetId>, b: Option<NetId>) -> bool {
+    /// Pairs net `a` of `da` with net `b` of `db`; false when either is already paired with
+    /// another net or the constants differ.
+    fn pair(&mut self, da: &Design, db: &Design, a: Option<NetId>, b: Option<NetId>) -> bool {
         match (a, b) {
             (None, None) => true,
             (Some(a), Some(b)) => {
-                if d.nets.constant_of(a) != d.nets.constant_of(b) {
+                if da.nets.constant_of(a) != db.nets.constant_of(b) {
                     return false;
                 }
                 let to = *self.fwd.entry(a.raw()).or_insert(b.raw());
@@ -136,75 +138,113 @@ pub fn same_structure(
     c: ModuleId,
     o: ModuleId,
 ) -> Result<(), String> {
+    let side = |module| Side {
+        design: d,
+        index: ix,
+        origins,
+        module,
+    };
+    same_structure_between(&side(c), &side(o))
+}
+
+/// One module of a design for [`same_structure_between`]: the design, its row index, its copy
+/// table and the module.
+pub struct Side<'a> {
+    /// The design.
+    pub design: &'a Design,
+    /// The rows of each module of `design`.
+    pub index: &'a ModIndex,
+    /// The copy table of `design` ([`copy_origins`]).
+    pub origins: &'a BTreeMap<u32, ModuleId>,
+    /// The module.
+    pub module: ModuleId,
+}
+
+/// [`same_structure`] for module `a` of design `da` and module `b` of design `db` (two
+/// snapshots of one database, or one design twice): ports in order, instances by name, masters
+/// by module name with a copy read as its origin (`oa` and `ob` are the copy tables of each
+/// design) or by library cell, and connections under one pairing of the nets. Linear in the two
+/// modules.
+///
+/// # Errors
+/// The first difference, as text.
+pub fn same_structure_between(sa: &Side<'_>, sb: &Side<'_>) -> Result<(), String> {
+    let (da, ixa, oa, a) = (sa.design, sa.index, sa.origins, sa.module);
+    let (db, ixb, ob, b) = (sb.design, sb.index, sb.origins, sb.module);
     let mut nets = NetPairs::default();
-    let (pc, po) = (ix.ports(c), ix.ports(o));
-    if pc.len() != po.len() {
-        return Err(format!(
-            "{} ports in the copy and {} in the origin",
-            pc.len(),
-            po.len()
-        ));
+    let (pa, pb) = (ixa.ports(a), ixb.ports(b));
+    if pa.len() != pb.len() {
+        return Err(format!("{} ports against {}", pa.len(), pb.len()));
     }
-    for (&a, &b) in pc.iter().zip(po) {
-        let key = |p: PortId| {
+    for (&x, &y) in pa.iter().zip(pb) {
+        let key = |d: &Design, p: PortId| {
             (
-                d.name(*d.ports.name.get(p.raw())),
+                d.name(*d.ports.name.get(p.raw())).to_owned(),
                 *d.ports.bit.get(p.raw()),
                 *d.ports.dir.get(p.raw()),
             )
         };
-        if key(a) != key(b) || !nets.pair(d, d.ports.net_of(a), d.ports.net_of(b)) {
+        if key(da, x) != key(db, y) || !nets.pair(da, db, da.ports.net_of(x), db.ports.net_of(y)) {
             return Err(format!(
                 "port {} differs",
-                d.name(*d.ports.name.get(a.raw()))
+                da.name(*da.ports.name.get(x.raw()))
             ));
         }
     }
-    let named = |m: ModuleId| -> BTreeMap<std::borrow::Cow<'_, str>, InstId> {
-        ix.insts(m).iter().map(|&i| (d.inst_name(i), i)).collect()
+    let named = |d: &Design, ix: &ModIndex, m: ModuleId| -> BTreeMap<String, InstId> {
+        ix.insts(m)
+            .iter()
+            .map(|&i| (d.inst_name(i).into_owned(), i))
+            .collect()
     };
-    let (ic, io) = (named(c), named(o));
-    if ic.len() != ix.insts(c).len() || io.len() != ix.insts(o).len() {
+    let (ia, ib) = (named(da, ixa, a), named(db, ixb, b));
+    if ia.len() != ixa.insts(a).len() || ib.len() != ixb.insts(b).len() {
         return Err("two instances share a name".to_owned());
     }
-    let canon = |m: MasterRef| match m {
-        MasterRef::Module(x) => MasterRef::Module(origins.get(&x.raw()).copied().unwrap_or(x)),
-        l @ MasterRef::LibCell(_) => l,
+    // A master as the text that identifies it: a module by the name of its origin, a library
+    // cell by its row (the two designs share one library set).
+    let canon = |d: &Design, o: &BTreeMap<u32, ModuleId>, m: MasterRef| match m {
+        MasterRef::Module(x) => {
+            let x = o.get(&x.raw()).copied().unwrap_or(x);
+            format!("module {}", d.name(*d.modules.name.get(x.raw())))
+        }
+        l @ MasterRef::LibCell(_) => format!("{l:?}"),
     };
-    for (name, &a) in &ic {
-        let Some(&b) = io.get(name) else {
-            return Err(format!("instance {name} is not in the origin"));
+    for (name, &x) in &ia {
+        let Some(&y) = ib.get(name) else {
+            return Err(format!("instance {name} is missing"));
         };
-        if canon(*d.insts.master.get(a.raw())) != canon(*d.insts.master.get(b.raw())) {
+        if canon(da, oa, *da.insts.master.get(x.raw()))
+            != canon(db, ob, *db.insts.master.get(y.raw()))
+        {
             return Err(format!("instance {name} has another master"));
         }
-        let pins = |i: InstId| -> BTreeMap<(&str, Option<i32>), Option<NetId>> {
+        let pins = |d: &Design, i: InstId| -> BTreeMap<(String, Option<i32>), Option<NetId>> {
             d.pins_of(i)
                 .into_iter()
                 .map(|p| {
                     (
-                        (d.name(*d.pins.port.get(p.raw())), d.pins.bit_of(p)),
+                        (
+                            d.name(*d.pins.port.get(p.raw())).to_owned(),
+                            d.pins.bit_of(p),
+                        ),
                         *d.pins.net.get(p.raw()),
                     )
                 })
                 .collect()
         };
-        let (pa, pb) = (pins(a), pins(b));
-        if pa.len() != pb.len()
-            || pa
+        let (qa, qb) = (pins(da, x), pins(db, y));
+        if qa.len() != qb.len()
+            || qa
                 .iter()
-                .zip(&pb)
-                .any(|((ka, &na), (kb, &nb))| ka != kb || !nets.pair(d, na, nb))
+                .zip(&qb)
+                .any(|((ka, &na), (kb, &nb))| ka != kb || !nets.pair(da, db, na, nb))
         {
             return Err(format!("instance {name} has other connections"));
         }
     }
-    if ic.len() != io.len() {
-        return Err(format!(
-            "{} instances in the copy and {} in the origin",
-            ic.len(),
-            io.len()
-        ));
+    if ia.len() != ib.len() {
+        return Err(format!("{} instances against {}", ia.len(), ib.len()));
     }
     Ok(())
 }

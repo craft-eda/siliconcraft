@@ -23,22 +23,20 @@ use datatest_stable::Utf8Path;
 use sc_cmd_synth::host::run_netlist;
 use sc_libbuild::netlist_text::NetlistText;
 use sc_lit::{Case, Failure, Outcome, run_case};
+use sc_synth::host::Mutation;
 
 fn netlist_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
-    if name.is_some() {
-        return Err(Failure {
-            code: String::new(),
-            message: "uniquify has no fault hook: a case has no `MUTATE:` line".to_owned(),
-            bad_request: true,
-        });
-    }
+    let mutation = name.map(Mutation::parse).transpose().map_err(|d| Failure {
+        bad_request: true,
+        ..failure(&d)
+    })?;
     let base = path.parent().map_or_else(
         || std::path::PathBuf::from("."),
         |p| p.as_std_path().to_path_buf(),
     );
     let mut text =
         NetlistText::read(&case.input, path.as_str(), &base).map_err(|d| read_failure(&d))?;
-    run_netlist(text.db_mut(), &case.run).map_err(|d| failure(&d))?;
+    run_netlist(text.db_mut(), &case.run, mutation).map_err(|d| failure(&d))?;
     let printed = text.print().map_err(|d| failure(&d))?;
     Ok(Outcome {
         function: one_instance_each(&printed),

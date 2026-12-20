@@ -80,6 +80,7 @@ use crate::rewrite::RewriteRefinement;
 use crate::scan_pass::{Scan, ScanPorts};
 use crate::strash::{Strash, StrashFault};
 use crate::techmap::{Techmap, TechmapRefinement};
+use crate::uniquify::UniquifyFault;
 use crate::word::{WordRefinement, WordSubject};
 use crate::{
     Canonicalize, CsaFault, CsaMerge, CsaRefinement, ExpandArrayGet, ExpandFault, ExpandRefinement,
@@ -143,6 +144,8 @@ pub enum Mutation {
     Pins(PinFault),
     /// A fault of `port_constants`.
     PortFacts(FactFault),
+    /// A fault of `uniquify`.
+    Uniquify(UniquifyFault),
 }
 
 /// The names of the faults of `canonicalize`, as the `MUTATE:` line of a case writes them after
@@ -259,6 +262,7 @@ impl Mutation {
             "legalize_dff" => DffFault::parse(rest).map(Mutation::LegalizeDff),
             "inline" => PinFault::parse(rest).map(Mutation::Pins),
             "port_constants" => FactFault::parse(rest).map(Mutation::PortFacts),
+            "uniquify" => UniquifyFault::parse(rest).map(Mutation::Uniquify),
             "insert_ties" => match rest {
                 "wrong_value" => Some(Mutation::Ties(TieFault::WrongValue)),
                 "skip_load" => Some(Mutation::Ties(TieFault::SkipLoad)),
@@ -270,7 +274,7 @@ impl Mutation {
             Diagnostic::new(
                 SYN1506,
                 format!(
-                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `dce.read_at_one_instance`, `dce.register_filter`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `csa_merge.<fault>`, `sroa.<fault>`, `memory_map.<fault>`, `legalize_dff.<fault>`, `inline.<fault>`, `port_constants.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held`, `ff_extract.onehot_join_cond`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits`, `lower.freeze_keeps_open_bits`, `lower.macc_sign_dropped`, `lower.macc_baugh_wooley_sign_positive`, `lower.macc_sub_pow_noop`, `lower.macc_shift_ignored`, `lower.macc_constant_dropped` or `lower.macc_csd_sign_flipped`"
+                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `dce.read_at_one_instance`, `dce.register_filter`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `csa_merge.<fault>`, `sroa.<fault>`, `memory_map.<fault>`, `legalize_dff.<fault>`, `inline.<fault>`, `port_constants.<fault>`, `uniquify.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held`, `ff_extract.onehot_join_cond`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits`, `lower.freeze_keeps_open_bits`, `lower.macc_sign_dropped`, `lower.macc_baugh_wooley_sign_positive`, `lower.macc_sub_pow_noop`, `lower.macc_shift_ignored`, `lower.macc_constant_dropped` or `lower.macc_csd_sign_flipped`"
                 ),
             )
         })
@@ -334,6 +338,7 @@ impl Mutation {
             Mutation::LegalizeDff(f) => format!("legalize_dff.{}", f.name()),
             Mutation::Pins(f) => format!("inline.{}", f.name()),
             Mutation::PortFacts(f) => format!("port_constants.{}", f.name()),
+            Mutation::Uniquify(f) => format!("uniquify.{}", f.name()),
         }
     }
 
@@ -380,6 +385,7 @@ impl Mutation {
         v.extend(DffFault::ALL.iter().map(|f| Mutation::LegalizeDff(*f)));
         v.extend(PinFault::ALL.iter().map(|f| Mutation::Pins(*f)));
         v.extend(FactFault::ALL.iter().map(|f| Mutation::PortFacts(*f)));
+        v.extend(UniquifyFault::ALL.iter().map(|f| Mutation::Uniquify(*f)));
         v.push(Mutation::Dce(DceFault::ReadRegister));
         v.push(Mutation::Dce(DceFault::IgnoreKeep));
         v.push(Mutation::Dce(DceFault::ReadAtOneInstance));

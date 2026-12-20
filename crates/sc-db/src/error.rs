@@ -420,10 +420,10 @@ pub enum DbError {
         /// The number of rows of the region table.
         len: u32,
     },
-    /// A logical edit inside a copy of a multiply instantiated block. The copies stay
-    /// identical, so one copy alone cannot change.
+    /// A logical edit inside a module of a block that has more than one occurrence. Every
+    /// occurrence is the same module, so one occurrence alone cannot change.
     #[error(
-        "module `{module}` belongs to the multiply instantiated block `{def}`; its copies stay identical, so one copy cannot be edited"
+        "module `{module}` belongs to the multiply instantiated block `{def}`; it has more than one occurrence, so one occurrence cannot be edited"
     )]
     MibEdit {
         /// The module that holds the object.
@@ -781,7 +781,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0021,
         summary: "edit inside a multiply instantiated block",
-        explanation: "A database call added, deleted or reconnected an object inside a module that a block whose definition occurs more than once reaches. The copies of such a block stay identical: they are implemented once and stamped, so one copy cannot change alone. The message names the module and the definition of the block. The call had no effect. Change the definition for all copies. Severity: error.",
+        explanation: "A database call added, deleted or reconnected an object inside a module that a block module with more than one occurrence reaches. Every occurrence is the same module, so one occurrence cannot change alone. The message names the module and the definition of the block. The call had no effect. Run the stage `uniquify` of `synthesize` first, which gives each occurrence a module of its own, or change the definition for all occurrences. Severity: error.",
     },
     CodeInfo {
         code: DB0022,
@@ -1066,7 +1066,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0225,
         summary: "module instantiated more than once",
-        explanation: "A step reads the design as one tree in which every module has one instance, so a net or a cell has one hierarchical name. A module has more than one instance, or an instance of it lies inside it, so its objects have more than one name. The step stops and changes nothing, except the DFT rule check, which reports it as a violation of its report and goes on. The message names the module, the number of its instances beyond the first and one of them. Run `design.flatten` to expand the modules, or `synthesize -from uniquify -to uniquify` to copy each shared module, and run the step again. Severity: error.",
+        explanation: "A step reads the design as one tree in which every module has one instance, so a net or a cell has one hierarchical name. A module has more than one instance, or an instance of it lies inside it, so its objects have more than one name. The step stops and changes nothing, except the DFT rule check, which reports it as a violation of its report and goes on. The message names the module, the number of its instances beyond the first and one of them. Run `design.flatten` to expand the modules, or the stage `uniquify` of `synthesize` to copy each shared module, and run the step again. Severity: error.",
     },
     CodeInfo {
         code: DB0226,

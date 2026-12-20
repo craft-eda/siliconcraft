@@ -33,7 +33,7 @@ The delay of an arc is $p + g\,h$ from the fitted line at the actual stage gain,
 
 **Tests.** A hand-made netlist with a library whose delays are linear in load gives every boundary time, slack and figure by hand, with the numbers as literals; the sync patches the tables without a rebuild; a net the timer lacks gives `TIM0824`; the same bits at 1, 8 and 16 threads (`crates/sc-timing/src/view_tests.rs`). `crates/sc-app/tests/it/timing_sync.rs` checks the sync against a fresh build on a remapped design. The gain mode of the timer has its own hand cases (`sc-timing`, `delay/gain.rs`).
 
-**Hierarchy.** The timer needs one instance per module (`DB0225`). A block stays a module of the mapped netlist. The stage `expand` runs right after the map and expands every instance of a module that is no block into the top module, so the view reads one flat netlist; a block that more than one instance uses gets one copy for each instance, and the table names the module that the first instance keeps.
+**Hierarchy.** The timer needs one instance per module (`DB0225`). A block stays a module of the mapped netlist. The stage `uniquify` runs right after the map: a block that more than one instance uses gets one copy for each instance, and the table names the module that the first instance keeps; the stage `lower` has copied every module that is no block into its parents. A design where every module has one instance is not touched.
 
 ## Trial placement
 

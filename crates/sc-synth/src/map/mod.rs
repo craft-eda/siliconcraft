@@ -32,7 +32,9 @@ pub mod seq;
 mod timed;
 pub mod units;
 
-pub use copies::{ModIndex, copy_nets_by_name, copy_origins, same_structure};
+pub use copies::{
+    ModIndex, Side, copy_nets_by_name, copy_origins, same_structure, same_structure_between,
+};
 pub use cost::{CostModel, MinArea, Site};
 pub use cover::{
     Cover, CoverTiming, FlopComplement, Gate, Relax, cover, cover_demands, cover_groups,

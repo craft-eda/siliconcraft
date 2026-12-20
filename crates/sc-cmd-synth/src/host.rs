@@ -9,21 +9,26 @@
 
 use sc_api::diag::Diagnostic;
 use sc_db::Db;
-use sc_pass::{IrKind, Item, NoCheck, Pipeline, run_pass};
-use sc_synth::Uniquify;
+use sc_pass::{IrKind, Item, Pipeline, run_pass};
 use sc_synth::codes::{SYN1502, SYN1503, SYN1504, SYN1505, SYN1507};
+use sc_synth::host::Mutation;
 use sc_synth::netlist::with_subject;
+use sc_synth::{Uniquify, UniquifyRefinement};
 
 /// The netlist passes of this crate that can run on a text.
 pub const NETLIST_PASSES: &[sc_pass::PassMeta] = &[Uniquify::META];
 
-/// Runs the netlist pipeline `pipeline` (`netlist(uniquify)`) on `db`. Each pass runs through the
-/// runner with its self-check; a failed pass takes its commit back.
+/// Runs the netlist pipeline `pipeline` (`netlist(uniquify)`) on `db`, with the fault `mutation`
+/// of the pass when given. Each pass runs through the runner with its self-check; a failed pass takes its commit back.
 ///
 /// # Errors
 /// `SYN1501` to `SYN1505` and `SYN1507` for the pipeline, and whatever the runner and the pass
 /// raise.
-pub fn run_netlist(db: &mut Db, pipeline: &str) -> Result<(), Diagnostic> {
+pub fn run_netlist(
+    db: &mut Db,
+    pipeline: &str,
+    mutation: Option<Mutation>,
+) -> Result<(), Diagnostic> {
     let parsed = Pipeline::parse(pipeline).map_err(|e| {
         Diagnostic::new(
             sc_synth::codes::SYN1501,
@@ -85,7 +90,11 @@ pub fn run_netlist(db: &mut Db, pipeline: &str) -> Result<(), Diagnostic> {
     with_subject(db, |subject| {
         for _ in &names {
             let mut env = sc_synth::host::host_env("pass.netlist");
-            run_pass(&mut env, &mut Uniquify::default(), subject, &NoCheck)?;
+            let mut pass = Uniquify::default();
+            if let Some(Mutation::Uniquify(f)) = mutation {
+                pass.fault = Some(f);
+            }
+            run_pass(&mut env, &mut pass, subject, &UniquifyRefinement)?;
         }
         Ok(())
     })

@@ -1,0 +1,79 @@
+# RUN: netlist(uniquify)
+sc.netlist 1
+liberty ../../../../sc-synth/tests/libs/ties.lib
+tech_lef ../../../../sc-synth/tests/libs/ties.tlef
+cell_lef ../../../../sc-synth/tests/libs/buf_1.lef
+cell_lef ../../../../sc-synth/tests/libs/inv_1.lef
+cell_lef ../../../../sc-synth/tests/libs/conb_1.lef
+module leaf (a, y);
+  input a;
+  output y;
+  sky130_fd_sc_hd__inv_1 g0 (.A(a), .Y(y));
+endmodule
+module mid (a, y);
+  input a;
+  output y;
+  leaf u0 (.a(a), .y(y));
+endmodule
+module top (a, b, x, y);
+  input a, b;
+  output x, y;
+  mid m0 (.a(a), .y(x));
+  mid m1 (.a(b), .y(y));
+endmodule
+# CHECK: sc.netlist 1
+# CHECK-NEXT: liberty ../../../../sc-synth/tests/libs/ties.lib
+# CHECK-NEXT: tech_lef ../../../../sc-synth/tests/libs/ties.tlef
+# CHECK-NEXT: cell_lef ../../../../sc-synth/tests/libs/buf_1.lef
+# CHECK-NEXT: cell_lef ../../../../sc-synth/tests/libs/inv_1.lef
+# CHECK-NEXT: cell_lef ../../../../sc-synth/tests/libs/conb_1.lef
+# CHECK-NEXT: module leaf (a, y);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g0 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .Y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: 
+# CHECK-NEXT: module mid (a, y);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   leaf u0 (
+# CHECK-NEXT:     .a(a),
+# CHECK-NEXT:     .y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: 
+# CHECK-NEXT: module leaf_1 (a, y);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g0 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .Y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: 
+# CHECK-NEXT: module mid_1 (a, y);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   leaf_1 u0 (
+# CHECK-NEXT:     .a(a),
+# CHECK-NEXT:     .y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: 
+# CHECK-NEXT: module top (a, b, x, y);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   input b;
+# CHECK-NEXT:   output x;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   mid m0 (
+# CHECK-NEXT:     .a(a),
+# CHECK-NEXT:     .y(x)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   mid_1 m1 (
+# CHECK-NEXT:     .a(b),
+# CHECK-NEXT:     .y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule

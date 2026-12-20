@@ -19,7 +19,7 @@ const MODULE: &str = "module top (a, y);\n  input a;\n  output y;\n  sky130_fd_s
 #[test]
 fn a_netlist_pipeline_with_a_second_segment_is_syn1507() {
     let mut net = netlist(MODULE);
-    let e = run_netlist(net.db_mut(), "netlist(uniquify),bit(dce)").unwrap_err();
+    let e = run_netlist(net.db_mut(), "netlist(uniquify),bit(dce)", None).unwrap_err();
     assert_eq!(e.code().as_str(), "SYN1507", "{e:?}");
     assert!(
         e.message.contains("column") && e.message.contains("`bit`"),

@@ -535,6 +535,7 @@ where
     }
     let mut work = cost;
     let mut patterns = 0u32;
+    let structural = matches!(meta.check, CheckKind::Structural);
     if matches!(meta.check, CheckKind::Exempt { .. }) {
         // The reason is in help; there is nothing to compare and nothing to note.
     } else if self_check.on {
@@ -547,7 +548,7 @@ where
             found.truncate(MAX_REPORTED);
             let mut diags = found
                 .iter()
-                .map(|m| mismatch_diag(&codes.mismatch, name, m));
+                .map(|m| mismatch_diag(&codes.mismatch, name, m, structural));
             let first = diags.next();
             for d in diags {
                 env.emit(d);
@@ -601,7 +602,25 @@ fn refuse(env: &mut Env, errs: Vec<Diagnostic>, pass: &str, side: &str, code: &C
     .with_payload(serde_json::json!({ "pass": pass, "errors": n }))
 }
 
-fn mismatch_diag(code: &Code, pass: &str, m: &Mismatch) -> Diagnostic {
+/// The diagnostic of one mismatch. A structural check compares no pattern, so its message and
+/// payload name none.
+fn mismatch_diag(code: &Code, pass: &str, m: &Mismatch, structural: bool) -> Diagnostic {
+    if structural {
+        return Diagnostic::new(
+            code.clone(),
+            format!(
+                "pass {pass} changed {} of {}: before {}, after {}",
+                m.what, m.unit, m.before, m.after
+            ),
+        )
+        .with_payload(serde_json::json!({
+            "pass": pass,
+            "unit": m.unit,
+            "what": m.what,
+            "before": m.before,
+            "after": m.after,
+        }));
+    }
     Diagnostic::new(
         code.clone(),
         format!(

@@ -45,4 +45,6 @@ fn the_builder_sets_every_field_and_the_check_knob_follows_the_kind() {
         by: OutputBy::Prove { conflicts: "c.d" },
     });
     assert_eq!(prove.check_knob(), Some("c.d"));
+    // A structural check has no pattern count and no budget.
+    assert_eq!(M.with_check(CheckKind::Structural).check_knob(), None);
 }

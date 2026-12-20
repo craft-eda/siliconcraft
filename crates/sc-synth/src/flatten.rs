@@ -1,6 +1,5 @@
 //! The flatten of the design as one step: every instance of a module that is no block is
-//! expanded into the top module. `design.flatten` and the stage `expand` of `synthesize` call
-//! it, so the two do the same work.
+//! expanded into the top module. `design.flatten` calls it.
 //!
 //! Power intent: the step keeps it. The hook of the record follows the instance paths, and the
 //! step refuses (before it commits) a change that would lose names.

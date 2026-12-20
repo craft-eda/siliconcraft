@@ -166,8 +166,8 @@ struct Markers {
     /// definition. Its content differs from the definition; only the definition is shared.
     sets: Vec<(u32, u32)>,
     /// (module, definition of the block that reaches it): every module a block with more than
-    /// one occurrence reaches, itself and its copies included, sorted by module name. A
-    /// logical edit in one is refused.
+    /// one occurrence reaches, sorted by module name (a copy of `uniquify` is a module of its
+    /// own and is counted on its own). A logical edit in one is refused.
     guarded: Vec<(u32, u32)>,
 }
 

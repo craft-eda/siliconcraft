@@ -194,6 +194,6 @@ pub use tops::{
     CsaRecord, TOPS, Tops, applied_in, blocks_in, is_module_of, pin_rows, pins_in, sealed_in,
     word_ids_of,
 };
-pub use uniquify::Uniquify;
+pub use uniquify::{Uniquify, UniquifyFault, UniquifyRefinement, needs_copies, shared_modules};
 pub use width_reduce::{NarrowCounts, WidthReduce, narrow};
 pub use word::{WordRefinement, WordSubject};

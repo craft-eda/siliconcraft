@@ -1,4 +1,8 @@
 # RUN: netlist(uniquify)
+# MUTATE: uniquify.copy_not_linked
+# MUTATE: uniquify.copy_differs
+# MUTATE: uniquify.instance_not_copied
+# MUTATE: uniquify.instance_dropped
 sc.netlist 1
 liberty ../../../../sc-synth/tests/libs/ties.lib
 tech_lef ../../../../sc-synth/tests/libs/ties.tlef

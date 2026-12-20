@@ -51,7 +51,7 @@ const GAPS: &[Gap] = &[
     Gap::NoCases("scorr"),
     Gap::NoCases("seq_constprop"),
     // Bit IR passes (slice 3): clock_gating, scorr, seq_constprop.
-    // Netlist passes (slice 4): scan, techmap, uniquify, and the two hooks of the lowering.
+    // Netlist passes (slice 4): scan, techmap, and the two hooks of the lowering.
     // The timing optimisation lane (slice 5): datapath.
     Gap::NoHooks("clock_gating"),
     Gap::NoHooks("datapath"),
@@ -59,7 +59,6 @@ const GAPS: &[Gap] = &[
     Gap::NoHooks("scorr"),
     Gap::NoHooks("seq_constprop"),
     Gap::NoHooks("techmap"),
-    Gap::NoHooks("uniquify"),
 ];
 
 /// The crates that have case files, and the types of file their harness runs. A file of another
@@ -200,6 +199,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         group: "insert_ties",
         prefix: "",
         pass: "insert_ties",
+    },
+    FaultEnum {
+        name: "UniquifyFault",
+        file: "crates/sc-synth/src/uniquify.rs",
+        group: "uniquify",
+        prefix: "",
+        pass: "uniquify",
     },
     FaultEnum {
         name: "StrashFault",

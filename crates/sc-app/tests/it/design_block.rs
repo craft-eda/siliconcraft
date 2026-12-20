@@ -252,6 +252,33 @@ fn a_block_with_two_occurrences_guards_edits() {
     t.add_net(sc_db::ROOT_SCOPE, "free", top).unwrap();
 }
 
+/// After `uniquify` each copy of a block is a module with one occurrence: it is no longer
+/// guarded and an edit inside it succeeds. Before it, the block with two instances is guarded.
+#[test]
+fn an_edit_inside_a_copy_after_uniquify_succeeds() {
+    let reg = registry();
+    let mut c = ctx_with(&reg, true, true, 2);
+    block(&reg, &mut c, json!({ "module": "leaf" })).unwrap();
+    let e = edit_named(&mut c, "leaf").unwrap_err();
+    assert_eq!(Diagnostic::from(e).code().as_str(), "DB0021");
+    let mut t = c.db.begin();
+    assert_eq!(sc_db::uniquify(&mut t).unwrap(), 1);
+    let _ = t.commit("uniquify");
+    let snap = c.db.snapshot();
+    let h = snap.design.ext::<HierRecord>(&HIER).unwrap();
+    let copy = h
+        .origins()
+        .into_iter()
+        .find(|(_, o)| *o == "leaf")
+        .map(|(c, _)| c.to_owned())
+        .unwrap();
+    // Each module has one occurrence now: the original and its copy can be edited.
+    edit_named(&mut c, "leaf").unwrap();
+    edit_named(&mut c, &copy).unwrap();
+    // The copy is still a block: a fixed boundary.
+    assert!(h.is_block(&copy));
+}
+
 #[test]
 fn a_block_with_one_occurrence_can_be_edited() {
     let reg = registry();

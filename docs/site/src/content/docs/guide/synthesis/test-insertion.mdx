@@ -13,7 +13,7 @@ Test structures make the registers of a chip observable and controllable after m
 ## Scan chains
 
 <GuideSection id="scan-chains" written>
-Scan chains are part of `synthesize`. With `-scan` on, the stage `map` maps each register to a scan cell of the library, and the stage `scan` connects them into chains after the stage `expand`, so each module is instantiated once. This script makes two chains in the counter of the kit, checks them and writes their report:
+Scan chains are part of `synthesize`. With `-scan` on, the stage `map` maps each register to a scan cell of the library, and the stage `scan` connects them into chains after the stage `uniquify`, so each module is instantiated once. This script makes two chains in the counter of the kit, checks them and writes their report:
 
 ```tcl write title="out/flows/scan.tcl"
 lib.load -corner tt -sclib out/tt.sclib
@@ -75,7 +75,7 @@ siliconcraft run out/flows/scan.tcl --run-dir out/scan --print-output 2>out/scan
 To run a step between the map and the chains, split `synthesize` into windows with `-from` and `-to`, with `-scan` on each one:
 
 ```tcl
-synthesize -to expand -scan
+synthesize -to uniquify -scan
 # your step here
 synthesize -from scan -scan
 ```

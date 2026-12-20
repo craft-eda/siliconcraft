@@ -285,10 +285,10 @@ fn instances_of_a_module_count_every_time() {
     assert_eq!(sh.cell_mix.other, 0);
 }
 
-/// The stage `expand` runs with every `buffering` (and with `scan`), and the stage `uniquify` runs
-/// only when a window names it: a window of `uniquify` alone with `buffering` off still copies.
+/// The stage `uniquify` runs with every `buffering` (and with `scan`) and copies the module that
+/// two instances use.
 #[test]
-fn expand_runs_with_every_buffering_and_uniquify_only_when_named() {
+fn uniquify_runs_with_every_buffering() {
     for mode in ["off", "logical", "full"] {
         for scan in [false, true] {
             let dir = tempfile::tempdir().unwrap();
@@ -296,24 +296,13 @@ fn expand_runs_with_every_buffering_and_uniquify_only_when_named() {
             let out = crate::synth_check::stage(
                 &reg,
                 &mut ctx,
-                "expand",
+                "uniquify",
                 json!({"buffering": mode, "scan": scan}),
             )
             .unwrap();
-            assert!(out["scopes"].as_u64().unwrap() > 0, "{mode} {scan}: {out}");
-            assert_eq!(out["copies"], 0, "{mode} {scan}: {out}");
+            assert_eq!(out["copies"], 1, "{mode} {scan}: {out}");
         }
     }
-    let dir = tempfile::tempdir().unwrap();
-    let (reg, mut ctx) = session(dir.path(), HIER);
-    let out = crate::synth_check::stage(
-        &reg,
-        &mut ctx,
-        "uniquify",
-        json!({"buffering": "off", "scan": false}),
-    )
-    .unwrap();
-    assert_eq!(out["copies"], 1, "{out}");
 }
 
 /// The whole result is the same at 1, 2 and 8 threads, on a design of two modules.

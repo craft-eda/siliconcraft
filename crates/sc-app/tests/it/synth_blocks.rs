@@ -252,7 +252,7 @@ fn steps(reg: &Registry, c: &mut Ctx, ids: &[&str]) {
 fn call(reg: &Registry, c: &mut Ctx, id: &str, p: Value) -> Result<Value, Diagnostic> {
     if matches!(
         id,
-        "lower" | "datapath" | "dce" | "logic_opt" | "map" | "uniquify" | "expand"
+        "lower" | "datapath" | "dce" | "logic_opt" | "map" | "uniquify"
     ) {
         crate::synth_check::stage(reg, c, id, p)
     } else {
@@ -741,14 +741,14 @@ fn a_named_bit_of_a_vector_port_has_its_bit_in_the_row() {
     report_summary(&reg, &mut c).unwrap();
 }
 
-/// A block stays a module through `expand`, and the golden side keeps it as a module too.
+/// A block stays a module through `uniquify`, and the golden side keeps it as a module too.
 #[test]
-fn the_check_passes_after_the_expand_with_a_block() {
+fn the_check_passes_after_the_uniquify_with_a_block() {
     let reg = registry();
     let (ir, top, _) = deep_design();
     let mut c = ctx_of(&reg, &[], (ir, top));
     call(&reg, &mut c, "design.block", json!({"module": "small"})).unwrap();
-    steps(&reg, &mut c, &["lower", "map", "expand"]);
+    steps(&reg, &mut c, &["lower", "map", "uniquify"]);
     assert!(live_modules(&c) >= 2);
     call(&reg, &mut c, "synth.check", json!({}))
         .unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
@@ -1086,6 +1086,163 @@ fn a_block_goes_through_the_default_synthesize_check_and_writer() {
         PIN_BLOCK_SYNTHESIZE,
         "the written Verilog changed:\n{v}"
     );
+}
+
+/// `adder(clk, a, b)`: a register on `a + b` (16 bits, the critical path of the design) as `y`, and
+/// the constant 1 as `k` (a tie cell after the map); `top` has three instances of it, `u0` to
+/// `u2`, with the inputs of its own.
+fn block_three_times() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("adder").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let a = input(&mut ir, m, "a", 16);
+    let b = input(&mut ir, m, "b", 16);
+    let sum = nary(&mut ir, m, OpKind::Add, &[a, b]);
+    let q = {
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::Reg {
+                    name: "q[15:0]",
+                    clk,
+                    d: sum,
+                    en: None,
+                    reset: None,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        ValueId::new(ir.op_results(op).start)
+    };
+    let one = constant(&mut ir, m, 1, 1);
+    for (name, value) in [("y", q), ("k", one)] {
+        ir.add_op(m, OpSpec::Output { name, value }, None, None)
+            .unwrap();
+    }
+    let top = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, top, "clk", 1);
+    let a = input(&mut ir, top, "a", 16);
+    let b = input(&mut ir, top, "b", 16);
+    for k in 0..3 {
+        let name = format!("u{k}");
+        let args = if k == 1 { [clk, b, a] } else { [clk, a, b] };
+        let u = ir
+            .add_op(
+                top,
+                OpSpec::Inst {
+                    callee: m,
+                    name: &name,
+                    args: &args,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        for (j, port) in ["y", "k"].into_iter().enumerate() {
+            let v = ValueId::new(ir.op_results(u).start + u32::try_from(j).unwrap());
+            let out = format!("{port}{k}");
+            ir.add_op(
+                top,
+                OpSpec::Output {
+                    name: &out,
+                    value: v,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        }
+    }
+    (ir, top)
+}
+
+/// A block used three times, with a tie constant inside it and a critical path through it, goes
+/// through the full default `synthesize` (`buffering = full`, `scan` on): the stage `uniquify`
+/// gives each use a module of its own, the late stages (`remap`, `ties`, `scan`, `buffer`) edit
+/// the copies without `DB0021`, `synth.check` proves the netlist and `io.write_verilog` writes it.
+#[test]
+fn a_block_used_three_times_goes_through_the_full_default_synthesize() {
+    use sc_core::names::NameLookup as _;
+    let reg = registry();
+    let (word, top) = block_three_times();
+    let mut c = ctx_of(&reg, &[], (word, top));
+    for (k, v) in [
+        ("synth.wire.site", KnobValue::List(vec!["unithd".into()])),
+        (
+            "synth.wire.io_layers_horizontal",
+            KnobValue::List(vec!["met3".into()]),
+        ),
+        (
+            "synth.wire.io_layers_vertical",
+            KnobValue::List(vec!["met2".into()]),
+        ),
+    ] {
+        c.env.knobs.insert(k.to_owned(), v);
+    }
+    read_sdc(
+        &reg,
+        &mut c,
+        "create_clock -name clk -period 1 [get_ports clk]\n\
+         set_input_delay 0.1 -clock clk [get_ports {a[*] b[*]}]\n\
+         set_output_delay 0.1 -clock clk [all_outputs]\n",
+    );
+    call(&reg, &mut c, "design.block", json!({"module": "adder"})).unwrap();
+    let out = crate::synth_check::call(
+        &reg,
+        &mut c,
+        "synthesize",
+        json!({"buffering": "full", "scan": true}),
+    )
+    .unwrap_or_else(|e| {
+        let all: Vec<String> = c
+            .env
+            .events
+            .take_sorted()
+            .0
+            .into_iter()
+            .map(|(_, _, d)| format!("{} {}", d.code().as_str(), d.message))
+            .collect();
+        panic!("{} {}\n{all:#?}", e.code().as_str(), e.message)
+    });
+    assert_eq!(out["uniquify"]["copies"], 2, "{out}");
+    // The runner ran the pass: it recorded its metrics (the control of the one-instance test).
+    let (_, metrics) = c.env.events.take_sorted();
+    assert!(
+        metrics
+            .iter()
+            .any(|m| m.name.starts_with("synth.uniquify.")),
+        "no metric of the pass"
+    );
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let names: Vec<String> = (0..d.modules.len())
+        .filter(|&m| *d.modules.alive.get(m))
+        .map(|m| d.name(*d.modules.name.get(m)).to_owned())
+        .collect();
+    for want in ["adder", "adder_1", "adder_2", "top"] {
+        assert!(names.iter().any(|n| n == want), "{want} in {names:?}");
+    }
+    let check = call(&reg, &mut c, "synth.check", json!({}))
+        .unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
+    assert_eq!(check["outputs_different"], 0, "{check}");
+    let v = verilog(&reg, &mut c);
+    for m in ["adder", "adder_1", "adder_2", "top"] {
+        assert!(v.contains(&format!("module {m}")), "{m}\n{v}");
+    }
+    // The late stages edited inside each copy: every module has its own tie cell (the stage
+    // `ties`, the constant output `k`) and its own scan flops (the stage `scan` and the
+    // test-ready map), so none of them was refused as an edit inside a shared block.
+    let text = format!("\n{v}");
+    for m in ["adder", "adder_1", "adder_2"] {
+        let body = text
+            .split("\nmodule ")
+            .find(|b| b.starts_with(m) && b[m.len()..].starts_with([' ', '\n', '(']))
+            .unwrap_or_else(|| panic!("module {m}\n{v}"));
+        let body = body.split("\nendmodule").next().unwrap();
+        assert!(body.contains("conb"), "no tie cell in {m}\n{body}");
+        assert!(body.contains("sdf"), "no scan flop in {m}\n{body}");
+    }
 }
 
 const PIN_BLOCK_SYNTHESIZE: &str =
@@ -2327,17 +2484,24 @@ fn live_modules(c: &Ctx) -> usize {
         .count()
 }
 
-/// With the flat default the stage has nothing to expand and changes nothing.
+/// A design where every module has one instance is not touched: the epoch stays.
 #[test]
-fn expand_leaves_a_flat_netlist_as_it_is() {
+fn uniquify_leaves_a_one_instance_netlist_as_it_is() {
     let reg = registry();
     let mut c = ctx_of(&reg, &[], reg_design());
     steps(&reg, &mut c, &["lower", "map"]);
     let before = c.db.snapshot().epoch;
-    let out = call(&reg, &mut c, "expand", json!({})).unwrap();
-    assert_eq!(out["scopes"], 0, "{out}");
+    let _ = c.env.events.take_sorted();
+    let out = call(&reg, &mut c, "uniquify", json!({})).unwrap();
     assert_eq!(out["copies"], 0, "{out}");
     assert_eq!(c.db.snapshot().epoch, before);
+    // The stage returned before the runner: the pass recorded no metric.
+    let (_, metrics) = c.env.events.take_sorted();
+    let names: Vec<&str> = metrics.iter().map(|m| m.name.as_str()).collect();
+    assert!(
+        names.iter().all(|n| !n.starts_with("synth.uniquify.")),
+        "{names:?}"
+    );
 }
 
 /// `dadd` (a 16-bit adder) and a top with two instances of it, `u0` and `u1`.
@@ -2579,13 +2743,13 @@ fn deep_like() -> (WordIr, WModuleId) {
 
 /// The same with a block that holds a path-named block (`gen_mux.wr/m1`).
 #[test]
-fn the_check_passes_after_the_expand_inside_a_block() {
+fn the_check_passes_after_the_uniquify_inside_a_block() {
     let reg = registry();
     let (ir, top, _) = boundary_design();
     let mut c = ctx_of(&reg, &[], (ir, top));
     block(&reg, &mut c, "outer");
     block(&reg, &mut c, "mid");
-    steps(&reg, &mut c, &["lower", "map", "expand"]);
+    steps(&reg, &mut c, &["lower", "map", "uniquify"]);
     assert!(live_modules(&c) >= 2);
     let out = call(&reg, &mut c, "synth.check", json!({}))
         .unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
@@ -2748,10 +2912,10 @@ fn boundary_design() -> (WordIr, WModuleId, [WModuleId; 3]) {
 }
 
 /// The shape of #1850: the block `outer` holds a path-named instance of the block `mid`
-/// (`gen_mux.wr/m1`). The stage `expand` gives each use of `outer` its own copy, and each copy
+/// (`gen_mux.wr/m1`). The stage `uniquify` gives each use of `outer` its own copy, and each copy
 /// keeps its instance of `mid` under that name.
 #[test]
-fn expand_copies_a_block_that_holds_a_path_named_instance_of_a_block() {
+fn uniquify_copies_a_block_that_holds_a_path_named_instance_of_a_block() {
     let reg = registry();
     let (ir, top, _) = boundary_design();
     let mut c = ctx_of(&reg, &[], (ir, top));
@@ -2759,7 +2923,7 @@ fn expand_copies_a_block_that_holds_a_path_named_instance_of_a_block() {
     block(&reg, &mut c, "mid");
     steps(&reg, &mut c, &["lower", "map"]);
     assert!(live_modules(&c) > 1);
-    let out = call(&reg, &mut c, "expand", json!({}))
+    let out = call(&reg, &mut c, "uniquify", json!({}))
         .unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
     assert!(out["copies"].as_u64().unwrap() > 0, "{out}");
     assert!(live_modules(&c) >= 2);
@@ -2848,7 +3012,7 @@ fn kept_with_child() -> (WordIr, WModuleId) {
 /// The pin `k1/g/y[1]` names a scope that the copy of the block `pp` dissolves; `pp`
 /// stays one module that two instances use. The buffer is in that content, so both occurrences
 /// have it (a bit named at one occurrence is a bit of the module). The check passes, and the
-/// stage `expand` gives one row of the record and one cell for each occurrence.
+/// stage `uniquify` gives one row of the record and one cell for each occurrence.
 #[test]
 fn a_pin_of_a_scope_dissolved_inside_a_block_is_buffered_at_every_occurrence() {
     let reg = registry();
@@ -2866,7 +3030,7 @@ fn a_pin_of_a_scope_dissolved_inside_a_block_is_buffered_at_every_occurrence() {
     let checked = call(&reg, &mut c, "synth.check", json!({})).unwrap();
     assert_eq!(checked["outputs_different"], 0, "{checked}");
     assert_eq!(live_modules(&c), 2, "the top and the block");
-    steps(&reg, &mut c, &["expand"]);
+    steps(&reg, &mut c, &["uniquify"]);
     assert!(live_modules(&c) >= 2, "the block stays a module");
     let snap = c.db.snapshot();
     let d = &snap.design;
@@ -2882,7 +3046,7 @@ fn a_pin_of_a_scope_dissolved_inside_a_block_is_buffered_at_every_occurrence() {
         })
         .collect();
     rows.sort();
-    // One row for each occurrence: the stage `expand` gives each use of the block its own copy.
+    // One row for each occurrence: the stage `uniquify` gives each use of the block its own copy.
     let want = vec![("g".to_owned(), "g/y[1]$pin".to_owned()); 2];
     assert_eq!(rows, want);
     let cells = all_cell_names(&c);
@@ -2891,7 +3055,7 @@ fn a_pin_of_a_scope_dissolved_inside_a_block_is_buffered_at_every_occurrence() {
         2,
         "{cells:?}"
     );
-    assert_pin_of_k1(&reg, &[], true, &["expand"]);
+    assert_pin_of_k1(&reg, &[], true, &["uniquify"]);
 }
 
 /// `leaf` (an `and`) used twice, and two equal parameter sets `leaf_1` and `leaf_2` of it (an

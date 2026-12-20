@@ -504,8 +504,8 @@ fn write_scopes(
 /// [`BitIr::pin_cell_of`]): scope, port, bit, direction and the flat name of the cell, which the
 /// timer reads to give the pin `scope/port[bit]` as the output pin of the buffer. A scalar port
 /// has no bit (the flag of the table). The scope is a row of the tree of the module of the cell
-/// (`scopes` by module), and the name of the cell is its name in that module: the flatten of the
-/// stage `expand` gives a content that stands at several places a row at each of them.
+/// (`scopes` by module), and the name of the cell is its name in that module: the flatten of
+/// `design.flatten` gives a content that stands at several places a row at each of them.
 ///
 /// # Errors
 /// `SYN0547` for a buffer whose scope is no scope of the tree of its module.

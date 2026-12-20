@@ -798,6 +798,7 @@ fn check_text(c: sc_pass::CheckKind) -> String {
                 InPassRule::FailUndecided => "fails on a claim it cannot decide",
             }
         ),
+        CheckKind::Structural => "structural check: the structure of the result is compared with the input by rule, and a difference rejects the result".to_owned(),
         CheckKind::Exempt { reason } => format!("no check: {reason}"),
     }
 }

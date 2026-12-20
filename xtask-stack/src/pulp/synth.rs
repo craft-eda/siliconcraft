@@ -2,7 +2,7 @@
 //!
 //! The flow: `lib.load` (sky130 HD), `read`, `elaborate`, `io.read_sdc` (the SDC of the variant,
 //! read before the stage `lower` so that the pins it names are kept, and which the stage `map`
-//! requires), `lower`, `dce`, `logic_opt`, `clock_gating`, the stage `map` (for area), the stage `expand`,
+//! requires), `lower`, `dce`, `logic_opt`, `clock_gating`, the stage `map` (for area), the stage `uniquify`,
 //! the stage `ties`, the design-rule steps of buffering (`BACK_STEPS`), `synth.check` and
 //! `io.write_verilog`. Each step is one
 //! `siliconcraft run --from S --to S` that resumes from the run of the step before, and runs under
@@ -144,13 +144,13 @@ pub(crate) fn equiv_row(text: &str) -> Result<EquivRow> {
 /// What the flow does between the technology map and the check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Buffering {
-    /// The stage `expand`, `timing.drc`, the stage `buffer` and `timing.drc` again.
+    /// The stage `uniquify`, `timing.drc`, the stage `buffer` and `timing.drc` again.
     Full,
-    /// The logical mode: the stage `expand`, the timing remap and the pass `logical_trees`, the
+    /// The logical mode: the stage `uniquify`, the timing remap and the pass `logical_trees`, the
     /// buffer trees of the nets that one stage of the largest buffer cannot carry, before any
     /// placement. No trial placement and no design-rule step.
     Logical,
-    /// The mode of the stored rows that ran a second map for delay after the stage `expand`:
+    /// The mode of the stored rows that ran a second map for delay after the stage `uniquify`:
     /// read from a record, never run.
     #[value(skip)]
     #[allow(
@@ -193,7 +193,7 @@ const BACK_STEPS: [(&str, &str, &[Buffering]); 16] = [
     ("clock_gate", "synthesize:clock_gating", ALL),
     ("datapath", "synthesize:datapath", ALL),
     ("map", "synthesize:map", ALL),
-    ("expand", "synthesize:expand", ALL),
+    ("uniquify", "synthesize:uniquify", ALL),
     ("remap", "synthesize:remap", BUFFERED),
     ("ties", "synthesize:ties", ALL),
     (TREES_LOGICAL, "synthesize:logical_trees", LOGICAL_ONLY),
@@ -238,7 +238,7 @@ pub(crate) const STEPS: [&str; 19] = [
     "clock_gate",
     "datapath",
     "map",
-    "expand",
+    "uniquify",
     "remap",
     "ties",
     TREES_LOGICAL,
@@ -262,7 +262,7 @@ const LEGACY_STEPS: [&str; 14] = [
     "clock_gate",
     "datapath",
     "map",
-    "expand",
+    "uniquify",
     "ties",
     "check",
     "verilog",
@@ -3453,8 +3453,8 @@ mod tests {
                         assert_eq!(r.steps.last().map(|x| x.step.as_str()), Some(step.as_str()));
                     }
                 } else {
-                    // A step that the flow no longer has (the stage `uniquify` of the older
-                    // files) is left out, as the reader of the files leaves it out.
+                    // A step that the flow no longer has is left out, as the reader of the
+                    // files leaves it out.
                     let steps: Vec<&str> = r
                         .steps
                         .iter()
@@ -3467,7 +3467,7 @@ mod tests {
                     let mut expected = steps_of(mode);
                     // A file from before the remap step has no `remap`, and a file from before
                     // the stage `clock_gating` has no `clock_gate`.
-                    for step in ["sweep", "remap", "clock_gate", "datapath", "expand"] {
+                    for step in ["sweep", "remap", "clock_gate", "datapath", "uniquify"] {
                         if !steps.contains(&step) {
                             expected.retain(|x| *x != step);
                         }
@@ -3496,6 +3496,20 @@ mod tests {
                     if steps.contains(&"map_delay") {
                         let at = expected.iter().position(|x| *x == "map").unwrap();
                         expected.insert(at + 1, "map_delay");
+                    }
+                    // A file from before the stage `expand` has the step `uniquify` at another
+                    // place (after the map, the second map or `ties`): it stays where the file
+                    // has it, after the step before it.
+                    if let Some(u) = steps.iter().position(|s| *s == "uniquify")
+                        && u > 0
+                        && let Some(prev) = expected.iter().position(|x| *x == steps[u - 1])
+                    {
+                        expected.retain(|x| *x != "uniquify");
+                        let prev = expected
+                            .iter()
+                            .position(|x| *x == steps[u - 1])
+                            .unwrap_or(prev);
+                        expected.insert(prev + 1, "uniquify");
                     }
                     if s.target_id.starts_with("sc-synth-equiv-") {
                         // A file from before the record has no `equiv_record` step.
@@ -4232,7 +4246,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             &f[at(&f, "map")..=at(&f, "check")],
             [
                 "map",
-                "expand",
+                "uniquify",
                 "remap",
                 "ties",
                 "drc_before",
@@ -4292,7 +4306,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             &v[at("map")..=at("check")],
             [
                 "map",
-                "expand",
+                "uniquify",
                 "remap",
                 "ties",
                 "drc_before",
@@ -4306,7 +4320,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert_eq!(text.matches("from = \"map\"").count(), 1, "{text}");
         assert!(text.contains("from = \"buffer\""), "{text}");
         assert!(text.contains("command = \"synth.check\""), "{text}");
-        for stage in ["expand", "ties"] {
+        for stage in ["uniquify", "ties"] {
             assert!(text.contains(&format!("from = \"{stage}\"")), "{stage}");
         }
     }
@@ -4337,7 +4351,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let full = text(Buffering::Full);
         assert!(full.contains("from = \"buffer\""), "{full}");
         assert!(full.contains("command = \"timing.drc\""), "{full}");
-        assert!(full.contains("from = \"expand\""));
+        assert!(full.contains("from = \"uniquify\""));
         assert_eq!(full.matches("command = \"timing.drc\"").count(), 2);
         // Both design-rule steps read the Liberty tables, and only they.
         assert_eq!(full.matches(DRC_KNOBS.trim()).count(), 2);
@@ -4373,7 +4387,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             ),
             "{signoff}"
         );
-        assert!(text(Buffering::Off).contains("from = \"expand\""));
+        assert!(text(Buffering::Off).contains("from = \"uniquify\""));
         // The steps that the row reads print their output.
         assert_eq!(OUTPUT_STEPS[..2], ["datapath", "remap"]);
         assert_eq!(
@@ -5152,12 +5166,12 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     #[test]
     fn the_remap_step_follows_expand_and_precedes_ties() {
         let at = |k: &str| BACK_STEPS.iter().position(|(p, _, _)| *p == k).unwrap();
-        assert_eq!(at("remap"), at("expand") + 1);
+        assert_eq!(at("remap"), at("uniquify") + 1);
         assert_eq!(at("ties"), at("remap") + 1);
         assert_eq!(BACK_STEPS[at("remap")].1, "synthesize:remap");
         assert!(BACK_STEPS[at("remap")].2.contains(&Buffering::Full));
         let at = |k: &str| STEPS.iter().position(|p| *p == k).unwrap();
-        assert_eq!(at("remap"), at("expand") + 1);
+        assert_eq!(at("remap"), at("uniquify") + 1);
         // The flow without buffering has no remap, the full flow has it.
         assert!(!steps_of(Buffering::Off).contains(&"remap"));
         assert!(steps_of(Buffering::Full).contains(&"remap"));
@@ -5194,7 +5208,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         for gone in ["drc_before", "buffer", "drc_after"] {
             assert!(!v.contains(&gone), "{gone} in {v:?}");
         }
-        assert!(v.contains(&"expand") && v.contains(&"remap"), "{v:?}");
+        assert!(v.contains(&"uniquify") && v.contains(&"remap"), "{v:?}");
         let steps = back_steps_of(Buffering::Logical);
         assert!(
             steps.iter().all(|(_, c)| *c != "synthesize:buffer"),
@@ -5257,9 +5271,9 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         };
         let steps = o.steps();
         let at = |n: &str| steps.iter().position(|s| *s == n).unwrap();
-        assert_eq!(at("dft_check"), at("expand") + 1);
-        assert_eq!(at("dft_insert"), at("expand") + 2);
-        assert_eq!(at("dft_check_after"), at("expand") + 3);
+        assert_eq!(at("dft_check"), at("uniquify") + 1);
+        assert_eq!(at("dft_insert"), at("uniquify") + 2);
+        assert_eq!(at("dft_check_after"), at("uniquify") + 3);
         assert_eq!(at("dft_check_netlist"), at("verilog") + 1);
         assert_eq!(at("dft_stil"), at("verilog") + 2);
         assert_eq!(at("dft_report"), at("verilog") + 3);

@@ -134,8 +134,8 @@ pub fn merged_note(names: &[String]) -> Diagnostic {
 /// The modules a block with more than one occurrence reaches, with the definition of the block,
 /// sorted by module name. Occurrences are counted on the definition graph: the top is one, and
 /// a module occurs as often as the instances of it in each module above, times the occurrences
-/// of that module; the occurrences of a definition are the sum over its copies. A count stops at
-/// 2, which is all the rule needs. A pass over the instances and the modules happens only when a
+/// of that module. A copy that `uniquify` made is a module of its own, so it is counted on its own.
+/// A count stops at 2, which is all the rule needs. A pass over the instances and the modules happens only when a
 /// block is marked.
 fn guarded_set(d: &Design, rec: &HierRecord, scan: &Probe) -> Vec<(String, String)> {
     if blocks(rec).next().is_none() {
@@ -169,28 +169,24 @@ fn guarded_set(d: &Design, rec: &HierRecord, scan: &Probe) -> Vec<(String, Strin
         roots,
     });
     let name = |m: usize| d.name(*d.modules.name.get(idx(m))).to_owned();
-    // The occurrences of each content (a module and its content copies), stopped at 2. Two
-    // parameter sets of one definition are two contents: each used once is no block used twice.
-    let mut per_content: HashMap<String, u8> = HashMap::new();
-    for (&m, &c) in counts.iter().filter(|&(_, &c)| c > 0) {
-        let content = rec.content_origin(&name(m as usize)).to_owned();
-        let e = per_content.entry(content).or_insert(0);
-        *e = e.saturating_add(u8::try_from(c.min(2)).unwrap_or(2)).min(2);
-    }
-    let multiple: HashSet<&str> = per_content
+    // A module is guarded when it is a block and has more than one occurrence. The count is by
+    // module: a copy of a block (`uniquify`) is a module of its own with its own occurrences, so
+    // a copy with one occurrence stays editable.
+    let multiple: Vec<usize> = counts
         .iter()
-        .filter(|&(content, &c)| c > 1 && rec.is_block(content))
-        .map(|(content, _)| content.as_str())
+        .filter(|&(&m, &c)| {
+            c > 1
+                && *d.modules.alive.get(idx(m as usize))
+                && rec.is_block(rec.content_origin(&name(m as usize)))
+        })
+        .map(|(&m, _)| m as usize)
         .collect();
     if multiple.is_empty() {
         return Vec::new();
     }
     let mut seen: HashMap<usize, String> = HashMap::new();
-    for m in (0..n).filter(|&m| *d.modules.alive.get(idx(m))) {
+    for m in multiple {
         let module = name(m);
-        if !multiple.contains(rec.content_origin(&module)) {
-            continue;
-        }
         let def = rec.definition(&module).to_owned();
         let mut work = vec![m];
         while let Some(x) = work.pop() {
@@ -2893,96 +2889,72 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_in_a_mib_copy_is_refused() {
+    fn an_edit_inside_a_block_with_two_instances_is_refused_and_a_copy_is_free() {
         let mut db = build();
         block(&mut db, "mid").unwrap();
-        let mut t = db.begin();
-        let copies = crate::uniquify(&mut t).unwrap();
-        let _ = t.commit("uniquify");
-        assert_eq!(copies, 2);
         let d = db.snapshot().design;
-        // Each copy knows its definition.
-        assert_eq!(rec(&d).origins(), [("leaf_1", "leaf"), ("mid_1", "mid")]);
-        assert_eq!(rec(&d).definition("mid_1"), "mid");
-        assert!(rec(&d).is_block("mid_1"));
-        let module = |n: &str| {
+        let module = |d: &Design, n: &str| {
             (0..d.modules.len())
                 .find(|&m| *d.modules.alive.get(m) && d.name(*d.modules.name.get(m)) == n)
                 .map(ModuleId::new)
                 .unwrap()
         };
-        let inst_in = |m: ModuleId, n: &str| {
-            (0..d.insts.len())
-                .find(|&i| {
-                    *d.insts.alive.get(i) && *d.insts.parent.get(i) == m && d.inst_name(i) == n
-                })
-                .map(InstId::new)
-                .unwrap()
-        };
-        let copy = module("mid_1");
-        let epoch = db.snapshot().epoch;
         let code = |e: DbError| Diagnostic::from(e).code().as_str().to_owned();
-        let want = DbError::MibEdit {
-            module: "mid_1".to_owned(),
-            def: "mid".to_owned(),
-        };
+        let epoch = db.snapshot().epoch;
         {
+            // Before the copies the block module has two instances: it is guarded.
+            let mid = module(&d, "mid");
             let mut t = db.begin();
             assert_eq!(
-                t.add_inst(crate::ROOT_SCOPE, "extra", copy, G).unwrap_err(),
+                code(t.add_net(crate::ROOT_SCOPE, "w", mid).unwrap_err()),
+                "DB0021"
+            );
+            let want = DbError::MibEdit {
+                module: "mid".to_owned(),
+                def: "mid".to_owned(),
+            };
+            assert_eq!(
+                t.add_inst(crate::ROOT_SCOPE, "extra", mid, G).unwrap_err(),
                 want
             );
-            assert_eq!(
-                code(t.add_net(crate::ROOT_SCOPE, "w", copy).unwrap_err()),
-                "DB0021"
-            );
-            let c = inst_in(copy, "c");
-            assert_eq!(code(t.delete_inst(c).unwrap_err()), "DB0021");
-            assert_eq!(code(t.set_master(c, G).unwrap_err()), "DB0021");
-            let pin = d.pins_of(c)[0];
-            assert_eq!(code(t.connect(pin, None).unwrap_err()), "DB0021");
-            assert_eq!(code(t.add_pin(c, "Q").unwrap_err()), "DB0021");
-            let nets = (0..d.nets.len())
-                .filter(|&n| *d.nets.parent.get(n) == copy)
-                .map(NetId::new)
-                .next()
-                .unwrap();
-            assert_eq!(
-                code(t.set_net_constant(nets, Some(true)).unwrap_err()),
-                "DB0021"
-            );
-            let port = (0..d.ports.len())
-                .find(|&p| *d.ports.module.get(p) == copy)
-                .map(PortId::new)
-                .unwrap();
-            assert_eq!(code(t.connect_port(port, None).unwrap_err()), "DB0021");
-            assert_eq!(
-                code(t.add_port(copy, "q", None, PortDir::Input).unwrap_err()),
-                "DB0021"
-            );
-            // The original is the same definition.
-            let orig = module("mid");
-            assert_eq!(
-                code(t.add_net(crate::ROOT_SCOPE, "w", orig).unwrap_err()),
-                "DB0021"
-            );
-            // A module that is no copy of it is free.
-            let top = module("top");
+            // A module that is no block is free.
+            let top = module(&d, "top");
             t.add_net(crate::ROOT_SCOPE, "free", top).unwrap();
-            // Placement is not a logical edit.
-            t.place(
-                c,
-                Point { x: 0, y: 0 },
-                sc_core::geom::Orient::N,
-                PlaceStatus::Placed,
-            )
-            .unwrap();
         }
         assert_eq!(db.snapshot().epoch, epoch);
-        // Clearing the marker lifts the refusal.
-        clear(&mut db);
         let mut t = db.begin();
-        t.add_net(crate::ROOT_SCOPE, "w", copy).unwrap();
+        assert_eq!(crate::uniquify(&mut t).unwrap(), 2);
+        let _ = t.commit("uniquify");
+        let d = db.snapshot().design;
+        // Each copy knows its definition and is a block.
+        assert_eq!(rec(&d).origins(), [("leaf_1", "leaf"), ("mid_1", "mid")]);
+        assert_eq!(rec(&d).definition("mid_1"), "mid");
+        assert!(rec(&d).is_block("mid_1"));
+        // Every module has one occurrence now: the original and its copy can be edited.
+        let mut t = db.begin();
+        for name in ["mid", "mid_1", "leaf", "leaf_1"] {
+            t.add_net(crate::ROOT_SCOPE, "w", module(&d, name)).unwrap();
+        }
+        let copy = module(&d, "mid_1");
+        let c = (0..d.insts.len())
+            .find(|&i| {
+                *d.insts.alive.get(i) && *d.insts.parent.get(i) == copy && d.inst_name(i) == "c"
+            })
+            .map(InstId::new)
+            .unwrap();
+        t.delete_inst(c).unwrap();
+        drop(t);
+        // A second instance of a copy guards it again.
+        let mut t = db.begin();
+        let top = d.top.unwrap();
+        t.add_inst(crate::ROOT_SCOPE, "again", top, MasterRef::Module(copy))
+            .unwrap();
+        let _ = t.commit("another use of the copy");
+        let mut t = db.begin();
+        assert_eq!(
+            code(t.add_net(crate::ROOT_SCOPE, "w2", copy).unwrap_err()),
+            "DB0021"
+        );
     }
 
     #[test]
@@ -3453,34 +3425,23 @@ mod tests {
     #[test]
     fn mib_guard_reaches_every_module_below_the_block() {
         let mut db = build();
-        let mut t = db.begin();
-        crate::uniquify(&mut t).unwrap();
-        let _ = t.commit("uniquify");
         block(&mut db, "mid").unwrap();
         let d = db.snapshot().design;
-        assert_eq!(
-            rec(&d).guarded(),
-            [
-                ("leaf", "mid"),
-                ("leaf_1", "mid"),
-                ("mid", "mid"),
-                ("mid_1", "mid")
-            ]
-        );
+        assert_eq!(rec(&d).guarded(), [("leaf", "mid"), ("mid", "mid")]);
         let module = |n: &str| {
             (0..d.modules.len())
                 .find(|&m| *d.modules.alive.get(m) && d.name(*d.modules.name.get(m)) == n)
                 .map(ModuleId::new)
                 .unwrap()
         };
-        let leaf1 = module("leaf_1");
+        let leaf1 = module("leaf");
         let cell = (0..d.insts.len())
             .find(|&i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == leaf1)
             .map(InstId::new)
             .unwrap();
         let epoch = db.snapshot().epoch;
         let want = DbError::MibEdit {
-            module: "leaf_1".to_owned(),
+            module: "leaf".to_owned(),
             def: "mid".to_owned(),
         };
         let mut t = db.begin();
@@ -3495,7 +3456,7 @@ mod tests {
         let msg = Diagnostic::from(want).message.as_str().to_owned();
         assert_eq!(
             msg,
-            "module `leaf_1` belongs to the multiply instantiated block `mid`; its copies stay identical, so one copy cannot be edited"
+            "module `leaf` belongs to the multiply instantiated block `mid`; it has more than one occurrence, so one occurrence cannot be edited"
         );
         drop(t);
         assert_eq!(db.snapshot().epoch, epoch);
@@ -3523,7 +3484,9 @@ mod tests {
         assert_eq!(crate::uniquify(&mut t).unwrap(), 2);
         let _ = t.commit("uniquify");
         let d = db.snapshot().design;
-        assert_eq!(rec(&d).guarded().len(), 4);
+        // Each copy has one occurrence: nothing is guarded any more, and every copy is a block.
+        assert_eq!(rec(&d).guarded(), Vec::<(&str, &str)>::new());
+        assert!(rec(&d).is_block("mid_1"));
         assert_eq!(live_modules(&d), ["leaf", "mid", "top", "mid_1", "leaf_1"]);
     }
 
