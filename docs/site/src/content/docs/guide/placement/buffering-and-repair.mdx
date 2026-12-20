@@ -77,19 +77,20 @@ note[TIM0714]: 2 nets of the ideal clock network are not checked for design rule
 note[APP1316]: before: 566 slew and 31 fanout violations
 ✓ design_rules
 note[PLC0605]: 1 changed cells needed a window of twice the width
-note[OPT0044]: 116 of 194 cells the repair inserted or resized moved to the nearest free sites: median 1.2 um, largest 9.5 um (`g1031`)
+note[OPT0044]: 103 of 182 cells the repair inserted or resized moved to the nearest free sites: median 0.9 um, largest 9.6 um (`g1019`)
+note[OPT0172]: 10 buffers have another `cell_footprint` than the data family and are kept out of the list (first: sky130_fd_sc_hd__clkbuf_1, sky130_fd_sc_hd__clkbuf_16, sky130_fd_sc_hd__clkbuf_2)
 warning[OPT0137]: 1 nets still break a limit and no move is left, first `n321`
-note[OPT0130]: repaired 133 nets over 21 levels: 91 buffers, 103 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 566 -> 2, capacitance 0 -> 0, fanout 31 -> 0 (counted as `timing.drc` counts, with 50 as the fanout limit of a driver with none, the transition limits scaled by 1 and the capacitance limits by 1)
+note[OPT0130]: repaired 133 nets over 20 levels: 80 buffers, 102 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 566 -> 2, capacitance 0 -> 0, fanout 31 -> 0 (counted as `timing.drc` counts, with 50 as the fanout limit of a driver with none, the transition limits scaled by 1 and the capacitance limits by 1)
 ✓ drc.after
-warning[TIM0708]: 2 pins above their transition limit; worst: `g321/Y` (rise edge) value 269.8185171762631 ps, limit 250 ps (sdc_design)
+warning[TIM0708]: 2 pins above their transition limit; worst: `g321/Y` (rise edge) value 261.9984505234479 ps, limit 250 ps (sdc_design)
 note[APP1316]: after: 2 slew and 0 fanout violations
-✓ legal  place.hpwl.dbu 17 081 777.50  place.violations.truncated 0
-note[PLC0113]: HPWL 0.017082 m, 1.1934 m/mm2 of core, mean net 18.45 um, utilisation with taps 0.5762
+✓ legal  place.hpwl.dbu 16 914 652.50  place.violations.truncated 0
+note[PLC0113]: HPWL 0.016915 m, 1.1817 m/mm2 of core, mean net 18.49 um, utilisation with taps 0.5662
 note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
 20 repeated diagnostics not shown; all are in the run record
 ```
 
-Before the repair the unit has 566 slew and 31 fanout violations. The repair works on 133 nets over 21 levels, puts in 91 buffers and resizes 103 cells, and the check after it finds 2 slew pins over the limit and no fanout violation. The wire grows: the legal result has an HPWL of 17.1 mm, more than the placement it started from, because the limits asked for here are tight and every buffer tree adds wire.
+Before the repair the unit has 566 slew and 31 fanout violations. The repair works on 133 nets over 20 levels, puts in 80 buffers and resizes 102 cells, and the check after it finds 2 slew pins over the limit and no fanout violation. The wire grows: the legal result has an HPWL of 16.9 mm, more than the placement it started from, because the limits asked for here are tight and every buffer tree adds wire.
 
 The repair names what it leaves: the warning `OPT0137` counts nets it read and has no move for (here a weak gate whose slew no larger size or buffer lowers), and `OPT0138` counts nets that were within their limits when it read them and that an edit made after that, or the placement of the new cells, moved over the limit. The note `OPT0130` of the repair says what it did and what is left. Its counts are those of `timing.drc`, and the note names the limits it counted with. The cells that the repair adds are not on a site; `-legalize_changed true` moves them to the nearest free sites, and the notes `OPT0044` and `PLC0605` say how far. `optimize -phases design_rules` also takes the limits of the library into account when it runs without such a file.
 
@@ -151,6 +152,7 @@ note[OPT0150]: 0 nets are in the tree regime of the step model (gain 4), 0 of th
 note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__a2111o_1: A1 -> X rise, sky130_fd_sc_hd__a2111o_1: A1 -> X fall, sky130_fd_sc_hd__a2111o_1: A2 -> X rise)
 note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
+note[OPT0172]: 10 buffers have another `cell_footprint` than the data family and are kept out of the list (first: sky130_fd_sc_hd__clkbuf_1, sky130_fd_sc_hd__clkbuf_16, sky130_fd_sc_hd__clkbuf_2)
 note[OPT0139]: 853 drivers have no fanout limit from the constraints or the library; they get 50 from the built-in backstop (`opt.max_fanout` is 0)
 note[OPT0130]: repaired 2 nets over 1 levels: 1 buffers, 1 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 0 -> 0, fanout 1 -> 0 (counted as `timing.drc` counts, with 50 as the fanout limit of a driver with none, the transition limits scaled by 1 and the capacitance limits by 1)
 note: 22 more SYN0005 in the run record
