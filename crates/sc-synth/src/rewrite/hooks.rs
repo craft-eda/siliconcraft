@@ -26,6 +26,8 @@ struct Settings {
     inflate: i64,
     /// Regions of more than this many gates have a cover that reads a constant; -1 none.
     const_above: i64,
+    /// The critical band is a share of the worst slack, not of the delay of the worst path.
+    band_of_slack: bool,
 }
 
 #[cfg(feature = "testing")]
@@ -35,6 +37,7 @@ const OFF: Settings = Settings {
     round: 0,
     inflate: -1,
     const_above: -1,
+    band_of_slack: false,
 };
 
 #[cfg(feature = "testing")]
@@ -119,6 +122,17 @@ impl Hooks {
         let _ = gates;
         false
     }
+
+    /// Whether the critical band is read as a share of the magnitude of the worst slack in
+    /// place of the delay of the worst path: the band then moves with the clock period.
+    #[must_use]
+    pub fn band_of_slack(&self) -> bool {
+        #[cfg(feature = "testing")]
+        if let Some(s) = &self.set {
+            return s.band_of_slack;
+        }
+        false
+    }
 }
 
 #[cfg(feature = "testing")]
@@ -177,6 +191,12 @@ impl Hooks {
     pub fn inflate_cover_of_region(index: usize) -> Armed {
         let v = i64::try_from(index).unwrap_or(i64::MAX);
         arm(|s| s.inflate = v)
+    }
+
+    /// The critical band of every round is a share of the magnitude of the worst slack, not of
+    /// the delay of the worst path.
+    pub fn band_of_worst_slack() -> Armed {
+        arm(|s| s.band_of_slack = true)
     }
 
     /// The cover of every region of more than `gates` gates reads a constant (a cover that

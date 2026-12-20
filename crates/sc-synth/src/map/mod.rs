@@ -55,8 +55,8 @@ pub use import::{
 pub use netlist::{NetlistStats, demand_caps, scalar_ports, uninstantiated, write};
 pub use scan::{MuxBind, NoScanTwin, ScanCounts, ScanMap};
 pub use scope::{
-    Critical, Region, RegionCover, RegionRun, Spliced, TimerError, cover_region, critical_epsilon,
-    is_buffer, next_names, no_buffer, splice,
+    BandIn, Critical, Region, RegionCover, RegionRun, Spliced, TimerError, cover_region,
+    critical_band_ps, critical_epsilon, is_buffer, next_names, no_buffer, splice,
 };
 pub use seq::{
     BuildCounts, DFF_NODES, DemandSink, GATE_NODES, PinBind, Priced, SeqBinding, SeqMap,

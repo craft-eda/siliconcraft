@@ -144,6 +144,7 @@ pub(crate) fn run(
         percent: map.critical_percent,
         range: map.critical_range,
         range_given: env.knobs.is_given("map.critical_range"),
+        narrow: map.critical_narrow,
         model: sc_timing::regime::GAIN_MODEL.to_owned(),
         measured: None,
     };

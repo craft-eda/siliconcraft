@@ -505,7 +505,8 @@ fn run_body(
     let wk = WireKnobs::from_values(&ctx.env.knobs)?;
     let hk = HfnKnobs::from_values(&ctx.env.knobs)?;
     let map_knobs = sc_synth::MapKnobs::from_values(&ctx.env.knobs)?;
-    let (map_gain, critical_range) = (map_knobs.gain, map_knobs.critical_range);
+    let map_gain = map_knobs.gain;
+    let critical_range = (map_knobs.critical_range, map_knobs.critical_narrow);
     let mut out = BufferOut {
         nets_selected: 0,
         nets_buffered: 0,
@@ -998,9 +999,9 @@ struct TreeIn<'a> {
     fallback: Option<f64>,
     margin: sc_timing::drc::LimitMargin,
     map_gain: f64,
-    /// `map.critical_range`: the epsilon of the critical set of the remap, as a multiple of
-    /// the magnitude of the worst slack.
-    critical_range: f64,
+    /// `map.critical_range` and `map.critical_narrow`: the epsilon of the critical set of the
+    /// remap (`sc_synth::critical_band_ps`).
+    critical_range: (f64, f64),
     logical: bool,
     libs: &'a LibSet,
     ids: &'a [LibCellId],
@@ -1054,6 +1055,16 @@ fn select_nets(tm: Ready<'_>, hk: &HfnKnobs) -> Vec<u32> {
         .collect()
 }
 
+/// What the band of the critical sinks is read from (`sc_synth::critical_band_ps`).
+struct CritBand {
+    /// `map.critical_range` and `map.critical_narrow`.
+    range: (f64, f64),
+    /// The delay of the worst path in ps; `None` when it was not read.
+    path_ps: Option<f64>,
+    /// The fault `trees.crit_band_of_slack`: a share of the worst slack.
+    of_slack: bool,
+}
+
 /// The nets the step model of the remap prices as a tree, with the load in fF at which its tree
 /// regime starts on their driver (`sc_timing::delay::gain::TreeRegime`), in net order: a net
 /// with two load terminals or more, driven by a cell, whose pin load (the load of gain mode, no
@@ -1061,18 +1072,18 @@ fn select_nets(tm: Ready<'_>, hk: &HfnKnobs) -> Vec<u32> {
 /// `critical` (`opt.critical_slack`): a net whose sinks all meet that bound needs no tree for
 /// its timing, and the design-rule repair keeps it within the limits. The load is the bound of
 /// the root of the net only when its worst sink is in the epsilon-critical set of the remap (a
-/// late slack at most the worst slack plus `range` times its magnitude: the window of
-/// `map.critical = wns_range` with the registered `map.critical_range`, \[@singh88\]; no
-/// measured error of the trial timer is used): elsewhere it is
-/// infinite, and the tree keeps only its critical sinks near the root and the floor of its
-/// buffers, which costs little area. A port driver has no tree in the model. One unit per candidate
+/// late slack at most the worst slack plus the band of `range` (`map.critical_range` and
+/// `map.critical_narrow`) and `path_ps`, the delay of the worst path: the window of
+/// `map.critical = wns_range`, `sc_synth::critical_band_ps`, \[@singh88\]; no measured error
+/// of the trial timer is used): elsewhere it is infinite, and the tree keeps only its critical
+/// sinks near the root and the floor of its buffers, which costs little area. A port driver has no tree in the model. One unit per candidate
 /// net, costed by its terminals (`try_map_costed`), results in net order.
 fn crit_nets(
     tm: &sc_timing::Timer,
     regime: &sc_timing::delay::gain::TreeRegime,
     late: &[f64],
     critical: f64,
-    range: f64,
+    band: &CritBand,
     misses: bool,
 ) -> Result<Vec<(u32, f64)>, Diagnostic> {
     // The worst late slack of the design: a minimum, so any order gives the same bits; a fixed
@@ -1089,8 +1100,20 @@ fn crit_nets(
         f64::min,
     )
     .unwrap_or(f64::INFINITY);
-    let near = if wns < 0.0 {
-        wns + range * wns.abs()
+    // The band is a share of the delay of the worst path, which does not move with the
+    // period. A slack below zero is the slack of an endpoint, so the timer has a worst path.
+    let (range, path_ps) = (band.range, band.path_ps);
+    let near = if wns < 0.0 && band.of_slack {
+        // The fault: a share of the worst slack, never halved.
+        wns + sc_synth::critical_band_ps(range.0, 0.0, wns.abs(), wns).0
+    } else if wns < 0.0 {
+        let Some(path) = path_ps else {
+            return Err(Diagnostic::new(
+                sc_timing::codes::INVARIANT,
+                "a sink has a slack below zero and the timer has no worst path",
+            ));
+        };
+        wns + sc_synth::critical_band_ps(range.0, range.1, path, wns).0
     } else {
         f64::NEG_INFINITY
     };
@@ -1285,6 +1308,14 @@ fn trees(
     } else {
         (Vec::new(), Vec::new())
     };
+    // The delay of the worst path, which the band of the critical sinks is a share of: one
+    // walk of one path.
+    let crit_path = if crit_sel && !armed(TreesFault::CritBandOfSlack) {
+        tm.worst_path_delay(sc_timing::Scenario::WORST, sc_timing::El::Late)?
+    } else {
+        None
+    };
+    let band_of_slack = armed(TreesFault::CritBandOfSlack);
     // The faults are read here, on the caller, before any parallel work.
     let untimed = if armed(TreesFault::UntimedByGain) {
         super::source::Untimed::default()
@@ -1323,7 +1354,11 @@ fn trees(
             &regime,
             &late,
             t.ok.critical_slack,
-            t.critical_range,
+            &CritBand {
+                range: t.critical_range,
+                path_ps: crit_path,
+                of_slack: band_of_slack,
+            },
             crit_sel,
         )?
     } else {

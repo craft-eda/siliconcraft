@@ -146,7 +146,7 @@ sc_api::knobs! {
 }
 
 /// The registered value of `map.critical_range`.
-pub const CRITICAL_RANGE_DEFAULT: f64 = 0.1;
+pub const CRITICAL_RANGE_DEFAULT: f64 = 0.03;
 
 sc_api::knobs! {
     /// Knobs of the technology mapper.
@@ -181,15 +181,23 @@ sc_api::knobs! {
         scope: String = "all", one_of("all", "critical", "noncritical"), proposed, experimental, semantic;
         /// The critical-set selector: `slack` takes the gates whose slack is below
         /// `map.critical_slack`; `wns_range` those whose slack is at most the worst slack plus
-        /// `map.critical_range` times its magnitude; `percent_cells` the `map.critical_percent`
+        /// `map.critical_range` times the delay of the worst path (narrowed near the target,
+        /// `map.critical_narrow`); `percent_cells` the `map.critical_percent`
         /// percent of gates with the worst slack, ties by instance ID.
         critical: String = "wns_range", one_of("slack", "wns_range", "percent_cells"), literature("Singh, Wang, Brayton and Sangiovanni-Vincentelli, 1988, the epsilon-critical network"), experimental, semantic;
         /// The slack in ps below which `map.critical = slack` takes a gate.
         critical_slack: f64 = 0.0, any, proposed, experimental, semantic;
-        /// The window of `map.critical = wns_range`, as a multiple of the magnitude of the
-        /// worst slack: the epsilon of the selector. No timer error is measured, so this knob
-        /// sets it. A given value is noted `SYN0461`, the registered value `SYN0465`.
-        critical_range: f64 = CRITICAL_RANGE_DEFAULT, range(0.0, 100.0), proposed, experimental, semantic;
+        /// The window of `map.critical = wns_range`, as a multiple of the delay of the worst
+        /// path (its arrival at the endpoint less the arrival at its first pin): the epsilon of
+        /// the selector. The delay of a path does not move with the clock period, so the window
+        /// takes the same gates at every period that leaves the same paths failing by far
+        /// (`map.critical_narrow` says how far). No timer error is measured, so this knob sets
+        /// it. A given value is noted `SYN0461`, the registered value `SYN0465`.
+        critical_range: f64 = CRITICAL_RANGE_DEFAULT, range(0.0, 100.0), measured("ASAP7 and sky130 ibex.minimal and cv32e40p.default, placed flow at five clock periods, see the design page"), experimental, semantic;
+        /// The worst slack, as a multiple of the delay of the worst path, below which the window
+        /// of `map.critical = wns_range` is halved, and halved again for each halving of the
+        /// worst slack: near its target the remap takes fewer gates. 0 never halves.
+        critical_narrow: f64 = 0.1, range(0.0, 100.0), measured("ASAP7 and sky130 ibex.minimal and cv32e40p.default, placed flow at five clock periods, see the design page"), experimental, semantic;
         /// The share in percent of the gates that `map.critical = percent_cells` takes.
         critical_percent: f64 = 10.0, range(0.0, 100.0), proposed, experimental, semantic;
         /// The levels of fan-in gates added to the critical gates of `map.scope = critical`.

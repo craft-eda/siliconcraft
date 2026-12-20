@@ -1024,12 +1024,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0461,
         summary: "map.critical_range replaces the measured timer error",
-        explanation: "`map.critical = wns_range` takes the gates whose slack is within an epsilon of the worst slack. The epsilon is the measured error of the timer of the step's model (Singh, Wang, Brayton and Sangiovanni-Vincentelli, 1988, the epsilon-critical network; [@singh88]), but the knob `map.critical_range` was given a value (also its registered value), and a given value wins: the epsilon is that multiple of the magnitude of the worst slack. The message names the value and, when an error is measured, the error that was not used. Remove the knob to take the measured error. Severity: note.",
+        explanation: "`map.critical = wns_range` takes the gates whose slack is within an epsilon of the worst slack. The epsilon is the measured error of the timer of the step's model (Singh, Wang, Brayton and Sangiovanni-Vincentelli, 1988, the epsilon-critical network; [@singh88]), but the knob `map.critical_range` was given a value (also its registered value), and a given value wins: the epsilon is that multiple of the delay of the worst path. The message names the value and, when an error is measured, the error that was not used. Remove the knob to take the measured error. Severity: note.",
     },
     CodeInfo {
         code: SYN0465,
         summary: "no measured timer error for the model, the registered range applies",
-        explanation: "`map.critical = wns_range` takes the gates whose slack is within an epsilon of the worst slack, and that epsilon is the measured error of the timer of the step's model (Singh, Wang, Brayton and Sangiovanni-Vincentelli, 1988, the epsilon-critical network; [@singh88]). No error is measured for the model the step reads, so the epsilon is the registered `map.critical_range` times the magnitude of the worst slack. The message names the model. Severity: note.",
+        explanation: "`map.critical = wns_range` takes the gates whose slack is within an epsilon of the worst slack, and that epsilon is the measured error of the timer of the step's model (Singh, Wang, Brayton and Sangiovanni-Vincentelli, 1988, the epsilon-critical network; [@singh88]). No error is measured for the model the step reads, so the epsilon is the registered `map.critical_range` times the delay of the worst path. The message names the model. Severity: note.",
     },
     CodeInfo {
         code: SYN0501,

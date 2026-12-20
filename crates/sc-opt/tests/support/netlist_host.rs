@@ -72,10 +72,39 @@ fn knob_value(name: &str, default: &KnobValue, text: &str) -> Result<KnobValue, 
     })
 }
 
-/// The `MUTATE:` name of the fault of the remap rounds, which `arm_remap` arms.
-const REMAP_FAULT: &str = "remap.corrupt_splices";
+/// The fault of the remap rounds that a `MUTATE:` name is, which `arm_remap` arms.
+fn remap_fault_of(name: &str) -> Option<RemapFault> {
+    match name {
+        "remap.corrupt_splices" => Some(RemapFault::CorruptSplices),
+        "remap.band_of_slack" => Some(RemapFault::BandOfSlack),
+        _ => None,
+    }
+}
+
+/// The fault of the tree step that a `MUTATE:` name is.
+fn trees_fault_of(name: &str) -> Option<TreesFault> {
+    Some(match name {
+        "trees.threshold_exclusive" => TreesFault::ThresholdExclusive,
+        "trees.corner_placed" => TreesFault::CornerPlaced,
+        "trees.stage_no_root" => TreesFault::StageNoRoot,
+        "trees.stale_all" => TreesFault::StaleAll,
+        "trees.no_cell_place_check" => TreesFault::NoCellPlaceCheck,
+        "trees.no_port_place_check" => TreesFault::NoPortPlaceCheck,
+        "trees.mode_drc_runs" => TreesFault::ModeDrcRuns,
+        "trees.untimed_by_gain" => TreesFault::UntimedByGain,
+        "trees.all_untimed" => TreesFault::AllUntimed,
+        "trees.crit_not_selected" => TreesFault::CritNotSelected,
+        "trees.crit_root_free" => TreesFault::CritRootFree,
+        "trees.crit_band_of_slack" => TreesFault::CritBandOfSlack,
+        "trees.crit_no_hold_out" => TreesFault::CritNoHoldOut,
+        _ => return None,
+    })
+}
 
 fn fault_of(name: &str) -> Result<Fault, Failure> {
+    if let Some(f) = trees_fault_of(name) {
+        return Ok(f.into());
+    }
     Ok(match name {
         "repair_design.skip_last_move" => EditFault::SkipLastMove.into(),
         "engine.wns_only" => EngineFault::WnsOnly.into(),
@@ -120,21 +149,9 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "drv.port_no_fanout" => DrvFault::PortNoFanout.into(),
         "drv.cross_no_reuse" => DrvFault::CrossNoReuse.into(),
         "drv.cross_reuse_any" => DrvFault::CrossReuseAny.into(),
-        "trees.threshold_exclusive" => TreesFault::ThresholdExclusive.into(),
-        "trees.corner_placed" => TreesFault::CornerPlaced.into(),
         "remove.fixed_goes" => RemoveFault::FixedGoes.into(),
         "remove.port_net_goes" => RemoveFault::PortNetGoes.into(),
         "remove.netlist_candidate" => RemoveFault::NetlistCandidate.into(),
-        "trees.stage_no_root" => TreesFault::StageNoRoot.into(),
-        "trees.stale_all" => TreesFault::StaleAll.into(),
-        "trees.no_cell_place_check" => TreesFault::NoCellPlaceCheck.into(),
-        "trees.no_port_place_check" => TreesFault::NoPortPlaceCheck.into(),
-        "trees.mode_drc_runs" => TreesFault::ModeDrcRuns.into(),
-        "trees.untimed_by_gain" => TreesFault::UntimedByGain.into(),
-        "trees.all_untimed" => TreesFault::AllUntimed.into(),
-        "trees.crit_not_selected" => TreesFault::CritNotSelected.into(),
-        "trees.crit_root_free" => TreesFault::CritRootFree.into(),
-        "trees.crit_no_hold_out" => TreesFault::CritNoHoldOut.into(),
         "remove.clock_goes" => RemoveFault::ClockGoes.into(),
         "remove.loop_is_root" => RemoveFault::LoopIsRoot.into(),
         "remove.not_plain_goes" => RemoveFault::NotPlainGoes.into(),
@@ -184,7 +201,7 @@ fn execute(
     run: &str,
     text: &mut NetlistText,
     fault: Option<Fault>,
-    remap_fault: bool,
+    remap_fault: Option<RemapFault>,
 ) -> Result<Vec<Diagnostic>, Failure> {
     if run.trim_start().starts_with("netlist(") {
         // A pipeline, as `pass.run` runs it: `sc_opt::host::run_netlist` with the options of the
@@ -200,7 +217,7 @@ fn execute(
         let rc = text.wire_rc();
         let r = sc_kernel::run_at(threads, || {
             let _armed = fault.map(arm);
-            let _remap = remap_fault.then(|| arm_remap(RemapFault::CorruptSplices));
+            let _remap = remap_fault.map(arm_remap);
             sc_opt::host::run_netlist(text.db_mut(), run, rc)
         })
         .map_err(|d| failure(&d))?;
@@ -290,9 +307,9 @@ pub(crate) fn run_netlist(
     case: &Case,
     fault: Option<&str>,
 ) -> Result<Outcome, Failure> {
-    let remap_fault = fault == Some(REMAP_FAULT);
+    let remap_fault = fault.and_then(remap_fault_of);
     let fault = fault
-        .filter(|f| *f != REMAP_FAULT)
+        .filter(|f| remap_fault_of(f).is_none())
         .map(fault_of)
         .transpose()?;
     let read = || {
@@ -332,8 +349,11 @@ pub(crate) fn print_with(
     fault: Option<&str>,
 ) -> String {
     let mut text = NetlistText::read(case_input, path, base).unwrap();
-    let fault = fault.map(|f| fault_of(f).unwrap());
-    let diags = match execute(run, &mut text, fault, false) {
+    let remap_fault = fault.and_then(remap_fault_of);
+    let fault = fault
+        .filter(|f| remap_fault_of(f).is_none())
+        .map(|f| fault_of(f).unwrap());
+    let diags = match execute(run, &mut text, fault, remap_fault) {
         Ok(d) => d,
         Err(f) => return format!("error {}: {}", f.code, f.message),
     };

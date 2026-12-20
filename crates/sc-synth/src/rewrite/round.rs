@@ -140,7 +140,24 @@ impl NetTarget<'_, '_> {
             .copied()
             .filter(|s| s.is_finite())
             .min_by(f64::total_cmp);
-        let (seeds, selector_notes) = rw.seeds(design, &st.gates, &slack, worst);
+        // The delay of the worst path, which the epsilon of the band is a share of: one walk
+        // of one path, and only when a band is read (a worst slack below zero).
+        let path = if self.w.hooks.band_of_slack() {
+            worst.map(f64::abs)
+        } else if worst.is_some_and(|w| w < 0.0) {
+            // A gate slack below zero is the slack of an endpoint, so the timer has a worst
+            // path: no band is ever read without one.
+            let Some(path) = self.prov.worst_path_delay_ps().map_err(one)? else {
+                return Err(one(Diagnostic::new(
+                    sc_timing::codes::INVARIANT,
+                    "a gate has a slack below zero and the timer has no worst path",
+                )));
+            };
+            Some(path)
+        } else {
+            None
+        };
+        let (seeds, selector_notes) = rw.seeds(design, &st.gates, &slack, worst, path);
         drop(bounds_phase);
         // The regions, in module order: the components of the grown seeds, cut by cost.
         let grow_phase = env.live.phase("grow");

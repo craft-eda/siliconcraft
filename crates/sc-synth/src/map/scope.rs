@@ -120,22 +120,70 @@ pub struct TimerError {
     pub source: String,
 }
 
+/// The width in ps of the critical band: `range` (`map.critical_range`) times `path_ps`, the
+/// delay of the worst path (`sc_timing::TimingReady::worst_path_delay`), halved once for each
+/// halving of the worst slack `wns_ps` below `narrow` (`map.critical_narrow`) times that delay,
+/// and the number of halvings. So the band is as wide as a share of the path while the worst
+/// slack is far from zero, and follows the worst slack in steps of a factor of two near it:
+/// between `range / narrow` and half of that times the magnitude of the worst slack.
+///
+/// The delay of a path does not move with the clock period, and the steps are a factor of two
+/// apart, so the band has the same width at every period between two steps: a change of the
+/// period by a few ps takes the same gates. A band that is a share of the worst slack moves
+/// its edge over the gates with every change of the period. `narrow` 0 never halves. The one
+/// rule of the remap rounds and of the trees of the stage `buffer`.
+#[must_use]
+pub fn critical_band_ps(range: f64, narrow: f64, path_ps: f64, wns_ps: f64) -> (f64, u32) {
+    let gap = wns_ps.abs();
+    let (mut band, mut edge, mut halved) = (range * path_ps, narrow * path_ps, 0);
+    // Halving, not a logarithm: the same bits on every platform. 64 halvings leave no band.
+    while gap < edge && halved < 64 {
+        band *= 0.5;
+        edge *= 0.5;
+        halved += 1;
+    }
+    (band, halved)
+}
+
+/// What the epsilon of the critical band is read from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BandIn {
+    /// The delay of the worst path in ps.
+    pub path_ps: f64,
+    /// The worst slack in ps.
+    pub wns_ps: f64,
+    /// `map.critical_range`.
+    pub range: f64,
+    /// `map.critical_narrow`.
+    pub narrow: f64,
+}
+
 /// The epsilon of `map.critical = wns_range` in ps (Singh et al. 1988, the epsilon-critical
 /// network). The measured timer error `measured` is the epsilon when the knob `map.critical_range`
-/// is not given; a given knob (`knob_given`) is the user's and wins: `range_knob` times the
-/// magnitude of `wns_ps`, with the note `SYN0461`. Without a measurement the registered range
-/// applies, with the note `SYN0465` that names `model`. Pure: the note is returned, not raised.
+/// is not given; a given knob (`knob_given`) is the user's and wins: the band of `b`
+/// ([`critical_band_ps`]), with the note `SYN0461`. Without a measurement the registered range
+/// applies in place of `b.range`, with the note `SYN0465` that names `model`. Pure: the note is
+/// returned, not raised.
 #[must_use]
 pub fn critical_epsilon(
-    wns_ps: f64,
-    range_knob: f64,
+    b: BandIn,
     knob_given: bool,
     measured: Option<&TimerError>,
     model: &str,
 ) -> (f64, Option<Diagnostic>) {
-    let range_ps = |r: f64| r * wns_ps.abs();
+    let halvings = |n: u32| {
+        if n == 0 {
+            String::new()
+        } else {
+            format!(
+                ", halved {n} times for a worst slack within {} times that delay (`map.critical_narrow`)",
+                b.narrow
+            )
+        }
+    };
     if knob_given {
-        let eps = range_ps(range_knob);
+        let range = b.range;
+        let (eps, n) = critical_band_ps(range, b.narrow, b.path_ps, b.wns_ps);
         let instead = measured.map_or_else(String::new, |m| {
             format!(
                 ", in place of the measured timer error of {} ps ({})",
@@ -145,7 +193,8 @@ pub fn critical_epsilon(
         let note = Diagnostic::new(
             SYN0461,
             format!(
-                "`map.critical_range` is given as {range_knob}: the epsilon of `map.critical = wns_range` is {eps} ps, {range_knob} times the worst slack{instead}"
+                "`map.critical_range` is given as {range}: the epsilon of `map.critical = wns_range` is {eps} ps, {range} times the delay of the worst path{}{instead}",
+                halvings(n)
             ),
         );
         return (eps, Some(note));
@@ -153,11 +202,12 @@ pub fn critical_epsilon(
     if let Some(m) = measured {
         return (m.ps, None);
     }
-    let eps = range_ps(CRITICAL_RANGE_DEFAULT);
+    let (eps, n) = critical_band_ps(CRITICAL_RANGE_DEFAULT, b.narrow, b.path_ps, b.wns_ps);
     let note = Diagnostic::new(
         SYN0465,
         format!(
-            "no measured timer error for the model `{model}`: the epsilon of `map.critical = wns_range` is {eps} ps, the registered `map.critical_range` of {CRITICAL_RANGE_DEFAULT} times the worst slack"
+            "no measured timer error for the model `{model}`: the epsilon of `map.critical = wns_range` is {eps} ps, the registered `map.critical_range` of {CRITICAL_RANGE_DEFAULT} times the delay of the worst path{}",
+            halvings(n)
         ),
     );
     (eps, Some(note))

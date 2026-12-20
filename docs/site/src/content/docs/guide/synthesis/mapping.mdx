@@ -363,7 +363,7 @@ The knobs:
 
 - `opt.remap_timing.rounds` is the most rounds; raise it when the stage stops at the limit while it still improves.
 - `opt.remap_timing.enabled` set to false skips the stage.
-- `map.critical`, `map.critical_range` and `map.scope_halo` choose the gates of a round and the levels of fan-in added.
+- `map.critical`, `map.critical_range`, `map.critical_narrow` and `map.scope_halo` choose the gates of a round and the levels of fan-in added.
 
 The counter meets its period with room to spare, so the stage stops at once and changes nothing. The method is on [Mapping with timing](/design/frontend-and-synthesis/timing-driven/mapping-with-timing/).
 </GuideSection>

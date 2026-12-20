@@ -164,6 +164,9 @@ pub enum TreesFault {
     CritRootFree,
     /// The critical sinks of such a net do not stay near the root (`trees.crit_no_hold_out`).
     CritNoHoldOut,
+    /// The band of the sinks whose net has its root held is a share of the worst slack, not of
+    /// the delay of the worst path (`trees.crit_band_of_slack`).
+    CritBandOfSlack,
 }
 
 /// A fault of the removal of buffers (pass `remove_buffers`).
@@ -315,6 +318,9 @@ pub enum RemapFault {
     /// Every splice of a region is corrupted, so the check of the region must fail
     /// (`remap.corrupt_splices`).
     CorruptSplices,
+    /// The critical band of a round is a share of the magnitude of the worst slack, not of the
+    /// delay of the worst path, so it moves with the clock period (`remap.band_of_slack`).
+    BandOfSlack,
 }
 
 /// A fault of the edit or of the engine, whichever pass it belongs to.
@@ -500,6 +506,7 @@ pub fn arm_skip_last_move() -> Armed {
 pub fn arm_remap(f: RemapFault) -> sc_synth::rewrite::Armed {
     match f {
         RemapFault::CorruptSplices => sc_synth::rewrite::Hooks::corrupt_splices(),
+        RemapFault::BandOfSlack => sc_synth::rewrite::Hooks::band_of_worst_slack(),
     }
 }
 
@@ -550,6 +557,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.no_tabu",
     "engine.no_crit_window",
     "remap.corrupt_splices",
+    "remap.band_of_slack",
     "trees.threshold_exclusive",
     "trees.corner_placed",
     "remove.fixed_goes",
@@ -564,6 +572,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "trees.all_untimed",
     "trees.crit_not_selected",
     "trees.crit_root_free",
+    "trees.crit_band_of_slack",
     "trees.crit_no_hold_out",
     "remove.clock_goes",
     "remove.loop_is_root",
@@ -628,7 +637,7 @@ mod bit_tests {
             ),
             (
                 Fault::Trees(TreesFault::ThresholdExclusive),
-                Fault::Trees(TreesFault::CritNoHoldOut),
+                Fault::Trees(TreesFault::CritBandOfSlack),
             ),
             (
                 Fault::Remove(RemoveFault::FixedGoes),
@@ -689,9 +698,9 @@ impl DrvFault {
 
 #[cfg(feature = "testing")]
 impl TreesFault {
-    /// The number of variants: the last one plus one. A variant added after `CritNoHoldOut`
+    /// The number of variants: the last one plus one. A variant added after `CritBandOfSlack`
     /// changes this line.
-    const COUNT: u8 = TreesFault::CritNoHoldOut as u8 + 1;
+    const COUNT: u8 = TreesFault::CritBandOfSlack as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

@@ -1302,14 +1302,16 @@ fn a_wns_range_map_without_a_given_range_says_the_registered_range_applies() {
     let m = &notes[0].message;
     assert!(
         m.contains("no measured timer error for the model `")
-            && m.contains("the registered `map.critical_range` of 0.1 times the worst slack"),
+            && m.contains(
+                "the registered `map.critical_range` of 0.03 times the delay of the worst path"
+            ),
         "{m}"
     );
 }
 
 #[test]
 fn a_given_critical_range_reaches_the_note_even_at_its_default_value() {
-    for value in [0.5, 0.1] {
+    for value in [0.5, 0.03] {
         let reg = registry();
         let mut c = timed_ctx(&reg, 10);
         call(&reg, &mut c).unwrap();
@@ -1331,7 +1333,7 @@ fn a_given_critical_range_reaches_the_note_even_at_its_default_value() {
         assert!(
             m.contains(&format!(
                 "`map.critical_range` is given as {value}: the epsilon of `map.critical = wns_range` is "
-            )) && m.contains(&format!("{value} times the worst slack"))
+            )) && m.contains(&format!("{value} times the delay of the worst path"))
                 && !m.contains("measured timer error of"),
             "{m}"
         );

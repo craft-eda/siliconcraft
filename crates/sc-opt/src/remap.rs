@@ -146,8 +146,8 @@ pub fn downsize_fits(
 /// The error of the timer of the model as one distance in ps: `None`. The error of the model
 /// against the judge is a bias that grows with the path (the design page gives the
 /// measurements); a fixed band of its largest value takes whole designs into one region and
-/// loses area and period, so the epsilon of `wns_range` stays `map.critical_range` times the
-/// worst slack (`SYN0465`).
+/// loses area and period, so the epsilon of `wns_range` is a share of the path: the registered
+/// `map.critical_range` times the delay of the worst path (`SYN0465`).
 #[must_use]
 pub fn measured_error() -> Option<TimerError> {
     None
@@ -658,6 +658,7 @@ fn body(
         percent: map.critical_percent,
         range: map.critical_range,
         range_given: ctx.env.knobs.is_given("map.critical_range"),
+        narrow: map.critical_narrow,
         model: GAIN_MODEL.to_owned(),
         measured,
     };

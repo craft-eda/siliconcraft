@@ -122,7 +122,7 @@ One selector picks the critical gates for the scope and for the slack classes of
 | `wns_range` (default) | Gates whose slack is at most `WNS + epsilon`; none when the worst slack is zero or more |
 | `percent_cells` | The `map.critical_percent` percent of gates with the worst slack (rounded up), ties by instance ID |
 
-The epsilon of `wns_range` is `map.critical_range` times the magnitude of the worst slack. The method takes the measured error of the timer of the step's model [@singh88]: a mapped gate whose slack is within that error of the worst may be the worst. The knob sets the epsilon (see "Epsilon of the critical band" for the measured error of the step model, which is not used): the note is `SYN0461` when it is given and `SYN0465` when the registered 0.1 applies. The slack of a gate is the timer view's slack at its cover root; the WNS is the worst gate slack of the design. A gate without a finite slack is never picked by `slack` or `wns_range`.
+The epsilon of `wns_range` is `map.critical_range` times the delay of the worst path (its arrival at the endpoint less the arrival at its first pin), halved once for each halving of the worst slack below `map.critical_narrow` times that delay (see "The band and the clock period"). The method takes the measured error of the timer of the step's model [@singh88]: a mapped gate whose slack is within that error of the worst may be the worst. The knob sets the epsilon (see "Epsilon of the critical band" for the measured error of the step model, which is not used): the note is `SYN0461` when it is given and `SYN0465` when the registered 0.03 applies, and it says how often the band was halved. The slack of a gate is the timer view's slack at its cover root; the WNS is the worst gate slack of the design. A gate without a finite slack is never picked by `slack` or `wns_range`.
 
 ### Scope and splice
 
@@ -197,7 +197,7 @@ One task per module, results in module order. Pass D, the backward pass and reco
 
 ### Epsilon of the critical band
 
-At 0.5 to 0.6 times the design period the remap used to stop at once (`OPT0085`) and hand back the area map: the critical band, `map.critical_range` times the worst slack, is then wide, the regions of the band join into one (505 gates on `ibex.minimal` at 6.5 ns), and the cover of such a region tied a pin of a cell to a constant (an `o2bb2ai` with one pin at 0, an `a21o` with one pin at 1; found by printing the cover of the 505-gate region), which the splice leaves to the tie insertion, so the whole region was left. The remap now takes the gates that touch a constant net of the timer out of the plan and cuts the regions smaller when a cover reads a constant (see "Unchanged and constant regions"). Measured with `bench synth-compare --sweep --no-equiv` (sky130, OpenSTA with no wire as the judge, achieved period in ns and area in um2; load average 50 to 200 on a shared box, so no time is compared; the control is the tree before the change):
+The measurements of this section were made with a band of 0.1 times the magnitude of the worst slack. At 0.5 to 0.6 times the design period the remap used to stop at once (`OPT0085`) and hand back the area map: the critical band is then wide, the regions of the band join into one (505 gates on `ibex.minimal` at 6.5 ns), and the cover of such a region tied a pin of a cell to a constant (an `o2bb2ai` with one pin at 0, an `a21o` with one pin at 1; found by printing the cover of the 505-gate region), which the splice leaves to the tie insertion, so the whole region was left. The remap now takes the gates that touch a constant net of the timer out of the plan and cuts the regions smaller when a cover reads a constant (see "Unchanged and constant regions"). Measured with `bench synth-compare --sweep --no-equiv` (sky130, OpenSTA with no wire as the judge, achieved period in ns and area in um2; load average 50 to 200 on a shared box, so no time is compared; the control is the tree before the change):
 
 | Design | Target ns | Control | Now |
 |---|---|---|---|
@@ -225,11 +225,55 @@ The error of the model M1 against the judge, as the longest path after the buffe
 | `cvfpu.fp32_fma` | 16.8 | 18.235 at 54732 | 21.829 at 45773 |
 | | 21.0 | 19.700 at 39782 | 18.273 at 58416 |
 
-The fixed band takes a design of a short period into one region (it is a fifth of the design period of `serial_link.default`), covers more than the slack asks for and loses period and area on `cv32e40p.default` and `serial_link.default` at every point; it wins period on `ibex.minimal` at the cost of 10 to 12 thousand um2. It is not used; the epsilon stays `map.critical_range` times the worst slack, with the note `SYN0465`, until a relative error (a share of the path) can be given to the selector.
+The fixed band takes a design of a short period into one region (it is a fifth of the design period of `serial_link.default`), covers more than the slack asks for and loses period and area on `cv32e40p.default` and `serial_link.default` at every point; it wins period on `ibex.minimal` at the cost of 10 to 12 thousand um2. It is not used. The error follows the length of the path, so the epsilon is a share of the path: `map.critical_range` times the delay of the worst path, with the note `SYN0465`.
+
+### The band and the clock period
+
+**Decision.** The epsilon of `wns_range` is `map.critical_range` (0.03) times the delay of the worst path, halved once for each halving of the worst slack below `map.critical_narrow` (0.1) times that delay (`sc_synth::critical_band_ps`). The delay of the worst path is its arrival at the endpoint less the arrival at its first pin (`sc_timing::TimingReady::worst_path_delay`, one walk of one path a round). One rule serves the rounds of the stage `remap`, the trial of the stage `datapath`, which runs the same rounds, and the root bound of the trees of `opt.buffer.timing_trees`.
+
+**Why.** A band that is a share of the worst slack moves with the clock period, because the worst slack does: one ps of period moves the edge of a band of 0.1 times the worst slack by 0.1 ps, and a gate enters or leaves the critical set. A round is not continuous in its gates: the cover of the region and the sizing after it give another netlist, and the next round starts from it. Measured on ASAP7 `ibex.minimal` with that band (`bench corpus pnr`, 16 threads; the need is the clock period minus the worst slack of M1):
+
+- At 1000 ps round 2 takes 327 gates, at 999 ps 328 (the band is 70.9 and 71.0 ps). Round 3 then ends at a need of 1671 ps at 1000 ps and is undone, and at 1604 ps at 999 ps and is kept, for 4.7 % more cell area; after placement and repair the run at 999 ps is 20 ps slower.
+- At 1200 ps the first difference is one stage earlier: the trial of the stage `datapath` runs the same rounds, keeps three of them at 1198 ps and one at 1199 ps, and gives the adder of the ALU another architecture. The run at 1198 ps ends 101 ps slower after placement and repair.
+- The flow is deterministic: the same period twice, and 1 and 16 threads, give the same netlist.
+
+The delay of a path does not move when every required time moves by one amount, so a band that is a share of it takes the same gates at every period at which the same paths fail. The rule does not make a round continuous; it gives the round the same input.
+
+**Narrowing near the target.** A band of a fixed share of the path keeps taking as many gates when the worst slack is nearly met, where a band of a share of the worst slack shrank. On ASAP7 `ibex.minimal` at 1600 ps, which every variant meets after placement, the fixed share ends with 4.5 % more cell area after synthesis (1832 against 1752 um2); with the narrowing at 0.1, 0.15 and 0.2 of the path delay it ends at 1755, 1757 and 1749 um2. The band is halved in steps so that it is the same between two steps: a period that moves the worst slack at the start of a round across a step (0.1, 0.05, 0.025 ... of the delay of the worst path) changes the band of that round by a factor of two, and that is the one place where the period still moves the edge. Sky130 `ibex.minimal` at 8000 ps, which does not meet its period, ends at 8463 ps (8400 to 8578 over five periods) with the first step at 0.2 of the path delay and at 8271 ps with it at 0.1, so the narrowing starts at 0.1.
+
+**Values.** Single runs on ASAP7 `ibex.minimal` at 1000 ps with no narrowing: the achieved period after placement and repair in ps and the cell area after synthesis in um2 (the band of 0.1 times the worst slack: 1438 at 1757, the medians of five periods).
+
+| `map.critical_range` | Rounds kept | Achieved period | Area |
+|---|---|---|---|
+| 0.02 (round cap 12) | 5 | 1402 | 1777 |
+| 0.025 | 4 | 1424 | 1808 |
+| 0.03 | 4 | 1365 | 1815 |
+| 0.04 | 4 | 1410 | 1795 |
+| 0.05 | 1 | 1510 | 1720 |
+
+At 0.05 the first round takes 1074 gates and every later round loses, also with half and a quarter of the band; halving the band after a round with no gain was measured at 0.05, 0.06 and 0.08 and gains nothing (1510, 1448 and 1466 ps). With 0.03 and 0.04 round 5 loses, so the cap `opt.remap_timing.rounds` stays 4. On ASAP7 `cv32e40p.default` at 1000 ps 0.02, 0.03 and 0.04 give 1329, 1309 and 1320 ps (0.1 times the worst slack: 1334), on sky130 `ibex.minimal` at 8000 ps 8018, 8250 and 8264 ps (8239).
+
+**Measured.** Five runs a point: the period, plus and minus 1 ps and plus and minus 2 ps. `bench corpus pnr --stop-after legalize_new --timing-steps timing_gp,timing_legal`, 16 threads, on shared hosts at a load average of 5 to 70, so no time is compared. Median and range of the achieved period after placement and repair in ps and of the cell area after synthesis in um2; "before" is the band of 0.1 times the worst slack.
+
+| Kit | Design | Period | Achieved period before | after | Area before | after |
+|---|---|---|---|---|---|---|
+| asap7 | `ibex.minimal` | 1600 | 1600 (1598 to 1602) | 1600 (1598 to 1602) | 1752 (1752 to 1760) | 1756 (1755 to 1780) |
+| asap7 | `ibex.minimal` | 1300 | 1400 (1388 to 1414) | 1393 (1383 to 1407) | 1782 (1768 to 1782) | 1774 (1774 to 1774) |
+| asap7 | `ibex.minimal` | 1200 | 1408 (1394 to 1510) | 1356 (1350 to 1366) | 1726 (1718 to 1726) | 1848 (1848 to 1848) |
+| asap7 | `ibex.minimal` | 1000 | 1438 (1427 to 1456) | 1385 (1365 to 1390) (n = 4) | 1757 (1757 to 1839) | 1815 (1815 to 1815) |
+| asap7 | `ibex.minimal` | 700 | 1466 (1463 to 1487) | 1406 (1400 to 1413) | 1851 (1833 to 1851) | 1781 (1781 to 1781) |
+| asap7 | `cv32e40p.default` | 1000 | 1334 (1321 to 1386) | 1311 (1307 to 1320) | 2641 (2636 to 2733) | 2541 (2541 to 2541) |
+| sky130 | `ibex.minimal` | 13000 | 13000 (12998 to 13002) | 13000 (12998 to 13002) | 104268 (104268 to 104268) | 104268 (104268 to 104268) |
+| sky130 | `ibex.minimal` | 8000 | 8239 (8157 to 8285) | 8271 (8114 to 8319) | 110552 (110552 to 110552) | 112259 (112259 to 112259) |
+| sky130 | `cv32e40p.default` | 14000 | 14000 (13998 to 14002) | 14000 (13998 to 14002) | 148273 (148273 to 148273) | 148273 (148273 to 148273) |
+
+The five runs of a point that the design does not meet share one netlist after synthesis (two at ASAP7 `ibex.minimal` 1300 ps, 0.1 um2 apart); with the band of 0.1 times the worst slack they have up to four. What is left of the range of the period is the placed flow on one netlist: the timing-driven placement and the repair read slacks that moved by the 1 or 2 ps. At 1600 ps, which the design meets, the runs still split in two (the stage `datapath` chooses by the sign of a slack, and the area recovery keeps the endpoints that are met), 1.4 % of area apart. The sky130 designs at 13000 and 14000 ps meet their period under M1 and are not remapped. Over the periods that ASAP7 `ibex.minimal` does not meet, from 1300 down to 700 ps, the median of the achieved period is 1393, 1356, 1385 and 1406 ps; with the band of 0.1 times the worst slack it is 1400, 1408, 1438 and 1466 ps, slower with every tighter period. The cell area after synthesis is 3.8 % smaller to 7.1 % larger a point; the largest growth, at ASAP7 `ibex.minimal` 1200 ps, comes with a period 52 ps shorter. Sky130 `ibex.minimal` at 8000 ps is 32 ps slower at 1.5 % more area, inside the range of its five runs.
+
+**What would change it.** A measured relative error of the model M1 against the judge takes the place of `map.critical_range` (the epsilon of the method is the error of the timer [@singh88]). A round whose result is continuous in its gates, or a judge that keeps the best of several bands by the timer of the placed design, would allow a band that follows the worst slack again. A design that loses period to the narrowing at a period it does not meet sets `map.critical_narrow` lower. The placed result of two netlists of nearly the same worst slack and area after synthesis differs by more than the range of one netlist at five periods: on sky130 `ibex.minimal` at 8000 ps single runs give 8145 to 8461 ps over the bands 0.09 to 0.11 times the worst slack, and 8190 to 8463 ps over `map.critical_range` 0.028 to 0.032 with the narrowing at 0.2. So the median of one point does not rank two values of a knob; the values above are read over the points together.
 
 ### Rounds
 
-The cap `opt.remap_timing.rounds` of 4 stops rounds that M1 still counts as gains (`ibex.minimal` at 8.45 ns ends at -214 ps, `serial_link.default` at 2.88 ns at -582 ps). With the cap at 16 (and `map.critical_range` 0.1): `ibex.minimal` at 6.5 and 8.45 ns keeps 4 rounds and round 5 is worse (-3393 and -300 ps against -3122 and -214 ps) and undone (`OPT0080`), the judged period and area are the same as with the cap at 4; `cv32e40p.default` at 8.4 ns keeps 4 and round 5 is undone, the same result; `serial_link.default` at 2.88 ns keeps 5 rounds (M1 -429 ps) and the judged period is worse, 3.262 against 3.217 ns, at 103024 against 102765 um2. A rule that stops when a round gains little of the slack it leaves (tried as `min_gain`) would stop none of these: the rounds that end the loop do so by not gaining at all. The cap stays a work bound and no share is added.
+The cap `opt.remap_timing.rounds` of 4 stops rounds that M1 still counts as gains (`ibex.minimal` at 8.45 ns ends at -214 ps, `serial_link.default` at 2.88 ns at -582 ps). With the cap at 16 (and a band of 0.1 times the worst slack): `ibex.minimal` at 6.5 and 8.45 ns keeps 4 rounds and round 5 is worse (-3393 and -300 ps against -3122 and -214 ps) and undone (`OPT0080`), the judged period and area are the same as with the cap at 4; `cv32e40p.default` at 8.4 ns keeps 4 and round 5 is undone, the same result; `serial_link.default` at 2.88 ns keeps 5 rounds (M1 -429 ps) and the judged period is worse, 3.262 against 3.217 ns, at 103024 against 102765 um2. A rule that stops when a round gains little of the slack it leaves (tried as `min_gain`) would stop none of these: the rounds that end the loop do so by not gaining at all. The cap stays a work bound and no share is added.
 
 ### Knobs
 
@@ -241,7 +285,8 @@ The cap `opt.remap_timing.rounds` of 4 stops rounds that M1 still counts as gain
 | `map.scope` | `all` | |
 | `map.critical` | `wns_range` | [@singh88]; measured |
 | `map.critical_slack` | 0 ps | owner decision; X5 measures |
-| `map.critical_range` | 0.1 | proposed; the epsilon factor; a band of the measured error of M1 loses (see "Epsilon of the critical band") |
+| `map.critical_range` | 0.03 | measured; the epsilon as a share of the delay of the worst path (see "The band and the clock period"); a band of the measured error of M1 loses (see "Epsilon of the critical band") |
+| `map.critical_narrow` | 0.1 | measured; the worst slack, as a share of the delay of the worst path, below which the band is halved (see "The band and the clock period") |
 | `map.critical_percent` | 10 | proposed; X5 measures |
 | `map.scope_halo` | 1 | [@singh88]; measured |
 | `map.region_cost` | 20000 | proposed; first runs in "Scope and splice" |
