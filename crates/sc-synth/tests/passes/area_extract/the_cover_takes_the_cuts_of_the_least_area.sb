@@ -1,0 +1,55 @@
+# RUN: bit(area_extract)
+# MUTATE: area_extract.cover_takes_first_cut
+sc.bit 1
+module "m" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = input "c" 0
+  %4 = input "d" 0
+  %5 = input "e" 0
+  %6 = input "f" 0
+  %7 = and %1, %4
+  %8 = and %1, %5
+  %9 = and %2, %8
+  %10 = and ~%7, ~%9
+  %11 = and %4, %5
+  %12 = and %10, ~%11
+  %13 = and %5, ~%6
+  %14 = and %2, %5
+  %15 = and ~%13, ~%14
+  %16 = and %1, %14
+  %17 = and ~%8, ~%16
+  %18 = and %6, %11
+  %19 = and ~%8, ~%18
+  %20 = and %4, %6
+  %21 = and %3, %20
+  %22 = and %19, ~%21
+  output "o0" 0 ~%12
+  output "o1" 0 ~%15
+  output "o2" 0 ~%17
+  output "o3" 0 ~%22
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "m" {
+# CHECK-NEXT:   %1 = input "a" 0
+# CHECK-NEXT:   %2 = input "b" 0
+# CHECK-NEXT:   %3 = input "c" 0
+# CHECK-NEXT:   %4 = input "d" 0
+# CHECK-NEXT:   %5 = input "e" 0
+# CHECK-NEXT:   %6 = input "f" 0
+# CHECK-NEXT:   %7 = and %1, %5
+# CHECK-NEXT:   %8 = and %2, %7
+# CHECK-NEXT:   %9 = and %4, %6
+# CHECK-NEXT:   %10 = and ~%1, ~%5
+# CHECK-NEXT:   %11 = and %4, ~%10
+# CHECK-NEXT:   %12 = and ~%8, ~%11
+# CHECK-NEXT:   %13 = and ~%2, %6
+# CHECK-NEXT:   %14 = and %5, ~%13
+# CHECK-NEXT:   %15 = and ~%3, ~%5
+# CHECK-NEXT:   %16 = and ~%7, ~%9
+# CHECK-NEXT:   %17 = and ~%15, ~%16
+# CHECK-NEXT:   output "o0" 0 ~%12
+# CHECK-NEXT:   output "o1" 0 %14
+# CHECK-NEXT:   output "o2" 0 %7
+# CHECK-NEXT:   output "o3" 0 %17
+# CHECK-NEXT: }

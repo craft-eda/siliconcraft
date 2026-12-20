@@ -1,0 +1,72 @@
+# RUN: bit(area_extract)
+# MUTATE: area_extract.works_in_regions
+sc.bit 1
+dp_region #0 "r"
+module "m" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = input "c" 0
+  %4 = input "d" 0
+  %5 = input "e" 0
+  %6 = input "f" 0
+  %7 = and %3, %5 #0
+  %8 = and %3, %4 #0
+  %9 = and ~%7, ~%8 #0
+  %10 = and ~%2, %4 #0
+  %11 = and %5, %10 #0
+  %12 = and ~%1, %6 #0
+  %13 = and ~%11, ~%12 #0
+  %14 = and %1, ~%3 #0
+  %15 = and %13, ~%14 #0
+  %16 = and ~%4, %5 #0
+  %17 = and %6, %16 #0
+  %18 = and %2, ~%4 #0
+  %19 = and ~%17, ~%18 #0
+  %20 = and %3, %6 #0
+  %21 = and %4, %20 #0
+  %22 = and %19, ~%21 #0
+  %23 = and ~%1, ~%3 #0
+  %24 = and ~%3, ~%6 #0
+  %25 = and ~%23, ~%24 #0
+  %26 = and ~%2, %6 #0
+  %27 = and %25, ~%26 #0
+  output "o0" 0 ~%9
+  output "o1" 0 ~%15
+  output "o2" 0 ~%22
+  output "o3" 0 ~%27
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: dp_region #0 "r"
+# CHECK-NEXT: module "m" {
+# CHECK-NEXT:   %1 = input "a" 0
+# CHECK-NEXT:   %2 = input "b" 0
+# CHECK-NEXT:   %3 = input "c" 0
+# CHECK-NEXT:   %4 = input "d" 0
+# CHECK-NEXT:   %5 = input "e" 0
+# CHECK-NEXT:   %6 = input "f" 0
+# CHECK-NEXT:   %7 = and %3, %5 #0
+# CHECK-NEXT:   %8 = and %3, %4 #0
+# CHECK-NEXT:   %9 = and ~%7, ~%8 #0
+# CHECK-NEXT:   %10 = and ~%2, %4 #0
+# CHECK-NEXT:   %11 = and %5, %10 #0
+# CHECK-NEXT:   %12 = and ~%1, %6 #0
+# CHECK-NEXT:   %13 = and ~%11, ~%12 #0
+# CHECK-NEXT:   %14 = and %1, ~%3 #0
+# CHECK-NEXT:   %15 = and %13, ~%14 #0
+# CHECK-NEXT:   %16 = and ~%4, %5 #0
+# CHECK-NEXT:   %17 = and %6, %16 #0
+# CHECK-NEXT:   %18 = and %2, ~%4 #0
+# CHECK-NEXT:   %19 = and ~%17, ~%18 #0
+# CHECK-NEXT:   %20 = and %3, %6 #0
+# CHECK-NEXT:   %21 = and %4, %20 #0
+# CHECK-NEXT:   %22 = and %19, ~%21 #0
+# CHECK-NEXT:   %23 = and ~%1, ~%3 #0
+# CHECK-NEXT:   %24 = and ~%3, ~%6 #0
+# CHECK-NEXT:   %25 = and ~%23, ~%24 #0
+# CHECK-NEXT:   %26 = and ~%2, %6 #0
+# CHECK-NEXT:   %27 = and %25, ~%26 #0
+# CHECK-NEXT:   output "o0" 0 ~%9
+# CHECK-NEXT:   output "o1" 0 ~%15
+# CHECK-NEXT:   output "o2" 0 ~%22
+# CHECK-NEXT:   output "o3" 0 ~%27
+# CHECK-NEXT: }

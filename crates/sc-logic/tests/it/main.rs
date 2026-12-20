@@ -10,6 +10,7 @@
 
 mod aig_mffc;
 mod apply;
+mod area_extract;
 mod balance;
 mod balance_session;
 mod bitnet;

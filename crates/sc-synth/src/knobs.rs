@@ -241,6 +241,9 @@ sc_api::knobs! {
         /// The conflicts at one node of the sweeping command `fraig` (`&fraig -C`). A budget in
         /// conflicts, never in time.
         conflicts: i64 = 3000, range(1, 1_000_000_000), measured("cv32e40p.default, per module and flat, and cvfpu.full as one job (the sweep: -C 100 to 3000 give the same AND counts within 0.04 %), docs/design/frontend-and-synthesis/logic-optimisation"), experimental, semantic;
+        /// The most rounds of the pass `area_extract` on a unit (cover, extraction, `dc2`): the
+        /// option `rounds` of the pass. A round that does not lower the AND count ends the unit.
+        area_rounds: i64 = 3, range(1, 100), measured("ibex and cv32e40p on ASAP7 and sky130 (three rounds; ten give 0.3 to 0.5 % more AND gates removed for three times the time), docs/design/frontend-and-synthesis/logic-optimisation"), experimental, semantic;
         /// Leave the four-way multiplexers that the library has a cell for out of the optimisation,
         /// so that the mapper still finds their shape.
         keep_mux: bool = false, any, proposed, experimental, semantic;

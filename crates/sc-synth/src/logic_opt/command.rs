@@ -51,6 +51,7 @@ use sc_api::fact::Fact;
 use sc_api::knob::{KnobValue, KnobValues};
 use sc_core::id::DpRegionId;
 use sc_kernel::{Env, Job};
+use sc_logic::area_extract::{AreaExtractParams, AreaExtractStats, par_area_extract_in};
 use sc_logic::dar::Dc2Params;
 #[cfg(feature = "testing")]
 use sc_logic::dar::dc2_in;
@@ -100,12 +101,18 @@ pub enum ScriptCommand {
     },
     /// `&dc2`.
     Dc2,
+    /// The area cover and the extraction of common divisors on the logic without a region tag,
+    /// at most `rounds` rounds for each unit.
+    AreaExtract {
+        /// The most rounds of a unit, at least 1.
+        rounds: u32,
+    },
 }
 
 impl ScriptCommand {
     /// Every command, in the order of the table of names; `conflicts` is the budget of `fraig`.
     #[must_use]
-    pub fn each(conflicts: u64) -> [ScriptCommand; 8] {
+    pub fn each(conflicts: u64) -> [ScriptCommand; 9] {
         [
             ScriptCommand::Balance,
             ScriptCommand::Rewrite,
@@ -115,6 +122,9 @@ impl ScriptCommand {
             ScriptCommand::Resub,
             ScriptCommand::Fraig { conflicts },
             ScriptCommand::Dc2,
+            ScriptCommand::AreaExtract {
+                rounds: AreaExtractParams::default().rounds,
+            },
         ]
     }
 
@@ -130,6 +140,7 @@ impl ScriptCommand {
             ScriptCommand::Resub => "resub",
             ScriptCommand::Fraig { .. } => "fraig",
             ScriptCommand::Dc2 => "dc2",
+            ScriptCommand::AreaExtract { .. } => "area_extract",
         }
     }
 
@@ -145,6 +156,7 @@ impl ScriptCommand {
             ScriptCommand::Resub => "resub -K 6 -N 2",
             ScriptCommand::Fraig { .. } => "&get -n; &fraig",
             ScriptCommand::Dc2 => "&dc2",
+            ScriptCommand::AreaExtract { .. } => "&if -a -K 4; &fx; &st; &dc2",
         }
     }
 
@@ -235,11 +247,19 @@ pub enum HookSwitch {
     /// The refactoring of `dc2` marks the nodes a replacement frees by the cone alone, also in a
     /// window of 12 leaves or fewer.
     DarRefactorMarksMffcOnly,
+    /// The cover of `area_extract` gives every node the first cut of its set.
+    AreaCoverTakesFirstCut,
+    /// The extraction of `area_extract` takes the divisor with the smallest saving each time.
+    AreaLeastDivisorFirst,
+    /// `area_extract` keeps a round that does not have fewer AND gates.
+    AreaKeepsAnyRound,
+    /// A unit of `area_extract` may hold gates with a region tag.
+    AreaWorksInRegions,
 }
 
 impl HookSwitch {
     /// Every fault, in a fixed order.
-    pub const ALL: [HookSwitch; 13] = [
+    pub const ALL: [HookSwitch; 17] = [
         HookSwitch::PairById,
         HookSwitch::SkipLeafAlive,
         HookSwitch::SkipDivisorAlive,
@@ -253,6 +273,10 @@ impl HookSwitch {
         HookSwitch::Dc2UnitsInCompletionOrder,
         HookSwitch::Dc2StaleUnitNotRetried,
         HookSwitch::DarRefactorMarksMffcOnly,
+        HookSwitch::AreaCoverTakesFirstCut,
+        HookSwitch::AreaLeastDivisorFirst,
+        HookSwitch::AreaKeepsAnyRound,
+        HookSwitch::AreaWorksInRegions,
     ];
 }
 
@@ -461,6 +485,52 @@ pub enum Dc2Fault {
     DarRefactorMarksMffcOnly,
 }
 
+/// The test-only faults of the pass `area_extract` (the `MUTATE:` line of a case writes
+/// `area_extract.<name>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AreaExtractFault {
+    /// The cover gives every node the first cut of its set, with no ranking and no area recovery.
+    CoverTakesFirstCut,
+    /// The extraction takes the divisor with the smallest saving each time.
+    LeastDivisorFirst,
+    /// A round that does not have fewer AND gates than the job it started from is kept.
+    KeepsAnyRound,
+    /// A unit may hold gates with a region tag.
+    WorksInRegions,
+}
+
+impl AreaExtractFault {
+    /// Every fault, in a fixed order.
+    pub const ALL: &'static [AreaExtractFault] = &[
+        AreaExtractFault::CoverTakesFirstCut,
+        AreaExtractFault::LeastDivisorFirst,
+        AreaExtractFault::KeepsAnyRound,
+        AreaExtractFault::WorksInRegions,
+    ];
+
+    /// The name of the fault in the `MUTATE:` line.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            AreaExtractFault::CoverTakesFirstCut => "cover_takes_first_cut",
+            AreaExtractFault::LeastDivisorFirst => "least_divisor_first",
+            AreaExtractFault::KeepsAnyRound => "keeps_any_round",
+            AreaExtractFault::WorksInRegions => "works_in_regions",
+        }
+    }
+
+    /// The fault of the run that this hook switches on.
+    #[must_use]
+    pub fn step(self) -> HookSwitch {
+        match self {
+            AreaExtractFault::CoverTakesFirstCut => HookSwitch::AreaCoverTakesFirstCut,
+            AreaExtractFault::LeastDivisorFirst => HookSwitch::AreaLeastDivisorFirst,
+            AreaExtractFault::KeepsAnyRound => HookSwitch::AreaKeepsAnyRound,
+            AreaExtractFault::WorksInRegions => HookSwitch::AreaWorksInRegions,
+        }
+    }
+}
+
 impl Dc2Fault {
     /// Every fault, in a fixed order.
     pub const ALL: &'static [Dc2Fault] = &[
@@ -523,6 +593,11 @@ pub fn fault_hooks() -> Vec<(&'static str, &'static str, HookSwitch)> {
             .map(|f| ("fraig", f.name(), f.step())),
     );
     v.extend(Dc2Fault::ALL.iter().map(|f| ("dc2", f.name(), f.step())));
+    v.extend(
+        AreaExtractFault::ALL
+            .iter()
+            .map(|f| ("area_extract", f.name(), f.step())),
+    );
     v
 }
 
@@ -553,6 +628,14 @@ pub struct StepFaults {
     pub host: BitFaults,
     /// The driver host applies a wave in the order its decisions finish.
     pub completion_order: bool,
+}
+
+/// The faults of a run with the faults `session` of the session and no other.
+fn session_fault(session: Faults) -> StepFaults {
+    StepFaults {
+        session,
+        ..StepFaults::default()
+    }
 }
 
 impl From<HookSwitch> for StepFaults {
@@ -608,43 +691,53 @@ impl From<HookSwitch> for StepFaults {
                 },
                 ..StepFaults::default()
             },
-            HookSwitch::SweepBudgetDropped => StepFaults {
-                session: Faults {
-                    par_sweep_first_shard_unbudgeted: true,
-                    ..Faults::default()
-                },
-                ..StepFaults::default()
-            },
-            HookSwitch::Dc2UnitCrossesTag => StepFaults {
-                session: Faults {
-                    dc2_unit_crosses_tag: true,
-                    ..Faults::default()
-                },
-                ..StepFaults::default()
-            },
-            HookSwitch::Dc2UnitsInCompletionOrder => StepFaults {
-                session: Faults {
-                    dc2_units_completion_order: true,
-                    ..Faults::default()
-                },
-                ..StepFaults::default()
-            },
-            HookSwitch::Dc2StaleUnitNotRetried => StepFaults {
-                session: Faults {
-                    dc2_stale_not_retried: true,
-                    ..Faults::default()
-                },
-                ..StepFaults::default()
-            },
-            HookSwitch::DarRefactorMarksMffcOnly => StepFaults {
-                session: Faults {
-                    dar_refactor_marks_mffc_only: true,
-                    ..Faults::default()
-                },
-                ..StepFaults::default()
-            },
+            HookSwitch::SweepBudgetDropped => session_fault(Faults {
+                par_sweep_first_shard_unbudgeted: true,
+                ..Faults::default()
+            }),
+            HookSwitch::Dc2UnitCrossesTag => session_fault(Faults {
+                dc2_unit_crosses_tag: true,
+                ..Faults::default()
+            }),
+            HookSwitch::Dc2UnitsInCompletionOrder => session_fault(Faults {
+                dc2_units_completion_order: true,
+                ..Faults::default()
+            }),
+            HookSwitch::Dc2StaleUnitNotRetried => session_fault(Faults {
+                dc2_stale_not_retried: true,
+                ..Faults::default()
+            }),
+            HookSwitch::DarRefactorMarksMffcOnly => session_fault(Faults {
+                dar_refactor_marks_mffc_only: true,
+                ..Faults::default()
+            }),
+            HookSwitch::AreaCoverTakesFirstCut => session_fault(Faults {
+                area_cover_first_cut: true,
+                ..Faults::default()
+            }),
+            HookSwitch::AreaLeastDivisorFirst => session_fault(Faults {
+                fx_least_divisor: true,
+                ..Faults::default()
+            }),
+            HookSwitch::AreaKeepsAnyRound => session_fault(Faults {
+                area_extract_keeps_any_round: true,
+                ..Faults::default()
+            }),
+            HookSwitch::AreaWorksInRegions => session_fault(Faults {
+                area_extract_in_regions: true,
+                ..Faults::default()
+            }),
         }
     }
+}
+
+/// What a command that works per unit counted on one module.
+#[derive(Clone, Debug, Default)]
+struct CommandStats {
+    /// The units of `dc2` or `area_extract`.
+    units: Option<Dc2Stats>,
+    /// The rounds of `area_extract`.
+    area: Option<AreaExtractStats>,
 }
 
 /// What a run of the pass did, summed over the modules.
@@ -699,6 +792,18 @@ pub struct StepReport {
     pub unit_gates: u64,
     /// The units of `dc2` that an earlier write made stale and a later round ran again.
     pub units_retried: u64,
+    /// The rounds of `area_extract` that were kept, over the units (0 for another command).
+    pub area_rounds_kept: u64,
+    /// The rounds of `area_extract` that were not kept.
+    pub area_rounds_dropped: u64,
+    /// The nodes of the covers of `area_extract`, over the rounds.
+    pub area_cover_nodes: u64,
+    /// The divisors that `area_extract` extracted, over the rounds.
+    pub area_divisors: u64,
+    /// The AND gates of the units of `area_extract` that kept a round, before.
+    pub area_ands_before: u64,
+    /// The AND gates of the same units after their last kept round.
+    pub area_ands_after: u64,
 }
 
 impl StepReport {
@@ -854,6 +959,14 @@ impl LogicCommand {
                 },
             },
             "dc2" => ScriptCommand::Dc2,
+            "area_extract" => match int("logic_opt.area_rounds")? {
+                0 => {
+                    return Err(bad(
+                        "the knob `logic_opt.area_rounds` is at least 1".to_owned()
+                    ));
+                }
+                rounds => ScriptCommand::AreaExtract { rounds },
+            },
             other => {
                 return Err(bad(format!(
                     "`{other}` is no pass of the logic optimisation"
@@ -1081,29 +1194,41 @@ impl LogicCommand {
         "resub",
         "Resubstitute each node of the stored body by divisors of its cut"
     )
-    .with_options(&[("k", "logic_opt.resub_cut"), ("n", "logic_opt.resub_steps")]);
+    .with_options(&[("k", "logic_opt.resub_cut"), ("n", "logic_opt.resub_steps")])
+    .with_repeatable();
 
     /// The description of the pass `fraig`: option `conflicts` bounds the proof at a node.
     pub const FRAIG: PassMeta = command_meta!(
         "fraig",
         "Merge the nodes of the stored body that SAT sweeping proves equal"
     )
-    .with_options(&[("conflicts", "logic_opt.conflicts")]);
+    .with_options(&[("conflicts", "logic_opt.conflicts")])
+    .with_repeatable();
 
     /// The description of the pass `dc2`.
     pub const DC2: PassMeta = command_meta!(
         "dc2",
         "Heavy DAG-aware rewriting of the stored body, by unit of region tag and component"
-    );
+    )
+    .with_repeatable();
+
+    /// The description of the pass `area_extract`: option `rounds` bounds the rounds of a unit.
+    pub const AREA_EXTRACT: PassMeta = command_meta!(
+        "area_extract",
+        "Cover the logic without a region tag by cuts of four inputs for area and extract the common divisors of the nodes, by unit"
+    )
+    .with_options(&[("rounds", "logic_opt.area_rounds")])
+    .with_repeatable();
 
     /// The passes of the script, in the order of the table of names.
-    pub const METAS: [PassMeta; 6] = [
+    pub const METAS: [PassMeta; 7] = [
         LogicCommand::BALANCE,
         LogicCommand::REWRITE,
         LogicCommand::REFACTOR,
         LogicCommand::RESUB,
         LogicCommand::FRAIG,
         LogicCommand::DC2,
+        LogicCommand::AREA_EXTRACT,
     ];
 
     /// The description of the pass that runs `command`.
@@ -1116,6 +1241,7 @@ impl LogicCommand {
             ScriptCommand::Resub => LogicCommand::RESUB,
             ScriptCommand::Fraig { .. } => LogicCommand::FRAIG,
             ScriptCommand::Dc2 => LogicCommand::DC2,
+            ScriptCommand::AreaExtract { .. } => LogicCommand::AREA_EXTRACT,
         }
     }
 
@@ -1159,7 +1285,7 @@ impl LogicCommand {
         net: &mut S,
         module: &str,
         job: &Job,
-    ) -> Result<Option<Dc2Stats>, Diagnostic> {
+    ) -> Result<CommandStats, Diagnostic> {
         let text = if self.command == ScriptCommand::Resub {
             let k = if self.faults.bad_resub {
                 3
@@ -1179,7 +1305,7 @@ impl LogicCommand {
         match self.command {
             // `Abc_NtkBalance`; the serial reference runs the same code
             ScriptCommand::Balance => command_in(net, &text)
-                .map(|()| None)
+                .map(|()| CommandStats::default())
                 .map_err(|e| failed(&e)),
             ScriptCommand::Fraig { conflicts } => {
                 // The parallel sweep; the serial reference only under `testing`.
@@ -1193,7 +1319,7 @@ impl LogicCommand {
                 };
                 #[cfg(not(feature = "testing"))]
                 let ran = par_fraig_script_in(net, conflicts, job).map(|_| ());
-                ran.map(|()| None).map_err(|e| match e {
+                ran.map(|()| CommandStats::default()).map_err(|e| match e {
                     ScriptError::Sweep(SweepError::Job(d)) => d,
                     ScriptError::Sweep(SweepError::Stalled(m)) => Diagnostic::new(
                         SYN0927,
@@ -1208,17 +1334,31 @@ impl LogicCommand {
                 #[cfg(feature = "testing")]
                 if self.serial {
                     dc2_in(net, Dc2Params::default());
-                    return Ok(None);
+                    return Ok(CommandStats::default());
                 }
                 par_dc2_in(net, Dc2Params::default(), job)
-                    .map(Some)
+                    .map(|units| CommandStats {
+                        units: Some(units),
+                        area: None,
+                    })
+                    .map_err(|e| match e {
+                        Dc2Error::Job(d) => d,
+                        e @ Dc2Error::Unit { .. } => failed(&e),
+                    })
+            }
+            ScriptCommand::AreaExtract { rounds } => {
+                par_area_extract_in(net, AreaExtractParams { rounds }, job)
+                    .map(|area| CommandStats {
+                        units: Some(area.units.clone()),
+                        area: Some(area),
+                    })
                     .map_err(|e| match e {
                         Dc2Error::Job(d) => d,
                         e @ Dc2Error::Unit { .. } => failed(&e),
                     })
             }
             _ => command_in(net, &text)
-                .map(|()| None)
+                .map(|()| CommandStats::default())
                 .map_err(|e| failed(&e)),
         }
     }
@@ -1245,12 +1385,21 @@ impl Pass<BitSubject> for LogicCommand {
             let net = if let Some(hosted) = self.hosted() {
                 self.run_host(net, m, open, hosted, &name, env)?
             } else {
-                if let Some(d) = self.run_command(&mut net, &name, &env.job)? {
-                    let r = &mut self.report;
+                let ran = self.run_command(&mut net, &name, &env.job)?;
+                let r = &mut self.report;
+                if let Some(d) = ran.units {
                     r.units += u64::from(d.units);
                     r.unit_gates += d.gates;
                     r.largest_unit = r.largest_unit.max(u64::from(d.largest));
                     r.units_retried += u64::from(d.retried);
+                }
+                if let Some(a) = ran.area {
+                    r.area_rounds_kept += a.rounds_kept;
+                    r.area_rounds_dropped += a.rounds_dropped;
+                    r.area_cover_nodes += a.cover_nodes;
+                    r.area_divisors += a.divisors;
+                    r.area_ands_before += a.ands_before;
+                    r.area_ands_after += a.ands_after;
                 }
                 net
             };

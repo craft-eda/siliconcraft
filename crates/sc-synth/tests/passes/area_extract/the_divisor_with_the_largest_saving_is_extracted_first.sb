@@ -1,0 +1,77 @@
+# RUN: bit(area_extract)
+# MUTATE: area_extract.least_divisor_first
+sc.bit 1
+module "m" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = input "c" 0
+  %4 = input "d" 0
+  %5 = input "e" 0
+  %6 = and %1, %5
+  %7 = and %4, %6
+  %8 = and ~%1, ~%5
+  %9 = and %3, %8
+  %10 = and %2, %9
+  %11 = and %2, %3
+  %12 = and %1, %11
+  %13 = and %4, %12
+  %14 = and %3, %5
+  %15 = and %2, %14
+  %16 = and ~%13, ~%15
+  %17 = and %2, %5
+  %18 = and %1, %17
+  %19 = and ~%15, ~%18
+  %20 = and %4, %5
+  %21 = and %1, %20
+  %22 = and %1, %3
+  %23 = and %4, %22
+  %24 = and %5, %23
+  %25 = and %2, ~%3
+  %26 = and %5, %25
+  %27 = and %1, %26
+  %28 = and ~%24, ~%27
+  %29 = and %4, %14
+  %30 = and ~%23, ~%29
+  output "o0" 0 %7
+  output "o1" 0 %10
+  output "o2" 0 ~%16
+  output "o3" 0 ~%19
+  output "o4" 0 %21
+  output "o5" 0 ~%28
+  output "o6" 0 ~%30
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "m" {
+# CHECK-NEXT:   %1 = input "a" 0
+# CHECK-NEXT:   %2 = input "b" 0
+# CHECK-NEXT:   %3 = input "c" 0
+# CHECK-NEXT:   %4 = input "d" 0
+# CHECK-NEXT:   %5 = input "e" 0
+# CHECK-NEXT:   %6 = and %1, %5
+# CHECK-NEXT:   %7 = and %4, %6
+# CHECK-NEXT:   %8 = and ~%1, ~%5
+# CHECK-NEXT:   %9 = and %3, %8
+# CHECK-NEXT:   %10 = and %2, %9
+# CHECK-NEXT:   %11 = and %3, %5
+# CHECK-NEXT:   %12 = and %2, %5
+# CHECK-NEXT:   %13 = and %4, %5
+# CHECK-NEXT:   %14 = and %1, %13
+# CHECK-NEXT:   %15 = and %1, %3
+# CHECK-NEXT:   %16 = and %4, %15
+# CHECK-NEXT:   %17 = and %4, %11
+# CHECK-NEXT:   %18 = and ~%16, ~%17
+# CHECK-NEXT:   %19 = and ~%11, ~%16
+# CHECK-NEXT:   %20 = and %2, ~%19
+# CHECK-NEXT:   %21 = and ~%1, ~%3
+# CHECK-NEXT:   %22 = and %12, ~%21
+# CHECK-NEXT:   %23 = and ~%3, %12
+# CHECK-NEXT:   %24 = and ~%17, ~%23
+# CHECK-NEXT:   %25 = and %1, ~%24
+# CHECK-NEXT:   output "o0" 0 %7
+# CHECK-NEXT:   output "o1" 0 %10
+# CHECK-NEXT:   output "o2" 0 %20
+# CHECK-NEXT:   output "o3" 0 %22
+# CHECK-NEXT:   output "o4" 0 %14
+# CHECK-NEXT:   output "o5" 0 %25
+# CHECK-NEXT:   output "o6" 0 ~%18
+# CHECK-NEXT: }

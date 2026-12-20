@@ -89,13 +89,29 @@ pub(crate) const DCE: HostedPipeline = HostedPipeline {
 /// optimisation, one pass per command on the whole body, each ending in a compaction. This is the
 /// one place that says the order: the XOR rows are three ANDs first, then `balance`, `rewrite`,
 /// `refactor`, `balance`, `rewrite`, `rewrite -z`, `balance`, `refactor -z`, `rewrite -z`,
-/// `balance`, `resub -K 6 -N 2`, the sweep (`fraig`, budget `logic_opt.conflicts`) and `dc2`.
+/// `balance`, `resub -K 6 -N 2`, the sweep (`fraig`, budget `logic_opt.conflicts`) and `dc2`;
+/// then `area_extract` (the area cover and the extraction of common divisors) and the thirteen
+/// commands of the script once more.
 pub(crate) const LOGIC_OPT: HostedPipeline = HostedPipeline {
     command: "synthesize",
     stage: "logic_opt",
     meta: Some(|| LogicOptCmd.meta()),
     passes: &[
         ExpandXor::META,
+        LogicCommand::BALANCE,
+        LogicCommand::REWRITE,
+        LogicCommand::REFACTOR,
+        LogicCommand::BALANCE,
+        LogicCommand::REWRITE,
+        LogicCommand::REWRITE,
+        LogicCommand::BALANCE,
+        LogicCommand::REFACTOR,
+        LogicCommand::REWRITE,
+        LogicCommand::BALANCE,
+        LogicCommand::RESUB,
+        LogicCommand::FRAIG,
+        LogicCommand::DC2,
+        LogicCommand::AREA_EXTRACT,
         LogicCommand::BALANCE,
         LogicCommand::REWRITE,
         LogicCommand::REFACTOR,
@@ -126,6 +142,22 @@ pub(crate) const LOGIC_OPT: HostedPipeline = HostedPipeline {
         },
         PassDefault {
             at: 11,
+            options: &[("k", DefaultValue::Int(6)), ("n", DefaultValue::Int(2))],
+        },
+        PassDefault {
+            at: 20,
+            options: &[("zeros", DefaultValue::Bool(true))],
+        },
+        PassDefault {
+            at: 22,
+            options: &[("zeros", DefaultValue::Bool(true))],
+        },
+        PassDefault {
+            at: 23,
+            options: &[("zeros", DefaultValue::Bool(true))],
+        },
+        PassDefault {
+            at: 25,
             options: &[("k", DefaultValue::Int(6)), ("n", DefaultValue::Int(2))],
         },
     ],

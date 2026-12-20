@@ -25,6 +25,8 @@
 )]
 
 pub mod algo;
+pub(crate) mod area_cover;
+pub mod area_extract;
 pub mod balance;
 pub mod bitnet;
 pub mod body_strash;
@@ -46,6 +48,7 @@ pub mod fixtures;
 pub mod fraig;
 pub mod frozen;
 pub mod functional_reduction;
+pub(crate) mod fx;
 #[cfg(any(test, feature = "testing"))]
 pub mod inc;
 pub mod isop;

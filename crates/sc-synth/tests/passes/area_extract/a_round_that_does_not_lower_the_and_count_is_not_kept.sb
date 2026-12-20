@@ -1,0 +1,32 @@
+# RUN: bit(area_extract)
+# MUTATE: area_extract.keeps_any_round
+sc.bit 1
+module "m" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = input "c" 0
+  %4 = input "d" 0
+  %5 = input "e" 0
+  %6 = input "f" 0
+  %7 = and %1, %2
+  %8 = and %3, %7
+  %9 = and %4, %8
+  %10 = and %5, %9
+  %11 = and %6, %10
+  output "o" 0 %11
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "m" {
+# CHECK-NEXT:   %1 = input "a" 0
+# CHECK-NEXT:   %2 = input "b" 0
+# CHECK-NEXT:   %3 = input "c" 0
+# CHECK-NEXT:   %4 = input "d" 0
+# CHECK-NEXT:   %5 = input "e" 0
+# CHECK-NEXT:   %6 = input "f" 0
+# CHECK-NEXT:   %7 = and %1, %2
+# CHECK-NEXT:   %8 = and %3, %7
+# CHECK-NEXT:   %9 = and %4, %8
+# CHECK-NEXT:   %10 = and %5, %9
+# CHECK-NEXT:   %11 = and %6, %10
+# CHECK-NEXT:   output "o" 0 %11
+# CHECK-NEXT: }

@@ -180,6 +180,17 @@ pub struct Faults {
     /// `dc2` by units has no guard against a loop: a forwarded output is written, and so is an
     /// output whose new literal reads a changed output.
     pub dc2_loop_guards_off: bool,
+    /// The area cover ([`crate::area_cover`]) gives every node the first cut of its set, with no
+    /// ranking by area flow and no area recovery.
+    pub area_cover_first_cut: bool,
+    /// The extraction ([`crate::fx`]) takes the divisor with the smallest saving above 0 each
+    /// time, not the one with the largest.
+    pub fx_least_divisor: bool,
+    /// `area_extract` ([`crate::area_extract`]) keeps a round that does not have fewer AND gates
+    /// than the job it started from.
+    pub area_extract_keeps_any_round: bool,
+    /// A unit of `area_extract` may hold gates with a region tag.
+    pub area_extract_in_regions: bool,
     /// The proofs of the parallel sweep read the network as it was, not reduced by the merges
     /// of the earlier rounds.
     pub par_sweep_plain_view: bool,
