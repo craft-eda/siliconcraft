@@ -1545,7 +1545,7 @@ volume = "11(6)"
 pages = "778-793"
 year = 1992
 doi = "10.1109/43.137523"
-summary = "Restricts the divisors of algebraic extraction to single cubes of two literals and to sums of two cubes with no common literal, so that every candidate is found from one cube or one pair of cubes and the best one can be extracted greedily with local updates (fast extraction). The pass `area_extract` of the `logic_opt` stage takes the two kinds of divisor, the complement rule for a sum of two literals and the greedy loop. The testability results of the paper are not used."
+summary = "Restricts the divisors of algebraic extraction to single cubes of two literals and to sums of two cubes with no common literal, so that every candidate is found from one cube or one pair of cubes and the best one can be extracted greedily with local updates (fast extraction). The pass `fx` of the `logic_opt` stage takes the two kinds of divisor, the complement rule for a sum of two literals and the greedy loop. The testability results of the paper are not used."
 
 [brayton87]
 authors = ["R.K. Brayton", "R. Rudell", "A. Sangiovanni-Vincentelli", "A.R. Wang"]
@@ -1555,7 +1555,7 @@ volume = "6(6)"
 pages = "1062-1081"
 year = 1987
 doi = "10.1109/TCAD.1987.1270347"
-summary = "Describes multi-level logic optimisation on a network of nodes held as sums of products: algebraic division, kernels, and the extraction of common cubes and common divisors across nodes, valued by the literals saved. The pass `area_extract` takes the network of sums of products, the algebraic view of a divisor and the literal count as the value of an extraction. Kernel extraction over all kernels, the don't-care simplification and the timing optimisation of the system are not taken."
+summary = "Describes multi-level logic optimisation on a network of nodes held as sums of products: algebraic division, kernels, and the extraction of common cubes and common divisors across nodes, valued by the literals saved. The pass `fx` takes the network of sums of products, the algebraic view of a divisor and the literal count as the value of an extraction. Kernel extraction over all kernels, the don't-care simplification and the timing optimisation of the system are not taken."
 
 [mishchenko05]
 authors = ["Alan Mishchenko", "Satrajit Chatterjee", "Roland Jiang", "Robert Brayton"]

@@ -648,6 +648,20 @@ fn synth_steps_send_their_summaries_and_phases() {
         "resub",
         "fraig",
         "dc2",
+        "fx",
+        "balance.4",
+        "rewrite.4",
+        "refactor.2",
+        "balance.5",
+        "rewrite.5",
+        "rewrite.6",
+        "balance.6",
+        "refactor.3",
+        "rewrite.7",
+        "balance.7",
+        "resub.1",
+        "fraig.1",
+        "dc2.1",
     ]
     .map(str::to_owned)
     .to_vec();

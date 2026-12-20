@@ -179,7 +179,7 @@ fn commits_the_smaller_bit_ir() {
     let mut c = ctx(&reg, true, Some(duplicated()));
     let before = c.db.snapshot().epoch;
     let out = call(&reg, &mut c).unwrap();
-    assert_eq!(out["passes"], 14);
+    assert_eq!(out["passes"], 28);
     assert_eq!(out["aig_ands_before"], 4);
     assert_eq!(out["aig_ands_after"], 2);
     assert_eq!(out["and_before"], 4);
@@ -339,6 +339,20 @@ fn the_pipeline_runs_in_order_with_one_phase_and_one_metric_set_per_pass() {
         "resub",
         "fraig",
         "dc2",
+        "fx",
+        "balance.4",
+        "rewrite.4",
+        "refactor.2",
+        "balance.5",
+        "rewrite.5",
+        "rewrite.6",
+        "balance.6",
+        "refactor.3",
+        "rewrite.7",
+        "balance.7",
+        "resub.1",
+        "fraig.1",
+        "dc2.1",
     ];
     let phases: Vec<&str> = phases
         .iter()
@@ -363,11 +377,26 @@ fn the_pipeline_runs_in_order_with_one_phase_and_one_metric_set_per_pass() {
         "resub",
         "fraig",
         "dc2",
+        "fx",
+        "balance.4",
+        "rewrite.4",
+        "refactor.2",
+        "balance.5",
+        "rewrite.5",
+        "rewrite.6",
+        "balance.6",
+        "refactor.3",
+        "rewrite.7",
+        "balance.7",
+        "resub.1",
+        "fraig.1",
+        "dc2.1",
     ] {
         assert!(has(&format!("synth.{key}.nodes_after")), "pass {key}");
     }
-    assert!(!has("synth.balance.4.nodes_after"));
-    assert!(!has("synth.rewrite.4.nodes_after"));
+    assert!(!has("synth.balance.8.nodes_after"));
+    assert!(!has("synth.rewrite.8.nodes_after"));
+    assert!(!has("synth.fx.1.nodes_after"));
 }
 
 /// A pipeline of the step chooses the passes: here two, in the order given.
@@ -463,8 +492,9 @@ fn aig_of(ir: &BitIr) -> sc_aiger::Aig {
 }
 
 /// The default plan runs the commands of the script of ABC with their options (`rewrite -z` on
-/// the entries 6, 8 and 9, `resub -K 6 -N 2` on the entry 11): the stage gives the Bit IR that
-/// `expand_xor` and the list of commands of the script give, one pass after the other. The same
+/// the entries 6, 8 and 9, `resub -K 6 -N 2` on the entry 11), then `fx` and the script once
+/// more: the stage gives the Bit IR that `expand_xor` and that list of commands give, one pass
+/// after the other. The same
 /// entries with no option give another Bit IR on the module, so the options are what the
 /// comparison reads.
 #[test]
@@ -486,6 +516,8 @@ fn the_default_plan_runs_the_script_with_its_options() {
         let mut bare = ctx(&reg, true, Some(ir.clone()));
         let mut plan = vec!["expand_xor"];
         plan.extend(names);
+        plan.push("fx");
+        plan.extend(names);
         bare.env.pipeline = Some(commands(&plan));
         call(&reg, &mut bare).unwrap();
         differs += usize::from(aig_of(&bit_of(&bare).unwrap()) != staged);
@@ -506,13 +538,12 @@ fn the_default_plan_runs_the_script_with_its_options() {
             &sc_synth::rewrite::RewriteRefinement,
         )
         .unwrap();
-        run_script(
-            &mut env,
-            &mut s,
-            &ScriptCommand::script(2, 3000).unwrap(),
-            StepFaults::default(),
-        )
-        .unwrap();
+        // the script, `fx` with the rounds of its knob, and the script once more
+        let script = ScriptCommand::script(2, 3000).unwrap();
+        let mut all = script.clone();
+        all.push(ScriptCommand::Fx { rounds: 3 });
+        all.extend(script);
+        run_script(&mut env, &mut s, &all, StepFaults::default()).unwrap();
         assert!(
             aig_of(&s.ir) == staged,
             "seed {seed}: the stage is not the script"

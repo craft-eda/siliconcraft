@@ -38,7 +38,7 @@ Each word-level change is checked and can be rolled back.
 ## Technology-independent optimisation
 
 <GuideSection id="technology-independent-optimisation" written>
-The stage `logic_opt` of `synthesize` rewrites the bit-level logic between the registers for fewer gates and levels, before any library cell is chosen. It runs a fixed pipeline of passes on the whole body of each module: balancing, rewriting, refactoring, resubstitution, SAT sweeping (`fraig`) and heavy rewriting (`dc2`). `siliconcraft help synthesize` lists the passes in order under PIPELINE, and `siliconcraft help pass rewrite` shows one.
+The stage `logic_opt` of `synthesize` rewrites the bit-level logic between the registers for fewer gates and levels, before any library cell is chosen. It runs a fixed pipeline of passes on the whole body of each module: balancing, rewriting, refactoring, resubstitution, SAT sweeping (`fraig`) and heavy rewriting (`dc2`), then the extraction of the terms that several outputs share (`fx`) and the same script once more. `siliconcraft help synthesize` lists the passes in order under PIPELINE, and `siliconcraft help pass rewrite` shows one.
 
 Run `synth.tcl` of the kit with `--print-output` to read the result of every stage:
 
@@ -69,6 +69,7 @@ The knobs:
 - `logic_opt.conflicts` (3000) is the SAT effort of `fraig` for one node. A larger value proves more nodes equal and takes longer.
 - `logic_opt.zeros` accepts rewrites that keep the size, which can open later gains.
 - `logic_opt.resub_cut` and `logic_opt.resub_steps` are the cut size and the most added nodes of `resub`.
+- `logic_opt.fx_rounds` (3) is the most rounds of `fx` on one piece of logic. A round is kept only when it leaves fewer gates.
 - `logic_opt.keep_mux` keeps four-way multiplexers out of the optimisation ([Mapping](/guide/synthesis/mapping/#four-way-multiplexer-cells)).
 
 Flops, latches, clock gates, library cells and instances are never changed by the stage, and the gates of an adder or an array read stay as the earlier stages built them. Each pass checks its result ([Checks inside the tool](/guide/synthesis/equivalence-checking/#checks-inside-the-tool)). The design is on [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/).
