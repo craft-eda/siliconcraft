@@ -337,7 +337,7 @@ sc_api::knobs! {
         /// while another slice loads) into the enable of the flop, in the pass `legalize_dff`,
         /// for groups of at least `min_width` flops that get one new enable. Off: on the open
         /// corpus the map area wins and the longest path does not (see the design page).
-        data_holds: bool = false, any, measured("ibex.minimal, cv32e40p.default and cvfpu.full on sky130, ibex.minimal on asap7, docs/design/frontend-and-synthesis/bit-lowering"), experimental, semantic;
+        data_holds: bool = false, any, measured("ibex.minimal and cv32e40p.default on asap7 and sky130, docs/design/frontend-and-synthesis/bit-lowering"), experimental, semantic;
     }
 }
 
