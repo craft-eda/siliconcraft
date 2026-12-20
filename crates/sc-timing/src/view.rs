@@ -4,7 +4,9 @@
 //! snapshot in the gain [`crate::Regime`], bound to the database so that [`GainView::sync`] patches it
 //! with the commits that follow, plus the pin tables of the nets and ports; every value is read
 //! from one timer state after one update. The [`PlacedView`] is the timer of the knobs of a
-//! repair command with the estimator of its wires; it crosses steps.
+//! repair command with the estimator of its wires; it crosses steps. The reads of a region
+//! round ([`RegionTimer`]) are one body for both (`region`): [`GainView`] in the gain regime,
+//! [`PlacedRegions`] over the placed view with the wires of the placement.
 //!
 //! The boundary of a region is given by nets: the leaves feed the logic of the region, the
 //! roots are the nets it drives. The arrival of a leaf is the latest late arrival over the tags
@@ -24,25 +26,26 @@
 //! one pass over each table and patched by the rows a commit changed; a query costs its region
 //! and the sinks of its nets, never the design.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs as _;
 use sc_core::id::{Epoch, InstId, ModuleId, NetId};
-use sc_db::{Db, Design, DesignPlacement, MasterRef, PlacementView, PortDir, Snapshot};
+use sc_db::{Db, Design, DesignPlacement, MasterRef, PlacementView, Snapshot};
 use sc_kernel::{Env, Job, Refresh};
 
-use crate::codes::NET_NOT_TIMED;
 use crate::drc::{DrcNets, DrcReport, LimitMargin};
 use crate::graph::NONE;
 use crate::incr::IncrStats;
 use crate::para::ParaStats;
 use crate::regime::regime;
 use crate::source::SrcPin;
-use crate::{El, Estimator, Rf, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
+use crate::{El, Estimator, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
 
 mod metrics;
+mod region;
 pub use metrics::record_rows;
+pub use region::PlacedRegions;
 
 /// The slack of the driver pin of net `n` in the view `tr` of one scenario: NaN when the timer
 /// does not know the net, `+inf` for a net without a driver or a constraint.
@@ -304,6 +307,83 @@ pub struct BoundaryTimes {
     pub required: Vec<f64>,
     /// The late load in fF of the sinks of each root, the larger edge.
     pub load_ff: Vec<f64>,
+}
+
+/// The timer reads of one round of the region engine (`sc_synth::rewrite`): the slack of the
+/// gates that seed the regions, the times at the boundary of each region, the constant nets
+/// and the sync after a commit of the round. The engine reads the timer of its regime through
+/// this trait only, so one round loop serves every regime: [`GainView`] is the gain regime,
+/// [`PlacedRegions`] the placed one.
+/// A round holds the timer while its covers run in parallel, so the timer is `Sync`; every read
+/// is serial.
+pub trait RegionTimer: Sync {
+    /// The slack of each instance given by the output nets of `outs`: the least over its nets,
+    /// NaN for an instance none of whose nets the timer knows.
+    ///
+    /// # Errors
+    /// The errors of the timer.
+    fn inst_slack(&mut self, outs: &[&[NetId]], job: &Job) -> Result<Vec<f64>, Diagnostic>;
+
+    /// The delay in ps of the worst setup path, which the band of a round may be a share of.
+    /// `None` without a timed endpoint.
+    ///
+    /// # Errors
+    /// The errors of the timer.
+    fn worst_path_delay_ps(&mut self) -> Result<Option<f64>, Diagnostic>;
+
+    /// The times at the boundary of the region of `inside` instances of `module`: the arrival
+    /// at each leaf net (`None`: NaN) and the required time and load at each root net (`None`:
+    /// no required time, no load). The sinks that count for a root are those of its net that
+    /// are no instance of `inside`.
+    ///
+    /// # Errors
+    /// `TIM0824` for a net the timed netlist lacks; the errors of the timer.
+    fn boundary(
+        &mut self,
+        module: ModuleId,
+        inside: &[InstId],
+        leaves: &[Option<NetId>],
+        roots: &[Option<NetId>],
+        job: &Job,
+    ) -> Result<BoundaryTimes, Diagnostic>;
+
+    /// Whether design net `n` is a constant of the timer.
+    fn is_constant(&self, n: NetId) -> bool;
+
+    /// Brings the timer and its tables to the latest snapshot of `db`. Work: the edit.
+    ///
+    /// # Errors
+    /// The errors of the timer.
+    fn sync(&mut self, db: &Db, job: &Job) -> Result<(), Diagnostic>;
+}
+
+impl RegionTimer for GainView {
+    fn inst_slack(&mut self, outs: &[&[NetId]], job: &Job) -> Result<Vec<f64>, Diagnostic> {
+        GainView::inst_slack(self, outs, job)
+    }
+
+    fn worst_path_delay_ps(&mut self) -> Result<Option<f64>, Diagnostic> {
+        GainView::worst_path_delay_ps(self)
+    }
+
+    fn boundary(
+        &mut self,
+        module: ModuleId,
+        inside: &[InstId],
+        leaves: &[Option<NetId>],
+        roots: &[Option<NetId>],
+        job: &Job,
+    ) -> Result<BoundaryTimes, Diagnostic> {
+        GainView::boundary(self, module, inside, leaves, roots, job)
+    }
+
+    fn is_constant(&self, n: NetId) -> bool {
+        GainView::is_constant(self, n)
+    }
+
+    fn sync(&mut self, db: &Db, job: &Job) -> Result<(), Diagnostic> {
+        GainView::sync(self, db, job)
+    }
 }
 
 /// Every value a [`Timing`] is built with: the knobs of its key.
@@ -834,9 +914,7 @@ impl GainView {
     /// cell. A net the timer does not know is not.
     #[must_use]
     pub fn is_constant(&self, n: NetId) -> bool {
-        self.timer
-            .graph_net(n)
-            .is_some_and(|f| self.timer.graph().nets.tie[f as usize])
+        region::Reads::is_constant(&self.timer, n)
     }
 
     /// The cells and nets the constraints mark `set_dont_touch`.
@@ -870,7 +948,7 @@ impl GainView {
             .copied()
             .filter(|&v| self.tables.pin_of(g.vertex_src[v as usize]).is_none())
             .collect();
-        self.max_load(&ports)
+        region::max_load(&self.timer, &self.scenarios(), &ports)
     }
 
     /// The builds of the pin tables after the first.
@@ -922,20 +1000,8 @@ impl GainView {
     /// # Errors
     /// The errors of the timer.
     pub fn inst_slack(&mut self, outs: &[&[NetId]], job: &Job) -> Result<Vec<f64>, Diagnostic> {
-        job.check()?;
         let scs = self.scenarios();
-        let (timer, tables) = (&mut self.timer, &self.tables);
-        let d = &tables.d;
-        worst_ready(timer, &scs, outs.len(), |tr, k| {
-            let mut worst = f64::NAN;
-            for &n in outs[k] {
-                let x = net_slack_at(d, tr, n);
-                if !x.is_nan() && (worst.is_nan() || x < worst) {
-                    worst = x;
-                }
-            }
-            worst
-        })
+        self.reads(&scs).inst_slack(outs, job)
     }
 
     /// The setup figures after one `timing_ready` per scenario: the worst slack is the worst
@@ -944,25 +1010,8 @@ impl GainView {
     /// # Errors
     /// The errors of the timer and `TIM0001` when a slack does not fit the fixed point.
     pub fn figures(&mut self) -> Result<Figures, Diagnostic> {
-        let mut out = Figures::default();
-        for sc in self.scenarios() {
-            let guard = self.timer.timing_ready(sc)?;
-            let tr = guard.ready();
-            let (wns_fixed, tns_fixed) = tr.wns_tns_fixed(El::Late)?;
-            let (wns_ps, tns_ps) = tr.wns_tns(El::Late);
-            out.wns_fixed = match (out.wns_fixed, wns_fixed) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            out.wns_ps = match (out.wns_ps, wns_ps) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            out.tns_fixed = out.tns_fixed.saturating_add(tns_fixed);
-            out.tns_ps += tns_ps;
-            out.violators += tr.violating_count(El::Late) as u64;
-        }
-        Ok(out)
+        let scs = self.scenarios();
+        self.reads(&scs).figures()
     }
 
     /// The delay in ps of the worst setup path over the scenarios
@@ -989,45 +1038,20 @@ impl GainView {
         roots: &[Option<NetId>],
         job: &Job,
     ) -> Result<BoundaryTimes, Diagnostic> {
-        let region: BTreeSet<u32> = inside.iter().map(|i| i.raw()).collect();
-        let mut arrival = Vec::with_capacity(leaves.len());
-        for &leaf in leaves {
-            job.check()?;
-            let Some(net) = leaf else {
-                arrival.push(f64::NAN);
-                continue;
-            };
-            let f = self.flat(net)? as usize;
-            let driver = self.timer.graph().nets.driver[f];
-            arrival.push(if driver == NONE {
-                f64::NAN
-            } else {
-                self.arrival(driver)?
-            });
+        let scs = self.scenarios();
+        self.reads(&scs)
+            .boundary(module, inside, leaves, roots, job)
+    }
+
+    /// The reads of a region round on this view: the scenarios `scs` ([`GainView::scenarios`]),
+    /// no wire.
+    fn reads<'a>(&'a mut self, scs: &'a [Scenario]) -> region::Reads<'a> {
+        region::Reads {
+            timer: &mut self.timer,
+            tables: &self.tables,
+            scs,
+            wires: false,
         }
-        let (mut required, mut load_ff) = (Vec::with_capacity(roots.len()), Vec::new());
-        for &root in roots {
-            job.check()?;
-            let Some(net) = root else {
-                required.push(f64::INFINITY);
-                load_ff.push(0.0);
-                continue;
-            };
-            let f = self.flat(net)? as usize;
-            let driver = self.timer.graph().nets.driver[f];
-            let sinks = self.cut_sinks(module, &region, net, f, driver);
-            let mut req = f64::INFINITY;
-            for &v in &sinks {
-                req = req.min(self.required(v)?);
-            }
-            required.push(req);
-            load_ff.push(self.max_load(&sinks)?);
-        }
-        Ok(BoundaryTimes {
-            arrival,
-            required,
-            load_ff,
-        })
     }
 
     /// The timer, for the queries that take `&mut` (a move judged by [`Timer::evaluate`]). Do
@@ -1048,136 +1072,6 @@ impl GainView {
             .into_iter()
             .map(Scenario)
             .collect()
-    }
-
-    /// The flat net of design net `n`.
-    fn flat(&self, n: NetId) -> Result<u32, Diagnostic> {
-        let d = &self.tables.d;
-        let alive = n.raw() < d.nets.len() && d.nets.is_alive(n);
-        alive
-            .then(|| self.timer.graph_net(n))
-            .flatten()
-            .ok_or_else(|| {
-                Diagnostic::new(
-                    NET_NOT_TIMED,
-                    format!(
-                        "net {} ({}) is not in the timed netlist",
-                        n.raw(),
-                        self.net_text(n)
-                    ),
-                )
-            })
-    }
-
-    fn net_text(&self, n: NetId) -> String {
-        let d = &self.tables.d;
-        if n.raw() >= d.nets.len() {
-            return "no such net".to_owned();
-        }
-        d.net_name(n).into_owned()
-    }
-
-    /// The largest load of the sinks `vs` over the scenarios, in fF.
-    fn max_load(&self, vs: &[u32]) -> Result<f64, Diagnostic> {
-        let mut best: Option<f64> = None;
-        for sc in self.scenarios() {
-            let x = self.timer.sinks_load_ff(sc, vs)?;
-            best = Some(best.map_or(x, |b| b.max(x)));
-        }
-        Ok(best.unwrap_or(0.0))
-    }
-
-    /// The latest late arrival at `v` over its tags, edges and scenarios; NaN without one, and
-    /// for a pin of the ideal clock network, which carries no data.
-    fn arrival(&mut self, v: u32) -> Result<f64, Diagnostic> {
-        if self.timer.clock_net().is_ideal(VertexId(v)) {
-            return Ok(f64::NAN);
-        }
-        let mut best = f64::NAN;
-        for sc in self.scenarios() {
-            let per = self.timer.arrival(VertexId(v), sc)?;
-            for (_, a) in &per {
-                for rf in Rf::ALL {
-                    let x = a[El::Late.idx()][rf.idx()];
-                    if x.is_finite() && (best.is_nan() || x > best) {
-                        best = x;
-                    }
-                }
-            }
-        }
-        Ok(best)
-    }
-
-    /// The earliest late required time at `v` over its tags, edges and scenarios that have
-    /// one; infinite without one.
-    fn required(&mut self, v: u32) -> Result<f64, Diagnostic> {
-        let mut best = f64::INFINITY;
-        for sc in self.scenarios() {
-            let per = self.timer.required(VertexId(v), sc)?;
-            for (_, r) in &per {
-                for rf in Rf::ALL {
-                    let x = r[El::Late.idx()][rf.idx()];
-                    if x.is_finite() {
-                        best = best.min(x);
-                    }
-                }
-            }
-        }
-        Ok(best)
-    }
-
-    /// The vertex of design pin `p`.
-    fn pin_vertex(&self, p: u32) -> Option<u32> {
-        self.timer.graph().vertex(SrcPin(p))
-    }
-
-    /// The vertices of the sinks of design net `net` of `module` (flat net `f`, driver vertex
-    /// `driver`) that no instance of `gates` holds, ascending, with those outside the module
-    /// (output ports, the pins behind instances and output ports) when the net leaves it.
-    fn cut_sinks(
-        &self,
-        module: ModuleId,
-        gates: &BTreeSet<u32>,
-        net: NetId,
-        f: usize,
-        driver: u32,
-    ) -> Vec<u32> {
-        let t = &self.tables;
-        let mut out: BTreeSet<u32> = BTreeSet::new();
-        let mut boundary = t
-            .net_ports
-            .get(net.raw())
-            .any(|p| *t.d.ports.module.get(p) == module && *t.d.ports.dir.get(p) != PortDir::Input);
-        for p in t.net_pins.get(net.raw()) {
-            let i = *t.d.pins.inst.get(p);
-            match *t.d.insts.master.get(i.raw()) {
-                MasterRef::Module(_) => boundary = true,
-                MasterRef::LibCell(_) => {
-                    if gates.contains(&i.raw()) {
-                        continue;
-                    }
-                    if let Some(v) = self.pin_vertex(p)
-                        && v != driver
-                        && !self.timer.clock_net().is_ideal(VertexId(v))
-                    {
-                        out.insert(v);
-                    }
-                }
-            }
-        }
-        if boundary {
-            let g = self.timer.graph();
-            for &s in g.nets.sinks.row(f) {
-                let local = t
-                    .pin_of(g.vertex_src[s as usize])
-                    .and_then(|p| t.leaf_inst(p))
-                    .is_some_and(|i| *t.d.insts.parent.get(i.raw()) == module);
-                if !local && !self.timer.clock_net().is_ideal(VertexId(s)) {
-                    out.insert(s);
-                }
-            }
-        }
-        out.into_iter().collect()
     }
 }
 

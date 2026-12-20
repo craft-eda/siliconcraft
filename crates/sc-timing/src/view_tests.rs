@@ -823,6 +823,38 @@ fn a_rules_read_on_an_unplaced_netlist_times_with_the_tables_not_the_gain_model(
     assert_eq!(wns(p.timer()), Some(738.0));
 }
 
+/// The region reads of the placed view are those of the timer of the repair commands, not of
+/// the gain model: on the netlist with no position (no wire) the output `y` has the slack 738
+/// of the tables (734 under the gain model), the leaf `n1` of the region `u2` arrives at its
+/// pin at 112, and the root `n2` has the required time and the pin of the flop.
+#[test]
+fn the_placed_view_gives_the_region_reads_of_the_placed_timer() {
+    use crate::RegionTimer as _;
+    let f = fixture();
+    let env = env();
+    let mut t = Timing::new(&f.db, &env).unwrap();
+    let (mut p, _) = crate::PlacedRegions::new(&mut t, &f.db, rules(), &env.job).unwrap();
+    let [_, b, _, n1, n2, q, y] = f.nets;
+    let [_, u2, u3] = f.insts;
+    let slack = p.inst_slack(&[&[y], &[n2]], &env.job).unwrap();
+    assert_eq!(bits(&slack), bits(&[738.0, 871.0]));
+    let r = p
+        .boundary(f.top, &[u2], &[Some(n1), Some(b)], &[Some(n2)], &env.job)
+        .unwrap();
+    assert_eq!(bits(&r.arrival), bits(&[112.0, 100.0]));
+    assert_eq!(bits(&r.required), bits(&[995.0]));
+    assert_eq!(bits(&r.load_ff), bits(&[1.0]));
+    let r = p
+        .boundary(f.top, &[u3], &[Some(q)], &[Some(y)], &env.job)
+        .unwrap();
+    assert_eq!(bits(&r.arrival), bits(&[12.0]));
+    assert_eq!(bits(&r.required), bits(&[800.0]));
+    assert_eq!(bits(&r.load_ff), bits(&[20.0]));
+    assert!(!p.is_constant(n2));
+    assert_eq!(p.figures().unwrap().wns_ps, Some(738.0));
+    assert!(!p.on_clock_network(u3).unwrap());
+}
+
 /// The timer of the repair steps as a value of the analysis manager, on the small sky130 design
 /// of `incr::tests` (needs `SC_SKY130_HD`).
 mod placed_reads {
