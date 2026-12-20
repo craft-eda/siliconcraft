@@ -24,8 +24,8 @@ use sc_db::constraints::{
 use sc_db::library::PinDirection;
 use sc_db::{Db, LibSet};
 use sc_kernel::Job;
-use sc_synth::adders::{BitSink, build_adder};
-use sc_synth::prefix::AdderArch;
+use sc_synth::adders::{BitSink, build_adder_as};
+use sc_synth::prefix::{AdderArch, PrefixGraph};
 use sc_synth::{FS_INF, Fs, MapOpts, MatchLib, map_design};
 use sc_timing::{El, Scenario, SharedPack, Timer, TimingKnobs, WireKnobs};
 
@@ -81,6 +81,9 @@ pub struct Spec<'a> {
     pub required: &'a [Fs],
     /// The load of each output in fF, 0 for none of its own.
     pub load: &'a [f64],
+    /// The prefix graph of the candidate when no architecture names it (a graph built for the
+    /// arrival profile, ranked as `AdderArch::Profile`); `None` for the graph of the architecture.
+    pub graph: Option<&'a PrefixGraph>,
 }
 
 /// Everything the mapped candidate depends on, with the leaves named by their first use. The map
@@ -92,6 +95,8 @@ pub struct Spec<'a> {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StructKey {
     arch: u32,
+    /// The cells and the outputs of the graph of [`Spec::graph`], empty for an architecture.
+    graph: (Vec<(usize, usize)>, Vec<usize>),
     /// For each literal of `a`, `b` and `cin`: its leaf (`u32::MAX` for a constant) and polarity.
     shape: Vec<(u32, bool)>,
     want: Vec<Option<u32>>,
@@ -163,6 +168,10 @@ impl Spec<'_> {
         RankKey {
             structure: StructKey {
                 arch: arch.code(),
+                graph: self
+                    .graph
+                    .map(|g| (g.combs.clone(), g.top.clone()))
+                    .unwrap_or_default(),
                 shape,
                 want: self.want.to_vec(),
             },
@@ -283,7 +292,8 @@ impl<'a> Truth<'a> {
         let need_cout = spec.want.iter().any(Option::is_none);
         let (sums, cout) = {
             let mut s = BitSink::new(&mut ir, m, None);
-            build_adder(&mut s, arch, &a, &b, cin, need_cout).map_err(|d| fail("build", &d))?
+            build_adder_as(&mut s, arch, spec.graph, &a, &b, cin, need_cout)
+                .map_err(|d| fail("build", &d))?
         };
         let mut outs: Vec<Lit> = Vec::with_capacity(spec.want.len());
         for bit in spec.want {
@@ -788,6 +798,7 @@ impl BenchTruth {
                 arrive: &arrive,
                 required: &req,
                 load: &[],
+                graph: None,
             };
             let r = match path {
                 Path::Rank => truth.rank(arch, &spec),
@@ -856,6 +867,7 @@ mod tests {
             arrive: &arrive,
             required,
             load,
+            graph: None,
         }
         .key(AdderArch::BrentKung)
     }
@@ -873,6 +885,7 @@ mod tests {
             arrive: &arrive,
             required: &REQ,
             load: &LOAD,
+            graph: None,
         }
         .key(arch)
     }

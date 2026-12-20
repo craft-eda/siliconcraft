@@ -161,7 +161,11 @@ fn every_architecture_replaces_an_add_a_sub_and_a_neg_with_the_same_function() {
         assert!(catalogue.len() > 1, "{kind:?}: {catalogue:?}");
         for arch in catalogue {
             let mut ir = bit.clone();
-            let picks = [Pick { site: 0, arch }];
+            let picks = [Pick {
+                site: 0,
+                arch,
+                graph: None,
+            }];
             rebuild(&mut ir, &sites, &picks, 1, true)
                 .unwrap_or_else(|d| panic!("{kind:?} {arch:?}: {d:?}"));
             assert!(
@@ -185,6 +189,7 @@ fn a_ripple_rebuild_has_fewer_gates_than_brent_kung_and_the_old_gates_are_gone()
         &[Pick {
             site: 0,
             arch: AdderArch::Ripple,
+            graph: None,
         }],
         1,
         true,
@@ -208,6 +213,7 @@ fn the_roles_follow_the_new_outputs_and_the_region_is_a_site_again() {
         &[Pick {
             site: 0,
             arch: AdderArch::KoggeStone,
+            graph: None,
         }],
         1,
         true,
@@ -238,6 +244,7 @@ fn the_roles_follow_the_new_outputs_and_the_region_is_a_site_again() {
         &[Pick {
             site: 0,
             arch: AdderArch::Ripple,
+            graph: None,
         }],
         1,
         true,
@@ -280,6 +287,7 @@ fn a_site_whose_outputs_are_assigned_to_the_wrong_bits_is_refused_by_the_check()
         &[Pick {
             site: 0,
             arch: AdderArch::Sklansky,
+            graph: None,
         }],
         1,
         true,
@@ -296,6 +304,7 @@ fn the_region_check_runs_only_with_the_self_check_on() {
     let picks = [Pick {
         site: 0,
         arch: AdderArch::Sklansky,
+        graph: None,
     }];
     // On: the crossed outputs are caught.
     let mut on = bit.clone();
@@ -312,7 +321,11 @@ fn the_rebuild_is_the_same_with_the_region_check_on_and_off() {
         let bit = marked(7, &[kind]);
         let (sites, _) = adder_sites(&bit, &is_add);
         for arch in AdderArch::catalogue(sites[0].live()) {
-            let picks = [Pick { site: 0, arch }];
+            let picks = [Pick {
+                site: 0,
+                arch,
+                graph: None,
+            }];
             let mut on = bit.clone();
             let mut off = bit.clone();
             let a = rebuild(&mut on, &sites, &picks, 1, true).unwrap();
@@ -335,7 +348,11 @@ fn a_region_rebuilt_as_a_min_size_graph_keeps_the_function_and_the_regions() {
     for bitwise in [false, true] {
         for fanout in [4u8, 8, 16] {
             let arch = AdderArch::MinSize { fanout, bitwise };
-            let picks = [Pick { site: 0, arch }];
+            let picks = [Pick {
+                site: 0,
+                arch,
+                graph: None,
+            }];
             let mut ir = bit.clone();
             rebuild(&mut ir, &sites, &picks, 1, true)
                 .unwrap_or_else(|d| panic!("{}: {d:?}", arch.name()));

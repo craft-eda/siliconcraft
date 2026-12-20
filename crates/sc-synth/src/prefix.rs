@@ -80,6 +80,10 @@ pub enum AdderArch {
         /// `ceil(log2 m)` for every output.
         bitwise: bool,
     },
+    /// A graph built for the arrival times of the operands of one region
+    /// ([`crate::prefix_profile`]), which the stage `datapath` holds beside the architecture: the
+    /// width alone does not give it. No catalogue lists it and `datapath.force` cannot name it.
+    Profile,
 }
 
 /// `ceil(log2 m)`, 0 for `m <= 1`.
@@ -194,20 +198,44 @@ impl AdderArch {
         front.into_iter().map(|i| all[i]).collect()
     }
 
-    /// The candidates the stage `datapath` ranks: [`AdderArch::pruned`] without the ripple adder.
-    /// The list is thinned over the whole catalogue first and the ripple entry is dropped after
-    /// it, with no refill and no new spacing, so every other candidate is the one it was.
+    /// The corners of the taxonomy that the stage `datapath` ranks for every region with
+    /// `datapath.corners`, besides Brent-Kung: the two graphs of `log2 m` levels at the ends of
+    /// the fanout and track axes \[@harris03\]. Which of the graphs of least depth is fastest
+    /// depends on the arrival times of the operands, which the four costs of a graph do not see.
+    pub const DATAPATH_CORNERS: [AdderArch; 2] = [AdderArch::Sklansky, AdderArch::KoggeStone];
+
+    /// The candidates the stage `datapath` ranks: [`AdderArch::pruned`] without the ripple adder
+    /// and, with `corners` (the knob `datapath.corners`), the corners
+    /// [`AdderArch::DATAPATH_CORNERS`] whose graph the list does not hold yet, in catalogue order. The list is thinned over the whole catalogue first; the ripple entry
+    /// is dropped and the corners are added after it, with no refill and no new spacing, so
+    /// every other candidate is the one it was and the list has at most `max` and two entries.
     #[must_use]
-    pub fn datapath_candidates(m: usize, max: usize) -> Vec<AdderArch> {
+    pub fn datapath_candidates(m: usize, max: usize, corners: bool) -> Vec<AdderArch> {
         let mut v = AdderArch::pruned(m, max);
         v.retain(|a| *a != AdderArch::Ripple);
+        if !corners {
+            return v;
+        }
+        let mut seen: Vec<Vec<(usize, usize, u32)>> =
+            v.iter().map(|a| a.graph(m).signature()).collect();
+        for a in AdderArch::DATAPATH_CORNERS {
+            let sig = a.graph(m).signature();
+            if !seen.contains(&sig) {
+                seen.push(sig);
+                v.push(a);
+            }
+        }
+        // Catalogue order: the corners come before every other entry but Brent-Kung.
+        let place = |a: &AdderArch| AdderArch::ALL.iter().position(|x| x == a);
+        v.sort_by_key(|a| place(a).unwrap_or(AdderArch::ALL.len()));
         v
     }
 
     /// The code the architecture is stored as in the record of a datapath region
     /// (`sc_db::ArithRecord::arch`): 0 Brent-Kung, 1 ripple, 2 Sklansky, 3 Kogge-Stone, and for a
     /// taxonomy point `0x10000 + 256 l + f`, for a sparse tree `0x20000 + s` and for a
-    /// minimum-size graph `0x30000 + 256 bitwise + fanout`.
+    /// minimum-size graph `0x30000 + 256 bitwise + fanout`; 4 is a graph built for the arrival
+    /// profile of the region ([`AdderArch::Profile`]).
     #[must_use]
     pub const fn code(self) -> u32 {
         match self {
@@ -215,6 +243,7 @@ impl AdderArch {
             AdderArch::Ripple => 1,
             AdderArch::Sklansky => 2,
             AdderArch::KoggeStone => 3,
+            AdderArch::Profile => 4,
             AdderArch::Taxonomy { l, f } => 0x1_0000 + ((l as u32) << 8) + f as u32,
             AdderArch::Sparse { s } => 0x2_0000 + s as u32,
             AdderArch::MinSize { fanout, bitwise } => {
@@ -235,6 +264,7 @@ impl AdderArch {
             1 => Some(AdderArch::Ripple),
             2 => Some(AdderArch::Sklansky),
             3 => Some(AdderArch::KoggeStone),
+            4 => Some(AdderArch::Profile),
             0x1_0000..=0x1_ffff if (code >> 8) & 0xff <= 16 && code & 0xff <= 16 => {
                 let (l, f) = ((code >> 8) & 0xff, code & 0xff);
                 Some(AdderArch::Taxonomy {
@@ -263,6 +293,7 @@ impl AdderArch {
             AdderArch::BrentKung => "brent_kung".to_owned(),
             AdderArch::Sklansky => "sklansky".to_owned(),
             AdderArch::KoggeStone => "kogge_stone".to_owned(),
+            AdderArch::Profile => "profile".to_owned(),
             AdderArch::Taxonomy { l, f } => format!("tax_l{l}_f{f}"),
             AdderArch::Sparse { s } => format!("sparse{}", 1u32 << s),
             AdderArch::MinSize { fanout, bitwise } => {
@@ -296,12 +327,14 @@ impl AdderArch {
 
     /// The graph of the architecture over `m` positions. A minimum-size point whose bound is
     /// below 2 has no graph and gives the Kogge-Stone graph; the catalogue, the codes and the
-    /// names never give such a point.
+    /// names never give such a point. [`AdderArch::Profile`] has no graph by the width: its
+    /// holder builds with the graph it keeps ([`crate::adders::build_adder_as`]), and this
+    /// function gives the graph of the lowering for it, which no caller builds.
     #[must_use]
     pub fn graph(self, m: usize) -> PrefixGraph {
         match self {
             AdderArch::Ripple => PrefixGraph::ripple(m),
-            AdderArch::BrentKung => PrefixGraph::brent_kung(m),
+            AdderArch::BrentKung | AdderArch::Profile => PrefixGraph::brent_kung(m),
             AdderArch::Sklansky => PrefixGraph::sklansky(m),
             AdderArch::KoggeStone => PrefixGraph::kogge_stone(m),
             AdderArch::Taxonomy { l, f } => PrefixGraph::taxonomy(m, u32::from(l), u32::from(f)),

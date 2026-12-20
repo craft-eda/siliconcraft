@@ -106,7 +106,10 @@ fn report_lines(env: &mut sc_kernel::Env, out: &DatapathOut) -> Vec<String> {
     let (emitted, _) = env.events.take_sorted();
     let mut lines: Vec<String> = emitted
         .into_iter()
-        .filter(|(_, _, d)| d.code().as_str().starts_with("SYN14"))
+        .filter(|(_, _, d)| {
+            let c = d.code().as_str();
+            c.starts_with("SYN14") || c == "OPT0154" || c == "OPT0155"
+        })
         .map(|(_, _, d)| format!("{}: {}", d.code().as_str(), d.message.replace('\n', " ")))
         .collect();
     for r in &out.report {
@@ -118,7 +121,21 @@ fn report_lines(env: &mut sc_kernel::Env, out: &DatapathOut) -> Vec<String> {
             r.base.as_deref().unwrap_or("-"),
             r.chosen.as_deref().unwrap_or("-"),
         ));
+        if !r.candidates.is_empty() {
+            let names: Vec<&str> = r.candidates.iter().map(|c| c.arch.as_str()).collect();
+            lines.push(format!("candidates of {}: {}", r.region, names.join(" ")));
+        }
+        if let Some(g) = &r.profile_graph {
+            lines.push(format!(
+                "profile graph of {}: {} cells, {} levels",
+                r.region, g.cells, g.levels
+            ));
+        }
     }
+    lines.push(format!(
+        "profile: {} regions, {} graphs",
+        out.profile_sites, out.profile_graphs
+    ));
     lines
 }
 

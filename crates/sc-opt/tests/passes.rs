@@ -9,7 +9,8 @@
 //! `SDC:` file (named relative to the case). The printed result is the Bit IR, then the notes and
 //! one `// region ...` line for each adder region. The function check proves the Bit IR after the
 //! pass equal to the lowered one (`sc-check`, paired by port name). The options of `datapath`
-//! are its knobs (`datapath{force=["top.add0=ripple"]}`).
+//! are its knobs (`datapath{force=["top.add0=ripple"]}`). The faults of a `MUTATE:` line are
+//! those of `sc_opt::hooks::DatapathFault`.
 
 #![allow(
     dead_code,
@@ -29,16 +30,26 @@ use case_checks::{bit_same_function, failure, lib_set, read_failure};
 use datapath_host::run_datapath;
 use datatest_stable::Utf8Path;
 use sc_lit::{Case, Failure, Outcome, run_case};
+use sc_opt::hooks::DatapathFault;
 use sc_synth::host::WordText;
 
 fn datapath_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
-    if name.is_some() {
-        return Err(Failure {
-            code: String::new(),
-            message: "datapath has no fault hook: a case has no `MUTATE:` line".to_owned(),
-            bad_request: true,
-        });
-    }
+    let fault = match name {
+        None => None,
+        Some("datapath.no_corners") => Some(DatapathFault::NoCorners),
+        Some("datapath.profile_for_met") => Some(DatapathFault::ProfileForMet),
+        Some("datapath.profile_ignores_arrivals") => Some(DatapathFault::ProfileIgnoresArrivals),
+        Some("datapath.profile_any_width") => Some(DatapathFault::ProfileAnyWidth),
+        Some(other) => {
+            return Err(Failure {
+                code: String::new(),
+                message: format!("datapath has no fault `{other}`"),
+                bad_request: true,
+            });
+        }
+    };
+    // The pass reads its faults once, on this thread, before any parallel work.
+    let _armed = fault.map(sc_opt::hooks::arm);
     let text = WordText::read(&case.input, path.as_str()).map_err(|d| read_failure(&d))?;
     let sdc = case
         .sdc

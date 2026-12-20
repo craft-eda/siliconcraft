@@ -4,6 +4,10 @@ use sc_api::diag::{Code, CodeInfo};
 
 /// The stage `datapath` could not map or time a candidate adder alone.
 pub const ADDER_TRUTH_FAILED: Code = Code::error("APP1450");
+/// The stage `datapath` built no graph for an arrival profile: the kit gives no model.
+pub const ADDER_PROFILE_NO_MODEL: Code = Code::note("OPT0154");
+/// The stage `datapath` built no graph for the arrival profile of regions above its width bound.
+pub const ADDER_PROFILE_TOO_WIDE: Code = Code::note("OPT0155");
 /// A repeater cell left out of the buffered-net model.
 pub const BUFFERED_CELL_DROPPED: Code = Code::note("APP1213");
 /// The buffer list has no usable buffer.
@@ -774,6 +778,16 @@ pub const CODES: &[CodeInfo] = &[
         code: ADDER_TRUTH_FAILED,
         summary: "a candidate adder could not be mapped and timed alone",
         explanation: "The stage `datapath` ranks each candidate adder by mapping it alone with the area map of the flow and timing it with the netlist timer. The map, the constraints or the timer failed for one candidate; the message names the candidate, the part that failed and its reason. The step stops with this diagnostic and the design is as it was. Report it with the design and the step knobs. Severity: error.",
+    },
+    CodeInfo {
+        code: ADDER_PROFILE_NO_MODEL,
+        summary: "no graph of an arrival profile without a model of the kit",
+        explanation: "The stage `datapath` builds prefix graphs for the arrival profile of an adder region that misses a required time with every candidate of the catalogue (`datapath.profile`). The levels of those graphs need the delay of an AND and an XOR cell of the usable library and the delay of one serial step of an adder covered with it, and the library gave none (no such cell, or a ripple adder of 32 bits that is no slower than one of 16). The regions keep the candidates of the catalogue. The message gives the number of regions. Severity: note.",
+    },
+    CodeInfo {
+        code: ADDER_PROFILE_TOO_WIDE,
+        summary: "no graph of an arrival profile for a wide adder",
+        explanation: "The stage `datapath` builds prefix graphs for the arrival profile of an adder region that misses a required time with every candidate of the catalogue (`datapath.profile`). The search for those graphs grows faster than the width of the adder, so a region of more live positions than `datapath.profile_max_width` gets none and keeps the candidates of the catalogue. The message gives the number of such regions, the first of them and its positions. Severity: note.",
     },
     CodeInfo {
         code: DRV_NO_PROGRESS,

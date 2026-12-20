@@ -225,6 +225,32 @@ pub fn build_adder_with<S: GateSink>(
     build_over(s, graph, a, b, cin, cout).map_err(BuildError::Sink)
 }
 
+/// [`build_adder`] as `arch`, or over `graph` when the caller holds one (the graph of a region
+/// whose architecture is [`AdderArch::Profile`]).
+///
+/// # Errors
+/// `SYN0435` when the graph does not have [`live_positions`] positions, and the sink's.
+pub fn build_adder_as<S: GateSink<Error = Diagnostic>>(
+    s: &mut S,
+    arch: AdderArch,
+    graph: Option<&PrefixGraph>,
+    a: &[Lit],
+    b: &[Lit],
+    cin: Lit,
+    cout: bool,
+) -> Result<AdderBits, Diagnostic> {
+    let Some(graph) = graph else {
+        return build_adder(s, arch, a, b, cin, cout);
+    };
+    build_adder_with(s, graph, a, b, cin, cout).map_err(|e| match e {
+        BuildError::Sink(d) => d,
+        BuildError::Positions { graph, live } => Diagnostic::new(
+            SYN0435,
+            format!("a graph of {graph} positions cannot add operands of {live} positions"),
+        ),
+    })
+}
+
 /// The adder over `graph`, which has [`live_positions`] positions.
 fn build_over<S: GateSink>(
     s: &mut S,
@@ -804,14 +830,14 @@ pub fn graph_module(graph: &PrefixGraph, width: usize) -> Result<GraphModule, Di
     }
     let (sums, cout) = {
         let mut sink = BitSink::new(&mut ir, module, None);
-        build_adder_with(&mut sink, graph, &left, &right, Lit::FALSE, true).map_err(
-            |e| match e {
-                BuildError::Sink(d) => d,
-                BuildError::Positions { graph, live } => Diagnostic::new(
-                    SYN0435,
-                    format!("a graph of {graph} positions cannot add operands of {live} positions"),
-                ),
-            },
+        build_adder_as(
+            &mut sink,
+            AdderArch::Profile,
+            Some(graph),
+            &left,
+            &right,
+            Lit::FALSE,
+            true,
         )?
     };
     let mut outs: Vec<Lit> = sums;

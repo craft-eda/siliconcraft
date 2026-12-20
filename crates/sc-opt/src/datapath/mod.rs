@@ -19,6 +19,7 @@
 //! times the largest candidate module, plus one netlist in a fork of the database while a trial
 //! is timed.
 
+mod profile;
 mod trial;
 pub mod truth;
 
@@ -41,7 +42,7 @@ use sc_synth::codes::{
     SYN1402, SYN1403, SYN1404, SYN1406, SYN1407, SYN1408, SYN1409, SYN1410, SYN1411, SYN1412,
 };
 use sc_synth::datapath::{AdderSite, Pick, Skip, adder_sites, rebuild};
-use sc_synth::prefix::AdderArch;
+use sc_synth::prefix::{AdderArch, PrefixGraph};
 use sc_synth::{BitSubject, DatapathKnobs, DontUse, FS_INF, Fs, MapKnobs, MatchLib, SynthKnobs};
 use sc_timing::{TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
@@ -49,6 +50,7 @@ use serde::Serialize;
 
 use self::trial::{Times, Trial, site_times, trial};
 use self::truth::{Spec, Truth};
+use crate::codes::ADDER_PROFILE_TOO_WIDE;
 
 /// The output of the stage `datapath`.
 #[derive(Debug, Default, Serialize, JsonSchema)]
@@ -80,6 +82,14 @@ pub struct DatapathOut {
     pub gates_killed: u64,
     /// The trial maps made: 1 (the estimate), 0 without a site.
     pub trials: u64,
+    /// The regions that took a candidate built for the arrival profile of their operands into
+    /// the ranking (the regions that miss a required time with every candidate of the catalogue).
+    pub profile_sites: u64,
+    /// The graphs built for arrival profiles that were mapped and timed.
+    pub profile_graphs: u64,
+    /// The regions that miss with every candidate of the catalogue and are too wide for a graph
+    /// of their arrival profile (`OPT0155`).
+    pub profile_too_wide: u64,
     /// One entry for each adder region, in region order: what the step read, timed and chose.
     pub report: Vec<RegionReport>,
 }
@@ -129,6 +139,152 @@ pub struct RegionReport {
     pub operand_arrival: Option<Profile>,
     /// The required time of the trial map at the result bits (those that have one).
     pub result_required: Option<Profile>,
+    /// The graph of the candidate `profile`, for a region that has one.
+    pub profile_graph: Option<GraphReport>,
+}
+
+/// The size of a prefix graph built for an arrival profile.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct GraphReport {
+    /// The prefix cells of the graph.
+    pub cells: u64,
+    /// The levels of prefix cells on its longest path.
+    pub levels: u32,
+}
+
+/// One rank asked of the ground truth: a site, the architecture and, for
+/// [`AdderArch::Profile`], its graph.
+type RankTask<'a> = (usize, AdderArch, Option<&'a PrefixGraph>);
+
+/// The rank of one candidate: its worst slack (fs) and its mapped area (um2), `None` for a
+/// candidate that cannot be built alone.
+type Rank = Option<(Fs, f64)>;
+
+/// The rank of each task (the worst slack at the times of its site and the mapped area; `None`
+/// for a candidate that cannot be built alone), in task order, and the number of distinct ranks
+/// that were mapped and timed.
+fn rank_tasks(
+    truth: &Truth<'_>,
+    sites: &[AdderSite],
+    times: &[Times],
+    tasks: &[RankTask<'_>],
+) -> Result<(Vec<Rank>, usize), Diagnostic> {
+    let spec_of = |i: usize| {
+        let (k, _, graph) = tasks[i];
+        let (s, t) = (&sites[k], &times[k]);
+        let arrive = move |l: Lit| t.arrive.get(&l.node().raw()).copied().unwrap_or(0);
+        (s, t, arrive, graph)
+    };
+    // Regular designs repeat a region with the same operand times, so the ranks are made once
+    // for each distinct (architecture, shape, times): the first task of each key runs, in
+    // task order, and the rest take its result.
+    let mut first: BTreeMap<truth::RankKey, usize> = BTreeMap::new();
+    let mut run: Vec<usize> = Vec::new();
+    let mut run_keys: Vec<truth::RankKey> = Vec::new();
+    let mut of_task: Vec<usize> = Vec::with_capacity(tasks.len());
+    for (i, &(_, arch, _)) in tasks.iter().enumerate() {
+        let (s, t, arrive, graph) = spec_of(i);
+        let key = Spec {
+            a: &s.a,
+            b: &s.b,
+            cin: s.cin,
+            want: &s.want,
+            arrive: &arrive,
+            required: &t.required,
+            load: &t.load,
+            graph,
+        }
+        .key(arch);
+        let slot = match first.entry(key) {
+            std::collections::btree_map::Entry::Occupied(o) => *o.get(),
+            std::collections::btree_map::Entry::Vacant(v) => {
+                run.push(i);
+                run_keys.push(v.key().clone());
+                *v.insert(run.len() - 1)
+            }
+        };
+        of_task.push(slot);
+    }
+    // The map of a candidate depends on its architecture, shape and outputs only (not on the
+    // times), and the ranks of a regular design have few of them (tens of structures for
+    // thousands of ranks). The ranks are grouped by structure and each group is cut into
+    // chunks of at most `RANKS_PER_MAP`: one task maps its structure once, times its ranks in
+    // order on forks of the map and drops it. A map costs about two timer builds (the
+    // profile of the step: the map 46 percent and the timer 24 percent of a rank of one map
+    // and one timer), so a chunk of 16 spends about 11 percent of its time on the map, and
+    // the maps of the step are 1/16 of the ranks, not as many as the ranks. Memory is the
+    // threads times one mapped adder (plus the timer of the rank being timed), whatever the
+    // number of structures, and the chunks are in the order of their first rank. The result
+    // of a rank does not depend on the chunking, the thread count or the cache. An error of
+    // the step is the first error of the first chunk that fails, which is the first of the
+    // input only when the chunks that precede it in the order of their first rank do not
+    // fail.
+    let mut by_struct: BTreeMap<&truth::StructKey, Vec<usize>> = BTreeMap::new();
+    for (r, key) in run_keys.iter().enumerate() {
+        by_struct.entry(key.structure()).or_default().push(r);
+    }
+    let mut chunks: Vec<Vec<usize>> = by_struct
+        .into_values()
+        .flat_map(|v| {
+            v.chunks(RANKS_PER_MAP)
+                .map(<[usize]>::to_vec)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    chunks.sort_unstable_by_key(|c| c[0]);
+    let chunk_ranks = sc_kernel::try_map_costed(
+        &chunks,
+        |c| (sites[tasks[run[c[0]]].0].a.len() * (2 + c.len())) as u64,
+        |_, c| {
+            let i = run[c[0]];
+            let (s, t, arrive, graph) = spec_of(i);
+            let Some(mapped) = truth.map(
+                tasks[i].1,
+                &Spec {
+                    a: &s.a,
+                    b: &s.b,
+                    cin: s.cin,
+                    want: &s.want,
+                    arrive: &arrive,
+                    required: &t.required,
+                    load: &t.load,
+                    graph,
+                },
+            )?
+            else {
+                return Ok(vec![None; c.len()]);
+            };
+            c.iter()
+                .map(|&r| {
+                    let i = run[r];
+                    let (s, t, arrive, graph) = spec_of(i);
+                    truth
+                        .time(
+                            tasks[i].1,
+                            &mapped,
+                            &Spec {
+                                a: &s.a,
+                                b: &s.b,
+                                cin: s.cin,
+                                want: &s.want,
+                                arrive: &arrive,
+                                required: &t.required,
+                                load: &t.load,
+                                graph,
+                            },
+                        )
+                        .map(Some)
+                })
+                .collect::<Result<Vec<_>, Diagnostic>>()
+        },
+    )?;
+    let mut done: Vec<Option<(Fs, f64)>> = vec![None; run.len()];
+    for (c, ranks) in chunks.iter().zip(chunk_ranks) {
+        for (&r, rank) in c.iter().zip(ranks) {
+            done[r] = rank;
+        }
+    }
+    Ok((of_task.iter().map(|&s| done[s]).collect(), run.len()))
 }
 
 #[allow(clippy::cast_precision_loss, reason = "times of a few seconds in fs")]
@@ -266,7 +422,8 @@ const RANKS_PER_MAP: usize = 16;
 /// The architectures ranked for one region: the catalogue list of its width, the forced
 /// architecture when there is one, else the architecture the region has now, so a region moves
 /// only to an adder that beats the one it has under the same times. The ripple adder is never
-/// added (it is not offered).
+/// added (it is not offered), and neither is the graph of an arrival profile that a region
+/// holds: the record keeps its code and not the graph, so it cannot be built again to be timed.
 fn candidates_of(
     mut list: Vec<AdderArch>,
     base: AdderArch,
@@ -280,7 +437,7 @@ fn candidates_of(
         }
         None => {
             // First, so a tie in the rule keeps the architecture the region has.
-            if base != AdderArch::Ripple && !list.contains(&base) {
+            if base != AdderArch::Ripple && base != AdderArch::Profile && !list.contains(&base) {
                 list.insert(0, base);
             }
         }
@@ -323,7 +480,13 @@ fn judge_picks(
     let mut undone: BTreeSet<usize> = BTreeSet::new();
     picks.retain(|p| {
         let live = sites[p.site].live();
-        let slower = p.arch.graph(live).depth() > base[p.site].graph(live).depth();
+        // A region that holds a graph of an arrival profile has no architecture to compare
+        // levels with: it has no rank either, so it is never put back.
+        let slower = base[p.site] != AdderArch::Profile
+            && p.graph
+                .as_ref()
+                .map_or_else(|| p.arch.graph(live).depth(), |g| g.depth())
+                > base[p.site].graph(live).depth();
         let back = slower
             && !ctl.force.contains_key(&p.site)
             && misses(
@@ -404,9 +567,9 @@ impl<'a> Datapath<'a> {
     ])
     .with_codes(&[
         "SYN0001", "SYN1401", "SYN1402", "SYN1403", "SYN1404", "SYN1405", "SYN1406", "SYN1407",
-        "SYN1408", "SYN1409", "SYN1410", "SYN1411", "SYN1412", "APP1450",
+        "SYN1408", "SYN1409", "SYN1410", "SYN1411", "SYN1412", "APP1450", "OPT0154", "OPT0155",
     ])
-    .with_phases(&["estimate", "rank", "judge", "rebuild"])
+    .with_phases(&["estimate", "rank", "profile", "judge", "rebuild"])
     .with_facts(
         &[Fact::Bit, Fact::Library, Fact::Constraints],
         &[Fact::Datapath],
@@ -449,6 +612,8 @@ impl Datapath<'_> {
         an: &mut sc_kernel::Analyses,
     ) -> Result<(), Diagnostic> {
         env.job.check()?;
+        // The faults of the tests are read once, on the thread of the caller.
+        let faults = profile::Faults::current();
         let knobs = DatapathKnobs::from_values(&env.knobs)?;
         let mut out = DatapathOut {
             enabled: knobs.select,
@@ -516,6 +681,7 @@ impl Datapath<'_> {
                         candidates: Vec::new(),
                         operand_arrival: None,
                         result_required: None,
+                        profile_graph: None,
                     },
                 )
             })
@@ -586,8 +752,13 @@ impl Datapath<'_> {
             .collect();
         widths.sort_unstable();
         widths.dedup();
-        let lists =
-            sc_kernel::try_map(&widths, |_, &w| Ok(AdderArch::datapath_candidates(w, cap)))?;
+        let lists = sc_kernel::try_map(&widths, |_, &w| {
+            Ok(AdderArch::datapath_candidates(
+                w,
+                cap,
+                knobs.corners && !faults.no_corners,
+            ))
+        })?;
         let by_width: BTreeMap<usize, Vec<AdderArch>> = widths.into_iter().zip(lists).collect();
         let archs: Vec<Vec<AdderArch>> = sites
             .iter()
@@ -603,135 +774,97 @@ impl Datapath<'_> {
                 )
             })
             .collect();
-        let tasks: Vec<(usize, AdderArch)> = archs
+        let tasks: Vec<RankTask<'_>> = archs
             .iter()
             .enumerate()
-            .flat_map(|(k, v)| v.iter().map(move |a| (k, *a)))
+            .flat_map(|(k, v)| v.iter().map(move |a| (k, *a, None)))
             .collect();
         out.timed = tasks.len() as u64;
-        let spec_of = |k: usize| {
-            let (s, t) = (&sites[k], &times[k]);
-            let arrive = move |l: Lit| t.arrive.get(&l.node().raw()).copied().unwrap_or(0);
-            (s, t, arrive)
-        };
-        // Regular designs repeat a region with the same operand times, so the ranks are made once
-        // for each distinct (architecture, shape, times): the first task of each key runs, in
-        // task order, and the rest take its result.
-        let mut first: BTreeMap<truth::RankKey, usize> = BTreeMap::new();
-        let mut run: Vec<usize> = Vec::new();
-        let mut run_keys: Vec<truth::RankKey> = Vec::new();
-        let mut of_task: Vec<usize> = Vec::with_capacity(tasks.len());
-        for (i, &(k, arch)) in tasks.iter().enumerate() {
-            let (s, t, arrive) = spec_of(k);
-            let key = Spec {
-                a: &s.a,
-                b: &s.b,
-                cin: s.cin,
-                want: &s.want,
-                arrive: &arrive,
-                required: &t.required,
-                load: &t.load,
-            }
-            .key(arch);
-            let slot = match first.entry(key) {
-                std::collections::btree_map::Entry::Occupied(o) => *o.get(),
-                std::collections::btree_map::Entry::Vacant(v) => {
-                    run.push(i);
-                    run_keys.push(v.key().clone());
-                    *v.insert(run.len() - 1)
-                }
-            };
-            of_task.push(slot);
-        }
-        out.distinct = run.len() as u64;
-        // The map of a candidate depends on its architecture, shape and outputs only (not on the
-        // times), and the ranks of a regular design have few of them (tens of structures for
-        // thousands of ranks). The ranks are grouped by structure and each group is cut into
-        // chunks of at most `RANKS_PER_MAP`: one task maps its structure once, times its ranks in
-        // order on forks of the map and drops it. A map costs about two timer builds (the
-        // profile of the step: the map 46 percent and the timer 24 percent of a rank of one map
-        // and one timer), so a chunk of 16 spends about 11 percent of its time on the map, and
-        // the maps of the step are 1/16 of the ranks, not as many as the ranks. Memory is the
-        // threads times one mapped adder (plus the timer of the rank being timed), whatever the
-        // number of structures, and the chunks are in the order of their first rank. The result
-        // of a rank does not depend on the chunking, the thread count or the cache. An error of
-        // the step is the first error of the first chunk that fails, which is the first of the
-        // input only when the chunks that precede it in the order of their first rank do not
-        // fail.
-        let mut by_struct: BTreeMap<&truth::StructKey, Vec<usize>> = BTreeMap::new();
-        for (r, key) in run_keys.iter().enumerate() {
-            by_struct.entry(key.structure()).or_default().push(r);
-        }
-        let mut chunks: Vec<Vec<usize>> = by_struct
-            .into_values()
-            .flat_map(|v| {
-                v.chunks(RANKS_PER_MAP)
-                    .map(<[usize]>::to_vec)
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        chunks.sort_unstable_by_key(|c| c[0]);
-        let chunk_ranks = sc_kernel::try_map_costed(
-            &chunks,
-            |c| (sites[tasks[run[c[0]]].0].a.len() * (2 + c.len())) as u64,
-            |_, c| {
-                let spec_for = |i: usize| spec_of(tasks[i].0);
-                let (k, arch) = tasks[run[c[0]]];
-                let (s, t, arrive) = spec_of(k);
-                let Some(mapped) = truth.map(
-                    arch,
-                    &Spec {
-                        a: &s.a,
-                        b: &s.b,
-                        cin: s.cin,
-                        want: &s.want,
-                        arrive: &arrive,
-                        required: &t.required,
-                        load: &t.load,
-                    },
-                )?
-                else {
-                    return Ok(vec![None; c.len()]);
-                };
-                c.iter()
-                    .map(|&r| {
-                        let i = run[r];
-                        let (s, t, arrive) = spec_for(i);
-                        truth
-                            .time(
-                                tasks[i].1,
-                                &mapped,
-                                &Spec {
-                                    a: &s.a,
-                                    b: &s.b,
-                                    cin: s.cin,
-                                    want: &s.want,
-                                    arrive: &arrive,
-                                    required: &t.required,
-                                    load: &t.load,
-                                },
-                            )
-                            .map(Some)
-                    })
-                    .collect::<Result<Vec<_>, Diagnostic>>()
-            },
-        )?;
-        let mut done: Vec<Option<(Fs, f64)>> = vec![None; run.len()];
-        for (c, ranks) in chunks.iter().zip(chunk_ranks) {
-            for (&r, rank) in c.iter().zip(ranks) {
-                done[r] = rank;
-            }
-        }
-        let ranks: Vec<Option<(Fs, f64)>> = of_task.iter().map(|&s| done[s]).collect();
+        let (ranks, distinct) = rank_tasks(&truth, &sites, &times, &tasks)?;
+        out.distinct = distinct as u64;
         drop(rank);
-        // The choice of each region: the first of the candidates that none beats.
-        let mut at = 0usize;
-        let mut chosen: Vec<AdderArch> = Vec::with_capacity(sites.len());
         let mut site_ranks: Vec<Vec<Option<(Fs, f64)>>> = Vec::with_capacity(sites.len());
-        for (k, v) in archs.iter().enumerate() {
-            let r = &ranks[at..at + v.len()];
+        let mut at = 0usize;
+        for v in &archs {
+            site_ranks.push(ranks[at..at + v.len()].to_vec());
             at += v.len();
-            site_ranks.push(r.to_vec());
+        }
+        // The graphs of the arrival profile, for the regions that miss with every candidate of
+        // the catalogue: the best of them joins the candidates of its region as `profile`.
+        let mut archs = archs;
+        let mut graphs: Vec<Option<Arc<PrefixGraph>>> = vec![None; sites.len()];
+        if knobs.profile {
+            let _profile = env.live.phase("profile");
+            let max_width = usize::try_from(knobs.profile_max_width).unwrap_or(usize::MAX);
+            let missing: Vec<usize> = (0..sites.len())
+                .filter(|&k| {
+                    !ctl.exclude.contains(&k)
+                        && !ctl.force.contains_key(&k)
+                        && sites[k].live() >= profile::MIN_POSITIONS
+                        && (faults.for_met || profile::misses(&site_ranks[k]))
+                })
+                .collect();
+            let (wanted, wide): (Vec<usize>, Vec<usize>) = missing
+                .into_iter()
+                .partition(|&k| faults.any_width || sites[k].live() <= max_width);
+            if let Some(&k) = wide.first() {
+                // More than `datapath.profile_max_width` positions: the search grows faster
+                // than the width, so the region keeps the candidates of the catalogue.
+                out.profile_too_wide = wide.len() as u64;
+                env.emit(Diagnostic::new(
+                    ADDER_PROFILE_TOO_WIDE,
+                    format!(
+                        "{} adder regions miss a required time with every candidate and are too wide for a graph of their arrival profile (more than {} positions); the first is {} with {} positions",
+                        wide.len(),
+                        max_width,
+                        region_name(design, sites[k].region),
+                        sites[k].live()
+                    ),
+                ));
+            }
+            let made = profile::graphs(
+                env,
+                (libs, &lib, &opts, &tk),
+                &sites,
+                &times,
+                &wanted,
+                faults,
+            )?;
+            let tasks: Vec<RankTask<'_>> = wanted
+                .iter()
+                .zip(&made.of_site)
+                .flat_map(|(&k, &set)| {
+                    made.sets[set]
+                        .iter()
+                        .map(move |g| (k, AdderArch::Profile, Some(g.as_ref())))
+                })
+                .collect();
+            let (ranks, distinct) = rank_tasks(&truth, &sites, &times, &tasks)?;
+            out.timed += tasks.len() as u64;
+            out.distinct += distinct as u64;
+            out.profile_graphs = tasks.len() as u64;
+            let mut at = 0usize;
+            for (&k, &set) in wanted.iter().zip(&made.of_site) {
+                let n = made.sets[set].len();
+                let live: Vec<(usize, (Fs, f64))> = ranks[at..at + n]
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(g, x)| x.map(|x| (g, x)))
+                    .collect();
+                at += n;
+                let rs: Vec<(Fs, f64)> = live.iter().map(|x| x.1).collect();
+                if let Some(w) = pick(&rs) {
+                    graphs[k] = Some(Arc::clone(&made.sets[set][live[w].0]));
+                    archs[k].push(AdderArch::Profile);
+                    site_ranks[k].push(Some(rs[w]));
+                    out.profile_sites += 1;
+                }
+            }
+        }
+        // The choice of each region: the first of the candidates that none beats.
+        let mut chosen: Vec<AdderArch> = Vec::with_capacity(sites.len());
+        for (k, v) in archs.iter().enumerate() {
+            let r = &site_ranks[k];
             if ctl.exclude.contains(&k) {
                 chosen.push(base[k]);
                 continue;
@@ -755,7 +888,11 @@ impl Datapath<'_> {
             .iter()
             .enumerate()
             .filter(|(k, a)| **a != base[*k])
-            .map(|(site, &arch)| Pick { site, arch })
+            .map(|(site, &arch)| Pick {
+                site,
+                arch,
+                graph: graphs[site].clone().filter(|_| arch == AdderArch::Profile),
+            })
             .collect();
         // The judgement: a region that moved to a slower adder goes back when its slack in the
         // estimate, less what the move costs in the ranking, is negative.
@@ -823,6 +960,10 @@ impl Datapath<'_> {
                         .collect(),
                     operand_arrival: profile(arrive),
                     result_required: profile(t.required.iter().copied().filter(|&r| r != FS_INF)),
+                    profile_graph: graphs[k].as_ref().map(|g| GraphReport {
+                        cells: g.combs.len() as u64,
+                        levels: g.depth(),
+                    }),
                 },
             ));
         }
@@ -976,6 +1117,16 @@ mod tests {
         assert_eq!(candidates_of(vec![BK], AdderArch::Ripple, None), vec![BK]);
     }
 
+    /// The record of a region keeps the code `profile` and not the graph, so the graph a region
+    /// holds cannot be built alone to be timed: it is no candidate of a rerun.
+    #[test]
+    fn the_graph_of_an_arrival_profile_that_a_region_holds_is_not_ranked_again() {
+        assert_eq!(
+            candidates_of(vec![BK, KS], AdderArch::Profile, None),
+            vec![BK, KS]
+        );
+    }
+
     #[test]
     fn a_forced_architecture_joins_the_list_and_the_base_does_not() {
         assert_eq!(
@@ -1048,6 +1199,7 @@ mod tests {
         let mut picks = vec![Pick {
             site: 0,
             arch: pick,
+            graph: None,
         }];
         let undone = judge_picks(
             &mut picks,
@@ -1093,7 +1245,7 @@ mod tests {
     fn no_candidate_of_the_catalogue_is_deeper_than_the_adder_of_the_lowering() {
         for w in 2..=128 {
             let bk = BK.graph(w).depth();
-            for a in AdderArch::datapath_candidates(w, usize::MAX) {
+            for a in AdderArch::datapath_candidates(w, usize::MAX, true) {
                 assert!(
                     a.graph(w).depth() <= bk,
                     "width {w}: {} has more levels",

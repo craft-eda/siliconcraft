@@ -52,9 +52,7 @@ const GAPS: &[Gap] = &[
     Gap::NoCases("seq_constprop"),
     // Bit IR passes (slice 3): clock_gating, scorr, seq_constprop.
     // Netlist passes (slice 4): scan, techmap, and the two hooks of the lowering.
-    // The timing optimisation lane (slice 5): datapath.
     Gap::NoHooks("clock_gating"),
-    Gap::NoHooks("datapath"),
     Gap::NoHooks("scan"),
     Gap::NoHooks("scorr"),
     Gap::NoHooks("seq_constprop"),
@@ -129,6 +127,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         group: "trees",
         prefix: "",
         pass: "buffer_trees",
+    },
+    FaultEnum {
+        name: "DatapathFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "datapath",
+        prefix: "",
+        pass: "datapath",
     },
     FaultEnum {
         name: "LogicalFault",
@@ -361,8 +366,9 @@ const FAULT_ENUMS: &[FaultEnum] = &[
 /// order of the phases of `optimize`, a command that is no pass. `TdmFault` is the
 /// fault of the arrival-driven counter tree, library code that no pass calls yet: its tests call
 /// `plan` and `apply` (`tree_row::tests`), and the row of `FAULT_ENUMS` and the `MUTATE:` case
-/// come with the pass that rebuilds a sum region. `ProfileFault` is the same for the final adder
-/// built from an arrival profile (`prefix_profile`; its tests are `tests/it/prefix_profile.rs`).
+/// come with the pass that rebuilds a sum region. `ProfileFault` is the fault of the builder of the final adder
+/// from an arrival profile (`prefix_profile`; its tests are `tests/it/prefix_profile.rs`); the
+/// hook of the pass that calls the builder is `datapath.profile_ignores_arrivals`.
 /// `ScorrFault` is the fault of the register correspondence, which has no IR-text cases (it needs
 /// a golden side); its mutation test is `tests/it/scorr.rs` of `sc-synth`.
 const NOT_HOOKS: &[&str] = &[

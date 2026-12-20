@@ -20,6 +20,7 @@
 //! into the shared Bit IR (edit-sized: the new gates) and the three batched edits.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, UseIndex};
@@ -27,9 +28,9 @@ use sc_check::{ConeSim, keyed};
 use sc_core::id::DpRegionId;
 use sc_db::Role;
 
-use crate::adders::{BitSink, build_adder, live_positions};
+use crate::adders::{BitSink, build_adder_as, live_positions};
 use crate::codes::{SYN1401, SYN1405};
-use crate::prefix::AdderArch;
+use crate::prefix::{AdderArch, PrefixGraph};
 
 /// One adder region with an intact boundary, as the selection reads it.
 #[derive(Clone, Debug)]
@@ -306,12 +307,15 @@ fn boundary(
 }
 
 /// One region and the architecture it is rebuilt as.
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct Pick {
     /// The index of the site in the list given to [`rebuild`].
     pub site: usize,
     /// The architecture.
     pub arch: AdderArch,
+    /// The graph of a region rebuilt as [`AdderArch::Profile`], over the live positions of the
+    /// site; `None` for an architecture that names its graph.
+    pub graph: Option<Arc<PrefixGraph>>,
 }
 
 /// What a rebuild did.
@@ -623,9 +627,10 @@ pub fn rebuild(
         let site = &sites[p.site];
         let (sums, cout, made) = {
             let mut s = BitSink::new(ir, site.module, Some(site.region));
-            let (sums, cout) = build_adder(
+            let (sums, cout) = build_adder_as(
                 &mut s,
                 p.arch,
+                p.graph.as_deref(),
                 &site.a,
                 &site.b,
                 site.cin,

@@ -73,8 +73,21 @@ sc_api::knobs! {
         select: bool = true, any, proposed, experimental, semantic;
         /// The most candidate architectures the stage `datapath` maps and times for one adder (the
         /// Pareto set of the catalogue by the four costs of its prefix graph, thinned evenly
-        /// above this count; Brent-Kung is always in).
+        /// above this count; Brent-Kung is always in). With `datapath.corners` the Sklansky and
+        /// the Kogge-Stone graph are ranked besides them.
         max_candidates: i64 = 8, range(1, 64), proposed, experimental, semantic;
+        /// Whether the Sklansky and the Kogge-Stone graph are candidates of every adder region,
+        /// besides the thinned Pareto set. Off: only the thinned set is ranked.
+        corners: bool = false, any, proposed, experimental, semantic;
+        /// Whether an adder region that misses a required time with every candidate of the
+        /// catalogue also gets prefix graphs built for the arrival times of its operand bits,
+        /// the best of which joins its candidates as `profile`. Off: only the catalogue is
+        /// ranked.
+        profile: bool = false, any, proposed, experimental, semantic;
+        /// The most live positions of an adder region that gets graphs for its arrival profile
+        /// (`datapath.profile`). The search for them grows faster than the width, so a wider
+        /// region keeps the candidates of the catalogue and is counted in the note `OPT0155`.
+        profile_max_width: i64 = 64, range(4, 1024), measured("ibex.minimal, ASAP7, one enumeration and its ranks: about 5 CPU seconds at 34 positions and 45 at 64, docs/design/frontend-and-synthesis/timing-driven/logic-and-datapath"), experimental, semantic;
         /// The error of the first timer at the role nets of the arithmetic regions, in ps: how far
         /// the slack that the step model of the flow gives at an operand or result net can be from
         /// the slack of the placed timer. The first choice of the adder architecture treats a

@@ -454,7 +454,7 @@ fn the_catalogue_offers_the_min_size_points_once_each_and_their_codes_round_trip
         assert_eq!(sigs.len(), cat.len(), "m {m}");
         // Brent-Kung stays first in the candidates of the first choice.
         assert_eq!(
-            AdderArch::datapath_candidates(m, 8)[0],
+            AdderArch::datapath_candidates(m, 8, false)[0],
             AdderArch::BrentKung
         );
     }

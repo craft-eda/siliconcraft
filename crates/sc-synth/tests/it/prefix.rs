@@ -467,20 +467,67 @@ fn the_code_of_every_architecture_gives_it_back_and_no_two_share_one() {
     }
     assert_eq!(AdderArch::BrentKung.code(), 0);
     assert_eq!(AdderArch::from_code(0x3_0000), None);
-    assert_eq!(AdderArch::from_code(4), None);
+    assert_eq!(AdderArch::from_code(4), Some(AdderArch::Profile));
+    assert_eq!(AdderArch::Profile.code(), 4);
+    assert_eq!(AdderArch::from_code(5), None);
 }
 
 #[test]
 fn the_datapath_candidates_never_hold_ripple_and_keep_brent_kung_and_the_bound() {
     for m in [2usize, 3, 8, 24, 33, 48, 64, 77] {
-        let p = AdderArch::datapath_candidates(m, 8);
+        // Without the corners the list is the thinned one without the ripple adder.
+        let mut plain = AdderArch::pruned(m, 8);
+        plain.retain(|a| *a != AdderArch::Ripple);
+        assert_eq!(AdderArch::datapath_candidates(m, 8, false), plain, "m {m}");
+        let p = AdderArch::datapath_candidates(m, 8, true);
         assert!(!p.contains(&AdderArch::Ripple), "m {m}: {p:?}");
         // The others are the entries of the pruned list, in its order, with no refill.
         let mut same = AdderArch::pruned(m, 8);
         same.retain(|a| *a != AdderArch::Ripple);
-        assert_eq!(p, same, "m {m}");
+        let mut rest = p.clone();
+        rest.retain(|a| same.contains(a) || !AdderArch::DATAPATH_CORNERS.contains(a));
+        assert_eq!(rest, same, "m {m}");
         assert!(p.contains(&AdderArch::BrentKung), "m {m}");
-        assert!(p.len() <= 8, "m {m}: {}", p.len());
+        assert!(
+            p.len() <= 8 + AdderArch::DATAPATH_CORNERS.len(),
+            "m {m}: {}",
+            p.len()
+        );
+    }
+}
+
+#[test]
+fn the_datapath_candidates_always_hold_the_graphs_of_sklansky_and_kogge_stone() {
+    // 34 positions: the Pareto set by the four costs of the graph holds neither corner (a
+    // taxonomy point has their depth with fewer cells or tracks), so the thinned list alone
+    // offers no graph for a region whose operands arrive unevenly.
+    let thinned = AdderArch::pruned(34, 8);
+    assert!(!thinned.contains(&AdderArch::KoggeStone), "{thinned:?}");
+    assert!(!thinned.contains(&AdderArch::Sklansky), "{thinned:?}");
+    for m in [2usize, 3, 5, 8, 24, 33, 34, 48, 64, 77] {
+        for max in [1usize, 4, 8] {
+            let p = AdderArch::datapath_candidates(m, max, true);
+            let sigs: Vec<_> = p.iter().map(|a| a.graph(m).signature()).collect();
+            for corner in AdderArch::DATAPATH_CORNERS {
+                assert!(
+                    sigs.contains(&corner.graph(m).signature()),
+                    "m {m} max {max}: {} is missing from {p:?}",
+                    corner.name()
+                );
+            }
+            // No graph twice: a corner that is the graph of an entry is not added.
+            let mut once = sigs.clone();
+            once.sort();
+            once.dedup();
+            assert_eq!(once.len(), sigs.len(), "m {m} max {max}: {p:?}");
+            // Catalogue order, so a tie in the choice goes to the same candidate as before.
+            let cat = AdderArch::catalogue(m);
+            let at: Vec<usize> = p
+                .iter()
+                .map(|a| cat.iter().position(|x| x == a).unwrap())
+                .collect();
+            assert!(at.windows(2).all(|w| w[0] < w[1]), "m {m} max {max}: {p:?}");
+        }
     }
 }
 

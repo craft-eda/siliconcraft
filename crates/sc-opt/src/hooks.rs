@@ -323,6 +323,23 @@ pub enum RemapFault {
     BandOfSlack,
 }
 
+/// A fault of the choice of the adder architecture (pass `datapath`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DatapathFault {
+    /// The Sklansky and Kogge-Stone graphs are not added to the candidates of a region
+    /// (`datapath.no_corners`).
+    NoCorners,
+    /// A region that meets its required times with a candidate of the catalogue gets graphs of
+    /// its arrival profile too (`datapath.profile_for_met`).
+    ProfileForMet,
+    /// The graphs of an arrival profile are built for equal arrivals
+    /// (`datapath.profile_ignores_arrivals`).
+    ProfileIgnoresArrivals,
+    /// A region wider than the bound on the positions gets graphs of its arrival profile too
+    /// (`datapath.profile_any_width`).
+    ProfileAnyWidth,
+}
+
 /// A fault of the edit or of the engine, whichever pass it belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -346,8 +363,15 @@ pub enum Fault {
     Logical(LogicalFault),
     /// A fault of the pass `buffer_trial`.
     Trial(TrialFault),
+    /// A fault of the choice of the adder architecture.
+    Datapath(DatapathFault),
 }
 
+impl From<DatapathFault> for Fault {
+    fn from(f: DatapathFault) -> Fault {
+        Fault::Datapath(f)
+    }
+}
 impl From<EditFault> for Fault {
     fn from(f: EditFault) -> Fault {
         Fault::Edit(f)
@@ -406,8 +430,8 @@ impl From<PhaseFault> for Fault {
 #[cfg(feature = "testing")]
 mod bits {
     use super::{
-        DrvFault, EditFault, EngineFault, HoldFault, LogicalFault, PhaseFault, RebufferFault,
-        RemoveFault, TreesFault, TrialFault,
+        DatapathFault, DrvFault, EditFault, EngineFault, HoldFault, LogicalFault, PhaseFault,
+        RebufferFault, RemoveFault, TreesFault, TrialFault,
     };
 
     pub(super) const EDIT: u8 = 0;
@@ -423,7 +447,8 @@ mod bits {
     pub(super) const LOGICAL: u8 = HOLD + HoldFault::COUNT;
     pub(super) const TRIAL: u8 = LOGICAL + LogicalFault::COUNT;
     /// One past the last bit in use.
-    pub(super) const END: u8 = TRIAL + TrialFault::COUNT;
+    pub(super) const DATAPATH: u8 = TRIAL + TrialFault::COUNT;
+    pub(super) const END: u8 = DATAPATH + DatapathFault::COUNT;
 
     const _: () = assert!(END <= 128, "the faults need more than 128 bits");
 }
@@ -443,6 +468,7 @@ impl Fault {
                 Fault::Hold(f) => bits::HOLD + f as u8,
                 Fault::Logical(f) => bits::LOGICAL + f as u8,
                 Fault::Trial(f) => bits::TRIAL + f as u8,
+                Fault::Datapath(f) => bits::DATAPATH + f as u8,
             }
     }
 }
@@ -613,6 +639,10 @@ pub const MUTATION_NAMES: &[&str] = &[
     "trial.no_repair",
     "trial.no_setup",
     "trial.setup_no_wire",
+    "datapath.no_corners",
+    "datapath.profile_for_met",
+    "datapath.profile_ignores_arrivals",
+    "datapath.profile_any_width",
 ];
 
 #[cfg(all(test, feature = "testing"))]
@@ -673,6 +703,13 @@ mod bit_tests {
             assert!(a.bit() <= b.bit());
         }
     }
+}
+
+#[cfg(feature = "testing")]
+impl DatapathFault {
+    /// The number of variants: the last one plus one. A variant added after `ProfileAnyWidth`
+    /// changes this line.
+    const COUNT: u8 = DatapathFault::ProfileAnyWidth as u8 + 1;
 }
 
 #[cfg(feature = "testing")]
