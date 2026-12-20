@@ -1457,7 +1457,7 @@ impl PatternRouter {
         main_end: &mut dyn FnMut(&MazeStore, &[u8]),
     ) -> Result<(), Diagnostic> {
         if self.p.negotiation.engine == Engine::Nthu {
-            return self.negotiate_nthu(job, live);
+            return self.negotiate_nthu(job, live, main_end);
         }
         let track = Track::default();
         let r = self.negotiate_rows(job, live, &track, main_end);

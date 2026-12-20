@@ -36,7 +36,8 @@ use sc_grid::capacity::TRACK_FRAC_BITS;
 use sc_kernel::{Job, try_map};
 
 use crate::grid::{DemandMap, GIdx};
-use crate::negotiate::{IterStat, MainEnd, NegotiationReport, Stop};
+use crate::codes::NET_COUNT;
+use crate::negotiate::{IterStat, MainEnd, MazeStore, NegotiationReport, Stop};
 use crate::router::PatternRouter;
 use plane::{Faults, Net, Plane, Tile, Tp};
 
@@ -138,7 +139,19 @@ impl PatternRouter {
     ///
     /// # Errors
     /// A spent budget or a cancel.
-    pub(crate) fn negotiate_nthu(&mut self, job: &Job, _live: &Live) -> Result<(), Diagnostic> {
+    pub(crate) fn negotiate_nthu(
+        &mut self,
+        job: &Job,
+        _live: &Live,
+        main_end_hook: &mut dyn FnMut(&MazeStore, &[u8]),
+    ) -> Result<(), Diagnostic> {
+        let (staged, end_after_main) = (self.stages.keep_tries, self.stages.end_after_main);
+        if self.stages.start_refine {
+            return Err(Diagnostic::new(
+                NET_COUNT,
+                "the nthu engine keeps a 2D plane and cannot start at the refinement stage",
+            ));
+        }
         let neg = self.p.negotiation.clone();
         let s = neg.nthu;
         let grid = &self.p.grid;
@@ -197,10 +210,16 @@ impl PatternRouter {
         if o.edges > 0 && main_end.is_none() {
             main_end = Some(MainEnd::Bound);
         }
+        if staged && o.edges > 0 {
+            // The routes of the plane as the main stage leaves it, on layers.
+            let at = DemandMap::new(grid.layers(), nt);
+            let store = assign::assign(&self.p.grid, &plane, self.p.pin_layer, &at, self.p.window)?;
+            main_end_hook(&store, &[]);
+        }
         let d0 = s.box_base + ran as usize;
         let mut k = ran;
         for r in 1..=neg.refine_iterations {
-            if o.edges == 0 {
+            if o.edges == 0 || end_after_main {
                 break;
             }
             k += 1;
@@ -223,6 +242,7 @@ impl PatternRouter {
             max_overflow: scan.max,
             demand: scan.demand,
             vias,
+            refine: !end_after_main,
             ..IterStat::default()
         });
         let best = u32::try_from(iters.len() - 1).unwrap_or(u32::MAX);

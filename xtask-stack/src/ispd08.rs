@@ -766,14 +766,14 @@ fn run_stages<'a>(
         let end = Instant::now();
         let tries = s.router.tries().to_vec();
         let count = |st: Stage| {
-            u32::try_from(iteration_rows(st, &rep, side, nthu).len()).unwrap_or(u32::MAX)
+            u32::try_from(iteration_rows(st, &rep, side, false).len()).unwrap_or(u32::MAX)
         };
         if a == Stage::Main {
             let (maze, trs, at) = match &snap {
                 Some((m, tr, at)) => (Some(m), tr.as_slice(), *at),
                 None => (None, tries.as_slice(), end),
             };
-            let it = iteration_rows(Stage::Main, &rep, side, nthu);
+            let it = iteration_rows(Stage::Main, &rep, side, false);
             let row = finish(
                 &s,
                 Stage::Main,
@@ -784,8 +784,8 @@ fn run_stages<'a>(
                 &it,
             )?;
             rows.push(row);
-            if b == Stage::Refine && !nthu {
-                let it = iteration_rows(Stage::Refine, &rep, side, nthu);
+            if b == Stage::Refine {
+                let it = iteration_rows(Stage::Refine, &rep, side, false);
                 let row = finish(
                     &s,
                     Stage::Refine,
@@ -798,7 +798,7 @@ fn run_stages<'a>(
                 rows.push(row);
             }
         } else {
-            let it = iteration_rows(Stage::Refine, &rep, side, nthu);
+            let it = iteration_rows(Stage::Refine, &rep, side, false);
             let row = finish(
                 &s,
                 Stage::Refine,
@@ -1340,7 +1340,7 @@ minimum width 1 1 1 1\nminimum spacing 0 0 0 0\nvia spacing 0 0 0 0\n0 0 10 10\n
         assert_eq!(stages, Stage::ALL);
         // The estimate overflows, and a stage never ends worse than the one before it.
         assert!(rows[0].metrics.tof > 0, "the design must overflow at first");
-        assert!(rows[1].metrics.tof <= rows[0].metrics.tof);
+        assert!(rows[2].metrics.tof <= rows[0].metrics.tof, "{:?}", rows.iter().map(|r| r.metrics).collect::<Vec<_>>());
         assert!(rows[2].metrics.tof <= rows[1].metrics.tof);
         assert_eq!(rows[0].iterations, 0);
         assert!(rows[1].iterations > 0 && rows[1].iterations <= 6);
@@ -1432,7 +1432,7 @@ minimum width 1 1 1 1\nminimum spacing 0 0 0 0\nvia spacing 0 0 0 0\n0 0 10 10\n
     }
 
     #[test]
-    fn the_nthu_engine_has_the_initial_row_and_one_row_for_its_whole_run() {
+    fn the_nthu_engine_has_a_row_for_the_plane_at_the_end_of_each_stage_on_layers() {
         let text = crowded();
         let (p, _) = sc_routefmt::ispd08::read(&text, "crowded").unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -1440,15 +1440,20 @@ minimum width 1 1 1 1\nminimum spacing 0 0 0 0\nvia spacing 0 0 0 0\n0 0 10 10\n
         o.engine = Some("nthu".to_owned());
         let (rows, s) = run_stages("crowded", &p, &o, dir.path()).unwrap();
         let stages: Vec<Stage> = rows.iter().map(|r| r.stage).collect();
-        assert_eq!(stages, [Stage::Initial, Stage::Main]);
+        assert_eq!(stages, [Stage::Initial, Stage::Main, Stage::Refine]);
         assert!(rows[0].metrics.tof > 0);
-        assert!(rows[1].metrics.tof <= rows[0].metrics.tof);
-        // The row is the final route as the evaluator takes it.
+        assert!(rows[2].metrics.tof <= rows[0].metrics.tof, "{:?}", rows.iter().map(|r| r.metrics).collect::<Vec<_>>());
+        // The last row is the final route as the evaluator takes it.
         let m = stage::evaluate(&p, &s.route_nets(None)).unwrap();
-        assert_eq!(rows[1].metrics, m);
-        // The iterations of the stage are those of the plane and the assignment together.
-        let it = std::fs::read_to_string(dir.path().join("crowded.main.iters.tsv")).unwrap();
-        assert_eq!(it.lines().count(), 1 + rows[1].iterations as usize);
+        assert_eq!(rows[2].metrics, m);
+        // The iteration rows of the two stages are the plane's, one file each.
+        for (st, row) in [(Stage::Main, &rows[1]), (Stage::Refine, &rows[2])] {
+            let it = std::fs::read_to_string(
+                dir.path().join(format!("crowded.{}.iters.tsv", st.name())),
+            )
+            .unwrap();
+            assert_eq!(it.lines().count(), 1 + row.iterations as usize, "{st:?}");
+        }
         o.from_stage = Stage::Refine;
         let e = run_stages("crowded", &p, &o, dir.path()).err().unwrap();
         assert!(format!("{e:#}").contains("`initial` only"), "{e:#}");
