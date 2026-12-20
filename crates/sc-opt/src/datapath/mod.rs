@@ -85,7 +85,8 @@ pub struct DatapathOut {
     /// The regions that took a candidate built for the arrival profile of their operands into
     /// the ranking (the regions that miss a required time with every candidate of the catalogue).
     pub profile_sites: u64,
-    /// The graphs built for arrival profiles that were mapped and timed.
+    /// The ranks asked for graphs of arrival profiles: one for each region and graph, so a graph
+    /// that regions with equal arrival levels share counts once for each of them.
     pub profile_graphs: u64,
     /// The regions that miss with every candidate of the catalogue and are too wide for a graph
     /// of their arrival profile (`OPT0155`).
@@ -567,7 +568,8 @@ impl<'a> Datapath<'a> {
     ])
     .with_codes(&[
         "SYN0001", "SYN1401", "SYN1402", "SYN1403", "SYN1404", "SYN1405", "SYN1406", "SYN1407",
-        "SYN1408", "SYN1409", "SYN1410", "SYN1411", "SYN1412", "APP1450", "OPT0154", "OPT0155",
+        "SYN1408", "SYN1409", "SYN1410", "SYN1411", "SYN1412", "SYN1413", "APP1450", "OPT0154",
+        "OPT0155",
     ])
     .with_phases(&["estimate", "rank", "profile", "judge", "rebuild"])
     .with_facts(

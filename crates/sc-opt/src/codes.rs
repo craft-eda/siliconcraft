@@ -782,7 +782,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: ADDER_PROFILE_NO_MODEL,
         summary: "no graph of an arrival profile without a model of the kit",
-        explanation: "The stage `datapath` builds prefix graphs for the arrival profile of an adder region that misses a required time with every candidate of the catalogue (`datapath.profile`). The levels of those graphs need the delay of an AND and an XOR cell of the usable library and the delay of one serial step of an adder covered with it, and the library gave none (no such cell, or a ripple adder of 32 bits that is no slower than one of 16). The regions keep the candidates of the catalogue. The message gives the number of regions. Severity: note.",
+        explanation: "The stage `datapath` builds prefix graphs for the arrival profile of an adder region that misses a required time with every candidate of the catalogue (`datapath.profile`). The levels of those graphs need the delay of an AND and an XOR cell of the usable library and the delay of one serial step of an adder covered with it, and the library gave none. The regions keep the candidates of the catalogue. The message gives the number of regions and what the library lacks: an AND and an XOR cell of two inputs, or a ripple adder of 32 bits that is slower than one of 16. Severity: note.",
     },
     CodeInfo {
         code: ADDER_PROFILE_TOO_WIDE,

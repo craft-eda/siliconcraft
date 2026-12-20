@@ -12,15 +12,17 @@
     reason = "tests; a, b are operands and widths are small"
 )]
 
+use std::sync::Arc;
+
 use sc_bit::{BModuleId, BitIr, Lit, NodeKind, name_key};
 use sc_check::{CheckOpts, check_comb, comb_cut, pair};
 use sc_core::id::DpRegionId;
 use sc_db::{Db, DpRegionTable, Role};
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget};
-use sc_synth::codes::SYN1401;
+use sc_synth::codes::{SYN0435, SYN1401, SYN1413};
 use sc_synth::datapath::{Pick, Skip, adder_sites, rebuild};
-use sc_synth::prefix::AdderArch;
+use sc_synth::prefix::{AdderArch, PrefixGraph};
 use sc_synth::{LowerOpts, lower};
 use sc_word::{OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr};
 
@@ -175,6 +177,63 @@ fn every_architecture_replaces_an_add_a_sub_and_a_neg_with_the_same_function() {
             );
             assert!(same(&bit, &ir), "{kind:?} {}", arch.name());
         }
+    }
+}
+
+/// A region is rebuilt over the graph its pick carries, not over a graph of its architecture:
+/// the gates are those of the graph, the function is the sum, and `profile` with no graph is
+/// refused and never built as another adder.
+#[test]
+fn a_pick_with_a_graph_rebuilds_the_region_over_that_graph() {
+    for kind in [OpKind::Add, OpKind::Sub] {
+        let bit = marked(11, &[kind]);
+        let (sites, skipped) = adder_sites(&bit, &is_add);
+        assert!(skipped.is_empty(), "{kind:?}: {skipped:?}");
+        let live = sites[0].live();
+        let pick = |graph: Option<PrefixGraph>| {
+            [Pick {
+                site: 0,
+                arch: AdderArch::Profile,
+                graph: graph.map(Arc::new),
+            }]
+        };
+        let rebuilt = |graph: PrefixGraph| {
+            let mut ir = bit.clone();
+            rebuild(&mut ir, &sites, &pick(Some(graph)), 1, true)
+                .unwrap_or_else(|d| panic!("{kind:?}: {d:?}"));
+            assert!(
+                sc_bit::verify(&ir, &regions(1)).diags.is_empty(),
+                "{kind:?}"
+            );
+            assert!(same(&bit, &ir), "{kind:?}");
+            gates(&ir)
+        };
+        // Two graphs of different sizes give two gate counts: the graph of the pick is built.
+        let serial = rebuilt(PrefixGraph::ripple(live));
+        let wide = rebuilt(PrefixGraph::kogge_stone(live));
+        assert!(serial < wide, "{kind:?}: {serial} {wide}");
+        // A graph of another width is refused with its code and both widths.
+        let mut ir = bit.clone();
+        let d = rebuild(
+            &mut ir,
+            &sites,
+            &pick(Some(PrefixGraph::ripple(live + 1))),
+            1,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(d.code(), SYN0435, "{kind:?}");
+        assert!(
+            d.message.contains(&format!("{} positions", live + 1))
+                && d.message.contains(&format!("of {live} positions")),
+            "{}",
+            d.message
+        );
+        // No graph: refused, not built as the adder of the lowering.
+        let mut ir = bit.clone();
+        let d = rebuild(&mut ir, &sites, &pick(None), 1, true).unwrap_err();
+        assert_eq!(d.code(), SYN1413, "{kind:?}");
+        assert!(d.message.contains("`profile`"), "{}", d.message);
     }
 }
 

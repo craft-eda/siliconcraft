@@ -18,7 +18,7 @@ use sc_bit::hash::{HashTable, Key, tag_of};
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_core::id::{DpRegionId, ModuleId};
 
-use crate::codes::{SYN0434, SYN0435};
+use crate::codes::{SYN0434, SYN0435, SYN1413};
 use crate::matchlib::MatchLib;
 use crate::prefix::{AdderArch, GateSink, Prefix, PrefixGraph};
 use crate::timing::ModuleNets;
@@ -229,7 +229,8 @@ pub fn build_adder_with<S: GateSink>(
 /// whose architecture is [`AdderArch::Profile`]).
 ///
 /// # Errors
-/// `SYN0435` when the graph does not have [`live_positions`] positions, and the sink's.
+/// `SYN0435` when the graph does not have [`live_positions`] positions, `SYN1413` for
+/// [`AdderArch::Profile`] with no graph, and the sink's.
 pub fn build_adder_as<S: GateSink<Error = Diagnostic>>(
     s: &mut S,
     arch: AdderArch,
@@ -240,6 +241,12 @@ pub fn build_adder_as<S: GateSink<Error = Diagnostic>>(
     cout: bool,
 ) -> Result<AdderBits, Diagnostic> {
     let Some(graph) = graph else {
+        if arch == AdderArch::Profile {
+            return Err(Diagnostic::new(
+                SYN1413,
+                "an adder of the architecture `profile` has no graph to be built with",
+            ));
+        }
         return build_adder(s, arch, a, b, cin, cout);
     };
     build_adder_with(s, graph, a, b, cin, cout).map_err(|e| match e {

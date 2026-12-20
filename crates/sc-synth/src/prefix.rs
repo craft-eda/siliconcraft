@@ -206,9 +206,10 @@ impl AdderArch {
 
     /// The candidates the stage `datapath` ranks: [`AdderArch::pruned`] without the ripple adder
     /// and, with `corners` (the knob `datapath.corners`), the corners
-    /// [`AdderArch::DATAPATH_CORNERS`] whose graph the list does not hold yet, in catalogue order. The list is thinned over the whole catalogue first; the ripple entry
-    /// is dropped and the corners are added after it, with no refill and no new spacing, so
-    /// every other candidate is the one it was and the list has at most `max` and two entries.
+    /// [`AdderArch::DATAPATH_CORNERS`] whose graph the list does not hold yet, in catalogue
+    /// order. The list is thinned over the whole catalogue first; the ripple entry is dropped
+    /// and the corners are added after it, with no refill and no new spacing, so every other
+    /// candidate is the one it was and the list has at most `max` and two entries.
     #[must_use]
     pub fn datapath_candidates(m: usize, max: usize, corners: bool) -> Vec<AdderArch> {
         let mut v = AdderArch::pruned(m, max);
@@ -328,8 +329,9 @@ impl AdderArch {
     /// The graph of the architecture over `m` positions. A minimum-size point whose bound is
     /// below 2 has no graph and gives the Kogge-Stone graph; the catalogue, the codes and the
     /// names never give such a point. [`AdderArch::Profile`] has no graph by the width: its
-    /// holder builds with the graph it keeps ([`crate::adders::build_adder_as`]), and this
-    /// function gives the graph of the lowering for it, which no caller builds.
+    /// holder builds with the graph it keeps ([`crate::adders::build_adder_as`], which refuses
+    /// it without one, `SYN1413`), and this function gives the graph of the lowering for it,
+    /// which no caller builds.
     #[must_use]
     pub fn graph(self, m: usize) -> PrefixGraph {
         match self {

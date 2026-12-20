@@ -366,6 +366,8 @@ pub const SYN1410: Code = Code::error("SYN1410");
 pub const SYN1411: Code = Code::error("SYN1411");
 /// A region is named twice by `datapath.force` and `datapath.exclude`.
 pub const SYN1412: Code = Code::error("SYN1412");
+/// An adder was to be built as the architecture `profile` without its graph.
+pub const SYN1413: Code = Code::error("SYN1413");
 
 // `SYN1001` (the design has no Bit IR to inline) is retired and never reused: the stage `lower`
 // makes the Bit IR it inlines.
@@ -1435,6 +1437,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1412,
         summary: "a region is named twice by `datapath.force` and `datapath.exclude`",
         explanation: "A region has one control: it is forced to one architecture, or excluded, once. The message names the region. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1413,
+        summary: "the architecture `profile` without its graph",
+        explanation: "The architecture `profile` of an adder is a prefix graph built for the arrival times of its operands, which the width alone does not give. An adder was to be built as `profile` and no graph came with it. This is a fault of the caller, not of the design: nothing is built in its place. Report it with the design and the step knobs. Severity: error.",
     },
     CodeInfo {
         code: SYN1002,

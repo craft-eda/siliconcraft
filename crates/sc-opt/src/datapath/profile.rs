@@ -126,14 +126,14 @@ fn arrivals(site: &AdderSite, t: &Times) -> Vec<u64> {
 
 /// The time of one level of the enumeration in the kit (fs) and the gate delays of its model, as
 /// `bench arith --profiles` takes them: the cell line of the flow at its gain, no wire, and the
-/// serial step of the cover over the levels of a low operand. `None` when the library has no
-/// AND and XOR cell or the serial step is not positive.
+/// serial step of the cover over the levels of a low operand. `Err` names what the library
+/// lacks: an AND and an XOR cell, or a serial step that is positive.
 fn model(
     libs: &LibSet,
     lib: &MatchLib,
     opts: &MapOpts,
     tk: &TimingKnobs,
-) -> Result<Option<(GateDelays, u64)>, Diagnostic> {
+) -> Result<Result<(GateDelays, u64), &'static str>, Diagnostic> {
     let line = CellLine::gain(libs, lib, tk);
     let pin = |c, p| {
         line.pin_delay(c, p, 0.0)
@@ -145,7 +145,7 @@ fn model(
         u64::try_from(line.fanout_delay(pins * c_ref, c)).unwrap_or(0)
     };
     let Some(gd) = GateDelays::from_lib(lib, &pin, &load) else {
-        return Ok(None);
+        return Ok(Err("it has no AND and XOR cell of two inputs"));
     };
     let wire = NoWire;
     let run = RegionRun {
@@ -157,7 +157,11 @@ fn model(
     };
     let step = serial_step((lib, opts, &run))?;
     let unit = step / u64::from(LO_STEP);
-    Ok((unit > 0).then_some((gd, unit)))
+    Ok(if unit > 0 {
+        Ok((gd, unit))
+    } else {
+        Err("a ripple adder of 32 bits covered with it is no slower than one of 16")
+    })
 }
 
 /// The graphs of the arrival profile of each region of `wanted` (indices into `sites`), from the
@@ -179,18 +183,21 @@ pub(super) fn graphs(
     }
     env.job.check()?;
     let (libs, lib, opts, tk) = kit;
-    let Some((gd, unit)) = model(libs, lib, opts, tk)? else {
-        env.emit(Diagnostic::new(
-            ADDER_PROFILE_NO_MODEL,
-            format!(
-                "{} adder regions miss a required time with every candidate and get no graph of their arrival profile: the usable library gives no delay of an AND, an XOR and a serial step of an adder",
-                wanted.len()
-            ),
-        ));
-        return Ok(Made {
-            sets: vec![Vec::new()],
-            of_site: vec![0; wanted.len()],
-        });
+    let (gd, unit) = match model(libs, lib, opts, tk)? {
+        Ok(m) => m,
+        Err(why) => {
+            env.emit(Diagnostic::new(
+                ADDER_PROFILE_NO_MODEL,
+                format!(
+                    "{} adder regions miss a required time with every candidate and get no graph of their arrival profile: the usable library gives no model of a prefix cell, {why}",
+                    wanted.len()
+                ),
+            ));
+            return Ok(Made {
+                sets: vec![Vec::new()],
+                of_site: vec![0; wanted.len()],
+            });
+        }
     };
     // The levels of each region, and the distinct level vectors in the order of their first
     // region.
