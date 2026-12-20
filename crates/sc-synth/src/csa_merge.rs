@@ -922,10 +922,10 @@ fn plans_of(ir: &WordIr, ops: &[OpId], cfg: &CsaCfg) -> (Vec<Plan>, u64) {
 /// The sums of `ir` that are real addend trees as `macc` ops, and the roots it rewrote.
 ///
 /// # Errors
-/// `WRD0140` for an input that the stage `expand_shiftx` refuses, `SYN1723` when an edit is
+/// `WRD0140` for an input that the stage `refine_undef` refuses, `SYN1723` when an edit is
 /// refused (a fault of the pass).
 pub fn csa_merge(ir: &WordIr, cfg: &CsaCfg) -> Result<(WordIr, CsaEvidence), Diagnostic> {
-    if let Some(d) = check_stage(ir, Stage::ExpandShiftx).into_iter().next() {
+    if let Some(d) = check_stage(ir, Stage::RefineUndef).into_iter().next() {
         return Err(d);
     }
     let mut out = ir.clone();

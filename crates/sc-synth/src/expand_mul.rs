@@ -369,7 +369,7 @@ impl Pass<WordSubject> for ExpandMul {
 
     fn run(&mut self, subject: &mut WordSubject, env: &mut Env) -> Result<(), Diagnostic> {
         self.counts = MulCounts::default();
-        if let Some(d) = check_stage(&subject.ir, Stage::ExpandShiftx)
+        if let Some(d) = check_stage(&subject.ir, Stage::RefineUndef)
             .into_iter()
             .next()
         {
@@ -400,7 +400,7 @@ impl Pass<WordSubject> for ExpandMul {
             counts.negs += c.negs;
             counts.adders += c.adders;
         }
-        if let Some(d) = check_stage(&out, Stage::ExpandShiftx).into_iter().next() {
+        if let Some(d) = check_stage(&out, Stage::RefineUndef).into_iter().next() {
             return Err(d);
         }
         subject.ir = out;
