@@ -47,7 +47,7 @@ fn check_inputs(n: usize) -> Result<u32, NetError> {
 }
 
 /// AND gates made as `Abc_AigAnd` makes them, in the arrays of an AIGER model.
-struct Builder {
+pub(crate) struct Builder {
     n: u32,
     ands: Vec<AigAnd>,
     table: BTreeMap<(u32, u32), u32>,
@@ -60,7 +60,7 @@ struct Builder {
 
 impl Builder {
     /// A builder for `n` inputs that [`check_inputs`] took.
-    fn new(n: u32) -> Builder {
+    pub(crate) fn new(n: u32) -> Builder {
         Builder {
             n,
             ands: Vec::new(),
@@ -79,7 +79,7 @@ impl Builder {
     }
 
     /// `a & b` as a literal.
-    fn and(&mut self, a: u32, b: u32) -> u32 {
+    pub(crate) fn and(&mut self, a: u32, b: u32) -> u32 {
         if a == 0 || b == 0 || (a == b ^ 1 && !self.no_fold_complement) {
             return 0;
         }
@@ -109,7 +109,7 @@ impl Builder {
         lhs
     }
 
-    fn finish(mut self, outputs: Vec<u32>) -> Result<Aig, NetError> {
+    pub(crate) fn finish(mut self, outputs: Vec<u32>) -> Result<Aig, NetError> {
         if let Some(e) = self.too_big.take() {
             return Err(e);
         }

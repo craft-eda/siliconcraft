@@ -169,23 +169,37 @@ impl Units {
     }
 }
 
-/// The gates `dc2` may touch.
-fn touchable<S: Storage>(s: &S, g: u32) -> bool {
-    s.is_and(g) && !s.frozen(g)
+/// The run of a command on the job of unit `k`: the answer, or `None` to leave the unit as it is.
+pub(crate) type UnitFn<'a> = dyn Fn(&Aig, u32) -> Result<Option<Aig>, Dc2Error> + Sync + 'a;
+
+/// What runs on the job of a unit, and which gates the units are made of. The driver (the units,
+/// the chunks, the write back and the retry rounds) is the same for every command that works per
+/// unit: `dc2` here and the cover and extraction of [`crate::area_extract`].
+pub(crate) struct UnitRun<'a> {
+    /// Only gates without a region tag are in a unit: a gate with a tag is a boundary.
+    pub untagged_only: bool,
+    /// The answer of the job of unit `k`, or `None` to leave the unit as it is.
+    pub run: &'a UnitFn<'a>,
+}
+
+/// The gates a unit may hold: the AND rows that are not frozen, and with `untagged_only` only
+/// those without a region tag.
+fn touchable<S: Storage>(s: &S, g: u32, untagged_only: bool) -> bool {
+    s.is_and(g) && !s.frozen(g) && !(untagged_only && s.tag(g) != 0)
 }
 
 /// Finds the units of `s`: connected components of the gates `dc2` may touch, in one tag
 /// (`crosses_tags` is a fault of the tests: a component may hold several tags).
-fn find_units<S: Storage + Sync>(s: &S, crosses_tags: bool) -> Units {
+fn find_units<S: Storage + Sync>(s: &S, crosses_tags: bool, untagged_only: bool) -> Units {
     let n = s.num_ids() as usize;
-    let gates: Vec<u32> = compact(n, |g| touchable(s, g as u32));
+    let gates: Vec<u32> = compact(n, |g| touchable(s, g as u32, untagged_only));
     let parent: Vec<AtomicU32> = map_range(n, |i| AtomicU32::new(i as u32));
     let _: Vec<()> = map_range(gates.len(), |k| {
         let g = gates[k];
         if let Some(f) = s.and_fanins(g) {
             for l in f {
                 let h = l.node();
-                if touchable(s, h) && (crosses_tags || s.tag(h) == s.tag(g)) {
+                if touchable(s, h, untagged_only) && (crosses_tags || s.tag(h) == s.tag(g)) {
                     union(&parent, g, h);
                 }
             }
@@ -256,8 +270,12 @@ fn outputs_of<S: Storage>(s: &S, live: &[u32]) -> Vec<u32> {
 
 /// Cuts unit `gates` (ascending) out of the session as it is now. A gate that died since the
 /// units were found is left out. `None` for a unit with no output left.
-fn extract<S: Storage>(s: &S, gates: &[u32]) -> Option<Cut> {
-    let live: Vec<u32> = gates.iter().copied().filter(|&g| touchable(s, g)).collect();
+fn extract<S: Storage>(s: &S, gates: &[u32], untagged_only: bool) -> Option<Cut> {
+    let live: Vec<u32> = gates
+        .iter()
+        .copied()
+        .filter(|&g| touchable(s, g, untagged_only))
+        .collect();
     let at = |n: u32| live.binary_search(&n).ok();
     let tag = s.tag(*live.first()?);
     let outs = outputs_of(s, &live);
@@ -354,12 +372,12 @@ fn job_faults(f: crate::Faults) -> crate::Faults {
 }
 
 /// Runs the one `dc2_in` on the scratch session of a job.
-fn run_unit(cut: &Cut, params: Dc2Params, k: u32, faults: crate::Faults) -> Result<Aig, Dc2Error> {
+fn run_job(aig: &Aig, params: Dc2Params, k: u32, faults: crate::Faults) -> Result<Aig, Dc2Error> {
     let fail = |step: &str, m: String| Dc2Error::Unit {
         unit: k,
         message: format!("{step}: {m}"),
     };
-    let mut net = open_job(&cut.aig, job_faults(faults), ReadFaults::default())
+    let mut net = open_job(aig, job_faults(faults), ReadFaults::default())
         .map_err(|e| fail(e.step, e.message))?;
     dc2_in(&mut net, params);
     aig_of(&net).map_err(|e| fail("answer", e.0))
@@ -643,9 +661,30 @@ pub fn par_dc2_with<S: Storage + Sync>(
     chunk_cost: u64,
 ) -> Result<Dc2Stats, Dc2Error> {
     let faults = s.aux().faults;
+    let run = |aig: &Aig, k: u32| run_job(aig, params, k, faults).map(Some);
+    let unit = UnitRun {
+        untagged_only: false,
+        run: &run,
+    };
+    par_units_with(s, &unit, job, chunk_cost)
+}
+
+/// The driver of a command that works per unit: the units of `unit`, cut into chunks of
+/// `chunk_cost` gates, each run by `unit.run` in parallel and written back in unit order. See the
+/// module doc.
+///
+/// # Errors
+/// The error of the job (cancelled, over budget), or the unit that could not be run.
+pub(crate) fn par_units_with<S: Storage + Sync>(
+    s: &mut S,
+    unit: &UnitRun<'_>,
+    job: &Job,
+    chunk_cost: u64,
+) -> Result<Dc2Stats, Dc2Error> {
+    let faults = s.aux().faults;
     // `Abc_AigCleanup`: what nothing reads goes, so every gate of a unit leads to an output.
     s.cleanup();
-    let units = find_units(&*s, faults.dc2_unit_crosses_tag);
+    let units = find_units(&*s, faults.dc2_unit_crosses_tag, unit.untagged_only);
     let mut stats = Dc2Stats {
         units: units.len() as u32,
         gates: units.gates.len() as u64,
@@ -664,7 +703,7 @@ pub fn par_dc2_with<S: Storage + Sync>(
     // round has changed the session), so every round writes at least one unit and the loop ends.
     let mut todo: Vec<usize> = (0..units.len()).collect();
     loop {
-        let stale = run_round(s, &units, &todo, params, job, chunk_cost, &mut stats)?;
+        let stale = run_round(s, &units, &todo, unit, job, chunk_cost, &mut stats)?;
         if stale.is_empty() || faults.dc2_stale_not_retried {
             break;
         }
@@ -683,7 +722,7 @@ fn run_round<S: Storage + Sync>(
     s: &mut S,
     units: &Units,
     ids: &[usize],
-    params: Dc2Params,
+    unit: &UnitRun<'_>,
     job: &Job,
     chunk_cost: u64,
     stats: &mut Dc2Stats,
@@ -703,7 +742,9 @@ fn run_round<S: Storage + Sync>(
         // extract and run, in parallel, costliest unit first
         let cuts: Vec<Option<Cut>> = {
             let view = &*s;
-            map_range(chunk.len(), |i| extract(view, units.of(chunk[i])))
+            map_range(chunk.len(), |i| {
+                extract(view, units.of(chunk[i]), unit.untagged_only)
+            })
         };
         let work: Vec<(usize, &Cut)> = cuts
             .iter()
@@ -715,8 +756,7 @@ fn run_round<S: Storage + Sync>(
             |&(_, c)| c.aig.ands.len() as u64,
             |_, &(k, c)| {
                 job.check()?;
-                let a = run_unit(c, params, k as u32, faults);
-                Ok(a)
+                Ok((unit.run)(&c.aig, k as u32))
             },
         )?;
         // write back in unit order (the fault: in the order of their size, as small ones finish
@@ -730,7 +770,9 @@ fn run_round<S: Storage + Sync>(
         for i in order {
             let (k, cut) = work[i];
             let answer = match &answers[i] {
-                Ok(a) => a,
+                Ok(Some(a)) => a,
+                // the unit stays as it is: nothing to write
+                Ok(None) => continue,
                 Err(e) => return Err(e.clone()),
             };
             if let Some(w) = write_back(s, cut, answer, &mut fwd) {
@@ -757,13 +799,13 @@ fn run_round<S: Storage + Sync>(
 /// The unit that could not be run.
 #[cfg(feature = "testing")]
 pub fn run_largest_unit<S: Storage + Sync>(s: &S, params: Dc2Params) -> Result<Aig, Dc2Error> {
-    let units = find_units(s, s.aux().faults.dc2_unit_crosses_tag);
+    let units = find_units(s, s.aux().faults.dc2_unit_crosses_tag, false);
     let Some(k) = (0..units.len()).max_by_key(|&k| (units.of(k).len(), std::cmp::Reverse(k)))
     else {
         return Ok(Aig::default());
     };
-    match extract(s, units.of(k)) {
-        Some(cut) => run_unit(&cut, params, k as u32, s.aux().faults),
+    match extract(s, units.of(k), false) {
+        Some(cut) => run_job(&cut.aig, params, k as u32, s.aux().faults),
         None => Ok(Aig::default()),
     }
 }
