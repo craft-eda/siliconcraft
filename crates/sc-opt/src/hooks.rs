@@ -57,6 +57,9 @@ pub enum EngineFault {
     /// A move that was not better and was taken back is made again at the next endpoint: the
     /// search keeps no tabu list (`engine.no_tabu`).
     NoTabu,
+    /// An endpoint above the window of the worst slack is still repaired to the margin
+    /// (`engine.no_crit_window`).
+    NoCritWindow,
 }
 
 /// A fault of the design-rule repair (pass `repair_design`).
@@ -545,6 +548,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.no_stall_rebuffer",
     "engine.stall_when_placed",
     "engine.no_tabu",
+    "engine.no_crit_window",
     "remap.corrupt_splices",
     "trees.threshold_exclusive",
     "trees.corner_placed",
@@ -616,7 +620,7 @@ mod bit_tests {
             (edit, edit),
             (
                 Fault::Engine(EngineFault::WnsOnly),
-                Fault::Engine(EngineFault::NoTabu),
+                Fault::Engine(EngineFault::NoCritWindow),
             ),
             (
                 Fault::Drv(DrvFault::NoClamp),
@@ -671,9 +675,9 @@ impl EditFault {
 
 #[cfg(feature = "testing")]
 impl EngineFault {
-    /// The number of variants: the last one plus one. A variant added after `NoTabu` changes
-    /// this line.
-    const COUNT: u8 = EngineFault::NoTabu as u8 + 1;
+    /// The number of variants: the last one plus one. A variant added after `NoCritWindow`
+    /// changes this line.
+    const COUNT: u8 = EngineFault::NoCritWindow as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

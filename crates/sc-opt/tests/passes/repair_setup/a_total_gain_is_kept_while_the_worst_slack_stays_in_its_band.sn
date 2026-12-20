@@ -1,4 +1,4 @@
-# RUN: netlist(repair_setup{wire="steiner",delay_calc="correlate",wns_band_pct=5})
+# RUN: netlist(repair_setup{crit_window_pct=1000000,wire="steiner",delay_calc="correlate",wns_band_pct=5})
 # MUTATE: engine.no_band
 sc.netlist 1
 liberty ../../libs/sky130.lib

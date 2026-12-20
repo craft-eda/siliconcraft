@@ -1797,7 +1797,7 @@ note = "src/gpl/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e: gl
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: gate resizer, user guide"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/rsz/README.md"
-note = "src/rsz/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e: remove_buffers removes buffers inserted by synthesis, recommended before repair_design so that there is more flexibility in buffering nets; without instances all buffers except those associated with dont-touch, fixed cell or direct input port to output port feedthrough buffering. repair_design inserts buffers on nets to repair max slew, max capacitance and max fanout violations, and on long wires to reduce RC delay; it also resizes gates to normalize slews. Use estimate_parasitics -placement before repair_design."
+note = "src/rsz/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e: remove_buffers removes buffers inserted by synthesis, recommended before repair_design so that there is more flexibility in buffering nets; without instances all buffers except those associated with dont-touch, fixed cell or direct input port to output port feedthrough buffering. repair_design inserts buffers on nets to repair max slew, max capacitance and max fanout violations, and on long wires to reduce RC delay; it also resizes gates to normalize slews. Use estimate_parasitics -placement before repair_design. repair_timing -repair_tns is the percentage of violating endpoints to repair (0-100): when tns_end_percent is zero, only the worst endpoint is repaired; when it is 100 (default), all violating endpoints are repaired."
 
 [openroad-rsz-source]
 authors = ["The OpenROAD Project"]

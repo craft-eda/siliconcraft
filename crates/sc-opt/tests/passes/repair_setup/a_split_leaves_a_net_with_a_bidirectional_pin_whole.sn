@@ -1,4 +1,4 @@
-# RUN: netlist(repair_setup{wire="none"})
+# RUN: netlist(repair_setup{crit_window_pct=1000000,wire="none"})
 # MUTATE: engine.bidir_split
 sc.netlist 1
 liberty ../../libs/sky130.lib

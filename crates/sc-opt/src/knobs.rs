@@ -135,6 +135,16 @@ sc_api::knobs! {
         /// stuck, once the slack of that endpoint has moved by more than the band of the worst
         /// slack (`wns_band_pct`) since it was left (`OPT0148`). 0 never goes back.
         revisits: i64 = 4, range(0, 100_000), proposed, experimental, semantic;
+        /// The window of the worst slack, in percent of the shortest clock period, in which the
+        /// setup repair works while the worst slack is below the margin: an endpoint other than
+        /// the one that follows the worst endpoint is repaired only up to this far above the
+        /// worst slack, and one already above it costs no pass (`OPT0153`). The achieved period
+        /// is set by the worst slack, so a repair further above it adds area for no period; the
+        /// endpoints within the window are the critical ones [@singh88]. The endpoint that
+        /// follows the worst has the margin as its goal, so a target that is met ends with
+        /// every endpoint at the margin. A window as wide as the worst violation leaves
+        /// no endpoint out, and so does a design with no clock of a finite period.
+        crit_window_pct: f64 = 1.0, range(0.0, 1.0e6), measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130, see the design page of the engine"), experimental, semantic;
         /// How often the setup repair rebuffers where it stalled: when the main phase leaves the
         /// worst endpoint stuck, the phase ends on its best state, the trees of the roots below
         /// slack 0 are rebuilt by the pass `rebuffer` under `stall_area_bound` and the repair

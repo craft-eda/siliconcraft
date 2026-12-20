@@ -139,6 +139,8 @@ pub const STALL_REBUFFER: Code = Code::note("OPT0147");
 pub const STALL_PLACED: Code = Code::note("OPT0149");
 /// The setup repair stalled in a step on a trial placement, so it did not rebuffer there.
 pub const STALL_TRIAL: Code = Code::note("OPT0152");
+/// A phase of the setup repair left endpoints above the window of the worst slack as they are.
+pub const ABOVE_WINDOW: Code = Code::note("OPT0153");
 /// `rebuffer` kept a narrower tree because the wider one gained too little per site.
 pub const REBUFFER_AREA_BOUND: Code = Code::note("OPT0145");
 /// `rebuffer` planned only the roots with a negative slack.
@@ -279,6 +281,11 @@ pub const CODES: &[CodeInfo] = &[
         code: STALL_TRIAL,
         summary: "no rebuffer where the setup repair stalled: the step reads a trial placement",
         explanation: "The main phase of the setup repair left the endpoint that follows the worst endpoint of the design stuck while rounds of `opt.repair_timing.stall_rounds` were left, but the step runs on the trial placement of the stage `buffer` (`opt.buffer.setup`), and the pass `rebuffer` reads the committed placement only, which has no position there. The step does not rebuffer and goes on as it does with no rounds left (`OPT0148`). Raised once per step, with the pass. Severity: note.",
+    },
+    CodeInfo {
+        code: ABOVE_WINDOW,
+        summary: "endpoints above the window of the worst slack were left as they are",
+        explanation: "A phase of the setup repair ended with the worst slack below the margin, and endpoints below the margin were not repaired, or not repaired to the margin, because their slack is more than `opt.repair_timing.crit_window_pct` percent of the shortest clock period above the worst slack. The achieved period is set by the worst slack, so a repair of these endpoints would add area and no period. The endpoint that follows the worst endpoint has the margin as its goal, and the note is raised only when the phase ends with the worst slack below the margin. The message gives the phase, the count of endpoints, the window in ps and the worst slack at the end of the phase. A wider window repairs them. Severity: note.",
     },
     CodeInfo {
         code: REVISITS,
@@ -865,6 +872,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 109);
+        assert_eq!(CODES.len(), 110);
     }
 }

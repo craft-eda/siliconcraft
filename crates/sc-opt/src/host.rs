@@ -51,7 +51,8 @@ const REPAIR_DESIGN_OPTIONS: &[(&str, &str)] = &[
 /// and `max_passes` (`opt.repair_timing.*`, the stop of a phase), `wns_band_pct`
 /// (`opt.repair_timing.wns_band_pct`, the band of the judgement), `stuck_passes` and `revisits`
 /// (`opt.repair_timing.*`, when an endpoint is left and how often the worst one is taken up
-/// again), `stall_rounds` and `stall_area_bound` (`opt.repair_timing.*`, the rebuffer where
+/// again), `crit_window_pct` (`opt.repair_timing.crit_window_pct`, the window of the worst
+/// slack the repair works in while the target is missed), `stall_rounds` and `stall_area_bound` (`opt.repair_timing.*`, the rebuffer where
 /// the repair stalls), `max_fanout` (`opt.max_fanout`),
 /// `slew_margin` and `cap_margin` (`opt.buffer.*`).
 const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
@@ -63,6 +64,7 @@ const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
     ("wns_band_pct", "opt.repair_timing.wns_band_pct"),
     ("stuck_passes", "opt.repair_timing.stuck_passes"),
     ("revisits", "opt.repair_timing.revisits"),
+    ("crit_window_pct", "opt.repair_timing.crit_window_pct"),
     ("stall_rounds", "opt.repair_timing.stall_rounds"),
     ("stall_area_bound", "opt.repair_timing.stall_area_bound"),
     ("max_fanout", "opt.max_fanout"),

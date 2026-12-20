@@ -1,4 +1,4 @@
-# RUN: netlist(repair_setup{stuck_passes=1,stall_rounds=0})
+# RUN: netlist(repair_setup{crit_window_pct=1000000,stuck_passes=1,stall_rounds=0})
 # MUTATE: engine.no_tabu
 sc.netlist 1
 liberty ../../../../sc-cmd-timing/tests/libs/timing.lib

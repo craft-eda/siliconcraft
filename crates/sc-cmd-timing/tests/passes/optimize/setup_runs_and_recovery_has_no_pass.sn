@@ -146,5 +146,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0210: 8 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y0, y1, y2, y3, y4, ...)
 # CHECK-NEXT: // diag TIM0436: 2 nets have a driver waveform read below the first load point of the library and continued linearly; first: y3, y7
 # CHECK-NEXT: // diag TIM0439: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: w
-# CHECK-NEXT: // diag OPT0126: 8 endpoints have no move at any driver of their worst path, the first is endpoint 1
+# CHECK-NEXT: // diag OPT0153: the main phase left 7 endpoints below the margin as they are: their slack is more than the window of 0.300 ps above the worst slack, -158.98685550689697 ps at the end of the phase
+# CHECK-NEXT: // diag OPT0126: 1 endpoints have no move at any driver of their worst path, the first is endpoint 1
+# CHECK-NEXT: // diag OPT0153: the last gasp left 7 endpoints below the margin as they are: their slack is more than the window of 0.300 ps above the worst slack, -158.98685550689697 ps at the end of the phase
 # CHECK-NEXT: // diag OPT0131: the phase `recovery` has no pass yet; it changed nothing

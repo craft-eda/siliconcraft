@@ -113,6 +113,13 @@ fn start_u(
         "timing.delay_calc",
         KnobValue::Str("correlate".into()),
     );
+    // The cases test the other rules of the search on small designs whose endpoints lie far
+    // above a stuck worst slack: the critical window is set wide, so the search works on them.
+    knob(
+        &mut c,
+        "opt.repair_timing.crit_window_pct",
+        KnobValue::Float(1.0e6),
+    );
     let (vf, sf) = (dir.join("d.v"), dir.join("d.sdc"));
     std::fs::write(&vf, v).unwrap();
     std::fs::write(&sf, s).unwrap();

@@ -61,8 +61,8 @@ use super::report::{Fig, LeftOut, MoveCount, PassRow, Phase, StepReport, Stop, V
 use super::vt::{VtMap, better_drive, vt_equiv};
 use crate::buffers::buffer_set;
 use crate::codes::{
-    BACK_FAILED, BACK_TO_BEST, ENDPOINT_NO_MOVE, ENDPOINT_STUCK, PASS_BUDGET_STOP, PATIENCE_STOP,
-    REVISITS, STALL_PLACED, STALL_TRIAL,
+    ABOVE_WINDOW, BACK_FAILED, BACK_TO_BEST, ENDPOINT_NO_MOVE, ENDPOINT_STUCK, PASS_BUDGET_STOP,
+    PATIENCE_STOP, REVISITS, STALL_PLACED, STALL_TRIAL,
 };
 use crate::hier_state::HierState;
 use crate::hooks::{EngineFault, armed};
@@ -197,6 +197,20 @@ pub fn revisit_due(now: i64, left: i64, band: i64, margin: i64) -> Due {
     }
 }
 
+/// The slack an endpoint is repaired to, exact at `TNS_SCALE`. The endpoint that follows the
+/// worst endpoint of the design (`follows`) goes to `margin`. Any other is worked only while
+/// it is critical \[@singh88\]: up to `window` above the worst slack `worst`, since the
+/// achieved period is set by the worst slack and a repair further above it adds area for no
+/// period. With the worst slack within the window of the margin, or with no timed endpoint,
+/// the goal is the margin.
+#[must_use]
+pub fn goal_of(follows: bool, margin: i64, worst: Option<i64>, window: i64) -> i64 {
+    if follows || armed(EngineFault::NoCritWindow) {
+        return margin;
+    }
+    worst.map_or(margin, |w| margin.min(w.saturating_add(window)))
+}
+
 /// Why a phase stops before its next pass, after `passes` passes of which the last `idle` did
 /// not improve its best state: the most passes first, then the patience.
 #[must_use]
@@ -261,6 +275,10 @@ pub struct SearchCfg<'a> {
     /// How often the main phase goes back to a worst endpoint it left stuck
     /// (`opt.repair_timing.revisits`).
     pub revisits: u32,
+    /// The window of the worst slack in which the step works while the worst slack is below
+    /// the margin, in percent of the shortest clock period
+    /// (`opt.repair_timing.crit_window_pct`).
+    pub crit_window_pct: f64,
     /// What the main phase does when it leaves the worst endpoint stuck.
     pub stall: Stall,
     /// The clock nets and the objects the constraints name, which no buffer removal touches.
@@ -504,6 +522,9 @@ struct Phased {
     /// The revisits of the phase, and those that raised the worst slack.
     revisits: u32,
     revisit_gains: u32,
+    /// The endpoints left below the margin because their slack is above the window of the
+    /// worst slack.
+    above_window: u64,
 }
 
 /// The step of one command: the leases, the journal and the counts.
@@ -538,6 +559,9 @@ pub struct Search<'a> {
     /// The band of the judgement in fixed point (`SearchCfg::wns_band_pct` of the shortest
     /// clock period).
     band: i64,
+    /// The window of the worst slack in fixed point (`SearchCfg::crit_window_pct` of the
+    /// shortest clock period), `i64::MAX` without a clock of a finite period.
+    window: i64,
     rows: Vec<PassRow>,
     moves: Vec<MoveCount>,
     pending: Vec<usize>,
@@ -642,6 +666,9 @@ impl<'a> Search<'a> {
             .and_then(|p| TNS_SCALE.to_fixed(p * cfg.wns_band_pct / 100.0))
             .unwrap_or(0)
             .max(0);
+        let window = period
+            .and_then(|p| TNS_SCALE.to_fixed(p * cfg.crit_window_pct / 100.0))
+            .map_or(i64::MAX, |w| w.max(0));
         let vt = {
             let snap = db.snapshot();
             snap.design
@@ -670,6 +697,7 @@ impl<'a> Search<'a> {
             whole: std::sync::Mutex::new(BTreeSet::new()),
             margin,
             band,
+            window,
             rows: Vec::new(),
             moves: Vec::new(),
             pending: Vec::new(),
@@ -752,6 +780,7 @@ impl<'a> Search<'a> {
             parked: None,
             revisits: 0,
             revisit_gains: 0,
+            above_window: 0,
         })
     }
 
@@ -1192,6 +1221,26 @@ impl<'a> Search<'a> {
                 ),
             ));
         }
+        // The endpoints were counted when they were left; a later walk of the endpoint that
+        // follows the worst may have brought the worst slack to the margin since.
+        let worst = self.figures_now().map_err(one)?.0.wns;
+        if c.above_window > 0 && exact_max(worst) < self.margin {
+            self.env.emit(Diagnostic::new(
+                ABOVE_WINDOW,
+                format!(
+                    "{} left {} endpoints below the margin as they are: their slack is more \
+                     than the window of {:.3} ps above the worst slack, {} ps at the end of the \
+                     phase",
+                    match ph {
+                        Phase::LastGasp => "the last gasp",
+                        Phase::Legacy | Phase::CritVtSwap => "the main phase",
+                    },
+                    c.above_window,
+                    TNS_SCALE.to_f64(self.window),
+                    worst.map_or_else(|| "none".to_owned(), |w| ps(TNS_SCALE.to_f64(w))),
+                ),
+            ));
+        }
         if c.no_move > 0 {
             self.env.emit(Diagnostic::new(
                 ENDPOINT_NO_MOVE,
@@ -1208,6 +1257,13 @@ impl<'a> Search<'a> {
         }
         c.stop = stop;
         Ok(stop)
+    }
+
+    /// The slack the endpoint is repaired to ([`goal_of`]), from the worst slack of its
+    /// checkpoint, not that of a pass that is not kept. A kept pass may lower the worst slack
+    /// within the band of the judgement, and the goal with it.
+    fn goal(&self, st: &Endpoint) -> i64 {
+        goal_of(st.follows, self.margin, st.prev_worst, self.window)
     }
 
     /// The endpoint finished at the end of a pass: accepted at pass 1, else restored.
@@ -1227,8 +1283,12 @@ impl<'a> Search<'a> {
     ) -> Result<(), Fail> {
         let one = |d: Diagnostic| vec![d];
         while st.pass <= MAX_PASSES {
-            // An endpoint at the margin costs no pass.
-            if st.end_slack >= self.margin {
+            // An endpoint at its goal (the margin, or the top of the window of the worst slack)
+            // costs no pass.
+            if st.end_slack >= self.goal(st) {
+                if st.end_slack < self.margin {
+                    c.above_window += 1;
+                }
                 self.finish_endpoint(st, live).map_err(one)?;
                 break;
             }
@@ -1445,7 +1505,10 @@ impl<'a> Search<'a> {
     ) -> Result<(), Fail> {
         let one = |d: Diagnostic| vec![d];
         while st.pass <= LAST_GASP_PASSES {
-            if st.end_slack >= self.margin {
+            if st.end_slack >= self.goal(st) {
+                if st.end_slack < self.margin {
+                    c.above_window += 1;
+                }
                 self.accept().map_err(one)?;
                 break;
             }
@@ -1482,7 +1545,11 @@ impl<'a> Search<'a> {
             }
             *prev_worst = after.wns;
             c.prev_tns = after.tns;
-            if st.end_slack >= self.margin {
+            st.prev_worst = after.wns;
+            if st.end_slack >= self.goal(st) {
+                if st.end_slack < self.margin {
+                    c.above_window += 1;
+                }
                 self.accept().map_err(one)?;
                 self.progress(c).map_err(one)?;
                 break;
@@ -2482,6 +2549,21 @@ mod tests {
         // With no band any change counts.
         assert_eq!(revisit_due(-50, -50, 0, 0), Due::Wait);
         assert_eq!(revisit_due(-49, -50, 0, 0), Due::Now);
+    }
+
+    #[test]
+    fn an_endpoint_is_repaired_to_the_window_above_the_worst_slack() {
+        // The endpoint that follows the worst goes to the margin.
+        assert_eq!(goal_of(true, 0, Some(-400), 10), 0);
+        // Any other goes to the top of the window while that is below the margin.
+        assert_eq!(goal_of(false, 0, Some(-400), 10), -390);
+        assert_eq!(goal_of(false, 0, Some(-400), 0), -400);
+        // With the worst slack within the window of the margin the goal is the margin.
+        assert_eq!(goal_of(false, 0, Some(-10), 10), 0);
+        assert_eq!(goal_of(false, 5, Some(-3), 10), 5);
+        // No timed endpoint, and no window (no clock period): the margin.
+        assert_eq!(goal_of(false, 0, None, 10), 0);
+        assert_eq!(goal_of(false, 0, Some(-400), i64::MAX), 0);
     }
 
     #[test]

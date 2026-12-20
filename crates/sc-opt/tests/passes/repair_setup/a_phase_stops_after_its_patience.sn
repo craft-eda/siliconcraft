@@ -1,4 +1,4 @@
-# RUN: netlist(repair_setup{patience=2})
+# RUN: netlist(repair_setup{crit_window_pct=1000000,patience=2})
 # MUTATE: engine.no_patience
 sc.netlist 1
 liberty ../../libs/sky130.lib

@@ -122,8 +122,10 @@ fn design() -> String {
 fn the_repair_sizes_every_weak_driver_behind_a_thousand_endpoints_with_no_move() {
     let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let dir = Path::new(&root).join("tests/passes/repair_setup");
+    // The weak endpoints lie far above the worst slack of the register behind `c`: the critical
+    // window is set wide, so the repair works on them.
     let out = print_at(
-        "netlist(repair_setup)",
+        "netlist(repair_setup{crit_window_pct=1000000})",
         &design(),
         "repair_setup_stop.sn",
         &dir,

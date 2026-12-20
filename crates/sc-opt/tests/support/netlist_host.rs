@@ -92,6 +92,7 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "engine.end_on_last" => EngineFault::EndOnLast.into(),
         "engine.no_band" => EngineFault::NoBand.into(),
         "engine.no_revisit" => EngineFault::NoRevisit.into(),
+        "engine.no_crit_window" => EngineFault::NoCritWindow.into(),
         "engine.no_stall_rebuffer" => EngineFault::NoStallRebuffer.into(),
         "engine.stall_when_placed" => EngineFault::StallWhenPlaced.into(),
         "engine.no_tabu" => EngineFault::NoTabu.into(),

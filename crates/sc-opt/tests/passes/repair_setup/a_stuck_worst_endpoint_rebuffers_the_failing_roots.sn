@@ -1,4 +1,4 @@
-# RUN: netlist(repair_setup{wire="steiner",delay_calc="correlate",stuck_passes=1,stall_rounds=1,revisits=0}) threads=8
+# RUN: netlist(repair_setup{crit_window_pct=1000000,wire="steiner",delay_calc="correlate",stuck_passes=1,stall_rounds=1,revisits=0}) threads=8
 # MUTATE: engine.no_stall_rebuffer
 sc.netlist 1
 liberty ../../libs/sky130.lib
