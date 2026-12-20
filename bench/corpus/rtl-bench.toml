@@ -321,6 +321,15 @@ model = "designs/bsg-manycore/src/basejump_stl/bsg_mem/bsg_mem_1r1w_synth.sv"
 name = "clk"
 port = "clk_i"
 
+[[variant.cpu_limits]]
+kit = "sky130"
+measured_cpu_s = 4677
+margin_percent = 125
+commit = "11f2195241"
+date = "2026-12-20"
+loadavg = "1.6/3.5"
+reason = "run 20261220T200213Z on a quiet host, one job, 8 threads: the whole flow with run.self_check costs about 4677 CPU s (buffer 1928, map 846, opt 605, datapath 412, check 365), above the default of 2200 s; against bsg-manycore.pod_1x1_4x2y (274 s, a tenth of the area) every step costs 13 to 19 times more, so no one step grows faster than the others (audit of 2026-12-20)"
+
 [[variant]]
 id = "caliptra.core"
 design = "caliptra"
@@ -932,6 +941,15 @@ port = "jtag_TCK"
 [[variant.clocks]]
 name = "serial_tl_clk"
 port = "serial_tl_0_clock_in"
+
+[[variant.cpu_limits]]
+kit = "sky130"
+measured_cpu_s = 3120
+margin_percent = 125
+commit = "6302ad7b1a"
+date = "2026-12-20"
+loadavg = "2.6/3.1"
+reason = "run 20261220T205439Z on a quiet host, one job, 8 threads: the whole flow with run.self_check costs about 3120 CPU s (check 2216, opt 354, buffer 154, map 137), above the default of 2200 s; the check runs on 7.4 of 8 threads and its cost follows the wide vector datapath, not the cell count (covered by the issue of the check run time)"
 
 [[variant]]
 id = "taxi.eth_phy_10g"
