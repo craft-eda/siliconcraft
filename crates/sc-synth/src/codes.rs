@@ -137,6 +137,8 @@ pub const SYN0414: Code = Code::note("SYN0414");
 // the netlist as it is now.
 /// The cover of a region does not fit the netlist around it.
 pub const SYN0416: Code = Code::error("SYN0416");
+/// A region could not be put into its arrival-driven form.
+pub const SYN0436: Code = Code::error("SYN0436");
 /// Leaves of a region without an arrival time, taken at time zero.
 pub const SYN0418: Code = Code::note("SYN0418");
 /// An instance given to a region is not a gate of its module.
@@ -156,6 +158,8 @@ pub const SYN0435: Code = Code::error("SYN0435");
 pub const SYN0433: Code = Code::warning("SYN0433");
 /// A region whose cover drives an output with a buffer, and no usable buffer exists.
 pub const SYN0431: Code = Code::warning("SYN0431");
+/// A region with logic that no usable cell of the libraries covers, left as it is.
+pub const SYN0437: Code = Code::warning("SYN0437");
 /// A latch in clock-gate form stays a latch: its output is also read elsewhere.
 pub const SYN0419: Code = Code::note("SYN0419");
 /// A latch in clock-gate form stays a latch: no usable clock-gate cell.
@@ -956,6 +960,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A scoped map covers a region of a module apart and splices the cells into the netlist: each literal a new cell or a buffer reads must have a net (a leaf of the region or a new cell), and an output must be driven by a net other than itself. One of them is not. This is a fault of the mapper, not of the design; the netlist is not changed. The message names the module and the literal. Severity: error.",
     },
     CodeInfo {
+        code: SYN0436,
+        summary: "a region that cannot be decomposed by the arrivals of its leaves",
+        explanation: "Before its cover, a region of a scoped map may be given a second form of the same function in which the AND trees are built again with the latest leaf nearest the output. The step works on a copy of the Bit IR of the region. The balancing session on that copy could not be opened or written, or its result does not have the ports, the outputs or the gates of the region. This is a fault of the step, not of the design; the netlist is not changed. The message says which part failed. Severity: error.",
+    },
+    CodeInfo {
         code: SYN0434,
         summary: "a bench candidate is not its function",
         explanation: "An isolated bench (`bench arith`) builds each candidate of an arithmetic catalogue (an adder architecture, a multiplier form, a counter tree) alone and checks it against the function it stands for: the sum of its operands, their integer product, or the sum of the terms of a tree. The check simulates every pattern up to 16 input bits and seeded patterns above, and one output differs. This is a fault of the builder of the candidate, not of the design; no row is made. The message names the candidate, the output and the operands of the first pattern that differs. Severity: error.",
@@ -969,6 +978,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0431,
         summary: "a region with an output that needs a buffer is left as it is: no usable buffer",
         explanation: "A scoped map covers a region and finds an output with no gate of its own: it equals a leaf, another output, the complement of one of them or a constant. The splice drives that output with a buffer, so its net stays. The libraries have no buffer the mapping may choose (a buffer that is not marked `dont_use`, that no pattern of `synth.dont_use` matches and that has no special purpose). The region is not remapped and its gates stay. The message names the module and the number of such outputs. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0437,
+        summary: "a region with logic no usable cell covers is left as it is",
+        explanation: "A pass covers a region of a netlist again and the cover finds a node of the region that no cell the mapping may choose implements: the region holds a cell whose function, or the function of one of its outputs, has no usable single cell in the libraries (a half adder cell in a library with no XOR cell, or an XOR cell that `synth.dont_use` keeps out). The netlist is legal as it is, so the region is not covered again and its cells stay. The message names the module and gives the message of the cover. The synthesis remap does not raise this code: there a node that cannot be covered is the error of the cover. Severity: warning.",
     },
     CodeInfo {
         code: SYN0418,

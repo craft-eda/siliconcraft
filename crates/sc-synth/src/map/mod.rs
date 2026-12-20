@@ -14,6 +14,7 @@ pub mod budget;
 pub mod copies;
 pub mod cost;
 pub mod cover;
+pub mod decompose;
 pub mod delay;
 pub mod dump;
 pub mod engine;
@@ -40,6 +41,7 @@ pub use cover::{
     Cover, CoverTiming, FlopComplement, Gate, Relax, cover, cover_demands, cover_groups,
     cover_groups_counted, cover_passes, cover_timed, cover_timed_groups,
 };
+pub use decompose::{Decompose, Decomposed, decompose, worst_slack};
 pub use delay::{CellLine, FS_INF, Fs, MatchDelay, ModuleTimes, TableLine, fs_of_ps};
 pub use dump::{CutDump, cut_aig, cut_dump, distinct};
 pub use engine::cuts::{

@@ -28,6 +28,9 @@ pub struct ScopeReport {
     /// The regions left as they are because their cover needs a buffer and the libraries have
     /// none.
     pub no_buffer: u32,
+    /// The regions left as they are because no usable cell covers a node of theirs
+    /// (`SYN0437`; only with a generator that leaves such a region).
+    pub uncovered: u32,
     /// Cells with two outputs in the regions before the splices.
     pub multi_before: u32,
     /// Cells with two outputs the splices made.
@@ -42,6 +45,8 @@ pub struct ScopeReport {
     pub deleted_ids: Vec<(ModuleId, InstId)>,
     /// The regions whose cover was spliced.
     pub spliced: u32,
+    /// Of those, the regions spliced in their arrival-driven form (`map/decompose.rs`).
+    pub decomposed: u32,
     /// The regions left as they are because their cover is larger than their cells (a
     /// rewrite that only shrinks).
     pub skipped_larger: u32,
@@ -50,9 +55,48 @@ pub struct ScopeReport {
     /// The instances of the regions left as they are because their cover is their cells,
     /// ascending.
     pub unchanged_ids: Vec<InstId>,
+    /// The spliced regions, in splice order.
+    pub splices: Vec<SplicedRegion>,
+}
+
+/// One spliced region of a round: what it read and drove, and how many of the created and the
+/// deleted instances of the report are its own (the lists are in splice order). Sized by the
+/// region.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SplicedRegion {
+    /// The output nets of the region.
+    pub roots: Vec<NetId>,
+    /// The leaf nets of the region.
+    pub leaves: Vec<NetId>,
+    /// The instances of `created_ids` the splice made.
+    pub created: u32,
+    /// The instances of `deleted_ids` the splice deleted.
+    pub deleted: u32,
 }
 
 impl ScopeReport {
+    /// Counts the splice of `region`, which made `created` instances and deleted `deleted`, and
+    /// lists it in `splices`.
+    pub(super) fn count_splice(
+        &mut self,
+        region: &crate::net_region::NetRegion,
+        created: usize,
+        deleted: usize,
+    ) {
+        let (created, deleted) = (
+            u32::try_from(created).unwrap_or(u32::MAX),
+            u32::try_from(deleted).unwrap_or(u32::MAX),
+        );
+        self.splices.push(SplicedRegion {
+            roots: region.output_nets.clone(),
+            leaves: region.leaf_nets.clone(),
+            created,
+            deleted,
+        });
+        self.replaced += deleted;
+        self.created += created;
+    }
+
     /// The two-output cells the splices took out net of those they made.
     #[must_use]
     pub fn multi_output_replaced(&self) -> u32 {
@@ -66,7 +110,7 @@ pub enum NoopWhy {
     /// No gate is in the scope (of this many gates).
     NoGate(usize),
     /// No region could be read and kept (none was grown, or each is unreadable, needs a missing
-    /// buffer or has a cover that reads a constant).
+    /// buffer, has logic no usable cell covers or has a cover that reads a constant).
     NoRegion,
     /// Every region has the cells its cover gives.
     Unchanged,

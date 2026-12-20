@@ -60,6 +60,9 @@ pub struct GateInst {
 pub struct FixedCells {
     exact: BTreeSet<String>,
     leaves: BTreeSet<String>,
+    /// Whether a buffer or an inverter is a gate whatever it is called (see
+    /// [`FixedCells::with_repeaters`]).
+    repeaters: bool,
 }
 
 impl FixedCells {
@@ -72,6 +75,24 @@ impl FixedCells {
     /// of `name`.
     pub fn insert_leaf(&mut self, name: &str) {
         self.leaves.insert(hier_name::split_leaf(name).1.to_owned());
+    }
+
+    /// The same set with every repeater a gate: a cell that is a buffer or an inverter
+    /// (`Master::repeater`) is a gate of a region whatever its name, so the buffers and
+    /// inverters a repair step inserted are gates too, and a cover decides again whether
+    /// each is needed. The keep mark and the cells the RTL instantiates still stay. Only the
+    /// restructuring of a placed netlist asks for it; without it a buffer is a leaf and a gate
+    /// is named `g<k>`.
+    #[must_use]
+    pub fn with_repeaters(mut self, on: bool) -> Self {
+        self.repeaters = on;
+        self
+    }
+
+    /// Whether a buffer or an inverter is a gate whatever its name.
+    #[must_use]
+    pub fn repeaters(&self) -> bool {
+        self.repeaters
     }
 
     /// Whether the instance named `name` (flat name) is an RTL cell.
@@ -122,17 +143,20 @@ fn read_gate(
     }
     let name = d.inst_name(i);
     let leaf = hier_name::split_leaf(&name).1;
-    if !is_gate_name(leaf) {
+    let m = libs.master(c);
+    // With the repeaters as gates the function decides for a buffer or an inverter, not the
+    // name: a repair step names its cells its own way.
+    let repeater = fixed.repeaters && m.repeater().is_some();
+    if !repeater && !is_gate_name(leaf) {
         return Err(format!("its name `{name}` is not `g<k>`"));
     }
     if fixed.contains(&name) {
         return Err("the RTL instantiates a cell of this name".to_owned());
     }
-    let m = libs.master(c);
     if m.seq.is_some() {
         return Err("it is sequential".to_owned());
     }
-    if is_buffer(m) && !buffers {
+    if is_buffer(m) && !buffers && !repeater {
         return Err("it is a buffer".to_owned());
     }
     if tie_outputs(m).is_some() {
@@ -236,10 +260,38 @@ pub fn cover_is_current(d: &Design, r: &NetRegion, c: &super::scope::RegionCover
         return false;
     };
     let insts: BTreeSet<u32> = r.region.gates.iter().map(|g| g.1.raw()).collect();
-    if !c.feeds.is_empty() || c.gates.len() != insts.len() {
+    if c.gates.len() + c.feeds.len() != insts.len() {
         return false;
     }
     let mut seen: BTreeSet<u32> = BTreeSet::new();
+    // An output the cover drives by a buffer is current when a buffer of the region drives its
+    // net from the net of the same source (a region holds a buffer only when the repeaters are
+    // gates, `FixedCells::with_repeaters`; else no feed is current).
+    for &(out, src) in &c.feeds {
+        let Ok(k) = r
+            .region
+            .gates
+            .binary_search_by_key(&out.raw(), |x| x.0.raw())
+        else {
+            return false;
+        };
+        let inst = r.region.gates[k].1;
+        let MasterRef::LibCell(cell) = *d.insts.master.get(inst.raw()) else {
+            return false;
+        };
+        let m = libs.master(cell);
+        let (Some(pins), Ok(nets)) = (m.repeater(), pin_nets(d, m, inst)) else {
+            return false;
+        };
+        let want = (src.node().raw() != 0).then(|| r.nets.net(src)).flatten();
+        if !is_buffer(m)
+            || want.is_none()
+            || nets[usize::from(pins.input)] != want
+            || !seen.insert(inst.raw())
+        {
+            return false;
+        }
+    }
     for g in &c.gates {
         let Ok(k) = r
             .region
@@ -709,6 +761,9 @@ struct Want<'a> {
     /// The region is read again after a splice: the buffers of an output that is a wire are
     /// read as wires, and an output may be constant or carry the literal of another net.
     after_splice: bool,
+    /// A buffer or an inverter of the region is a gate whatever its name
+    /// ([`FixedCells::with_repeaters`]).
+    repeaters: bool,
 }
 
 /// Reads the gates `gates` of `module` into a [`NetRegion`]. A net on a constant net reads
@@ -728,7 +783,33 @@ pub fn import_region(
     module: ModuleId,
     gates: &[InstId],
 ) -> Res<NetRegion> {
-    import_inner(d, Some(view), module, gates, &Want::default())
+    import_region_with(d, view, module, gates, false)
+}
+
+/// [`import_region`] for the gates of a state whose repeaters are gates
+/// ([`FixedCells::with_repeaters`]) when `repeaters`: a buffer of the region is read as the
+/// wire it is (its output net gets a node of its own, so the nets stay apart) and an inverter
+/// as a complement, whatever their names.
+///
+/// # Errors
+/// As [`import_region`].
+pub fn import_region_with(
+    d: &Design,
+    view: &NetView,
+    module: ModuleId,
+    gates: &[InstId],
+    repeaters: bool,
+) -> Res<NetRegion> {
+    import_inner(
+        d,
+        Some(view),
+        module,
+        gates,
+        &Want {
+            repeaters,
+            ..Want::default()
+        },
+    )
 }
 
 /// The region of `gates` read again after a splice, to compare with `before`: the leaves and
@@ -751,6 +832,7 @@ pub fn import_after(
             leaves: &before.leaf_nets,
             outputs: Some(&before.output_nets),
             after_splice: true,
+            repeaters: false,
         },
     )
     .map_err(|e| {
@@ -789,7 +871,7 @@ fn import_inner(
     // Every instance is a gate of the module. The names of the RTL cells are the caller's:
     // a region never holds one, and this check is by name and function only.
     let mut cache = BTreeMap::new();
-    let none = FixedCells::default();
+    let none = FixedCells::default().with_repeaters(want.repeaters);
     let mut gs: Vec<(InstId, Arc<CombFn>, Vec<Option<NetId>>)> = Vec::with_capacity(ids.len());
     for &i in &ids {
         let why = if i.raw() >= d.insts.len() {

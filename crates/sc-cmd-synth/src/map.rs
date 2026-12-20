@@ -345,7 +345,7 @@ impl sc_synth::rewrite::RoundHooks for MapRound<'_> {
     fn parts(
         &mut self,
     ) -> (
-        &mut sc_timing::GainView,
+        &mut dyn sc_timing::RegionTimer,
         &mut sc_synth::rewrite::EngineState,
     ) {
         (&mut *self.prov, &mut *self.st)

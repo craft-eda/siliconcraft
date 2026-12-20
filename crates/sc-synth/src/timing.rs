@@ -1,7 +1,7 @@
 //! The timing that synthesis reads: the [`WireModel`] trait with [`NoWire`] and [`SpanWire`],
 //! the buffered-net load of a node, [`LitNets`] (the table from the literals of the Bit IR to
 //! the nets of the netlist that `map_design` writes) and [`region_times`], the times of a region
-//! from the timer view [`sc_timing::GainView`].
+//! from the timer reads of a round ([`sc_timing::RegionTimer`]).
 //!
 //! Times are late (setup) times in ps. A boundary time is a scalar per cut point: the arrival
 //! is the latest over the timing tags and the two edges; the required time is the earliest over
@@ -360,7 +360,7 @@ mod mock {
 /// # Errors
 /// The errors of the timer; `TIM0824` for a net the timed netlist lacks.
 pub fn region_times(
-    timing: &mut sc_timing::GainView,
+    timing: &mut dyn sc_timing::RegionTimer,
     region: &crate::net_region::NetRegion,
     job: &Job,
 ) -> Result<crate::ModuleTimes, Diagnostic> {

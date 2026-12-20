@@ -13,11 +13,39 @@ use sc_core::id::{InstId, ModuleId};
 use sc_db::library::PinDirection;
 use sc_db::{Design, MasterRef};
 
+use crate::codes::{SYN0401, SYN0405, SYN0407};
+use crate::map::decompose::{Decompose, Decomposed, decompose, worst_slack};
 use crate::net_region::{GateInst, NetRegion};
 use crate::{
     BandIn, Critical, MapOpts, MatchLib, ModuleTimes, RegionCover, RegionRun, TimerError,
     cover_region, critical_epsilon,
 };
+
+/// What the generator made of one region.
+pub(super) enum Rewritten {
+    /// Its cover.
+    Covered(Covered),
+    /// No usable cell covers a node of the region (the diagnostic of the cover: `SYN0401`,
+    /// `SYN0405` or `SYN0407`), and the generator leaves such a region as it is.
+    Uncovered(Diagnostic),
+}
+
+/// Whether `d` says that no cell the mapping may choose implements a node: no cell at all
+/// (`SYN0401`), only cells that may not be chosen (`SYN0405`) or only cells kept out for
+/// their special purpose (`SYN0407`).
+fn no_usable_cell(d: &Diagnostic) -> bool {
+    [SYN0401, SYN0405, SYN0407]
+        .iter()
+        .any(|c| c.as_str() == d.code().as_str())
+}
+
+/// The cover of one region and the form of the region it was made for.
+pub(super) struct Covered {
+    pub(super) cover: RegionCover,
+    /// The arrival-driven form of the region when its cover won; `None` for the cover of the
+    /// region as the netlist has it.
+    pub(super) form: Option<Box<Decomposed>>,
+}
 
 /// How the critical gates are picked: the knobs `map.critical*` and what the epsilon of
 /// `wns_range` is read from.
@@ -127,9 +155,35 @@ pub struct RemapGenerator<'a> {
     run: RegionRun<'a>,
     select: Selector,
     scope: Scope<'a>,
+    /// The arrival-driven decomposition of a region before its cover; off unless asked for.
+    decompose: Option<Decompose>,
+    /// Whether a region with a node no usable cell covers is left as it is; off unless asked
+    /// for.
+    leave_uncovered: bool,
 }
 
 impl<'a> RemapGenerator<'a> {
+    /// The same generator, which leaves a region as it is when no usable cell covers a node
+    /// of it (`SYN0437`), where the cover would fail the round. For a pass on a netlist that
+    /// is legal as it is: a cell of the region may have a function no single usable cell has
+    /// (one output of a half adder cell in a library with no XOR cell). The synthesis remap
+    /// does not ask for it.
+    #[must_use]
+    pub fn leaving_uncovered(mut self, on: bool) -> Self {
+        self.leave_uncovered = on;
+        self
+    }
+
+    /// The same generator with the arrival-driven decomposition `how` of each region
+    /// (`map/decompose.rs`): a region is covered in the form the netlist has and in the form
+    /// with its late leaves near its outputs, and the cover with the higher worst output slack
+    /// by the cover's own times is taken. The synthesis remap does not ask for it.
+    #[must_use]
+    pub fn decomposing(mut self, how: Option<Decompose>) -> Self {
+        self.decompose = how;
+        self
+    }
+
     /// The remap of the critical region.
     #[must_use]
     pub fn critical(run: RegionRun<'a>, select: Selector, halo: u32) -> Self {
@@ -137,6 +191,8 @@ impl<'a> RemapGenerator<'a> {
             run,
             select,
             scope: Scope::Critical { halo },
+            decompose: None,
+            leave_uncovered: false,
         }
     }
 
@@ -157,6 +213,8 @@ impl<'a> RemapGenerator<'a> {
                 two_outputs,
                 shrink_only,
             },
+            decompose: None,
+            leave_uncovered: false,
         }
     }
 }
@@ -229,19 +287,83 @@ impl RemapGenerator<'_> {
         }
     }
 
-    /// The cover of one region.
+    /// The cover of one region: of the form the netlist has, or of its arrival-driven form
+    /// when the generator decomposes and that cover is better. The decomposed cover is taken
+    /// only when the first cover misses a required time and the worst output slack of the
+    /// second is higher, each by its own times: a decomposition can also lose, and a region
+    /// that meets its times keeps its form.
+    ///
+    /// A generator that leaves uncovered regions gives `Rewritten::Uncovered` for a region
+    /// whose own form has a node no usable cell covers, and the cover of the region's own
+    /// form when only the arrival-driven form has one.
     ///
     /// # Errors
-    /// The errors of `cover_region`.
+    /// The errors of `cover_region` and of `decompose`.
     pub(super) fn rewrite(
         &self,
         r: &NetRegion,
         times: &ModuleTimes,
         lib: &MatchLib,
         opts: &MapOpts,
-    ) -> Result<RegionCover, Diagnostic> {
-        cover_region(
+    ) -> Result<Rewritten, Diagnostic> {
+        let cover = match cover_region(
             &r.ir, r.module, &r.nets, &r.region, &r.outputs, times, lib, opts, &self.run,
+        ) {
+            Ok(c) => c,
+            Err(d) if self.leave_uncovered && no_usable_cell(&d) => {
+                return Ok(Rewritten::Uncovered(d));
+            }
+            Err(d) => return Err(d),
+        };
+        self.decomposed(r, times, lib, opts, Covered { cover, form: None })
+            .map(Rewritten::Covered)
+    }
+
+    /// The cover `plain` of the region, or the cover of its arrival-driven form when the
+    /// generator decomposes and that cover is better.
+    fn decomposed(
+        &self,
+        r: &NetRegion,
+        times: &ModuleTimes,
+        lib: &MatchLib,
+        opts: &MapOpts,
+        plain: Covered,
+    ) -> Result<Covered, Diagnostic> {
+        let Some(how) = self.decompose else {
+            return Ok(plain);
+        };
+        let Some(base) = worst_slack(&plain.cover, times, &r.outputs).filter(|s| *s < 0) else {
+            return Ok(plain);
+        };
+        let Some(form) = decompose(r, times, how)? else {
+            return Ok(plain);
+        };
+        let cover = match cover_region(
+            &form.ir,
+            r.module,
+            &form.nets,
+            &form.region,
+            &form.outputs,
+            &form.times,
+            lib,
+            opts,
+            &self.run,
+        ) {
+            Ok(c) => c,
+            // The form of the netlist has a cover and the arrival-driven form has none: the
+            // region keeps the cover it has.
+            Err(d) if self.leave_uncovered && no_usable_cell(&d) => return Ok(plain),
+            Err(d) => return Err(d),
+        };
+        Ok(
+            if worst_slack(&cover, &form.times, &form.outputs).is_some_and(|s| s > base) {
+                Covered {
+                    cover,
+                    form: Some(Box::new(form)),
+                }
+            } else {
+                plain
+            },
         )
     }
 }

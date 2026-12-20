@@ -6,7 +6,7 @@
 //! round for them and for the remap, and [`RemapGenerator`] is not to be grown for them.
 //!
 //! One round reads the regions from the netlist as it is now (`net_region`), covers them apart
-//! under the times of a [`sc_timing::GainView`], splices the covers into one transaction in region order
+//! under the times of a [`sc_timing::RegionTimer`], splices the covers into one transaction in region order
 //! and checks each region by simulation before the transaction commits (`rewrite_round`).
 //!
 //! - [`EngineState`] carries the gates of each module, the net view and the next names across
@@ -55,7 +55,7 @@ pub use generator::{RemapGenerator, Selector};
 #[cfg(feature = "testing")]
 pub use hooks::Armed;
 pub use hooks::Hooks;
-pub use report::{NoopWhy, Planned, ScopeReport};
+pub use report::{NoopWhy, Planned, ScopeReport, SplicedRegion};
 pub use sc_pass::rewrite::{Layout, Seeding};
 pub use state::{EngineState, fixed_names};
 pub use word::{

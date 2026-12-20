@@ -19,13 +19,13 @@ use sc_pass::rewrite::{
     Fail, Gain, Generator, Layout, Phases, Priority, RoundCfg, Seeding, Target, run_round,
 };
 
-use super::generator::RemapGenerator;
+use super::generator::{Covered, RemapGenerator, Rewritten};
 use super::hooks::Hooks;
 use super::report::{NoopWhy, Planned, ScopeReport};
 use super::state::{EngineState, Names};
-use crate::codes::{SYN0418, SYN0507};
+use crate::codes::{SYN0418, SYN0437, SYN0507};
 use crate::net_region::{
-    NetRegion, check_region, cover_is_current, grow_with, import_after, import_region,
+    NetRegion, check_region, cover_is_current, grow_with, import_after, import_region_with,
     split_by_cost,
 };
 use crate::timing::region_times;
@@ -111,7 +111,7 @@ pub(super) struct Spliced {
 pub(super) struct NetTarget<'a, 'b> {
     w: Wave<'a>,
     env: &'a Env,
-    prov: &'a mut sc_timing::GainView,
+    prov: &'a mut dyn sc_timing::RegionTimer,
     st: &'a EngineState,
     t: &'a mut sc_db::Txn<'b>,
     names: Names<'a>,
@@ -189,7 +189,7 @@ impl NetTarget<'_, '_> {
         let (env, design) = (self.env, self.w.before);
         let (m, g) = &self.regions[index];
         let import_phase = env.live.phase("import");
-        let region = match import_region(design, &self.st.view, *m, g) {
+        let region = match import_region_with(design, &self.st.view, *m, g, self.st.repeaters()) {
             Ok(r) => r,
             // A region of constant gates only (`SYN0432`) or with a cell of mixed constant
             // outputs (`SYN0433`) is left as it is, and says so.
@@ -235,10 +235,34 @@ impl NetTarget<'_, '_> {
     }
 }
 
+impl NetTarget<'_, '_> {
+    /// Notes and counts region `p`, which is left as it is because no usable cell covers a node
+    /// of it: `d` is the diagnostic of its cover (`SYN0437`). Nothing is spliced.
+    fn leave_uncovered(&mut self, p: &Prepared, d: &Diagnostic) -> Option<Spliced> {
+        let name = self
+            .t
+            .name(*self.t.design().modules.name.get(p.module.raw()))
+            .to_owned();
+        self.report.notes.push(
+            Diagnostic::new(
+                SYN0437,
+                format!(
+                    "module {name}: the region is left as it is: no usable cell covers its logic ({}: {})",
+                    d.code().as_str(),
+                    d.message
+                ),
+            )
+            .with_payload(serde_json::json!({ "module": name, "cover": d.code().as_str() })),
+        );
+        self.report.uncovered += 1;
+        None
+    }
+}
+
 impl Target for NetTarget<'_, '_> {
     type Site = usize;
     type Window = Prepared;
-    type Replacement = RegionCover;
+    type Replacement = Rewritten;
     type Spliced = Spliced;
 
     /// Serial (the timer view needs `&mut`; the reads are small against the covers).
@@ -266,9 +290,17 @@ impl Target for NetTarget<'_, '_> {
 
     /// Classifies the cover of `p` and splices it. A region whose cover is the cells it has,
     /// or reads a constant, is left as it is and counted.
-    fn splice(&mut self, p: &Prepared, c: RegionCover) -> Result<Option<Spliced>, Fail> {
+    fn splice(&mut self, p: &Prepared, c: Rewritten) -> Result<Option<Spliced>, Fail> {
         let one = |d: Diagnostic| vec![d];
         let w = self.w;
+        // A region with a node no usable cell covers is left as it is, and says so.
+        let c = match c {
+            Rewritten::Covered(c) => c,
+            Rewritten::Uncovered(d) => return Ok(self.leave_uncovered(p, &d)),
+        };
+        // The form the cover was made for: the region, or its arrival-driven form. The gates
+        // deleted, the leaves and the output nets are the same in both.
+        let Covered { cover: c, form } = c;
         // The buffer of the cover's cells is looked up once. A region whose cover needs a buffer
         // for an output and finds none is left as it is, and says so.
         let buffer = w.lib.buffer();
@@ -299,7 +331,8 @@ impl Target for NetTarget<'_, '_> {
         self.report
             .leaf_nets
             .extend(p.region.leaf_nets.iter().copied());
-        if cover_is_current(w.before, &p.region, &c) {
+        // A decomposed cover won against the cover of the cells the region has, so it is not them.
+        if form.is_none() && cover_is_current(w.before, &p.region, &c) {
             self.report.unchanged += 1;
             self.report
                 .unchanged_ids
@@ -316,22 +349,31 @@ impl Target for NetTarget<'_, '_> {
         self.report.spliced += 1;
         let splice_phase = w.live.phase("splice");
         let next = self.names.next(p.module);
+        let (ir, nets, region, outputs) = match form.as_deref() {
+            Some(f) => (&f.ir, &f.nets, &f.region, &f.outputs),
+            None => (
+                &p.region.ir,
+                &p.region.nets,
+                &p.region.region,
+                &p.region.outputs,
+            ),
+        };
+        self.report.decomposed += u32::from(form.is_some());
         let s = splice(
-            &p.region.ir,
+            ir,
             self.t,
             w.libs,
             buffer,
-            &p.region.nets,
-            &p.region.region,
-            &p.region.outputs,
+            nets,
+            region,
+            outputs,
             &c,
             &p.region.scope_ids,
             next,
         )
         .map_err(one)?;
         let report = &mut self.report;
-        report.replaced += u32::try_from(s.deleted.len()).unwrap_or(u32::MAX);
-        report.created += u32::try_from(s.created.len()).unwrap_or(u32::MAX);
+        report.count_splice(&p.region, s.created.len(), s.deleted.len());
         report.relaxed += c.timing.as_ref().map_or(0, |x| x.relaxed);
         report.multi_before += two_output_cells(w.before, s.deleted.iter().copied());
         report.multi_after += two_output_cells(self.t.design(), s.created.iter().map(|c| c.0));
@@ -403,7 +445,7 @@ impl<'a, 'b> Generator<NetTarget<'a, 'b>> for NetGen<'_> {
         &self,
         _t: &NetTarget<'a, 'b>,
         p: &Prepared,
-    ) -> Result<Option<(RegionCover, Gain)>, Diagnostic> {
+    ) -> Result<Option<(Rewritten, Gain)>, Diagnostic> {
         let w = &self.w;
         w.rw.rewrite(&p.region, &p.times, w.lib, w.opts)
             .map(|c| Some((c, Gain(0))))
@@ -440,7 +482,7 @@ impl<'a, 'b> Generator<NetTarget<'a, 'b>> for NetGen<'_> {
 )]
 pub(super) fn rewrite_round(
     env: &Env,
-    prov: &mut sc_timing::GainView,
+    prov: &mut dyn sc_timing::RegionTimer,
     st: &mut EngineState,
     snap: &Snapshot,
     t: &mut sc_db::Txn<'_>,
