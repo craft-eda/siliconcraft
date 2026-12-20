@@ -242,7 +242,7 @@ fn the_cover_choice_and_the_divisor_choice_decide_the_size_of_a_round() {
         let job = sc_logic::plain::aig_of(&m.net()).unwrap();
         let want = m.simulate(&rows);
         let size = |faults: Faults| {
-            let a = round_on(&job, faults, 1 << 14).unwrap();
+            let a = round_on(&job, None, faults, 1 << 14).unwrap();
             assert_eq!(
                 simulate(&aig_net(&a), &rows),
                 want,

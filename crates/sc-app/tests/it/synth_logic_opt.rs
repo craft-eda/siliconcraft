@@ -541,7 +541,10 @@ fn the_default_plan_runs_the_script_with_its_options() {
         // the script, `fx` with the rounds of its knob, and the script once more
         let script = ScriptCommand::script(2, 3000).unwrap();
         let mut all = script.clone();
-        all.push(ScriptCommand::Fx { rounds: 3 });
+        all.push(ScriptCommand::Fx {
+            rounds: 3,
+            dc_conflicts: Some(1000),
+        });
         all.extend(script);
         run_script(&mut env, &mut s, &all, StepFaults::default()).unwrap();
         assert!(

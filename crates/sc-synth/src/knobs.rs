@@ -244,6 +244,13 @@ sc_api::knobs! {
         /// The most rounds of the pass `fx` on a unit (cover, extraction, `dc2`): the
         /// option `rounds` of the pass. A round that does not lower the AND count ends the unit.
         fx_rounds: i64 = 3, range(1, 100), measured("ibex and cv32e40p on ASAP7 and sky130 (three rounds; ten give 0.3 to 0.5 % more AND gates removed for three times the time), docs/design/frontend-and-synthesis/logic-optimisation"), experimental, semantic;
+        /// Run the resubstitution with don't cares on the nodes of the cover in each round of the
+        /// pass `fx`, before the extraction: the option `dc` of the pass.
+        fx_dc: bool = true, any, measured("ibex and cv32e40p on ASAP7 and sky130 at seven points (0.8 to 1.0 % more AND gates removed than without it, the area after map 0.1 to 0.7 % lower at every point), docs/design/frontend-and-synthesis/logic-optimisation"), experimental, semantic;
+        /// The conflicts of one proof of the resubstitution with don't cares of the pass `fx`:
+        /// the option `dc_conflicts` of the pass. A budget in conflicts, never in time; a proof
+        /// that it leaves open drops the candidate.
+        fx_dc_conflicts: i64 = 1000, range(0, 1_000_000_000), measured("ibex and cv32e40p on ASAP7 (no proof left open at 1000 conflicts in 49,541 and 33,858 calls), docs/design/frontend-and-synthesis/logic-optimisation"), experimental, semantic;
         /// Leave the four-way multiplexers that the library has a cell for out of the optimisation,
         /// so that the mapper still finds their shape.
         keep_mux: bool = false, any, proposed, experimental, semantic;

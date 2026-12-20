@@ -39,6 +39,7 @@ mod dar_data;
 pub mod dar_lib;
 pub mod dar_refactor;
 pub mod dc2_units;
+pub mod dc_resub;
 pub mod dec;
 pub mod exact;
 pub mod expand_xor;

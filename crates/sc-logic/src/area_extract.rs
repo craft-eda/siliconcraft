@@ -29,6 +29,7 @@
     reason = "variables and gates of one job are counted in u32"
 )]
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sc_aiger::Aig;
@@ -36,6 +37,7 @@ use sc_kernel::Job;
 
 use crate::area_cover::{Lut, Plain, area_cover};
 use crate::dar::{Dc2Params, dc2_in};
+use crate::dc_resub::{DcFaults, DcParams, DcStats, LutNet, LutNode, dc_resub};
 use crate::dc2_units::{CHUNK_COST, Dc2Error, Dc2Stats, UnitRun, par_units_with};
 use crate::factor::factor;
 use crate::fx::{PART_NODES, SopNet, SopNode, fast_extract};
@@ -50,11 +52,17 @@ use crate::tt::Tt;
 pub struct AreaExtractParams {
     /// The most rounds of a unit.
     pub rounds: u32,
+    /// The resubstitution with don't cares on the nodes of the cover (`dc_resub.rs`), before
+    /// the extraction: its parameters, or `None` for a round without it.
+    pub dc: Option<DcParams>,
 }
 
 impl Default for AreaExtractParams {
     fn default() -> AreaExtractParams {
-        AreaExtractParams { rounds: 3 }
+        AreaExtractParams {
+            rounds: 3,
+            dc: Some(DcParams::default()),
+        }
     }
 }
 
@@ -75,6 +83,8 @@ pub struct AreaExtractStats {
     pub ands_before: u64,
     /// The AND gates of the same units after their last kept round.
     pub ands_after: u64,
+    /// The resubstitution with don't cares, over all rounds.
+    pub dc: DcStats,
 }
 
 /// A unit below this many gates is left as it is: nothing can be shared in it.
@@ -92,12 +102,12 @@ struct Counters {
     divisors: AtomicU64,
     before: AtomicU64,
     after: AtomicU64,
+    dc: Mutex<DcStats>,
 }
 
-/// The cover as a network of sums of products, and the literal of each output of the job
-/// (`Err` for a constant output: its value). An error when the sum of products of a node cannot
-/// be made: the round then fails, no node is given another function.
-fn sop_of(net: &Plain, luts: &[Lut]) -> Result<(SopNet, Vec<Result<u32, bool>>), String> {
+/// The cover as a network of nodes over variables: the inputs of the job, then the nodes of
+/// the cover in their order.
+fn lut_net(net: &Plain, luts: &[Lut]) -> LutNet {
     let n_in = net.n_in();
     // the variable of a node of the job: an input, or the node of the cover with this root
     let var = |node: u32| -> u32 {
@@ -110,23 +120,49 @@ fn sop_of(net: &Plain, luts: &[Lut]) -> Result<(SopNet, Vec<Result<u32, bool>>),
     let nodes = luts
         .iter()
         .map(|l| {
-            let n = l.leaves().len() as u8;
+            let fanins: Vec<u32> = l.leaves().iter().map(|&x| var(x)).collect();
+            LutNode::new(&fanins, l.tt)
+        })
+        .collect();
+    let outs = net
+        .outs()
+        .iter()
+        .map(|o| {
+            if o.node() == 0 {
+                Err(o.is_compl())
+            } else {
+                Ok(2 * var(o.node()) + u32::from(o.is_compl()))
+            }
+        })
+        .collect();
+    LutNet { n_in, nodes, outs }
+}
+
+/// The network as sums of products: each node as an irredundant sum of products of its fanins,
+/// in the cheaper of the two polarities. An error when the sum of products of a node cannot be
+/// made: the round then fails, no node is given another function.
+fn sop_of(net: &LutNet) -> Result<SopNet, String> {
+    let nodes = net
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(k, l)| {
+            let n = l.fanins().len() as u8;
             let f = Tt::from_u64(n, u64::from(l.tt));
             // four variables: the cover always fits the memory of the ISOP
-            let r = isop(&f, true).ok_or_else(|| {
-                format!("no sum of products for the cover node of gate {}", l.root)
-            })?;
+            let r = isop(&f, true)
+                .ok_or_else(|| format!("no sum of products for node {k} of the cover"))?;
             let cubes = r
                 .cubes
                 .iter()
                 .map(|&c| {
                     let mut cube: Vec<u32> = Vec::new();
-                    for (i, &leaf) in l.leaves().iter().enumerate() {
+                    for (i, &leaf) in l.fanins().iter().enumerate() {
                         if c & pos_bit(i as u8) != 0 {
-                            cube.push(2 * var(leaf));
+                            cube.push(2 * leaf);
                         }
                         if c & neg_bit(i as u8) != 0 {
-                            cube.push(2 * var(leaf) + 1);
+                            cube.push(2 * leaf + 1);
                         }
                     }
                     cube.sort_unstable();
@@ -139,18 +175,10 @@ fn sop_of(net: &Plain, luts: &[Lut]) -> Result<(SopNet, Vec<Result<u32, bool>>),
             })
         })
         .collect::<Result<Vec<SopNode>, String>>()?;
-    let outs = net
-        .outs()
-        .iter()
-        .map(|o| {
-            if o.node() == 0 {
-                Err(o.is_compl())
-            } else {
-                Ok(2 * var(o.node()) + u32::from(o.is_compl()))
-            }
-        })
-        .collect();
-    Ok((SopNet { n_in, nodes }, outs))
+    Ok(SopNet {
+        n_in: net.n_in,
+        nodes,
+    })
 }
 
 /// The AND of `lits` as a balanced tree.
@@ -264,19 +292,56 @@ fn aig_of_sops(net: &SopNet, outs: &[Result<u32, bool>]) -> Result<Aig, NetError
     b.finish(outputs)
 }
 
-/// One round on the job `cur` (in the order of a strashed model): the answer and the numbers of
-/// nodes of the cover and of divisors.
-fn round(cur: &Aig, faults: Faults, part_nodes: usize) -> Result<(Aig, u64, u64), String> {
-    let plain = Plain::from_aig(cur).map_err(|e| e.0)?;
+/// What one round made: the answer, the nodes of the cover, the divisors and the counts of
+/// the resubstitution.
+struct Round {
+    answer: Aig,
+    luts: u64,
+    divisors: u64,
+    dc: DcStats,
+}
+
+/// One round on the job `cur` (in the order of a strashed model).
+fn round(
+    cur: &Aig,
+    dc: Option<&DcParams>,
+    faults: Faults,
+    part_nodes: usize,
+    job: &Job,
+) -> Result<Round, RoundError> {
+    let text = |e: NetError| RoundError::Step(e.0);
+    let plain = Plain::from_aig(cur).map_err(text)?;
     let luts = area_cover(&plain, faults.area_cover_first_cut);
-    let (mut sops, outs) = sop_of(&plain, &luts)?;
+    let mut net = lut_net(&plain, &luts);
+    let mut dc_stats = DcStats::default();
+    if let Some(p) = dc {
+        let f = DcFaults {
+            takes_refuted: faults.fx_dc_takes_refuted,
+            takes_open: faults.fx_dc_takes_open,
+            stale_not_checked: faults.fx_dc_stale_not_checked,
+            keeps_any: faults.fx_dc_keeps_any,
+        };
+        dc_stats = dc_resub(&mut net, p, f, job).map_err(RoundError::Job)?;
+    }
+    let mut sops = sop_of(&net).map_err(RoundError::Step)?;
     let fx = fast_extract(&mut sops, faults.fx_least_divisor, part_nodes);
-    let built = aig_of_sops(&sops, &outs).map_err(|e| e.0)?;
-    let mut net =
-        open_job(&built, Faults::default(), ReadFaults::default()).map_err(|e| e.to_string())?;
-    dc2_in(&mut net, Dc2Params::default());
-    let answer = aig_of(&net).map_err(|e| e.0)?;
-    Ok((answer, luts.len() as u64, fx.divisors))
+    let built = aig_of_sops(&sops, &net.outs).map_err(text)?;
+    let mut session = open_job(&built, Faults::default(), ReadFaults::default())
+        .map_err(|e| RoundError::Step(e.to_string()))?;
+    dc2_in(&mut session, Dc2Params::default());
+    let answer = aig_of(&session).map_err(text)?;
+    Ok(Round {
+        answer,
+        luts: luts.len() as u64,
+        divisors: fx.divisors,
+        dc: dc_stats,
+    })
+}
+
+/// Why a round failed: the job, or a step with its text.
+enum RoundError {
+    Job(sc_api::diag::Diagnostic),
+    Step(String),
 }
 
 /// The rounds of one unit: the answer of the last kept round, `None` when no round was kept.
@@ -290,6 +355,10 @@ fn run_job(
     n: &Counters,
 ) -> Result<Option<Aig>, Dc2Error> {
     let fail = |message: String| Dc2Error::Unit { unit: k, message };
+    let round_fail = |e: RoundError| match e {
+        RoundError::Job(d) => Dc2Error::Job(d),
+        RoundError::Step(message) => Dc2Error::Unit { unit: k, message },
+    };
     if aig.ands.len() < MIN_GATES {
         return Ok(None);
     }
@@ -298,9 +367,13 @@ fn run_job(
     let mut kept = 0;
     for _ in 0..params.rounds {
         job.check()?;
-        let (next, luts, divisors) = round(&cur, faults, part_nodes).map_err(fail)?;
-        n.cover_nodes.fetch_add(luts, Ordering::Relaxed);
-        n.divisors.fetch_add(divisors, Ordering::Relaxed);
+        let r = round(&cur, params.dc.as_ref(), faults, part_nodes, job).map_err(round_fail)?;
+        n.cover_nodes.fetch_add(r.luts, Ordering::Relaxed);
+        n.divisors.fetch_add(r.divisors, Ordering::Relaxed);
+        if let Ok(mut dc) = n.dc.lock() {
+            dc.add(&r.dc);
+        }
+        let next = r.answer;
         if next.ands.len() < cur.ands.len() || faults.fx_keeps_any_round {
             cur = next;
             kept += 1;
@@ -359,6 +432,7 @@ pub fn par_area_extract_with<S: Storage + Sync>(
         divisors: get(&n.divisors),
         ands_before: get(&n.before),
         ands_after: get(&n.after),
+        dc: n.dc.lock().map(|d| *d).unwrap_or_default(),
     })
 }
 
@@ -367,7 +441,17 @@ pub fn par_area_extract_with<S: Storage + Sync>(
 /// # Errors
 /// The text of the step that failed.
 #[cfg(feature = "testing")]
-pub fn round_on(aig: &Aig, faults: Faults, part_nodes: usize) -> Result<Aig, String> {
+pub fn round_on(
+    aig: &Aig,
+    dc: Option<&DcParams>,
+    faults: Faults,
+    part_nodes: usize,
+) -> Result<Aig, String> {
     let cur = abc_read_order(aig).map_err(|e| e.0)?;
-    round(&cur, faults, part_nodes).map(|r| r.0)
+    round(&cur, dc, faults, part_nodes, &Job::default())
+        .map(|r| r.answer)
+        .map_err(|e| match e {
+            RoundError::Job(d) => d.message,
+            RoundError::Step(m) => m,
+        })
 }

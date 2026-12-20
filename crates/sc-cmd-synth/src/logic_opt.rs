@@ -93,7 +93,7 @@ fn record(ctx: &mut Ctx, out: &LogicOptimisation) {
 /// The counts of the commands of the pipeline as metrics `synth.logic_opt.<name>`: summed, except
 /// the largest unit of `dc2` and the most cut sets the bank held, which are the largest of the
 /// passes.
-fn step_counts(steps: &[StepReport]) -> [(&'static str, u64); 26] {
+fn step_counts(steps: &[StepReport]) -> [(&'static str, u64); 33] {
     let sum = |f: fn(&StepReport) -> u64| steps.iter().map(f).sum::<u64>();
     let largest = |f: fn(&StepReport) -> u64| steps.iter().map(f).max().unwrap_or(0);
     [
@@ -129,6 +129,13 @@ fn step_counts(steps: &[StepReport]) -> [(&'static str, u64); 26] {
         ("fx_divisors", sum(|s| s.fx_divisors)),
         ("fx_ands_before", sum(|s| s.fx_ands_before)),
         ("fx_ands_after", sum(|s| s.fx_ands_after)),
+        ("fx_dc_nodes", sum(|s| s.fx_dc_nodes)),
+        ("fx_dc_changed", sum(|s| s.fx_dc_changed)),
+        ("fx_dc_freed", sum(|s| s.fx_dc_freed)),
+        ("fx_dc_calls", sum(|s| s.fx_dc_calls)),
+        ("fx_dc_open", sum(|s| s.fx_dc_open)),
+        ("fx_dc_proved_again", sum(|s| s.fx_dc_proved_again)),
+        ("fx_dc_dropped", sum(|s| s.fx_dc_dropped)),
     ]
 }
 

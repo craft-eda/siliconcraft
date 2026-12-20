@@ -55,6 +55,7 @@ use sc_logic::area_extract::{AreaExtractParams, AreaExtractStats, par_area_extra
 use sc_logic::dar::Dc2Params;
 #[cfg(feature = "testing")]
 use sc_logic::dar::dc2_in;
+use sc_logic::dc_resub::DcParams;
 use sc_logic::dc2_units::{Dc2Error, Dc2Stats, par_dc2_in};
 use sc_logic::frozen::{ACTIVE_SWEEP, EDIT, SWEEP};
 #[cfg(feature = "testing")]
@@ -106,6 +107,9 @@ pub enum ScriptCommand {
     Fx {
         /// The most rounds of a unit, at least 1.
         rounds: u32,
+        /// The conflicts of a proof of the resubstitution with don't cares on the nodes of the
+        /// cover, or `None` for rounds without it.
+        dc_conflicts: Option<u64>,
     },
 }
 
@@ -124,6 +128,7 @@ impl ScriptCommand {
             ScriptCommand::Dc2,
             ScriptCommand::Fx {
                 rounds: AreaExtractParams::default().rounds,
+                dc_conflicts: Some(DcParams::default().conflicts),
             },
         ]
     }
@@ -255,6 +260,14 @@ pub enum HookSwitch {
     AreaKeepsAnyRound,
     /// A unit of `fx` may hold gates with a region tag.
     AreaWorksInRegions,
+    /// The don't-care step of `fx` keeps a candidate that the solver refuted.
+    DcTakesRefuted,
+    /// The don't-care step of `fx` keeps a candidate whose proof the budget left open.
+    DcTakesOpen,
+    /// The don't-care step of `fx` does not prove a candidate again whose window changed.
+    DcStaleNotChecked,
+    /// The don't-care step of `fx` keeps a candidate that saves no literal.
+    DcKeepsAny,
 }
 
 impl HookSwitch {
@@ -497,6 +510,18 @@ pub enum FxFault {
     KeepsAnyRound,
     /// A unit may hold gates with a region tag.
     WorksInRegions,
+    /// The resubstitution with don't cares keeps a candidate that the solver refuted with a
+    /// counter-example.
+    DcTakesRefuted,
+    /// The resubstitution with don't cares keeps a candidate whose proof the conflict budget
+    /// left open.
+    DcTakesOpen,
+    /// The resubstitution with don't cares does not prove a candidate again when an earlier
+    /// commit of its batch changed its window.
+    DcStaleNotChecked,
+    /// The resubstitution with don't cares keeps a candidate whatever its literals, and
+    /// replaces a fanin that other nodes read.
+    DcKeepsAny,
 }
 
 impl FxFault {
@@ -506,6 +531,10 @@ impl FxFault {
         FxFault::LeastDivisorFirst,
         FxFault::KeepsAnyRound,
         FxFault::WorksInRegions,
+        FxFault::DcTakesRefuted,
+        FxFault::DcTakesOpen,
+        FxFault::DcStaleNotChecked,
+        FxFault::DcKeepsAny,
     ];
 
     /// The name of the fault in the `MUTATE:` line.
@@ -516,6 +545,10 @@ impl FxFault {
             FxFault::LeastDivisorFirst => "least_divisor_first",
             FxFault::KeepsAnyRound => "keeps_any_round",
             FxFault::WorksInRegions => "works_in_regions",
+            FxFault::DcTakesRefuted => "dc_takes_refuted",
+            FxFault::DcTakesOpen => "dc_takes_open",
+            FxFault::DcStaleNotChecked => "dc_stale_not_checked",
+            FxFault::DcKeepsAny => "dc_keeps_any",
         }
     }
 
@@ -527,6 +560,10 @@ impl FxFault {
             FxFault::LeastDivisorFirst => HookSwitch::AreaLeastDivisorFirst,
             FxFault::KeepsAnyRound => HookSwitch::AreaKeepsAnyRound,
             FxFault::WorksInRegions => HookSwitch::AreaWorksInRegions,
+            FxFault::DcTakesRefuted => HookSwitch::DcTakesRefuted,
+            FxFault::DcTakesOpen => HookSwitch::DcTakesOpen,
+            FxFault::DcStaleNotChecked => HookSwitch::DcStaleNotChecked,
+            FxFault::DcKeepsAny => HookSwitch::DcKeepsAny,
         }
     }
 }
@@ -634,6 +671,17 @@ fn session_fault(session: Faults) -> StepFaults {
     }
 }
 
+/// The session fault of a switch of the don't-care step of `fx`; no fault for another switch.
+fn dc_fault(f: HookSwitch) -> Faults {
+    Faults {
+        fx_dc_takes_refuted: f == HookSwitch::DcTakesRefuted,
+        fx_dc_takes_open: f == HookSwitch::DcTakesOpen,
+        fx_dc_stale_not_checked: f == HookSwitch::DcStaleNotChecked,
+        fx_dc_keeps_any: f == HookSwitch::DcKeepsAny,
+        ..Faults::default()
+    }
+}
+
 impl From<HookSwitch> for StepFaults {
     fn from(f: HookSwitch) -> StepFaults {
         match f {
@@ -723,6 +771,10 @@ impl From<HookSwitch> for StepFaults {
                 fx_in_regions: true,
                 ..Faults::default()
             }),
+            HookSwitch::DcTakesRefuted
+            | HookSwitch::DcTakesOpen
+            | HookSwitch::DcStaleNotChecked
+            | HookSwitch::DcKeepsAny => session_fault(dc_fault(f)),
         }
     }
 }
@@ -800,6 +852,20 @@ pub struct StepReport {
     pub fx_ands_before: u64,
     /// The AND gates of the same units after their last kept round.
     pub fx_ands_after: u64,
+    /// The nodes that the don't-care step of `fx` looked at, over the rounds.
+    pub fx_dc_nodes: u64,
+    /// The nodes that it gave another function or other fanins.
+    pub fx_dc_changed: u64,
+    /// The nodes that it freed.
+    pub fx_dc_freed: u64,
+    /// Its solver calls.
+    pub fx_dc_calls: u64,
+    /// Its calls that the conflict budget left open (the candidate is dropped).
+    pub fx_dc_open: u64,
+    /// Its candidates proved again at the commit.
+    pub fx_dc_proved_again: u64,
+    /// Its candidates dropped at the commit.
+    pub fx_dc_dropped: u64,
 }
 
 impl StepReport {
@@ -961,7 +1027,14 @@ impl LogicCommand {
                         "the knob `logic_opt.fx_rounds` is at least 1".to_owned()
                     ));
                 }
-                rounds => ScriptCommand::Fx { rounds },
+                rounds => ScriptCommand::Fx {
+                    rounds,
+                    dc_conflicts: if flag("logic_opt.fx_dc")? {
+                        Some(u64::from(int("logic_opt.fx_dc_conflicts")?))
+                    } else {
+                        None
+                    },
+                },
             },
             other => {
                 return Err(bad(format!(
@@ -1213,7 +1286,11 @@ impl LogicCommand {
         "fx",
         "Cover the logic without a region tag by cuts of four inputs for area and extract the common divisors of the nodes, by unit"
     )
-    .with_options(&[("rounds", "logic_opt.fx_rounds")])
+    .with_options(&[
+        ("rounds", "logic_opt.fx_rounds"),
+        ("dc", "logic_opt.fx_dc"),
+        ("dc_conflicts", "logic_opt.fx_dc_conflicts"),
+    ])
     .with_repeatable();
 
     /// The passes of the script, in the order of the table of names.
@@ -1342,8 +1419,15 @@ impl LogicCommand {
                         e @ Dc2Error::Unit { .. } => failed(&e),
                     })
             }
-            ScriptCommand::Fx { rounds } => {
-                par_area_extract_in(net, AreaExtractParams { rounds }, job)
+            ScriptCommand::Fx {
+                rounds,
+                dc_conflicts,
+            } => {
+                let dc = dc_conflicts.map(|conflicts| DcParams {
+                    conflicts,
+                    ..DcParams::default()
+                });
+                par_area_extract_in(net, AreaExtractParams { rounds, dc }, job)
                     .map(|area| CommandStats {
                         units: Some(area.units.clone()),
                         area: Some(area),
@@ -1396,6 +1480,13 @@ impl Pass<BitSubject> for LogicCommand {
                     r.fx_divisors += a.divisors;
                     r.fx_ands_before += a.ands_before;
                     r.fx_ands_after += a.ands_after;
+                    r.fx_dc_nodes += a.dc.nodes;
+                    r.fx_dc_changed += a.dc.changed;
+                    r.fx_dc_freed += a.dc.freed;
+                    r.fx_dc_calls += a.dc.calls;
+                    r.fx_dc_open += a.dc.open;
+                    r.fx_dc_proved_again += a.dc.proved_again;
+                    r.fx_dc_dropped += a.dc.dropped;
                 }
                 net
             };

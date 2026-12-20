@@ -191,6 +191,18 @@ pub struct Faults {
     pub fx_keeps_any_round: bool,
     /// A unit of the command `fx` ([`crate::area_extract`]) may hold gates with a region tag.
     pub fx_in_regions: bool,
+    /// The resubstitution with don't cares of `fx` (`dc_resub.rs`) keeps a candidate that the
+    /// solver refuted with a counter-example.
+    pub fx_dc_takes_refuted: bool,
+    /// The resubstitution with don't cares of `fx` keeps a candidate whose proof the conflict
+    /// budget left open.
+    pub fx_dc_takes_open: bool,
+    /// The resubstitution with don't cares of `fx` does not prove a candidate again when an
+    /// earlier commit of its batch changed its window.
+    pub fx_dc_stale_not_checked: bool,
+    /// The resubstitution with don't cares of `fx` keeps a candidate whatever its literals and
+    /// replaces a fanin that other nodes read.
+    pub fx_dc_keeps_any: bool,
     /// The proofs of the parallel sweep read the network as it was, not reduced by the merges
     /// of the earlier rounds.
     pub par_sweep_plain_view: bool,
