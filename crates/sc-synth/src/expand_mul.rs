@@ -1,31 +1,28 @@
-//! `expand_mul`: the form of a product by a constant, chosen by the count of gates.
+//! `expand_mul`: a product by a constant of up to two canonical signed digits is a shift or one
+//! adder.
 //!
 //! The pass runs in the stage `lower` after `csa_merge` and before `Lower`. `lower` makes every
 //! `mul` by a constant one counter tree over the canonical signed digits of the constant (the
-//! general form). A product that `csa_merge` left alone (a lone `mul`) may be cheaper as Word
-//! ops, which `lower` makes of one fixed form each, so the choice is a pass:
+//! general form) and makes no choice. A product that `csa_merge` left alone (a lone `mul`) is
+//! rewritten here into Word ops, which `lower` makes of one fixed form each:
 //!
-//! - one positive digit `2^k` is `shl(x, k)` (`x` for `k = 0`): no gate, never more than the tree;
+//! - one positive digit `2^k` is `shl(x, k)` (`x` for `k = 0`): a shift, no gate;
 //! - one negative digit is `neg(shl(x, k))`;
 //! - two digits (not both negative) are `add(shl(x, k1), shl(x, k2))` or `sub(shl(x, k1),
 //!   shl(x, k2))`;
 //! - every other constant (no digit, three or more, two negative) stays the `mul`, the tree.
 //!
-//! The count model is the gate count of each form built for the product: the AND nodes of the
-//! form in a scratch lowering of `x`, `c.len()` free bits, with the builders of the lowering
-//! itself (`lower::const_form_gates`: `adder` for the three Word ops, `mul_const` for the tree), so
-//! the count is the one `lower` makes for the same ops with an `x` of free bits. It does not
-//! see the bits of `x` that are constant or shared; those only make both forms smaller. The form
-//! of fewer gates wins; a tie goes to the Word ops (the plain form). No threshold and no knob.
+//! The digits are the canonical signed digits (Reitwiesner 1960, Avizienis 1961). The rule is the one
+//! that the lowering applied before this pass existed; it is a rule of the count of digits and
+//! uses no count of gates (the design page `word-optimisation` has the measured alternative).
+//! No threshold other than the digit count and no knob.
 //!
 //! Cost and parallelism: one read-only scan of each module in parallel (`try_map_costed`, costed
-//! by the op count); each distinct constant (width and digits) is counted once for each module,
-//! two scratch lowerings of `O(w log w)` gates each, so the work is that of the products the
-//! module has, never of the design. The edits are serial and edit-sized: new ops for each changed
-//! product, one `replace_uses_map`, `kill_ops` and `reorder_module` for each module that has one
-//! (O(module), run only when a product changes). The Word IR is cloned once. Peak memory is one
-//! plan and one scratch lowering for each module in flight. The output is the same at any thread
-//! count: plans follow op order and every map is a `BTreeMap`.
+//! by the op count). The edits are serial and edit-sized: new ops for each changed product, one
+//! `replace_uses_map`, `kill_ops` and `reorder_module` for each module that has one (O(module),
+//! run only when a product changes). The Word IR is cloned once. Peak memory is one plan for each
+//! module in flight. The output is the same at any thread count: plans follow op order and every
+//! map is a `BTreeMap`.
 //!
 //! The new ops carry the region tag of the `mul`. The golden side of `synth.check` does not run
 //! the pass: it lowers the `mul` as the tree, and the comparison is by function.
@@ -40,7 +37,7 @@ use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 use sc_word::{Bits, OpId, OpKind, OpSpec, Stage, ValueId, WModuleId, WordIr, check_stage};
 
 use crate::codes::SYN1729;
-use crate::lower::{ConstForm, const_digits, const_form_gates};
+use crate::lower::{ConstForm, const_digits};
 use crate::word::WordSubject;
 
 /// A test-only fault of the pass.
@@ -52,8 +49,8 @@ pub enum MulFault {
     SubAsAdd,
     /// A `neg` of the shifted value is the shifted value.
     NegDropped,
-    /// The form of more gates is taken.
-    FlipChoice,
+    /// No product is rewritten: every one stays the `mul`.
+    KeepTree,
     /// The ops made do not carry the region tag of the `mul`.
     DropTag,
     /// The old `mul` stays and keeps its readers.
@@ -66,7 +63,7 @@ impl MulFault {
         MulFault::WrongShift,
         MulFault::SubAsAdd,
         MulFault::NegDropped,
-        MulFault::FlipChoice,
+        MulFault::KeepTree,
         MulFault::DropTag,
         MulFault::KeepOld,
     ];
@@ -78,7 +75,7 @@ impl MulFault {
             MulFault::WrongShift => "wrong_shift",
             MulFault::SubAsAdd => "sub_as_add",
             MulFault::NegDropped => "neg_dropped",
-            MulFault::FlipChoice => "flip_choice",
+            MulFault::KeepTree => "keep_tree",
             MulFault::DropTag => "drop_tag",
             MulFault::KeepOld => "keep_old",
         }
@@ -113,23 +110,6 @@ pub struct ExpandMul {
     pub counts: MulCounts,
 }
 
-/// The form of the product with the constant `bits`: `None` is the tree.
-///
-/// Ties go to the Word ops. With `flip` the form of more gates is taken (the fault of the tests).
-#[must_use]
-pub fn choose(bits: &[bool], flip: bool) -> Option<ConstForm> {
-    let form = ConstForm::of_digits(&const_digits(bits))?;
-    if let ConstForm::Shift(_) = form {
-        // No gate: never more than the tree.
-        return if flip { None } else { Some(form) };
-    }
-    let (forms, tree) = (
-        const_form_gates(bits, Some(form)),
-        const_form_gates(bits, None),
-    );
-    ((forms <= tree) != flip).then_some(form)
-}
-
 /// One product that becomes Word ops.
 #[derive(Debug)]
 struct Plan {
@@ -159,8 +139,7 @@ fn const_bits(ir: &WordIr, v: ValueId) -> Option<Vec<bool>> {
 fn plan_module(ir: &WordIr, m: WModuleId, fault: Option<MulFault>) -> (Vec<Plan>, u32) {
     let mut plans = Vec::new();
     let mut trees = 0;
-    let mut cache: BTreeMap<(usize, ConstForm), bool> = BTreeMap::new();
-    let flip = fault == Some(MulFault::FlipChoice);
+    let keep = fault == Some(MulFault::KeepTree);
     for op in ir.ops_of(m) {
         if ir.op_kind(op) != OpKind::Mul {
             continue;
@@ -174,19 +153,10 @@ fn plan_module(ir: &WordIr, m: WModuleId, fault: Option<MulFault>) -> (Vec<Plan>
             (Some(b), None) => (args[1], args[0], b),
             (None, None) => continue,
         };
-        let digits = const_digits(&bits);
-        let Some(form) = ConstForm::of_digits(&digits) else {
+        let Some(form) = ConstForm::of_digits(&const_digits(&bits)).filter(|_| !keep) else {
             trees += 1;
             continue;
         };
-        let w = bits.len();
-        let take = *cache
-            .entry((w, form))
-            .or_insert_with(|| choose(&bits, flip).is_some());
-        if !take {
-            trees += 1;
-            continue;
-        }
         plans.push(Plan {
             op,
             result: result(ir, op),
@@ -371,7 +341,7 @@ impl ExpandMul {
     /// The description of the pass.
     pub const META: PassMeta = PassMeta::new(
         "expand_mul",
-        "Choose a shift, one adder or the counter tree for each product by a constant",
+        "Rewrite a product by a constant of up to two digits as a shift or one adder",
         IrKind::Word,
     )
     .with_parts(&[Fact::Word], &[Fact::Word])

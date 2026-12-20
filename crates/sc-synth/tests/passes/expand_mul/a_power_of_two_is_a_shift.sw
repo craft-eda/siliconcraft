@@ -15,4 +15,3 @@ module "top" {
 # CHECK-NEXT:   %1 = const 0x2 : i4
 # CHECK-NEXT:   %2 = shl %0, %1 : i4
 # CHECK-NEXT: }
-# CHECK-NOT: mul

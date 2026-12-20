@@ -16,16 +16,8 @@ use sc_synth::codes::{SYN0001, SYN0109, SYN0110};
 use sc_synth::pins::{meet_notes, port_meet_bits};
 use sc_synth::{
     BoundaryPins, CsaMerge, CsaRecord, CsaRefinement, DatapathKnobs, DontUse, ExpandArrayGet,
-    ExpandRefinement, ExpandShiftx, FfExtract, Inline, InlineRefinement, Lower, LowerOpts,
-    LowerRefinement, MatchLib, MemoryMap, MemoryMapRefinement, MemoryShare, PortConstants,
-    Predecode, PropagationRefinement, RefineUndef, RetypeArrayReg, RetypeRefinement, Sroa,
-    SroaRefinement, TOPS, Tops, WordPassKnobs, WordRefinement, WordSubject, applied_in, blocks_in,
-    has_unknown, pin_rows, registers_of, tops_in, word_ids_of,
-};
-use sc_synth::{
-    BoundaryPins, CopyMode, CsaMerge, CsaRecord, CsaRefinement, DatapathKnobs, DontUse,
-    ExpandArrayGet, ExpandMul, ExpandRefinement, ExpandShiftx, FfExtract, Inline, InlineRefinement,
-    Lower, LowerOpts, LowerRefinement, MatchLib, MemoryMap, MemoryMapRefinement, MemoryShare,
+    ExpandMul, ExpandRefinement, ExpandShiftx, FfExtract, Inline, InlineRefinement, Lower,
+    LowerOpts, LowerRefinement, MatchLib, MemoryMap, MemoryMapRefinement, MemoryShare,
     PortConstants, Predecode, PropagationRefinement, RefineUndef, RetypeArrayReg, RetypeRefinement,
     Sroa, SroaRefinement, TOPS, Tops, WordPassKnobs, WordRefinement, WordSubject, applied_in,
     blocks_in, has_unknown, pin_rows, registers_of, tops_in, word_ids_of,
@@ -589,7 +581,7 @@ impl Command<Ctx> for LowerCmd {
                 );
             }
         }
-        // The products by a constant that `csa_merge` left alone take the form of fewest gates.
+        // The products by a constant that `csa_merge` left alone are rewritten by their digits as a shift or one adder.
         if plan.has(ExpandMul::META.name) {
             let mut expand = ExpandMul::new();
             let mut subject = WordSubject {

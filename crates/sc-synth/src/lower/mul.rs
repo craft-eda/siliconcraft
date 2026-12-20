@@ -21,8 +21,8 @@
 //! - a factor that is a constant: canonical signed digits (Reitwiesner 1960; Avizienis 1961), so
 //!   that a constant `c` is a sum of `+-(x << k)` with no two adjacent digits. A power of two is
 //!   a shift (Bernstein 1986). `lower` builds every such product as the counter tree over the
-//!   digits and makes no choice; the pass `expand_mul` takes a shift, a `neg` or one adder where
-//!   it has fewer gates;
+//!   digits and makes no choice; the pass `expand_mul` takes a shift, a `neg` or one adder for up
+//!   to two digits;
 //! - both factors are stated sign extensions of narrower values: the Baugh-Wooley array (Baugh
 //!   and Wooley 1973) on the `n` and `k` low bits, the sign bits being the top bit of each. The
 //!   sign bit rows are complemented and a constant makes up the difference, so every row is
@@ -502,8 +502,8 @@ impl Lowerer<'_> {
     }
 
     /// `x * c` for the constant `c`: the counter tree over the canonical signed digits of `c`,
-    /// one form for every constant. The pass `expand_mul` takes a product out of the tree where
-    /// a shift or one adder has fewer gates.
+    /// one form for every constant. The pass `expand_mul` takes a product of up to two digits out
+    /// of the tree.
     fn mul_const(
         &mut self,
         m: BModuleId,
@@ -532,56 +532,6 @@ impl Lowerer<'_> {
                 .collect();
             Ok(product_built(sum, (x, w), (&bits, w), false, true))
         })
-    }
-
-    /// The gates of `x * c` in the form `form`, for `x` of `c.len()` free bits: the AND nodes
-    /// that a scratch lowering of the form makes, with no library and no region. `None` is the
-    /// counter tree, `Some` the Word ops of the form. The count
-    /// is the one the lowering of the same ops makes, because it calls the builders of the
-    /// lowering (`adder`, `mul_const`).
-    pub(crate) fn const_form_gates(c: &[bool], form: Option<ConstForm>) -> u64 {
-        let word = sc_word::WordIr::new();
-        let mut lw = Lowerer::scratch(&word);
-        let m = lw.bit.add_module("m");
-        let mut x = Vec::with_capacity(c.len());
-        for i in 0..c.len() {
-            match lw.bit.add_input(m, "x", bit(i)) {
-                Ok(l) => x.push(l),
-                Err(_) => return u64::MAX,
-            }
-        }
-        let before = lw.bit.node_count();
-        let made = match form {
-            None => lw.mul_const(m, &x, c, None),
-            Some(f) => lw.const_form(m, &x, f),
-        };
-        if made.is_err() {
-            return u64::MAX;
-        }
-        u64::from(lw.bit.node_count() - before)
-    }
-
-    /// The bits of the Word ops of `form` on `x`: what `lower` makes of them.
-    fn const_form(&mut self, m: BModuleId, x: &[Lit], form: ConstForm) -> R<Vec<Lit>> {
-        let w = x.len();
-        let complement = |v: Vec<Lit>| -> Vec<Lit> { v.iter().map(|l| l.not()).collect() };
-        match form {
-            ConstForm::Shift(k) => Ok(shifted(x, k)),
-            ConstForm::Neg(k) => {
-                let zero = vec![Lit::FALSE; w];
-                self.adder(m, &zero, &complement(shifted(x, k)), Lit::TRUE, None)
-            }
-            ConstForm::Add(k1, k2) => {
-                self.adder(m, &shifted(x, k1), &shifted(x, k2), Lit::FALSE, None)
-            }
-            ConstForm::Sub(k1, k2) => self.adder(
-                m,
-                &shifted(x, k1),
-                &complement(shifted(x, k2)),
-                Lit::TRUE,
-                None,
-            ),
-        }
     }
 }
 
@@ -621,13 +571,6 @@ impl ConstForm {
     }
 }
 
-/// The gates of the product of `x` of `c.len()` bits by the constant `c`, in the counter tree
-/// (`None`) or in the Word ops of `form`: the count that the pass `expand_mul` compares.
-#[must_use]
-pub fn const_form_gates(c: &[bool], form: Option<ConstForm>) -> u64 {
-    Lowerer::const_form_gates(c, form)
-}
-
 /// The canonical signed digits of the unsigned constant `bits`: `(position, negative)`.
 #[must_use]
 pub fn const_digits(bits: &[bool]) -> Vec<(usize, bool)> {
@@ -636,7 +579,7 @@ pub fn const_digits(bits: &[bool]) -> Vec<(usize, bool)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConstForm, csd};
+    use super::csd;
 
     fn value(digits: &[(usize, bool)]) -> i128 {
         digits
@@ -667,34 +610,5 @@ mod tests {
         // 7 is 8 - 1.
         let d = csd(&[true, true, true, false, false]);
         assert_eq!(d, [(0, true), (3, false)]);
-    }
-
-    #[test]
-    fn the_count_of_each_form_is_the_gates_of_the_lowering() {
-        // (width, constant, gates of the counter tree, gates of the Word ops of the digits),
-        // from `x * c` lowered through `lower` at 8 and 5 bits (nodes less the inputs and the
-        // constant node).
-        let table: [(usize, u64, u64, u64); 6] = [
-            (8, 0x3, 35, 39),
-            (8, 0x5, 28, 28),
-            (8, 0xff, 15, 17),
-            (8, 0xc1, 8, 29),
-            (5, 0x3, 17, 15),
-            (5, 0x1c, 4, 3),
-        ];
-        for (w, c, tree, form) in table {
-            let bits: Vec<bool> = (0..w).map(|i| c >> i & 1 == 1).collect();
-            let f = ConstForm::of_digits(&csd(&bits));
-            assert_eq!(
-                super::const_form_gates(&bits, None),
-                tree,
-                "tree {c:#x} at {w}"
-            );
-            assert_eq!(
-                super::const_form_gates(&bits, f),
-                form,
-                "form {f:?} of {c:#x} at {w}"
-            );
-        }
     }
 }

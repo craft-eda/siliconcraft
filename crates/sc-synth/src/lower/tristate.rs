@@ -91,9 +91,7 @@ impl Lowerer<'_> {
                     Some(t) => {
                         md.tri_used.insert(t.src);
                         md.has_tri = true;
-                        let Some(cell) =
-                            self.lib.and_then(|l| l.tristates().first()).map(|c| c.cell)
-                        else {
+                        let Some(cell) = self.lib.tristates().first().map(|c| c.cell) else {
                             return Err(Diagnostic::new(
                                 SYN0103,
                                 format!(

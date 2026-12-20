@@ -106,13 +106,13 @@ impl Lowerer<'_> {
                 format!("instance {name:?} of library cell {cell_name:?}: {what}"),
             )
         };
-        let Some((set, cell)) = self.libs.and_then(|l| Some((l, l.cell(&cell_name)?))) else {
+        let Some(cell) = self.libs.cell(&cell_name) else {
             return Err(bad(
                 SYN0108,
                 "the loaded library set has no such cell".to_owned(),
             ));
         };
-        let master = set.master(cell);
+        let master = self.libs.master(cell);
         let mut in_pins = Vec::new();
         let mut out_pins = Vec::new();
         for port in &self.ops_by_module[callee.index()] {

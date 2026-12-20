@@ -39,7 +39,7 @@ mod hier;
 mod logic;
 mod macc;
 mod mul;
-pub use mul::{ConstForm, const_digits, const_form_gates};
+pub use mul::{ConstForm, const_digits};
 pub(crate) use mul::{Matrix, ProductForm};
 pub mod prove;
 mod select;
@@ -273,10 +273,8 @@ pub(crate) struct ModState {
 )]
 pub(crate) struct Lowerer<'a> {
     pub(crate) word: &'a WordIr,
-    /// The libraries: `None` for the scratch lowering that only counts the gates of a form
-    /// ([`Lowerer::scratch`]), which has no cells.
-    pub(crate) libs: Option<&'a LibSet>,
-    pub(crate) lib: Option<&'a MatchLib>,
+    pub(crate) libs: &'a LibSet,
+    pub(crate) lib: &'a MatchLib,
     pub(crate) bit: BitIr,
     /// The gates of the module being lowered by (is XOR, fanin, fanin, region): the gate
     /// helpers reuse a gate that exists. Only looked up, never iterated, so it cannot reach an
@@ -437,14 +435,6 @@ pub fn lower_live(
 
 impl<'a> Lowerer<'a> {
     pub(crate) fn new(word: &'a WordIr, libs: &'a LibSet, lib: &'a MatchLib) -> Lowerer<'a> {
-        let mut l = Lowerer::scratch(word);
-        l.libs = Some(libs);
-        l.lib = Some(lib);
-        l
-    }
-
-    /// A lowering with no libraries, for the ops that need no cell.
-    pub(crate) fn scratch(word: &'a WordIr) -> Lowerer<'a> {
         let mut ops_by_module =
             vec![Vec::new(); word.modules().last().map_or(0, |m| m.index() + 1)];
         for i in 0..word.op_count() {
@@ -458,8 +448,8 @@ impl<'a> Lowerer<'a> {
         }
         Lowerer {
             word,
-            libs: None,
-            lib: None,
+            libs,
+            lib,
             bit: BitIr::new(),
             strash: sc_bit::hash::HashTable::new(),
             levels: HashMap::new(),

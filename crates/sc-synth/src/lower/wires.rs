@@ -115,9 +115,8 @@ impl Lowerer<'_> {
         width: u32,
         bit: u32,
     ) -> Option<u16> {
-        let libs = self.libs?;
-        let cell = libs.cell(self.word.module_name(callee))?;
-        inout_pin_of(libs.master(cell), name, width, bit)
+        let cell = self.libs.cell(self.word.module_name(callee))?;
+        inout_pin_of(self.libs.master(cell), name, width, bit)
     }
 
     /// The wires of the module, after its body.
