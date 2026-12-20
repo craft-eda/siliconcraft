@@ -2,8 +2,8 @@
 //! command `fx` of the stage `logic_opt`.
 //!
 //! **A round** on the job of a unit: the area-oriented cover by cuts of four leaves
-//! ([`crate::area_cover`]), each node of the cover as an irredundant sum of products
-//! ([`crate::isop`]), the fast extraction of common divisors across the nodes ([`crate::fx`]),
+//! (`area_cover.rs`), each node of the cover as an irredundant sum of products
+//! ([`crate::isop`]), the fast extraction of common divisors across the nodes (`fx.rs`),
 //! then every node factored ([`crate::factor`]) and made as hashed AND gates, and one `dc2`
 //! ([`crate::dar::dc2_in`]) on the result. A round is kept only when it has fewer AND gates than
 //! the job it started from; the first round that is not kept ends the unit, and at most

@@ -180,10 +180,10 @@ pub struct Faults {
     /// `dc2` by units has no guard against a loop: a forwarded output is written, and so is an
     /// output whose new literal reads a changed output.
     pub dc2_loop_guards_off: bool,
-    /// The area cover ([`crate::area_cover`]) gives every node the first cut of its set, with no
+    /// The area cover (`area_cover.rs`) gives every node the first cut of its set, with no
     /// ranking by area flow and no area recovery.
     pub area_cover_first_cut: bool,
-    /// The extraction ([`crate::fx`]) takes the divisor with the smallest saving above 0 each
+    /// The extraction (`fx.rs`) takes the divisor with the smallest saving above 0 each
     /// time, not the one with the largest.
     pub fx_least_divisor: bool,
     /// The command `fx` ([`crate::area_extract`]) keeps a round that does not have fewer AND
