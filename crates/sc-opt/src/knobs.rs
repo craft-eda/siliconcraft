@@ -63,7 +63,7 @@ sc_api::knobs! {
         timing_trees: bool = true, any, proposed, experimental, semantic;
         /// Whether the stage ends with the setup repair on its trial placement: the moves of the
         /// phase `setup` of `optimize`, timed with the Steiner wires of the trial, so the netlist
-        /// leaves synthesis sized for the wire load it will have.
+        /// leaves synthesis sized for the wires of the trial placement.
         setup: bool = false, any, proposed, experimental, semantic;
     }
 }
