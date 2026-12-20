@@ -249,8 +249,9 @@ sc_api::knobs! {
         /// compare and a subtract of one pair as one subtract, `eq` of a sum without a carry chain
         /// and `ult` of a sum as a borrow (rules 10 to 12).
         compare_rules: bool = true, any, proposed, experimental, semantic;
-        /// Rule 12b also for a sum that other ops read: the compare no longer waits for the
-        /// carry (a timing rule).
+        /// Rule 12b also for a sum that other ops read: the sum stays for them and the compare
+        /// no longer waits for the carry (a timing rule). Off: measured on the design page
+        /// "Word IR optimisation": the longest path of one design grows.
         add_eq_shared: bool = false, any, proposed, experimental, semantic;
         /// Narrow ops by known bits, value ranges and demanded bits (the pass `width_reduce`). Off,
         /// the pass narrows only the dividends of guarded divisions. The pass is in the

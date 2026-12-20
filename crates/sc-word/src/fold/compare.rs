@@ -15,11 +15,16 @@
 //!   bit, `d = sub(zext(a), zext(b))`: the difference is the low bits and the compare is the top
 //!   bit (the borrow). The signed form extends with the sign and reads the sign of `d`, which
 //!   is exact on `w + 1` bits (no overflow term). One carry chain instead of two.
-//! - Rule 12b, `eq(add(a, b), k)`: the carry-free test of Cortadella and Llaberia (IEEE TC
-//!   41(11), 1992, 1484-1488, DOI 10.1109/12.177318; not held, not read): per bit `a_i ^ b_i ^ k_i`
-//!   must equal the carry into bit `i` of a sum equal to `k`, `(a_{i-1} & b_{i-1}) |
-//!   ((a_{i-1} | b_{i-1}) & !k_{i-1})`, 0 at bit 0. It fires when the sum has no other reader; with
-//!   another reader only under [`FoldFlag::AddEqShared`] (a timing rule).
+//! - Rule 12b, `eq(s, k)` for a sum `s`: the carry-free test of Cortadella and Llaberia (IEEE TC
+//!   41(11), 1992, 1484-1488, DOI 10.1109/12.177318; not held, not read): per bit `x_i ^ y_i ^ k_i`
+//!   must equal the carry into bit `i` of a sum equal to `k`, `(x_{i-1} & y_{i-1}) |
+//!   ((x_{i-1} | y_{i-1}) & !k_{i-1})`, and the carry in of the sum at bit 0. The sum is
+//!   `add(x, y)`, `add(x, y)` plus a zero-extended bit (the carry in; one `add` or two) or
+//!   `sub(x, y)` (`x + !y + 1`), read whole or through an `extract` from bit 0 (the bits above
+//!   are not tested) or from bit 1 (the carry into the row is the carry out of bit 0). A window
+//!   from a higher bit is not read: the carry into it is a chain. `eq(sub(a, b), 0)` from bit 0
+//!   is `eq(a, b)` (`sub_eq_zero`). Both fire when the sum has no other reader; with another
+//!   reader only under [`FoldFlag::AddEqShared`] (a timing rule).
 //! - Rule 12c, `ult(add(zext(x), zext(y)), c)` where the sum does not wrap: the compare is the top
 //!   bit of `x + y + !c + 1` on `w + 1` bits (a sum of four addends in carry-save form and one
 //!   carry chain), when the sum has no other reader.

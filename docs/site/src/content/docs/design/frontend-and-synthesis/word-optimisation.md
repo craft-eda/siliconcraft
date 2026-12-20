@@ -223,8 +223,42 @@ The share itself pays where the operands are wide variables. Two exclusive 32-bi
 | `cvfpu.fp32_fma` | 5516 / 33143 | 5393 / 32983 |
 | `serial_link.default` | 9985 / 98996 | 9726 / 98830 |
 
+### Equality of a sum that other ops read
+
+`synth.word.add_eq_shared` is off by default. On, the rule `add_eq_carry_free` also takes a sum with other readers: the sum stays for them and the compare gets a row and an AND of its own. `ibex.minimal` has one such compare, the branch decision of the ALU: `eq(extract(add(zext(x), zext(y)), 1, 32), 0)` on the 34-bit adder that the ALU shares between its operations (the operands are selects, bit 0 carries the carry in). `cv32e40p.default` has none, and every number of it is the same with the switch on and off.
+
+`bench corpus synth --threads 8`, one binary, the switch off against on (`--set synth.word.add_eq_shared=true`), each point at its period and at one picosecond more and less, median and range; `synth.check` proves every output in every run (5982 of `ibex.minimal`). Areas in um2, the longest path in ns from the report without wires after `synthesize`:
+
+| kit, period (ps) | switch | AND nodes after `lower` stage | map area | area after `buffer` | longest path |
+|---|---|---|---|---|---|
+| ASAP7, 2000 | off | 19056 | 1642.0 | 1704.4 [1704.0..1704.6] | 1.518 [1.502..1.540] |
+| ASAP7, 2000 | on | 19215 | 1652.6 | 1679.2 [1678.3..1679.2] | 1.461 [1.457..1.461] |
+| ASAP7, 1000 | off | 19056 | 1647.4 | 1756.6 [1756.6..1839.2] | 1.477 [1.447..1.477] |
+| ASAP7, 1000 | on | 19215 | 1656.4 | 1757.7 [1756.6..1757.7] | 1.538 [1.538..1.547] |
+| sky130, 13000 | off | 19056 | 102304.4 | 107842.2 | 10.321 |
+| sky130, 13000 | on | 19215 | 102904.9 | 108724.3 | 9.551 |
+
+The period is met at ASAP7 2000 and at sky130 13000, so only ASAP7 1000 shows what the flow can reach. There, over eleven periods from 992 to 1008, the longest path is 1.474 [1.397..1.524] off and 1.546 [1.524..1.551] on, and the area after `buffer` 1835.5 [1756.6..1841.6] off and 1756.6 [1728.9..1782.8] on.
+
+The endpoints behind the branch decision arrive earlier. Period less slack of the worst endpoint of each group, in ps, same runs (three periods):
+
+| endpoints | ASAP7 1000 off | ASAP7 1000 on | sky130 13000 off | sky130 13000 on |
+|---|---|---|---|---|
+| `id_stage_i/g_branch_set_flop.branch_set_raw_q` | 1150 [1150..1183] | 1037 [1036..1037] | 7578 | 6571 |
+| `id_stage_i/branch_jump_set_done_q` | 1285 [1285..1321] | 1160 [1159..1160] | 8950 | 7609 |
+| `id_stage_i/id_fsm_q` | 1179 [1179..1224] | 1084 [1083..1084] | 7728 | 6728 |
+| `id_stage_i/controller_i/ctrl_fsm_cs` | 1353 [1353..1377] | 1251 [1249..1251] | 9187 | 8259 |
+| `if_stage_i/instr_valid_id_q` | 1311 [1311..1338] | 1162 [1161..1162] | 9510 | 8272 |
+| `if_stage_i/compressed_decoder_i/cm_state_q` | 1424 [1424..1466] | 1340 [1339..1340] | 10344 | 9280 |
+| valid bits of the fetch FIFO | 1362 [1362..1392] | 1279 [1278..1279] | 10424 | 9676 |
+| clock gate enables | 1385 [1385..1403] | 1316 [1315..1316] | 10458 | 9577 |
+| register file | 1500 [1445..1500] | 1563 [1563..1571] | 9056 | 8744 |
+
+The register file is the reason for the default: at the one point where the period is not met, its worst endpoint, at the end of the multiplier, is later than in every run with the switch off, and it is the longest path of the design. Two things differ on the way there. The `datapath` stage no longer chooses the architecture of the ALU adder: the row of the compare reads `x & y` and `x ^ y`, the lowering makes each one gate with the generate and propagate gates of the adder (a gate inside an adder region is shared with the logic around it), so the region is read from outside its outputs and keeps the adder of the lowering (`read_from_outside`; off, the stage picks another prefix graph there and gains 78 ps in its trial). And in the pair of runs at 1000 the two longest paths differ before the multiplier, not after it: the launching flop (bit 24 of the instruction register, the read address of the register file) drives more load and one more buffer with the switch on, 219 ps against 143 ps to the first gate of the address decode, while the multiplier and the write-back take the same time.
+
 ## What would change it
 
+- `synth.word.add_eq_shared` is turned on when the longest path of `ibex.minimal` at ASAP7 1000 is within the range of the runs with it off. Two changes can bring that: an adder whose sum an equality reads keeps its choice in the `datapath` stage (the boundary of the region allows readers of the first gate level, or the row gets gates of its own), and the buffering of the launch nets of the longest path no longer moves with logic elsewhere.
 - A design with registers or ports whose ranges are known: sequential ranges as inductive claims, and the facts that every instance gives about an input port, with the change to the self-check that draws the inputs of a module under them.
 - A measured loss on area or on the critical path that the merge causes through a longer addend tree: the rule that keeps a value out of the merge when an `add` reads it.
 - A design where duplicates sit in different modules: a numbering across the instance tree, with the port facts of the whole view.
