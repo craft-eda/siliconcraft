@@ -50,7 +50,7 @@ pub struct BoundaryPins {
 
 impl BoundaryPins {
     /// The buffers the copy makes in the netlist: each port bit of a parent that stands at
-    /// several places has one buffer for each of them once the shared content is expanded.
+    /// several places has one buffer for each of them once the block is copied for each instance.
     #[must_use]
     pub fn buffers(&self) -> usize {
         self.parents
@@ -257,7 +257,7 @@ impl Pass<BitSubject> for Inline {
             holds.retain(|(m, _)| *m == top);
         }
         let (mut flat, copied) = if reaches {
-            // With a boundary below the top (a block, or a shared content) the copy keeps its
+            // With a boundary below the top (a block) the copy keeps its
             // instances. The buffers of the hierarchy pins go into the plan of the parent whose
             // content has the scope.
             drop(phase);

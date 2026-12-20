@@ -382,9 +382,16 @@ pub fn inline_same_function(before: &BitIr, after: &BitIr) -> Res<()> {
 /// The function of a pass on a hierarchy that keeps it: both sides copied into one module
 /// (the plain copy, no pins) and compared at the cut points they have.
 pub fn hier_same_function(before: &BitIr, after: &BitIr) -> Res<()> {
+    // A case has one root: the copy of a second root would go unchecked.
     let flat = |ir: &BitIr| -> Res<BitIr> {
-        let top = *ir.roots().first().ok_or("the IR has no root module")?;
-        fixture::inline_flat(ir, top).map_err(|d| show(&d))
+        let roots = ir.roots();
+        let [top] = roots.as_slice() else {
+            return Err(format!(
+                "the function check takes one root module, the IR has {}",
+                roots.len()
+            ));
+        };
+        fixture::inline_flat(ir, *top).map_err(|d| show(&d))
     };
     // The buffers of the hierarchy pins of a kept content are wires for the function; their
     // names have the scope path of the content, which a copy of the whole tree refuses.

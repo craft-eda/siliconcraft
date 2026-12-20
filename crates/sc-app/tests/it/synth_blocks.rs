@@ -13,7 +13,6 @@ use sc_bit::{BIT, BitIr};
 use sc_cmd_base::BuildId;
 use sc_db::Db;
 use sc_kernel::Ctx;
-use sc_synth::shared::gates_of;
 use sc_synth::{TOPS, Tops};
 use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 use serde_json::{Value, json};
@@ -184,7 +183,12 @@ fn gates(ir: &BitIr, name: &str) -> u32 {
         .into_iter()
         .filter(|&n| ir.node_module(n) == Some(m) && gates_of_kind(ir, n))
         .count();
-    gates_of(ir, m) - u32::try_from(unread).unwrap()
+    let all = ir
+        .nodes_of(m)
+        .into_iter()
+        .filter(|&n| gates_of_kind(ir, n))
+        .count();
+    u32::try_from(all - unread).unwrap()
 }
 
 fn gates_of_kind(ir: &BitIr, n: sc_bit::NodeId) -> bool {

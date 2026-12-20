@@ -192,7 +192,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0104,
         summary: "port not valid",
-        explanation: "A port names a module that exists and a string of the pool (the ports of a dead module, such as one retired by `merge_equal`, are not checked). The bits of one name are unique and ascending in port order, for inputs and outputs apart. An input port is driven by the uncomplemented input node that names the port back. An output port is driven by a valid literal. The vector mark of a port is on bit 0 of a name that has no other bit. Severity: error.",
+        explanation: "A port names a module that exists and a string of the pool (the ports of a dead module are not checked). The bits of one name are unique and ascending in port order, for inputs and outputs apart. An input port is driven by the uncomplemented input node that names the port back. An output port is driven by a valid literal. The vector mark of a port is on bit 0 of a name that has no other bit. Severity: error.",
     },
     CodeInfo {
         code: BIT0105,

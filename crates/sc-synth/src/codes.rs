@@ -76,10 +76,8 @@ pub const SYN0130: Code = Code::note("SYN0130");
 pub const SYN0132: Code = Code::note("SYN0132");
 /// The golden side of `synth.check` lowered a chained sum as a counter tree again.
 pub const SYN0133: Code = Code::error("SYN0133");
-/// Modules with equal content were merged after the lowering.
-pub const SYN0134: Code = Code::note("SYN0134");
-/// A module that stands for merged modules is not a boundary.
-pub const SYN0136: Code = Code::error("SYN0136");
+// `SYN0134` and `SYN0136` (modules of equal content merged; a merged module that is no boundary)
+// are retired and never reused: the merge is gone.
 /// The split of the hold entries of a `onehot_mux` changed what a module shows.
 pub const SYN0137: Code = Code::error("SYN0137");
 /// Regions of the lowering (adders, sums, carry chains and array reads) could not open, so they
@@ -532,6 +530,8 @@ pub const SYN1508: Code = Code::error("SYN1508");
 pub const SYN1509: Code = Code::error("SYN1509");
 /// The library set of a pass test cannot be put in the database of the run.
 pub const SYN1510: Code = Code::error("SYN1510");
+/// A block that a pass in a `pass.<ir>` pipeline names is no module of the IR text.
+pub const SYN1511: Code = Code::error("SYN1511");
 
 /// The input of a netlist pass fails the netlist verifier.
 pub const SYN1601: Code = Code::error("SYN1601");
@@ -802,11 +802,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "When the proof of a counter tree of the golden side of `synth.check` does not finish (`SYN0132`), the root of the sum goes into the exclusion set of `csa_merge`, the pass runs again from the Word IR before it and the golden side is lowered again, with that root as the ops it was (chained adders). An excluded root was proved again as a counter tree, or no root was new, so another lowering would give the same circuit and the loop would not end. This is a fault of the lowering, not of the design or the netlist; the check stops. Report it with the design. Severity: error.",
     },
     CodeInfo {
-        code: SYN0134,
-        summary: "modules with equal content are one module",
-        explanation: "After the lowering, Bit IR modules with equal content are merged, so the later passes work once for each distinct content. Two modules have equal content when every field a pass reads is equal (logic, names, ports in order, library cells and the instances below them by content); a module of another parameter set with different logic is a different content. The message gives the number of modules merged, and for each definition (found by the parameter-set and copy links of the hierarchy record, never from the module name) the number of distinct contents and the number of occurrences in the design. One note for the design. Severity: note.",
-    },
-    CodeInfo {
         code: SYN0137,
         summary: "the split of the hold entries of a onehot_mux changed what the module shows",
         explanation: "Before it takes the controls, `ff_extract` splits the entry of a `onehot_mux` that is the register output off the data of the register, `mux(bit, q, onehot_mux(rest))`. The split is an equality: the value of every op that something reads is the same, `undef` bits included, so it is not a refinement of an `undef`. The pass checks it on random patterns, with all zeros and all ones, by the reference evaluator on the module before and after: the outputs, the operands of the latches, clock gates and instances, the next state of every register and the asynchronous reset signal and value. The message names the value and the pattern. The fault is in the pass, not in the design; the Word IR is left as it was. Severity: error.",
@@ -825,11 +820,6 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0138,
         summary: "regions could not open: their adders, sums, carry chains and array reads are not marked",
         explanation: "The lowering opens a region for every adder, carry chain, sum and marked array read, and numbers the regions from the first free region of the design. The tag of a region is its number plus one and the key of the gate hash holds at most `sc_bit::hash::MAX_TAG`, so a region whose number is past that limit, whose number overflows 32 bits, or whose count does not fit 32 bits cannot open. Its gates are built without a region of their own and carry the region of the op, so the circuit is the same and the later passes that read the marks see no adder there. A region is counted only when its build made a gate, as an open region would have been kept. The note is raised once per lowering run and gives the count of regions that could not open. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0136,
-        summary: "a merged module is not a boundary",
-        explanation: "Only a content that stays shared may be merged: the merge keeps apart each module of a group of equal content that the share rule copies into its parents, and every top, so a merged module has two or more occurrences and saves enough gates to be a boundary. After the merge the stage `lower` checks this, because a module that is merged and then copied into its parents has lost the constants that each of its members could use, and a pipeline of the stage that leaves out the pass `inline` would leave it as a module. This is a fault of the merge or of the boundary set, not of the design; the command stops and the design is as it was. Report it with the design. Severity: error.",
     },
     CodeInfo {
         code: SYN0540,
@@ -1835,6 +1825,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1510,
         summary: "the library set of a pass test cannot be put in the database of the run",
         explanation: "A pass test or a pass command that runs on an IR text gives the library set to the database it runs in, and the database refused it. The message gives the reason. Nothing runs. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1511,
+        summary: "a block that a pass in the pipeline names is no module",
+        explanation: "The option `blocks` of a pass in a pipeline text lists definition names that the pass keeps as blocks, as `design.block` does. A name of the list matches no module of the IR text, so the pass would keep nothing for it. The message names the pass, the column and the name. Nothing runs. Severity: error.",
     },
     CodeInfo {
         code: SYN1601,

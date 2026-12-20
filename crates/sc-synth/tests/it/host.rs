@@ -63,7 +63,6 @@ fn the_list_of_mutations_is_every_name_once() {
             + sc_synth::DffFault::ALL.len()
             + sc_synth::inline::PinFault::ALL.len()
             + sc_synth::FactFault::ALL.len()
-            + sc_synth::MergeFault::ALL.len()
     );
     for (i, m) in all.iter().enumerate() {
         assert!(!all[..i].contains(m), "{m:?} twice");
@@ -99,6 +98,16 @@ fn a_bit_pipeline_refuses_what_it_cannot_run() {
     assert_eq!(code("bit("), "SYN1501");
     run_bit(&mut b, "bit(dce)", None).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(b.print(), BIT);
+}
+
+#[test]
+fn a_block_that_matches_no_module_is_syn1511_and_a_named_one_runs() {
+    let mut b = BitText::read(BIT, "b").unwrap();
+    let d = run_bit(&mut b, "bit(port_constants{blocks=[\"nothing\"]})", None).unwrap_err();
+    assert_eq!(d.code().as_str(), "SYN1511");
+    assert!(format!("{d:?}").contains("`nothing`"), "{d:?}");
+    run_bit(&mut b, "bit(port_constants{blocks=[\"top\"]})", None)
+        .unwrap_or_else(|d| panic!("{d:?}"));
 }
 
 #[test]

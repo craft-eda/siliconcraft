@@ -13,7 +13,7 @@ use sc_bit::{BitIr, NodeKind};
 use sc_kernel::Ctx;
 use sc_pass::{run_pass, run_pass_at, run_transition};
 use sc_synth::codes::{SYN0001, SYN0109, SYN0110};
-use sc_synth::shared::{meet_notes, port_meet_bits};
+use sc_synth::pins::{meet_notes, port_meet_bits};
 use sc_synth::{
     BoundaryPins, CopyMode, CsaMerge, CsaRecord, CsaRefinement, DatapathKnobs, DontUse,
     ExpandArrayGet, ExpandRefinement, ExpandShiftx, FfExtract, Inline, InlineRefinement, Lower,

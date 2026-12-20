@@ -1,4 +1,4 @@
-# RUN: bit(merge_modules{min_gates=1},port_constants)
+# RUN: bit(port_constants)
 # MUTATE: port_constants.constant_from_one_instance
 sc.bit 1
 module "leaf" {

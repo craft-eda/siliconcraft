@@ -1,4 +1,4 @@
-//! Tests of the body and content digests and of `same_body`.
+//! Tests of the body and content digests.
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
@@ -340,7 +340,6 @@ fn any_field_changes_the_body_digest() {
             let d = ir.module_digests(&Serial, &dp());
             for n in 0..2 {
                 prop_assert_eq!(d.body[base[n].index()], d.body[twin[n].index()]);
-                prop_assert!(ir.same_body(base[n], twin[n], &dp()));
             }
             // The region rows, with the module unchanged.
             for k in 0..DP_MUTATIONS {
@@ -355,8 +354,6 @@ fn any_field_changes_the_body_digest() {
             for (k, ms) in muts.iter().enumerate() {
                 let differs = (0..2).any(|n| d.body[base[n].index()] != d.body[ms[n].index()]);
                 prop_assert!(differs, "mutation {} left the body digest", k);
-                let seen = (0..2).any(|n| !ir.same_body(base[n], ms[n], &dp()));
-                prop_assert!(seen, "mutation {} is not seen by same_body", k);
             }
             Ok(())
         })
@@ -388,7 +385,6 @@ fn id_offsets_and_dead_rows_do_not() {
     let (di, _) = shifted.inst(ms2[0], kids[0], "dead", &[a]).unwrap();
     shifted.kill_inst(di).unwrap();
     assert_eq!(before, bodies(&shifted, &ms2));
-    assert!(shifted.same_body(ms2[0], ms2[0], &dp()));
 }
 
 /// A module with `n` chained gates over two inputs.
@@ -454,7 +450,6 @@ fn dead_rows_do_not_decide_the_chunks() {
     assert_eq!(d.body[heavy_rows.index()], d.body[plain_heavy.index()]);
     assert_ne!(d.body[small.index()], d.body[heavy_rows.index()]);
     assert_eq!(ir.module_digests(&Threads(8), &dp()), d);
-    assert!(ir.same_body(plain, scattered, &dp()));
 }
 
 /// A map on scoped threads, in index order.
@@ -573,6 +568,4 @@ fn copies_digest_as_the_module_does_and_the_name_is_not_read() {
     assert_eq!(body(def), body(c1));
     assert_eq!(body(def), body(c2));
     assert_ne!(body(def), body(other));
-    assert!(ir.same_body(def, c2, &dp()));
-    assert!(!ir.same_body(def, other, &dp()));
 }

@@ -97,13 +97,6 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "port_constants",
     },
     FaultEnum {
-        name: "MergeFault",
-        file: "crates/sc-synth/src/merge_modules.rs",
-        group: "merge_modules",
-        prefix: "",
-        pass: "merge_modules",
-    },
-    FaultEnum {
         name: "EditFault",
         file: "crates/sc-opt/src/hooks.rs",
         group: "repair_design",

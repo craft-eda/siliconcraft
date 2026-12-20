@@ -1,4 +1,4 @@
-# RUN: bit(merge_modules{min_gates=1},dce)
+# RUN: bit(dce)
 # MUTATE: dce.read_at_one_instance
 sc.bit 1
 module "leaf" {

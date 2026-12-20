@@ -1,4 +1,4 @@
-# RUN: bit(merge_modules{min_gates=1},dce)
+# RUN: bit(dce)
 sc.bit 1
 module "leaf" {
   %1 = input "a" 0

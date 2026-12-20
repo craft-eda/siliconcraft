@@ -1,13 +1,7 @@
-//! Content digests of Bit IR modules, and the exact compare behind them.
+//! Content digests of Bit IR modules.
 //!
 //! Two modules have the same *body* when every field that a pass reads is the same. The body
-//! digest is a hash of those fields, and [`BitIr::same_body`] compares the same fields
-//! directly. A digest only finds candidates: a collision costs time, never a wrong merge,
-//! because [`crate::merge_equal`] merges only what `same_body` confirms.
-//!
-//! Both read one stream of words per module, written by one routine (`Local`) into a
-//! `Sink`: the digest sink hashes the words, the compare sink collects them. So the digest
-//! and the compare cannot disagree about which fields count.
+//! digest is a hash of those fields, written by one routine (`Local`) into a `Sink`.
 //!
 //! # The fields of the body
 //!
@@ -118,16 +112,6 @@ impl Sink for Digest {
     }
     fn text(&mut self, s: &str) {
         self.bytes(s.as_bytes());
-    }
-}
-
-impl Sink for Vec<u32> {
-    fn word(&mut self, v: u32) {
-        self.push(v);
-    }
-    fn text(&mut self, s: &str) {
-        self.push(u32::try_from(s.len()).unwrap_or(UNRESOLVED));
-        self.extend(s.bytes().map(u32::from));
     }
 }
 
@@ -652,35 +636,15 @@ fn instances_of(ir: &BitIr, m: BModuleId) -> Vec<(&str, Option<BModuleId>)> {
         .collect()
 }
 
-pub(crate) fn all_modules(ir: &BitIr) -> impl HierSource<Module = BModuleId> + '_ {
-    AllModules(ir)
-}
-
-/// The modules that no live instance instantiates, as tops of the occurrence counts.
+/// The modules that no live instance instantiates, as tops of the walk.
 pub(crate) struct RealTops<'a>(pub(crate) &'a BitIr);
 
 impl BitIr {
     /// The roots of the instance trees: the live modules that no live instance names, in ID
-    /// order. The one rule of the roots: the occurrence counts of [`crate::merge::MergeReport`]
-    /// and of the shared boundaries of `sc-synth` both read it.
+    /// order.
     #[must_use]
     pub fn roots(&self) -> Vec<BModuleId> {
         RealTops(self).tops()
-    }
-
-    /// The live modules by height on the definition graph (`sc_db::occurrence::by_depth`): level
-    /// 0 has the modules with no instance, and every module comes after all it instantiates.
-    /// Each level is in ascending module order.
-    #[must_use]
-    pub fn modules_by_depth(&self) -> Vec<Vec<BModuleId>> {
-        by_depth(&AllModules(self))
-    }
-
-    /// The occurrences of every live module below the roots ([`BitIr::roots`]), from the
-    /// definition graph (`sc_db::occurrence::occurrence_counts`, no walk of the occurrences).
-    #[must_use]
-    pub fn occurrence_counts(&self) -> BTreeMap<BModuleId, u64> {
-        sc_db::occurrence::occurrence_counts(&RealTops(self))
     }
 }
 
@@ -727,16 +691,6 @@ fn combine(chunks: &[[u8; 32]], tail: &[u8; 32]) -> [u8; 32] {
     }
     d.bytes(tail);
     d.finish()
-}
-
-/// The words of one module for the exact compare: the class, the callees in instance order,
-/// the live nodes and the rest, each its own list, so no list can run into the next.
-#[derive(PartialEq, Eq)]
-pub(crate) struct Stream {
-    class: u32,
-    callees: Vec<u32>,
-    nodes: Vec<u32>,
-    tail: Vec<u32>,
 }
 
 impl BitIr {
@@ -805,78 +759,4 @@ impl BitIr {
         }
         content
     }
-
-    /// The stream of module `m` for the exact compare.
-    pub(crate) fn stream(
-        &self,
-        scopes: &[Vec<u32>],
-        dp: &DpRegionTable,
-        class: u32,
-        m: BModuleId,
-    ) -> Stream {
-        self.stream_seen(scopes, dp, class, m, &[])
-    }
-
-    /// [`BitIr::stream`] with each callee `c` replaced by `seen[c]` when that is a module (not
-    /// `u32::MAX`): a callee that stays apart from an equal module is compared as that module.
-    pub(crate) fn stream_seen(
-        &self,
-        scopes: &[Vec<u32>],
-        dp: &DpRegionTable,
-        class: u32,
-        m: BModuleId,
-        seen: &[u32],
-    ) -> Stream {
-        let loc = Local::new(self, m, &scopes[m.index()], dp);
-        let mut nodes: Vec<u32> = Vec::new();
-        for c in 0..loc.chunks() {
-            loc.nodes(&mut nodes, c);
-        }
-        let mut tail: Vec<u32> = Vec::new();
-        loc.tail(&mut tail, m);
-        Stream {
-            class,
-            callees: self
-                .insts_of(m)
-                .into_iter()
-                .map(|i| {
-                    let c = self.inst_callee(i).raw();
-                    seen.get(c as usize)
-                        .copied()
-                        .filter(|&s| s != u32::MAX)
-                        .unwrap_or(c)
-                })
-                .collect(),
-            nodes,
-            tail,
-        }
-    }
-
-    /// Whether modules `a` and `b` have the same body, by a direct compare of every field the
-    /// body digest reads (see the module documentation), with the children compared by
-    /// identity: the instances have the same callee modules, in order. It does not use the
-    /// digests. It builds the stream of each module, so it costs the rows of the two modules
-    /// and one pass over the scope table.
-    #[must_use]
-    pub fn same_body(&self, a: BModuleId, b: BModuleId, dp: &DpRegionTable) -> bool {
-        let scopes = scope_index(self);
-        self.stream(&scopes, dp, 0, a) == self.stream(&scopes, dp, 0, b)
-    }
-}
-
-/// The modules of `modules` grouped by class and content digest, a group for each pair that
-/// has two or more, ordered by the lowest module ID of the group, IDs ascending inside.
-pub(crate) fn groups(
-    modules: &[BModuleId],
-    digest: &[[u8; 32]],
-    class: &[u32],
-) -> Vec<Vec<BModuleId>> {
-    let mut by: BTreeMap<(u32, [u8; 32]), Vec<BModuleId>> = BTreeMap::new();
-    for &m in modules {
-        let c = class.get(m.index()).copied().unwrap_or(0);
-        by.entry((c, digest[m.index()])).or_default().push(m);
-    }
-    let mut out: Vec<Vec<BModuleId>> = by.into_values().filter(|g| g.len() > 1).collect();
-    out.sort_by_key(|g| g[0]);
-    out
 }

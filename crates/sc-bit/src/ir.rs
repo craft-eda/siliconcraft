@@ -2912,22 +2912,6 @@ impl BitIr {
         Ok(())
     }
 
-    /// Points the live instance `inst` at `callee` and moves the count of live instances of the
-    /// two modules. The caller guarantees that `callee` has the same ports as the old callee.
-    pub(crate) fn retarget_inst(&mut self, inst: u32, callee: BModuleId) {
-        let old = *self.insts.callee.get(inst) as usize;
-        if old == callee.index() {
-            return;
-        }
-        self.insts.callee.set(inst, callee.raw());
-        if let Some(c) = self.ports_mut(old) {
-            c[3] = c[3].saturating_sub(1);
-        }
-        if let Some(c) = self.ports_mut(callee.index()) {
-            c[3] += 1;
-        }
-    }
-
     /// Marks module `m` dead with every live node, cell, instance and tri-state node it owns.
     /// The instances give up their count on their callees. Ports and wires have no live flag
     /// and stay. Nothing outside `m` may read a row of `m` (the caller has retargeted the

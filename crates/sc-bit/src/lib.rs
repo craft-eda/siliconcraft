@@ -21,7 +21,6 @@ pub mod ir;
 pub mod kind;
 pub mod lit;
 pub mod mem;
-pub mod merge;
 pub mod names;
 pub mod order;
 pub mod text;
@@ -86,7 +85,6 @@ pub use ir::{
 pub use kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SEQ_KEEP, SYNC_SETS};
 pub use lit::Lit;
 pub use mem::{Bytes, ColumnBytes};
-pub use merge::{MergeReport, merge_equal};
 pub use names::{name_key, name_key_in};
 pub use order::{Loop, post_order};
 pub use verify::{ReadsAll, Report, no_arc_loop_warnings, verify, verify_with};

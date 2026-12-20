@@ -29,10 +29,9 @@ pub const PASS_NAMES: &[&str] = &[
     "csa_merge",
     // The Word IR to the Bit IR.
     "lower",
-    // The Bit IR, structural: equal modules merged, the constants that every instance ties at a
-    // port moved into the module, then every instance copied into the top, with a buffer on each
-    // hierarchy pin that a constraint names.
-    "merge_modules",
+    // The Bit IR, structural: the constants that every instance ties at a port moved into the
+    // module, then every instance copied into the top, with a buffer on each hierarchy pin that
+    // a constraint names.
     "port_constants",
     "inline",
     // The Bit IR, sequential. `legalize_dff` puts into the data the register controls that no

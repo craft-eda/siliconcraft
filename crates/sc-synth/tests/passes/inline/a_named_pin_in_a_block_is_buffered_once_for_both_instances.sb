@@ -1,4 +1,4 @@
-# RUN: bit(merge_modules{min_gates=3},port_constants{pins=["u/g/y"]},inline{pins=["u/g/y"]})
+# RUN: bit(port_constants{blocks=["mid"],pins=["u/g/y"]},inline{blocks=["mid"],pins=["u/g/y"]})
 # MUTATE: inline.buffer_not_made
 # MUTATE: inline.holds_only_at_top
 sc.bit 1
