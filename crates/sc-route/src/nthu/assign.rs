@@ -184,7 +184,7 @@ fn edge_cost(
 ///
 /// The net's edges form a tree on its tiles (an edge that closes a cycle takes its cheapest
 /// layer on its own). For a tile `v` and the layer `l` of the edge to its parent, `f(v, l)` is
-/// the least cost of the subtree below, where the tile pays [`VIA_COST`] for each level of the
+/// the least cost of the subtree below, where the tile pays `VIA_COST` for each level of the
 /// stack from the lowest to the highest layer that touches it (the layer of a pin included),
 /// and each child edge on layer `l'` pays its own cost and `f(child, l')`. For a range of
 /// layers `[lo, hi]` the children choose independently the best layer in it, so each tile
@@ -404,7 +404,7 @@ pub fn solve_net(
 }
 
 /// The cost of giving the sorted `edges` of a net the `layers`: each edge's cost plus
-/// [`VIA_COST`] per level of the stack at each tile (from the lowest to the highest layer of the
+/// `VIA_COST` per level of the stack at each tile (from the lowest to the highest layer of the
 /// edges there and of the pin on it). The program of [`solve_net`] minimises it.
 #[must_use]
 pub fn net_cost(
