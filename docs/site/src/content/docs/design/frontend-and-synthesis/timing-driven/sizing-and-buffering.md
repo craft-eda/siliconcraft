@@ -92,7 +92,23 @@ With `opt.buffer.setup` the stage ends with the pass `repair_setup` (the search 
 
 The output `setup` has the worst and total setup slack and the violating endpoints before and after the search, on the trial placement with its wires, and the cells sized up and down and the area the search added. That is the slack with wires that synthesis hands over. The design-rule counts of the output (`drc_after`, `repair`) are those before the setup repair. With `opt.buffer.topology = logical` there is no trial placement and the step does not run (`OPT0151`). The trial is not legal and places the netlist before the trees of the clock and the final placement, so the slack after global placement differs net by net; the slack of the step model `m1` that the remap reports has no wire at all.
 
-Serial, as the search is (each pass reads the state the pass before left); the parallel parts are inside the timer sync and the path walk. The self-check is that of the search (`run.self_check`: the independent check of each edit). The knob is off by default: the setup search adds area for the wire slack, and the synthesis quality bar compares area and the slack without wires. What would turn it on: a win of the end result (area and slack after placement and repair) against the flow without it on the open kits.
+Serial, as the search is (each pass reads the state the pass before left); the parallel parts are inside the timer sync and the path walk. The self-check is that of the search (`run.self_check`: the independent check of each edit). The stall step of the search (`opt.repair_timing.stall_rounds`) does not run here: the pass `rebuffer` reads the committed placement only, so the step parks its stuck endpoint and says so once (`OPT0152`).
+
+**Measurement.** `bench corpus synth` with 8 threads and `run.self_check` on, then `design.flatten`, `floorplan.init` (utilisation 0.5), `place.global` and `optimize` with stage `placed` and `timing.wire = steiner`. Three runs per point (the target and 1 ps either side), the median. Each cell is the flow without the knob / with it. The longest path is the target minus the worst setup slack, in ps: after `synthesize` with the tables and no wire, after `place.global` and after the placed repair with the Steiner wires. The area is the cell area after the placed repair in um2. The wall time is that of `synthesize` and of the steps after it, in s.
+
+| Kit, design, target | After `synthesize`, no wire | After `place.global` | After the placed repair | Area after the repair | Wall `synthesize` | Wall after it |
+|---|---|---|---|---|---|---|
+| ASAP7 `ibex.minimal` 1600 | 1481 / 1352 | 1765 / 1594 | 1599 / 1597 | 1754 / 1759 | 22 / 28 | 8 / 5 |
+| ASAP7 `ibex.minimal` 1300 | 1455 / 1284 | 1777 / 1450 | 1399 / 1400 | 1872 / 1880 | 26 / 132 | 96 / 35 |
+| ASAP7 `ibex.minimal` 1000 | 1500 / 1261 | 1815 / 1463 | 1378 / 1411 | 1902 / 1901 | 25 / 411 | 249 / 90 |
+| ASAP7 `ibex.minimal` 700 | 1720 / 1362 | 2045 / 1534 | 1470 / 1482 | 1965 / 1967 | 32 / 402 | 400 / 121 |
+| ASAP7 `cv32e40p.default` 1000 | 1397 / 1225 | 1607 / 1335 | 1324 / 1306 | 2719 / 2745 | 29 / 357 | 363 / 114 |
+| sky130 `ibex.minimal` 13000 | 10458 / 9539 | 15906 / 13118 | 12978 / 12987 | 107971 / 108089 | 12 / 13 | 3 / 2 |
+| sky130 `cv32e40p.default` 14000 | 9199 / 9190 | 13906 / 14047 | 13904 / 13707 | 153143 / 153177 | 13 / 13 | 3 / 3 |
+
+The step moves the sizing for the wires in front of the placement: the path after `place.global` is 10 to 25 % shorter on six of the seven points, and the path without wires 9 to 21 % shorter on ASAP7. After the placed repair the two flows end within 2.4 % of each other in period (shorter on two points, longer on two, equal on three) and within 1 % in area. Both placed repairs stop on their patience with endpoints that have no move left (`OPT0126`), and the paths without wires after the repair are equal (1255 / 1261 ps at `ibex.minimal` 1000), so what is left after either flow is not sizing. The wall time moves from the placed repair into `synthesize`; the sum stays about the same, and `synthesize` alone takes up to 16 times as long.
+
+**Decision.** Off by default: on the open kits the result after the placed repair does not improve, and `synthesize` gets slower. What would change it: a design or a flow where the placed repair does not recover the sizing (a netlist handed over without a placed repair, or targets the placed repair misses by sizing and not by logic depth), measured after the placed repair.
 
 **What is ours.** Running the published setup search on the trial placement of synthesis, before the netlist is handed over.
 
