@@ -13,25 +13,29 @@
 #![allow(
     clippy::many_single_char_names,
     clippy::cast_possible_wrap,
+    clippy::cast_possible_truncation,
     reason = "tile indices and layers are far below 2^31; short names for grid coordinates"
 )]
 
 use sc_grid::capacity::TRACK_FRAC_BITS;
+
+use sc_api::diag::Diagnostic;
+use sc_kernel::try_map;
 
 use crate::grid::{DemandMap, GIdx, RouteGrid};
 use crate::maze::GVia;
 use crate::negotiate::MazeStore;
 use crate::nthu::plane::{Plane, Tile};
 use crate::pattern::GridRun;
+use crate::router::{BATCH_GRAIN, BLOCK, Batcher, NET_GRAIN};
 
+/// The cost of a via level, in the units of the fill of an edge (1000 for a full edge).
 /// The cost of a via level, in the units of the fill of an edge (1000 for a full edge).
 const VIA_COST: i64 = 300;
 /// The cost of an edge per layer index above the lowest, which keeps runs low.
 const HEIGHT_COST: i64 = 15;
 /// The cost of an edge with demand above its capacity.
-const OVER_COST: i64 = 1_000_000;
-/// The rounds that assign the nets on overflow again.
-const ROUNDS: usize = 8;
+const OVER_COST: i64 = 1_000_000_000;
 
 /// A straight run of 2D edges: horizontal or not, its row or column, its first and last tile
 /// along it.
@@ -60,10 +64,9 @@ impl Seg {
     }
 }
 
-/// The maximal straight runs of the edges of net `ni`.
-fn segments(plane: &Plane, ni: usize) -> Vec<Seg> {
-    let (nx, _) = plane.side();
-    let edges = plane.net_edges(ni);
+/// The maximal straight runs of the sorted edges `edges` (edge `2 t` is horizontal into tile
+/// `t`, `2 t + 1` vertical).
+fn segments(edges: &[usize], nx: usize) -> Vec<Seg> {
     let mut out: Vec<Seg> = Vec::new();
     // Horizontal edges `2 t` are sorted by tile, so by row and then column.
     let mut prev: Option<(usize, usize)> = None;
@@ -114,90 +117,347 @@ fn edge_len(grid: &RouteGrid, horizontal: bool, c: usize) -> i64 {
     if horizontal { ax.len(c) } else { ay.len(c) }
 }
 
-/// The layer of each edge of `seg` by dynamic program over the layers of its direction, on the
-/// demand `cur`.
-fn solve(grid: &RouteGrid, cur: &DemandMap, nx: usize, seg: &Seg) -> Vec<u8> {
-    let cap = grid.cap();
-    let layers: Vec<usize> = (0..grid.layers())
-        .filter(|&l| grid.horizontal(l) == seg.horizontal)
-        .collect();
-    let m = seg.edges();
-    let n = layers.len();
-    let mut cost = vec![0_i64; m * n];
-    for k in 0..m {
-        let (t, c) = seg.edge(nx, k);
-        let len = edge_len(grid, seg.horizontal, c);
-        for (j, &l) in layers.iter().enumerate() {
-            let d = (i64::from(cur.get(l, t)) + len) << TRACK_FRAC_BITS;
-            #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
-            let free = cap.length(l, t as sc_grid::Tile);
-            cost[k * n + j] = HEIGHT_COST * l as i64
-                + if d > free {
-                    OVER_COST + (d - free).min(OVER_COST)
-                } else {
-                    d * 1000 / free.max(1)
-                };
+/// The tile that holds edge `e`, whether it is horizontal and its length.
+fn edge_geo(grid: &RouteGrid, nx: usize, e: usize) -> (usize, bool, i64) {
+    let t = e / 2;
+    let horizontal = e.is_multiple_of(2);
+    let c = if horizontal { t % nx } else { t / nx };
+    (t, horizontal, edge_len(grid, horizontal, c))
+}
+
+/// Switches that turn one rule of the assignment off, so a test can see that the rule matters.
+/// All off in every run of the router.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Faults {
+    /// A tile pays for the layer change of each edge against its parent edge, not for one
+    /// stack from the lowest to the highest layer that touches it.
+    pub parent_only: bool,
+    /// The layer of a pin is not part of the stack of its tile.
+    pub no_pin_stack: bool,
+    /// The demand of the tile is not read: an edge over its capacity costs what an empty one does.
+    pub no_capacity: bool,
+}
+
+/// The most that stands for "not allowed" in a cost; sums saturate here.
+const INF: i64 = 1 << 60;
+
+fn pin_pay(on: bool, pin: usize, l: usize, nl: usize) -> i64 {
+    if on {
+        VIA_COST * pin.min(nl - 1).abs_diff(l) as i64
+    } else {
+        0
+    }
+}
+
+fn add(a: i64, b: i64) -> i64 {
+    (a + b).min(INF)
+}
+
+/// The cost of edge `e` on layer `l`: [`OVER_COST`] per unit above capacity, else the fill of
+/// the tile (and a little for the height). Wrong-direction layers are [`INF`].
+fn edge_cost(
+    grid: &RouteGrid,
+    cur: &DemandMap,
+    geo: (usize, bool, i64),
+    l: usize,
+    faults: Faults,
+) -> i64 {
+    let (t, horizontal, len) = geo;
+    if grid.horizontal(l) != horizontal {
+        return INF;
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+    let free = grid.cap().length(l, t as sc_grid::Tile);
+    if faults.no_capacity {
+        return HEIGHT_COST * l as i64;
+    }
+    let d = (i64::from(cur.get(l, t)) + len) << TRACK_FRAC_BITS;
+    HEIGHT_COST * l as i64
+        + if d > free {
+            OVER_COST + (d - free).min(OVER_COST)
+        } else {
+            d * 1000 / free.max(1)
+        }
+}
+
+/// The layer of each edge of one net, in the order of the sorted `edges`.
+///
+/// The net's edges form a tree on its tiles (an edge that closes a cycle takes its cheapest
+/// layer on its own). For a tile `v` and the layer `l` of the edge to its parent, `f(v, l)` is
+/// the least cost of the subtree below, where the tile pays [`VIA_COST`] for each level of the
+/// stack from the lowest to the highest layer that touches it (the layer of a pin included),
+/// and each child edge on layer `l'` pays its own cost and `f(child, l')`. For a range of
+/// layers `[lo, hi]` the children choose independently the best layer in it, so each tile
+/// tries every range.
+#[allow(clippy::too_many_lines, reason = "one dynamic program in two sweeps")]
+pub fn solve_net(
+    grid: &RouteGrid,
+    cur: &DemandMap,
+    nx: usize,
+    edges: &[usize],
+    pins: &[Tile],
+    pin: usize,
+    faults: Faults,
+) -> Vec<u8> {
+    let nl = grid.layers();
+    let geo: Vec<(usize, bool, i64)> = edges.iter().map(|&e| edge_geo(grid, nx, e)).collect();
+    let mut tiles: Vec<usize> = Vec::with_capacity(edges.len() * 2);
+    for &e in edges {
+        let t = e / 2;
+        tiles.push(if e.is_multiple_of(2) { t - 1 } else { t - nx });
+        tiles.push(t);
+    }
+    tiles.sort_unstable();
+    tiles.dedup();
+    let n = tiles.len();
+    let node = |t: usize| tiles.binary_search(&t).unwrap_or(0);
+    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    for (k, &e) in edges.iter().enumerate() {
+        let t = e / 2;
+        let a = node(if e.is_multiple_of(2) { t - 1 } else { t - nx });
+        let b = node(t);
+        adj[a].push((b, k));
+        adj[b].push((a, k));
+    }
+    let mut is_pin = vec![false; n];
+    for &p in pins {
+        if let Ok(i) = tiles.binary_search(&(p as usize)) {
+            is_pin[i] = true;
         }
     }
-    // dp[k][j]: the least cost of edges 0..=k with edge k on layers[j]; the first and the last
-    // edge also pay the stack from the lowest layer (pins and the runs it joins are low).
-    let mut dp = vec![0_i64; m * n];
-    let mut from = vec![0_usize; m * n];
-    for j in 0..n {
-        dp[j] = cost[j] + VIA_COST * layers[j] as i64;
-    }
-    for k in 1..m {
-        for j in 0..n {
-            let mut best = (i64::MAX, 0);
-            for i in 0..n {
-                let c = dp[(k - 1) * n + i] + VIA_COST * layers[i].abs_diff(layers[j]) as i64;
-                if c < best.0 {
-                    best = (c, i);
+    // Spanning forest by BFS, from the pins first.
+    let mut parent = vec![usize::MAX; n];
+    let mut pedge = vec![usize::MAX; n];
+    let mut seen = vec![false; n];
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+    let starts = (0..n).filter(|&i| is_pin[i]).chain(0..n);
+    for s in starts {
+        if seen[s] {
+            continue;
+        }
+        seen[s] = true;
+        let mut head = order.len();
+        order.push(s);
+        while head < order.len() {
+            let v = order[head];
+            head += 1;
+            for &(w, k) in &adj[v] {
+                if !seen[w] {
+                    seen[w] = true;
+                    parent[w] = v;
+                    pedge[w] = k;
+                    order.push(w);
                 }
             }
-            dp[k * n + j] = best.0 + cost[k * n + j];
-            from[k * n + j] = best.1;
         }
     }
-    let mut j = (0..n)
-        .min_by_key(|&j| (dp[(m - 1) * n + j] + VIA_COST * layers[j] as i64, j))
-        .unwrap_or(0);
-    let mut out = vec![0_u8; m];
-    for k in (0..m).rev() {
-        out[k] = u8::try_from(layers[j]).unwrap_or(u8::MAX);
-        j = from[k * n + j];
+    let ecost: Vec<Vec<i64>> = geo
+        .iter()
+        .map(|&g| {
+            (0..nl)
+                .map(|l| edge_cost(grid, cur, g, l, faults))
+                .collect()
+        })
+        .collect();
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for &v in &order {
+        if parent[v] != usize::MAX {
+            children[parent[v]].push(v);
+        }
+    }
+    let mut f: Vec<Vec<i64>> = vec![Vec::new(); n];
+    let mut range: Vec<Vec<[u8; 2]>> = vec![Vec::new(); n];
+    let mut best_root: Vec<[u8; 2]> = vec![[0, 0]; n];
+    let mut cost = vec![0_i64; nl * nl];
+    let mut m = vec![(INF, [0_u8; 2]); nl * nl];
+    for &v in order.iter().rev() {
+        // cost[lo][hi]: the stack plus the best layer of each child inside the range.
+        for lo in 0..nl {
+            for hi in lo..nl {
+                cost[lo * nl + hi] = VIA_COST * (hi - lo) as i64;
+            }
+        }
+        for &c in &children[v] {
+            let k = pedge[c];
+            let g: Vec<i64> = (0..nl).map(|l| add(ecost[k][l], f[c][l])).collect();
+            for lo in 0..nl {
+                let mut run = INF;
+                for hi in lo..nl {
+                    run = run.min(g[hi]);
+                    cost[lo * nl + hi] = add(cost[lo * nl + hi], run);
+                }
+            }
+        }
+        if faults.parent_only {
+            let own = |l: usize| -> i64 {
+                let mut c = pin_pay(is_pin[v] && !faults.no_pin_stack, pin, l, nl);
+                for &ch in &children[v] {
+                    let k = pedge[ch];
+                    let best = (0..nl)
+                        .map(|l2| {
+                            add(
+                                add(ecost[k][l2], f[ch][l2]),
+                                VIA_COST * l.abs_diff(l2) as i64,
+                            )
+                        })
+                        .min()
+                        .unwrap_or(INF);
+                    c = add(c, best);
+                }
+                c
+            };
+            if parent[v] == usize::MAX {
+                let l = (0..nl).min_by_key(|&l| (own(l), l)).unwrap_or(0);
+                best_root[v] = [l as u8, l as u8];
+            } else {
+                let mut fv = vec![INF; nl];
+                let mut rv = vec![[0_u8; 2]; nl];
+                for l in 0..nl {
+                    if grid.horizontal(l) == geo[pedge[v]].1 {
+                        fv[l] = own(l);
+                        rv[l] = [l as u8, l as u8];
+                    }
+                }
+                f[v] = fv;
+                range[v] = rv;
+            }
+            continue;
+        }
+        // m[a][b]: the least cost of a range with `lo <= a` and `hi >= b`.
+        for a in 0..nl {
+            for b in (a..nl).rev() {
+                let mut best = (cost[a * nl + b], [a as u8, b as u8]);
+                if a > 0 && m[(a - 1) * nl + b].0 < best.0 {
+                    best = m[(a - 1) * nl + b];
+                }
+                if b + 1 < nl && m[a * nl + b + 1].0 < best.0 {
+                    best = m[a * nl + b + 1];
+                }
+                m[a * nl + b] = best;
+            }
+        }
+        let p = (is_pin[v] && !faults.no_pin_stack).then(|| pin.min(nl - 1));
+        let at = |l: usize| -> (i64, [u8; 2]) {
+            match p {
+                Some(p) => m[l.min(p) * nl + l.max(p)],
+                None => m[l * nl + l],
+            }
+        };
+        if parent[v] == usize::MAX {
+            best_root[v] = (0..nl).map(at).min_by_key(|x| x.0).map_or([0, 0], |x| x.1);
+        } else {
+            let mut fv = vec![INF; nl];
+            let mut rv = vec![[0_u8; 2]; nl];
+            for l in 0..nl {
+                if grid.horizontal(l) == geo[pedge[v]].1 {
+                    (fv[l], rv[l]) = at(l);
+                }
+            }
+            f[v] = fv;
+            range[v] = rv;
+        }
+    }
+    // From the roots down: each child edge takes its best layer inside its parent's range.
+    let mut out = vec![0_u8; edges.len()];
+    let mut chosen: Vec<[u8; 2]> = vec![[0, 0]; n];
+    for &v in &order {
+        let r = if parent[v] == usize::MAX {
+            best_root[v]
+        } else {
+            chosen[v]
+        };
+        for &c in &children[v] {
+            let k = pedge[c];
+            let (mut bl, mut bc) = (usize::from(r[0]), INF + 1);
+            let span = if faults.parent_only {
+                0..nl
+            } else {
+                usize::from(r[0])..usize::from(r[1]) + 1
+            };
+            for l in span {
+                let mut g = add(ecost[k][l], f[c][l]);
+                if faults.parent_only {
+                    g = add(g, VIA_COST * usize::from(r[0]).abs_diff(l) as i64);
+                }
+                if g < bc {
+                    (bl, bc) = (l, g);
+                }
+            }
+            out[k] = u8::try_from(bl).unwrap_or(u8::MAX);
+            chosen[c] = range[c][bl];
+        }
+    }
+    // Edges that close a cycle take the cheapest layer.
+    let mut tree = vec![false; edges.len()];
+    for &v in &order {
+        if pedge[v] != usize::MAX {
+            tree[pedge[v]] = true;
+        }
+    }
+    for k in 0..edges.len() {
+        if !tree[k] {
+            let l = (0..nl).min_by_key(|&l| (ecost[k][l], l)).unwrap_or(0);
+            out[k] = u8::try_from(l).unwrap_or(u8::MAX);
+        }
     }
     out
 }
 
-/// Adds (or takes out) the demand of `seg` on `layers`.
-fn put(grid: &RouteGrid, cur: &DemandMap, nx: usize, seg: &Seg, layers: &[u8], add: bool) {
-    for (k, &l) in layers.iter().enumerate() {
-        let (t, c) = seg.edge(nx, k);
-        let len = edge_len(grid, seg.horizontal, c);
-        if add {
-            cur.add(usize::from(l), t, len);
-        } else {
-            cur.sub(usize::from(l), t, len);
-        }
+/// The cost of giving the sorted `edges` of a net the `layers`: each edge's cost plus
+/// [`VIA_COST`] per level of the stack at each tile (from the lowest to the highest layer of the
+/// edges there and of the pin on it). The program of [`solve_net`] minimises it.
+#[must_use]
+pub fn net_cost(
+    grid: &RouteGrid,
+    cur: &DemandMap,
+    nx: usize,
+    edges: &[usize],
+    pins: &[Tile],
+    pin: usize,
+    layers: &[u8],
+) -> i64 {
+    let mut total = 0_i64;
+    let mut at: Vec<(usize, usize)> = Vec::new();
+    for (&e, &l) in edges.iter().zip(layers) {
+        let l = usize::from(l);
+        total = add(
+            total,
+            edge_cost(grid, cur, edge_geo(grid, nx, e), l, Faults::default()),
+        );
+        let t = e / 2;
+        at.push((t, l));
+        at.push((if e.is_multiple_of(2) { t - 1 } else { t - nx }, l));
     }
+    for &p in pins {
+        at.push((p as usize, pin.min(grid.layers() - 1)));
+    }
+    at.sort_unstable();
+    let mut i = 0;
+    while i < at.len() {
+        let t = at[i].0;
+        let (mut lo, mut hi) = (at[i].1, at[i].1);
+        while i < at.len() && at[i].0 == t {
+            lo = lo.min(at[i].1);
+            hi = hi.max(at[i].1);
+            i += 1;
+        }
+        total = add(total, VIA_COST * (hi - lo) as i64);
+    }
+    total
 }
 
-/// Whether an edge of `seg` on `layers` is over its capacity on `cur`.
-fn over(grid: &RouteGrid, cur: &DemandMap, nx: usize, seg: &Seg, layers: &[u8]) -> bool {
-    let cap = grid.cap();
-    layers.iter().enumerate().any(|(k, &l)| {
-        let (t, _) = seg.edge(nx, k);
-        #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
-        let free = cap.length(usize::from(l), t as sc_grid::Tile);
-        (i64::from(cur.get(usize::from(l), t)) << TRACK_FRAC_BITS) > free
-    })
-}
-
-/// A net's runs and the layer of each of their edges.
+/// A net's sorted edges and the layer of each.
 struct Assigned {
-    segs: Vec<Seg>,
-    layers: Vec<Vec<u8>>,
+    edges: Vec<usize>,
+    layers: Vec<u8>,
+}
+
+/// Adds (or takes out) the demand of the net on its layers.
+fn put(grid: &RouteGrid, cur: &DemandMap, nx: usize, edges: &[usize], layers: &[u8]) {
+    for (&e, &l) in edges.iter().zip(layers) {
+        let (t, _, len) = edge_geo(grid, nx, e);
+        cur.add(usize::from(l), t, len);
+    }
 }
 
 /// Assigns the 2D routes of `plane` to layers: the maze routes of every net with a route, and
@@ -208,53 +468,77 @@ pub(crate) fn assign(
     plane: &Plane,
     pin_layer: i32,
     cur: &DemandMap,
-) -> MazeStore {
+    window: usize,
+) -> Result<MazeStore, Diagnostic> {
     let (nx, _) = plane.side();
     let nets = plane.nets();
-    let routed = |ni: usize| {
-        let net = &nets[ni];
-        net.npins > 0 && net.tps.iter().any(|t| t.route.len() > 1)
-    };
-    let mut all: Vec<Option<Assigned>> = (0..nets.len()).map(|_| None).collect();
-    let assign_net = |ni: usize| {
-        let segs = segments(plane, ni);
-        let mut layers = Vec::with_capacity(segs.len());
-        for s in &segs {
-            let l = solve(grid, cur, nx, s);
-            put(grid, cur, nx, s, &l, true);
-            layers.push(l);
-        }
-        Assigned { segs, layers }
-    };
-    for (ni, slot) in all.iter_mut().enumerate() {
-        if routed(ni) {
-            *slot = Some(assign_net(ni));
-        }
-    }
-    for _ in 0..ROUNDS {
-        let mut changed = false;
-        for (ni, slot) in all.iter_mut().enumerate() {
-            let Some(a) = slot else { continue };
-            if !a
-                .segs
+    let pin = usize::try_from(pin_layer.max(0)).unwrap_or(0);
+    // The edges of every net and their box, per chunk of nets in parallel.
+    let ids: Vec<usize> = (0..nets.len().div_ceil(NET_GRAIN)).collect();
+    let parts = try_map(&ids, |_, &c| {
+        let lo = c * NET_GRAIN;
+        let hi = (lo + NET_GRAIN).min(nets.len());
+        Ok((lo..hi)
+            .map(|ni| {
+                let n = &nets[ni];
+                if n.npins == 0 || n.tps.iter().all(|t| t.route.len() < 2) {
+                    return (Vec::new(), ((0, 0), (0, 0)));
+                }
+                let edges = plane.net_edges(ni);
+                let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+                for &e in &edges {
+                    let t = e / 2;
+                    let a = if e.is_multiple_of(2) { t - 1 } else { t - nx };
+                    for t in [a, t] {
+                        let (x, y) = (t % nx, t / nx);
+                        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                    }
+                }
+                let g = |v: usize| GIdx::try_from(v).unwrap_or(GIdx::MAX);
+                (edges, ((g(x0), g(y0)), (g(x1), g(y1))))
+            })
+            .collect::<Vec<_>>())
+    })?;
+    let (mut edges_of, boxes): (Vec<Vec<usize>>, Vec<_>) = parts.into_iter().flatten().unzip();
+    // Shorter nets first (ties by net): they have the fewest ways to go, and the long nets
+    // that come last take the layers that are left.
+    let mut order: Vec<(usize, usize)> = (0..nets.len())
+        .filter(|&ni| !edges_of[ni].is_empty())
+        .map(|ni| (edges_of[ni].len(), ni))
+        .collect();
+    order.sort_unstable();
+    let mut layers_of: Vec<Vec<u8>> = vec![Vec::new(); nets.len()];
+    // Nets whose boxes are disjoint (in blocks) read and write disjoint demand, so a batch of
+    // them equals one net after the other in the order.
+    let mut batcher = Batcher::new(grid, order.len(), BLOCK);
+    let mut batch: Vec<usize> = Vec::new();
+    while batcher.next(|k| boxes[order[k].1], window, &mut batch) {
+        let groups: Vec<&[usize]> = batch.chunks(BATCH_GRAIN).collect();
+        let solved = try_map(&groups, |_, grp| {
+            Ok(grp
                 .iter()
-                .zip(&a.layers)
-                .any(|(s, l)| over(grid, cur, nx, s, l))
-            {
-                continue;
-            }
-            for (s, l) in a.segs.iter().zip(&a.layers) {
-                put(grid, cur, nx, s, l, false);
-            }
-            let fresh = assign_net(ni);
-            changed |= fresh.layers != a.layers;
-            *slot = Some(fresh);
-        }
-        if !changed {
-            break;
+                .map(|&k| {
+                    let ni = order[k].1;
+                    let pins = &nets[ni].nodes[..nets[ni].npins];
+                    let l = solve_net(grid, cur, nx, &edges_of[ni], pins, pin, Faults::default());
+                    put(grid, cur, nx, &edges_of[ni], &l);
+                    (ni, l)
+                })
+                .collect::<Vec<_>>())
+        })?;
+        for (ni, l) in solved.into_iter().flatten() {
+            layers_of[ni] = l;
         }
     }
-    emit(plane, &all, pin_layer)
+    let all: Vec<Option<Assigned>> = (0..nets.len())
+        .map(|ni| {
+            (!edges_of[ni].is_empty()).then(|| Assigned {
+                edges: std::mem::take(&mut edges_of[ni]),
+                layers: std::mem::take(&mut layers_of[ni]),
+            })
+        })
+        .collect();
+    Ok(emit(plane, &all, pin_layer))
 }
 
 /// The runs and vias of every assigned net, as maze routes.
@@ -271,7 +555,14 @@ fn emit(plane: &Plane, all: &[Option<Assigned>], pin_layer: i32) -> MazeStore {
         runs.clear();
         vias.clear();
         at.clear();
-        for (s, layers) in a.segs.iter().zip(&a.layers) {
+        for s in &segments(&a.edges, nx) {
+            let layers: Vec<u8> = (0..s.edges())
+                .map(|k| {
+                    let (t, _) = s.edge(nx, k);
+                    let e = 2 * t + usize::from(!s.horizontal);
+                    a.edges.binary_search(&e).map_or(0, |i| a.layers[i])
+                })
+                .collect();
             let line = GIdx::try_from(s.line).unwrap_or(GIdx::MAX);
             let mut k = 0;
             while k < layers.len() {

@@ -68,14 +68,14 @@ pub const BLOCK: usize = 8;
 pub const WINDOW: usize = 512;
 
 /// The nets per task inside a batch.
-const BATCH_GRAIN: usize = 16;
+pub(crate) const BATCH_GRAIN: usize = 16;
 
 /// Forms batches of positions `0..n` of a fixed order: a batch is a run of positions in order,
 /// within a window of the next `window` pending ones, whose boxes (in blocks of `block` by
 /// `block` `GCell`s) are disjoint from each other and from the box of every earlier pending
 /// position, so a batch equals routing its positions one by one in the order, at any window.
 /// Positions that do not fit stay pending, in order. Reads no thread count.
-struct Batcher {
+pub(crate) struct Batcher {
     block: usize,
     bx: usize,
     used: Vec<bool>,
@@ -85,7 +85,7 @@ struct Batcher {
 }
 
 impl Batcher {
-    fn new(grid: &RouteGrid, n: usize, block: usize) -> Batcher {
+    pub(crate) fn new(grid: &RouteGrid, n: usize, block: usize) -> Batcher {
         let g = grid.tiles();
         let block = block.max(1);
         let (bx, by) = (g.nx().div_ceil(block), g.ny().div_ceil(block));
@@ -101,7 +101,7 @@ impl Batcher {
 
     /// The next batch into `batch` (cleared first); false when no position is left.
     /// `boxes(k)` gives the lowest and highest `GCell` of position `k`.
-    fn next(
+    pub(crate) fn next(
         &mut self,
         boxes: impl Fn(usize) -> ((GIdx, GIdx), (GIdx, GIdx)),
         window: usize,

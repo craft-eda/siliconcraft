@@ -27,7 +27,7 @@
 //! 8), 3 search states per tile (20 bytes each) and per segment its route tiles (4 bytes each);
 //! it is sized by the design, as the demand map is.
 
-pub(crate) mod assign;
+pub mod assign;
 pub mod plane;
 
 use sc_api::diag::Diagnostic;
@@ -211,7 +211,7 @@ impl PatternRouter {
             job.charge(rerouted.saturating_add(1))?;
         }
         let cur = DemandMap::new(grid.layers(), nt);
-        self.maze = assign::assign(&self.p.grid, &plane, self.p.pin_layer, &cur);
+        self.maze = assign::assign(&self.p.grid, &plane, self.p.pin_layer, &cur, self.p.window)?;
         self.cur = cur;
         self.cur.check()?;
         let (scan, _) = self.scan(None)?;

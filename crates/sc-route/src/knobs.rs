@@ -75,7 +75,7 @@ sc_api::knobs! {
         /// the refinement stage begins. The published source ends its main stage at a threshold
         /// of total overflow chosen per design. Proposed: our own value, see the global routing
         /// page.
-        nthu_switch: f64 = 20.0, range(0.0, 1.0e9), proposed, experimental, semantic;
+        nthu_switch: f64 = 4.0, range(0.0, 1.0e9), proposed, experimental, semantic;
         /// The box margin of the first iteration of the `nthu` engine, in GCells around the box
         /// of a segment; it grows by 1 per iteration. The paper gives 10 (TCAD 2010, p. 1935);
         /// the published source takes a base per design. Proposed: our own value, see the global

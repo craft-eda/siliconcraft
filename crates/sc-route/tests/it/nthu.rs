@@ -427,3 +427,138 @@ fn nets_of_many_pins_stay_connected_through_every_iteration_and_the_rebuild() {
         }
     }
 }
+
+mod assign {
+    use sc_route::grid::DemandMap;
+    use sc_route::nthu::assign::{Faults, net_cost, solve_net};
+
+    use crate::common::grid;
+    use crate::router::next;
+
+    const SIDE: usize = 5;
+    const LAYERS: usize = 4;
+
+    /// A random tree of `n` edges on the 5 by 5 tiles, grown from tile 12: the sorted edge ids
+    /// and two pin tiles, a leaf and the root.
+    fn tree(s: &mut u64, n: usize) -> (Vec<usize>, Vec<u32>) {
+        let mut tiles = vec![12_usize];
+        let mut edges: Vec<usize> = Vec::new();
+        while edges.len() < n {
+            let a = tiles[usize::try_from(next(s)).unwrap() % tiles.len()];
+            let (x, y) = (a % SIDE, a / SIDE);
+            let (b, e) = match next(s) % 4 {
+                0 if x + 1 < SIDE => (a + 1, 2 * (a + 1)),
+                1 if x > 0 => (a - 1, 2 * a),
+                2 if y + 1 < SIDE => (a + SIDE, 2 * (a + SIDE) + 1),
+                3 if y > 0 => (a - SIDE, 2 * a + 1),
+                _ => continue,
+            };
+            if tiles.contains(&b) || edges.contains(&e) {
+                continue;
+            }
+            tiles.push(b);
+            edges.push(e);
+        }
+        edges.sort_unstable();
+        let last = u32::try_from(*tiles.last().unwrap()).unwrap();
+        (edges, vec![12, last])
+    }
+
+    /// The least cost over every choice of a layer of the right direction for each edge.
+    fn brute(
+        g: &sc_route::grid::RouteGrid,
+        cur: &DemandMap,
+        edges: &[usize],
+        pins: &[u32],
+        pin: usize,
+    ) -> i64 {
+        let opts: Vec<Vec<u8>> = edges
+            .iter()
+            .map(|&e| {
+                (0..LAYERS)
+                    .filter(|&l| g.horizontal(l) == e.is_multiple_of(2))
+                    .map(|l| u8::try_from(l).unwrap())
+                    .collect()
+            })
+            .collect();
+        let mut best = i64::MAX;
+        let mut pick = vec![0_usize; edges.len()];
+        loop {
+            let layers: Vec<u8> = pick.iter().zip(&opts).map(|(&k, o)| o[k]).collect();
+            best = best.min(net_cost(g, cur, SIDE, edges, pins, pin, &layers));
+            let mut i = 0;
+            while i < pick.len() {
+                pick[i] += 1;
+                if pick[i] < opts[i].len() {
+                    break;
+                }
+                pick[i] = 0;
+                i += 1;
+            }
+            if i == pick.len() {
+                return best;
+            }
+        }
+    }
+
+    /// The cost of the program's answer minus the brute-force least, summed over the cases.
+    fn excess(faults: Faults, loaded: bool, pin: usize) -> i64 {
+        let g = grid(5, 5, LAYERS, &[]);
+        let cur = DemandMap::new(LAYERS, SIDE * SIDE);
+        if loaded {
+            // Every vertical edge on layer 1 is full; the cheap way up for them is gone.
+            for t in 0..SIDE * SIDE {
+                cur.add(1, t, 10_000);
+            }
+        }
+        let mut s = 3;
+        let mut total = 0;
+        for _ in 0..60 {
+            let n = 3 + usize::try_from(next(&mut s) % 6).unwrap();
+            let (edges, pins) = tree(&mut s, n);
+            let got = solve_net(&g, &cur, SIDE, &edges, &pins, pin, faults);
+            let cost = net_cost(&g, &cur, SIDE, &edges, &pins, pin, &got);
+            let least = brute(&g, &cur, &edges, &pins, pin);
+            assert!(cost >= least);
+            total += cost - least;
+        }
+        total
+    }
+
+    #[test]
+    fn the_program_finds_the_least_cost_of_every_choice_of_layers() {
+        assert_eq!(excess(Faults::default(), false, 0), 0);
+        assert_eq!(excess(Faults::default(), true, 2), 0);
+    }
+
+    #[test]
+    fn a_tile_pays_for_one_stack_and_not_for_each_edge_against_its_parent() {
+        let f = Faults {
+            parent_only: true,
+            ..Faults::default()
+        };
+        let all: i64 = [(false, 0), (false, 2), (true, 0), (true, 2), (false, 3)]
+            .into_iter()
+            .map(|(loaded, pin)| excess(f, loaded, pin))
+            .sum();
+        assert!(all > 0);
+    }
+
+    #[test]
+    fn the_layer_of_a_pin_is_part_of_the_stack_of_its_tile() {
+        let f = Faults {
+            no_pin_stack: true,
+            ..Faults::default()
+        };
+        assert!(excess(f, false, 2) > 0);
+    }
+
+    #[test]
+    fn an_edge_over_its_capacity_costs_more_than_one_under_it() {
+        let f = Faults {
+            no_capacity: true,
+            ..Faults::default()
+        };
+        assert!(excess(f, true, 0) > 0);
+    }
+}
