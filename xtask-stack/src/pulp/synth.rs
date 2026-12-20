@@ -42,6 +42,42 @@ pub(crate) const SCHEMA_VERSION: u32 = 1;
 /// and the constraint file of the variant.
 pub(crate) const EQUIV_TABLE: &str = "bench/corpus/pulp-equiv.toml";
 
+/// The steps that make the blocks of a variant (`design.block`, one per entry of
+/// `Variant::blocks`), right after `elaborate`.
+pub(crate) const BLOCK_STEPS: [&str; super::manifest::MAX_BLOCKS] =
+    ["block0", "block1", "block2", "block3"];
+
+/// The flow text of the block steps of `v`: one `design.block` per block, in order.
+///
+/// # Errors
+/// More than `MAX_BLOCKS` blocks, an empty or doubled name.
+pub(crate) fn block_text(v: &Variant) -> Result<String> {
+    let mut text = String::new();
+    for (step, module) in v.block_steps()?.into_iter().zip(&v.blocks) {
+        text += &crate::corpus::step_text(
+            step,
+            "design.block",
+            &serde_json::json!({ "module": module }),
+        )?;
+        text.push('\n');
+    }
+    Ok(text)
+}
+
+/// The steps of a run of `v` from the list `all`: the block steps of `v` after `elaborate`.
+pub(crate) fn with_block_steps(all: &[&'static str], v: &Variant) -> Result<Vec<&'static str>> {
+    let mut out = all.to_vec();
+    let blocks = v.block_steps()?;
+    if !blocks.is_empty() {
+        let at = out
+            .iter()
+            .position(|s| *s == "elaborate")
+            .map_or(0, |i| i + 1);
+        out.splice(at..at, blocks);
+    }
+    Ok(out)
+}
+
 /// The step of the netlist check, after the steps of `STEPS`.
 pub(crate) const EQUIV_STEP: &str = "equiv";
 
@@ -1303,7 +1339,14 @@ fn run_steps(
     let wall_limit = env.cpu_limit_s * WALL_FACTOR;
     let mut steps: Vec<StepRow> = Vec::new();
     let (mut cpu_spent, mut wall_spent) = (0.0_f64, 0.0_f64);
-    let mut all = env.o.steps();
+    let mut all = match with_block_steps(&env.o.steps(), v) {
+        Ok(a) => a,
+        Err(e) => {
+            let (row, fail) = failed_step("setup", Status::Error, format!("{e:#}"));
+            steps.push(row);
+            return (steps, Some(fail), outputs);
+        }
+    };
     if env.o.corpus == Corpus::RtlBench
         && rtl_bench_constraints(env, &v.id).ok().flatten().is_some()
     {
@@ -2087,6 +2130,7 @@ pub(crate) fn pulp_shaped(v: &rtl_bench::Variant) -> Variant {
         slang_args: Vec::new(),
         macros: Vec::new(),
         targets: Vec::new(),
+        blocks: vec![],
     }
 }
 
@@ -2174,7 +2218,7 @@ fn prepare(
     let flow = flow_text_with(
         &job,
         &libs.sclibs,
-        &(super::scan::note(scan, lifted) + &back),
+        &(super::scan::note(scan, lifted) + &block_text(v)? + &back),
         libs.black_boxes.as_ref(),
     )?;
     std::fs::write(work.join("flow.toml"), flow)?;
@@ -3565,6 +3609,48 @@ mod tests {
         assert!(!ok("map/SYN0405"));
     }
 
+    #[test]
+    fn the_blocks_of_a_variant_are_design_block_steps_after_elaborate() {
+        let mut v = broken_variant("a.blocks");
+        v.blocks = vec!["tile".into(), "core".into()];
+        let text = block_text(&v).unwrap();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| *l == "command = \"design.block\"")
+            .collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(
+            text.contains("path = \"block0\"") && text.contains("module = \"tile\""),
+            "{text}"
+        );
+        assert!(
+            text.contains("path = \"block1\"") && text.contains("module = \"core\""),
+            "{text}"
+        );
+        let all = with_block_steps(&steps_of(Buffering::Full), &v).unwrap();
+        let at = all.iter().position(|s| *s == "elaborate").unwrap();
+        assert_eq!(all[at + 1..at + 3], ["block0", "block1"]);
+        assert_eq!(all.len(), steps_of(Buffering::Full).len() + 2);
+        // No blocks, no steps and no text.
+        let none = broken_variant("a.none");
+        assert_eq!(block_text(&none).unwrap(), "");
+        assert_eq!(
+            with_block_steps(&steps_of(Buffering::Full), &none).unwrap(),
+            steps_of(Buffering::Full)
+        );
+        // A doubled, an empty and too many names are refused.
+        for bad in [
+            vec!["t".to_owned(), "t".to_owned()],
+            vec![String::new()],
+            (0..5).map(|i| format!("m{i}")).collect(),
+        ] {
+            let mut v = broken_variant("a.bad");
+            v.blocks = bad;
+            assert!(block_text(&v).is_err());
+            assert!(with_block_steps(&[], &v).is_err());
+        }
+    }
+
     fn broken_variant(id: &str) -> Variant {
         Variant {
             id: id.into(),
@@ -3588,6 +3674,7 @@ mod tests {
             slang_args: vec![],
             macros: vec![],
             targets: vec!["elaborate".into()],
+            blocks: vec![],
         }
     }
 

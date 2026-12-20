@@ -1183,6 +1183,7 @@ mod tests {
             slang_args: vec![],
             macros: vec![],
             targets: targets.iter().map(|t| (*t).to_owned()).collect(),
+            blocks: vec![],
         }
     }
 

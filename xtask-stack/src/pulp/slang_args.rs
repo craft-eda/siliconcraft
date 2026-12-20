@@ -212,8 +212,8 @@ mod tests {
         let m =
             crate::pulp::manifest::Manifest::parse(include_str!("../../../bench/corpus/pulp.toml"))
                 .unwrap();
-        // 23 of the package and `cva6.narrow`.
-        assert_eq!(m.variant.len(), 24);
+        // 23 of the package, `cva6.narrow` and the two with blocks.
+        assert_eq!(m.variant.len(), 26);
         for v in &m.variant {
             translate(&v.slang_args).unwrap_or_else(|e| panic!("{}: {e}", v.id));
         }

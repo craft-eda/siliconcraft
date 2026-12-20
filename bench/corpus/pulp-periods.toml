@@ -155,3 +155,13 @@ source = "v0, 2026-11-10, main d153d0b62: 0.9 x 51.052 ns, the achieved period (
 variant = "spi_host.default"
 sky130_period_ps = 11000
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 12.278 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 19 ns, a second at the target 11 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
+
+[[period]]
+variant = "mempool.minpool_blocks"
+sky130_period_ps = 41000
+source = "v0, 2026-12-20, main 4fb3dbb19e: derived from mempool.minpool (same design, the tile a block), its period of 41 ns, not measured; not from the package"
+
+[[period]]
+variant = "snitch_cluster.default_blocks"
+sky130_period_ps = 47000
+source = "v0, 2026-12-20, main 4fb3dbb19e: derived from snitch_cluster.default (same design, the core complex a block), its period of 47 ns, not measured; not from the package"

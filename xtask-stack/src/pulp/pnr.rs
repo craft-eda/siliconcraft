@@ -7625,6 +7625,7 @@ mod tests {
             slang_args: vec![],
             macros: macros.iter().map(|m| (*m).to_owned()).collect(),
             targets: targets.iter().map(|t| (*t).to_owned()).collect(),
+            blocks: vec![],
         }
     }
 
@@ -7891,6 +7892,7 @@ mod tests {
             slang_args: vec![],
             macros: vec![],
             targets: vec!["pnr".into()],
+            blocks: vec![],
         };
         // The later steps of the preparation may fail in this stub environment; the constraint
         // copy is written before them.
@@ -8063,6 +8065,7 @@ mod tests {
             slang_args: vec![],
             macros: vec![],
             targets: vec!["pnr".into()],
+            blocks: vec![],
         };
         // The later steps of the preparation may fail in this stub environment; the constraint
         // copy is written before them.

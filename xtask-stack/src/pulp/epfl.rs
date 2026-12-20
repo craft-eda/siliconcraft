@@ -215,6 +215,7 @@ pub(crate) fn pulp_shaped(v: &Variant) -> super::manifest::Variant {
         slang_args: Vec::new(),
         macros: Vec::new(),
         targets: Vec::new(),
+        blocks: vec![],
     }
 }
 

@@ -48,3 +48,19 @@ reason = "the joint TLB tag array of 196 bits as two columns of 256 x 98"
 id = "cva6.narrow"
 base = "cva6.default"
 description = "64-bit application-class RISC-V core, every memory as columns of 256 x 16."
+
+# A corpus variant with blocks: a variant of the package that runs `design.block` for each name
+# of `blocks` (the RTL name of a definition) right after `elaborate`, and runs synthesis only
+# (`bench corpus synth`; the variant has no `pnr` target). It reads the sources of its base
+# unchanged, so it needs no `[[replace]]` entry.
+[[derived]]
+id = "mempool.minpool_blocks"
+base = "mempool.minpool"
+description = "Shared-L1 many-core system with 16 RISC-V cores, the tile a block."
+blocks = ["mempool_tile"]
+
+[[derived]]
+id = "snitch_cluster.default_blocks"
+base = "snitch_cluster.default"
+description = "Default cluster with eight compute and one DMA core, the core complex a block."
+blocks = ["snitch_cc"]

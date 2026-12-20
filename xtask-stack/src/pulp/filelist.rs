@@ -28,10 +28,10 @@ const REPLACE_TOML: &str = include_str!("../../../bench/corpus/pulp-replace.toml
 /// The file of the replaced sources.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ReplaceFile {
-    replace: Vec<Replace>,
+pub(super) struct ReplaceFile {
+    pub(super) replace: Vec<Replace>,
     #[serde(default)]
-    derived: Vec<Derived>,
+    pub(super) derived: Vec<Derived>,
 }
 
 /// A corpus variant that the package does not have: a variant of the package read with copies
@@ -45,6 +45,10 @@ pub(crate) struct Derived {
     pub base: String,
     /// The description of the manifest.
     pub description: String,
+    /// Definitions the flow makes blocks (`design.block`) after `elaborate`; the variant then
+    /// runs synthesis only. Without blocks the variant needs `[[replace]]` entries.
+    #[serde(default)]
+    pub blocks: Vec<String>,
 }
 
 /// One source of a variant read from a copy.
@@ -76,9 +80,9 @@ pub(crate) fn replacements() -> Result<Vec<Replace>> {
 pub(crate) fn derived() -> Result<Vec<Derived>> {
     let f: ReplaceFile = toml::from_str(REPLACE_TOML).with_context(|| format!("bad {REPLACE}"))?;
     for d in &f.derived {
-        if !f.replace.iter().any(|r| r.variant == d.id) {
+        if d.blocks.is_empty() && !f.replace.iter().any(|r| r.variant == d.id) {
             bail!(
-                "{REPLACE}: derived variant {} has no [[replace]] entry",
+                "{REPLACE}: derived variant {} has no [[replace]] entry and no blocks",
                 d.id
             );
         }

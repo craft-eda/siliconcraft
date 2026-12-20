@@ -549,6 +549,7 @@ mod tests {
             slang_args: vec![],
             macros: vec![],
             targets: vec!["pnr".into()],
+            blocks: vec![],
         };
         let kit = BufferingKit {
             buffers: vec![],

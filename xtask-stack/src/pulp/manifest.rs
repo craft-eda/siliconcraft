@@ -11,7 +11,7 @@
 //! The manifest holds no file list, version or hash: the file lists stay in the
 //! package and the nix file pins it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -266,9 +266,26 @@ pub(crate) struct Variant {
     pub macros: Vec<String>,
     /// The benchmark targets that apply.
     pub targets: Vec<String>,
+    /// The definitions the flow makes blocks (`design.block`) right after `elaborate`, by their
+    /// RTL name (`blocks` of a `[[derived]]` entry of `bench/corpus/pulp-replace.toml`). A variant
+    /// with blocks runs synthesis only: `targets` never has `pnr` or `full-flow`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<String>,
 }
 
+/// The most blocks of one variant (one step each, `synth::BLOCK_STEPS`).
+pub(crate) const MAX_BLOCKS: usize = 4;
+
 impl Variant {
+    /// The names of the block steps of the flow, one per entry of `blocks`, after `elaborate`.
+    ///
+    /// # Errors
+    /// More than `MAX_BLOCKS` blocks, an empty or doubled name.
+    pub(crate) fn block_steps(&self) -> Result<Vec<&'static str>> {
+        check_blocks(&self.id, &self.blocks)?;
+        Ok(super::synth::BLOCK_STEPS[..self.blocks.len()].to_vec())
+    }
+
     /// The directory of the variant in the package `pkg`: that of `base` for a derived variant.
     ///
     /// # Errors
@@ -859,6 +876,7 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             slang_args,
             macros,
             targets,
+            blocks: vec![],
         });
     }
     add_derived(
@@ -882,6 +900,26 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
         &variants.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
     )?;
     Ok(Manifest { variant: variants })
+}
+
+/// Checks the `blocks` of variant `id`.
+///
+/// # Errors
+/// More than `MAX_BLOCKS` names, an empty name or a name twice.
+fn check_blocks(id: &str, blocks: &[String]) -> Result<()> {
+    if blocks.len() > MAX_BLOCKS {
+        bail!("{id}: {} blocks, at most {MAX_BLOCKS}", blocks.len());
+    }
+    let mut seen = BTreeSet::new();
+    for b in blocks {
+        if b.trim().is_empty() {
+            bail!("{id}: a block has an empty name");
+        }
+        if !seen.insert(b.as_str()) {
+            bail!("{id}: block {b} is listed twice");
+        }
+    }
+    Ok(())
 }
 
 /// Adds the derived variants `derived` to `variants`, the package variants: each is a copy of
@@ -913,6 +951,12 @@ fn add_derived(
         v.id.clone_from(&d.id);
         v.base = Some(d.base.clone());
         v.description.clone_from(&d.description);
+        check_blocks(&d.id, &d.blocks)?;
+        v.blocks.clone_from(&d.blocks);
+        if !v.blocks.is_empty() {
+            // The flow with blocks is synthesis only.
+            v.targets.retain(|t| t == "elaborate" || t == "synth");
+        }
         if !v.macros.is_empty() && !has_views(&d.id) {
             v.targets.retain(|t| t != "pnr");
         }
@@ -1102,7 +1146,36 @@ mod tests {
             slang_args: vec!["--ignore-assertions".into()],
             macros: vec![],
             targets: vec!["elaborate".into()],
+            blocks: vec![],
         }
+    }
+
+    #[test]
+    fn the_blocks_key_of_a_derived_variant_is_read_and_makes_it_synthesis_only() {
+        let text = "[[replace]]\nvariant = \"x.y\"\nsource = \"s\"\nsha256 = \"0\"\nwith = \"w\"\nreason = \"r\"\n\
+                    [[derived]]\nid = \"c.blk\"\nbase = \"c.default\"\ndescription = \"d\"\nblocks = [\"tile\", \"core\"]\n";
+        let f: super::super::filelist::ReplaceFile = toml::from_str(text).unwrap();
+        assert_eq!(f.derived[0].blocks, ["tile", "core"]);
+        // A key the file does not have is refused, `blocks` misspelt included.
+        let bad = text.replace("blocks =", "block =");
+        assert!(toml::from_str::<super::super::filelist::ReplaceFile>(&bad).is_err());
+        let mut base = variant("c.default");
+        base.targets = vec![
+            "elaborate".into(),
+            "synth".into(),
+            "full-flow".into(),
+            "pnr".into(),
+        ];
+        let periods = Periods::parse(
+            "[[period]]\nvariant = \"c.blk\"\nsky130_period_ps = 5\nsource = \"s\"\n",
+        )
+        .unwrap();
+        let mut vs = vec![base];
+        add_derived(&mut vs, &f.derived, &periods, |_| true).unwrap();
+        assert_eq!(vs[1].blocks, ["tile", "core"]);
+        assert_eq!(vs[1].targets, ["elaborate", "synth"]);
+        assert_eq!(vs[1].block_steps().unwrap(), ["block0", "block1"]);
+        assert_eq!(vs[0].blocks, Vec::<String>::new());
     }
 
     #[test]
@@ -1114,6 +1187,7 @@ mod tests {
             id: id.into(),
             base: b.into(),
             description: "narrow".into(),
+            blocks: vec![],
         };
         let periods = Periods::parse(
             "[[period]]\nvariant = \"c.narrow\"\nsky130_period_ps = 5\nsource = \"s\"\n",

@@ -410,3 +410,39 @@ technologies = ["asap7"]
 slang_args = []
 macros = ["tc_sram_blackbox$*"]
 targets = ["elaborate", "synth", "pnr"]
+
+[[variant]]
+id = "mempool.minpool_blocks"
+base = "mempool.minpool"
+design = "MemPool"
+description = "Shared-L1 many-core system with 16 RISC-V cores, the tile a block."
+top = "mempool_system"
+size = "1M"
+cells = 1000000
+period = "3.0 ns"
+asap7_period_ps = 3000
+sky130_period_ps = 41000
+sky130_period_source = "v0, 2026-12-20, main 4fb3dbb19e: derived from mempool.minpool (same design, the tile a block), its period of 41 ns, not measured; not from the package"
+technologies = ["asap7"]
+slang_args = ["--ignore-assertions", "--ignore-initial", "--unroll-limit=100000"]
+macros = ["tc_sram_blackbox$*"]
+targets = ["elaborate", "synth"]
+blocks = ["mempool_tile"]
+
+[[variant]]
+id = "snitch_cluster.default_blocks"
+base = "snitch_cluster.default"
+design = "Snitch Cluster"
+description = "Default cluster with eight compute and one DMA core, the core complex a block."
+top = "snitch_cluster_default_synth"
+size = "2M"
+cells = 2000000
+period = "2.0 ns"
+asap7_period_ps = 2000
+sky130_period_ps = 47000
+sky130_period_source = "v0, 2026-12-20, main 4fb3dbb19e: derived from snitch_cluster.default (same design, the core complex a block), its period of 47 ns, not measured; not from the package"
+technologies = ["asap7"]
+slang_args = ["--unroll-limit=100000"]
+macros = ["tc_sram_blackbox$*"]
+targets = ["elaborate", "synth"]
+blocks = ["snitch_cc"]
