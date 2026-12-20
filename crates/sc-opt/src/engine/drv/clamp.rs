@@ -104,7 +104,10 @@ pub(super) struct CommitDelta<'a> {
 /// Cached forward-clamped late slews per graph vertex across `RepairDesign` waves.
 ///
 /// Memory: 48 bytes per graph vertex in one dense `VertexSlot` array, plus `deferred` holding at
-/// most the frontier net IDs skipped above `effective_max` when `max_lvl < u32::MAX`.
+/// most the frontier nets skipped above `effective_max` when `max_lvl < u32::MAX`. A deferred
+/// net is named by the key of its driver pin (`Timer::vertex_key`), never by its flat net index:
+/// an edit across modules splits and joins flat nets and numbers them again, and the key is the
+/// same before and after.
 pub(super) struct ClampState {
     slots: Vec<VertexSlot>,
     deferred: BTreeMap<u32, Vec<u32>>,
@@ -148,8 +151,8 @@ impl DirtyQueue<'_> {
             let out_lvl = self.tm.net_level(f_out).unwrap_or(0);
             if !self.no_propagate {
                 if out_lvl > self.effective_max {
-                    if self.g.nets.driver[f_out as usize] != NONE {
-                        push_unique_tail(self.deferred.entry(out_lvl).or_default(), f_out);
+                    if let Some(k) = driver_key(self.g, self.tm, f_out) {
+                        push_unique_tail(self.deferred.entry(out_lvl).or_default(), k);
                     }
                 } else if out_lvl > lvl
                     // A cut arc goes back to a lower level; a loop through cut arcs (a register
@@ -186,6 +189,26 @@ impl DirtyQueue<'_> {
             self.enqueue_fanout(si, lvl);
         }
     }
+}
+
+/// The key of the driver pin of flat net `f` (`Timer::vertex_key`), `None` for a net with no
+/// driver. It names the net across a renumbering of the flat nets.
+fn driver_key(g: &Graph, tm: &sc_timing::Timer, f: u32) -> Option<u32> {
+    let d = *g.nets.driver.get(f as usize)?;
+    if d == NONE {
+        return None;
+    }
+    tm.vertex_key(VertexId(d))
+}
+
+/// The flat net of the pin or port that `key` names now.
+fn net_of_key(tm: &sc_timing::Timer, key: u32) -> Option<u32> {
+    let v = if (key & PORT_KEY_BIT) != 0 {
+        VertexId(tm.port_vertex(sc_core::id::PortId::new(key & !PORT_KEY_BIT))?)
+    } else {
+        tm.pin_vertex(sc_core::id::PinId::new(key))?
+    };
+    tm.vertex_net(v)
 }
 
 #[inline]
@@ -415,26 +438,7 @@ impl ClampState {
         // A net that is not a data net (a propagated clock) is not timed again here but its sinks
         // still take the slews of the timer, so it is seeded as well.
         let mut dirty: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-        while let Some((&old_lvl, _)) = self.deferred.first_key_value() {
-            if old_lvl > effective_max {
-                break;
-            }
-            if let Some((_, mut nets)) = self.deferred.pop_first() {
-                nets.sort_unstable();
-                nets.dedup();
-                for f in nets {
-                    if g.nets.driver[f as usize] == NONE {
-                        continue;
-                    }
-                    let cur_lvl = rd.drc.net_level(f).unwrap_or(0);
-                    if cur_lvl <= effective_max {
-                        push_unique_tail(dirty.entry(cur_lvl).or_default(), f);
-                    } else {
-                        push_unique_tail(self.deferred.entry(cur_lvl).or_default(), f);
-                    }
-                }
-            }
-        }
+        self.drain_deferred(rd, effective_max, &mut dirty);
         for f in seed_flats {
             if g.nets.driver[f as usize] == NONE {
                 continue;
@@ -442,14 +446,49 @@ impl ClampState {
             let lvl = rd.drc.net_level(f).unwrap_or(0);
             if lvl <= effective_max {
                 push_unique_tail(dirty.entry(lvl).or_default(), f);
-            } else {
-                push_unique_tail(self.deferred.entry(lvl).or_default(), f);
+            } else if let Some(k) = driver_key(g, tm, f) {
+                push_unique_tail(self.deferred.entry(lvl).or_default(), k);
             }
         }
         if dirty.is_empty() {
             return Ok(());
         }
         self.propagate_dirty(rd, calc, dirty, effective_max)
+    }
+
+    /// Moves the deferred nets at or below `effective_max` into `dirty`, by their level now; one
+    /// still above it goes back to `deferred`.
+    fn drain_deferred(
+        &mut self,
+        rd: &DrcReader<'_>,
+        effective_max: u32,
+        dirty: &mut BTreeMap<u32, Vec<u32>>,
+    ) {
+        let g = rd.drc.graph();
+        let tm = rd.drc.timer();
+        while let Some((&old_lvl, _)) = self.deferred.first_key_value() {
+            if old_lvl > effective_max {
+                break;
+            }
+            if let Some((_, mut nets)) = self.deferred.pop_first() {
+                nets.sort_unstable();
+                nets.dedup();
+                for k in nets {
+                    let Some(f) = net_of_key(tm, k) else {
+                        continue;
+                    };
+                    if g.nets.driver[f as usize] == NONE {
+                        continue;
+                    }
+                    let cur_lvl = rd.drc.net_level(f).unwrap_or(0);
+                    if cur_lvl <= effective_max {
+                        push_unique_tail(dirty.entry(cur_lvl).or_default(), f);
+                    } else if let Some(k) = driver_key(g, tm, f) {
+                        push_unique_tail(self.deferred.entry(cur_lvl).or_default(), k);
+                    }
+                }
+            }
+        }
     }
 
     /// Brings the kept values up to the level bound `need` of a wave about to read: drains the
@@ -1088,6 +1127,214 @@ mod tests {
         .unwrap();
         let _ = txn.commit("test_buf");
         (w_net, buf)
+    }
+
+    /// A buffer in `top` that takes `load` off its net: `(net, buffer)`.
+    fn buffer_for(db: &mut sc_db::Db, name: &str, load: sc_core::id::PinId) -> (NetId, InstId) {
+        let snap = db.snapshot();
+        let libs = snap.design.libs.as_deref().unwrap().clone();
+        let top = snap.design.top.unwrap();
+        let net = (*snap.design.pins.net.get(load.raw())).unwrap();
+        let mut txn = db.begin();
+        let out = txn
+            .add_net(sc_db::ROOT_SCOPE, &format!("{name}_x"), top)
+            .unwrap();
+        let buf = txn
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                name,
+                top,
+                MasterRef::LibCell(libs.cell("sky130_fd_sc_hd__buf_4").unwrap()),
+            )
+            .unwrap();
+        let pi = txn.add_pin(buf, "A").unwrap();
+        let po = txn.add_pin(buf, "X").unwrap();
+        txn.connect(pi, Some(net)).unwrap();
+        txn.connect(po, Some(out)).unwrap();
+        txn.connect(load, Some(out)).unwrap();
+        txn.place(
+            buf,
+            sc_core::geom::Point { x: 200_000, y: 0 },
+            sc_core::geom::Orient::N,
+            PlaceStatus::Placed,
+        )
+        .unwrap();
+        let _ = txn.commit(name);
+        (net, buf)
+    }
+
+    fn pin_of_inst(snap: &sc_db::Snapshot, inst: &str, port: &str) -> sc_core::id::PinId {
+        let d = &snap.design;
+        (0..d.pins.len())
+            .map(sc_core::id::PinId::new)
+            .find(|&p| {
+                d.insts.is_alive(*d.pins.inst.get(p.raw()))
+                    && d.inst_name(*d.pins.inst.get(p.raw())).as_ref() == inst
+                    && d.names.get(d.pins.port.get(p.raw()).raw()).as_ref() == port
+            })
+            .unwrap()
+    }
+
+    /// A deferred net is found again after an edit across modules numbers the flat nets again.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one scenario: two commits and the check"
+    )]
+    fn deferred_nets_follow_a_renumbering_of_the_flat_nets() {
+        let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+        let dir = std::path::Path::new(&root).join("tests/passes/repair_design");
+        let sn =
+            std::fs::read_to_string(dir.join("loads_in_two_child_modules_reuse_their_ports.sn"))
+                .unwrap();
+        // The library lines of a case, then two independent nets: `w0` in front of a child
+        // `u0` and a load `c0`, `w1` in front of a child `u1` and a load `c1`.
+        let mut text: String = sn
+            .lines()
+            .filter(|l| !l.starts_with("# "))
+            .take_while(|l| !l.starts_with("sdc "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        text.push_str(
+            "
+sdc create_clock -name clk -period 10
+sdc set_input_delay 0 -clock clk [get_ports {a b}]
+sdc set_output_delay 0 -clock clk [get_ports {ya yb yc0 yc1 yd0 yd1}]
+die 0 0 700000 100000
+pin a 0 50000
+pin b 0 60000
+pin ya 100000 0
+pin yb 103000 0
+pin yc0 600000 0
+pin yc1 600000 0
+pin yd0 600000 0
+pin yd1 600000 0
+place d0 1000 50000
+place d1 1000 60000
+place u0/s0 100000 10000
+place u1/s0 103000 50000
+place c0 600000 10000
+place c1 600000 50000
+place e0 600000 90000
+place e1 600000 70000
+module ma (a, y0);
+  input a;
+  output y0;
+  sky130_fd_sc_hd__inv_1 s0 (.A(a), .Y(y0));
+endmodule
+module mb (a, y0);
+  input a;
+  output y0;
+  sky130_fd_sc_hd__inv_1 s0 (.A(a), .Y(y0));
+endmodule
+module top (a, b, ya, yb, yc0, yc1, yd0, yd1);
+  input a;
+  input b;
+  output ya;
+  output yb;
+  output yc0;
+  output yc1;
+  output yd0;
+  output yd1;
+  wire w0;
+  wire w1;
+  sky130_fd_sc_hd__inv_4 d0 (.A(a), .Y(w0));
+  sky130_fd_sc_hd__inv_4 d1 (.A(b), .Y(w1));
+  ma u0 (.a(w0), .y0(ya));
+  mb u1 (.a(w1), .y0(yb));
+  sky130_fd_sc_hd__inv_1 c0 (.A(w0), .Y(yc0));
+  sky130_fd_sc_hd__inv_1 c1 (.A(w1), .Y(yc1));
+  sky130_fd_sc_hd__inv_1 e0 (.A(w0), .Y(yd0));
+  sky130_fd_sc_hd__inv_1 e1 (.A(w1), .Y(yd1));
+endmodule
+",
+        );
+        let mut nt = NetlistText::read(&text, "hier.sn", &dir).unwrap();
+        let tk = TimingKnobs::default().for_drc(true);
+        let mut wk = WireKnobs::default();
+        if let Some((r, c)) = nt.wire_rc() {
+            wk.signal_r_kohm_per_um = r;
+            wk.signal_c_ff_per_um = c;
+        }
+        let db = nt.db_mut();
+        let job = Job::new(None);
+        let mut para = Estimator::bounded(u32::MAX);
+        let snap0 = db.snapshot();
+        let at0 = DesignPlacement::of(db.id(), &snap0);
+        let (mut tm, _) = sc_timing::Timer::from_db(db, &at0, &mut para, &tk, &wk, &job).unwrap();
+        tm.set_limit_margin(sc_timing::drc::LimitMargin::NONE);
+        tm.forward_ready(&job).unwrap();
+        let mut st = new_clamp_at(&mut tm, &snap0, &at0);
+        let empty_left = BTreeSet::new();
+
+        // First commit: a buffer in front of a load in the top module; the level bound 0 defers
+        // every net downstream of it.
+        let c0 = pin_of_inst(&snap0, "c0", "A");
+        let (net0, buf0) = buffer_for(db, "sc_b0", c0);
+        let snap1 = db.snapshot();
+        let at1 = DesignPlacement::of(db.id(), &snap1);
+        tm.sync(db, &at1, &mut para, &job).unwrap();
+        tm.forward_ready(&job).unwrap();
+        {
+            let guard = tm.drc_ready(Scenario(0)).unwrap();
+            let basis = DrcBasis::new(
+                guard.ready(),
+                &snap1.design,
+                snap1.design.libs.as_deref().unwrap(),
+                &at1,
+                Some(50.0),
+            );
+            let rd = basis.reader();
+            let calc = basis.model().unwrap();
+            st.update_after_commit(
+                &rd,
+                &calc,
+                &CommitDelta {
+                    edit_nets: &[net0],
+                    left_out: &empty_left,
+                    buffers: &[(buf0, sc_core::geom::Point { x: 200_000, y: 0 })],
+                    resizes: &[],
+                    moved: &[],
+                },
+                3,
+            )
+            .unwrap();
+        }
+        assert!(!st.deferred.is_empty(), "nothing was deferred");
+
+        // Second commit: the pin of a child instance moves behind a buffer, which splits the
+        // flat net across the hierarchy and numbers the flat nets again.
+        let ua = pin_of_inst(&snap1, "u1", "a");
+        let (net1, buf1) = buffer_for(db, "sc_b1", ua);
+        let snap2 = db.snapshot();
+        let at2 = DesignPlacement::of(db.id(), &snap2);
+        tm.sync(db, &at2, &mut para, &job).unwrap();
+        tm.forward_ready(&job).unwrap();
+        assert!(tm.incr_stats().nets_renumbered > 0, "{:?}", tm.incr_stats());
+        let guard = tm.drc_ready(Scenario(0)).unwrap();
+        let basis = DrcBasis::new(
+            guard.ready(),
+            &snap2.design,
+            snap2.design.libs.as_deref().unwrap(),
+            &at2,
+            Some(50.0),
+        );
+        let rd = basis.reader();
+        let calc = basis.model().unwrap();
+        st.update_after_commit(
+            &rd,
+            &calc,
+            &CommitDelta {
+                edit_nets: &[net1],
+                left_out: &empty_left,
+                buffers: &[(buf1, sc_core::geom::Point { x: 200_000, y: 0 })],
+                resizes: &[],
+                moved: &[],
+            },
+            u32::MAX,
+        )
+        .unwrap();
+        st.check_matches(&rd, &calc, u32::MAX).unwrap();
     }
 
     #[test]
