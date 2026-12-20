@@ -270,30 +270,45 @@ Nets that cross an overflowed GCell and layer are ripped up and rerouted by 3D A
 
 **Departures from the published source and the paper.** (1) The reroute of the segments of an iteration is serial (the layer assignment is parallel by batches of nets with disjoint boxes): each reads the demand the earlier ones left. The trees, the plane's inputs and the rebuild run in parallel, and the result does not depend on the thread count (`the_engine_is_the_same_at_one_two_and_eight_threads`); the serial part grows with the design, which breaks the rule of parallel work for the stage. Reroutes by region as the maze does are the next step. (2) The initial stage has no 0.5 demand pre-pass and no edge shifting; each changed the first iteration only, or nothing, on the designs measured. (3) The layer assignment follows the statement of [@nthuroute1-08] and not the paper [@cola08], which is not in the library (the order and the fill cost are ours). (4) The switch to the refinement stage is a threshold in tracks of ours; the source takes a value per design. (5) The refinement stage is that of the paper; the post-processing of the source was not read in detail. (6) The estimate still runs first, so the pattern passes cost time that the stage then replaces. (7) A pin sits on the lowest layer, or the layer the router is given. (8) The plane keeps the reserve of the capacity map as it is: the soft capacity derates the tracks it sums.
 
-**Measured** (`bench ispd2008 --engine nthu`, one design per process, default thread count, `--curve` for the iteration rows; evaluator numbers; the box shared with other jobs at load averages of 8 to 250, so the wall times carry the load and are not rates):
+**Measured** (`bench ispd2008 --engine nthu`, one design per process, default thread count, evaluator numbers; the box was shared with other jobs, so the wall times carry the load and are not rates). The stage rows (`--state-dir`; the `main` and `refine` rows are the plane at the end of the stage after the layer assignment) and the iteration files (the 2D wire length and overflow of the plane) give the attribution of the gap to NTHU-Route.
 
-| Design | Engine | TOF | MOF | WL | WL ratio to NTHU-Route 2.0 | Vias | Route wall (s), load at start |
-|---|---|---|---|---|---|---|---|
-| adaptec2 | maze | 12 | 2 | 5 391 377 | 1.031 | 2 018 194 | 112, 7 |
-| adaptec2 | nthu | 0 | 0 | 5 718 483 | 1.094 | 2 364 637 | 54, 51 |
-| adaptec4 | maze | 4 | 2 | 12 605 888 | 1.036 | 3 543 308 | 75, 7 |
-| adaptec4 | nthu | 0 | 0 | 13 191 882 | 1.084 | 4 131 092 | 52, 51 |
-| bigblue2 | maze | 358 | 6 | 9 558 251 | 1.055 | 4 557 087 | 363, 7 |
-| bigblue2 | nthu | 8 | 2 | 9 955 837 | 1.099 | 5 038 892 | 152, 51 |
-| newblue1 | maze | 712 | 8 | 4 859 436 | 1.044 | 2 394 087 | 198, 7 |
-| newblue1 | nthu | 8 | 2 | 5 173 044 | 1.112 | 2 714 753 | 124, 257 |
+**Where the gap was.** On `newblue1` and `bigblue2` before the tree assignment (wire length ratio 1.112 and 1.099):
 
-The reference routes all four with overflow 0. The new engine closes `adaptec2` and `adaptec4`, leaves 8 on `bigblue2` and `newblue1` (the 2D plane ends at 4 tracks, the layer assignment leaves 4 overflowed edge and layer pairs), and the wire is 8 to 11 % above the reference where the maze is 3 to 6 % above, so the wirelength part of the gate is not met. The cost is mostly vias and the layer assignment, which is simple. The 2D curve against the reference port and the published source (tracks of overflow of the plane; port and source from the plan's measurements):
+| Design | Stage | 2D wire length, ours | 2D wire length, source of 3.0 | Vias, ours | Vias, the evaluator's table for NTHU-Route 2.0 and the maze |
+|---|---|---|---|---|---|
+| newblue1 | pattern routes of the plane (initial stage) | 2 359 594 | 2 325 703 | | |
+| newblue1 | after the main and refinement stages | 2 458 291 (+0.5 %) | 2 447 100 | | |
+| newblue1 | layer assignment of a run per layer | | | 2 714 753 | about 2.2 million (table WL 4 653 000 less the 2D wire length), maze 2 394 087 |
+| bigblue2 | after the main and refinement stages | 4 916 945 (+1.0 %) | 4 869 716 | 5 038 892 | maze 4 557 087 |
 
-| Design | Iteration | This engine | Port | NTHU-Route 3.0 source |
-|---|---|---|---|---|
-| newblue1 | 2 | 6 830 | 7 134 | 7 509 |
-| newblue1 | 10 | 678 | 684 | 835 |
-| newblue1 | 50 | 21 | 30 | 26 |
-| bigblue2 | 10 | 1 644 | 1 701 | 2 076 |
-| bigblue2 | 40 (main stage ends at 41) | 23 | 15 at 50 | 11 at 50 |
+The plane is at the wire length of the source (within 1 %, and its initial stage within 1.5 %), so the whole of the wire length gap was the layer assignment: each 2D edge keeps its length, and only the vias differ. An assignment of each straight run alone (the first form of the stage) gave 12 to 17 % more vias than the maze. The tree assignment above gives, on the same planes, `newblue1` 2 348 736 vias (-13 %) and `bigblue2` 4 384 630 (-13 %), below the maze on both. What moved the vias, on `newblue1` (vias in millions, rest of the code equal): the tree program with the order of the nets by index, 2.49; the fill cost heavier than a via (2.49) against much lighter (2.72 at 100) or none (2.71); nets with the most congested 2D edges first 2.69 and least congested first 2.34; longest first 2.69 and shortest first 2.35 (the rule kept). A net that goes later takes the layers that are left, so the longer nets pay for it with the vias, and they have the fewer ways to lose.
 
-The main stage ends at the switch (20 tracks) at iteration 54 on `newblue1` and 41 on `bigblue2`; the refinement stage then takes the plane to 4 tracks. The routes the evaluator accepts have no pin unattached.
+**All 16 designs** (the plane ends its main stage at 4 tracks of overflow, `route.global.nthu_switch`; contest numbers; the reference `Ref TOF` is NTHU-Route 2.0):
+
+| Design | TOF | MOF | WL | WL ratio | 2D WL | Vias | Route wall (s) | Ref TOF |
+|---|---|---|---|---|---|---|---|---|
+| adaptec1 | 0 | 0 | 5,638,549 | 1.055 | 3,689,076 | 1,949,473 | 209 | 0 |
+| adaptec2 | 0 | 0 | 5,404,427 | 1.034 | 3,354,152 | 2,050,275 | 35 | 0 |
+| adaptec3 | 0 | 0 | 13,551,050 | 1.034 | 9,741,152 | 3,809,898 | 183 | 0 |
+| adaptec4 | 0 | 0 | 12,745,482 | 1.047 | 9,060,844 | 3,684,638 | 51 | 0 |
+| adaptec5 | 0 | 0 | 16,141,326 | 1.039 | 10,620,831 | 5,520,495 | 501 | 0 |
+| bigblue1 | 0 | 0 | 5,915,155 | 1.057 | 3,875,585 | 2,039,570 | 322 | 0 |
+| bigblue2 | 0 | 0 | 9,309,430 | 1.028 | 4,924,800 | 4,384,630 | 150 | 0 |
+| bigblue3 | 0 | 0 | 13,482,419 | 1.032 | 7,910,677 | 5,571,742 | 100 | 0 |
+| bigblue4 | 156 | 8 | 23,472,622 | 1.017 | 12,226,122 | 11,246,500 | 4660 | 160 |
+| newblue1 | 4 | 2 | 4,817,233 | 1.035 | 2,468,497 | 2,348,736 | 127 | 0 |
+| newblue2 | 0 | 0 | 7,835,728 | 1.035 | 4,695,416 | 3,140,312 | 23 | 0 |
+| newblue3 | not run | | | | | | | |
+| newblue4 | not run | | | | | | | |
+| newblue5 | 0 | 0 | 23,955,253 | 1.034 | 14,980,091 | 8,975,162 | 383 | 0 |
+| newblue6 | 0 | 0 | 17,979,691 | 1.016 | 10,338,139 | 7,641,552 | 394 | 0 |
+| newblue7 | not run | | | | | | | |
+
+geomean over 12 designs the reference routes clean: 1.037; max 1.057
+
+The main stage ends at the switch of 4 tracks and the refinement stage closes the rest; a switch of 20 tracks leaves `bigblue2` at 8. On `newblue1` the plane stops at 2 overflowed edges after 100 iterations (4 with the switch at 20), and running 150 iterations of the main stage and 20 of refinement leaves the same 2 edges (2 pairs, TOF 4): the plane is not closed by length of run. The source of 3.0 stops at 3 tracks on the same design. That is the open part for `newblue1` and for `bigblue4`, where the reference leaves 160 and ours 156.
+
+The gate: total overflow 0 on 11 of the 12 designs the reference routes clean (`newblue1` keeps 4), wire length geometric mean 1.037 and the largest 1.057 over the 12; the rows of the designs the reference leaves with overflow that are marked not run were too slow to finish in the session.
 
 Revisit when: the engine passes the gate on the designs the reference routes clean (it becomes the default and the 3D maze stays for the refinement of layers), or the reroute of segments by region keeps the same curve at several threads.
 
