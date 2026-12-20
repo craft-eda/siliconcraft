@@ -268,7 +268,9 @@ impl PatternRouter {
             Ok(out)
         })?;
         let nets: Vec<Net> = parts.into_iter().flatten().collect();
-        Ok((Plane::new(nx, ny, &hcap, &vcap, nets, Faults::default()), pitch))
+        Ok((
+            Plane::new(nx, ny, &hcap, &vcap, nets, Faults::default()),
+            pitch,
+        ))
     }
-
 }
