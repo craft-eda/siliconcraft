@@ -400,7 +400,7 @@ pub enum RestructureFault {
     /// A region with logic no usable cell covers fails the round with the error of its cover
     /// (`restructure.uncovered_fails`).
     UncoveredFails,
-    /// The notes of the two repairs of a round that is taken back stay in the output
+    /// The notes of the repairs of a round that is taken back stay in the output
     /// (`restructure.keep_undone_notes`).
     KeepUndoneNotes,
     /// A new cell is placed where its centroid or anchor says, also when a part of it is then
@@ -510,7 +510,7 @@ impl From<PhaseFault> for Fault {
 /// The bits of the faults. Each enum has its own range, which starts where the one before it
 /// ends: a base is the base before it plus the number of variants of that enum (`COUNT`, the last
 /// variant plus one), so a new enum is added at the end of the table and no number is written by
-/// hand. The ranges together must fit the 128 bits of the armed set.
+/// hand. The ranges together must fit the 256 bits of the armed set (`Set`).
 #[cfg(feature = "testing")]
 mod bits {
     use super::{
@@ -535,33 +535,43 @@ mod bits {
     /// One past the last bit in use.
     pub(super) const END: u8 = RESTRUCTURE + RestructureFault::COUNT;
 
-    const _: () = assert!(END <= 128, "the faults need more than 128 bits");
+    // `END` is a `u8`, so a table past 255 bits fails to evaluate; the armed set has 256.
+    const _: () = assert!(END as usize <= super::SET_BITS, "the faults need more bits");
 }
 
 #[cfg(feature = "testing")]
 impl Fault {
-    const fn bit(self) -> u128 {
-        1_u128
-            << match self {
-                Fault::Edit(f) => bits::EDIT + f as u8,
-                Fault::Engine(f) => bits::ENGINE + f as u8,
-                Fault::Drv(f) => bits::DRV + f as u8,
-                Fault::Trees(f) => bits::TREES + f as u8,
-                Fault::Remove(f) => bits::REMOVE + f as u8,
-                Fault::Phase(f) => bits::PHASE + f as u8,
-                Fault::Rebuffer(f) => bits::REBUFFER + f as u8,
-                Fault::Hold(f) => bits::HOLD + f as u8,
-                Fault::Logical(f) => bits::LOGICAL + f as u8,
-                Fault::Trial(f) => bits::TRIAL + f as u8,
-                Fault::Datapath(f) => bits::DATAPATH + f as u8,
-                Fault::Restructure(f) => bits::RESTRUCTURE + f as u8,
-            }
+    /// The word of the armed set and the mask in it.
+    const fn bit(self) -> (usize, u128) {
+        let b = match self {
+            Fault::Edit(f) => bits::EDIT + f as u8,
+            Fault::Engine(f) => bits::ENGINE + f as u8,
+            Fault::Drv(f) => bits::DRV + f as u8,
+            Fault::Trees(f) => bits::TREES + f as u8,
+            Fault::Remove(f) => bits::REMOVE + f as u8,
+            Fault::Phase(f) => bits::PHASE + f as u8,
+            Fault::Rebuffer(f) => bits::REBUFFER + f as u8,
+            Fault::Hold(f) => bits::HOLD + f as u8,
+            Fault::Logical(f) => bits::LOGICAL + f as u8,
+            Fault::Trial(f) => bits::TRIAL + f as u8,
+            Fault::Datapath(f) => bits::DATAPATH + f as u8,
+            Fault::Restructure(f) => bits::RESTRUCTURE + f as u8,
+        };
+        ((b / 128) as usize, 1_u128 << (b % 128))
     }
 }
 
+/// The armed faults of a thread, one bit each.
+#[cfg(feature = "testing")]
+type Set = [u128; 2];
+
+/// The bits of a [`Set`].
+#[cfg(feature = "testing")]
+const SET_BITS: usize = 256;
+
 #[cfg(feature = "testing")]
 thread_local! {
-    static FAULTS: Cell<u128> = const { Cell::new(0) };
+    static FAULTS: Cell<Set> = const { Cell::new([0; 2]) };
 }
 
 /// Whether the fault `f` is armed on this thread.
@@ -569,7 +579,8 @@ thread_local! {
 pub fn armed(f: impl Into<Fault>) -> bool {
     #[cfg(feature = "testing")]
     {
-        FAULTS.with(Cell::get) & f.into().bit() != 0
+        let (word, mask) = f.into().bit();
+        FAULTS.with(Cell::get)[word] & mask != 0
     }
     #[cfg(not(feature = "testing"))]
     {
@@ -589,7 +600,7 @@ pub fn skip_last_move() -> bool {
 #[cfg(feature = "testing")]
 #[must_use = "the fault ends when the guard is dropped"]
 pub struct Armed {
-    before: u128,
+    before: Set,
 }
 
 #[cfg(feature = "testing")]
@@ -602,8 +613,13 @@ impl Drop for Armed {
 /// Arms `f` on this thread until the guard drops.
 #[cfg(feature = "testing")]
 pub fn arm(f: impl Into<Fault>) -> Armed {
+    let (word, mask) = f.into().bit();
     Armed {
-        before: FAULTS.with(|s| s.replace(s.get() | f.into().bit())),
+        before: FAULTS.with(|s| {
+            let mut now = s.get();
+            now[word] |= mask;
+            s.replace(now)
+        }),
     }
 }
 
