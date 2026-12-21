@@ -451,7 +451,7 @@ fn data_pin(m: &sc_db::library::Master) -> Option<u16> {
 }
 
 /// Limits of a driver pin as the generator takes them: no limit is infinity.
-fn limits(l: sc_timing::drc::DriverLimits, fallback: Option<f64>) -> Limits {
+pub(crate) fn limits(l: sc_timing::drc::DriverLimits, fallback: Option<f64>) -> Limits {
     Limits {
         max_cap_ff: l.max_cap.unwrap_or(f64::INFINITY),
         max_trans_ps: l.max_transition.unwrap_or(f64::INFINITY),

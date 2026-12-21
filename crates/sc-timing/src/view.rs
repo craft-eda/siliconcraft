@@ -813,6 +813,13 @@ impl PlacedView {
         &mut self.timer
     }
 
+    /// The timer with the estimator of its wires, for a move judged by [`Timer::evaluate`] on
+    /// the wires of the committed placement. Do not change the design or the constraints of
+    /// the timer.
+    pub fn timer_and_wires(&mut self) -> (&mut Timer, &mut Estimator) {
+        (&mut self.timer, &mut self.para)
+    }
+
     /// The design-rule violations of `nets` in the first scenario (the forward pass only, no
     /// required times).
     ///

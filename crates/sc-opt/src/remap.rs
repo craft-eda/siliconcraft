@@ -79,6 +79,23 @@ pub struct SlackBudget {
     used: BTreeMap<(u16, u32), [f64; 2]>,
 }
 
+/// The timer a downsizing move is judged on ([`downsize_fits_on`]): the timer with the
+/// scenarios whose late side is read, the placement of its last sync, the estimator of its
+/// wires and the slack an endpoint is held to.
+pub struct FitTimer<'a> {
+    /// The timer. Nothing of it differs after a judgement.
+    pub timer: &'a mut sc_timing::Timer,
+    /// The scenarios the move is judged in, in order.
+    pub scenarios: &'a [sc_timing::types::Scenario],
+    /// The placement of the last sync of the timer.
+    pub place: &'a dyn sc_db::PlacementView,
+    /// The estimator of the wires of the timer (its scratch masters are put back).
+    pub wires: &'a mut sc_timing::Estimator,
+    /// The setup slack in ps an endpoint is held to: one at or above it stays at or above it,
+    /// one below it gets no worse. 0 holds every met endpoint met.
+    pub floor_ps: f64,
+}
+
 /// Judges the downsizing of `inst` to `to` against the slack that is left: the cone of the
 /// move ([`sc_timing::Timer::evaluate`], in each scenario) must keep every endpoint it reaches met, or
 /// no worse than it is when it is not met, counting the changes of the moves `budget` already holds.
@@ -101,38 +118,93 @@ pub fn downsize_fits(
     budget: &mut SlackBudget,
     job: &Job,
 ) -> Result<bool, Diagnostic> {
+    let scenarios = timing.scenarios();
+    let mut on = FitTimer {
+        timer: timing.timer_mut(),
+        scenarios: &scenarios,
+        place,
+        wires: &mut sc_timing::Estimator::new(),
+        floor_ps: 0.0,
+    };
+    downsize_fits_on(&mut on, inst, to, budget, job)
+}
+
+/// What the judgement of a downsizing move found ([`downsize_judged_on`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    /// Every endpoint of the cone keeps its slack: the move is in the budget now.
+    Fits,
+    /// The move fits alone and is refused for the losses the budget already holds.
+    Budget,
+    /// The move is refused whatever the budget holds: an endpoint of its cone falls below
+    /// what it must keep, or the timer cannot judge the move.
+    Alone,
+}
+
+/// [`downsize_fits`] on any timer: the gain view of the remap and the placed timer of the
+/// phases of `optimize` judge a move by this one rule. An endpoint at or above
+/// [`FitTimer::floor_ps`] stays at or above it, one below it gets no worse.
+///
+/// # Errors
+/// As [`downsize_fits`].
+pub fn downsize_fits_on(
+    on: &mut FitTimer<'_>,
+    inst: InstId,
+    to: sc_core::id::LibCellId,
+    budget: &mut SlackBudget,
+    job: &Job,
+) -> Result<bool, Diagnostic> {
+    Ok(downsize_judged_on(on, inst, to, budget, job)? == Fit::Fits)
+}
+
+/// [`downsize_fits_on`] with the reason of a refusal: whether the move is refused alone or
+/// only for the losses of the moves `budget` holds. The cone is evaluated once either way; a
+/// refusal reads the endpoints of the scenario it was found in to the end, and no scenario
+/// after it.
+///
+/// # Errors
+/// As [`downsize_fits`].
+pub fn downsize_judged_on(
+    on: &mut FitTimer<'_>,
+    inst: InstId,
+    to: sc_core::id::LibCellId,
+    budget: &mut SlackBudget,
+    job: &Job,
+) -> Result<Fit, Diagnostic> {
     let mv = sc_timing::Move::Resize { inst, to };
     let mut added: Vec<((u16, u32), [f64; 2])> = Vec::new();
-    for sc in timing.scenarios() {
-        let delta = match timing.timer_mut().evaluate(
-            &mv,
-            sc,
-            CONE_LIMIT,
-            place,
-            &mut sc_timing::Estimator::new(),
-            job,
-        ) {
+    for &sc in on.scenarios {
+        let delta = match on
+            .timer
+            .evaluate(&mv, sc, CONE_LIMIT, on.place, on.wires, job)
+        {
             Ok(d) => d,
-            Err(e) if UNJUDGEABLE.contains(&e.code().as_str()) => return Ok(false),
+            Err(e) if UNJUDGEABLE.contains(&e.code().as_str()) => return Ok(Fit::Alone),
             Err(e) => return Err(e),
         };
         if delta.truncated {
-            return Ok(false);
+            return Ok(Fit::Alone);
         }
+        let mut over_budget = false;
         for &(v, [dr, df]) in &delta.endpoints {
-            let Some(old) = timing.timer_mut().slack(v, sc, El::Late)? else {
+            let Some(old) = on.timer.slack(v, sc, El::Late)? else {
                 continue;
             };
-            let used = budget.used.get(&(sc.0, v.0)).copied().unwrap_or([0.0; 2]);
-            let (r, f) = (old[0] + used[0] + dr, old[1] + used[1] + df);
+            let floor = [old[0].min(on.floor_ps), old[1].min(on.floor_ps)];
             // An endpoint that is met stays met; one that is not stays as bad as it is,
             // never worse (its worst path is another one). An infinite old slack (no
             // constraint) never refuses a move.
-            if r < old[0].min(0.0) || f < old[1].min(0.0) {
-                return Ok(false);
+            if old[0] + dr < floor[0] || old[1] + df < floor[1] {
+                return Ok(Fit::Alone);
             }
+            let used = budget.used.get(&(sc.0, v.0)).copied().unwrap_or([0.0; 2]);
+            let (r, f) = (old[0] + used[0] + dr, old[1] + used[1] + df);
+            over_budget |= r < floor[0] || f < floor[1];
             // Only a loss is taken: a gain on one path is no slack for another.
             added.push(((sc.0, v.0), [dr.min(0.0), df.min(0.0)]));
+        }
+        if over_budget {
+            return Ok(Fit::Budget);
         }
     }
     for (k, [dr, df]) in added {
@@ -140,7 +212,7 @@ pub fn downsize_fits(
         u[0] += dr;
         u[1] += df;
     }
-    Ok(true)
+    Ok(Fit::Fits)
 }
 
 /// The error of the timer of the model as one distance in ps: `None`. The error of the model
@@ -1309,8 +1381,15 @@ struct RecoverIn<'a> {
 /// of the base and zero (a met design may spend its slack), the total negative slack not more
 /// negative, the number of violating endpoints not larger.
 fn no_worse(now: &Figures, base: &Figures) -> bool {
+    no_worse_above(now, base, 0)
+}
+
+/// `no_worse` with the worst slack held to `floor_fixed` (in the fixed point of the figures)
+/// in place of zero: the worst slack at or above the smaller of the base and the floor.
+#[must_use]
+pub fn no_worse_above(now: &Figures, base: &Figures, floor_fixed: i64) -> bool {
     let wns_ok = match (now.wns_fixed, base.wns_fixed) {
-        (Some(n), Some(b)) => n >= b.min(0),
+        (Some(n), Some(b)) => n >= b.min(floor_fixed),
         (None, _) => false,
         (Some(_), None) => true,
     };

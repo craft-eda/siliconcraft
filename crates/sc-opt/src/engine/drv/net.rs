@@ -699,11 +699,11 @@ impl Drvr {
 
 /// What the stage of the net gives with a cell standing for its driver, as [`facts`] reads the
 /// present cell: at the slews the forward pass leaves at the inputs.
-struct Trial {
+pub(crate) struct Trial {
     /// The slew at the driver pin in ps, 0 for none.
-    out_slew: f64,
+    pub(crate) out_slew: f64,
     /// Whether a load pin is over its margined slew limit.
-    load_viol: bool,
+    pub(crate) load_viol: bool,
 }
 
 fn trial(
@@ -713,9 +713,34 @@ fn trial(
     cell: LibCellId,
     out_pin: u16,
 ) -> Result<Trial, Diagnostic> {
-    let driver = n.nl.driver.0;
+    stage_trial(cx.calc, &n.ns, &n.nl, n.at, &n.inputs, tree, cell, out_pin)
+}
+
+/// The stage of a net (driver at `at`, sinks `ns`, limits `nl`, tree `tree`) with `cell`
+/// standing for its driver: the one trial of a resized driver, which the design-rule repair
+/// and the area recovery share. `inputs` are the input pins of the driver with their slews; an
+/// input held at its limit reads the stage through each input at that slew, otherwise the
+/// stage is read at the slews of the timer.
+///
+/// # Errors
+/// What the stage model reports.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parts of one net, read by two callers"
+)]
+pub(crate) fn stage_trial(
+    calc: &StageCalc<'_>,
+    ns: &NetStage,
+    nl: &NetLimits,
+    at: Point,
+    inputs: &[InSlew],
+    tree: &StageTree,
+    cell: LibCellId,
+    out_pin: u16,
+) -> Result<Trial, Diagnostic> {
+    let driver = nl.driver.0;
     let mut slew = f64::NAN;
-    let mut sinks: Vec<f64> = vec![f64::NAN; n.ns.sinks.len()];
+    let mut sinks: Vec<f64> = vec![f64::NAN; ns.sinks.len()];
     let mut take = |d: &sc_buffer::StageDetail| {
         for rf in 0..2 {
             slew = nan_max(slew, d.out_slew_ps[rf]);
@@ -726,24 +751,21 @@ fn trial(
             }
         }
     };
-    if n.inputs.iter().any(|i| i.over && i.has_arc) {
-        for i in n.inputs.iter().filter(|i| i.has_arc) {
-            take(&cx.calc.driver_arc_detail_on(
+    if inputs.iter().any(|i| i.over && i.has_arc) {
+        for i in inputs.iter().filter(|i| i.has_arc) {
+            take(&calc.driver_arc_detail_on(
                 tree,
                 (cell, out_pin, driver),
-                n.at,
-                &n.ns.sinks,
+                at,
+                &ns.sinks,
                 (i.lib_pin, i.slew),
             )?);
         }
     } else {
-        take(
-            &cx.calc
-                .driver_stage_detail_on(tree, cell, out_pin, driver, n.at, &n.ns.sinks)?,
-        );
+        take(&calc.driver_stage_detail_on(tree, cell, out_pin, driver, at, &ns.sinks)?);
     }
     let load_viol = sinks.iter().enumerate().any(|(i, &s)| {
-        n.nl.sinks
+        nl.sinks
             .get(i)
             .and_then(sc_timing::drc::SinkLimit::min_transition)
             .is_some_and(|l| s > l)
