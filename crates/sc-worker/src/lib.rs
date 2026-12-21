@@ -12,11 +12,15 @@
 //! - Processes: [`Process`] and [`watch`] supervise any child (process group, wall-clock limit,
 //!   memory cap over the group, cancellation); [`run()`] is built on them.
 //!
+//! - Offload: [`offload`] runs a job of an engine on another host (a content-addressed store,
+//!   a job directory, the local and ssh transports). Local workers do not use it.
+//!
 //! The hang guard is wall-clock time. It fails the step and never reaches a result.
 
 pub mod codes;
 pub mod exchange;
 pub mod knobs;
+pub mod offload;
 pub mod pin;
 pub mod proc;
 pub mod run;

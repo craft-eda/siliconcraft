@@ -12,6 +12,21 @@ workspace = true
 name = "sc-test-worker"
 path = "src/bin/sc_test_worker.rs"
 
+# The trivial offload engine of the offload tests and the help examples.
+[[bin]]
+name = "sc-test-engine"
+path = "src/bin/sc_test_engine.rs"
+
+# Stand-ins for `ssh` and `rsync` in the tests of the ssh transport: they record their
+# arguments and act on local folders.
+[[bin]]
+name = "sc-test-ssh"
+path = "src/bin/sc_test_ssh.rs"
+
+[[bin]]
+name = "sc-test-rsync"
+path = "src/bin/sc_test_rsync.rs"
+
 [dependencies]
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }

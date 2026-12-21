@@ -69,6 +69,42 @@ count = 5
 reason = "paths under /proc"
 
 [[allow]]
+path = "crates/sc-worker/src/bin/sc_test_rsync.rs"
+kind = "file-system path"
+count = 2
+reason = "the stand-in for rsync reads `user@host:path` and writes its log in a local folder"
+
+[[allow]]
+path = "crates/sc-worker/src/bin/sc_test_ssh.rs"
+kind = "file-system path"
+count = 1
+reason = "the stand-in for ssh writes its log in a local folder"
+
+[[allow]]
+path = "crates/sc-worker/src/offload/config.rs"
+kind = "file-system path"
+count = 2
+reason = "the remote root of an offload host, a path on that host"
+
+[[allow]]
+path = "crates/sc-worker/src/offload/run.rs"
+kind = "file-system path"
+count = 3
+reason = "the job folders under the remote root of an offload host"
+
+[[allow]]
+path = "crates/sc-worker/src/offload/store.rs"
+kind = "file-system path"
+count = 5
+reason = "the store folder and its objects under the remote root of an offload host"
+
+[[allow]]
+path = "crates/sc-worker/src/offload/transport.rs"
+kind = "file-system path"
+count = 4
+reason = "remote paths of an offload host and the program of a command"
+
+[[allow]]
 path = "crates/sc-worker/src/run.rs"
 kind = "file-system path"
 count = 1
