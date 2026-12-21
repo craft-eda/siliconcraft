@@ -77,7 +77,8 @@ const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
 /// The options of `restructure_timing` and the knobs they set: `rounds`, `band_pct` and
 /// `region_cost` (`opt.restructure.*`), `halo` and `multi_output` (`map.scope_halo`,
 /// `map.multi_output`), `wns_band_pct` (`opt.repair_timing.wns_band_pct`, the band of the
-/// judge), `wire` and `delay_calc` (`timing.wire`, `timing.delay_calc`).
+/// judge), `wire` and `delay_calc` (`timing.wire`, `timing.delay_calc`), `dont_use` (a list of
+/// name patterns, `synth.dont_use`).
 const RESTRUCTURE_OPTIONS: &[(&str, &str)] = &[
     ("rounds", "opt.restructure.rounds"),
     ("band_pct", "opt.restructure.band_pct"),
@@ -87,6 +88,7 @@ const RESTRUCTURE_OPTIONS: &[(&str, &str)] = &[
     ("wns_band_pct", "opt.repair_timing.wns_band_pct"),
     ("wire", "timing.wire"),
     ("delay_calc", "timing.delay_calc"),
+    ("dont_use", "synth.dont_use"),
 ];
 
 /// The options of `repair_hold` and the knobs they set, besides `legalize` and `max_rounds` (the
@@ -134,6 +136,7 @@ fn knob_defs() -> Vec<KnobDef> {
     k.extend(crate::OptRepairTimingKnobs::defs());
     k.extend(crate::OptRestructureKnobs::defs());
     k.extend(sc_synth::MapKnobs::defs());
+    k.extend(sc_synth::SynthKnobs::defs());
     k.extend(sc_timing::TimingKnobs::defs());
     k.extend(sc_timing::WireKnobs::defs());
     k.extend(sc_timing::HfnKnobs::defs());

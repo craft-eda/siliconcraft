@@ -118,6 +118,9 @@ fn restructure_fault_of(name: &str) -> Option<RestructureFault> {
         "restructure.uncovered_fails" => RestructureFault::UncoveredFails,
         "restructure.keep_undone_notes" => RestructureFault::KeepUndoneNotes,
         "restructure.no_die_clamp" => RestructureFault::NoDieClamp,
+        "restructure.no_least_gain" => RestructureFault::NoLeastGain,
+        "restructure.no_form_note" => RestructureFault::NoFormNote,
+        "restructure.library_first" => RestructureFault::LibraryFirst,
         _ => return None,
     })
 }

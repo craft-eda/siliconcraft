@@ -280,7 +280,7 @@ path = "crates/sc-opt/tests/libs/*.lib"
 origin = "copied"
 licence = "Apache-2.0"
 source = "excerpt of sky130_fd_sc_hd__tt_025C_1v80.lib (fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd at the commit of nix/sky130.nix, Apache-2.0)"
-how = "17 cells cut out; max_transition 0.75 added on the nand2 inputs (file header); sky130_pad.lib is six of them and sc_test_pad_io, a copy of ebufn_2 with the pin Z bidirectional; sky130_or.lib is the cells buf_1, inv_1, nand2_1 and or2_1, cut out unchanged; sky130_families.lib adds two copies of buf_1 (another cell_footprint, none); sky130_nofamily.lib has no cell_footprint on the buffers; sky130_fanout.lib adds max_fanout on the output of inv_1 and inv_2"
+how = "17 cells cut out; max_transition 0.75 added on the nand2 inputs (file header); sky130_pad.lib is six of them and sc_test_pad_io, a copy of ebufn_2 with the pin Z bidirectional; sky130_or.lib is the cells buf_1, inv_1, nand2_1 and or2_1, cut out unchanged; sky130_and3.lib is two of them (buf_1, inv_1) and the cell and3_1, cut out unchanged; sky130_families.lib adds two copies of buf_1 (another cell_footprint, none); sky130_nofamily.lib has no cell_footprint on the buffers; sky130_fanout.lib adds max_fanout on the output of inv_1 and inv_2"
 
 [[data]]
 path = "crates/sc-opt/tests/libs/*.{lef,tlef}"

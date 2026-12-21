@@ -406,6 +406,15 @@ pub enum RestructureFault {
     /// A new cell is placed where its centroid or anchor says, also when a part of it is then
     /// outside the die (`restructure.no_die_clamp`).
     NoDieClamp,
+    /// A round is kept on any gain of the worst slack, also one inside the band
+    /// (`restructure.no_least_gain`).
+    NoLeastGain,
+    /// A region covered in its own form because its arrival-driven form has no cover is not
+    /// counted (`restructure.no_form_note`).
+    NoFormNote,
+    /// The usable library is built before the stop of a design with no slack to gain
+    /// (`restructure.library_first`).
+    LibraryFirst,
 }
 
 /// A fault of the edit or of the engine, whichever pass it belongs to.
@@ -682,6 +691,9 @@ pub const MUTATION_NAMES: &[&str] = &[
     "restructure.uncovered_fails",
     "restructure.keep_undone_notes",
     "restructure.no_die_clamp",
+    "restructure.no_least_gain",
+    "restructure.no_form_note",
+    "restructure.library_first",
     "trees.threshold_exclusive",
     "trees.corner_placed",
     "remove.fixed_goes",
@@ -790,7 +802,7 @@ mod bit_tests {
             ),
             (
                 Fault::Restructure(RestructureFault::CorruptSplices),
-                Fault::Restructure(RestructureFault::NoDieClamp),
+                Fault::Restructure(RestructureFault::LibraryFirst),
             ),
         ];
         for w in groups.windows(2) {
@@ -888,5 +900,5 @@ impl TrialFault {
 impl RestructureFault {
     /// The number of variants: the last one plus one. A variant added after
     /// `UnboundedRegions` changes this line.
-    const COUNT: u8 = RestructureFault::NoDieClamp as u8 + 1;
+    const COUNT: u8 = RestructureFault::LibraryFirst as u8 + 1;
 }

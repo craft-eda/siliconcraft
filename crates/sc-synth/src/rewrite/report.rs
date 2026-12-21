@@ -31,6 +31,10 @@ pub struct ScopeReport {
     /// The regions left as they are because no usable cell covers a node of theirs
     /// (`SYN0437`; only with a generator that leaves such a region).
     pub uncovered: u32,
+    /// The regions covered in the form the netlist has because their arrival-driven form has
+    /// a node no usable cell covers (only with a generator that decomposes and leaves
+    /// uncovered regions).
+    pub form_uncovered: u32,
     /// Cells with two outputs in the regions before the splices.
     pub multi_before: u32,
     /// Cells with two outputs the splices made.

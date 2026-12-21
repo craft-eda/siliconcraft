@@ -45,6 +45,9 @@ pub(super) struct Covered {
     /// The arrival-driven form of the region when its cover won; `None` for the cover of the
     /// region as the netlist has it.
     pub(super) form: Option<Box<Decomposed>>,
+    /// Whether the arrival-driven form of the region was made and has a node no usable cell
+    /// covers, so the cover is that of the region as the netlist has it.
+    pub(super) form_uncovered: bool,
 }
 
 /// How the critical gates are picked: the knobs `map.critical*` and what the epsilon of
@@ -315,8 +318,18 @@ impl RemapGenerator<'_> {
             }
             Err(d) => return Err(d),
         };
-        self.decomposed(r, times, lib, opts, Covered { cover, form: None })
-            .map(Rewritten::Covered)
+        self.decomposed(
+            r,
+            times,
+            lib,
+            opts,
+            Covered {
+                cover,
+                form: None,
+                form_uncovered: false,
+            },
+        )
+        .map(Rewritten::Covered)
     }
 
     /// The cover `plain` of the region, or the cover of its arrival-driven form when the
@@ -352,7 +365,12 @@ impl RemapGenerator<'_> {
             Ok(c) => c,
             // The form of the netlist has a cover and the arrival-driven form has none: the
             // region keeps the cover it has.
-            Err(d) if self.leave_uncovered && no_usable_cell(&d) => return Ok(plain),
+            Err(d) if self.leave_uncovered && no_usable_cell(&d) => {
+                return Ok(Covered {
+                    form_uncovered: true,
+                    ..plain
+                });
+            }
             Err(d) => return Err(d),
         };
         Ok(
@@ -360,6 +378,7 @@ impl RemapGenerator<'_> {
                 Covered {
                     cover,
                     form: Some(Box::new(form)),
+                    form_uncovered: false,
                 }
             } else {
                 plain

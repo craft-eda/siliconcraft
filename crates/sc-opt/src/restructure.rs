@@ -45,10 +45,10 @@
 //!    sizes or buffers a cell that breaks a limit, the setup repair sizes the cells its
 //!    endpoints need, and a cell off the critical paths stays small. Sizing every new cell to
 //!    a gain before the repair costs area the repair does not give back;
-//! 6. the block is kept when the placed timer after the repair is better than before the round
-//!    by the rule of the setup repair (`crate::engine::legacy::better`: the worst slack rises,
-//!    or the total negative slack rises while the worst slack stays within
-//!    `opt.repair_timing.wns_band_pct` of the highest of the phase) and neither the nets the
+//! 6. the block is kept when the placed timer after the repair has a worst slack more than
+//!    `opt.repair_timing.wns_band_pct` of the shortest clock period above the one before the
+//!    round (`gains`, `crate::engine::legacy::beyond_band`: inside that band the setup repair
+//!    reads two worst slacks as the same), or the design meets, and neither the nets the
 //!    covers touched nor the design as a whole have more design-rule violations than before
 //!    (`OPT0167`; the second count is for the sinks the repair moved to a new net). Otherwise the whole
 //!    block, the covers and the repair, is taken back through the journal and the rounds end
@@ -92,12 +92,10 @@
 //! structure of `repair_setup`. Peak memory is the wave size times the largest region
 //! (`opt.restructure.region_cost`), plus the gate list and net view of `EngineState`, the pin
 //! tables of the timer view, the diagnostics of the two repairs of one round (held until the
-//! round is judged) and the journal of the pass. The journal is not that of one round: the
-//! mark of the pass stays open until the pass ends, so that a failed pass takes back every
-//! round, and an open mark keeps every edit made after it with what the analyses need to go
-//! back over it. So the journal grows with each kept round and is bounded by
-//! `opt.restructure.rounds` times the edits of one round (its covers and its two repairs);
-//! it is given back when the pass ends. The output is the same at any thread count: every
+//! round is judged) and the journal of the database. A flow run keeps every commit of the
+//! session for undo, whatever marks are open, so the journal grows with the edits of each
+//! round and is bounded by `opt.restructure.rounds` times the edits of one round (its covers
+//! and its two repairs). The output is the same at any thread count: every
 //! parallel step writes one slot per input, in input order.
 
 use std::collections::BTreeMap;
@@ -130,11 +128,11 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::codes::{
-    RESTRUCTURE_KEPT, RESTRUCTURE_MET, RESTRUCTURE_NO_GAIN, RESTRUCTURE_NO_GATE,
-    RESTRUCTURE_NO_SLACK, RESTRUCTURE_NO_UNIT, RESTRUCTURE_ROUND_LIMIT, RESTRUCTURE_RULES,
-    RESTRUCTURE_UNDO_FAILED,
+    RESTRUCTURE_FORM_UNCOVERED, RESTRUCTURE_KEPT, RESTRUCTURE_MET, RESTRUCTURE_NO_GAIN,
+    RESTRUCTURE_NO_GATE, RESTRUCTURE_NO_SLACK, RESTRUCTURE_NO_UNIT, RESTRUCTURE_ROUND_LIMIT,
+    RESTRUCTURE_RULES, RESTRUCTURE_UNDO_FAILED,
 };
-use crate::engine::legacy::{Judged, better, shortest_period};
+use crate::engine::legacy::{beyond_band, shortest_period};
 use crate::hooks::{RestructureFault, armed};
 use crate::{OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, OptRestructureKnobs};
 
@@ -236,7 +234,7 @@ impl RestructureTiming {
     ])
     .with_codes(&[
         "OPT0160", "OPT0161", "OPT0162", "OPT0163", "OPT0164", "OPT0165", "OPT0166", "OPT0167",
-        "OPT0168", "OPT0090", "SYN0416", "SYN0418", "SYN0429", "SYN0432", "SYN0433", "SYN0436",
+        "OPT0168", "OPT0169", "OPT0090", "SYN0416", "SYN0418", "SYN0429", "SYN0432", "SYN0433", "SYN0436",
         "SYN0437",
     ])
     .with_phases(&["restructure"])
@@ -297,13 +295,24 @@ fn figures(f: &Figures, area_um2: f64) -> RestructureFigures {
     }
 }
 
-/// What the judge compares: the worst slack and the total negative slack in fixed point. A round
-/// has no endpoint of its own, so the endpoint slack of the rule is the same on both sides.
-fn judged(f: &Figures) -> Judged {
-    Judged {
-        end: 0,
-        worst: f.wns_fixed,
-        tns: f.tns_fixed,
+/// Whether a round with the worst slack `now` is a gain against `before`: the design meets its
+/// timing, or the worst slack rose by more than `band` (`opt.repair_timing.wns_band_pct` of the
+/// shortest clock period: inside it the setup repair reads two worst slacks as the same, so a
+/// smaller rise is no gain a round is kept for). The total negative slack keeps no round: a
+/// round costs area and is run for the period. A round after which the timer has no worst slack
+/// is no gain: a round starts from a worst slack below zero, and none after it is not a met
+/// design.
+fn gains(now: &Figures, before: &Figures, band: i64) -> bool {
+    let band = if armed(RestructureFault::NoLeastGain) {
+        0
+    } else {
+        band
+    };
+    match now.wns_fixed {
+        // No worst slack after the repair is not a design that meets: the round started from a
+        // worst slack below zero, and nothing shows that it rose.
+        None => false,
+        Some(w) => w >= 0 || beyond_band(now.wns_fixed, before.wns_fixed, band),
     }
 }
 
@@ -378,8 +387,6 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
     let rk = OptRestructureKnobs::from_values(&env.knobs)?;
     let limit = u32::try_from(rk.rounds).unwrap_or(u32::MAX);
     let mut out = RestructureOut::default();
-    // The highest worst slack of the kept rounds, for the band of the judge.
-    let mut top: Option<i64> = None;
     let mut stop = "limit";
     for round in 1..=limit {
         let mut an = sc_kernel::take(env);
@@ -404,10 +411,7 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
             Err(e) => return sc_kernel::put_back(env, an, Err(e)),
         };
         env.analyses = an;
-        if round == 1 {
-            top = block.before.wns_fixed;
-        }
-        let mut j = repair_and_judge(subject, env, &block, top)?;
+        let mut j = repair_and_judge(subject, env, &block)?;
         let after = figures(&j.f, j.area);
         out.rounds.push(RestructureRound {
             found: block.found,
@@ -440,10 +444,6 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
         out.replaced += u64::from(block.replaced);
         out.created += u64::from(block.created);
         out.end = after;
-        top = match (top, j.f.wns_fixed) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        };
         if j.f.wns_fixed.is_some_and(|w| w >= 0) {
             stop = "met";
             break;
@@ -489,7 +489,6 @@ fn repair_and_judge(
     subject: &mut NetlistSubject,
     env: &mut Env,
     block: &Block,
-    top: Option<i64>,
 ) -> Result<Judgement, Diagnostic> {
     let outer = std::mem::take(&mut env.events);
     let repaired = if armed(RestructureFault::NoRepair) {
@@ -518,7 +517,7 @@ fn repair_and_judge(
             return Err(e);
         }
     };
-    let timing = better(judged(&f), judged(&block.before), top, block.judge_band);
+    let timing = gains(&f, &block.before, block.judge_band);
     // The nets the covers touched, and the design: a buffer or a split of the repair moves
     // sinks to a new net, which the first count does not read.
     let for_rules = timing
@@ -642,7 +641,10 @@ struct Setup<'a> {
     snap: &'a sc_db::Snapshot,
     libs: &'a sc_db::LibSet,
     /// The usable library.
-    lib: &'a MatchLib,
+    /// The cells `synth.dont_use` takes out. The usable library is built from it after the
+    /// stop of a design with no slack to gain, so such a design pays nothing for it and does
+    /// not fail on a library with no usable inverter (`SYN0304`).
+    dont_use: &'a DontUse,
     /// The cells the RTL instantiates, with the buffers and inverters as gates.
     fixed: sc_synth::net_region::FixedCells,
     rk: OptRestructureKnobs,
@@ -657,7 +659,8 @@ struct Setup<'a> {
 
 /// The covers of round `round`: the timer, the guards and one round of the round driver. The
 /// first round also sets the start figures of `out` and stops on a design with no slack to
-/// gain.
+/// gain, before the usable library is built: such a design is not changed, pays for the timer
+/// only and does not need a library the covers could use.
 fn covers(
     cx: &mut Cx<'_>,
     an: &mut Analyses,
@@ -679,10 +682,11 @@ fn covers(
             "the design has no library set",
         ));
     };
-    let lib = match MatchLib::new(libs0, &dont_use) {
-        Ok(l) => l,
-        Err(diags) => return Err(fail_in(cx.env, diags, "reading the usable library")),
-    };
+    if armed(RestructureFault::LibraryFirst)
+        && let Err(diags) = MatchLib::new(libs0, &dont_use)
+    {
+        return Err(fail_in(cx.env, diags, "reading the usable library"));
+    }
     let fixed = snap0
         .design
         .ext::<BitIr>(&BIT)
@@ -695,7 +699,7 @@ fn covers(
     let setup = Setup {
         snap: &snap0,
         libs: libs0,
-        lib: &lib,
+        dont_use: &dont_use,
         fixed,
         rk,
         map,
@@ -761,11 +765,17 @@ fn round_start(
 /// `sc_logic::balance`, the port of `Abc_NtkBalance` of ABC, through
 /// `sc_synth::map::decompose`), with arrivals in gate delays of the cover model `line`; none
 /// when the model has no gate delay (`OPT0166`, once).
-fn decomposition(env: &mut Env, line: &CellLine, s: &Setup<'_>, round: u32) -> Option<Decompose> {
+fn decomposition(
+    env: &mut Env,
+    line: &CellLine,
+    s: &Setup<'_>,
+    lib: &MatchLib,
+    round: u32,
+) -> Option<Decompose> {
     if armed(RestructureFault::NoDecompose) {
         return None;
     }
-    let d = Decompose::of(line, s.libs, s.lib);
+    let d = Decompose::of(line, s.libs, lib);
     if d.is_none() && round == 1 {
         env.emit(Diagnostic::new(
             RESTRUCTURE_NO_UNIT,
@@ -839,9 +849,13 @@ fn covers_on(
         Ok(v) => v,
         Err(stop) => return Ok(stop),
     };
+    let lib = match MatchLib::new(s.libs, s.dont_use) {
+        Ok(l) => l,
+        Err(diags) => return Err(fail_in(cx.env, diags, "reading the usable library")),
+    };
     // The cover model: the gain line at `timing.gain_target`, no fanout term (a net of the
     // placement has its buffers), no wire inside a cover.
-    let line = CellLine::new(s.libs, s.lib, s.gain_target, false);
+    let line = CellLine::new(s.libs, &lib, s.gain_target, false);
     let wire = NoWire;
     let opts = MapOpts {
         cut_size: u8::try_from(s.map.cut_size).unwrap_or(4),
@@ -862,7 +876,7 @@ fn covers_on(
         },
         groups: opts.multi_output,
     };
-    let decompose = decomposition(cx.env, &line, &s, round);
+    let decompose = decomposition(cx.env, &line, &s, &lib, round);
     let halo = u32::try_from(s.map.scope_halo).unwrap_or(0);
     let check = CheckKnobs::from_values(&cx.env.knobs)?;
     let sat = SatKnobs::from_values(&cx.env.knobs)?;
@@ -887,7 +901,7 @@ fn covers_on(
     let mut one = Rounds {
         limit: 1,
         generator: &critical,
-        lib: s.lib,
+        lib: &lib,
         opts: &opts,
         region_cost: if armed(RestructureFault::UnboundedRegions) {
             u64::MAX
@@ -917,6 +931,16 @@ fn covers_on(
         }
         Err(RoundError::Hook(d)) => return Err(d),
     }
+    // A round with no edit has such regions too: their cover is the cells they have.
+    if read.form_uncovered > 0 {
+        cx.env.emit(Diagnostic::new(
+            RESTRUCTURE_FORM_UNCOVERED,
+            format!(
+                "round {round} of the restructuring covered {} regions in the form the netlist has: their arrival-driven form has logic no usable cell covers",
+                read.form_uncovered
+            ),
+        ));
+    }
     Ok(block_of(cx.env, out, round, &from, s.wns_band_pct, read))
 }
 
@@ -925,6 +949,9 @@ fn covers_on(
 struct Driven {
     done: Option<Done>,
     noop: Option<((u32, u32, u32), String)>,
+    /// The regions covered in their own form because the arrival-driven form has no cover,
+    /// of a round with or without an edit.
+    form_uncovered: u32,
     rule_nets: Vec<NetId>,
     rules_before: u64,
     all_rules_before: u64,
@@ -980,6 +1007,16 @@ fn block_of(
     })
 }
 
+/// The regions of the round that keep the cover of their own form because their
+/// arrival-driven form has logic no usable cell covers (`OPT0169`).
+fn form_uncovered(rep: &ScopeReport) -> u32 {
+    if armed(RestructureFault::NoFormNote) {
+        0
+    } else {
+        rep.form_uncovered
+    }
+}
+
 /// What the driver round of the covers did.
 struct Done {
     /// The figures after the covers.
@@ -1015,6 +1052,8 @@ struct CoverRound<'a, 'v> {
     done: Option<Done>,
     /// The counts (found, regions, unchanged) and the reason of a round with no edit.
     noop: Option<((u32, u32, u32), String)>,
+    /// The regions covered in their own form because the arrival-driven form has no cover.
+    form_uncovered: u32,
 }
 
 impl<'a, 'v> CoverRound<'a, 'v> {
@@ -1034,6 +1073,7 @@ impl<'a, 'v> CoverRound<'a, 'v> {
             all_rules_before: 0,
             done: None,
             noop: None,
+            form_uncovered: 0,
         }
     }
 
@@ -1042,6 +1082,7 @@ impl<'a, 'v> CoverRound<'a, 'v> {
         Driven {
             done: self.done,
             noop: self.noop,
+            form_uncovered: self.form_uncovered,
             rule_nets: self.rule_nets,
             rules_before: self.rules_before,
             all_rules_before: self.all_rules_before,
@@ -1160,6 +1201,7 @@ impl RoundHooks for CoverRound<'_, '_> {
             ),
         };
         self.noop = Some(((rep.found, rep.regions, rep.unchanged), what));
+        self.form_uncovered = form_uncovered(rep);
     }
 
     fn after_splice(
@@ -1173,6 +1215,7 @@ impl RoundHooks for CoverRound<'_, '_> {
         }
         let _ = cx;
         let rep = edit.rep;
+        self.form_uncovered = form_uncovered(rep);
         self.done = Some(Done {
             f: self.view.figures()?,
             area_delta: edit.splice_delta,
@@ -1403,7 +1446,7 @@ mod tests {
     }
 
     #[test]
-    fn a_round_is_judged_by_the_worst_slack_then_the_total() {
+    fn a_round_is_a_gain_when_the_worst_slack_rises_beyond_the_band_or_the_design_meets() {
         let f = |w: i64, t: i64| Figures {
             wns_fixed: Some(w),
             tns_fixed: t,
@@ -1411,12 +1454,21 @@ mod tests {
             tns_ps: 0.0,
             violators: 1,
         };
-        let base = judged(&f(-100, -500));
-        assert!(better(judged(&f(-90, -500)), base, base.worst, 0));
-        assert!(better(judged(&f(-100, -400)), base, base.worst, 0));
-        assert!(!better(judged(&f(-100, -500)), base, base.worst, 0));
-        assert!(!better(judged(&f(-101, -400)), base, base.worst, 0));
-        // Within the band of the highest worst slack a gain of the total is kept.
-        assert!(better(judged(&f(-101, -400)), base, base.worst, 5));
+        let base = f(-100, -500);
+        assert!(gains(&f(-90, -500), &base, 0));
+        assert!(gains(&f(-94, -500), &base, 5));
+        // A rise inside the band is no gain, whatever the total does.
+        assert!(!gains(&f(-95, -100), &base, 5));
+        assert!(!gains(&f(-100, -400), &base, 0));
+        assert!(!gains(&f(-101, -400), &base, 5));
+        // A design that meets is kept.
+        assert!(gains(&f(0, 0), &f(-3, -3), 5));
+        // No worst slack after the repair is not a design that meets.
+        let none = Figures {
+            wns_fixed: None,
+            ..f(0, 0)
+        };
+        assert!(!gains(&none, &base, 5));
+        assert!(!gains(&none, &base, 0));
     }
 }

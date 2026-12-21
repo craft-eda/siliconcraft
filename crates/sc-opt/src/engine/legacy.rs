@@ -125,6 +125,13 @@ fn in_band(w: Option<i64>, top: Option<i64>, band: i64) -> bool {
     exact_max(w) >= exact_max(top).saturating_sub(band)
 }
 
+/// Whether the worst slack `w` is above `prev` by more than `band`: a rise the band rule of the
+/// judgement does not read as the same worst slack. No worst slack is above every slack.
+#[must_use]
+pub fn beyond_band(w: Option<i64>, prev: Option<i64>, band: i64) -> bool {
+    exact_max(w) > exact_max(prev).saturating_add(band)
+}
+
 /// Whether a pass of the main phase is better than the checkpoint `prev`: the worst slack is
 /// strictly greater, or equal with a strictly greater slack of the endpoint (the published
 /// legacy rule), or the total negative slack is strictly greater while the worst slack equals

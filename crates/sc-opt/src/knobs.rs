@@ -185,10 +185,25 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of the phase `restructure` of `optimize`.
     pub struct OptRestructureKnobs in "opt.restructure" {
+        /// The most rounds: a cost cap, not a target. A round that does not improve the worst
+        /// slack is undone and ends the loop earlier (`OPT0080`); `OPT0082` says the cap ended
+        /// rounds that still gained.
+        rounds: i64 = 4, range(1, 64), measured("ibex.minimal, cv32e40p.default, serial_link.default sky130: rounds 5 and later end with OPT0080 or leave the judged period as it is, see the design page"), experimental, semantic;
+        /// Whether one area remap of the cells the kept rounds made follows the rounds, under
+        /// the required times of the worst slack the rounds reached.
+        area_remap: bool = true, any, proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
+    /// Knobs of the phase `restructure` of `optimize`.
+    pub struct OptRestructureKnobs in "opt.restructure" {
         /// Whether the preset of the stage `placed` of `optimize` has the phase `restructure`
-        /// after `setup`. Off by default. A phase named in `phases` runs whatever this knob
-        /// says.
-        enabled: bool = false, any, proposed, experimental, semantic;
+        /// after `setup`. On by default: at a missed target the worst slack after legalisation
+        /// is better with the phase and never worse in the measurement, for cell area and for
+        /// the run time and memory of more setup repairs (design page). A design that meets its
+        /// timing is not changed. A phase named in `phases` runs whatever this knob says.
+        enabled: bool = true, any, measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130, see the design page of the placed restructuring"), experimental, semantic;
         /// The most rounds: a cost cap, not a target. A round is the covers of the critical
         /// regions and one run of the design-rule repair and of the setup repair on them; a
         /// round that the placed timer does not judge better after its repair is taken back and
@@ -199,8 +214,9 @@ sc_api::knobs! {
         /// gates whose slack is below zero and at most this far above the worst slack seed the
         /// regions of a round, and an output of a region above the band is covered for area.
         /// 0 takes the gates at the worst slack only, and so does a design with no clock of a
-        /// finite period.
-        band_pct: f64 = 2.0, range(0.0, 100.0), proposed, experimental, semantic;
+        /// finite period. The default is measured: of 2, 1, 0.5, 0.25 and 0.1 it is the widest
+        /// band that gains at each missed point for less than 3 % of cell area (design page).
+        band_pct: f64 = 0.25, range(0.0, 100.0), measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130, see the design page of the placed restructuring"), experimental, semantic;
         /// The cost bound of one region: a larger region is cut. The cost of a gate is one plus
         /// its pins, so the default gives regions of about seven cells. It also bounds the
         /// memory of a wave of regions, as `map.region_cost` does for the remap of synthesis

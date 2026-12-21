@@ -300,7 +300,8 @@ impl Target for NetTarget<'_, '_> {
         };
         // The form the cover was made for: the region, or its arrival-driven form. The gates
         // deleted, the leaves and the output nets are the same in both.
-        let Covered { cover: c, form } = c;
+        self.report.form_uncovered += u32::from(c.form_uncovered);
+        let Covered { cover: c, form, .. } = c;
         // The buffer of the cover's cells is looked up once. A region whose cover needs a buffer
         // for an output and finds none is left as it is, and says so.
         let buffer = w.lib.buffer();

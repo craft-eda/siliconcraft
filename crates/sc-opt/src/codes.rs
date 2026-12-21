@@ -202,6 +202,9 @@ pub const RESTRUCTURE_NO_UNIT: Code = Code::warning("OPT0166");
 pub const RESTRUCTURE_RULES: Code = Code::note("OPT0167");
 /// A restructure round was kept.
 pub const RESTRUCTURE_KEPT: Code = Code::note("OPT0168");
+/// Regions of a restructure round were covered in their own form: the arrival-driven form has
+/// no cover.
+pub const RESTRUCTURE_FORM_UNCOVERED: Code = Code::note("OPT0169");
 /// A pass of the area recovery could not be taken back.
 pub const REMAP_RECOVER_UNDO_FAILED: Code = Code::error("OPT0087");
 /// Nets that need more than one stage of the largest allowed buffer (`select = stage`).
@@ -656,7 +659,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RESTRUCTURE_NO_GAIN,
         summary: "a restructure round was not judged better by the placed timer",
-        explanation: "A round of the phase `restructure` of `optimize` covered the regions around the gates within the band of the worst setup slack again, placed the new cells and ran the design-rule repair and the setup repair on the result, and the placed timer did not judge the design better than before the round: the worst setup slack did not rise, and the total negative slack did not rise with the worst slack within `opt.repair_timing.wns_band_pct` of the highest of the phase (the figures are fixed-point). The whole round, its covers and its repair, is taken back and the rounds end, since the same round would be made again. The message gives the regions and cells of the round, the worst slack before the round, after the covers and after the repair, the total negative slack and the area before and after. Severity: note.",
+        explanation: "A round of the phase `restructure` of `optimize` covered the regions around the gates within the band of the worst setup slack again, placed the new cells and ran the design-rule repair and the setup repair on the result, and the placed timer did not judge the design better than before the round: the worst setup slack did not rise by more than `opt.repair_timing.wns_band_pct` percent of the shortest clock period, the band inside which the setup repair reads two worst slacks as the same, and the design does not meet its timing (the figures are fixed-point). The whole round, its covers and its repair, is taken back and the rounds end, since the same round would be made again. The message gives the regions and cells of the round, the worst slack before the round, after the covers and after the repair, the total negative slack and the area before and after. Severity: note.",
     },
     CodeInfo {
         code: RESTRUCTURE_MET,
@@ -681,7 +684,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RESTRUCTURE_KEPT,
         summary: "a restructure round was kept",
-        explanation: "A round of the phase `restructure` of `optimize` covered the regions around the gates within the band of the worst setup slack again, placed the new cells and ran the design-rule repair and the setup repair on the result, and the placed timer judged the design better than before the round: the worst setup slack rose, or the total negative slack rose with the worst slack within `opt.repair_timing.wns_band_pct` of the highest of the phase. The round stays. The message gives the regions and cells of the round, the worst slack before the round, after the covers and after the repair, the total negative slack and the area before and after. Severity: note.",
+        explanation: "A round of the phase `restructure` of `optimize` covered the regions around the gates within the band of the worst setup slack again, placed the new cells and ran the design-rule repair and the setup repair on the result, and the placed timer judged the design better than before the round: the worst setup slack rose by more than `opt.repair_timing.wns_band_pct` percent of the shortest clock period, or the design meets its timing. The round stays. The message gives the regions and cells of the round, the worst slack before the round, after the covers and after the repair, the total negative slack and the area before and after. Severity: note.",
+    },
+    CodeInfo {
+        code: RESTRUCTURE_FORM_UNCOVERED,
+        summary: "regions of a restructure round kept the form of the netlist",
+        explanation: "The phase `restructure` of `optimize` covers a region whose cover misses a required time a second time, in its arrival-driven form (the AND trees built again with the latest input nearest the output), and takes the better cover. For the regions this note counts, the arrival-driven form has logic that no usable cell of the libraries implements, so it has no cover and the region has the cover of the form the netlist has. The result is correct; the regions miss a form that could be faster. Check `synth.dont_use` and the cells of the library. The message gives the round and the count of regions. The note stays when its round is taken back: the next run would cover the same regions the same way. Severity: note.",
     },
     CodeInfo {
         code: RESTRUCTURE_NO_UNIT,
@@ -988,6 +996,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 126);
+        assert_eq!(CODES.len(), 127);
     }
 }

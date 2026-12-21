@@ -1,0 +1,87 @@
+# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",dont_use=["*inv*"]})
+# MUTATE: restructure.library_first
+sc.netlist 1
+liberty ../../../../sc-cmd-timing/tests/libs/timing.lib
+tech_lef ../../../../sc-cmd-timing/tests/libs/timing.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../../../sc-cmd-timing/tests/libs/sky130_fd_sc_hd__and2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+wire_rc 0.02 0.05
+sdc create_clock -name clk -period 5
+sdc set_input_delay 0 -clock clk [get_ports {a b c}]
+sdc set_input_transition 0.02 [get_ports {a b c}]
+sdc set_output_delay 0 -clock clk [get_ports y]
+die 0 0 600000 100000
+pin a 0 50000
+pin b 560000 20000
+pin c 580000 80000
+pin y 600000 50000
+place d0 5000 50000
+place g0 570000 30000
+place g1 590000 50000
+module top (a, b, c, y);
+  input a, b, c;
+  output y;
+  wire n1, w;
+  sky130_fd_sc_hd__buf_1 d0 (.A(a), .X(w));
+  sky130_fd_sc_hd__and2_1 g0 (.A(w), .B(b), .X(n1));
+  sky130_fd_sc_hd__and2_1 g1 (.A(n1), .B(c), .X(y));
+endmodule
+# CHECK: sc.netlist 1
+# CHECK-NEXT: liberty ../../../../sc-cmd-timing/tests/libs/timing.lib
+# CHECK-NEXT: tech_lef ../../../../sc-cmd-timing/tests/libs/timing.tlef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+# CHECK-NEXT: cell_lef ../../../../sc-cmd-timing/tests/libs/sky130_fd_sc_hd__and2_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+# CHECK-NEXT: wire_rc 0.02 0.05
+# CHECK-NEXT: sdc create_clock -name clk -period 5
+# CHECK-NEXT: sdc set_input_delay 0 -clock clk [get_ports {a b c}]
+# CHECK-NEXT: sdc set_input_transition 0.02 [get_ports {a b c}]
+# CHECK-NEXT: sdc set_output_delay 0 -clock clk [get_ports y]
+# CHECK-NEXT: die 0 0 600000 100000
+# CHECK-NEXT: pin a 0 50000
+# CHECK-NEXT: pin b 560000 20000
+# CHECK-NEXT: pin c 580000 80000
+# CHECK-NEXT: pin y 600000 50000
+# CHECK-NEXT: place d0 5000 50000
+# CHECK-NEXT: place g0 570000 30000
+# CHECK-NEXT: place g1 590000 50000
+# CHECK-NEXT: module top (a, b, c, y);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   input b;
+# CHECK-NEXT:   input c;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   wire n1;
+# CHECK-NEXT:   wire w;
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 d0 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .X(w)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__and2_1 g0 (
+# CHECK-NEXT:     .A(w),
+# CHECK-NEXT:     .B(b),
+# CHECK-NEXT:     .X(n1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__and2_1 g1 (
+# CHECK-NEXT:     .A(n1),
+# CHECK-NEXT:     .B(c),
+# CHECK-NEXT:     .X(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0425: 20 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__and2_1: A -> X rise, sky130_fd_sc_hd__and2_1: A -> X fall, sky130_fd_sc_hd__and2_1: B -> X rise)
+# CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
+# CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
+# CHECK-NEXT: // diag TIM0210: 1 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y)
+# CHECK-NEXT: // diag TIM0436: 1 nets have a driver waveform read below the first load point of the library and continued linearly; first: y
+# CHECK-NEXT: // diag OPT0161: the worst setup slack on the placed timer is 4319.849 ps: nothing is restructured

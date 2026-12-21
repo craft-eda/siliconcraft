@@ -1,0 +1,53 @@
+# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate"})
+# MUTATE: restructure.no_form_note
+sc.netlist 1
+liberty ../../libs/sky130_and3.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__and3_1.lef
+wire_rc 0.02 0.05
+sdc create_clock -name clk -period 0.9
+sdc set_input_delay 0.8 -clock clk [get_ports a]
+sdc set_input_delay 0 -clock clk [get_ports {b c d e}]
+sdc set_input_transition 0.02 [get_ports {a b c d e}]
+sdc set_output_delay 0 -clock clk [get_ports y]
+die 0 0 100000 100000
+pin a 0 50000
+pin b 0 20000
+pin c 0 40000
+pin d 0 60000
+pin e 0 80000
+pin y 100000 50000
+place g0 40000 50000
+place g1 60000 50000
+module top (a, b, c, d, e, y);
+  input a, b, c, d, e;
+  output y;
+  wire n1;
+  sky130_fd_sc_hd__and3_1 g0 (.A(a), .B(b), .C(c), .X(n1));
+  sky130_fd_sc_hd__and3_1 g1 (.A(n1), .B(d), .C(e), .X(y));
+endmodule
+# CHECK: module top (a, b, c, d, e, y);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   input b;
+# CHECK-NEXT:   input c;
+# CHECK-NEXT:   input d;
+# CHECK-NEXT:   input e;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   wire n1;
+# CHECK-NEXT:   sky130_fd_sc_hd__and3_1 g0 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .B(b),
+# CHECK-NEXT:     .C(c),
+# CHECK-NEXT:     .X(n1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__and3_1 g1 (
+# CHECK-NEXT:     .A(n1),
+# CHECK-NEXT:     .B(d),
+# CHECK-NEXT:     .C(e),
+# CHECK-NEXT:     .X(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK: // diag OPT0169: round 1 of the restructuring covered 1 regions in the form the netlist has: their arrival-driven form has logic no usable cell covers
+# CHECK-NEXT: // diag OPT0160: round 1 of the restructuring covered 1 regions again (2 cells replaced by 2) and repaired the design rules and the setup timing of the result: worst slack -158.165 -> -207.256 ps after the covers -> -172.444 ps after the repair, total negative slack -158.165 -> -172.444 ps, area 12.512 -> 12.512 um2 after the covers -> 12.512 um2; not better: the round is taken back and the rounds end
