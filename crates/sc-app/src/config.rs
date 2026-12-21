@@ -678,6 +678,14 @@ mod tests {
     }
 
     sc_api::knobs! {
+        /// A knob of the area recovery.
+        pub struct OptRecoveryPasses in "opt.recovery" {
+            /// Passes.
+            passes: i64 = 1, range(0, 9), proposed, experimental, semantic;
+        }
+    }
+
+    sc_api::knobs! {
         /// A knob that a later build adds to the namespace of the timing repair.
         pub struct OptTimingNew in "opt.repair_timing" {
             /// Fresh.
@@ -1115,6 +1123,53 @@ mod tests {
         assert_eq!(hashes(FROZEN, &[]), hashes(FROZEN, &set));
         let text = FROZEN.replace("[\"setup\"]", "[\"setup\", \"restructure\"]");
         assert!(text.contains("restructure"), "{text}");
+        let (a, b) = (hashes(&text, &[]), hashes(&text, &set));
+        assert_eq!(a.0, b.0);
+        assert_ne!(a.1, b.1);
+    }
+
+    /// The phase `recovery` holds the endpoints to the margin of the setup repair, so a step
+    /// that names it holds the knobs of `opt.repair_timing`.
+    #[test]
+    fn a_step_of_the_phase_recovery_holds_the_knobs_of_the_setup_repair() {
+        let reg = reg_opt(false, false);
+        let text = FROZEN.replace("[\"setup\"]", "[\"recovery\"]");
+        assert!(text.contains("recovery"), "{text}");
+        let hash = |set: &[&str]| {
+            let flow = Flow::parse(&text, "f.toml", &reg).unwrap();
+            let set: Vec<_> = set.iter().map(|s| parse_set(s).unwrap()).collect();
+            let res = resolve(&reg, &flow, &set).unwrap();
+            let all: Vec<usize> = (0..flow.steps.len()).collect();
+            step_hashes(&reg, &flow, &res, &all).unwrap().hashes[1].unwrap()
+        };
+        assert_ne!(hash(&[]), hash(&["opt.repair_timing.margin=3"]));
+    }
+
+    /// The phase `recovery` alone reads `opt.recovery`: a step that names other phases keeps
+    /// its hash when a knob of the namespace changes, a step that names the phase does not.
+    #[test]
+    fn a_knob_of_the_recovery_reaches_only_a_step_of_the_phase_recovery() {
+        let mut r = Registry::new();
+        r.add_knobs(RunKnobs::defs());
+        r.add_knobs(DiagKnobs::defs());
+        r.add_knobs(OptTimingKnobs::defs());
+        r.add_knobs(OptDesignKnobs::defs());
+        r.add_knobs(OptRecoveryPasses::defs());
+        r.add(Box::new(Cmd("optimize", &[], &[])));
+        let reg = r.finish().unwrap();
+        let hashes = |text: &str, set: &[&str]| {
+            let flow = Flow::parse(text, "f.toml", &reg).unwrap();
+            let set: Vec<_> = set.iter().map(|s| parse_set(s).unwrap()).collect();
+            let res = resolve(&reg, &flow, &set).unwrap();
+            let all: Vec<usize> = (0..flow.steps.len()).collect();
+            let h = step_hashes(&reg, &flow, &res, &all).unwrap();
+            (h.hashes[0].unwrap(), h.hashes[1].unwrap())
+        };
+        let set = ["opt.recovery.passes=3"];
+        // Neither `unbuffer, design_rules` nor `setup` reads the namespace.
+        assert_eq!(hashes(FROZEN, &[]), hashes(FROZEN, &set));
+        let text = FROZEN.replace("[\"setup\"]", "[\"setup\", \"recovery\"]");
+        assert!(text.contains("recovery"), "{text}");
         let (a, b) = (hashes(&text, &[]), hashes(&text, &set));
         assert_eq!(a.0, b.0);
         assert_ne!(a.1, b.1);
