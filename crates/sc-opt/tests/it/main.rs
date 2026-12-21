@@ -32,6 +32,7 @@ mod punch;
 mod rebuffer;
 mod rebuffer_driver;
 mod rebuffer_faults_threads;
+mod recover_threads;
 mod remap_band_period;
 mod remove;
 mod repair_design_threads;
