@@ -124,5 +124,5 @@ endmodule
 # CHECK-NEXT: // diag TIM0509: 1 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `fz/CLK`
 # CHECK-NEXT: // diag TIM0436: 2 nets have a driver waveform read below the first load point of the library and continued linearly; first: qz, ns
 # CHECK-NEXT: // diag TIM0439: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: qz
-# CHECK-NEXT: // diag OPT0142: the main phase stopped at its most passes, 2; best: worst slack -344.98957538604736 ps, total negative slack -344.98957538604736 ps, total below the margin 0 ps
-# CHECK-NEXT: // diag OPT0142: the last gasp stopped at its most passes, 2; best: worst slack -316.50941944122314 ps, total negative slack -316.50941944122314 ps, total below the margin 0 ps
+# CHECK-NEXT: // diag OPT0142: the main phase stopped at its most passes, 2; best: worst slack -343.0944576263428 ps, total negative slack -343.0944576263428 ps, total below the margin 0 ps
+# CHECK-NEXT: // diag OPT0142: the last gasp stopped at its most passes, 2; best: worst slack -314.5658893585205 ps, total negative slack -314.5658893585205 ps, total below the margin 0 ps

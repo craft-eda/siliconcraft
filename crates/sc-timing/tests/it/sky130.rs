@@ -322,8 +322,15 @@ fn the_sky130_kit_takes_the_sink_stub_and_the_resistance_by_length() {
     assert!(ctx.signal_differs_from_clock());
     let lut = sc_steiner::Lut::load().unwrap();
     let env = ctx.env(lut);
-    let u = env.unit_at(false, 2.0).unwrap();
-    assert_eq!((u.h.0, u.sink), (0.2, (0.04, 0.03)));
+    // A net of one sink: the row of the table at the detoured length, times the factor.
+    let name = &set().libs[0].library.name;
+    let f = sc_timing::wire::c_table::CTable::detour_for_library(name)
+        .unwrap()
+        .unwrap()
+        .factor(1);
+    assert!(f < 1.0, "{f}");
+    let u = env.unit_at(false, 2.0, 1).unwrap();
+    assert_eq!((u.h.0, u.sink), (0.2 * f, (0.04, 0.03)));
     // Both resistances: TIM0444.
     let both = WireKnobs {
         signal_r_kohm_per_um: 0.1,

@@ -1330,7 +1330,8 @@ fn walk_net(
         .collect();
     let pins: Vec<Option<PinId>> = idx.iter().map(|&i| n.sink_pins[i]).collect();
     let tree = tree_of(n.at, &loads)?;
-    // The rate of the net the timer will judge: the table at its Steiner length.
+    // The planning rate at the Steiner length of the net: the table at that length with the
+    // detour factor of one sink (the timer judges the net with the factor of its sink count).
     let Some(wire) = cx.calc.wire_rc_per_dbu_at(tree.length()) else {
         return Ok(None);
     };

@@ -99,5 +99,5 @@ endmodule
 # CHECK-NEXT: // diag TIM0509: 1 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`
 # CHECK-NEXT: // diag TIM0436: 1 nets have a driver waveform read below the first load point of the library and continued linearly; first: q0
 # CHECK-NEXT: // diag TIM0439: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q0
-# CHECK-NEXT: // diag OPT0068: round 1 of the hold repair with 1 moves was undone: 1 hold endpoints are below zero and below their slack at the start of the command, the worst at Some(-85.98029644741993) ps; the 1 moves on endpoints that got worse (or, with none to blame, the second half of the moves) are left out and the round is made again
+# CHECK-NEXT: // diag OPT0068: round 1 of the hold repair with 1 moves was undone: 1 hold endpoints are below zero and below their slack at the start of the command, the worst at Some(-88.08604548114769) ps; the 1 moves on endpoints that got worse (or, with none to blame, the second half of the moves) are left out and the round is made again
 # CHECK-NEXT: // diag OPT0063: the hold repair found no move left for 1 endpoints after the moves that made endpoints worse were left out

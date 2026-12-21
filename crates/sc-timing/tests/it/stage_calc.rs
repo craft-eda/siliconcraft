@@ -188,11 +188,11 @@ fn stage_estimates_keep_their_bits() {
     let want = [
         (
             "correlate",
-            "16528d2d266ba79d61772dd941144162fdea19b8771348801e3915fbdad7315a",
+            "bdc8194c04f5b2ee82279ec9573922570011d005f5db859b7bd642fd309725f1",
         ),
         (
             "gain",
-            "ee7a47141cbbf645a3edbeef419ead49b0011cf22f027702fc33767b359ec3af",
+            "adbdf500a11151b17d5bcb2d553e47912a28c051decb41cc95b9049a512ecb41",
         ),
     ];
     let mut got = Vec::new();
@@ -233,7 +233,7 @@ fn the_worst_sinks_on_each_wire_keep_their_bits() {
     // estimate and the larger edge of each sink, on the signal and the clock wire).
     let want = [(
         "correlate",
-        "dc6ace262f214c477e24950d1894d54656a320b202bd33811c5397221478ed20",
+        "6c10206c688fc882768898c0c57fe67caf77965ad067112d50980c72cb4af9bb",
     )];
     let got: Vec<(&str, String)> = want
         .iter()
@@ -245,6 +245,15 @@ fn the_worst_sinks_on_each_wire_keep_their_bits() {
             .map(|&(m, d)| (m, d.to_owned()))
             .collect::<Vec<_>>()
     );
+}
+
+/// The detour factors of the kit of the library, which the timer takes with the explicit RC.
+fn kit_detour() -> std::sync::Arc<sc_timing::wire::detour::Detour> {
+    let name = &with_rc().libs[0].library.name;
+    let Some(d) = sc_timing::wire::c_table::CTable::detour_for_library(name).unwrap() else {
+        panic!("the kit of `{name}` has no detour factors")
+    };
+    std::sync::Arc::new(d.clone())
 }
 
 /// A wire context made from the library and the explicit RC, as the timer makes its own.
@@ -259,6 +268,7 @@ fn ctx(clock_unit: Result<UnitRc, Diagnostic>) -> WireCtx {
         dbu_per_um: f64::from(with_rc().dbu_per_micron()),
         knobs: sc_timing::wire::steiner_knobs(&knobs("correlate")),
         c_table: None,
+        detour: Some(kit_detour()),
         r_table: None,
         notes: Vec::new(),
     }
@@ -542,6 +552,38 @@ fn a_stage_on_a_shared_wire_is_the_fresh_stage_and_ranks_an_offset_pin_close_to_
     }
 }
 
+/// The series segment of an offset pin takes the detour factor of the sink count of its stage:
+/// with one factor for every sink count, that of three sinks, the stage of three sinks on a
+/// shared wire has the same bits.
+#[test]
+fn an_offset_pin_takes_the_factor_of_the_sinks_of_its_stage() {
+    let kit = kit_detour();
+    assert_ne!(kit.factor(1).to_bits(), kit.factor(3).to_bits());
+    let flat = sc_timing::WireKnobs {
+        signal_detour_by_sinks: vec![format!("1:{}", kit.factor(3))],
+        ..explicit()
+    };
+    let (flat_timer, _) = timer_knobs(with_rc(), false, &knobs("correlate"), &flat).unwrap();
+    let t = timer("correlate");
+    let origin = Point { x: 0, y: 0 };
+    let moved = Point { x: dbu(-3.0), y: 0 };
+    let cell = buffers(&t)[0];
+    let sinks = [
+        sink(60.0, 0.0, 1.0),
+        sink(90.0, 5.0, 2.0),
+        sink(120.0, -4.0, 1.5),
+    ];
+    let on = |t: &Timer| {
+        let calc = signal_calc(t).with_ranking();
+        let wire = StageModel::stage_wire(&calc, origin, &sinks)
+            .unwrap()
+            .expect("a wired stage has a wire");
+        let d = StageModel::stage_detail_on(&calc, Some(&wire), origin, cell, moved, &sinks, 20.0);
+        detail_bits(&d.unwrap())
+    };
+    assert_eq!(on(&t), on(&flat_timer));
+}
+
 /// The wire a plan reads for a net (`wire_rc_per_dbu_at`) is the wire the stage model times for
 /// it: the capacitance of the table at the Steiner length of the net, not the flat mean that
 /// the plan read before.
@@ -597,7 +639,17 @@ fn the_planned_wire_is_the_wire_the_stage_is_timed_with() {
     );
     assert!(short < long);
     let last = calc.wire_rc_per_dbu_long().unwrap().1 * f64::from(dbu(1.0));
-    assert!((last - 0.5).abs() < 1e-12, "{last}");
+    // A planned wire has no net: it takes the factor of one sink, in the calculation and in
+    // the timer (whose signal wire is the explicit rate).
+    let one = kit_detour().factor(1);
+    assert!((last - 0.5 * one).abs() < 1e-12, "{last}");
+    let planned = t.wire_rc_per_dbu_at(i64::from(dbu(20.0))).unwrap();
+    let per_um = f64::from(dbu(1.0));
+    assert!(
+        (planned.0 * per_um - SIGNAL.0 * one).abs() < 1e-12
+            && (planned.1 * per_um - SIGNAL.1 * one).abs() < 1e-12,
+        "{planned:?}"
+    );
     // The clock wire never reads the table.
     let clock = StageCalc::new(&lib, Some(&wctx), StageWire::Clock, DelayMode::Correlate).unwrap();
     assert_eq!(

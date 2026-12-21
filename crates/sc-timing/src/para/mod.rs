@@ -25,6 +25,7 @@ use sc_steiner::{Lut, SteinerKnobs, Tree, steiner};
 
 use crate::types::Rf;
 use crate::wire::c_table::CTable;
+use crate::wire::detour::Detour;
 use crate::wire::elmore::{RcTree, elmore};
 use crate::wire::pi::{Pi, pi_model};
 use crate::wire::unit_rc::{NO_SINK, UnitRc};
@@ -61,6 +62,14 @@ pub struct NetSpec {
     pub stored: Option<std::sync::Arc<sc_db::RcNet>>,
 }
 
+impl NetSpec {
+    /// The number of sinks of the net: its pins but the driver.
+    #[must_use]
+    pub fn sinks(&self) -> usize {
+        self.pins.len().saturating_sub(1)
+    }
+}
+
 /// What the models of a timer are built with besides the spec of a net: its wire knobs as unit
 /// RCs and tree parameters. An estimator keeps the one its entries were built with and drops
 /// them for another.
@@ -80,8 +89,11 @@ pub struct WireCtx {
     /// The table of the resistance per um of signal nets by Steiner length
     /// (`wire.signal_r_by_length`), if given.
     pub r_table: Option<std::sync::Arc<CTable>>,
+    /// The detour factors of signal nets by sink count: the knob's, else the kit's, else none
+    /// (the factor 1, with the note `TIM0449`).
+    pub detour: Option<std::sync::Arc<Detour>>,
     /// The notes of the wire knobs, given by the timer at its build: a kit with no table
-    /// (`TIM0442`).
+    /// (`TIM0442`), no detour factors (`TIM0449`).
     pub notes: Vec<Diagnostic>,
 }
 
@@ -96,28 +108,43 @@ impl WireCtx {
             knobs: self.knobs,
             c_table: self.c_table.as_deref(),
             r_table: self.r_table.as_deref(),
+            detour: self.detour.as_deref(),
             lut,
         }
     }
 
     /// The unit RC `u` (the signal unit, or the clock unit when `clock`) for a net of Steiner
-    /// length `length_um`: the signal tables apply to a signal net, never to a clock net. The
-    /// one rule of the estimate and of the planning that reads a rate by length.
+    /// length `length_um` and `sinks` sinks, per um of that Steiner length: the detour factor
+    /// and the signal tables apply to a signal net, never to a clock net. The one rule of the
+    /// estimate and of the planning that reads a rate by length.
     #[must_use]
-    pub fn unit_at(&self, u: &UnitRc, clock: bool, length_um: f64) -> UnitRc {
+    pub fn unit_at(&self, u: &UnitRc, clock: bool, length_um: f64, sinks: usize) -> UnitRc {
         if clock {
             *u
         } else {
-            u.with_table(self.c_table.as_deref(), self.r_table.as_deref(), length_um)
+            signal_unit(
+                u,
+                self.c_table.as_deref(),
+                self.r_table.as_deref(),
+                self.detour.as_deref(),
+                length_um,
+                sinks,
+            )
         }
     }
 
     /// Whether a signal net can have another unit RC than a net of the clock network that
-    /// takes the signal estimate: a table by length or a sink stub, or another clock unit.
+    /// takes the signal estimate: a table by length, a detour factor other than 1 or a sink stub,
+    /// or another clock unit.
     #[must_use]
     pub fn signal_differs_from_clock(&self) -> bool {
         self.c_table.is_some()
             || self.r_table.is_some()
+            || self.detour.as_ref().is_some_and(|d| {
+                d.rows
+                    .iter()
+                    .any(|r| r.factor.to_bits() != 1.0_f64.to_bits())
+            })
             || !matches!(&self.clock_unit, Ok(u) if *u == self.unit)
     }
 }
@@ -137,6 +164,8 @@ pub struct ParaEnv<'a> {
     pub c_table: Option<&'a CTable>,
     /// The table of the signal resistance by Steiner length, if any.
     pub r_table: Option<&'a CTable>,
+    /// The detour factors of signal nets by sink count, if any.
+    pub detour: Option<&'a Detour>,
     /// The FLUTE tables.
     pub lut: &'a Lut,
 }
@@ -155,32 +184,68 @@ impl ParaEnv<'_> {
         }
     }
 
-    /// The unit RC of a net of Steiner length `length_um`: the clock unit for a clock net
-    /// (`clock`, never a table), else the signal unit with the capacitance and the resistance
-    /// of the tables at that length in both directions, when there are tables. One lookup,
+    /// The unit RC of a net of Steiner length `length_um` and `sinks` sinks, per um of that
+    /// Steiner length: the clock unit for a clock net (`clock`, never a table or a detour),
+    /// else the signal unit of the detoured length ([`signal_unit`]). A lookup in each table,
     /// whatever the design.
     ///
     /// # Errors
     /// As [`ParaEnv::unit_of`].
-    pub fn unit_at(&self, clock: bool, length_um: f64) -> Result<UnitRc, Diagnostic> {
+    pub fn unit_at(&self, clock: bool, length_um: f64, sinks: usize) -> Result<UnitRc, Diagnostic> {
         let unit = self.unit_of(clock)?;
         if clock {
             return Ok(*unit);
         }
-        Ok(unit.with_table(self.c_table, self.r_table, length_um))
+        Ok(signal_unit(
+            unit,
+            self.c_table,
+            self.r_table,
+            self.detour,
+            length_um,
+            sinks,
+        ))
     }
 
-    /// [`ParaEnv::unit_at`] for the net of `tree`, at its length.
+    /// [`ParaEnv::unit_at`] for the net of `tree` with `sinks` sinks, at its length.
     ///
     /// # Errors
     /// As [`ParaEnv::unit_of`].
-    pub fn unit_for_tree(&self, clock: bool, tree: &Tree) -> Result<UnitRc, Diagnostic> {
+    pub fn unit_for_tree(
+        &self,
+        clock: bool,
+        tree: &Tree,
+        sinks: usize,
+    ) -> Result<UnitRc, Diagnostic> {
         #[allow(
             clippy::cast_precision_loss,
             reason = "a length in DBU, far below 2^52"
         )]
         let um = tree.length() as f64 / self.dbu_per_um;
-        self.unit_at(clock, um)
+        self.unit_at(clock, um, sinks)
+    }
+}
+
+/// The unit RC of a signal net of Steiner length `length_um` and `sinks` sinks, per um of that
+/// Steiner length. The length the net is expected to have when routed is the Steiner length
+/// times the detour factor of its sink count (`detour`, none is the factor 1); the tables `c`
+/// and `r` are read at that length, and the rates are multiplied by the factor, so the net
+/// carries the resistance and the capacitance of the detoured length. The sink stub is
+/// unchanged. The one place that applies the detour factor and the tables by length.
+#[must_use]
+pub fn signal_unit(
+    unit: &UnitRc,
+    c: Option<&CTable>,
+    r: Option<&CTable>,
+    detour: Option<&Detour>,
+    length_um: f64,
+    sinks: usize,
+) -> UnitRc {
+    match detour {
+        None => unit.with_table(c, r, length_um),
+        Some(d) => {
+            let factor = d.factor(sinks);
+            unit.with_table(c, r, length_um * factor).detoured(factor)
+        }
     }
 }
 
@@ -248,6 +313,7 @@ pub fn wire_ctx(
     };
     let c_table = kit_table.filter(|_| signal_range.is_none());
     let mut notes = Vec::new();
+    let detour = signal_detour(wire, &first.name, &mut notes)?;
     let r_given = r_flat || r_table.is_some();
     let r_only = c_table.is_some() && r_given;
     let signal = if r_only {
@@ -276,10 +342,13 @@ pub fn wire_ctx(
         .transpose()?;
     let mut unit = match signal {
         Some(u) if r_only => {
-            let mean = UnitRc::from_layers(&signal_layers)?;
+            // A wire without a length (a planning rate, the clock estimate without knobs of
+            // its own) takes the layer mean. A kit whose layers give none (a routing layer
+            // without RC) takes the last row of the table instead and says so.
+            let (h, v) = lengthless_c(&signal_layers, c_table, &first.name, &mut notes);
             UnitRc {
-                h: (u.h.0, mean.h.1),
-                v: (u.v.0, mean.v.1),
+                h: (u.h.0, h),
+                v: (u.v.0, v),
                 sink: NO_SINK,
             }
         }
@@ -312,8 +381,79 @@ pub fn wire_ctx(
         knobs: crate::wire::steiner_knobs(knobs),
         c_table: c_table.map(|t| std::sync::Arc::new(t.clone())),
         r_table: r_table.map(std::sync::Arc::new),
+        detour: detour.map(std::sync::Arc::new),
         notes,
     })
+}
+
+/// The detour factors of signal nets: the rows of the user, else those of the kit of `library`,
+/// else none, with the note `TIM0449` added to `notes`.
+///
+/// # Errors
+/// `TIM0450` for a bad row of the knob.
+fn signal_detour(
+    wire: &crate::knobs::WireKnobs,
+    library: &str,
+    notes: &mut Vec<Diagnostic>,
+) -> Result<Option<Detour>, Diagnostic> {
+    let detour = match Detour::by_sinks(DETOUR_BY_SINKS, &wire.signal_detour_by_sinks)? {
+        Some(d) => Some(d),
+        None => CTable::detour_for_library(library)?.cloned(),
+    };
+    if detour.is_none() {
+        notes.push(no_detour(library));
+    }
+    Ok(detour)
+}
+
+/// The capacitance per um, horizontal and vertical, of a signal wire without a net length
+/// when the kit table `table` gives the capacitance of the nets: the mean of `layers`, or,
+/// when they give none, the last row of the table with the note `TIM0451` added to `notes`.
+fn lengthless_c(
+    layers: &[&sc_db::library::Layer],
+    table: Option<&CTable>,
+    library: &str,
+    notes: &mut Vec<Diagnostic>,
+) -> (f64, f64) {
+    match UnitRc::from_layers(layers) {
+        Ok(mean) => (mean.h.1, mean.v.1),
+        Err(why) => {
+            let last = table.and_then(|t| t.rows.last()).map_or(0.0, |r| r.rate);
+            notes.push(no_layer_mean(library, last, &why));
+            (last, last)
+        }
+    }
+}
+
+/// The note (`TIM0451`) of a kit table in use with a resistance of the user, on a library whose
+/// routing layers give no mean capacitance: a wire without a length takes `rate`, the last row
+/// of the table.
+fn no_layer_mean(library: &str, rate: f64, why: &Diagnostic) -> Diagnostic {
+    Diagnostic::new(
+        crate::codes::WIRE_C_NO_LAYER_MEAN,
+        format!(
+            "library `{library}`: the routing layers give no mean capacitance ({}: {}); a signal \
+             wire without a net length takes the last row of the table of the kit, {rate:.4} fF \
+             per um",
+            why.code().as_str(),
+            why.message
+        ),
+    )
+}
+
+/// The knob of the detour factor of signal nets by sink count.
+const DETOUR_BY_SINKS: &str = "wire.signal_detour_by_sinks";
+
+/// The note (`TIM0449`) of a library whose kit has no detour factors, with none given: every
+/// signal net takes the factor 1.
+fn no_detour(library: &str) -> Diagnostic {
+    Diagnostic::new(
+        crate::codes::WIRE_NO_DETOUR,
+        format!(
+            "library `{library}` has no detour factors by sink count and `{DETOUR_BY_SINKS}` \
+             gives none; signal wires take the factor 1, the length of the minimum Steiner tree"
+        ),
+    )
 }
 
 /// The knob of the resistance of signal wires by Steiner length.
@@ -375,12 +515,24 @@ pub fn wire_of_spec(
     env: &ParaEnv<'_>,
     spec: &NetSpec,
 ) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
-    let tree = net_tree(env, spec)?;
+    wire_of_spec_on(env, spec, &net_tree(env, spec)?)
+}
+
+/// [`wire_of_spec`] on the tree `tree` of the net, for a caller that has built it: the unit RC
+/// of the net at the length of the tree and the sink count of the spec.
+///
+/// # Errors
+/// `TIM0403`/`TIM0408` for the unit RC.
+pub fn wire_of_spec_on(
+    env: &ParaEnv<'_>,
+    spec: &NetSpec,
+    tree: &Tree,
+) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
     wire_of_tree(
         env,
         &spec.name,
-        &env.unit_for_tree(spec.clock_unit, &tree)?,
-        &tree,
+        &env.unit_for_tree(spec.clock_unit, tree, spec.sinks())?,
+        tree,
         &spec.sink_caps,
     )
 }
@@ -597,7 +749,7 @@ pub fn bounded_wire(
 ) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
     let strips = strips_of(env, spec)?;
     // The strip length bounds the Steiner length of the net, so it reads the table.
-    let unit = env.unit_at(spec.clock_unit, strips.length())?;
+    let unit = env.unit_at(spec.clock_unit, strips.length(), spec.sinks())?;
     // Every part of the strip tree takes the larger unit RC of the two directions: only the
     // whole length is a bound of the minimum tree's, not its split between the directions.
     let (r, c) = (unit.h.0.max(unit.v.0), unit.h.1.max(unit.v.1));
@@ -798,6 +950,7 @@ mod tree_reach_tests {
             dbu_per_um: 1000.0,
             knobs: SteinerKnobs::new(11, 0.45),
             c_table: None,
+            detour: None,
             r_table: None,
             lut,
         };

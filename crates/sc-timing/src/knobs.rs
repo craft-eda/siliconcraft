@@ -187,7 +187,10 @@ sc_api::knobs! {
         /// `wire.signal_c_ff_per_um` are set or neither, and a value excludes
         /// `wire.signal_layer_range`; the exception is the resistance alone on a kit whose table of
         /// the capacitance by net length applies (`wire.signal_c_table`), where the table gives
-        /// the capacitance. Proposed.
+        /// the capacitance. The values are rates per um of the detoured length: a signal net
+        /// carries them times the detour factor of its sink count
+        /// (`wire.signal_detour_by_sinks`, the kit's factors when the knob gives none; the row
+        /// `1:1` makes them rates per um of Steiner length). Proposed.
         signal_r_kohm_per_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
         /// Capacitance of signal nets in fF per um; see `wire.signal_r_kohm_per_um`.
         signal_c_ff_per_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
@@ -220,6 +223,17 @@ sc_api::knobs! {
         /// capacitance of the user or of the kit table (`TIM0446`) and excludes
         /// `wire.signal_layer_range` with an explicit capacitance (`TIM0447`). Proposed.
         signal_r_by_length: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
+        /// The detour factor of signal nets by their number of sinks: rows `SINKS:FACTOR` (the
+        /// lowest sink count of a class, starting at 1 and increasing, and the routed length
+        /// over the Steiner length of the routed nets of that class), such as
+        /// `["1:1.0", "4:1.05", "17:1.1"]`. A row holds up to the next one. The estimate
+        /// multiplies the Steiner length of a signal net by the factor of its sink count before
+        /// the length becomes resistance and capacitance, and reads the tables by length at the
+        /// product. None takes the factors of the kit (the table file of the library, fitted
+        /// with `cargo xtask wire-fit`); a kit with none takes the default, the factor 1 for
+        /// every net, with the note `TIM0449`. The row `1:1` is the factor 1 by choice. A
+        /// malformed row is `TIM0450`. Clock nets never read it. Proposed.
+        signal_detour_by_sinks: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
         /// Resistance of the nets of the clock network in kOhm per um, instead of the layer
         /// average; -1 is unset. Both this and `wire.clock_c_ff_per_um` are set or neither,
         /// and a value excludes `wire.clock_layer_range`. Proposed.

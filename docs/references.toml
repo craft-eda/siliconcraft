@@ -1330,6 +1330,21 @@ year = 2002
 doi = "10.1145/505306.505314"
 summary = "Estimates wire delay quickly during placement-driven synthesis by an iterative refinement that accounts for driver slew and resistive shielding, which lumped and Elmore delay ignore. We take the idea of fitting the wire estimate from a placement of the same design for the table wire model; the iterative delay metric is not used."
 
+[cheng94]
+authors = ["Chih-liang Eric Cheng"]
+title = "RISA: Accurate and Efficient Placement Routability Modeling"
+venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD 1994)"
+year = 1994
+summary = "Models the routing demand of a placement from the bounding box of each net, and multiplies the half perimeter of the box by a net weight that grows with the pin count of the net (1.0 for up to three pins to 2.79 for fifty), taken from optimal Steiner trees of random pins, so that the estimated length of a net of many pins is nearer its routed length. We take the form of the correction, a factor on the estimated length by pin count, for the detour factor of the wire estimate; our factors are on the Steiner length and are fitted to our own routed designs, not taken from the paper."
+
+[kahng06]
+authors = ["Andrew B. Kahng", "Sherief Reda"]
+title = "A Tale of Two Nets: Studies of Wirelength Progression in Physical Design"
+venue = "International Workshop on System-Level Interconnect Prediction (SLIP 2006)"
+pages = "17-24"
+year = 2006
+summary = "Traces the length of each net from the half-perimeter estimate to the Steiner tree and to the routed wire, and measures how consistent the stages are. It reports that large deviations remain between the Steiner length and the routed length of nets, and that weighted wirelength objectives treat nets of the same degree alike. We cite it for the gap between the Steiner length and the routed length that the detour factor of the wire estimate corrects in the mean; no method is taken from it."
+
 [alpert07]
 authors = [
   "Charles J. Alpert",

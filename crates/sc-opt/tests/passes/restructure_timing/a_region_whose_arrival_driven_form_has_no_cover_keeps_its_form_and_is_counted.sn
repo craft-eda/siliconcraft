@@ -50,4 +50,4 @@ endmodule
 # CHECK-NEXT:   );
 # CHECK-NEXT: endmodule
 # CHECK: // diag OPT0169: round 1 of the restructuring covered 1 regions in the form the netlist has: their arrival-driven form has logic no usable cell covers
-# CHECK-NEXT: // diag OPT0160: round 1 of the restructuring covered 1 regions again (2 cells replaced by 2) and repaired the design rules and the setup timing of the result: worst slack -158.165 -> -207.256 ps after the covers -> -172.444 ps after the repair, total negative slack -158.165 -> -172.444 ps, area 12.512 -> 12.512 um2 after the covers -> 12.512 um2; not better: the round is taken back and the rounds end
+# CHECK-NEXT: // diag OPT0160: round 1 of the restructuring covered 1 regions again (2 cells replaced by 2) and repaired the design rules and the setup timing of the result: worst slack -157.954 -> -206.942 ps after the covers -> -172.008 ps after the repair, total negative slack -157.954 -> -172.008 ps, area 12.512 -> 12.512 um2 after the covers -> 12.512 um2; not better: the round is taken back and the rounds end

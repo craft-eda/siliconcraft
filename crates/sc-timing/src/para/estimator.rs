@@ -29,7 +29,7 @@ use sc_buffer::buffered::{BufNetIn, BufSink, BufWire, BufferedModel};
 use super::buftable::{BufPiece, BufTable, BufWireKind};
 use super::{
     NetSpec, NetWire, ParaEnv, RcState, WireCtx, bounded_wire, net_tree, stored_or, wire_of_spec,
-    wire_of_tree,
+    wire_of_spec_on,
 };
 use crate::wire::Fallback;
 
@@ -731,13 +731,7 @@ impl Estimator {
             if bounded {
                 bounded_wire(env, spec)
             } else if let Some(t) = &tree {
-                wire_of_tree(
-                    env,
-                    &spec.name,
-                    &env.unit_for_tree(spec.clock_unit, t)?,
-                    t,
-                    &spec.sink_caps,
-                )
+                wire_of_spec_on(env, spec, t)
             } else {
                 wire_of_spec(env, spec)
             }

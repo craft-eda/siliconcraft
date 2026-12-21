@@ -58,8 +58,8 @@ endmodule
 # CHECK-NEXT:   wire m;
 # CHECK-NEXT:   wire nc;
 # CHECK-NEXT:   sky130_fd_sc_hd__ha_4 g3 (
-# CHECK-NEXT:     .A(a),
-# CHECK-NEXT:     .B(b),
+# CHECK-NEXT:     .A(b),
+# CHECK-NEXT:     .B(a),
 # CHECK-NEXT:     .SUM(s)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g4 (
@@ -74,6 +74,6 @@ endmodule
 # CHECK-NEXT: endmodule
 # CHECK: // diag OPT0130: repaired 0 nets over 0 levels: 0 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 0 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 1 and the capacitance limits by 1)
 # CHECK: // diag OPT0126: 1 endpoints have no move at any driver of their worst path, the first is endpoint 1
-# CHECK-NEXT: // diag OPT0168: round 1 of the restructuring covered 1 regions again (3 cells replaced by 3) and repaired the design rules and the setup timing of the result: worst slack -364.330 -> -416.988 ps after the covers -> -298.330 ps after the repair, total negative slack -364.330 -> -298.330 ps, area 20.019 -> 20.019 um2 after the covers -> 40.038 um2; the round is kept
+# CHECK-NEXT: // diag OPT0168: round 1 of the restructuring covered 1 regions again (3 cells replaced by 3) and repaired the design rules and the setup timing of the result: worst slack -361.427 -> -414.454 ps after the covers -> -297.674 ps after the repair, total negative slack -361.427 -> -297.674 ps, area 20.019 -> 20.019 um2 after the covers -> 40.038 um2; the round is kept
 # CHECK-NEXT: // diag SYN0437: module top: the region is left as it is: no usable cell covers its logic (SYN0401: region of module `region`: module `region`: no cell of the libraries, usable or not, implements node 4, whose smallest cut has the function 0x6 of 2 inputs, in any input order or phase)
 # CHECK-NEXT: // diag OPT0164: round 2 of the restructuring made no edit: none of 1 regions was restructured: 0 could not be read, 0 need a buffer the libraries lack, 1 have logic no usable cell covers, 0 read a constant net of the timer or have a cover that reads a constant; the rounds end

@@ -24,7 +24,7 @@ wire_rc 0.001 1.0
 sdc create_clock -name clk -period 10 [get_ports clk]
 sdc set_input_transition 0.02 [get_ports a]
 sdc set_input_delay -max 0.1 -clock clk [get_ports a]
-sdc set_input_delay -min -0.63 -clock clk [get_ports a]
+sdc set_input_delay -min -0.65 -clock clk [get_ports a]
 sdc set_output_delay 0.1 -clock clk [get_ports z]
 die 0 0 100000 100000
 pin clk 0 10000
@@ -68,7 +68,7 @@ endmodule
 # CHECK-NEXT: sdc create_clock -name clk -period 10 [get_ports clk]
 # CHECK-NEXT: sdc set_input_transition 0.02 [get_ports a]
 # CHECK-NEXT: sdc set_input_delay -max 0.1 -clock clk [get_ports a]
-# CHECK-NEXT: sdc set_input_delay -min -0.63 -clock clk [get_ports a]
+# CHECK-NEXT: sdc set_input_delay -min -0.65 -clock clk [get_ports a]
 # CHECK-NEXT: sdc set_output_delay 0.1 -clock clk [get_ports z]
 # CHECK-NEXT: die 0 0 100000 100000
 # CHECK-NEXT: pin clk 0 10000
@@ -121,4 +121,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0509: 2 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`, `f1/CLK`
 # CHECK-NEXT: // diag TIM0436: 2 nets have a driver waveform read below the first load point of the library and continued linearly; first: q0, q1
 # CHECK-NEXT: // diag TIM0439: 2 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q0, q1
-# CHECK-NEXT: // diag OPT0062: round 2 of the hold repair with 2 moves was undone: hold worst slack Some(-21.15717887878418) -> Some(-41.42723751068115) ps, total -42.067237854003906 -> -82.62013244628906 ps
+# CHECK-NEXT: // diag OPT0062: round 2 of the hold repair with 2 moves was undone: hold worst slack Some(-25.75088596343994) -> Some(-46.44076061248779) ps, total -51.232062339782715 -> -92.6252269744873 ps

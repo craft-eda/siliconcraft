@@ -65,9 +65,9 @@ endmodule
 # CHECK-NEXT: pin y0 1600000 0
 # CHECK-NEXT: place d 1000 50000
 # CHECK-NEXT: place s0 1600000 20000
-# CHECK-NEXT: place g0 1140465 29875
-# CHECK-NEXT: place g1 677726 38607
-# CHECK-NEXT: place g2 214988 47339
+# CHECK-NEXT: place g0 1136477 29950
+# CHECK-NEXT: place g1 669727 38757
+# CHECK-NEXT: place g2 202978 47565
 # CHECK-NEXT: module top (a, y0);
 # CHECK-NEXT:   input a;
 # CHECK-NEXT:   output y0;

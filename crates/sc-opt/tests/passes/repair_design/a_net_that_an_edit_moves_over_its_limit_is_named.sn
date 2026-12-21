@@ -26,12 +26,12 @@ sdc set_input_delay 0 -clock clk [get_ports {a}]
 sdc set_output_delay 0 -clock clk [get_ports {y0 y1 y2 y3 y4 y5}]
 die 0 0 800000 100000
 pin a 0 50000
-pin y0 700000 0
-pin y1 700000 10000
-pin y2 700000 20000
-pin y3 700000 30000
-pin y4 700000 40000
-pin y5 700000 50000
+pin y0 705300 0
+pin y1 705300 10000
+pin y2 705300 20000
+pin y3 705300 30000
+pin y4 705300 40000
+pin y5 705300 50000
 place d 1000 50000
 place s0 50000 0
 place s1 51000 10000
@@ -82,12 +82,12 @@ endmodule
 # CHECK-NEXT: sdc set_output_delay 0 -clock clk [get_ports {y0 y1 y2 y3 y4 y5}]
 # CHECK-NEXT: die 0 0 800000 100000
 # CHECK-NEXT: pin a 0 50000
-# CHECK-NEXT: pin y0 700000 0
-# CHECK-NEXT: pin y1 700000 10000
-# CHECK-NEXT: pin y2 700000 20000
-# CHECK-NEXT: pin y3 700000 30000
-# CHECK-NEXT: pin y4 700000 40000
-# CHECK-NEXT: pin y5 700000 50000
+# CHECK-NEXT: pin y0 705300 0
+# CHECK-NEXT: pin y1 705300 10000
+# CHECK-NEXT: pin y2 705300 20000
+# CHECK-NEXT: pin y3 705300 30000
+# CHECK-NEXT: pin y4 705300 40000
+# CHECK-NEXT: pin y5 705300 50000
 # CHECK-NEXT: place d 1000 50000
 # CHECK-NEXT: place s0 50000 0
 # CHECK-NEXT: place s1 51000 10000

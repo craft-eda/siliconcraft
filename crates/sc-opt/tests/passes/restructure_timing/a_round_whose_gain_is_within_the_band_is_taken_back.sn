@@ -38,4 +38,4 @@ module top (a, y);
   sky130_fd_sc_hd__inv_1 g0 (.A(a), .Y(n1));
   sky130_fd_sc_hd__inv_1 g1 (.A(n1), .Y(y));
 endmodule
-# CHECK: // diag OPT0160: round 1 of the restructuring covered 1 regions again (2 cells replaced by 1) and repaired the design rules and the setup timing of the result: worst slack -446.954 -> -562.745 ps after the covers -> -343.040 ps after the repair, total negative slack -446.954 -> -343.040 ps, area 7.507 -> 3.754 um2 after the covers -> 7.507 um2; not better: the round is taken back and the rounds end
+# CHECK: // diag OPT0160: round 1 of the restructuring covered 1 regions again (2 cells replaced by 1) and repaired the design rules and the setup timing of the result: worst slack -442.779 -> -558.525 ps after the covers -> -338.267 ps after the repair, total negative slack -442.779 -> -338.267 ps, area 7.507 -> 3.754 um2 after the covers -> 7.507 um2; not better: the round is taken back and the rounds end

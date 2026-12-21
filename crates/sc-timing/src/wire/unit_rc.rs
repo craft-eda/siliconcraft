@@ -130,6 +130,19 @@ impl UnitRc {
         u
     }
 
+    /// This unit RC with the resistance and the capacitance per um of both directions times
+    /// `factor`: the wire of a net whose length is `factor` times its Steiner length, per um
+    /// of the Steiner length. The sink stub does not grow with the length and is unchanged.
+    /// The factor 1 gives the unit bit for bit.
+    #[must_use]
+    pub fn detoured(&self, factor: f64) -> UnitRc {
+        UnitRc {
+            h: (self.h.0 * factor, self.h.1 * factor),
+            v: (self.v.0 * factor, self.v.1 * factor),
+            sink: self.sink,
+        }
+    }
+
     /// The explicit RC of one kind of net (`kind` is `signal` or `clock`): `r` kOhm per um and
     /// `c` fF per um, the same in both directions. -1 is unset. `None` when
     /// both are unset (the layer average applies). `range_set` is whether the layer range of

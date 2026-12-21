@@ -183,7 +183,7 @@ endmodule
 # CHECK-NEXT: place s17 909500 52000
 # CHECK-NEXT: place s18 910000 52000
 # CHECK-NEXT: place s19 910500 52000
-# CHECK-NEXT: place g0 541285 51263
+# CHECK-NEXT: place g0 538164 51264
 # CHECK-NEXT: module top (a, y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10, y11, y12, y13, y14, y15, y16, y17, y18, y19);
 # CHECK-NEXT:   input a;
 # CHECK-NEXT:   output y0;
@@ -311,5 +311,5 @@ endmodule
 # CHECK-NEXT: // diag TIM0210: 20 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y0, y1, y2, y3, y4, ...)
 # CHECK-NEXT: // diag TIM0437: 1 nets have a driver waveform read above the last load point of the library and continued linearly; first: w1
 # CHECK-NEXT: // diag TIM0439: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: w0
-# CHECK-NEXT: // diag TIM0440: 20 nets have a driver waveform read above the last input slew point of the library and continued linearly; first: y0, y1, y2
+# CHECK-NEXT: // diag TIM0440: 21 nets have a driver waveform read above the last input slew point of the library and continued linearly; first: w1, y0, y1
 # CHECK-NEXT: // diag OPT0130: repaired 2 nets over 2 levels: 1 buffers, 1 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 23 -> 0, capacitance 1 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 0.6 and the capacitance limits by 1)

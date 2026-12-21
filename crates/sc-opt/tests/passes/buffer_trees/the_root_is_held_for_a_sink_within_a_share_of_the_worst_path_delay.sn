@@ -24,7 +24,7 @@ wire_rc 0.02 0.1
 sdc create_clock -name clk -period 10
 sdc set_input_delay 0 -clock clk [get_ports {a b}]
 sdc set_output_delay 9.6821 -clock clk [get_ports {y_c0 y_c1}]
-sdc set_output_delay 9.743 -clock clk [get_ports {y_k}]
+sdc set_output_delay 9.7547 -clock clk [get_ports {y_k}]
 sdc set_output_delay 9.6321 -clock clk [get_ports {y_b0 y_b1 y_b2 y_b3 y_b4 y_b5}]
 sdc set_output_delay 9.5621 -clock clk [get_ports {y_e0 y_e1 y_e2 y_e3 y_e4 y_e5}]
 sdc set_output_delay 9.4621 -clock clk [get_ports {y_f0 y_f1 y_f2 y_f3 y_f4 y_f5}]
@@ -186,7 +186,7 @@ endmodule
 # CHECK-NEXT: sdc create_clock -name clk -period 10
 # CHECK-NEXT: sdc set_input_delay 0 -clock clk [get_ports {a b}]
 # CHECK-NEXT: sdc set_output_delay 9.6821 -clock clk [get_ports {y_c0 y_c1}]
-# CHECK-NEXT: sdc set_output_delay 9.743 -clock clk [get_ports {y_k}]
+# CHECK-NEXT: sdc set_output_delay 9.7547 -clock clk [get_ports {y_k}]
 # CHECK-NEXT: sdc set_output_delay 9.6321 -clock clk [get_ports {y_b0 y_b1 y_b2 y_b3 y_b4 y_b5}]
 # CHECK-NEXT: sdc set_output_delay 9.5621 -clock clk [get_ports {y_e0 y_e1 y_e2 y_e3 y_e4 y_e5}]
 # CHECK-NEXT: sdc set_output_delay 9.4621 -clock clk [get_ports {y_f0 y_f1 y_f2 y_f3 y_f4 y_f5}]
@@ -507,7 +507,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0209: 2 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a, b)
 # CHECK-NEXT: // diag TIM0210: 27 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y_k, y_c0, y_c1, y_b0, y_b1, ...)
-# CHECK-NEXT: // diag TIM0436: 2 nets have a driver waveform read below the first load point of the library and continued linearly; first: y_c0, y_c1
+# CHECK-NEXT: // diag TIM0436: 26 nets have a driver waveform read below the first load point of the library and continued linearly; first: y_c0, y_c1, y_b0
 # CHECK-NEXT: // diag TIM0439: 2 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: kn0, w
 # CHECK-NEXT: // diag OPT0150: 1 nets are in the tree regime of the step model (gain 4), 1 of them take a tree for the required times of their sinks; the others cannot take a tree
 # CHECK-NEXT: // diag OPT0005: net `w`: 11 buffers in 1 levels, 47.696999999999996 fF left on the driver

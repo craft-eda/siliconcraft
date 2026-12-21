@@ -452,8 +452,8 @@ endmodule
 # CHECK-NEXT: place g2 9485 12558
 # CHECK-NEXT: place g3 12212 10195
 # CHECK-NEXT: place g4 12303 9104
-# CHECK-NEXT: place g5 24885 25995
-# CHECK-NEXT: place g6 8627 7909
+# CHECK-NEXT: place g5 28985 30195
+# CHECK-NEXT: place g6 8610 8070
 # CHECK-NEXT: module top (a, y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10, y11, y12, y13, y14, y15, y16, y17, y18, y19, y20, y21, y22, y23, y24, y25, y26, y27, y28, y29, y30, y31, y32, y33, y34, y35, y36, y37, y38, y39, y40, y41, y42, y43, y44, y45, y46, y47, y48, y49, y50, y51, y52, y53, y54, y55, y56, y57, y58, y59, y60, y61, y62, y63);
 # CHECK-NEXT:   input a;
 # CHECK-NEXT:   output y0;
@@ -605,7 +605,7 @@ endmodule
 # CHECK-NEXT:     .Y(y17)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s18 (
-# CHECK-NEXT:     .A(sc_hfn5),
+# CHECK-NEXT:     .A(sc_hfn6),
 # CHECK-NEXT:     .Y(y18)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s19 (
@@ -827,6 +827,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0210: 64 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y0, y1, y2, y3, y4, ...)
+# CHECK-NEXT: // diag TIM0437: 1 nets have a driver waveform read above the last load point of the library and continued linearly; first: w
 # CHECK-NEXT: // diag OPT0098: 1 input ports have no driving cell, such as `a`; their nets are not rebuffered
 # CHECK-NEXT: // diag OPT0099: 64 nets drive an output port, such as `y0`; they are not rebuffered
-# CHECK-NEXT: // diag OPT0097: 1 roots rebuffered, 0 kept, 1 trees above `opt.buffer.dp_sinks` = 16 (1 of them rebuffered), 65 nets left out for other reasons; 0 buffers out, 7 in; largest gains in the slack frame: `w` 533.8 ps
+# CHECK-NEXT: // diag OPT0097: 1 roots rebuffered, 0 kept, 1 trees above `opt.buffer.dp_sinks` = 16 (1 of them rebuffered), 65 nets left out for other reasons; 0 buffers out, 7 in; largest gains in the slack frame: `w` 548.0 ps

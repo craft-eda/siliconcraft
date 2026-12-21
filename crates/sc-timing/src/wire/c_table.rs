@@ -26,6 +26,7 @@
 use sc_api::diag::Diagnostic;
 use serde_json::Value;
 
+use super::detour::Detour;
 use crate::codes::{INVARIANT, WIRE_BY_LENGTH_ROW};
 
 /// The tables stored with the crate, one per kit.
@@ -134,7 +135,22 @@ impl CTable {
     /// # Errors
     /// An invariant error when a stored table is malformed (a test of the crate rules it out).
     pub fn for_library(library: &str) -> Result<Option<&'static CTable>, Diagnostic> {
-        Ok(stored()?.iter().find(|t| library.starts_with(&t.library)))
+        Ok(stored()?
+            .iter()
+            .map(|k| &k.table)
+            .find(|t| library.starts_with(&t.library)))
+    }
+
+    /// The detour factors by sink count of the kit of a library named `library`, if its table
+    /// file holds them.
+    ///
+    /// # Errors
+    /// As [`CTable::for_library`].
+    pub fn detour_for_library(library: &str) -> Result<Option<&'static Detour>, Diagnostic> {
+        Ok(stored()?
+            .iter()
+            .find(|k| library.starts_with(&k.table.library))
+            .and_then(|k| k.detour.as_ref()))
     }
 
     /// Reads a table from its JSON text: `library` and `rows`, each row with `anchor_um` and
@@ -181,15 +197,32 @@ impl CTable {
     }
 }
 
-/// The stored tables, read once.
-fn stored() -> Result<&'static [CTable], Diagnostic> {
-    static STORED: std::sync::OnceLock<Result<Vec<CTable>, String>> = std::sync::OnceLock::new();
+/// The file of one kit: its table and, when fitted, its detour factors.
+struct Kit {
+    /// The capacitance by length.
+    table: CTable,
+    /// The detour factors by sink count.
+    detour: Option<Detour>,
+}
+
+/// Reads the file of a kit.
+fn kit(text: &str) -> Result<Kit, String> {
+    let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    Ok(Kit {
+        table: CTable::parse(text)?,
+        detour: Detour::parse(&v)?,
+    })
+}
+
+/// The stored kit files, read once.
+fn stored() -> Result<&'static [Kit], Diagnostic> {
+    static STORED: std::sync::OnceLock<Result<Vec<Kit>, String>> = std::sync::OnceLock::new();
     STORED
         .get_or_init(|| {
             TABLES
                 .iter()
                 .enumerate()
-                .map(|(i, t)| CTable::parse(t).map_err(|e| format!("stored table {i}: {e}")))
+                .map(|(i, t)| kit(t).map_err(|e| format!("stored table {i}: {e}")))
                 .collect()
         })
         .as_deref()
@@ -276,19 +309,20 @@ mod tests {
     /// The rows read from the text are the nearest numbers to it, as `str::parse` gives them.
     #[test]
     fn the_numbers_of_the_stored_table_are_read_to_the_nearest_value() {
-        let text = TABLES[0];
-        let t = CTable::parse(text).unwrap();
-        let of = |key: &str| -> Vec<f64> {
-            text.lines()
-                .filter_map(|l| l.trim().strip_prefix(&format!("\"{key}\": ")))
-                .map(|v| v.trim_end_matches(',').parse::<f64>().unwrap())
-                .collect()
-        };
-        let (anchors, rates) = (of("anchor_um"), of("c_ff_per_um"));
-        assert_eq!(anchors.len(), t.rows.len());
-        for ((r, a), c) in t.rows.iter().zip(anchors).zip(rates) {
-            assert_eq!(r.anchor_um.to_bits(), a.to_bits());
-            assert_eq!(r.rate.to_bits(), c.to_bits());
+        for text in TABLES {
+            let t = CTable::parse(text).unwrap();
+            let of = |key: &str| -> Vec<f64> {
+                text.lines()
+                    .filter_map(|l| l.trim().strip_prefix(&format!("\"{key}\": ")))
+                    .map(|v| v.trim_end_matches(',').parse::<f64>().unwrap())
+                    .collect()
+            };
+            let (anchors, rates) = (of("anchor_um"), of("c_ff_per_um"));
+            assert_eq!(anchors.len(), t.rows.len());
+            for ((r, a), c) in t.rows.iter().zip(anchors).zip(rates) {
+                assert_eq!(r.anchor_um.to_bits(), a.to_bits());
+                assert_eq!(r.rate.to_bits(), c.to_bits());
+            }
         }
     }
 
@@ -298,11 +332,19 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(t.library, "sky130_fd_sc_hd");
-        assert!(
-            CTable::for_library("asap7sc7p5t_INVBUF_RVT_TT")
-                .unwrap()
-                .is_none()
-        );
+        let a = CTable::for_library("asap7sc7p5t_INVBUF_RVT_TT")
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.library, "asap7sc7p5t");
+        assert!(CTable::for_library("another_kit").unwrap().is_none());
+        for lib in ["sky130_fd_sc_hd__tt_025C_1v80", "asap7sc7p5t_INVBUF_RVT_TT"] {
+            let d = CTable::detour_for_library(lib).unwrap().unwrap();
+            assert!(
+                d.factor(1) < d.factor(4) && d.factor(4) < d.factor(40),
+                "{lib}: {d:?}"
+            );
+        }
+        assert!(CTable::detour_for_library("another_kit").unwrap().is_none());
     }
 
     #[test]

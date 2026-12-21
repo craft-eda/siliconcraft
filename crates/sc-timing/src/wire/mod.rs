@@ -15,6 +15,7 @@
 pub mod c_table;
 pub mod cache;
 pub mod ceff;
+pub mod detour;
 pub mod elmore;
 pub mod pi;
 pub mod shape;

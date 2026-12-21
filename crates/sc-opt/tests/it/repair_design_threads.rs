@@ -348,8 +348,8 @@ fn a_stale_forward_clamp_fails_the_self_check() {
 }
 
 fn legalized_neighbour_sn() -> (String, Vec<i32>) {
-    // `nb0` at 1_210_720, `nb1..nb14` packed inside [1_214_400 .. 1_233_720), and `nb15` at
-    // 1_238_320 leave only 5- and 10-site gaps (< 12 sites for `buf_8`) inside the window
+    // `nb0` at 1_203_820, `nb1..nb14` packed inside [1_207_500 .. 1_226_820), and `nb15` at
+    // 1_231_420 leave only 5- and 10-site gaps (< 12 sites for `buf_8`) inside the window
     // around the `w0` repeater site, so `PassPlacer` fits `g0` and displaces neighbours while
     // `run.self_check=true` verifies `ClampState` at the end of the run.
     let mut places = String::from("place d0 0 0\nplace s0 2000080 0\n");
@@ -358,11 +358,11 @@ fn legalized_neighbour_sn() -> (String, Vec<i32>) {
         "  sky130_fd_sc_hd__inv_2 d0 (.A(a), .Y(w0));\n  sky130_fd_sc_hd__inv_1 s0 (.A(w0), .Y(y0));\n",
     );
     let mut orig = Vec::with_capacity(16);
-    orig.push(1_210_720);
+    orig.push(1_203_820);
     for i in 0..14 {
-        orig.push(1_214_400 + i * 1380);
+        orig.push(1_207_500 + i * 1380);
     }
-    orig.push(1_238_320);
+    orig.push(1_231_420);
     let mut prev_wire = String::from("b");
     for (i, &x) in orig.iter().enumerate() {
         let _ = writeln!(places, "place nb{i} {x} 0");

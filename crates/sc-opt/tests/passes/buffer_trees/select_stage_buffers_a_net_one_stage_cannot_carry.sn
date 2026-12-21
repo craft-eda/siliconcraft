@@ -327,10 +327,10 @@ endmodule
 # CHECK-NEXT: place g27 15230 54840
 # CHECK-NEXT: place g28 15230 64840
 # CHECK-NEXT: place g29 15230 74840
-# CHECK-NEXT: place g30 17171 42121
-# CHECK-NEXT: place g31 51616 54898
-# CHECK-NEXT: place g32 49255 19760
-# CHECK-NEXT: place g33 78005 32260
+# CHECK-NEXT: place g30 15505 41010
+# CHECK-NEXT: place g31 49393 57121
+# CHECK-NEXT: place g32 51130 19135
+# CHECK-NEXT: place g33 69505 33010
 # CHECK-NEXT: module top (a);
 # CHECK-NEXT:   input a;
 # CHECK-NEXT:   wire w;
@@ -677,7 +677,7 @@ endmodule
 # CHECK-NEXT:     .X(sc_hfn0)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g1 (
-# CHECK-NEXT:     .A(sc_hfn30),
+# CHECK-NEXT:     .A(sc_hfn31),
 # CHECK-NEXT:     .X(sc_hfn1)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g2 (
@@ -693,7 +693,7 @@ endmodule
 # CHECK-NEXT:     .X(sc_hfn4)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g5 (
-# CHECK-NEXT:     .A(sc_hfn32),
+# CHECK-NEXT:     .A(sc_hfn33),
 # CHECK-NEXT:     .X(sc_hfn5)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g6 (
@@ -729,7 +729,7 @@ endmodule
 # CHECK-NEXT:     .X(sc_hfn13)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g14 (
-# CHECK-NEXT:     .A(sc_hfn31),
+# CHECK-NEXT:     .A(sc_hfn32),
 # CHECK-NEXT:     .X(sc_hfn14)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g15 (

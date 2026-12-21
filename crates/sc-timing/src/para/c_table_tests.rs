@@ -40,6 +40,7 @@ fn ctx() -> WireCtx {
         knobs: SteinerKnobs::new(0, 0.3),
         c_table: Some(std::sync::Arc::new(table())),
         r_table: None,
+        detour: None,
         notes: Vec::new(),
     }
 }
@@ -106,7 +107,7 @@ fn a_clock_net_never_reads_the_table() {
     // The strip bound of a clock net reads the clock unit as well.
     let lut = Lut::load().unwrap();
     let env = c.env(lut);
-    let u = env.unit_at(true, 3000.0).unwrap();
+    let u = env.unit_at(true, 3000.0, 1).unwrap();
     assert_eq!((u.h.1, u.v.1), (CLOCK_C, CLOCK_C));
 }
 
@@ -123,7 +124,7 @@ fn without_a_table_every_net_has_the_flat_unit() {
 fn the_table_leaves_the_resistance_of_each_direction() {
     let c = ctx();
     let lut = Lut::load().unwrap();
-    let u = c.env(lut).unit_at(false, 100.0).unwrap();
+    let u = c.env(lut).unit_at(false, 100.0, 1).unwrap();
     assert_eq!((u.h.0, u.v.0), (0.001, 0.002));
     assert_eq!((u.h.1, u.v.1), (0.20, 0.20));
 }
@@ -145,7 +146,7 @@ fn a_resistance_table_sets_the_resistance_of_a_signal_net_by_its_length() {
     let lut = Lut::load().unwrap();
     let env = c.env(lut);
     for len in [5.0, 100.0, 3000.0] {
-        let u = env.unit_at(false, len).unwrap();
+        let u = env.unit_at(false, len, 1).unwrap();
         let want = r_table().rate(len);
         assert_eq!((u.h.0, u.v.0), (want, want), "{len}");
         // The capacitance still comes from its own table.
@@ -154,7 +155,7 @@ fn a_resistance_table_sets_the_resistance_of_a_signal_net_by_its_length() {
     // The resistance falls with the length here, so the rates differ.
     assert!(r_table().rate(100.0) < r_table().rate(10.0));
     // A clock net reads neither table.
-    let u = env.unit_at(true, 100.0).unwrap();
+    let u = env.unit_at(true, 100.0, 1).unwrap();
     assert_eq!((u.h.0, u.v.1), (0.001, CLOCK_C));
 }
 
@@ -225,4 +226,131 @@ fn the_strip_bound_counts_the_sink_stubs() {
     let (p, s) = (plain.pi[0].moments()[0], stub.pi[0].moments()[0]);
     assert!((s - p - 8.0 * 0.3).abs() < 1e-9, "{s} {p}");
     assert!(stub.elmore(Rf::Rise)[0] > plain.elmore(Rf::Rise)[0]);
+}
+
+/// Detour factors: 0.9 at one sink, 1.2 from three sinks on.
+fn detour() -> Detour {
+    let rows = ["1:0.9".to_owned(), "3:1.2".to_owned()];
+    Detour::by_sinks("wire.signal_detour_by_sinks", &rows)
+        .unwrap()
+        .unwrap()
+}
+
+/// A net carries the wire of its detoured length: the Steiner length times the factor of its
+/// sink count, at the rate of the table at that product.
+#[test]
+fn a_net_carries_the_wire_of_its_detoured_length() {
+    let mut c = ctx();
+    c.detour = Some(std::sync::Arc::new(detour()));
+    // One sink: 0.9 times the length, and the rate of the table at 0.9 times the length.
+    for len in [20, 100, 400] {
+        let detoured = 0.9 * f64::from(len);
+        let want = table().rate(detoured) * detoured;
+        let got = wire_c(&c, false, len);
+        assert!((got - want).abs() < 1e-9, "{len} um: {got} against {want}");
+    }
+    // Three sinks on a line of 300 um: the Steiner length is 300 um, the factor 1.2.
+    let lut = Lut::load().unwrap();
+    let w = hypothetical_net_of(
+        &c.env(lut),
+        false,
+        "n",
+        &pin(0, 0),
+        &[pin(100, 1), pin(200, 2), pin(300, 3)],
+    )
+    .unwrap()
+    .0;
+    let want = table().rate(360.0) * 360.0;
+    assert!((w.pi[0].moments()[0] - want).abs() < 1e-9, "{want}");
+    // Without factors the same net has the wire of its Steiner length.
+    let flat = wire_c(&ctx(), false, 300);
+    assert!((flat - rate(300) * 300.0).abs() < 1e-9);
+    assert!(want > flat + 1.0);
+}
+
+#[test]
+fn the_detour_scales_the_resistance_too_and_leaves_the_sink_stub() {
+    let mut c = ctx();
+    c.detour = Some(std::sync::Arc::new(detour()));
+    c.c_table = None;
+    c.unit.sink = (0.04, 0.03);
+    let lut = Lut::load().unwrap();
+    let env = c.env(lut);
+    let u = env.unit_at(false, 50.0, 3).unwrap();
+    assert_eq!(u.h, (0.001 * 1.2, SIGNAL_C * 1.2));
+    assert_eq!(u.v, (0.002 * 1.2, SIGNAL_C * 1.2));
+    assert_eq!(u.sink, (0.04, 0.03));
+    // The plan of a repair and the estimate read one rule.
+    assert_eq!(c.unit_at(&c.unit, false, 50.0, 3), u);
+}
+
+#[test]
+fn a_clock_net_never_takes_the_detour_factor() {
+    let mut c = ctx();
+    c.detour = Some(std::sync::Arc::new(detour()));
+    for len in [5, 100, 3000] {
+        let got = wire_c(&c, true, len);
+        assert!(
+            (got - CLOCK_C * f64::from(len)).abs() < 1e-9,
+            "{len}: {got}"
+        );
+    }
+    let lut = Lut::load().unwrap();
+    assert_eq!(
+        c.env(lut).unit_at(true, 100.0, 40).unwrap(),
+        c.clock_unit.clone().unwrap()
+    );
+}
+
+/// A signal net of `n` sinks on a line, 1 um apart.
+fn wide(n: u32) -> NetSpec {
+    NetSpec {
+        name: "n".to_owned(),
+        pins: (0..=n)
+            .map(|i| NetPin {
+                at: Some(Point {
+                    x: i32::try_from(i).unwrap() * 1000,
+                    y: 0,
+                }),
+                id: i,
+                name: format!("p{i}"),
+                port: false,
+            })
+            .collect(),
+        sink_caps: [vec![0.0; n as usize], vec![0.0; n as usize]],
+        clock_unit: false,
+        buffered_ok: false,
+        drive: 0,
+        stored: None,
+    }
+}
+
+/// The strip bound of a net of many sinks takes the factor of its sink count.
+#[test]
+fn the_strip_bound_takes_the_factor_of_its_sink_count() {
+    let lut = Lut::load().unwrap();
+    let mut c = ctx();
+    c.c_table = None;
+    let plain = bounded_wire(&c.env(lut), &wide(8)).unwrap().0;
+    c.detour = Some(std::sync::Arc::new(detour()));
+    let detoured = bounded_wire(&c.env(lut), &wide(8)).unwrap().0;
+    let (a, b) = (plain.pi[0].moments()[0], detoured.pi[0].moments()[0]);
+    assert!(a > 0.0 && (b - 1.2 * a).abs() < 1e-9 * a, "{a} {b}");
+}
+
+/// The tree the parasitics writer gets carries the factor of the sink count of its net.
+#[test]
+fn the_written_tree_takes_the_factor_of_its_sink_count() {
+    let lut = Lut::load().unwrap();
+    let mut c = ctx();
+    c.c_table = None;
+    c.detour = Some(std::sync::Arc::new(detour()));
+    let cap = |n: u32| -> f64 {
+        let pins = (0..=n).map(crate::types::VertexId).collect();
+        let p = write::net_parasitics(&c.env(lut), 0, &wide(n), pins).unwrap();
+        p.rc.edge_c.iter().sum()
+    };
+    // A line of 1 um per sink at 0.9 fF per um: the factor 0.9 at one sink, 1.2 at four.
+    assert!((cap(1) - SIGNAL_C * 0.9).abs() < 1e-12, "{}", cap(1));
+    assert!((cap(4) - 4.0 * SIGNAL_C * 1.2).abs() < 1e-12, "{}", cap(4));
 }

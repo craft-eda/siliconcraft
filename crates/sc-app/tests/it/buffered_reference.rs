@@ -5,7 +5,7 @@
 //! - On the committed placement with the repair rounds it equals a timer on the design after a
 //!   committed run with the repair rounds of the same checkpoint, bit for bit in every hop, slew,
 //!   slack, tree count, buffer count and area.
-//! - On the trial placement a net of 300 sinks gets a tree and the small nets do not; the tree
+//! - On the trial placement a net of 200 sinks gets a tree and the small nets do not; the tree
 //!   count, the buffers and their area equal what the stage `buffer` commits; the whole measurement is
 //!   the same at 1 and 4 threads; the small nets read the same with and without the trees.
 #![allow(clippy::unwrap_used, reason = "test code")]
@@ -31,11 +31,16 @@ const SDC: &str = "create_clock -name clk -period 10 [get_ports clk]\n\
                    set_load 0.01 [get_ports z]\n\
                    set_max_capacitance 0.004 [get_pins e/Y]\n";
 
-/// `d` drives 300 inverters; two inverters in series are the small nets.
+/// The sinks of the big net of `inverters`: enough for a tree (`timing.hfn.threshold` is 50) and
+/// few enough that the wire delay of the net without a tree stays below the delay of the buffer
+/// stages of its tree (at 250 sinks it does not).
+const BIG: usize = 200;
+
+/// `d` drives `BIG` inverters; two inverters in series are the small nets.
 fn inverters() -> String {
     let mut v = String::from("module top (input clk, input a, input b, output y, output z);\n");
     writeln!(v, "  wire w, x;\n  {BUF} d (.A(a), .X(w));").unwrap();
-    v.push_str(&sinks("w", "", 300));
+    v.push_str(&sinks("w", "", BIG));
     writeln!(v, "  {INV} e (.A(b), .Y(x));\n  {INV} f (.A(x), .Y(y));").unwrap();
     writeln!(v, "  assign z = x;").unwrap();
     v.push_str("endmodule\n");
@@ -124,7 +129,8 @@ fn checkpoint(dir: &std::path::Path, c: &sc_kernel::Ctx) -> std::path::PathBuf {
 fn variants() -> Vec<VariantSpec> {
     vec![VariantSpec {
         name: "base".to_owned(),
-        // The chain alone buffers by length; the 300 sinks are close, so the gain depth is on.
+        // The chain alone buffers by length; the sinks of the big net are close, so the gain
+        // depth is on.
         knobs: vec!["timing.buffered_variant=\"all\"".to_owned()],
     }]
 }
@@ -248,7 +254,7 @@ fn the_reference_builds_the_trees_the_command_commits_and_reads_them() {
     );
     assert_eq!(trees.len(), 1);
     let big = trees[0];
-    assert_eq!(m.nets[big].sinks.len(), 300);
+    assert_eq!(m.nets[big].sinks.len(), BIG);
     let bufs: u64 = m.trees.nets.iter().map(|n| u64::from(n.buffers)).sum();
     assert_eq!(bufs, out["buffers"].as_u64().unwrap(), "{out}");
     assert_eq!(m.tree_buffers, bufs);
@@ -262,11 +268,16 @@ fn the_reference_builds_the_trees_the_command_commits_and_reads_them() {
     // the load, and with it the slew, off the driver.
     let first = |net: usize| -> usize { m.nets[..net].iter().map(|n| n.sinks.len()).sum() };
     let worst = |r: &sc_cmd_timing::reference::Read| {
-        (first(big)..first(big) + 300)
+        (first(big)..first(big) + BIG)
             .map(|s| r.sinks[s].delay[0])
             .fold(f64::MIN, f64::max)
     };
-    assert!(worst(&m.trees) > worst(&m.unbuffered));
+    assert!(
+        worst(&m.trees) > worst(&m.unbuffered),
+        "{} {}",
+        worst(&m.trees),
+        worst(&m.unbuffered)
+    );
     assert!(m.trees.nets[big].driver_slew[0] < m.unbuffered.nets[big].driver_slew[0]);
 
     // The nets without a tree read the same with and without the trees, bit for bit.
@@ -280,11 +291,8 @@ fn the_reference_builds_the_trees_the_command_commits_and_reads_them() {
         }
     }
 
-    // The model takes the 300-sink net.
+    // The model takes the big net.
     let (_, model) = &m.models[0];
-    assert!(
-        model.nets[big].flag,
-        "the model does not take the 300-sink net"
-    );
+    assert!(model.nets[big].flag, "the model does not take the big net");
     assert!(model.nets[big].buffers > 0);
 }

@@ -115,7 +115,7 @@ endmodule
 # CHECK-NEXT:     .A(sc_hfn2),
 # CHECK-NEXT:     .X(sc_hfn3)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g4 (
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g4 (
 # CHECK-NEXT:     .A(sc_hfn3),
 # CHECK-NEXT:     .X(sc_hfn4)
 # CHECK-NEXT:   );

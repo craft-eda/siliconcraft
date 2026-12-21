@@ -272,7 +272,7 @@ pub fn generate(
     )?;
     let loads = loads_of(env, t, &real);
     let tree = tree_of(s.at, &loads)?;
-    // The wire of this net: the table at its Steiner length.
+    // The planning rate at the Steiner length of the net, with the detour factor of one sink.
     let wire = calc.wire_rc_per_dbu_at(tree.length()).unwrap_or(sizes.wire);
     let Some(root) = from_tree(&tree, &loads, wire, shape_factor(env.libs)) else {
         return Ok(None);

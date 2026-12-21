@@ -906,6 +906,11 @@ fn the_hold_judgement_is_the_same_at_1_and_8_threads() {
     assert_eq!(a, b);
 }
 
+/// The utilisation of the packed rows of the chains design: the highest of 0.85, 0.8 and 0.75 at
+/// which the rows still hold the cells the passes add (at 0.85 a `buf_16` fits in no row
+/// segment, `PLC0601`).
+const PACKED_UTIL: f64 = 0.8;
+
 /// The chains design in packed rows with a heavy wire RC, so that the placement of the cells the
 /// passes resized matters for the figures.
 fn prefix_run(
@@ -917,7 +922,7 @@ fn prefix_run(
     std::collections::BTreeMap<String, (i32, i32)>,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, 0.85);
+    let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, PACKED_UTIL);
     knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.3));
     knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.3));
     let (out, _, diags, _) = said(&reg, &mut c, threads, json!({"legalize_changed": true}));
@@ -1389,7 +1394,7 @@ fn a_swap_with_legalize_changed_is_kept_and_the_wirelength_reads_the_new_nets() 
 #[test]
 fn the_placement_of_the_passes_builds_no_hierarchy_index() {
     let dir = tempfile::tempdir().unwrap();
-    let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, 0.85);
+    let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, PACKED_UTIL);
     knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.3));
     knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.3));
     // A split moves pins (its undo needs a new index): resizes alone.

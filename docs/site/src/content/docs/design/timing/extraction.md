@@ -71,7 +71,7 @@ Agreement with OpenRCX shows that the extraction is consistent with its tables a
 
 ### Decision
 
-A placed signal net takes its capacitance per um from a table of the kit by its own Steiner length (`sc_timing::wire::c_table`, data in `crates/sc-timing/data/wire_c_<kit>.json`). The rate is piecewise linear in the logarithm of the length between the anchors (the length-weighted mean Steiner length of each bin) and constant beyond the first and the last, so no decision flips at a bin edge. A lookup is one search over the five rows of the table: constant time per net. Every placed estimate reads it through `ParaEnv::unit_at` (the Steiner tree of the timer, the hypothetical net of a move or a stage, the strip bound, the trees of the SPEF writer), so the timer, the repair and the buffering see the same wire. A net split by a buffer is two nets and each part takes the rate of its own length. The table is for data nets: a net of the clock network never reads it and keeps the clock unit RC. The resistance is the layer mean as before.
+A placed signal net takes its capacitance per um from a table of the kit by its own detoured Steiner length (the Steiner length times the detour factor of its sink count, below) (`sc_timing::wire::c_table`, data in `crates/sc-timing/data/wire_c_<kit>.json`). The rate is piecewise linear in the logarithm of the length between the anchors (the length-weighted mean Steiner length of each bin) and constant beyond the first and the last, so no decision flips at a bin edge. A lookup is one search over the five rows of the table: constant time per net. Every placed estimate reads it through `ParaEnv::unit_at` (the Steiner tree of the timer, the hypothetical net of a move or a stage, the strip bound, the trees of the SPEF writer), so the timer, the repair and the buffering see the same wire. A net split by a buffer is two nets and each part takes the rate of its own length. The table is for data nets: a net of the clock network never reads it and keeps the clock unit RC. The resistance is the layer mean as before.
 
 The knobs: `wire.signal_c_table` is `auto` (the table of the library when its name starts with the name of a stored table) or `none`. An explicit `wire.signal_c_ff_per_um` (with its resistance) or a `wire.signal_layer_range` is the choice of the user and takes the place of the table for every length: the sources compose by precedence (an explicit value, else the layer mean of a range, else the kit table, else the layer mean), stated in the knob reference, and a value never scales the table. An explicit `wire.signal_r_kohm_per_um` alone is allowed while the table applies (the resistance is the user's, the capacitance the table's); without a table it is the pair error `TIM0413`. A kit with no table and no explicit capacitance takes the layer mean and the timer says so (`TIM0442`). The corpus flow on sky130 sets the resistance only (`flow_wire_signal` of `bench/reference/synth.toml` has no capacitance), so it runs the table. The planning of the repair and the buffering reads the same rates as the timer for a net: `StageCalc::wire_rc_per_dbu_at` takes the Steiner length of the net, and the dynamic program of the buffering takes the length of its tree (`StageModel::wire_rc_at`); both go through `WireCtx::unit_at`, the one rule that applies the tables by length to a signal net and never to a clock net. The resistance of signal wires (0.00120565 kOhm per um) and both values of the clock estimate (0.000166281 kOhm per um, 0.214962 fF per um) are the platform values of [@orfs-sky130hd-setrc]; the platform rows `wire_signal` and `wire_clock` stay what the reference tools read.
 
@@ -86,25 +86,94 @@ So a net carries `C = c(L) L + c_sink n` and `R = r(L) L + r_sink n` in total. T
 
 The values of a kit are the user's, in the flow file of the site (knobs), not in the crate. `cargo xtask wire-rc-fit` fits them per net by least squares on the wire part only: our estimate as SPEF (`io.write_spef` with a flat capacitance, no kit table and no stub; its wire capacitance over the flat rate is the Steiner length of each net, its connections the sinks) against a reference SPEF of the same placed design (an estimate of another tool or the extraction of the routed design; every capacitor of a net, pin capacitances are not in a SPEF, and the sum of its resistors). Nets with a port and the nets named by `--skip` (the clock nets) are left out. The resistance table is fitted through the same interpolation as the timer reads it, its anchors the length-weighted mean lengths of the bins of `--r-edges`. The command prints R2, the RMS error per net and the sum of the model over the sum of the reference for the fit, and with the model frozen for each `--validate` result not used for it, and writes the knob values as lines `NAME=VALUE`.
 
-The sky130 table is fitted on ibex.minimal and cv32e40p.default (the two runs whose per-net extraction is kept), commit 7d1109742, extraction with the OpenRCX rules of the platform; each row of the file lists the nets, the Steiner length and the extracted capacitance of each run:
-
-| Steiner length, um | anchor, um | fF per um |
-|---|---|---|
-| below 10 | 5.8 | 0.1737 |
-| 10 to 30 | 18.4 | 0.1876 |
-| 30 to 100 | 64.3 | 0.2033 |
-| 100 to 300 | 189.1 | 0.2107 |
-| above 300 | 585.4 | 0.2146 |
-
-The rows agree with the per-design rates in the table below (ibex.full has the same shape, 0.183 to 0.222).
+The tables of the kits and the runs they are fitted on are in the section on the detour factor below; each row of a file lists the nets, the length and the extracted capacitance of each run.
 
 #### When to refit
 
-`cargo xtask wire-fit --run DESIGN:COMMIT:FOLDER ... --steiner-c-ff-per-um V --library NAME --extraction TEXT --out FILE` reads the per-net Steiner and extracted capacitance and the clock flag of routed runs, bins the data nets by Steiner length (edges 10, 30, 100 and 300 um by default), and writes the rows with the runs they were pooled from. Refit when the table no longer describes the extraction of the routed nets:
+`cargo xtask wire-fit --run DESIGN:COMMIT:FILE ... --library NAME --extraction TEXT --out FILE` reads one table of nets per routed run (the columns `net`, `clock`, `port`, `sinks`, `steiner_um`, `routed_um`, `c_ext` and, if present, `fallback`: the Steiner length is the wire capacitance of `io.write_spef` on the estimate at a flat rate over that rate, the routed length the wires of the net in the routed DEF, the capacitance the sum of the capacitors of the net in the SPEF of `route.extract`), fits the detour factor of each sink class (classes from 1, 2, 4, 9 and 17 sinks by default), bins the data nets by detoured length (edges 10, 30, 100 and 300 um by default), and writes the factors and the rows with the runs they were pooled from. Refit when the table no longer describes the extraction of the routed nets:
 
 - the router changes (detours change the routed length over the Steiner length),
 - the density or the placement style of the corpus changes (the length distribution and the layers used change),
 - a new kit, with its own table (the file name and `library` name the kit).
+
+### Detour factor by sink count
+
+#### Decision
+
+The estimate of a placed signal net multiplies the length of its minimum Steiner tree by a detour factor of its number of sinks before the length becomes resistance and capacitance: a net of Steiner length `L` with `n` sinks carries the wire of the length `d(n) L`, and the tables by length are read at that length (`sc_timing::wire::detour`, `para::signal_unit`, the one place that applies the factor and the tables). The factor of a sink class is the routed length over the Steiner length, pooled over the routed nets of the class. It stands for what a minimum tree cannot know: the router shares tracks with other nets and reaches each pin at an access point. A correction of an estimated net length by a factor of the pin count is published practice for the half perimeter [@cheng94], and the routed length is known to deviate from the Steiner length net by net [@kahng06]; our factors are on the Steiner length and are fitted, not taken from a paper. Clock nets never take the factor. A rate per um that plans a repair before a net exists takes the factor of one sink.
+
+The factors of a kit are the key `detour` of its file `crates/sc-timing/data/wire_c_<kit>.json`, written with the capacitance table by `cargo xtask wire-fit`. The table of a file is a rate per um of detoured length, so the detour is not counted twice, and the two are always fitted together. An explicit resistance or capacitance of the user (`wire.signal_r_kohm_per_um`, `wire.signal_c_ff_per_um`, `wire.signal_r_by_length`) or a layer range takes the place of a rate and keeps the factors of the kit: such a value is a rate per um of detoured length. A value meant per um of Steiner length, such as the wire RC of a platform that a reference tool applies to its own trees, is given with the row `1:1`; the benches that compare with a reference tool do so. `wire.signal_detour_by_sinks` gives rows `SINKS:FACTOR` of the user in their place (a malformed row is `TIM0450`); the row `1:1` is the factor 1 by choice. A kit without factors takes the default, the factor 1 for every net, and the timer says so (`TIM0449`): the factors of one kit are not applied to another.
+
+| sinks | sky130_fd_sc_hd | asap7sc7p5t |
+|---|---|---|
+| 1 | 0.991 | 0.931 |
+| 2 to 3 | 1.049 | 1.008 |
+| 4 to 8 | 1.075 | 1.032 |
+| 9 to 16 | 1.092 | 1.064 |
+| 17 and more | 1.124 | 1.076 |
+
+A factor below 1 at one sink is a routed wire that ends at the nearest point of each pin shape, where the tree runs between the pin places.
+
+The capacitance tables per um of detoured length (sky130 bins of 10, 30, 100 and 300 um; ASAP7 bins of 1, 3, 10 and 30 um):
+
+| sky130 anchor, um | fF per um | ASAP7 anchor, um | fF per um |
+|---|---|---|---|
+| 5.9 | 0.1713 | 0.54 | 0.1482 |
+| 18.5 | 0.1822 | 1.90 | 0.1591 |
+| 63.8 | 0.1969 | 6.24 | 0.1717 |
+| 192.7 | 0.2015 | 18.9 | 0.1849 |
+| 571.8 | 0.2050 | 69.7 | 0.1823 |
+
+The corpus flow of ASAP7 sets the resistance of signal wires only (`flow_wire_signal` of `bench/reference/synth.toml`), as that of sky130 does, so the table applies. The routing layers of ASAP7 give no layer mean (the top layer has no RC), so a wire without a net length takes the last row of the table, with the note `TIM0451`.
+
+#### Evidence
+
+Inputs: ibex.minimal and cv32e40p.default on both kits, our flow to the routed design (`bench corpus pnr`, commit ba420d507; sky130 routed to zero violations at 13 and 14 ns, ASAP7 with 7 and 17 violations left at 1 ns), extracted by `route.extract` with the OpenRCX rules of each platform. Per net: the Steiner length of the estimate, the routed length of the wires in the routed DEF, the extracted capacitance; data nets without a port (11 087 and 17 675 on sky130, 14 727 and 21 943 on ASAP7). The sky130 extraction is checked against OpenRCX (above). **The ASAP7 extraction is not checked against a reference extractor**: no such comparison exists in the repository for this kit, so the ASAP7 table and the ASAP7 numbers below are agreement with our own extraction only.
+
+The measure is the setup slack of every endpoint on the estimate less the same on the extracted networks, on the same routed design (positive: the estimate is optimistic). To keep the fit and the test apart, each design is timed with the data fitted on the other design alone (held out), on itself alone, and on both (the stored data). Before: the estimate without factors (sky130 with the table per um of Steiner length, ASAP7 with the flat platform capacitance).
+
+| kit, design | data | mean, ps | standard deviation, ps | p5 to p95, ps | mean of the 100 worst extracted, ps |
+|---|---|---|---|---|---|
+| sky130 ibex.minimal | before | 158.3 | 121.3 | -10.9 to 376.0 | 167.9 |
+| | held out | 90.3 | 96.0 | -35.5 to 273.8 | 125.2 |
+| | own design | 78.0 | 97.9 | -47.1 to 263.8 | 105.4 |
+| | both | 85.7 | 96.7 | -39.3 to 269.6 | 117.5 |
+| sky130 cv32e40p.default | before | 131.7 | 133.5 | -60.5 to 390.0 | 96.8 |
+| | held out | 10.3 | 137.0 | -175.3 to 252.5 | -46.1 |
+| | own design | 13.5 | 133.2 | -166.8 to 242.7 | -36.4 |
+| | both | 12.7 | 134.6 | -169.4 to 245.8 | -39.5 |
+| ASAP7 ibex.minimal | before | 30.0 | 19.3 | -9.3 to 58.7 | 40.3 |
+| | held out | 17.6 | 19.2 | -13.8 to 43.8 | 31.8 |
+| | own design | 17.0 | 19.3 | -13.7 to 43.0 | 31.4 |
+| | both | 17.4 | 19.2 | -13.7 to 43.7 | 31.6 |
+| ASAP7 cv32e40p.default | before | 31.4 | 23.2 | -7.5 to 68.8 | 45.5 |
+| | held out | 13.1 | 15.0 | -14.0 to 37.3 | 28.8 |
+| | own design | 14.3 | 15.3 | -13.3 to 38.8 | 30.0 |
+| | both | 13.9 | 15.2 | -13.7 to 38.4 | 29.6 |
+
+The mean falls on all four cases, held out as well. The spread falls on three; on sky130 cv32e40p.default the standard deviation does not fall (133.5 to 137.0 held out) while the range from p5 to p95 narrows by 22 ps and the 100 worst endpoints turn from optimistic to pessimistic. The spread that is left is capacitance of single nets that neither the length nor the sink count of a net gives: with the extracted capacitance of each net in the estimate the standard deviation is 34 and 27 ps on sky130. On ASAP7 the detour alone, with the flat capacitance kept, moves the mean by 2 and 6 ps; the rest is the table.
+
+The factors and the ASAP7 table are on by default. The placed flow was run with them and without them (commit 237a3e329 and the same commit with the change; `bench corpus pnr --period-ps P --stop-after legalize_new`, 8 threads, both arms of a point side by side on one host), five runs per arm at the target period and at 0.5 and 1 percent above and below it. The two arms plan with different estimates, so both end states are timed on one ruler: the estimate with the factors, on the checkpoint after the last legalisation (ideal clocks), and the extraction of the routed design (`route.extract`, propagated clocks), on sky130 for all five runs and on ASAP7 for the target run and one more at 700 and 1600 ps. Medians; the range is the larger of the two arms' minimum to maximum.
+
+| design, period | setup WNS after legalisation, estimate with the factors, ps: without, with, range | setup WNS routed and extracted, ps: without, with, range | area with over without | CPU with over without |
+|---|---|---|---|---|
+| ASAP7 ibex.minimal 700 ps | -707.6, -703.1, 96 | -784.4, -794.7, 15 (2 runs) | +0.20 % | +4.1 % |
+| ASAP7 ibex.minimal 1000 ps | -384.0, -391.1, 94 | -440.7, -497.8 (1 run) | -1.99 % | +3.5 % |
+| ASAP7 ibex.minimal 1600 ps | -25.3, +0.6, 12 | -79.2, -18.4, 26 (2 runs) | +0.13 % | -0.2 % |
+| ASAP7 cv32e40p.default 1000 ps | -234.0, -233.7, 59 | -258.0, -246.9 (1 run) | +0.49 % | -4.2 % |
+| sky130 ibex.minimal 8000 ps | -33.2, -35.2, 270 | -448.3, -456.3, 274 | +1.04 % | +117 % |
+| sky130 ibex.minimal 13000 ps | +956.0, +991.9, 243 | +237.9, +305.1, 371 | +0.06 % | -0.8 % |
+
+No point is worse beyond its run-to-run range on the estimate, and the area grows by at most 1 percent in the medians. At 1600 ps on ASAP7 the flow without the factors meets its own estimate (+0.6 ps) and misses the estimate with the factors by 25 ps and the extraction by 79 ps; with the factors it meets the estimate and misses the extraction by 18 ps. The extraction agrees with the estimate on five points. On ASAP7 ibex.minimal at 1000 ps the one routed pair is 57 ps worse with the factors and has no second run to give a range. On sky130 at 8000 ps the CPU time of the placed flow is between 113 and 485 s in both arms; the median moves because more runs with the factors enter the long setup repair, and one of them ends at -273 ps after legalisation. Peak memory follows the CPU time (+31 % in the median at that point, within 4 % elsewhere, but -17 % on ASAP7 ibex.minimal at 1000 ps).
+
+A rate per um that plans a net before it has a tree (`wire_rc_per_dbu_at`) takes the factor of one sink, also where the caller knows the sinks of the net, so a net of several sinks is planned a few percent shorter than the timer then judges it.
+
+#### What would change it
+
+- A router change that moves the routed length (the factors and the tables are then refitted together).
+- A reference extraction for ASAP7: the ASAP7 table is refitted against it, or confirmed.
+- A kit whose factor by sink class differs between designs by more than the classes differ: the two designs here agree within 0.02 per class.
+- An estimate of the capacitance of single nets (layer use, neighbours) that removes the spread a factor by sink count cannot.
 
 ### Published practice
 

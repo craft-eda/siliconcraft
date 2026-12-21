@@ -255,4 +255,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0439: 16 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q0, q1, q2
 # CHECK-NEXT: // diag OPT0010: 1 nets driven from the clock network are not rebuffered
 # CHECK-NEXT: // diag OPT0098: 1 input ports have no driving cell, such as `a`; their nets are not rebuffered
-# CHECK-NEXT: // diag OPT0097: 1 roots rebuffered, 0 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 2 nets left out for other reasons; 0 buffers out, 1 in; largest gains in the slack frame: `w` 63.4 ps
+# CHECK-NEXT: // diag OPT0097: 1 roots rebuffered, 0 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 2 nets left out for other reasons; 0 buffers out, 1 in; largest gains in the slack frame: `w` 70.7 ps

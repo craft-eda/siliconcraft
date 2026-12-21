@@ -396,7 +396,7 @@ impl Timer {
     pub fn wire_rc_per_dbu_at(&self, length_dbu: i64) -> Option<(f64, f64)> {
         let ctx = self.wire_ctx.as_ref()?;
         Some(per_dbu(
-            &ctx.unit_at(&ctx.unit, false, dbu_to_um(length_dbu, ctx.dbu_per_um)),
+            &ctx.unit_at(&ctx.unit, false, dbu_to_um(length_dbu, ctx.dbu_per_um), 1),
             ctx.dbu_per_um,
         ))
     }
@@ -966,7 +966,7 @@ impl<'a> StageCalc<'a> {
     pub fn wire_rc_per_dbu_at(&self, length_dbu: i64) -> Option<(f64, f64)> {
         self.net.map(|(ctx, u, clock)| {
             let um = dbu_to_um(length_dbu, ctx.dbu_per_um);
-            per_dbu(&ctx.unit_at(u, clock, um), ctx.dbu_per_um)
+            per_dbu(&ctx.unit_at(u, clock, um, 1), ctx.dbu_per_um)
         })
     }
 
@@ -1768,7 +1768,12 @@ impl sc_buffer::StageModel for StageCalc<'_> {
                 // net with the tree's length and the offset.
                 #[allow(clippy::cast_precision_loss, reason = "an offset of a few microns")]
                 let um = tree.1 + (dx.unsigned_abs() + dy.unsigned_abs()) as f64 / ctx.dbu_per_um;
-                let moved = tree.offset(dx, dy, &ctx.unit_at(unit, clock, um), ctx.dbu_per_um);
+                let moved = tree.offset(
+                    dx,
+                    dy,
+                    &ctx.unit_at(unit, clock, um, sinks.len()),
+                    ctx.dbu_per_um,
+                );
                 me.stage_detail_on(&moved, cell, at, sinks, in_slew_ps)
             }
             _ => me.stage_detail_on(tree, cell, at, sinks, in_slew_ps),

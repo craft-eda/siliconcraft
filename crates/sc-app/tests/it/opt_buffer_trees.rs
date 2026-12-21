@@ -596,6 +596,15 @@ fn first_tree(d: &Design) -> usize {
     lo
 }
 
+/// The detour factor 1 for every net, by choice. `first_tree` needs the load of the fan-out nets
+/// to grow with their sink count around the first selected net. With `buf_16` as the largest
+/// buffer and the detour factors of the kit it does not on this placement: the net of 15 sinks is
+/// selected and the net of 16 sinks is not. The cases that set this are about the choice of the
+/// buffer and the gain of the rule, not about the wire load.
+fn no_detour() -> (&'static str, KnobValue) {
+    ("wire.signal_detour_by_sinks", names(&["1:1"]))
+}
+
 fn stage_note(c: &mut Ctx) -> Option<String> {
     emitted(c)
         .into_iter()
@@ -638,7 +647,7 @@ fn stage_selects_a_net_just_over_one_stage_and_not_one_just_under() {
 fn a_dont_use_on_the_largest_buffer_selects_the_smaller_net_too() {
     let big = {
         let dir = tempfile::tempdir().unwrap();
-        let (reg, mut c) = fan(dir.path(), 1, false, &[B1, B16], &[]);
+        let (reg, mut c) = fan(dir.path(), 1, false, &[B1, B16], &[no_detour()]);
         let _ = stage(&reg, &mut c, 1);
         first_tree(&c.db.snapshot().design)
     };
@@ -649,7 +658,7 @@ fn a_dont_use_on_the_largest_buffer_selects_the_smaller_net_too() {
             1,
             false,
             &[B1, B16],
-            &[("synth.dont_use", names(&[B16]))],
+            &[("synth.dont_use", names(&[B16])), no_detour()],
         );
         let out = stage(&reg, &mut c, 1);
         let note = stage_note(&mut c).unwrap();
@@ -663,7 +672,7 @@ fn a_dont_use_on_the_largest_buffer_selects_the_smaller_net_too() {
 #[test]
 fn the_effort_bound_selects_a_net_within_the_capacitance_limit() {
     let dir = tempfile::tempdir().unwrap();
-    let (reg, mut c) = fan(dir.path(), 1, false, &[B16], &[]);
+    let (reg, mut c) = fan(dir.path(), 1, false, &[B16], &[no_detour()]);
     let out = stage(&reg, &mut c, 1);
     let first = first_tree(&c.db.snapshot().design);
     assert!(out["nets_selected"].as_u64().unwrap() > 0, "{out}");
@@ -675,7 +684,7 @@ fn the_effort_bound_selects_a_net_within_the_capacitance_limit() {
         1,
         false,
         &[B16],
-        &[("opt.fanout_gain", KnobValue::Float(100.0))],
+        &[("opt.fanout_gain", KnobValue::Float(100.0)), no_detour()],
     );
     let out2 = stage(&reg2, &mut c2, 1);
     assert_eq!(out2["nets_selected"], 0, "{out2} (first tree at {first})");

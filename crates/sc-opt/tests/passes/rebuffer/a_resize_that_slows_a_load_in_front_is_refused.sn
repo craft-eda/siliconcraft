@@ -25,7 +25,7 @@ sdc create_clock -name clk -period 0.2 [get_ports clk]
 sdc set_input_delay 0.1 -clock clk [get_ports a]
 sdc set_input_transition 0.02 [get_ports a]
 sdc set_dont_touch [get_cells u0]
-sdc set_output_delay 0.228 -clock clk [get_ports y]
+sdc set_output_delay 0.235 -clock clk [get_ports y]
 die 0 0 100000 100000
 pin clk 0 10000
 pin a 0 50000
@@ -116,7 +116,7 @@ endmodule
 # CHECK-NEXT: sdc set_input_delay 0.1 -clock clk [get_ports a]
 # CHECK-NEXT: sdc set_input_transition 0.02 [get_ports a]
 # CHECK-NEXT: sdc set_dont_touch [get_cells u0]
-# CHECK-NEXT: sdc set_output_delay 0.228 -clock clk [get_ports y]
+# CHECK-NEXT: sdc set_output_delay 0.235 -clock clk [get_ports y]
 # CHECK-NEXT: die 0 0 100000 100000
 # CHECK-NEXT: pin clk 0 10000
 # CHECK-NEXT: pin a 0 50000
@@ -280,4 +280,4 @@ endmodule
 # CHECK-NEXT: // diag OPT0010: 1 nets driven from the clock network are not rebuffered
 # CHECK-NEXT: // diag OPT0098: 1 input ports have no driving cell, such as `a`; their nets are not rebuffered
 # CHECK-NEXT: // diag OPT0099: 1 nets drive an output port, such as `y`; they are not rebuffered
-# CHECK-NEXT: // diag OPT0097: 1 roots rebuffered, 1 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 3 nets left out for other reasons; 0 buffers out, 1 in; largest gains in the slack frame: `w` 63.2 ps
+# CHECK-NEXT: // diag OPT0097: 1 roots rebuffered, 1 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 3 nets left out for other reasons; 0 buffers out, 1 in; largest gains in the slack frame: `w` 70.5 ps

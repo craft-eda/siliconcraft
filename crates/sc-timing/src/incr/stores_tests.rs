@@ -564,6 +564,7 @@ fn estimator_entries_are_compared_by_bits() {
         dbu_per_um: 1000.0,
         knobs: sc_steiner::SteinerKnobs::new(0, 0.3),
         c_table: None,
+        detour: None,
         r_table: None,
         notes: Vec::new(),
     };

@@ -157,7 +157,7 @@ note[TIM0209]: 3 input ports have neither a driving cell nor an input transition
 note[TIM0210]: 8 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: count[7], count[6], count[5], count[4], count[3], ...)
 note[TIM0509]: 17 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `count_reg[0]/RESET_B`, `count_reg[1]/RESET_B`, `count_reg[2]/RESET_B`, `count_reg[3]/RESET_B`, `count_reg[4]/RESET_B`, `count_reg[5]/RESET_B`, `count_reg[6]/RESET_B`, `count_reg[7]/RESET_B`, `clock_gate_0_reg/CLK`, `count_reg[0]/CLK`
 note[TIM0439]: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: sc_hfn0
-note[APP1316]: setup WNS: 7569.758547180326 ps
+note[APP1316]: setup WNS: 7569.228793229668 ps
 ```
 
 The line `note[APP1316]` is the `puts` of the script: the slack is positive, so the script ran no repair. The notes before it come from building the timer; [Diagnostics and logs](/guide/working/diagnostics-and-logs/) says how to read them.

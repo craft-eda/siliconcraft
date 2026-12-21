@@ -125,11 +125,11 @@ endmodule
 # CHECK-NEXT:     .D(w2),
 # CHECK-NEXT:     .Q(q2)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g0 (
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g0 (
 # CHECK-NEXT:     .A(w1),
 # CHECK-NEXT:     .X(sc_hfn0)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g1 (
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g1 (
 # CHECK-NEXT:     .A(w1),
 # CHECK-NEXT:     .X(sc_hfn1)
 # CHECK-NEXT:   );

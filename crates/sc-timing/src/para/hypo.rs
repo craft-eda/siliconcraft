@@ -74,7 +74,7 @@ pub fn hypothetical_net_len(
     let located: Vec<(Point, u32)> = located_pins(name, &pins)?;
     let tree = steiner(&located, &env.knobs, env.lut);
     let caps = Rf::ALL.map(|rf| sinks.iter().map(|s| s.cap[rf.idx()]).collect());
-    let unit = env.unit_for_tree(clock, &tree)?;
+    let unit = env.unit_for_tree(clock, &tree, sinks.len())?;
     let (w, f) = wire_of_tree(env, name, &unit, &tree, &caps)?;
     #[allow(
         clippy::cast_precision_loss,

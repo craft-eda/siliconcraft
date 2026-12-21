@@ -805,7 +805,7 @@ fn read_spef(text: &str) -> Vec<ReadNet> {
 /// The SPEF holds the trees and the RC the timer times, bit for bit: every capacitor is the
 /// wire capacitance of its RC tree node, every resistor the resistance of its edge from the
 /// parent, and pin capacitances are not in it. A two-pin net is checked by hand from the pin
-/// locations and the unit RC. A bus bit is written with its bit unescaped and a scalar whose
+/// locations, the unit RC and the detour factor of a net of one sink. A bus bit is written with its bit unescaped and a scalar whose
 /// name has brackets with them escaped, from the database through the timer to the file. The
 /// design is unchanged and a second run writes the same bytes.
 #[test]
@@ -921,14 +921,25 @@ fn write_spef_matches_timer_trees() {
     let y = net("y");
     assert_eq!(y.res.len(), 1, "{y:?}");
     assert_eq!((y.res[0].0.as_str(), y.res[0].1.as_str()), ("u2:X", "y"));
-    assert!((y.res[0].2 - (hr * dx + vr * dy)).abs() < 1e-12, "{y:?}");
-    // The capacitance is the one of the table of the kit at the Steiner length of the net
-    // (one edge here), in both directions.
-    let table = sc_timing::wire::c_table::CTable::for_library("sky130_fd_sc_hd__tt_025C_1v80")
+    // The wire of the net is its Steiner length (one edge here) times the detour factor of the
+    // kit for a net of one sink, which is not 1.
+    let library = "sky130_fd_sc_hd__tt_025C_1v80";
+    let detour = sc_timing::wire::c_table::CTable::detour_for_library(library)
+        .unwrap()
+        .expect("the sky130 detour factors")
+        .factor(1);
+    assert!((detour - 1.0).abs() > 1e-3, "{detour}");
+    assert!(
+        (y.res[0].2 - detour * (hr * dx + vr * dy)).abs() < 1e-12,
+        "{y:?}"
+    );
+    // The capacitance is the one of the table of the kit at the detoured length of the net,
+    // in both directions.
+    let table = sc_timing::wire::c_table::CTable::for_library(library)
         .unwrap()
         .expect("the sky130 table");
     let _ = (hc, vc);
-    let wire_c = table.rate(dx + dy) * (dx + dy);
+    let wire_c = table.rate(detour * (dx + dy)) * detour * (dx + dy);
     for (_, c) in &y.caps {
         assert!((c - wire_c / 2.0).abs() < 1e-12, "{y:?}");
     }

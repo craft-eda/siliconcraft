@@ -48,4 +48,4 @@ endmodule
 # CHECK-NEXT:     .Y(y)
 # CHECK-NEXT:   );
 # CHECK-NEXT: endmodule
-# CHECK: // diag OPT0167: round 1 of the restructuring covered 1 regions again (2 cells replaced by 1) and repaired the design rules and the setup timing of the result: worst slack -221.017 -> -294.472 ps after the covers -> -183.262 ps after the repair, total negative slack -221.017 -> -183.262 ps, area 7.507 -> 3.754 um2 after the covers -> 5.005 um2; the nets the covers touched have 1 design-rule violations, 0 before, and the design has 1, 0 before: the round is taken back and the rounds end
+# CHECK: // diag OPT0167: round 1 of the restructuring covered 1 regions again (2 cells replaced by 1) and repaired the design rules and the setup timing of the result: worst slack -217.756 -> -291.157 ps after the covers -> -180.109 ps after the repair, total negative slack -217.756 -> -180.109 ps, area 7.507 -> 3.754 um2 after the covers -> 5.005 um2; the nets the covers touched have 1 design-rule violations, 0 before, and the design has 1, 0 before: the round is taken back and the rounds end

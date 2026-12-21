@@ -133,7 +133,7 @@ endmodule
 # CHECK-NEXT: place f14 15000 10000
 # CHECK-NEXT: place f15 16000 10000
 # CHECK-NEXT: place g0 8885 9360
-# CHECK-NEXT: place g1 45044 6190
+# CHECK-NEXT: place g1 44641 6190
 # CHECK-NEXT: module top (clk, a);
 # CHECK-NEXT:   input clk;
 # CHECK-NEXT:   input a;
@@ -270,4 +270,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0439: 16 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q0, q1, q2
 # CHECK-NEXT: // diag OPT0010: 1 nets driven from the clock network are not rebuffered
 # CHECK-NEXT: // diag OPT0098: 1 input ports have no driving cell, such as `a`; their nets are not rebuffered
-# CHECK-NEXT: // diag OPT0097: 2 roots rebuffered, 0 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 2 nets left out for other reasons; 0 buffers out, 2 in; largest gains in the slack frame: `w1` 23.3 ps, `w2` 16.8 ps
+# CHECK-NEXT: // diag OPT0097: 2 roots rebuffered, 0 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 2 nets left out for other reasons; 0 buffers out, 2 in; largest gains in the slack frame: `w1` 25.1 ps, `w2` 23.2 ps

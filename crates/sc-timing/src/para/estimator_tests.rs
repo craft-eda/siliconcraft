@@ -69,6 +69,7 @@ fn ctx() -> WireCtx {
         dbu_per_um: 1000.0,
         knobs: SteinerKnobs::new(0, 0.3),
         c_table: None,
+        detour: None,
         r_table: None,
         notes: Vec::new(),
     }

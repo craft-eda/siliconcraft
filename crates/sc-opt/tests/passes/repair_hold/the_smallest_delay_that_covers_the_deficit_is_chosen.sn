@@ -24,7 +24,7 @@ wire_rc 0.001 1.0
 sdc create_clock -name clk -period 10 [get_ports clk]
 sdc set_input_transition 0.02 [get_ports a]
 sdc set_input_delay -max 0.1 -clock clk [get_ports a]
-sdc set_input_delay -min -0.59 -clock clk [get_ports a]
+sdc set_input_delay -min -0.54 -clock clk [get_ports a]
 sdc set_output_delay 0.1 -clock clk [get_ports z]
 die 0 0 100000 100000
 pin clk 0 10000
@@ -68,7 +68,7 @@ endmodule
 # CHECK-NEXT: sdc create_clock -name clk -period 10 [get_ports clk]
 # CHECK-NEXT: sdc set_input_transition 0.02 [get_ports a]
 # CHECK-NEXT: sdc set_input_delay -max 0.1 -clock clk [get_ports a]
-# CHECK-NEXT: sdc set_input_delay -min -0.59 -clock clk [get_ports a]
+# CHECK-NEXT: sdc set_input_delay -min -0.54 -clock clk [get_ports a]
 # CHECK-NEXT: sdc set_output_delay 0.1 -clock clk [get_ports z]
 # CHECK-NEXT: die 0 0 100000 100000
 # CHECK-NEXT: pin clk 0 10000
@@ -103,11 +103,11 @@ endmodule
 # CHECK-NEXT:     .D(sc_hfn1),
 # CHECK-NEXT:     .Q(q1)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g0 (
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g0 (
 # CHECK-NEXT:     .A(w),
 # CHECK-NEXT:     .X(sc_hfn0)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g1 (
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g1 (
 # CHECK-NEXT:     .A(w),
 # CHECK-NEXT:     .X(sc_hfn1)
 # CHECK-NEXT:   );

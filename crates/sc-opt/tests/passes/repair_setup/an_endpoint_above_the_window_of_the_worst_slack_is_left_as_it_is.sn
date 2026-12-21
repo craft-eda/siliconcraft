@@ -305,6 +305,6 @@ endmodule
 # CHECK-NEXT: // diag TIM0436: 20 nets have a driver waveform read below the first load point of the library and continued linearly; first: qa_0, qa_1, qa_2
 # CHECK-NEXT: // diag TIM0437: 1 nets have a driver waveform read above the last load point of the library and continued linearly; first: wa
 # CHECK-NEXT: // diag TIM0439: 17 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: qa_0, qa_1, qa_2
-# CHECK-NEXT: // diag OPT0153: the main phase left 14 endpoints below the margin as they are: their slack is more than the window of 5.000 ps above the worst slack, -2309.647045135498 ps at the end of the phase
+# CHECK-NEXT: // diag OPT0153: the main phase left 14 endpoints below the margin as they are: their slack is more than the window of 5.000 ps above the worst slack, -2415.146635055542 ps at the end of the phase
 # CHECK-NEXT: // diag OPT0126: 3 endpoints have no move at any driver of their worst path, the first is endpoint 1
-# CHECK-NEXT: // diag OPT0153: the last gasp left 14 endpoints below the margin as they are: their slack is more than the window of 5.000 ps above the worst slack, -2309.647045135498 ps at the end of the phase
+# CHECK-NEXT: // diag OPT0153: the last gasp left 14 endpoints below the margin as they are: their slack is more than the window of 5.000 ps above the worst slack, -2415.146635055542 ps at the end of the phase

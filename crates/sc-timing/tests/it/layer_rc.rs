@@ -463,6 +463,11 @@ pub(crate) fn explicit() -> WireKnobs {
 fn explicit_rc_is_the_unit_rc_of_each_kind_of_net() {
     // The layer `Pad` has no RC and no layer range is set (all layers): the values are enough.
     // The library without the parameter works too: the layer RC is not read at all.
+    // The signal nets carry the detour factor of the kit for their sink count; the
+    // clock-member nets never do.
+    let kit = sc_timing::wire::c_table::CTable::detour_for_library(&with_rc().libs[0].library.name)
+        .unwrap()
+        .unwrap();
     for libs in [with_rc(), without_rc()] {
         let (t, snap) = timer_with(libs, true, &explicit()).unwrap();
         let p = t
@@ -475,12 +480,14 @@ fn explicit_rc_is_the_unit_rc_of_each_kind_of_net() {
         // The trees follow: the feedback net is a signal net, `n_b1` a clock-member net.
         let (mut sig, mut clk) = (0, 0);
         for n in &p.nets {
+            let sinks = n.pins.len() - 1;
             let want = if t.clock_net().is_member(n.pins[0]) {
                 clk += 1;
                 CLOCK
             } else {
                 sig += 1;
-                SIGNAL
+                let f = kit.factor(sinks);
+                (SIGNAL.0 * f, SIGNAL.1 * f)
             };
             let len_um = n.tree.length() as f64 / p.dbu_per_um;
             let cap: f64 = n.rc.edge_c.iter().sum();
@@ -538,8 +545,10 @@ fn a_value_and_a_layer_range_for_one_kind_is_tim0418() {
 
 #[test]
 fn only_one_of_resistance_and_capacitance_is_tim0413() {
+    // Without the table of the kit, which would give the capacitance.
     let w = WireKnobs {
         signal_r_kohm_per_um: SIGNAL.0,
+        signal_c_table: "none".to_owned(),
         ..WireKnobs::default()
     };
     let e = timer_with(with_rc(), true, &w).err().unwrap();
@@ -603,20 +612,35 @@ fn a_buffer_on_a_clock_net_with_another_unit_rc_is_tim0606() {
         t.update(&Job::new(None)).unwrap();
         t.evaluate_db(&d.db, &mv(&d), u32::MAX, &Job::new(None))
     };
-    // The same RC for both kinds: the move is evaluated.
+    // The same RC for both kinds, and no detour factor on the signal nets: the move is
+    // evaluated.
     let same = WireKnobs {
         signal_layer_range: range(&["M1", "M3"]),
+        signal_detour_by_sinks: vec!["1:1".to_owned()],
         ..WireKnobs::default()
     };
     run(&same).unwrap();
     // Another clock RC: the cone would time the new nets with the signal RC.
     let split = WireKnobs {
         signal_layer_range: range(&["M1", "M3"]),
+        signal_detour_by_sinks: vec!["1:1".to_owned()],
         clock_layer_range: range(&["M1", "M8"]),
         ..WireKnobs::default()
     };
     let e = run(&split).err().unwrap();
     assert_eq!(e.code().as_str(), "TIM0606");
+    // The detour factors of the kit on the signal nets: the clock net has none.
+    let detoured = WireKnobs {
+        signal_layer_range: range(&["M1", "M3"]),
+        ..WireKnobs::default()
+    };
+    let d = run(&detoured).err().unwrap();
+    assert_eq!(d.code().as_str(), "TIM0606");
+    assert!(
+        d.message.contains("wire.signal_detour_by_sinks"),
+        "{}",
+        d.message
+    );
     assert!(
         e.message.contains("`n_div`") && e.message.contains("wire.clock_layer_range"),
         "{}",
@@ -625,10 +649,11 @@ fn a_buffer_on_a_clock_net_with_another_unit_rc_is_tim0606() {
     // An explicit clock RC that differs from the signal one too.
     let e = run(&explicit()).err().unwrap();
     assert_eq!(e.code().as_str(), "TIM0606");
-    // The same explicit RC for both kinds of net is evaluated.
+    // The same explicit RC for both kinds of net, and no detour factor, is evaluated.
     let equal = WireKnobs {
         clock_r_kohm_per_um: SIGNAL.0,
         clock_c_ff_per_um: SIGNAL.1,
+        signal_detour_by_sinks: vec!["1:1".to_owned()],
         ..explicit()
     };
     run(&equal).unwrap();

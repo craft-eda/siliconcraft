@@ -248,4 +248,4 @@ endmodule
 # CHECK-NEXT:   );
 # CHECK-NEXT: endmodule
 # CHECK: // diag OPT0130: repaired 0 nets over 0 levels: 0 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 0 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 1 and the capacitance limits by 1)
-# CHECK: // diag OPT0168: round 1 of the restructuring covered 3 regions again (18 cells replaced by 18) and repaired the design rules and the setup timing of the result: worst slack -445.420 -> 1349.967 ps after the covers -> 1349.967 ps after the repair, total negative slack -445.420 -> 0.000 ps, area 112.608 -> 112.608 um2 after the covers -> 112.608 um2; the round is kept
+# CHECK: // diag OPT0168: round 1 of the restructuring covered 3 regions again (18 cells replaced by 18) and repaired the design rules and the setup timing of the result: worst slack -444.163 -> 1351.059 ps after the covers -> 1351.059 ps after the repair, total negative slack -444.163 -> 0.000 ps, area 112.608 -> 112.608 um2 after the covers -> 112.608 um2; the round is kept
