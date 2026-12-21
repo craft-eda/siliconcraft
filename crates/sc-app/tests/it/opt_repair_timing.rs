@@ -2307,10 +2307,11 @@ fn a_cross_module_buffer_move_with_a_punch_is_rolled_back() {
     assert_eq!(r.sum("hier.builds", None), 1.0, "{:?}", r.metrics);
 }
 
-/// The phase `restructure` through `optimize`: the preset of the stage `placed` has it by
-/// default, after `design_rules` and `setup`, and not with `opt.restructure.enabled` off; no
-/// other preset has it; a phase named in `phases` runs whatever the knob says and reports its
-/// figures.
+/// The phases `restructure` and `recovery` through `optimize`: the preset of the stage `placed`
+/// has `restructure` by default, after `design_rules` and `setup`, and not with
+/// `opt.restructure.enabled` off; no other preset has it; every preset ends with `recovery` by
+/// default, and not with `opt.recovery.enabled` off; a phase named in `phases` runs whatever
+/// the knob says and reports its figures.
 #[test]
 fn the_phase_restructure_runs_by_its_knob_or_by_name() {
     let v = format!(
@@ -2334,17 +2335,35 @@ fn the_phase_restructure_runs_by_its_knob_or_by_name() {
         call(reg, c, "optimize", params)
             .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
     };
-    // With the knob off the preset has `design_rules` and `setup` only.
+    // With both knobs off the preset has `design_rules` and `setup` only.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_v(dir.path(), &v, s, false);
+    knob(&mut c, "opt.restructure.enabled", KnobValue::Bool(false));
+    knob(&mut c, "opt.recovery.enabled", KnobValue::Bool(false));
+    let out = optimize(&mut c, &reg, json!({}));
+    assert_eq!(names(&out), ["design_rules", "setup"]);
+    // Each knob takes its own phase out.
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), &v, s, false);
     knob(&mut c, "opt.restructure.enabled", KnobValue::Bool(false));
     let out = optimize(&mut c, &reg, json!({}));
-    assert_eq!(names(&out), ["design_rules", "setup"]);
-    // By default the preset of `placed` has the phase, and only that preset.
+    assert_eq!(names(&out), ["design_rules", "setup", "recovery"]);
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_v(dir.path(), &v, s, false);
+    knob(&mut c, "opt.recovery.enabled", KnobValue::Bool(false));
+    let out = optimize(&mut c, &reg, json!({}));
+    assert_eq!(names(&out), ["design_rules", "setup", "restructure"]);
+    // By default the preset of `placed` has both, `restructure` in that preset only.
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), &v, s, false);
     let out = optimize(&mut c, &reg, json!({}));
-    assert_eq!(names(&out), ["design_rules", "setup", "restructure"]);
+    assert_eq!(
+        names(&out),
+        ["design_rules", "setup", "restructure", "recovery"]
+    );
+    let rec = &out["phases"][3]["recovery"];
+    assert!(rec["stop"].is_string(), "{rec}");
+    assert!(rec["start"]["area_um2"].as_f64().unwrap() > 0.0, "{rec}");
     let r = &out["phases"][2]["restructure"];
     assert!(f(&r["start"]["wns_ps"]) < 0.0, "{r}");
     assert!(r["start"]["area_um2"].as_f64().unwrap() > 0.0, "{r}");
@@ -2363,12 +2382,16 @@ fn the_phase_restructure_runs_by_its_knob_or_by_name() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), &v, s, false);
     let out = optimize(&mut c, &reg, json!({"stage": "post_cts"}));
-    assert_eq!(names(&out), ["design_rules", "setup"]);
-    // Named in `phases`, it runs with the knob off.
+    assert_eq!(names(&out), ["design_rules", "setup", "recovery"]);
+    // Named in `phases`, each runs with its knob off.
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), &v, s, false);
     knob(&mut c, "opt.restructure.enabled", KnobValue::Bool(false));
+    knob(&mut c, "opt.recovery.enabled", KnobValue::Bool(false));
     let out = optimize(&mut c, &reg, json!({"phases": ["restructure"]}));
     assert_eq!(names(&out), ["restructure"]);
     assert!(out["phases"][0]["restructure"]["stop"].is_string(), "{out}");
+    let out = optimize(&mut c, &reg, json!({"phases": ["recovery"]}));
+    assert_eq!(names(&out), ["recovery"]);
+    assert!(out["phases"][0]["recovery"]["stop"].is_string(), "{out}");
 }

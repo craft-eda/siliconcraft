@@ -217,8 +217,13 @@ sc_api::knobs! {
     /// Knobs of the phase `recovery` of `optimize`.
     pub struct OptRecoveryKnobs in "opt.recovery" {
         /// Whether the presets of the stages of `optimize` have the phase `recovery` as their
-        /// last phase. Off by default. A phase named in `phases` runs whatever this knob says.
-        enabled: bool = false, any, proposed, experimental, semantic;
+        /// last phase. On by default: in the measurement the cell area at the end of the flow is
+        /// lower with the phase at every point, met or missed, and the worst slack of a missed
+        /// point is no worse in the median, for the run time of the phase (design page). A
+        /// design that meets its timing gives its slack above
+        /// `opt.repair_timing.setup_margin` away for area. A phase named in `phases` runs
+        /// whatever this knob says.
+        enabled: bool = true, any, measured("ibex.minimal, ASAP7 and sky130, see the design page of the placed area recovery"), experimental, semantic;
         /// The most passes: a cost cap, not a target. A pass takes each cell at most one size
         /// down, so a cell goes down at most this many sizes; the passes end earlier when one
         /// takes no cell. `OPT0175` says the cap ended passes that still took cells.

@@ -169,18 +169,25 @@ pub(crate) fn optimize_phase_schema(schema: &Value, phase: &str) -> Value {
 }
 
 /// The node of the output schema of `optimize` that the row of `step` keeps: the report of its
-/// phase, and for `timing_gp` the report of `restructure` under the key `restructure`, as
-/// `optimize_report` builds the row.
+/// phase, for `timing_gp` the report of `restructure` under the key `restructure` and for
+/// every setup step the report of `recovery` under the key `recovery`, as `optimize_report`
+/// builds the row.
 #[cfg(test)]
 pub(crate) fn optimize_step_schema(schema: &Value, step: &str) -> Value {
-    let mut node = optimize_phase_schema(schema, optimize_phase(step));
-    if step == "timing_gp" {
-        let report = &schema["$defs"]["PhaseOut"]["properties"]["restructure"];
+    let phase = optimize_phase(step);
+    let mut node = optimize_phase_schema(schema, phase);
+    let later: &[&str] = match (phase, step) {
+        ("setup", "timing_gp") => &AFTER_SETUP,
+        ("setup", _) => &AFTER_SETUP[1..],
+        _ => &[],
+    };
+    for name in later {
+        let report = &schema["$defs"]["PhaseOut"]["properties"][*name];
         assert!(
             report.is_object(),
-            "the schema of `optimize` has no phase `restructure`"
+            "the schema of `optimize` has no phase `{name}`"
         );
-        node["properties"]["restructure"] = report.clone();
+        node["properties"][*name] = report.clone();
     }
     node
 }

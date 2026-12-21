@@ -1,4 +1,4 @@
-# RUN: optimize opt.restructure.enabled=false
+# RUN: optimize opt.restructure.enabled=false opt.recovery.enabled=false
 # MUTATE: optimize.reverse_phases
 sc.netlist 1
 liberty ../../libs/timing.lib

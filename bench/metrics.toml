@@ -5595,6 +5595,149 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "timing_gp.recovery.start.wns_ps"
+stage = "placement"
+label = "timing_gp: recovery start wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_gp.recovery.start.tns_ps"
+stage = "placement"
+label = "timing_gp: recovery start tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.recovery.start.violating"
+stage = "placement"
+label = "timing_gp: recovery start violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.recovery.start.area_um2"
+stage = "placement"
+label = "timing_gp: recovery start area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery.end.wns_ps"
+stage = "placement"
+label = "timing_gp: recovery end wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_gp.recovery.end.tns_ps"
+stage = "placement"
+label = "timing_gp: recovery end tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.recovery.end.violating"
+stage = "placement"
+label = "timing_gp: recovery end violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.recovery.end.area_um2"
+stage = "placement"
+label = "timing_gp: recovery end area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "timing_gp.recovery.candidates"
+stage = "placement"
+label = "timing_gp: recovery candidates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery.held.fixed"
+stage = "placement"
+label = "timing_gp: recovery held fixed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery.held.hold"
+stage = "placement"
+label = "timing_gp: recovery held hold cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery.held.clock"
+stage = "placement"
+label = "timing_gp: recovery held clock cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery.held.dont_touch"
+stage = "placement"
+label = "timing_gp: recovery held marked cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery.passes"
+stage = "placement"
+label = "timing_gp: recovery passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery.cells"
+stage = "placement"
+label = "timing_gp: recovery cells sized down"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery.steps"
+stage = "placement"
+label = "timing_gp: recovery size steps"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.recovery.left_out"
+stage = "placement"
+label = "timing_gp: recovery steps left out"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "legalize.cells"
 stage = "placement"
 label = "legalize: cells"
@@ -6934,6 +7077,149 @@ digits = 1
 better = "none"
 
 [[metric]]
+key = "timing_legal.recovery.start.wns_ps"
+stage = "placement"
+label = "timing_legal: recovery start wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_legal.recovery.start.tns_ps"
+stage = "placement"
+label = "timing_legal: recovery start tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.recovery.start.violating"
+stage = "placement"
+label = "timing_legal: recovery start violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.recovery.start.area_um2"
+stage = "placement"
+label = "timing_legal: recovery start area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery.end.wns_ps"
+stage = "placement"
+label = "timing_legal: recovery end wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_legal.recovery.end.tns_ps"
+stage = "placement"
+label = "timing_legal: recovery end tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.recovery.end.violating"
+stage = "placement"
+label = "timing_legal: recovery end violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.recovery.end.area_um2"
+stage = "placement"
+label = "timing_legal: recovery end area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "timing_legal.recovery.candidates"
+stage = "placement"
+label = "timing_legal: recovery candidates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery.held.fixed"
+stage = "placement"
+label = "timing_legal: recovery held fixed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery.held.hold"
+stage = "placement"
+label = "timing_legal: recovery held hold cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery.held.clock"
+stage = "placement"
+label = "timing_legal: recovery held clock cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery.held.dont_touch"
+stage = "placement"
+label = "timing_legal: recovery held marked cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery.passes"
+stage = "placement"
+label = "timing_legal: recovery passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery.cells"
+stage = "placement"
+label = "timing_legal: recovery cells sized down"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery.steps"
+stage = "placement"
+label = "timing_legal: recovery size steps"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.recovery.left_out"
+stage = "placement"
+label = "timing_legal: recovery steps left out"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "legalize_new.cells"
 stage = "placement"
 label = "legalize_new: cells"
@@ -7834,6 +8120,149 @@ stage = "cts"
 label = "timing_cts: placement loss wns"
 unit = "ps"
 digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery.start.wns_ps"
+stage = "cts"
+label = "timing_cts: recovery start wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_cts.recovery.start.tns_ps"
+stage = "cts"
+label = "timing_cts: recovery start tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.recovery.start.violating"
+stage = "cts"
+label = "timing_cts: recovery start violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.recovery.start.area_um2"
+stage = "cts"
+label = "timing_cts: recovery start area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery.end.wns_ps"
+stage = "cts"
+label = "timing_cts: recovery end wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_cts.recovery.end.tns_ps"
+stage = "cts"
+label = "timing_cts: recovery end tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.recovery.end.violating"
+stage = "cts"
+label = "timing_cts: recovery end violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.recovery.end.area_um2"
+stage = "cts"
+label = "timing_cts: recovery end area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "timing_cts.recovery.candidates"
+stage = "cts"
+label = "timing_cts: recovery candidates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery.held.fixed"
+stage = "cts"
+label = "timing_cts: recovery held fixed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery.held.hold"
+stage = "cts"
+label = "timing_cts: recovery held hold cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery.held.clock"
+stage = "cts"
+label = "timing_cts: recovery held clock cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery.held.dont_touch"
+stage = "cts"
+label = "timing_cts: recovery held marked cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery.passes"
+stage = "cts"
+label = "timing_cts: recovery passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery.cells"
+stage = "cts"
+label = "timing_cts: recovery cells sized down"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery.steps"
+stage = "cts"
+label = "timing_cts: recovery size steps"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.recovery.left_out"
+stage = "cts"
+label = "timing_cts: recovery steps left out"
+unit = ""
+digits = 0
 better = "none"
 
 [[metric]]

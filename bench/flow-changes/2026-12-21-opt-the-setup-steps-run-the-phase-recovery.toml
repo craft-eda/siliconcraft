@@ -1,0 +1,4 @@
+subject = "feat(opt): the presets of optimize end with the phase recovery by default"
+date = "2026-12-21"
+text = "The steps timing_gp, timing_legal and timing_cts of the corpus flow end with the phase recovery of optimize, as every preset of optimize does by default. After the setup repair the phase takes cells one size down while the design rules hold and every setup endpoint keeps the margin of the setup repair, so cells keep their count, the cell area falls, the slack of a design that meets its clock falls to near the margin, and the wirelength and every timing number after the steps change; the steps take more time. The row of each step has the report of the phase under the key recovery."
+stages = ["placement", "cts", "routing"]
