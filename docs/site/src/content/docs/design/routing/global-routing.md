@@ -299,7 +299,7 @@ The plane is at the wire length of the source (within 1 %, and its initial stage
 | newblue1 | 4 | 2 | 4,817,233 | 1.035 | 2,468,497 | 2,348,736 | 127 | 0 |
 | newblue2 | 0 | 0 | 7,835,728 | 1.035 | 4,695,416 | 3,140,312 | 23 | 0 |
 | newblue3 | not run | | | | | | | |
-| newblue4 | not run | | | | | | | |
+| newblue4 | 152 | 4 | 13,389,177 | 1.026 | 8,373,507 | 5,015,670 | 2574 | 138 |
 | newblue5 | 0 | 0 | 23,955,253 | 1.034 | 14,980,091 | 8,975,162 | 383 | 0 |
 | newblue6 | 0 | 0 | 17,979,691 | 1.016 | 10,338,139 | 7,641,552 | 394 | 0 |
 | newblue7 | not run | | | | | | | |
@@ -308,7 +308,7 @@ geomean over 12 designs the reference routes clean: 1.037; max 1.057
 
 The main stage ends at the switch of 4 tracks and the refinement stage closes the rest; a switch of 20 tracks leaves `bigblue2` at 8. On `newblue1` the plane stops at 2 overflowed edges after 100 iterations (4 with the switch at 20), and running 150 iterations of the main stage and 20 of refinement leaves the same 2 edges (2 pairs, TOF 4): the plane is not closed by length of run. The source of 3.0 stops at 3 tracks on the same design. That is the open part for `newblue1` and for `bigblue4`, where the reference leaves 160 and ours 156.
 
-The gate: total overflow 0 on 11 of the 12 designs the reference routes clean (`newblue1` keeps 4), wire length geometric mean 1.037 and the largest 1.057 over the 12; the rows of the designs the reference leaves with overflow that are marked not run were too slow to finish in the session.
+The gate: total overflow 0 on 11 of the 12 designs the reference routes clean (`newblue1` keeps 4), wire length geometric mean 1.037 and the largest 1.057 over the 12; `newblue3` and `newblue7` (the reference leaves overflow on both) are not run: the serial 2D stage takes more than an hour on designs of that size (`bigblue4` 78 minutes, `newblue4` 43 minutes).
 
 Revisit when: the engine passes the gate on the designs the reference routes clean (it becomes the default and the 3D maze stays for the refinement of layers), or the reroute of segments by region keeps the same curve at several threads.
 
