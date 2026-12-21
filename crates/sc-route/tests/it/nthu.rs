@@ -463,15 +463,15 @@ fn the_refinement_orders_segments_by_the_overflow_they_cross() {
 
 #[test]
 fn the_refinement_tries_monotonic_routing_before_the_maze() {
-    // P (tile 4), Q (tile 7) and R (tile 3) on a 4 by 3 plane; the other segment holds the
-    // route P, 0, 1, 2, R. The segment P to Q goes now round the top over the edge into tile 9,
-    // which is over capacity. The monotonic path along the middle row is free and clean, and the
-    // maze would find the shorter way from R to Q instead.
+    // P (tile 4), Q (tile 11) and R (tile 3) on a 4 by 3 plane; the other segment holds the
+    // route P, 0, 1, 2, R. The segment P to Q goes now along the top row over the edge into tile
+    // 9, which is over capacity. A monotonic path with one bend is free and clean; the maze
+    // would take the straight way up from R to Q, which has no bend.
     let build = |faults| {
         let n = net(
-            &[4, 7, 3],
+            &[4, 11, 3],
             3,
-            &[(0, 1, &[4, 8, 9, 10, 11, 7]), (0, 2, &[4, 0, 1, 2, 3])],
+            &[(0, 1, &[4, 8, 9, 10, 11]), (0, 2, &[4, 0, 1, 2, 3])],
         );
         let mut hcap = [9.0; 12];
         hcap[9] = 0.5;
@@ -480,12 +480,15 @@ fn the_refinement_tries_monotonic_routing_before_the_maze() {
         assert_eq!(p.overflow().edges, 0);
         p
     };
-    assert_eq!(build(Faults::default()).nets()[0].tps[0].route, [4, 5, 6, 7]);
+    assert_eq!(
+        build(Faults::default()).nets()[0].tps[0].route,
+        [4, 5, 6, 7, 11]
+    );
     let q = build(Faults {
         refine_no_mono: true,
         ..Faults::default()
     });
-    assert_eq!(q.nets()[0].tps[0].route, [3, 7]);
+    assert_eq!(q.nets()[0].tps[0].route, [3, 7, 11]);
 }
 
 #[test]

@@ -44,13 +44,14 @@ const COST_CAP: f64 = 1.0e9;
 const MIN_CAP: f64 = 0.001;
 /// The subintervals of congestion between the largest and 1.
 const INTERVALS: u32 = 10;
-/// The cost of one edge of a refinement path that is not full, so that of two paths with as
-/// many full edges the shorter wins: below the cost of one full edge for any path of fewer than
-/// 10 000 edges.
+/// The cost of one edge of a monotonic path of the refinement stage that the net does not hold,
+/// so that of two paths with as many full edges the one with fewer new edges wins: below the
+/// cost of one full edge for any path of fewer than 10 000 edges. The maze of the stage has no
+/// such term: it orders paths by the full edges, then the bends.
 const REFINE_LENGTH: f64 = 1.0e-4;
 /// The cost of a bend of a refinement path, below the length term for any path of fewer than
-/// 10 000 bends.
-const REFINE_BEND: f64 = 1.0e-9;
+/// 100 bends.
+const REFINE_BEND: f64 = 1.0e-6;
 
 /// Switches that turn one rule of the stage off, so a test can see that the rule matters. All
 /// off in every run of the router.
@@ -133,6 +134,8 @@ pub struct Plane {
     base: f64,
     ik: f64,
     refine: bool,
+    /// The length term of a refinement search: [`REFINE_LENGTH`] or 0.
+    len: f64,
     faults: Faults,
     stamp: Vec<u32>,
     dist: Vec<f64>,
@@ -370,6 +373,7 @@ impl Plane {
             base: 1.0,
             ik: 1.5,
             refine: false,
+            len: 0.0,
             faults,
             stamp: vec![0; 3 * n],
             dist: vec![0.0; 3 * n],
@@ -561,9 +565,9 @@ impl Plane {
             // overflow, else 0. The source breaks ties by the length, then the bends; the two
             // small terms do the same on one number.
             if f64::from(self.dem[e]) + 1.0 > self.cap[e] {
-                1.0 + REFINE_LENGTH
+                1.0 + self.len
             } else {
-                REFINE_LENGTH
+                self.len
             }
         } else {
             self.cost[e]
@@ -608,7 +612,8 @@ impl Plane {
         }
         let nx = self.nx;
         let bend = self.bend();
-        let bend_on_held = self.faults.bend_on_held;
+        // The source charges a bend whether or not the edge is held in the refinement stage.
+        let bend_on_held = self.faults.bend_on_held || self.refine;
         let mut heap: BinaryHeap<Reverse<(u64, u32)>> = BinaryHeap::new();
         for &s in sources {
             let st = s as usize * 3;
@@ -800,6 +805,8 @@ impl Plane {
         let (a, b) = (self.nets[ni].nodes[ia], self.nets[ni].nodes[ib]);
         let (ax, ay) = self.xy(a);
         let (bx, by) = self.xy(b);
+        // The monotonic search of the refinement stage breaks ties by the new edges.
+        self.len = if refine { REFINE_LENGTH } else { 0.0 };
         let old_cost = self.path_cost(&old);
         let mut kept = old;
         // Monotonic routing first.
@@ -824,6 +831,12 @@ impl Plane {
                     kept = path;
                 }
             }
+        }
+        if refine {
+            // The maze takes a path only when it has fewer full edges than the one kept, or as
+            // many and fewer bends.
+            self.len = 0.0;
+            bound = self.path_cost(&kept);
         }
         // Adaptive multi-source multi-sink maze routing: the two sides of the net as sources
         // and sinks.
@@ -1123,6 +1136,7 @@ impl Plane {
             }
         }
         self.refine = false;
+        self.len = 0.0;
         round.dirty = (0..dirty.len())
             .filter(|&n| dirty[n])
             .map(|n| n as u32)
