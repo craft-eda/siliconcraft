@@ -231,14 +231,42 @@ fn break_optimal(q: &[P], order: &[usize], acc: usize, ctx: &mut Ctx<'_>) -> Opt
     hi.push(c);
     let a = solve(&lo, acc, ctx);
     let b = solve(&hi, acc, ctx);
-    let mut t = a.union(&b);
-    t.coalesce();
+    let mut t = join(a, &b, &lo, &hi, c);
     if let Some(i) = t.find(c) {
         let mut g = Graph::from_raw(&t);
         ctx.work += g.steinerize_at(i);
         t = g.into_raw();
     }
     Some(t)
+}
+
+/// Joins the trees `a` of the sub-net `lo` and `b` of the sub-net `hi` at the terminal `shared`
+/// that both sub-nets hold.
+///
+/// A pin is one node of both trees and joins them. A bridge point is identified by its place,
+/// and [`Raw::coalesce`] merges it into the lowest pin at that place: when pins of both
+/// sub-nets lie there, each sub-net (or a break inside it) has merged the bridge point into a
+/// pin of its own, and the two trees share no node. The lowest such pin of each sub-net is
+/// then joined by an edge of length zero; where it closes a cycle, `coalesce` drops it. A net
+/// whose pins lie on different places never takes this path.
+fn join(a: Raw, b: &Raw, lo: &[P], hi: &[P], shared: P) -> Raw {
+    let mut t = a.union(b);
+    if !shared.is_pin() {
+        let lowest = |q: &[P]| {
+            q.iter()
+                .filter(|p| p.is_pin() && p.xy() == shared.xy())
+                .min_by_key(|p| p.id)
+                .copied()
+        };
+        if let (Some(x), Some(y)) = (lowest(lo), lowest(hi))
+            && x.id != y.id
+            && let (Some(i), Some(j)) = (t.find(x), t.find(y))
+        {
+            t.edges.push((id32(i), id32(j)));
+        }
+    }
+    t.coalesce();
+    t
 }
 
 /// Breaks the net at the best-scoring pins and keeps the shortest result.
@@ -293,8 +321,7 @@ fn break_heuristic(q: &[P], order: &[usize], acc: usize, ctx: &mut Ctx<'_>) -> R
         let hi: Vec<P> = ord[r - 1..].iter().map(|&i| q[i]).collect();
         let a = solve(&lo, sub_acc, ctx);
         let b = solve(&hi, sub_acc, ctx);
-        let mut t = a.union(&b);
-        t.coalesce();
+        let mut t = join(a, &b, &lo, &hi, pin);
         if let Some(i) = t.find(pin) {
             let mut g = Graph::from_raw(&t);
             ctx.work += g.steinerize_at(i);

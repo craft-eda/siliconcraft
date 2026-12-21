@@ -1331,6 +1331,63 @@ mod tests {
         }
     }
 
+    /// A driver and 24 loads on seven places: the Prim-Dijkstra tree fails the check, so the
+    /// tree of the net is the FLUTE tree, whose net breaking meets pins of both sub-nets on the
+    /// place of a bridge point. The tree reaches every pin and the net of the search holds
+    /// every load.
+    #[test]
+    fn the_flute_tree_of_loads_on_shared_places_holds_every_load() {
+        let at = [
+            (50, 20),
+            (30, 0),
+            (50, 10),
+            (10, 30),
+            (50, 10),
+            (30, 0),
+            (50, 10),
+            (10, 30),
+            (10, 30),
+            (30, 0),
+            (30, 0),
+            (30, 0),
+            (20, 50),
+            (20, 0),
+            (50, 10),
+            (30, 0),
+            (20, 0),
+            (20, 0),
+            (20, 0),
+            (30, 0),
+            (50, 30),
+            (10, 30),
+            (20, 0),
+            (10, 30),
+        ];
+        let loads: Vec<LoadIn> = at.iter().map(|&(x, y)| load(x, y, 1.0, 100.0)).collect();
+        let driver = pt(20, 50);
+        let mut pins = vec![(driver, 0_u32)];
+        for (i, l) in loads.iter().enumerate() {
+            pins.push((l.at, u32::try_from(i + 1).unwrap()));
+        }
+        let lut = sc_steiner::Lut::load().unwrap();
+        let pd = sc_steiner::steiner(&pins, &sc_steiner::SteinerKnobs::new(1, 0.3), lut);
+        assert!(!check_tree(&pd), "the case needs the FLUTE tree");
+        let t = super::super::rebuf::tree_of(driver, &loads).unwrap();
+        assert_eq!(t.edges.len() + 1, t.nodes.len(), "edges {:?}", t.edges);
+        let root = from_tree(&t, &loads, WIRE, 1.5).unwrap();
+        let (mut b, mut l) = (Vec::new(), Vec::new());
+        root.collect(&mut b, &mut l);
+        let mut held: Vec<usize> = l
+            .iter()
+            .map(|i| match i {
+                Item::Load(k) => *k,
+                Item::Buffer(_) => usize::MAX,
+            })
+            .collect();
+        held.sort_unstable();
+        assert_eq!(held, (0..loads.len()).collect::<Vec<_>>());
+    }
+
     fn star(loads: &[LoadIn]) -> Rc<Bn> {
         let mut pins = vec![(pt(0, 0), 0_u32)];
         for (i, l) in loads.iter().enumerate() {

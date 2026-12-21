@@ -20,6 +20,7 @@ fn lut() -> &'static Lut {
     Lut::load().expect("the embedded tables parse")
 }
 
+/// The form of the global router: FLUTE up to 11 pins, Prim-Dijkstra at 0.45 above.
 fn knobs() -> SteinerKnobs {
     SteinerKnobs::new(11, 0.45)
 }
@@ -772,6 +773,45 @@ fn measure_shapes() {
                 work as f64 / (n as f64 * (n as f64).log2()),
                 t.nodes.len()
             );
+        }
+    }
+}
+
+/// Sinks that share one place (the pins of a cell at one point, a stack of cells before
+/// legalisation) and a driver elsewhere: FLUTE at every degree spans every pin, with the
+/// length of the one wire from the driver to the place.
+#[test]
+fn flute_spans_the_pins_that_share_one_place() {
+    for sinks in 2_usize..=60 {
+        let mut pins = vec![(pt(1971, 2010), 7_u32)];
+        pins.extend((0..sinks).map(|i| (pt(18, 10), u32::try_from(20 + i).unwrap())));
+        let t = steiner(&pins, &flute_knobs(), lut());
+        let reached: std::collections::BTreeSet<u32> =
+            t.edges.iter().flat_map(|&(a, b)| [a, b]).collect();
+        assert_eq!(
+            reached.len(),
+            t.nodes.len(),
+            "{sinks} sinks: edges {:?}",
+            t.edges
+        );
+        assert_valid(&t, &pins);
+        assert_eq!(t.length(), 1953 + 2000, "{sinks} sinks");
+    }
+}
+
+/// Two places with many pins each, and a net whose pins lie on a few places of a line.
+#[test]
+fn flute_spans_the_pins_of_a_few_shared_places() {
+    for n in 10_usize..=48 {
+        for places in 2_usize..=4 {
+            let pins: Vec<(Point, u32)> = (0..n)
+                .map(|i| {
+                    let k = i32::try_from(i % places).unwrap();
+                    (pt(100 * k, 37 * k * k), u32::try_from(3 * i + 1).unwrap())
+                })
+                .collect();
+            let t = steiner(&pins, &flute_knobs(), lut());
+            assert_valid(&t, &pins);
         }
     }
 }
