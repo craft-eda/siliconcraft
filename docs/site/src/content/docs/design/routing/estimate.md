@@ -12,7 +12,7 @@ What is built (`sc-route`, the command `route.estimate` in `sc-app`) and what is
 | Part | State |
 |---|---|
 | Grid and capacity | Built: the tile grid and `CapacityMap` of `sc-grid`, square GCells of the `tile_um` parameter, `route.estimate.coarsen` on top, and the capacity reserve for pins and local wiring (uniform 0.9 by default, `route.estimate.reserve_*`, see [global routing](/design/routing/global-routing/#the-capacity-the-router-plans-with)). Not built: the GCell grid from the DEF `GCELLGRID`, `route.gcell.tracks`, an access-point count in the reserve, power grid blockage from a plan |
-| Topology | Built: `TopologySource` with the trees of `sc-steiner` (FLUTE up to `timing.pd_degree` pins, Prim-Dijkstra above, the timer's trees). Not built: the criticality split and `given` |
+| Topology | Built: `TopologySource` with the trees of `sc-steiner` (FLUTE up to `timing.pd_degree` pins, Prim-Dijkstra above). Not built: the criticality split and `given` |
 | Pattern routing and layers | Built: `LayerAssign` with the dynamic program over L, straight and local edges in the first pass and L and Z in the rip-up pass, via stacks at nodes and pins, `CostModel` with an integer table |
 | Engine | Built: `PlacedView`, `GlobalRouter::reroute(view, dirty, mode)` with the exact replay in `estimate` mode, batches of disjoint boxes |
 | Outputs | Built: demand per GCell and layer, overflow, utilisation and its highest shares, wire length per layer, the length between GCell centres, the straight runs and the length with one GCell side per run, vias, the map file and the net file. Not built: ACE over 3D edges, RC statistics, the RUDY map inside the command (it is `place.rudy`), the feature dump |
@@ -66,13 +66,13 @@ The capacity model is CUGR's resource model [@cugr20]. OpenROAD reduces capacity
 
 Trees come from a `TopologySource` trait with three implementations: FLUTE [@flute08] for nets below the criticality threshold `route.timing.pd_threshold`, Prim-Dijkstra [@pd18] above it (radius trade-off `route.timing.pd_alpha`, defaulting to the timer's measured `pd_alpha`), and `given` for nets with a stored topology (clock nets in `ctree`). A net above `route.max_degree` uses FLUTE's net breaking [@flute08]. Without a criticality provider (synthesis trial, placement) every net takes FLUTE.
 
-**Decision: trees are built on the DBU pin points.** The tree takes the DBU pin positions, the same input as the timer's `steiner` wire model, so `steiner` and `groute` differ only in layers and detours. The tree is then mapped onto the grid:
+**Decision: trees are built on the DBU pin points.** The tree takes the DBU pin positions, the same input as the timer's `steiner` wire model, so on the nets of at most `timing.pd_degree` pins `steiner` and `groute` differ only in layers and detours; above that degree the wire estimate of the timer builds the minimum-length tree by default (`timing.estimate_tree`, see [Steiner trees](/design/timing/steiner-trees/)) and the router the Prim-Dijkstra tree. The tree is then mapped onto the grid:
 
 - every tree node (pin or Steiner point) maps to the GCell that contains it;
 - a tree edge whose two ends map to one GCell is a local edge: it puts no demand on wire edges, takes the local layer rule (see RC below), and its via stack to the neighbouring legs is counted in the DP at that node;
 - pins in one GCell share that GCell for demand, but each keeps its own node and stub in the RC tree.
 
-The topology is a pure function of the pin positions, the topology kind and the knobs. Today every net takes the trees of the timer's `steiner` wire model with the knobs `timing.pd_degree` and `timing.pd_alpha`, and the router keeps the tree (see [engine API](#engine-api-and-incremental-update)). Evidence: the timer already builds Prim-Dijkstra trees on placed Ibex with measured `pd_degree` and `pd_alpha`; one code path in `sc-steiner` serves both. Against OpenROAD's global route the tree rule is the largest part of the length difference that remains (see [tree rule](#the-tree-rule)): the timer's Prim-Dijkstra trees above 11 pins make nets of 31 pins and more 7 to 9 % longer than OpenROAD's, and the total 1.0 to 3.7 %; the shortest trees and OpenROAD's own rule change the congestion map by at most 0.01 in rank correlation, so the timer's trees stay. Revisit when: trees on snapped GCell points (CUGR's form [@cugr20]) give better congestion correlation; congestion then uses snapped trees and RC keeps the DBU tree, at the cost of two trees per net. Revisit the Prim-Dijkstra threshold when: Prim-Dijkstra on critical nets does not improve slack correlation against OpenROAD's routed timing.
+The topology is a pure function of the pin positions, the topology kind and the knobs. Today every net takes the trees of `sc-steiner` with the knobs `timing.pd_degree` and `timing.pd_alpha` (FLUTE up to the degree, Prim-Dijkstra above), and the router keeps the tree (see [engine API](#engine-api-and-incremental-update)). The topology does not read `timing.estimate_tree`, the choice of the timer's wire estimate before routing, so a routing result does not depend on it. Evidence: the two knobs were measured on placed Ibex for the timer (see [Steiner trees](/design/timing/steiner-trees/)); one code path in `sc-steiner` serves both. Against OpenROAD's global route the tree rule is the largest part of the length difference that remains (see [tree rule](#the-tree-rule)): the Prim-Dijkstra trees above 11 pins make nets of 31 pins and more 7 to 9 % longer than OpenROAD's, and the total 1.0 to 3.7 %; the shortest trees and OpenROAD's own rule change the congestion map by at most 0.01 in rank correlation, so these trees stay. Revisit when: routed timing or wirelength is measured with FLUTE for every net, the tree of the wire estimate of the timer; the router then takes that tree and the two agree at every degree. Revisit when: trees on snapped GCell points (CUGR's form [@cugr20]) give better congestion correlation; congestion then uses snapped trees and RC keeps the DBU tree, at the cost of two trees per net. Revisit the Prim-Dijkstra threshold when: Prim-Dijkstra on critical nets does not improve slack correlation against OpenROAD's routed timing.
 
 ## Layer assignment
 
@@ -291,7 +291,7 @@ OpenROAD's reported length is 1.46 to 1.54 times our DBU wire length (398 036, 3
 
 - **Two-pin nets**, 1.7 to 2 % shorter, rank correlation 0.94: OpenROAD's detours (its two-pin routes are 2.5 % longer than its first trees on our flow: 120 598 against 117 659 um; ours 118 160) and the GCell of a pin: we take the GCell of the pin's point (the centre of its shapes), OpenROAD the GCell that most of the pin's shapes fall in [@openroad-grt-code]. 182 nets are local for us and routed for OpenROAD, 217 the other way round (our flow).
 - **Six to ten pins on our flow**, 6.7 % shorter: OpenROAD builds every tree with Prim-Dijkstra at a radius weight of 0.3, its default, and falls back to FLUTE only when that fails [@openroad-stt-code; @pd18]. On nets that end in several I/O pins at the die edge the radius term makes long trees: `axi_in_rsp_o[58]` (6 pins) is 772.8 um for us and 1 041.9 um in OpenROAD's first tree.
-- **31 pins and more**, 7 to 9 % longer: the timer's trees, Prim-Dijkstra at 0.45 above 11 pins on the DBU points, against OpenROAD's 0.3 on GCell centres, where the pins of one GCell are one point.
+- **31 pins and more**, 7 to 9 % longer: our trees, Prim-Dijkstra at 0.45 above 11 pins on the DBU points, against OpenROAD's 0.3 on GCell centres, where the pins of one GCell are one point.
 
 #### The tree rule
 
@@ -299,7 +299,7 @@ The same placements with other tree rules (length between GCell centres in um, o
 
 | Rule | Between GCell centres | 31 pins and more | Map rho | Hotspots |
 |---|---|---|---|---|
-| The timer's trees: FLUTE up to 11 pins, Prim-Dijkstra at 0.45 above | 396 370, 301 137, 314 240 | 1.092, 1.086, 1.074 | 0.817, 0.705, 0.729 | 0.388, 0.350, 0.404 |
+| The default: FLUTE up to 11 pins, Prim-Dijkstra at 0.45 above | 396 370, 301 137, 314 240 | 1.092, 1.086, 1.074 | 0.817, 0.705, 0.729 | 0.388, 0.350, 0.404 |
 | FLUTE for every net | 386 432, 288 751, 301 689 | 1.009, 1.002, 0.991 | 0.814, 0.695, 0.723 | 0.378, 0.346, 0.388 |
 | FLUTE up to 11 pins, Prim-Dijkstra at 0 above | 386 343, 287 896, 301 385 | 1.003, 0.995, 0.988 | 0.808, 0.708, 0.722 | 0.349, 0.369, 0.423 |
 | Prim-Dijkstra at 0.3 for every net (OpenROAD's rule) | 397 274, 296 058, 308 554 | 1.057, 1.049, 1.035 | 0.820, 0.703, 0.733 | 0.381, 0.365, 0.404 |

@@ -13,24 +13,33 @@ Extraction turns wires into resistance and capacitance for the timer. The exampl
 ## Wire trees
 
 <GuideSection id="wire-trees" written>
-The timer needs the shape of a net before it can give it a delay. With `timing.wire steiner` it builds a Steiner tree for each net of a placed design: a tree on the pins of the net, as short as the tree finder gets it, whose edges are the wire pieces. A net with up to `timing.pd_degree` pins (11 by default) gets a tree from the FLUTE tables, a larger net a Prim-Dijkstra tree whose weight `timing.pd_alpha` trades wire length (0) against the length of the path from the driver (1). The defaults suit most designs.
+The timer needs the shape of a net before it can give it a delay. With `timing.wire steiner` it builds a Steiner tree for each net of a placed design: a tree on the pins of the net, as short as the tree finder gets it, whose edges are the wire pieces. `timing.estimate_tree` chooses the tree. With `min_length`, the default, every net gets a FLUTE tree, the shortest the finder builds: it is the nearest to what a router makes of a net, so keep it. With `shallow` a net with more than `timing.pd_degree` pins (11 by default) gets a Prim-Dijkstra tree instead, whose weight `timing.pd_alpha` trades wire length (0) against the length of the path from the driver (1); use it to compare the two trees. The two Prim-Dijkstra knobs also shape the trees of the global router, whatever `timing.estimate_tree` says; the timer reads them only with `shallow` and says so when one is set without it.
 
-You can look at the knobs of the trees with the help of the tool:
+You can look at the knob with the help of the tool:
 
 ```sh run
-siliconcraft help knob timing.pd_degree
+siliconcraft help knob timing.estimate_tree
 ```
 
 ```text out
 NAME
-    timing.pd_degree - Nets with more pins than this get a Prim-Dijkstra tree;
-    smaller nets get a FLUTE tree. Proposed: placed Ibex and a stand-in
-    placement do not separate 11 from nearby values, see the design page.
+    timing.estimate_tree - The tree of a net in the wire estimate before routing
+    (the Steiner wire model of the timer, the trees of the stage buffer and of
+    the rebuffering): min_length a FLUTE tree at every degree, the shortest tree
+    the builder finds; shallow a FLUTE tree up to timing.pd_degree pins and a
+    Prim-Dijkstra tree with timing.pd_alpha above, which shortens the paths to
+    far sinks and costs length. Under min_length the estimate reads neither of
+    the two knobs (TIM0448 when one is set). The topology of the global router
+    and the clock tree builders do not read this knob. Measured against a routed
+    open design, see the design page.
 
 PROPERTIES
-    type        integer, 2 to 9223372036854775807
-    default     11
-    provenance  proposed
+    type        one of min_length, shallow
+    default     "min_length"
+    provenance  measured:sky130 ibex.minimal routed and extracted
+                (bench/reference/ibex-routed), nets of 11 to 50 loads: wire
+                delay, sink slew and mean endpoint slack error closer than
+                shallow, docs/design/timing/steiner-trees
     stability   experimental
     class       semantic: it can change results and is part of the step hash
 
@@ -62,15 +71,15 @@ USED BY
 USAGE
     On the command line:
 
-        siliconcraft --set timing.pd_degree=11 <command> ...
+        siliconcraft --set timing.estimate_tree="min_length" <command> ...
 
     In a flow file:
 
         [knobs]
-        "timing.pd_degree" = 11
+        "timing.estimate_tree" = "min_length"
 ```
 
-The same trees are the wires of the estimate of the timer, the congestion estimate of `route.estimate` and the SPEF file of [Writing SPEF](#writing-spef), which has one resistor for each tree edge. The delay model that uses them is in [Timing analysis](/guide/timing/timing-analysis/#wire-delay-and-driver-model), and the choice of the trees and their error are on the [Steiner trees](/design/timing/steiner-trees/) page.
+These trees are the wires of the estimate of the timer and of the SPEF file of [Writing SPEF](#writing-spef), which has one resistor for each tree edge. The congestion estimate of `route.estimate` and the global router build their own trees from the two Prim-Dijkstra knobs. The delay model that uses them is in [Timing analysis](/guide/timing/timing-analysis/#wire-delay-and-driver-model), and the choice of the trees and their error are on the [Steiner trees](/design/timing/steiner-trees/) page.
 </GuideSection>
 
 ## Estimating RC from placement

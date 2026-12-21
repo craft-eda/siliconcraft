@@ -11,26 +11,39 @@ import PrimDijkstra from "../../../../components/PrimDijkstra.tsx";
 ```mermaid
 flowchart TD
   net["Net: pins, pins[0] the driver"] --> sort["Sort by x, y, pin ID"]
-  sort --> deg{"pins <= timing.pd_degree?"}
+  sort --> deg{"pins <= pd_degree of the caller?"}
   deg -- yes --> flute["FLUTE: tables up to 9 pins, net breaking above"]
   deg -- no --> graph["Rectilinear spanning graph: eight octant sweeps"]
-  graph --> pd["Prim-Dijkstra with timing.pd_alpha on the graph, then Steinerisation"]
+  graph --> pd["Prim-Dijkstra with pd_alpha of the caller on the graph, then Steinerisation"]
   flute --> tree["Tree: pins, Steiner points, edges in preorder"]
   pd --> tree
 ```
 
-- **FLUTE** for nets with at most `timing.pd_degree` pins (11, `proposed`). It follows FLUTE [@flute08]: degree 2 and 3 are solved directly, degree 4 to 9 come from the lookup tables (exact), and larger nets are broken. Net breaking follows FLUTE [@flute08, section VI]: the optimal break of theorems 3 and 4 if a corner cluster exists, else the heuristic score of section VI-B with accuracy `A = 3` (section VI-C). The two sub-trees are joined at the breaking pin, the redundant edges at the pin are removed, and the tree around the pin is rebuilt from the tables if it has at most 9 pins. `A` is a constant of the code, not a knob. Where the paper is open, the code chooses:
+**Which tree for which reader.** The caller gives the degree limit and the weight (`SteinerKnobs`), and there are two callers with two answers:
+
+| Reader | Tree | Knobs |
+|---|---|---|
+| The wire estimate before routing: the Steiner wire model of every timer (`sc-timing`, `para`), the trees of the stage `buffer` and of the rebuffering of an unrouted placement, the key of the buffered-net model | Minimum length: FLUTE at every degree (`SteinerKnobs::min_length`) | `timing.estimate_tree = min_length` (default, `measured`); `shallow` gives FLUTE up to `timing.pd_degree` pins and Prim-Dijkstra above |
+| The topology of the global router and of its estimate (`route.global`, `route.estimate`, the congestion estimate of placement), the stage wire of the clock tree builders (`cts.build`, `cts.refine`) and the Steiner wire of `cts.report` (at the defaults of the two knobs) | FLUTE up to `timing.pd_degree` pins, Prim-Dijkstra with `timing.pd_alpha` above | `timing.pd_degree` (11, `proposed`), `timing.pd_alpha` (0.45, `proposed`) |
+
+- **The estimate is the shortest tree.** A wire estimate is a prediction of the routed net, and a router builds a tree near the minimum length unless the net is critical. The shallow tree gives the far sinks of a net of tens to hundreds of loads a short path from the driver and pays with length; against a routed and extracted design it has half the wire delay at the sinks of nets of 21 to 50 loads and 13 percent too much capacitance, so the flow that reads it does not see the wire of such nets (evidence below). The minimum-length tree shows that wire, and the placed setup repair acts on it: it ranks the drivers of a path by their load delay plus the delay of the wire to the sink of the path (see [the setup repair](/design/frontend-and-synthesis/timing-driven/engine/)), so the driver of a net with many loads and a far critical sink is worked. With the rank by the load delay alone such a driver comes behind drivers with a smaller total, and the endpoint is left with the wire the estimate shows. `wire::steiner_knobs` of `sc-timing` is the one function of every reader of the estimate, so the timer and the buffering see the same wire.
+- **The router and the clock tree builders keep their trees.** The topology of the global router and the stage wire of the clock tree builders read the two Prim-Dijkstra knobs (`wire::pd_knobs`) and never `timing.estimate_tree`, so a routing result and a built clock tree do not depend on the choice of the estimate, and each can be measured apart. The cost is that above 11 pins the estimate and the router build different trees, and that the stage wire the clock tree builders predict is 5 to 10 percent longer than the wire the timer then measures on a net above 11 pins. The evidence below has no clock net and no routed result of ours, so neither is decided by it.
+- **No knob is ignored without a word.** Under `min_length` the estimate reads neither `timing.pd_degree` nor `timing.pd_alpha`. A timer that is built with one of them off its default says so once (`TIM0448`): the value applies to the router and the clock tree builders, and to the estimate only under `shallow`.
+
+The builder:
+
+- **FLUTE** for nets with at most `pd_degree` pins of the caller (every net of the estimate; 11 in the router, `proposed`). It follows FLUTE [@flute08]: degree 2 and 3 are solved directly, degree 4 to 9 come from the lookup tables (exact), and larger nets are broken. Net breaking follows FLUTE [@flute08, section VI]: the optimal break of theorems 3 and 4 if a corner cluster exists, else the heuristic score of section VI-B with accuracy `A = 3` (section VI-C). The two sub-trees are joined at the breaking pin, the redundant edges at the pin are removed, and the tree around the pin is rebuilt from the tables if it has at most 9 pins. `A` is a constant of the code, not a knob. Where the paper is open, the code chooses:
   - The pins at which a net may be broken are $\delta n \le r \le n - \delta n + 1$, the range of section VI-B, with `delta = 1/4` (measured below), and never below pin 3 or above pin `n - 2` (the range of the experiments of section VII).
   - Of several optimal breaks (theorems 3 and 4) the most even split is taken, the lower one if two are equal.
   - The local refinement at the breaking pin runs at every accuracy. The paper's implementation skips it for `A <= 4` to save time.
-- **Prim-Dijkstra** for larger nets, with `timing.pd_alpha` (0.45, `proposed`): the Prim-Dijkstra rule $\alpha \cdot \mathrm{path\ length} + \mathrm{distance}$ [@pd18], ties by pin ID, then a Steinerisation that removes the overlap of the edges at each node, leaves first. The Steinerisation is our own formulation, not HVW (Ho, Vijayan and Wong, whose text was not read). [@pd18, section 5] and [@flute08, section VI-B] describe the idea only in prose. It is sound by its stated properties: the median point of three points lies in the box of each pair, so the paths from the node to the two neighbours keep their length, the tree stays a tree, and its length falls by the gain, so the loop ends. The pool of the nearest 64 neighbours per node (`OVERLAP_POOL`) and the two passes are `proposed`, not measured. The flip step PD-II and the detour-aware step DAS of Prim-Dijkstra [@pd18] are not implemented. The pairs that the rule compares are the edges of a rectilinear spanning graph (below), so a net of `n` pins takes $O(n \log n)$ work to grow.
+- **Prim-Dijkstra** for larger nets (the router, and the estimate under `shallow`), with `timing.pd_alpha` (0.45, `proposed`): the Prim-Dijkstra rule $\alpha \cdot \mathrm{path\ length} + \mathrm{distance}$ [@pd18], ties by pin ID, then a Steinerisation that removes the overlap of the edges at each node, leaves first. The Steinerisation is our own formulation, not HVW (Ho, Vijayan and Wong, whose text was not read). [@pd18, section 5] and [@flute08, section VI-B] describe the idea only in prose. It is sound by its stated properties: the median point of three points lies in the box of each pair, so the paths from the node to the two neighbours keep their length, the tree stays a tree, and its length falls by the gain, so the loop ends. The pool of the nearest 64 neighbours per node (`OVERLAP_POOL`) and the two passes are `proposed`, not measured. The flip step PD-II and the detour-aware step DAS of Prim-Dijkstra [@pd18] are not implemented. The pairs that the rule compares are the edges of a rectilinear spanning graph (below), so a net of `n` pins takes $O(n \log n)$ work to grow.
 - **BI1S** (`bi1s.rs`) [@kr92] is the length oracle of the tests and is built only for tests. The exact reference of the optimality tests is a Dreyfus-Wagner search [@dw71] on the Hanan grid [@hanan66].
 
 `steiner_counted` also returns the work: sorting steps, table solutions evaluated, search tree and heap operations (each counted as the base 2 logarithm of the size), graph edges relaxed and edge pairs compared. It depends on the pins only; the caller charges it to the job. Nothing here reads a clock or a thread count.
 
 ### The Prim-Dijkstra rule
 
-Prim-Dijkstra grows the tree from the driver. Each step adds the pin `v` and its parent `u` in the tree with the smallest $\alpha \cdot \mathrm{path\ length}(u) + \mathrm{distance}(u, v)$, where the path length runs from the driver to `u` in the tree and the distance is Manhattan. `alpha` trades the two measures of the evidence below: 0 gives the shortest spanning tree, 1 the shortest path to every pin. The figure builds the tree of twelve pins at `timing.pd_alpha` and lets the slider change `alpha`.
+Prim-Dijkstra grows the tree from the driver. Each step adds the pin `v` and its parent `u` in the tree with the smallest $\alpha \cdot \mathrm{path\ length}(u) + \mathrm{distance}(u, v)$, where the path length runs from the driver to `u` in the tree and the distance is Manhattan. `alpha` trades the two measures of the evidence below: 0 gives the shortest spanning tree, 1 the shortest path to every pin. The figure builds the tree of twelve pins at `timing.pd_alpha` and lets the slider change `alpha`; at 0 the far pins hang at the end of a long path, the shape the minimum-length tree of the estimate has.
 
 <PrimDijkstra client:visible />
 
@@ -63,6 +76,68 @@ The all-pairs growth stays in the code only as `pd::grow_dense` under `cfg(test)
 - Provenance of the code: `lookup` in `flute.rs` follows OpenROAD `src/stt/src/flt/flute.cpp` (BSD-3-Clause), function `flutes_low_degree` (`flutes_LD` in FLUTE 3.1). That function defines how the tables are read: the group index, the horizontal flip, the numbering of the gaps and nodes, and the swap of the neighbours of the top pair and the bottom pair. The net breaking, the refinement and the Prim-Dijkstra tree are written from the papers.
 
 ## Evidence
+
+**The tree of the wire estimate against routed and extracted designs.** Four routed open designs, each timed three times by our timer on the same netlist and placement: the estimate with the shallow tree (`timing.estimate_tree = shallow`), the estimate with the minimum-length tree, and the extracted wires read with `io.read_spef`. The first design is the committed reference `bench/reference/ibex-routed` (sky130 `ibex.minimal`: synthesis, placement, clock tree, detailed route and extraction by the open flow, the extraction by OpenRCX). The other three are our netlists of `ibex.minimal` and `cv32e40p.default` on ASAP7 at 1000 ps and of `ibex.minimal` on sky130 at 8000 ps (`cargo xtask bench corpus pnr --stop-after def` with `opt.max_fanout = 0`), placed, routed and extracted by the open flow (`cargo xtask bench ref-pnr --route`). The wire delay of a sink is the interconnect delay our timer writes with `io.write_sdf`, the worse of rise and fall; the slew is that of the sinks on the worst path of each endpoint (`timing.report`); the capacitance is the wire capacitance of the net in the SPEF. Nets of the clock tree of the open flow are left out. Up to 10 loads the two trees are the same tree.
+
+| Design | Loads | Nets | Sinks | Wire delay per sink, ps: routed / shallow / minimum length | Sink slew minus routed, ps: shallow / minimum length | Wire capacitance over routed: shallow / minimum length |
+|---|---|---|---|---|---|---|
+| sky130 `ibex.minimal`, the reference | 11 to 20 | 188 | 2775 | 11.94 / 8.17 / 9.90 | +47.4 / +36.4 | 1.024 / 0.962 |
+| | 21 to 50 | 192 | 7138 | 38.03 / 20.65 / 29.84 | +29.6 / +2.4 | 1.131 / 1.029 |
+| sky130 `ibex.minimal`, our netlist | 11 to 20 | 173 | 2574 | 15.53 / 11.48 / 12.37 | +7.6 / -5.5 | 0.970 / 0.920 |
+| | 21 to 50 | 117 | 3818 | 31.84 / 19.15 / 25.76 | +11.1 / -1.9 | 1.098 / 1.010 |
+| ASAP7 `ibex.minimal` | 11 to 20 | 177 | 2472 | 6.27 / 3.74 / 4.39 | -2.7 / -2.9 | 0.904 / 0.850 |
+| | 21 to 50 | 145 | 4905 | 14.68 / 6.63 / 9.64 | -8.8 / -8.8 | 0.963 / 0.883 |
+| ASAP7 `cv32e40p.default` | 11 to 20 | 270 | 3735 | 7.68 / 5.27 / 5.80 | -5.1 / -6.0 | 0.937 / 0.892 |
+| | 21 to 50 | 232 | 7837 | 18.79 / 8.35 / 12.86 | -12.8 / -12.3 | 1.023 / 0.946 |
+| | 51 to 100 | 1 | 51 | 10.31 / 2.72 / 4.53 | | 0.962 / 0.915 |
+
+Endpoint slack, ours minus the routed design, over all endpoints:
+
+| Design | Endpoints | Worst slack, ps: shallow / minimum length / routed | Mean error (mean absolute error), ps: shallow | minimum length |
+|---|---|---|---|---|
+| sky130 `ibex.minimal`, the reference | 2399 | -628.9 / -515.1 / -619.2 | -87.5 (116.7) | -13.0 (91.9) |
+| sky130 `ibex.minimal`, our netlist | 2284 | -474.0 / -422.9 / -891.2 | +218.2 (236.6) | +243.8 (257.8) |
+| ASAP7 `ibex.minimal` | 2284 | -394.4 / -398.7 / -425.5 | +17.5 (18.2) | +16.8 (17.4) |
+| ASAP7 `cv32e40p.default` | 2305 | -263.3 / -263.2 / -290.1 | +15.1 (15.7) | +16.0 (16.6) |
+
+- **Wire delay.** In every class above 10 loads of every design the minimum-length tree is nearer: at 21 to 50 loads the shallow tree gives the sinks 44 to 60 percent of the routed wire delay, the minimum-length tree 66 to 81 percent. The shallow tree moves the far sinks of a net close to the driver, and the router does not.
+- **Capacitance.** The shallow tree is 5 to 10 percent longer at 11 to 50 loads. On sky130 that is capacitance the routed net does not have (1.13 against 1.03 of the routed value at 21 to 50 loads of the reference, 1.10 against 1.01 on our netlist), and the sink slew on the worst paths is 29.6 ps high against 2.4 ps (11.1 ps high against 1.9 ps low on our netlist). On ASAP7 the estimate is low in capacitance where the trees are equal (0.85 and 0.89 of the routed value at 5 to 10 loads, a class the table leaves out), so the extra length of the shallow tree covers part of that gap (0.96 and 1.02 against 0.88 and 0.95): the cause there is the capacitance per length, not the tree.
+- **Endpoints.** On the sky130 reference the mean slack error falls from -87.5 to -13.0 ps. The worst slack of that one design goes the other way: 10 ps pessimistic with the shallow tree, 104 ps optimistic with the minimum-length tree; the sign is that of the capacitance, and the worst 100 endpoints of the routed design move from -58.6 to +49.6 ps in the mean. On ASAP7 the endpoints do not tell the trees apart: the mean error is within 1 ps and the worst slack within 5 ps. Our netlist on sky130 does not decide the endpoints either: both estimates are optimistic by more than 200 ps in the mean, with a standard deviation of 180 ps, and the routed worst slack is 417 and 468 ps below them. An error of that size is not the tree; its cause is not known.
+- **What is left.** The total resistance of a net is about half of the extracted one, 0.36 to 0.60 in every class with either tree (0.28 and 0.29 on the one net of 51 loads). The estimate has a resistance per length and one stub per sink; the extraction also has the vias, the bends and the pin access of every piece. That is the larger part of the remaining error of the wire delay and it does not depend on the tree.
+- **Nets above 50 loads** are not in these designs but for one: the design-rule repair of the open flow splits them before it routes. So the classes above 50 loads have no open routed reference, and the comparison there needs a routed design that keeps such nets.
+
+**The flow with each tree.** `cargo xtask bench corpus pnr --stop-after legalize_new` (the legalised placement after the last timing repair), 16 threads, five runs a point (the target period and the target moved by 0.5 and 1 percent up and down), with the shallow tree in the estimate and with the default. The setup repair ranks the drivers with the wire in both flows. The end state of every run is then timed twice by `timing.report`, once with each tree, so the change of the flow is apart from the change of the estimate. Achieved period (the target minus the worst slack; the target when met), median [range] of the five runs, ps:
+
+| Point | Flow with the shallow tree: timed with shallow | timed with minimum length | Flow with `min_length`: timed with shallow | timed with minimum length | Cell area, um2: shallow / `min_length` |
+|---|---|---|---|---|---|
+| ASAP7 `ibex.minimal`, 1000 ps | 1413 [1403..1429] | 1425 [1408..1477] | 1400 [1399..1441] | 1400 [1397..1441] | 1867.8 / 1868.6 |
+| ASAP7 `ibex.minimal`, 700 ps | 1452 [1443..1460] | 1486 [1471..1514] | 1449 [1447..1467] | 1447 [1443..1465] | 1760.8 / 1763.6 |
+| ASAP7 `cv32e40p.default`, 1000 ps | 1228 [1223..1238] | 1229 [1226..1240] | 1229 [1216..1241] | 1230 [1216..1242] | 2636.5 / 2632.8 |
+| sky130 `ibex.minimal`, 8000 ps | 8080 [8059..8147] | 8080 [8059..8143] | 8106 [8008..8164] | 8096 [8008..8151] | 119002 / 117944 |
+| ASAP7 `ibex.minimal`, 2000 ps | met | met | 6 ps short in the median | met | 1662.6 / 1662.8 |
+| sky130 `ibex.minimal`, 13000 ps | met | met | met | met | 100763 / 100742 |
+
+- **The estimate.** The shallow tree reads the end state of its own flow 12 ps (1000 ps) and 34 ps (700 ps) better on ASAP7 `ibex.minimal` than the minimum-length tree reads the same netlists, and within 1 ps on the other two points: that is wire delay of nets of tens of loads that the shallow tree does not show.
+- **The flow.** Timed with the minimum-length tree, the flow with the default ends 25 ps better at 1000 ps on ASAP7 `ibex.minimal` (better in each of the five pairs of runs with the same target, by 9 to 37 ps; the ranges overlap) and 39 ps better at 700 ps (by 12 to 67 ps in each pair; the ranges are apart). It is 1 ps worse on `cv32e40p.default`, against a range of 15 ps, and 16 ps worse on sky130 at 8000 ps, worse in three of the five pairs, against a range of 84 ps. The points that meet their period meet it with either flow; at 2000 ps the shallow tree reads three of the five end states of the default flow as 6 to 24 ps short. Cell area is within 0.2 percent on ASAP7 and 0.9 percent lower on sky130 at 8000 ps, where the five runs of one flow span 3.1 percent. The wall time of the flow does not differ beyond the load of the hosts.
+- **Where it acts.** At 700 ps the stage `buffer` builds 64 and 63 trees (279 and 274 buffers) and the setup repair splits 1 to 2 and 1 to 6 nets a run. What changes is the sizing (197 and 217 cells upsized by the repair of the global placement) and which paths are critical: the endpoints whose worst path runs through a net above 50 loads fall from 1085 to 127 at 700 ps and from 652 to 155 at 1000 ps (median of the runs, timed with the minimum-length tree). Such nets stay in the design with either tree (14 of them at 700 ps): they are far below `timing.hfn.threshold` and break no design rule.
+
+**FLUTE at every degree: length and time** (`measure_flute_against_pd_on_large_nets`, ignored test of `sc-steiner`, release build, one thread, load average 9 to 17). Uniform pins at a constant density; ratios are FLUTE (accuracy 3) over Prim-Dijkstra at `alpha = 0.45`, the mean over the nets of a row; the radius is the longest path from the driver to a sink and PL the sum of the paths. Times are the sum over the nets of a row.
+
+| Pins | Nets | WL | Radius | PL | Time FLUTE | Time Prim-Dijkstra |
+|---|---|---|---|---|---|---|
+| 12 | 2000 | 0.936 | 1.15 | 1.14 | 0.057 s | 0.022 s |
+| 50 | 500 | 0.916 | 1.45 | 1.45 | 0.153 s | 0.033 s |
+| 100 | 200 | 0.917 | 1.58 | 1.60 | 0.157 s | 0.029 s |
+| 250 | 100 | 0.917 | 1.90 | 1.95 | 0.263 s | 0.040 s |
+| 1000 | 20 | 0.919 | 2.19 | 2.27 | 0.300 s | 0.034 s |
+| 5000 | 4 | 0.924 | 2.34 | 2.77 | 0.407 s | 0.036 s |
+| 20000 | 2 | 0.926 | 2.93 | 3.32 | 1.01 s | 0.079 s |
+| 100000 | 1 | 0.928 | 3.10 | 4.16 | 3.18 s | 0.233 s |
+| 759006 | 1 | 0.930 | 4.24 | 4.27 | 30.9 s | 2.41 s |
+
+FLUTE is 6 to 8 percent shorter and 2.6 (12 pins) to 14 times slower per net. It grows about as $n \log n$: 0.8 ms a net at 100 pins, 15 ms at 1000, 3.2 s at 100000 and 31 s for a net of the size of the largest net of the corpus. On the end states of the flow runs above (largest signal net 115 loads on `ibex.minimal`, 266 on `cv32e40p.default`) `timing.report` takes the same time with either tree. The price is paid by a design with an unbuffered net of $10^5$ pins and more in a timer that builds a tree for it; the stage `buffer` and the timing view of the phases `setup` and `restructure` of `optimize` give a net of at least `timing.hfn.threshold` load terminals the strip bound and no tree (`TIM0419`, see [delay calculation](/design/library-and-delay/delay-calculation/)).
+
+**Pins on one place.** FLUTE at every degree meets nets with many pins on one place (the sinks of a net before legalisation, the pins of a clock cell at its point). A bridge point is identified by its place and merged into the lowest pin there, so when pins of both sub-nets of a break lie on the place of its bridge point, each side merges it into a pin of its own. The join of the two sub-trees therefore links the lowest such pin of each side with an edge of length zero; without it the tree does not reach every pin. The tests are a driver with 2 to 60 sinks on one place and nets of 10 to 48 pins on two to four places. A net whose pins lie on different places never takes this path.
 
 **Crates.** `steiner-tree` 0.0.5 is GPL-3.0-or-later and fails cargo-deny (checked 2026-10-27, see the timing engine page). For the spanning graph (checked 2026-11-05): crates.io has no crate for a rectilinear spanning graph, a rectilinear minimum spanning tree or a Yao graph (searches "manhattan mst", "rectilinear spanning", "rectilinear minimum spanning tree", "spanning graph", "yao graph"). The maintained Delaunay crates, `spade` 2.15.1 (MIT OR Apache-2.0, released 2026-03-24) and `delaunator` 1.1.0 (ISC, released 2026-05-12), build the Euclidean triangulation on `f64` coordinates. Its edges contain a Euclidean minimum spanning tree, not a rectilinear one, and a Delaunay triangulation is not well defined in the rectilinear metric [@zsn02, section 1]. The sweep is about 60 lines over a `BTreeMap` with integer keys, so it is our own code: exact, with no float and no hash order.
 
@@ -179,7 +254,7 @@ The sweep of `pd_alpha` on the nine nets that PD builds at the default `pd_degre
 | 0.85 | 1.0065 | 3.1% | 0.568 | 1.0805 | 20.4% | 99% | 0.922 |
 | 1.00 | 1.8638 | 8.5% | 0.834 | 1.8997 | 24.0% | 195% | 0.919 |
 
-**Prim-Dijkstra against an independent extraction.** FLUTE is a reference for wirelength, not for delay, so the same placement is also compared with the trees that OpenROAD estimates from the placed DEF with the same unit RC (`bench timing-correlate --design ibex-small --set timing.pd_degree=D --set timing.pd_alpha=A`, OpenROAD at the revision of `nix/openroad-rev.nix`, a separate process; its tree builder is a black box here). Per net, the relative error of the total wire capacitance and of the largest Elmore delay of our SPEF against its SPEF, median and 99th percentile over the nets, the same placement in every row:
+**Prim-Dijkstra against an independent extraction.** FLUTE is a reference for wirelength, not for delay, so the same placement is also compared with the trees that OpenROAD estimates from the placed DEF with the same unit RC (`bench timing-correlate --design ibex-small --set timing.estimate_tree=shallow --set timing.pd_degree=D --set timing.pd_alpha=A`, OpenROAD at the revision of `nix/openroad-rev.nix`, a separate process; its tree builder is a black box here). Per net, the relative error of the total wire capacitance and of the largest Elmore delay of our SPEF against its SPEF, median and 99th percentile over the nets, the same placement in every row:
 
 | Setting | Wire C median | p99 | Largest Elmore median | p99 |
 |---|---|---|---|---|
@@ -221,10 +296,15 @@ In short, PD pays 1.4 percent of wirelength on nets of 4 to 7 pins (no gain), 5.
 - **Stand-in input, `timing.pd_degree`.** FLUTE and PD cost the same at degrees 10 and 11; from degree 12 PD costs less, and by more as the degree grows. Work does not decide it: PD takes less work than FLUTE between degree 10 and 255, and more above (about 26 times at 256 pins and up, 20 nets here). Prim-Dijkstra [@pd18] finds FLUTE shorter in both measures for 0.03 percent of the nets of 16 to 31 pins and none above, with its PD-II and DAS; with the PD here it is 27 percent of the nets at 16 to 17 pins.
 - **Stand-in input, `timing.pd_alpha`.** The sweep of `alpha` from 0 to 1 in steps of 0.05 on the 224455 nets that PD builds at degree 12 to 63 has its smallest (WL - 1) + (PL - 1) at 0.45 (0.0963; 0.0968 at 0.50, 0.0973 at 0.40, 0.0988 at 1.00, 0.1698 at 0.00). The 8428 nets of degree 64 and more have it at 0.40 (0.1153; 0.1159 at 0.45); over all 232883 nets of degree 12 and more it is 0.45 (0.0970). Prim-Dijkstra [@pd18] finds a knee at 0.35 for its huge nets with PD-II and DAS.
 
-Both knobs are `proposed`. On placed Ibex the data separate the groups of values named above and not the values inside them, the references (FLUTE, an independent extraction and the stand-in cost) put the optimum at different places, and the ISPD rule weighs wirelength and path length equally, which we chose. The PD here lacks PD-II and DAS. `measured` needs a rule that weighs wirelength, delay error and build time and that the owner has approved, and a placed design with nets of 12 to 30 pins.
+Both Prim-Dijkstra knobs are `proposed`. On placed Ibex the data separate the groups of values named above and not the values inside them, the references (FLUTE, an independent extraction and the stand-in cost) put the optimum at different places, and the ISPD rule weighs wirelength and path length equally, which we chose. The PD here lacks PD-II and DAS. `measured` needs a rule that weighs wirelength, delay error and build time and that the owner has approved, and a placed design with nets of 12 to 30 pins.
 
 ## Revisit when
 
+- A routed and extracted design with nets above 50 loads shows the shallow tree nearer in wire delay, slew and endpoint slack: the estimate goes back to `shallow`, or to a tree between the two.
+- The routed worst slack is optimistic on more designs than the one above: fix the resistance first (a resistance per tree edge and per bend, fitted on the path resistance of each sink, in place of one stub per sink), then compare the trees again.
+- The clock tree builders are measured with each tree (skew, latency, clock wire and the moves of the cells that give way to the buffers, on a benchmark design): their stage wire then follows `timing.estimate_tree` or stays, with the numbers here.
+- The global router is measured with FLUTE for every net: the router and the estimate then build the same tree at every degree, and `timing.pd_degree` and `timing.pd_alpha` go with the Prim-Dijkstra tree or stay for critical nets only.
+- A timer outside the stage `buffer` meets an unbuffered net of $10^5$ pins and more and its FLUTE tree shows in the run time: give such a net the strip bound in every timer, or the Prim-Dijkstra tree above a measured size.
 - A net whose tree gets a node of high degree (a driver with many sinks at equal cost, `alpha` near 1) takes long in the Steinerisation: keep the neighbours of a node sorted across its steps instead of sorting them at every step.
 - The time of nets of 12 to 255 pins matters (the graph takes about twice the time of the scan there), or the radius tail of those nets shows in timing: build them over all pairs below a measured size, which is still $O(n \log n)$ overall.
 - The knobs are measured again: measure them on the graph.

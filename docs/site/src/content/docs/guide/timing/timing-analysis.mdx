@@ -168,7 +168,7 @@ The Steiner trees take setup slack and add hold slack, since a longer wire delay
 The choices:
 
 - Without `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um` the unit values come from the technology, as the mean over the routing layers of signal nets. `wire.signal_layer_range` limits the layers, as two layer names, for example `["met2","met4"]`. Set both values or neither (`TIM0413`). `wire.clock_*` are the same for the nets of the clock.
-- `timing.pd_degree` and `timing.pd_alpha` choose the tree: nets with more pins than the degree get a Prim-Dijkstra tree, smaller ones a FLUTE tree. Keep the defaults unless you compare trees.
+- `timing.estimate_tree` chooses the tree: `min_length`, the default, gives every net the shortest tree; `shallow` gives nets with more than `timing.pd_degree` pins a Prim-Dijkstra tree with the weight `timing.pd_alpha`. Keep the default unless you compare trees; see [Wire trees](/guide/timing/extraction/#wire-trees).
 - In `timing.delay_calc = correlate` the driver is read through its current waveform (see [Current-source models](#current-source-models)): the design-rule repair, the clock tree checks, correlate reports and the flows that set `correlate`, as the kits of the benchmarks do. `gain` times with its fitted planes, which carry no waveform data, and reads the driver at the effective capacitance of the tables.
 
 The wires of a routed design come from `route.extract` or from a SPEF file instead; see [Extraction](/guide/timing/extraction/). The models and their error are on the [timing engine](/design/timing/timing-engine/) page.
