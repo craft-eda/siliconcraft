@@ -12,7 +12,10 @@
 //! which the AND trees are built again with the latest leaf nearest the output
 //! (`sc_synth::map::decompose`: the balancing of `sc_logic::balance`, the port of
 //! `Abc_NtkBalance` of ABC, with the arrival of each leaf as its level in gate delays of the
-//! cover model), and the cover with the higher worst output slack by its own times is spliced.
+//! cover model), and with `opt.restructure.sop` a third time in its sum-of-products form (the
+//! SOP balancing of `sc_logic::sop_balance`, which also looks through the complemented edges
+//! of a chain of selects), and the cover with the highest worst output slack by its own times
+//! is spliced.
 //! The region check compares the region as it was with the spliced cells, so it covers the
 //! decomposition too.
 //!
@@ -170,6 +173,10 @@ pub struct RestructureRound {
     pub replaced: u32,
     /// The cells the covers made.
     pub created: u32,
+    /// The regions spliced in an arrival-driven form.
+    pub decomposed: u32,
+    /// Of those, the regions spliced in their sum-of-products form.
+    pub sop_balanced: u32,
     /// Whether the round was kept.
     pub kept: bool,
     /// The figures after the covers, before the setup repair of the round.
@@ -378,6 +385,8 @@ struct Block {
     spliced: u32,
     replaced: u32,
     created: u32,
+    decomposed: u32,
+    sop_balanced: u32,
 }
 
 /// What the covers of a round came to.
@@ -426,6 +435,8 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
             unchanged: block.unchanged,
             replaced: block.replaced,
             created: block.created,
+            decomposed: block.decomposed,
+            sop_balanced: block.sop_balanced,
             kept: j.keep,
             covered: block.covered,
             after,
@@ -835,9 +846,10 @@ fn round_start(
 }
 
 /// The arrival-driven decomposition of each region before its cover (the balancing of
-/// `sc_logic::balance`, the port of `Abc_NtkBalance` of ABC, through
-/// `sc_synth::map::decompose`), with arrivals in gate delays of the cover model `line`; none
-/// when the model has no gate delay (`OPT0166`, once).
+/// `sc_logic::balance`, the port of `Abc_NtkBalance` of ABC, and with `opt.restructure.sop` the
+/// SOP balancing of `sc_logic::sop_balance`, through `sc_synth::map::decompose`), with arrivals
+/// in gate delays of the cover model `line`; none when the model has no gate delay (`OPT0166`,
+/// once).
 fn decomposition(
     env: &mut Env,
     line: &CellLine,
@@ -848,7 +860,8 @@ fn decomposition(
     if armed(RestructureFault::NoDecompose) {
         return None;
     }
-    let d = Decompose::of(line, s.libs, lib);
+    let d = Decompose::of(line, s.libs, lib)
+        .map(|d| d.with_sop(s.rk.sop && !armed(RestructureFault::NoSop)));
     if d.is_none() && round == 1 {
         env.emit(Diagnostic::new(
             RESTRUCTURE_NO_UNIT,
@@ -971,6 +984,8 @@ fn covers_on(
     let critical = RemapGenerator::critical(run, selector(wns_ps, band_ps), halo)
         .decomposing(decompose)
         .leaving_uncovered(!armed(RestructureFault::UncoveredFails));
+    #[cfg(feature = "testing")]
+    let critical = critical.taking_the_worse_form(armed(RestructureFault::WorseFormWins));
     let mut one = Rounds {
         limit: 1,
         generator: &critical,
@@ -1049,6 +1064,8 @@ fn block_of(
             unchanged: rep.2,
             replaced: 0,
             created: 0,
+            decomposed: 0,
+            sop_balanced: 0,
             kept: false,
             covered: figures(&f0, area0),
             after: figures(&f0, area0),
@@ -1077,6 +1094,8 @@ fn block_of(
         spliced: done.spliced,
         replaced: done.replaced,
         created: done.created,
+        decomposed: done.decomposed,
+        sop_balanced: done.sop_balanced,
     })
 }
 
@@ -1102,6 +1121,8 @@ struct Done {
     spliced: u32,
     replaced: u32,
     created: u32,
+    decomposed: u32,
+    sop_balanced: u32,
 }
 
 /// The hooks of the driver round of the covers: the placement of the new cells and the reads
@@ -1298,6 +1319,8 @@ impl RoundHooks for CoverRound<'_, '_> {
             spliced: rep.spliced,
             replaced: rep.replaced,
             created: rep.created,
+            decomposed: rep.decomposed,
+            sop_balanced: rep.sop_balanced,
         });
         Ok(Flow::Judge)
     }

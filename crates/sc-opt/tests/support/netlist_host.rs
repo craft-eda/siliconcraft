@@ -77,6 +77,7 @@ fn remap_fault_of(name: &str) -> Option<RemapFault> {
     match name {
         "remap.corrupt_splices" => Some(RemapFault::CorruptSplices),
         "remap.band_of_slack" => Some(RemapFault::BandOfSlack),
+        "remap.no_decompose" => Some(RemapFault::NoDecompose),
         _ => None,
     }
 }
@@ -120,6 +121,8 @@ fn restructure_fault_of(name: &str) -> Option<RestructureFault> {
         "restructure.no_die_clamp" => RestructureFault::NoDieClamp,
         "restructure.no_least_gain" => RestructureFault::NoLeastGain,
         "restructure.no_form_note" => RestructureFault::NoFormNote,
+        "restructure.no_sop" => RestructureFault::NoSop,
+        "restructure.worse_form_wins" => RestructureFault::WorseFormWins,
         "restructure.library_first" => RestructureFault::LibraryFirst,
         "restructure.no_rules_again" => RestructureFault::NoRulesAgain,
         "restructure.second_judgement_replaces" => RestructureFault::SecondJudgementReplaces,

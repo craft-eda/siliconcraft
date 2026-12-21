@@ -365,6 +365,9 @@ pub enum RemapFault {
     /// The critical band of a round is a share of the magnitude of the worst slack, not of the
     /// delay of the worst path, so it moves with the clock period (`remap.band_of_slack`).
     BandOfSlack,
+    /// No region is covered in an arrival-driven form, whatever `opt.remap_timing.decompose`
+    /// says (`remap.no_decompose`).
+    NoDecompose,
 }
 
 /// A fault of the choice of the adder architecture (pass `datapath`).
@@ -444,6 +447,12 @@ pub enum RestructureFault {
     /// when it does not keep the round, so a round that repair did not mend is taken back with
     /// the figures after it (`restructure.second_judgement_replaces`).
     SecondJudgementReplaces,
+    /// No region is covered in its sum-of-products form, whatever `opt.restructure.sop` says
+    /// (`restructure.no_sop`).
+    NoSop,
+    /// An arrival-driven form of a region is taken when the worst output slack of its cover is
+    /// lower than that of the covers before it, not higher (`restructure.worse_form_wins`).
+    WorseFormWins,
 }
 
 /// A fault of the area recovery (pass `recover_area`).
@@ -723,6 +732,7 @@ pub fn arm_remap(f: RemapFault) -> sc_synth::rewrite::Armed {
     match f {
         RemapFault::CorruptSplices => sc_synth::rewrite::Hooks::corrupt_splices(),
         RemapFault::BandOfSlack => sc_synth::rewrite::Hooks::band_of_worst_slack(),
+        RemapFault::NoDecompose => sc_synth::rewrite::Hooks::no_arrival_forms(),
     }
 }
 
@@ -787,6 +797,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.unbuffer_one_sink",
     "remap.corrupt_splices",
     "remap.band_of_slack",
+    "remap.no_decompose",
     "restructure.corrupt_splices",
     "restructure.keep_without_gain",
     "restructure.start_when_met",
@@ -806,6 +817,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "restructure.library_first",
     "restructure.no_rules_again",
     "restructure.second_judgement_replaces",
+    "restructure.no_sop",
+    "restructure.worse_form_wins",
     "recover.smallest_member",
     "recover.rules_unchecked",
     "recover.slack_unchecked",
@@ -933,7 +946,7 @@ mod bit_tests {
             ),
             (
                 Fault::Restructure(RestructureFault::CorruptSplices),
-                Fault::Restructure(RestructureFault::SecondJudgementReplaces),
+                Fault::Restructure(RestructureFault::WorseFormWins),
             ),
             (
                 Fault::Recover(RecoverFault::SmallestMember),
@@ -1034,8 +1047,8 @@ impl TrialFault {
 #[cfg(feature = "testing")]
 impl RestructureFault {
     /// The number of variants: the last one plus one. A variant added after
-    /// `UnboundedRegions` changes this line.
-    const COUNT: u8 = RestructureFault::SecondJudgementReplaces as u8 + 1;
+    /// `WorseFormWins` changes this line.
+    const COUNT: u8 = RestructureFault::WorseFormWins as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

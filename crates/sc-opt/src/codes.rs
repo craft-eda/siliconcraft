@@ -209,6 +209,9 @@ pub const RESTRUCTURE_KEPT: Code = Code::note("OPT0168");
 pub const RESTRUCTURE_FORM_UNCOVERED: Code = Code::note("OPT0169");
 /// The design-rule repair of a restructure round ran again after its setup repair.
 pub const RESTRUCTURE_RULES_AGAIN: Code = Code::note("OPT0230");
+/// The step model has no gate delay to turn arrivals into levels; the timing remap covers no
+/// region in an arrival-driven form.
+pub const REMAP_NO_UNIT: Code = Code::warning("OPT0232");
 /// A pass of the area recovery could not be taken back.
 pub const REMAP_RECOVER_UNDO_FAILED: Code = Code::error("OPT0087");
 /// Nets that need more than one stage of the largest allowed buffer (`select = stage`).
@@ -716,6 +719,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The phase `restructure` of `optimize` covers a region whose cover misses a required time a second time, in its arrival-driven form (the AND trees built again with the latest input nearest the output), and takes the better cover. For the regions this note counts, the arrival-driven form has logic that no usable cell of the libraries implements, so it has no cover and the region has the cover of the form the netlist has. The result is correct; the regions miss a form that could be faster. Check `synth.dont_use` and the cells of the library. The message gives the round and the count of regions. The note stays when its round is taken back: the next run would cover the same regions the same way. Severity: note.",
     },
     CodeInfo {
+        code: REMAP_NO_UNIT,
+        summary: "the timing remap has no gate delay for the arrival-driven forms",
+        explanation: "The stage `remap` of `synthesize` covers a region whose cover misses a required time also in its arrival-driven forms (`opt.remap_timing.decompose`), with arrivals counted in gate delays: the delay of the smallest usable 2-input AND cell of any phase (else of the inverter) at the reference load. The step model gives no delay above zero for that cell, so each region is covered in the form its cells have only. Check the timing tables of that cell, or set `opt.remap_timing.decompose = none`. Severity: warning.",
+    },
+    CodeInfo {
         code: RESTRUCTURE_NO_UNIT,
         summary: "the restructuring has no gate delay for the decomposition",
         explanation: "The phase `restructure` of `optimize` orders the inputs of the logic of a region by their arrival before it covers the region, with arrivals counted in gate delays: the delay of the smallest usable 2-input AND cell of any phase (else of the inverter) at the reference load. The cover model gives no delay above zero for that cell, so no region is decomposed and each is covered in the form its cells have. Check the timing tables of that cell. Severity: warning.",
@@ -1040,6 +1048,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 133);
+        assert_eq!(CODES.len(), 134);
     }
 }

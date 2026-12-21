@@ -49,7 +49,8 @@ use sc_synth::rewrite::{
     ScopeReport, Selector, Verdict, fixed_names,
 };
 use sc_synth::{
-    CellLine, CutRank, DontUse, MapKnobs, MapOpts, MatchLib, NoWire, RegionRun, Relax, TimerError,
+    CellLine, CutRank, Decompose, DontUse, MapKnobs, MapOpts, MatchLib, NoWire, RegionRun, Relax,
+    TimerError,
 };
 use sc_timing::regime::{GAIN_MODEL, fixed_notes};
 use sc_timing::{Figures, GainView, Regime, Timing, TimingKnobs};
@@ -58,7 +59,7 @@ use serde::Serialize;
 
 use crate::OptRemapTimingKnobs;
 use crate::codes::{
-    REMAP_AREA_UNDONE, REMAP_MET, REMAP_NO_GAIN, REMAP_NO_GATE, REMAP_NO_SLACK,
+    REMAP_AREA_UNDONE, REMAP_MET, REMAP_NO_GAIN, REMAP_NO_GATE, REMAP_NO_SLACK, REMAP_NO_UNIT,
     REMAP_RECOVER_UNDO_FAILED, REMAP_ROUND_LIMIT, REMAP_UNDO_FAILED,
 };
 use crate::rewrite::{RoundView, Sized, drivers_of, in_tree_regime, size_by_gain, topo_order};
@@ -335,6 +336,10 @@ pub struct RemapRound {
     pub replaced: u32,
     /// The gates made.
     pub created: u32,
+    /// The regions spliced in an arrival-driven form (`opt.remap_timing.decompose`).
+    pub decomposed: u32,
+    /// Of those, the regions spliced in their sum-of-products form.
+    pub sop_balanced: u32,
     /// The cells whose master the sizing changed.
     pub resized: u32,
     /// The cells the area recovery after the sizing made smaller again.
@@ -377,6 +382,8 @@ fn no_edit_round(rep: &ScopeReport, cur: RemapFigures) -> RemapRound {
         regions: rep.regions,
         replaced: 0,
         created: 0,
+        decomposed: 0,
+        sop_balanced: 0,
         resized: 0,
         recovered: 0,
         recovered_area_um2: 0.0,
@@ -499,6 +506,7 @@ impl RemapTiming {
     ])
     .with_codes(&[
         "OPT0080", "OPT0081", "OPT0082", "OPT0083", "OPT0084", "OPT0085", "OPT0086", "OPT0087",
+        "OPT0232", "SYN0436",
         "SYN0429", "SYN0432", "SYN0433", "SYN0461", "SYN0465",
     ])
     .with_phases(&["remap"])
@@ -640,6 +648,29 @@ fn two_output_cells(d: &sc_db::Design) -> u64 {
         }
     }
     n
+}
+
+/// The arrival-driven forms of the critical rounds for `opt.remap_timing.decompose` = `mode`
+/// (`sc_synth::map::decompose`), with arrivals in gate delays of the step model `line`; none
+/// for `none`, and none with the warning `OPT0232` when the model has no gate delay.
+fn forms(
+    env: &mut Env,
+    mode: &str,
+    line: &CellLine,
+    libs: &sc_db::LibSet,
+    lib: &MatchLib,
+) -> Option<Decompose> {
+    if mode == "none" || sc_synth::rewrite::Hooks::current().no_forms() {
+        return None;
+    }
+    let d = Decompose::of(line, libs, lib).map(|d| d.with_sop(mode == "sop"));
+    if d.is_none() {
+        env.emit(Diagnostic::new(
+            REMAP_NO_UNIT,
+            "the step model has no delay for the reference cell of the library: the regions are covered in the form their cells have only",
+        ));
+    }
+    d
 }
 
 #[allow(
@@ -796,7 +827,8 @@ fn body(
     let sat = SatKnobs::from_values(&ctx.env.knobs)?;
     let checks = sc_synth::self_check_on(&ctx.env.knobs)?
         .then(|| sc_synth::check_opts(&*ctx.env, &check, &sat));
-    let critical = RemapGenerator::critical(run(opts.multi_output), select.clone(), halo);
+    let critical = RemapGenerator::critical(run(opts.multi_output), select.clone(), halo)
+        .decomposing(forms(ctx.env, &rk.decompose, &line, libs0, &lib));
     let mut st = an.lease::<EngineState>(ctx.db, ctx.env, fixed, ())?;
     // The marked cells and nets are no gates of a region and are not sized.
     let marks = view.dont_touch();
@@ -974,6 +1006,8 @@ impl RemapRounds<'_> {
             regions: rep.regions,
             replaced: rep.replaced,
             created: rep.created,
+            decomposed: rep.decomposed,
+            sop_balanced: rep.sop_balanced,
             resized: p.resized.resized,
             recovered: recovery.cells,
             recovered_area_um2: recovery.area_delta_um2,

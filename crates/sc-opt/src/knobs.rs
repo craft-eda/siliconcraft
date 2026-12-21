@@ -187,6 +187,13 @@ sc_api::knobs! {
         /// Whether one area remap of the cells the kept rounds made follows the rounds, under
         /// the required times of the worst slack the rounds reached.
         area_remap: bool = true, any, proposed, experimental, semantic;
+        /// The arrival-driven forms a region of a critical round is also covered in when its
+        /// cover misses a required time: `none` (only the form the netlist has), `balance`
+        /// (also with its AND trees built again by the arrivals of their inputs) or `sop` (also
+        /// that, and with the nodes on its late paths as balanced sums of products of their
+        /// cuts). The cover with the highest worst output slack is taken. The area remap has
+        /// one form only.
+        decompose: String = "sop", one_of("none", "balance", "sop"), literature("mishchenko11 (delay optimisation by SOP balancing: the form `sop`)"), experimental, semantic;
     }
 }
 
@@ -218,6 +225,11 @@ sc_api::knobs! {
         /// (design page "Restructuring on the placed netlist", which states the memory of the
         /// phase).
         region_cost: i64 = 60, range(1, 100_000_000), proposed, experimental, semantic;
+        /// Whether a region whose cover misses a required time is also covered in its
+        /// sum-of-products form: the nodes on its late paths as balanced sums of products of
+        /// their cuts, which moves a late input up through a chain of selects. Off, the
+        /// arrival-driven form is the one with the AND trees built again.
+        sop: bool = true, any, literature("mishchenko11 (delay optimisation by SOP balancing)"), experimental, semantic;
     }
 }
 

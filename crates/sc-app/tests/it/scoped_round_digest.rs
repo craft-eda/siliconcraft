@@ -193,6 +193,13 @@ fn record(d: &Design, period: u32, client: Client, region_cost: Option<i64>) -> 
     let out = match client {
         Client::RemapTiming => {
             knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
+            // The cases fix the round engine, so a region has the form of the netlist only: an
+            // arrival-driven form changes which rounds are kept (its cases are in `sc-opt`).
+            knob(
+                &mut c,
+                "opt.remap_timing.decompose",
+                KnobValue::Str("none".to_owned()),
+            );
             crate::synth_check::stage(&reg, &mut c, "remap", json!({}))
                 .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
         }
@@ -218,7 +225,7 @@ fn at_threads(n: usize, d: &Design, period: u32, client: Client, rc: Option<i64>
 const BASELINE: &[(&str, &str)] = &[
     (
         "ripple.tight.remap_timing",
-        "9cfaa21a69089ffe53ac0e1b0d88a916e66323358ffe902d78ed36ebde9a4ef0",
+        "3a6b875d40206c8c7999107aa53f9933cbc0f92071f6cc016860ac6301d399bb",
     ),
     (
         "ripple.tight.map_critical",
@@ -242,7 +249,7 @@ const BASELINE: &[(&str, &str)] = &[
     ),
     (
         "chain.tight.remap_timing",
-        "40935059db66b4c53070430bd0b69d91f3317453a6848fc8dd7fa79d5a50e21f",
+        "35e33e6e6858b2439cc1f7b8b9ad363903fbb69497066a5107b1d2427c9ac3b2",
     ),
     (
         "chain.tight.map_critical",
@@ -266,7 +273,7 @@ const BASELINE: &[(&str, &str)] = &[
     ),
     (
         "ripple_constant.tight.remap_timing",
-        "52d20d2fda6ce1166a0fc696ca11e8d6b3b743faec9cbc644811f58ed3523c16",
+        "a362ab8439ebc3df380f604427f510afcf4c5c8ca2b9c4d8b66ba9d6280c099a",
     ),
     (
         "ripple_constant.tight.map_critical",
@@ -290,7 +297,7 @@ const BASELINE: &[(&str, &str)] = &[
     ),
     (
         "parallel.tight.remap_timing",
-        "fb64f50e7f4736c1c654d7bc06348bef566feed1c0638c82d75bbd71fe0c1261",
+        "c200a6993869e2b09f66cf07db9d2704e0e467333bf9848e96f0520559cdb382",
     ),
     (
         "parallel.tight.map_critical",
@@ -314,7 +321,7 @@ const BASELINE: &[(&str, &str)] = &[
     ),
     (
         "parallel.tight.remap_timing.small_regions",
-        "9c011e717bb7c0fa4888bc012a62b3573d53e2c2d152bdee5b14c7130d2e1fbf",
+        "210d5a8225a88ecfdd489d4a6ce6769bdec8d3db522b95e1831abbaf3504d92b",
     ),
     (
         "parallel.tight.map_critical.small_regions",

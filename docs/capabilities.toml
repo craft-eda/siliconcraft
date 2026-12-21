@@ -2623,9 +2623,9 @@ guide = "synthesis/logic-optimisation#collapse-and-decomposition"
 name = "SOP collapse with arrival-ordered decomposition"
 need = "Collapse a cone to sum-of-products and decompose it in arrival order."
 reference = "none"
-status = "planned"
+status = "in-progress"
 issues = [285]
-note = "Expected impact: high. Published source: Mishchenko, Brayton, Jang ICCAD 2011; Singh et al. ICCAD 1988 (variant of)."
+note = "A region of the timing remap of synthesis and of the placed restructuring whose cover misses a required time is also covered with the nodes on its late paths built as balanced sums of products of their cuts, and the faster cover is kept. A whole cone is not collapsed. Published source: Mishchenko, Brayton, Jang ICCAD 2011; Singh et al. ICCAD 1988 (variant of)."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#depth-reduction"

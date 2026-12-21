@@ -81,7 +81,7 @@ const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
 /// `region_cost` (`opt.restructure.*`), `halo` and `multi_output` (`map.scope_halo`,
 /// `map.multi_output`), `wns_band_pct` (`opt.repair_timing.wns_band_pct`, the band of the
 /// judge), `wire` and `delay_calc` (`timing.wire`, `timing.delay_calc`), `dont_use` (a list of
-/// name patterns, `synth.dont_use`).
+/// name patterns, `synth.dont_use`) and `sop` (`opt.restructure.sop`).
 const RESTRUCTURE_OPTIONS: &[(&str, &str)] = &[
     ("rounds", "opt.restructure.rounds"),
     ("band_pct", "opt.restructure.band_pct"),
@@ -92,7 +92,13 @@ const RESTRUCTURE_OPTIONS: &[(&str, &str)] = &[
     ("wire", "timing.wire"),
     ("delay_calc", "timing.delay_calc"),
     ("dont_use", "synth.dont_use"),
+    ("sop", "opt.restructure.sop"),
 ];
+
+/// The option of `remap_timing` and the knob it sets: `decompose`
+/// (`opt.remap_timing.decompose`). Its other knobs (`opt.remap_timing.*`, `map.*`) are at their
+/// defaults.
+const REMAP_OPTIONS: &[(&str, &str)] = &[("decompose", "opt.remap_timing.decompose")];
 
 /// The options of `recover_area` and the knobs they set: `max_passes`
 /// (`opt.recovery.max_passes`), `setup_margin` and `ripple_ps` (`opt.repair_timing.*`), `max_fanout`
@@ -327,7 +333,10 @@ fn run_call(
             let mut pass = Rebuffer::default();
             run_pass(env, &mut pass, subject, &NoCheck)?;
         }
-        Call::RemapTiming => {
+        Call::RemapTiming(knobs) => {
+            for (k, v) in knobs {
+                env.knobs.insert(k.clone(), v.clone());
+            }
             run_pass(env, &mut RemapTiming::default(), subject, &NoCheck)?;
         }
         Call::RestructureTiming(knobs) => {
@@ -352,8 +361,8 @@ enum Call {
     RepairDesign(bool, Vec<(String, KnobValue)>),
     /// `optimize`: the `legalize` flag and the knobs of its options.
     RepairSetup(bool, Vec<(String, KnobValue)>),
-    /// `remap_timing`: no option.
-    RemapTiming,
+    /// `remap_timing`: the knobs of its options.
+    RemapTiming(Vec<(String, KnobValue)>),
     /// `restructure_timing`: the knobs of its options.
     RestructureTiming(Vec<(String, KnobValue)>),
     /// `recover_area`: the knobs of its options.
@@ -558,16 +567,17 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
                 calls.push(Call::RecoverArea(knobs));
             }
             Item::Pass(p) if p.name == RemapTiming::META.name => {
-                if let Some((k, _)) = p.options.first() {
+                let (legalize, knobs) = read_options(p, "remap_timing", REMAP_OPTIONS, defs)?;
+                if legalize {
                     return Err(Diagnostic::new(
                         SYN1504,
                         format!(
-                            "column {}: `remap_timing` has no option `{k}`; it has none, its knobs are `opt.remap_timing.*` and `map.*`",
+                            "column {}: `remap_timing` runs on a netlist with no placement and places no cell",
                             p.column
                         ),
                     ));
                 }
-                calls.push(Call::RemapTiming);
+                calls.push(Call::RemapTiming(knobs));
             }
             Item::Pass(p) => {
                 return Err(Diagnostic::new(

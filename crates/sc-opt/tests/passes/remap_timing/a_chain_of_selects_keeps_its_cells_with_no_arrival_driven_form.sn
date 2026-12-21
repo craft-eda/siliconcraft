@@ -1,0 +1,85 @@
+# RUN: netlist(remap_timing{decompose="none"})
+sc.netlist 1
+liberty ../../../../sc-cmd-timing/tests/libs/timing.lib
+tech_lef ../../../../sc-cmd-timing/tests/libs/timing.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../../../sc-cmd-timing/tests/libs/sky130_fd_sc_hd__and2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+wire_rc 0.001 0.1
+sdc create_clock -name clk -period 0.9 [get_ports clk]
+sdc set_input_delay 0.85 -clock clk [get_ports a]
+sdc set_input_delay 0 -clock clk [get_ports {s0 d0 s1 d1}]
+sdc set_output_delay 0 -clock clk [get_ports y]
+module top (clk, a, s0, d0, s1, d1, y);
+  input clk, a, s0, d0, s1, d1;
+  output y;
+  wire ns0, ns1, p0, q0, m0, p1, q1;
+  sky130_fd_sc_hd__inv_1 i0 (.A(s0), .Y(ns0));
+  sky130_fd_sc_hd__nand2_1 g0 (.A(a), .B(s0), .Y(p0));
+  sky130_fd_sc_hd__nand2_1 g1 (.A(d0), .B(ns0), .Y(q0));
+  sky130_fd_sc_hd__nand2_1 g2 (.A(p0), .B(q0), .Y(m0));
+  sky130_fd_sc_hd__inv_1 i1 (.A(s1), .Y(ns1));
+  sky130_fd_sc_hd__nand2_1 g3 (.A(m0), .B(s1), .Y(p1));
+  sky130_fd_sc_hd__nand2_1 g4 (.A(d1), .B(ns1), .Y(q1));
+  sky130_fd_sc_hd__nand2_1 g5 (.A(p1), .B(q1), .Y(y));
+endmodule
+# CHECK: module top (clk, a, s0, d0, s1, d1, y);
+# CHECK-NEXT:   input clk;
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   input s0;
+# CHECK-NEXT:   input d0;
+# CHECK-NEXT:   input s1;
+# CHECK-NEXT:   input d1;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   wire ns0;
+# CHECK-NEXT:   wire ns1;
+# CHECK-NEXT:   wire p0;
+# CHECK-NEXT:   wire q0;
+# CHECK-NEXT:   wire m0;
+# CHECK-NEXT:   wire p1;
+# CHECK-NEXT:   wire q1;
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 i0 (
+# CHECK-NEXT:     .A(s0),
+# CHECK-NEXT:     .Y(ns0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g0 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .B(s0),
+# CHECK-NEXT:     .Y(p0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g1 (
+# CHECK-NEXT:     .A(d0),
+# CHECK-NEXT:     .B(ns0),
+# CHECK-NEXT:     .Y(q0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g2 (
+# CHECK-NEXT:     .A(p0),
+# CHECK-NEXT:     .B(q0),
+# CHECK-NEXT:     .Y(m0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 i1 (
+# CHECK-NEXT:     .A(s1),
+# CHECK-NEXT:     .Y(ns1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g3 (
+# CHECK-NEXT:     .A(m0),
+# CHECK-NEXT:     .B(s1),
+# CHECK-NEXT:     .Y(p1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g4 (
+# CHECK-NEXT:     .A(d1),
+# CHECK-NEXT:     .B(ns1),
+# CHECK-NEXT:     .Y(q1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g5 (
+# CHECK-NEXT:     .A(p1),
+# CHECK-NEXT:     .B(q1),
+# CHECK-NEXT:     .Y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK: // diag OPT0080: round 1 of the remap was undone: worst slack -66.532 -> -75.380 ps
