@@ -64,6 +64,20 @@ const KILL_GRACE: Duration = Duration::from_secs(5);
 /// detailed route then ends at its next check and stores, checks and writes its best state.
 pub(crate) const STOP_GRACE: Duration = Duration::from_secs(300);
 
+/// The share of the CPU limit that a tree may use after the SIGTERM of the limit. The grace
+/// of 300 s of wall time is not a bound on CPU time (a tree of many threads uses a thread count
+/// times the grace in it, and a command that does not look at the cancel for a long time runs on),
+/// so the tree is killed when its CPU time passes the limit by this share, whichever comes first.
+const CPU_KILL_MARGIN: f64 = 0.05;
+
+/// The least margin, so a command that must write what it keeps has CPU time to do it.
+const CPU_KILL_MARGIN_MIN: Duration = Duration::from_secs(10);
+
+/// The CPU time at which a tree that was asked to stop at `limit` is killed.
+pub(crate) fn cpu_kill_at(limit: Duration) -> Duration {
+    limit + limit.mul_f64(CPU_KILL_MARGIN).max(CPU_KILL_MARGIN_MIN)
+}
+
 /// Why the harness killed the tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -329,6 +343,30 @@ fn stop(
     }
 }
 
+/// Whether the tree has used the CPU time at which it is killed whatever the grace says.
+fn over_kill_cpu(lim: &Limits, tree_cpu: Option<f64>) -> bool {
+    lim.cpu
+        .zip(tree_cpu)
+        .is_some_and(|(c, used)| used >= cpu_kill_at(c).as_secs_f64())
+}
+
+/// The limit a tree has reached, if any: the time, the CPU time of the tree, the memory cap.
+fn limit_hit(lim: &Limits, elapsed: Duration, rss: u64, tree_cpu: Option<f64>) -> Option<Killed> {
+    if elapsed >= lim.timeout {
+        Some(Killed::Timeout)
+    } else if lim
+        .cpu
+        .zip(tree_cpu)
+        .is_some_and(|(c, used)| used >= c.as_secs_f64())
+    {
+        Some(Killed::CpuLimit)
+    } else if rss > lim.cap_kib {
+        Some(Killed::MemoryCap)
+    } else {
+        None
+    }
+}
+
 /// Runs `cmd` as described in the module documentation, with its output in `log`.
 #[allow(
     clippy::disallowed_methods,
@@ -386,19 +424,15 @@ pub(crate) fn measure_tree(mut cmd: Command, log: &Path, lim: Limits) -> Result<
         }
         let rss: u64 = tree.iter().map(|p| probe.rss_kib(*p)).sum();
         sampled = sampled.max(rss);
+        let tree_cpu = lim
+            .cpu
+            .map(|_| tree.iter().map(|p| probe.cpu_secs(*p)).sum::<f64>());
         if killed.is_none() {
-            if start.elapsed() >= lim.timeout {
-                killed = Some(Killed::Timeout);
-            } else if lim.cpu.is_some_and(|c| {
-                tree.iter().map(|p| probe.cpu_secs(*p)).sum::<f64>() >= c.as_secs_f64()
-            }) {
-                killed = Some(Killed::CpuLimit);
-            } else if rss > lim.cap_kib {
-                killed = Some(Killed::MemoryCap);
-            }
+            killed = limit_hit(&lim, start.elapsed(), rss, tree_cpu);
         }
         if let Some(why) = killed {
-            stop(main, &tree, why, rss > lim.cap_kib, lim.grace, &mut term_at);
+            let now = rss > lim.cap_kib || over_kill_cpu(&lim, tree_cpu);
+            stop(main, &tree, why, now, lim.grace, &mut term_at);
         } else {
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -694,6 +728,34 @@ mod tests {
         assert_eq!((m.exit_code, m.signal), (Some(5), None), "{m:?}");
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "kept\n");
         assert!(m.stop_s.is_some_and(|s| s < 10.0), "{m:?}");
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn a_command_that_ignores_the_sigterm_of_the_cpu_limit_is_killed_within_the_margin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let limit = Limits {
+            cpu: Some(Duration::from_secs(2)),
+            grace: Duration::from_secs(120),
+            ..lim(300, u64::MAX)
+        };
+        let m = measure_tree(
+            sh("trap '' TERM; while :; do :; done"),
+            &tmp.path().join("log"),
+            limit,
+        )
+        .unwrap();
+        assert_eq!(m.killed, Some(Killed::CpuLimit), "{m:?}");
+        let most = cpu_kill_at(Duration::from_secs(2)).as_secs_f64() + 1.0;
+        assert!(m.cpu_s <= most && m.wall_s < 20.0, "{m:?}");
+    }
+
+    #[test]
+    fn the_kill_point_of_the_cpu_limit_is_five_percent_or_ten_seconds_above_it() {
+        assert_eq!(
+            cpu_kill_at(Duration::from_secs(2000)),
+            Duration::from_mins(35)
+        );
     }
 
     #[test]

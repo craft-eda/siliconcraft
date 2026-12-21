@@ -286,6 +286,7 @@ fn the_file_has_the_published_shape() {
     let text = std::fs::read_to_string(dir.path().join("phases.json")).unwrap();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["schema_version"], 1);
+    assert!(v.get("partial").is_none(), "the final file is not partial");
     assert_eq!(v["threads"], 3);
     let p = &v["phases"][0];
     assert_eq!(p["step"], "s1");
@@ -674,4 +675,50 @@ fn place_route_cts_and_pdn_steps_record_their_phases() {
     assert!(groute[0].1 >= 1 && groute[1].1 == groute[0].1 && groute[2].1 == groute[0].1);
 
     nthu_phases(&mut s);
+}
+
+#[test]
+fn the_sampler_sleeps_longer_when_a_look_is_slow() {
+    // A look that takes 40 ms is followed by a sleep of 19 times that, so in one second the
+    // sampler looks once or twice. With a fixed 10 ms pause it would look about twenty times.
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c = Arc::clone(&calls);
+    let rec = Recorder::new(Some(Box::new(move || {
+        c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(40));
+        Some(4)
+    })));
+    record(&rec, || {
+        let _s = info_span!("step", path = "s1").entered();
+        let _a = info_span!("phase", name = "a").entered();
+        std::thread::sleep(Duration::from_millis(1500));
+    });
+    let n = calls.load(std::sync::atomic::Ordering::Relaxed);
+    assert!((1..=4).contains(&n), "{n} looks in 1.5 s");
+}
+
+#[test]
+fn the_table_so_far_is_written_while_the_run_goes_on() {
+    // A killed run leaves the last periodic write: the open phase counts its time up to it.
+    let dir = tempfile::tempdir().unwrap();
+    let rec = Recorder::new(Some(Box::new(|| Some(4))));
+    rec.set_snapshot_every(Duration::from_millis(50));
+    rec.set_snapshot_dir(Some(dir.path()));
+    rec.start();
+    let sub = tracing_subscriber::registry().with(PhaseLayer::new(Arc::clone(&rec)));
+    tracing::subscriber::with_default(sub, || {
+        let _s = info_span!("step", path = "s1").entered();
+        let _a = info_span!("phase", name = "a").entered();
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end && !dir.path().join("phases.json").is_file() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        let text = std::fs::read_to_string(dir.path().join("phases.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["partial"], true, "{text}");
+        assert_eq!(v["phases"][0]["path"], "a", "{text}");
+        assert!(v["phases"][0]["wall_s"].as_f64().unwrap() > 0.0, "{text}");
+    });
+    rec.finish();
 }

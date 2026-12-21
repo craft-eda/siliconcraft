@@ -858,6 +858,14 @@ impl Out for UiOut {
     }
 }
 
+/// Tells the user (the warning `APP0424`) that `stream.jsonl` reached its size cap, at the end of
+/// a run, for the drawn and the plain run alike.
+fn report_stream_cap(out: &mut impl Out, stream: Option<&StreamWriter>) {
+    if let Some(note) = stream.and_then(StreamWriter::capped) {
+        out.diag(note);
+    }
+}
+
 /// What the session thread needs besides the request.
 struct EngineEnv {
     tx: SyncSender<UiMsg>,
@@ -984,9 +992,15 @@ fn session(req: Request, env: EngineEnv) {
             }
             // The writer of `stream.jsonl` goes to the loop, which adds the live samples of the
             // running step to it, as for a flow.
+            let writer: Arc<std::sync::Mutex<Option<Arc<StreamWriter>>>> = Arc::default();
             let opened = {
                 let (tx, run_dir) = (tx.clone(), root.as_ref().map(|p| p.display().to_string()));
-                move |live| {
+                let writer = Arc::clone(&writer);
+                move |live: Option<Arc<StreamWriter>>| {
+                    writer
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone_from(&live);
                     let _ = tx.send(UiMsg::Opened {
                         live,
                         run_dir,
@@ -1006,6 +1020,11 @@ fn session(req: Request, env: EngineEnv) {
             if let Err(w) = sc_app::phases::write_run(root.as_deref()) {
                 out.diag(w);
             }
+            let stream = writer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            report_stream_cap(&mut out, stream.as_deref());
             let code = match done {
                 Ok((report, _)) => {
                     if req.print_output
@@ -1037,6 +1056,7 @@ fn session(req: Request, env: EngineEnv) {
     };
     let mut engine = opened.engine;
     let root = engine.root().map(std::path::Path::to_path_buf);
+    let stream = opened.live.clone();
     let _ = tx.send(UiMsg::Opened {
         live: opened.live,
         run_dir: root.as_ref().map(|p| p.display().to_string()),
@@ -1071,6 +1091,7 @@ fn session(req: Request, env: EngineEnv) {
         if let Err(w) = sc_app::phases::write_run(root.as_deref()) {
             out.diag(w);
         }
+        report_stream_cap(&mut out, stream.as_deref());
         if let Err(d) = engine.finish() {
             out.diag(d);
             code = 1;
@@ -1095,6 +1116,7 @@ fn session(req: Request, env: EngineEnv) {
     if let Err(w) = sc_app::phases::write_run(root.as_deref()) {
         out.diag(w);
     }
+    report_stream_cap(&mut out, stream.as_deref());
     let code = match engine.finish() {
         Ok(()) => 0,
         Err(d) => {
@@ -1124,7 +1146,7 @@ fn start_recording(
         }
         None => sc_app::trace::init_subscriber(None, None, false)?,
     }
-    sc_app::phases::begin_run();
+    sc_app::phases::begin_run(Some(root));
     Ok(())
 }
 
@@ -1365,6 +1387,31 @@ impl super::composer::Completer for SharedCatalog {
     reason = "test code"
 )]
 mod tests {
+    #[test]
+    fn a_stream_at_its_cap_gives_the_warning_to_the_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = StreamWriter::create_now(&dir.path().join("stream.jsonl")).unwrap();
+        w.set_max_bytes(10);
+        sc_app::stream::StreamListener::event(
+            &w,
+            &sc_app::stream::StreamEvent::Count {
+                step: "s".into(),
+                span: None,
+                done: 1,
+                total: 2,
+            },
+        );
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        report_stream_cap(&mut UiOut(tx.clone(), false), Some(&w));
+        match rx.try_recv() {
+            Ok(UiMsg::Diag(d)) => assert_eq!(d.code().as_str(), "APP0424"),
+            _ => panic!("no warning"),
+        }
+        let plain = StreamWriter::create_now(&dir.path().join("other.jsonl")).unwrap();
+        report_stream_cap(&mut UiOut(tx, false), Some(&plain));
+        assert!(rx.try_recv().is_err());
+    }
+
     use std::sync::atomic::AtomicUsize;
 
     use ratatui::buffer::Buffer;

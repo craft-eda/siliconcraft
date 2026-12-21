@@ -47,8 +47,16 @@ pub const FILE: &str = "phases.json";
 /// The version of the file.
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// How often the sampler looks at the running tasks.
+/// The least time between two looks of the sampler at the running tasks.
 const SAMPLE_EVERY: Duration = Duration::from_millis(10);
+
+/// The sampler sleeps at least this many times the time its last look took, so it uses at most
+/// one in `SAMPLE_COST_RATIO + 1` of one core (5 percent), however many tasks the process has.
+const SAMPLE_COST_RATIO: u32 = 19;
+
+/// How often the sampler writes the table so far to `phases.json` (when the run has a
+/// directory), so a run that is killed leaves its totals up to the last write.
+const SNAPSHOT_EVERY: Duration = Duration::from_secs(30);
 
 /// The number of tasks of this process that are running right now, or `None` if it cannot be
 /// told. The sampler calls it; a test can give another one.
@@ -177,6 +185,10 @@ pub struct Recorder {
     stop: AtomicBool,
     sampler: Mutex<Option<JoinHandle<()>>>,
     threads: AtomicUsize,
+    /// Where the sampler writes the table so far, if the run has a directory.
+    snapshot_dir: Mutex<Option<std::path::PathBuf>>,
+    /// The time between two writes of the table so far, in milliseconds.
+    snapshot_ms: std::sync::atomic::AtomicU64,
 }
 
 /// One row of [`Report`] and of `phases.json`.
@@ -210,6 +222,9 @@ pub struct Report {
 #[derive(Serialize)]
 struct File<'a> {
     schema_version: u32,
+    /// Set in the table written while the run goes on, never in the final file.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    partial: bool,
     threads: usize,
     phases: &'a [PhaseRow],
 }
@@ -220,6 +235,11 @@ impl Report {
     /// # Errors
     /// `IO0002` if the file cannot be written.
     pub fn write(&self, dir: &Path, threads: usize) -> Result<(), Diagnostic> {
+        self.write_to(&dir.join(FILE), threads, false)
+    }
+
+    /// Writes the file at `path`.
+    fn write_to(&self, path: &Path, threads: usize, partial: bool) -> Result<(), Diagnostic> {
         let rows: Vec<PhaseRow> = self
             .phases
             .iter()
@@ -232,13 +252,13 @@ impl Report {
             .collect();
         let file = File {
             schema_version: SCHEMA_VERSION,
+            partial,
             threads,
             phases: &rows,
         };
         let mut text = serde_json::to_string(&file).unwrap_or_default();
         text.push('\n');
-        let path = dir.join(FILE);
-        std::fs::write(&path, text).map_err(|e| io_error("write", &path, &e))
+        std::fs::write(path, text).map_err(|e| io_error("write", path, &e))
     }
 }
 
@@ -253,6 +273,10 @@ impl Recorder {
             stop: AtomicBool::new(false),
             sampler: Mutex::new(None),
             threads: AtomicUsize::new(0),
+            snapshot_dir: Mutex::new(None),
+            snapshot_ms: std::sync::atomic::AtomicU64::new(
+                u64::try_from(SNAPSHOT_EVERY.as_millis()).unwrap_or(u64::MAX),
+            ),
         })
     }
 
@@ -306,31 +330,77 @@ impl Recorder {
     /// Stops the sampler and returns the table.
     pub fn finish(&self) -> Report {
         self.halt();
+        self.report()
+    }
+
+    /// The table so far. An entry that is open counts the time since it opened, so a table
+    /// taken while a phase runs says where the time went up to now.
+    fn report(&self) -> Report {
         let st = self.lock();
+        let cpu = cpu_now();
         Report {
             phases: st
                 .entries
                 .iter()
-                .map(|e| PhaseRow {
-                    step: e.step.clone(),
-                    path: e.path.clone(),
-                    calls: e.calls,
-                    wall_s: e.wall_s,
-                    cpu_s: e.cpu_s,
-                    one_thread_s: e.one_thread_s,
+                .map(|e| {
+                    let (dw, dc) = if e.open > 0 {
+                        (e.t0.elapsed().as_secs_f64(), (cpu - e.cpu0).max(0.0))
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    PhaseRow {
+                        step: e.step.clone(),
+                        path: e.path.clone(),
+                        calls: e.calls,
+                        wall_s: e.wall_s + dw,
+                        cpu_s: e.cpu_s + dc,
+                        one_thread_s: e.one_thread_s,
+                    }
                 })
                 .collect(),
             threads: self.threads.load(Ordering::Relaxed),
         }
     }
+
+    /// Writes the table so far into `dir` (through a temporary file, so a reader or a kill
+    /// never sees half a file). The file has a fixed size per entry, so it is bounded.
+    fn snapshot(&self, dir: &Path) {
+        let report = self.report();
+        let tmp = dir.join(format!("{FILE}.tmp"));
+        if report.write_to(&tmp, report.threads, true).is_ok() {
+            let _ = std::fs::rename(&tmp, dir.join(FILE));
+        }
+    }
+
+    /// Sets the time between two writes of the table so far (for tests; the default is 30 s).
+    #[doc(hidden)]
+    pub fn set_snapshot_every(&self, every: Duration) {
+        self.snapshot_ms.store(
+            u64::try_from(every.as_millis()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Sets the folder of the periodic write of the table (none: no periodic write).
+    pub fn set_snapshot_dir(&self, dir: Option<&Path>) {
+        *self
+            .snapshot_dir
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = dir.map(Path::to_path_buf);
+    }
 }
 
-/// The sampler: every 10 ms, if a phase is open, adds the interval to every open entry when at
-/// most one task of the process was running.
+/// The sampler: if a phase is open, adds the time since its last look to every open entry when
+/// at most one task of the process was running. It looks every [`SAMPLE_EVERY`] at the soonest
+/// and sleeps [`SAMPLE_COST_RATIO`] times as long as a look took when that is longer, so a
+/// process with many threads does not cost it a core. Every [`SNAPSHOT_EVERY`] it writes the
+/// table so far.
 fn sample_loop(weak: &Weak<Recorder>) {
     let mut last = now();
+    let mut snapped = last;
+    let mut pause = SAMPLE_EVERY;
     loop {
-        std::thread::sleep(SAMPLE_EVERY);
+        std::thread::sleep(pause);
         let Some(rec) = weak.upgrade() else { return };
         if rec.stop.load(Ordering::Acquire) {
             return;
@@ -338,6 +408,20 @@ fn sample_loop(weak: &Weak<Recorder>) {
         let t = now();
         let dt = t.duration_since(last).as_secs_f64();
         last = t;
+        if t.duration_since(snapped)
+            >= Duration::from_millis(rec.snapshot_ms.load(Ordering::Relaxed))
+        {
+            snapped = t;
+            let dir = rec
+                .snapshot_dir
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if let Some(dir) = dir {
+                rec.snapshot(&dir);
+            }
+        }
+        pause = SAMPLE_EVERY;
         if !rec.lock().entries.iter().any(|e| e.open > 0) {
             continue;
         }
@@ -353,6 +437,7 @@ fn sample_loop(weak: &Weak<Recorder>) {
                 }
             }
         }
+        pause = pause.max(now().duration_since(t) * SAMPLE_COST_RATIO);
     }
 }
 
@@ -380,10 +465,13 @@ pub fn note_threads(n: usize) {
     global().threads.store(n, Ordering::Relaxed);
 }
 
-/// Starts the recording of a run (clears the table, starts the sampler), if it is on.
-pub fn begin_run() {
+/// Starts the recording of a run (clears the table, starts the sampler), if it is on. With a
+/// run directory `dir` the sampler writes `phases.json` every 30 seconds, so a run that is
+/// killed leaves its totals up to the last write; [`write_run`] writes the final file.
+pub fn begin_run(dir: Option<&Path>) {
     if enabled() {
         global().start();
+        global().set_snapshot_dir(dir);
     }
 }
 

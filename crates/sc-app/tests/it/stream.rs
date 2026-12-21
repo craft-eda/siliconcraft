@@ -1810,3 +1810,123 @@ fn progress_goes_live_in_its_unit_and_never_reaches_the_record() {
         "the record differs with a listener"
     );
 }
+
+fn phase_open(id: u64) -> StreamEvent {
+    StreamEvent::Open {
+        step: "s1".into(),
+        id,
+        parent: None,
+        span: SpanKind::Phase {
+            name: "p".into(),
+            unit: String::new(),
+            total: 0,
+        },
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_write_error_is_the_error_of_the_sink() {
+    // /dev/full takes every write with ENOSPC.
+    let w = Arc::new(StreamWriter::create(Path::new("/dev/full"), clock).unwrap());
+    set_now(0);
+    w.event(&StreamEvent::StepBegin {
+        step: "s1".into(),
+        command: "c".into(),
+    });
+    w.event(&StreamEvent::StepEnd { step: "s1".into() });
+    let d = w.sink().finish().unwrap_err();
+    assert_eq!(d.code().as_str(), "IO0002", "{d:?}");
+    assert!(d.message.contains("write"), "{}", d.message);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the test waits for the flusher thread of the writer on the wall clock"
+)]
+fn a_flush_error_of_the_flusher_shows_before_the_end_of_the_run() {
+    // The line waits in the buffer (no later event, no step end); the flusher thread flushes it
+    // after 100 ms, /dev/full refuses, and the failure is there with no call of `finish`.
+    let w = StreamWriter::create_now(Path::new("/dev/full")).unwrap();
+    w.event(&phase_open(1));
+    assert!(w.failure().is_none());
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < end && w.failure().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let d = w.failure().expect("the flusher found the write error");
+    assert_eq!(d.code().as_str(), "IO0002", "{d:?}");
+}
+
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the test waits for the flusher thread of the writer on the wall clock"
+)]
+fn the_last_lines_before_a_quiet_time_reach_the_file() {
+    // No later event, no sampler: the thread of the writer flushes the line.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stream.jsonl");
+    let w = StreamWriter::create_now(&path).unwrap();
+    w.event(&phase_open(1));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < end && std::fs::read_to_string(&path).unwrap().is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(file_lines(&path).len(), 1);
+}
+
+#[test]
+fn a_file_at_its_cap_says_so_and_keeps_the_steps_and_metrics() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stream.jsonl");
+    set_now(0);
+    let w = Arc::new(StreamWriter::create(&path, clock).unwrap());
+    w.set_max_bytes(600);
+    for id in 0..20 {
+        w.event(&phase_open(id));
+    }
+    w.event(&StreamEvent::StepEnd { step: "s1".into() });
+    let note = w.capped().expect("the cap was reached");
+    assert_eq!(note.code().as_str(), "APP0424", "{note:?}");
+    assert!(note.message.contains("not in it"), "{}", note.message);
+    w.sink().finish().unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.len() < 1500, "{} bytes", text.len());
+    assert!(text.contains("stream.capped"), "{text}");
+    assert!(text.contains("stream.dropped"), "{text}");
+    assert!(text.contains("step_end"), "{text}");
+}
+
+#[test]
+fn rows_and_stops_stay_in_the_file_past_the_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stream.jsonl");
+    set_now(0);
+    let w = Arc::new(StreamWriter::create(&path, clock).unwrap());
+    w.set_max_bytes(300);
+    for id in 0..10 {
+        w.event(&phase_open(id));
+    }
+    w.event(&StreamEvent::Row {
+        step: "s1".into(),
+        iter: 3,
+        limit: None,
+        target: None,
+        values: vec![1.0],
+        kind: "k".into(),
+        depth: 0,
+    });
+    w.event(&StreamEvent::Stop {
+        step: "s1".into(),
+        kind: "k".into(),
+        code: "X".into(),
+        depth: 0,
+    });
+    w.sink().finish().unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"kind\":\"row\""), "{text}");
+    assert!(text.contains("\"kind\":\"stop\""), "{text}");
+}

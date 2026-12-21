@@ -146,7 +146,7 @@ pub(crate) fn run_plain(
         Vec::new(),
         CancelHandle::default(),
     );
-    let (mut session, mut run, _live) = match opened {
+    let (mut session, mut run, live) = match opened {
         Ok(o) => o,
         Err(d) => return io.fail(d),
     };
@@ -164,7 +164,7 @@ pub(crate) fn run_plain(
         return io.fail(d);
     }
     if root.is_some() {
-        sc_app::phases::begin_run();
+        sc_app::phases::begin_run(root.as_deref());
     }
     let report = match run.take_checked() {
         Some(p) => session.run_in_prepared(&mut run, &flow, &p, &opts),
@@ -175,6 +175,9 @@ pub(crate) fn run_plain(
         io.print(w);
     }
     let finished = run.finish();
+    if let Some(note) = live.as_ref().and_then(|w| w.capped()) {
+        io.print(note);
+    }
     let report = match (report, finished) {
         (Ok(r), Ok(())) => r,
         (Err(d), _) | (Ok(_), Err(d)) => return io.fail(d),
@@ -567,7 +570,7 @@ fn run_script_plain(
         return io.fail(d);
     }
     if run_dir.is_some() {
-        sc_app::phases::begin_run();
+        sc_app::phases::begin_run(run_dir.as_deref());
     }
     let reg = Arc::new(reg);
     let (err, color, view_reg) = (io.err.clone(), io.color, Arc::clone(&reg));

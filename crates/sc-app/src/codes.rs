@@ -306,6 +306,8 @@ pub const SESSION_PANICKED: Code = Code::error("APP0421");
 pub const PHASES_NOT_WRITTEN: Code = Code::warning("APP0422");
 /// The stream of the session does not see its steps, so loop rows are missing.
 pub const STREAM_UNSEEN: Code = Code::warning("APP0423");
+/// `stream.jsonl` reached its size cap.
+pub const STREAM_CAPPED: Code = Code::warning("APP0424");
 /// The run directory of `siliconcraft serve` cannot be trusted.
 pub const SERVE_RUN_DIR: Code = Code::error("APP1401");
 /// Another server already holds the run directory.
@@ -1149,6 +1151,11 @@ pub const CODES: &[CodeInfo] = &[
         code: STREAM_UNSEEN,
         summary: "the stream does not see the steps of the session",
         explanation: "The `tracing` subscriber of the process (or of the thread that runs the session) has no stream layer, so the steps of the session do not reach it: the loop rows and stops are missing from `events.jsonl` and nothing reaches `stream.jsonl` or the live view. It happens when a program installs its own global subscriber; install it with `sc_app::trace::init_subscriber` or add `sc_app::stream::RunLayer` to it. The session warns once, at the first step that is not seen. Severity: warning.",
+    },
+    CodeInfo {
+        code: STREAM_CAPPED,
+        summary: "stream.jsonl reached its size cap",
+        explanation: "`stream.jsonl`, the live stream of a run, reached its size cap. From then on it takes only the begin and end of each step, the rows and stops of the loops and the metrics, and a line `stream.capped` marks the point. The open and close lines of phases and units, the counts, the details and the work samples after it are left out and counted in the metric `stream.dropped` at the end of the run. It happens when a step opens a phase for each item of a very long loop. The record (`events.jsonl`, `metrics.parquet`) is not affected; only the live view of `siliconcraft watch` misses the later phases. Severity: warning.",
     },
     CodeInfo {
         code: SERVE_RUN_DIR,
