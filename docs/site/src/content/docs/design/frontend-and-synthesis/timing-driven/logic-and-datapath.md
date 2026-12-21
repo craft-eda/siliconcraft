@@ -3,7 +3,7 @@ title: Logic and datapath by slack
 description: The move loop, cone replacement moves, delay commands by slack class, datapath regions as cut points and reselection as a swap per region.
 ---
 
-Built: the adder choice of [Datapath by slack](#datapath-by-slack) (`datapath` stage, before the map). The rest of the page states the design the code follows. Logic optimisation of today is on [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/): a pipeline of whole-body passes, one for each command of a fixed script.
+Built: the adder choice of [Datapath by slack](#datapath-by-slack) (`datapath` stage, before the map), and SOP balancing [@mishchenko11] as a form of a region of the timing remap and of the placed restructuring (see "The forms of a region" on [Restructuring on the placed netlist](/design/frontend-and-synthesis/timing-driven/placed-restructuring/)). The rest of the page states the design the code follows. Logic optimisation of today is on [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/): a pipeline of whole-body passes, one for each command of a fixed script.
 
 ## Decision
 
