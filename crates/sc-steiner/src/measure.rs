@@ -610,3 +610,84 @@ fn measure_sparse_against_all_pairs() {
     }
     println!("largest ISPD 2005 net compared: {largest} pins");
 }
+
+/// FLUTE at every degree against the Prim-Dijkstra tree at `alpha = 0.45` on large nets: the
+/// time of one build on one thread, the wirelength, the radius and the path length (PL), FLUTE
+/// over Prim-Dijkstra. Uniform pins in a square whose side grows with the root of the pin
+/// count (a constant pin density), the driver the first pin. `SC_MEASURE_MAX_PINS` caps the
+/// largest net (default 759006, the largest net of the PULP design `redmule`).
+#[test]
+#[ignore = "measurement"]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a measurement that prints build times; no result depends on them"
+)]
+fn measure_flute_against_pd_on_large_nets() {
+    let max_n: usize = std::env::var("SC_MEASURE_MAX_PINS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(759_006);
+    let lut = super::Lut::load().unwrap();
+    println!(
+        "pins nets | WL F/PD | radius F/PD | PL F/PD | time FLUTE s | time PD s | work FLUTE | work PD"
+    );
+    for (n, nets) in [
+        (12_usize, 2000_u64),
+        (50, 500),
+        (100, 200),
+        (250, 100),
+        (1000, 20),
+        (5000, 4),
+        (20_000, 2),
+        (100_000, 1),
+        (759_006, 1),
+    ] {
+        if n > max_n {
+            continue;
+        }
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a side in nm"
+        )]
+        let side = ((n as f64).sqrt() * 5000.0) as u64 + 1;
+        let (mut wl, mut rad, mut pl) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
+        let (mut time, mut work) = ([0.0_f64; 2], [0_u64; 2]);
+        for c in 0..nets {
+            let mut s = (n as u64) * 7_000_003 + c;
+            let pins: Vec<(Point, u32)> = (0..n)
+                .map(|i| {
+                    let x = (next(&mut s) % side) as i32;
+                    let y = (next(&mut s) % side) as i32;
+                    (Point { x, y }, u32::try_from(i).unwrap())
+                })
+                .collect();
+            for (k, knobs) in [
+                SteinerKnobs::new(usize::MAX, 0.45),
+                SteinerKnobs::new(1, 0.45),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let t0 = std::time::Instant::now();
+                let (t, w) = super::steiner_counted(&pins, knobs, lut);
+                time[k] += t0.elapsed().as_secs_f64();
+                work[k] += w;
+                wl[k] += t.length() as f64;
+                rad[k] += radius(&t, n).0;
+                pl[k] += path_stats(&t, n).0;
+            }
+        }
+        println!(
+            "{n} {nets} | {:.4} | {:.4} | {:.4} | {:.4} | {:.4} | {} | {}",
+            wl[0] / wl[1],
+            rad[0] / rad[1],
+            pl[0] / pl[1],
+            time[0],
+            time[1],
+            work[0],
+            work[1]
+        );
+    }
+}
