@@ -640,4 +640,4 @@ endmodule
 # CHECK-NEXT: // diag OPT0010: 1 nets driven from the clock network are not rebuffered
 # CHECK-NEXT: // diag OPT0098: 2 input ports have no driving cell, such as `a`; their nets are not rebuffered
 # CHECK-NEXT: // diag OPT0099: 48 nets drive an output port, such as `ys0`; they are not rebuffered
-# CHECK-NEXT: // diag OPT0097: 2 roots rebuffered, 0 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 51 nets left out for other reasons; 0 buffers out, 2 in; largest gains in the slack frame: `wc` 229.1 ps, `ws` 215.7 ps
+# CHECK-NEXT: // diag OPT0097: 2 roots rebuffered, 0 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 51 nets left out for other reasons; 0 buffers out, 2 in; largest gains in the slack frame: `wc` 228.8 ps, `ws` 214.9 ps

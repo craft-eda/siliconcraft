@@ -1281,6 +1281,11 @@ fn the_fingerprint_covers_the_tables_and_the_knobs() {
     let mut k = knobs(Variant::All);
     k.branch = Branch::Isolate;
     assert_ne!(a.fingerprint(), build(&m, &cells, &k).fingerprint());
+    // The tree of the wire estimate (`timing.estimate_tree`) is in the key: the minimum-length
+    // tree and the shallow one of the Prim-Dijkstra knobs give two models.
+    let mut k = knobs(Variant::All);
+    k.steiner = SteinerKnobs::min_length();
+    assert_ne!(a.fingerprint(), build(&m, &cells, &k).fingerprint());
     let mut m2 = real().0;
     m2.r *= 1.01;
     assert_ne!(

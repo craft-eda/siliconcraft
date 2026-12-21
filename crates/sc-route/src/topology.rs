@@ -14,8 +14,9 @@ pub trait TopologySource: Send + Sync {
     fn tree(&self, pins: &[Point], buf: &mut Vec<(Point, u32)>) -> Tree;
 }
 
-/// The trees of `sc-steiner`: FLUTE up to `pd_degree` pins and Prim-Dijkstra above, the same
-/// trees as the timer's `steiner` wire model with the same knobs.
+/// The trees of `sc-steiner`: FLUTE up to `pd_degree` pins and Prim-Dijkstra above (the
+/// knobs `timing.pd_degree` and `timing.pd_alpha`; the wire estimate of the timer has its own
+/// choice, `timing.estimate_tree`).
 #[derive(Clone, Copy, Debug)]
 pub struct SteinerTopology {
     knobs: SteinerKnobs,

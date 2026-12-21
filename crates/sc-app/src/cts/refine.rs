@@ -979,7 +979,7 @@ impl Command<Ctx> for RefineCmd {
             gain: f64::INFINITY,
             max_fanout: f64::INFINITY,
             logical: false,
-            steiner: sc_timing::wire::steiner_knobs(&tk),
+            steiner: sc_timing::wire::pd_knobs(&tk),
             full: true,
             critical_slack: 0.0,
             vg: true,

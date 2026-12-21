@@ -18,10 +18,22 @@ sc_api::knobs! {
         /// (the driver's own without a family) gets an ideal buffer tree; below that the net is
         /// timed unbuffered at its real gain. The fanout-of-4 point of logical effort.
         gain_target: f64 = 4.0, range(1.000_001, 1000.0), literature("Sutherland, Sproull, Harris, Logical Effort, Morgan Kaufmann, 1999 (fanout-of-4)"), experimental, semantic;
+        /// The tree of a net in the wire estimate before routing (the Steiner wire model of the
+        /// timer, the trees of the stage `buffer` and of the rebuffering): `min_length` a FLUTE tree at every degree, the shortest tree the
+        /// builder finds; `shallow` a FLUTE tree up to `timing.pd_degree` pins and a
+        /// Prim-Dijkstra tree with `timing.pd_alpha` above, which shortens the paths to far
+        /// sinks and costs length. Under `min_length` the estimate reads neither of the two
+        /// knobs (`TIM0448` when one is set). The topology of the global router and the clock tree
+        /// builders do not read this knob. Measured against a routed open design, see the design page.
+        estimate_tree: String = "min_length", one_of("min_length", "shallow"), measured("sky130 ibex.minimal routed and extracted (bench/reference/ibex-routed), nets of 11 to 50 loads: wire delay, sink slew and mean endpoint slack error closer than `shallow`, docs/design/timing/steiner-trees"), experimental, semantic;
         /// Nets with more pins than this get a Prim-Dijkstra tree; smaller nets get a FLUTE tree.
+        /// Read by the topology of the global router and its estimate and by the clock tree
+        /// builders, and by the wire estimate of the timer only under `timing.estimate_tree = shallow`.
         /// Proposed: placed Ibex and a stand-in placement do not separate 11 from nearby values, see the design page.
         pd_degree: i64 = 11, range(2, i64::MAX), proposed, experimental, semantic;
         /// The Prim-Dijkstra weight of the path length from the driver, 0 for a minimum spanning tree and 1 for a shortest-path tree.
+        /// Read by the topology of the global router and its estimate and by the clock tree
+        /// builders, and by the wire estimate of the timer only under `timing.estimate_tree = shallow`.
         /// Proposed: the references put the best value between 0 and 0.45; 0.70 and above cost wirelength and mean error, see the design page.
         pd_alpha: f64 = 0.45, range(0.0, 1.0), proposed, experimental, semantic;
         /// The steps of the effective-capacitance solve. Every solve runs exactly this
@@ -264,10 +276,31 @@ mod tests {
     }
 
     #[test]
-    fn steiner_knob_defaults_are_proposed() {
+    fn the_estimate_tree_is_measured_and_the_router_knobs_stay_proposed() {
         use sc_api::knob::Provenance;
         let defs = TimingKnobs::defs();
         let get = |n: &str| defs.iter().find(|d| d.name == n).unwrap();
+        // The tree of the estimate: measured against the routed and extracted sky130 Ibex, see
+        // the design page.
+        let e = get("timing.estimate_tree");
+        assert_eq!(e.default, KnobValue::Str("min_length".to_owned()));
+        let Provenance::Measured(on) = &e.provenance else {
+            panic!("{:?}", e.provenance)
+        };
+        assert!(
+            on.contains("sky130 ibex.minimal routed and extracted"),
+            "{on}"
+        );
+        assert!(
+            on.contains("wire delay, sink slew and mean endpoint slack error"),
+            "{on}"
+        );
+        assert!(on.contains("design/timing/steiner-trees"), "{on}");
+        assert_eq!(e.class, KnobClass::Semantic);
+        assert!(e.check(&KnobValue::Str("shallow".to_owned())).is_ok());
+        assert!(e.check(&KnobValue::Str("pd".to_owned())).is_err());
+        assert_eq!(TimingKnobs::default().estimate_tree, "min_length");
+        // The knobs of the router topology (and of the estimate under `shallow`).
         let (d, a) = (get("timing.pd_degree"), get("timing.pd_alpha"));
         assert_eq!(d.default, KnobValue::Int(11));
         assert_eq!(a.default, KnobValue::Float(0.45));

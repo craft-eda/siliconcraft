@@ -554,9 +554,11 @@ pub(super) fn setup(ctx: &mut Ctx) -> Result<Setup, Diagnostic> {
         Diagnostic::new(sc_ctree::codes::NO_LIBRARY, "the design has no library set")
     })?;
     let rc = clock_rc(&libs, &wire)?;
-    // The stages are measured on the Steiner trees of the timer; the tables of FLUTE load once.
+    // The stage wire of the builders is the tree of the two Prim-Dijkstra knobs, whatever
+    // `timing.estimate_tree` says: the build is a decision, not an estimate. The tables of
+    // FLUTE load once.
     sc_steiner::Lut::load()?;
-    let steiner = sc_timing::wire::steiner_knobs(&tk);
+    let steiner = sc_timing::wire::pd_knobs(&tk);
     let cells = cells(&libs, &timer, &k, rc, steiner, &mut findings)?;
     let sources = super::sources_of(&snap, &timer);
     let user = super::record_of(ctx).user_arc();

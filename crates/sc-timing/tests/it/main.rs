@@ -11,6 +11,7 @@ mod ceff_sky130;
 mod common;
 mod determinism;
 mod dont_touch_keep;
+mod estimate_tree;
 mod golden;
 mod incremental;
 mod inputs;

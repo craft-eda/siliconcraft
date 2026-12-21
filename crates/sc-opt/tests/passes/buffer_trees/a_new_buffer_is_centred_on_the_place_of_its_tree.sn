@@ -297,8 +297,8 @@ endmodule
 # CHECK-NEXT: place s57 20000 75000
 # CHECK-NEXT: place s58 30000 75000
 # CHECK-NEXT: place s59 40000 75000
-# CHECK-NEXT: place g0 41095 29062
-# CHECK-NEXT: place g1 50000 62840
+# CHECK-NEXT: place g0 40382 38395
+# CHECK-NEXT: place g1 48000 34840
 # CHECK-NEXT: module top (a);
 # CHECK-NEXT:   input a;
 # CHECK-NEXT:   wire w;
@@ -389,15 +389,15 @@ endmodule
 # CHECK-NEXT:     .Y(z4)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s5 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .Y(z5)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s6 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .Y(z6)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s7 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .Y(z7)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s8 (
@@ -421,15 +421,15 @@ endmodule
 # CHECK-NEXT:     .Y(z12)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s13 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .Y(z13)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s14 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .Y(z14)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s15 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .Y(z15)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s16 (
@@ -453,15 +453,15 @@ endmodule
 # CHECK-NEXT:     .Y(z20)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s21 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .Y(z21)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s22 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .Y(z22)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s23 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .Y(z23)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s24 (
@@ -529,71 +529,71 @@ endmodule
 # CHECK-NEXT:     .Y(z39)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s40 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .Y(z40)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s41 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .Y(z41)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s42 (
-# CHECK-NEXT:     .A(sc_hfn1),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(z42)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s43 (
-# CHECK-NEXT:     .A(sc_hfn1),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(z43)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s44 (
-# CHECK-NEXT:     .A(sc_hfn1),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(z44)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s45 (
-# CHECK-NEXT:     .A(sc_hfn1),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(z45)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s46 (
-# CHECK-NEXT:     .A(sc_hfn1),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(z46)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s47 (
-# CHECK-NEXT:     .A(sc_hfn1),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(z47)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s48 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .Y(z48)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s49 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .Y(z49)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s50 (
-# CHECK-NEXT:     .A(sc_hfn1),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(z50)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s51 (
-# CHECK-NEXT:     .A(sc_hfn1),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(z51)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s52 (
-# CHECK-NEXT:     .A(sc_hfn1),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(z52)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s53 (
-# CHECK-NEXT:     .A(sc_hfn1),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(z53)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s54 (
-# CHECK-NEXT:     .A(sc_hfn1),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(z54)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s55 (
-# CHECK-NEXT:     .A(sc_hfn1),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(z55)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s56 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .Y(z56)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s57 (
@@ -601,14 +601,14 @@ endmodule
 # CHECK-NEXT:     .Y(z57)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s58 (
-# CHECK-NEXT:     .A(sc_hfn1),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(z58)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_4 s59 (
-# CHECK-NEXT:     .A(sc_hfn1),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(z59)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g0 (
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g0 (
 # CHECK-NEXT:     .A(w),
 # CHECK-NEXT:     .X(sc_hfn0)
 # CHECK-NEXT:   );
@@ -628,5 +628,5 @@ endmodule
 # CHECK-NEXT: // diag TIM0439: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: w
 # CHECK-NEXT: // diag TIM0440: 60 nets have a driver waveform read above the last input slew point of the library and continued linearly; first: z0, z1, z2
 # CHECK-NEXT: // diag OPT0150: 0 nets are in the tree regime of the step model (gain 4), 0 of them take a tree for the required times of their sinks; the others cannot take a tree
-# CHECK-NEXT: // diag OPT0005: net `w`: 2 buffers in 1 levels, 4.3309999999999995 fF left on the driver
+# CHECK-NEXT: // diag OPT0005: net `w`: 2 buffers in 1 levels, 9.144 fF left on the driver
 # CHECK-NEXT: // diag OPT0141: net `w`: 60 of 60 sinks have no required time; their clusters are sized by the design-rule limits, with a fanout of at most 50 (the built-in bound of the trees: no limit from the library, the constraints or `opt.max_fanout`)

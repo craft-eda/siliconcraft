@@ -535,6 +535,43 @@ fn the_worst_slack_improves_by_resizing_the_weak_driver() {
     assert!(out["area_delta_um2"].as_f64().unwrap() > 0.0, "{out}");
 }
 
+/// The timing view of the phases `setup` and `restructure` is made with the terminal bound
+/// `timing.hfn.threshold`: a net with at least that many load terminals gets the strip bound of
+/// its wire in place of a tree, and the phase says so (`TIM0419`, naming the net). The net `w`
+/// has 60 loads: at the bound with a threshold of 60, below it with 61.
+#[test]
+fn a_net_at_the_strip_bound_is_named_by_the_phases_that_time_with_the_bound() {
+    for phase in ["setup", "restructure"] {
+        for (threshold, bound) in [(60, true), (61, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (reg, mut c) = start(dir.path(), 60, 1.0, "");
+            knob(&mut c, "timing.hfn.threshold", KnobValue::Int(threshold));
+            sc_kernel::run_at(1, || {
+                call(&reg, &mut c, "optimize", json!({"phases": [phase]}))
+            })
+            .unwrap()
+            .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
+            let notes: Vec<String> = emitted(&mut c)
+                .iter()
+                .filter(|d| d.code().as_str() == "TIM0419")
+                .map(|d| d.message.clone())
+                .collect();
+            if bound {
+                assert!(!notes.is_empty(), "{phase} at {threshold}: no TIM0419");
+                for m in &notes {
+                    assert!(
+                        m.starts_with("1 high-fanout nets have the strip bound of their wire")
+                            && m.ends_with("first: w"),
+                        "{phase} at {threshold}: {m}"
+                    );
+                }
+            } else {
+                assert!(notes.is_empty(), "{phase} at {threshold}: {notes:?}");
+            }
+        }
+    }
+}
+
 /// The stage of a gate that takes the clock as data is on the clock network: it is left alone.
 #[test]
 fn clock_stages_are_never_resized() {
@@ -1501,10 +1538,14 @@ fn legalize_changed_places_the_resized_cells() {
     let (reg, mut c) = start(dir.path(), 60, 1.0, "");
     let out = run(&reg, &mut c, 1, json!({"legalize_changed": true}));
     assert!(out["upsized"].as_u64().unwrap() >= 1, "{out}");
-    // The cells the kept rounds changed or inserted are the cells placed.
+    // The cells the kept rounds changed or inserted are the cells placed: every resized cell
+    // and every cell of a load move, a new cell that was resized later counted once.
+    let (placed, upsized) = (
+        out["legalized"]["cells"].as_u64().unwrap(),
+        out["upsized"].as_u64().unwrap(),
+    );
     assert!(
-        out["legalized"]["cells"].as_u64().unwrap()
-            >= out["upsized"].as_u64().unwrap() + load_moves(&out),
+        placed >= upsized.max(load_moves(&out)) && placed <= upsized + load_moves(&out),
         "{out}"
     );
     assert!(out["after_placement"].is_object(), "{out}");

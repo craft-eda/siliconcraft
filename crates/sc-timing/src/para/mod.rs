@@ -304,6 +304,7 @@ pub fn wire_ctx(
     if c_unset && wire.signal_c_table != "none" && kit_table.is_none() {
         notes.push(no_table(&first.name, &unit));
     }
+    notes.extend(crate::wire::pd_unread(knobs));
     Ok(WireCtx {
         unit,
         clock_unit,

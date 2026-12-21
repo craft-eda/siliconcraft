@@ -309,13 +309,62 @@ pub fn require_placed(placed: bool) -> Result<(), Diagnostic> {
     }
 }
 
-/// The tree builder parameters of the timing knobs.
+/// The tree builder parameters of the wire estimate before routing, from
+/// `timing.estimate_tree`: `min_length` gives a FLUTE tree at every degree
+/// ([`sc_steiner::SteinerKnobs::min_length`], `timing.pd_degree` and `timing.pd_alpha` are not
+/// read), `shallow` the trees of [`pd_knobs`]. Every reader that estimates the wire of a net
+/// that is not routed takes this function: the estimator of the timer and the trees of the
+/// stage `buffer` and of the rebuffering.
 #[must_use]
 pub fn steiner_knobs(k: &crate::knobs::TimingKnobs) -> sc_steiner::SteinerKnobs {
+    if k.estimate_tree == "shallow" {
+        pd_knobs(k)
+    } else {
+        sc_steiner::SteinerKnobs::min_length()
+    }
+}
+
+/// The tree builder parameters of `timing.pd_degree` and `timing.pd_alpha`: a FLUTE tree up to
+/// the degree and a Prim-Dijkstra tree above it. The topology of the global router and of its
+/// estimate and the stage wire of the clock tree builders read the two knobs for every value
+/// of `timing.estimate_tree`, so a routing result and a built clock tree do not depend on the
+/// choice of the estimate.
+#[must_use]
+pub fn pd_knobs(k: &crate::knobs::TimingKnobs) -> sc_steiner::SteinerKnobs {
     sc_steiner::SteinerKnobs::new(
         usize::try_from(k.pd_degree).unwrap_or(usize::MAX),
         k.pd_alpha,
     )
+}
+
+/// The note (`TIM0448`) of a timer whose estimate is the minimum-length tree while
+/// `timing.pd_degree` or `timing.pd_alpha` is not at its default: the estimate does not read
+/// the value. `None` under `shallow` and at the defaults.
+#[must_use]
+pub fn pd_unread(k: &crate::knobs::TimingKnobs) -> Option<Diagnostic> {
+    let d = crate::knobs::TimingKnobs::default();
+    let mut set = Vec::new();
+    if k.pd_degree != d.pd_degree {
+        set.push(format!("`timing.pd_degree` = {}", k.pd_degree));
+    }
+    if k.pd_alpha.to_bits() != d.pd_alpha.to_bits() {
+        set.push(format!("`timing.pd_alpha` = {}", k.pd_alpha));
+    }
+    if set.is_empty() || k.estimate_tree == "shallow" {
+        return None;
+    }
+    Some(Diagnostic::new(
+        crate::codes::PD_UNREAD,
+        format!(
+            "{} {} set and `timing.estimate_tree` is `min_length`: the wire estimate of the timer \
+             builds a minimum-length tree at every degree and does not read {}; the value applies \
+             to the topology of the global router and to the clock tree builders, and to the \
+             estimate only under `timing.estimate_tree = shallow`",
+            set.join(" and "),
+            if set.len() == 1 { "is" } else { "are" },
+            if set.len() == 1 { "it" } else { "them" }
+        ),
+    ))
 }
 
 /// The located pins of net `net` for [`sc_steiner::steiner`], the driver first.

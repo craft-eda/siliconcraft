@@ -128,10 +128,10 @@ impl PatternProvision {
             nominal,
             knobs,
             tile_um,
-            pd: (
-                usize::try_from(tk.pd_degree).unwrap_or(usize::MAX),
-                tk.pd_alpha,
-            ),
+            pd: {
+                let pd = sc_timing::wire::pd_knobs(&tk);
+                (pd.pd_degree, pd.pd_alpha)
+            },
             dbu: model.dbu_per_um,
             grid,
         };

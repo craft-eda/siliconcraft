@@ -154,6 +154,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Source units | The time and capacitance units of the Liberty source, stored in ps and fF in the library. | `db::library::SourceUnits` |
 | Stability tier | Whether a knob or command is `stable` or `experimental`. | |
 | Step | A node in a flow: a command, knob overrides and an enable switch, with checkpoint inputs and outputs. | `app::Step` |
+| Shallow tree | The other tree of the wire estimate (`timing.estimate_tree = shallow`) and the tree of the global router topology and of the clock tree builders: FLUTE up to `timing.pd_degree` pins and a Prim-Dijkstra tree above, which shortens the paths from the driver to far sinks and costs length. | `sc_timing::wire::pd_knobs` |
 | Strip bound | The wire estimate of a high-fanout net without a tree: the strip tree over the bounding box of its pins (lines across the box, one trunk, a stub from each sink to its nearest line), whose length and lumped load lie at or above those of the minimum rectilinear Steiner tree and whose Elmore delays bound those of the strip tree itself, at a cost linear in the pins. A parasitics estimator made with a terminal bound gives it to every net with at least that many load terminals. | `sc_timing::para::bounded_wire` |
 | Step contract | The design facts a command requires, provides and invalidates. `prepare` checks them across the flow before any step runs. | `api::command::CommandMeta` |
 | Step path | The dotted name of a step, such as `place.global.initial`. | |
@@ -232,6 +233,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Macro | A placeable object taller than a row. A placed macro sits on whole rows and sites, and row legalisation keeps it as an obstacle. | |
 | Merging region | The points of a subtree's root that keep the subtree balanced: a Manhattan arc, a rectangle in the rotated coordinates `x + y`, `x - y`. | `sc_cts::Trr` |
 | MIG | Majority-inverter graph. | |
+| Minimum-length tree | The tree of the wire estimate before routing by default (`timing.estimate_tree = min_length`): a FLUTE tree at every net degree, the shortest tree the builder finds. | `sc_steiner::SteinerKnobs::min_length` |
 | Mixed-size placement | Global placement of standard cells and movable macros together (mGP), macro legalisation by simulated annealing (mLG), then global placement of the standard cells with the macros fixed (cGP), after ePlace-MS (Lu et al., 2015). | `sc_place::mixed` |
 | Nesterov's method | An accelerated gradient method used by modern analytic placers. | `sc_place::gp::nesterov` |
 | Net breaking | FLUTE's way to solve a net with more than 9 pins: it splits the net at a pin or at a corner point into two smaller nets, solves them and joins the trees. | `sc_steiner::flute` |

@@ -1,4 +1,5 @@
-//! Steiner trees of nets: FLUTE for nets up to `pd_degree` pins, Prim-Dijkstra above. Shared by
+//! Steiner trees of nets: FLUTE for nets up to `pd_degree` pins, Prim-Dijkstra above
+//! ([`SteinerKnobs::min_length`]: FLUTE at every degree). Shared by
 //! the timer and routing.
 //!
 //! - `flute`: FLUTE08, a lookup-table rectilinear Steiner minimal tree, exact up to degree 9
@@ -85,6 +86,14 @@ impl SteinerKnobs {
             accuracy: flute::DEFAULT_ACCURACY,
             delta_den: flute::DEFAULT_DELTA_DEN,
         }
+    }
+
+    /// The parameters of a minimum-length tree at every degree: FLUTE for every net, with the
+    /// net breaking of FLUTE08 above degree 9, and no Prim-Dijkstra tree. The weight is never
+    /// read; it is 0 so that two such values are equal.
+    #[must_use]
+    pub fn min_length() -> Self {
+        Self::new(usize::MAX, 0.0)
     }
 }
 

@@ -1229,6 +1229,10 @@ impl Characterised {
         let mut h = StableHasher::new();
         "sc-buffer.buffered.characterised".hash(&mut h);
         let k = &self.knobs;
+        // The tree parameters are those of the wire estimate (`wire::steiner_knobs` of the
+        // timer), so `timing.estimate_tree` is in the key through them: the minimum-length
+        // tree has a degree above every net and the weight 0, the shallow one the two
+        // Prim-Dijkstra knobs.
         hash_f(&mut h, &[k.share, k.gain, k.dbu_per_um, k.steiner.pd_alpha]);
         (
             k.variant as u8,
