@@ -93,7 +93,7 @@ fn record(ctx: &mut Ctx, out: &LogicOptimisation) {
 /// The counts of the commands of the pipeline as metrics `synth.logic_opt.<name>`: summed, except
 /// the largest unit of `dc2` and the most cut sets the bank held, which are the largest of the
 /// passes.
-fn step_counts(steps: &[StepReport]) -> [(&'static str, u64); 33] {
+fn step_counts(steps: &[StepReport]) -> [(&'static str, u64); 44] {
     let sum = |f: fn(&StepReport) -> u64| steps.iter().map(f).sum::<u64>();
     let largest = |f: fn(&StepReport) -> u64| steps.iter().map(f).max().unwrap_or(0);
     [
@@ -136,6 +136,17 @@ fn step_counts(steps: &[StepReport]) -> [(&'static str, u64); 33] {
         ("fx_dc_open", sum(|s| s.fx_dc_open)),
         ("fx_dc_proved_again", sum(|s| s.fx_dc_proved_again)),
         ("fx_dc_dropped", sum(|s| s.fx_dc_dropped)),
+        ("sweep_rounds", sum(|s| s.sweep_rounds)),
+        ("sweep_shards", sum(|s| s.sweep_shards)),
+        ("sweep_candidates", sum(|s| s.sweep_candidates)),
+        ("sweep_sat_calls", sum(|s| s.sweep_sat_calls)),
+        ("sweep_proved", sum(|s| s.sweep_proved)),
+        ("sweep_disproved", sum(|s| s.sweep_disproved)),
+        ("sweep_open", sum(|s| s.sweep_open)),
+        ("sweep_structural", sum(|s| s.sweep_structural)),
+        ("sweep_flushes", sum(|s| s.sweep_flushes)),
+        ("sweep_settles", sum(|s| s.sweep_settles)),
+        ("sweep_local_checks", sum(|s| s.sweep_local_checks)),
     ]
 }
 
@@ -199,6 +210,17 @@ impl Command<Ctx> for LogicOptCmd {
             "fraig",
             "dc2",
             "fx",
+        ])
+        .with_optional_phases(&[
+            "rewrite_check",
+            "sweep_simulation",
+            "sweep_first_pass",
+            "sweep_pairs",
+            "sweep_shards",
+            "sweep_apply",
+            "sweep_flush",
+            "sweep_settle",
+            "sweep_drain",
         ])
         .with_summary(&["synth.logic_opt.aig_ands_after", "synth.logic_opt.area_after_um2"])
         .with_facts(

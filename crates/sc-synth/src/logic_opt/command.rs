@@ -786,6 +786,8 @@ struct CommandStats {
     units: Option<Dc2Stats>,
     /// The rounds of `fx`.
     area: Option<AreaExtractStats>,
+    /// What the parallel sweep of `fraig` counted.
+    sweep: Option<sc_logic::par_sweep::ParStats>,
 }
 
 /// What a run of the pass did, summed over the modules.
@@ -866,6 +868,28 @@ pub struct StepReport {
     pub fx_dc_proved_again: u64,
     /// Its candidates dropped at the commit.
     pub fx_dc_dropped: u64,
+    /// The rounds of the sweep of `fraig` (0 for another command).
+    pub sweep_rounds: u64,
+    /// The shards of the sweep, over all rounds.
+    pub sweep_shards: u64,
+    /// The nodes that had a representative when the SAT part started.
+    pub sweep_candidates: u64,
+    /// The SAT queries of the sweep.
+    pub sweep_sat_calls: u64,
+    /// The pairs the sweep proved.
+    pub sweep_proved: u64,
+    /// The pairs a counter-example told apart.
+    pub sweep_disproved: u64,
+    /// The pairs the budget left open.
+    pub sweep_open: u64,
+    /// The nodes merged by hashing, without a call.
+    pub sweep_structural: u64,
+    /// The whole simulations of the network (each costs the nodes of the body).
+    pub sweep_flushes: u64,
+    /// The nodes settled by the sweep (a cost counter).
+    pub sweep_settles: u64,
+    /// The nodes checked against the counter-examples between two whole simulations.
+    pub sweep_local_checks: u64,
 }
 
 impl StepReport {
@@ -1384,15 +1408,19 @@ impl LogicCommand {
                 // The parallel sweep; the serial reference only under `testing`.
                 #[cfg(feature = "testing")]
                 let ran = if self.serial {
-                    fraig_script_in(net, conflicts, job)
+                    fraig_script_in(net, conflicts, job).map(|()| None)
                 } else if let Some(cost) = self.shard_cost {
-                    par_fraig_script_with(net, conflicts, cost, job).map(|_| ())
+                    par_fraig_script_with(net, conflicts, cost, job).map(Some)
                 } else {
-                    par_fraig_script_in(net, conflicts, job).map(|_| ())
+                    par_fraig_script_in(net, conflicts, job).map(Some)
                 };
                 #[cfg(not(feature = "testing"))]
-                let ran = par_fraig_script_in(net, conflicts, job).map(|_| ());
-                ran.map(|()| CommandStats::default()).map_err(|e| match e {
+                let ran = par_fraig_script_in(net, conflicts, job).map(Some);
+                ran.map(|sweep| CommandStats {
+                    sweep,
+                    ..CommandStats::default()
+                })
+                .map_err(|e| match e {
                     ScriptError::Sweep(SweepError::Job(d)) => d,
                     ScriptError::Sweep(SweepError::Stalled(m)) => Diagnostic::new(
                         SYN0927,
@@ -1413,6 +1441,7 @@ impl LogicCommand {
                     .map(|units| CommandStats {
                         units: Some(units),
                         area: None,
+                        sweep: None,
                     })
                     .map_err(|e| match e {
                         Dc2Error::Job(d) => d,
@@ -1431,6 +1460,7 @@ impl LogicCommand {
                     .map(|area| CommandStats {
                         units: Some(area.units.clone()),
                         area: Some(area),
+                        sweep: None,
                     })
                     .map_err(|e| match e {
                         Dc2Error::Job(d) => d,
@@ -1472,6 +1502,19 @@ impl Pass<BitSubject> for LogicCommand {
                     r.unit_gates += d.gates;
                     r.largest_unit = r.largest_unit.max(u64::from(d.largest));
                     r.units_retried += u64::from(d.retried);
+                }
+                if let Some(w) = ran.sweep {
+                    r.sweep_rounds += u64::from(w.rounds);
+                    r.sweep_shards += u64::from(w.shards);
+                    r.sweep_candidates += u64::from(w.sweep.candidates);
+                    r.sweep_sat_calls += u64::from(w.sweep.sat_calls);
+                    r.sweep_proved += u64::from(w.sweep.proved);
+                    r.sweep_disproved += u64::from(w.sweep.disproved);
+                    r.sweep_open += u64::from(w.sweep.open);
+                    r.sweep_structural += u64::from(w.sweep.structural);
+                    r.sweep_flushes += u64::from(w.flushes);
+                    r.sweep_settles += w.settles;
+                    r.sweep_local_checks += u64::from(w.local_checks);
                 }
                 if let Some(a) = ran.area {
                     r.fx_rounds_kept += a.rounds_kept;

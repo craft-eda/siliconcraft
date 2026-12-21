@@ -964,3 +964,47 @@ fn par_fraig_stops_in_simulation_stage_when_job_is_cancelled() {
         SweepError::Sim(e) | SweepError::Stalled(e) => panic!("{e}"),
     }
 }
+
+/// `copies` equal functions of 8 inputs, each an AND tree of its own shape (a random order and
+/// association), so that they are one class of `copies` members that the sweep proves and merges.
+fn one_big_class(seed: u64, copies: usize) -> IncAig {
+    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut x = IncAig::new(8);
+    for _ in 0..copies {
+        let mut pool: Vec<LocalLit> = (0..8).map(|i| x.input(i)).collect();
+        while pool.len() > 1 {
+            let a = pool.swap_remove((xorshift(&mut s) % pool.len() as u64) as usize);
+            let b = pool.swap_remove((xorshift(&mut s) % pool.len() as u64) as usize);
+            let g = x.and(a, b);
+            pool.push(g);
+        }
+        x.add_output(pool[0]);
+    }
+    x.cleanup_dangling()
+}
+
+/// The members of a class are settled one by one, and only the representative of the class has
+/// members to settle: the walk over the class that the drain makes is in proportion to the class,
+/// and not to its square (it walked the rest of the class from every member). On a class twice
+/// as large the walk is at most 2.5 times as long.
+#[test]
+fn the_drain_walks_a_class_once_and_not_from_every_member() {
+    let steps = |copies: usize| {
+        let x = one_big_class(5, copies);
+        let s = par(&x, &ParParams::default());
+        assert!(
+            s.stats.sweep.proved + s.stats.sweep.structural > 0,
+            "{:?}",
+            s.stats
+        );
+        s.stats
+    };
+    let (a, b) = (steps(1500), steps(3000));
+    assert!(a.class_steps > 0, "{a:?}");
+    assert!(
+        b.class_steps * 2 <= a.class_steps * 5,
+        "the walk over the classes grew faster than the classes: {} then {} steps ({a:?} then {b:?})",
+        a.class_steps,
+        b.class_steps
+    );
+}

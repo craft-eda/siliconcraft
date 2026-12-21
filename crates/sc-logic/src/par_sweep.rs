@@ -167,6 +167,9 @@ pub struct ParStats {
     /// Nodes that the proofs of a round read as their representative, a merge of an earlier
     /// round (the proofs run on the reduced network, as `Cec4_ManSweepNode` does).
     pub through_merges: u32,
+    /// The members of classes that the drain walked to settle the members of a representative
+    /// (a cost counter: it follows the sizes of the classes of the representatives that changed).
+    pub class_steps: u64,
     /// Calls made with a tenth of the budget, as the serial sweep gives next to an open pair: one
     /// of the two nodes is open, or is built over an open node (of an earlier round, or of the
     /// shard's own earlier calls).
@@ -523,6 +526,8 @@ struct Round<'a> {
     /// thread, 4 bytes a node each.
     tables: Mutex<Vec<Vec<u32>>>,
     /// The faults of the tests.
+    /// The phases of the step (none when the job has no step).
+    live: sc_api::live::Live,
     faults: Faults,
     stats: ParStats,
 }
@@ -670,9 +675,16 @@ impl Round<'_> {
                     }
                 }
             }
-            if (final_val || (old_blk && !blk)) && !self.faults.par_sweep_no_class_push {
+            // only the head of a class (no representative) is the representative of its members; a
+            // member would walk the rest of its class and find none, which is the square of the
+            // class size over all its members
+            if (final_val || (old_blk && !blk))
+                && self.m.repr[at] == NONE
+                && !self.faults.par_sweep_no_class_push
+            {
                 let mut m = self.m.next[at];
                 while m != NONE {
+                    self.stats.class_steps += 1;
                     if self.pending(m) && self.m.repr[m as usize] == i {
                         self.push(m);
                     }
@@ -795,6 +807,7 @@ impl Round<'_> {
         let shards = cut(pairs, p.shard_cost);
         self.stats.rounds += 1;
         self.stats.shards += u32::try_from(shards.len()).unwrap_or(u32::MAX);
+        let shard_phase = self.live.phase("sweep_shards");
         let outs: Vec<ShardOut> = {
             let ctx = ShardCtx {
                 x: self.x,
@@ -821,6 +834,8 @@ impl Round<'_> {
             )
             .map_err(SweepError::Job)?
         };
+        drop(shard_phase);
+        let _apply = self.live.phase("sweep_apply");
         self.apply(outs)
     }
 
@@ -829,6 +844,7 @@ impl Round<'_> {
     /// when `iPatsPi` reaches `64 * nSimWords - 2`). Between two such points a node takes the
     /// patterns into account when its pair is next ready (`recheck`).
     fn flush(&mut self) {
+        let _flush = self.live.phase("sweep_flush");
         self.stats.flushes += 1;
         // the pool is made again by the next round, so the tables are not held over the simulation
         self.tables
@@ -1016,6 +1032,42 @@ fn input_values(n: u32, n_in: u32) -> Vec<LocalLit> {
     val
 }
 
+impl<'a> Round<'a> {
+    /// The state of the rounds over `x`, with every node pending and the reader lists of `x`.
+    fn new(x: &'a Dense, phase: &'a [bool], m: Man<'a>, job: &Job, faults: Faults) -> Self {
+        let n = x.num_nodes();
+        let n_in = x.num_inputs();
+        let (out_off, out) = readers_of(x);
+        Round {
+            x,
+            phase,
+            nw: Scratch {
+                table: HashTable::new(),
+                next: n,
+            },
+            m,
+            state: vec![PENDING; n as usize],
+            to: vec![NONE; n as usize],
+            merged_head: vec![NONE; n as usize],
+            merged_next: vec![NONE; n as usize],
+            val: input_values(n, n_in),
+            blk: vec![false; n as usize],
+            failed: vec![false; n as usize],
+            failed_new: Vec::new(),
+            seen: vec![NONE; n as usize],
+            out_off,
+            out,
+            heap: BinaryHeap::new(),
+            queued: vec![false; n as usize],
+            reclassed: false,
+            tables: Mutex::new(Vec::new()),
+            live: job.live(),
+            faults,
+            stats: ParStats::default(),
+        }
+    }
+}
+
 /// The classes, the shards and the proofs of [`par_fraig_in`], made in `nw`: the literal of every
 /// node of `x` in `nw`, and the counts.
 ///
@@ -1043,9 +1095,12 @@ fn par_classes(
         cex_cap: p.cex_cap.max(1),
     };
     let (n, n_in) = (x.num_nodes(), x.num_inputs());
+    let live = job.live();
+    let sim = live.phase("sweep_simulation");
     let mut m = Man::new(x, fp)?;
     m.frozen_in_classes = faults.frozen_in_classes;
     m.simulation_stage(job)?;
+    drop(sim);
     let phase: Vec<bool> = (0..n).map(|i| m.phase(i)).collect();
     let count = |f: &dyn Fn(u32) -> bool| {
         u32::try_from((0..n).filter(|&i| f(i)).count()).unwrap_or(u32::MAX)
@@ -1053,33 +1108,8 @@ fn par_classes(
     m.stats.candidates = count(&|i| m.repr[i as usize] != NONE);
     m.stats.classes = count(&|i| m.repr[i as usize] == NONE && m.next[i as usize] != NONE);
     let cone_cost = cone_costs(x);
-    let (out_off, out) = readers_of(x);
-    let mut r = Round {
-        x,
-        phase: &phase,
-        nw: Scratch {
-            table: HashTable::new(),
-            next: n,
-        },
-        m,
-        state: vec![PENDING; n as usize],
-        to: vec![NONE; n as usize],
-        merged_head: vec![NONE; n as usize],
-        merged_next: vec![NONE; n as usize],
-        val: input_values(n, n_in),
-        blk: vec![false; n as usize],
-        failed: vec![false; n as usize],
-        failed_new: Vec::new(),
-        seen: vec![NONE; n as usize],
-        out_off,
-        out,
-        heap: BinaryHeap::new(),
-        queued: vec![false; n as usize],
-        reclassed: false,
-        tables: Mutex::new(Vec::new()),
-        faults,
-        stats: ParStats::default(),
-    };
+    let mut r = Round::new(x, &phase, m, job, faults);
+    let first = live.phase("sweep_first_pass");
     for i in n_in + 1..n {
         if i.trailing_zeros() >= 14 {
             job.check()?;
@@ -1088,6 +1118,7 @@ fn par_classes(
             r.settle(i);
         }
     }
+    drop(first);
     let mut pending: Vec<u32> = {
         let (st, rep) = (&r.state, &r.m.repr);
         compact(n as usize, |i| {
@@ -1110,8 +1141,10 @@ fn par_classes(
         if pending.is_empty() {
             break;
         }
+        let pairing = live.phase("sweep_pairs");
         let ready = r.ready(&pending);
         let (mut pairs, changed) = r.pairs_of(&ready, &cone_cost);
+        drop(pairing);
         if pairs.is_empty() {
             // the lowest pending node has nothing pending below it, so a round with no ready
             // pair has changed a representative; none is a fault of the sweep
@@ -1121,10 +1154,12 @@ fn par_classes(
                     pending.len()
                 )));
             }
+            let _drain = live.phase("sweep_drain");
             r.drain();
             continue;
         }
         r.run_round(&mut pairs, &p, job)?;
+        let _settle = live.phase("sweep_settle");
         if r.reclassed {
             r.settle_moved(&pending);
         }
