@@ -170,6 +170,14 @@ pub struct ParStats {
     /// The members of classes that the drain walked to settle the members of a representative
     /// (a cost counter: it follows the sizes of the classes of the representatives that changed).
     pub class_steps: u64,
+    /// The nodes that got a variable in the solvers of the shards (a cost counter).
+    pub cone_nodes: u64,
+    /// The nodes the walks of the counter-examples visited (a cost counter).
+    pub cex_walk: u64,
+    /// The conflicts and propagations of the solvers of the shards.
+    pub conflicts: u64,
+    /// See `conflicts`.
+    pub propagations: u64,
     /// Calls made with a tenth of the budget, as the serial sweep gives next to an open pair: one
     /// of the two nodes is open, or is built over an open node (of an earlier round, or of the
     /// shard's own earlier calls).
@@ -204,38 +212,42 @@ struct ShardOut {
     deferred: u32,
     through_merges: u32,
     reduced_budget: u32,
+    /// The nodes that got a variable (the cones the solver of the shard loaded, made again
+    /// after a reset).
+    cone_nodes: u64,
+    /// The nodes the walks of the counter-examples visited.
+    cex_walk: u64,
+    conflicts: u64,
+    propagations: u64,
     error: Option<SweepError>,
+}
+
+impl ShardOut {
+    /// What the solver of the shard did.
+    fn note_solver(&mut self, cnf: &Cnf) {
+        let sat = cnf.sat_stats();
+        self.cone_nodes = cnf.made();
+        self.conflicts = sat.conflicts;
+        self.propagations = sat.propagations;
+    }
 }
 
 /// The inputs of the cones of `a` and `b` with their values in `model`.
 fn cex_of(
     gate: &dyn Fn(u32) -> Option<(Kind, [LocalLit; 2])>,
-    cnf: &Cnf,
+    cnf: &mut Cnf,
     a: u32,
     b: u32,
     model: &Model,
-) -> Cex {
-    let mut seen: BTreeSet<u32> = BTreeSet::new();
-    let mut stack = vec![a, b];
-    let mut inputs = Vec::new();
-    while let Some(n) = stack.pop() {
-        if !seen.insert(n) {
-            continue;
-        }
-        match gate(n) {
-            Some((_, f)) => stack.extend(f.iter().map(|l| l.node())),
-            None if n > 0 => inputs.push(n),
-            None => {}
-        }
-    }
-    inputs.sort_unstable();
+) -> (Cex, u64) {
+    let (inputs, walked) = cnf.cone_inputs(gate, [a, b]);
     let mut bits = vec![0u64; inputs.len().div_ceil(64)];
     for (k, &n) in inputs.iter().enumerate() {
         if cnf.known(n).is_some_and(|v| model.value(v)) {
             bits[k / 64] |= 1 << (k % 64);
         }
     }
-    Cex { inputs, bits }
+    (Cex { inputs, bits }, walked)
 }
 
 /// The gates of the network as the proofs of a round see it, the reduced network of the merges
@@ -406,12 +418,14 @@ fn run_shard(c: &ShardCtx<'_>, pairs: &[Pair], unbudgeted: bool) -> ShardOut {
             }
             Ok(PairResult::Cex(model)) => {
                 cexes += 1;
-                let c = cex_of(&view, &cnf, pr.repr, pr.node, &model);
+                let (c, walked) = cex_of(&view, &mut cnf, pr.repr, pr.node, &model);
+                out.cex_walk += walked;
                 out.done.push((pr, Out::Cex(c)));
             }
         }
     }
     out.through_merges = through.get();
+    out.note_solver(&cnf);
     tables
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -835,6 +849,18 @@ impl Round<'_> {
             .map_err(SweepError::Job)?
         };
         drop(shard_phase);
+        // the work of the round as the totals of phases that end at once, so that a run that is
+        // stopped keeps them
+        let sum = |f: fn(&ShardOut) -> u64| outs.iter().map(f).sum::<u64>();
+        for (name, v) in [
+            ("sweep_round_calls", sum(|o| u64::from(o.sat_calls))),
+            ("sweep_round_cone_nodes", sum(|o| o.cone_nodes)),
+            ("sweep_round_cex_walk", sum(|o| o.cex_walk)),
+            ("sweep_round_conflicts", sum(|o| o.conflicts)),
+            ("sweep_round_shards", shards.len() as u64),
+        ] {
+            drop(self.live.phase_total(name, v));
+        }
         let _apply = self.live.phase("sweep_apply");
         self.apply(outs)
     }
@@ -869,6 +895,10 @@ impl Round<'_> {
             self.stats.deferred += o.deferred;
             self.stats.through_merges += o.through_merges;
             self.stats.reduced_budget += o.reduced_budget;
+            self.stats.cone_nodes += o.cone_nodes;
+            self.stats.cex_walk += o.cex_walk;
+            self.stats.conflicts += o.conflicts;
+            self.stats.propagations += o.propagations;
             for (pr, out) in o.done {
                 let i = pr.node as usize;
                 match out {

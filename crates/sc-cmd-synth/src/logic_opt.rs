@@ -93,7 +93,7 @@ fn record(ctx: &mut Ctx, out: &LogicOptimisation) {
 /// The counts of the commands of the pipeline as metrics `synth.logic_opt.<name>`: summed, except
 /// the largest unit of `dc2` and the most cut sets the bank held, which are the largest of the
 /// passes.
-fn step_counts(steps: &[StepReport]) -> [(&'static str, u64); 44] {
+fn step_counts(steps: &[StepReport]) -> [(&'static str, u64); 48] {
     let sum = |f: fn(&StepReport) -> u64| steps.iter().map(f).sum::<u64>();
     let largest = |f: fn(&StepReport) -> u64| steps.iter().map(f).max().unwrap_or(0);
     [
@@ -147,6 +147,10 @@ fn step_counts(steps: &[StepReport]) -> [(&'static str, u64); 44] {
         ("sweep_flushes", sum(|s| s.sweep_flushes)),
         ("sweep_settles", sum(|s| s.sweep_settles)),
         ("sweep_local_checks", sum(|s| s.sweep_local_checks)),
+        ("sweep_cone_nodes", sum(|s| s.sweep_cone_nodes)),
+        ("sweep_cex_walk", sum(|s| s.sweep_cex_walk)),
+        ("sweep_conflicts", sum(|s| s.sweep_conflicts)),
+        ("sweep_propagations", sum(|s| s.sweep_propagations)),
     ]
 }
 
@@ -221,6 +225,11 @@ impl Command<Ctx> for LogicOptCmd {
             "sweep_flush",
             "sweep_settle",
             "sweep_drain",
+            "sweep_round_calls",
+            "sweep_round_cone_nodes",
+            "sweep_round_cex_walk",
+            "sweep_round_conflicts",
+            "sweep_round_shards",
         ])
         .with_summary(&["synth.logic_opt.aig_ands_after", "synth.logic_opt.area_after_um2"])
         .with_facts(

@@ -279,6 +279,7 @@ pub(crate) struct Cnf {
     solver: BatSolver,
     var: Vec<u32>,
     used: Vec<u32>,
+    made: u64,
     clauses: usize,
     /// The fault of the tests [`crate::storage::Faults::sweep_encoder_shortens_clause`].
     shorten: bool,
@@ -318,6 +319,7 @@ impl Cnf {
             solver: BatSolver::new(),
             var: Vec::new(),
             used: Vec::new(),
+            made: 0,
             clauses: 0,
             shorten: false,
         }
@@ -326,6 +328,50 @@ impl Cnf {
     /// The nodes that have a variable.
     pub(crate) fn num_used(&self) -> usize {
         self.used.len()
+    }
+
+    /// The work the solver has done (calls, conflicts, propagations, decisions), reset included.
+    pub(crate) fn sat_stats(&self) -> sc_sat::SatStats {
+        self.solver.stats()
+    }
+
+    /// The nodes that got a variable since the table was taken, reset included (a count).
+    pub(crate) fn made(&self) -> u64 {
+        self.made
+    }
+
+    /// The inputs of the cones of `roots` in ascending order of node, and the nodes the walk
+    /// visited. Every node of the cones has a variable (`var_of` made them), and the walk marks
+    /// a node in the top bit of its entry of the table and clears the marks at the end, so it
+    /// needs no set: the cost is the cones, never the size of the table.
+    pub(crate) fn cone_inputs(
+        &mut self,
+        gate: &dyn Fn(u32) -> Option<(Kind, [LocalLit; 2])>,
+        roots: [u32; 2],
+    ) -> (Vec<u32>, u64) {
+        const MARK: u32 = 1 << 31;
+        let mut stack: Vec<u32> = roots.to_vec();
+        let mut visited: Vec<u32> = Vec::new();
+        let mut inputs: Vec<u32> = Vec::new();
+        while let Some(n) = stack.pop() {
+            let at = n as usize;
+            debug_assert!(self.var[at] != NO_VAR, "a node of a cone has a variable");
+            if self.var[at] & MARK != 0 {
+                continue;
+            }
+            self.var[at] |= MARK;
+            visited.push(n);
+            match gate(n) {
+                Some((_, f)) => stack.extend(f.iter().map(|l| l.node())),
+                None if n > 0 => inputs.push(n),
+                None => {}
+            }
+        }
+        for &n in &visited {
+            self.var[n as usize] &= !MARK;
+        }
+        inputs.sort_unstable();
+        (inputs, visited.len() as u64)
     }
 
     /// The clauses made since the last reset.
@@ -355,6 +401,7 @@ impl Cnf {
         let v = self.solver.new_var();
         self.var[node as usize] = v.0;
         self.used.push(node);
+        self.made += 1;
         v
     }
 

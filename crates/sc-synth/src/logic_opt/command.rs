@@ -890,6 +890,14 @@ pub struct StepReport {
     pub sweep_settles: u64,
     /// The nodes checked against the counter-examples between two whole simulations.
     pub sweep_local_checks: u64,
+    /// The nodes that got a variable in the solvers of the shards.
+    pub sweep_cone_nodes: u64,
+    /// The nodes the walks of the counter-examples visited.
+    pub sweep_cex_walk: u64,
+    /// The conflicts of the solvers of the shards.
+    pub sweep_conflicts: u64,
+    /// The propagations of the solvers of the shards.
+    pub sweep_propagations: u64,
 }
 
 impl StepReport {
@@ -1515,6 +1523,10 @@ impl Pass<BitSubject> for LogicCommand {
                     r.sweep_flushes += u64::from(w.flushes);
                     r.sweep_settles += w.settles;
                     r.sweep_local_checks += u64::from(w.local_checks);
+                    r.sweep_cone_nodes += w.cone_nodes;
+                    r.sweep_cex_walk += w.cex_walk;
+                    r.sweep_conflicts += w.conflicts;
+                    r.sweep_propagations += w.propagations;
                 }
                 if let Some(a) = ran.area {
                     r.fx_rounds_kept += a.rounds_kept;

@@ -558,8 +558,13 @@ fn measure_par_sweep() {
         .collect();
     let cost: u64 = env("SC_PAR_SHARD")
         .and_then(|s| s.parse().ok())
-        .unwrap_or(1 << 14);
-    let x = blocked_net(7, 256, gates, 2_000);
+        .unwrap_or(ParParams::default().shard_cost);
+    // `SC_PAR_KIND=deep`: one block, so the cones grow with the network
+    let x = if env("SC_PAR_KIND").as_deref() == Some("deep") {
+        redundant_net(7, 256, gates)
+    } else {
+        blocked_net(7, 256, gates, 2_000)
+    };
     eprintln!("network: {} gates", x.num_gates());
     let p = ParParams {
         shard_cost: cost,
