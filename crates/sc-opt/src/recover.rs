@@ -82,7 +82,7 @@ use crate::codes::{
     RECOVERY_PART_UNDONE, RECOVERY_PASS_LIMIT, RECOVERY_SUMMARY, RECOVERY_UNDO_FAILED,
     RECOVERY_UNTIMED,
 };
-use crate::engine::drv::net::stage_trial;
+use crate::engine::drv::net::{TrialNet, stage_trial};
 use crate::engine::vt::VtMap;
 use crate::hold::guard::{hold_base, hold_harm};
 use crate::hooks::{RecoverFault, armed};
@@ -468,7 +468,13 @@ fn rules_hold(cx: &RuleCx<'_>, inst: InstId, to: LibCellId) -> Result<bool, Diag
                     cx.fallback,
                 );
                 let tree = cx.calc.stage_tree(at, &ns.sinks)?;
-                let t = stage_trial(cx.calc, &ns, &nl, at, &[], &tree, to, out_pin)?;
+                let net = TrialNet {
+                    ns: &ns,
+                    nl: &nl,
+                    at,
+                    inputs: &[],
+                };
+                let t = stage_trial(cx.calc, &net, &tree, to, out_pin)?;
                 if t.load_viol
                     || t.load_ff > lim.max_cap_ff
                     || t.out_slew > lim.max_trans_ps
@@ -846,266 +852,235 @@ fn ordered(snap: &Snapshot, run: &Run<'_>, cands: &[InstId]) -> Vec<InstId> {
     topo_order(&snap.design, cands)
 }
 
-#[allow(clippy::too_many_lines, reason = "the passes of one run, in order")]
-fn passes(
+/// One step: the cell, its master and the next smaller one.
+type Step = (InstId, LibCellId, LibCellId);
+
+/// What the passes of a run carry from one to the next.
+struct State {
+    /// The figures of the last kept state.
+    base: Judged,
+    /// The hold floor of the whole run: the violators at its start. A kept part never replaces
+    /// it, so an endpoint cannot fall by one ripple in each part.
+    hold0: Vec<(usize, f64)>,
+    /// The cell area in um^2.
+    area: f64,
+    /// The master each resized cell had at the start.
+    first: BTreeMap<InstId, LibCellId>,
+    /// The steps that are settled, (cell, the master it keeps): refused alone by the slack of
+    /// an endpoint, or judged worse alone by the timer after their commit. A settled step is
+    /// not judged again until a cell next to its cell changes, so a pass judges what the pass
+    /// before it may have changed, not every candidate again.
+    settled: BTreeSet<(InstId, LibCellId)>,
+    /// The single steps left out of the later passes.
+    left_out: u64,
+    /// The number of the pass, from 1.
+    pass_no: u32,
+    /// The row of the pass.
+    row: RecoverPass,
+}
+
+/// Rules 1 to 3 of a pass: the step of each candidate in the order of the pass, the design-rule
+/// trials in parallel and the fit rule one step at a time. Returns the accepted steps and counts
+/// the refused ones in the row of the pass.
+fn pick_steps(
+    cx: &mut Cx<'_>,
+    run: &mut Run<'_>,
+    libs: &LibSet,
+    snap: &Snapshot,
+    cands: &[InstId],
+    st: &mut State,
+) -> Result<Vec<Step>, Diagnostic> {
+    let d = &snap.design;
+    let at = DesignPlacement::of(cx.db.id(), snap);
+    // The step of each candidate; a cell at the least area leaves the candidates.
+    let steps: Vec<(InstId, LibCellId, LibCellId)> = ordered(snap, run, cands)
+        .into_iter()
+        .filter_map(|i| {
+            let MasterRef::LibCell(cur) = *d.insts.master.get(i.raw()) else {
+                return None;
+            };
+            let to = next_smaller_with(libs, &run.sizes, &run.vt, cur, run.faults.smallest_member)?;
+            (!st.settled.contains(&(i, cur))).then_some((i, cur, to))
+        })
+        .collect();
+    st.row.candidates = steps.len() as u64;
+    // Rule 2: the design rules of the nets around each step, in parallel.
+    let fits: Vec<bool> = {
+        let _p = cx.env.live.phase("rules");
+        let (view, _) = run.timing.placed(cx.db, &at, run.rules, &cx.env.job)?;
+        let timer = view.timer();
+        let guard = timer.drc_ready(Scenario(0))?;
+        let drc = guard.ready();
+        let ix = drc.drc_index();
+        let calc = drc.stage()?;
+        let rc = RuleCx {
+            drc,
+            ix: &ix,
+            calc: &calc,
+            snap,
+            libs,
+            at: &at,
+            fallback: run.rules.fanout_fallback,
+        };
+        let unchecked = run.faults.rules_unchecked;
+        try_map(&steps, |_, &(i, _, to)| {
+            Ok(unchecked || rules_hold(&rc, i, to)?)
+        })?
+    };
+    // Rule 3: the slack of the endpoints of each cone, one step at a time.
+    let mut picks: Vec<(InstId, LibCellId, LibCellId)> = Vec::new();
+    {
+        let _p = cx.env.live.phase("judge");
+        let (view, _) = run.timing.placed(cx.db, &at, run.rules, &cx.env.job)?;
+        let (timer, wires) = view.timer_and_wires();
+        let mut on = FitTimer {
+            timer,
+            scenarios: &[Scenario(0)],
+            place: &at,
+            wires,
+            floor_ps: run.margin_ps,
+        };
+        let mut budget = SlackBudget::default();
+        for (k, &(i, cur, to)) in steps.iter().enumerate() {
+            if !fits[k] {
+                st.row.refused_rules += 1;
+                continue;
+            }
+            if run.faults.budget_reset {
+                budget = SlackBudget::default();
+            }
+            let fit = if run.faults.slack_unchecked {
+                Fit::Fits
+            } else {
+                downsize_judged_on(&mut on, i, to, &mut budget, &cx.env.job)?
+            };
+            if fit == Fit::Fits {
+                picks.push((i, cur, to));
+                continue;
+            }
+            st.row.refused_slack += 1;
+            // A step that does not fit alone (with none of the losses of this pass
+            // counted) is settled: it is not judged again until a cell next to it
+            // changes. One refused for the steps before it is judged again in the next
+            // pass, on the timer those steps leave.
+            let alone = fit == Fit::Alone;
+            if alone && !run.faults.judge_settled {
+                st.settled.insert((i, cur));
+            }
+        }
+    }
+    Ok(picks)
+}
+
+/// Rule 4 of a pass, for its accepted steps `picks`. Returns the cells whose step was kept.
+fn keep_parts(
     cx: &mut Cx<'_>,
     an: &mut Analyses,
     run: &mut Run<'_>,
     mut hs: Option<&mut HierState>,
-    snap0: &Snapshot,
     libs: &LibSet,
-) -> Result<RecoverOut, Diagnostic> {
-    let mut out = RecoverOut::default();
-    let mut blocked = Blocked::default();
-    let area0 = crate::area::design_area(snap0)?;
-    let mut area = area0;
-    let mut base = run.judge(cx, &[])?;
-    // The hold floor of the whole run: the violators at its start. A kept part never replaces
-    // it, so an endpoint cannot fall by one ripple in each part.
-    let hold0 = std::mem::take(&mut base.hold);
-    out.start = figures(&base.f, area0);
-    out.end = out.start;
-    if base.f.wns_fixed.is_none() {
-        out.stop = Stop::Untimed;
-        cx.env.emit(Diagnostic::new(
-            RECOVERY_UNTIMED,
-            "the design has no timed setup endpoint, so there is no required time to recover area under; nothing was changed",
-        ));
-        return Ok(out);
-    }
-    let mut cands = candidates(cx, run, snap0, libs, &mut out, &mut blocked)?;
-    for n in blocked.diagnostics("recover_area", &snap0.design, &snap0.design) {
-        cx.env.emit(n);
-    }
-    // The master each resized cell had at the start.
-    let mut first: BTreeMap<InstId, LibCellId> = BTreeMap::new();
-    // The steps that are settled, (cell, the master it keeps): refused alone by the slack of
-    // an endpoint, or judged worse alone by the timer after their commit. A settled step is
-    // not judged again until a cell next to its cell changes, so a pass judges what the pass
-    // before it may have changed, not every candidate again.
-    let mut settled: BTreeSet<(InstId, LibCellId)> = BTreeSet::new();
+    st: &mut State,
+    picks: Vec<Step>,
+) -> Result<Vec<InstId>, Diagnostic> {
     let area_of = |c: LibCellId| libs.master(c).area_um2.unwrap_or(0.0);
-    let mut pass_no = 0_u32;
-    loop {
-        if pass_no >= run.max_passes && !run.faults.no_pass_limit {
-            out.stop = Stop::PassLimit;
-            cx.env.emit(Diagnostic::new(
-                RECOVERY_PASS_LIMIT,
-                format!(
-                    "the area recovery stopped at `opt.recovery.max_passes` = {} passes and the last pass still took {} cells down; a higher limit may take more",
-                    run.max_passes,
-                    out.passes.last().map_or(0, |p| p.kept)
-                ),
-            ));
-            break;
-        }
+    let pass_no = st.pass_no;
+    // Rule 4: one transaction and one sync, then the keep rule. A part that is worse is
+    // taken back and tried again as two halves, in the order of the steps, down to one
+    // step, which is then left out: the steps that are worse only together with others
+    // are found by bisection, at most two tries for each step of the pass.
+    let all = picks.len();
+    let mut changed: Vec<InstId> = Vec::new();
+    let mut work: Vec<Vec<(InstId, LibCellId, LibCellId)>> = vec![picks];
+    let (mut largest, mut left) = (None::<(usize, String)>, 0_u64);
+    while let Some(part) = work.pop() {
         cx.env.job.check()?;
-        pass_no += 1;
+        // The design of this try: going back to a mark is a new epoch of the old design.
         let snap = cx.db.snapshot();
-        let d = &snap.design;
         let at = DesignPlacement::of(cx.db.id(), &snap);
-        let mut row = RecoverPass::default();
-        // The step of each candidate; a cell at the least area leaves the candidates.
-        let steps: Vec<(InstId, LibCellId, LibCellId)> = ordered(&snap, run, &cands)
-            .into_iter()
-            .filter_map(|i| {
-                let MasterRef::LibCell(cur) = *d.insts.master.get(i.raw()) else {
-                    return None;
-                };
-                let to =
-                    next_smaller_with(libs, &run.sizes, &run.vt, cur, run.faults.smallest_member)?;
-                (!settled.contains(&(i, cur))).then_some((i, cur, to))
-            })
-            .collect();
-        row.candidates = steps.len() as u64;
-        // Rule 2: the design rules of the nets around each step, in parallel.
-        let fits: Vec<bool> = {
-            let _p = cx.env.live.phase("rules");
+        let insts: Vec<InstId> = part.iter().map(|p| p.0).collect();
+        let nets = {
             let (view, _) = run.timing.placed(cx.db, &at, run.rules, &cx.env.job)?;
-            let timer = view.timer();
-            let guard = timer.drc_ready(Scenario(0))?;
-            let drc = guard.ready();
-            let ix = drc.drc_index();
-            let calc = drc.stage()?;
-            let rc = RuleCx {
-                drc,
-                ix: &ix,
-                calc: &calc,
-                snap: &snap,
-                libs,
-                at: &at,
-                fallback: run.rules.fanout_fallback,
-            };
-            let unchecked = run.faults.rules_unchecked;
-            try_map(&steps, |_, &(i, _, to)| {
-                Ok(unchecked || rules_hold(&rc, i, to)?)
-            })?
+            nets_around(view.timer(), &snap, libs, &insts)
         };
-        // Rule 3: the slack of the endpoints of each cone, one step at a time.
-        let mut picks: Vec<(InstId, LibCellId, LibCellId)> = Vec::new();
+        // The state before the try is the one the last kept part left: only its rules on
+        // these nets are read.
+        let before = Judged {
+            f: st.base.f,
+            rules: run.rules_on(cx, &nets)?,
+            hold: Vec::new(),
+        };
+        let mark = an.mark(cx.db, &mut []);
         {
-            let _p = cx.env.live.phase("judge");
-            let (view, _) = run.timing.placed(cx.db, &at, run.rules, &cx.env.job)?;
-            let (timer, wires) = view.timer_and_wires();
-            let mut on = FitTimer {
-                timer,
-                scenarios: &[Scenario(0)],
-                place: &at,
-                wires,
-                floor_ps: run.margin_ps,
-            };
-            let mut budget = SlackBudget::default();
-            for (k, &(i, cur, to)) in steps.iter().enumerate() {
-                if !fits[k] {
-                    row.refused_rules += 1;
-                    continue;
-                }
-                if run.faults.budget_reset {
-                    budget = SlackBudget::default();
-                }
-                let fit = if run.faults.slack_unchecked {
-                    Fit::Fits
-                } else {
-                    downsize_judged_on(&mut on, i, to, &mut budget, &cx.env.job)?
-                };
-                if fit == Fit::Fits {
-                    picks.push((i, cur, to));
-                    continue;
-                }
-                row.refused_slack += 1;
-                // A step that does not fit alone (with none of the losses of this pass
-                // counted) is settled: it is not judged again until a cell next to it
-                // changes. One refused for the steps before it is judged again in the next
-                // pass, on the timer those steps leave.
-                let alone = fit == Fit::Alone;
-                if alone && !run.faults.judge_settled {
-                    settled.insert((i, cur));
-                }
-            }
+            let _p = cx.env.live.phase("edit");
+            commit(cx, hs.as_deref_mut(), &snap, libs, &part, run)?;
         }
-        row.accepted = picks.len() as u64;
-        if picks.is_empty() {
-            row.after = figures(&base.f, area);
-            out.passes.push(row);
-            out.stop = Stop::NoStep;
-            break;
-        }
-        // Rule 4: one transaction and one sync, then the keep rule. A part that is worse is
-        // taken back and tried again as two halves, in the order of the steps, down to one
-        // step, which is then left out: the steps that are worse only together with others
-        // are found by bisection, at most two tries for each step of the pass.
-        let all = picks.len();
-        let mut changed: Vec<InstId> = Vec::new();
-        let mut work: Vec<Vec<(InstId, LibCellId, LibCellId)>> = vec![picks];
-        let (mut largest, mut left) = (None::<(usize, String)>, 0_u64);
-        while let Some(part) = work.pop() {
-            cx.env.job.check()?;
-            // The design of this try: going back to a mark is a new epoch of the old design.
-            let snap = cx.db.snapshot();
-            let at = DesignPlacement::of(cx.db.id(), &snap);
-            let insts: Vec<InstId> = part.iter().map(|p| p.0).collect();
-            let nets = {
-                let (view, _) = run.timing.placed(cx.db, &at, run.rules, &cx.env.job)?;
-                nets_around(view.timer(), &snap, libs, &insts)
-            };
-            // The state before the try is the one the last kept part left: only its rules on
-            // these nets are read.
-            let before = Judged {
-                f: base.f,
-                rules: run.rules_on(cx, &nets)?,
-                hold: Vec::new(),
-            };
-            let mark = an.mark(cx.db, &mut []);
-            {
-                let _p = cx.env.live.phase("edit");
-                commit(cx, hs.as_deref_mut(), &snap, libs, &part, run)?;
+        let now = {
+            let _p = cx.env.live.phase("sync");
+            run.judge(cx, &nets)?
+        };
+        let harmed = if run.faults.hold_unchecked {
+            0
+        } else {
+            hold_harm(&st.hold0, &now.hold, run.ripple_ps).endpoints
+        };
+        let worse = worse_by(&now, &before, run.margin_fixed, harmed);
+        let Some(why) = worse.filter(|_| !run.faults.keep_worse) else {
+            an.release(cx.db, mark, &mut [])?;
+            st.area -= part
+                .iter()
+                .map(|&(_, c, t)| area_of(c) - area_of(t))
+                .sum::<f64>();
+            for &(i, cur, _) in &part {
+                st.first.entry(i).or_insert(cur);
             }
-            let now = {
-                let _p = cx.env.live.phase("sync");
-                run.judge(cx, &nets)?
-            };
-            let harmed = if run.faults.hold_unchecked {
-                0
-            } else {
-                hold_harm(&hold0, &now.hold, run.ripple_ps).endpoints
-            };
-            let worse = worse_by(&now, &before, run.margin_fixed, harmed);
-            let Some(why) = worse.filter(|_| !run.faults.keep_worse) else {
-                an.release(cx.db, mark, &mut [])?;
-                area -= part
-                    .iter()
-                    .map(|&(_, c, t)| area_of(c) - area_of(t))
-                    .sum::<f64>();
-                for &(i, cur, _) in &part {
-                    first.entry(i).or_insert(cur);
-                }
-                row.kept += part.len() as u64;
-                changed.extend(insts);
-                base = now;
-                continue;
-            };
-            an.back_to(cx.db, mark, &mut []).map_err(|e| {
-                Diagnostic::new(
-                    RECOVERY_UNDO_FAILED,
-                    format!(
-                        "a part of a pass of the area recovery could not be taken back: {}",
-                        e.message
-                    ),
-                )
-            })?;
-            if let Some(h) = hs.as_deref_mut() {
-                h.reset();
-            }
-            row.undone_parts += 1;
-            if largest.as_ref().is_none_or(|(n, _)| part.len() > *n) {
-                largest = Some((part.len(), why));
-            }
-            let half = part.len() / 2;
-            if half == 0 || run.faults.no_retry {
-                for &(i, cur, _) in &part {
-                    settled.insert((i, cur));
-                }
-                left += part.len() as u64;
-                continue;
-            }
-            // The first half is tried first, then the second on what the first left.
-            work.push(part[half..].to_vec());
-            work.push(part[..half].to_vec());
-        }
-        if let Some((n, why)) = largest {
-            out.left_out += left;
-            cx.env.emit(Diagnostic::new(
-                RECOVERY_PART_UNDONE,
+            st.row.kept += part.len() as u64;
+            changed.extend(insts);
+            st.base = now;
+            continue;
+        };
+        an.back_to(cx.db, mark, &mut []).map_err(|e| {
+            Diagnostic::new(
+                RECOVERY_UNDO_FAILED,
                 format!(
-                    "pass {pass_no} of the area recovery: {} parts of its {all} cells were worse on the timer and were taken back, the largest of {n} cells since {why}; {} of the cells were kept in smaller parts and {left} are left out of the later passes",
-                    row.undone_parts, row.kept
+                    "a part of a pass of the area recovery could not be taken back: {}",
+                    e.message
                 ),
-            ));
+            )
+        })?;
+        if let Some(h) = hs.as_deref_mut() {
+            h.reset();
         }
-        // The cells next to a cell that changed are judged again in the next pass.
-        if !settled.is_empty() && !changed.is_empty() {
-            let snap = cx.db.snapshot();
-            let at = DesignPlacement::of(cx.db.id(), &snap);
-            let (view, _) = run.timing.placed(cx.db, &at, run.rules, &cx.env.job)?;
-            let near = cells_around(view.timer(), &snap, &changed);
-            settled.retain(|(i, _)| !near.contains(i));
+        st.row.undone_parts += 1;
+        if largest.as_ref().is_none_or(|(n, _)| part.len() > *n) {
+            largest = Some((part.len(), why));
         }
-        out.steps += row.kept;
-        row.after = figures(&base.f, area);
-        out.passes.push(row);
-        // A cell at the least area of its family is no candidate of the next pass.
-        let snap = cx.db.snapshot();
-        cands.retain(|&i| {
-            matches!(*snap.design.insts.master.get(i.raw()), MasterRef::LibCell(c)
-                if next_smaller_with(libs, &run.sizes, &run.vt, c, run.faults.smallest_member).is_some())
-        });
+        let half = part.len() / 2;
+        if half == 0 || run.faults.no_retry {
+            for &(i, cur, _) in &part {
+                st.settled.insert((i, cur));
+            }
+            left += part.len() as u64;
+            continue;
+        }
+        // The first half is tried first, then the second on what the first left.
+        work.push(part[half..].to_vec());
+        work.push(part[..half].to_vec());
     }
-    let snap = cx.db.snapshot();
-    out.cells = first
-        .iter()
-        .filter(|&(&i, &c)| !matches!(*snap.design.insts.master.get(i.raw()), MasterRef::LibCell(n) if n == c))
-        .count() as u64;
-    out.end = figures(&base.f, area);
+    if let Some((n, why)) = largest {
+        st.left_out += left;
+        cx.env.emit(Diagnostic::new(
+            RECOVERY_PART_UNDONE,
+            format!(
+                "pass {pass_no} of the area recovery: {} parts of its {all} cells were worse on the timer and were taken back, the largest of {n} cells since {why}; {} of the cells were kept in smaller parts and {left} are left out of the later passes",
+                st.row.undone_parts, st.row.kept
+            ),
+        ));
+    }
+    Ok(changed)
+}
+
+/// The summary of a run (`OPT0174`).
+fn emit_summary(cx: &mut Cx<'_>, out: &RecoverOut) {
     let (rr, rs): (u64, u64) = out.passes.iter().fold((0, 0), |a, p| {
         (a.0 + p.refused_rules, a.1 + p.refused_slack)
     });
@@ -1136,6 +1111,99 @@ fn passes(
             }
         ),
     ));
+}
+
+fn passes(
+    cx: &mut Cx<'_>,
+    an: &mut Analyses,
+    run: &mut Run<'_>,
+    mut hs: Option<&mut HierState>,
+    snap0: &Snapshot,
+    libs: &LibSet,
+) -> Result<RecoverOut, Diagnostic> {
+    let mut out = RecoverOut::default();
+    let mut blocked = Blocked::default();
+    let area0 = crate::area::design_area(snap0)?;
+    let mut base = run.judge(cx, &[])?;
+    // The hold floor of the whole run: the violators at its start. A kept part never replaces
+    // it, so an endpoint cannot fall by one ripple in each part.
+    let hold0 = std::mem::take(&mut base.hold);
+    out.start = figures(&base.f, area0);
+    out.end = out.start;
+    if base.f.wns_fixed.is_none() {
+        out.stop = Stop::Untimed;
+        cx.env.emit(Diagnostic::new(
+            RECOVERY_UNTIMED,
+            "the design has no timed setup endpoint, so there is no required time to recover area under; nothing was changed",
+        ));
+        return Ok(out);
+    }
+    let mut cands = candidates(cx, run, snap0, libs, &mut out, &mut blocked)?;
+    for n in blocked.diagnostics("recover_area", &snap0.design, &snap0.design) {
+        cx.env.emit(n);
+    }
+    let mut st = State {
+        base,
+        hold0,
+        area: area0,
+        first: BTreeMap::new(),
+        settled: BTreeSet::new(),
+        left_out: 0,
+        pass_no: 0,
+        row: RecoverPass::default(),
+    };
+    loop {
+        if st.pass_no >= run.max_passes && !run.faults.no_pass_limit {
+            out.stop = Stop::PassLimit;
+            cx.env.emit(Diagnostic::new(
+                RECOVERY_PASS_LIMIT,
+                format!(
+                    "the area recovery stopped at `opt.recovery.max_passes` = {} passes and the last pass still took {} cells down; a higher limit may take more",
+                    run.max_passes,
+                    out.passes.last().map_or(0, |p| p.kept)
+                ),
+            ));
+            break;
+        }
+        cx.env.job.check()?;
+        st.pass_no += 1;
+        let snap = cx.db.snapshot();
+        st.row = RecoverPass::default();
+        let picks = pick_steps(cx, run, libs, &snap, &cands, &mut st)?;
+        st.row.accepted = picks.len() as u64;
+        if picks.is_empty() {
+            st.row.after = figures(&st.base.f, st.area);
+            out.passes.push(st.row);
+            out.stop = Stop::NoStep;
+            break;
+        }
+        let changed = keep_parts(cx, an, run, hs.as_deref_mut(), libs, &mut st, picks)?;
+        // The cells next to a cell that changed are judged again in the next pass.
+        if !st.settled.is_empty() && !changed.is_empty() {
+            let snap = cx.db.snapshot();
+            let at = DesignPlacement::of(cx.db.id(), &snap);
+            let (view, _) = run.timing.placed(cx.db, &at, run.rules, &cx.env.job)?;
+            let near = cells_around(view.timer(), &snap, &changed);
+            st.settled.retain(|(i, _)| !near.contains(i));
+        }
+        out.steps += st.row.kept;
+        st.row.after = figures(&st.base.f, st.area);
+        out.passes.push(st.row);
+        // A cell at the least area of its family is no candidate of the next pass.
+        let snap = cx.db.snapshot();
+        cands.retain(|&i| {
+            matches!(*snap.design.insts.master.get(i.raw()), MasterRef::LibCell(c)
+                if next_smaller_with(libs, &run.sizes, &run.vt, c, run.faults.smallest_member).is_some())
+        });
+    }
+    let snap = cx.db.snapshot();
+    out.cells = st.first
+        .iter()
+        .filter(|&(&i, &c)| !matches!(*snap.design.insts.master.get(i.raw()), MasterRef::LibCell(n) if n == c))
+        .count() as u64;
+    out.end = figures(&st.base.f, st.area);
+    out.left_out = st.left_out;
+    emit_summary(cx, &out);
     metrics(cx, &out);
     Ok(out)
 }

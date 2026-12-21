@@ -715,31 +715,44 @@ fn trial(
     cell: LibCellId,
     out_pin: u16,
 ) -> Result<Trial, Diagnostic> {
-    stage_trial(cx.calc, &n.ns, &n.nl, n.at, &n.inputs, tree, cell, out_pin)
+    let net = TrialNet {
+        ns: &n.ns,
+        nl: &n.nl,
+        at: n.at,
+        inputs: &n.inputs,
+    };
+    stage_trial(cx.calc, &net, tree, cell, out_pin)
 }
 
-/// The stage of a net (driver at `at`, sinks `ns`, limits `nl`, tree `tree`) with `cell`
-/// standing for its driver: the one trial of a resized driver, which the design-rule repair
-/// and the area recovery share. `inputs` are the input pins of the driver with their slews; an
+/// The net of a trial of a resized driver: its sinks, its limits, the place of the driver and
+/// the input pins of the driver with their slews.
+pub(crate) struct TrialNet<'a> {
+    /// The sinks of the net.
+    pub(crate) ns: &'a NetStage,
+    /// The limits of the net.
+    pub(crate) nl: &'a NetLimits,
+    /// The place of the driver.
+    pub(crate) at: Point,
+    /// The input pins of the driver with their slews; none reads the stage at the slews of the
+    /// timer.
+    pub(crate) inputs: &'a [InSlew],
+}
+
+/// The stage of the net `net` with the tree `tree` and `cell` standing for its driver: the one
+/// trial of a resized driver, which the design-rule repair and the area recovery share. An
 /// input held at its limit reads the stage through each input at that slew, otherwise the
 /// stage is read at the slews of the timer.
 ///
 /// # Errors
 /// What the stage model reports.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the parts of one net, read by two callers"
-)]
 pub(crate) fn stage_trial(
     calc: &StageCalc<'_>,
-    ns: &NetStage,
-    nl: &NetLimits,
-    at: Point,
-    inputs: &[InSlew],
+    net: &TrialNet<'_>,
     tree: &StageTree,
     cell: LibCellId,
     out_pin: u16,
 ) -> Result<Trial, Diagnostic> {
+    let TrialNet { ns, nl, at, inputs } = *net;
     let driver = nl.driver.0;
     let (mut slew, mut load) = (f64::NAN, f64::NAN);
     let mut sinks: Vec<f64> = vec![f64::NAN; ns.sinks.len()];
