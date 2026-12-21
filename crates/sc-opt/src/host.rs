@@ -53,9 +53,9 @@ const REPAIR_DESIGN_OPTIONS: &[(&str, &str)] = &[
 /// The options of `repair_setup` and the knobs they set: `legalize` (a boolean, the pass places the
 /// cells it changes), `wire` and `delay_calc` (`timing.wire`, `timing.delay_calc`), `setup_margin` (`opt.repair_timing.setup_margin`, in ps), `patience`
 /// and `max_passes` (`opt.repair_timing.*`, the stop of a phase), `wns_band_pct`
-/// (`opt.repair_timing.wns_band_pct`, the band of the judgement), `stuck_passes` and `revisits`
-/// (`opt.repair_timing.*`, when an endpoint is left and how often the worst one is taken up
-/// again), `crit_window_pct` (`opt.repair_timing.crit_window_pct`, the window of the worst
+/// (`opt.repair_timing.wns_band_pct`, the band of the judgement), `stuck_passes`, `revisits` and `retries`
+/// (`opt.repair_timing.*`, when an endpoint is left, how often the worst one is taken up
+/// again and how often it is started again before it is left), `crit_window_pct` (`opt.repair_timing.crit_window_pct`, the window of the worst
 /// slack the repair works in while the target is missed), `stall_rounds` and `stall_area_bound` (`opt.repair_timing.*`, the rebuffer where
 /// the repair stalls), `max_fanout` (`opt.max_fanout`),
 /// `slew_margin` and `cap_margin` (`opt.buffer.*`).
@@ -68,6 +68,7 @@ const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
     ("wns_band_pct", "opt.repair_timing.wns_band_pct"),
     ("stuck_passes", "opt.repair_timing.stuck_passes"),
     ("revisits", "opt.repair_timing.revisits"),
+    ("retries", "opt.repair_timing.retries"),
     ("crit_window_pct", "opt.repair_timing.crit_window_pct"),
     ("stall_rounds", "opt.repair_timing.stall_rounds"),
     ("stall_area_bound", "opt.repair_timing.stall_area_bound"),

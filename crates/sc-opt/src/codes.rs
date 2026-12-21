@@ -139,6 +139,8 @@ pub const PASS_BUDGET_STOP: Code = Code::warning("OPT0142");
 pub const BACK_TO_BEST: Code = Code::note("OPT0143");
 /// The main phase of the setup repair went back to a worst endpoint it had left stuck.
 pub const REVISITS: Code = Code::note("OPT0148");
+/// The main phase started again at a worst endpoint it would have left stuck.
+pub const RETRIES: Code = Code::note("OPT0231");
 /// The setup repair rebuffered the failing roots where it stalled and started again.
 pub const STALL_REBUFFER: Code = Code::note("OPT0147");
 /// The setup repair stalled in a step that places its cells, so it did not rebuffer there.
@@ -342,6 +344,11 @@ pub const CODES: &[CodeInfo] = &[
         code: REVISITS,
         summary: "worst endpoint revisited after it was left stuck",
         explanation: "The main phase of the setup repair leaves an endpoint after `opt.repair_timing.stuck_passes` passes in a row that are not better (`OPT0125`). When that endpoint is the one that follows the worst endpoint of the design, the phase goes back to it after a later endpoint, once its slack has moved by more than the band of the worst slack (`opt.repair_timing.wns_band_pct`) since it was left, at most `opt.repair_timing.revisits` times in the phase. The message gives the revisits, the band in ps and how many of them raised the worst slack. Severity: note.",
+    },
+    CodeInfo {
+        code: RETRIES,
+        summary: "worst endpoint started again with the moves taken back left out",
+        explanation: "The main phase of the setup repair goes back to the last checkpoint of an endpoint after `opt.repair_timing.stuck_passes` passes in a row that are not better, and puts the moves of those passes that were not better than their own start on the tabu list. When the endpoint is the one that follows the worst endpoint of the design and at least one move went on the list, the phase starts again at it from that checkpoint, so it makes other moves, at most `opt.repair_timing.retries` times in a row; a kept pass sets the count to 0. Only after that, or when a new start finds no move that is not on the list, is the endpoint left (`OPT0125`). A search that ends at the stuck endpoint for a stall round (`OPT0147`) is not started again. The message gives the retries of the phase, the passes of one try and how many retries were followed by a kept pass. Severity: note.",
     },
     CodeInfo {
         code: ENDPOINT_STUCK,
@@ -1033,6 +1040,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 132);
+        assert_eq!(CODES.len(), 133);
     }
 }

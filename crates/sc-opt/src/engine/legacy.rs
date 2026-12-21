@@ -65,7 +65,7 @@ use super::vt::{VtMap, better_drive, vt_equiv};
 use crate::buffers::buffer_set;
 use crate::codes::{
     ABOVE_WINDOW, BACK_FAILED, BACK_TO_BEST, ENDPOINT_NO_MOVE, ENDPOINT_STUCK, PASS_BUDGET_STOP,
-    PATIENCE_STOP, REVISITS, STALL_PLACED, STALL_TRIAL,
+    PATIENCE_STOP, RETRIES, REVISITS, STALL_PLACED, STALL_TRIAL,
 };
 use crate::hier_state::HierState;
 use crate::hooks::{EngineFault, armed};
@@ -285,6 +285,9 @@ pub struct SearchCfg<'a> {
     /// How often the main phase goes back to a worst endpoint it left stuck
     /// (`opt.repair_timing.revisits`).
     pub revisits: u32,
+    /// How often in a row the main phase starts again at a worst endpoint it would leave stuck
+    /// (`opt.repair_timing.retries`).
+    pub retries: u32,
     /// The window of the worst slack in which the step works while the worst slack is below
     /// the margin, in percent of the shortest clock period
     /// (`opt.repair_timing.crit_window_pct`).
@@ -473,6 +476,8 @@ struct Endpoint {
     key: u32,
     hint: usize,
     index: u32,
+    /// The retries of the endpoint since its last kept pass.
+    retries: u32,
     pass: u32,
     decreasing: u32,
     end_slack: i64,
@@ -544,6 +549,9 @@ struct Phased {
     /// The revisits of the phase, and those that raised the worst slack.
     revisits: u32,
     revisit_gains: u32,
+    /// The retries of the phase, and those followed by a kept pass.
+    retries: u32,
+    retry_gains: u32,
     /// The endpoints left below the margin because their slack is above the window of the
     /// worst slack.
     above_window: u64,
@@ -805,6 +813,8 @@ impl<'a> Search<'a> {
             parked: None,
             revisits: 0,
             revisit_gains: 0,
+            retries: 0,
+            retry_gains: 0,
             above_window: 0,
         })
     }
@@ -943,6 +953,7 @@ impl<'a> Search<'a> {
             key,
             hint,
             index: c.end_index,
+            retries: 0,
             pass: 1,
             decreasing: 0,
             end_slack: 0,
@@ -1246,6 +1257,7 @@ impl<'a> Search<'a> {
                 ),
             ));
         }
+        self.note_retries(c);
         // The endpoints were counted when they were left; a later walk of the endpoint that
         // follows the worst may have brought the worst slack to the margin since.
         let worst = self.figures_now().map_err(one)?.0.wns;
@@ -1325,6 +1337,15 @@ impl<'a> Search<'a> {
             let end_before = st.end_slack;
             let made = self.pass(st, LEGACY, live)?;
             let Some(made) = made else {
+                // A new start that finds every move on the tabu list has nothing else to try:
+                // the endpoint is left stuck, as it is with no retries, and not counted as
+                // one with no move.
+                if st.retries > 0 && !armed(EngineFault::RetryEndsNoMove) {
+                    self.row(Phase::Legacy, st, Verdict::NoMove, (before, before), None);
+                    self.restore(live).map_err(one)?;
+                    self.leave_stuck(st, c).map_err(one)?;
+                    break;
+                }
                 c.no_move += 1;
                 c.first_no_move.get_or_insert(st.index);
                 self.row(Phase::Legacy, st, Verdict::NoMove, (before, before), None);
@@ -1378,17 +1399,18 @@ impl<'a> Search<'a> {
                 st.prev_worst = st.worst;
                 st.prev_tns = after.tns;
                 st.decreasing = 0;
+                c.retry_gains += u32::from(std::mem::take(&mut st.retries) > 0);
                 self.checkpoint().map_err(one)?;
                 self.progress(c).map_err(one)?;
             } else {
                 st.decreasing += 1;
                 if st.decreasing > self.cfg.stuck_passes {
-                    c.stuck += 1;
-                    c.first_stuck.get_or_insert(st.index);
+                    let listed = !self.no_gain.is_empty();
                     self.restore(live).map_err(one)?;
-                    if st.follows {
-                        self.leave_worst(st, c).map_err(one)?;
+                    if self.retry(st, c, listed).map_err(one)? {
+                        continue;
                     }
+                    self.leave_stuck(st, c).map_err(one)?;
                     break;
                 }
             }
@@ -1405,16 +1427,81 @@ impl<'a> Search<'a> {
         Ok(())
     }
 
+    /// Counts an endpoint left stuck, after the restore, and parks it or ends the phase for the
+    /// stall step when it follows the worst endpoint ([`Search::leave_worst`]).
+    fn leave_stuck(&mut self, st: &mut Endpoint, c: &mut Phased) -> Result<(), Diagnostic> {
+        c.stuck += 1;
+        c.first_stuck.get_or_insert(st.index);
+        if st.follows {
+            self.leave_worst(st, c)?;
+        }
+        Ok(())
+    }
+
+    /// Starts again at a worst endpoint that would be left stuck, after the restore; false
+    /// when it is left. The restore puts the moves of the passes that were not better than
+    /// their own start on the tabu list (`listed`: at least one). With one on it, the same
+    /// endpoint from the same checkpoint makes other moves, so the endpoint is not left yet:
+    /// the passes are judged against the checkpoint and are not taken back one by one, so one
+    /// move that slows the path keeps every pass after it below the checkpoint, whatever
+    /// those passes gain. A search that ends here for the stall step is not started again:
+    /// the rebuffer is the stronger move and the next search starts at this endpoint anyway.
+    fn retry(
+        &mut self,
+        st: &mut Endpoint,
+        c: &mut Phased,
+        listed: bool,
+    ) -> Result<bool, Diagnostic> {
+        if !st.follows
+            || !listed
+            || st.retries >= self.cfg.retries
+            || armed(EngineFault::NoRetry)
+            || self.ends_for_stall()?
+        {
+            return Ok(false);
+        }
+        st.retries += 1;
+        c.retries += 1;
+        st.decreasing = 0;
+        self.follow_worst(st, true)?;
+        self.refresh(st)?;
+        self.open();
+        st.pass += 1;
+        Ok(true)
+    }
+
+    /// The note of the retries of a phase (`OPT0231`).
+    fn note_retries(&mut self, c: &Phased) {
+        if c.retries > 0 {
+            self.env.emit(Diagnostic::new(
+                RETRIES,
+                format!(
+                    "the main phase started again {} times at a worst endpoint after {} passes \
+                     that did not improve, with the moves it took back left out; {} of them \
+                     were followed by a kept pass",
+                    c.retries,
+                    u64::from(self.cfg.stuck_passes) + 1,
+                    c.retry_gains
+                ),
+            ));
+        }
+    }
+
+    /// Whether the main phase ends for the stall step when it leaves the worst endpoint stuck
+    /// now: rounds are left and the worst slack is below 0.
+    fn ends_for_stall(&mut self) -> Result<bool, Diagnostic> {
+        Ok(self.cfg.stall == Stall::Exit
+            && !armed(EngineFault::NoStallRebuffer)
+            && exact_max(self.figures_now()?.0.wns) < 0)
+    }
+
     /// A worst endpoint left stuck is parked: the main phase goes back to it once its slack
     /// has moved by more than the band since now ([`Search::revisit`]).
     fn leave_worst(&mut self, st: &mut Endpoint, c: &mut Phased) -> Result<(), Diagnostic> {
         // The stall step rebuffers the roots below slack 0: with the worst slack between 0 and
         // the margin it would plan nothing, so the endpoint is parked instead.
         let fig = self.figures_now()?.0;
-        if self.cfg.stall == Stall::Exit
-            && exact_max(fig.wns) < 0
-            && !armed(EngineFault::NoStallRebuffer)
-        {
+        if self.ends_for_stall()? {
             self.stalled = Some((c.passes, fig.violating));
             c.stopped = Some(Stop::Done);
             return Ok(());

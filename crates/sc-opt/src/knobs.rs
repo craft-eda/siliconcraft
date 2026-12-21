@@ -135,6 +135,14 @@ sc_api::knobs! {
         /// stuck, once the slack of that endpoint has moved by more than the band of the worst
         /// slack (`wns_band_pct`) since it was left (`OPT0148`). 0 never goes back.
         revisits: i64 = 4, range(0, 100_000), proposed, experimental, semantic;
+        /// How often in a row the main phase of the setup repair starts again at a worst
+        /// endpoint it would leave stuck and park, from the checkpoint it went back to and
+        /// with the moves it took back on the tabu list, so it makes other moves (`OPT0231`).
+        /// A kept pass sets the count to 0. A search that ends there for a stall round
+        /// (`stall_rounds`) is not started again. 0, the default, leaves the endpoint at once
+        /// (the published search): the retry gains period at targets that are missed and costs
+        /// area and run time there (design page of the engine).
+        retries: i64 = 0, range(0, 100_000), literature("hertz-tabu (the tabu list: a move taken back is not made again)"), experimental, semantic;
         /// The window of the worst slack, in percent of the shortest clock period, in which the
         /// setup repair works while the worst slack is below the margin: an endpoint other than
         /// the one that follows the worst endpoint is repaired only up to this far above the

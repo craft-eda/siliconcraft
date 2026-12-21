@@ -48,6 +48,12 @@ pub enum EngineFault {
     NoBand,
     /// The main phase never goes back to a worst endpoint it left stuck (`engine.no_revisit`).
     NoRevisit,
+    /// The main phase leaves a worst endpoint stuck without starting again at it with the
+    /// moves it took back left out (`engine.no_retry`).
+    NoRetry,
+    /// A new start at a worst endpoint that finds no move ends the endpoint as one with no
+    /// move, where it is left stuck (`engine.retry_ends_no_move`).
+    RetryEndsNoMove,
     /// The main phase does not end where it leaves the worst endpoint stuck, so the step never
     /// rebuffers there (`engine.no_stall_rebuffer`).
     NoStallRebuffer,
@@ -740,6 +746,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.end_on_last",
     "engine.no_band",
     "engine.no_revisit",
+    "engine.no_retry",
+    "engine.retry_ends_no_move",
     "engine.no_stall_rebuffer",
     "engine.stall_when_placed",
     "engine.no_tabu",

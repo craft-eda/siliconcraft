@@ -53,6 +53,8 @@ pub struct RepairSetup {
     pub stuck_passes: u32,
     /// How often the main phase goes back to a worst endpoint it left stuck.
     pub revisits: u32,
+    /// How often in a row the main phase starts again at a worst endpoint it would leave stuck.
+    pub retries: u32,
     /// The window of the worst slack in which the step works while the target is missed, in
     /// percent of the shortest clock period.
     pub crit_window_pct: f64,
@@ -137,6 +139,7 @@ impl RepairSetup {
             // The ranges of both knobs start at 0 or 1 and end far below `u32::MAX`.
             stuck_passes: u32::try_from(rk.stuck_passes).unwrap_or(DECREASING_MAX),
             revisits: u32::try_from(rk.revisits).unwrap_or(0),
+            retries: u32::try_from(rk.retries).unwrap_or(0),
             crit_window_pct: rk.crit_window_pct,
             stall_rounds: u32::try_from(rk.stall_rounds).unwrap_or(0),
             stall_area_bound: rk.stall_area_bound,
@@ -167,7 +170,7 @@ impl RepairSetup {
     ])
     .with_codes(&[
         "OPT0004", "OPT0117", "OPT0119", "OPT0123", "OPT0125", "OPT0126", "OPT0144", "OPT0142",
-        "OPT0143", "OPT0147", "OPT0148", "OPT0149", "OPT0152", "OPT0153", "OPT0001", "OPT0002", "DB0225", "OPT0010",
+        "OPT0143", "OPT0147", "OPT0148", "OPT0231", "OPT0149", "OPT0152", "OPT0153", "OPT0001", "OPT0002", "DB0225", "OPT0010",
         "OPT0011", "OPT0012", "OPT0013", "OPT0021", "OPT0022", "OPT0023", "OPT0028", "OPT0029",
         "OPT0030", "OPT0116", "OPT0094", "OPT0096", "OPT0097", "OPT0098", "OPT0090", "OPT0099",
         "OPT0100", "OPT0104", "OPT0105", "OPT0106", "OPT0107", "OPT0140", "OPT0145", "OPT0146",
@@ -225,6 +228,7 @@ impl Pass<NetlistSubject> for RepairSetup {
                 wns_band_pct: self.wns_band_pct,
                 stuck_passes: self.stuck_passes,
                 revisits: self.revisits,
+                retries: self.retries,
                 crit_window_pct: self.crit_window_pct,
                 stall: match left {
                     0 => Stall::Park,

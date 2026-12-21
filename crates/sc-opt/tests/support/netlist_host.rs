@@ -164,6 +164,8 @@ fn engine_fault_of(name: &str) -> Option<EngineFault> {
         "engine.end_on_last" => EngineFault::EndOnLast,
         "engine.no_band" => EngineFault::NoBand,
         "engine.no_revisit" => EngineFault::NoRevisit,
+        "engine.no_retry" => EngineFault::NoRetry,
+        "engine.retry_ends_no_move" => EngineFault::RetryEndsNoMove,
         "engine.no_crit_window" => EngineFault::NoCritWindow,
         "engine.rank_no_wire" => EngineFault::RankNoWire,
         "engine.no_stall_rebuffer" => EngineFault::NoStallRebuffer,
