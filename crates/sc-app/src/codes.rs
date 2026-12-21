@@ -1879,6 +1879,11 @@ pub fn registered() -> Vec<CrateCodes> {
             about: "Automatic macro placement (`MAC`).",
             codes: &[sc_macro::CODES],
         },
+        CrateCodes {
+            krate: "sc-bundle",
+            about: "The placement bundle (`BND`).",
+            codes: &[sc_bundle::codes::CODES],
+        },
     ];
     all.extend(equiv_codes());
     all.push(CrateCodes {

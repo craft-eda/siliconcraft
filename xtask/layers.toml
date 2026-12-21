@@ -20,6 +20,7 @@
 "sc-routefmt" = 1
 "sc-gds" = 1
 "sc-mmap" = 1
+"sc-bundle" = 1
 "sc-word" = 1
 "sc-aiger" = 1
 "sc-blif" = 1

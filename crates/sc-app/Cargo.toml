@@ -50,6 +50,7 @@ sc-cts = { path = "../sc-cts" }
 sc-drc = { path = "../sc-drc" }
 sc-floorplan = { path = "../sc-floorplan" }
 sc-macro = { path = "../sc-macro" }
+sc-bundle = { path = "../sc-bundle" }
 sc-grid = { path = "../sc-grid" }
 sc-place = { path = "../sc-place" }
 sc-extract = { path = "../sc-extract" }

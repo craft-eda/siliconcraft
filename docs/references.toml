@@ -5109,3 +5109,10 @@ venue = "leanprover/lean4"
 url = "https://github.com/leanprover/lean4/blob/master/src/Init/Tactics.lean"
 note = "The tactic closes fixed-width BitVec and Bool goals by a proof from an external SAT solver that is verified inside Lean; it trusts the correctness of the code generator and adds axioms that assert its result."
 summary = "States what the tactic bv_decide decides and what it adds to the trusted base. The trust statement of the Lean export names that addition for the proofs that use the tactic."
+
+[blake3-spec]
+authors = ["Jack O'Connor", "Jean-Philippe Aumasson", "Samuel Neves", "Zooko Wilcox-O'Hearn"]
+title = "BLAKE3: one function, fast everywhere"
+year = 2020
+url = "https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.pdf"
+summary = "Specifies BLAKE3, a hash built as a binary tree of 1 KiB chunks, so one input can be hashed on many threads with the same result. The placement bundle names every column file and every part by its BLAKE3 hash and hashes a large column on all threads; the offload store names its objects by the same hash."

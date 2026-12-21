@@ -129,6 +129,7 @@ mod tests {
             ("sc-blif", vec!["BLF"]),
             ("sc-bit", vec!["BIT"]),
             ("sc-worker", vec!["WRK"]),
+            ("sc-bundle", vec!["BND"]),
             ("sc-sat", vec!["SAT"]),
             ("sc-check", vec!["CHK"]),
             ("sc-synth", vec!["SYN", "APP"]),

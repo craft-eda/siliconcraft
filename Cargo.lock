@@ -363,6 +363,7 @@ dependencies = [
  "cfg-if",
  "constant_time_eq",
  "cpufeatures",
+ "rayon-core",
 ]
 
 [[package]]
@@ -4924,6 +4925,7 @@ dependencies = [
  "sc-blif",
  "sc-bookshelf",
  "sc-buffer",
+ "sc-bundle",
  "sc-check",
  "sc-cmd-base",
  "sc-cmd-io",
@@ -5039,6 +5041,20 @@ dependencies = [
  "sc-db",
  "sc-kernel",
  "sc-steiner",
+]
+
+[[package]]
+name = "sc-bundle"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "bytemuck",
+ "rayon",
+ "sc-api",
+ "sc-core",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

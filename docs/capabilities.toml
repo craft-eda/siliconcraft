@@ -2171,6 +2171,15 @@ issues = [91, 89, 44]
 note = "Fuzzers exist for readers and checkpoint"
 
 [[capability]]
+docs = "design/placement/placement-bundle"
+name = "Placement problem exchange bundle"
+need = "Give a placement problem to another program and read its result back, checked"
+reference = "Bookshelf text files"
+status = "in-progress"
+issues = [75]
+note = "Netlist, floorplan and result parts as a JSON manifest plus raw column files named by hash; readers check every column before use. The library reads and writes the parts; no command uses them."
+
+[[capability]]
 guide = "working/threads#remote-jobs"
 name = "Remote job execution"
 need = "Farm submission"

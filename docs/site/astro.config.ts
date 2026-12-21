@@ -264,6 +264,7 @@ export default defineConfig({
                 "design/placement/timing-driven-placement",
                 "design/placement/reference-comparison",
                 "design/placement/wire-demand",
+                "design/placement/placement-bundle",
               ],
             },
             {

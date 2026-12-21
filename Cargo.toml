@@ -81,6 +81,7 @@ default-members = [
   "crates/sc-liberty",
   "crates/sc-verilog",
   "crates/sc-bookshelf",
+  "crates/sc-bundle",
   "crates/sc-routefmt",
   "crates/sc-gds",
   "crates/sc-testdata",
