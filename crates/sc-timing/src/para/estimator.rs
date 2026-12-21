@@ -731,12 +731,13 @@ impl Estimator {
             if bounded {
                 bounded_wire(env, spec)
             } else if let Some(t) = &tree {
-                Ok(wire_of_tree(
+                wire_of_tree(
                     env,
+                    &spec.name,
                     &env.unit_for_tree(spec.clock_unit, t)?,
                     t,
                     &spec.sink_caps,
-                ))
+                )
             } else {
                 wire_of_spec(env, spec)
             }

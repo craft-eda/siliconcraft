@@ -45,7 +45,8 @@ pub struct Parasitics {
 /// tree and its RC tree without pin capacitances.
 ///
 /// # Errors
-/// `TIM0401` for a pin without a location, then the unit RC error.
+/// `TIM0401` for a pin without a location, then the unit RC error; `TIM0001` when the tree has
+/// no node for a sink.
 pub fn net_parasitics(
     env: &ParaEnv<'_>,
     net: u32,
@@ -53,6 +54,17 @@ pub fn net_parasitics(
     pins: Vec<VertexId>,
 ) -> Result<NetParasitics, Diagnostic> {
     let tree = net_tree(env, spec)?;
+    parasitics_of_tree(env, net, spec, pins, tree)
+}
+
+/// [`net_parasitics`] for the tree `tree` of the net.
+pub(super) fn parasitics_of_tree(
+    env: &ParaEnv<'_>,
+    net: u32,
+    spec: &NetSpec,
+    pins: Vec<VertexId>,
+    tree: Tree,
+) -> Result<NetParasitics, Diagnostic> {
     // No pin capacitance, but one entry per pin, so the sinks get their stubs.
     let rc = RcTree::build(
         &tree,
@@ -60,6 +72,11 @@ pub fn net_parasitics(
         env.dbu_per_um,
         &vec![0.0; spec.pins.len()],
     );
+    // The readers of `rc` index by the node of each sink (the wire of the sizer).
+    let sinks = spec.pins.len().saturating_sub(1);
+    if let Some(s) = (0..sinks).find(|&s| rc.node.get(s + 1).is_none_or(|&n| n == u32::MAX)) {
+        return Err(super::unreached(&spec.name, &tree, s, sinks));
+    }
     let source = match &spec.stored {
         None => RcState::Estimated,
         Some(stored) if wire_of_rc(spec, stored).is_ok() => RcState::Stored,

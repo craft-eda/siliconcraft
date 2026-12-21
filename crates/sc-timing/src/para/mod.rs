@@ -375,12 +375,13 @@ pub fn wire_of_spec(
     spec: &NetSpec,
 ) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
     let tree = net_tree(env, spec)?;
-    Ok(wire_of_tree(
+    wire_of_tree(
         env,
+        &spec.name,
         &env.unit_for_tree(spec.clock_unit, &tree)?,
         &tree,
         &spec.sink_caps,
-    ))
+    )
 }
 
 /// Why a stored network is not used.
@@ -723,14 +724,31 @@ impl Strips {
     }
 }
 
-/// The pi model and the Elmore delays of the sinks of `tree`, whose sink capacitances by edge
-/// at the sinks are `caps` (in sink order).
+/// The error `TIM0001` of a tree of net `net` that has no node for sink `s` of `sinks`.
+pub(crate) fn unreached(net: &str, tree: &Tree, s: usize, sinks: usize) -> Diagnostic {
+    Diagnostic::new(
+        crate::codes::INVARIANT,
+        format!(
+            "the Steiner tree of net `{net}` does not reach sink {s} of {sinks} ({} nodes, {} edges)",
+            tree.nodes.len(),
+            tree.edges.len()
+        ),
+    )
+}
+
+/// The pi model and the Elmore delays of the sinks of `tree`, the tree of net `net`, whose sink
+/// capacitances by edge at the sinks are `caps` (in sink order).
+///
+/// # Errors
+/// `TIM0001` when the tree has no node for a sink (fewer nodes than pins, or a pin that no
+/// edge reaches): a tree builder that loses a pin is an error of the net, never an index.
 pub(crate) fn wire_of_tree(
     env: &ParaEnv<'_>,
+    net: &str,
     unit: &UnitRc,
     tree: &Tree,
     caps: &[Vec<f64>; 2],
-) -> (NetWire, Vec<Fallback>) {
+) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
     let mut fallbacks = Vec::new();
     let mut pi = [Pi::lumped(0.0); 2];
     let mut el = [Vec::new(), Vec::new()];
@@ -745,10 +763,99 @@ pub(crate) fn wire_of_tree(
         pi[rf.idx()] = p;
         let delays = elmore(&rc);
         el[rf.idx()] = (0..caps[rf.idx()].len())
-            .map(|s| delays[rc.node[s + 1] as usize])
-            .collect();
+            .map(|s| {
+                rc.node
+                    .get(s + 1)
+                    .and_then(|&n| delays.get(n as usize))
+                    .copied()
+                    .ok_or_else(|| unreached(net, tree, s, caps[rf.idx()].len()))
+            })
+            .collect::<Result<_, _>>()?;
     }
-    (NetWire::new(pi, el), fallbacks)
+    Ok((NetWire::new(pi, el), fallbacks))
+}
+
+#[cfg(test)]
+mod tree_reach_tests {
+    use super::*;
+
+    /// A tree that leaves a sink without an edge (what a tree builder with a fault returns) is
+    /// the error `TIM0001` naming the net and the sink, not an index out of bounds.
+    #[test]
+    fn a_tree_that_does_not_reach_a_sink_is_an_error_naming_it() {
+        let unit = UnitRc {
+            h: (0.1, 0.2),
+            v: (0.1, 0.2),
+            sink: (0.0, 0.0),
+        };
+        let clock = Ok(unit);
+        #[allow(clippy::unwrap_used, reason = "test code")]
+        let lut = Lut::load().unwrap();
+        let env = ParaEnv {
+            unit: &unit,
+            clock_unit: &clock,
+            dbu_per_um: 1000.0,
+            knobs: SteinerKnobs::new(11, 0.45),
+            c_table: None,
+            r_table: None,
+            lut,
+        };
+        let at = |x, y| Point { x, y };
+        let caps = [vec![1.0, 1.0], vec![1.0, 1.0]];
+        // Driver 0 and sinks 1 and 2; the second sink has no edge.
+        let broken = Tree {
+            nodes: vec![at(0, 0), at(1000, 0), at(1000, 0)],
+            edges: vec![(0, 1)],
+        };
+        let Err(e) = wire_of_tree(&env, "w", &unit, &broken, &caps) else {
+            panic!("a tree with an unreached sink gave a wire")
+        };
+        assert_eq!(e.code().as_str(), "TIM0001");
+        assert_eq!(
+            e.message,
+            "the Steiner tree of net `w` does not reach sink 1 of 2 (3 nodes, 1 edges)"
+        );
+        // Fewer nodes than pins is the same error.
+        let short = Tree {
+            nodes: vec![at(0, 0), at(1000, 0)],
+            edges: vec![(0, 1)],
+        };
+        assert!(wire_of_tree(&env, "w", &unit, &short, &caps).is_err());
+        // The whole tree gives the wire.
+        let whole = Tree {
+            nodes: vec![at(0, 0), at(1000, 0), at(1000, 0)],
+            edges: vec![(0, 1), (1, 2)],
+        };
+        assert!(wire_of_tree(&env, "w", &unit, &whole, &caps).is_ok());
+
+        // The trees for a parasitics writer and the sizer, whose readers index the same map.
+        let pin = |k: u32, x| NetPin {
+            at: Some(at(x, 0)),
+            id: k,
+            name: format!("p{k}"),
+            port: false,
+        };
+        let spec = NetSpec {
+            name: "w".to_owned(),
+            pins: vec![pin(0, 0), pin(1, 1000), pin(2, 1000)],
+            sink_caps: caps,
+            clock_unit: false,
+            buffered_ok: false,
+            drive: 0,
+            stored: None,
+        };
+        let Err(e) = write::parasitics_of_tree(&env, 0, &spec, Vec::new(), broken) else {
+            panic!("a tree with an unreached sink gave parasitics")
+        };
+        assert_eq!(e.code().as_str(), "TIM0001");
+        assert_eq!(
+            e.message,
+            "the Steiner tree of net `w` does not reach sink 1 of 2 (3 nodes, 1 edges)"
+        );
+        assert!(write::parasitics_of_tree(&env, 0, &spec, Vec::new(), short).is_err());
+        let p = write::parasitics_of_tree(&env, 0, &spec, Vec::new(), whole);
+        assert_eq!(p.ok().map(|p| p.rc.node), Some(vec![0, 1, 2]));
+    }
 }
 
 #[cfg(test)]
