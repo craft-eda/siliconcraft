@@ -887,7 +887,7 @@ impl Plane {
                     marked.push(k);
                 }
             }
-            marked.sort_by_key(|&k| {
+            marked.sort_by_cached_key(|&k| {
                 (
                     Reverse(self.half_perimeter(list[k].0 as usize, list[k].1 as usize)),
                     k,
@@ -903,7 +903,7 @@ impl Plane {
             }
         }
         let mut rest: Vec<usize> = (0..list.len()).filter(|&k| !done[k]).collect();
-        rest.sort_by_key(|&k| {
+        rest.sort_by_cached_key(|&k| {
             (
                 Reverse(self.half_perimeter(list[k].0 as usize, list[k].1 as usize)),
                 k,

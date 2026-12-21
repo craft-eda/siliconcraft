@@ -535,6 +535,35 @@ fn paths(rows: &[(String, u64)]) -> Vec<&str> {
     rows.iter().map(|(p, _)| p.as_str()).collect()
 }
 
+/// The `nthu` engine opens the phases of an iteration too: the reroute of the segments is the
+/// `maze` phase, the rebuild of the two-pin sets `merge`.
+fn nthu_phases(s: &mut Pnr) {
+    s.ctx.env.knobs.insert(
+        "route.global.engine".into(),
+        sc_api::knob::KnobValue::Str("nthu".into()),
+    );
+    s.ctx.env.knobs.insert(
+        "route.global.nthu_switch".into(),
+        sc_api::knob::KnobValue::Float(0.0),
+    );
+    let nthu = s.phases(
+        "groute_nthu",
+        "route.global",
+        serde_json::json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met3"}),
+    );
+    let p = paths(&nthu);
+    assert_eq!(
+        p,
+        [
+            "iteration",
+            "iteration/maze",
+            "iteration/merge",
+            "iteration/scan"
+        ],
+        "{nthu:?}"
+    );
+}
+
 #[test]
 fn place_route_cts_and_pdn_steps_record_their_phases() {
     let mut s = Pnr::new();
@@ -643,4 +672,6 @@ fn place_route_cts_and_pdn_steps_record_their_phases() {
         assert!(p.contains(&part), "{part} in {groute:?}");
     }
     assert!(groute[0].1 >= 1 && groute[1].1 == groute[0].1 && groute[2].1 == groute[0].1);
+
+    nthu_phases(&mut s);
 }

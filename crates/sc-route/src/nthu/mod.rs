@@ -142,7 +142,7 @@ impl PatternRouter {
     pub(crate) fn negotiate_nthu(
         &mut self,
         job: &Job,
-        _live: &Live,
+        live: &Live,
         main_end_hook: &mut dyn FnMut(&MazeStore, &[u8]),
     ) -> Result<(), Diagnostic> {
         let (staged, end_after_main) = (self.stages.keep_tries, self.stages.end_after_main);
@@ -166,11 +166,21 @@ impl PatternRouter {
             if o.edges == 0 {
                 break;
             }
+            let _iteration = live.phase("iteration");
             let dexp = s.box_base + (it as usize - 1);
-            let r = plane.iterate(it, dexp);
-            plane.rebuild(&r.dirty)?;
+            let r = {
+                let _maze = live.phase("maze");
+                plane.iterate(it, dexp)
+            };
+            {
+                let _merge = live.phase("merge");
+                plane.rebuild(&r.dirty)?;
+            }
             ran = it;
-            o = plane.overflow();
+            o = {
+                let _scan = live.phase("scan");
+                plane.overflow()
+            };
             iters.push(stat(it, &o, r.rerouted, false, pitch));
             job.charge(r.rerouted.saturating_add(1))?;
             if o.edges > 0 && o.tracks <= s.switch_tracks {
@@ -194,9 +204,16 @@ impl PatternRouter {
                 break;
             }
             k += 1;
+            let _iteration = live.phase("iteration");
             let dexp = d0 + usize::from(neg.refine_margin_growth) * r as usize;
-            let rerouted = plane.refine(dexp);
-            o = plane.overflow();
+            let rerouted = {
+                let _maze = live.phase("maze");
+                plane.refine(dexp)
+            };
+            o = {
+                let _scan = live.phase("scan");
+                plane.overflow()
+            };
             iters.push(stat(k, &o, rerouted, true, pitch));
             job.charge(rerouted.saturating_add(1))?;
         }
