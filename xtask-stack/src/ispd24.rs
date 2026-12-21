@@ -14,9 +14,10 @@
 //!   router gets no capacity there.
 //! - A pin has several access points on several layers, the router takes one point on the
 //!   lowest layer: the driver gives the tile of the first access point, and the written route
-//!   has a via stack from the lowest layer to the layer of that access point.
+//!   has the vias between the layers of the pins and wires of the net at a tile, not the
+//!   router's stack down to the lowest layer where no pin is.
 //! - A net with all pins in one tile has no route in the router: the written route is the via
-//!   stack over the layers of its access points, at least one via.
+//!   stack over the layers of its pins, at least one via.
 
 #![allow(
     clippy::disallowed_methods,
@@ -288,6 +289,55 @@ fn route<'a>(r: &Resources<'_>, n: &'a Nets<'a>, opts: &Options) -> Result<Vec<R
     Ok(contest_routes(&router, &view))
 }
 
+/// A wire of a route: tiles `lo` to `hi` of row or column `line` on `layer`.
+#[derive(Clone, Copy, Debug)]
+struct Wire {
+    horizontal: bool,
+    line: u16,
+    lo: u16,
+    hi: u16,
+    layer: u8,
+}
+
+/// The vias `(x, y, lower layer)` of a net that join its pins and wires: per tile, those between
+/// the lowest and the highest layer on which the net has a pin or a wire there. A via below or
+/// above them joins nothing, and the evaluator charges it to the cells it passes.
+fn needed_vias(
+    mut vias: Vec<(u16, u16, u8)>,
+    pins: &[(u16, u16, u8)],
+    wires: &[Wire],
+) -> Vec<(u16, u16, u8)> {
+    vias.sort_unstable();
+    vias.dedup();
+    let mut tiles: Vec<(u16, u16)> = vias.iter().map(|v| (v.0, v.1)).collect();
+    tiles.dedup();
+    // Per tile with a via the lowest and the highest layer in use.
+    let mut span = vec![(u8::MAX, 0_u8); tiles.len()];
+    let mut touch = |x: u16, y: u16, layer: u8| {
+        if let Ok(i) = tiles.binary_search(&(x, y)) {
+            span[i] = (span[i].0.min(layer), span[i].1.max(layer));
+        }
+    };
+    for &(x, y, layer) in pins {
+        touch(x, y, layer);
+    }
+    for w in wires {
+        for at in w.lo..=w.hi {
+            if w.horizontal {
+                touch(at, w.line, w.layer);
+            } else {
+                touch(w.line, at, w.layer);
+            }
+        }
+    }
+    vias.retain(|&(x, y, l)| {
+        tiles
+            .binary_search(&(x, y))
+            .is_ok_and(|i| span[i].0 <= l && l < span[i].1)
+    });
+    vias
+}
+
 /// The routes of the router in the contest form, a net of the file each.
 fn contest_routes<'a>(router: &PatternRouter, view: &View<'a>) -> Vec<RouteNet<'a>> {
     let n = view.nets;
@@ -299,44 +349,65 @@ fn contest_routes<'a>(router: &PatternRouter, view: &View<'a>) -> Vec<RouteNet<'
             segments: Vec::new(),
         })
         .collect();
+    let top = u8::try_from(router.grid().layers().saturating_sub(1)).unwrap_or(u8::MAX);
     let (mut runs, mut vias) = (Vec::new(), Vec::new());
     let mut next_routed = view.routed.iter().copied().enumerate().peekable();
     for (k, net) in n.nets.iter().enumerate() {
         let mut steps: Vec<(u16, u16, u8)> = Vec::new();
-        let slot = next_routed.next_if(|&(_, pn)| pn as usize == k);
-        if let Some((slot, _)) = slot {
+        let mut wires: Vec<Wire> = Vec::new();
+        if let Some((slot, _)) = next_routed.next_if(|&(_, pn)| pn as usize == k) {
             router.wires(slot, &mut runs, &mut vias);
-            for run in &runs {
-                let l = u32::from(run.layer);
-                let (lo, hi, line) = (u32::from(run.lo), u32::from(run.hi), u32::from(run.line));
-                out[k]
-                    .segments
-                    .push(if router.grid().horizontal(usize::from(run.layer)) {
-                        Segment {
-                            from: (lo, line, l),
-                            to: (hi, line, l),
-                        }
-                    } else {
-                        Segment {
-                            from: (line, lo, l),
-                            to: (line, hi, l),
-                        }
-                    });
-            }
+            wires.extend(runs.iter().map(|run| Wire {
+                horizontal: router.grid().horizontal(usize::from(run.layer)),
+                line: run.line,
+                lo: run.lo,
+                hi: run.hi,
+                layer: run.layer,
+            }));
             steps.extend(vias.iter().map(|g| (g.x, g.y, g.layer)));
         }
-        // The stack from the lowest layer to each pin's layer; for a net the router did not
-        // route, at least one via, as the evaluator takes a net with no segment as open.
-        let mut any = slot.is_some();
-        for p in net.pins.clone() {
-            let (x, y, layer) = pin_cell(n, p as usize);
+        // The router ends a route on the lowest layer; a pin above it gets the stack up to its
+        // layer, and `needed_vias` then drops what hangs below the pins and wires of a tile.
+        let pins: Vec<(u16, u16, u8)> = net.pins.clone().map(|p| pin_cell(n, p as usize)).collect();
+        for &(x, y, layer) in &pins {
             steps.extend((0..layer).map(|l| (x, y, l)));
-            any |= layer > 0;
         }
-        if !any && let Some(p) = net.pins.clone().next() {
-            let (x, y, _) = pin_cell(n, p as usize);
-            steps.push((x, y, 0));
+        let mut steps = needed_vias(steps, &pins, &wires);
+        // The evaluator takes a net with no segment as open: a net with all pins in one tile
+        // on one layer gets one via.
+        if steps.is_empty()
+            && wires.is_empty()
+            && let Some(&(x, y, layer)) = pins.first()
+        {
+            steps.push((
+                x,
+                y,
+                if layer < top {
+                    layer
+                } else {
+                    layer.saturating_sub(1)
+                },
+            ));
         }
+        out[k].segments.extend(wires.iter().map(|w| {
+            let (lo, hi, line, l) = (
+                u32::from(w.lo),
+                u32::from(w.hi),
+                u32::from(w.line),
+                u32::from(w.layer),
+            );
+            if w.horizontal {
+                Segment {
+                    from: (lo, line, l),
+                    to: (hi, line, l),
+                }
+            } else {
+                Segment {
+                    from: (line, lo, l),
+                    to: (line, hi, l),
+                }
+            }
+        }));
         for (x, y, lo, hi) in merge_vias(steps) {
             out[k].segments.push(Segment {
                 from: (u32::from(x), u32::from(y), u32::from(lo)),
@@ -529,6 +600,50 @@ mod tests {
         assert_eq!(tracks(0), [0; 6]);
         assert_eq!(tracks(1), [0, 3 * one, 2 * one, 0, 6 * one, 5 * one]);
         assert_eq!(tracks(2), [0, 0, 0, 4 * one, 5 * one, 6 * one]);
+    }
+
+    #[test]
+    fn vias_below_and_above_the_pins_and_wires_of_a_tile_are_dropped() {
+        // A pin on layer 2 at (0, 5) with a horizontal wire on layer 2 from it to (4, 5), a
+        // vertical wire on layer 3 through (4, 5), and a pin on layer 0 at (4, 9).
+        let pins = [(0, 5, 2), (4, 9, 0)];
+        let wires = [
+            Wire {
+                horizontal: true,
+                line: 5,
+                lo: 0,
+                hi: 4,
+                layer: 2,
+            },
+            Wire {
+                horizontal: false,
+                line: 4,
+                lo: 3,
+                hi: 9,
+                layer: 3,
+            },
+        ];
+        let vias = vec![
+            // The stack of the first pin: nothing of it joins anything.
+            (0, 5, 0),
+            (0, 5, 1),
+            (0, 5, 2),
+            // Where the wires cross in the middle of the second: layer 2 to 3 only.
+            (4, 5, 1),
+            (4, 5, 2),
+            (4, 5, 3),
+            // The second pin under the end of the wire on layer 3.
+            (4, 9, 0),
+            (4, 9, 1),
+            (4, 9, 2),
+            (4, 9, 2),
+        ];
+        assert_eq!(
+            needed_vias(vias, &pins, &wires),
+            vec![(4, 5, 2), (4, 9, 0), (4, 9, 1), (4, 9, 2)]
+        );
+        // A tile with one layer in use keeps no via.
+        assert_eq!(needed_vias(vec![(1, 1, 0)], &[(1, 1, 0)], &[]), vec![]);
     }
 
     #[test]
