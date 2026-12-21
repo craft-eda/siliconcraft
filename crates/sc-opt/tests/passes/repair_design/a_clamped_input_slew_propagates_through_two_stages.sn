@@ -132,10 +132,8 @@ endmodule
 # CHECK-NEXT: place s2 1811500 52000
 # CHECK-NEXT: place s3 1812000 52000
 # CHECK-NEXT: place s4 1812500 52000
-# CHECK-NEXT: place g0 1403856 51219
-# CHECK-NEXT: place g1 1022503 51257
-# CHECK-NEXT: place g2 641150 51295
-# CHECK-NEXT: place g3 259797 51333
+# CHECK-NEXT: place g0 1311724 51228
+# CHECK-NEXT: place g1 414907 51318
 # CHECK-NEXT: module top (a, m0, m1, n0, n1, n2, y0, y1, y2, y3, y4);
 # CHECK-NEXT:   input a;
 # CHECK-NEXT:   output m0;
@@ -154,9 +152,7 @@ endmodule
 # CHECK-NEXT:   wire w3;
 # CHECK-NEXT:   wire sc_hfn0;
 # CHECK-NEXT:   wire sc_hfn1;
-# CHECK-NEXT:   wire sc_hfn2;
-# CHECK-NEXT:   wire sc_hfn3;
-# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 d0 (
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_4 d0 (
 # CHECK-NEXT:     .A(a),
 # CHECK-NEXT:     .Y(w0)
 # CHECK-NEXT:   );
@@ -213,21 +209,13 @@ endmodule
 # CHECK-NEXT:     .A(w3),
 # CHECK-NEXT:     .Y(y4)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_2 g0 (
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g0 (
 # CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .X(sc_hfn0)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_2 g1 (
-# CHECK-NEXT:     .A(sc_hfn2),
-# CHECK-NEXT:     .X(sc_hfn1)
-# CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_2 g2 (
-# CHECK-NEXT:     .A(sc_hfn3),
-# CHECK-NEXT:     .X(sc_hfn2)
-# CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_2 g3 (
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g1 (
 # CHECK-NEXT:     .A(w0),
-# CHECK-NEXT:     .X(sc_hfn3)
+# CHECK-NEXT:     .X(sc_hfn1)
 # CHECK-NEXT:   );
 # CHECK-NEXT: endmodule
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
@@ -239,4 +227,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0435: 1 nets have a driver with no usable driving-point waveform and their sinks see the ramp behind the driver resistance; first: w1
 # CHECK-NEXT: // diag TIM0439: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: w0
 # CHECK-NEXT: // diag TIM0440: 1 nets have a driver waveform read above the last input slew point of the library and continued linearly; first: w1
-# CHECK-NEXT: // diag OPT0130: repaired 2 nets over 4 levels: 4 buffers, 1 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 17 -> 0, capacitance 0 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 0.4 and the capacitance limits by 1)
+# CHECK-NEXT: // diag OPT0130: repaired 2 nets over 5 levels: 2 buffers, 2 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 17 -> 0, capacitance 0 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 0.4 and the capacitance limits by 1)

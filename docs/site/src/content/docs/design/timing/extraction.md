@@ -102,7 +102,7 @@ The table of a run is written by `cargo xtask wire-nets --checkpoint FILE --rule
 
 #### Decision
 
-The estimate of a placed signal net multiplies the length of its minimum Steiner tree by a detour factor of its number of sinks before the length becomes resistance and capacitance: a net of Steiner length `L` with `n` sinks carries the wire of the length `d(n) L`, and the tables by length are read at that length (`sc_timing::wire::detour`, `para::signal_unit`, the one place that applies the factor and the tables). The factor of a sink class is the routed length over the Steiner length, pooled over the routed nets of the class. It stands for what a minimum tree cannot know: the router shares tracks with other nets and reaches each pin at an access point. A correction of an estimated net length by a factor of the pin count is published practice for the half perimeter [@cheng94], and the routed length is known to deviate from the Steiner length net by net [@kahng06]; our factors are on the Steiner length and are fitted, not taken from a paper. Clock nets never take the factor. A rate per um that plans a repair before a net exists takes the factor of one sink.
+The estimate of a placed signal net multiplies the length of its minimum Steiner tree by a detour factor of its number of sinks before the length becomes resistance and capacitance: a net of Steiner length `L` with `n` sinks carries the wire of the length `d(n) L`, and the tables by length are read at that length (`sc_timing::wire::detour`, `para::signal_unit`, the one place that applies the factor and the tables). The factor of a sink class is the routed length over the Steiner length, pooled over the routed nets of the class. It stands for what a minimum tree cannot know: the router shares tracks with other nets and reaches each pin at an access point. A correction of an estimated net length by a factor of the pin count is published practice for the half perimeter [@cheng94], and the routed length is known to deviate from the Steiner length net by net [@kahng06]; our factors are on the Steiner length and are fitted, not taken from a paper. Clock nets never take the factor. A rate per um that plans a repair takes the factor of the sinks of the net it plans, and the factor of one sink for a wire that is no net yet ("Planning rate by sink count" below).
 
 The factors of a kit are the key `detour` of its file `crates/sc-timing/data/wire_c_<kit>.json`, written with the capacitance table by `cargo xtask wire-fit`. The table of a file is a rate per um of detoured length, so the detour is not counted twice, and the two are always fitted together. An explicit resistance or capacitance of the user (`wire.signal_r_kohm_per_um`, `wire.signal_c_ff_per_um`, `wire.signal_r_by_length`) or a layer range takes the place of a rate and keeps the factors of the kit: such a value is a rate per um of detoured length. A value meant per um of Steiner length, such as the wire RC of a platform that a reference tool applies to its own trees, is given with the row `1:1`; the benches that compare with a reference tool do so. `wire.signal_detour_by_sinks` gives rows `SINKS:FACTOR` of the user in their place (a malformed row is `TIM0450`); the row `1:1` is the factor 1 by choice. A kit without factors takes the default, the factor 1 for every net, and the timer says so (`TIM0449`): the factors of one kit are not applied to another.
 
@@ -168,14 +168,56 @@ The factors and the ASAP7 table are on by default. The placed flow was run with 
 
 No point is worse beyond its run-to-run range on the estimate, and the area grows by at most 1 percent in the medians. At 1600 ps on ASAP7 the flow without the factors meets its own estimate (+0.6 ps) and misses the estimate with the factors by 25 ps and the extraction by 79 ps; with the factors it meets the estimate and misses the extraction by 18 ps. The extraction agrees with the estimate on five points. On ASAP7 ibex.minimal at 1000 ps the one routed pair is 57 ps worse with the factors and has no second run to give a range. On sky130 at 8000 ps the CPU time of the placed flow is between 113 and 485 s in both arms; the median moves because more runs with the factors enter the long setup repair, and one of them ends at -273 ps after legalisation. Peak memory follows the CPU time (+31 % in the median at that point, within 4 % elsewhere, but -17 % on ASAP7 ibex.minimal at 1000 ps).
 
-A rate per um that plans a net before it has a tree (`wire_rc_per_dbu_at`) takes the factor of one sink, also where the caller knows the sinks of the net, so a net of several sinks is planned a few percent shorter than the timer then judges it.
-
 #### What would change it
 
 - A router change that moves the routed length (the factors and the tables are then refitted together).
 - A reference extraction for ASAP7: the ASAP7 table is refitted against it, or confirmed.
 - A kit whose factor by sink class differs between designs by more than the classes differ: the two designs here agree within 0.02 per class.
 - An estimate of the capacitance of single nets (layer use, neighbours) that removes the spread a factor by sink count cannot.
+
+### Planning rate by sink count
+
+#### Decision
+
+A repair plans a net with a rate per um before it changes it. The rate (`StageCalc::wire_rc_per_dbu_at`, `StageModel::wire_rc_at`) takes the Steiner length and the sink count of the net as it is before the edit, so a plan reads the detour factor and the table row the timer judges that net with. The nets an edit leaves (the segments between repeaters) have fewer sinks; they are timed with their own counts when the edit is judged. Each caller passes the count of the net it knows:
+
+| caller | sinks it passes | why |
+|---|---|---|
+| design-rule walk (`sc-opt`, `engine/drv/net.rs`: `walk_net`, and the length check `too_long`) | the pin loads of the tree it walks | the tree is what the plan walks; a port load stays on the net of the driver and is not in the tree, so a net with a port load is planned with a count one lower per port than the timer gives it |
+| buffer move of the setup repair (`engine/rebuf.rs`, `generate`) | the sinks of the net of the driver | the plan starts from the net as it is |
+| removal of a buffer (`engine/unbuffer.rs`, `slews_after`) | the sinks of the net in front, the sinks of the net of the buffer and, for the joined net, the sinks of both less the input pin of the buffer | the two nets are read as they are, and the joined net is the one the removal leaves |
+| dynamic program of the stage buffer (`sc-buffer`, `vg.rs`) | the pins on the net before a buffer: one per pin terminal, the pins of a child segment for its terminal and the fixed loads at the entry | the rate only carries a solution between candidates for the prune; a closed stage takes its delay and slews from the stage model. The count reaches the lookup through a model that is a `StageCalc` (the tree step); the model of the pass `rebuffer` (`PlacedStage`) does not forward `wire_rc_at` and gives the flat rate at every length and count |
+| asymptotics of a repeater on a long wire (`wire_rc_per_dbu_long`) | 1 | a wire that is no net yet has no sinks to count |
+
+The estimate of a single stage (`StageCalc::driver_stage_detail` and the calls built on it) is not a planning rate: it builds the tree of its sinks and reads the rate of their count. The moves that the agreement tests of `sc-cmd-timing` compare with the timer (resize, split, pin swap, flop sizing) are stage estimates, so the bounds of the kinds on nets of several sinks (`SIDE_LOAD`, `OTHER_SINKS` in `tests/it/agreement/bounds.rs`) are errors of the stage estimate and do not come from the planning rate.
+
+#### Evidence
+
+The placed flow with the rate of one sink at every caller against the rate by sink count (commit 8fcf205c5 and the same commit with the change; `bench corpus pnr --period-ps P --stop-after legalize_new`, 8 threads, both arms of a point side by side on one host), five runs per arm at the target period and at 0.5 and 1 percent above and below it. Both arms are timed by the same estimate on the checkpoint after the last legalisation (ideal clocks). Medians of the five runs, one sink first; the range is the larger of the two arms' minimum to maximum.
+
+| design, period | setup WNS, ps: one sink, by count, range | setup TNS, ps: one sink, by count, range | area, um2: one sink, by count, difference, range | buffers: one sink, by count, range | kept rounds of the phase `restructure` over the five runs: one sink, by count |
+|---|---|---|---|---|---|
+| ASAP7 ibex.minimal 700 ps | -700.5, -688.9, 103.2 | -916491, -909049, 123023 | 1909.2, 1936.9, +1.45 %, 75.7 | 761, 994, 426 | 12, 19 |
+| ASAP7 ibex.minimal 1000 ps | -386.6, -364.5, 59.0 | -419524, -406915, 93225 | 1952.5, 1975.8, +1.19 %, 139.1 | 1051, 815, 546 | 14, 11 |
+| ASAP7 ibex.minimal 1600 ps | 0.0, 0.0, 0.6 | 0, 0, 0 | 1826.8, 1826.4, -0.02 %, 26.2 | 294, 290, 29 | 0, 0 |
+| ASAP7 cv32e40p.default 1000 ps | -231.6, -231.1, 57.1 | -216360, -219979, 61472 | 2778.8, 2775.2, -0.13 %, 22.3 | 1164, 1137, 187 | 7, 6 |
+| sky130 ibex.minimal 8000 ps | -10.0, -1.6, 24.0 | -12, -2, 232 | 122586.2, 123505.5, +0.75 %, 4336.3 | 1774, 1841, 298 | 6, 5 |
+| sky130 ibex.minimal 13000 ps | +73.3, +44.1, 92.9 | 0, 0, 0 | 106944.7, 106965.2, +0.02 %, 102.6 | 693, 691, 30 | 0, 0 |
+
+The worst slack is better or equal at five points and stays positive, 29 ps lower, at the sixth; no difference of a median is outside the run-to-run range of its point. The CPU time of the flow is within its range at every point (-25 % to +14 % in the medians), and so is the peak memory.
+
+The area grows by more than 1 percent in the median at ASAP7 ibex.minimal at 700 and 1000 ps, two points that miss their period by hundreds of ps. In both, the area follows the number of rounds the phase `restructure` of `timing_gp` keeps, which differs from run to run in both arms; the buffer count of the end state is lowest in the two runs that keep no round (558 and 639) and is 918 to 1158 in the ten that keep four. The repairs before the phase do not add area with the rate by count: the area at its start is 1850.0 um2 with one sink and 1851.2 um2 by count at 700 ps, and 1938.0 and 1948.5 um2 at 1000 ps (medians).
+
+- At 700 ps the phase keeps 0, 4, 4, 3 and 1 rounds with one sink and 4, 4, 4, 4 and 3 by count, and adds 48.8 against 77.8 um2 in the median. The runs by count end where the runs with one sink that keep four rounds end (1920.3 and 1940.0 um2 against 1930.0 to 1953.2 um2), with a worst slack of -700.6 to -678.3 ps against -757.1 to -653.9 ps. Five runs per arm do not tell whether the rate by count makes a round more likely to be kept or the difference is the run-to-run variation of the phase.
+- At 1000 ps the area by count is smaller at four of the five periods (-52.9, -14.8, -49.2, +63.1 and -6.2 um2) and in the mean (1973.6 to 1961.6 um2, -0.6 %). The median grows because the area of a run has two levels in both arms, already there at the start of the phase (1841 to 1848 um2 for 990 and 995 ps, 1938 to 1955 um2 for the three other periods): the median run with one sink keeps no round and the median run by count keeps two.
+
+The rate by count is on with no knob: a plan and the timer that judges it read the same wire, no median of the slack or the area moves beyond its run-to-run range, and the area that is added is added by kept restructuring rounds, not by the repairs that read the rate.
+
+#### What would change it
+
+- A point where the area or the slack with the rate by count is worse than with one sink beyond its run-to-run range, or more runs at 700 ps on ASAP7 that show the added area without a gain in slack.
+- A measurement of the pass `rebuffer` with the count forwarded by its model, or of the design-rule walk with the ports of a net counted: either then reads the rate of the timer too.
+- A change of the detour factors or of the tables (they are refitted together, above); the planning rate reads them through the one lookup and needs no change of its own.
 
 ### Published practice
 

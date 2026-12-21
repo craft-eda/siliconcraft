@@ -674,6 +674,98 @@ fn the_open_capacitance_of_a_child_terminal_has_the_wire_inside_it() {
     );
 }
 
+/// A model that records what the program asks the wire of a net for.
+struct AskedWire {
+    inner: StarWire,
+    asked: std::sync::Mutex<Vec<(i64, usize)>>,
+}
+
+impl StageModel for AskedWire {
+    fn stage_detail(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<StageDetail, Diagnostic> {
+        self.inner.stage_detail(cell, at, sinks, in_slew_ps)
+    }
+
+    fn driver_stage_detail(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        driver: u32,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageDetail, Diagnostic> {
+        self.inner
+            .driver_stage_detail(cell, out_pin, driver, at, sinks)
+    }
+
+    fn wire_rc(&self) -> (f64, f64) {
+        self.inner.wire_rc()
+    }
+
+    fn wire_rc_at(&self, length_dbu: i64, sinks: usize) -> (f64, f64) {
+        self.asked.lock().unwrap().push((length_dbu, sinks));
+        self.inner.wire_rc()
+    }
+}
+
+/// The program reads the wire of the net it plans once, at the length of its tree and with the
+/// pins on the net before a buffer: one for a pin, the pins of a child segment for its
+/// terminal (two here), and the loads that stay at the entry (one here).
+#[test]
+fn the_wire_of_a_run_is_asked_for_the_length_and_the_pins_of_its_net() {
+    let m = AskedWire {
+        inner: StarWire { cw: 0.0001 },
+        asked: std::sync::Mutex::new(Vec::new()),
+    };
+    let bufs = [buf(0, 2.0, 60.0, f64::INFINITY)];
+    let k = knobs(false, 1000);
+    let mut child = term(0, 10_000, 0, 0.5, 0.0);
+    child.pts = Some(
+        [20_000, -20_000]
+            .map(|y| StageSink {
+                at: Point { x: 10_000, y },
+                cap_ff: 0.25,
+                pin: None,
+            })
+            .to_vec()
+            .into(),
+    );
+    let terms = [child, term(1, 0, 5000, 1.0, 0.0)];
+    let fixed = Extra {
+        sinks: vec![StageSink {
+            at: Point { x: 0, y: 0 },
+            cap_ff: 1.0,
+            pin: None,
+        }],
+        fanout: 1.0,
+        mt: f64::INFINITY,
+    };
+    let lut = Lut::load().unwrap();
+    let shape = Shape::new(Point { x: 0, y: 0 }, &terms, &k, lut);
+    let vg = Vg {
+        model: &m,
+        buffers: &bufs,
+        knobs: &k,
+        prune_by_cost: true,
+        in_slew_ps: None,
+    };
+    vg.solve(
+        Source::Driver(driver(50.0, f64::INFINITY)),
+        &shape,
+        &terms,
+        &fixed,
+    )
+    .unwrap();
+    // The tree: 10,000 and 5000 units of edges and 40,000 units inside the child.
+    assert_eq!(shape.length(), 55_000);
+    assert_eq!(*m.asked.lock().unwrap(), [(55_000, 4)]);
+}
+
 /// A lumped model that records where each buffer stage starts and where its sinks are.
 struct Recorder {
     calls: std::sync::Mutex<Vec<(Point, Vec<StageSink>)>>,

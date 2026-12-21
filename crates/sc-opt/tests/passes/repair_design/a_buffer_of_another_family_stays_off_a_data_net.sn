@@ -135,7 +135,12 @@ endmodule
 # CHECK-NEXT: place s9 1550000 20000
 # CHECK-NEXT: place s10 1700000 80000
 # CHECK-NEXT: place s11 1850000 20000
-# CHECK-NEXT: place g0 800485 21195
+# CHECK-NEXT: place g0 1550485 21195
+# CHECK-NEXT: place g1 1250485 21195
+# CHECK-NEXT: place g2 950485 21195
+# CHECK-NEXT: place g3 650485 21195
+# CHECK-NEXT: place g4 350485 21195
+# CHECK-NEXT: place g5 1885 51360
 # CHECK-NEXT: module top (a, y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10, y11);
 # CHECK-NEXT:   input a;
 # CHECK-NEXT:   output y0;
@@ -152,48 +157,53 @@ endmodule
 # CHECK-NEXT:   output y11;
 # CHECK-NEXT:   wire w0;
 # CHECK-NEXT:   wire sc_hfn0;
-# CHECK-NEXT:   sky130_fd_sc_hd__inv_8 d (
+# CHECK-NEXT:   wire sc_hfn1;
+# CHECK-NEXT:   wire sc_hfn2;
+# CHECK-NEXT:   wire sc_hfn3;
+# CHECK-NEXT:   wire sc_hfn4;
+# CHECK-NEXT:   wire sc_hfn5;
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 d (
 # CHECK-NEXT:     .A(a),
 # CHECK-NEXT:     .Y(w0)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s0 (
-# CHECK-NEXT:     .A(w0),
+# CHECK-NEXT:     .A(sc_hfn5),
 # CHECK-NEXT:     .Y(y0)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s1 (
-# CHECK-NEXT:     .A(w0),
+# CHECK-NEXT:     .A(sc_hfn5),
 # CHECK-NEXT:     .Y(y1)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s2 (
-# CHECK-NEXT:     .A(w0),
+# CHECK-NEXT:     .A(sc_hfn4),
 # CHECK-NEXT:     .Y(y2)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s3 (
-# CHECK-NEXT:     .A(w0),
+# CHECK-NEXT:     .A(sc_hfn4),
 # CHECK-NEXT:     .Y(y3)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s4 (
-# CHECK-NEXT:     .A(w0),
+# CHECK-NEXT:     .A(sc_hfn3),
 # CHECK-NEXT:     .Y(y4)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s5 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn3),
 # CHECK-NEXT:     .Y(y5)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s6 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn2),
 # CHECK-NEXT:     .Y(y6)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s7 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn2),
 # CHECK-NEXT:     .Y(y7)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s8 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .Y(y8)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s9 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .Y(y9)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s10 (
@@ -204,9 +214,29 @@ endmodule
 # CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(y11)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g0 (
-# CHECK-NEXT:     .A(w0),
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_2 g0 (
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .X(sc_hfn0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_2 g1 (
+# CHECK-NEXT:     .A(sc_hfn2),
+# CHECK-NEXT:     .X(sc_hfn1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_2 g2 (
+# CHECK-NEXT:     .A(sc_hfn3),
+# CHECK-NEXT:     .X(sc_hfn2)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_2 g3 (
+# CHECK-NEXT:     .A(sc_hfn4),
+# CHECK-NEXT:     .X(sc_hfn3)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_2 g4 (
+# CHECK-NEXT:     .A(sc_hfn5),
+# CHECK-NEXT:     .X(sc_hfn4)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_2 g5 (
+# CHECK-NEXT:     .A(w0),
+# CHECK-NEXT:     .X(sc_hfn5)
 # CHECK-NEXT:   );
 # CHECK-NEXT: endmodule
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
@@ -221,4 +251,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0440: 12 nets have a driver waveform read above the last input slew point of the library and continued linearly; first: y0, y1, y2
 # CHECK-NEXT: // diag OPT0170: 1 buffers have no `cell_footprint` in a library that gives its buffers one; they cannot be put in a family and are kept out of the list (first: sc_test_nofp_1)
 # CHECK-NEXT: // diag OPT0172: 1 buffers have another `cell_footprint` than the data family and are kept out of the list (first: sc_test_dly_1)
-# CHECK-NEXT: // diag OPT0130: repaired 1 nets over 2 levels: 1 buffers, 1 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 13 -> 0, capacitance 1 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 0.6 and the capacitance limits by 1)
+# CHECK-NEXT: // diag OPT0130: repaired 1 nets over 1 levels: 6 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 13 -> 0, capacitance 1 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 0.6 and the capacitance limits by 1)

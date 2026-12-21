@@ -74,23 +74,22 @@ siliconcraft run out/routing/ibex-global.tcl --run-dir out/routing-global
 ```
 
 ```text out
-✓ route.global  route.global   overflow 18 722.3 → 0.0 um   demand 0.617 → 0.628 m   28 iterations · stopped: no overflow is left
+✓ route.global  route.global   overflow 18 976.7 → 0.0 um   demand 0.624 → 0.634 m   25 iterations · stopped: no overflow is left
     iter   overflow um   demand m      vias
-       0      18 722.3      0.617    95 902
-       5       1 084.9      0.623    98 855
-      10         375.0      0.625    99 378
-      15         173.8      0.626    99 885
-      20          53.6      0.627   100 245
-      25          26.2      0.628   100 823
-      28           0.0      0.628   100 947
-    7 of 29 rows; all of them are in the run record
+       0      18 976.7      0.624    95 932
+       5       1 102.0      0.630    99 227
+      10         354.6      0.631    99 616
+      15         178.2      0.633   100 083
+      20          28.8      0.633   100 420
+      25           0.0      0.634   100 935
+    6 of 26 rows; all of them are in the run record
 note[RTE0007]: pins are taken on `li1`, the lowest routing layer of the library
 note[RTE0034]: the capacity of met2, met3, met4, met5 keeps 0.9 to 0.9 of its free tracks (the same share in every GCell)
 note[RTE0011]: rip-up and reroute: the main stage ends at a share 0.0002 of overflowed edge and layer pairs or after 50 iterations, the refinement stage after 10 more; the cost of NTHU-Route 2.0, box margin 2 GCells growing by 4 per reroute up to 40 (by 10 per iteration in the refinement stage), at most 4000000 nodes per search, a search within 16 GCells more than the net's margin, regions of 32 GCells doubling per level up to boxes of 16, bulk batches of 16 nets
-note[RTE0045]: wire ratio 0.5427 (HPWL 528478 um), demand ratio 0.6449 (demand 627955 um), detour factor 1.1882, over usable capacity 973783 um (raw 1656250 um)
-note[RTE0046]: met1 (h): demand 133178 um over usable 222126 um (raw 611439) is 0.5996, GCell use p95 0.950 peak 1.000, overflow 0.0 um in 0 GCells
-note[RTE0046]: met2 (v): demand 209771 um over usable 344432 um (raw 451933) is 0.6090, GCell use p95 0.926 peak 1.000, overflow 0.0 um in 0 GCells
-note[RTE0046]: met3 (h): demand 160123 um over usable 212809 um (raw 305720) is 0.7524, GCell use p95 0.972 peak 0.987, overflow 0.0 um in 0 GCells
+note[RTE0045]: wire ratio 0.5487 (HPWL 534342 um), demand ratio 0.6509 (demand 633847 um), detour factor 1.1862, over usable capacity 973822 um (raw 1656250 um)
+note[RTE0046]: met1 (h): demand 133624 um over usable 222165 um (raw 611439) is 0.6015, GCell use p95 0.957 peak 1.000, overflow 0.0 um in 0 GCells
+note[RTE0046]: met2 (v): demand 211023 um over usable 344432 um (raw 451933) is 0.6127, GCell use p95 0.952 peak 1.000, overflow 0.0 um in 0 GCells
+note[RTE0046]: met3 (h): demand 162392 um over usable 212809 um (raw 305720) is 0.7631, GCell use p95 0.972 peak 1.000, overflow 0.0 um in 0 GCells
 note: 2 more RTE0046 in the run record
 ✓ io.write_guides
 ```
@@ -114,19 +113,19 @@ siliconcraft run out/routing/ibex-short.tcl --run-dir out/routing-short
 ```
 
 ```text out
-✓ route.global  route.global   overflow 18 722.3 → 1 796.3 um   demand 0.617 → 0.622 m   3 iterations · stopped: iteration limit reached with overflow left
+✓ route.global  route.global   overflow 18 976.7 → 1 663.5 um   demand 0.624 → 0.629 m   3 iterations · stopped: iteration limit reached with overflow left
     iter   overflow um   demand m     vias
-       0      18 722.3      0.617   95 902
-       3       1 796.3      0.622   98 945
+       0      18 976.7      0.624   95 932
+       3       1 663.5      0.629   99 145
     2 of 4 rows; all of them are in the run record
 note[RTE0007]: pins are taken on `li1`, the lowest routing layer of the library
 note[RTE0034]: the capacity of met2, met3, met4, met5 keeps 0.9 to 0.9 of its free tracks (the same share in every GCell)
 note[RTE0011]: rip-up and reroute: the main stage ends at a share 0.0002 of overflowed edge and layer pairs or after 3 iterations, the refinement stage after 0 more; the cost of NTHU-Route 2.0, box margin 2 GCells growing by 4 per reroute up to 40 (by 10 per iteration in the refinement stage), at most 4000000 nodes per search, a search within 16 GCells more than the net's margin, regions of 32 GCells doubling per level up to boxes of 16, bulk batches of 16 nets
-note[RTE0045]: wire ratio 0.5427 (HPWL 528478 um), demand ratio 0.6389 (demand 622163 um), detour factor 1.1773, over usable capacity 973783 um (raw 1656250 um)
-note[RTE0046]: met1 (h): demand 126253 um over usable 222126 um (raw 611439) is 0.5684, GCell use p95 0.978 peak 1.463, overflow 278.5 um in 90 GCells
-note[RTE0046]: met2 (v): demand 203769 um over usable 344432 um (raw 451933) is 0.5916, GCell use p95 0.963 peak 1.111, overflow 280.4 um in 78 GCells
-note[RTE0046]: met3 (h): demand 164268 um over usable 212809 um (raw 305720) is 0.7719, GCell use p95 0.972 peak 1.249, overflow 789.2 um in 148 GCells
-warning[RTE0009]: global routing kept 1796317 DBU of overflow in 488 edge and layer pairs after 3 iterations (the main stage reached `route.global.iterations`, the refinement stage reached `route.global.refine_iterations`); the state of iteration 3 is kept
+note[RTE0045]: wire ratio 0.5487 (HPWL 534342 um), demand ratio 0.6459 (demand 628979 um), detour factor 1.1771, over usable capacity 973822 um (raw 1656250 um)
+note[RTE0046]: met1 (h): demand 127694 um over usable 222165 um (raw 611439) is 0.5748, GCell use p95 0.984 peak 1.306, overflow 298.8 um in 101 GCells
+note[RTE0046]: met2 (v): demand 208093 um over usable 344432 um (raw 451933) is 0.6042, GCell use p95 0.987 peak 1.234, overflow 290.7 um in 76 GCells
+note[RTE0046]: met3 (h): demand 164517 um over usable 212809 um (raw 305720) is 0.7731, GCell use p95 0.972 peak 1.249, overflow 712.1 um in 136 GCells
+warning[RTE0009]: global routing kept 1663546 DBU of overflow in 464 edge and layer pairs after 3 iterations (the main stage reached `route.global.iterations`, the refinement stage reached `route.global.refine_iterations`); the state of iteration 3 is kept
 note: 2 more RTE0046 in the run record
 ```
 
@@ -142,25 +141,25 @@ siliconcraft run out/routing/ibex-coarse.tcl --run-dir out/routing-coarse
 ```
 
 ```text out
-✓ route.global  route.global   overflow 53 827.2 → 17 301.6 um   demand 0.613 → 0.667 m   13 iterations · stopped: the overflow stopped falling with overflow left
+✓ route.global  route.global   overflow 53 712.1 → 18 296.0 um   demand 0.620 → 0.666 m   12 iterations · stopped: the overflow stopped falling with overflow left
     iter   overflow um   demand m     vias
-       0      53 827.2      0.613   96 066
-       5      18 416.4      0.651   91 953
-      10      17 301.6      0.667   96 085
-      13      17 301.6      0.667   96 085
-    4 of 14 rows; all of them are in the run record
+       0      53 712.1      0.620   95 744
+       5      19 086.4      0.656   91 769
+      10      18 426.8      0.673   96 086
+      12      18 296.0      0.666   94 436
+    4 of 13 rows; all of them are in the run record
 note[RTE0007]: pins are taken on `li1`, the lowest routing layer of the library
 note[RTE0034]: the capacity of met2, met3, met4, met5 keeps 0.9 to 0.9 of its free tracks (the same share in every GCell)
 note[RTE0011]: rip-up and reroute: the main stage ends at a share 0.0002 of overflowed edge and layer pairs or after 50 iterations, the refinement stage after 10 more; the cost of NTHU-Route 2.0, box margin 2 GCells growing by 4 per reroute up to 40 (by 10 per iteration in the refinement stage), at most 4000000 nodes per search, a search within 16 GCells more than the net's margin, regions of 32 GCells doubling per level up to boxes of 16, bulk batches of 16 nets
-note[RTE0045]: wire ratio 0.6660 (HPWL 528478 um), demand ratio 0.8406 (demand 667098 um), detour factor 1.2623, over usable capacity 793570 um (raw 1656250 um)
-note[RTE0046]: met1 (h): demand 80090 um over usable 84949 um (raw 611439) is 0.9428, GCell use p95 1.231 peak 2.169, overflow 4868.7 um in 358 GCells
-note[RTE0046]: met2 (v): demand 263832 um over usable 339304 um (raw 451933) is 0.7776, GCell use p95 1.064 peak 1.157, overflow 2791.2 um in 243 GCells
-note[RTE0046]: met3 (h): demand 169017 um over usable 177772 um (raw 305720) is 0.9507, GCell use p95 1.222 peak 1.367, overflow 7493.3 um in 508 GCells
-warning[RTE0009]: global routing kept 17301586 DBU of overflow in 1818 edge and layer pairs after 13 iterations (the refinement stage found no better state in `route.global.refine_patience` iterations); the state of iteration 10 is kept
+note[RTE0045]: wire ratio 0.6726 (HPWL 534342 um), demand ratio 0.8380 (demand 665713 um), detour factor 1.2459, over usable capacity 794452 um (raw 1656250 um)
+note[RTE0046]: met1 (h): demand 80962 um over usable 85830 um (raw 611439) is 0.9433, GCell use p95 1.218 peak 2.000, overflow 5047.2 um in 361 GCells
+note[RTE0046]: met2 (v): demand 261664 um over usable 339304 um (raw 451933) is 0.7712, GCell use p95 1.064 peak 1.157, overflow 2829.9 um in 211 GCells
+note[RTE0046]: met3 (h): demand 169966 um over usable 177772 um (raw 305720) is 0.9561, GCell use p95 1.222 peak 1.367, overflow 8160.7 um in 536 GCells
+warning[RTE0009]: global routing kept 18296000 DBU of overflow in 1840 edge and layer pairs after 12 iterations (the refinement stage found no better state in `route.global.refine_patience` iterations); the state of iteration 8 is kept
 note: 2 more RTE0046 in the run record
 ```
 
-The coarse grid is faster but worse here: 17 300 µm of overflow is left, the router stops with the warning `RTE0009` and the detour factor is 1.26 against 1.19. Keep the tile you used in global placement unless you have a reason; a result on another grid is not comparable.
+The coarse grid is faster but worse here: 18 300 µm of overflow is left, the router stops with the warning `RTE0009` and the detour factor is 1.25 against 1.19. Keep the tile you used in global placement unless you have a reason; a result on another grid is not comparable.
 
 `io.write_guides` writes the routes as route guides, one block per net: its name, then one rectangle `x1 y1 x2 y2 layer` in database units for every GCell the net crosses on a layer, in parentheses. Detailed routers of other tools read this format:
 
@@ -193,23 +192,23 @@ siliconcraft run out/routing/ibex-bound.tcl --run-dir out/routing-bound
 ```
 
 ```text out
-✓ route.global  route.global   overflow 18 722.3 → 0.0 um   demand 0.617 → 0.628 m   27 iterations · stopped: no overflow is left
+✓ route.global  route.global   overflow 18 976.7 → 0.0 um   demand 0.624 → 0.634 m   26 iterations · stopped: no overflow is left
     iter   overflow um   demand m      vias
-       0      18 722.3      0.617    95 902
-       5       1 059.3      0.623    98 972
-      10         393.0      0.625    99 314
-      15         183.0      0.626    99 692
-      20          71.5      0.627   100 198
-      25          70.9      0.628   100 850
-      27           0.0      0.628   101 034
-    7 of 28 rows; all of them are in the run record
+       0      18 976.7      0.624    95 932
+       5       1 086.1      0.630    99 110
+      10         342.8      0.631    99 511
+      15         137.8      0.632    99 895
+      20          59.4      0.633   100 342
+      25          59.9      0.635   101 086
+      26           0.0      0.634   101 174
+    7 of 27 rows; all of them are in the run record
 note[RTE0007]: pins are taken on `li1`, the lowest routing layer of the library
 note[RTE0034]: the capacity of met2, met3, met4, met5 keeps 0.9 to 0.9 of its free tracks (the same share in every GCell)
 note[RTE0011]: rip-up and reroute: the main stage ends at a share 0.0002 of overflowed edge and layer pairs or after 50 iterations, the refinement stage after 10 more; the cost of NTHU-Route 2.0, box margin 2 GCells growing by 4 per reroute up to 40 (by 10 per iteration in the refinement stage), at most 5000 nodes per search, a search within 16 GCells more than the net's margin, regions of 32 GCells doubling per level up to boxes of 16, bulk batches of 16 nets
-note[RTE0045]: wire ratio 0.5427 (HPWL 528478 um), demand ratio 0.6451 (demand 628173 um), detour factor 1.1886, over usable capacity 973783 um (raw 1656250 um)
-note[RTE0046]: met1 (h): demand 131646 um over usable 222126 um (raw 611439) is 0.5927, GCell use p95 0.955 peak 1.000, overflow 0.0 um in 0 GCells
-note[RTE0046]: met2 (v): demand 208411 um over usable 344432 um (raw 451933) is 0.6051, GCell use p95 0.952 peak 1.000, overflow 0.0 um in 0 GCells
-note[RTE0046]: met3 (h): demand 162277 um over usable 212809 um (raw 305720) is 0.7625, GCell use p95 0.972 peak 0.987, overflow 0.0 um in 0 GCells
+note[RTE0045]: wire ratio 0.5487 (HPWL 534342 um), demand ratio 0.6515 (demand 634488 um), detour factor 1.1874, over usable capacity 973822 um (raw 1656250 um)
+note[RTE0046]: met1 (h): demand 132428 um over usable 222165 um (raw 611439) is 0.5961, GCell use p95 0.960 peak 1.000, overflow 0.0 um in 0 GCells
+note[RTE0046]: met2 (v): demand 211187 um over usable 344432 um (raw 451933) is 0.6131, GCell use p95 0.963 peak 1.000, overflow 0.0 um in 0 GCells
+note[RTE0046]: met3 (h): demand 163275 um over usable 212809 um (raw 305720) is 0.7672, GCell use p95 0.972 peak 1.000, overflow 0.0 um in 0 GCells
 note[RTE0010]: 26 nets on overflow span more than `route.maze.max_nodes` nodes and kept their route
 note: 2 more RTE0046 in the run record
 ```
@@ -255,16 +254,16 @@ siliconcraft run out/routing/ibex-noreserve.tcl --run-dir out/routing-noreserve
 ```
 
 ```text out
-✓ route.estimate  wirelength_um 618 148.33  overflow_um 11 015.28
+✓ route.estimate  wirelength_um 624 868.63  overflow_um 11 205.01
 note[RTE0007]: pins are taken on `li1`, the lowest routing layer of the library
-note[RTE0045]: wire ratio 0.4999 (HPWL 528478 um), demand ratio 0.5840 (demand 617280 um), detour factor 1.1680, over usable capacity 1057064 um (raw 1656250 um)
-note[RTE0046]: met1 (h): demand 116055 um over usable 222126 um (raw 611439) is 0.5225, GCell use p95 1.410 peak 25.600, overflow 5412.5 um in 576 GCells
-note[RTE0046]: met2 (v): demand 206212 um over usable 382580 um (raw 451933) is 0.5390, GCell use p95 1.000 peak 1.500, overflow 2208.0 um in 200 GCells
-note[RTE0046]: met3 (h): demand 167649 um over usable 236375 um (raw 305720) is 0.7093, GCell use p95 1.000 peak 1.571, overflow 800.4 um in 96 GCells
+note[RTE0045]: wire ratio 0.5055 (HPWL 534342 um), demand ratio 0.5906 (demand 624353 um), detour factor 1.1685, over usable capacity 1057103 um (raw 1656250 um)
+note[RTE0046]: met1 (h): demand 117428 um over usable 222165 um (raw 611439) is 0.5286, GCell use p95 1.419 peak 25.600, overflow 5581.5 um in 589 GCells
+note[RTE0046]: met2 (v): demand 210270 um over usable 382580 um (raw 451933) is 0.5496, GCell use p95 1.000 peak 1.600, overflow 2132.1 um in 191 GCells
+note[RTE0046]: met3 (h): demand 167629 um over usable 236375 um (raw 305720) is 0.7092, GCell use p95 1.000 peak 1.571, overflow 738.3 um in 93 GCells
 note: 2 more RTE0046 in the run record
 ```
 
-With no reserve the usable capacity grows from 973 783 µm to 1 057 064 µm and the overflow of the estimate falls from 18 722 µm to 11 015 µm, but the detailed router has less room for the access to the pins. Keep the default reserve and change it only if detailed routing shows many violations at the pins or the global router leaves overflow you can trace to it. [Pin access](/guide/routing/detailed-routing/#pin-access) shows the analysis the detailed router uses. The model is explained on [Grid and capacity](/design/routing/grid-and-capacity/).
+With no reserve the usable capacity grows from 973 822 µm to 1 057 103 µm and the overflow of the estimate falls from 18 977 µm to 11 205 µm, but the detailed router has less room for the access to the pins. Keep the default reserve and change it only if detailed routing shows many violations at the pins or the global router leaves overflow you can trace to it. [Pin access](/guide/routing/detailed-routing/#pin-access) shows the analysis the detailed router uses. The model is explained on [Grid and capacity](/design/routing/grid-and-capacity/).
 </GuideSection>
 
 ## Congestion estimation
@@ -290,15 +289,15 @@ siliconcraft run out/routing/ibex-estimate.tcl --run-dir out/routing-estimate
 ```
 
 ```text out
-✓ place.rudy  peak 5.18  top_1 4.54
-✓ place.congestion  overflow_um 886.95  peak_utilisation 1.21
+✓ place.rudy  peak 5.09  top_1 4.52
+✓ place.congestion  overflow_um 969.25  peak_utilisation 1.27
 note[RTE0034]: the capacity of met2, met3, met4, met5 keeps 0.9 to 0.9 of its free tracks (the same share in every GCell)
-✓ route.estimate  wirelength_um 618 225.84  overflow_um 18 722.26
+✓ route.estimate  wirelength_um 624 880.35  overflow_um 18 976.65
 note[RTE0007]: pins are taken on `li1`, the lowest routing layer of the library
-note[RTE0045]: wire ratio 0.5427 (HPWL 528478 um), demand ratio 0.6340 (demand 617342 um), detour factor 1.1682, over usable capacity 973783 um (raw 1656250 um)
-note[RTE0046]: met1 (h): demand 130166 um over usable 222126 um (raw 611439) is 0.5860, GCell use p95 1.500 peak 38.400, overflow 7334.3 um in 749 GCells
-note[RTE0046]: met2 (v): demand 215209 um over usable 344432 um (raw 451933) is 0.6248, GCell use p95 1.111 peak 1.888, overflow 4508.3 um in 472 GCells
-note[RTE0046]: met3 (h): demand 152530 um over usable 212809 um (raw 305720) is 0.7167, GCell use p95 1.111 peak 1.746, overflow 1640.0 um in 261 GCells
+note[RTE0045]: wire ratio 0.5487 (HPWL 534342 um), demand ratio 0.6412 (demand 624366 um), detour factor 1.1685, over usable capacity 973822 um (raw 1656250 um)
+note[RTE0046]: met1 (h): demand 130948 um over usable 222165 um (raw 611439) is 0.5894, GCell use p95 1.549 peak 38.400, overflow 7652.3 um in 768 GCells
+note[RTE0046]: met2 (v): demand 218481 um over usable 344432 um (raw 451933) is 0.6343, GCell use p95 1.111 peak 1.777, overflow 4200.4 um in 486 GCells
+note[RTE0046]: met3 (h): demand 153816 um over usable 212809 um (raw 305720) is 0.7228, GCell use p95 1.111 peak 1.746, overflow 1733.0 um in 277 GCells
 note: 2 more RTE0046 in the run record
 1 repeated diagnostic not shown; it is in the run record
 ```

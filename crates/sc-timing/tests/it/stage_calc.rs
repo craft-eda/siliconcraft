@@ -585,8 +585,8 @@ fn an_offset_pin_takes_the_factor_of_the_sinks_of_its_stage() {
 }
 
 /// The wire a plan reads for a net (`wire_rc_per_dbu_at`) is the wire the stage model times for
-/// it: the capacitance of the table at the Steiner length of the net, not the flat mean that
-/// the plan read before.
+/// it: the detour factor of the sink count of the net and the capacitance of the table at its
+/// detoured length, not the flat mean and not the factor of one sink.
 #[test]
 fn the_planned_wire_is_the_wire_the_stage_is_timed_with() {
     let (lib, _) = PackedLib::build(with_rc()).unwrap();
@@ -619,7 +619,7 @@ fn the_planned_wire_is_the_wire_the_stage_is_timed_with() {
             )
             .unwrap();
         let timed_c = est.load_ff - sink_cap;
-        let planned = calc.wire_rc_per_dbu_at(i64::from(len)).unwrap();
+        let planned = calc.wire_rc_per_dbu_at(i64::from(len), 1).unwrap();
         assert!(
             (planned.1 * f64::from(len) - timed_c).abs() < 1e-9,
             "{len_um} um: planned {} against timed {timed_c}",
@@ -633,27 +633,59 @@ fn the_planned_wire_is_the_wire_the_stage_is_timed_with() {
             flat.1 * f64::from(len)
         );
     }
+    // A net of several sinks is planned with the factor of its sink count, as it is timed:
+    // three sinks on a line, a Steiner tree of 120 um.
+    let three = [
+        sink(60.0, 0.0, sink_cap),
+        sink(90.0, 0.0, sink_cap),
+        sink(120.0, 0.0, sink_cap),
+    ];
+    let est = calc
+        .estimate(b, Point { x: 0, y: 0 }, &three, 20.0)
+        .unwrap();
+    let timed_c = est.load_ff - 3.0 * sink_cap;
+    let len = f64::from(dbu(120.0));
+    let planned = calc.wire_rc_per_dbu_at(i64::from(dbu(120.0)), 3).unwrap();
+    assert!(
+        (planned.1 * len - timed_c).abs() < 1e-9,
+        "three sinks: planned {} against timed {timed_c}",
+        planned.1 * len
+    );
+    let one_sink = calc.wire_rc_per_dbu_at(i64::from(dbu(120.0)), 1).unwrap();
+    assert!(
+        (one_sink.1 * len - timed_c).abs() > 0.02 * timed_c,
+        "three sinks: the rate of one sink {} would plan the timed {timed_c}",
+        one_sink.1 * len
+    );
+    assert!(one_sink.0 < planned.0 && one_sink.1 < planned.1);
     let (short, long) = (
-        calc.wire_rc_per_dbu_at(i64::from(dbu(20.0))).unwrap().1,
-        calc.wire_rc_per_dbu_at(i64::from(dbu(400.0))).unwrap().1,
+        calc.wire_rc_per_dbu_at(i64::from(dbu(20.0)), 1).unwrap().1,
+        calc.wire_rc_per_dbu_at(i64::from(dbu(400.0)), 1).unwrap().1,
     );
     assert!(short < long);
     let last = calc.wire_rc_per_dbu_long().unwrap().1 * f64::from(dbu(1.0));
-    // A planned wire has no net: it takes the factor of one sink, in the calculation and in
-    // the timer (whose signal wire is the explicit rate).
+    // A wire that is no net yet takes the factor of one sink, in the calculation and in the
+    // timer (whose signal wire is the explicit rate).
     let one = kit_detour().factor(1);
     assert!((last - 0.5 * one).abs() < 1e-12, "{last}");
-    let planned = t.wire_rc_per_dbu_at(i64::from(dbu(20.0))).unwrap();
+    let planned = t.wire_rc_per_dbu_at(i64::from(dbu(20.0)), 1).unwrap();
     let per_um = f64::from(dbu(1.0));
     assert!(
         (planned.0 * per_um - SIGNAL.0 * one).abs() < 1e-12
             && (planned.1 * per_um - SIGNAL.1 * one).abs() < 1e-12,
         "{planned:?}"
     );
-    // The clock wire never reads the table.
+    let three = t.wire_rc_per_dbu_at(i64::from(dbu(20.0)), 3).unwrap();
+    let f3 = kit_detour().factor(3);
+    assert!(
+        (three.0 * per_um - SIGNAL.0 * f3).abs() < 1e-12
+            && (three.1 * per_um - SIGNAL.1 * f3).abs() < 1e-12,
+        "{three:?}"
+    );
+    // The clock wire never reads the table or the factors.
     let clock = StageCalc::new(&lib, Some(&wctx), StageWire::Clock, DelayMode::Correlate).unwrap();
     assert_eq!(
-        clock.wire_rc_per_dbu_at(i64::from(dbu(400.0))),
+        clock.wire_rc_per_dbu_at(i64::from(dbu(400.0)), 20),
         clock.wire_rc_per_dbu()
     );
 }

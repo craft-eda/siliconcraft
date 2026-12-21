@@ -30,6 +30,7 @@ use super::elmore::{margined, shape_factor, slew_load_limit};
 use super::family::Edit;
 use super::moves::{MoveEnv, Target};
 use crate::buffers::Buf;
+use crate::hooks::{EngineFault, armed};
 use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove};
 
 /// The fanout below which a net is buffered (`kRebufferMaxFanout`).
@@ -272,8 +273,16 @@ pub fn generate(
     )?;
     let loads = loads_of(env, t, &real);
     let tree = tree_of(s.at, &loads)?;
-    // The planning rate at the Steiner length of the net, with the detour factor of one sink.
-    let wire = calc.wire_rc_per_dbu_at(tree.length()).unwrap_or(sizes.wire);
+    // The planning rate of the net as it is: the detour factor of its sinks and the table at
+    // its detoured length, the wire the timer judges the net with.
+    let sinks = if armed(EngineFault::RebufOneSink) {
+        1
+    } else {
+        loads.len()
+    };
+    let wire = calc
+        .wire_rc_per_dbu_at(tree.length(), sinks)
+        .unwrap_or(sizes.wire);
     let Some(root) = from_tree(&tree, &loads, wire, shape_factor(env.libs)) else {
         return Ok(None);
     };

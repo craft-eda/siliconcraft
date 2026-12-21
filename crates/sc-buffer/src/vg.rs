@@ -1607,7 +1607,15 @@ impl Vg<'_> {
         extra: &Extra,
         rec: Option<Recover>,
     ) -> Result<Out, Diagnostic> {
-        let (rw, cw) = self.model.wire_rc_at(shape.length());
+        // The rate of the net as it is before a buffer: its length and the pins on it, those
+        // of the terminals and the loads that stay at the entry.
+        let pins: usize = terms
+            .iter()
+            .map(|t| t.pts.as_ref().map_or(1, |p| p.len()))
+            .sum();
+        let (rw, cw) = self
+            .model
+            .wire_rc_at(shape.length(), pins + extra.sinks.len());
         let k = self.knobs;
         let mut cap_bound = self
             .buffers

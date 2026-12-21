@@ -389,14 +389,21 @@ impl Timer {
         Some(per_dbu(&ctx.unit, ctx.dbu_per_um))
     }
 
-    /// [`Timer::wire_rc_per_dbu`] for a data net of Steiner length `length_dbu` database units:
-    /// the rates are the ones the timer gives that net (the tables by length at that length).
-    /// The sink stubs are not in a rate per length; the stages the engine times have them.
+    /// [`Timer::wire_rc_per_dbu`] for a data net of Steiner length `length_dbu` database units
+    /// and `sinks` sinks: the rates are the ones the timer gives that net (the detour factor of
+    /// its sink count and the tables by length at its detoured length). A wire that is no net
+    /// yet has one sink. The sink stubs are not in a rate per length; the stages the engine
+    /// times have them.
     #[must_use]
-    pub fn wire_rc_per_dbu_at(&self, length_dbu: i64) -> Option<(f64, f64)> {
+    pub fn wire_rc_per_dbu_at(&self, length_dbu: i64, sinks: usize) -> Option<(f64, f64)> {
         let ctx = self.wire_ctx.as_ref()?;
         Some(per_dbu(
-            &ctx.unit_at(&ctx.unit, false, dbu_to_um(length_dbu, ctx.dbu_per_um), 1),
+            &ctx.unit_at(
+                &ctx.unit,
+                false,
+                dbu_to_um(length_dbu, ctx.dbu_per_um),
+                sinks,
+            ),
             ctx.dbu_per_um,
         ))
     }
@@ -959,22 +966,25 @@ impl<'a> StageCalc<'a> {
     }
 
     /// [`StageCalc::wire_rc_per_dbu`] for a data net of Steiner length `length_dbu` database
-    /// units: the rates are the ones the timer gives that net, the tables by length at that
-    /// length (the clock wire never reads them). The one lookup the engine plans with. The sink
-    /// stubs are not in a rate per length; the stages the engine times have them.
+    /// units and `sinks` sinks: the rates are the ones the timer gives that net, the detour
+    /// factor of its sink count and the tables by length at its detoured length (the clock wire
+    /// never reads them). The one lookup the engine plans with: a caller passes the sinks of
+    /// the net it plans, and 1 for a wire that is no net yet. The sink stubs are not in a rate
+    /// per length; the stages the engine times have them.
     #[must_use]
-    pub fn wire_rc_per_dbu_at(&self, length_dbu: i64) -> Option<(f64, f64)> {
+    pub fn wire_rc_per_dbu_at(&self, length_dbu: i64, sinks: usize) -> Option<(f64, f64)> {
         self.net.map(|(ctx, u, clock)| {
             let um = dbu_to_um(length_dbu, ctx.dbu_per_um);
-            per_dbu(&ctx.unit_at(u, clock, um, 1), ctx.dbu_per_um)
+            per_dbu(&ctx.unit_at(u, clock, um, sinks), ctx.dbu_per_um)
         })
     }
 
     /// The rate of a wire of unbounded length: the last row of the table (the flat unit
-    /// without one). For the asymptotics of a repeater on a long wire.
+    /// without one), with the detour factor of one sink. For the asymptotics of a repeater on
+    /// a long wire, which is no net.
     #[must_use]
     pub fn wire_rc_per_dbu_long(&self) -> Option<(f64, f64)> {
-        self.wire_rc_per_dbu_at(i64::MAX / 4)
+        self.wire_rc_per_dbu_at(i64::MAX / 4, 1)
     }
 
     /// The estimate of one stage: [`StageDetail::est`] of [`StageCalc::stage_detail`].
@@ -1843,8 +1853,9 @@ impl sc_buffer::StageModel for StageCalc<'_> {
         self.wire_rc_per_dbu().unwrap_or((0.0, 0.0))
     }
 
-    fn wire_rc_at(&self, length_dbu: i64) -> (f64, f64) {
-        self.wire_rc_per_dbu_at(length_dbu).unwrap_or((0.0, 0.0))
+    fn wire_rc_at(&self, length_dbu: i64, sinks: usize) -> (f64, f64) {
+        self.wire_rc_per_dbu_at(length_dbu, sinks)
+            .unwrap_or((0.0, 0.0))
     }
 
     fn load_axis(&self, cell: LibCellId) -> Vec<f64> {

@@ -84,6 +84,8 @@ pub struct DrvFaults {
     pub resize_no_area: bool,
     /// A repeater is the buffer whose target load is nearest the load of the whole segment.
     pub buffer_nearest_load: bool,
+    /// The plan of a net reads the wire of a net of one sink.
+    pub plan_one_sink: bool,
     /// The buffers of every family stay in the list.
     pub any_family: bool,
     /// The walk's faults.
@@ -1330,9 +1332,14 @@ fn walk_net(
         .collect();
     let pins: Vec<Option<PinId>> = idx.iter().map(|&i| n.sink_pins[i]).collect();
     let tree = tree_of(n.at, &loads)?;
-    // The planning rate at the Steiner length of the net: the table at that length with the
-    // detour factor of one sink (the timer judges the net with the factor of its sink count).
-    let Some(wire) = cx.calc.wire_rc_per_dbu_at(tree.length()) else {
+    // The planning rate of the tree the plan walks: the detour factor of its loads and the
+    // table at its detoured length, as the timer judges a net of that tree.
+    let sinks = if p.faults.plan_one_sink {
+        1
+    } else {
+        loads.len()
+    };
+    let Some(wire) = cx.calc.wire_rc_per_dbu_at(tree.length(), sinks) else {
         return Ok(None);
     };
     let Some(root) = from_tree(&tree, &loads, wire, p.shape) else {
@@ -1444,7 +1451,7 @@ pub fn too_long(rd: &DrcReader<'_>, calc: &StageCalc<'_>, flat: u32, max_length:
     let Ok(tree) = tree_of(at, &loads) else {
         return false;
     };
-    let Some(wire) = calc.wire_rc_per_dbu_at(tree.length()) else {
+    let Some(wire) = calc.wire_rc_per_dbu_at(tree.length(), loads.len()) else {
         return false;
     };
     from_tree(&tree, &loads, wire, 1.0).is_some_and(|r| max_load_len(&r) > max_length)

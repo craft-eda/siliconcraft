@@ -21,6 +21,7 @@ use super::family::{Edit, Unbuffer};
 use super::moves::{MoveEnv, Target};
 use super::read::OutPin;
 use super::rebuf::tree_of;
+use crate::hooks::{EngineFault, armed};
 use crate::setup::FanIn;
 
 /// The fanout below which a driver may take the loads of a buffer when it has no limit
@@ -416,12 +417,20 @@ fn slews_after(
     let (lf, lb) = (loads_of(&f.sinks), loads_of(&behind_sinks));
     let (tf, tb) = (tree_of(f.at, &lf)?, tree_of(t.stage.at, &lb)?);
     let shape = shape_factor(env.libs);
-    // Each net as it is now has the rate of its own length; the net after the removal is the two
-    // trees joined.
+    // Each net as it is now has the rate of its own length and sinks; the net after the removal
+    // is the two trees joined, with the sinks of both less the input pin of the buffer.
+    let count = |n: usize| {
+        if armed(EngineFault::UnbufferOneSink) {
+            1
+        } else {
+            n
+        }
+    };
+    let joined = (lf.len() + lb.len()).saturating_sub(1);
     let (Some(wf), Some(wb), Some(wire)) = (
-        calc.wire_rc_per_dbu_at(tf.length()),
-        calc.wire_rc_per_dbu_at(tb.length()),
-        calc.wire_rc_per_dbu_at(tf.length() + tb.length()),
+        calc.wire_rc_per_dbu_at(tf.length(), count(lf.len())),
+        calc.wire_rc_per_dbu_at(tb.length(), count(lb.len())),
+        calc.wire_rc_per_dbu_at(tf.length() + tb.length(), count(joined)),
     ) else {
         return Ok(None);
     };

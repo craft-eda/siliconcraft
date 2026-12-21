@@ -72,6 +72,12 @@ pub enum EngineFault {
     /// The drivers of a path are ranked without the delay of the wire to the sink of the path
     /// (`engine.rank_no_wire`).
     RankNoWire,
+    /// The rebuffer move plans a net with the wire of a net of one sink, whatever its sinks
+    /// (`engine.rebuf_one_sink`).
+    RebufOneSink,
+    /// The removal of a buffer reads the slews of the two nets and of the joined net with the
+    /// wire of a net of one sink (`engine.unbuffer_one_sink`).
+    UnbufferOneSink,
 }
 
 /// A fault of the design-rule repair (pass `repair_design`).
@@ -155,6 +161,9 @@ pub enum DrvFault {
     /// The buffers of every family and the buffers with no family stay in the list
     /// (`drv.any_family`).
     AnyFamily,
+    /// The plan of a net reads the wire of a net of one sink, whatever the loads of its tree
+    /// (`drv.plan_one_sink`).
+    PlanOneSink,
 }
 
 /// A fault of the tree step (pass `buffer_trees`).
@@ -737,6 +746,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "drv.resize_no_area",
     "drv.buffer_nearest_load",
     "drv.any_family",
+    "drv.plan_one_sink",
     "engine.bidir_moves",
     "engine.bidir_clone",
     "engine.bidir_split",
@@ -754,6 +764,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.no_block_note",
     "engine.no_crit_window",
     "engine.rank_no_wire",
+    "engine.rebuf_one_sink",
+    "engine.unbuffer_one_sink",
     "remap.corrupt_splices",
     "remap.band_of_slack",
     "restructure.corrupt_splices",
@@ -864,11 +876,11 @@ mod bit_tests {
             (edit, edit),
             (
                 Fault::Engine(EngineFault::WnsOnly),
-                Fault::Engine(EngineFault::RankNoWire),
+                Fault::Engine(EngineFault::UnbufferOneSink),
             ),
             (
                 Fault::Drv(DrvFault::NoClamp),
-                Fault::Drv(DrvFault::AnyFamily),
+                Fault::Drv(DrvFault::PlanOneSink),
             ),
             (
                 Fault::Trees(TreesFault::ThresholdExclusive),
@@ -934,16 +946,16 @@ impl EditFault {
 
 #[cfg(feature = "testing")]
 impl EngineFault {
-    /// The number of variants: the last one plus one. A variant added after `RankNoWire`
+    /// The number of variants: the last one plus one. A variant added after `UnbufferOneSink`
     /// changes this line.
-    const COUNT: u8 = EngineFault::RankNoWire as u8 + 1;
+    const COUNT: u8 = EngineFault::UnbufferOneSink as u8 + 1;
 }
 
 #[cfg(feature = "testing")]
 impl DrvFault {
-    /// The number of variants: the last one plus one. A variant added after `AnyFamily` changes
-    /// this line.
-    const COUNT: u8 = DrvFault::AnyFamily as u8 + 1;
+    /// The number of variants: the last one plus one. A variant added after `PlanOneSink`
+    /// changes this line.
+    const COUNT: u8 = DrvFault::PlanOneSink as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

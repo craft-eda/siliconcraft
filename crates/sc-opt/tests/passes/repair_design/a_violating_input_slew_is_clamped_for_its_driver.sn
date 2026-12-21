@@ -183,7 +183,7 @@ endmodule
 # CHECK-NEXT: place s17 909500 52000
 # CHECK-NEXT: place s18 910000 52000
 # CHECK-NEXT: place s19 910500 52000
-# CHECK-NEXT: place g0 538164 51264
+# CHECK-NEXT: place g0 558152 51260
 # CHECK-NEXT: module top (a, y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10, y11, y12, y13, y14, y15, y16, y17, y18, y19);
 # CHECK-NEXT:   input a;
 # CHECK-NEXT:   output y0;

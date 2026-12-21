@@ -116,7 +116,7 @@ endmodule
 # CHECK-NEXT: place st2 1940000 90000
 # CHECK-NEXT: place g0 1922107 51200
 # CHECK-NEXT: place u0/g0 1972107 31200
-# CHECK-NEXT: place g1 1124683 50000
+# CHECK-NEXT: place g1 1172155 50000
 # CHECK-NEXT: module m1 (a, y0, y1, y2, y3, y4, sc_hfn1);
 # CHECK-NEXT:   input a;
 # CHECK-NEXT:   output y0;

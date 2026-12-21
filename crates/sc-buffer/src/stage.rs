@@ -354,10 +354,10 @@ pub trait StageModel: Sync {
     /// program; `(0, 0)` for a lumped model.
     fn wire_rc(&self) -> (f64, f64);
 
-    /// The wire for a net of Steiner length `length_dbu` database units: a model whose
-    /// capacitance depends on the length of the net gives that net's rate. The default is the
-    /// flat [`StageModel::wire_rc`].
-    fn wire_rc_at(&self, _length_dbu: i64) -> (f64, f64) {
+    /// The wire for a net of Steiner length `length_dbu` database units and `sinks` sinks: a
+    /// model whose wire depends on the length or the sink count of the net gives that net's
+    /// rate. The default is the flat [`StageModel::wire_rc`].
+    fn wire_rc_at(&self, _length_dbu: i64, _sinks: usize) -> (f64, f64) {
         self.wire_rc()
     }
 
