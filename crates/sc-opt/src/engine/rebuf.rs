@@ -193,6 +193,10 @@ fn loads_of(env: &MoveEnv<'_>, t: &Target<'_>, detail: &sc_buffer::StageDetail) 
 
 /// The tree of a net: Prim-Dijkstra with the weight [`TREE_ALPHA`], a FLUTE tree of accuracy 3
 /// when it fails the check (`SteinerTreeBuilder::makeSteinerTree`).
+///
+/// # Errors
+/// `STN0001` for the FLUTE tables; `TIM0001` for a tree that does not reach every pin
+/// ([`whole`]).
 pub(super) fn tree_of(driver: Point, loads: &[LoadIn]) -> Result<sc_steiner::Tree, Diagnostic> {
     let lut = Lut::load()?;
     let mut pins: Vec<(Point, u32)> = vec![(driver, 0)];
@@ -202,11 +206,29 @@ pub(super) fn tree_of(driver: Point, loads: &[LoadIn]) -> Result<sc_steiner::Tre
     let pd = SteinerKnobs::new(1, TREE_ALPHA);
     let t = sc_steiner::steiner(&pins, &pd, lut);
     if check_tree(&t) {
-        return Ok(t);
+        return whole(t, loads.len());
     }
     let mut fl = SteinerKnobs::new(usize::MAX, TREE_ALPHA);
     fl.accuracy = 3;
-    Ok(sc_steiner::steiner(&pins, &fl, lut))
+    whole(sc_steiner::steiner(&pins, &fl, lut), loads.len())
+}
+
+/// `t`, the tree of a driver and `loads` loads, when it reaches every pin: a node for each pin
+/// and an edge into every node but the driver. The net of the search is made by a walk from
+/// the driver ([`from_tree`]) and would leave out a load that no edge reaches, so such a tree
+/// is the error `TIM0001` and never a net with fewer loads.
+fn whole(t: sc_steiner::Tree, loads: usize) -> Result<sc_steiner::Tree, Diagnostic> {
+    if t.nodes.len() > loads && t.edges.len() + 1 == t.nodes.len() {
+        return Ok(t);
+    }
+    Err(Diagnostic::new(
+        sc_timing::codes::INVARIANT,
+        format!(
+            "the Steiner tree of a net of {loads} loads does not reach every pin ({} nodes, {} edges)",
+            t.nodes.len(),
+            t.edges.len()
+        ),
+    ))
 }
 
 /// The edit of the buffer move at the stage: the buffers of the search over the net of the driver
@@ -457,3 +479,31 @@ fn flat_plan(
 /// The result tree is kept alive only for the export; this keeps the type in the doc.
 #[allow(dead_code, reason = "names the node type")]
 type _Root = Rc<super::buftree::Bn>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tree that leaves a load without an edge, and one with fewer nodes than pins, are the
+    /// error `TIM0001`; the tree that reaches every pin is given back.
+    #[test]
+    fn a_tree_that_does_not_reach_a_load_is_an_error() {
+        let at = |x, y| Point { x, y };
+        let tree = |nodes: Vec<Point>, edges: Vec<(u32, u32)>| sc_steiner::Tree { nodes, edges };
+        let nodes = vec![at(0, 0), at(1000, 0), at(1000, 0)];
+        let Err(e) = whole(tree(nodes.clone(), vec![(0, 1)]), 2) else {
+            panic!("a tree with an unreached load was accepted")
+        };
+        assert_eq!(e.code().as_str(), "TIM0001");
+        assert_eq!(
+            e.message,
+            "the Steiner tree of a net of 2 loads does not reach every pin (3 nodes, 1 edges)"
+        );
+        let Err(e) = whole(tree(vec![at(0, 0), at(1000, 0)], vec![(0, 1)]), 2) else {
+            panic!("a tree with fewer nodes than pins was accepted")
+        };
+        assert_eq!(e.code().as_str(), "TIM0001");
+        let t = whole(tree(nodes, vec![(0, 1), (1, 2)]), 2);
+        assert_eq!(t.ok().map(|t| t.edges), Some(vec![(0, 1), (1, 2)]));
+    }
+}
