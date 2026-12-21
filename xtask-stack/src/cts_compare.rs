@@ -185,6 +185,12 @@ fn knobs_text(cts: &CtsKit, set: &[String]) -> Result<String> {
     );
     let _ = writeln!(
         t,
+        "\"{}\" = [\"{}\"]",
+        crate::place_eval::DETOUR_KNOB,
+        crate::place_eval::STEINER_LENGTH
+    );
+    let _ = writeln!(
+        t,
         "\"wire.clock_r_kohm_per_um\" = {:?}",
         w.clock.resistance_kohm_per_um
     );

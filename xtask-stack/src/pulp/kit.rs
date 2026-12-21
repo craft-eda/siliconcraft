@@ -186,6 +186,10 @@ pub(crate) struct KitEntry {
     /// The signal estimate of a timing flow on the kit (`wire.signal_*` knobs).
     #[serde(default)]
     pub wire_signal: Option<WireRcRow>,
+    /// The signal estimate of the corpus flow where it differs from `wire_signal`: the
+    /// resistance alone leaves the capacitance to the table of the kit by net length.
+    #[serde(default)]
+    pub flow_wire_signal: Option<FlowSignalRow>,
     /// The clock estimate of a timing flow on the kit (`wire.clock_*` knobs).
     #[serde(default)]
     pub wire_clock: Option<WireRcRow>,
@@ -935,7 +939,7 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                         &e.buffers,
                         e.site.as_deref(),
                         IoLayers::of("asap7", &e.io_layers_horizontal, &e.io_layers_vertical)?,
-                        crate::place_eval::WireRc::of("kit `asap7`", e.wire_signal, e.wire_clock)?,
+                        crate::place_eval::flow_wire(&text, kit)?,
                         e.place_density,
                     )?
                 },
@@ -1378,7 +1382,7 @@ mod tests {
             &e.buffers,
             e.site.as_deref(),
             IoLayers::of("asap7", &e.io_layers_horizontal, &e.io_layers_vertical).unwrap(),
-            crate::place_eval::kit_wire(&text, Kit::Asap7).unwrap(),
+            crate::place_eval::flow_wire(&text, Kit::Asap7).unwrap(),
             e.place_density,
         )
         .unwrap();
@@ -1418,15 +1422,15 @@ mod tests {
             c.sets().unwrap().last().unwrap(),
             "place.global.target_density=0.7"
         );
-        // The stage `buffer` takes the `set_wire_rc` estimate of the same file, as the sign-off timers do.
+        // The stage `buffer` takes the resistance and the clock row of the `set_wire_rc`
+        // estimate of the same file; the capacitance of signal wires is the table of the kit by
+        // net length (`flow_wire_signal` has none).
         let sets = c.sets().unwrap();
         assert_eq!(
-            &sets[8..16],
+            &sets[8..14],
             [
                 "--set",
                 "wire.signal_r_kohm_per_um=0.0265684",
-                "--set",
-                "wire.signal_c_ff_per_um=0.16579",
                 "--set",
                 "wire.clock_r_kohm_per_um=0.0214161",
                 "--set",

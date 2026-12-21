@@ -1,0 +1,254 @@
+{
+  "library": "asap7sc7p5t",
+  "unit": "detour: routed length over Steiner length by sink count; rows: fF per um of detoured Steiner length; data nets",
+  "extraction": "bench corpus pnr routed (7 and 17 violations left), route.extract with the OpenRCX rules of the asap7 platform of OpenROAD-flow-scripts; the extraction is not checked against a reference extractor on this kit",
+  "detour": [
+    {
+      "sinks": 1,
+      "to_sinks": 1,
+      "factor": 0.9313973876088504,
+      "nets": 23278.0,
+      "steiner_um": 28710.860000000375,
+      "routed_um": 26741.22000000379,
+      "runs": [
+        {
+          "design": "ibex.minimal",
+          "commit": "ba420d507",
+          "nets": 9103.0,
+          "steiner_um": 11751.605000000305,
+          "routed_um": 11038.621000001158
+        },
+        {
+          "design": "cv32e40p.default",
+          "commit": "ba420d507",
+          "nets": 14175.0,
+          "steiner_um": 16959.25500000007,
+          "routed_um": 15702.59900000263
+        }
+      ]
+    },
+    {
+      "sinks": 2,
+      "to_sinks": 3,
+      "factor": 1.0080627049376862,
+      "nets": 9490.0,
+      "steiner_um": 36253.09399999993,
+      "routed_um": 36545.39200000014,
+      "runs": [
+        {
+          "design": "ibex.minimal",
+          "commit": "ba420d507",
+          "nets": 3945.0,
+          "steiner_um": 15114.624999999965,
+          "routed_um": 15235.93400000001
+        },
+        {
+          "design": "cv32e40p.default",
+          "commit": "ba420d507",
+          "nets": 5545.0,
+          "steiner_um": 21138.468999999965,
+          "routed_um": 21309.45800000013
+        }
+      ]
+    },
+    {
+      "sinks": 4,
+      "to_sinks": 8,
+      "factor": 1.0324139846536353,
+      "nets": 2752.0,
+      "steiner_um": 35622.248,
+      "routed_um": 36776.90699999999,
+      "runs": [
+        {
+          "design": "ibex.minimal",
+          "commit": "ba420d507",
+          "nets": 1202.0,
+          "steiner_um": 15624.401000000007,
+          "routed_um": 16162.846
+        },
+        {
+          "design": "cv32e40p.default",
+          "commit": "ba420d507",
+          "nets": 1550.0,
+          "steiner_um": 19997.846999999994,
+          "routed_um": 20614.060999999994
+        }
+      ]
+    },
+    {
+      "sinks": 9,
+      "to_sinks": 16,
+      "factor": 1.064098219899318,
+      "nets": 625.0,
+      "steiner_um": 18704.560000000005,
+      "routed_um": 19903.488999999994,
+      "runs": [
+        {
+          "design": "ibex.minimal",
+          "commit": "ba420d507",
+          "nets": 294.0,
+          "steiner_um": 8220.583,
+          "routed_um": 8830.116999999997
+        },
+        {
+          "design": "cv32e40p.default",
+          "commit": "ba420d507",
+          "nets": 331.0,
+          "steiner_um": 10483.977000000006,
+          "routed_um": 11073.371999999996
+        }
+      ]
+    },
+    {
+      "sinks": 17,
+      "to_sinks": null,
+      "factor": 1.0757938760427745,
+      "nets": 525.0,
+      "steiner_um": 34594.85299999999,
+      "routed_um": 37216.931,
+      "runs": [
+        {
+          "design": "ibex.minimal",
+          "commit": "ba420d507",
+          "nets": 183.0,
+          "steiner_um": 10582.417000000005,
+          "routed_um": 11435.606000000003
+        },
+        {
+          "design": "cv32e40p.default",
+          "commit": "ba420d507",
+          "nets": 342.0,
+          "steiner_um": 24012.43599999998,
+          "routed_um": 25781.324999999993
+        }
+      ]
+    }
+  ],
+  "rows": [
+    {
+      "lo_um": 0.0,
+      "hi_um": 1.0,
+      "anchor_um": 0.5439544317082735,
+      "c_ff_per_um": 0.14822839128179702,
+      "nets": 21560.0,
+      "detoured_um": 9468.386302876625,
+      "extracted_c_ff": 1403.4836697100038,
+      "runs": [
+        {
+          "design": "ibex.minimal",
+          "commit": "ba420d507",
+          "nets": 8516.0,
+          "detoured_um": 3781.088688845324,
+          "extracted_c_ff": 572.3466173500017
+        },
+        {
+          "design": "cv32e40p.default",
+          "commit": "ba420d507",
+          "nets": 13044.0,
+          "detoured_um": 5687.2976140313,
+          "extracted_c_ff": 831.1370523600021
+        }
+      ]
+    },
+    {
+      "lo_um": 1.0,
+      "hi_um": 3.0,
+      "anchor_um": 1.8972862496820517,
+      "c_ff_per_um": 0.15906217990888974,
+      "nets": 7145.0,
+      "detoured_um": 12275.529447153473,
+      "extracted_c_ff": 1952.5724733999996,
+      "runs": [
+        {
+          "design": "ibex.minimal",
+          "commit": "ba420d507",
+          "nets": 2810.0,
+          "detoured_um": 4759.764299945411,
+          "extracted_c_ff": 762.7220705000009
+        },
+        {
+          "design": "cv32e40p.default",
+          "commit": "ba420d507",
+          "nets": 4335.0,
+          "detoured_um": 7515.765147208061,
+          "extracted_c_ff": 1189.8504028999987
+        }
+      ]
+    },
+    {
+      "lo_um": 3.0,
+      "hi_um": 10.0,
+      "anchor_um": 6.241523576060868,
+      "c_ff_per_um": 0.17171250497956975,
+      "nets": 4288.0,
+      "detoured_um": 23734.876347444304,
+      "extracted_c_ff": 4075.5750730000022,
+      "runs": [
+        {
+          "design": "ibex.minimal",
+          "commit": "ba420d507",
+          "nets": 1808.0,
+          "detoured_um": 10269.48315470734,
+          "extracted_c_ff": 1762.3433280000013
+        },
+        {
+          "design": "cv32e40p.default",
+          "commit": "ba420d507",
+          "nets": 2480.0,
+          "detoured_um": 13465.393192736963,
+          "extracted_c_ff": 2313.231745000001
+        }
+      ]
+    },
+    {
+      "lo_um": 10.0,
+      "hi_um": 30.0,
+      "anchor_um": 18.89817371372696,
+      "c_ff_per_um": 0.18486510540191395,
+      "nets": 2490.0,
+      "detoured_um": 42725.2442413517,
+      "extracted_c_ff": 7898.406779999998,
+      "runs": [
+        {
+          "design": "ibex.minimal",
+          "commit": "ba420d507",
+          "nets": 1162.0,
+          "detoured_um": 20362.146695598265,
+          "extracted_c_ff": 3758.9722300000003
+        },
+        {
+          "design": "cv32e40p.default",
+          "commit": "ba420d507",
+          "nets": 1328.0,
+          "detoured_um": 22363.097545753433,
+          "extracted_c_ff": 4139.434549999998
+        }
+      ]
+    },
+    {
+      "lo_um": 30.0,
+      "hi_um": null,
+      "anchor_um": 69.72780629981706,
+      "c_ff_per_um": 0.18225925588433434,
+      "nets": 1187.0,
+      "detoured_um": 68979.90266117734,
+      "extracted_c_ff": 12572.225729999996,
+      "runs": [
+        {
+          "design": "ibex.minimal",
+          "commit": "ba420d507",
+          "nets": 431.0,
+          "detoured_um": 23272.27835313555,
+          "extracted_c_ff": 4275.814850000001
+        },
+        {
+          "design": "cv32e40p.default",
+          "commit": "ba420d507",
+          "nets": 756.0,
+          "detoured_um": 45707.62430804179,
+          "extracted_c_ff": 8296.410879999996
+        }
+      ]
+    }
+  ]
+}

@@ -380,6 +380,12 @@ via_rc = [
 # or needed. `bench place-eval`, `bench cts-compare` and the stage `buffer` of the corpus flows pass them.
 wire_signal = { resistance_kohm_per_um = 2.65684E-02, capacitance_ff_per_um = 1.65790E-01 }
 wire_clock = { resistance_kohm_per_um = 2.14161E-02, capacitance_ff_per_um = 1.45426E-01 }
+# The estimate of the corpus flow (`bench corpus pnr`) sets the resistance only: the capacitance
+# of signal wires is the table of the kit by net length, fitted to the extraction of our own
+# routed designs (`route.extract`, the OpenRCX rules of the asap7 platform) and stored with
+# `sc-timing`; the design page `design/timing/extraction` has the fit. The comparisons with the
+# reference tools keep `wire_signal`.
+flow_wire_signal = { resistance_kohm_per_um = 2.65684E-02 }
 
 # The power grid of `bench corpus pnr`, the plan of flow/platforms/asap7/openRoad/pdn/
 # grid_strategy-M1-M2-M5-M6.tcl of OpenROAD-flow-scripts at commit

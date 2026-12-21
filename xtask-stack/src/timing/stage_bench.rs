@@ -223,6 +223,7 @@ fn timer_of(db: &Db, wire: &crate::place_eval::WireRc) -> Result<Timer> {
     let w = WireKnobs {
         signal_r_kohm_per_um: wire.signal.resistance_kohm_per_um,
         signal_c_ff_per_um: wire.signal.capacitance_ff_per_um,
+        signal_detour_by_sinks: vec![crate::place_eval::STEINER_LENGTH.to_owned()],
         clock_r_kohm_per_um: wire.clock.resistance_kohm_per_um,
         clock_c_ff_per_um: wire.clock.capacitance_ff_per_um,
         ..WireKnobs::default()

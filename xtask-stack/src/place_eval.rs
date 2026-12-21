@@ -328,7 +328,7 @@ pub(crate) fn kit_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
 /// with the reference tools use [`kit_wire`], so both timers see the platform RC.
 pub(crate) fn flow_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
     let platform = kit_wire(config_text, kit)?;
-    match kit {
+    let (flow_signal, flow_clock) = match kit {
         Kit::Sky130 => {
             let cfg: Config =
                 toml::from_str(config_text).with_context(|| format!("bad {CONFIG}"))?;
@@ -336,27 +336,39 @@ pub(crate) fn flow_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
                 .library
                 .get("sky130_hd")
                 .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
-            let (signal, by_table) = match lib.flow_wire_signal {
-                Some(r) => (
-                    WireRcRow {
-                        resistance_kohm_per_um: r.resistance_kohm_per_um,
-                        capacitance_ff_per_um: r
-                            .capacitance_ff_per_um
-                            .unwrap_or(platform.signal.capacitance_ff_per_um),
-                    },
-                    r.capacitance_ff_per_um.is_none(),
-                ),
-                None => (platform.signal, false),
-            };
-            Ok(WireRc {
-                signal,
-                clock: lib.flow_wire_clock.unwrap_or(platform.clock),
-                signal_c_by_table: by_table,
-            })
+            (lib.flow_wire_signal, lib.flow_wire_clock)
         }
-        Kit::Asap7 | Kit::Asap7Mvt => Ok(platform),
-    }
+        Kit::Asap7 | Kit::Asap7Mvt => (
+            crate::pulp::kit::entry(config_text, "asap7")?.flow_wire_signal,
+            None,
+        ),
+    };
+    let (signal, by_table) = match flow_signal {
+        Some(r) => (
+            WireRcRow {
+                resistance_kohm_per_um: r.resistance_kohm_per_um,
+                capacitance_ff_per_um: r
+                    .capacitance_ff_per_um
+                    .unwrap_or(platform.signal.capacitance_ff_per_um),
+            },
+            r.capacitance_ff_per_um.is_none(),
+        ),
+        None => (platform.signal, false),
+    };
+    Ok(WireRc {
+        signal,
+        clock: flow_clock.unwrap_or(platform.clock),
+        signal_c_by_table: by_table,
+    })
 }
+
+/// The knob of the detour factor of signal nets by sink count.
+pub(crate) const DETOUR_KNOB: &str = "wire.signal_detour_by_sinks";
+
+/// The row of [`DETOUR_KNOB`] for the factor 1: an explicit capacitance of a platform is a
+/// rate per um of Steiner length, and a reference tool that reads the same pair applies no
+/// factor, so a comparison with it must not take the factors of the kit.
+pub(crate) const STEINER_LENGTH: &str = "1:1";
 
 /// The knobs of the timing steps: the placement wire estimate with the unit RC of the kit and
 /// the delay calculation from the Liberty tables.
@@ -366,6 +378,9 @@ fn timer_knobs(w: &WireRc) -> serde_json::Value {
     m.insert("timing.wire".into(), "steiner".into());
     for (k, v) in w.knobs() {
         m.insert(k.into(), v.into());
+    }
+    if !w.signal_c_by_table {
+        m.insert(DETOUR_KNOB.into(), vec![STEINER_LENGTH].into());
     }
     serde_json::Value::Object(m)
 }
@@ -2567,10 +2582,22 @@ dont_use = []
             platform.signal.resistance_kohm_per_um
         );
         assert_eq!(flow.clock, platform.clock);
-        assert_eq!(
+        // ASAP7 the same: the resistance and the clock row of the platform, the capacitance
+        // of signal wires from the table of the kit.
+        let (platform, flow) = (
+            kit_wire(&text, Kit::Asap7).unwrap(),
             flow_wire(&text, Kit::Asap7).unwrap(),
-            kit_wire(&text, Kit::Asap7).unwrap()
         );
+        assert!(flow.signal_c_by_table && !platform.signal_c_by_table);
+        assert_eq!(
+            flow.knobs().iter().map(|k| k.0).collect::<Vec<_>>(),
+            [
+                "wire.signal_r_kohm_per_um",
+                "wire.clock_r_kohm_per_um",
+                "wire.clock_c_ff_per_um"
+            ]
+        );
+        assert_eq!((flow.signal, flow.clock), (platform.signal, platform.clock));
     }
 
     /// The repository data is the RC of the pinned platform files: each row is checked against

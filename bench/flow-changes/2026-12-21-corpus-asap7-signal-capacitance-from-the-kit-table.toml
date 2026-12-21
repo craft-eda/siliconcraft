@@ -1,0 +1,4 @@
+subject = "fix(timing): ASAP7 has a table of the wire capacitance by net length and its detour factors"
+date = "2026-12-21"
+text = "The corpus flow of ASAP7 sets the resistance of signal wires only, so their capacitance is the table of the kit by net length with the detour factors of the kit, in place of the flat rate of the platform. The estimated wire load changes on every net, so every step that times placed wires and all that follows it changes on every ASAP7 design."
+stages = ["synth", "placement", "cts", "routing"]

@@ -30,7 +30,10 @@ use super::detour::Detour;
 use crate::codes::{INVARIANT, WIRE_BY_LENGTH_ROW};
 
 /// The tables stored with the crate, one per kit.
-const TABLES: [&str; 1] = [include_str!("../../data/wire_c_sky130_hd.json")];
+const TABLES: [&str; 2] = [
+    include_str!("../../data/wire_c_sky130_hd.json"),
+    include_str!("../../data/wire_c_asap7.json"),
+];
 
 /// One row: the rate at the anchor length.
 #[derive(Clone, Copy, Debug, PartialEq)]
