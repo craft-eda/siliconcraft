@@ -20,8 +20,9 @@ use sc_app::flow::Flow;
 
 use sc_app::resolve::PHASE_READERS;
 
-/// The phases `optimize` runs when a step gives none (the preset of its stage).
-const DEFAULT_PHASES: [&str; 2] = ["design_rules", "setup"];
+/// The phases `optimize` can run when a step gives none: the preset of the stage `placed` with
+/// `opt.restructure.enabled` on, the longest preset.
+const DEFAULT_PHASES: [&str; 3] = ["design_rules", "setup", "restructure"];
 
 /// A knob a step of the flow takes from the arm.
 #[derive(Debug, Clone, PartialEq)]

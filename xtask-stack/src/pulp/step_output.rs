@@ -17,7 +17,8 @@ pub(crate) fn step_output(status: Status, log: &str) -> Option<Value> {
     step_output_of(status, log, "")
 }
 
-/// The command of the optimisation steps of the flow: `optimize` with one phase.
+/// The command of the optimisation steps of the flow: `optimize` with one phase, or with the
+/// phases `setup` and `restructure` (the step `timing_gp`).
 pub(crate) const OPTIMIZE: &str = "optimize";
 
 /// The phases that the steps of the flow run, one phase each.
@@ -92,8 +93,10 @@ fn stage_output(value: Value) -> Value {
     }
 }
 
-/// The report of an `optimize` output that ran exactly one phase of [`PHASES`]; anything else is
-/// an error.
+/// The report of an `optimize` output that ran exactly one phase of [`PHASES`], or the phases
+/// `setup` and `restructure`: then the report of `setup` with the report of `restructure` under
+/// the key `restructure`, so the keys of a setup row are the same with and without the phase.
+/// Anything else is an error.
 fn optimize_report(value: &Value) -> Result<Value, String> {
     let phases = value
         .get("phases")
@@ -112,11 +115,27 @@ fn optimize_report(value: &Value) -> Result<Value, String> {
                 .cloned()
                 .ok_or_else(|| format!("the phase `{name}` has no report"))
         }
+        [a, b] if phase_of(a) == "setup" && phase_of(b) == "restructure" => {
+            let report = |p: &Value, name: &str| {
+                p.get(name)
+                    .filter(|s| s.is_object())
+                    .cloned()
+                    .ok_or_else(|| format!("the phase `{name}` has no report"))
+            };
+            let mut row = report(a, "setup")?;
+            row["restructure"] = report(b, "restructure")?;
+            Ok(row)
+        }
         _ => Err(format!(
-            "expected exactly one phase, got {} phase(s)",
+            "expected exactly one phase, or `setup` and `restructure`, got {} phase(s)",
             phases.len()
         )),
     }
+}
+
+/// The name of the phase of one entry of the `phases` of an `optimize` output.
+fn phase_of(p: &Value) -> &str {
+    p.get("phase").and_then(Value::as_str).unwrap_or("")
 }
 
 /// The node of the output schema of `optimize` that a row keeps: the report of `phase`.
@@ -131,6 +150,23 @@ pub(crate) fn optimize_phase_schema(schema: &Value, phase: &str) -> Value {
         });
     let name = r.rsplit('/').next().unwrap_or(r);
     schema["$defs"][name].clone()
+}
+
+/// The node of the output schema of `optimize` that the row of `step` keeps: the report of its
+/// phase, and for `timing_gp` the report of `restructure` under the key `restructure`, as
+/// `optimize_report` builds the row.
+#[cfg(test)]
+pub(crate) fn optimize_step_schema(schema: &Value, step: &str) -> Value {
+    let mut node = optimize_phase_schema(schema, optimize_phase(step));
+    if step == "timing_gp" {
+        let report = &schema["$defs"]["PhaseOut"]["properties"]["restructure"];
+        assert!(
+            report.is_object(),
+            "the schema of `optimize` has no phase `restructure`"
+        );
+        node["properties"]["restructure"] = report.clone();
+    }
+    node
 }
 
 /// The size in bytes of the checkpoint `<step>.sckpt` that the step wrote in `run_dir`
@@ -208,7 +244,31 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "exactly one phase, got 2")]
+    fn the_output_of_setup_and_restructure_is_the_setup_report_with_the_restructure_report() {
+        let two = json!({"stage": "placed", "phases": [
+            {"phase": "setup", "ran": true, "setup": {"end": {"setup_wns_ps": -5.0}}},
+            {"phase": "restructure", "ran": true,
+             "restructure": {"end": {"wns_ps": -2.0}, "kept_rounds": 1}}]});
+        let log = format!("{}\n", serde_json::to_string_pretty(&two).unwrap());
+        assert_eq!(
+            step_output_of(Status::Ok, &log, OPTIMIZE),
+            Some(json!({"end": {"setup_wns_ps": -5.0},
+                        "restructure": {"end": {"wns_ps": -2.0}, "kept_rounds": 1}}))
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the phase `restructure` has no report")]
+    fn a_restructure_phase_without_its_report_is_an_error() {
+        let two = json!({"stage": "placed", "phases": [
+            {"phase": "setup", "ran": true, "setup": {"end": {}}},
+            {"phase": "restructure", "ran": true, "restructure": null}]});
+        let log = format!("{}\n", serde_json::to_string_pretty(&two).unwrap());
+        let _ = step_output_of(Status::Ok, &log, OPTIMIZE);
+    }
+
+    #[test]
+    #[should_panic(expected = "got 2 phase(s)")]
     fn an_optimize_output_with_two_phases_is_an_error() {
         let two = json!({"stage": "placed", "phases": [
             {"phase": "design_rules", "ran": true}, {"phase": "setup", "ran": true}]});

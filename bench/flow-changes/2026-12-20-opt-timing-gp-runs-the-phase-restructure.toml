@@ -1,0 +1,4 @@
+subject = "feat(opt): the preset of the stage placed runs the phase restructure by default"
+date = "2026-12-20"
+text = "The step timing_gp of the corpus flow runs the phase restructure of optimize after the phase setup, as the preset of the stage placed does by default. On a design that misses its clock after the setup repair the logic near the worst path is covered again and repaired, so cells, area, wirelength and every timing number after the step change, and the step takes more time and memory; a design that meets its clock is not changed. The row of the step has the report of the phase under the key restructure."
+stages = ["placement", "cts", "routing"]

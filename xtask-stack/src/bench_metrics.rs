@@ -1240,12 +1240,9 @@ better = "none"
         let schema = c.output_schema();
         let node = match stage {
             Some(s) => schema["properties"][s].clone(),
-            // `optimize` with one phase keeps the report of that phase.
+            // `optimize` keeps the report of its phase, `timing_gp` also that of `restructure`.
             None if id == crate::pulp::step_output::OPTIMIZE => {
-                crate::pulp::step_output::optimize_phase_schema(
-                    &schema,
-                    crate::pulp::step_output::optimize_phase(step),
-                )
+                crate::pulp::step_output::optimize_step_schema(&schema, step)
             }
             None => schema.clone(),
         };

@@ -87,6 +87,18 @@ const FIGURES: &[Figure] = &[
         0,
     ),
     figure(
+        "wns timing_gp restructure end (ps)",
+        &["outputs", "timing_gp", "restructure", "end", "wns_ps"],
+        1.0,
+        1,
+    ),
+    figure(
+        "tns timing_gp restructure end (ps)",
+        &["outputs", "timing_gp", "restructure", "end", "tns_ps"],
+        1.0,
+        0,
+    ),
+    figure(
         "wns after legalize (ps)",
         &["outputs", "detailed", "timing", "wns_ps"],
         1.0,

@@ -1487,7 +1487,7 @@ need = "Restructure logic on a placed netlist"
 reference = "rmp"
 status = "in-progress"
 issues = [76]
-note = "The phase `restructure` of `optimize` covers the logic near the worst setup slack of a placed netlist again, with the times, loads and wires of the placement, places the new cells, repairs the design rules and the setup timing of the result and keeps a round only when the placed timer is better after the repair; a round that is no better is taken back whole. It is off by default (`opt.restructure.enabled`) and runs when `phases` names it. The new cells are placed off the sites, for the legalisation that follows. Mapping with wire data before placement is not built."
+note = "The phase `restructure` of `optimize` covers the logic near the worst setup slack of a placed netlist again, with the times, loads and wires of the placement, places the new cells, repairs the design rules and the setup timing of the result and keeps a round only when the placed timer is better after the repair; a round that is no better is taken back whole. It is on by default in the preset of the stage `placed` (`opt.restructure.enabled`), does nothing on a design that meets its timing, and runs when `phases` names it. The new cells are placed off the sites, for the legalisation that follows. Mapping with wire data before placement is not built."
 
 [[capability]]
 guide = "placement/buffering-and-repair#the-optimisation-loop"

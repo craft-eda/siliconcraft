@@ -426,6 +426,32 @@ const DESIGN_RULE_STEPS: [&str; 4] = ["drc_coarse", "repair", "repair_legal", "r
 /// The steps that run the phase `setup` of `optimize`.
 const SETUP_STEPS: [&str; 3] = ["timing_gp", "timing_legal", "timing_cts"];
 
+/// The knob of the preset of the stage `placed` of `optimize`: whether it has the phase
+/// `restructure`.
+const RESTRUCTURE_KNOB: &str = "opt.restructure.enabled";
+
+/// The phases of the setup repair step `step`: `setup`, and for `timing_gp` the phase
+/// `restructure` after it. The steps name their phases, because the design rules have their own
+/// steps, so the knob of the preset is read here: `sets` (`NAME=VALUE`, the last one wins) with
+/// `opt.restructure.enabled=false` leave the phase out, and the default of the knob is on. The
+/// phase is measured on the first placement only (design page of the placed restructuring), so
+/// `timing_legal` does not run it, and the preset of the stage of `timing_cts` does not have it.
+fn setup_phases(step: &str, sets: &[String]) -> &'static [&'static str] {
+    let off = sets
+        .iter()
+        .rev()
+        .find_map(|s| {
+            s.split_once('=')
+                .filter(|(n, _)| n.trim() == RESTRUCTURE_KNOB)
+        })
+        .is_some_and(|(_, v)| v.trim() == "false");
+    if step == "timing_gp" && !off {
+        &["setup", "restructure"]
+    } else {
+        &["setup"]
+    }
+}
+
 /// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
 /// check of their result see the same wires, and so do the timing weights of legalisation and
 /// detailed placement (`place.lg.timing`, `place.dp.timing`).
@@ -2470,11 +2496,12 @@ fn back_steps_with(
                 "phases": ["design_rules"],
                 "legalize_changed": matches!(path, "repair_legal" | "repair_last"),
             }),
-            // The setup repair of a flow stage: only the phase `setup`, the design rules have
-            // their own steps.
+            // The setup repair of a flow stage: the phase `setup`, the design rules have their
+            // own steps. The repair of the first placement runs the phase `restructure` after
+            // it, as the preset of the stage `placed` does by default.
             OPTIMIZE => serde_json::json!({
                 "stage": if path == "timing_cts" { "post_cts" } else { "placed" },
-                "phases": ["setup"],
+                "phases": setup_phases(path, &fp.extra_sets),
                 "legalize_changed": path != "timing_gp",
             }),
             "io.write_verilog" if path == "trees_verilog" => {
@@ -6652,20 +6679,19 @@ mod tests {
                 .find(|s| s["path"].as_str() == Some(name))
                 .unwrap_or_else(|| panic!("{name}: {text}"));
             assert_eq!(s["command"].as_str(), Some("optimize"), "{name}");
-            assert_eq!(
-                s["params"]["phases"].as_array().map(Vec::len),
-                Some(1),
-                "{name}"
-            );
-            assert_eq!(
-                s["params"]["phases"][0].as_str(),
-                Some(if name == "timing_hold" {
-                    "hold"
-                } else {
-                    "setup"
-                }),
-                "{name}"
-            );
+            let phases: Vec<&str> = s["params"]["phases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p.as_str().unwrap())
+                .collect();
+            let want: &[&str] = match name {
+                "timing_hold" => &["hold"],
+                // The first placement is restructured after its setup repair.
+                "timing_gp" => &["setup", "restructure"],
+                _ => &["setup"],
+            };
+            assert_eq!(phases, want, "{name}");
             assert_eq!(
                 s["params"]["stage"].as_str(),
                 Some(if matches!(name, "timing_cts" | "timing_hold") {

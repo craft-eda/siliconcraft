@@ -185,19 +185,6 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of the phase `restructure` of `optimize`.
     pub struct OptRestructureKnobs in "opt.restructure" {
-        /// The most rounds: a cost cap, not a target. A round that does not improve the worst
-        /// slack is undone and ends the loop earlier (`OPT0080`); `OPT0082` says the cap ended
-        /// rounds that still gained.
-        rounds: i64 = 4, range(1, 64), measured("ibex.minimal, cv32e40p.default, serial_link.default sky130: rounds 5 and later end with OPT0080 or leave the judged period as it is, see the design page"), experimental, semantic;
-        /// Whether one area remap of the cells the kept rounds made follows the rounds, under
-        /// the required times of the worst slack the rounds reached.
-        area_remap: bool = true, any, proposed, experimental, semantic;
-    }
-}
-
-sc_api::knobs! {
-    /// Knobs of the phase `restructure` of `optimize`.
-    pub struct OptRestructureKnobs in "opt.restructure" {
         /// Whether the preset of the stage `placed` of `optimize` has the phase `restructure`
         /// after `setup`. On by default: at a missed target the worst slack after legalisation
         /// is better with the phase and never worse in the measurement, for cell area and for

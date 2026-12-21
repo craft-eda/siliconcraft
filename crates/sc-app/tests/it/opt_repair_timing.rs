@@ -2307,9 +2307,10 @@ fn a_cross_module_buffer_move_with_a_punch_is_rolled_back() {
     assert_eq!(r.sum("hier.builds", None), 1.0, "{:?}", r.metrics);
 }
 
-/// The phase `restructure` through `optimize`: the preset of the stage `placed` has it only with
-/// `opt.restructure.enabled`, after `design_rules` and `setup`, and a phase named in `phases`
-/// runs whatever the knob says and reports its figures.
+/// The phase `restructure` through `optimize`: the preset of the stage `placed` has it by
+/// default, after `design_rules` and `setup`, and not with `opt.restructure.enabled` off; no
+/// other preset has it; a phase named in `phases` runs whatever the knob says and reports its
+/// figures.
 #[test]
 fn the_phase_restructure_runs_by_its_knob_or_by_name() {
     let v = format!(
@@ -2333,15 +2334,15 @@ fn the_phase_restructure_runs_by_its_knob_or_by_name() {
         call(reg, c, "optimize", params)
             .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
     };
-    // Off by default: the preset is as it was.
+    // With the knob off the preset has `design_rules` and `setup` only.
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), &v, s, false);
+    knob(&mut c, "opt.restructure.enabled", KnobValue::Bool(false));
     let out = optimize(&mut c, &reg, json!({}));
     assert_eq!(names(&out), ["design_rules", "setup"]);
-    // With the knob the preset of `placed` has the phase, and only that preset.
+    // By default the preset of `placed` has the phase, and only that preset.
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), &v, s, false);
-    knob(&mut c, "opt.restructure.enabled", KnobValue::Bool(true));
     let out = optimize(&mut c, &reg, json!({}));
     assert_eq!(names(&out), ["design_rules", "setup", "restructure"]);
     let r = &out["phases"][2]["restructure"];
@@ -2361,12 +2362,12 @@ fn the_phase_restructure_runs_by_its_knob_or_by_name() {
     );
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), &v, s, false);
-    knob(&mut c, "opt.restructure.enabled", KnobValue::Bool(true));
     let out = optimize(&mut c, &reg, json!({"stage": "post_cts"}));
     assert_eq!(names(&out), ["design_rules", "setup"]);
     // Named in `phases`, it runs with the knob off.
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), &v, s, false);
+    knob(&mut c, "opt.restructure.enabled", KnobValue::Bool(false));
     let out = optimize(&mut c, &reg, json!({"phases": ["restructure"]}));
     assert_eq!(names(&out), ["restructure"]);
     assert!(out["phases"][0]["restructure"]["stop"].is_string(), "{out}");

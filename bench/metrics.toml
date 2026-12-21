@@ -5460,6 +5460,141 @@ digits = 1
 better = "none"
 
 [[metric]]
+key = "timing_gp.restructure.band_ps"
+stage = "placement"
+label = "timing_gp: restructure band"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_gp.restructure.constant_gates"
+stage = "placement"
+label = "timing_gp: restructure constant gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.restructure.held_gates"
+stage = "placement"
+label = "timing_gp: restructure held gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.restructure.start.wns_ps"
+stage = "placement"
+label = "timing_gp: restructure start wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_gp.restructure.start.tns_ps"
+stage = "placement"
+label = "timing_gp: restructure start tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.restructure.start.violating"
+stage = "placement"
+label = "timing_gp: restructure start violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.restructure.start.area_um2"
+stage = "placement"
+label = "timing_gp: restructure start area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_gp.restructure.end.wns_ps"
+stage = "placement"
+label = "timing_gp: restructure end wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_gp.restructure.end.tns_ps"
+stage = "placement"
+label = "timing_gp: restructure end tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.restructure.end.violating"
+stage = "placement"
+label = "timing_gp: restructure end violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.restructure.end.area_um2"
+stage = "placement"
+label = "timing_gp: restructure end area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "timing_gp.restructure.kept_rounds"
+stage = "placement"
+label = "timing_gp: restructure kept rounds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.restructure.undone_rounds"
+stage = "placement"
+label = "timing_gp: restructure undone rounds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.restructure.regions"
+stage = "placement"
+label = "timing_gp: restructure regions"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.restructure.replaced"
+stage = "placement"
+label = "timing_gp: restructure replaced cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.restructure.created"
+stage = "placement"
+label = "timing_gp: restructure created cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "legalize.cells"
 stage = "placement"
 label = "legalize: cells"
