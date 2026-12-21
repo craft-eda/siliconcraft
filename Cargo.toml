@@ -19,6 +19,7 @@ default-members = [
   "crates/sc-cli",
   "crates/sc-cmd-base",
   "crates/sc-cmd-io",
+  "crates/sc-cmd-offload",
   "crates/sc-cmd-pass",
   "crates/sc-cmd-synth",
   "crates/sc-cmd-timing",

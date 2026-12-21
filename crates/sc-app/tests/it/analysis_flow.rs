@@ -385,6 +385,16 @@ const NOT_PROBED: &[(&str, &str)] = &[
         "lib.build",
         "nothing of the design: it runs before the design is read",
     ),
+    ("offload.attach", "a host configuration and a job on a host"),
+    ("offload.cancel", "a host configuration and a job on a host"),
+    ("offload.clean", "a host configuration and a job on a host"),
+    ("offload.fetch", "a host configuration and a job on a host"),
+    ("offload.hosts", "a host configuration"),
+    ("offload.status", "a host configuration and a job on a host"),
+    (
+        "offload.submit",
+        "a host configuration with a host and an engine",
+    ),
     ("pass.run", "an IR text file"),
     (
         "place.trial",

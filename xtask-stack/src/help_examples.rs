@@ -270,7 +270,7 @@ fn run_one(root: &Path, what: &str, script: &str) -> Result<String> {
 }
 
 /// Makes the shared files of the examples.
-fn setup(root: &Path) -> Result<()> {
+fn setup(root: &Path, repo: &Path) -> Result<()> {
     let dir = root.join(DIR);
     if dir.exists() {
         std::fs::remove_dir_all(&dir)?;
@@ -317,6 +317,64 @@ fn setup(root: &Path) -> Result<()> {
         "setup: base flow",
         "target/debug/siliconcraft run out/help/base.toml --run-dir out/help/base",
     )?;
+    offload_setup(root, &dir, &offload_engine(repo)?)
+}
+
+/// Builds the test engine of the offload examples in the repository `repo`; its path.
+fn offload_engine(repo: &Path) -> Result<std::path::PathBuf> {
+    let args = [
+        "build",
+        "-p",
+        "sc-worker",
+        "--bin",
+        "sc-test-engine",
+        "--locked",
+    ];
+    cmd::run("cargo", &args)?;
+    Ok(examples::built_binary(repo).with_file_name("sc-test-engine"))
+}
+
+/// The offload examples: a host `here` on this machine (the local transport) with its root in
+/// `out/help/offload/root`, the test engine `sc-test-engine` as engine `test`, an input file, and two
+/// done jobs: `copy` (the input copied to the output `copy`) and `count` (one step, for
+/// `offload.clean`). Their job ids are the hashes of their requests, so the examples name them.
+fn offload_setup(root: &Path, dir: &Path, engine: &Path) -> Result<()> {
+    let off = dir.join("offload");
+    std::fs::create_dir_all(&off)?;
+    // The engine is a copy in the folder of the run, so its path in the outputs is under
+    // `<root>`.
+    std::fs::copy(engine, off.join("sc-test-engine"))
+        .with_context(|| format!("copying {} into the offload example", engine.display()))?;
+    std::fs::write(off.join("data.txt"), "an offload example\n")?;
+    let abs = std::fs::canonicalize(&off)?;
+    std::fs::write(
+        off.join("offload.toml"),
+        format!(
+            "[host.here]\nroot = \"{}/root\"\ncommand_timeout_s = 60\ncopy_timeout_s = 60\nengines.test = \"test.toml\"\n",
+            abs.display()
+        ),
+    )?;
+    std::fs::write(
+        off.join("test.toml"),
+        format!(
+            "name = \"test\"\nversion = \"test-1\"\nentry = [\"{}/sc-test-engine\"]\n",
+            abs.display()
+        ),
+    )?;
+    for (what, params) in [
+        ("copy", r#"{"copy":"data","steps":1,"step_ms":0}"#),
+        ("count", r#"{"steps":1,"step_ms":0}"#),
+    ] {
+        run_one(
+            root,
+            &format!("setup: offload job {what}"),
+            &format!(
+                "target/debug/siliconcraft offload submit --config out/help/offload/offload.toml --host here --engine test \
+                 --inputs '[{{\"name\":\"data\",\"path\":\"out/help/offload/data.txt\"}}]' --params '{params}' \
+                 >out/help/offload/setup-{what}.json"
+            ),
+        )?;
+    }
     Ok(())
 }
 
@@ -337,7 +395,7 @@ pub fn run(root: &Path, bless: bool, allow_skip: bool) -> Result<()> {
     let old = read_recorded(root)?;
     let work = examples::Work::new(root, "help-examples")?;
     let w = work.dir();
-    setup(w)?;
+    setup(w, root)?;
     let mut new: BTreeMap<String, String> = BTreeMap::new();
     let mut failures = Vec::new();
     let mut ran = 0;

@@ -4929,6 +4929,7 @@ dependencies = [
  "sc-check",
  "sc-cmd-base",
  "sc-cmd-io",
+ "sc-cmd-offload",
  "sc-cmd-pass",
  "sc-cmd-synth",
  "sc-cmd-timing",
@@ -5157,6 +5158,20 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "sc-cmd-offload"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-kernel",
+ "sc-worker",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]

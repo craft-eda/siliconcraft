@@ -49,6 +49,8 @@
 //!   as a whole path prefix.
 //! - The value of `"input_hash"` becomes `"<hash>"`: it covers the tool build id, which
 //!   changes with every commit.
+//! - The number of `"pid"` and `"elapsed_s"` becomes `<n>`: a process id and the seconds a job
+//!   of `offload.*` ran are facts of the host at the time of the run.
 //! - The line of `note[RTL0436]` is dropped: the slang worker says it uses seccomp on a host
 //!   whose kernel has no Landlock, so the line depends on the host, not on the example.
 //!
@@ -153,6 +155,20 @@ fn replace_root(text: &str, root: &str) -> String {
     out
 }
 
+/// The keys whose number is a fact of the host at the time of the run: a process id and the
+/// seconds a job of `offload.*` has run.
+const PROCESS_NUMBERS: [&str; 2] = ["\"pid\": ", "\"elapsed_s\": "];
+
+/// The line with the number of a key of [`PROCESS_NUMBERS`] replaced by `<n>`; `None` when it
+/// has none.
+fn process_number(line: &str) -> Option<String> {
+    PROCESS_NUMBERS.iter().find_map(|key| {
+        let pos = line.find(key)? + key.len();
+        let digits = line[pos..].bytes().take_while(u8::is_ascii_digit).count();
+        (digits > 0).then(|| format!("{}<n>{}", &line[..pos], &line[pos + digits..]))
+    })
+}
+
 /// Replaces the unstable parts of `text`; see the module documentation.
 pub fn normalise(text: &str, root: &str) -> String {
     let mut out = String::new();
@@ -161,7 +177,9 @@ pub fn normalise(text: &str, root: &str) -> String {
         if line.starts_with("note[RTL0436]: ") {
             continue;
         }
-        if let Some(pos) = line.find("\"input_hash\": \"") {
+        if let Some(line) = process_number(line) {
+            out.push_str(&line);
+        } else if let Some(pos) = line.find("\"input_hash\": \"") {
             let comma = if line.trim_end().ends_with(',') {
                 ","
             } else {
@@ -830,6 +848,15 @@ mod tests {
     fn normalise_drops_the_note_of_the_seccomp_sandbox_only() {
         let t = "x\nnote[RTL0436]: the slang worker denied itself file access with seccomp\nnote[RTL0437]: y\n";
         assert_eq!(normalise(t, "/r"), "x\nnote[RTL0437]: y\n");
+    }
+
+    #[test]
+    fn normalise_replaces_process_numbers() {
+        let t = "  \"pid\": 4711,\n  \"elapsed_s\": 3\n  \"pid\": null,\n  \"step\": 2\n";
+        assert_eq!(
+            normalise(t, "/r"),
+            "  \"pid\": <n>,\n  \"elapsed_s\": <n>\n  \"pid\": null,\n  \"step\": 2\n"
+        );
     }
 
     #[test]

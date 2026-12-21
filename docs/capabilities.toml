@@ -2184,8 +2184,9 @@ guide = "working/threads#remote-jobs"
 name = "Remote job execution"
 need = "Farm submission"
 reference = "none"
-status = "planned"
+status = "in-progress"
 issues = [145]
+note = "The offload commands run a job of an engine on another host over ssh, or on this machine: content-addressed inputs sent once, a detached job that survives the connection, checked outputs. Tested end to end on this machine, and over ssh against stand-ins for ssh and rsync; the real ssh and rsync are not run by a test; no site scheduler."
 
 [[capability]]
 guide = "getting-started#install-a-release"

@@ -43,8 +43,39 @@ Running steps on other machines.
 
 ### Remote jobs
 
-<GuideSection id="remote-jobs">
-Sending a job to a remote worker.
+<GuideSection id="remote-jobs" written>
+Some engines run better on another machine, for example one with a GPU. The `offload` commands send the inputs of a job to such a host, start the engine there and bring its outputs back. The job keeps running when your session or the connection ends, and you follow it again later.
+
+Describe each host in a configuration file, here `offload.toml`, and each engine in a manifest next to it:
+
+```text
+[host.remote]
+ssh = "user@remote-host"
+root = "/srv/offload"
+engines.test = "test.toml"
+```
+
+`root` is a folder on the host that holds the store of input files and one folder per job. Without `ssh`, the host is this machine. Over ssh, the commands run the `ssh` and `rsync` of your machine with your own ssh settings, and the host needs `rsync` too. The [offload](/formats/offload/) reference lists every key, the time limits a host may set, and the programs the host needs.
+
+Check that the host can be reached, then submit a job:
+
+```sh
+siliconcraft offload hosts --config offload.toml --probe
+siliconcraft offload submit --config offload.toml --host remote --engine test \
+  --inputs '[{"name":"data","path":"data.txt"}]' --params '{"copy":"data"}' --out out/job
+```
+
+These commands are not run when the docs are built.
+
+The output of `offload.submit` gives the `job` id and `how` it was started. The id is the hash of the request, so the same inputs and parameters find the same job: a done job is used again (`how` is `reused`) and nothing is sent. `sent` lists the files that went to the host; a file the host already has is in `present` and is not sent again. With `--out` the command waits, and `out/job` then holds the outputs and `result.json`.
+
+Choices:
+
+- `--wait false` returns once the job is started. Follow it later with `offload.attach`, from any session; `offload.status` shows it once.
+- An input may be an output of an earlier job on the same host (`"from": "<job id>:<output>"`), so a chain of jobs keeps its data on the host.
+- `--wall-s` limits the run time of the job on the host. `offload.cancel` stops a job, and `offload.clean` removes the folder of an ended job.
+
+The [command reference](/reference/commands/offload-submit/) lists every option. The [worker processes](/design/platform/worker-processes/#offload-to-another-host) design page explains how files are checked and how a job survives a lost connection.
 </GuideSection>
 
 ### Distributed steps

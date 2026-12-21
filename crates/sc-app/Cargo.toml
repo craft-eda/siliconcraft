@@ -36,6 +36,7 @@ sc-size = { path = "../sc-size" }
 sc-check = { path = "../sc-check" }
 sc-cmd-base = { path = "../sc-cmd-base" }
 sc-cmd-io = { path = "../sc-cmd-io" }
+sc-cmd-offload = { path = "../sc-cmd-offload" }
 sc-cmd-pass = { path = "../sc-cmd-pass" }
 sc-cmd-synth = { path = "../sc-cmd-synth" }
 sc-cmd-timing = { path = "../sc-cmd-timing" }

@@ -79,6 +79,7 @@
 "sc-equiv-cert" = 3
 "sc-cmd-base" = 4
 "sc-cmd-io" = 4
+"sc-cmd-offload" = 4
 "sc-cmd-pass" = 4
 "sc-cmd-synth" = 4
 "sc-cmd-timing" = 4
