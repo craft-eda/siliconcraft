@@ -97,11 +97,15 @@ pub fn readers(reg: &Registry, flow: &Flow, name: &str) -> Vec<usize> {
 }
 
 /// The knob namespaces that only some phases of `optimize` read, with the phases that read
-/// them. The command declares the whole `opt` tree for all its phases, but the phase `setup` and
-/// `hold` alone read `opt.repair_timing` and the phase `rebuffer` alone reads `opt.rebuffer`.
-pub const PHASE_READERS: [(&str, &[&str]); 2] = [
-    ("opt.repair_timing", &["setup", "hold"]),
+/// them. The command declares the whole `opt` tree for all its phases, but the phases `setup`,
+/// `restructure` (its rounds run the setup repair and judge by its band) and `hold` alone read
+/// `opt.repair_timing`, the phase `rebuffer` alone reads `opt.rebuffer` and the phase
+/// `restructure` alone reads `opt.restructure`. The preset of the stage `placed` reads
+/// `opt.restructure.enabled`, and a step with no `phases` holds every knob of the tree.
+pub const PHASE_READERS: [(&str, &[&str]); 3] = [
+    ("opt.repair_timing", &["setup", "restructure", "hold"]),
     ("opt.rebuffer", &["rebuffer"]),
+    ("opt.restructure", &["restructure"]),
 ];
 
 /// True if `step` is an `optimize` step that names its phases, none of which reads the knob
