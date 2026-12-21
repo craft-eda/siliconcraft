@@ -14,9 +14,8 @@
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     clippy::struct_excessive_bools,
-    clippy::too_many_arguments,
     reason = "tile indices, edge counts and layers are far below 2^31 and 2^52; short names for \
-              grid coordinates; one switch per rule; the program takes its net, grid and demand"
+              grid coordinates; one switch per rule"
 )]
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -160,6 +159,10 @@ pub struct Congestion<'a> {
     pub o1: &'a [i64],
     /// The bound on a layer edge, vertical then horizontal.
     pub bound: [i64; 2],
+    /// The tiles per row.
+    pub nx: usize,
+    /// The layer of the pins.
+    pub pin: usize,
 }
 
 /// The most that stands for "not allowed" in a cost; sums saturate here.
@@ -498,12 +501,11 @@ pub fn solve_net(
     grid: &RouteGrid,
     cur: &DemandMap,
     cong: &Congestion,
-    nx: usize,
     edges: &[usize],
     pins: &[Tile],
-    pin: usize,
     faults: Faults,
 ) -> Vec<u8> {
+    let (nx, pin) = (cong.nx, cong.pin);
     let nl = grid.layers();
     let geo: Vec<(usize, bool, i64)> = edges.iter().map(|&e| edge_geo(grid, nx, e)).collect();
     let fo = forest(nx, edges, pins);
@@ -541,12 +543,11 @@ pub fn net_cost(
     grid: &RouteGrid,
     cur: &DemandMap,
     cong: &Congestion,
-    nx: usize,
     edges: &[usize],
     pins: &[Tile],
-    pin: usize,
     layers: &[u8],
 ) -> i64 {
+    let (nx, pin) = (cong.nx, cong.pin);
     let mut total = 0_i64;
     let mut at: Vec<(usize, usize)> = Vec::new();
     for (&e, &l) in edges.iter().zip(layers) {
@@ -741,7 +742,12 @@ pub fn assign_with(
             .count()
     };
     let (o1, bound) = congestion_of(&demand, &cap, [dir(false), dir(true)]);
-    let cong = Congestion { o1: &o1, bound };
+    let cong = Congestion {
+        o1: &o1,
+        bound,
+        nx,
+        pin,
+    };
     let stats: Vec<Option<NetStat>> = preps.iter().map(|p| p.stat).collect();
     let order = net_order(&stats, faults);
     let boxes: Vec<_> = preps.iter().map(|p| p.bbox).collect();
@@ -759,7 +765,7 @@ pub fn assign_with(
                 .map(|&k| {
                     let ni = order[k];
                     let pins = &nets[ni].nodes[..nets[ni].npins];
-                    let l = solve_net(grid, cur, &cong, nx, &edges_of[ni], pins, pin, faults);
+                    let l = solve_net(grid, cur, &cong, &edges_of[ni], pins, faults);
                     put(grid, cur, nx, &edges_of[ni], &l);
                     (ni, l)
                 })

@@ -57,7 +57,6 @@ fn brute(
     cong: &Congestion,
     edges: &[usize],
     pins: &[u32],
-    pin: usize,
 ) -> i64 {
     let opts: Vec<Vec<u8>> = edges
         .iter()
@@ -72,7 +71,7 @@ fn brute(
     let mut pick = vec![0_usize; edges.len()];
     loop {
         let layers: Vec<u8> = pick.iter().zip(&opts).map(|(&k, o)| o[k]).collect();
-        best = best.min(net_cost(g, cur, cong, SIDE, edges, pins, pin, &layers));
+        best = best.min(net_cost(g, cur, cong, edges, pins, &layers));
         let mut i = 0;
         while i < pick.len() {
             pick[i] += 1;
@@ -103,15 +102,17 @@ fn excess(faults: Faults, loaded: bool, pin: usize) -> i64 {
     let cong = Congestion {
         o1: &o1,
         bound: [0, 0],
+        nx: SIDE,
+        pin,
     };
     let mut s = 3;
     let mut total = 0;
     for _ in 0..60 {
         let n = 3 + usize::try_from(next(&mut s) % 6).unwrap();
         let (edges, pins) = tree(&mut s, n);
-        let got = solve_net(&g, &cur, &cong, SIDE, &edges, &pins, pin, faults);
-        let cost = net_cost(&g, &cur, &cong, SIDE, &edges, &pins, pin, &got);
-        let least = brute(&g, &cur, &cong, &edges, &pins, pin);
+        let got = solve_net(&g, &cur, &cong, &edges, &pins, faults);
+        let cost = net_cost(&g, &cur, &cong, &edges, &pins, &got);
+        let least = brute(&g, &cur, &cong, &edges, &pins);
         assert!(least < 1 << 40, "a case with no allowed layer");
         assert!(cost >= least);
         total += cost - least;
@@ -159,8 +160,10 @@ fn one_edge(faults: Faults, load: [u32; 2], o1: i64, bound: i64) -> u8 {
     let cong = Congestion {
         o1: &all,
         bound: [bound, bound],
+        nx: SIDE,
+        pin: 1,
     };
-    solve_net(&g, &cur, &cong, SIDE, &[25], &[7, 12], 1, faults)[0]
+    solve_net(&g, &cur, &cong, &[25], &[7, 12], faults)[0]
 }
 
 #[test]
@@ -198,8 +201,10 @@ fn of_two_layers_that_cost_the_same_vias_the_one_with_less_fill_wins() {
     let cong = Congestion {
         o1: &o1,
         bound: [10 * TRACK, 10 * TRACK],
+        nx: SIDE,
+        pin: 2,
     };
-    let at = |faults| solve_net(&g, &cur, &cong, SIDE, &[25], &[7, 12], 2, faults)[0];
+    let at = |faults| solve_net(&g, &cur, &cong, &[25], &[7, 12], faults)[0];
     assert_eq!(at(Faults::default()), 3);
     let off = Faults {
         no_fill_tie: true,
