@@ -120,6 +120,34 @@ pub enum Suite {
         #[arg(long, value_name = "DIR", default_value = "target/bench/ispd2008")]
         state_dir: std::path::PathBuf,
     },
+    /// Route designs of the ISPD 2024 global routing contest with the engine of `route.global`,
+    /// write the routes in the contest format and run the contest evaluator: open nets and the
+    /// wire, via, overflow and total cost per design. A design with open nets is a non-zero
+    /// exit. Needs `SC_ISPD2024` (the folder of the `.cap` and `.net` files) and
+    /// `SC_ISPD2024_EVAL` (the evaluator binary). Not part of CI.
+    Ispd2024 {
+        /// A design: a file name of `SC_ISPD2024` without `.cap`; repeatable or comma separated.
+        #[arg(
+            long = "only",
+            value_name = "DESIGN",
+            value_delimiter = ',',
+            required = true
+        )]
+        only: Vec<String>,
+        /// The most rip-up and reroute iterations (the `route.global.iterations` default when
+        /// not given).
+        #[arg(long, value_name = "N")]
+        iterations: Option<i64>,
+        /// Do not run the evaluator: read, route and write only.
+        #[arg(long)]
+        no_eval: bool,
+        /// Keep the route files in this folder.
+        #[arg(long, value_name = "DIR")]
+        keep: Option<std::path::PathBuf>,
+        /// The engine of `route.global`: `maze` or `nthu` (the knob default when not given).
+        #[arg(long, value_name = "ENGINE", value_parser = ["maze", "nthu"])]
+        engine: Option<String>,
+    },
     /// Smoke test of the external timing references: `OpenSTA` and `OpenROAD` read the sky130
     /// Liberty file, time one buffer and must agree on the slack. Needs `SC_OPENSTA` and
     /// `SC_OPENROAD` (run inside `nix develop .#ref`).
@@ -1518,6 +1546,21 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     curve: *curve,
                 },
             );
+        }
+        Suite::Ispd2024 {
+            only,
+            iterations,
+            no_eval,
+            keep,
+            engine,
+        } => {
+            return crate::ispd24::run(&crate::ispd24::Options {
+                only: only.clone(),
+                iterations: *iterations,
+                no_eval: *no_eval,
+                keep: keep.clone(),
+                engine: engine.clone(),
+            });
         }
         Suite::RefTools => return crate::reference::run(),
         Suite::RefSynth {
