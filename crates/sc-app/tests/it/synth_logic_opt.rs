@@ -543,7 +543,7 @@ fn the_default_plan_runs_the_script_with_its_options() {
         let mut all = script.clone();
         all.push(ScriptCommand::Fx {
             rounds: 3,
-            dc_conflicts: Some(1000),
+            dc_conflicts: None,
         });
         all.extend(script);
         run_script(&mut env, &mut s, &all, StepFaults::default()).unwrap();

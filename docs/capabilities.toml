@@ -471,7 +471,7 @@ need = "Rewriting, balancing, resubstitution"
 reference = "Yosys abc (external ABC)"
 status = "in-progress"
 issues = [68, 101, 113]
-note = "`logic_opt` stage runs a pipeline of passes, one for each command of the script (balance, rewrite, refactor, resubstitution, SAT sweeping, heavy rewriting), each on the whole body with the ports of `sc-logic` and a compaction at its end, then the pass `fx` (an area cover by cuts, the resubstitution of the nodes of the cover with the don't cares of a window, each change proved by SAT, and the extraction of the divisors that nodes share, on the logic outside the regions) and the script once more; it needs no worker."
+note = "`logic_opt` stage runs a pipeline of passes, one for each command of the script (balance, rewrite, refactor, resubstitution, SAT sweeping, heavy rewriting), each on the whole body with the ports of `sc-logic` and a compaction at its end, then the pass `fx` (an area cover by cuts and the extraction of the divisors that nodes share, on the logic outside the regions; behind a knob that is off by default, also the resubstitution of the nodes of the cover with the don't cares of a window, each change proved by SAT) and the script once more; it needs no worker."
 
 [[capability]]
 guide = "synthesis/mapping#four-way-multiplexer-cells"

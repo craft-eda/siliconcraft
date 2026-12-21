@@ -1,4 +1,4 @@
-# RUN: bit(fx)
+# RUN: bit(fx{dc=true})
 # MUTATE: fx.dc_stale_not_checked
 sc.bit 1
 module "m" {

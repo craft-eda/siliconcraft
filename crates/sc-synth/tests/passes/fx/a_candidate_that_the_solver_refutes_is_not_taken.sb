@@ -1,4 +1,4 @@
-# RUN: bit(fx)
+# RUN: bit(fx{dc=true})
 # MUTATE: fx.dc_takes_refuted
 sc.bit 1
 module "m" {

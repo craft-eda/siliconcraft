@@ -246,7 +246,7 @@ sc_api::knobs! {
         fx_rounds: i64 = 3, range(1, 100), measured("ibex and cv32e40p on ASAP7 and sky130 (three rounds; ten give 0.3 to 0.5 % more AND gates removed for three times the time), docs/design/frontend-and-synthesis/logic-optimisation"), experimental, semantic;
         /// Run the resubstitution with don't cares on the nodes of the cover in each round of the
         /// pass `fx`, before the extraction: the option `dc` of the pass.
-        fx_dc: bool = true, any, measured("ibex and cv32e40p on ASAP7 and sky130 at seven points (0.8 to 1.0 % more AND gates removed than without it, the area after map 0.1 to 0.7 % lower at every point), docs/design/frontend-and-synthesis/logic-optimisation"), experimental, semantic;
+        fx_dc: bool = false, any, measured("ibex and cv32e40p on ASAP7 and sky130, the placed flow at nine points (with it the area falls by 0.4 to 2.7 % at the four points that meet the period, and the achieved period on cv32e40p on ASAP7 at 1000 ps is 1.2 to 3.6 % longer in each of five period runs), docs/design/frontend-and-synthesis/logic-optimisation"), experimental, semantic;
         /// The conflicts of one proof of the resubstitution with don't cares of the pass `fx`:
         /// the option `dc_conflicts` of the pass. A budget in conflicts, never in time; a proof
         /// that it leaves open drops the candidate.

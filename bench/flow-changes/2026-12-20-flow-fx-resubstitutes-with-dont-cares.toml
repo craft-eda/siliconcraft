@@ -1,4 +1,0 @@
-subject = "feat(logic): fx resubstitutes the nodes of the cover with don't cares before the extraction"
-date = "2026-12-20"
-text = "Each round of the pass fx of the stage logic_opt resubstitutes the nodes of its cover with the don't cares of a window before the extraction (logic_opt.fx_dc, on; logic_opt.fx_dc_conflicts = 1000 conflicts a proof). The Bit IR after the stage has fewer AND gates, so the netlists and every stage after synthesis change, and the pass fx takes more CPU time."
-stages = ["synth", "placement", "cts", "routing"]

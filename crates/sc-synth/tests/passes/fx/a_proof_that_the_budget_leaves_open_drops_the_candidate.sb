@@ -1,4 +1,4 @@
-# RUN: bit(fx{dc_conflicts=0})
+# RUN: bit(fx{dc=true,dc_conflicts=0})
 # MUTATE: fx.dc_takes_open
 sc.bit 1
 module "m" {

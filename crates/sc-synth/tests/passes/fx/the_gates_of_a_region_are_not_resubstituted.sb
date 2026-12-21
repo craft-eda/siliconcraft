@@ -1,4 +1,4 @@
-# RUN: bit(fx)
+# RUN: bit(fx{dc=true})
 # MUTATE: fx.works_in_regions
 sc.bit 1
 dp_region #0 "r"
