@@ -185,9 +185,36 @@ impl Wire {
     }
 }
 
+/// The routed wires of a DEF net: `seg` gets the layer and the length in DEF database units of
+/// every segment between two points of a path (each path starts on its own layer), `via` is
+/// called for every via.
+pub(crate) fn route_items(
+    net: &sc_def::model::Net,
+    mut seg: impl FnMut(&str, i32),
+    mut via: impl FnMut(),
+) {
+    use sc_def::model::{Wire as W, WireItem};
+    for p in &net.wiring {
+        let W::Path { layer, items, .. } = p else {
+            continue;
+        };
+        let mut last: Option<(i32, i32)> = None;
+        for it in items {
+            if matches!(it, WireItem::Via { .. }) {
+                via();
+            }
+            if let WireItem::Point { at, .. } = it {
+                if let Some((x, y)) = last {
+                    seg(&layer.value, (at.x - x).abs() + (at.y - y).abs());
+                }
+                last = Some((at.x, at.y));
+            }
+        }
+    }
+}
+
 /// The wire of every routed net of a DEF that `siliconcraft` wrote: each path starts on its own layer.
 fn wires(file: &Path) -> Result<BTreeMap<String, Wire>> {
-    use sc_def::model::{Wire as W, WireItem};
     let bytes = std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
     let (def, _) = sc_def::read(&bytes, &file.display().to_string())
         .map_err(|d| anyhow::anyhow!("{}: {}", file.display(), d[0].message))?;
@@ -197,24 +224,13 @@ fn wires(file: &Path) -> Result<BTreeMap<String, Wire>> {
             ndr: n.ndr.is_some(),
             ..Wire::default()
         };
-        for p in &n.wiring {
-            let W::Path { layer, items, .. } = p else {
-                continue;
-            };
-            let mut last: Option<(i32, i32)> = None;
-            for it in items {
-                if matches!(it, WireItem::Via { .. }) {
-                    w.vias += 1;
-                }
-                if let WireItem::Point { at, .. } = it {
-                    if let Some((x, y)) = last {
-                        let len = f64::from((at.x - x).abs() + (at.y - y).abs()) / 1000.0;
-                        *w.by_layer.entry(layer.value.clone()).or_default() += len;
-                    }
-                    last = Some((at.x, at.y));
-                }
-            }
-        }
+        route_items(
+            n,
+            |layer, len| {
+                *w.by_layer.entry(layer.to_owned()).or_default() += f64::from(len) / 1000.0;
+            },
+            || w.vias += 1,
+        );
         if !w.by_layer.is_empty() || w.vias > 0 {
             out.insert(key(&n.name.value.name, n.name.value.bit), w);
         }

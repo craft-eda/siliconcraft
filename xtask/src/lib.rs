@@ -329,6 +329,11 @@ pub enum Command {
     /// results not used for it.
     #[command(disable_help_flag = true)]
     WireRcFit(Forward),
+    /// Write the table of the nets of a routed and extracted design that `wire-fit` reads (sinks,
+    /// Steiner length, routed length, extracted capacitance), from its checkpoint or from its
+    /// SPEF and DEF files.
+    #[command(disable_help_flag = true)]
+    WireNets(Forward),
     /// The VMs of the gate and of the benchmark: create, delete, ask whether preempted, build the cache image.
     /// Runs in `xtask-cloud`; needs Google application default credentials.
     #[command(disable_help_flag = true)]
@@ -427,28 +432,22 @@ fn run_command(cli: Cli) -> Result<()> {
             !no_test_cache,
         ),
         Command::CiTimes { last, file } => citimes::read(file.as_deref(), last),
+        Command::Merge { status: true, .. } => merge::print_status(&std::env::current_dir()?),
         Command::Merge {
             branches,
             dry_run,
             no_wait,
             keep_target,
             target_limit_gib,
-            status,
-        } => {
-            let here = std::env::current_dir()?;
-            if status {
-                merge::print_status(&here)
-            } else {
-                merge::run(
-                    &here,
-                    branches,
-                    dry_run,
-                    !no_wait,
-                    keep_target,
-                    target_limit_gib,
-                )
-            }
-        }
+            ..
+        } => merge::run(
+            &std::env::current_dir()?,
+            branches,
+            dry_run,
+            !no_wait,
+            keep_target,
+            target_limit_gib,
+        ),
         Command::LocalCi { rev } => local_ci::run(&std::env::current_dir()?, &rev),
         Command::Layers => layers::check(&workspace_root()),
         Command::BuildTime {
@@ -499,6 +498,7 @@ fn run_command(cli: Cli) -> Result<()> {
         Command::SatBudget(f) => stack::forward("sat-budget", &f.args),
         Command::SweepProbe(f) => stack::forward("sweep-probe", &f.args),
         Command::WireRcFit(f) => stack::forward("wire-rc-fit", &f.args),
+        Command::WireNets(f) => stack::forward("wire-nets", &f.args),
         Command::Sram(f) => stack::forward("sram", &f.args),
         Command::ViewBench(f) => stack::forward("view-bench", &f.args),
         Command::HierBench(f) => stack::forward("hier-bench", &f.args),
@@ -605,7 +605,7 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(line).is_ok(), "{line:?}");
         }
-        assert_eq!(forwarded().len(), 16, "{:?}", forwarded());
+        assert_eq!(forwarded().len(), 17, "{:?}", forwarded());
     }
 
     #[test]

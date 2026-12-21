@@ -68,7 +68,7 @@ pub struct Net {
 }
 
 /// The key of a net: its name with the escapes removed, and the bit of a bus bit.
-fn key(n: &SpefNet) -> String {
+pub(crate) fn key(n: &SpefNet) -> String {
     let name = n.name.replace('\\', "");
     match n.bit {
         Some(b) => format!("{name}[{b}]"),

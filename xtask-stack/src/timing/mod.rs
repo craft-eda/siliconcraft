@@ -38,6 +38,7 @@ pub mod correlate;
 pub mod design;
 pub mod extract;
 mod extracted;
+pub(crate) use extracted::route_items;
 mod power;
 mod power_regs;
 mod power_saif;

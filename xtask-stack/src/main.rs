@@ -68,6 +68,7 @@ mod timing;
 mod tree_bench;
 mod view_bench;
 mod view_client;
+mod wire_nets;
 mod wire_rc_fit;
 
 pub use xtask::{cmd, examples, labels, workspace_root};
@@ -184,6 +185,10 @@ enum Command {
     /// length and sink stub of the resistance) per net to a reference SPEF, and judge the fit on
     /// results not used for it.
     WireRcFit(wire_rc_fit::Options),
+    /// Write the table of the nets of a routed and extracted design that `wire-fit` reads (sinks,
+    /// Steiner length, routed length, extracted capacitance), from its checkpoint or from its
+    /// SPEF and DEF files.
+    WireNets(wire_nets::Options),
 }
 
 #[allow(
@@ -223,6 +228,7 @@ fn main() -> Result<()> {
         Command::Sram { action } => sram::run(&workspace_root(), &action),
         Command::ViewBench(options) => view_bench::run(&workspace_root(), &options),
         Command::WireRcFit(options) => wire_rc_fit::run(&options),
+        Command::WireNets(options) => wire_nets::run(&options),
     }
 }
 

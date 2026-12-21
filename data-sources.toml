@@ -140,7 +140,7 @@ path = "crates/sc-timing/data/wire_c_*.json"
 origin = "generated"
 licence = "Apache-2.0"
 source = "the detour factor of signal nets by sink count (routed over Steiner length) and the capacitance per um of signal wires by detoured Steiner length, fitted to our own routed corpus runs and their extraction (route.extract with the OpenRCX rules of the platform); each row lists its runs with design and commit"
-how = "`cargo xtask wire-fit --run DESIGN:COMMIT:FILE ... --library NAME --extraction TEXT --out FILE`"
+how = "`cargo xtask wire-nets --checkpoint ROUTED.sckpt --rules RULES --sc BINARY --work DIR --set KNOB=VALUE ... --out FILE` per routed run (the checkpoint that `cargo xtask bench corpus pnr --stop-after antenna` keeps), then `cargo xtask wire-fit --run DESIGN:COMMIT:FILE ... --library NAME --extraction TEXT --out FILE`"
 
 [[data]]
 path = "crates/sc-timing/testdata/**"
