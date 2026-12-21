@@ -1145,7 +1145,7 @@ need = "Close global routing overflow where rip-up of whole nets by 3D maze stal
 reference = "NTHU-Route 3.0"
 status = "in-progress"
 issues = [1196]
-note = "`route.global.engine` `nthu` routes on a plane with the capacity summed per direction over the layers: every two-pin segment is checked at its own turn and rerouted when its path crosses an overflowed edge, the rest of the net a free source and sink, the two-pin sets rebuilt from the edges each iteration, then a refinement stage and a layer assignment by a dynamic program over each net's tree that minimises vias without new overflow, in parallel batches. Off by default; the reroute of the segments is serial, and the paper of the layer assignment is not in the library, so only its published statement is built."
+note = "`route.global.engine` `nthu` routes on a plane with the capacity summed per direction over the layers: every two-pin segment is checked at its own turn and rerouted when its path crosses an overflowed edge, the rest of the net a free source and sink, the two-pin sets rebuilt from the edges each iteration, then a refinement stage and a layer assignment by a dynamic program over each net's tree that minimises vias without new overflow, in parallel batches. Off by default; the reroute of the segments is serial (its phases `maze`, `merge` and `scan` are recorded per iteration), and the paper of the layer assignment is not in the library, so only its published statement is built."
 [[capability]]
 docs = "design/routing/verification"
 name = "Global router quality per stage (ISPD 2008)"
