@@ -430,26 +430,36 @@ const SETUP_STEPS: [&str; 3] = ["timing_gp", "timing_legal", "timing_cts"];
 /// `restructure`.
 const RESTRUCTURE_KNOB: &str = "opt.restructure.enabled";
 
-/// The phases of the setup repair step `step`: `setup`, and for `timing_gp` the phase
-/// `restructure` after it. The steps name their phases, because the design rules have their own
-/// steps, so the knob of the preset is read here: `sets` (`NAME=VALUE`, the last one wins) with
-/// `opt.restructure.enabled=false` leave the phase out, and the default of the knob is on. The
-/// phase is measured on the first placement only (design page of the placed restructuring), so
-/// `timing_legal` does not run it, and the preset of the stage of `timing_cts` does not have it.
-fn setup_phases(step: &str, sets: &[String]) -> &'static [&'static str] {
-    let off = sets
-        .iter()
-        .rev()
-        .find_map(|s| {
-            s.split_once('=')
-                .filter(|(n, _)| n.trim() == RESTRUCTURE_KNOB)
-        })
-        .is_some_and(|(_, v)| v.trim() == "false");
-    if step == "timing_gp" && !off {
-        &["setup", "restructure"]
-    } else {
-        &["setup"]
+/// The knob of the presets of `optimize`: whether they end with the phase `recovery`.
+const RECOVERY_KNOB: &str = "opt.recovery.enabled";
+
+/// The value of the knob `name` in `sets` (`NAME=VALUE`, the last one wins), `None` when no
+/// set names it.
+fn set_of<'a>(sets: &'a [String], name: &str) -> Option<&'a str> {
+    sets.iter().rev().find_map(|s| {
+        s.split_once('=')
+            .filter(|(n, _)| n.trim() == name)
+            .map(|(_, v)| v.trim())
+    })
+}
+
+/// The phases of the setup repair step `step`: `setup`, for `timing_gp` the phase `restructure`
+/// after it, and the phase `recovery` last when its knob is on. The steps name their phases,
+/// because the design rules have their own steps, so the knobs of the preset are read here:
+/// `sets` with `opt.restructure.enabled=false` leave `restructure` out (the default of the knob
+/// is on), and `sets` with `opt.recovery.enabled=true` add `recovery` (the default of the knob
+/// is off). `restructure` is measured on the first placement only (design page of the placed
+/// restructuring), so `timing_legal` does not run it, and the preset of the stage of
+/// `timing_cts` does not have it.
+fn setup_phases(step: &str, sets: &[String]) -> Vec<&'static str> {
+    let mut phases = vec!["setup"];
+    if step == "timing_gp" && set_of(sets, RESTRUCTURE_KNOB) != Some("false") {
+        phases.push("restructure");
     }
+    if set_of(sets, RECOVERY_KNOB) == Some("true") {
+        phases.push("recovery");
+    }
+    phases
 }
 
 /// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
@@ -2498,7 +2508,8 @@ fn back_steps_with(
             }),
             // The setup repair of a flow stage: the phase `setup`, the design rules have their
             // own steps. The repair of the first placement runs the phase `restructure` after
-            // it, as the preset of the stage `placed` does by default.
+            // it, as the preset of the stage `placed` does by default, and every one of them
+            // the phase `recovery` last when `opt.recovery.enabled` is set.
             OPTIMIZE => serde_json::json!({
                 "stage": if path == "timing_cts" { "post_cts" } else { "placed" },
                 "phases": setup_phases(path, &fp.extra_sets),
@@ -4831,6 +4842,27 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
 mod tests {
     use super::super::step_output::step_output;
     use super::*;
+
+    #[test]
+    fn the_setup_steps_take_the_phases_of_the_preset_knobs() {
+        let sets = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(setup_phases("timing_gp", &[]), ["setup", "restructure"]);
+        assert_eq!(setup_phases("timing_legal", &[]), ["setup"]);
+        let on = sets(&["opt.recovery.enabled=true"]);
+        assert_eq!(
+            setup_phases("timing_gp", &on),
+            ["setup", "restructure", "recovery"]
+        );
+        assert_eq!(setup_phases("timing_legal", &on), ["setup", "recovery"]);
+        assert_eq!(setup_phases("timing_cts", &on), ["setup", "recovery"]);
+        // The last set of a knob wins.
+        let last = sets(&[
+            "opt.recovery.enabled=true",
+            "opt.restructure.enabled=false",
+            "opt.recovery.enabled=false",
+        ]);
+        assert_eq!(setup_phases("timing_gp", &last), ["setup"]);
+    }
     use sc_api::knob::KnobValue;
 
     #[test]

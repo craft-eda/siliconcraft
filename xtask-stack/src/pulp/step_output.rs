@@ -93,44 +93,60 @@ fn stage_output(value: Value) -> Value {
     }
 }
 
-/// The report of an `optimize` output that ran exactly one phase of [`PHASES`], or the phases
-/// `setup` and `restructure`: then the report of `setup` with the report of `restructure` under
-/// the key `restructure`, so the keys of a setup row are the same with and without the phase.
-/// Anything else is an error.
+/// The phases that may follow `setup` in one `optimize` step of the flow, in the order
+/// `optimize` runs them: the report of each goes under its name into the report of `setup`.
+const AFTER_SETUP: [&str; 2] = ["restructure", "recovery"];
+
+/// The report of an `optimize` output that ran exactly one phase of [`PHASES`], or the phase
+/// `setup` followed by `restructure`, `recovery` or both: then the report of `setup` with the
+/// report of each later phase under the name of the phase, so the keys of a setup row are the
+/// same with and without them. Anything else is an error.
 fn optimize_report(value: &Value) -> Result<Value, String> {
     let phases = value
         .get("phases")
         .and_then(Value::as_array)
         .ok_or("no `phases`")?;
+    let report = |p: &Value, name: &str| {
+        p.get(name)
+            .filter(|s| s.is_object())
+            .cloned()
+            .ok_or_else(|| format!("the phase `{name}` has no report"))
+    };
     match phases.as_slice() {
         [p] => {
-            let name = p.get("phase").and_then(Value::as_str).unwrap_or("");
+            let name = phase_of(p);
             if !PHASES.contains(&name) {
                 return Err(format!(
                     "expected one of the phases {PHASES:?}, got `{name}`"
                 ));
             }
-            p.get(name)
-                .filter(|s| s.is_object())
-                .cloned()
-                .ok_or_else(|| format!("the phase `{name}` has no report"))
+            report(p, name)
         }
-        [a, b] if phase_of(a) == "setup" && phase_of(b) == "restructure" => {
-            let report = |p: &Value, name: &str| {
-                p.get(name)
-                    .filter(|s| s.is_object())
-                    .cloned()
-                    .ok_or_else(|| format!("the phase `{name}` has no report"))
-            };
+        [a, rest @ ..] if phase_of(a) == "setup" && follows_setup(rest) => {
             let mut row = report(a, "setup")?;
-            row["restructure"] = report(b, "restructure")?;
+            for p in rest {
+                let name = phase_of(p);
+                row[name] = report(p, name)?;
+            }
             Ok(row)
         }
         _ => Err(format!(
-            "expected exactly one phase, or `setup` and `restructure`, got {} phase(s)",
+            "expected exactly one phase, or `setup` and then `restructure` or `recovery`, got {} phase(s)",
             phases.len()
         )),
     }
+}
+
+/// Whether `rest` is a part of [`AFTER_SETUP`] in its order, each phase at most once.
+fn follows_setup(rest: &[Value]) -> bool {
+    let mut next = 0;
+    rest.iter().all(|p| {
+        let at = AFTER_SETUP[next..].iter().position(|n| *n == phase_of(p));
+        at.is_some_and(|k| {
+            next += k + 1;
+            true
+        })
+    })
 }
 
 /// The name of the phase of one entry of the `phases` of an `optimize` output.
@@ -255,6 +271,44 @@ mod tests {
             Some(json!({"end": {"setup_wns_ps": -5.0},
                         "restructure": {"end": {"wns_ps": -2.0}, "kept_rounds": 1}}))
         );
+    }
+
+    #[test]
+    fn the_output_of_setup_then_recovery_is_the_setup_report_with_the_recovery_report() {
+        let setup = json!({"phase": "setup", "ran": true, "setup": {"end": {"setup_wns_ps": 5.0}}});
+        let restructure =
+            json!({"phase": "restructure", "ran": true, "restructure": {"kept_rounds": 1}});
+        let recovery = json!({"phase": "recovery", "ran": true, "recovery": {"cells": 7}});
+        let out = |phases: &[&Value]| {
+            let v = json!({"stage": "placed", "phases": phases});
+            step_output_of(
+                Status::Ok,
+                &format!("{}\n", serde_json::to_string_pretty(&v).unwrap()),
+                OPTIMIZE,
+            )
+        };
+        assert_eq!(
+            out(&[&setup, &recovery]),
+            Some(json!({"end": {"setup_wns_ps": 5.0}, "recovery": {"cells": 7}}))
+        );
+        assert_eq!(
+            out(&[&setup, &restructure, &recovery]),
+            Some(
+                json!({"end": {"setup_wns_ps": 5.0}, "restructure": {"kept_rounds": 1},
+                        "recovery": {"cells": 7}})
+            )
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "got 3 phase(s)")]
+    fn the_phases_after_setup_in_another_order_are_an_error() {
+        let v = json!({"stage": "placed", "phases": [
+            {"phase": "setup", "ran": true, "setup": {"end": {}}},
+            {"phase": "recovery", "ran": true, "recovery": {"cells": 7}},
+            {"phase": "restructure", "ran": true, "restructure": {"kept_rounds": 1}}]});
+        let log = format!("{}\n", serde_json::to_string_pretty(&v).unwrap());
+        let _ = step_output_of(Status::Ok, &log, OPTIMIZE);
     }
 
     #[test]
