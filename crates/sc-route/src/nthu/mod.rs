@@ -13,8 +13,11 @@
 //!    iteration the two-pin set of each changed net is rebuilt from the edges it occupies. The
 //!    stage ends at overflow zero or when the overflow in tracks falls to
 //!    `route.global.nthu_switch`.
-//! 4. The refinement stage: at most `route.global.refine_iterations` iterations at the cost of
-//!    1 per overflowed edge.
+//! 4. The refinement stage: at most `route.global.nthu_refine_iterations` iterations; each
+//!    checks the segments that cross overflow, the most overflow and then the larger box first,
+//!    at the cost of 1 per full edge, by monotonic routing and then the maze in a box that
+//!    starts at `route.global.nthu_refine_box` and grows by `route.global.nthu_refine_expand`,
+//!    then rebuilds the two-pin sets of the nets it changed.
 //! 5. The layer assignment (`assign.rs`), which gives the routes and the demand of the 3D grid.
 //!
 //! **Parallelism.** The trees (the estimate), the plane's inputs and the rebuild of the
@@ -60,6 +63,12 @@ pub struct NthuSettings {
     pub switch_tracks: f64,
     /// The box margin of iteration 1, in `GCell`s.
     pub box_base: usize,
+    /// The most iterations of the refinement stage.
+    pub refine_iterations: u32,
+    /// The box margin of the first iteration of the refinement stage, in `GCell`s.
+    pub refine_box: usize,
+    /// The growth of the box margin per iteration of the refinement stage, in `GCell`s.
+    pub refine_expand: usize,
 }
 
 /// The net of a tree: the nodes by `GCell` with the pins first (distinct `GCell`s), the edges
@@ -197,25 +206,24 @@ impl PatternRouter {
             let store = assign::assign(&self.p.grid, &plane, self.p.pin_layer, &at, self.p.window)?;
             main_end_hook(&store, &[]);
         }
-        let d0 = s.box_base + ran as usize;
         let mut k = ran;
-        for r in 1..=neg.refine_iterations {
+        for r in 0..s.refine_iterations {
             if o.edges == 0 || end_after_main {
                 break;
             }
             k += 1;
             let _iteration = live.phase("iteration");
-            let dexp = d0 + usize::from(neg.refine_margin_growth) * r as usize;
-            let rerouted = {
+            let dexp = s.refine_box + s.refine_expand * r as usize;
+            let round = {
                 let _maze = live.phase("maze");
-                plane.refine(dexp)
+                plane.refine(dexp)?
             };
             o = {
                 let _scan = live.phase("scan");
                 plane.overflow()
             };
-            iters.push(stat(k, &o, rerouted, true, pitch));
-            job.charge(rerouted.saturating_add(1))?;
+            iters.push(stat(k, &o, round.rerouted, true, pitch));
+            job.charge(round.rerouted.saturating_add(1))?;
         }
         let cur = DemandMap::new(grid.layers(), nt);
         self.maze = assign::assign(&self.p.grid, &plane, self.p.pin_layer, &cur, self.p.window)?;

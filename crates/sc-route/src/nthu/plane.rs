@@ -44,6 +44,13 @@ const COST_CAP: f64 = 1.0e9;
 const MIN_CAP: f64 = 0.001;
 /// The subintervals of congestion between the largest and 1.
 const INTERVALS: u32 = 10;
+/// The cost of one edge of a refinement path that is not full, so that of two paths with as
+/// many full edges the shorter wins: below the cost of one full edge for any path of fewer than
+/// 10 000 edges.
+const REFINE_LENGTH: f64 = 1.0e-4;
+/// The cost of a bend of a refinement path, below the length term for any path of fewer than
+/// 10 000 bends.
+const REFINE_BEND: f64 = 1.0e-9;
 
 /// Switches that turn one rule of the stage off, so a test can see that the rule matters. All
 /// off in every run of the router.
@@ -58,6 +65,13 @@ pub struct Faults {
     pub history_first: bool,
     /// The bend cost is charged on edges the net already holds too.
     pub bend_on_held: bool,
+    /// The refinement stage does not try monotonic routing before the maze.
+    pub refine_no_mono: bool,
+    /// The refinement stage does not rebuild the two-pin sets after an iteration.
+    pub refine_no_rebuild: bool,
+    /// The refinement stage orders its segments by the count of overflowed edges they cross
+    /// and the net, not by the overflow they cross and the box.
+    pub refine_count_order: bool,
 }
 
 /// A two-pin segment: the nodes of its net it joins and the tiles of its route.
@@ -476,7 +490,7 @@ impl Plane {
 
     fn bend(&self) -> f64 {
         if self.refine {
-            0.0
+            REFINE_BEND
         } else {
             (4.0 * self.base).floor()
         }
@@ -543,12 +557,13 @@ impl Plane {
         if self.held_now(e) {
             0.0
         } else if self.refine {
-            // The refinement stage (paper p. 1934): 1 for an edge with overflow, else 0; a
-            // small length term keeps the path short.
+            // The refinement stage (paper p. 1934): 1 for an edge that one more wire would
+            // overflow, else 0. The source breaks ties by the length, then the bends; the two
+            // small terms do the same on one number.
             if f64::from(self.dem[e]) + 1.0 > self.cap[e] {
-                1.0
+                1.0 + REFINE_LENGTH
             } else {
-                1.0e-3
+                REFINE_LENGTH
             }
         } else {
             self.cost[e]
@@ -764,10 +779,17 @@ impl Plane {
 
     /// Takes segment `ti` of net `ni` out and routes it again if its path crosses an overflowed
     /// edge now. Returns whether it was rerouted.
+    ///
+    /// The main stage accepts a path that costs no more than the bound (the cheaper of the old
+    /// path and the monotonic one, with a margin) and puts the old path back when there is none.
+    /// The refinement stage accepts a path only when it costs less than the bound, which the
+    /// monotonic path lowers when it is cheaper than the old one, and puts back the monotonic
+    /// path then, else the old one.
     fn reroute(&mut self, ni: usize, ti: usize, dexp: usize) -> bool {
         if !self.overflowed_route(&self.nets[ni].tps[ti].route) {
             return false;
         }
+        let refine = self.refine;
         let old = std::mem::take(&mut self.nets[ni].tps[ti].route);
         self.remove_route(ni, &old);
         self.begin_net(ni);
@@ -779,21 +801,29 @@ impl Plane {
         let (ax, ay) = self.xy(a);
         let (bx, by) = self.xy(b);
         let old_cost = self.path_cost(&old);
+        let mut kept = old;
         // Monotonic routing first.
         let mbox = (ax.min(bx), ay.min(by), ax.max(bx), ay.max(by));
-        let mono = self.search(&[a], &[b], mbox, Some(b), f64::INFINITY);
         let mut bound = old_cost;
-        if let Some((path, c)) = mono {
-            let clean = !path.windows(2).any(|w| {
-                let e = edge_between(self.nx, w[0], w[1]);
-                !self.held_now(e) && f64::from(self.dem[e]) + 1.0 > self.cap[e]
-            });
-            if clean {
-                self.add_route(ni, &path);
-                self.nets[ni].tps[ti].route = path;
-                return true;
+        if !(refine && self.faults.refine_no_mono) {
+            let limit = if refine { old_cost } else { f64::INFINITY };
+            if let Some((path, c)) = self.search(&[a], &[b], mbox, Some(b), limit)
+                && !(refine && c >= old_cost)
+            {
+                let clean = !path.windows(2).any(|w| {
+                    let e = edge_between(self.nx, w[0], w[1]);
+                    !self.held_now(e) && f64::from(self.dem[e]) + 1.0 > self.cap[e]
+                });
+                if clean {
+                    self.add_route(ni, &path);
+                    self.nets[ni].tps[ti].route = path;
+                    return true;
+                }
+                bound = bound.min(c);
+                if refine {
+                    kept = path;
+                }
             }
-            bound = bound.min(c);
         }
         // Adaptive multi-source multi-sink maze routing: the two sides of the net as sources
         // and sinks.
@@ -815,9 +845,13 @@ impl Plane {
             (ax.max(bx) + dexp).min(self.nx - 1),
             (ay.max(by) + dexp).min(self.ny - 1),
         );
-        let Some((path, _)) = self.search(&srcs, &snks, bx_, None, bound * 1.000_001) else {
-            self.add_route(ni, &old);
-            self.nets[ni].tps[ti].route = old;
+        let limit = if refine { bound } else { bound * 1.000_001 };
+        let found = self
+            .search(&srcs, &snks, bx_, None, limit)
+            .filter(|&(_, c)| !refine || c < bound);
+        let Some((path, _)) = found else {
+            self.add_route(ni, &kept);
+            self.nets[ni].tps[ti].route = kept;
             return true;
         };
         self.join(ni, ti, &comp, path);
@@ -1043,68 +1077,60 @@ impl Plane {
         o
     }
 
-    /// One iteration `r` of the refinement stage (paper p. 1934): every segment on an
-    /// overflowed edge, the one on the most overflowed edges first, is rerouted at the cost of
-    /// 1 per overflowed edge and 0 otherwise, in the box margin `dexp`; no monotonic routing
-    /// and no regions. Returns the segments rerouted.
-    pub fn refine(&mut self, dexp: usize) -> u64 {
+    /// One iteration of the refinement stage (paper p. 1934) with the box margin `dexp`: the
+    /// segments that cross an overflowed edge, the one that crosses the most overflow first and
+    /// among equals the larger box, are checked in that order, each at its turn, and rerouted
+    /// when its path still crosses an overflowed edge. The cost of an edge is 1 when one more
+    /// wire would overflow it and 0 otherwise; monotonic routing comes first, the maze second,
+    /// and a path is taken only when it is cheaper than the one it replaces. No regions. When
+    /// overflow is left, the two-pin sets of the nets with a rerouted segment are rebuilt from
+    /// the edges they occupy. Returns what was rerouted.
+    ///
+    /// # Errors
+    /// None today; the rebuild is fallible.
+    pub fn refine(&mut self, dexp: usize) -> Result<Round, Diagnostic> {
         self.refine = true;
         let nx = self.nx;
-        let mut list: Vec<(usize, usize, usize)> = Vec::new();
+        let mut list: Vec<(i64, i64, usize, usize)> = Vec::new();
         for (ni, net) in self.nets.iter().enumerate() {
             for (ti, tp) in net.tps.iter().enumerate() {
-                let k = tp
-                    .route
-                    .windows(2)
-                    .filter(|w| self.overflowed(edge_between(nx, w[0], w[1])))
-                    .count();
-                if k > 0 {
-                    list.push((k, ni, ti));
+                let (mut count, mut over) = (0_i64, 0.0_f64);
+                for w in tp.route.windows(2) {
+                    let e = edge_between(nx, w[0], w[1]);
+                    if self.overflowed(e) {
+                        count += 1;
+                        over += f64::from(self.dem[e]) - self.cap[e];
+                    }
+                }
+                if count > 0 {
+                    // The overflow in 1/1024 of a track, so the order is on integers.
+                    let (hi, lo) = if self.faults.refine_count_order {
+                        (count, 0)
+                    } else {
+                        ((over * 1024.0).round() as i64, self.half_perimeter(ni, ti))
+                    };
+                    list.push((hi, lo, ni, ti));
                 }
             }
         }
-        list.sort_by_key(|&(k, ni, ti)| (Reverse(k), ni, ti));
-        let mut rerouted = 0;
-        for (_, ni, ti) in list {
-            if !self.overflowed_route(&self.nets[ni].tps[ti].route) {
-                continue;
-            }
-            rerouted += 1;
-            let old = std::mem::take(&mut self.nets[ni].tps[ti].route);
-            self.remove_route(ni, &old);
-            self.begin_net(ni);
-            if let Some(t) = self.trace.as_mut() {
-                t.push((ni as u32, ti as u32));
-            }
-            let (ia, ib) = (self.nets[ni].tps[ti].a, self.nets[ni].tps[ti].b);
-            let (ax, ay) = self.xy(self.nets[ni].nodes[ia]);
-            let (bx, by) = self.xy(self.nets[ni].nodes[ib]);
-            let Some(comp) = Plane::sides(&self.nets[ni], ti) else {
-                continue;
-            };
-            let net = &self.nets[ni];
-            let tiles_of = |tag: u8| -> Vec<Tile> {
-                (0..net.nodes.len())
-                    .filter(|&v| comp[v] == tag)
-                    .map(|v| net.nodes[v])
-                    .collect()
-            };
-            let (srcs, snks) = (tiles_of(1), tiles_of(2));
-            let bx_ = (
-                ax.min(bx).saturating_sub(dexp),
-                ay.min(by).saturating_sub(dexp),
-                (ax.max(bx) + dexp).min(self.nx - 1),
-                (ay.max(by) + dexp).min(self.ny - 1),
-            );
-            if let Some((path, _)) = self.search(&srcs, &snks, bx_, None, f64::INFINITY) {
-                self.join(ni, ti, &comp, path);
-            } else {
-                self.add_route(ni, &old);
-                self.nets[ni].tps[ti].route = old;
+        list.sort_by_key(|&(hi, lo, ni, ti)| (Reverse(hi), Reverse(lo), ni, ti));
+        let mut round = Round::default();
+        let mut dirty = vec![false; self.nets.len()];
+        for (_, _, ni, ti) in list {
+            if self.reroute(ni, ti, dexp) {
+                round.rerouted += 1;
+                dirty[ni] = true;
             }
         }
         self.refine = false;
-        rerouted
+        round.dirty = (0..dirty.len())
+            .filter(|&n| dirty[n])
+            .map(|n| n as u32)
+            .collect();
+        if !self.faults.refine_no_rebuild && self.overflow().edges > 0 {
+            self.rebuild(&round.dirty)?;
+        }
+        Ok(round)
     }
 
     /// The tiles of every edge of every net, per net, each edge once: what the layer

@@ -81,6 +81,15 @@ sc_api::knobs! {
         /// the published source takes a base per design. Proposed: our own value, see the global
         /// routing page.
         nthu_box: i64 = 12, range(0, 65535), proposed, experimental, semantic;
+        /// The most iterations of the refinement stage of the `nthu` engine. The published
+        /// source of NTHU-Route 3.0 takes 20 in its benchmark script for all but two designs.
+        nthu_refine_iterations: i64 = 20, range(0, 1000), literature("nthuroute3"), experimental, semantic;
+        /// The box margin of the first iteration of the refinement stage of the `nthu` engine,
+        /// in GCells around the box of a segment: 10 in the published source.
+        nthu_refine_box: i64 = 10, range(0, 65535), literature("nthuroute3"), experimental, semantic;
+        /// The growth of the box margin per iteration of the refinement stage of the `nthu`
+        /// engine, in GCells: 15 in the published source.
+        nthu_refine_expand: i64 = 15, range(0, 65535), literature("nthuroute3"), experimental, semantic;
         /// The most iterations of the main stage of rip-up and reroute. NTHU-Route 2.0 gives no
         /// count (TCAD 2010, p. 1934: "a pre-defined number of iterations"). Proposed: our own value, see the
         /// global routing page.

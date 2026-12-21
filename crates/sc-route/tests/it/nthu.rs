@@ -421,11 +421,99 @@ fn nets_of_many_pins_stay_connected_through_every_iteration_and_the_rebuild() {
         }
     }
     for _ in 0..3 {
-        p.refine(20);
+        let r = p.refine(20).unwrap();
+        assert!(r.dirty.windows(2).all(|w| w[0] < w[1]));
         for ni in 0..p.nets().len() {
             assert!(joined(&p, ni), "refinement, net {ni}");
         }
     }
+}
+
+/// Six by two tiles. Four segments cross the edge into tile 1 (capacity 1, so 3 over) and two
+/// cross the edges into tiles 4 and 5 (capacity 1, so 1 over each). The first crosses the most
+/// overflow with one edge, the others fewer with two.
+fn refine_order(faults: Faults) -> Vec<(u32, u32)> {
+    let mut nets: Vec<Net> = (0..4)
+        .map(|_| net(&[0, 1], 2, &[(0, 1, &[0, 1])]))
+        .collect();
+    nets.extend((0..2).map(|_| net(&[3, 5], 2, &[(0, 1, &[3, 4, 5])])));
+    let mut hcap = [9.0; 12];
+    hcap[1] = 1.0;
+    hcap[4] = 1.0;
+    hcap[5] = 1.0;
+    let mut p = Plane::new(6, 2, &hcap, &[9.0; 12], nets, faults);
+    assert_eq!((p.demand(h(1)), p.demand(h(4)), p.demand(h(5))), (4, 2, 2));
+    p.trace_reroutes();
+    p.refine(3).unwrap();
+    p.take_trace()
+}
+
+#[test]
+fn the_refinement_orders_segments_by_the_overflow_they_cross() {
+    // The four segments on the edge with 3 over go before the two on 1 over each twice.
+    let t = refine_order(Faults::default());
+    assert_eq!(t.first(), Some(&(0, 0)), "{t:?}");
+    // By the count of overflowed edges the two with two edges go first.
+    let c = refine_order(Faults {
+        refine_count_order: true,
+        ..Faults::default()
+    });
+    assert_eq!(c.first(), Some(&(4, 0)), "{c:?}");
+}
+
+#[test]
+fn the_refinement_tries_monotonic_routing_before_the_maze() {
+    // P (tile 4), Q (tile 7) and R (tile 3) on a 4 by 3 plane; the other segment holds the
+    // route P, 0, 1, 2, R. The segment P to Q goes now round the top over the edge into tile 9,
+    // which is over capacity. The monotonic path along the middle row is free and clean, and the
+    // maze would find the shorter way from R to Q instead.
+    let build = |faults| {
+        let n = net(
+            &[4, 7, 3],
+            3,
+            &[(0, 1, &[4, 8, 9, 10, 11, 7]), (0, 2, &[4, 0, 1, 2, 3])],
+        );
+        let mut hcap = [9.0; 12];
+        hcap[9] = 0.5;
+        let mut p = Plane::new(4, 3, &hcap, &[9.0; 12], vec![n], faults);
+        p.refine(3).unwrap();
+        assert_eq!(p.overflow().edges, 0);
+        p
+    };
+    assert_eq!(build(Faults::default()).nets()[0].tps[0].route, [4, 5, 6, 7]);
+    let q = build(Faults {
+        refine_no_mono: true,
+        ..Faults::default()
+    });
+    assert_eq!(q.nets()[0].tps[0].route, [3, 7]);
+}
+
+#[test]
+fn the_refinement_rebuilds_the_two_pin_sets_while_overflow_is_left() {
+    // Every edge has capacity 0.5, so every route is over capacity and none can improve: the
+    // overflow stays and the net is rebuilt. The segment the others make redundant is given up
+    // by the reroute and the rebuild gives each chain of the tree its route again.
+    let build = |faults| {
+        let n = net(
+            &[0, 2, 4],
+            3,
+            &[(0, 1, &[0, 1, 2]), (0, 2, &[0, 1, 4]), (1, 2, &[2, 1, 4])],
+        );
+        let mut p = Plane::new(3, 2, &[0.5; 6], &[0.5; 6], vec![n], faults);
+        p.refine(3).unwrap();
+        assert!(p.overflow().edges > 0);
+        p
+    };
+    let p = build(Faults::default());
+    assert!(p.nets()[0].tps.iter().all(|t| t.route.len() >= 2));
+    for e in [h(1), h(2), v(4)] {
+        assert_eq!(p.holders(0, e), 1, "edge {e}");
+    }
+    let q = build(Faults {
+        refine_no_rebuild: true,
+        ..Faults::default()
+    });
+    assert!(q.nets()[0].tps.iter().any(|t| t.route.is_empty()));
 }
 
 mod assign {

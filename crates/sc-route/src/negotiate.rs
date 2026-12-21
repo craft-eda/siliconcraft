@@ -399,6 +399,9 @@ impl Negotiation {
                 iterations: u32_of(g.nthu_iterations),
                 switch_tracks: g.nthu_switch,
                 box_base: usize::try_from(g.nthu_box.max(0)).unwrap_or(0),
+                refine_iterations: u32_of(g.nthu_refine_iterations),
+                refine_box: usize::try_from(g.nthu_refine_box.max(0)).unwrap_or(0),
+                refine_expand: usize::try_from(g.nthu_refine_expand.max(0)).unwrap_or(0),
             },
         }
     }
