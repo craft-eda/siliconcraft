@@ -21,7 +21,7 @@
 //!    it is below, with the losses of the steps already accepted in the pass counted.
 //! 4. The accepted steps are one transaction and one timer sync, then the keep rule on the
 //!    figures of the timer ([`crate::remap::no_worse_above`] on the worst slack, the total
-//!    slack below the margin and the endpoints below it; no more design-rule violations on the
+//!    slack below the margin and the endpoints below it; no design-rule violation that was not there before on the
 //!    nets around the steps; no hold endpoint harmed, by the guard of the hold repair). A part
 //!    that is worse is taken back and tried again as two halves (in the order of the steps,
 //!    the first half first), down to one step; a single step that is worse is left out of the
@@ -41,8 +41,10 @@
 //! Hold: a smaller cell is slower, so the delay of the cell itself never lowers a hold slack,
 //! but its smaller input pins speed up the stage in front of it. `Timer::evaluate` gives the
 //! setup side of a cone only, so hold is judged on the timer after the sync of the pass: an
-//! endpoint below zero hold slack that is below its slack before the pass by more than
-//! `opt.repair_timing.ripple_ps` takes the part back.
+//! endpoint below zero hold slack that is below its slack at the start of the phase by more
+//! than `opt.repair_timing.ripple_ps` takes the part back. The floor is that of the start, not
+//! of the last kept part, so the ripple is allowed once and not once for each part.
+//! `Names::none()` serves the commits: a resize adds no name, so no commit scans the design.
 //!
 //! Sequential cells are not sized: their clock pin is on the clock network.
 //!
@@ -67,10 +69,11 @@ use sc_db::{DesignPlacement, InstOrigin, LibSet, MasterRef, PlaceStatus, Snapsho
 use sc_kernel::{Analyses, Cx, Env, fail_in, try_map};
 use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::{DontUse, NetlistSubject};
+use sc_timing::cons::DrcClass;
 use sc_timing::drc::{DrcIndex, DrcReady, NetKind};
 use sc_timing::path::TNS_SCALE;
 use sc_timing::stage::StageCalc;
-use sc_timing::types::{El, Scenario, VertexId};
+use sc_timing::types::{El, Rf, Scenario, VertexId};
 use sc_timing::{Figures, HfnKnobs, Rules, Timing, TimingKey};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -582,9 +585,14 @@ fn cells_around(timer: &sc_timing::Timer, snap: &Snapshot, insts: &[InstId]) -> 
 /// violations on the nets asked and the hold endpoints below zero.
 struct Judged {
     f: Figures,
-    rules: u64,
+    rules: BTreeSet<RuleKey>,
     hold: Vec<(usize, f64)>,
 }
+
+/// One design-rule violation as the keep rule reads it: the net of the graph, the pin, the
+/// class and the edge. A resize changes no pin and no net, so the key of a violation is the
+/// same before and after the commit of a part.
+type RuleKey = (u32, VertexId, DrcClass, Option<Rf>);
 
 /// The session of one run: the knobs, the library tables and the timer.
 struct Run<'a> {
@@ -634,7 +642,11 @@ impl Run<'_> {
 
     /// The design-rule violations on `nets` at the latest snapshot of `cx`: the one read of a
     /// try before its commit, whose figures are those of the state before it.
-    fn rules_on(&mut self, cx: &mut Cx<'_>, nets: &[NetId]) -> Result<u64, Diagnostic> {
+    fn rules_on(
+        &mut self,
+        cx: &mut Cx<'_>,
+        nets: &[NetId],
+    ) -> Result<BTreeSet<RuleKey>, Diagnostic> {
         let snap = cx.db.snapshot();
         let at = DesignPlacement::of(cx.db.id(), &snap);
         let (view, _) = self.timing.placed(cx.db, &at, self.rules, &cx.env.job)?;
@@ -642,14 +654,24 @@ impl Run<'_> {
     }
 }
 
-/// The number of design-rule violations (transition, capacitance, fanout) on `nets` in the
-/// first scenario, as `sc_timing::PlacedRegions::rule_violations` counts them. Work: the pins
-/// of the nets and the untimed cone behind them.
-fn rule_violations(timer: &mut sc_timing::Timer, nets: &[NetId]) -> Result<u64, Diagnostic> {
+/// The design-rule violations (transition, capacitance, fanout) on `nets` in the first
+/// scenario, the records `sc_timing::PlacedRegions::rule_violations` counts, each by its key:
+/// a count would let a new violation hide behind one the part cleared. Work: the pins of the
+/// nets and the untimed cone behind them.
+fn rule_violations(
+    timer: &mut sc_timing::Timer,
+    nets: &[NetId],
+) -> Result<BTreeSet<RuleKey>, Diagnostic> {
     let flat: BTreeSet<u32> = nets.iter().filter_map(|&n| timer.graph_net(n)).collect();
     let flat: Vec<u32> = flat.into_iter().collect();
     let guard = timer.drc_ready(Scenario(0))?;
-    Ok(guard.ready().design_rules_of(&flat).records.len() as u64)
+    Ok(guard
+        .ready()
+        .design_rules_of(&flat)
+        .records
+        .iter()
+        .map(|r| (r.net, r.vertex, r.class, r.edge))
+        .collect())
 }
 
 fn figures(f: &Figures, area_um2: f64) -> RecoverFigures {
@@ -676,10 +698,12 @@ fn worse_by(now: &Judged, base: &Judged, margin_fixed: i64, harmed: u64) -> Opti
             base.f.violators
         ));
     }
-    if now.rules > base.rules {
+    let new = now.rules.difference(&base.rules).count();
+    if new > 0 {
         return Some(format!(
-            "the nets around its cells break {} design rules after {}",
-            now.rules, base.rules
+            "the nets around its cells break {new} design rules that held before ({} violations after {})",
+            now.rules.len(),
+            base.rules.len()
         ));
     }
     if harmed > 0 {
@@ -836,6 +860,9 @@ fn passes(
     let area0 = crate::area::design_area(snap0)?;
     let mut area = area0;
     let mut base = run.judge(cx, &[])?;
+    // The hold floor of the whole run: the violators at its start. A kept part never replaces
+    // it, so an endpoint cannot fall by one ripple in each part.
+    let hold0 = std::mem::take(&mut base.hold);
     out.start = figures(&base.f, area0);
     out.end = out.start;
     if base.f.wns_fixed.is_none() {
@@ -986,7 +1013,7 @@ fn passes(
             let before = Judged {
                 f: base.f,
                 rules: run.rules_on(cx, &nets)?,
-                hold: std::mem::take(&mut base.hold),
+                hold: Vec::new(),
             };
             let mark = an.mark(cx.db, &mut []);
             {
@@ -1000,7 +1027,7 @@ fn passes(
             let harmed = if run.faults.hold_unchecked {
                 0
             } else {
-                hold_harm(&before.hold, &now.hold, run.ripple_ps).endpoints
+                hold_harm(&hold0, &now.hold, run.ripple_ps).endpoints
             };
             let worse = worse_by(&now, &before, run.margin_fixed, harmed);
             let Some(why) = worse.filter(|_| !run.faults.keep_worse) else {
@@ -1017,7 +1044,6 @@ fn passes(
                 base = now;
                 continue;
             };
-            base.hold = before.hold;
             an.back_to(cx.db, mark, &mut []).map_err(|e| {
                 Diagnostic::new(
                     RECOVERY_UNDO_FAILED,
@@ -1130,7 +1156,8 @@ fn commit(
         .map(|&(inst, from, to)| ResizePlan { inst, from, to })
         .collect();
     resizes.sort_by_key(|r| r.inst);
-    let mut names = Names::scan(design, &[]);
+    // A resize adds no instance and no net: no name is read, so nothing is scanned.
+    let mut names = Names::none();
     let mut txn = cx.db.begin();
     let r = crate::apply(
         &mut txn,
@@ -1258,7 +1285,12 @@ mod tests {
         assert_eq!(step_of(&own, false, std::iter::empty(), false), None);
     }
 
-    fn judged(wns: Option<i64>, tns: i64, violators: u64, rules: u64) -> Judged {
+    /// The key of a transition violation at vertex `v` of net `v`.
+    fn rule(v: u32) -> RuleKey {
+        (v, VertexId(v), DrcClass::Transition, Some(Rf::Rise))
+    }
+
+    fn judged(wns: Option<i64>, tns: i64, violators: u64, rules: u32) -> Judged {
         Judged {
             f: Figures {
                 wns_fixed: wns,
@@ -1267,9 +1299,46 @@ mod tests {
                 tns_ps: 0.0,
                 violators,
             },
-            rules,
+            rules: (0..rules).map(rule).collect(),
             hold: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_new_violation_is_not_hidden_by_one_the_part_cleared() {
+        let base = judged(Some(500), 0, 0, 2);
+        // The part cleared the violation 0 and made the violation 7: two before, two after.
+        let mut now = judged(Some(500), 0, 0, 2);
+        now.rules = [rule(1), rule(7)].into_iter().collect();
+        let w = worse_by(&now, &base, 100, 0).unwrap();
+        assert!(
+            w.contains("1 design rules that held before (2 violations after 2)"),
+            "{w}"
+        );
+        // The same pin on its other edge, or in another class, is another violation.
+        now.rules = [
+            rule(0),
+            (1, VertexId(1), DrcClass::Transition, Some(Rf::Fall)),
+        ]
+        .into_iter()
+        .collect();
+        assert!(worse_by(&now, &base, 100, 0).is_some());
+        now.rules = [rule(0), (1, VertexId(1), DrcClass::Capacitance, None)]
+            .into_iter()
+            .collect();
+        assert!(worse_by(&now, &base, 100, 0).is_some());
+    }
+
+    #[test]
+    fn the_hold_floor_of_the_start_allows_the_ripple_once() {
+        // An endpoint with hold slack at the start is not in the floor list: its floor is 0.
+        let start = hold_base(&[]);
+        let (one, two) = ([(7_usize, -0.4)], [(7_usize, -0.8)]);
+        assert_eq!(hold_harm(&start, &one, 0.5).endpoints, 0);
+        assert_eq!(hold_harm(&start, &two, 0.5).endpoints, 1);
+        // Against the state the first part left, the second fall would pass: the floor of a
+        // run is that of its start.
+        assert_eq!(hold_harm(&hold_base(&one), &two, 0.5).endpoints, 0);
     }
 
     #[test]
@@ -1288,7 +1357,10 @@ mod tests {
         assert!(worse_by(&judged(Some(-50), -50, 2, 2), &low, 100, 0).is_some());
         // One more design-rule violation on the nets around the cells.
         let w = worse_by(&judged(Some(500), 0, 0, 3), &base, 100, 0).unwrap();
-        assert!(w.contains("3 design rules after 2"), "{w}");
+        assert!(
+            w.contains("1 design rules that held before (3 violations after 2)"),
+            "{w}"
+        );
         assert!(worse_by(&judged(Some(500), 0, 0, 1), &base, 100, 0).is_none());
         // A harmed hold endpoint.
         let w = worse_by(&judged(Some(500), 0, 0, 2), &base, 100, 4).unwrap();
