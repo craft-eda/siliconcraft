@@ -1,23 +1,34 @@
 //! The arrival-driven decomposition of a region before its cover.
 //!
 //! A cover is structural: it chooses cells for the AND and XOR form a region has and never
-//! orders the inputs of a chain. This step gives the region a second form of the same function
-//! in which a late leaf is near the output: the AND supergates of the region are rebuilt, the
-//! two earliest leaves paired first, by the balancing of `sc_logic::balance` (the port of
-//! `Abc_NtkBalance`, ABC `src/base/abci/abcBalance.c`; its module names the sources). The
-//! arrival of a leaf is its level: its arrival past the earliest leaf of the region in units of
-//! one gate delay ([`Decompose::unit`]). An XOR row is copied over the images of its operands
-//! and a supergate does not cross an arithmetic region, as the balancing has it.
+//! orders the inputs of a chain. This step gives the region another form of the same function
+//! in which a late leaf is near the output. There are two such forms ([`Form`]):
 //!
-//! The step is a choice between two forms of one function, so it is no part of the import or
-//! the cover: [`decompose`] makes the second form as a region of its own ([`Decomposed`]: the
-//! Bit IR of the region with the new nodes above the old ones, and the literal table, the
-//! gates, the outputs and the times with the new roots), which `cover_region` and `splice` take
-//! as they take the region. The caller covers both forms and keeps the better one
-//! ([`worst_slack`]).
+//! - [`Form::Balanced`]: the AND supergates of the region are rebuilt, the two earliest leaves
+//!   paired first, by the balancing of `sc_logic::balance` (the port of `Abc_NtkBalance`, ABC
+//!   `src/base/abci/abcBalance.c`; its module names the sources). A supergate stops at a
+//!   complemented edge, so a chain that alternates AND and OR keeps its depth.
+//! - [`Form::Sop`]: the SOP balancing of `sc_logic::sop_balance` (Mishchenko, Brayton, Jang and
+//!   Kravets, ICCAD 2011; its module names the source and the departures). A node on a late
+//!   path is built again as the sum of products of a cut of at most six leaves, each product
+//!   and the sum a tree with the two earliest inputs first, so it looks through complemented
+//!   edges; a node with slack keeps its two fanins. The required level of an output is its
+//!   required time in the same unit as the arrivals. The pass runs again on its result while
+//!   the latest output gets earlier, at most [`SOP_RUNS`] times: one run moves a late leaf up
+//!   by the reach of one cut.
 //!
-//! Work and memory: two copies of the scratch Bit IR of the region and one balancing session on
-//! it, so everything is sized by the region. Serial inside the task of its region.
+//! The arrival of a leaf is its level: its arrival past the earliest leaf of the region in
+//! units of one gate delay ([`Decompose::unit`]). An XOR row is copied over the images of its
+//! operands and no form crosses an arithmetic region, as both passes have it.
+//!
+//! The step is a choice between forms of one function, so it is no part of the import or the
+//! cover: [`decompose`] makes a form as a region of its own ([`Decomposed`]: the Bit IR of the
+//! region with the new nodes above the old ones, and the literal table, the gates, the outputs
+//! and the times with the new roots), which `cover_region` and `splice` take as they take the
+//! region. The caller covers each form and keeps the best one ([`worst_slack`]).
+//!
+//! Work and memory: two copies of the scratch Bit IR of the region and one session on it for
+//! each form, so everything is sized by the region. Serial inside the task of its region.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,7 +37,10 @@ use sc_bit::flat::Serial;
 use sc_bit::{BitIr, BitPortDir, Lit, NodeId, NodeKind};
 use sc_db::LibSet;
 use sc_db::library::{PinDirection, PinUse};
-use sc_logic::{AigOps, BalanceParams, BitNet, Network, Storage, balance_in};
+use sc_logic::{
+    AigOps, BalanceParams, BitNet, Fanouts, Network, SopBalanceParams, Storage, balance_in,
+    sop_balance_in,
+};
 
 use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes};
 use super::net_region::NetRegion;
@@ -39,18 +53,35 @@ use crate::timing::ModuleNets;
 /// earliest leaf is as late as that. It bounds the levels well below the range of `u32`.
 const MAX_LEVELS: Fs = 1 << 20;
 
+/// The most runs of the SOP balancing on one region: a run after the first works on the result
+/// of the one before, and the runs end when the latest output is no earlier.
+pub const SOP_RUNS: u32 = 3;
+
+/// An arrival-driven form of a region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Form {
+    /// The AND supergates balanced by the arrivals of their leaves.
+    Balanced,
+    /// The nodes on late paths as balanced sums of products of their cuts.
+    Sop,
+}
+
 /// The arrival-driven decomposition as an option of a region generator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Decompose {
     /// One gate delay in fs, above zero: the arrival of a leaf is its level in this unit.
     pub unit: Fs,
+    /// Whether a region is covered in its balanced form.
+    pub balanced: bool,
+    /// Whether a region is covered in its sum-of-products form.
+    pub sop: bool,
 }
 
 impl Decompose {
     /// The decomposition with the gate delay of `model`: the slowest input of the cell that
     /// gives the model its reference load (the smallest usable 2-input AND cell of any phase,
-    /// else the inverter, as `C_ref` of `CellLine::new`), driving that load. `None` when the
-    /// model has no delay for that cell.
+    /// else the inverter, as `C_ref` of `CellLine::new`), driving that load; both forms are on.
+    /// `None` when the model has no delay for that cell.
     #[must_use]
     pub fn of(model: &dyn MatchDelay, libs: &LibSet, lib: &MatchLib) -> Option<Decompose> {
         let cell = lib
@@ -64,7 +95,28 @@ impl Decompose {
             .filter(|(_, p)| p.direction == PinDirection::Input && p.use_ == PinUse::Signal)
             .filter_map(|(i, _)| model.pin_delay(cell, u16::try_from(i).ok()?, model.c_ref_ff()))
             .max()?;
-        (unit > 0).then_some(Decompose { unit })
+        (unit > 0).then_some(Decompose {
+            unit,
+            balanced: true,
+            sop: true,
+        })
+    }
+
+    /// The same decomposition with the sum-of-products form on or off.
+    #[must_use]
+    pub fn with_sop(mut self, on: bool) -> Decompose {
+        self.sop = on;
+        self
+    }
+
+    /// The forms a region is covered in, in the order a tie between their covers is decided:
+    /// the earlier form stays.
+    #[must_use]
+    pub fn forms(&self) -> Vec<Form> {
+        [(self.balanced, Form::Balanced), (self.sop, Form::Sop)]
+            .into_iter()
+            .filter_map(|(on, f)| on.then_some(f))
+            .collect()
     }
 }
 
@@ -72,6 +124,8 @@ impl Decompose {
 /// roots of the decomposed logic.
 #[derive(Debug)]
 pub struct Decomposed {
+    /// Which form it is.
+    pub form: Form,
     /// The Bit IR of the region with the nodes of the second form above the nodes it had.
     pub ir: BitIr,
     /// The literal table: the leaves and the inner roots as the region has them, each output
@@ -124,13 +178,38 @@ fn bad(what: &str) -> Diagnostic {
     Diagnostic::new(SYN0436, format!("the region cannot be decomposed: {what}"))
 }
 
-/// The scratch Bit IR of `r` balanced on a copy: the level of each input is its arrival in
-/// `times`, in units of `how`. Its ports are the rows of the ports of the region.
-fn balanced(r: &NetRegion, times: &ModuleTimes, how: Decompose) -> Result<BitIr, Diagnostic> {
-    let mut scratch = r.ir.clone();
-    let levels = leaf_levels(r, times, how.unit.max(1));
-    let (mut net, _) =
-        BitNet::open(&mut scratch, r.module, &Serial).map_err(|d| fail("the session", &d))?;
+/// The required level of each output node of `r`: its required time past the earliest leaf in
+/// units of `unit`, rounded down (the least over the outputs of one node). An output with no
+/// required time may be as late as the levels go.
+fn output_levels(r: &NetRegion, times: &ModuleTimes, unit: Fs) -> BTreeMap<u32, u32> {
+    let first = r
+        .region
+        .leaves
+        .iter()
+        .map(|&l| times.arrival(l).unwrap_or(0))
+        .min()
+        .unwrap_or(0);
+    let mut out: BTreeMap<u32, u32> = BTreeMap::new();
+    for &o in &r.outputs {
+        let need = times.required(o);
+        let level = if need == FS_INF {
+            MAX_LEVELS
+        } else {
+            need.saturating_sub(first)
+                .div_euclid(unit)
+                .clamp(0, MAX_LEVELS)
+        };
+        let level = u32::try_from(level).unwrap_or(0);
+        out.entry(o.node().raw())
+            .and_modify(|l| *l = (*l).min(level))
+            .or_insert(level);
+    }
+    out
+}
+
+/// Sets the level of each input of `net` to the level `levels` has for its row, 0 for a row it
+/// does not name.
+fn set_levels(net: &mut BitNet<&mut BitIr>, levels: &BTreeMap<u32, u32>) {
     for i in 0..net.num_inputs() {
         let local = net.input_node(i);
         let level = net
@@ -141,7 +220,58 @@ fn balanced(r: &NetRegion, times: &ModuleTimes, how: Decompose) -> Result<BitIr,
             .unwrap_or(0);
         net.set_level(local, level);
     }
-    balance_in(&mut net, BalanceParams::default());
+}
+
+/// The SOP balancing of the session `net` with the inputs at `levels` and each output held to
+/// the required level `needs` has for its row: run again on its result while the latest output
+/// gets earlier, at most [`SOP_RUNS`] times.
+fn sop_runs(net: &mut BitNet<&mut BitIr>, levels: &BTreeMap<u32, u32>, needs: &BTreeMap<u32, u32>) {
+    // The rows of the outputs are read before the first run: a run makes the gates again.
+    let required: Vec<Option<u32>> = (0..net.num_outputs())
+        .map(|k| {
+            let row = net.body().row_of(net.output(k).node())?;
+            needs.get(&row).copied()
+        })
+        .collect();
+    let params = SopBalanceParams {
+        required,
+        ..SopBalanceParams::default()
+    };
+    let mut latest = u32::MAX;
+    for _ in 0..SOP_RUNS {
+        set_levels(net, levels);
+        let stats = sop_balance_in(net, &params);
+        let now = (0..net.num_outputs())
+            .map(|k| net.level(net.output(k).node()))
+            .max()
+            .unwrap_or(0);
+        if stats.sop == 0 || now >= latest {
+            break;
+        }
+        latest = now;
+    }
+}
+
+/// The scratch Bit IR of `r` in the form `form`, made on a copy: the level of each input is its
+/// arrival in `times`, in units of `how`. Its ports are the rows of the ports of the region.
+fn rebuilt(
+    r: &NetRegion,
+    times: &ModuleTimes,
+    how: Decompose,
+    form: Form,
+) -> Result<BitIr, Diagnostic> {
+    let mut scratch = r.ir.clone();
+    let unit = how.unit.max(1);
+    let levels = leaf_levels(r, times, unit);
+    let (mut net, _) =
+        BitNet::open(&mut scratch, r.module, &Serial).map_err(|d| fail("the session", &d))?;
+    match form {
+        Form::Balanced => {
+            set_levels(&mut net, &levels);
+            balance_in(&mut net, BalanceParams::default());
+        }
+        Form::Sop => sop_runs(&mut net, &levels, &output_levels(r, times, unit)),
+    }
     net.commit().map_err(|d| fail("the commit", &d))?;
     if r.ir.ports_of(r.module) != scratch.ports_of(r.module) {
         return Err(bad(
@@ -205,8 +335,8 @@ fn remake(
     Ok(())
 }
 
-/// The region `r` in its arrival-driven form for the leaf arrivals of `times`; `None` when the
-/// form has a constant output (the region is then left to its own form).
+/// The region `r` in its arrival-driven form `form` for the leaf arrivals of `times`; `None`
+/// when the form has a constant output (the region is then left to its other forms).
 ///
 /// # Errors
 /// `SYN0436` when the balancing session cannot be opened or written, or its result cannot be
@@ -219,9 +349,10 @@ pub fn decompose(
     r: &NetRegion,
     times: &ModuleTimes,
     how: Decompose,
+    form: Form,
 ) -> Result<Option<Decomposed>, Diagnostic> {
     let m = r.module;
-    let scratch = balanced(r, times, how)?;
+    let scratch = rebuilt(r, times, how, form)?;
     // The ports are the same rows in both (`balanced`): an input is the leaf it was, an output
     // has its new driver.
     let old_ports = r.ir.ports_of(m);
@@ -290,6 +421,7 @@ pub fn decompose(
         .filter(|n| n.raw() >= first_new)
         .collect();
     Ok(Some(Decomposed {
+        form,
         nets: ModuleNets {
             bit: r.nets.bit,
             module: r.nets.module,

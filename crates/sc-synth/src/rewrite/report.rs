@@ -49,8 +49,10 @@ pub struct ScopeReport {
     pub deleted_ids: Vec<(ModuleId, InstId)>,
     /// The regions whose cover was spliced.
     pub spliced: u32,
-    /// Of those, the regions spliced in their arrival-driven form (`map/decompose.rs`).
+    /// Of those, the regions spliced in an arrival-driven form (`map/decompose.rs`).
     pub decomposed: u32,
+    /// Of those, the regions spliced in their sum-of-products form.
+    pub sop_balanced: u32,
     /// The regions left as they are because their cover is larger than their cells (a
     /// rewrite that only shrinks).
     pub skipped_larger: u32,

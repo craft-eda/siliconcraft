@@ -28,6 +28,8 @@ struct Settings {
     const_above: i64,
     /// The critical band is a share of the worst slack, not of the delay of the worst path.
     band_of_slack: bool,
+    /// No region is covered in an arrival-driven form.
+    no_forms: bool,
 }
 
 #[cfg(feature = "testing")]
@@ -38,6 +40,7 @@ const OFF: Settings = Settings {
     inflate: -1,
     const_above: -1,
     band_of_slack: false,
+    no_forms: false,
 };
 
 #[cfg(feature = "testing")]
@@ -135,6 +138,18 @@ impl Hooks {
     }
 }
 
+impl Hooks {
+    /// Whether no region is covered in an arrival-driven form, whatever the caller asks for.
+    #[must_use]
+    pub fn no_forms(&self) -> bool {
+        #[cfg(feature = "testing")]
+        if let Some(s) = &self.set {
+            return s.no_forms;
+        }
+        false
+    }
+}
+
 #[cfg(feature = "testing")]
 fn update(f: impl FnOnce(&mut Settings)) {
     SETTINGS.with(|s| {
@@ -197,6 +212,11 @@ impl Hooks {
     /// the delay of the worst path.
     pub fn band_of_worst_slack() -> Armed {
         arm(|s| s.band_of_slack = true)
+    }
+
+    /// No region is covered in an arrival-driven form.
+    pub fn no_arrival_forms() -> Armed {
+        arm(|s| s.no_forms = true)
     }
 
     /// The cover of every region of more than `gates` gates reads a constant (a cover that

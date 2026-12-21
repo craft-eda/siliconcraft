@@ -24,6 +24,7 @@ use super::hooks::Hooks;
 use super::report::{NoopWhy, Planned, ScopeReport};
 use super::state::{EngineState, Names};
 use crate::codes::{SYN0418, SYN0437, SYN0507};
+use crate::map::decompose::Form;
 use crate::net_region::{
     NetRegion, check_region, cover_is_current, grow_with, import_after, import_region_with,
     split_by_cost,
@@ -360,6 +361,7 @@ impl Target for NetTarget<'_, '_> {
             ),
         };
         self.report.decomposed += u32::from(form.is_some());
+        self.report.sop_balanced += u32::from(form.as_deref().is_some_and(|f| f.form == Form::Sop));
         let s = splice(
             ir,
             self.t,

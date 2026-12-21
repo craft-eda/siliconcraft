@@ -17,7 +17,7 @@ use crate::codes::{SYN0401, SYN0405, SYN0407};
 use crate::map::decompose::{Decompose, Decomposed, decompose, worst_slack};
 use crate::net_region::{GateInst, NetRegion};
 use crate::{
-    BandIn, Critical, MapOpts, MatchLib, ModuleTimes, RegionCover, RegionRun, TimerError,
+    BandIn, Critical, Fs, MapOpts, MatchLib, ModuleTimes, RegionCover, RegionRun, TimerError,
     cover_region, critical_epsilon,
 };
 
@@ -42,11 +42,11 @@ fn no_usable_cell(d: &Diagnostic) -> bool {
 /// The cover of one region and the form of the region it was made for.
 pub(super) struct Covered {
     pub(super) cover: RegionCover,
-    /// The arrival-driven form of the region when its cover won; `None` for the cover of the
+    /// The arrival-driven form of the region whose cover won; `None` for the cover of the
     /// region as the netlist has it.
     pub(super) form: Option<Box<Decomposed>>,
-    /// Whether the arrival-driven form of the region was made and has a node no usable cell
-    /// covers, so the cover is that of the region as the netlist has it.
+    /// Whether an arrival-driven form of the region was made and has a node no usable cell
+    /// covers, and the cover is that of the region as the netlist has it.
     pub(super) form_uncovered: bool,
 }
 
@@ -163,6 +163,9 @@ pub struct RemapGenerator<'a> {
     /// Whether a region with a node no usable cell covers is left as it is; off unless asked
     /// for.
     leave_uncovered: bool,
+    /// The fault of the tests: an arrival-driven form is taken when the worst output slack of
+    /// its cover is lower, not higher. Off in a normal build.
+    worse_form: bool,
 }
 
 impl<'a> RemapGenerator<'a> {
@@ -178,12 +181,22 @@ impl<'a> RemapGenerator<'a> {
     }
 
     /// The same generator with the arrival-driven decomposition `how` of each region
-    /// (`map/decompose.rs`): a region is covered in the form the netlist has and in the form
-    /// with its late leaves near its outputs, and the cover with the higher worst output slack
-    /// by the cover's own times is taken. The synthesis remap does not ask for it.
+    /// (`map/decompose.rs`): a region whose cover misses a required time is also covered in
+    /// each form `how` has (`Decompose::forms`), and the cover with the highest worst output
+    /// slack by the cover's own times is taken; of equal ones the form of the netlist, then the
+    /// earlier form.
     #[must_use]
     pub fn decomposing(mut self, how: Option<Decompose>) -> Self {
         self.decompose = how;
+        self
+    }
+
+    /// The same generator with the fault of the tests: an arrival-driven form is taken when
+    /// the worst output slack of its cover is lower than that of the covers before it.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn taking_the_worse_form(mut self, on: bool) -> Self {
+        self.worse_form = on;
         self
     }
 
@@ -196,6 +209,7 @@ impl<'a> RemapGenerator<'a> {
             scope: Scope::Critical { halo },
             decompose: None,
             leave_uncovered: false,
+            worse_form: false,
         }
     }
 
@@ -218,6 +232,7 @@ impl<'a> RemapGenerator<'a> {
             },
             decompose: None,
             leave_uncovered: false,
+            worse_form: false,
         }
     }
 }
@@ -290,15 +305,16 @@ impl RemapGenerator<'_> {
         }
     }
 
-    /// The cover of one region: of the form the netlist has, or of its arrival-driven form
-    /// when the generator decomposes and that cover is better. The decomposed cover is taken
-    /// only when the first cover misses a required time and the worst output slack of the
-    /// second is higher, each by its own times: a decomposition can also lose, and a region
-    /// that meets its times keeps its form.
+    /// The cover of one region: of the form the netlist has, or of one of its arrival-driven
+    /// forms when the generator decomposes and that cover is better. The forms are covered
+    /// only when the first cover misses a required time, and the cover of a form is taken only
+    /// when its worst output slack is higher than that of every cover before it, each by its
+    /// own times: a decomposition can also lose, and a region that meets its times keeps its
+    /// form.
     ///
     /// A generator that leaves uncovered regions gives `Rewritten::Uncovered` for a region
-    /// whose own form has a node no usable cell covers, and the cover of the region's own
-    /// form when only the arrival-driven form has one.
+    /// whose own form has a node no usable cell covers; an arrival-driven form with such a
+    /// node is left out, and the region is counted when its own form is then the cover.
     ///
     /// # Errors
     /// The errors of `cover_region` and of `decompose`.
@@ -332,8 +348,8 @@ impl RemapGenerator<'_> {
         .map(Rewritten::Covered)
     }
 
-    /// The cover `plain` of the region, or the cover of its arrival-driven form when the
-    /// generator decomposes and that cover is better.
+    /// The cover `plain` of the region, or the cover of one of its arrival-driven forms when
+    /// the generator decomposes and that cover is better.
     fn decomposed(
         &self,
         r: &NetRegion,
@@ -348,41 +364,48 @@ impl RemapGenerator<'_> {
         let Some(base) = worst_slack(&plain.cover, times, &r.outputs).filter(|s| *s < 0) else {
             return Ok(plain);
         };
-        let Some(form) = decompose(r, times, how)? else {
-            return Ok(plain);
-        };
-        let cover = match cover_region(
-            &form.ir,
-            r.module,
-            &form.nets,
-            &form.region,
-            &form.outputs,
-            &form.times,
-            lib,
-            opts,
-            &self.run,
-        ) {
-            Ok(c) => c,
-            // The form of the netlist has a cover and the arrival-driven form has none: the
-            // region keeps the cover it has.
-            Err(d) if self.leave_uncovered && no_usable_cell(&d) => {
-                return Ok(Covered {
-                    form_uncovered: true,
-                    ..plain
-                });
-            }
-            Err(d) => return Err(d),
-        };
-        Ok(
-            if worst_slack(&cover, &form.times, &form.outputs).is_some_and(|s| s > base) {
-                Covered {
+        let (mut best, mut best_slack, mut uncovered) = (plain, base, false);
+        for form in how.forms() {
+            let Some(form) = decompose(r, times, how, form)? else {
+                continue;
+            };
+            let cover = match cover_region(
+                &form.ir,
+                r.module,
+                &form.nets,
+                &form.region,
+                &form.outputs,
+                &form.times,
+                lib,
+                opts,
+                &self.run,
+            ) {
+                Ok(c) => c,
+                // The form of the netlist has a cover and this form has none: it is left out.
+                Err(d) if self.leave_uncovered && no_usable_cell(&d) => {
+                    uncovered = true;
+                    continue;
+                }
+                Err(d) => return Err(d),
+            };
+            let slack = worst_slack(&cover, &form.times, &form.outputs);
+            let wins = |s: Fs| {
+                if self.worse_form {
+                    s < best_slack
+                } else {
+                    s > best_slack
+                }
+            };
+            if let Some(s) = slack.filter(|s| wins(*s)) {
+                best_slack = s;
+                best = Covered {
                     cover,
                     form: Some(Box::new(form)),
                     form_uncovered: false,
-                }
-            } else {
-                plain
-            },
-        )
+                };
+            }
+        }
+        best.form_uncovered = uncovered && best.form.is_none();
+        Ok(best)
     }
 }
