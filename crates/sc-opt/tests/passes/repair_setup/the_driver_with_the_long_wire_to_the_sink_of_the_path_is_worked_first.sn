@@ -1,0 +1,128 @@
+# RUN: netlist(repair_setup{crit_window_pct=1000000,max_passes=2,wire="steiner",delay_calc="correlate"})
+# MUTATE: engine.rank_no_wire
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.05 0.01
+sdc create_clock -name clk -period 0.1 [get_ports clk]
+sdc set_input_delay 0.1 -clock clk [get_ports a]
+sdc set_input_transition 0.02 [get_ports a]
+sdc set_output_delay 0.1 -clock clk [get_ports z]
+sdc set_dont_touch [get_cells {sd}]
+die 0 0 600000 600000
+pin clk 0 10000
+pin a 0 300000
+pin z 600000 300000
+place dX 10000 300000
+place sd 12000 303000
+place dY 16000 300000
+place fz 500000 300000
+module top (clk, a, z);
+  input clk, a;
+  output z;
+  wire n1;
+  wire n2;
+  wire ns;
+  wire qz;
+  assign z = 1'b0;
+  sky130_fd_sc_hd__inv_1 dX (.A(a), .Y(n1));
+  sky130_fd_sc_hd__inv_4 sd (.A(n1), .Y(ns));
+  sky130_fd_sc_hd__inv_1 dY (.A(n1), .Y(n2));
+  sky130_fd_sc_hd__dfxtp_1 fz (.CLK(clk), .D(n2), .Q(qz));
+endmodule
+# CHECK: sc.netlist 1
+# CHECK-NEXT: liberty ../../libs/sky130.lib
+# CHECK-NEXT: tech_lef ../../libs/sky130.tlef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+# CHECK-NEXT: wire_rc 0.05 0.01
+# CHECK-NEXT: sdc create_clock -name clk -period 0.1 [get_ports clk]
+# CHECK-NEXT: sdc set_input_delay 0.1 -clock clk [get_ports a]
+# CHECK-NEXT: sdc set_input_transition 0.02 [get_ports a]
+# CHECK-NEXT: sdc set_output_delay 0.1 -clock clk [get_ports z]
+# CHECK-NEXT: sdc set_dont_touch [get_cells {sd}]
+# CHECK-NEXT: die 0 0 600000 600000
+# CHECK-NEXT: pin clk 0 10000
+# CHECK-NEXT: pin a 0 300000
+# CHECK-NEXT: pin z 600000 300000
+# CHECK-NEXT: place dX 10000 300000
+# CHECK-NEXT: place sd 12000 303000
+# CHECK-NEXT: place dY 16000 300000
+# CHECK-NEXT: place fz 500000 300000
+# CHECK-NEXT: module top (clk, a, z);
+# CHECK-NEXT:   input clk;
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   output z;
+# CHECK-NEXT:   wire n1;
+# CHECK-NEXT:   wire n2;
+# CHECK-NEXT:   wire ns;
+# CHECK-NEXT:   wire qz;
+# CHECK-NEXT:   assign z = 1'b0;
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_8 dX (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .Y(n1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_4 sd (
+# CHECK-NEXT:     .A(n1),
+# CHECK-NEXT:     .Y(ns)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_2 dY (
+# CHECK-NEXT:     .A(n1),
+# CHECK-NEXT:     .Y(n2)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 fz (
+# CHECK-NEXT:     .CLK(clk),
+# CHECK-NEXT:     .D(n2),
+# CHECK-NEXT:     .Q(qz)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0425: 78 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__buf_1: A -> X rise, sky130_fd_sc_hd__buf_1: A -> X fall, sky130_fd_sc_hd__buf_2: A -> X rise)
+# CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
+# CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
+# CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+# CHECK-NEXT: // diag TIM0210: 1 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: z)
+# CHECK-NEXT: // diag TIM0509: 1 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `fz/CLK`
+# CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0425: 78 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__buf_1: A -> X rise, sky130_fd_sc_hd__buf_1: A -> X fall, sky130_fd_sc_hd__buf_2: A -> X rise)
+# CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
+# CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
+# CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+# CHECK-NEXT: // diag TIM0210: 1 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: z)
+# CHECK-NEXT: // diag TIM0509: 1 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `fz/CLK`
+# CHECK-NEXT: // diag TIM0436: 2 nets have a driver waveform read below the first load point of the library and continued linearly; first: qz, ns
+# CHECK-NEXT: // diag TIM0439: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: qz
+# CHECK-NEXT: // diag OPT0142: the main phase stopped at its most passes, 2; best: worst slack -344.98957538604736 ps, total negative slack -344.98957538604736 ps, total below the margin 0 ps
+# CHECK-NEXT: // diag OPT0142: the last gasp stopped at its most passes, 2; best: worst slack -316.50941944122314 ps, total negative slack -316.50941944122314 ps, total below the margin 0 ps

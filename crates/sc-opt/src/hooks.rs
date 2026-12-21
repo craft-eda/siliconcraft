@@ -63,6 +63,9 @@ pub enum EngineFault {
     /// An endpoint above the window of the worst slack is still repaired to the margin
     /// (`engine.no_crit_window`).
     NoCritWindow,
+    /// The drivers of a path are ranked without the delay of the wire to the sink of the path
+    /// (`engine.rank_no_wire`).
+    RankNoWire,
 }
 
 /// A fault of the design-rule repair (pass `repair_design`).
@@ -662,6 +665,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.no_tabu",
     "engine.no_block_note",
     "engine.no_crit_window",
+    "engine.rank_no_wire",
     "remap.corrupt_splices",
     "remap.band_of_slack",
     "restructure.corrupt_splices",
@@ -753,7 +757,7 @@ mod bit_tests {
             (edit, edit),
             (
                 Fault::Engine(EngineFault::WnsOnly),
-                Fault::Engine(EngineFault::NoCritWindow),
+                Fault::Engine(EngineFault::RankNoWire),
             ),
             (
                 Fault::Drv(DrvFault::NoClamp),
@@ -819,9 +823,9 @@ impl EditFault {
 
 #[cfg(feature = "testing")]
 impl EngineFault {
-    /// The number of variants: the last one plus one. A variant added after `NoCritWindow`
+    /// The number of variants: the last one plus one. A variant added after `RankNoWire`
     /// changes this line.
-    const COUNT: u8 = EngineFault::NoCritWindow as u8 + 1;
+    const COUNT: u8 = EngineFault::RankNoWire as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

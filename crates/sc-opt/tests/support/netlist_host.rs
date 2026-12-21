@@ -122,7 +122,36 @@ fn restructure_fault_of(name: &str) -> Option<RestructureFault> {
     })
 }
 
+fn engine_fault_of(name: &str) -> Option<EngineFault> {
+    Some(match name {
+        "engine.wns_only" => EngineFault::WnsOnly,
+        "engine.skip_restore" => EngineFault::SkipRestore,
+        "engine.reverse_moves" => EngineFault::ReverseMoves,
+        "engine.gasp_wns_only" => EngineFault::GaspWnsOnly,
+        "engine.bidir_moves" => EngineFault::BidirMoves,
+        "engine.bidir_clone" => EngineFault::BidirClone,
+        "engine.bidir_split" => EngineFault::BidirSplit,
+        "engine.never_better" => EngineFault::NeverBetter,
+        "engine.progress_wns_only" => EngineFault::ProgressWnsOnly,
+        "engine.no_pass_budget" => EngineFault::NoPassBudget,
+        "engine.no_patience" => EngineFault::NoPatience,
+        "engine.end_on_last" => EngineFault::EndOnLast,
+        "engine.no_band" => EngineFault::NoBand,
+        "engine.no_revisit" => EngineFault::NoRevisit,
+        "engine.no_crit_window" => EngineFault::NoCritWindow,
+        "engine.rank_no_wire" => EngineFault::RankNoWire,
+        "engine.no_stall_rebuffer" => EngineFault::NoStallRebuffer,
+        "engine.stall_when_placed" => EngineFault::StallWhenPlaced,
+        "engine.no_tabu" => EngineFault::NoTabu,
+        "engine.no_block_note" => EngineFault::NoBlockNote,
+        _ => return None,
+    })
+}
+
 fn fault_of(name: &str) -> Result<Fault, Failure> {
+    if let Some(f) = engine_fault_of(name) {
+        return Ok(f.into());
+    }
     if let Some(f) = trees_fault_of(name) {
         return Ok(f.into());
     }
@@ -131,25 +160,6 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
     }
     Ok(match name {
         "repair_design.skip_last_move" => EditFault::SkipLastMove.into(),
-        "engine.wns_only" => EngineFault::WnsOnly.into(),
-        "engine.skip_restore" => EngineFault::SkipRestore.into(),
-        "engine.reverse_moves" => EngineFault::ReverseMoves.into(),
-        "engine.gasp_wns_only" => EngineFault::GaspWnsOnly.into(),
-        "engine.bidir_moves" => EngineFault::BidirMoves.into(),
-        "engine.bidir_clone" => EngineFault::BidirClone.into(),
-        "engine.bidir_split" => EngineFault::BidirSplit.into(),
-        "engine.never_better" => EngineFault::NeverBetter.into(),
-        "engine.progress_wns_only" => EngineFault::ProgressWnsOnly.into(),
-        "engine.no_pass_budget" => EngineFault::NoPassBudget.into(),
-        "engine.no_patience" => EngineFault::NoPatience.into(),
-        "engine.end_on_last" => EngineFault::EndOnLast.into(),
-        "engine.no_band" => EngineFault::NoBand.into(),
-        "engine.no_revisit" => EngineFault::NoRevisit.into(),
-        "engine.no_crit_window" => EngineFault::NoCritWindow.into(),
-        "engine.no_stall_rebuffer" => EngineFault::NoStallRebuffer.into(),
-        "engine.stall_when_placed" => EngineFault::StallWhenPlaced.into(),
-        "engine.no_tabu" => EngineFault::NoTabu.into(),
-        "engine.no_block_note" => EngineFault::NoBlockNote.into(),
         "drv.no_clamp" => DrvFault::NoClamp.into(),
         "drv.no_clamp_propagate" => DrvFault::NoClampPropagate.into(),
         "drv.clamp_no_update" => DrvFault::ClampNoUpdate.into(),

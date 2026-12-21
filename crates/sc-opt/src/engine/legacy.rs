@@ -4,8 +4,9 @@
 //!
 //! The endpoints below the margin are walked worst first. At each one a journal is opened (a
 //! mark of `Analyses`) and passes are made: the worst path of the endpoint, its drivers ranked
-//! by their load delay, the moves of the sequence tried in order at each driver until one edit
-//! is made, the placement of the changed cells, one timer sync, and the one rule that judges the
+//! by their load delay plus the delay of the wire to the sink of the path, the moves of the
+//! sequence tried in order at each driver until one edit is made, the placement of the changed
+//! cells, one timer sync, and the one rule that judges the
 //! pass: the worst slack rose, or it stayed and the slack of the endpoint rose, or the total
 //! negative slack rose while the worst slack stayed in a band below the highest worst slack of
 //! the phase (\[@openroad-rsz-batch-code\], `batchImprovesCheckpoint`). A pass that
@@ -32,7 +33,9 @@
 //! clock buffers are found by name; a buffer on a net with a port is not taken out; the
 //! judgement also keeps a pass that raises the total in the band of the worst slack, so a
 //! stuck worst endpoint does not block the others; the stop of a phase is the patience on its
-//! best state, not the fix rate of the total negative slack.
+//! best state, not the fix rate of the total negative slack; the drivers of a path are ranked
+//! by their load delay plus the delay of the wire to the sink of the path, not by the load
+//! delay alone, so a driver whose net has a long wire to that sink is worked.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1731,8 +1734,9 @@ impl<'a> Search<'a> {
         self.moves.len() - 1
     }
 
-    /// One pass at the endpoint: the worst path, its drivers ranked by load delay, the moves in
-    /// sequence order at each until one edit is made; then the edit, the placement and the sync.
+    /// One pass at the endpoint: the worst path, its drivers ranked by load delay plus wire
+    /// delay, the moves in sequence order at each until one edit is made; then the edit, the
+    /// placement and the sync.
     /// `None` when no driver has a move.
     #[allow(clippy::too_many_lines, reason = "the steps of one pass in order")]
     fn pass(&mut self, st: &Endpoint, seq: &[MoveKind], live: &Live) -> Result<Option<Made>, Fail> {
@@ -1789,8 +1793,10 @@ impl<'a> Search<'a> {
                         .filter(|p| p.kind == PointKind::Pin)
                         .collect();
                     let rf = |i: usize| Rf::ALL[pe[i].min(1)];
-                    // The load delay of each driver: the delay of its arc less the intrinsic
-                    // delay of the arc.
+                    // The delay each driver causes: the delay of its arc less the intrinsic
+                    // delay of the arc (the load delay of the published rank), plus the delay
+                    // of the wire to the sink of the path, which the same net causes.
+                    let no_wire = armed(EngineFault::RankNoWire);
                     let mut ranked: Vec<(f64, super::read::Req)> = rd
                         .requests(&pv)
                         .into_iter()
@@ -1802,7 +1808,13 @@ impl<'a> Search<'a> {
                                     .unwrap_or(0.0),
                                 _ => 0.0,
                             };
-                            (pts[rq.output].incr - intrinsic, rq)
+                            let load = pts[rq.output].incr - intrinsic;
+                            let rank = if no_wire {
+                                load
+                            } else {
+                                load + pts[rq.sink].incr
+                            };
+                            (rank, rq)
                         })
                         .collect();
                     ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.output.cmp(&a.1.output)));
