@@ -702,6 +702,8 @@ impl Drvr {
 pub(crate) struct Trial {
     /// The slew at the driver pin in ps, 0 for none.
     pub(crate) out_slew: f64,
+    /// The load on the driver pin in fF, the larger edge, 0 for none.
+    pub(crate) load_ff: f64,
     /// Whether a load pin is over its margined slew limit.
     pub(crate) load_viol: bool,
 }
@@ -739,11 +741,12 @@ pub(crate) fn stage_trial(
     out_pin: u16,
 ) -> Result<Trial, Diagnostic> {
     let driver = nl.driver.0;
-    let mut slew = f64::NAN;
+    let (mut slew, mut load) = (f64::NAN, f64::NAN);
     let mut sinks: Vec<f64> = vec![f64::NAN; ns.sinks.len()];
     let mut take = |d: &sc_buffer::StageDetail| {
         for rf in 0..2 {
             slew = nan_max(slew, d.out_slew_ps[rf]);
+            load = nan_max(load, d.load_ff[rf]);
             for (k, w) in d.sink[rf].iter().enumerate() {
                 if let Some(s) = sinks.get_mut(k) {
                     *s = nan_max(*s, w.slew_ps);
@@ -772,6 +775,7 @@ pub(crate) fn stage_trial(
     });
     Ok(Trial {
         out_slew: if slew.is_nan() { 0.0 } else { slew },
+        load_ff: if load.is_nan() { 0.0 } else { load },
         load_viol,
     })
 }

@@ -20,8 +20,8 @@ use sc_libbuild::netlist_text::NetlistText;
 use sc_lit::{Case, Failure, Outcome};
 use sc_opt::RepairDesign;
 use sc_opt::hooks::{
-    DrvFault, EditFault, EngineFault, Fault, HoldFault, LogicalFault, RebufferFault, RemapFault,
-    RemoveFault, RestructureFault, TreesFault, TrialFault, arm, arm_remap,
+    DrvFault, EditFault, EngineFault, Fault, HoldFault, LogicalFault, RebufferFault, RecoverFault,
+    RemapFault, RemoveFault, RestructureFault, TreesFault, TrialFault, arm, arm_remap,
 };
 use sc_pass::{NoCheck, run_pass};
 
@@ -127,6 +127,27 @@ fn restructure_fault_of(name: &str) -> Option<RestructureFault> {
     })
 }
 
+/// The fault of the area recovery that a `MUTATE:` name is.
+fn recover_fault_of(name: &str) -> Option<RecoverFault> {
+    Some(match name {
+        "recover.smallest_member" => RecoverFault::SmallestMember,
+        "recover.rules_unchecked" => RecoverFault::RulesUnchecked,
+        "recover.slack_unchecked" => RecoverFault::SlackUnchecked,
+        "recover.no_margin" => RecoverFault::NoMargin,
+        "recover.budget_reset" => RecoverFault::BudgetReset,
+        "recover.keep_worse" => RecoverFault::KeepWorse,
+        "recover.no_retry" => RecoverFault::NoRetry,
+        "recover.hold_unchecked" => RecoverFault::HoldUnchecked,
+        "recover.fixed_goes" => RecoverFault::FixedGoes,
+        "recover.clock_goes" => RecoverFault::ClockGoes,
+        "recover.marked_goes" => RecoverFault::MarkedGoes,
+        "recover.no_pass_limit" => RecoverFault::NoPassLimit,
+        "recover.by_instance" => RecoverFault::ByInstance,
+        "recover.judge_settled" => RecoverFault::JudgeSettled,
+        _ => return None,
+    })
+}
+
 fn engine_fault_of(name: &str) -> Option<EngineFault> {
     Some(match name {
         "engine.wns_only" => EngineFault::WnsOnly,
@@ -161,6 +182,9 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         return Ok(f.into());
     }
     if let Some(f) = restructure_fault_of(name) {
+        return Ok(f.into());
+    }
+    if let Some(f) = recover_fault_of(name) {
         return Ok(f.into());
     }
     Ok(match name {

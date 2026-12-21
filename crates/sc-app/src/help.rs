@@ -1234,6 +1234,7 @@ mod tests {
             ("remove_buffers", "optimize (phase unbuffer)"),
             ("buffer_trees", "optimize (phase trees)"),
             ("rebuffer", "optimize (phase rebuffer)"),
+            ("recover_area", "optimize (phase recovery)"),
             ("remap_timing", "pass.run"),
             ("insert_ties", "pass.run"),
         ] {

@@ -266,8 +266,18 @@ pub const DRV_NO_PROGRESS: Code = Code::warning("OPT0128");
 pub const DRV_LIMIT_BELOW_BUFFER: Code = Code::warning("OPT0129");
 /// The summary of the design-rule repair.
 pub const DRV_SUMMARY: Code = Code::note("OPT0130");
-/// A phase `optimize` was asked for has no pass yet.
-pub const PHASE_NO_PASS: Code = Code::warning("OPT0131");
+// `OPT0131` (a phase of `optimize` with no pass yet) is retired and never reused: every phase
+// has a pass since `recovery` runs `recover_area`.
+/// The summary of the area recovery.
+pub const RECOVERY_SUMMARY: Code = Code::note("OPT0174");
+/// The area recovery stopped at its pass limit while it still took cells.
+pub const RECOVERY_PASS_LIMIT: Code = Code::note("OPT0175");
+/// A part of a pass of the area recovery was worse on the timer and was taken back.
+pub const RECOVERY_PART_UNDONE: Code = Code::note("OPT0176");
+/// The area recovery could not take a part of a pass back.
+pub const RECOVERY_UNDO_FAILED: Code = Code::error("OPT0177");
+/// The area recovery found no timed setup endpoint.
+pub const RECOVERY_UNTIMED: Code = Code::note("OPT0178");
 /// `optimize` was given no phase.
 pub const PHASES_EMPTY: Code = Code::error("OPT0132");
 /// `optimize` was given the parameter of a phase that does not run.
@@ -917,9 +927,29 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The design-rule repair gives a driver that has no fanout limit from the constraints (`set_max_fanout`) or the library (`max_fanout`, `default_max_fanout`) a fallback limit: `opt.max_fanout` when it is above 0. The message gives the count of such drivers at the start of the run and the value. With `opt.max_fanout` at 0 there is no fallback limit and no such note: the fanout of such a driver is not checked, and the summary `OPT0130` says so. Set `set_max_fanout` or `opt.max_fanout` to choose the limit. Severity: note.",
     },
     CodeInfo {
-        code: PHASE_NO_PASS,
-        summary: "optimisation phase with no pass",
-        explanation: "`optimize` was asked for a phase (by `phases` or by the preset of its `stage`) that has no pass yet, so it changed nothing for that phase. The message names the phase. Leave the phase out of `phases`, or use a `stage` whose preset does not name it. Severity: warning.",
+        code: RECOVERY_SUMMARY,
+        summary: "area recovery summary",
+        explanation: "The summary of the pass `recover_area` (the phase `recovery` of `optimize`): the cells it took down in size, the size steps and the passes, the cell area and the worst setup slack after and before, the cells above the least area of their family and how many of them the guards held (a fixed place, a cell the hold repair inserted, the clock network, a `set_dont_touch` mark), the steps refused by a design rule of the nets around the cell, by the setup slack of an endpoint of the cone of the step and by the timer after their commit, and why the passes ended: a pass took no cell, or the pass limit `opt.recovery.max_passes`. Severity: note.",
+    },
+    CodeInfo {
+        code: RECOVERY_PASS_LIMIT,
+        summary: "area recovery stopped at its pass limit",
+        explanation: "The pass `recover_area` ran `opt.recovery.max_passes` passes and the last one still took cells down, so more passes may take more area back. A pass takes each cell at most one size down. The message gives the limit and the cells of the last pass. Raise `opt.recovery.max_passes` to go on. Severity: note.",
+    },
+    CodeInfo {
+        code: RECOVERY_PART_UNDONE,
+        summary: "parts of a recovery pass were taken back",
+        explanation: "The pass `recover_area` commits the steps of a pass together and then reads the timer. A part of the cells of a pass was taken down together and the timer judged the result worse than before: the worst setup slack fell below the smaller of its value before and the setup margin, the total slack below the margin or the number of endpoints below it grew, the nets around the cells break more design rules, or a hold endpoint below zero got worse by more than `opt.repair_timing.ripple_ps`. Such a part was taken back and tried again as two halves in the order of the steps, down to one cell; a cell that is worse alone is left out of the later passes. The note comes once for a pass with such a part: it gives the pass, the number of parts taken back, the cells of the pass, the largest part taken back with its reason, the cells kept and the cells left out. Severity: note.",
+    },
+    CodeInfo {
+        code: RECOVERY_UNDO_FAILED,
+        summary: "area recovery could not take a part back",
+        explanation: "The pass `recover_area` could not take back a part of a pass that the timer judged worse. The pass fails and the command takes back its earlier commits. The message gives the error of the database. Severity: error.",
+    },
+    CodeInfo {
+        code: RECOVERY_UNTIMED,
+        summary: "area recovery found no timed endpoint",
+        explanation: "The pass `recover_area` takes cells down in size under the required times of the setup endpoints. The design has no timed setup endpoint (no clock, or no constrained path), so there is no required time to recover under, and the pass changed nothing. Constrain the design first. Severity: note.",
     },
     CodeInfo {
         code: PHASE_PARAM_UNUSED,
@@ -1003,6 +1033,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 128);
+        assert_eq!(CODES.len(), 132);
     }
 }

@@ -77,6 +77,7 @@ pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add_knobs(sc_opt::OptRemapTimingKnobs::defs());
     reg.add_knobs(sc_opt::OptRebufferKnobs::defs());
     reg.add_knobs(sc_opt::OptRestructureKnobs::defs());
+    reg.add_knobs(sc_opt::OptRecoveryKnobs::defs());
 
     optimize::add(reg);
 }

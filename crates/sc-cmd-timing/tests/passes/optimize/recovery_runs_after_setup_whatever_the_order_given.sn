@@ -1,4 +1,5 @@
 # RUN: optimize {"phases": ["recovery", "setup"]}
+# MUTATE: optimize.reverse_phases
 sc.netlist 1
 liberty ../../libs/timing.lib
 tech_lef ../../libs/timing.tlef
@@ -131,7 +132,7 @@ endmodule
 # CHECK-NEXT: endmodule
 # CHECK-NEXT: // phase setup ran=true
 # CHECK-NEXT: // setup kept_rounds=2 upsized=1 stop="no_gain"
-# CHECK-NEXT: // phase recovery ran=false
+# CHECK-NEXT: // phase recovery ran=true
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
 # CHECK-NEXT: // diag TIM0425: 20 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__and2_1: A -> X rise, sky130_fd_sc_hd__and2_1: A -> X fall, sky130_fd_sc_hd__and2_1: B -> X rise)
 # CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
@@ -149,4 +150,12 @@ endmodule
 # CHECK-NEXT: // diag OPT0153: the main phase left 7 endpoints below the margin as they are: their slack is more than the window of 0.300 ps above the worst slack, -158.98685550689697 ps at the end of the phase
 # CHECK-NEXT: // diag OPT0126: 1 endpoints have no move at any driver of their worst path, the first is endpoint 1
 # CHECK-NEXT: // diag OPT0153: the last gasp left 7 endpoints below the margin as they are: their slack is more than the window of 0.300 ps above the worst slack, -158.98685550689697 ps at the end of the phase
-# CHECK-NEXT: // diag OPT0131: the phase `recovery` has no pass yet; it changed nothing
+# CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0425: 20 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__and2_1: A -> X rise, sky130_fd_sc_hd__and2_1: A -> X fall, sky130_fd_sc_hd__and2_1: B -> X rise)
+# CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
+# CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
+# CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a)
+# CHECK-NEXT: // diag TIM0210: 8 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y0, y1, y2, y3, y4, ...)
+# CHECK-NEXT: // diag TIM0436: 2 nets have a driver waveform read below the first load point of the library and continued linearly; first: y3, y7
+# CHECK-NEXT: // diag TIM0439: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: w
+# CHECK-NEXT: // diag OPT0174: the area recovery took 0 cells down by 0 size steps in 1 passes: cell area 37.536 um2 after 37.536 um2, worst setup slack -158.987 ps after -158.987 ps; of 1 cells above the least area of their family the guards held 0 (fixed 0, hold repair 0, clock network 0, dont_touch 0); steps refused: 1 by a design rule, 0 by the slack of an endpoint, 0 by the timer after their commit; it ended when a pass took no cell

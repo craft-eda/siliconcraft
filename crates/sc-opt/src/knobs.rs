@@ -213,6 +213,19 @@ sc_api::knobs! {
     }
 }
 
+sc_api::knobs! {
+    /// Knobs of the phase `recovery` of `optimize`.
+    pub struct OptRecoveryKnobs in "opt.recovery" {
+        /// Whether the presets of the stages of `optimize` have the phase `recovery` as their
+        /// last phase. Off by default. A phase named in `phases` runs whatever this knob says.
+        enabled: bool = false, any, proposed, experimental, semantic;
+        /// The most passes: a cost cap, not a target. A pass takes each cell at most one size
+        /// down, so a cell goes down at most this many sizes; the passes end earlier when one
+        /// takes no cell. `OPT0175` says the cap ended passes that still took cells.
+        max_passes: i64 = 16, range(1, 1000), proposed, experimental, semantic;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use sc_api::knob::{KnobValue, Knobs};

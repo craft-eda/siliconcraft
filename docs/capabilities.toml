@@ -1528,9 +1528,9 @@ guide = "placement/buffering-and-repair#area-and-leakage-recovery"
 name = "Area and leakage recovery"
 need = "Downsize and swap to high Vt on slack; recover area and power only while a timing-protection factor holds"
 reference = "rsz repair_timing -recover_power"
-status = "planned"
+status = "in-progress"
 issues = [206]
-note = "Expected impact: medium to high. Own design."
+note = "The phase `recovery` of `optimize` takes cells one size down per pass while the design rules of their nets hold and every setup endpoint keeps the margin of the setup repair; the presets run it only with `opt.recovery.enabled`, which is off. No swap to a higher Vt, no leakage figure, sequential cells stay as they are."
 
 [[capability]]
 guide = "placement/buffering-and-repair#restructuring-and-relocation"

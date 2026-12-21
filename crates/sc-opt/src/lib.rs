@@ -36,6 +36,7 @@ pub mod pass_placer;
 pub mod plan;
 pub mod port;
 pub mod rebuffer;
+pub mod recover;
 pub mod remap;
 pub mod remove;
 pub mod remove_guard;
@@ -56,8 +57,8 @@ pub use engine::drv::RepairDesign;
 pub use guard::{Blocked, Fix, Guard, Object};
 pub use hier_state::{Commit, HierState};
 pub use knobs::{
-    OptBufferKnobs, OptKnobs, OptRebufferKnobs, OptRemapTimingKnobs, OptRepairDesignKnobs,
-    OptRepairTimingKnobs, OptRestructureKnobs,
+    OptBufferKnobs, OptKnobs, OptRebufferKnobs, OptRecoveryKnobs, OptRemapTimingKnobs,
+    OptRepairDesignKnobs, OptRepairTimingKnobs, OptRestructureKnobs,
 };
 pub use names::Names;
 pub use plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch, ResizePlan};

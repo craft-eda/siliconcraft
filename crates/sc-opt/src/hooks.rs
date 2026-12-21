@@ -424,6 +424,46 @@ pub enum RestructureFault {
     SecondJudgementReplaces,
 }
 
+/// A fault of the area recovery (pass `recover_area`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoverFault {
+    /// A cell takes the smallest member of its family in one step, not the next smaller one
+    /// (`recover.smallest_member`).
+    SmallestMember,
+    /// A step is taken without the design-rule trial of the nets around its cell
+    /// (`recover.rules_unchecked`).
+    RulesUnchecked,
+    /// A step is taken without the judgement of the endpoints of its cone
+    /// (`recover.slack_unchecked`).
+    SlackUnchecked,
+    /// The endpoints are held to slack 0, not to the margin of the setup repair
+    /// (`recover.no_margin`).
+    NoMargin,
+    /// Each step is judged with an empty budget: the losses of the steps accepted before it
+    /// in the pass are not counted (`recover.budget_reset`).
+    BudgetReset,
+    /// A part of a pass that the timer judges worse is kept (`recover.keep_worse`).
+    KeepWorse,
+    /// A part that is worse is taken back whole and none of it is tried again
+    /// (`recover.no_retry`).
+    NoRetry,
+    /// The hold endpoints are not read after a pass (`recover.hold_unchecked`).
+    HoldUnchecked,
+    /// A cell with a fixed place is a candidate (`recover.fixed_goes`).
+    FixedGoes,
+    /// A cell on the clock network is a candidate (`recover.clock_goes`).
+    ClockGoes,
+    /// A cell `set_dont_touch` marks is a candidate (`recover.marked_goes`).
+    MarkedGoes,
+    /// The passes do not stop at `opt.recovery.max_passes` (`recover.no_pass_limit`).
+    NoPassLimit,
+    /// The steps of a pass are judged in instance order (`recover.by_instance`).
+    ByInstance,
+    /// A step the slack refused alone is judged again in every pass
+    /// (`recover.judge_settled`).
+    JudgeSettled,
+}
+
 /// A fault of the edit or of the engine, whichever pass it belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -451,6 +491,7 @@ pub enum Fault {
     Datapath(DatapathFault),
     /// A fault of the pass `restructure_timing`.
     Restructure(RestructureFault),
+    Recover(RecoverFault),
 }
 
 impl From<DatapathFault> for Fault {
@@ -508,6 +549,11 @@ impl From<RestructureFault> for Fault {
         Fault::Restructure(f)
     }
 }
+impl From<RecoverFault> for Fault {
+    fn from(f: RecoverFault) -> Fault {
+        Fault::Recover(f)
+    }
+}
 impl From<PhaseFault> for Fault {
     fn from(f: PhaseFault) -> Fault {
         Fault::Phase(f)
@@ -522,7 +568,7 @@ impl From<PhaseFault> for Fault {
 mod bits {
     use super::{
         DatapathFault, DrvFault, EditFault, EngineFault, HoldFault, LogicalFault, PhaseFault,
-        RebufferFault, RemoveFault, RestructureFault, TreesFault, TrialFault,
+        RebufferFault, RecoverFault, RemoveFault, RestructureFault, TreesFault, TrialFault,
     };
 
     pub(super) const EDIT: u8 = 0;
@@ -540,7 +586,8 @@ mod bits {
     pub(super) const DATAPATH: u8 = TRIAL + TrialFault::COUNT;
     pub(super) const RESTRUCTURE: u8 = DATAPATH + DatapathFault::COUNT;
     /// One past the last bit in use.
-    pub(super) const END: u8 = RESTRUCTURE + RestructureFault::COUNT;
+    pub(super) const RECOVER: u8 = RESTRUCTURE + RestructureFault::COUNT;
+    pub(super) const END: u8 = RECOVER + RecoverFault::COUNT;
 
     // `END` is a `u8`, so a table past 255 bits fails to evaluate; the armed set has 256.
     const _: () = assert!(END as usize <= super::SET_BITS, "the faults need more bits");
@@ -563,6 +610,7 @@ impl Fault {
             Fault::Trial(f) => bits::TRIAL + f as u8,
             Fault::Datapath(f) => bits::DATAPATH + f as u8,
             Fault::Restructure(f) => bits::RESTRUCTURE + f as u8,
+            Fault::Recover(f) => bits::RECOVER + f as u8,
         };
         ((b / 128) as usize, 1_u128 << (b % 128))
     }
@@ -719,6 +767,20 @@ pub const MUTATION_NAMES: &[&str] = &[
     "restructure.library_first",
     "restructure.no_rules_again",
     "restructure.second_judgement_replaces",
+    "recover.smallest_member",
+    "recover.rules_unchecked",
+    "recover.slack_unchecked",
+    "recover.no_margin",
+    "recover.budget_reset",
+    "recover.keep_worse",
+    "recover.no_retry",
+    "recover.hold_unchecked",
+    "recover.fixed_goes",
+    "recover.clock_goes",
+    "recover.marked_goes",
+    "recover.no_pass_limit",
+    "recover.by_instance",
+    "recover.judge_settled",
     "trees.threshold_exclusive",
     "trees.corner_placed",
     "remove.fixed_goes",
@@ -829,6 +891,10 @@ mod bit_tests {
                 Fault::Restructure(RestructureFault::CorruptSplices),
                 Fault::Restructure(RestructureFault::SecondJudgementReplaces),
             ),
+            (
+                Fault::Recover(RecoverFault::SmallestMember),
+                Fault::Recover(RecoverFault::JudgeSettled),
+            ),
         ];
         for w in groups.windows(2) {
             assert!(
@@ -926,4 +992,11 @@ impl RestructureFault {
     /// The number of variants: the last one plus one. A variant added after
     /// `UnboundedRegions` changes this line.
     const COUNT: u8 = RestructureFault::SecondJudgementReplaces as u8 + 1;
+}
+
+#[cfg(feature = "testing")]
+impl RecoverFault {
+    /// The number of variants: the last one plus one. A variant added after `JudgeSettled`
+    /// changes this line.
+    const COUNT: u8 = RecoverFault::JudgeSettled as u8 + 1;
 }
