@@ -1,21 +1,25 @@
-//! The hand-off of the 2D result to the 3D grid: each straight run of a net's 2D edges takes a
-//! layer per edge of its direction by a dynamic program along the run (the congestion of the
-//! edge on the layer, a price per via level where the layer changes and per level from the pins),
-//! nets one after the other in net order; then, for a few rounds, every net with an edge on an
-//! overflowed layer is taken out and assigned again on the demand of the others. Every `GCell`
-//! where layers meet (a turn, a branch, a pin, a change of layer) gets the stack of vias between
-//! the lowest and the highest layer there.
+//! The hand-off of the 2D result to the 3D grid by COLA, the layer assignment of Lee and Wang
+//! (`cola08`, IEEE TCAD 27(9), 2008): the nets one at a time in the order of their score, each
+//! by a dynamic program over its tree that minimises the vias (SOLA), a layer being allowed for
+//! an edge only when it keeps the total and the maximum overflow of the 2D result (APEC).
+//! Every `GCell` where layers meet (a turn, a branch, a pin, a change of layer) gets the stack
+//! of vias between the lowest and the highest layer there.
 //!
-//! This is a simple assignment of ours, not the layer assignment of a published router
-//! (NTHU-Route 3.0 follows a layer assignment paper of its own; the design page lists the
-//! departure). It is serial: the choice of a run reads the demand of the runs before it.
+//! The design page lists the rules and what the paper leaves open. Nets whose boxes are
+//! disjoint run in parallel and equal one net after the other in the order.
 
 #![allow(
     clippy::many_single_char_names,
     clippy::cast_possible_wrap,
     clippy::cast_possible_truncation,
-    reason = "tile indices and layers are far below 2^31; short names for grid coordinates"
+    clippy::cast_precision_loss,
+    clippy::struct_excessive_bools,
+    clippy::too_many_arguments,
+    reason = "tile indices, edge counts and layers are far below 2^31 and 2^52; short names for \
+              grid coordinates; one switch per rule; the program takes its net, grid and demand"
 )]
+
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use sc_grid::capacity::TRACK_FRAC_BITS;
 
@@ -29,13 +33,19 @@ use crate::nthu::plane::{Plane, Tile};
 use crate::pattern::GridRun;
 use crate::router::{BATCH_GRAIN, BLOCK, Batcher, NET_GRAIN};
 
-/// The cost of a via level, in the units of the fill of an edge (1000 for a full edge).
-/// The cost of a via level, in the units of the fill of an edge (1000 for a full edge).
-const VIA_COST: i64 = 300;
-/// The cost of an edge per layer index above the lowest, which keeps runs low.
+/// The weight of one fixed point unit of congestion violation against a via level. It only
+/// orders the fallback of an edge that has no allowed layer; a net has far fewer via levels
+/// than this.
+const VIOLATION: i64 = 1 << 40;
+/// The weight of one via level: above the sum of the tie-break costs of any net.
+const VIA: i64 = 1 << 26;
+/// The cost of an edge per layer index above the lowest (tie-break only).
 const HEIGHT_COST: i64 = 15;
-/// The cost of an edge with demand above its capacity.
-const OVER_COST: i64 = 1_000_000_000;
+/// The factors `alpha` and `beta` of the score of a net, equal as in the paper.
+const ALPHA: f64 = 1.0;
+/// The weight `gamma` of the average density in the score. The paper says "much smaller than
+/// `alpha` and `beta`" and uses it for tie-breaking; the value is ours.
+const GAMMA: f64 = 0.01;
 
 /// A straight run of 2D edges: horizontal or not, its row or column, its first and last tile
 /// along it.
@@ -134,8 +144,28 @@ pub struct Faults {
     pub parent_only: bool,
     /// The layer of a pin is not part of the stack of its tile.
     pub no_pin_stack: bool,
-    /// The demand of the tile is not read: an edge over its capacity costs what an empty one does.
-    pub no_capacity: bool,
+    /// The maximum overflow condition of APEC is not checked.
+    pub no_max_condition: bool,
+    /// The total overflow condition of APEC is not checked.
+    pub no_total_condition: bool,
+    /// The cycles of a net are kept: an edge that closes one takes its best layer alone.
+    pub keep_cycles: bool,
+    /// The nets go shortest first (fewest edges) and not by the score of the paper.
+    pub shortest_first: bool,
+    /// Among layers of equal via cost the lowest layer wins, not the one with the least fill.
+    pub no_fill_tie: bool,
+}
+
+/// The congestion the assignment must keep: the overflow `o1` of every 2D edge (edge `2 t` is
+/// horizontal into tile `t`, `2 t + 1` vertical) in tracks with [`TRACK_FRAC_BITS`] fractional
+/// bits, and the most overflow `bound` a layer edge may have, per direction (index 1 for
+/// horizontal): `ceil(MO / k)` for the `k` layers of the direction.
+#[derive(Clone, Copy)]
+pub struct Congestion<'a> {
+    /// Overflow of each 2D edge.
+    pub o1: &'a [i64],
+    /// The bound on a layer edge, vertical then horizontal.
+    pub bound: [i64; 2],
 }
 
 /// The most that stands for "not allowed" in a cost; sums saturate here.
@@ -143,7 +173,7 @@ const INF: i64 = 1 << 60;
 
 fn pin_pay(on: bool, pin: usize, l: usize, nl: usize) -> i64 {
     if on {
-        VIA_COST * pin.min(nl - 1).abs_diff(l) as i64
+        VIA * pin.min(nl - 1).abs_diff(l) as i64
     } else {
         0
     }
@@ -153,31 +183,68 @@ fn add(a: i64, b: i64) -> i64 {
     (a + b).min(INF)
 }
 
-/// The cost of edge `e` on layer `l`: [`OVER_COST`] per unit above capacity, else the fill of
-/// the tile (and a little for the height). Wrong-direction layers are [`INF`].
-fn edge_cost(
+/// The cost of edge `geo` on every layer: the tie-break cost for a layer APEC allows (the paper
+/// leaves ties between layers of equal via cost open; the fill of the layer edge, then the
+/// layer index, is ours and measured), 0 with [`Faults::no_fill_tie`], [`INF`] for the others and
+/// for the layers of the other direction. The two conditions are the two of the paper: the
+/// overflow of the layer edge after the assignment is at most the bound, and the overflow of
+/// the layer edges of the 2D edge after it is at most the overflow of the 2D edge. When no
+/// layer of the direction is allowed (the capacities are fractions, so the proof of the paper
+/// that one always is does not hold), each layer of the direction costs its violation and the
+/// program takes the least.
+fn edge_costs(
     grid: &RouteGrid,
     cur: &DemandMap,
+    cong: &Congestion,
     geo: (usize, bool, i64),
-    l: usize,
     faults: Faults,
-) -> i64 {
+) -> Vec<i64> {
     let (t, horizontal, len) = geo;
-    if grid.horizontal(l) != horizontal {
-        return INF;
+    let nl = grid.layers();
+    let e = 2 * t + usize::from(!horizontal);
+    let unit = 1_i64 << TRACK_FRAC_BITS;
+    let mut now = vec![0_i64; nl];
+    let mut then = vec![0_i64; nl];
+    let mut then_dem = vec![0_i64; nl];
+    let mut sum = 0_i64;
+    for l in (0..nl).filter(|&l| grid.horizontal(l) == horizontal) {
+        let cap = i64::from(grid.cap().tracks(l, t as sc_grid::Tile));
+        let d = i64::from(cur.get(l, t)) / len.max(1);
+        now[l] = ((d * unit) - cap).max(0);
+        then[l] = (((d + 1) * unit) - cap).max(0);
+        then_dem[l] = (d + 1) * unit;
+        sum += now[l];
     }
-    #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
-    let free = grid.cap().length(l, t as sc_grid::Tile);
-    if faults.no_capacity {
-        return HEIGHT_COST * l as i64;
-    }
-    let d = (i64::from(cur.get(l, t)) + len) << TRACK_FRAC_BITS;
-    HEIGHT_COST * l as i64
-        + if d > free {
-            OVER_COST + (d - free).min(OVER_COST)
+    let bound = cong.bound[usize::from(horizontal)];
+    let mut out = vec![INF; nl];
+    let mut viol = vec![INF; nl];
+    for l in (0..nl).filter(|&l| grid.horizontal(l) == horizontal) {
+        let max = if faults.no_max_condition {
+            0
         } else {
-            d * 1000 / free.max(1)
+            (then[l] - bound).max(0)
+        };
+        let total = if faults.no_total_condition {
+            0
+        } else {
+            (sum - now[l] + then[l] - cong.o1[e]).max(0)
+        };
+        viol[l] = max + total;
+        if viol[l] == 0 {
+            out[l] = if faults.no_fill_tie {
+                0
+            } else {
+                let cap = i64::from(grid.cap().tracks(l, t as sc_grid::Tile)).max(1);
+                HEIGHT_COST * l as i64 + (then_dem[l] * 1000 / cap).min(4000)
+            };
         }
+    }
+    if out.iter().all(|&c| c == INF) {
+        for l in (0..nl).filter(|&l| grid.horizontal(l) == horizontal) {
+            out[l] = viol[l].saturating_mul(VIOLATION).min(INF / 4);
+        }
+    }
+    out
 }
 
 /// The tiles of a net's edges as a spanning forest.
@@ -260,6 +327,25 @@ fn forest(nx: usize, edges: &[usize], pins: &[Tile]) -> Forest {
     }
 }
 
+/// The sorted `edges` of a net without the edges that close a cycle: the tree of a breadth first
+/// search from its first pin tile (the preprocessing of the paper, which removes an arbitrary
+/// set of edges from each cycle; the connections of the net stay).
+#[must_use]
+pub fn remove_cycles(nx: usize, edges: &[usize], pins: &[Tile]) -> Vec<usize> {
+    let fo = forest(nx, edges, pins);
+    let mut keep = vec![false; edges.len()];
+    for &v in &fo.order {
+        if fo.pedge[v] != usize::MAX {
+            keep[fo.pedge[v]] = true;
+        }
+    }
+    edges
+        .iter()
+        .zip(keep)
+        .filter_map(|(&e, k)| k.then_some(e))
+        .collect()
+}
+
 /// What the upward sweep found: for each tile and layer of its parent edge the least cost of
 /// the subtree and the range of layers that gives it, and the range at each root.
 struct Sweep {
@@ -274,7 +360,8 @@ struct Costs {
     horizontal: Vec<bool>,
 }
 
-/// The upward sweep: `f(v, l)` of every tile, children before parents.
+/// The upward sweep: `mvc(v, l)` of every tile, children before parents. A tile pays one via
+/// level for each level of the stack from its lowest to its highest layer.
 fn sweep_up(grid: &RouteGrid, pin: usize, fo: &Forest, c: &Costs, faults: Faults) -> Sweep {
     let nl = grid.layers();
     let n = fo.n;
@@ -290,7 +377,7 @@ fn sweep_up(grid: &RouteGrid, pin: usize, fo: &Forest, c: &Costs, faults: Faults
         // cost[lo][hi]: the stack plus the best layer of each child inside the range.
         for lo in 0..nl {
             for hi in lo..nl {
-                cost[lo * nl + hi] = VIA_COST * (hi - lo) as i64;
+                cost[lo * nl + hi] = VIA * (hi - lo) as i64;
             }
         }
         for &ch in &fo.children[v] {
@@ -315,7 +402,7 @@ fn sweep_up(grid: &RouteGrid, pin: usize, fo: &Forest, c: &Costs, faults: Faults
                         let best = (0..nl)
                             .map(|l2| {
                                 let up = add(c.ecost[k][l2], sw.f[ch][l2]);
-                                add(up, VIA_COST * l.abs_diff(l2) as i64)
+                                add(up, VIA * l.abs_diff(l2) as i64)
                             })
                             .min()
                             .unwrap_or(INF);
@@ -388,7 +475,7 @@ fn sweep_down(nl: usize, fo: &Forest, c: &Costs, sw: &Sweep, faults: Faults) -> 
             for l in span {
                 let mut g = add(c.ecost[k][l], sw.f[ch][l]);
                 if faults.parent_only {
-                    g = add(g, VIA_COST * usize::from(r[0]).abs_diff(l) as i64);
+                    g = add(g, VIA * usize::from(r[0]).abs_diff(l) as i64);
                 }
                 if g < bc {
                     (bl, bc) = (l, g);
@@ -401,18 +488,22 @@ fn sweep_down(nl: usize, fo: &Forest, c: &Costs, sw: &Sweep, faults: Faults) -> 
     out
 }
 
-/// The layer of each edge of one net, in the order of the sorted `edges`.
+/// The layer of each edge of one net, in the order of the sorted `edges`: SOLA with the layers
+/// APEC allows.
 ///
-/// The net's edges form a tree on its tiles (an edge that closes a cycle takes its cheapest
-/// layer on its own). For a tile `v` and the layer `l` of the edge to its parent, `f(v, l)` is
-/// the least cost of the subtree below, where the tile pays `VIA_COST` for each level of the
-/// stack from the lowest to the highest layer that touches it (the layer of a pin included),
-/// and each child edge on layer `l'` pays its own cost and `f(child, l')`. For a range of
-/// layers `[lo, hi]` the children choose independently the best layer in it, so each tile
-/// tries every range.
+/// The net's edges form a tree on its tiles (an edge that closes a cycle takes its allowed
+/// layer on its own; [`remove_cycles`] leaves none). For a tile `v` and the layer `l` of the
+/// edge to its parent, `mvc(v, l)` is the least cost of the subtree below, where the tile pays
+/// one via level for each level of the stack from the lowest to the highest layer that touches
+/// it (the layer of a pin included), and each child edge on layer `l'` pays `mvc(child, l')`
+/// and is infinite on a layer APEC does not allow. For a range of layers `[lo, hi]` the
+/// children choose independently the best layer in it, so each tile tries every range (the
+/// recurrence of the paper enumerates the layers of the children; the result is the same).
+/// Ties go to the lowest layer.
 pub fn solve_net(
     grid: &RouteGrid,
     cur: &DemandMap,
+    cong: &Congestion,
     nx: usize,
     edges: &[usize],
     pins: &[Tile],
@@ -425,11 +516,7 @@ pub fn solve_net(
     let costs = Costs {
         ecost: geo
             .iter()
-            .map(|&g| {
-                (0..nl)
-                    .map(|l| edge_cost(grid, cur, g, l, faults))
-                    .collect()
-            })
+            .map(|&g| edge_costs(grid, cur, cong, g, faults))
             .collect(),
         horizontal: geo.iter().map(|g| g.1).collect(),
     };
@@ -451,13 +538,15 @@ pub fn solve_net(
     out
 }
 
-/// The cost of giving the sorted `edges` of a net the `layers`: each edge's cost plus
-/// `VIA_COST` per level of the stack at each tile (from the lowest to the highest layer of the
-/// edges there and of the pin on it). The program of [`solve_net`] minimises it.
+/// The cost of giving the sorted `edges` of a net the `layers`: the via levels of the stacks at
+/// each tile (from the lowest to the highest layer of the edges there and of the pin on it),
+/// and [`INF`] when an edge is on a layer APEC does not allow. The program of [`solve_net`]
+/// minimises it.
 #[must_use]
 pub fn net_cost(
     grid: &RouteGrid,
     cur: &DemandMap,
+    cong: &Congestion,
     nx: usize,
     edges: &[usize],
     pins: &[Tile],
@@ -468,10 +557,8 @@ pub fn net_cost(
     let mut at: Vec<(usize, usize)> = Vec::new();
     for (&e, &l) in edges.iter().zip(layers) {
         let l = usize::from(l);
-        total = add(
-            total,
-            edge_cost(grid, cur, edge_geo(grid, nx, e), l, Faults::default()),
-        );
+        let c = edge_costs(grid, cur, cong, edge_geo(grid, nx, e), Faults::default());
+        total = add(total, c[l]);
         let t = e / 2;
         at.push((t, l));
         at.push((if e.is_multiple_of(2) { t - 1 } else { t - nx }, l));
@@ -489,9 +576,66 @@ pub fn net_cost(
             hi = hi.max(at[i].1);
             i += 1;
         }
-        total = add(total, VIA_COST * (hi - lo) as i64);
+        total = add(total, VIA * (hi - lo) as i64);
     }
     total
+}
+
+/// What the score of a net reads of its 2D route.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NetStat {
+    /// The wire length: the number of 2D edges (all have the same length in the paper).
+    pub length: usize,
+    /// The number of pins.
+    pub pins: usize,
+    /// The average density of its edges: their demand over their capacity.
+    pub density: f64,
+}
+
+/// The net order of the paper: `Score = alpha / Length + beta PinNum + gamma AvgDensity`
+/// sorted in decreasing order (`alpha = beta`, `gamma` much smaller), ties by net. `stats`
+/// holds `None` for a net with nothing to assign. With [`Faults::shortest_first`] the order is
+/// the fewest edges first.
+#[must_use]
+pub fn net_order(stats: &[Option<NetStat>], faults: Faults) -> Vec<usize> {
+    let mut v: Vec<(f64, usize)> = stats
+        .iter()
+        .enumerate()
+        .filter_map(|(ni, s)| {
+            s.map(|s| {
+                let score = if faults.shortest_first {
+                    -(s.length as f64)
+                } else {
+                    ALPHA / s.length.max(1) as f64 + ALPHA * s.pins as f64 + GAMMA * s.density
+                };
+                (score, ni)
+            })
+        })
+        .collect();
+    v.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    v.into_iter().map(|x| x.1).collect()
+}
+
+/// The overflow `o1` of the 2D edges after the preprocessing (`demand` of each edge, `cap` the
+/// capacity in tracks) in fixed point, and the bound of a layer edge per direction: the
+/// largest overflow over the `layers` of the direction, rounded up to whole tracks (the
+/// paper's `ceil(MO / k)`, with the `k` layers of the direction in place of the `k / 2` of its
+/// preferred direction form).
+#[must_use]
+pub fn congestion_of(demand: &[u32], cap: &[f64], layers: [usize; 2]) -> (Vec<i64>, [i64; 2]) {
+    let unit = f64::from(1_u32 << TRACK_FRAC_BITS);
+    let o1: Vec<i64> = demand
+        .iter()
+        .zip(cap)
+        .map(|(&d, &c)| ((f64::from(d) - c) * unit).round().max(0.0) as i64)
+        .collect();
+    let mo = o1.iter().copied().max().unwrap_or(0);
+    let whole = 1_i64 << TRACK_FRAC_BITS;
+    let bound = |k: usize| {
+        let per = mo.cast_unsigned().div_ceil(k.max(1) as u64);
+        (per.div_ceil(whole.cast_unsigned()) * whole.cast_unsigned()).cast_signed()
+    };
+    (o1, [bound(layers[0]), bound(layers[1])])
 }
 
 /// A net's sorted edges and the layer of each.
@@ -508,6 +652,13 @@ fn put(grid: &RouteGrid, cur: &DemandMap, nx: usize, edges: &[usize], layers: &[
     }
 }
 
+/// What the first pass finds of a net.
+struct Prep {
+    edges: Vec<usize>,
+    bbox: ((GIdx, GIdx), (GIdx, GIdx)),
+    stat: Option<NetStat>,
+}
+
 /// Assigns the 2D routes of `plane` to layers: the maze routes of every net with a route, and
 /// the demand they put on `cur`. `pin_layer` is the layer the pins are on (below 0: under the
 /// lowest layer, the stack from there is left to the lengths).
@@ -518,10 +669,28 @@ pub(crate) fn assign(
     cur: &DemandMap,
     window: usize,
 ) -> Result<MazeStore, Diagnostic> {
-    let (nx, _) = plane.side();
+    assign_with(grid, plane, pin_layer, cur, window, Faults::default())
+}
+
+/// [`assign`] with rules switched off.
+///
+/// # Errors
+/// A spent budget or a cancel.
+pub fn assign_with(
+    grid: &RouteGrid,
+    plane: &Plane,
+    pin_layer: i32,
+    cur: &DemandMap,
+    window: usize,
+    faults: Faults,
+) -> Result<MazeStore, Diagnostic> {
+    let (nx, ny) = plane.side();
     let nets = plane.nets();
     let pin = usize::try_from(pin_layer.max(0)).unwrap_or(0);
-    // The edges of every net and their box, per chunk of nets in parallel.
+    // The edges of every net without its cycles, its box, its score inputs and the demand of
+    // the 2D edges that is left, per chunk of nets in parallel (integer sums, so the demand is
+    // the same at any thread count).
+    let d1: Vec<AtomicU32> = (0..2 * nx * ny).map(|_| AtomicU32::new(0)).collect();
     let ids: Vec<usize> = (0..nets.len().div_ceil(NET_GRAIN)).collect();
     let parts = try_map(&ids, |_, &c| {
         let lo = c * NET_GRAIN;
@@ -530,9 +699,32 @@ pub(crate) fn assign(
             .map(|ni| {
                 let n = &nets[ni];
                 if n.npins == 0 || n.tps.iter().all(|t| t.route.len() < 2) {
-                    return (Vec::new(), ((0, 0), (0, 0)));
+                    return Prep {
+                        edges: Vec::new(),
+                        bbox: ((0, 0), (0, 0)),
+                        stat: None,
+                    };
                 }
-                let edges = plane.net_edges(ni);
+                let all = plane.net_edges(ni);
+                let pins = &n.nodes[..n.npins];
+                let (mut dem, mut cap) = (0.0_f64, 0.0_f64);
+                for &e in &all {
+                    dem += f64::from(plane.demand(e));
+                    cap += plane.capacity(e);
+                }
+                let stat = NetStat {
+                    length: all.len(),
+                    pins: n.npins,
+                    density: dem / cap.max(0.001),
+                };
+                let edges = if faults.keep_cycles {
+                    all
+                } else {
+                    remove_cycles(nx, &all, pins)
+                };
+                for &e in &edges {
+                    d1[e].fetch_add(1, Ordering::Relaxed);
+                }
                 let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
                 for &e in &edges {
                     let t = e / 2;
@@ -543,32 +735,42 @@ pub(crate) fn assign(
                     }
                 }
                 let g = |v: usize| GIdx::try_from(v).unwrap_or(GIdx::MAX);
-                (edges, ((g(x0), g(y0)), (g(x1), g(y1))))
+                Prep {
+                    edges,
+                    bbox: ((g(x0), g(y0)), (g(x1), g(y1))),
+                    stat: Some(stat),
+                }
             })
             .collect::<Vec<_>>())
     })?;
-    let (mut edges_of, boxes): (Vec<Vec<usize>>, Vec<_>) = parts.into_iter().flatten().unzip();
-    // Shorter nets first (ties by net): they have the fewest ways to go, and the long nets
-    // that come last take the layers that are left.
-    let mut order: Vec<(usize, usize)> = (0..nets.len())
-        .filter(|&ni| !edges_of[ni].is_empty())
-        .map(|ni| (edges_of[ni].len(), ni))
-        .collect();
-    order.sort_unstable();
+    let preps: Vec<Prep> = parts.into_iter().flatten().collect();
+    let demand: Vec<u32> = d1.iter().map(|d| d.load(Ordering::Relaxed)).collect();
+    let cap: Vec<f64> = (0..2 * nx * ny).map(|e| plane.capacity(e)).collect();
+    let dir = |h: bool| {
+        (0..grid.layers())
+            .filter(|&l| grid.horizontal(l) == h)
+            .count()
+    };
+    let (o1, bound) = congestion_of(&demand, &cap, [dir(false), dir(true)]);
+    let cong = Congestion { o1: &o1, bound };
+    let stats: Vec<Option<NetStat>> = preps.iter().map(|p| p.stat).collect();
+    let order = net_order(&stats, faults);
+    let boxes: Vec<_> = preps.iter().map(|p| p.bbox).collect();
+    let mut edges_of: Vec<Vec<usize>> = preps.into_iter().map(|p| p.edges).collect();
     let mut layers_of: Vec<Vec<u8>> = vec![Vec::new(); nets.len()];
     // Nets whose boxes are disjoint (in blocks) read and write disjoint demand, so a batch of
     // them equals one net after the other in the order.
     let mut batcher = Batcher::new(grid, order.len(), BLOCK);
     let mut batch: Vec<usize> = Vec::new();
-    while batcher.next(|k| boxes[order[k].1], window, &mut batch) {
+    while batcher.next(|k| boxes[order[k]], window, &mut batch) {
         let groups: Vec<&[usize]> = batch.chunks(BATCH_GRAIN).collect();
         let solved = try_map(&groups, |_, grp| {
             Ok(grp
                 .iter()
                 .map(|&k| {
-                    let ni = order[k].1;
+                    let ni = order[k];
                     let pins = &nets[ni].nodes[..nets[ni].npins];
-                    let l = solve_net(grid, cur, nx, &edges_of[ni], pins, pin, Faults::default());
+                    let l = solve_net(grid, cur, &cong, nx, &edges_of[ni], pins, pin, faults);
                     put(grid, cur, nx, &edges_of[ni], &l);
                     (ni, l)
                 })

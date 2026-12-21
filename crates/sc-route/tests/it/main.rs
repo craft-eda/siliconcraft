@@ -20,6 +20,7 @@ mod edges;
 mod estimator;
 mod maze;
 mod nthu;
+mod nthu_assign;
 mod obs;
 mod pattern;
 mod reserve;
