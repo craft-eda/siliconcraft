@@ -1,0 +1,134 @@
+# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate"})
+# MUTATE: restructure.no_rules_again
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.02 0.05
+sdc create_clock -name clk -period 0.2
+sdc set_input_delay 0 -clock clk [get_ports a]
+sdc set_input_transition 0.02 [get_ports a]
+sdc set_input_delay -3 -clock clk [get_ports b]
+sdc set_input_transition 0.02 [get_ports b]
+sdc set_output_delay 0 -clock clk [get_ports y]
+sdc set_load 0.05 [get_ports y]
+die 0 0 600000 100000
+pin a 0 50000
+pin b 400000 70000
+pin y 100000 50000
+pin w0 402000 70000
+pin w1 404000 70000
+pin w2 406000 70000
+pin w3 408000 70000
+pin w4 410000 70000
+place g0 398000 50000
+place g1 399000 50000
+place g3 400000 50000
+place gs 400000 60000
+place l0 402000 62000
+place l1 404000 62000
+place l2 406000 62000
+place l3 408000 62000
+place l4 410000 62000
+module top (a, b, y, w0, w1, w2, w3, w4);
+  input a;
+  input b;
+  output y;
+  output w0;
+  output w1;
+  output w2;
+  output w3;
+  output w4;
+  wire n1;
+  wire n2;
+  wire z;
+  sky130_fd_sc_hd__inv_1 g0 (.A(a), .Y(n1));
+  sky130_fd_sc_hd__inv_1 g1 (.A(n1), .Y(n2));
+  sky130_fd_sc_hd__inv_1 gs (.A(b), .Y(z));
+  sky130_fd_sc_hd__inv_8 l0 (.A(z), .Y(w0));
+  sky130_fd_sc_hd__inv_8 l1 (.A(z), .Y(w1));
+  sky130_fd_sc_hd__inv_8 l2 (.A(z), .Y(w2));
+  sky130_fd_sc_hd__inv_8 l3 (.A(z), .Y(w3));
+  sky130_fd_sc_hd__inv_4 l4 (.A(z), .Y(w4));
+  sky130_fd_sc_hd__nand2_1 g3 (.A(n2), .B(z), .Y(y));
+endmodule
+# CHECK: die 0 0 600000 100000
+# CHECK-NEXT: pin a 0 50000
+# CHECK-NEXT: pin b 400000 70000
+# CHECK-NEXT: pin y 100000 50000
+# CHECK-NEXT: pin w0 402000 70000
+# CHECK-NEXT: pin w1 404000 70000
+# CHECK-NEXT: pin w2 406000 70000
+# CHECK-NEXT: pin w3 408000 70000
+# CHECK-NEXT: pin w4 410000 70000
+# CHECK-NEXT: place l0 402000 62000
+# CHECK-NEXT: place l1 404000 62000
+# CHECK-NEXT: place l2 406000 62000
+# CHECK-NEXT: place l3 408000 62000
+# CHECK-NEXT: place l4 410000 62000
+# CHECK-NEXT: place g4 400000 60000
+# CHECK-NEXT: place g5 400000 50000
+# CHECK-NEXT: module top (a, b, y, w0, w1, w2, w3, w4);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   input b;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   output w0;
+# CHECK-NEXT:   output w1;
+# CHECK-NEXT:   output w2;
+# CHECK-NEXT:   output w3;
+# CHECK-NEXT:   output w4;
+# CHECK-NEXT:   wire n1;
+# CHECK-NEXT:   wire n2;
+# CHECK-NEXT:   wire z;
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_8 l0 (
+# CHECK-NEXT:     .A(z),
+# CHECK-NEXT:     .Y(w0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_8 l1 (
+# CHECK-NEXT:     .A(z),
+# CHECK-NEXT:     .Y(w1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_8 l2 (
+# CHECK-NEXT:     .A(z),
+# CHECK-NEXT:     .Y(w2)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_8 l3 (
+# CHECK-NEXT:     .A(z),
+# CHECK-NEXT:     .Y(w3)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_4 l4 (
+# CHECK-NEXT:     .A(z),
+# CHECK-NEXT:     .Y(w4)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_2 g4 (
+# CHECK-NEXT:     .A(b),
+# CHECK-NEXT:     .Y(z)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_4 g5 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .B(z),
+# CHECK-NEXT:     .Y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK: // diag OPT0130: repaired 0 nets over 0 levels: 0 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 0 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 1 and the capacitance limits by 1)
+# CHECK: // diag OPT0126: 1 endpoints have no move at any driver of their worst path, the first is endpoint 1
+# CHECK-NEXT: // diag OPT0230: the setup repair of round 1 of the restructuring left the nets the covers touched with 1 design-rule violations, 0 before the round, and the design with 1, 0 before: the design-rule repair runs again
+# CHECK: // diag OPT0130: repaired 1 nets over 2 levels: 0 buffers, 1 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 1 -> 0, capacitance 0 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 1 and the capacitance limits by 1)
+# CHECK-NEXT: // diag OPT0168: round 1 of the restructuring covered 1 regions again (4 cells replaced by 2) and repaired the design rules and the setup timing of the result: worst slack -499.029 -> -447.571 ps after the covers -> -326.921 ps after the repair, total negative slack -499.029 -> -326.921 ps, area 66.314 -> 58.806 um2 after the covers -> 66.314 um2; the round is kept
+# CHECK-NEXT: // diag OPT0164: round 2 of the restructuring made no edit: every one of 1 regions has the cells its cover gives; the rounds end

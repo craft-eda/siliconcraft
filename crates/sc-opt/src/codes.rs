@@ -205,6 +205,8 @@ pub const RESTRUCTURE_KEPT: Code = Code::note("OPT0168");
 /// Regions of a restructure round were covered in their own form: the arrival-driven form has
 /// no cover.
 pub const RESTRUCTURE_FORM_UNCOVERED: Code = Code::note("OPT0169");
+/// The design-rule repair of a restructure round ran again after its setup repair.
+pub const RESTRUCTURE_RULES_AGAIN: Code = Code::note("OPT0230");
 /// A pass of the area recovery could not be taken back.
 pub const REMAP_RECOVER_UNDO_FAILED: Code = Code::error("OPT0087");
 /// Nets that need more than one stage of the largest allowed buffer (`select = stage`).
@@ -679,7 +681,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RESTRUCTURE_RULES,
         summary: "a restructure round was undone for the design rules",
-        explanation: "A round of the phase `restructure` of `optimize` made the placed timing better by the rule of the phase, and the nets its covers touched (the nets its regions read and the nets on the pins of the cells the covers made) have more violations of the transition, capacitance and fanout limits after the repair of the round than before the round, or the design as a whole has more (the repair of the round moves sinks to new nets, which the first count does not read). A buffer that a cover took out was needed for a limit. The whole round is taken back and the rounds end. The message gives the figures of the round and both counts, each before and after. Severity: note.",
+        explanation: "A round of the phase `restructure` of `optimize` made the placed timing better by the rule of the phase, and the nets its covers touched (the nets its regions read and the nets on the pins of the cells the covers made) have more violations of the transition, capacitance and fanout limits after the repair of the round than before the round, or the design as a whole has more (the repair of the round moves sinks to new nets, which the first count does not read). A buffer that a cover took out was needed for a limit. The design-rule repair ran once more behind the setup repair (`OPT0230`) and did not mend the round. The whole round is taken back and the rounds end. The message gives the figures of the round after its setup repair, before that second repair, and both counts, each before the round and after the setup repair. Severity: note.",
+    },
+    CodeInfo {
+        code: RESTRUCTURE_RULES_AGAIN,
+        summary: "the design-rule repair of a restructure round ran again",
+        explanation: "A round of the phase `restructure` of `optimize` runs the design-rule repair and then the setup repair on its covers. The setup repair makes cells larger and moves sinks, and that put a net over a transition, capacitance or fanout limit that held before: after it the nets the covers touched, or the design as a whole, had more violations than before the round, while the timing was better by the rule of the phase. The design-rule repair ran once more on the design and the placed timer judged the round again after it. A round that this repair does not mend is taken back for the design rules (`OPT0167`). The message gives the round and both counts, each after the setup repair and before the round. The note is dropped with a round that is taken back. Severity: note.",
     },
     CodeInfo {
         code: RESTRUCTURE_KEPT,
@@ -996,6 +1003,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 127);
+        assert_eq!(CODES.len(), 128);
     }
 }

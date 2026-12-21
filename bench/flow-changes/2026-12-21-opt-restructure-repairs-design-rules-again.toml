@@ -1,0 +1,4 @@
+subject = "feat(opt): a restructure round repairs the design rules again when its setup repair broke one"
+date = "2026-12-21"
+text = "A round of the phase restructure of optimize runs the design-rule repair once more when its setup repair left more design-rule violations than there were before the round, and is judged after it. A round that was taken back for a few such violations is now kept, so the numbers after the step timing_gp change in the runs where that happens; every other run is the same."
+stages = ["placement", "cts", "routing"]

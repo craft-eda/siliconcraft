@@ -121,6 +121,8 @@ fn restructure_fault_of(name: &str) -> Option<RestructureFault> {
         "restructure.no_least_gain" => RestructureFault::NoLeastGain,
         "restructure.no_form_note" => RestructureFault::NoFormNote,
         "restructure.library_first" => RestructureFault::LibraryFirst,
+        "restructure.no_rules_again" => RestructureFault::NoRulesAgain,
+        "restructure.second_judgement_replaces" => RestructureFault::SecondJudgementReplaces,
         _ => return None,
     })
 }

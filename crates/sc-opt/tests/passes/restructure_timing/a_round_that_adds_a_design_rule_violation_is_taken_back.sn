@@ -1,5 +1,6 @@
 # RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate"})
 # MUTATE: restructure.rules_unchecked
+# MUTATE: restructure.second_judgement_replaces
 sc.netlist 1
 liberty ../../../../sc-cmd-timing/tests/libs/timing.lib
 tech_lef ../../../../sc-cmd-timing/tests/libs/timing.tlef

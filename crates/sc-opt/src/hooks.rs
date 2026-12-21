@@ -415,6 +415,13 @@ pub enum RestructureFault {
     /// The usable library is built before the stop of a design with no slack to gain
     /// (`restructure.library_first`).
     LibraryFirst,
+    /// The design-rule repair does not run again after the setup repair of a round left more
+    /// design-rule violations than before the round (`restructure.no_rules_again`).
+    NoRulesAgain,
+    /// The judgement after the second design-rule repair of a round replaces the first also
+    /// when it does not keep the round, so a round that repair did not mend is taken back with
+    /// the figures after it (`restructure.second_judgement_replaces`).
+    SecondJudgementReplaces,
 }
 
 /// A fault of the edit or of the engine, whichever pass it belongs to.
@@ -710,6 +717,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "restructure.no_least_gain",
     "restructure.no_form_note",
     "restructure.library_first",
+    "restructure.no_rules_again",
+    "restructure.second_judgement_replaces",
     "trees.threshold_exclusive",
     "trees.corner_placed",
     "remove.fixed_goes",
@@ -818,7 +827,7 @@ mod bit_tests {
             ),
             (
                 Fault::Restructure(RestructureFault::CorruptSplices),
-                Fault::Restructure(RestructureFault::LibraryFirst),
+                Fault::Restructure(RestructureFault::SecondJudgementReplaces),
             ),
         ];
         for w in groups.windows(2) {
@@ -916,5 +925,5 @@ impl TrialFault {
 impl RestructureFault {
     /// The number of variants: the last one plus one. A variant added after
     /// `UnboundedRegions` changes this line.
-    const COUNT: u8 = RestructureFault::LibraryFirst as u8 + 1;
+    const COUNT: u8 = RestructureFault::SecondJudgementReplaces as u8 + 1;
 }

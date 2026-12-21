@@ -44,7 +44,12 @@
 //!    The new cells keep the size the cover gave them until then: the design-rule repair
 //!    sizes or buffers a cell that breaks a limit, the setup repair sizes the cells its
 //!    endpoints need, and a cell off the critical paths stays small. Sizing every new cell to
-//!    a gain before the repair costs area the repair does not give back;
+//!    a gain before the repair costs area the repair does not give back. The setup repair
+//!    makes cells larger and moves sinks, and its moves hold the capacitance limit of the net
+//!    in front but not the slew at its other loads, so it can put a net it did not edit over
+//!    a limit. When the timing after it is a gain and the nets the covers touched or the
+//!    design have more design-rule violations than before the round, the design-rule repair
+//!    runs once more (`OPT0230`) before the judge;
 //! 6. the block is kept when the placed timer after the repair has a worst slack more than
 //!    `opt.repair_timing.wns_band_pct` of the shortest clock period above the one before the
 //!    round (`gains`, `crate::engine::legacy::beyond_band`: inside that band the setup repair
@@ -52,7 +57,7 @@
 //!    covers touched nor the design as a whole have more design-rule violations than before
 //!    (`OPT0167`; the second count is for the sinks the repair moved to a new net). Otherwise the whole
 //!    block, the covers and the repair, is taken back through the journal and the rounds end
-//!    (`OPT0160`); the notes and metrics of its two repairs are dropped with it. A kept round
+//!    (`OPT0160`); the notes and metrics of its repairs are dropped with it. A kept round
 //!    is followed by the next, up to `opt.restructure.rounds`.
 //!
 //! The phase does nothing on a design that meets its timing (`OPT0161`), and stops when a
@@ -91,11 +96,11 @@
 //! small beside the repair of the round, which is the cost of the phase and has the parallel
 //! structure of `repair_setup`. Peak memory is the wave size times the largest region
 //! (`opt.restructure.region_cost`), plus the gate list and net view of `EngineState`, the pin
-//! tables of the timer view, the diagnostics of the two repairs of one round (held until the
+//! tables of the timer view, the diagnostics of the repairs of one round (held until the
 //! round is judged) and the journal of the database. A flow run keeps every commit of the
 //! session for undo, whatever marks are open, so the journal grows with the edits of each
 //! round and is bounded by `opt.restructure.rounds` times the edits of one round (its covers
-//! and its two repairs). The output is the same at any thread count: every
+//! and its repairs). The output is the same at any thread count: every
 //! parallel step writes one slot per input, in input order.
 
 use std::collections::BTreeMap;
@@ -130,7 +135,7 @@ use serde::Serialize;
 use crate::codes::{
     RESTRUCTURE_FORM_UNCOVERED, RESTRUCTURE_KEPT, RESTRUCTURE_MET, RESTRUCTURE_NO_GAIN,
     RESTRUCTURE_NO_GATE, RESTRUCTURE_NO_SLACK, RESTRUCTURE_NO_UNIT, RESTRUCTURE_ROUND_LIMIT,
-    RESTRUCTURE_RULES, RESTRUCTURE_UNDO_FAILED,
+    RESTRUCTURE_RULES, RESTRUCTURE_RULES_AGAIN, RESTRUCTURE_UNDO_FAILED,
 };
 use crate::engine::legacy::{beyond_band, shortest_period};
 use crate::hooks::{RestructureFault, armed};
@@ -169,7 +174,9 @@ pub struct RestructureRound {
     pub kept: bool,
     /// The figures after the covers, before the setup repair of the round.
     pub covered: RestructureFigures,
-    /// The figures after the setup repair of the round (before the round is taken back).
+    /// The figures after the repair of the round that the judge read (before the round is
+    /// taken back): after the setup repair, or after the second design-rule repair of a round
+    /// that it mended.
     pub after: RestructureFigures,
 }
 
@@ -234,7 +241,7 @@ impl RestructureTiming {
     ])
     .with_codes(&[
         "OPT0160", "OPT0161", "OPT0162", "OPT0163", "OPT0164", "OPT0165", "OPT0166", "OPT0167",
-        "OPT0168", "OPT0169", "OPT0090", "SYN0416", "SYN0418", "SYN0429", "SYN0432", "SYN0433", "SYN0436",
+        "OPT0168", "OPT0169", "OPT0230", "OPT0090", "SYN0416", "SYN0418", "SYN0429", "SYN0432", "SYN0433", "SYN0436",
         "SYN0437",
     ])
     .with_phases(&["restructure"])
@@ -411,7 +418,7 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
             Err(e) => return sc_kernel::put_back(env, an, Err(e)),
         };
         env.analyses = an;
-        let mut j = repair_and_judge(subject, env, &block)?;
+        let mut j = repair_and_judge(subject, env, round, &block)?;
         let after = figures(&j.f, j.area);
         out.rounds.push(RestructureRound {
             found: block.found,
@@ -475,63 +482,124 @@ struct Judgement {
     for_rules: bool,
     /// Whether the block is kept.
     keep: bool,
-    /// What the two repairs emitted, held until the block is kept or taken back.
+    /// What the repairs emitted, held until the block is kept or taken back.
     repairs: sc_api::event::EventBuf,
 }
 
 /// The repair of the covers of a round and the judgement of the block: the design-rule repair
 /// of the result, then its setup repair (a cover is judged once its cells are sized), then the
-/// placed timer against the figures before the round. What the two repairs emit is held until
-/// the block is judged: the notes and metrics of a block that is taken back describe a design
-/// that no longer exists, so they are dropped with it. A failure here shows what the repairs
-/// emitted. Bound: the diagnostics of the two repairs of one round.
+/// placed timer against the figures before the round. The setup repair makes cells larger and
+/// moves sinks, which can put a net it did not edit over a limit (a larger input pin on the net
+/// of a driver whose loads were at their slew limit). So when the timing is a gain and the
+/// design rules are worse than before the round, the design-rule repair runs once more
+/// (`OPT0230`) and the placed timer judges the block again. A block the second repair does not
+/// mend is taken back for the rules, with the figures it had before that repair: the repair
+/// may have given up a size for a limit it could not meet, and the gain with it.
+/// What the repairs emit is held until the block is judged: the notes and metrics of a block
+/// that is taken back describe a design that no longer exists, so they are dropped with it. A
+/// failure here shows what the repairs emitted. Bound: the diagnostics of the three repairs of
+/// one round.
 fn repair_and_judge(
     subject: &mut NetlistSubject,
     env: &mut Env,
+    round: u32,
     block: &Block,
 ) -> Result<Judgement, Diagnostic> {
-    let outer = std::mem::take(&mut env.events);
-    let repaired = if armed(RestructureFault::NoRepair) {
+    let mut repairs = sc_api::event::EventBuf::default();
+    let first = if armed(RestructureFault::NoRepair) {
         Ok(())
     } else {
-        repair_block(subject, env)
+        held(env, &mut repairs, |env| repair_block(subject, env))
     };
-    let repairs = std::mem::replace(&mut env.events, outer);
-    let read = repaired.and_then(|()| {
-        let mut an = sc_kernel::take(env);
-        let r = judge(
-            &mut Cx {
-                db: subject.db_mut(),
-                env,
-            },
-            &mut an,
-            block,
-        )
-        .and_then(|v| Ok((v, crate::area::design_area(&subject.db_mut().snapshot())?)));
-        sc_kernel::put_back(env, an, r)
-    });
-    let ((f, rules_after, all_rules_after), area) = match read {
-        Ok(v) => v,
+    let mut j = match first.and_then(|()| read_block(subject, env, block)) {
+        Ok(read) => verdict(block, read),
         Err(e) => {
             env.events.append(repairs);
             return Err(e);
         }
     };
+    if j.for_rules && !armed(RestructureFault::NoRepair) && !armed(RestructureFault::NoRulesAgain) {
+        let again = held(env, &mut repairs, |env| {
+            env.emit(Diagnostic::new(
+                RESTRUCTURE_RULES_AGAIN,
+                format!(
+                    "the setup repair of round {round} of the restructuring left the nets the covers touched with {} design-rule violations, {} before the round, and the design with {}, {} before: the design-rule repair runs again",
+                    j.rules_after, block.rules_before, j.all_rules_after, block.all_rules_before
+                ),
+            ));
+            let _phase = env.live.phase("repair");
+            repair_rules(subject, env)
+        })
+        .and_then(|()| read_block(subject, env, block));
+        match again {
+            Ok(read) => {
+                let second = verdict(block, read);
+                // A second repair that does not mend the block leaves the first judgement.
+                if second.keep || armed(RestructureFault::SecondJudgementReplaces) {
+                    j = second;
+                }
+            }
+            Err(e) => {
+                env.events.append(repairs);
+                return Err(e);
+            }
+        }
+    }
+    j.repairs = repairs;
+    Ok(j)
+}
+
+/// The judgement of a block from the reads of the placed timer `read` (the figures, the
+/// design-rule violations on the nets the covers touched and of the design) and the cell area.
+fn verdict(block: &Block, read: ((Figures, u64, u64), f64)) -> Judgement {
+    let ((f, rules_after, all_rules_after), area) = read;
     let timing = gains(&f, &block.before, block.judge_band);
-    // The nets the covers touched, and the design: a buffer or a split of the repair moves
-    // sinks to a new net, which the first count does not read.
     let for_rules = timing
-        && (rules_after > block.rules_before || all_rules_after > block.all_rules_before)
+        && worse_rules(block, rules_after, all_rules_after)
         && !armed(RestructureFault::RulesUnchecked);
-    Ok(Judgement {
+    Judgement {
         f,
         rules_after,
         all_rules_after,
         area,
         for_rules,
         keep: armed(RestructureFault::KeepWithoutGain) || (timing && !for_rules),
-        repairs,
-    })
+        repairs: sc_api::event::EventBuf::default(),
+    }
+}
+
+/// Runs `f` with the events of `env` going to the end of `into`.
+fn held<T>(env: &mut Env, into: &mut sc_api::event::EventBuf, f: impl FnOnce(&mut Env) -> T) -> T {
+    let outer = std::mem::take(&mut env.events);
+    let r = f(env);
+    into.append(std::mem::replace(&mut env.events, outer));
+    r
+}
+
+/// Whether the block has more design-rule violations than before its round, with `on_nets` on
+/// the nets the covers touched and `all` in the design: a buffer or a split of the repair
+/// moves sinks to a new net, which the first count does not read.
+fn worse_rules(block: &Block, on_nets: u64, all: u64) -> bool {
+    on_nets > block.rules_before || all > block.all_rules_before
+}
+
+/// The judge's reads of a block: the placed timer and the cell area.
+fn read_block(
+    subject: &mut NetlistSubject,
+    env: &mut Env,
+    block: &Block,
+) -> Result<((Figures, u64, u64), f64), Diagnostic> {
+    let mut an = sc_kernel::take(env);
+    let r = judge(
+        &mut Cx {
+            db: subject.db_mut(),
+            env,
+        },
+        &mut an,
+        block,
+    )
+    .and_then(|v| Ok((v, crate::area::design_area(&subject.db_mut().snapshot())?)));
+    sc_kernel::put_back(env, an, r)
 }
 
 /// What round `round` did, for its note.
@@ -599,9 +667,7 @@ fn take_back(
 /// each with its own knobs.
 fn repair_block(subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
     let _phase = env.live.phase("repair");
-    let mut rules = crate::RepairDesign::from_knobs(subject.db_mut(), &env.knobs, false)?;
-    rules.label = "opt.restructure";
-    rules.run(subject, env)?;
+    repair_rules(subject, env)?;
     let mut repair = crate::engine::RepairSetup::from_knobs(
         &mut Cx {
             db: subject.db_mut(),
@@ -611,6 +677,13 @@ fn repair_block(subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagn
         "opt.restructure",
     )?;
     repair.run(subject, env)
+}
+
+/// The pass `repair_design` on the design of a round, with its own knobs.
+fn repair_rules(subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
+    let mut rules = crate::RepairDesign::from_knobs(subject.db_mut(), &env.knobs, false)?;
+    rules.label = "opt.restructure";
+    rules.run(subject, env)
 }
 
 /// The placed timer after the repair of a round: its figures, the design-rule violations on
