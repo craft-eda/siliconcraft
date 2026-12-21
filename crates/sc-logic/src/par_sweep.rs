@@ -128,7 +128,8 @@ pub struct ParParams {
     /// is `conflicts`, a tenth of it (at least 1) when a node of the pair is open or built over
     /// an open node, as in the serial sweep.
     pub fraig: FraigParams,
-    /// The estimated cone nodes of the pairs of one shard (`bitopt.sweep.shard_cost`).
+    /// The estimated cone nodes of the pairs of one shard: [`crate::dc2_units::CHUNK_COST`] by
+    /// default, the chunk of the unit drivers (the page "Bit optimisation" has the measurement).
     pub shard_cost: u64,
     /// The counter-examples after which a shard stops and leaves its other pairs to the next
     /// round.
@@ -139,7 +140,7 @@ impl Default for ParParams {
     fn default() -> Self {
         ParParams {
             fraig: FraigParams::default(),
-            shard_cost: 1 << 14,
+            shard_cost: crate::dc2_units::CHUNK_COST,
             cex_cap: 64,
         }
     }
