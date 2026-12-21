@@ -30,6 +30,13 @@ const FORMATS: &[Format] = &[
         min_entries: 15,
         versions: sc_routefmt::ispd08::VERSIONS,
     },
+    Format {
+        name: "ISPD 2024 global routing",
+        table: sc_routefmt::ispd24::CONSTRUCTS,
+        inventory: sc_routefmt::ispd24::INVENTORY,
+        min_entries: 17,
+        versions: sc_routefmt::ispd24::VERSIONS,
+    },
 ];
 
 #[test]

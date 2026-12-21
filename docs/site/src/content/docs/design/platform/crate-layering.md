@@ -24,7 +24,7 @@ What every reader shares lives in `sc-format` (layer 0, depends on `sc-api`): by
 | `sc-lef` | 1 | the LEF reader, its parse model and construct table; reader; no database |
 | `sc-sdc` | 1 | the SDC reader, writer, parse model and construct table; reader; no database |
 | `sc-bookshelf` | 1 | the Bookshelf reader, its parse model and the masters of a design; reader |
-| `sc-routefmt` | 1 | the route guide and ISPD 2008 global routing readers and the route writer; reader; no database |
+| `sc-routefmt` | 1 | the route guide, ISPD 2008 and ISPD 2024 global routing readers and the route writers; reader; no database |
 | `sc-gds` | 1 | the GDS records, the layer map reader, the cell stream scanner and a reader of elements for tests; reader; external crate `roxmltree` |
 | `sc-io` | 2 | database loaders, writers and mappers (DEF, Verilog, SDC, Bookshelf, GDS); reader |
 | `sc-timing`, `sc-synth`, `sc-opt` | 3 | algorithms; readers only as dev-dependencies |
@@ -37,7 +37,7 @@ The DEF reader is `sc-def` (layer 1, depends on `sc-api`, `sc-format` and `serde
 
 The Bookshelf reader is `sc-bookshelf` (layer 1, depends on `sc-api`, `sc-core`, `sc-format` and `sc-text`). `sc-io` keeps the loader and the writer and reaches the scanner, the model and the masters through crate-private aliases. The placer and the Steiner tree crate read Bookshelf files in their tests, so they take `sc-bookshelf` as a dev-dependency only (the placer also takes `sc-io` for the loader); `sc-steiner` does not depend on `sc-io`, so a change in `sc-io` does not select it. The library builder takes `sc-bookshelf` for the masters and for `scale_advice`, which raises no code and uses the unit types of `sc-core`, so `sc-bookshelf` depends on `sc-core`. The loader keeps `site_size`, which raises `BKS0105`.
 
-The route guide reader and the ISPD 2008 problem and route formats are `sc-routefmt` (layer 1, depends on `sc-api` and `sc-format`). `sc-io` does not use them: the application reads guides from this crate, and the benchmark tooling reads ISPD 2008 problems from it.
+The route guide reader, the ISPD 2008 problem and route formats and the ISPD 2024 resource, net and route formats are `sc-routefmt` (layer 1, depends on `sc-api` and `sc-format`). `sc-io` does not use them: the application reads guides from this crate, and the benchmark tooling reads ISPD 2008 problems from it.
 
 The GDS parts that need no database are `sc-gds` (layer 1, depends on `sc-api`, `sc-format` and `roxmltree`): the record encoding, the layer map reader, the cell scanner and the reader of elements for tests. `sc-io` keeps the plan and the chunk encoder (`gds/write.rs`), which read the design, and reaches the records, the layer map and the scanner through crate-private aliases. `GDS0001` to `GDS0007` and `GDS0010` are in `sc-gds` and the writer imports `GDS0004`, `GDS0007` and `GDS0010`; a range rule checks the split.
 

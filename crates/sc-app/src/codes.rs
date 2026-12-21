@@ -1654,7 +1654,7 @@ pub fn registered() -> Vec<CrateCodes> {
         },
         CrateCodes {
             krate: "sc-routefmt",
-            about: "The route guide (`GDE`) and ISPD 2008 global routing (`IGR`) formats.",
+            about: "The route guide (`GDE`) and the ISPD 2008 and ISPD 2024 global routing (`IGR`) formats.",
             codes: &[sc_routefmt::CODES],
         },
         CrateCodes {

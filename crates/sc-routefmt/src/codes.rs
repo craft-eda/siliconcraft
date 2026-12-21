@@ -28,6 +28,20 @@ pub const IGR0102: Code = Code::error("IGR0102");
 pub const IGR0104: Code = Code::error("IGR0104");
 /// An ISPD 2008 route net whose segment count does not match its segments.
 pub const IGR0103: Code = Code::note("IGR0103");
+/// An ISPD 2024 routing resource file has a syntax error.
+pub const IGR0201: Code = Code::error("IGR0201");
+/// A value of an ISPD 2024 routing resource file is out of range.
+pub const IGR0202: Code = Code::error("IGR0202");
+/// An ISPD 2024 net information file has a syntax error.
+pub const IGR0301: Code = Code::error("IGR0301");
+/// An access point of an ISPD 2024 net information file is outside the grid.
+pub const IGR0302: Code = Code::error("IGR0302");
+/// A net name appears twice in an ISPD 2024 net information file.
+pub const IGR0303: Code = Code::error("IGR0303");
+/// An ISPD 2024 solution file has a syntax error.
+pub const IGR0401: Code = Code::error("IGR0401");
+/// A segment of an ISPD 2024 solution is not a straight line.
+pub const IGR0402: Code = Code::error("IGR0402");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -96,6 +110,41 @@ pub const CODES: &[CodeInfo] = &[
         summary: "ISPD 2008 route segment count differs from the segments",
         explanation: "A net of an ISPD 2008 route file announces a number of segments that differs from the segment lines before its `!`. The count is optional in the format and the evaluation script ignores it unless verbose; the reader takes the segments that are there. The location is the net line. Severity: note.",
     },
+    CodeInfo {
+        code: IGR0201,
+        summary: "ISPD 2024 routing resource syntax error",
+        explanation: "A line of an ISPD 2024 routing resource file fits no form of the format (the dimensions, the weights, the two lines of edge lengths, a layer header `name direction minimum_length`, a row of capacities), or a number is negative or not written with digits, or the file ends before the layers and rows that the dimensions announce, or text follows the last layer. The location is the line, or the end of the file. Severity: error.",
+    },
+    CodeInfo {
+        code: IGR0202,
+        summary: "ISPD 2024 routing resource value out of range",
+        explanation: "A value of an ISPD 2024 routing resource file cannot be held: no layers or more than 255, a grid beyond 65535 cells per axis or with none, another number of overflow weights than layers, another number of edge lengths than cells less one, edges that reach beyond 2^31 units, a layer direction that is neither 0 nor 1, or a row with another number of capacities than cells along x. The message names the value. Severity: error.",
+    },
+    CodeInfo {
+        code: IGR0301,
+        summary: "ISPD 2024 net information syntax error",
+        explanation: "A line of an ISPD 2024 net information file fits no form of the format (a net name without parentheses, `(`, a pin `[(layer, x, y), ...]` with at least one access point, `)`), or the file ends inside a net. The location is the line, or the end of the file. Severity: error.",
+    },
+    CodeInfo {
+        code: IGR0302,
+        summary: "ISPD 2024 access point outside the grid",
+        explanation: "An access point of an ISPD 2024 net information file names a layer or a cell that the routing resource file does not have, or the file has more than 2^32 - 1 pins or access points. The message names the net and the access point. Severity: error.",
+    },
+    CodeInfo {
+        code: IGR0303,
+        summary: "ISPD 2024 net name used twice",
+        explanation: "Two nets of an ISPD 2024 net information file have the same name. The solution names its nets, so the file would not say which one a solution belongs to. The message names the net. Severity: error.",
+    },
+    CodeInfo {
+        code: IGR0401,
+        summary: "ISPD 2024 solution syntax error",
+        explanation: "A line of an ISPD 2024 global routing solution fits no form of the format (a net name, `(`, `x y layer x y layer`, `)`), or the file ends inside a net. The location is the line, or the end of the file. Severity: error.",
+    },
+    CodeInfo {
+        code: IGR0402,
+        summary: "ISPD 2024 solution segment is not a straight line",
+        explanation: "A segment of an ISPD 2024 global routing solution is a diagonal, a rectangle or a point, or its first end is above its second. A segment runs along x, along y or between layers, from its lower to its higher end, as the evaluator of the contest takes it. The reader gives it with the line; the writer refuses it before writing it. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -113,6 +162,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 13);
+        assert_eq!(CODES.len(), 20);
     }
 }

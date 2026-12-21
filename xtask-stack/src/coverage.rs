@@ -146,6 +146,18 @@ pub const FORMATS: &[Format] = &[
         edition: "",
     },
     Format {
+        name: "ISPD 2024 global routing",
+        table: sc_routefmt::ispd24::CONSTRUCTS,
+        inventory: sc_routefmt::ispd24::INVENTORY,
+        page: "ispd24.md",
+        title: "ISPD 2024 global routing coverage",
+        source: "sc_routefmt::ispd24::CONSTRUCTS",
+        versions: sc_routefmt::ispd24::VERSIONS,
+        writes: sc_routefmt::ispd24::WRITTEN,
+        reference: "R. Liang et al., GPU/ML-Enhanced Large Scale Global Routing Contest, ISPD 2024: section 2 (the solution) and appendices A and B (the routing resource and the net files).",
+        edition: "",
+    },
+    Format {
         name: "DEF",
         table: sc_def::CONSTRUCTS,
         inventory: sc_def::INVENTORY,

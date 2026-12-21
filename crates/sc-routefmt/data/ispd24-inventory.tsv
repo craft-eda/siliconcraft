@@ -1,0 +1,24 @@
+# ISPD 2024 global routing inventory: the line forms of the routing resource file, the net information file and the global routing solution, one per line, tab separated.
+# name: the name of a line form; the formats have no keywords.
+# context: `resources` (the .cap file), `nets` (the .net file) or `route` (the solution file) (sc_routefmt::ispd24::CONSTRUCTS).
+# version: `ISPD2024`, or `extra` for a row the table keeps on purpose.
+# reference: R. Liang, A. Agnesina, W.-H. Liu, H. Ren, "GPU/ML-Enhanced Large Scale Global Routing Contest", ISPD 2024, doi 10.1145/3626184.3639693: section 2 (the solution), appendix A (the .cap file), appendix B (the .net file); and the evaluator of the contest (the line forms it accepts).
+# note: a remark about the entry.
+name	context	version	reference	note
+dimensions	resources	ISPD2024	Appendix A: `nLayers xSize ySize`	layers, cells along x, cells along y
+weights	resources	ISPD2024	Appendix A: `UnitLengthWireCost UnitViaCost OFWeight[0] OFWeight[1] ...`	one overflow weight per layer
+horizontal_edge_lengths	resources	ISPD2024	Appendix A: `HorizontalGCellEdgeLengths[0] ...` (edge count = xSize - 1)	whole numbers, as the evaluator reads them; no line when xSize is 1
+vertical_edge_lengths	resources	ISPD2024	Appendix A: `VerticalGCellEdgeLengths[0] ...` (edge count = ySize - 1)	whole numbers, as the evaluator reads them; no line when ySize is 1
+layer_header	resources	ISPD2024	Appendix A: `layerName layerDirection layerMinLength`	direction 0 is horizontal, 1 is vertical
+capacity_row	resources	ISPD2024	Appendix A: capacities of the cells at [x(0), y(k)], [x(1), y(k)], ...	one line per y, xSize values, ySize lines per layer
+blank_line	resources	extra	the files of the contest have none here; skipped so that all three readers treat an empty line alike	
+net_name	nets	ISPD2024	Appendix B: `Net0`	a line without parentheses, as the evaluator takes it; the name is the whole line
+net_open	nets	ISPD2024	Appendix B: `(`	opens the pins of a net
+pin	nets	ISPD2024	Appendix B: `[(location of access point 0), (location of access point 1), ...]`	a location is (layer, x, y), layers and cells from 0; any one access point connects the pin
+net_close	nets	ISPD2024	Appendix B: `)`	closes a net
+blank_line	nets	ISPD2024	contest evaluator: a line of at most one character is no net name and no pin	skipped everywhere
+net_name	route	ISPD2024	Section 2: `Net0`	the name is the whole line
+net_open	route	ISPD2024	Section 2: `(`	opens the segments of a net
+segment	route	ISPD2024	Section 2: `xl yl zl xh yh zh`	a wire along x or y on one layer, or vias at one cell, from the lower to the higher end; the evaluator takes no rectangle, point or reversed line
+net_close	route	ISPD2024	Section 2: `)`	closes a net
+blank_line	route	extra	the evaluator skips an empty line between two nets only; skipped everywhere so that all three readers treat it alike	

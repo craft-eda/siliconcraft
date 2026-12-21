@@ -703,7 +703,7 @@ how = "written here"
 path = "crates/sc-routefmt/data/*-inventory.tsv"
 origin = "written"
 licence = "Apache-2.0"
-source = "the line forms of the ISPD 2008 and ISPD 2018 contest file formats; names only"
+source = "the line forms of the ISPD 2008, ISPD 2018 and ISPD 2024 contest file formats; names only"
 how = "written here from the contest descriptions"
 
 [[data]]
