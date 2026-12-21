@@ -208,6 +208,7 @@ export default defineConfig({
                     "design/frontend-and-synthesis/timing-driven/sizing-and-buffering",
                     "design/frontend-and-synthesis/timing-driven/engine",
                     "design/frontend-and-synthesis/timing-driven/placed-restructuring",
+                    "design/frontend-and-synthesis/timing-driven/placed-area-recovery",
                     "design/frontend-and-synthesis/timing-driven/logic-and-datapath",
                     "design/frontend-and-synthesis/timing-driven/verification",
                     "design/frontend-and-synthesis/timing-driven/extension-points",

@@ -222,7 +222,7 @@ Both designs violate setup far more than hold at this point of the flow (1797 an
 
 ### Initial sizing and area recovery
 
-Not built. Initial sizing: each driver takes the smallest size of its family whose stage gain is at most the target gain, in reverse topological order so loads are known. Area recovery: downsize cells whose slack after the move stays above a margin, keeping the design rules.
+Initial sizing is not built: each driver takes the smallest size of its family whose stage gain is at most the target gain, in reverse topological order so loads are known. Area recovery is built on the placed netlist, as the phase `recovery` of `optimize`: cells go down in size while their endpoints keep the setup margin and the design rules hold (see [Area recovery on the placed netlist](/design/frontend-and-synthesis/timing-driven/placed-area-recovery/)).
 
 ### Moves
 
