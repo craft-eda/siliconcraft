@@ -65,8 +65,8 @@ use crate::incr::dirty::{plain, same_shape};
 use crate::para::{Estimator, Placed};
 use crate::path::{Acc, TNS_SCALE};
 use crate::prop::fwd::{
-    cell_hop, drive_resistance, drive_shape, eval_reusing_into, id_row, sink_hop_with, slots,
-    timer_slews,
+    Split, cell_hop, drive_resistance, drive_shape, eval_reusing_into, id_row, sink_hop_with,
+    slots, timer_slews,
 };
 use crate::prop::wire::{HypoPin, NetWire, hypothetical_net, sink_caps};
 use crate::prop::{ArcDelay, Arr, NAN_ARR, NetLoad, VInfo, VOut, exc, merge_into, out_edges};
@@ -279,6 +279,39 @@ thread_local! {
     /// A test hook: panic when the cone starts the level of this index.
     pub(crate) static PANIC_AT_LEVEL: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
+    /// A test hook: this bound in place of [`POOL_FROM`].
+    pub(crate) static POOL_FROM_TEST: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The number of vertices from which a level of the cone of a move is split over the pool;
+/// with fewer, the calling thread computes them all.
+///
+/// Why a bound: a call into the pool wakes its threads, and that costs the same whatever the
+/// work is. A level of a cone holds a few vertices, so the wake costs more than the level.
+/// With no bound the area recovery of the remap, one cone a candidate, took 2.1 s on one
+/// thread and 4.2 s on 16 threads with 33 s of CPU time (Ibex, ASAP7, 700 ps); with the bound
+/// it takes 2.0 s on one thread and 2.2 s on 16.
+///
+/// Why this value: it is the threshold of the kernel for a wave on the calling thread
+/// (`sc_kernel::INLINE_WAVE`, 1024 vertices), tuned in one place. For the cone it is the
+/// smallest bound of the sweep (256, 512, 1024, 2048, 4096, never) at which the CPU time of the
+/// recovery is level on both designs, so a wider level, whose work is worth the wake, stays on
+/// the pool. The numbers are on the design page "Incremental timing".
+///
+/// A constant, so the split never depends on the thread count, and the values do not depend
+/// on the split. The serial part is bounded by the constant times the work of one vertex for
+/// each level. The forward pass of the local update has no such bound (`eval_reusing`): its
+/// levels are worth the pool in the delay modes with wires.
+const POOL_FROM: usize = sc_kernel::INLINE_WAVE;
+
+/// [`POOL_FROM`], or the bound a test set.
+fn pool_from() -> usize {
+    #[cfg(test)]
+    if let Some(n) = POOL_FROM_TEST.with(std::cell::Cell::get) {
+        return n;
+    }
+    POOL_FROM
 }
 
 /// The change from `old` to `new` of a slack, `-0.0` written as `0.0`; 0 for an edge with no
@@ -1014,7 +1047,10 @@ impl Timer {
                     &self.sv[self.cur].tags,
                     (&sc.plain, &sc.reuse),
                     &self.sv[self.cur].arc_delay,
-                    self.grain,
+                    Split {
+                        grain: self.grain,
+                        pool_from: pool_from(),
+                    },
                     &mut sc.outs,
                 );
             }

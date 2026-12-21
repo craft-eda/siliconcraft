@@ -1305,30 +1305,64 @@ pub fn eval_reusing(
     grain: usize,
 ) -> Vec<VOut> {
     let mut outs = Vec::new();
-    eval_reusing_into(env, vals, tags, (verts, reuse), stored, grain, &mut outs);
+    // Every call on the pool: the levels of a local update are worth it in the delay modes with
+    // wires, where a vertex costs about 20 us (see the design page "Incremental timing").
+    let split = Split {
+        grain,
+        pool_from: 0,
+    };
+    eval_reusing_into(env, vals, tags, (verts, reuse), stored, split, &mut outs);
     outs
+}
+
+/// How [`eval_reusing_into`] splits the vertices of a call over the pool.
+#[derive(Clone, Copy, Debug)]
+pub struct Split {
+    /// The vertices of a piece of the pool (`timing.grain`).
+    pub grain: usize,
+    /// The number of vertices from which the call goes to the pool; with fewer, the calling
+    /// thread computes them all. 0 sends every call to the pool. A constant of the caller,
+    /// never a function of the thread count.
+    pub pool_from: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test probe: the calls of [`eval_reusing_into`] from this thread that went to the pool.
+    pub(crate) static POOL_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// [`eval_reusing`] into `outs`, which is cleared first and keeps its room; `work` is the
 /// vertices and the flags of `reuse`.
+///
+/// Parallel over the vertices (pieces of `split.grain`) from `split.pool_from` vertices on, on
+/// the calling thread below. The values do not depend on the split: every vertex is computed
+/// by `compute_vertex` from values no vertex of the same call writes.
 pub fn eval_reusing_into(
     env: &Env<'_>,
     vals: &Values,
     tags: &TagTable,
     work: (&[u32], &[bool]),
     stored: &ArcDelays,
-    grain: usize,
+    split: Split,
     outs: &mut Vec<VOut>,
 ) {
     let (verts, reuse) = work;
     outs.clear();
     outs.resize_with(verts.len(), VOut::new);
-    for_chunks_mut(outs, grain, |start, chunk| {
+    let piece = |start: usize, chunk: &mut [VOut]| {
         for (k, o) in chunk.iter_mut().enumerate() {
             let i = start + k;
             *o = compute_vertex(env, vals, tags, verts[i], reuse[i].then_some(stored));
         }
-    });
+    };
+    if verts.len() < split.pool_from {
+        piece(0, outs);
+    } else {
+        #[cfg(test)]
+        POOL_CALLS.with(|c| c.set(c.get() + 1));
+        for_chunks_mut(outs, split.grain, piece);
+    }
 }
 
 /// The tags of a vertex result with their IDs, sorted by ID; `None` when a tag has no ID.

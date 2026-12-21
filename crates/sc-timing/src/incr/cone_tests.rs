@@ -303,6 +303,49 @@ fn evaluate_buffer_matches_commit_without_wires() {
     assert_eq!(got, changes(&before, &after));
 }
 
+/// A level of a cone is computed on the calling thread below the bound of the pool and on the
+/// pool from it on: the answer is the same bit for bit, and it is that of the commit. The cones
+/// of this design are far below the bound, so with the bound of the code no level goes to the
+/// pool.
+#[test]
+fn a_cone_is_the_same_on_the_pool_and_on_the_calling_thread() {
+    use crate::incr::cone::POOL_FROM_TEST;
+    use crate::prop::fwd::POOL_CALLS;
+    let knobs = TimingKnobs {
+        grain: 1,
+        ..crate::timer::tests::knobs()
+    };
+    for (inst, to) in [("g1", "inv_2"), ("g3", "inv_4"), ("g2", "buf_2")] {
+        let mut got = Vec::new();
+        // The bound of the code, every level on the pool, no level on the pool.
+        for from in [None, Some(0), Some(usize::MAX)] {
+            let mut db = chain().0;
+            let mut t = timer(&db, &knobs);
+            let before = slacks(&mut t);
+            POOL_FROM_TEST.with(|p| p.set(from));
+            POOL_CALLS.with(|c| c.set(0));
+            let delta = t.evaluate_here(&resize_move(&db, inst, to), BIG, &NOJOB());
+            let on_pool = POOL_CALLS.with(std::cell::Cell::get);
+            POOL_FROM_TEST.with(|p| p.set(None));
+            let delta = delta.unwrap();
+            let what = format!("{inst} to {to}, pool from {from:?}");
+            assert!(!delta.endpoints.is_empty(), "{what} changes no endpoint");
+            if from == Some(0) {
+                assert_ne!(on_pool, 0, "{what}: no level went to the pool");
+            } else {
+                assert_eq!(on_pool, 0, "{what}: levels on the pool");
+            }
+            let cone = bits(&t, &delta);
+            resize(&mut db, inst, to);
+            let after = commit_and_read(&mut t, &db);
+            assert_eq!(cone, changes(&before, &after), "{what}");
+            got.push(cone);
+        }
+        assert_eq!(got[0], got[1], "{inst} to {to}");
+        assert_eq!(got[0], got[2], "{inst} to {to}");
+    }
+}
+
 #[test]
 fn cone_limit_truncates_and_flags() {
     let (db, _) = chain();
