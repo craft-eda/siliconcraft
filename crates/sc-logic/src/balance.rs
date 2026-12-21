@@ -49,7 +49,7 @@ use crate::storage::{Prov, Storage};
 /// operands in the order stored, the readers of each node and the outputs, and the hashed
 /// creation of the gates of the result. The network of a result is the same one ([`InPlace`]:
 /// the gates are made above the old ones and the old ones die at the commit).
-trait Rebuild {
+pub(crate) trait Rebuild {
     fn num_inputs(&self) -> u32;
     /// The node of input `i` in the network that is read.
     fn input_node(&self, i: u32) -> u32;
@@ -81,17 +81,17 @@ trait Rebuild {
 /// read in the order stored, the readers of a node are its fanouts, the gates are made above
 /// the old ones, in the tag and with the origin of the root they stand for, and an XOR row of a
 /// session is copied (its operands are balanced, the row is made again over their images).
-struct InPlace<'a, S: Storage> {
-    s: &'a mut S,
+pub(crate) struct InPlace<'a, S: Storage> {
+    pub(crate) s: &'a mut S,
     /// The readers of each old node, taken before the outputs leave the lists.
     reads: Vec<u32>,
     outs: Vec<LocalLit>,
     /// The first node the rebuild makes.
-    first: u32,
+    pub(crate) first: u32,
 }
 
 impl<'a, S: Storage> InPlace<'a, S> {
-    fn start(s: &'a mut S) -> InPlace<'a, S> {
+    pub(crate) fn start(s: &'a mut S) -> InPlace<'a, S> {
         let reads = (0..s.num_ids())
             .map(|n| u32::try_from(s.num_fanouts(n)).unwrap_or(u32::MAX))
             .collect();
@@ -295,7 +295,7 @@ pub fn balance_in<S: Storage>(s: &mut S, params: BalanceParams) {
 
 /// The entry of a node that has no image yet in [`Run::copy`] (no literal has this value: it
 /// would be node `2^31 - 1`, past the node limit).
-const NO_IMAGE: u32 = u32::MAX;
+pub(crate) const NO_IMAGE: u32 = u32::MAX;
 
 /// A supergate waiting for the new literals of its leaves.
 struct Frame {
@@ -310,13 +310,13 @@ struct Frame {
     next: usize,
 }
 
-struct Run<'a, N: Rebuild> {
-    net: &'a mut N,
+pub(crate) struct Run<'a, N: Rebuild> {
+    pub(crate) net: &'a mut N,
     /// The readers of each node of the network that is read: gate operands and outputs.
     reads: Vec<u32>,
     /// The literal of each node of the network that is read, in the one that is made, once it is
     /// done.
-    copy: Vec<u32>,
+    pub(crate) copy: Vec<u32>,
     update_level: bool,
     /// Scratch of the leaf collection: the generation that visited a node and the polarity of the
     /// leaf.
@@ -326,7 +326,7 @@ struct Run<'a, N: Rebuild> {
 }
 
 impl<'a, N: Rebuild> Run<'a, N> {
-    fn new(net: &'a mut N, params: BalanceParams) -> Run<'a, N> {
+    pub(crate) fn new(net: &'a mut N, params: BalanceParams) -> Run<'a, N> {
         let n = net.num_nodes();
         let mut copy = vec![NO_IMAGE; n];
         copy[0] = LocalLit::FALSE.raw();
@@ -510,7 +510,7 @@ impl<'a, N: Rebuild> Run<'a, N> {
         }
     }
 
-    fn build_and(&mut self, mut v: Vec<LocalLit>, prov: Prov) -> LocalLit {
+    pub(crate) fn build_and(&mut self, mut v: Vec<LocalLit>, prov: Prov) -> LocalLit {
         // Decreasing level, then decreasing node number (`Abc_NodeCompareLevelsDecrease`).
         v.sort_by_key(|a| std::cmp::Reverse((self.level(*a), a.node())));
         while v.len() > 1 {

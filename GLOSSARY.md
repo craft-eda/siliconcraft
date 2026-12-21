@@ -264,6 +264,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Shallow embedding | A circuit written as functions of the proof assistant itself, so that a proof rewrites and decides its terms directly, not the syntax tree of an interpreter. The Lean export is one. | `sc_word_lean::export` |
 | Shift | The step of a scan test where a chain moves its values one cell on each clock, with scan enable active. | |
 | Slack, WNS, TNS | Required minus arrival time for setup (arrival minus required for hold); the worst negative slack; the total of negative slacks over endpoints. | |
+| SOP balancing | A delay optimisation of an AND network: the function of a cut of a node is written as a sum of products, each product is built as an AND tree and the sum as an OR tree with the two earliest inputs first, and the node takes the cut that makes it earliest. | `sc_logic::sop_balance` |
 | Steiner tree | A minimum interconnect tree that may add branch points; used to estimate wirelength. | `sc_steiner` |
 | STIL | Standard Test Interface Language (IEEE 1450): a text format for the signals, scan structures and procedures of a test. | `sc_dft::stil` |
 | Supply net | A net that carries a supply voltage; it connects supply ports and the supply pins of cells. | |

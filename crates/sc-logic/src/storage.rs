@@ -152,6 +152,24 @@ pub struct Faults {
     /// [`crate::balance::balance_in`] collects a supergate through a pinned node, as if no role
     /// held it.
     pub balance_pins_not_boundary: bool,
+    /// [`crate::sop_balance::sop_balance_in`] reads every leaf of a cut at level 0, so the delay
+    /// of a cut does not follow the arrivals.
+    pub sop_arrivals_ignored: bool,
+    /// [`crate::sop_balance::sop_balance_in`] tries the cover of the function only, never the
+    /// cover of its complement.
+    pub sop_function_only: bool,
+    /// [`crate::sop_balance::sop_balance_in`] leaves the cut of the two fanins of a node out of
+    /// its candidates, so no node keeps its structure.
+    pub sop_no_structural: bool,
+    /// [`crate::sop_balance::sop_balance_in`] gives every node its candidate of least arrival,
+    /// whatever its required level.
+    pub sop_no_required: bool,
+    /// [`crate::sop_balance::sop_balance_in`] takes cuts through a pinned node, as if no role
+    /// held it.
+    pub sop_pins_not_boundary: bool,
+    /// [`crate::sop_balance::sop_balance_in`] holds each output to its own required level, also
+    /// when another output misses its level.
+    pub sop_lateness_not_shared: bool,
     /// A sweep ([`crate::fraig::fraig_in`]) merges a node with its representative on the strength
     /// of the simulation alone: a pair is taken as proved without a SAT call.
     pub sweep_unproved: bool,

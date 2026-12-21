@@ -1,0 +1,13 @@
+# RUN: sop_balance
+aag 5 3 0 1 2
+2
+4
+6
+10
+8 4 2
+10 8 6
+# CHECK: inputs 3
+# CHECK-NEXT: outputs 1
+# CHECK-NEXT: ands 2
+# CHECK-NEXT: xors 0
+# CHECK-NEXT: depth 2

@@ -33,7 +33,8 @@ use sc_logic::net::from_aig;
 use sc_logic::parity::{equivalent, read_aig};
 use sc_logic::resub::{ResubParams, resub_net};
 use sc_logic::rwr::{RewriteParams, rewrite_net};
-use sc_logic::{BalanceParams, Kind, depth, isomorphic};
+use sc_logic::sop_balance::sop_balance_net;
+use sc_logic::{BalanceParams, Kind, SopBalanceParams, depth, isomorphic};
 use sc_sat::{BatSolver, Budget, Lit, SatResult, SatSolver, gates};
 
 fn fail(code: &str, message: impl Into<String>) -> Failure {
@@ -61,6 +62,7 @@ fn run_pass(run: &str, x: &IncAig) -> Result<IncAig, Failure> {
     match words.first().copied() {
         Some("strash") => Ok(x.clone()),
         Some("balance") => Ok(balance_net(x, BalanceParams::default())),
+        Some("sop_balance") => Ok(sop_balance_net(x, &SopBalanceParams::default())),
         Some("rewrite") => Ok(rewrite_net(
             x.clone(),
             RewriteParams {
@@ -77,7 +79,7 @@ fn run_pass(run: &str, x: &IncAig) -> Result<IncAig, Failure> {
         }
         _ => Err(fail(
             "RUN",
-            format!("`{run}` is none of strash, balance, rewrite, resub"),
+            format!("`{run}` is none of strash, balance, sop_balance, rewrite, resub"),
         )),
     }
 }

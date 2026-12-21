@@ -61,6 +61,7 @@ mod rwr_bank;
 mod script_parity;
 mod script_session;
 mod session_inputs;
+mod sop_balance;
 mod strash;
 mod strash_time;
 mod sweep;

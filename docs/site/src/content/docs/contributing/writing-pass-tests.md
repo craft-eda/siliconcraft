@@ -94,7 +94,7 @@ Trim a blessed case with `CHECK-NOT` for what must be gone (`CHECK-NOT: shl`) an
 
 ## Logic passes on AIGER
 
-`sc-logic` has its own runner (`tests/passes.rs`) on the same grammar. A case is `tests/data/<pass>/<name>.aag`: the input is ASCII AIGER (read through `sc-aiger`; there is no other text form), and `RUN:` names the pass with its options (`balance`, `rewrite -z`, `resub -K 6 -N 2`). The printed text is the statistics of the result (`inputs`, `outputs`, `ands`, `xors`, `depth`), so a hand-written case checks them with `CHECK:` lines. A case that ports a published tool has an `EXPECT-REF:` line instead of, or besides, them:
+`sc-logic` has its own runner (`tests/passes.rs`) on the same grammar. A case is `tests/data/<pass>/<name>.aag`: the input is ASCII AIGER (read through `sc-aiger`; there is no other text form), and `RUN:` names the pass with its options (`balance`, `sop_balance`, `rewrite -z`, `resub -K 6 -N 2`). The printed text is the statistics of the result (`inputs`, `outputs`, `ands`, `xors`, `depth`), so a hand-written case checks them with `CHECK:` lines. A case that ports a published tool has an `EXPECT-REF:` line instead of, or besides, them:
 
 ```text
 # RUN: balance

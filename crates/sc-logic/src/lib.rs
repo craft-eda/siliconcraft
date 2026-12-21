@@ -10,6 +10,7 @@
 //! - [`tt`], [`npn`]: truth tables of any size, and NPN classes of up to 6 variables with the
 //!   transform that gives the canonical form.
 //! - [`mod@balance`]: arrival-driven balancing of AND supergates (port of ABC `balance`).
+//! - [`sop_balance`]: delay optimisation by SOP balancing over cuts, with arrival levels.
 //! - [`dar`]: ABC `&dc2` (rewriting, refactoring and balancing of the `dar` package) on the
 //!   Aig-package operations.
 //! - [`window`], [`resub`]: windows of the node passes (reconvergence cut, MFFC, divisors) and
@@ -67,6 +68,7 @@ pub mod rwr;
 mod rwr_data;
 #[cfg(any(test, feature = "testing"))]
 pub mod script_cases;
+pub mod sop_balance;
 pub mod sparse;
 pub mod storage;
 pub mod strash;
@@ -94,6 +96,7 @@ pub use network::{
     Build, Fanouts, Hashed, LocalLit, Network, OutSlot, Reader, Readers, ReadersIter,
 };
 pub use par_sweep::{ParParams, ParStats, par_fraig_in};
+pub use sop_balance::{SOP_CUTS, SOP_LEAVES, SopBalanceParams, SopBalanceStats, sop_balance_in};
 pub use storage::{Aux, Faults, Obj, Prov, Special, Storage};
 pub use strash::{
     AndFanins, Fold, StrashKey, XorShape, fold_and, fold_and_two_level, fold_xor, xor_shape,
