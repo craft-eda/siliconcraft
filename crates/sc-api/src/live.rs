@@ -366,15 +366,21 @@ impl Live {
         self.open_phase(full, name, 0)
     }
 
-    /// Opens the span of the phase called `name`, whose declared name is `declared`.
+    /// Opens the phase `name` (declared as `declared`) and enters it.
     fn open_phase(&self, name: &'static str, declared: &'static str, total: u64) -> PhaseGuard {
-        let Some(inner) = &self.inner else {
+        let Some(span) = self.make_span(name, declared, total) else {
             return PhaseGuard {
                 live: None,
                 name,
                 _span: None,
             };
         };
+        self.enter_span(name, &span)
+    }
+
+    /// The span of a phase, not entered. `None` for a handle that emits nothing.
+    fn make_span(&self, name: &'static str, declared: &'static str, total: u64) -> Option<Span> {
+        let inner = self.inner.as_ref()?;
         debug_assert!(
             inner.phases.contains(&declared)
                 || inner.optional.contains(&declared)
@@ -388,14 +394,25 @@ impl Live {
             .iter()
             .find(|(n, _)| *n == declared)
             .map_or("", |u| u.1);
-        let span = tracing::info_span!(
+        Some(tracing::info_span!(
             target: "sc::run",
             parent: &inner.parent(),
             "phase",
             name,
             unit,
             total
-        );
+        ))
+    }
+
+    /// Enters `span` as the innermost open phase `name`.
+    fn enter_span(&self, name: &'static str, span: &Span) -> PhaseGuard {
+        let Some(inner) = &self.inner else {
+            return PhaseGuard {
+                live: None,
+                name,
+                _span: None,
+            };
+        };
         inner
             .open
             .lock()
@@ -405,7 +422,26 @@ impl Live {
         PhaseGuard {
             live: Some(self.clone()),
             name,
-            _span: Some(span.entered()),
+            _span: Some(span.clone().entered()),
+        }
+    }
+
+    /// Makes the phase `name` once, without entering it: [`PhaseSpan::enter`] then runs it for
+    /// one interval, as often as needed. For a phase of a loop whose intervals are short (one
+    /// per wave, per item batch): the run records one span and one call, and the times of the
+    /// intervals add up. The span is a child of the innermost phase open now, so make it where
+    /// [`Live::phase`] would have been opened for the first time.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, if `name` is in neither phase list of the handle and not one of
+    /// [`SESSION_PHASES`].
+    #[must_use]
+    pub fn phase_span(&self, name: &'static str) -> PhaseSpan {
+        PhaseSpan {
+            live: self.clone(),
+            name,
+            span: self.make_span(name, name, 0),
         }
     }
 
@@ -618,6 +654,27 @@ impl Live {
             name,
             value
         );
+    }
+}
+
+/// A phase made once by [`Live::phase_span`] and entered for many short intervals.
+pub struct PhaseSpan {
+    live: Live,
+    name: &'static str,
+    span: Option<Span>,
+}
+
+impl PhaseSpan {
+    /// Runs the phase until the guard drops. The time of the intervals adds up on the phase.
+    pub fn enter(&self) -> PhaseGuard {
+        match &self.span {
+            Some(span) => self.live.enter_span(self.name, span),
+            None => PhaseGuard {
+                live: None,
+                name: self.name,
+                _span: None,
+            },
+        }
     }
 }
 

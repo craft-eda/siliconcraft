@@ -12,3 +12,6 @@ workspace = true
 sc-api = { path = "../sc-api" }
 sc-kernel = { path = "../sc-kernel" }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+sc-api = { path = "../sc-api", features = ["testing"] }

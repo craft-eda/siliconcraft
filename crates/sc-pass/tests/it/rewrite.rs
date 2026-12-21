@@ -716,3 +716,25 @@ fn a_target_that_splices_in_place_retries_the_sites_that_lose_a_claim() {
         (5, 9, 5, 4, 5)
     );
 }
+
+/// A round of many waves opens each phase of the engine once, not once for each wave.
+#[test]
+fn a_round_of_many_waves_opens_each_phase_once() {
+    use sc_api::live::testing::PhaseLog;
+    let log = PhaseLog::default();
+    let (o, waves) = log.record(|| {
+        let live = Live::for_step(1, "s".into(), "t", &["rewrite", "check"], &[], &[]);
+        let mut t = Shared {
+            gains: vec![3, 5, 1, 4, 2],
+            order: Vec::new(),
+            waves: 0,
+        };
+        let o = run_round(&mut t, &SharedGen, &live, None, &RoundCfg { claim_wave: 1 }).unwrap();
+        (o, t.waves)
+    });
+    assert_eq!((o.spliced, waves), (5, 5));
+    assert_eq!(
+        log.paths(),
+        vec!["rewrite".to_string(), "check".to_string()]
+    );
+}

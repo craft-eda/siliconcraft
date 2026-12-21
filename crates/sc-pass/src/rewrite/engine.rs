@@ -1,6 +1,6 @@
 //! One round of the driver: see the module documentation.
 
-use sc_api::live::Live;
+use sc_api::live::{Live, PhaseSpan};
 use sc_kernel::try_map;
 
 use super::claims::{ClaimIndex, Footprint};
@@ -111,6 +111,10 @@ pub fn run_round<T: Target + Sync, G: Generator<T>>(
     let in_place = target.splices_in_place();
     let mut index = ClaimIndex::new();
     let mut done = 0usize;
+    // One span of each phase for the round, made at its first wave and entered once per wave:
+    // a phase per wave would be one event pair per wave (millions on a large design).
+    let mut rewrite_phase: Option<PhaseSpan> = None;
+    let mut check_phase: Option<PhaseSpan> = None;
     while done < sites.len() {
         let end = (done + per_wave).min(sites.len());
         let chunk = &sites[done..end];
@@ -134,7 +138,7 @@ pub fn run_round<T: Target + Sync, G: Generator<T>>(
             continue;
         }
         out.windows += wave.len();
-        let proposals = propose(g, &*target, live, &wave)?;
+        let proposals = propose(g, &*target, live, &mut rewrite_phase, &wave)?;
         out.proposed += proposals.iter().flatten().count();
         let order = resolution_order(layout, &wave, &proposals);
         let mut proposals = proposals;
@@ -182,8 +186,8 @@ pub fn run_round<T: Target + Sync, G: Generator<T>>(
         // queue ends without a cap.
         sites.extend(retry);
         if g.checks() && !spliced.is_empty() {
-            let _check = live.phase(g.phases().check);
-            try_map(&spliced, |_, (at, s)| g.check(&wave[*at].1, s)).map_err(|d| vec![d])?;
+            let phase = check_phase.get_or_insert_with(|| live.phase_span(g.phases().check));
+            check_wave(g, phase, &wave, &spliced)?;
         }
     }
     target.end_round()?;
@@ -209,14 +213,30 @@ fn next_sites<T: Target>(target: &T, k: u32, edits: &Edits, lost: Vec<T::Site>) 
     next
 }
 
+/// The check of the splices of a wave, in parallel, in the phase `check`.
+fn check_wave<T: Target + Sync, G: Generator<T>>(
+    g: &G,
+    phase: &PhaseSpan,
+    wave: &[(T::Site, T::Window)],
+    spliced: &[(usize, T::Spliced)],
+) -> Result<(), Fail> {
+    let _check = phase.enter();
+    try_map(spliced, |_, (at, s)| g.check(&wave[*at].1, s))
+        .map(|_| ())
+        .map_err(|d| vec![d])
+}
+
 /// The replacements of a wave, in parallel, aligned with the wave.
 fn propose<T: Target + Sync, G: Generator<T>>(
     g: &G,
     t: &T,
     live: &Live,
+    phase: &mut Option<PhaseSpan>,
     wave: &[(T::Site, T::Window)],
 ) -> Result<Vec<Option<Proposal<T>>>, Fail> {
-    let _rewrite = live.phase(g.phases().rewrite);
+    let _rewrite = phase
+        .get_or_insert_with(|| live.phase_span(g.phases().rewrite))
+        .enter();
     let made = try_map(wave, |_, (_, w)| g.rewrite(t, w)).map_err(|d| vec![d])?;
     Ok(made
         .into_iter()
