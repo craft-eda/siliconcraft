@@ -534,7 +534,7 @@ pub fn solve_net(
 
 /// The cost of giving the sorted `edges` of a net the `layers`: the via levels of the stacks at
 /// each tile (from the lowest to the highest layer of the edges there and of the pin on it),
-/// and [`INF`] when an edge is on a layer APEC does not allow. The program of [`solve_net`]
+/// and infinity when an edge is on a layer APEC does not allow. The program of [`solve_net`]
 /// minimises it.
 #[must_use]
 pub fn net_cost(
@@ -667,7 +667,7 @@ pub(crate) fn assign(
     assign_with(grid, plane, pin_layer, cur, window, Faults::default())
 }
 
-/// [`assign`] with rules switched off.
+/// The assignment with rules switched off.
 ///
 /// # Errors
 /// A spent budget or a cancel.
