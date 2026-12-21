@@ -7,9 +7,9 @@ The moves of the placed setup repair keep the function of every cell: a size, a 
 
 ## Decision
 
-**Off by default.** `opt.restructure.enabled` is off: the phase gains at some missed targets and not at others, and a round costs a whole setup repair (see Evidence). With the knob off, the result of `optimize` is the one without the phase.
+**On by default.** `opt.restructure.enabled` is on. At a missed target the worst slack after legalisation is better with the phase in the median of every measured point and worse in no pair of runs by more than the runs without the phase differ among themselves, and a design that meets its timing is not changed (see Evidence). The known cost is run time, memory and area: at a missed target the step takes 1.2 to 4.0 times the CPU time, the run 1.7 to 2.0 times the peak memory, and the cell area changes by -0.4 to 3.0 % in the medians. That cost is accepted for the gain. With the knob off, the result of `optimize` is the one without the phase.
 
-**Where it runs.** After the phases `design_rules` and `setup`, in the preset of the stage `placed` when `opt.restructure.enabled` is on, or when `phases` names it. It does nothing on a design that meets its timing (`OPT0161`).
+**Where it runs.** After the phases `design_rules` and `setup`, in the preset of the stage `placed` unless `opt.restructure.enabled` is off, or when `phases` names it. It does nothing on a design that meets its timing (`OPT0161`): it reads the worst slack of the placed timer and returns before it builds the library of usable cells, so such a design is not changed and does not need a library the covers could use. The cells of a kept round are placed off the sites whatever `legalize_changed` says, so a flow runs `place.legalize` with the scope `illegal` after the command.
 
 **A round is a block.** One round is:
 
@@ -27,10 +27,10 @@ flowchart TD
 
 1. The seeds are the gates whose slack on the placed timer is below zero and within `opt.restructure.band_pct` percent of the shortest clock period of the worst setup slack: the epsilon-critical network [@singh88], read on the placement.
 2. The regions grow from the seeds by `map.scope_halo` levels of fan-in gates and are cut by `opt.restructure.region_cost`. The round driver, the region import, the covers in parallel waves, the region check and the splice are those of the critical remap of synthesis (see [Mapping with timing](/design/frontend-and-synthesis/timing-driven/mapping-with-timing/)); the timer behind them is the placed one: arrivals at the pins of a region, required times less the wire delay to the sinks, loads with the wire of the net.
-3. Each region is covered by arrival and then for area under the required times [@mishchenko07]. A region whose cover misses a required time is also covered in its arrival-driven form, in which the AND trees are built again with the latest input nearest the output, and the cover with the higher worst output slack is taken. An output of a region whose slack is above the band is asked for the slack of the band only, so the cover spends area only on the outputs in the band.
+3. Each region is covered by arrival and then for area under the required times [@mishchenko07]. A region whose cover misses a required time is also covered in its arrival-driven form, in which the AND trees are built again with the latest input nearest the output, and the cover with the higher worst output slack is taken. A region whose arrival-driven form has logic that no usable cell covers keeps the cover of the form the netlist has; the round counts these regions in a note (`OPT0169`), also when it makes no edit, and the note stays when the round is taken back. An output of a region whose slack is above the band is asked for the slack of the band only, so the cover spends area only on the outputs in the band.
 4. All covers are spliced in one commit. The new driver of an output net of a region is placed where the old driver was; every other new cell at the centroid of the cells it is connected to. A cell whose place would reach past the die is moved inside it. Buffers and inverters are gates of a region, so a cover decides again whether a net needs them.
 5. The passes `repair_design` and `repair_setup` run on the result with their own knobs.
-6. The placed timer judges the block against the figures before the round, by the rule of the setup repair: the worst slack rises, or the total negative slack rises while the worst slack stays in the band of `opt.repair_timing.wns_band_pct`. Neither the nets the covers touched nor the design as a whole may break more design rules than before; the second count is for the sinks that a buffer of the repair moves to a new net. A block that passes is kept (`OPT0168`) and the next round starts, up to `opt.restructure.rounds`. A block that fails is taken back whole, covers and repair, and the rounds end (`OPT0160`, `OPT0167`); the notes and metrics of its two repairs are dropped with it, because they describe a netlist that no longer exists.
+6. The placed timer judges the block against the figures before the round: the worst slack rises by more than `opt.repair_timing.wns_band_pct` percent of the shortest clock period, or the design meets its timing. A round after which the timer has no worst slack is no gain. Inside that band the setup repair reads two worst slacks as the same, so a smaller rise is no gain; the total negative slack keeps no round, because a round costs area and is run for the period. Neither the nets the covers touched nor the design as a whole may break more design rules than before; the second count is for the sinks that a buffer of the repair moves to a new net. A block that passes is kept (`OPT0168`) and the next round starts, up to `opt.restructure.rounds`. A block that fails is taken back whole, covers and repair, and the rounds end (`OPT0160`, `OPT0167`); the notes and metrics of its two repairs are dropped with it, because they describe a netlist that no longer exists.
 
 **Why the judge comes after the repair.** A cover gives the smallest cell of each function. A netlist the setup repair has worked is sized cell by cell. So right after its splice a cover is slower than what it replaced, also where its structure is the better one, and a judge at that point refuses nearly every region. The structure can only be judged once it is sized, and the sizing that counts is the one the flow has: the setup repair.
 
@@ -44,58 +44,68 @@ flowchart TD
 
 **Parallel and serial.** The slack reads, the covers and the region checks of a round run in parallel, one slot per region, in region order. The plan, the timer reads of a region, the splices and the placement of the new cells are serial and as long as the edit. The repair of a round has the parallel structure of the setup repair and is the cost of the phase. The result is the same at any thread count.
 
-**Memory.** A wave of covers holds the scratch logic of its regions, so the covers need the wave size times the largest region (`opt.restructure.region_cost`). The repair of a round has the bound of the setup repair. The journal is the part that grows: the pass opens one mark for all its rounds, so that a failed pass takes every round back, and an open mark keeps each edit made after it together with what the timer and the other analyses need to go back over it. The journal is therefore bounded by `opt.restructure.rounds` times the edits of one round, covers and repairs, and is given back when the pass ends.
+**The band.** `opt.restructure.band_pct` is 0.25. One step `timing_gp` on a kept placed netlist of each missed point, the phase off against on, one run each, gives the gain of the worst slack in ps and the cell area added:
+
+| band, percent of the period | ibex.minimal ASAP7, 700 ps | ibex.minimal ASAP7, 1000 ps | cv32e40p.default ASAP7, 1000 ps | ibex.minimal sky130, 8000 ps |
+|---|---|---|---|---|
+| 2 | 33.7, 7.1 % | 65.5, 3.3 % | 0, 0 % | met, 2.9 % |
+| 1 | 58.7, 3.7 % | 59.7, 4.0 % | 12.7, 1.5 % | met, 4.1 % |
+| 0.5 | 86.3, 5.1 % | 64.1, 4.8 % | 4.1, 1.5 % | met, 0.4 % |
+| 0.25 | 60.0, 2.2 % | 54.9, 2.6 % | 16.9, 1.6 % | met, 0.3 % |
+| 0.1 | 53.8, 2.1 % | 78.8, 1.8 % | 7.4, 0.5 % | met, -0.6 % |
+
+The gain does not grow with the band and the area does. A wide band can also lose the round: at cv32e40p.default the round of the 2 % band replaces 2500 cells, the worst slack falls from -225 to -509 ps after the covers, and the repair brings it back to -249 ps only, so the round is taken back. 0.25 is the widest of the five values that gains at each point for less than 3 % of cell area.
+
+**Memory.** A wave of covers holds the scratch logic of its regions, so the covers need the wave size times the largest region (`opt.restructure.region_cost`). The repair of a round has the bound of the setup repair. The part that grows is the journal of the database: a flow run keeps every commit of the session for undo, whatever marks are open, so the memory of the phase follows its edits, as for every other phase, and is bounded by `opt.restructure.rounds` times the edits of one round, covers and repairs.
+
+**Tried and dropped.** Three ways to lower the cost of a round were measured and are not built:
+
+- **A scope for the repair of a round.** The repair was given only the endpoints below the margin whose slack the covers changed. The covers of a round change 1438 to 1886 endpoints where about 1700 violate: nearly every endpoint reads a covered cone, so the scope removes nothing. The CPU time was the same within 2 %, and one round was lost because the scoped repair has no stall step and so no rebuffer of a stalled endpoint.
+- **Closing the mark of a kept round.** It frees nothing: the pass runner holds its own mark over the pass, and the session keeps every commit for undo in any case.
+- **A wider band.** The gain does not grow with the band and the area does (the table above).
 
 ## Evidence
 
-The rules are pass cases under `crates/sc-opt/tests/passes/restructure_timing/`, each with the fault that makes it fail: a critical cone covered again and placed, a late leaf of an AND chain moved to the last gate, a buffer read as a gate of its region, a cone cut at the region bound, a cover that is slower until the repair sizes it and is kept, a round taken back because it is not better and one taken back for a design rule, an output above the band covered for area, a region left as it is because no usable cell covers it, a new cell kept inside the die, and a met design left alone. `tests/it/restructure_threads.rs` compares a kept round at one and eight threads.
+The rules are pass cases under `crates/sc-opt/tests/passes/restructure_timing/`, each with the fault that makes it fail: a critical cone covered again and placed, a late leaf of an AND chain moved to the last gate, a buffer read as a gate of its region, a cone cut at the region bound, a cover that is slower until the repair sizes it and is kept, a round taken back because it is not better, one taken back because its gain is within the band and one taken back for a design rule, a region that keeps its form because the arrival-driven form has no cover, an output above the band covered for area, a region left as it is because no usable cell covers it, a new cell kept inside the die, a met design left alone, and a met design whose `synth.dont_use` leaves no inverter. `tests/it/restructure_threads.rs` compares a kept round at one and eight threads.
 
-**Measured, the phase off against on.** `cargo xtask bench corpus pnr --kit K --variant V --period-ps P --stop-after legalize_new --timing-steps timing_gp,timing_legal --threads 16`, from RTL, on seven points of `ibex.minimal` and `cv32e40p.default` on ASAP7 and sky130. Each point runs five times, at the period and the period plus and minus 1 ps and 2 ps, inputs that should not change the result. The two arms are one binary: the arm off runs the step `timing_gp` with the phase `setup`, the arm on with `setup` and `restructure` (set in the harness for the measurement). The achieved period is the period less the worst slack after `timing_legal`, so it includes what legalisation does to the new cells. The figures are the median and the range of the five runs; CPU and peak memory are those of the step `timing_gp` and of the run.
+**Measured, the phase off against on.** `cargo xtask bench corpus pnr --kit K --variant V --period-ps P --stop-after legalize_new --timing-steps timing_gp,timing_legal --threads 16`, from RTL, on six points of `ibex.minimal` and `cv32e40p.default` on ASAP7 and sky130. Each point runs five times, at the period and the period plus and minus 0.5 % and 1 %, inputs that should change the result little. The two arms are one binary and one flow: the arm on is the default, the arm off has `--set opt.restructure.enabled=false`, which leaves the phase out of the step `timing_gp`. A run misses its target by the negated worst slack after `timing_legal`, so the figure includes what legalisation does to the new cells. The figures are the median and the range of the five runs; CPU is that of the step `timing_gp`, peak memory that of the run. The two arms of a point ran on one host, the arm off first, at load averages of 4 to 20 at the start of a run; the slacks, the areas and the netlists do not depend on the host.
 
-| design and kit, target ps | phase | achieved period ps | cell area um2 | step CPU s | peak memory GiB | rounds kept in each run |
+| design and kit, target ps | phase | missed by, ps | cell area um2 | step CPU s | peak memory GiB | rounds kept/taken back in each run |
 |---|---|---|---|---|---|---|
-| ibex.minimal ASAP7, 1600 | off | 1600.0 (1598.0 to 1602.0) | 1866.9 (1844.0 to 1871.2) | 16 (13 to 27) | 0.6 (0.6 to 0.6) | |
-| ibex.minimal ASAP7, 1600 | on | 1600.0 (1598.0 to 1602.0) | 1866.9 (1844.0 to 1871.2) | 15 (14 to 22) | 0.6 (0.6 to 0.6) | met |
-| ibex.minimal ASAP7, 1000 | off | 1369.8 (1357.5 to 1371.1) | 1950.1 (1945.6 to 1952.3) | 174 (159 to 201) | 1.7 (1.5 to 1.7) | |
-| ibex.minimal ASAP7, 1000 | on | 1369.8 (1357.5 to 1371.1) | 1950.1 (1945.6 to 1952.3) | 289 (266 to 292) | 2.1 (2.0 to 2.2) | 0, 0, 0, 0, 0 |
-| ibex.minimal ASAP7, 700 | off | 1421.9 (1412.8 to 1429.6) | 1888.3 (1882.5 to 1890.2) | 142 (128 to 158) | 1.4 (1.3 to 1.5) | |
-| ibex.minimal ASAP7, 700 | on | 1377.0 (1369.5 to 1393.6) | 1967.6 (1961.0 to 2002.6) | 354 (314 to 402) | 3.1 (2.9 to 3.9) | 2, 3, 2, 2, 4 |
-| cv32e40p.default ASAP7, 1000 | off | 1285.5 (1280.7 to 1291.8) | 2629.3 (2626.8 to 2629.8) | 49 (46 to 58) | 1.2 (1.1 to 1.3) | |
-| cv32e40p.default ASAP7, 1000 | on | 1281.5 (1273.3 to 1288.5) | 2659.9 (2629.5 to 2727.6) | 119 (80 to 176) | 2.0 (1.6 to 2.7) | 0, 0, 1, 3, 1 |
-| ibex.minimal sky130, 13000 | off | 13000.0 (12998.0 to 13002.0) | 106624.8 (106611.0 to 106663.6) | 1 (1 to 1) | 0.5 (0.5 to 0.5) | |
-| ibex.minimal sky130, 13000 | on | 13000.0 (12998.0 to 13002.0) | 106624.8 (106611.0 to 106663.6) | 1 (1 to 1) | 0.5 (0.5 to 0.5) | met |
-| ibex.minimal sky130, 8000 | off | 8145.5 (8143.2 to 8220.8) | 126876.7 (124030.2 to 127265.8) | 222 (77 to 337) | 2.7 (1.7 to 3.2) | |
-| ibex.minimal sky130, 8000 | on | 8128.8 (8072.8 to 8220.8) | 128874.9 (124030.2 to 130696.6) | 651 (489 to 1067) | 5.5 (3.3 to 6.8) | 2, 2, 0, 1, 1 |
-| cv32e40p.default sky130, 14000 | off | 14000.0 (13998.0 to 14002.0) | 148775.2 (148755.2 to 148794.0) | 2 (2 to 2) | 0.5 (0.5 to 0.5) | |
-| cv32e40p.default sky130, 14000 | on | 14000.0 (13998.0 to 14002.0) | 148775.2 (148755.2 to 148794.0) | 2 (2 to 2) | 0.5 (0.5 to 0.5) | met |
+| cv32e40p.default ASAP7, 1000 | off | 225.0 (216.3 to 239.7) | 2733.2 (2727.5 to 2735.5) | 64.6 (62.9 to 79.7) | 1.9 (1.7 to 2.1) |  |
+| cv32e40p.default ASAP7, 1000 | on | 216.3 (203.2 to 231.8) | 2752.7 (2735.5 to 2758.9) | 149.3 (107.0 to 182.4) | 3.1 (2.4 to 3.6) | 0/1, 1/1, 1/1, 1/1, 1/1 |
+| ibex.minimal ASAP7, 700 | off | 743.7 (739.3 to 772.0) | 1843.0 (1841.8 to 1847.8) | 111.5 (107.8 to 259.9) | 1.2 (1.1 to 1.8) |  |
+| ibex.minimal ASAP7, 700 | on | 697.9 (677.8 to 743.1) | 1887.2 (1847.8 to 1923.0) | 322.8 (223.8 to 339.0) | 2.4 (2.2 to 2.7) | 0/1, 4/0, 1/1, 2/1, 4/0 |
+| ibex.minimal ASAP7, 1000 | off | 399.1 (389.6 to 450.5) | 1946.6 (1850.1 to 1952.1) | 143.5 (128.6 to 161.9) | 1.6 (1.3 to 1.7) |  |
+| ibex.minimal ASAP7, 1000 | on | 376.9 (346.8 to 443.6) | 1982.9 (1856.8 to 2016.9) | 358.4 (177.4 to 446.8) | 3.1 (1.8 to 3.4) | 4/0, 2/1, 0/1, 2/1, 4/0 |
+| ibex.minimal ASAP7, 1300 | off | 149.4 (115.8 to 162.7) | 1852.2 (1832.9 to 1854.2) | 122.2 (106.8 to 232.2) | 1.5 (1.3 to 1.7) |  |
+| ibex.minimal ASAP7, 1300 | on | 106.8 (77.6 to 114.7) | 1908.1 (1876.6 to 1909.2) | 289.6 (271.4 to 471.2) | 2.9 (2.7 to 3.6) | 2/1, 4/0, 2/1, 4/0, 1/1 |
+| ibex.minimal ASAP7, 1600 | off | 0.0 (0.0 to 0.0) | 1819.0 (1791.2 to 1821.5) | 24.9 (20.0 to 32.0) | 0.6 (0.6 to 0.6) |  |
+| ibex.minimal ASAP7, 1600 | on | 0.0 (0.0 to 0.0) | 1819.0 (1791.2 to 1821.5) | 24.0 (19.9 to 31.8) | 0.6 (0.6 to 0.6) | 0/0, 0/0, 0/0, 0/0, 0/0 |
+| ibex.minimal sky130, 8000 | off | 85.8 (26.6 to 190.8) | 120869.7 (120428.0 to 122761.5) | 82.9 (47.1 to 220.8) | 1.0 (1.0 to 2.4) |  |
+| ibex.minimal sky130, 8000 | on | 5.6 (0.0 to 56.4) | 120428.0 (119014.1 to 123676.1) | 127.5 (106.2 to 613.7) | 1.7 (1.6 to 4.6) | 1/0, 0/1, 3/0, 1/0, 1/0 |
 
-The rounds are listed in the order of the periods: the target, plus 1 ps, minus 1 ps, plus 2 ps, minus 2 ps.
+The runs of a point are listed in the order of the periods: the target, plus 0.5 %, minus 0.5 %, plus 1 %, minus 1 %.
 
-- **Met points.** At the three points that meet their target the phase stops at its first read and the netlist is the same Verilog in all fifteen pairs.
-- **ibex.minimal ASAP7 at 700 ps.** On is faster than off in all five pairs, by 24.4 to 52.9 ps, for 3.8 to 6.0 % more cell area. The range of the arm off is 17 ps, so the gain is outside it.
-- **ibex.minimal ASAP7 at 1000 ps.** The first round is taken back in all five runs, so the netlist is that of the arm off; the phase costs its one round.
-- **cv32e40p.default ASAP7 at 1000 ps.** The pairs differ by 0, 0, +0.8, -11.2 and -10.3 ps (on less off) for 0 to 3.7 % more area. The range of the arm off is 11 ps: the gain is inside it, and one pair is worse.
-- **ibex.minimal sky130 at 8000 ps.** After `timing_gp` three of the five runs with the phase meet the target and none without it does. After legalisation the pairs differ by -72.6, -71.5, 0, -51.4 and +30.0 ps for 0 to 3.4 % more area: legalisation and detailed placement take back 70 to 175 ps, and one pair ends worse. The range of the arm off is 78 ps.
-- **Cost.** At the missed points the step takes 1.4 to 8.5 times the CPU time of the arm off in a pair (the medians of a point: 1.7 to 2.9 times) and the run 1.2 to 2.7 times the peak memory. The CPU time is the design-rule and setup repair of each round; the memory is the journal of the rounds (see Memory).
+- **Met point.** At the point that meets its target the phase stops at its first read and the Verilog after `legalize_new` is the same in all five pairs.
+- **Missed points.** The median is better with the phase at each of the five missed points. One pair of the twenty-five is worse, by 0.6 ps, where the arm off has a range of 23 ps. Paired, on less off, in ps: ibex.minimal ASAP7 at 700 ps 0, -65.9, -50.6, -41.4, -76.7; at 1000 ps -52.3, -14.6, 0, -39.0, -34.8; at 1300 ps -35.6, -52.6, -43.7, -38.2, -55.9; cv32e40p.default ASAP7 at 1000 ps 0, -22.3, +0.6, -21.7, -7.9; ibex.minimal sky130 at 8000 ps -85.8, 0, -183.4, -26.6, -81.9 (in each of the four pairs at 0 the only round is taken back). The range of the arm off is 23 to 61 ps on ASAP7 and 164 ps on sky130, so the gain of cv32e40p.default is inside it.
+- **Area.** A pair adds -1.5 to 4.4 % of cell area; the medians of the points differ by -0.4 to 3.0 %. Five of the twenty-five pairs at the missed points add more than 3 %.
+- **Legalisation.** On sky130 the median run meets its target after `timing_gp` and misses by 5.6 ps after legalisation.
+- **Cost.** At the missed points the step takes 1.2 to 4.0 times the CPU time of the arm off in a pair, and the run 1.7 to 2.0 times the peak memory in the median.
 
-**Measured, the knob off.** At each of the seven points, at its target, a build with the pass and the knob off gives the Verilog after `legalize_new`, the area, the cell count and the slacks of a build without the pass.
+**Measured, the knob off.** The arm off of the table, thirty runs, gives the same Verilog after `legalize_new` in every run as a build whose flow does not have the phase in the step `timing_gp`, at the same points and periods.
 
-**Measured, threads.** ibex.minimal on ASAP7 at 1000 ps, the arm on, one host, back to back at 16, 1 and 16 threads (load average at the start 20.5, 16.4 and 10.1): the Verilog after `legalize_new` is the same in the three runs. The step `timing_gp` takes 48.0, 125.6 and 46.4 s of wall time and 283.7, 125.6 and 273.7 s of CPU time, and the run 1966, 1933 and 1971 MiB at its peak. The parallel efficiency at 16 threads is 0.37 (CPU time over wall time times threads): the step is the setup repair, whose search is serial between its parallel reads.
+**Measured, threads.** ibex.minimal on ASAP7 at 1000 ps, one host, back to back: the default at 16 threads, the phase off at 16, the default at 1, the phase off at 1, the default at 16 again (load average at the start 12.4 to 13.8). The Verilog after `legalize_new` is the same in the three runs of the default. The step `timing_gp` of the default takes 77.8, 190.2 and 79.4 s of wall time and 438.0, 189.7 and 457.5 s of CPU time at 16, 1 and 16 threads, and the run 3182, 3136 and 3099 MiB at its peak; with the phase off it takes 30.5 s and 173.0 s of CPU time at 16 threads and 81.7 s at one, and the run 1642 and 1601 MiB. The parallel efficiency at 16 threads is 0.35 to 0.36 with the phase and 0.35 without it (CPU time over wall time times threads), and 16 threads are 2.4 times as fast as one with the phase and 2.7 times without it: the step is the setup repair, whose search is serial between its parallel reads, and the phase adds more of the same.
 
 ## Revisit when
 
-The phase is turned on by default when, on the measurement above, all of these hold:
+The phase stays on while, on the measurement above, the median of the worst slack after legalisation is better with it at every missed point, no pair is worse by more than the range of the five runs without it, and a design that meets its timing is not changed. A design class where one of these fails turns it off for that class or by default.
 
-- the median achieved period with the phase is better than without it at every missed point, and no pair is worse by more than the range of the five runs without the phase;
-- the cell area stays within about 3 % of the arm off;
-- the cost of a round is bounded: the repair of a round works only the cones of the new cells, or the pass starts from the stall step of the setup repair and not after a whole repair.
+The known cost is the open item. A round should take clearly fewer passes of the setup repair than the repair before the phase. Today it takes about as many:
 
-What the measurement shows against it:
-
+- **The cost of a round.** Each new cell is sized by a pass of its own, and a pass is one edit and one update of the timer. On ibex.minimal ASAP7 at 700 ps the phase `setup` is 577 passes and 115 s of CPU time, and four rounds at the 2 % band are 2083 passes and 395 s, of which the covers are 11 s. The cost follows the cells the covers replace, so the band bounds it. The candidate that would cut it is sizing the critical new cells in bulk before the repair of a round: only the new cells below the worst slack before the round, since sizing every new cell costs area that the repair does not give back (see the decision above).
 - **The cover model.** It prices every cell family at one gain. A complex gate whose largest drive cannot reach that gain at its real load is priced too fast, so a cover takes complex gates on the worst paths where simpler cells sized by the repair would be faster. A model that prices a family at the drive it can reach at its load changes this (the extension point `sc_synth::MatchDelay` below). The fanout term of the gain line does not: it prices a load as buffer stages and leaves the choice of the family as it is.
-- **The cost of a round.** Each round runs the design-rule repair and the setup repair on the whole design, also when the covers changed a few cones.
-- **The journal.** The mark of the pass keeps the edits of every round (see Memory). A pass that needs no mark over all its rounds, or a journal that drops what a kept round no longer needs, removes the growth.
-- **Legalisation.** The new cells are placed at centroids, not on sites. Where legalisation moves them far, the gain after `timing_gp` is lost at the end, as on sky130 above.
+- **Legalisation.** The new cells are placed at centroids, not on sites. Where legalisation moves them far, a part of the gain after `timing_gp` is lost at the end, as on sky130 above.
 
 ## Extension points
 
