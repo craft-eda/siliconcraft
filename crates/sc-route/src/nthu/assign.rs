@@ -1,5 +1,5 @@
 //! The hand-off of the 2D result to the 3D grid by COLA, the layer assignment of Lee and Wang
-//! (`cola08`, IEEE TCAD 27(9), 2008): the nets one at a time in the order of their score, each
+//! (`cola08`, IEEE TCAD 27(9), 2008): the nets one at a time, most pins per edge first, each
 //! by a dynamic program over its tree that minimises the vias (SOLA), a layer being allowed for
 //! an edge only when it keeps the total and the maximum overflow of the 2D result (APEC).
 //! Every `GCell` where layers meet (a turn, a branch, a pin, a change of layer) gets the stack
@@ -41,12 +41,6 @@ const VIOLATION: i64 = 1 << 40;
 const VIA: i64 = 1 << 26;
 /// The cost of an edge per layer index above the lowest (tie-break only).
 const HEIGHT_COST: i64 = 15;
-/// The factors `alpha` and `beta` of the score of a net, equal as in the paper.
-const ALPHA: f64 = 1.0;
-/// The weight `gamma` of the average density in the score. The paper says "much smaller than
-/// `alpha` and `beta`" and uses it for tie-breaking; the value is ours.
-const GAMMA: f64 = 0.01;
-
 /// A straight run of 2D edges: horizontal or not, its row or column, its first and last tile
 /// along it.
 #[derive(Clone, Copy)]
@@ -150,7 +144,7 @@ pub struct Faults {
     pub no_total_condition: bool,
     /// The cycles of a net are kept: an edge that closes one takes its best layer alone.
     pub keep_cycles: bool,
-    /// The nets go shortest first (fewest edges) and not by the score of the paper.
+    /// The nets go shortest first (fewest edges), not by pins per edge.
     pub shortest_first: bool,
     /// Among layers of equal via cost the lowest layer wins, not the one with the least fill.
     pub no_fill_tie: bool,
@@ -581,39 +575,40 @@ pub fn net_cost(
     total
 }
 
-/// What the score of a net reads of its 2D route.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// What the order of a net reads of its 2D route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NetStat {
     /// The wire length: the number of 2D edges (all have the same length in the paper).
     pub length: usize,
     /// The number of pins.
     pub pins: usize,
-    /// The average density of its edges: their demand over their capacity.
-    pub density: f64,
 }
 
-/// The net order of the paper: `Score = alpha / Length + beta PinNum + gamma AvgDensity`
-/// sorted in decreasing order (`alpha = beta`, `gamma` much smaller), ties by net. `stats`
-/// holds `None` for a net with nothing to assign. With [`Faults::shortest_first`] the order is
-/// the fewest edges first.
+/// The net order: the most pins per edge first, ties to the net with fewer pins, then by net.
+/// The paper orders by `alpha / Length + beta PinNum + gamma AvgDensity` (`alpha = beta`,
+/// `gamma` much smaller) and does not give the unit of `Length`; read with one unit per edge
+/// that sum is the pin count first, and it measures worse than the order of the reference
+/// code of the authors, the pins per edge, which this is (design page). `stats` holds `None`
+/// for a net with nothing to assign. With [`Faults::shortest_first`] the order is the fewest
+/// edges first.
 #[must_use]
 pub fn net_order(stats: &[Option<NetStat>], faults: Faults) -> Vec<usize> {
-    let mut v: Vec<(f64, usize)> = stats
+    let mut v: Vec<(f64, usize, usize)> = stats
         .iter()
         .enumerate()
         .filter_map(|(ni, s)| {
             s.map(|s| {
-                let score = if faults.shortest_first {
+                let rate = if faults.shortest_first {
                     -(s.length as f64)
                 } else {
-                    ALPHA / s.length.max(1) as f64 + ALPHA * s.pins as f64 + GAMMA * s.density
+                    s.pins as f64 / s.length.max(1) as f64
                 };
-                (score, ni)
+                (rate, s.pins, ni)
             })
         })
         .collect();
-    v.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    v.into_iter().map(|x| x.1).collect()
+    v.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    v.into_iter().map(|x| x.2).collect()
 }
 
 /// The overflow `o1` of the 2D edges after the preprocessing (`demand` of each edge, `cap` the
@@ -707,15 +702,9 @@ pub fn assign_with(
                 }
                 let all = plane.net_edges(ni);
                 let pins = &n.nodes[..n.npins];
-                let (mut dem, mut cap) = (0.0_f64, 0.0_f64);
-                for &e in &all {
-                    dem += f64::from(plane.demand(e));
-                    cap += plane.capacity(e);
-                }
                 let stat = NetStat {
                     length: all.len(),
                     pins: n.npins,
-                    density: dem / cap.max(0.001),
                 };
                 let edges = if faults.keep_cycles {
                     all

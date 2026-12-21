@@ -224,25 +224,21 @@ fn the_bound_and_the_overflow_of_the_2d_edges_follow_the_demand_left_after_the_c
     assert_eq!(bound, [2 * TRACK, TRACK]);
 }
 
-fn stat(length: usize, pins: usize, density: f64) -> NetStat {
-    NetStat {
-        length,
-        pins,
-        density,
-    }
+fn stat(length: usize, pins: usize) -> NetStat {
+    NetStat { length, pins }
 }
 
 #[test]
-fn nets_with_more_pins_go_first_then_the_shorter_then_the_denser() {
+fn nets_go_by_pins_per_edge_then_fewer_pins() {
     let stats = [
-        Some(stat(3, 2, 0.5)),
-        Some(stat(9, 5, 0.1)),
-        Some(stat(2, 2, 0.5)),
+        Some(stat(4, 2)), // 0.5
+        Some(stat(6, 6)), // 1.0
+        Some(stat(2, 2)), // 1.0, fewer pins than net 1
         None,
-        Some(stat(3, 2, 0.9)),
-        Some(stat(40, 3, 0.2)),
+        Some(stat(4, 2)),  // 0.5, after net 0
+        Some(stat(40, 3)), // 0.075
     ];
-    assert_eq!(net_order(&stats, Faults::default()), vec![1, 5, 2, 4, 0]);
+    assert_eq!(net_order(&stats, Faults::default()), vec![2, 1, 0, 4, 5]);
     let f = Faults {
         shortest_first: true,
         ..Faults::default()
