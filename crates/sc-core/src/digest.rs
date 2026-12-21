@@ -54,6 +54,58 @@ pub fn hex(d: &[u8; 32]) -> String {
     })
 }
 
+/// True for the text of a 32-byte digest: 64 lower-case hex digits.
+#[must_use]
+pub fn is_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The digest of its text of 64 lower-case hex digits; `None` for any other text.
+#[must_use]
+pub fn parse_hex(s: &str) -> Option<[u8; 32]> {
+    if !is_hex(s) {
+        return None;
+    }
+    let digit = |b: u8| {
+        if b.is_ascii_digit() {
+            b - b'0'
+        } else {
+            b - b'a' + 10
+        }
+    };
+    let mut out = [0u8; 32];
+    let (pairs, _) = s.as_bytes().as_chunks::<2>();
+    for (o, [hi, lo]) in out.iter_mut().zip(pairs) {
+        *o = (digit(*hi) << 4) | digit(*lo);
+    }
+    Some(out)
+}
+
+/// The blake3 hash and the size of a file, read in blocks of 1 MiB: the memory is one block,
+/// whatever the size of the file.
+///
+/// # Errors
+///
+/// The error of the operating system when the file cannot be read.
+pub fn blake3_file(path: &std::path::Path) -> std::io::Result<([u8; 32], u64)> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut h = blake3::Hasher::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut n = 0u64;
+    loop {
+        let k = match f.read(&mut buf) {
+            Ok(0) => break,
+            Ok(k) => k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        h.update(&buf[..k]);
+        n += k as u64;
+    }
+    Ok((*h.finalize().as_bytes(), n))
+}
+
 /// The text of a blake3 digest as outputs and messages format it: `blake3:<hex>`.
 #[must_use]
 pub fn blake3_text(d: &[u8; 32]) -> String {
@@ -98,5 +150,42 @@ impl Hasher for StableHasher {
         let mut b = [0u8; 8];
         b.copy_from_slice(&d.as_bytes()[..8]);
         u64::from_le_bytes(b)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_round_trip_and_refusals() {
+        let d = blake3::hash(b"x");
+        let text = hex(d.as_bytes());
+        assert!(is_hex(&text));
+        assert_eq!(parse_hex(&text), Some(*d.as_bytes()));
+        assert_eq!(parse_hex(&text.to_uppercase()), None);
+        assert_eq!(parse_hex(&text[1..]), None);
+        assert_eq!(parse_hex(&format!("{}g", &text[1..])), None);
+        let zeros = "0".repeat(64);
+        assert_eq!(parse_hex(&zeros), Some([0; 32]));
+        let mut ab = "ab".repeat(32);
+        assert_eq!(parse_hex(&ab), Some([0xab; 32]));
+        ab.push('0');
+        assert!(!is_hex(&ab));
+    }
+
+    #[test]
+    fn blake3_file_hashes_in_blocks() {
+        let dir = std::env::temp_dir().join(format!("sc-core-digest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("f.bin");
+        // Two blocks and a bit, so the loop runs more than once.
+        let bytes: Vec<u8> = (0..(2 << 20) + 7).map(|i: u32| (i % 251) as u8).collect();
+        std::fs::write(&p, &bytes).unwrap();
+        let (h, n) = blake3_file(&p).unwrap();
+        assert_eq!(n, bytes.len() as u64);
+        assert_eq!(h, *blake3::hash(&bytes).as_bytes());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(blake3_file(&p).is_err());
     }
 }

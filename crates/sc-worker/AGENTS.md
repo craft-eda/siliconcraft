@@ -4,7 +4,7 @@
 
 Layer 2, see `xtask/layers.toml`; may use `sc-kernel`, its same-layer exception. Owns worker processes: pinned external binaries that run one job per process. Pins and the manifest (`pin.rs`), the request and response exchange with budgets (`exchange.rs`), the runner (`run.rs`), process supervision (`proc.rs`), the knobs (`knobs.rs`) and the codes (`codes.rs`). The `sc-test-worker` binary serves the tests.
 
-- Depends on `sc-api`, `sc-kernel`, `blake3`, `rustix`, `serde` and `serde_json`.
+- Depends on `sc-api`, `sc-core` (`digest`: the hex form of a digest and the streamed hash of a file; `names::plain_file_name`), `sc-kernel`, `blake3`, `rustix`, `serde` and `serde_json`.
 - Codes use the prefix `WRK`, in `CODES`.
 - Design page: `design/platform/worker-processes.md`.
 - Test: `nix develop -c cargo nextest run -p sc-worker`.

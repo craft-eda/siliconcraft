@@ -14,6 +14,7 @@ path = "src/bin/sc_test_worker.rs"
 
 [dependencies]
 sc-api = { path = "../sc-api" }
+sc-core = { path = "../sc-core" }
 sc-kernel = { path = "../sc-kernel" }
 blake3 = "1.8.7"
 rustix = { version = "1.1.5", features = ["process", "param", "fs"] }

@@ -238,8 +238,29 @@ pub fn glob(pat: &str, name: &str) -> bool {
     }
 }
 
+/// True for a plain file name: not empty, not `.` or `..`, and only `A-Z a-z 0-9 . _ -`. Such
+/// a name stays in its directory and needs no quoting.
+#[must_use]
+pub fn plain_file_name(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plain_file_names() {
+        for ok in ["a", "node_x.bin", "A-1.json", "..x"] {
+            assert!(plain_file_name(ok), "{ok}");
+        }
+        for bad in ["", ".", "..", "a/b", "a b", "\u{e9}", "x\\y"] {
+            assert!(!plain_file_name(bad), "{bad}");
+        }
+    }
+
     use super::*;
 
     #[test]

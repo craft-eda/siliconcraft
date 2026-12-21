@@ -53,18 +53,8 @@ pub(crate) fn base(p: &Path) -> String {
         .map_or_else(|| "?".to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
-/// True for a non-empty name of `A-Z a-z 0-9 . _ -` that is not `.` or `..`.
-pub(crate) fn valid_name(s: &str) -> bool {
-    !s.is_empty()
-        && s != "."
-        && s != ".."
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-fn is_digest(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
+// True for a non-empty name of `A-Z a-z 0-9 . _ -` that is not `.` or `..`.
+pub(crate) use sc_core::names::plain_file_name as valid_name;
 
 /// The blake3 digest of the file at `path`, as 64 lower-case hex digits. Pin checks outside
 /// this crate (the equivalence tools) compare against it.
@@ -73,8 +63,7 @@ fn is_digest(s: &str) -> bool {
 ///
 /// The error of the operating system when the file cannot be read.
 pub fn digest_file(path: &Path) -> std::io::Result<String> {
-    let bytes = std::fs::read(path)?;
-    Ok(blake3::hash(&bytes).to_hex().to_string())
+    sc_core::digest::blake3_file(path).map(|(h, _)| sc_core::digest::hex(&h))
 }
 
 /// The set of pinned workers.
@@ -122,7 +111,7 @@ impl Workers {
                 return Err(bad(format!("path of `{name}` is empty")));
             }
             let path = base_dir.join(e.path);
-            if !is_digest(&e.blake3) {
+            if !sc_core::digest::is_hex(&e.blake3) {
                 return Err(bad(format!(
                     "blake3 of `{name}` is not 64 lower-case hex digits"
                 )));

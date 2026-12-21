@@ -6221,6 +6221,7 @@ dependencies = [
  "blake3",
  "rustix 1.1.6",
  "sc-api",
+ "sc-core",
  "sc-kernel",
  "serde",
  "serde_json",
