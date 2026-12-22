@@ -484,9 +484,7 @@ impl Timer {
             [(inst, to)] => Some(Move::Resize { inst, to }),
             _ => None,
         };
-        let trial = one
-            .as_ref()
-            .map_or(Trial::Resizes(resizes), |mv| Trial::One(mv));
+        let trial = one.as_ref().map_or(Trial::Resizes(resizes), Trial::One);
         self.with_scenario(s, |t| {
             t.evaluate_in(&trial, cone_limit, placement, para, job, stop)
         })
