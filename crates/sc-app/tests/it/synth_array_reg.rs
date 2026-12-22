@@ -202,3 +202,81 @@ fn a_packed_fifo_passes_synth_check() {
     assert_eq!(out["registers"], 16, "{out}");
     crate::synth_check::proved(out);
 }
+
+/// The name of the flop that drives bit `bit` of the output `port` directly, in the Bit IR that
+/// the stage `lower` makes of the recorded case.
+fn flop_of_output(case: &str, port: &str, bit: u32) -> String {
+    let d = lowered(case);
+    let ir = d.ext::<BitIr>(&BIT).unwrap();
+    let top = ir.modules()[0];
+    for p in ir.ports_of(top) {
+        let info = ir.port_info(p);
+        if info.dir != sc_bit::BitPortDir::Out || ir.str(info.name) != port || info.bit != bit {
+            continue;
+        }
+        let n = sc_bit::Lit::from_raw(info.driver).node();
+        let s = ir
+            .seq_of(n)
+            .unwrap_or_else(|| panic!("{case}: {port}[{bit}] is not driven by a flop"));
+        return ir.str(ir.seq_name(s)).to_owned();
+    }
+    panic!("{case}: no output {port}[{bit}]");
+}
+
+/// The flop of an element that the RTL reads by a constant index is named by that index, for
+/// every direction and offset of the unpacked range (#1927): `first` reads the left bound and
+/// `last` the right bound, and the name carries the index and the bit of the element.
+#[test]
+fn the_flop_of_an_unpacked_array_element_is_named_by_the_index_of_the_element() {
+    for (case, first, last) in [
+        ("array_names_desc", 3, 0),
+        ("array_names_asc", 0, 3),
+        ("array_names_offset", 6, 1),
+    ] {
+        for bit in 0..2 {
+            assert_eq!(
+                flop_of_output(case, "first", bit),
+                format!("mem[{first}][{bit}]"),
+                "{case}"
+            );
+            assert_eq!(
+                flop_of_output(case, "last", bit),
+                format!("mem[{last}][{bit}]"),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// Two unpacked dimensions of mixed direction: both indexes are those of the declaration.
+#[test]
+fn the_flop_of_an_element_of_two_unpacked_dimensions_is_named_by_both_indexes() {
+    for (port, name) in [
+        ("e30", "mem[3][0]"),
+        ("e01", "mem[0][1]"),
+        ("e12", "mem[1][2]"),
+    ] {
+        for bit in 0..2 {
+            assert_eq!(
+                flop_of_output("array_names_2d", port, bit),
+                format!("{name}[{bit}]"),
+                "{port}"
+            );
+        }
+    }
+}
+
+/// A packed array keeps the names of its bits: `mem[3]` is the top element, `mem[0]` the bottom.
+#[test]
+fn the_flop_of_a_packed_array_element_keeps_the_name_of_its_bits() {
+    for bit in 0..2 {
+        assert_eq!(
+            flop_of_output("array_names_packed", "first", bit),
+            format!("mem[3][{bit}]")
+        );
+        assert_eq!(
+            flop_of_output("array_names_packed", "last", bit),
+            format!("mem[0][{bit}]")
+        );
+    }
+}

@@ -11,7 +11,7 @@ module "array_reg_flat_read" {
   %8 = zext %2 : i34 loc "array_reg_flat_read.sv" 446..456
   %9 = array_inject %11, %8, %4 : !array<4 x i8> loc "array_reg_flat_read.sv" 446..465
   %10 = mux %1, %9, %11 : !array<4 x i8> loc "array_reg_flat_read.sv" 403..472
-  %11 = reg "mem[3:0][7:0]" %0, %10 : !array<4 x i8> loc "array_reg_flat_read.sv" 403..472
+  %11 = reg "mem[0:3][7:0]" %0, %10 : !array<4 x i8> loc "array_reg_flat_read.sv" 403..472
   %12 = bitcast %11 : i32 loc "array_reg_flat_read.sv" 403..472
   %13 = extract %12, 0 : i8 loc "array_reg_flat_read.sv" 403..472
   %14 = extract %12, 8 : i8 loc "array_reg_flat_read.sv" 403..472

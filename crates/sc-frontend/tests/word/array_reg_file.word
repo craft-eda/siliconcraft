@@ -10,6 +10,6 @@ module "array_reg_file" {
   %7 = zext %2 : i34 loc "array_reg_file.sv" 416..426
   %8 = array_inject %10, %7, %4 : !array<4 x i8> loc "array_reg_file.sv" 416..435
   %9 = mux %1, %8, %10 : !array<4 x i8> loc "array_reg_file.sv" 373..442
-  %10 = reg "mem[3:0][7:0]" %0, %9 : !array<4 x i8> loc "array_reg_file.sv" 373..442
+  %10 = reg "mem[0:3][7:0]" %0, %9 : !array<4 x i8> loc "array_reg_file.sv" 373..442
   output "rdata" %6 loc "array_reg_file.sv" 336..341
 }

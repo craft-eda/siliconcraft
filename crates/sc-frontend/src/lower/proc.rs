@@ -105,6 +105,22 @@ fn var_name(cx: &Cx<'_>, var: u32) -> String {
         .map_or_else(|| format!("variable {var}"), |v| v.name.clone())
 }
 
+/// The name of the register of array type that holds the whole unpacked array `var`, its
+/// elements in the order of the array (`Layouts::array_seq_name`).
+fn array_seq_name(cx: &Cx<'_>, d: &mut Drivers<'_>, var: u32, (a, b): (u32, u32)) -> R<String> {
+    let base = var_name(cx, var);
+    let width = d.width(cx, var)?;
+    let ty = cx.md.vars.get(var as usize).map(|v| v.ty);
+    ty.filter(|_| (a, b) == (0, width))
+        .and_then(|ty| cx.layouts.array_seq_name(cx.ex, &base, ty))
+        .ok_or_else(|| {
+            Diagnostic::new(
+                RTL0252,
+                format!("bits {a} to {b} are outside the variable `{base}`"),
+            )
+        })
+}
+
 /// The name of the sequential element that holds bits `a..b` of `var`: the declared name of
 /// each of its bits (`q[5]`, `mem[3][5]`, `s.f[2]`), in the form of `sc_word::bit_names`.
 fn seq_name(cx: &Cx<'_>, d: &mut Drivers<'_>, var: u32, a: u32, b: u32) -> R<String> {
@@ -1980,7 +1996,12 @@ fn ff(
                 }
                 (None, _) => (next, None),
             };
-            let name = seq_name(cx, d, var, ga, gb)?;
+            // The register of an array names its elements in the order of the array.
+            let name = if array_ty.is_some() {
+                array_seq_name(cx, d, var, (ga, gb))?
+            } else {
+                seq_name(cx, d, var, ga, gb)?
+            };
             let (din, reset) = match array_ty {
                 Some(ty) => (
                     array_of(cx, din, ty, &span)?,

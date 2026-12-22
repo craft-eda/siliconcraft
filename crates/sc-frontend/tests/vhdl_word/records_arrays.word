@@ -18,7 +18,7 @@ module "records_arrays" {
   %15 = zext %2 : i34 loc "records_arrays.vhd" 1003..1003
   %16 = array_inject %18, %15, %14 : !array<4 x i17> loc "records_arrays.vhd" 1000..1000
   %17 = mux %12, %16, %18 : !array<4 x i17> loc "records_arrays.vhd" 918..918
-  %18 = reg "mem[3].data[15:0],mem[3].valid,mem[2].data[15:0],mem[2].valid,mem[1].data[15:0],mem[1].valid,mem[0].data[15:0],mem[0].valid" %0, %17 : !array<4 x i17> loc "records_arrays.vhd" 918..918
+  %18 = reg "mem[0].data[15:0],mem[0].valid,mem[1].data[15:0],mem[1].valid,mem[2].data[15:0],mem[2].valid,mem[3].data[15:0],mem[3].valid" %0, %17 : !array<4 x i17> loc "records_arrays.vhd" 918..918
   %19 = bitcast %18 : i68 loc "records_arrays.vhd" 918..918
   %20 = extract %19, 0 : i1 loc "records_arrays.vhd" 918..918
   %21 = extract %19, 1 : i16 loc "records_arrays.vhd" 918..918

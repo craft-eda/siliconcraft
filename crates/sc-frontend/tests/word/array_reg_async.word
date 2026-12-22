@@ -13,6 +13,6 @@ module "array_reg_async" {
   %10 = not %1 : i1 loc "array_reg_async.sv" 345..475
   %11 = mux %2, %9, %13 : !array<4 x i8> loc "array_reg_async.sv" 345..475
   %12 = const 0x0 : !array<4 x i8> loc "array_reg_async.sv" 345..475
-  %13 = reg "mem[3:0][7:0]" %0, %11 rst async %10, %12 : !array<4 x i8> loc "array_reg_async.sv" 345..475
+  %13 = reg "mem[0:3][7:0]" %0, %11 rst async %10, %12 : !array<4 x i8> loc "array_reg_async.sv" 345..475
   output "rdata" %7 loc "array_reg_async.sv" 308..313
 }

@@ -1,0 +1,23 @@
+sc.word 1
+module "array_names_packed" {
+  %0 = input "clk" : i1 loc "array_names_packed.sv" 137..140
+  %1 = input "we" : i1 loc "array_names_packed.sv" 165..167
+  %2 = input "waddr" : i2 loc "array_names_packed.sv" 192..197
+  %3 = input "raddr" : i2 loc "array_names_packed.sv" 222..227
+  %4 = input "wdata" : i2 loc "array_names_packed.sv" 252..257
+  %5 = zext %3 : i8 loc "array_names_packed.sv" 465..475
+  %6 = bitcast %16 : !array<4 x i2> loc "array_names_packed.sv" 465..475
+  %7 = array_get %6, %5 : i2 loc "array_names_packed.sv" 465..475
+  %8 = extract %16, 6 : i2 loc "array_names_packed.sv" 494..500
+  %9 = extract %16, 0 : i2 loc "array_names_packed.sv" 519..525
+  %10 = zext %2 : i34 loc "array_names_packed.sv" 420..430
+  %11 = bitcast %16 : !array<4 x i2> loc "array_names_packed.sv" 420..439
+  %12 = array_inject %11, %10, %4 : !array<4 x i2> loc "array_names_packed.sv" 420..439
+  %13 = bitcast %16 : !array<4 x i2> loc "array_names_packed.sv" 377..446
+  %14 = mux %1, %12, %13 : !array<4 x i2> loc "array_names_packed.sv" 377..446
+  %15 = bitcast %14 : i8 loc "array_names_packed.sv" 377..446
+  %16 = reg "mem[3:0][1:0]" %0, %15 : i8 loc "array_names_packed.sv" 377..446
+  output "rdata" %7 loc "array_names_packed.sv" 282..287
+  output "first" %8 loc "array_names_packed.sv" 312..317
+  output "last" %9 loc "array_names_packed.sv" 342..346
+}

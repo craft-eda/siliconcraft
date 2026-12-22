@@ -20,6 +20,6 @@ module "array_reg_sync" {
   %17 = bitcast %13 : !array<4 x i8> loc "array_reg_sync.sv" 339..411
   %18 = mux %8, %17, %15 : !array<4 x i8> loc "array_reg_sync.sv" 339..411
   %19 = mux %16, %18, %20 : !array<4 x i8> loc "array_reg_sync.sv" 304..417
-  %20 = reg "mem[3:0][7:0]" %0, %19 : !array<4 x i8> loc "array_reg_sync.sv" 304..417
+  %20 = reg "mem[0:3][7:0]" %0, %19 : !array<4 x i8> loc "array_reg_sync.sv" 304..417
   output "rdata" %7 loc "array_reg_sync.sv" 267..272
 }

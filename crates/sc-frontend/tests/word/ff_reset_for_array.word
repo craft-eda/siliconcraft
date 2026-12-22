@@ -22,7 +22,7 @@ module "ff_reset_for_array" {
   %19 = bitcast %18 : !array<4 x i8> loc "ff_reset_for_array.sv" 543..767
   %20 = mux %2, %19, %22 : !array<4 x i8> loc "ff_reset_for_array.sv" 543..767
   %21 = const 0xa070401 : !array<4 x i8> loc "ff_reset_for_array.sv" 543..767
-  %22 = reg "mem[3:0][7:0]" %0, %20 rst async %17, %21 : !array<4 x i8> loc "ff_reset_for_array.sv" 543..767
+  %22 = reg "mem[0:3][7:0]" %0, %20 rst async %17, %21 : !array<4 x i8> loc "ff_reset_for_array.sv" 543..767
   %23 = bitcast %22 : i32 loc "ff_reset_for_array.sv" 543..767
   %24 = extract %23, 0 : i8 loc "ff_reset_for_array.sv" 543..767
   %25 = extract %23, 8 : i8 loc "ff_reset_for_array.sv" 543..767

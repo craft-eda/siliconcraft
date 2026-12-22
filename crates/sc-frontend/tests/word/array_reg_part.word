@@ -14,6 +14,6 @@ module "array_reg_part" {
   %11 = concat %10, %4 : i8 loc "array_reg_part.sv" 423..447
   %12 = array_inject %14, %8, %11 : !array<4 x i8> loc "array_reg_part.sv" 423..447
   %13 = mux %1, %12, %14 : !array<4 x i8> loc "array_reg_part.sv" 380..454
-  %14 = reg "mem[3:0][7:0]" %0, %13 : !array<4 x i8> loc "array_reg_part.sv" 380..454
+  %14 = reg "mem[0:3][7:0]" %0, %13 : !array<4 x i8> loc "array_reg_part.sv" 380..454
   output "rdata" %7 loc "array_reg_part.sv" 343..348
 }

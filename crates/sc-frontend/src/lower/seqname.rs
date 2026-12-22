@@ -141,9 +141,47 @@ impl Layouts {
         if a >= b || u64::from(b) > self.storage(ty)? || b - a > MAX_WIDTH {
             return None;
         }
+        self.named(ex, base, ty, (u64::from(a)..u64::from(b)).rev())
+    }
+
+    /// The Word IR name of the register of a whole unpacked array of type `ty` (`Type::Array`)
+    /// called `base`, as the register of array type holds it: the elements in the order of the
+    /// array, element 0 first, each element with its most significant bit first. Element 0 is the
+    /// left bound, at the lowest bits of the value; `sc_word::array_element_name` reads the name
+    /// in this order (element `k` is the run `k`), so `logic [1:0] m [3:0]` is `m[3:0][1:0]` and
+    /// `logic [1:0] m [0:3]` is `m[0:3][1:0]`. Rows that are arrays themselves keep the order of
+    /// the bits of the storage inside a row.
+    ///
+    /// Returns `None` for a type that is not an array of the exchange or a width over the limit.
+    pub(crate) fn array_seq_name(&self, ex: &Exchange, base: &str, ty: u32) -> Option<String> {
+        let Type::Array { elem, left, right } = ex.types.get(usize::try_from(ty).ok()?)? else {
+            return None;
+        };
+        let each = self.storage(*elem)?;
+        let total = self.storage(ty)?;
+        let count = u64::from(left.abs_diff(*right)) + 1;
+        if each == 0 || total > u64::from(MAX_WIDTH) || count.checked_mul(each)? != total {
+            return None;
+        }
+        self.named(
+            ex,
+            base,
+            ty,
+            (0..count).flat_map(move |k| (k * each..(k + 1) * each).rev()),
+        )
+    }
+
+    /// The name of the bits at the storage positions `order`, listed in that order.
+    fn named(
+        &self,
+        ex: &Exchange,
+        base: &str,
+        ty: u32,
+        order: impl Iterator<Item = u64>,
+    ) -> Option<String> {
         let mut pieces: Vec<Piece> = Vec::new();
-        for p in (a..b).rev() {
-            let next = Piece::of(self.steps(ex, ty, u64::from(p))?);
+        for p in order {
+            let next = Piece::of(self.steps(ex, ty, p)?);
             match pieces.last().and_then(|last| last.joined(&next)) {
                 Some(whole) => {
                     pieces.pop();
@@ -345,6 +383,109 @@ mod tests {
         let (name, n) = bits(&ex, ty, 0, 4);
         assert_eq!(name, "q[3:0]");
         assert_eq!(n, ["q[0]", "q[1]", "q[2]", "q[3]"]);
+    }
+
+    /// The name of the register of the array type `ty` and, for each element `k` of the array
+    /// (element 0 is the left bound), the name that `sc_word::array_element_name` gives the
+    /// register of that element.
+    fn array_names(ex: &Exchange, ty: u32, n: u32, w: u32) -> (String, Vec<String>) {
+        let name = Layouts::new(ex).array_seq_name(ex, "m", ty).unwrap();
+        assert_eq!(sc_word::bit_count(&name), Some(u64::from(n * w)), "{name}");
+        let each = (0..n)
+            .map(|k| sc_word::array_element_name(&name, n, w, k).unwrap())
+            .collect();
+        (name, each)
+    }
+
+    /// The register of an array names the elements in the order of the array, so the register of
+    /// element `k` (bits `k * w` of the value, the left bound at the lowest bits) is named by the
+    /// index that the declaration gives element `k`.
+    #[test]
+    fn the_register_of_an_array_names_the_element_k_by_its_declared_index() {
+        let elem = |b: &mut ExBuilder| b.bits_declared(2, false, true, &[[1, 0]]);
+        // Descending [3:0]: element 0 is m[3].
+        let (ex, ty) = types(|b| {
+            let e = elem(b);
+            b.array(e, 3, 0)
+        });
+        let (name, each) = array_names(&ex, ty, 4, 2);
+        assert_eq!(name, "m[3:0][1:0]");
+        assert_eq!(each, ["m[3][1:0]", "m[2][1:0]", "m[1][1:0]", "m[0][1:0]"]);
+        // Ascending [0:3]: element 0 is m[0].
+        let (ex, ty) = types(|b| {
+            let e = elem(b);
+            b.array(e, 0, 3)
+        });
+        let (name, each) = array_names(&ex, ty, 4, 2);
+        assert_eq!(name, "m[0:3][1:0]");
+        assert_eq!(each, ["m[0][1:0]", "m[1][1:0]", "m[2][1:0]", "m[3][1:0]"]);
+        // Offset [6:1]: element 0 is m[6], the last is m[1].
+        let (ex, ty) = types(|b| {
+            let e = elem(b);
+            b.array(e, 6, 1)
+        });
+        let (name, each) = array_names(&ex, ty, 6, 2);
+        assert_eq!(name, "m[6:1][1:0]");
+        assert_eq!(each[0], "m[6][1:0]");
+        assert_eq!(each[5], "m[1][1:0]");
+        // Ascending offset [1:6].
+        let (ex, ty) = types(|b| {
+            let e = elem(b);
+            b.array(e, 1, 6)
+        });
+        let (_, each) = array_names(&ex, ty, 6, 2);
+        assert_eq!(each[0], "m[1][1:0]");
+        assert_eq!(each[5], "m[6][1:0]");
+        // The bits of an element are in the order of its own declaration: [0:1] is not mirrored.
+        let (ex, ty) = types(|b| {
+            let e = b.bits_declared(2, false, true, &[[0, 1]]);
+            b.array(e, 3, 0)
+        });
+        let (name, each) = array_names(&ex, ty, 4, 2);
+        assert_eq!(name, "m[3:0][0:1]");
+        assert_eq!(each[0], "m[3][0:1]");
+    }
+
+    /// Two unpacked dimensions of mixed direction: the outer dimension is the order of the
+    /// elements of the register and is the only one that the name reorders. The inner one is
+    /// inside a row, where the name lists the bits of the storage, most significant first, so
+    /// the row of `[0:2]` (left bound at the lowest bits) reads `[2:0]`.
+    #[test]
+    fn two_unpacked_dimensions_reorder_only_the_outer_one() {
+        // logic [1:0] m [3:0][0:2]
+        let (ex, ty) = types(|b| {
+            let e = b.bits_declared(2, false, true, &[[1, 0]]);
+            let row = b.array(e, 0, 2);
+            b.array(row, 3, 0)
+        });
+        let (name, each) = array_names(&ex, ty, 4, 6);
+        assert_eq!(name, "m[3:0][2:0][1:0]");
+        assert_eq!(each[0], "m[3][2:0][1:0]");
+        assert_eq!(each[3], "m[0][2:0][1:0]");
+        // The storage of m[3][0] is the lowest two bits of the value.
+        let l = Layouts::new(&ex);
+        assert_eq!(l.seq_name(&ex, "m", ty, 0, 2).unwrap(), "m[3][0][1:0]");
+        assert_eq!(l.seq_name(&ex, "m", ty, 6, 8).unwrap(), "m[2][0][1:0]");
+        // logic [1:0] m [0:1][3:0]
+        let (ex, ty) = types(|b| {
+            let e = b.bits_declared(2, false, true, &[[1, 0]]);
+            let row = b.array(e, 3, 0);
+            b.array(row, 0, 1)
+        });
+        let (name, each) = array_names(&ex, ty, 2, 8);
+        assert_eq!(name, "m[0:1][0:3][1:0]");
+        assert_eq!(each, ["m[0][0:3][1:0]", "m[1][0:3][1:0]"]);
+    }
+
+    /// A packed array is no array register of this name: the bits keep their order.
+    #[test]
+    fn a_packed_array_has_no_array_name() {
+        let (ex, ty) = types(|b| b.bits_declared(8, false, true, &[[3, 0], [1, 0]]));
+        assert_eq!(Layouts::new(&ex).array_seq_name(&ex, "m", ty), None);
+        assert_eq!(
+            Layouts::new(&ex).seq_name(&ex, "m", ty, 0, 8).unwrap(),
+            "m[3:0][1:0]"
+        );
     }
 
     #[test]

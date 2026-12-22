@@ -22,7 +22,12 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 212] = [
+const RECORDED: [&str; 217] = [
+    "array_names_2d",
+    "array_names_asc",
+    "array_names_desc",
+    "array_names_offset",
+    "array_names_packed",
     "array_reg_2d",
     "array_reg_async",
     "array_reg_case",
@@ -619,7 +624,7 @@ fn assert_no_casts(text: &str) {
 #[test]
 fn a_register_file_is_one_register_of_array_type_that_holds_as_itself() {
     let (text, q, data) = the_array_register("array_reg_file", "!array<4 x i8>");
-    assert!(text.contains("reg \"mem[3:0][7:0]\" "), "{text}");
+    assert!(text.contains("reg \"mem[0:3][7:0]\" "), "{text}");
     assert_hold_of_a_write(&text, &q, &data);
     assert!(
         text.lines()
@@ -715,7 +720,7 @@ fn an_array_that_is_also_read_flat_is_still_an_array_register() {
 #[test]
 fn a_two_dimensional_array_is_one_register_of_rows() {
     let (text, q, data) = the_array_register("array_reg_2d", "!array<2 x i12>");
-    assert!(text.contains("reg \"grid[1:0][2:0][3:0]\" "), "{text}");
+    assert!(text.contains("reg \"grid[0:1][2:0][3:0]\" "), "{text}");
     assert_hold_of_a_write(&text, &q, &data);
     assert!(
         text.lines()

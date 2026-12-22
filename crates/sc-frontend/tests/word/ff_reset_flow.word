@@ -23,7 +23,7 @@ module "ff_reset_flow" {
   %20 = concat %2, %2, %2, %2 : i16 loc "ff_reset_flow.sv" 456..851
   %21 = bitcast %20 : !array<4 x i4> loc "ff_reset_flow.sv" 456..851
   %22 = const 0x3210 : !array<4 x i4> loc "ff_reset_flow.sv" 456..851
-  %23 = reg "n[3:0][3:0]" %0, %21 rst async %8, %22 : !array<4 x i4> loc "ff_reset_flow.sv" 456..851
+  %23 = reg "n[0:3][3:0]" %0, %21 rst async %8, %22 : !array<4 x i4> loc "ff_reset_flow.sv" 456..851
   %24 = bitcast %23 : i16 loc "ff_reset_flow.sv" 456..851
   %25 = extract %24, 12 : i4 loc "ff_reset_flow.sv" 456..851
   output "t" %9 loc "ff_reset_flow.sv" 260..261

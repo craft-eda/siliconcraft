@@ -18,6 +18,6 @@ module "array_reg_2d" {
   %15 = bitcast %14 : i12 loc "array_reg_2d.sv" 357..380
   %16 = array_inject %18, %10, %15 : !array<2 x i12> loc "array_reg_2d.sv" 357..380
   %17 = mux %1, %16, %18 : !array<2 x i12> loc "array_reg_2d.sv" 314..387
-  %18 = reg "grid[1:0][2:0][3:0]" %0, %17 : !array<2 x i12> loc "array_reg_2d.sv" 314..387
+  %18 = reg "grid[0:1][2:0][3:0]" %0, %17 : !array<2 x i12> loc "array_reg_2d.sv" 314..387
   output "rdata" %9 loc "array_reg_2d.sv" 271..276
 }

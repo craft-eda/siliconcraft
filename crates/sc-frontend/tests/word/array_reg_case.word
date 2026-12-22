@@ -26,6 +26,6 @@ module "array_reg_case" {
   %23 = onehot_mux %21, %15, %18, %15 : i32 loc "array_reg_case.sv" 418..533
   %24 = bitcast %23 : !array<4 x i8> loc "array_reg_case.sv" 383..539
   %25 = mux %22, %24, %26 : !array<4 x i8> loc "array_reg_case.sv" 383..539
-  %26 = reg "mem[3:0][7:0]" %0, %25 : !array<4 x i8> loc "array_reg_case.sv" 383..539
+  %26 = reg "mem[0:3][7:0]" %0, %25 : !array<4 x i8> loc "array_reg_case.sv" 383..539
   output "rdata" %8 loc "array_reg_case.sv" 346..351
 }

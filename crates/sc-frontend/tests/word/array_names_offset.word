@@ -1,0 +1,24 @@
+sc.word 1
+module "array_names_offset" {
+  %0 = input "clk" : i1 loc "array_names_offset.sv" 241..244
+  %1 = input "we" : i1 loc "array_names_offset.sv" 269..271
+  %2 = input "waddr" : i3 loc "array_names_offset.sv" 296..301
+  %3 = input "raddr" : i3 loc "array_names_offset.sv" 326..331
+  %4 = input "wdata" : i2 loc "array_names_offset.sv" 356..361
+  %5 = zext %3 : i34 loc "array_names_offset.sv" 570..580
+  %6 = const 0x6 : i34 loc "array_names_offset.sv" 570..580
+  %7 = sub %6, %5 : i34 loc "array_names_offset.sv" 570..580
+  %8 = array_get %14, %7 : i2 loc "array_names_offset.sv" 570..580
+  %9 = zext %2 : i34 loc "array_names_offset.sv" 525..535
+  %10 = const 0x6 : i34 loc "array_names_offset.sv" 525..535
+  %11 = sub %10, %9 : i34 loc "array_names_offset.sv" 525..535
+  %12 = array_inject %14, %11, %4 : !array<6 x i2> loc "array_names_offset.sv" 525..544
+  %13 = mux %1, %12, %14 : !array<6 x i2> loc "array_names_offset.sv" 482..551
+  %14 = reg "mem[6:1][1:0]" %0, %13 : !array<6 x i2> loc "array_names_offset.sv" 482..551
+  %15 = bitcast %14 : i12 loc "array_names_offset.sv" 482..551
+  %16 = extract %15, 0 : i2 loc "array_names_offset.sv" 482..551
+  %17 = extract %15, 10 : i2 loc "array_names_offset.sv" 482..551
+  output "rdata" %8 loc "array_names_offset.sv" 386..391
+  output "first" %16 loc "array_names_offset.sv" 416..421
+  output "last" %17 loc "array_names_offset.sv" 446..450
+}

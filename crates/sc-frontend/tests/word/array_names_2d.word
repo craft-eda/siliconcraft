@@ -1,0 +1,36 @@
+sc.word 1
+module "array_names_2d" {
+  %0 = input "clk" : i1 loc "array_names_2d.sv" 223..226
+  %1 = input "we" : i1 loc "array_names_2d.sv" 251..253
+  %2 = input "waddr" : i2 loc "array_names_2d.sv" 278..283
+  %3 = input "raddr" : i2 loc "array_names_2d.sv" 308..313
+  %4 = input "wdata" : i2 loc "array_names_2d.sv" 338..343
+  %5 = zext %3 : i34 loc "array_names_2d.sv" 592..602
+  %6 = const 0x3 : i34 loc "array_names_2d.sv" 592..602
+  %7 = sub %6, %5 : i34 loc "array_names_2d.sv" 592..602
+  %8 = array_get %24, %7 : i6 loc "array_names_2d.sv" 592..602
+  %9 = extract %3, 0 : i1 loc "array_names_2d.sv" 603..611
+  %10 = bitcast %8 : !array<3 x i2> loc "array_names_2d.sv" 592..612
+  %11 = zext %9 : i34 loc "array_names_2d.sv" 592..612
+  %12 = array_get %10, %11 : i2 loc "array_names_2d.sv" 592..612
+  %13 = zext %2 : i34 loc "array_names_2d.sv" 537..547
+  %14 = const 0x3 : i34 loc "array_names_2d.sv" 537..547
+  %15 = sub %14, %13 : i34 loc "array_names_2d.sv" 537..547
+  %16 = extract %2, 0 : i1 loc "array_names_2d.sv" 548..556
+  %17 = zext %16 : i34 loc "array_names_2d.sv" 537..557
+  %18 = array_get %24, %15 : i6 loc "array_names_2d.sv" 537..566
+  %19 = bitcast %18 : !array<3 x i2> loc "array_names_2d.sv" 537..566
+  %20 = array_inject %19, %17, %4 : !array<3 x i2> loc "array_names_2d.sv" 537..566
+  %21 = bitcast %20 : i6 loc "array_names_2d.sv" 537..566
+  %22 = array_inject %24, %15, %21 : !array<4 x i6> loc "array_names_2d.sv" 537..566
+  %23 = mux %1, %22, %24 : !array<4 x i6> loc "array_names_2d.sv" 494..573
+  %24 = reg "mem[3:0][2:0][1:0]" %0, %23 : !array<4 x i6> loc "array_names_2d.sv" 494..573
+  %25 = bitcast %24 : i24 loc "array_names_2d.sv" 494..573
+  %26 = extract %25, 0 : i2 loc "array_names_2d.sv" 494..573
+  %27 = extract %25, 16 : i2 loc "array_names_2d.sv" 494..573
+  %28 = extract %25, 20 : i2 loc "array_names_2d.sv" 494..573
+  output "rdata" %12 loc "array_names_2d.sv" 368..373
+  output "e30" %26 loc "array_names_2d.sv" 398..401
+  output "e01" %28 loc "array_names_2d.sv" 426..429
+  output "e12" %27 loc "array_names_2d.sv" 454..457
+}

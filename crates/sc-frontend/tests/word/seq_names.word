@@ -38,7 +38,7 @@ module "seq_names" {
   %35 = mux %1, %2, %34 : i8 loc "seq_names.sv" 484..845
   %36 = concat %35, %33, %2, %2 : i32 loc "seq_names.sv" 484..845
   %37 = bitcast %36 : !array<4 x i8> loc "seq_names.sv" 484..845
-  %38 = reg "mem[3:0][7:0]" %0, %37 : !array<4 x i8> loc "seq_names.sv" 484..845
+  %38 = reg "mem[0:3][7:0]" %0, %37 : !array<4 x i8> loc "seq_names.sv" 484..845
   %39 = bitcast %38 : i32 loc "seq_names.sv" 484..845
   %40 = extract %39, 0 : i8 loc "seq_names.sv" 484..845
   %41 = extract %39, 8 : i8 loc "seq_names.sv" 484..845

@@ -1,0 +1,24 @@
+sc.word 1
+module "array_names_desc" {
+  %0 = input "clk" : i1 loc "array_names_desc.sv" 239..242
+  %1 = input "we" : i1 loc "array_names_desc.sv" 267..269
+  %2 = input "waddr" : i3 loc "array_names_desc.sv" 294..299
+  %3 = input "raddr" : i3 loc "array_names_desc.sv" 324..329
+  %4 = input "wdata" : i2 loc "array_names_desc.sv" 354..359
+  %5 = zext %3 : i34 loc "array_names_desc.sv" 568..578
+  %6 = const 0x3 : i34 loc "array_names_desc.sv" 568..578
+  %7 = sub %6, %5 : i34 loc "array_names_desc.sv" 568..578
+  %8 = array_get %14, %7 : i2 loc "array_names_desc.sv" 568..578
+  %9 = zext %2 : i34 loc "array_names_desc.sv" 523..533
+  %10 = const 0x3 : i34 loc "array_names_desc.sv" 523..533
+  %11 = sub %10, %9 : i34 loc "array_names_desc.sv" 523..533
+  %12 = array_inject %14, %11, %4 : !array<4 x i2> loc "array_names_desc.sv" 523..542
+  %13 = mux %1, %12, %14 : !array<4 x i2> loc "array_names_desc.sv" 480..549
+  %14 = reg "mem[3:0][1:0]" %0, %13 : !array<4 x i2> loc "array_names_desc.sv" 480..549
+  %15 = bitcast %14 : i8 loc "array_names_desc.sv" 480..549
+  %16 = extract %15, 0 : i2 loc "array_names_desc.sv" 480..549
+  %17 = extract %15, 6 : i2 loc "array_names_desc.sv" 480..549
+  output "rdata" %8 loc "array_names_desc.sv" 384..389
+  output "first" %16 loc "array_names_desc.sv" 414..419
+  output "last" %17 loc "array_names_desc.sv" 444..448
+}
