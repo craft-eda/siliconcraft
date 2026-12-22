@@ -304,7 +304,7 @@ impl<'a> SourceBuildPlan<'a> {
         let mut outcome = allocation
             .checkpoint(Some(job), "source.entry")
             .and_then(|()| allocation.checkpoint(Some(job), "source.borrow"))
-            .and_then(|()| FlatNetlist::build(&self.snapshot.design, Some(job), &allocation));
+            .and_then(|()| FlatNetlist::build(&self.snapshot.design, Some(job), &allocation, None));
         let mut retained = match &outcome {
             Ok(flat) => flat.retained_bytes(),
             Err(BuildFailure::Diagnostic(d)) => d.message.capacity(),
@@ -426,6 +426,15 @@ impl<G> PreparedNetlist<'_, G> {
     }
 }
 
+/// Whether instance `i` is a cell of the source: an instance of a library cell, or of a module
+/// that `cut` names (a block kept as one cell without arcs).
+fn is_cell(d: &Design, i: u32, cut: Option<&[bool]>) -> bool {
+    match *d.insts.master.get(i) {
+        MasterRef::LibCell(_) => true,
+        MasterRef::Module(m) => cut.is_some_and(|c| c.get(m.index()).copied().unwrap_or(false)),
+    }
+}
+
 /// Shared private hierarchy and numbering state, with no lazy caches or input owner.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct FlatNetlist {
@@ -452,18 +461,19 @@ impl FlatNetlist {
         d: &Design,
         job: Option<&Job>,
         allocation: &Allocation,
+        cut: Option<&[bool]>,
     ) -> Result<Self, BuildFailure> {
         let top = d
             .top
             .ok_or_else(|| allocation.failure(NO_TOP, format_args!("{NO_TOP_TEXT}")))?;
-        let (Levels { prefix, depth }, classes) = Self::hierarchy(d, job, allocation)?;
+        let (Levels { prefix, depth }, classes) = Self::hierarchy(d, job, allocation, cut)?;
         let mut inst_cell = allocation.filled(d.insts.len() as usize, NONE, "source.inst_cell")?;
         let mut cell_inst = allocation.vector(d.insts.len() as usize, "source.cell_inst")?;
         for i in 0..d.insts.len() {
             allocation.checkpoint(job, "source.instance")?;
             if d.insts.is_alive(InstId::new(i))
                 && prefix[d.insts.parent.get(i).index()].is_some()
-                && matches!(*d.insts.master.get(i), MasterRef::LibCell(_))
+                && is_cell(d, i, cut)
             {
                 inst_cell[i as usize] = u32::try_from(cell_inst.len()).unwrap_or(NONE);
                 allocation.room(
@@ -555,13 +565,17 @@ impl FlatNetlist {
         clippy::cast_possible_truncation,
         reason = "one pass per table; a row of a design table fits u32"
     )]
-    pub(super) fn parallel_build(d: &Design, job: Option<&Job>) -> Result<Self, BuildFailure> {
+    pub(super) fn parallel_build(
+        d: &Design,
+        job: Option<&Job>,
+        cut: Option<&[bool]>,
+    ) -> Result<Self, BuildFailure> {
         use sc_kernel::{compact, map_range, min_into, scatter};
         let allocation = &Allocation { bounds: None };
         let top = d
             .top
             .ok_or_else(|| allocation.failure(NO_TOP, format_args!("{NO_TOP_TEXT}")))?;
-        let (Levels { prefix, depth }, classes) = Self::hierarchy(d, job, allocation)?;
+        let (Levels { prefix, depth }, classes) = Self::hierarchy(d, job, allocation, cut)?;
         let nets = d.nets.len() as usize;
         let roots = &classes;
         allocation.checkpoint(job, "source.instance")?;
@@ -569,7 +583,7 @@ impl FlatNetlist {
             let i = i as u32;
             d.insts.is_alive(InstId::new(i))
                 && prefix[d.insts.parent.get(i).index()].is_some()
-                && matches!(*d.insts.master.get(i), MasterRef::LibCell(_))
+                && is_cell(d, i, cut)
         });
         let inst_cell = scatter(d.insts.len() as usize, NONE, cell_inst.len(), |k| {
             Some((cell_inst[k], k as u32))
@@ -645,11 +659,13 @@ impl FlatNetlist {
         d: &Design,
         job: Option<&Job>,
         allocation: &Allocation,
+        cut: Option<&[bool]>,
     ) -> Result<(Levels, NetClasses), BuildFailure> {
         let levels = module_levels_with_storage(
             d,
             || allocation.checkpoint(job, "source.hierarchy"),
             allocation,
+            cut,
         )
         .map_err(|e| match e {
             PrefixError::Check(e) => e,

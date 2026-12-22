@@ -196,7 +196,7 @@ pub fn module_prefixes_with_storage<E>(
     check: impl FnMut() -> Result<(), E>,
     storage: &impl HierarchyStorage<E>,
 ) -> Result<Vec<Option<String>>, PrefixError<E>> {
-    module_levels_with_storage(d, check, storage).map(|l| l.prefix)
+    module_levels_with_storage(d, check, storage, None).map(|l| l.prefix)
 }
 
 /// The path prefix and the level of each module of a uniquified design. A level is the number
@@ -213,6 +213,10 @@ pub struct Levels {
 
 /// The one walk of the hierarchy: [`module_prefixes_with_storage`] and the levels with it.
 ///
+/// `cut` (one flag per module) names modules whose instances are not entered: such a module gets
+/// no prefix, its contents are not walked and its instances do not count as shared. A reader
+/// that keeps the instance as one cell (a block cut out of a timer) uses it.
+///
 /// # Errors
 /// A shared module, or the caller's check or storage error unchanged.
 #[allow(
@@ -223,6 +227,7 @@ pub fn module_levels_with_storage<E>(
     d: &Design,
     mut check: impl FnMut() -> Result<(), E>,
     storage: &impl HierarchyStorage<E>,
+    cut: Option<&[bool]>,
 ) -> Result<Levels, PrefixError<E>> {
     let mut check = || check().map_err(PrefixError::Check);
     check()?;
@@ -352,6 +357,9 @@ pub fn module_levels_with_storage<E>(
         let MasterRef::Module(sub) = *d.insts.master.get(i) else {
             continue;
         };
+        if cut.is_some_and(|c| c.get(sub.index()).copied().unwrap_or(false)) {
+            continue;
+        }
         let name_text = d.inst_name(i);
         let name: &str = &name_text;
         if prefix[sub.index()].is_some() {
@@ -661,6 +669,7 @@ mod tests {
             &d,
             || Ok::<(), std::convert::Infallible>(()),
             &UnboundedStorage,
+            None,
         )
         .unwrap();
         assert_eq!(levels.depth, [0, 1]);
@@ -679,6 +688,28 @@ mod tests {
         );
         // Without levels no net names a class.
         assert_eq!(join_nets(&d, &levels.prefix).name_net(0), None);
+    }
+
+    #[test]
+    fn a_cut_module_is_not_entered_and_not_shared() {
+        let d = two_levels(&["u1", "u2"]).snapshot().design;
+        let walk = |cut: Option<&[bool]>| {
+            module_levels_with_storage(
+                &d,
+                || Ok::<(), std::convert::Infallible>(()),
+                &UnboundedStorage,
+                cut,
+            )
+        };
+        // Module 0 is `top`, module 1 is `sub`.
+        assert!(matches!(walk(None), Err(PrefixError::Shared(s)) if s.module == "sub"));
+        assert!(matches!(
+            walk(Some(&[false, false])),
+            Err(PrefixError::Shared(_))
+        ));
+        let levels = walk(Some(&[false, true])).unwrap();
+        assert_eq!(levels.prefix, [Some(String::new()), None]);
+        assert_eq!(levels.depth[0], 0);
     }
 
     #[test]

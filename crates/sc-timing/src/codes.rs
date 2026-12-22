@@ -473,6 +473,12 @@ pub const SDF_EDGES_CLASH: Code = Code::warning("TIM0822");
 pub const SDF_EDGE_UNUSED: Code = Code::warning("TIM0823");
 /// A net of a boundary query that the timed netlist lacks.
 pub const NET_NOT_TIMED: Code = Code::error("TIM0824");
+/// A pin of a block instance kept as a cell is not a port of the block.
+pub const BLOCK_PIN_NOT_PORT: Code = Code::error("TIM0825");
+/// A block kept as a cell has more port bits than the timer numbers.
+pub const BLOCK_PORT_BITS: Code = Code::error("TIM0826");
+/// Block input pins with no load on their net.
+pub const BLOCK_PORT_NO_LOAD: Code = Code::note("TIM0827");
 /// A step is given a knob that its timing model fixes.
 pub const STEP_MODEL_FIXES: Code = Code::note("APP1439");
 /// The design has no scenario in the mode a timer is asked for.
@@ -2251,6 +2257,21 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A query of the timer view (`Timing::boundary`, `Timing::net_slack` through a literal table) names a net that is not alive in the netlist the timer holds. The caller read the net from another state of the design than the timer is at. The message names the net. Severity: error.",
     },
     CodeInfo {
+        code: BLOCK_PIN_NOT_PORT,
+        summary: "a pin of a block instance is not a port of the block",
+        explanation: "The timer keeps an instance of a block (`design.block`) as one cell with no arcs, and a pin of the instance has a name and bit that the module of the block has no port for. The timer cannot place such a pin in the graph. The message names the pin and the block. Correct the netlist. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCK_PORT_BITS,
+        summary: "a block has more port bits than the timer can number",
+        explanation: "The timer keeps an instance of a block (`design.block`) as one cell with one pin for each port bit of the block, and numbers the pins of a cell in 15 bits (32767 at most, the top bit marks a driver pin). The module of the block has more port bits. The message names the block. Split the block into smaller blocks. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCK_PORT_NO_LOAD,
+        summary: "block input pins add no load to their nets",
+        explanation: "The timer keeps an instance of a block (`design.block`) as one cell with no arcs, and the cell has no pin capacitance: the input pins of the block add no load to the nets they are on, so the delay of the driver of such a net is optimistic. The message counts the pins. Severity: note.",
+    },
+    CodeInfo {
         code: STEP_MODEL_FIXES,
         summary: "a step is given a knob that its timing model fixes",
         explanation: "The step times with a named model (`m1`, the gain regime of the timer), and the model fixes some knobs: `timing.buffered` at off, `timing.delay_calc` at gain and `timing.wire` at none, and for the remap of the critical region also `map.gain` at `timing.gain_target` and `map.fanout_term` at true. The knob was given another value for the step; the model's value is used and the given value is not. The message names the model, the knob, the value it is fixed at and the given value. Leave the knob out, or set it to the value of the model. Severity: note.",
@@ -2316,7 +2337,7 @@ mod tests {
                 "TIM0801", "TIM0802", "TIM0803", "TIM0804", "TIM0805", "TIM0806", "TIM0807",
                 "TIM0808", "TIM0809", "TIM0810", "TIM0811", "TIM0812", "TIM0813", "TIM0814",
                 "TIM0815", "TIM0816", "TIM0817", "TIM0818", "TIM0819", "TIM0820", "TIM0821",
-                "TIM0822", "TIM0823", "TIM0824"
+                "TIM0822", "TIM0823", "TIM0824", "TIM0825", "TIM0826", "TIM0827"
             ]
         );
     }

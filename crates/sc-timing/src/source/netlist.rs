@@ -172,6 +172,16 @@ fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(NONE)
 }
 
+/// One flag per module of `d`: true for a module the design marks as a block
+/// (`design.block`). `None` when no module is one.
+fn block_flags(d: &Design) -> Option<Vec<bool>> {
+    let rec = d.ext::<sc_db::HierRecord>(&sc_db::HIER)?;
+    let flags: Vec<bool> = (0..d.modules.len())
+        .map(|m| *d.modules.alive.get(m) && rec.is_block(d.names.get(d.modules.name.get(m).raw())))
+        .collect();
+    flags.contains(&true).then_some(flags)
+}
+
 impl NetlistSource {
     /// Flattens the design of `snap`.
     ///
@@ -180,7 +190,7 @@ impl NetlistSource {
     /// instance (or an instance inside it): the message names the module and the first such
     /// instance and tells to run `design.flatten` or the stage `uniquify`.
     pub fn new(snap: &Snapshot) -> Result<NetlistSource, Diagnostic> {
-        Self::new_checked(snap, None)
+        Self::new_checked(snap, None, false)
     }
 
     /// Flattens a design with cancellation checks within hierarchy and row traversals.
@@ -189,14 +199,20 @@ impl NetlistSource {
     /// # Errors
     /// The errors of [`Self::new`], or `KRN0003` when cancelled.
     pub fn new_with_job(snap: &Snapshot, job: &Job) -> Result<NetlistSource, Diagnostic> {
-        Self::new_checked(snap, Some(job))
+        Self::new_checked(snap, Some(job), false)
     }
 
-    fn new_checked(snap: &Snapshot, job: Option<&Job>) -> Result<NetlistSource, Diagnostic> {
+    /// `cut`: keep each instance of a block as one cell ([`Self::new_cut_blocks`]).
+    pub(crate) fn new_checked(
+        snap: &Snapshot,
+        job: Option<&Job>,
+        cut: bool,
+    ) -> Result<NetlistSource, Diagnostic> {
         checkpoint(job, "source.entry")?;
         let d = snap.design.clone();
         checkpoint(job, "source.clone.after")?;
-        let flat = FlatNetlist::parallel_build(&d, job).map_err(|e| match e {
+        let flags = if cut { block_flags(&d) } else { None };
+        let flat = FlatNetlist::parallel_build(&d, job, flags.as_deref()).map_err(|e| match e {
             BuildFailure::Diagnostic(d) => d,
             BuildFailure::Storage(_) => unreachable!("ordinary storage cannot refuse"),
         })?;
@@ -217,11 +233,43 @@ impl NetlistSource {
         })
     }
 
+    /// Flattens the design of `snap` with every instance of a block (`design.block`) kept as one
+    /// cell with no arcs: the contents of the block are not read, the nets outside it stay on
+    /// the pins of the instance, and its output pins are untimed start points. A block used
+    /// more than once is not `DB0225`. Without blocks the source equals [`Self::new`].
+    ///
+    /// # Errors
+    /// The errors of [`Self::new`].
+    pub fn new_cut_blocks(snap: &Snapshot) -> Result<NetlistSource, Diagnostic> {
+        Self::new_checked(snap, None, true)
+    }
+
+    /// The input pins of the block instances kept as cells: the pins that add no load to their
+    /// nets (`TIM0827`).
+    pub(crate) fn block_input_pins(&self) -> usize {
+        super::input_build::SourceView {
+            d: &self.d,
+            flat: &self.flat,
+        }
+        .block_input_pins()
+    }
+
+    /// As [`Self::new_cut_blocks`] with the cancellation checks of [`Self::new_with_job`].
+    ///
+    /// # Errors
+    /// The errors of [`Self::new_with_job`].
+    pub fn new_cut_blocks_with_job(
+        snap: &Snapshot,
+        job: &Job,
+    ) -> Result<NetlistSource, Diagnostic> {
+        Self::new_checked(snap, Some(job), true)
+    }
+
     /// Flatten an owned design through the checked storage builder.
     /// # Errors
     /// The errors of [`Self::new`].
     pub fn from_design(d: Design) -> Result<NetlistSource, Diagnostic> {
-        let flat = FlatNetlist::parallel_build(&d, None).map_err(|e| match e {
+        let flat = FlatNetlist::parallel_build(&d, None, None).map_err(|e| match e {
             BuildFailure::Diagnostic(d) => d,
             BuildFailure::Storage(_) => unreachable!("ordinary storage cannot refuse"),
         })?;

@@ -1716,7 +1716,7 @@ impl Timer {
         para: &mut Estimator,
         job: &Job,
     ) -> Result<Timer, Diagnostic> {
-        let src = NetlistSource::new_with_job(snap, job)?;
+        let src = NetlistSource::new_checked(snap, Some(job), self.cut_blocks)?;
         let libs = snap.design.libs.clone().ok_or_else(|| {
             Diagnostic::new(crate::codes::NO_LIBRARY, "the design has no library set")
         })?;

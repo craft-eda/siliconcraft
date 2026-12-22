@@ -35,6 +35,12 @@ The delay of an arc is $p + g\,h$ from the fitted line at the actual stage gain,
 
 **Hierarchy.** The timer needs one instance per module (`DB0225`). A block stays a module of the mapped netlist. The stage `uniquify` runs right after the map: a block that more than one instance uses gets one copy for each instance, and the table names the module that the first instance keeps; the stage `lower` has copied every module that is no block into its parents. A design where every module has one instance is not touched.
 
+## A block as a cut cell
+
+A design that marks modules as blocks (`design.block`) can have its top timed without the contents of its blocks: `NetlistSource::new_cut_blocks` and `Timer::new_cut_blocks` keep each instance of a block as one cell with no arcs (`CellModel::Arcs(vec![])`) and one pin for each port bit of the block. The hierarchy walk of `sc_db::hier` does not enter a module the caller names, so the contents get no flat names and no nets, and the nets outside the instance stay apart from the nets inside the block. A block used more than once is not `DB0225` in this mode; without the opt-in, a shared module is `DB0225`. A design without blocks gives the same graph in both modes. A pin of an instance that is no port of its block is `TIM0825`, and a block with more than 32767 port bits is `TIM0826`.
+
+The cell has no arcs, so a block input pin carries the arrival of its net but is no endpoint, and a block output pin has no arrival: it is an untimed start point, and paths behind it are untimed. A block input pin adds no capacitance to its net, so the delay of its driver is optimistic; `TIM0827` counts these pins. A rebuild of the timer keeps the mode.
+
 ## Trial placement
 
 `trial_placement` in `sc-app` (the query `place.trial` reports one) does three things:

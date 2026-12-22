@@ -7,7 +7,7 @@ use std::fmt::{self, Write};
 use std::mem::size_of;
 
 use sc_api::diag::{Code, Diagnostic};
-use sc_core::id::{LibCellId, NetId, PortId};
+use sc_core::id::{InstId, LibCellId, NetId, PortId};
 use sc_db::accounting::{AccountingError, fresh_hash_map_layout, fresh_vec_layout};
 use sc_db::library::{Master, PinDirection};
 use sc_db::{Design, MasterRef, PortDir};
@@ -15,7 +15,7 @@ use sc_kernel::{Job, JobChargeError};
 
 use super::build::{BoundedWriter, FlatNetlist, PreparedNetlist, SourceFailureRef, formatted_len};
 use super::{CellModel, GraphInput, PinKind, SrcCell, SrcNet, SrcPin, SrcPinRec};
-use crate::codes::{INVARIANT, MULTI_DRIVER, PIN_NOT_IN_CELL};
+use crate::codes::{BLOCK_PIN_NOT_PORT, BLOCK_PORT_BITS, INVARIANT, MULTI_DRIVER, PIN_NOT_IN_CELL};
 use crate::delay::{
     AdmittedPacked, PackedAdmissionError, PackedBuildBounds, PackedBuildPlan, PackedFailureRef,
     PackedPlanError,
@@ -27,6 +27,12 @@ const BUDGET: &str = "work budget exhausted";
 const DRIVER_INVARIANT: &str = "a net counts two drivers but has fewer";
 type PinMap<'a> = HashMap<&'a str, (u16, PinDirection)>;
 type MasterMap<'a> = HashMap<LibCellId, PinMap<'a>>;
+/// The most port bits of a block the timer numbers: the pin number is a `u16` whose top bit
+/// marks a driver pin (`graph::bidir::DRIVE_PIN`).
+pub(crate) const MAX_BLOCK_PORT_BITS: u16 = 0x7FFF;
+/// The ports of the blocks kept as cells: `(module, port name, bit)` to the position of the
+/// port among those of its module and its direction.
+type BlockPorts = HashMap<(u32, u32, i32), (u16, PinDirection)>;
 
 /// Fixed inspection failure. Converting it to owned diagnostic text is a separate,
 /// allocating caller operation. `MissingLibrary` has the TIM0108 meaning and text
@@ -530,6 +536,99 @@ impl<'a> SourceView<'a> {
         };
         Some((id, self.d.libs.as_deref()?.master(id)))
     }
+    /// The module of a block kept as a cell, for an instance that is one.
+    fn block_of(self, inst: u32) -> Option<u32> {
+        match *self.d.insts.master.get(inst) {
+            MasterRef::Module(m) => Some(m.raw()),
+            MasterRef::LibCell(_) => None,
+        }
+    }
+    /// The ports of the blocks the cells of the source are instances of. A port counts once
+    /// per name and bit (the first row), in row order, so the position is the same on every
+    /// thread count.
+    fn block_ports(self, a: &Allocation) -> Result<BlockPorts, BuildFailure> {
+        let mut modules: Vec<u32> = self
+            .flat
+            .cell_inst
+            .iter()
+            .filter_map(|&i| self.block_of(i))
+            .collect();
+        modules.sort_unstable();
+        modules.dedup();
+        let mut table = BlockPorts::new();
+        if modules.is_empty() {
+            return Ok(table);
+        }
+        let mut next: HashMap<u32, u16> = HashMap::new();
+        for p in 0..self.d.ports.len() {
+            let id = PortId::new(p);
+            let module = self.d.ports.module.get(p).raw();
+            if !self.d.ports.is_alive(id) || modules.binary_search(&module).is_err() {
+                continue;
+            }
+            let key = (
+                module,
+                self.d.ports.name.get(p).raw(),
+                self.d.ports.bit_of(id).unwrap_or(i32::MIN),
+            );
+            if table.contains_key(&key) {
+                continue;
+            }
+            let at = next.entry(module).or_insert(0);
+            let dir = match *self.d.ports.dir.get(p) {
+                PortDir::Input => PinDirection::Input,
+                PortDir::Output => PinDirection::Output,
+                PortDir::Inout => PinDirection::Inout,
+            };
+            if *at >= MAX_BLOCK_PORT_BITS {
+                return Err(a.failure(
+                    BLOCK_PORT_BITS,
+                    format_args!(
+                        "the block {} has more than {MAX_BLOCK_PORT_BITS} port bits",
+                        self.d.names.get(self.d.modules.name.get(module).raw())
+                    ),
+                ));
+            }
+            table.insert(key, (*at, dir));
+            *at += 1;
+        }
+        Ok(table)
+    }
+    /// The number of input pins of the block instances kept as cells.
+    pub(super) fn block_input_pins(self) -> usize {
+        let Ok(ports) = self.block_ports(&Allocation { bounds: None }) else {
+            return 0;
+        };
+        self.flat
+            .cell_inst
+            .iter()
+            .filter(|&&i| self.block_of(i).is_some())
+            .flat_map(|&i| self.d.pins_of(InstId::new(i)))
+            .filter(|p| {
+                self.block_pin(&ports, p.raw())
+                    .is_some_and(|(_, dir)| dir == PinDirection::Input)
+            })
+            .count()
+    }
+    /// The position and direction of the port that pin `p` of an instance of a block is on.
+    fn block_pin(self, ports: &BlockPorts, p: u32) -> Option<(u16, PinDirection)> {
+        let sub = self.block_of(self.d.pins.inst.get(p).raw())?;
+        let bit = self
+            .d
+            .pins
+            .bit_of(sc_core::id::PinId::new(p))
+            .unwrap_or(i32::MIN);
+        ports
+            .get(&(sub, self.d.pins.port.get(p).raw(), bit))
+            .copied()
+    }
+    /// The name of the module of a block instance.
+    fn block_name(self, inst: u32) -> &'a str {
+        match *self.d.insts.master.get(inst) {
+            MasterRef::Module(m) => self.d.names.get(self.d.modules.name.get(m.raw()).raw()),
+            MasterRef::LibCell(_) => "",
+        }
+    }
     fn flat_net(self, n: Option<NetId>) -> Option<usize> {
         let f = self.flat.flat_net[n?.index()];
         (f != NONE).then_some(f as usize)
@@ -875,6 +974,7 @@ pub(super) fn input_walk(
     let mut second = a.filled(nets.len(), None, "second")?;
     let mut drivers = a.filled(nets.len(), 0u32, "drivers")?;
     let mut pins = a.vector(q, "pins")?;
+    let block_ports = source.block_ports(a)?;
     let mut by_name = MasterMap::new();
     a.map(
         &mut by_name,
@@ -888,6 +988,47 @@ pub(super) fn input_walk(
         };
         let inst = flat.cell_inst[cell as usize];
         let Some((cid, master)) = source.master_of(inst) else {
+            // An instance of a block kept as a cell: the pin is on a port of the block.
+            let Some((lib_pin, dir)) = source.block_pin(&block_ports, p) else {
+                return Err(a.failure(
+                    BLOCK_PIN_NOT_PORT,
+                    format_args!(
+                        "{}",
+                        PinMessage {
+                            pin: source.pin(SrcPin(p)),
+                            why: "is not a port",
+                            master: source.block_name(inst)
+                        }
+                    ),
+                ));
+            };
+            let kind = match dir {
+                PinDirection::Output => PinKind::CellOut,
+                PinDirection::Inout => PinKind::CellInOut,
+                PinDirection::Input | PinDirection::Internal => PinKind::CellIn,
+            };
+            let id = SrcPin(p);
+            a.push(
+                &mut pins,
+                SrcPinRec {
+                    id,
+                    kind,
+                    cell: Some(cell),
+                    lib_pin: Some(lib_pin),
+                },
+                "pins",
+            )?;
+            attach(
+                source,
+                a,
+                &mut nets,
+                &mut weak,
+                &mut second,
+                &mut drivers,
+                *d.pins.net.get(p),
+                id,
+                kind,
+            )?;
             continue;
         };
         if !by_name.contains_key(&cid) {
@@ -1042,16 +1183,11 @@ pub(super) fn input_walk(
     let mut cells = a.vector(flat.cell_inst.len(), "cells")?;
     for &i in &flat.cell_inst {
         a.check(job, "source.input.cell")?;
-        let MasterRef::LibCell(c) = *d.insts.master.get(i) else {
-            unreachable!("a cell is an instance of a library cell");
+        let model = match *d.insts.master.get(i) {
+            MasterRef::LibCell(c) => CellModel::Lib(c),
+            MasterRef::Module(_) => CellModel::Arcs(Vec::new()),
         };
-        a.push(
-            &mut cells,
-            SrcCell {
-                model: CellModel::Lib(c),
-            },
-            "cells",
-        )?;
+        a.push(&mut cells, SrcCell { model }, "cells")?;
     }
     a.charge(job, nets.len() as u64)?;
     Ok(GraphInput { pins, nets, cells })
@@ -1108,19 +1244,23 @@ pub(super) fn parallel_input(
         table
     });
     // The pin rows that are pins of the source, in ID order.
+    let block_ports = source.block_ports(&a)?;
     let rows = compact(flat.pin_base as usize, |p| {
-        let p = p as u32;
-        source
-            .leaf_pin(p)
-            .is_some_and(|c| source.master_of(flat.cell_inst[c as usize]).is_some())
+        source.leaf_pin(p as u32).is_some()
     });
     a.check(job, "source.input.pins")?;
     let looked_up = |p: u32| -> (Option<(u16, PinDirection)>, u32, u32) {
         let cell = source.leaf_pin(p).unwrap_or(NONE);
         let inst = flat.cell_inst[cell as usize];
-        let id = source.master_of(inst).map_or(0, |(id, _)| id.raw());
+        let Some((id, _)) = source.master_of(inst) else {
+            return (source.block_pin(&block_ports, p), cell, inst);
+        };
         let port = d.names.get(d.pins.port.get(p).raw());
-        (tables[id as usize].get(port.as_ref()).copied(), cell, inst)
+        (
+            tables[id.raw() as usize].get(port.as_ref()).copied(),
+            cell,
+            inst,
+        )
     };
     // The first pin in ID order that its cell does not have.
     if let Some(&k) = compact(
@@ -1131,6 +1271,19 @@ pub(super) fn parallel_input(
     {
         let p = rows[k as usize];
         let (found, _, inst) = looked_up(p);
+        if source.block_of(inst).is_some() {
+            return Err(a.failure(
+                BLOCK_PIN_NOT_PORT,
+                format_args!(
+                    "{}",
+                    PinMessage {
+                        pin: source.pin(SrcPin(p)),
+                        why: "is not a port",
+                        master: source.block_name(inst),
+                    }
+                ),
+            ));
+        }
         let master = source.master_of(inst).map_or("", |(_, m)| m.name.as_str());
         let why = if found.is_none() {
             "is not a pin"
@@ -1261,13 +1414,11 @@ pub(super) fn parallel_input(
         }
     });
     a.check(job, "source.input.cells")?;
-    let cells: Vec<SrcCell> = map_range(flat.cell_inst.len(), |c| {
-        let MasterRef::LibCell(id) = *d.insts.master.get(flat.cell_inst[c]) else {
-            unreachable!("a cell is an instance of a library cell");
-        };
-        SrcCell {
-            model: CellModel::Lib(id),
-        }
+    let cells: Vec<SrcCell> = map_range(flat.cell_inst.len(), |c| SrcCell {
+        model: match *d.insts.master.get(flat.cell_inst[c]) {
+            MasterRef::LibCell(id) => CellModel::Lib(id),
+            MasterRef::Module(_) => CellModel::Arcs(Vec::new()),
+        },
     });
     a.charge(job, nets.len() as u64)?;
     Ok(GraphInput { pins, nets, cells })

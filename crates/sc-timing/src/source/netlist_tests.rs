@@ -917,7 +917,7 @@ fn the_parallel_source_and_input_equal_the_serial_walks() {
         let fx = generated(seed, cells, clash);
         let snap = fx.snap();
         let d = &snap.design;
-        let want = FlatNetlist::build(d, None, &Allocation { bounds: None })
+        let want = FlatNetlist::build(d, None, &Allocation { bounds: None }, None)
             .map_err(flat)
             .unwrap();
         let job = Job::new(None);
@@ -931,7 +931,9 @@ fn the_parallel_source_and_input_equal_the_serial_walks() {
         let want_work = job.progress().done;
         for threads in [1, 8] {
             sc_kernel::run_at(threads, || {
-                let got = FlatNetlist::parallel_build(d, None).map_err(flat).unwrap();
+                let got = FlatNetlist::parallel_build(d, None, None)
+                    .map_err(flat)
+                    .unwrap();
                 assert!(
                     got == want,
                     "seed {seed}: the flat netlist at {threads} threads"
@@ -1259,4 +1261,338 @@ fn a_pin_of_a_module_instance_has_no_vertex() {
     );
     assert_eq!(t.port_vertex(i).map(crate::types::VertexId), t.vertex("i"));
     assert!(t.port_vertex(i).is_some());
+}
+
+/// `hierarchy(false)` with a second instance `u2` of `sub` on the nets `c` and `d`, and `sub`
+/// marked as a block.
+fn two_blocks() -> Fixture {
+    let (mut fx, sub) = hierarchy(false);
+    let top = fx.top;
+    fx.edit(|t| {
+        let c = t.add_net(sc_db::ROOT_SCOPE, "c", top).unwrap();
+        let d = t.add_net(sc_db::ROOT_SCOPE, "d", top).unwrap();
+        let u2 = t
+            .add_inst(sc_db::ROOT_SCOPE, "u2", top, MasterRef::Module(sub))
+            .unwrap();
+        for (port, net) in [("p", c), ("q", d)] {
+            let pin = t.add_pin(u2, port).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        t.set_extension(std::sync::Arc::new(
+            sc_db::HierRecord::default().with_block("sub"),
+        ))
+        .unwrap();
+    });
+    fx
+}
+
+/// A shared module is `DB0225` for the plain source and a pair of cells without arcs for the
+/// cut one: the pins of an instance are on the nets outside, the contents are not read.
+#[test]
+fn a_cut_block_is_one_cell_without_arcs() {
+    let fx = two_blocks();
+    let snap = fx.snap();
+    assert_eq!(
+        NetlistSource::new(&snap).err().unwrap().code().as_str(),
+        "DB0225"
+    );
+    let src = NetlistSource::new_cut_blocks(&snap).unwrap();
+    let got = input(&src);
+    assert_eq!(got.cells.len(), 2);
+    assert!(
+        got.cells
+            .iter()
+            .all(|c| c.model == super::CellModel::Arcs(Vec::new()))
+    );
+    let (pins, nets) = names(&src, &got);
+    let on = |name: &str| got.pins[pins.iter().position(|p| p == name).unwrap()];
+    for u in ["u1", "u2"] {
+        let (p, q) = (on(&format!("{u}/p")), on(&format!("{u}/q")));
+        assert_eq!((p.kind, q.kind), (PinKind::CellIn, PinKind::CellOut));
+        assert_eq!((p.lib_pin, q.lib_pin), (Some(0), Some(1)));
+        assert_eq!(p.cell, q.cell);
+    }
+    // Two instances: their pins, the two ports; none of the contents (`u1/g/A`).
+    assert_eq!(got.pins.len(), 6, "{pins:?}");
+    assert!(pins.iter().all(|p| !p.contains("/g/")), "{pins:?}");
+    // The nets outside stay apart: a, b, c, d, none of the inner ones.
+    assert_eq!(nets.len(), 4, "{nets:?}");
+    let net_of = |name: &str| &got.nets[nets.iter().position(|n| n == name).unwrap()];
+    assert_eq!(net_of("a").sinks, vec![on("u1/p").id]);
+    assert_eq!(net_of("b").driver, Some(on("u1/q").id));
+    assert_eq!(net_of("c").sinks, vec![on("u2/p").id]);
+    assert_eq!(net_of("d").driver, Some(on("u2/q").id));
+}
+
+/// The serial and the parallel construction of a source with cut blocks agree, at any thread
+/// count, and a pin that is no port of its block is `TIM0825` in both.
+#[test]
+fn cut_blocks_are_the_same_in_the_serial_and_parallel_builds() {
+    use super::build::{Allocation, BuildFailure, FlatNetlist};
+    use super::input_build::{self, SourceView, input_walk, parallel_input};
+    let text = |e: input_build::BuildFailure| match e {
+        input_build::BuildFailure::Diagnostic(d) => (d.code().as_str().to_owned(), d.message),
+        input_build::BuildFailure::Storage(_) => panic!("ordinary storage cannot refuse"),
+    };
+    let flat = |e: BuildFailure| match e {
+        BuildFailure::Diagnostic(d) => d,
+        BuildFailure::Storage(_) => panic!("ordinary storage cannot refuse"),
+    };
+    let mut fx = two_blocks();
+    for stray in [false, true] {
+        if stray {
+            fx.edit(|t| {
+                let u = t.design().insts.len();
+                let inst = sc_core::id::InstId::new(u - 1);
+                t.add_pin(inst, "zz").unwrap();
+            });
+        }
+        let snap = fx.snap();
+        let d = &snap.design;
+        let cut: Vec<bool> = (0..d.modules.len())
+            .map(|m| d.names.get(d.modules.name.get(m).raw()).as_ref() == "sub")
+            .collect();
+        let want = FlatNetlist::build(d, None, &Allocation { bounds: None }, Some(&cut))
+            .map_err(flat)
+            .unwrap();
+        let job = Job::new(None);
+        let want_input = input_walk(
+            SourceView { d, flat: &want },
+            &job,
+            &input_build::Allocation { bounds: None },
+        )
+        .map_err(text);
+        assert_eq!(want_input.is_err(), stray);
+        if stray {
+            let (code, message) = want_input.as_ref().err().unwrap();
+            assert_eq!(code, "TIM0825");
+            assert!(
+                message.contains("u2/zz") && message.contains("sub"),
+                "{message}"
+            );
+        }
+        for threads in [1, 8] {
+            sc_kernel::run_at(threads, || {
+                let got = FlatNetlist::parallel_build(d, None, Some(&cut))
+                    .map_err(flat)
+                    .unwrap();
+                assert!(got == want, "the flat netlist at {threads} threads");
+                let input =
+                    parallel_input(SourceView { d, flat: &got }, &Job::new(None)).map_err(text);
+                assert!(input == want_input, "the input at {threads} threads");
+            })
+            .unwrap();
+        }
+    }
+}
+
+/// A block `blk` with the given ports `(name, bit, dir)`, one instance `ub` of it in the module
+/// `parent` (the top, or `mid` that the top has once), and a net for each pin of the instance.
+fn block_fixture(parent_mid: bool, ports: &[(&str, Option<i32>, PortDir)]) -> Fixture {
+    let mut fx = Fixture::new();
+    let top = fx.top;
+    fx.edit(|t| {
+        let blk = t.add_module("blk");
+        let mid = t.add_module("mid");
+        let parent = if parent_mid { mid } else { top };
+        if parent_mid {
+            let um = t
+                .add_inst(sc_db::ROOT_SCOPE, "um", top, MasterRef::Module(mid))
+                .unwrap();
+            let _ = um;
+        }
+        let ub = t
+            .add_inst(sc_db::ROOT_SCOPE, "ub", parent, MasterRef::Module(blk))
+            .unwrap();
+        for (k, &(name, bit, dir)) in ports.iter().enumerate() {
+            let inner = t
+                .add_net(sc_db::ROOT_SCOPE, &format!("in{k}"), blk)
+                .unwrap();
+            let p = t.add_port(blk, name, bit, dir).unwrap();
+            t.connect_port(p, Some(inner)).unwrap();
+            let outer = t
+                .add_net(sc_db::ROOT_SCOPE, &format!("n{k}"), parent)
+                .unwrap();
+            let pin = t.add_pin_bit(ub, name, bit).unwrap();
+            t.connect(pin, Some(outer)).unwrap();
+        }
+        t.set_extension(std::sync::Arc::new(
+            sc_db::HierRecord::default().with_block("blk"),
+        ))
+        .unwrap();
+    });
+    fx
+}
+
+/// The input of the cut source with the pins as `(name, kind, lib_pin)`.
+fn cut_pins(fx: &Fixture) -> Vec<(String, PinKind, Option<u16>)> {
+    let src = NetlistSource::new_cut_blocks(&fx.snap()).unwrap();
+    let got = input(&src);
+    let (pins, _) = names(&src, &got);
+    pins.into_iter()
+        .zip(&got.pins)
+        .map(|(n, p)| (n, p.kind, p.lib_pin))
+        .collect()
+}
+
+/// Each bit of a bus port of a block is a pin of its own, and the pin of a bit is found by its
+/// bit: the position of a port bit is its place among the port bits of the block.
+#[test]
+fn a_bus_port_of_a_cut_block_has_a_pin_for_each_bit() {
+    let fx = block_fixture(
+        false,
+        &[
+            ("d", Some(0), PortDir::Input),
+            ("d", Some(1), PortDir::Input),
+            ("q", None, PortDir::Output),
+        ],
+    );
+    let pins = cut_pins(&fx);
+    // The pin names carry no bit; the pins come in row order, one position for each bit.
+    let got: Vec<_> = pins.iter().map(|p| (p.0.as_str(), p.1, p.2)).collect();
+    assert_eq!(
+        got,
+        [
+            ("ub/d", PinKind::CellIn, Some(0)),
+            ("ub/d", PinKind::CellIn, Some(1)),
+            ("ub/q", PinKind::CellOut, Some(2))
+        ]
+    );
+}
+
+/// A block below a module that is no block keeps the path of the module in its pin names.
+#[test]
+fn a_block_below_a_module_has_the_path_in_its_names() {
+    let fx = block_fixture(
+        true,
+        &[("p", None, PortDir::Input), ("q", None, PortDir::Output)],
+    );
+    let pins = cut_pins(&fx);
+    let names: Vec<&str> = pins.iter().map(|p| p.0.as_str()).collect();
+    assert_eq!(names, ["um/ub/p", "um/ub/q"], "{pins:?}");
+    assert_eq!(pins[1].1, PinKind::CellOut);
+}
+
+/// An inout port of a block is an inout pin of the cell, in the serial and the parallel build.
+#[test]
+fn an_inout_port_of_a_cut_block_is_an_inout_pin() {
+    use super::input_build::{self, SourceView, input_walk};
+    let fx = block_fixture(
+        false,
+        &[("io", None, PortDir::Inout), ("p", None, PortDir::Input)],
+    );
+    let pins = cut_pins(&fx);
+    assert_eq!(
+        pins,
+        [
+            ("ub/io".to_owned(), PinKind::CellInOut, Some(0)),
+            ("ub/p".to_owned(), PinKind::CellIn, Some(1))
+        ]
+    );
+    let snap = fx.snap();
+    let d = &snap.design;
+    let cut: Vec<bool> = (0..d.modules.len())
+        .map(|m| d.names.get(d.modules.name.get(m).raw()).as_ref() == "blk")
+        .collect();
+    let flat = super::build::FlatNetlist::build(
+        d,
+        None,
+        &super::build::Allocation { bounds: None },
+        Some(&cut),
+    )
+    .ok()
+    .unwrap();
+    let serial = input_walk(
+        SourceView { d, flat: &flat },
+        &Job::new(None),
+        &input_build::Allocation { bounds: None },
+    )
+    .ok()
+    .unwrap();
+    let src = NetlistSource::new_cut_blocks(&snap).unwrap();
+    assert_eq!(serial, input(&src));
+}
+
+/// A block of 0x7FFF port bits is numbered; one more bit is `TIM0826`.
+#[test]
+fn a_block_with_too_many_port_bits_is_tim0826() {
+    let wide = |bits: i32| {
+        let ports: Vec<(&str, Option<i32>, PortDir)> =
+            (0..bits).map(|b| ("d", Some(b), PortDir::Input)).collect();
+        let mut fx = Fixture::new();
+        let top = fx.top;
+        fx.edit(|t| {
+            let blk = t.add_module("blk");
+            t.add_inst(sc_db::ROOT_SCOPE, "ub", top, MasterRef::Module(blk))
+                .unwrap();
+            for &(name, bit, dir) in &ports {
+                t.add_port(blk, name, bit, dir).unwrap();
+            }
+            t.set_extension(std::sync::Arc::new(
+                sc_db::HierRecord::default().with_block("blk"),
+            ))
+            .unwrap();
+        });
+        NetlistSource::new_cut_blocks(&fx.snap())
+            .unwrap()
+            .input(&packed(), &Job::new(None))
+    };
+    assert!(wide(0x7FFF).is_ok());
+    let e = wide(0x8000).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0826");
+    assert!(
+        e.message.contains("blk") && e.message.contains("32767"),
+        "{}",
+        e.message
+    );
+}
+
+/// A design without a block gives the same input from both sources, on the generated designs
+/// (a hierarchy, pads, a module that is not reached) with a marked module that has no
+/// instance.
+#[test]
+fn a_design_without_blocks_gives_the_same_input_in_both_modes() {
+    for seed in [1, 2, 3] {
+        let mut fx = generated(seed, 40, false);
+        for marked in [false, true] {
+            if marked {
+                fx.edit(|t| {
+                    t.set_extension(std::sync::Arc::new(
+                        sc_db::HierRecord::default().with_block("unreached"),
+                    ))
+                    .unwrap();
+                });
+            }
+            let snap = fx.snap();
+            let plain = NetlistSource::new(&snap).unwrap();
+            let cut = NetlistSource::new_cut_blocks(&snap).unwrap();
+            assert!(input(&plain) == input(&cut), "seed {seed}, marked {marked}");
+        }
+    }
+}
+
+/// The cut source takes the job: a cancelled job stops the build.
+#[test]
+fn a_cut_source_build_can_be_cancelled() {
+    let fx = two_blocks();
+    let job = Job::default();
+    job.cancel();
+    let e = NetlistSource::new_cut_blocks_with_job(&fx.snap(), &job)
+        .err()
+        .unwrap();
+    assert_eq!(e.code().as_str(), "KRN0003");
+}
+
+/// The block input pins of a cut source are counted for `TIM0827`: the input pins, not the
+/// output pins.
+#[test]
+fn the_block_input_pins_are_counted() {
+    let src = NetlistSource::new_cut_blocks(&two_blocks().snap()).unwrap();
+    assert_eq!(src.block_input_pins(), 2);
+    assert_eq!(
+        NetlistSource::new(&hierarchy(false).0.snap())
+            .unwrap()
+            .block_input_pins(),
+        0
+    );
 }

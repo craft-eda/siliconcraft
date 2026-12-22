@@ -204,6 +204,8 @@ pub struct Timer {
     pub(crate) fanout_fallback: Option<f64>,
     /// What the design-rule limits are multiplied by (`Timer::set_limit_margin`).
     pub(crate) limit_margin: crate::drc::LimitMargin,
+    /// The source keeps each instance of a block as one cell; a rebuild keeps it.
+    pub(crate) cut_blocks: bool,
     /// What the wire model needs to build a net again.
     pub(crate) wire_ctx: Option<WireCtx>,
     /// The RC corner of the corner the timer times: the stored parasitics it reads.
@@ -379,6 +381,8 @@ pub(crate) struct Config {
     /// A library packed once for many timers, used for the library of corner 0 when the delay
     /// mode is not gain and the set of the design equals the packed one.
     pub(crate) packed: Option<std::sync::Arc<SharedPack>>,
+    /// Each instance of a block is one cell without arcs ([`NetlistSource::new_cut_blocks`]).
+    pub(crate) cut_blocks: bool,
 }
 
 /// The packed library of a library set, made once and given to many timers of designs on that
@@ -514,6 +518,30 @@ impl Timer {
         )
     }
 
+    /// As [`Timer::new`] with each instance of a block (`design.block`) kept as one cell with
+    /// no arcs ([`NetlistSource::new_cut_blocks`]): the top is timed without the contents of
+    /// its blocks, a block used more than once is not `DB0225`, and the output pins of a block
+    /// instance are untimed start points. A rebuild of the timer keeps the mode.
+    ///
+    /// # Errors
+    /// As [`Timer::new`].
+    pub fn new_cut_blocks(
+        snap: &Snapshot,
+        knobs: &TimingKnobs,
+        wire: &WireKnobs,
+        job: &Job,
+    ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
+        Timer::new_scoped_packed(
+            snap,
+            &DesignPlacement::new(snap),
+            &mut Estimator::new(),
+            (knobs, wire, None),
+            (false, ModeSel::Design),
+            (None, true),
+            job,
+        )
+    }
+
     /// As [`Timer::new_buffered`] (without a buffered-net model) with the library packed once
     /// in `packed`: the values of the timer are equal to those of [`Timer::new_buffered`]. It
     /// is for many small timers over one library set. A timer in gain mode, in a corner other
@@ -534,7 +562,7 @@ impl Timer {
             &mut Estimator::new(),
             (knobs, wire, None),
             (false, ModeSel::Design),
-            Some(packed),
+            (Some(packed), false),
             job,
         )
     }
@@ -598,22 +626,24 @@ impl Timer {
         scope: (bool, ModeSel<'_>),
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
-        Timer::new_scoped_packed(snap, placement, para, knobs, scope, None, job)
+        Timer::new_scoped_packed(snap, placement, para, knobs, scope, (None, false), job)
     }
 
-    /// [`Timer::new_scoped`] with a library packed beforehand.
+    /// [`Timer::new_scoped`] with a library packed beforehand and, when `cut_blocks`, each
+    /// instance of a block kept as one cell ([`NetlistSource::new_cut_blocks`]).
     pub(crate) fn new_scoped_packed(
         snap: &Snapshot,
         placement: &dyn PlacementView,
         para: &mut Estimator,
         (knobs, wire, buffered): (&TimingKnobs, &WireKnobs, Option<&Buffered>),
         (clock_only, mode): (bool, ModeSel<'_>),
-        packed: Option<&std::sync::Arc<SharedPack>>,
+        (packed, cut_blocks): (Option<&std::sync::Arc<SharedPack>>, bool),
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         crate::build::checkpoint(Some(job), "timer.entry")?;
         same_generation(placement, &snap.design)?;
-        let src = NetlistSource::new_with_job(snap, job)?;
+        let src = NetlistSource::new_checked(snap, Some(job), cut_blocks)?;
+        let no_load = src.block_input_pins();
         let libs = snap
             .design
             .libs
@@ -642,10 +672,17 @@ impl Timer {
                 clock_only,
                 limit_margin: crate::drc::LimitMargin::NONE,
                 packed: packed.cloned(),
+                cut_blocks,
             },
             job,
         )?;
         notes.extend(estimated_note(&snap.design, &libs));
+        if no_load > 0 {
+            notes.push(Diagnostic::new(
+                crate::codes::BLOCK_PORT_NO_LOAD,
+                format!("{no_load} block input pins add no load to their nets"),
+            ));
+        }
         Ok((t, notes))
     }
 
@@ -668,6 +705,7 @@ impl Timer {
             clock_only: false,
             limit_margin: self.limit_margin,
             packed: None,
+            cut_blocks: self.cut_blocks,
         }
     }
 
@@ -716,6 +754,7 @@ impl Timer {
                 clock_only: false,
                 limit_margin: crate::drc::LimitMargin::NONE,
                 packed: None,
+                cut_blocks: false,
             },
             job,
         )
@@ -1323,6 +1362,7 @@ impl Timer {
             bufnets,
             fanout_fallback: cfg.fanout_fallback,
             limit_margin: cfg.limit_margin,
+            cut_blocks: cfg.cut_blocks,
             wire_ctx,
             rc_corner,
             stored,
