@@ -52,7 +52,7 @@ use sc_synth::{
     CellLine, CutRank, DontUse, MapKnobs, MapOpts, MatchLib, NoWire, RegionRun, Relax, TimerError,
 };
 use sc_timing::regime::{GAIN_MODEL, fixed_notes};
-use sc_timing::{El, Figures, GainView, Regime, Timing, TimingKnobs};
+use sc_timing::{Figures, GainView, Regime, Timing, TimingKnobs};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -64,10 +64,10 @@ use crate::codes::{
 use crate::rewrite::{RoundView, Sized, drivers_of, in_tree_regime, size_by_gain, topo_order};
 
 /// The cone of a move that [`downsize_fits`] follows, in vertices.
-const CONE_LIMIT: u32 = 100_000;
+pub(crate) const CONE_LIMIT: u32 = 100_000;
 
 /// The codes of a move that the timer cannot judge: the move is refused, the run goes on.
-const UNJUDGEABLE: [&str; 7] = [
+pub(crate) const UNJUDGEABLE: [&str; 7] = [
     "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0611", "TIM0612", "TIM0806",
 ];
 
@@ -158,9 +158,10 @@ pub fn downsize_fits_on(
 }
 
 /// [`downsize_fits_on`] with the reason of a refusal: whether the move is refused alone or
-/// only for the losses of the moves `budget` holds. The cone is evaluated once either way; a
-/// refusal reads the endpoints of the scenario it was found in to the end, and no scenario
-/// after it.
+/// only for the losses of the moves `budget` holds. The cone ends at the first endpoint that
+/// refuses the move, in the order of the cone, and that endpoint gives the reason: one that
+/// the budget alone refuses hides a later one that refuses the move alone. No scenario after
+/// a refusal is read.
 ///
 /// # Errors
 /// As [`downsize_fits`].
@@ -171,40 +172,95 @@ pub fn downsize_judged_on(
     budget: &mut SlackBudget,
     job: &Job,
 ) -> Result<Fit, Diagnostic> {
-    let mv = sc_timing::Move::Resize { inst, to };
+    downsize_set_judged_on(on, &[(inst, to)], budget, job)
+}
+
+/// [`downsize_judged_on`] for a set of downsizing moves taken together: one cone for the set
+/// ([`sc_timing::Timer::evaluate_resizes`]), so the answer is that of all of them at once (a
+/// loss two of them cause together on a path neither slows enough alone is seen) and the work
+/// is the cone of the set, not the sum of the cones of its members. [`Fit::Fits`] takes the
+/// losses of the set into the budget; [`Fit::Alone`] and [`Fit::Budget`] say the set as a whole
+/// does not fit, with nothing taken. A set of one move is that move.
+///
+/// # Errors
+/// As [`downsize_fits`].
+pub fn downsize_set_judged_on(
+    on: &mut FitTimer<'_>,
+    moves: &[(InstId, sc_core::id::LibCellId)],
+    budget: &mut SlackBudget,
+    job: &Job,
+) -> Result<Fit, Diagnostic> {
+    Ok(downsize_set_room_on(on, moves, budget, job)?.0)
+}
+
+/// [`downsize_set_judged_on`] with the room a set that fits leaves: the least, over the
+/// endpoints it costs slack, of the slack left above what the endpoint is held to (with the
+/// budget counted) over the loss, so a room of 1 says the loss would fit once more at every
+/// endpoint. `INFINITY` when the set costs no endpoint anything; meaningless for a set that
+/// does not fit.
+///
+/// # Errors
+/// As [`downsize_fits`].
+pub fn downsize_set_room_on(
+    on: &mut FitTimer<'_>,
+    moves: &[(InstId, sc_core::id::LibCellId)],
+    budget: &mut SlackBudget,
+    job: &Job,
+) -> Result<(Fit, f64), Diagnostic> {
     let mut added: Vec<((u16, u32), [f64; 2])> = Vec::new();
+    let mut room = f64::INFINITY;
+    let floor_ps = on.floor_ps;
     for &sc in on.scenarios {
-        let delta = match on
-            .timer
-            .evaluate(&mv, sc, CONE_LIMIT, on.place, on.wires, job)
-        {
-            Ok(d) => d,
-            Err(e) if UNJUDGEABLE.contains(&e.code().as_str()) => return Ok(Fit::Alone),
-            Err(e) => return Err(e),
-        };
-        if delta.truncated {
-            return Ok(Fit::Alone);
-        }
-        let mut over_budget = false;
-        for &(v, [dr, df]) in &delta.endpoints {
-            let Some(old) = on.timer.slack(v, sc, El::Late)? else {
-                continue;
-            };
-            let floor = [old[0].min(on.floor_ps), old[1].min(on.floor_ps)];
+        // The first endpoint that refuses the set ends its cone: a refusal costs the cone up
+        // to that endpoint.
+        let mut refused: Option<Fit> = None;
+        let used = &budget.used;
+        let mut stop = |v: sc_timing::types::VertexId, old: [f64; 2], [dr, df]: [f64; 2]| {
+            // An endpoint with no constrained path never refuses a move.
+            if !old[0].is_finite() && !old[1].is_finite() {
+                return false;
+            }
+            let floor = [old[0].min(floor_ps), old[1].min(floor_ps)];
             // An endpoint that is met stays met; one that is not stays as bad as it is,
             // never worse (its worst path is another one). An infinite old slack (no
             // constraint) never refuses a move.
             if old[0] + dr < floor[0] || old[1] + df < floor[1] {
-                return Ok(Fit::Alone);
+                refused = Some(Fit::Alone);
+                return true;
             }
-            let used = budget.used.get(&(sc.0, v.0)).copied().unwrap_or([0.0; 2]);
-            let (r, f) = (old[0] + used[0] + dr, old[1] + used[1] + df);
-            over_budget |= r < floor[0] || f < floor[1];
+            let u = used.get(&(sc.0, v.0)).copied().unwrap_or([0.0; 2]);
+            let left = [old[0] + u[0] + dr - floor[0], old[1] + u[1] + df - floor[1]];
+            if left[0] < 0.0 || left[1] < 0.0 {
+                refused = Some(Fit::Budget);
+                return true;
+            }
+            for (l, d) in left.into_iter().zip([dr, df]) {
+                if d < 0.0 && l.is_finite() {
+                    room = room.min(l / -d);
+                }
+            }
             // Only a loss is taken: a gain on one path is no slack for another.
             added.push(((sc.0, v.0), [dr.min(0.0), df.min(0.0)]));
+            false
+        };
+        let evaluated = on.timer.evaluate_resizes(
+            moves,
+            sc,
+            CONE_LIMIT,
+            (on.place, &mut *on.wires),
+            job,
+            Some(&mut stop),
+        );
+        let delta = match evaluated {
+            Ok(d) => d,
+            Err(e) if UNJUDGEABLE.contains(&e.code().as_str()) => return Ok((Fit::Alone, 0.0)),
+            Err(e) => return Err(e),
+        };
+        if let Some(fit) = refused {
+            return Ok((fit, 0.0));
         }
-        if over_budget {
-            return Ok(Fit::Budget);
+        if delta.truncated {
+            return Ok((Fit::Alone, 0.0));
         }
     }
     for (k, [dr, df]) in added {
@@ -212,7 +268,7 @@ pub fn downsize_judged_on(
         u[0] += dr;
         u[1] += df;
     }
-    Ok(Fit::Fits)
+    Ok((Fit::Fits, room))
 }
 
 /// The error of the timer of the model as one distance in ps: `None`. The error of the model
