@@ -86,6 +86,8 @@ pub struct DrvFaults {
     pub buffer_nearest_load: bool,
     /// The plan of a net reads the wire of a net of one sink.
     pub plan_one_sink: bool,
+    /// The plan of a net reads the wire of the tree of its pin loads, without its port loads.
+    pub plan_pin_loads: bool,
     /// The buffers of every family stay in the list.
     pub any_family: bool,
     /// The walk's faults.
@@ -1332,14 +1334,29 @@ fn walk_net(
         .collect();
     let pins: Vec<Option<PinId>> = idx.iter().map(|&i| n.sink_pins[i]).collect();
     let tree = tree_of(n.at, &loads)?;
-    // The planning rate of the tree the plan walks: the detour factor of its loads and the
-    // table at its detoured length, as the timer judges a net of that tree.
-    let sinks = if p.faults.plan_one_sink {
-        1
+    // The planning rate of the net: the detour factor of the sinks the timer counts, pins and
+    // ports, and the table at the detoured length of the tree of the plan (`tree_of`) over all
+    // of them. The tree the plan walks has the pin loads only, so a net with a port load asks
+    // for the tree of the whole net too.
+    let (length, sinks) = if p.faults.plan_one_sink {
+        (tree.length(), 1)
+    } else if loads.len() == n.ns.sinks.len() || p.faults.plan_pin_loads {
+        (tree.length(), loads.len())
     } else {
-        loads.len()
+        let all: Vec<LoadIn> =
+            n.ns.sinks
+                .iter()
+                .map(|s| LoadIn {
+                    at: s.at,
+                    cap: s.cap_ff,
+                    fanout: 1.0,
+                    max_slew: f64::INFINITY,
+                    slack: None,
+                })
+                .collect();
+        (tree_of(n.at, &all)?.length(), all.len())
     };
-    let Some(wire) = cx.calc.wire_rc_per_dbu_at(tree.length(), sinks) else {
+    let Some(wire) = cx.calc.wire_rc_per_dbu_at(length, sinks) else {
         return Ok(None);
     };
     let Some(root) = from_tree(&tree, &loads, wire, p.shape) else {
@@ -1451,8 +1468,10 @@ pub fn too_long(rd: &DrcReader<'_>, calc: &StageCalc<'_>, flat: u32, max_length:
     let Ok(tree) = tree_of(at, &loads) else {
         return false;
     };
-    let Some(wire) = calc.wire_rc_per_dbu_at(tree.length(), loads.len()) else {
+    // A length reads no rate: the wire only gives the tree its capacitance, which is not read
+    // here. A calculation with no wire has no net to walk, as in `walk_net`.
+    if calc.wire_rc_per_dbu().is_none() {
         return false;
-    };
-    from_tree(&tree, &loads, wire, 1.0).is_some_and(|r| max_load_len(&r) > max_length)
+    }
+    from_tree(&tree, &loads, (0.0, 0.0), 1.0).is_some_and(|r| max_load_len(&r) > max_length)
 }

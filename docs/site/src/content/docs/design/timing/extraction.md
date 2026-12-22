@@ -183,10 +183,10 @@ A repair plans a net with a rate per um before it changes it. The rate (`StageCa
 
 | caller | sinks it passes | why |
 |---|---|---|
-| design-rule walk (`sc-opt`, `engine/drv/net.rs`: `walk_net`, and the length check `too_long`) | the pin loads of the tree it walks | the tree is what the plan walks; a port load stays on the net of the driver and is not in the tree, so a net with a port load is planned with a count one lower per port than the timer gives it |
+| design-rule walk (`sc-opt`, `engine/drv/net.rs`, `walk_net`) | the sinks of the net of the driver, its pin loads and its port loads, with the length of the tree of the plan over all of them | the timer counts a port as a sink of the net and its branch as length; the length is that of the tree builder of the plan (`tree_of`), as at the other callers, not of the tree of the timer. The tree the plan walks has the pin loads only, because a port load stays on the net of the driver, so a net with a port load builds the tree of the whole net once more for the length; a net without one reads the tree it walks. The length check `too_long` reads no rate: a length needs none |
 | buffer move of the setup repair (`engine/rebuf.rs`, `generate`) | the sinks of the net of the driver | the plan starts from the net as it is |
 | removal of a buffer (`engine/unbuffer.rs`, `slews_after`) | the sinks of the net in front, the sinks of the net of the buffer and, for the joined net, the sinks of both less the input pin of the buffer | the two nets are read as they are, and the joined net is the one the removal leaves |
-| dynamic program of the stage buffer (`sc-buffer`, `vg.rs`) | the pins on the net before a buffer: one per pin terminal, the pins of a child segment for its terminal and the fixed loads at the entry | the rate only carries a solution between candidates for the prune; a closed stage takes its delay and slews from the stage model. The count reaches the lookup through the stage model of the caller: a `StageCalc` (the tree step) or the model of the pass `rebuffer` (`PlacedStage`), which forwards `wire_rc_at` to its calculation |
+| dynamic program of the stage buffer (`sc-buffer`, `vg.rs`) | the pins on the net before a buffer: one per pin terminal, the pins of a child segment for its terminal and the fixed loads at the entry | the rate only carries a solution between candidates for the prune; a closed stage takes its delay and slews from the stage model. The count reaches the lookup through the stage model of the caller: a `StageCalc` (the tree step) or the model of the body of `rebuffer` (`PlacedStage`; the pass and the stall step of `repair_setup` run it), which forwards `wire_rc_at` to its calculation |
 | asymptotics of a repeater on a long wire (`wire_rc_per_dbu_long`) | 1 | a wire that is no net yet has no sinks to count |
 
 The estimate of a single stage (`StageCalc::driver_stage_detail` and the calls built on it) is not a planning rate: it builds the tree of its sinks and reads the rate of their count. The moves that the agreement tests of `sc-cmd-timing` compare with the timer (resize, split, pin swap, flop sizing) are stage estimates, so the bounds of the kinds on nets of several sinks (`SIDE_LOAD`, `OTHER_SINKS` in `tests/it/agreement/bounds.rs`) are errors of the stage estimate and do not come from the planning rate.
@@ -213,10 +213,25 @@ The area grows by more than 1 percent in the median at ASAP7 ibex.minimal at 700
 
 The rate by count is on with no knob: a plan and the timer that judges it read the same wire, no median of the slack or the area moves beyond its run-to-run range, and the area that is added is added by kept restructuring rounds, not by the repairs that read the rate.
 
+The model of the body of `rebuffer` and the port loads of the design-rule walk were measured apart from the other callers: commit d456f2d6c, where the model gives the flat rate and the walk counts the pin loads, against the same commit with both on the rate of the net (the same recipe; the sky130 point at 8000 ps with the CPU limit of the flow raised in both arms, since two runs on a loaded host had reached it). The flow is deterministic, so two runs differ only where a plan differs. Medians of the five runs, the former rates first; the range is the larger of the two arms' minimum to maximum.
+
+| design, period | runs of five with another end state | setup WNS, ps: former, rate of the net, range | setup TNS, ps: former, rate of the net, range | area, um2: former, rate of the net, difference, range | buffers: former, rate of the net, range | kept rounds of the phase `restructure` over the five runs: former, rate of the net | CPU, s: former, rate of the net, range | peak memory, GiB: former, rate of the net, range |
+|---|---|---|---|---|---|---|---|---|
+| ASAP7 ibex.minimal 700 ps | 0 | -688.9, -688.9, 22.3 | -909049, -909049, 27870 | 1936.9, 1936.9, 0.00 %, 23.2 | 994, 994, 215 | 19, 19 | 804, 806, 203 | 2.95, 2.97, 0.65 |
+| ASAP7 ibex.minimal 1000 ps | 1 | -364.5, -364.5, 71.4 | -406915, -406915, 93914 | 1975.8, 2015.6, +2.01 %, 139.1 | 815, 1000, 464 | 11, 13 | 913, 1027, 556 | 3.48, 3.47, 2.28 |
+| ASAP7 ibex.minimal 1600 ps | 0 | 0.0, 0.0, 0.6 | 0, 0, 0 | 1826.4, 1826.4, 0.00 %, 23.7 | 290, 290, 12 | 0, 0 | 319, 317, 88 | 0.59, 0.59, 0.07 |
+| ASAP7 cv32e40p.default 1000 ps | 0 | -231.1, -231.1, 29.1 | -219979, -219979, 45682 | 2775.2, 2775.2, 0.00 %, 21.8 | 1137, 1137, 155 | 6, 6 | 429, 428, 146 | 3.25, 3.14, 1.02 |
+| sky130 ibex.minimal 8000 ps | 5 | -1.6, -9.0, 33.8 | -2, -15, 218 | 123505.5, 122072.1, -1.16 %, 4336.3 | 1841, 1701, 298 | 5, 2 | 424, 459, 442 | 1.72, 1.67, 2.91 |
+| sky130 ibex.minimal 13000 ps | 5 | +44.1, +30.0, 76.3 | 0, 0, 0 | 106965.2, 106944.7, -0.02 %, 61.6 | 691, 691, 22 | 0, 0 | 93, 92, 3 | 0.44, 0.44, 0.01 |
+
+The ASAP7 flow of the corpus has no `rebuffer` step, and 19 of its 20 runs end with the same netlist, slack and area in both arms. The one that differs, ibex.minimal at 1000 ps, is the same up to the start of the phase `restructure` of `timing_gp` (area 1948.5 um2 in both arms) and then keeps four rounds where it kept two: its worst slack goes from -358.5 to -346.1 ps and its area from 1975.8 to 2022.5 um2, which moves the median of the area of the point by 2.01 percent, inside its run-to-run range of 139.1 um2 (7 percent). The sky130 flow has two `rebuffer` steps, so every sky130 run differs. There the median of the worst slack is lower with the rate of the net at both points, by 7.4 ps at 8000 ps and by 14.0 ps at 13000 ps (where it stays positive), each inside the range of its point; run by run the worst slack is lower in seven of the ten sky130 runs and higher in three. At 8000 ps the area is 1.16 percent smaller in the median with 140 fewer buffers, and the phase `restructure` keeps two rounds over the five runs where it kept five. Ten runs do not tell a loss of slack on sky130 from the run-to-run variation.
+
+Both callers read the rate of the net with no knob: no median of the slack or the area moves beyond the run-to-run range of its point, and where the area of a run grows it is again by kept restructuring rounds.
+
 #### What would change it
 
 - A point where the area or the slack with the rate by count is worse than with one sink beyond its run-to-run range, or more runs at 700 ps on ASAP7 that show the added area without a gain in slack.
-- A measurement of the design-rule walk with the ports of a net counted: it then reads the rate of the timer too.
+- More runs on sky130 that show the worst slack lower with the rate of the net in the body of `rebuffer` beyond the run-to-run range: the model then gets the rate it plans best with, and the difference to the timer is stated here.
 - A change of the detour factors or of the tables (they are refitted together, above); the planning rate reads them through the one lookup and needs no change of its own.
 
 ### Published practice

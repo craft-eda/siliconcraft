@@ -1,0 +1,4 @@
+subject = "fix(opt): the design-rule walk plans a net with all its sinks"
+date = "2026-12-21"
+text = "The design-rule walk of `repair_design` plans a net that has a port load with the wire of all its sinks, pins and ports, and the length of the tree of the plan over all of them, where it counted the pin loads only. The repeaters of such a net, and all that follows them, can change in every step that repairs design rules on placed wires."
+stages = ["placement", "cts", "routing"]

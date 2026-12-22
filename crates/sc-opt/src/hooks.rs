@@ -164,6 +164,10 @@ pub enum DrvFault {
     /// The plan of a net reads the wire of a net of one sink, whatever the loads of its tree
     /// (`drv.plan_one_sink`).
     PlanOneSink,
+    /// The plan of a net with a port load reads the wire of the tree of its pin loads: the
+    /// port loads are not counted and their branches are not in the length
+    /// (`drv.plan_pin_loads`).
+    PlanPinLoads,
 }
 
 /// A fault of the tree step (pass `buffer_trees`).
@@ -750,6 +754,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "drv.buffer_nearest_load",
     "drv.any_family",
     "drv.plan_one_sink",
+    "drv.plan_pin_loads",
     "engine.bidir_moves",
     "engine.bidir_clone",
     "engine.bidir_split",
@@ -884,7 +889,7 @@ mod bit_tests {
             ),
             (
                 Fault::Drv(DrvFault::NoClamp),
-                Fault::Drv(DrvFault::PlanOneSink),
+                Fault::Drv(DrvFault::PlanPinLoads),
             ),
             (
                 Fault::Trees(TreesFault::ThresholdExclusive),
@@ -957,9 +962,9 @@ impl EngineFault {
 
 #[cfg(feature = "testing")]
 impl DrvFault {
-    /// The number of variants: the last one plus one. A variant added after `PlanOneSink`
+    /// The number of variants: the last one plus one. A variant added after `PlanPinLoads`
     /// changes this line.
-    const COUNT: u8 = DrvFault::PlanOneSink as u8 + 1;
+    const COUNT: u8 = DrvFault::PlanPinLoads as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

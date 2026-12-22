@@ -548,6 +548,7 @@ impl<'a> Drv<'a> {
                 resize_no_area: armed(DrvFault::ResizeNoArea),
                 buffer_nearest_load: armed(DrvFault::BufferNearestLoad),
                 plan_one_sink: armed(DrvFault::PlanOneSink),
+                plan_pin_loads: armed(DrvFault::PlanPinLoads),
                 any_family: armed(DrvFault::AnyFamily),
                 resize_largest: armed(DrvFault::ResizeLargest),
                 resize_table_only: armed(DrvFault::ResizeTableOnly),

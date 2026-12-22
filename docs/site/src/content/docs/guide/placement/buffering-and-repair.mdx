@@ -207,14 +207,14 @@ note[OPT0010]: 2 nets driven from the clock network are not rebuffered
 note[OPT0098]: 26 input ports have no driving cell, such as `rst_n`; their nets are not rebuffered
 note[OPT0099]: 28 nets drive an output port, such as `q`; they are not rebuffered
 note[OPT0140]: 73 drivers got another cell with their buffer tree, such as `g410`
-note[OPT0097]: 110 roots rebuffered, 665 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 56 nets left out for other reasons; 0 buffers out, 44 in; largest gains in the slack frame: `n287` 234.6 ps, `qn18` 221.4 ps, `qn19` 212.1 ps, `qn8` 194.0 ps, `qn6` 192.9 ps, `qn7` 192.4 ps, `qn5` 184.0 ps, `qn17` 182.9 ps, `qn4` 182.2 ps, `qn11` 176.4 ps
-✓ legalize  place.lg.disp.max 5 742.75  place.hpwl.dbu 14 620 057.50
+note[OPT0097]: 110 roots rebuffered, 665 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 56 nets left out for other reasons; 0 buffers out, 42 in; largest gains in the slack frame: `n287` 234.6 ps, `qn18` 223.6 ps, `qn19` 212.1 ps, `qn7` 204.7 ps, `qn6` 194.2 ps, `qn8` 194.0 ps, `qn20` 188.4 ps, `qn5` 184.0 ps, `qn17` 182.9 ps, `qn4` 182.2 ps
+✓ legalize  place.lg.disp.max 5 742.75  place.hpwl.dbu 14 588 080
 ✓ wns.after
-note[APP1316]: after: WNS -247 ps, TNS -1962 ps
+note[APP1316]: after: WNS -238 ps, TNS -1811 ps
 25 repeated diagnostics not shown; all are in the run record
 ```
 
-The step rebuilt 110 trees (`OPT0097`) and kept 665. The result is better. The worst slack rises from -565 ps to -247 ps and the TNS from -7104 ps to -1962 ps, and the legaliser moves a cell up to 5.7 micrometres to make room for the new buffers. This does not hold for every design: run it as above and keep it only if the slack gets better. In a session, `undo` takes the step back.
+The step rebuilt 110 trees (`OPT0097`) and kept 665. The result is better. The worst slack rises from -565 ps to -238 ps and the TNS from -7104 ps to -1811 ps, and the legaliser moves a cell up to 5.7 micrometres to make room for the new buffers. This does not hold for every design: run it as above and keep it only if the slack gets better. In a session, `undo` takes the step back.
 
 The design page [Buffering and repair](/design/frontend-and-synthesis/timing-driven/sizing-and-buffering/) has the methods and the measurements.
 </GuideSection>

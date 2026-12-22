@@ -206,6 +206,7 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "drv.buffer_nearest_load" => DrvFault::BufferNearestLoad.into(),
         "drv.any_family" => DrvFault::AnyFamily.into(),
         "drv.plan_one_sink" => DrvFault::PlanOneSink.into(),
+        "drv.plan_pin_loads" => DrvFault::PlanPinLoads.into(),
         "drv.resize_largest" => DrvFault::ResizeLargest.into(),
         "drv.resize_table_only" => DrvFault::ResizeTableOnly.into(),
         "drv.no_slew_cap" => DrvFault::NoSlewCap.into(),
