@@ -13,7 +13,8 @@
 //!    iteration the two-pin set of each changed net is rebuilt from the edges it occupies. The
 //!    stage ends at overflow zero, when the overflow in tracks falls to
 //!    `route.global.nthu_switch`, or at a plateau: the least overflow fell by less than
-//!    `route.global.nthu_plateau` of its value over the last half of the iterations ([`plateau`]).
+//!    `route.global.nthu_plateau` of its value over the last half of the iterations ([`plateau`]),
+//!    judged only from the iteration where the cost of a bend is 0 ([`plane::bend_cost`]).
 //! 4. The refinement stage: at most `route.global.nthu_refine_iterations` iterations; each
 //!    checks the segments that cross overflow, the most overflow and then the larger box first,
 //!    at the cost of 1 per full edge, by monotonic routing and then the maze in a box that
