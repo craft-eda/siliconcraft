@@ -89,6 +89,7 @@ impl Row {
 fn describe_start(p: &Path) -> String {
     let l = &p.launch;
     match l.kind {
+        StartKind::Boundary => format!("block boundary clocked by {}", l.clock_name),
         StartKind::InputPort => format!("input port clocked by {}", l.clock_name),
         StartKind::Register(e) => format!(
             "{} edge-triggered flip-flop clocked by {}",
@@ -117,6 +118,7 @@ fn describe_end(p: &Path) -> String {
         EndKind::LatchD => format!("level-sensitive latch clocked by {}", c.clock_name),
         EndKind::IcgEnable => format!("clock gating enable clocked by {}", c.clock_name),
         EndKind::AsyncPin => format!("asynchronous clear or preset clocked by {}", c.clock_name),
+        EndKind::Boundary => format!("block boundary, required time of clock {}", c.clock_name),
     }
 }
 
@@ -140,7 +142,15 @@ fn rows(p: &Path, o: ReportOpts) -> Vec<Row> {
         t,
     ));
     t += l.latency;
-    rows.push(Row::timed(network_row(l.propagated), Some(l.latency), t));
+    if l.kind == crate::path::StartKind::Boundary {
+        rows.push(Row::timed(
+            "arrival from the other side of the block boundary",
+            Some(l.latency),
+            t,
+        ));
+    } else {
+        rows.push(Row::timed(network_row(l.propagated), Some(l.latency), t));
+    }
     if let Some(e) = l.ext_delay {
         t += e;
         rows.push(Row::timed("input external delay", Some(e), t));
@@ -176,7 +186,17 @@ fn rows(p: &Path, o: ReportOpts) -> Vec<Row> {
         });
     }
     rows.push(Row::timed("data arrival time", None, p.arrival));
-    if let Some(info) = &p.capture {
+    if let Some(info) = p
+        .capture
+        .as_ref()
+        .filter(|i| i.capture.label == CheckLabel::Boundary)
+    {
+        rows.push(Row::timed(
+            "required time from the other side of the block boundary",
+            None,
+            info.capture.required,
+        ));
+    } else if let Some(info) = &p.capture {
         let c = &info.capture;
         let mut t = c.edge_time;
         rows.push(Row::timed(
@@ -199,6 +219,7 @@ fn rows(p: &Path, o: ReportOpts) -> Vec<Row> {
             CheckLabel::OutputDelay => "output external delay",
             CheckLabel::TimeBorrowed => "time borrowed from endpoint",
             CheckLabel::MaxDelay => "maximum delay, no capture clock",
+            CheckLabel::Boundary => "required time of the block boundary",
         };
         rows.push(Row::timed(label, Some(c.check_delta), t));
     }

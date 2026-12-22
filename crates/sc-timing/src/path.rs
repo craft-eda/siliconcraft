@@ -112,6 +112,8 @@ pub enum StartKind {
     /// The data pin of a latch that borrowed time: the data arrived after the latch opened and
     /// left at its arrival.
     LatchBorrow,
+    /// A pin where the other side of a block boundary starts the paths ([`crate::boundary`]).
+    Boundary,
 }
 
 /// The launch side of a path.
@@ -250,7 +252,9 @@ pub enum PathClass {
     RegToOut,
     /// From an input port to an output port.
     InToOut,
-    /// The four classes together.
+    /// To a pin that ends at the required times of the other side of a block boundary.
+    Boundary,
+    /// The classes together.
     All,
 }
 
@@ -263,6 +267,7 @@ impl PathClass {
             PathClass::InToReg => "in_to_reg",
             PathClass::RegToOut => "reg_to_out",
             PathClass::InToOut => "in_to_out",
+            PathClass::Boundary => "boundary",
             PathClass::All => "all",
         }
     }
@@ -353,6 +358,8 @@ enum Start {
     },
     /// A clock that starts as data.
     ClockData { at: f64 },
+    /// A pin seeded with the arrivals of the other side of a block boundary.
+    Boundary { at: f64 },
     /// The data-to-output arc of a latch that borrowed: the data pin, its edge, the time the
     /// data left it and the time the latch opened.
     Borrow {
@@ -424,6 +431,7 @@ impl Timer {
             vals: &self.sv[self.cur].vals,
             out_delays: &self.out_delays,
             hold_off: self.buffered.is_some(),
+            boundary: &self.bseeds,
         }
     }
 
@@ -690,6 +698,12 @@ impl Timer {
                     }
                 }
                 ArcKind::Cell(m) => {
+                    if matches!(g.models[m as usize], ArcModel::Through(_)) {
+                        if let Some(step) = self.through_step(a, v, tag_id, el, rf, x) {
+                            return Some(step);
+                        }
+                        continue;
+                    }
                     let ArcModel::Lib(la) = g.models[m as usize] else {
                         continue;
                     };
@@ -749,6 +763,12 @@ impl Timer {
                 }
             }
         }
+        if let Some(seed) = self.bseeds.start.get(&v)
+            && let Some(arr) = crate::boundary::seeded_arrival(seed, &tag)
+            && same(arr[el.idx()][rf.idx()], x)
+        {
+            return Some(Step::Start(Start::Boundary { at: x }));
+        }
         if tag.from == Origin::Port
             && let Some((index, drive)) = self.port_start_of(v, tag, el, rf, x)
         {
@@ -769,6 +789,40 @@ impl Timer {
             let (edge, at, _) = self.clocks().start(v, c, pol, rf, el);
             if tag.clock == c && tag.edge == edge && same(at, x) {
                 return Some(Step::Start(Start::ClockData { at }));
+            }
+        }
+        None
+    }
+
+    /// The step back over the through arc `a` of a block cell into `v`: the predecessor slot
+    /// and edge whose arrival plus the delay of the arc is the arrival `x`.
+    fn through_step(
+        &self,
+        a: ArcId,
+        v: VertexId,
+        tag_id: TagId,
+        el: El,
+        rf: Rf,
+        x: f64,
+    ) -> Option<Step> {
+        let ai = a.0 as usize;
+        let u = self.graph.arcs.from[ai] as usize;
+        let vals = &self.sv[self.cur].vals;
+        for in_rf in Rf::ALL {
+            let d = self.sv[self.cur].arc_delay.get(ai)[el.idx()][in_rf.idx()][rf.idx()];
+            if !d.is_finite() {
+                continue;
+            }
+            for su in self.pred_slots(u, v.0 as usize, tag_id, rf) {
+                let xu = vals.arrival[Values::time_ix(su, el, in_rf)];
+                if same(xu + d, x) {
+                    return Some(Step::Pred {
+                        u: VertexId(self.graph.arcs.from[ai]),
+                        slot: su,
+                        rf: in_rf,
+                        arc: a,
+                    });
+                }
             }
         }
         None
@@ -1206,6 +1260,25 @@ impl Timer {
                                 == Some(&true),
                         });
                     }
+                    Start::Boundary { at } => {
+                        if keep {
+                            points.push(self.pin_point(hop.v, el, hop.rf, 0.0, x));
+                        }
+                        launch = Some(LaunchInfo {
+                            clock: tag.clock,
+                            clock_name: launch_clock.clone(),
+                            edge: tag.edge,
+                            start: hop.v,
+                            kind: StartKind::Boundary,
+                            name: self.name(hop.v),
+                            cell: None,
+                            clock_time,
+                            latency: at - clock_time,
+                            ext_delay: None,
+                            borrow: None,
+                            propagated: false,
+                        });
+                    }
                     Start::ClockData { at } => {
                         if keep {
                             points.push(self.pin_point(hop.v, el, hop.rf, 0.0, x));
@@ -1455,6 +1528,7 @@ impl Timer {
                                     .to_vec()
                             }
                             ArcModel::Line { .. } => Vec::new(),
+                            ArcModel::Through(_) => Rf::ALL.to_vec(),
                         },
                     }
                 };
@@ -1786,11 +1860,12 @@ impl Timer {
                 .tags
                 .get(c.tag)
                 .ok_or_else(|| invariant("a tag slot has no tag"))?;
-            let class = match (tag.from == Origin::Port, ep.kind == EndKind::Output) {
-                (false, false) => PathClass::RegToReg,
-                (true, false) => PathClass::InToReg,
-                (false, true) => PathClass::RegToOut,
-                (true, true) => PathClass::InToOut,
+            let class = match (tag.from == Origin::Port, ep.kind) {
+                (_, EndKind::Boundary) => PathClass::Boundary,
+                (false, EndKind::Output) => PathClass::RegToOut,
+                (true, EndKind::Output) => PathClass::InToOut,
+                (false, _) => PathClass::RegToReg,
+                (true, _) => PathClass::InToReg,
             };
             let group = match self.capture_clock(ei, c.slot, el, c.rf)? {
                 crate::cons::UNCLOCKED => PathGroup::Unclocked,

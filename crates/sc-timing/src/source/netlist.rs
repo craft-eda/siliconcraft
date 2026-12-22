@@ -52,6 +52,16 @@ const KINDS: ObjKinds = ObjKinds::none()
     .with(QueryKind::Net)
     .with(QueryKind::Register);
 
+/// A pin of an instance of a block kept as a cell.
+pub(crate) struct BlockPinRef {
+    /// The pin.
+    pub pin: SrcPin,
+    /// The module of the block.
+    pub module: String,
+    /// The port bit the pin is on.
+    pub port: String,
+}
+
 /// A flattened design as a [`TimingSource`].
 pub struct NetlistSource {
     d: Design,
@@ -252,6 +262,46 @@ impl NetlistSource {
             flat: &self.flat,
         }
         .block_input_pins()
+    }
+
+    /// The pins of the block instances kept as cells, in pin order: each with the name of the
+    /// module of the block and the name of its port bit (`name`, or `name[bit]` for a bit of a
+    /// vector port), the name a timer rooted at that block gives the port.
+    pub(crate) fn block_pin_refs(&self) -> Vec<BlockPinRef> {
+        let d = &self.d;
+        let mut out = Vec::new();
+        for &i in &self.flat.cell_inst {
+            let MasterRef::Module(m) = *d.insts.master.get(i) else {
+                continue;
+            };
+            let module = d.names.get(d.modules.name.get(m.raw()).raw()).to_string();
+            for p in d.pins_of(InstId::new(i)) {
+                let mut port = d.names.get(d.pins.port.get(p.raw()).raw()).to_string();
+                if let Some(b) = d.pins.bit_of(p) {
+                    use std::fmt::Write as _;
+                    let _ = write!(port, "[{b}]");
+                }
+                out.push(BlockPinRef {
+                    pin: SrcPin(p.raw()),
+                    module: module.clone(),
+                    port,
+                });
+            }
+        }
+        out.sort_by_key(|r| r.pin);
+        out
+    }
+
+    /// The name of the top module, which a timer rooted at a block reads the contexts of its
+    /// ports under.
+    pub(crate) fn top_module_name(&self) -> Option<String> {
+        let m = self.d.top?;
+        Some(
+            self.d
+                .names
+                .get(self.d.modules.name.get(m.raw()).raw())
+                .to_string(),
+        )
     }
 
     /// As [`Self::new_cut_blocks`] with the cancellation checks of [`Self::new_with_job`].

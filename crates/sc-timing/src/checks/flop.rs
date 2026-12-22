@@ -66,6 +66,8 @@ pub struct CheckEnv<'a> {
     pub out_delays: &'a std::collections::BTreeMap<VertexId, std::ops::Range<usize>>,
     /// The timer has a buffered-net model: no hold row is timed ([`required_at`]).
     pub hold_off: bool,
+    /// The seeded endpoints of a block boundary ([`crate::boundary`]).
+    pub boundary: &'a crate::boundary::BoundarySeeds,
 }
 
 impl CheckEnv<'_> {
@@ -120,6 +122,8 @@ pub fn has_capture_clock(
 ) -> bool {
     match ep.kind {
         EndKind::Output => out_delays.contains_key(&ep.vertex),
+        // Timed against the required times of the other side of a block boundary.
+        EndKind::Boundary => true,
         _ => ep.check.iter().any(|a| {
             !clk.pins_at(VertexId(graph.arcs.from[a.0 as usize]))
                 .is_empty()
@@ -148,6 +152,8 @@ pub enum CheckLabel {
     /// A maximum delay at an output port without an output delay: the check has no capture
     /// clock and adds nothing to the launch edge plus the delay.
     MaxDelay,
+    /// The required time of the other side of a block boundary, copied as it is.
+    Boundary,
 }
 
 /// One way the data at an endpoint is captured: the capture clock, its edge and the parts of the
@@ -233,7 +239,9 @@ fn collect(
         skip_false,
     };
     let mut out = Vec::new();
-    if ep.kind == EndKind::Output {
+    if ep.kind == EndKind::Boundary {
+        boundary_required(env, ep, tag, &mut out);
+    } else if ep.kind == EndKind::Output {
         output_required(env, ep, &launch, &mut out);
     } else {
         register_required(env, ep, &launch, ep.vertex.0 as usize, slot, &mut out);
@@ -287,6 +295,49 @@ pub fn has_hold_check(env: &CheckEnv<'_>, ep: &Endpoint) -> bool {
                 .any(|(el, _, _)| *el == El::Early)
         })
     })
+}
+
+/// The capture of a seeded endpoint: the required times of the other side of a block boundary
+/// for the tag, copied as they are.
+fn boundary_required(
+    env: &CheckEnv<'_>,
+    ep: &Endpoint,
+    tag: &Tag,
+    out: &mut Vec<(El, Rf, Capture)>,
+) {
+    let Some(req) = env
+        .boundary
+        .end
+        .get(&ep.vertex)
+        .and_then(|seed| crate::boundary::seeded_for(seed, tag))
+    else {
+        return;
+    };
+    for el in El::ALL {
+        for rf in Rf::ALL {
+            let required = req[el.idx()][rf.idx()];
+            if required.is_nan() {
+                continue;
+            }
+            out.push((
+                el,
+                rf,
+                Capture {
+                    clock: tag.clock,
+                    edge: tag.edge,
+                    pin_edge: rf,
+                    ck: None,
+                    edge_time: 0.0,
+                    latency: 0.0,
+                    check_delta: 0.0,
+                    unc_delta: 0.0,
+                    label: CheckLabel::Boundary,
+                    required,
+                    window_end: None,
+                },
+            ));
+        }
+    }
 }
 
 /// The required times of an output port for one launch tag: the capture clock and edge are

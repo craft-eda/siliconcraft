@@ -48,6 +48,10 @@ pub enum EndKind {
     LatchD,
     /// An asynchronous clear or preset pin: the recovery and removal checks.
     AsyncPin,
+    /// A pin that ends at the required times of the other side of a block boundary
+    /// ([`crate::boundary`]): an input pin of a cut cell, an output port of a timer rooted at a
+    /// block.
+    Boundary,
 }
 
 /// A place where paths end and are checked.

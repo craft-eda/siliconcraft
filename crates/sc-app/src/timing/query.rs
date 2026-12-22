@@ -292,6 +292,7 @@ pub(super) fn path_out_with(
                 StartKind::Register(_) => "register",
                 StartKind::ClockData => "clock_data",
                 StartKind::LatchBorrow => "latch_borrow",
+                StartKind::Boundary => "boundary",
             }
             .to_owned(),
             start: t.name(l.start),
@@ -314,6 +315,7 @@ pub(super) fn path_out_with(
                     EndKind::LatchD => "latch",
                     EndKind::IcgEnable => "clock_gate",
                     EndKind::AsyncPin => "async_pin",
+                    EndKind::Boundary => "boundary",
                 }
                 .to_owned(),
                 name: c.name.clone(),
@@ -326,6 +328,7 @@ pub(super) fn path_out_with(
                     CheckLabel::OutputDelay => "output_delay",
                     CheckLabel::TimeBorrowed => "time_borrowed",
                     CheckLabel::MaxDelay => "max_delay",
+                    CheckLabel::Boundary => "boundary",
                 }
                 .to_owned(),
                 edge_time: z(cap.edge_time),

@@ -747,6 +747,12 @@ const READERS: &[(&str, &str, usize, &str)] = &[
     // The index of the exceptions.
     (
         "exc_index",
+        "boundary.rs",
+        1,
+        "the state a launch at a seeded port starts, read at an exchange; a timer with seeds builds again on a sync",
+    ),
+    (
+        "exc_index",
         "checks/flop.rs",
         1,
         "the winner at an endpoint: `-to` marks the endpoint",

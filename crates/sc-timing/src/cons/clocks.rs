@@ -292,7 +292,7 @@ pub(super) fn lib_kind(g: &Graph, lib: &PackedLib, m: u32) -> Option<(LibArcKind
             let r = &lib.arcs[a as usize];
             Some((r.kind, r.sense, a))
         }
-        ArcModel::Line { .. } => None,
+        ArcModel::Line { .. } | ArcModel::Through(_) => None,
     }
 }
 

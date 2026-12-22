@@ -47,6 +47,10 @@ pub struct Tag {
     pub from: Origin,
     /// The exception state.
     pub exc: ExcState,
+    /// The arrival comes from the other side of a block boundary: it started at an input port
+    /// of a timer rooted at a block ([`crate::boundary`]). Such a path is no path of the block
+    /// at its output ports, which the top times through its through arcs.
+    pub seeded: bool,
 }
 
 /// The tags of one scenario, interned, with the exception states they name.
@@ -125,6 +129,7 @@ mod tests {
             edge,
             from: Origin::Internal,
             exc: ExcState::NONE,
+            seeded: false,
         }
     }
 

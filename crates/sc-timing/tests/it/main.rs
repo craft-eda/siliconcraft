@@ -6,6 +6,7 @@
 
 mod async_checks;
 mod block_cut;
+mod block_exchange;
 mod ccs_measure;
 mod ceff_measure;
 mod ceff_sky130;

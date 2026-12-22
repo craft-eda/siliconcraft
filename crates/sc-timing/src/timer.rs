@@ -206,6 +206,10 @@ pub struct Timer {
     pub(crate) limit_margin: crate::drc::LimitMargin,
     /// The source keeps each instance of a block as one cell; a rebuild keeps it.
     pub(crate) cut_blocks: bool,
+    /// The seeding the timer was made with, for a rebuild ([`crate::boundary`]).
+    pub(crate) seeding: Option<crate::boundary::Seeding>,
+    /// The seeds resolved on the graph.
+    pub(crate) bseeds: crate::boundary::BoundarySeeds,
     /// What the wire model needs to build a net again.
     pub(crate) wire_ctx: Option<WireCtx>,
     /// The RC corner of the corner the timer times: the stored parasitics it reads.
@@ -383,6 +387,8 @@ pub(crate) struct Config {
     pub(crate) packed: Option<std::sync::Arc<SharedPack>>,
     /// Each instance of a block is one cell without arcs ([`NetlistSource::new_cut_blocks`]).
     pub(crate) cut_blocks: bool,
+    /// The times of the other side of a block boundary, or `None` ([`crate::boundary`]).
+    pub(crate) seeding: Option<crate::boundary::Seeding>,
 }
 
 /// The packed library of a library set, made once and given to many timers of designs on that
@@ -537,7 +543,33 @@ impl Timer {
             &mut Estimator::new(),
             (knobs, wire, None),
             (false, ModeSel::Design),
-            (None, true),
+            (None, true, None),
+            job,
+        )
+    }
+
+    /// As [`Timer::new`] with the times of the other side of a block boundary
+    /// ([`crate::boundary`]): `cut_blocks` keeps each instance of a block as a cell
+    /// ([`Timer::new_cut_blocks`]) and `seeding` says what starts and ends at the cut pins, or at
+    /// the ports of a timer rooted at a block. A sync of the timer is a rebuild.
+    ///
+    /// # Errors
+    /// As [`Timer::new`]; `TIM0829` for a propagated clock, `TIM0830` when the clock tables
+    /// differ, `TIM0832` with a wire model or a buffered-net model.
+    pub fn new_seeded(
+        snap: &Snapshot,
+        knobs: &TimingKnobs,
+        wire: &WireKnobs,
+        (cut_blocks, seeding): (bool, crate::boundary::Seeding),
+        job: &Job,
+    ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
+        Timer::new_scoped_packed(
+            snap,
+            &DesignPlacement::new(snap),
+            &mut Estimator::new(),
+            (knobs, wire, None),
+            (false, ModeSel::Design),
+            (None, cut_blocks, Some(seeding)),
             job,
         )
     }
@@ -562,7 +594,7 @@ impl Timer {
             &mut Estimator::new(),
             (knobs, wire, None),
             (false, ModeSel::Design),
-            (Some(packed), false),
+            (Some(packed), false, None),
             job,
         )
     }
@@ -626,7 +658,15 @@ impl Timer {
         scope: (bool, ModeSel<'_>),
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
-        Timer::new_scoped_packed(snap, placement, para, knobs, scope, (None, false), job)
+        Timer::new_scoped_packed(
+            snap,
+            placement,
+            para,
+            knobs,
+            scope,
+            (None, false, None),
+            job,
+        )
     }
 
     /// [`Timer::new_scoped`] with a library packed beforehand and, when `cut_blocks`, each
@@ -637,7 +677,11 @@ impl Timer {
         para: &mut Estimator,
         (knobs, wire, buffered): (&TimingKnobs, &WireKnobs, Option<&Buffered>),
         (clock_only, mode): (bool, ModeSel<'_>),
-        (packed, cut_blocks): (Option<&std::sync::Arc<SharedPack>>, bool),
+        (packed, cut_blocks, seeding): (
+            Option<&std::sync::Arc<SharedPack>>,
+            bool,
+            Option<crate::boundary::Seeding>,
+        ),
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         crate::build::checkpoint(Some(job), "timer.entry")?;
@@ -654,6 +698,7 @@ impl Timer {
             ModeSel::Scenarios(m) => Views::of_design_in(&snap.design, Some(m))?,
             ModeSel::Design => Views::of_design(&snap.design)?,
         };
+        let seeded_in = matches!(seeding, Some(crate::boundary::Seeding::Blocks(_)));
         let (t, mut notes) = Timer::build(
             Box::new(src),
             Wires {
@@ -673,11 +718,12 @@ impl Timer {
                 limit_margin: crate::drc::LimitMargin::NONE,
                 packed: packed.cloned(),
                 cut_blocks,
+                seeding,
             },
             job,
         )?;
         notes.extend(estimated_note(&snap.design, &libs));
-        if no_load > 0 {
+        if no_load > 0 && !seeded_in {
             notes.push(Diagnostic::new(
                 crate::codes::BLOCK_PORT_NO_LOAD,
                 format!("{no_load} block input pins add no load to their nets"),
@@ -706,6 +752,7 @@ impl Timer {
             limit_margin: self.limit_margin,
             packed: None,
             cut_blocks: self.cut_blocks,
+            seeding: self.seeding.clone(),
         }
     }
 
@@ -755,6 +802,7 @@ impl Timer {
                 limit_margin: crate::drc::LimitMargin::NONE,
                 packed: None,
                 cut_blocks: false,
+                seeding: None,
             },
             job,
         )
@@ -794,6 +842,12 @@ impl Timer {
             &cfg.knobs
         };
         let wire = &cfg.wire;
+        if cfg.seeding.is_some() && (knobs.wire == "steiner" || cfg.buffered.is_some()) {
+            return Err(Diagnostic::new(
+                crate::codes::BOUNDARY_LUMPED,
+                "boundary seeds are given to a timer with a wire model or a buffered-net model",
+            ));
+        }
         let mode = DelayMode::from_knob(&knobs.delay_calc)
             .ok_or_else(|| invariant(format!("unknown delay mode `{}`", knobs.delay_calc)))?;
         // The library of the corner of scenario 0 is the one the graph is built from; the
@@ -880,7 +934,12 @@ impl Timer {
         };
         drop(phase);
         let phase = live.phase("graph");
-        let input = src.input(&lib, job)?;
+        let mut input = src.input(&lib, job)?;
+        if let (Some(crate::boundary::Seeding::Blocks(b)), Some(nl)) =
+            (&cfg.seeding, src.as_netlist())
+        {
+            crate::boundary::inject_through(&mut input, nl, &b.through);
+        }
         let (mut graph, gd) = Graph::build_with(
             &input,
             &lib,
@@ -1052,6 +1111,10 @@ impl Timer {
             &graph,
         ));
 
+        let bseeds = match &cfg.seeding {
+            Some(s) => crate::boundary::resolve(s, &*src, (&graph, &info, &res), &clock_modes)?,
+            None => crate::boundary::BoundarySeeds::default(),
+        };
         drop(phase);
         // Loads and drivers of the nets.
         let phase = live.phase("tables");
@@ -1067,14 +1130,16 @@ impl Timer {
             m => NONE - 1 - m,
         });
         // Per net in parallel; the sums inside a net run in sink order.
-        let loads: Vec<NetLoad> =
+        let mut loads: Vec<NetLoad> =
             sc_kernel::map_range(nn, |n| net_load(&graph, &lib, &res, &info, n));
+        add_seed_loads(&mut loads, &bseeds);
 
         // The I/O delays of each port.
         let (in_delays, out_delays) = io_delay_ranges(&res);
 
         // Endpoints, in vertex order.
-        let endpoints = endpoints_of(&graph, &lib, &clk, &info);
+        let mut endpoints = endpoints_of(&graph, &lib, &clk, &info);
+        add_seeded_endpoints(&mut endpoints, &bseeds);
         // Endpoints that only constant nets reach are not timed (`TIM0275`), and the others
         // without a capture clock neither (`TIM0501`).
         let tied = crate::constants::tied_vertices(&graph, &clk);
@@ -1277,6 +1342,14 @@ impl Timer {
         if cfg.buffered.is_some() {
             diags.push(buffered_note(&bufnets, &graph, &clk, src.names()));
         }
+        // Stored parasitics are read whatever the wire knob, and no wire model reads a load that
+        // comes from the other side of a block boundary.
+        if cfg.seeding.is_some() && wire_model.is_some() {
+            return Err(Diagnostic::new(
+                crate::codes::BOUNDARY_LUMPED,
+                "boundary seeds are given to a timer that reads stored parasitics",
+            ));
+        }
 
         drop(phase);
         // The scenarios after the first: the library of their corner (one per corner) and the
@@ -1301,7 +1374,9 @@ impl Timer {
             let loads_k = if std::sync::Arc::ptr_eq(&lib_k, &lib) {
                 sv[0].loads.clone()
             } else {
-                sc_kernel::map_range(nn, |n| net_load(&graph, &lib_k, &res, &info, n))
+                let mut l = sc_kernel::map_range(nn, |n| net_load(&graph, &lib_k, &res, &info, n));
+                add_seed_loads(&mut l, &bseeds);
+                l
             };
             sv.push(ScenarioState::new(lib_k, loads_k, &graph));
         }
@@ -1363,6 +1438,8 @@ impl Timer {
             fanout_fallback: cfg.fanout_fallback,
             limit_margin: cfg.limit_margin,
             cut_blocks: cfg.cut_blocks,
+            seeding: cfg.seeding.clone(),
+            bseeds,
             wire_ctx,
             rc_corner,
             stored,
@@ -1658,6 +1735,7 @@ impl Timer {
             vals,
             out_delays: &self.out_delays,
             hold_off: self.buffered.is_some(),
+            boundary: &self.bseeds,
         }
     }
 
@@ -1736,6 +1814,7 @@ impl Timer {
             names: self.src.names(),
             in_delays: &self.in_delays,
             seeds: &st.seeds,
+            boundary: &self.bseeds,
             exc_states: usize::try_from(self.knobs.exc_states).unwrap_or(usize::MAX),
         }
     }
@@ -2611,6 +2690,7 @@ impl Timer {
                         edge,
                         from: Origin::Internal,
                         exc: ExcState::NONE,
+                        seeded: false,
                     };
                     if let Some(id) = self.sv[self.cur].tags.id_of(&tag) {
                         by_tag.entry(id).or_insert([[f64::NAN; 2]; 2])[el.idx()][pin_edge.idx()] =
@@ -2709,6 +2789,41 @@ impl Timer {
             &self.sv[sn].vals,
             self.grain,
         ))
+    }
+}
+
+/// The seeded endpoints as endpoints of their own kind ([`EndKind::Boundary`]), in vertex order:
+/// a seeded vertex that is an endpoint already (an output port of a block timer) takes the kind,
+/// and the other seeded vertices are added. Both lists are sorted by vertex, so one merge.
+fn add_seeded_endpoints(endpoints: &mut Vec<Endpoint>, seeds: &crate::boundary::BoundarySeeds) {
+    if seeds.end.is_empty() {
+        return;
+    }
+    let old = std::mem::take(endpoints);
+    let mut old = old.into_iter().peekable();
+    let mut new = seeds.end.keys().copied().peekable();
+    loop {
+        let next = match (old.peek(), new.peek()) {
+            (None, None) => break,
+            (Some(e), Some(&v)) if e.vertex < v => old.next().unwrap_or_else(|| unreachable!()),
+            (Some(e), Some(&v)) if e.vertex == v => {
+                new.next();
+                let mut e = old.next().unwrap_or_else(|| unreachable!());
+                e.kind = EndKind::Boundary;
+                e.check.clear();
+                e
+            }
+            (Some(_), None) => old.next().unwrap_or_else(|| unreachable!()),
+            (_, Some(&v)) => {
+                new.next();
+                Endpoint {
+                    vertex: v,
+                    kind: EndKind::Boundary,
+                    check: Vec::new(),
+                }
+            }
+        };
+        endpoints.push(next);
     }
 }
 
@@ -2876,6 +2991,18 @@ pub(crate) fn loose_note(count: usize, first: &str) -> Diagnostic {
         UNCONSTRAINED,
         format!("{count} endpoints have no capture clock and are not timed; first: {first}"),
     )
+}
+
+/// Adds the loads of the seeded endpoints to the loads of the nets.
+pub(crate) fn add_seed_loads(loads: &mut [NetLoad], seeds: &crate::boundary::BoundarySeeds) {
+    for (n, l) in &seeds.loads {
+        for rf in Rf::ALL {
+            loads[*n].pin[rf.idx()] += l.pin[rf.idx()];
+        }
+        for el in El::ALL {
+            loads[*n].port[el.idx()] += l.port[el.idx()];
+        }
+    }
 }
 
 /// The load the sinks of net `n` put on it: the input capacitances of the sink pins by edge,

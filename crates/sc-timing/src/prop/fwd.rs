@@ -44,7 +44,7 @@ use super::{Arr, Env, LevelOut, NAN_ARR, NAN_DELAY, NetHop, VOut, merge_into, ou
 use crate::checks::first_edge;
 use crate::codes::INVARIANT;
 use crate::delay::wave::Extrapolated;
-use crate::delay::{ArcOut, ArcRec, PinThr};
+use crate::delay::{ArcModel, ArcOut, ArcRec, PinThr};
 use crate::graph::{ArcKind, NONE, Values};
 use crate::types::{ArcId, El, Rf, TagId, VertexId};
 use crate::wire::Fallback;
@@ -853,14 +853,18 @@ fn compute_vertex(
                     edge,
                     from: Origin::Internal,
                     exc,
+                    seeded: false,
                 };
                 merge_into(el, &mut entry(&mut out, tag)[el.idx()][pin_edge.idx()], at);
                 merge_into(el, &mut out.slew[el.idx()][pin_edge.idx()], slew);
             }
         }
     }
-    // Input ports start a path for each input delay.
-    if let Some(range) = env.in_delays.get(&vid) {
+    // Input ports start a path for each input delay. A seeded port takes the arrivals of the
+    // other side of a block boundary instead: the input delays of the constraints of a block
+    // timer would start paths the design does not have.
+    let seeded = env.boundary.start.contains_key(&vid);
+    if let Some(range) = env.in_delays.get(&vid).filter(|_| !seeded) {
         for d in &env.res.io_delays[range.clone()] {
             let edge = if d.clock_fall { Rf::Fall } else { Rf::Rise };
             let Some((drive, slew)) = port_start(env, vi, d.el, d.rf) else {
@@ -874,6 +878,7 @@ fn compute_vertex(
                 edge,
                 from: Origin::Port,
                 exc: exc::launch(env, tags, &mut out, d.clock, &[v]),
+                seeded: false,
             };
             merge_into(
                 d.el,
@@ -882,7 +887,7 @@ fn compute_vertex(
             );
             merge_into(d.el, &mut out.slew[d.el.idx()][d.rf.idx()], slew);
         }
-    } else if env.res.exc_index.is_unclocked_from(vid) {
+    } else if !seeded && env.res.exc_index.is_unclocked_from(vid) {
         let u = crate::cons::UNCLOCKED;
         // A port without an input delay in the `-from` of a maximum delay starts a path at 0,
         // checked only against the maximum delay.
@@ -898,6 +903,7 @@ fn compute_vertex(
                     edge: Rf::Rise,
                     from: Origin::Port,
                     exc,
+                    seeded: false,
                 };
                 merge_into(
                     el,
@@ -905,6 +911,32 @@ fn compute_vertex(
                     base + drive,
                 );
                 merge_into(el, &mut out.slew[el.idx()][rf.idx()], slew);
+            }
+        }
+    }
+    // The times of the other side of a block boundary start here, tags copied verbatim.
+    if let Some(s) = env.boundary.start.get(&vid) {
+        for (tag, arr) in &s.tags {
+            // The constraints of a timer rooted at a block start their exceptions at its input
+            // ports, as for any launch there.
+            let mut tag = *tag;
+            if tag.seeded {
+                tag.exc = exc::launch(env, tags, &mut out, tag.clock, &[v]);
+            }
+            let e = entry(&mut out, tag);
+            for el in El::ALL {
+                for rf in Rf::ALL {
+                    merge_into(el, &mut e[el.idx()][rf.idx()], arr[el.idx()][rf.idx()]);
+                }
+            }
+        }
+        for el in El::ALL {
+            for rf in Rf::ALL {
+                merge_into(
+                    el,
+                    &mut out.slew[el.idx()][rf.idx()],
+                    s.slew[el.idx()][rf.idx()],
+                );
             }
         }
     }
@@ -962,6 +994,22 @@ fn compute_vertex(
                 out.arcs.push((a.0, ad));
             }
             ArcKind::Cell(m) => {
+                if let ArcModel::Through(i) = g.models[m as usize] {
+                    if !g.arcs.cut[ai]
+                        && !env.clk.is_ideal(VertexId(u32::try_from(u).unwrap_or(NONE)))
+                    {
+                        through(
+                            env,
+                            vals,
+                            tags,
+                            i,
+                            (u, a),
+                            stored.map(|st| st.get(ai)),
+                            &mut out,
+                        );
+                    }
+                    continue;
+                }
                 let Some(rec) = env.rec(m) else { continue };
                 if g.arcs.cut[ai] && rec.kind == LibArcKind::Combinational {
                     borrow(env, tags, rec, u, vi, a, &mut out);
@@ -1005,6 +1053,7 @@ pub(crate) fn reusable(env: &Env<'_>, v: usize) -> bool {
     if env.clk.is_ideal(vid)
         || !env.clk.starts_at(vid).is_empty()
         || env.in_delays.contains_key(&vid)
+        || env.boundary.start.contains_key(&vid)
         || env.res.exc_index.is_unclocked_from(vid)
     {
         return false;
@@ -1052,6 +1101,7 @@ fn launch(
                 edge,
                 from: Origin::Internal,
                 exc,
+                seeded: false,
             };
             // The slew of a propagated clock at the pin, or the transition of the ideal clocks.
             let (s_in, _) = cv.clock_slew(uid, el, pin_edge);
@@ -1261,6 +1311,58 @@ fn comb(
                     continue;
                 }
                 for &out_rf in out_edges(rec.sense, in_rf) {
+                    let d = ad[el.idx()][in_rf.idx()][out_rf.idx()];
+                    if d.is_finite() {
+                        merge_into(el, &mut e[el.idx()][out_rf.idx()], x + d);
+                    }
+                }
+            }
+        }
+    }
+    out.arcs.push((a.0, ad));
+}
+
+/// A through arc of a block kept as a cell ([`crate::boundary::Through`] number `i`): the fixed
+/// delays and the output slews of the block, for every edge pair that has a delay.
+fn through(
+    env: &Env<'_>,
+    vals: &Values,
+    tags: &TagTable,
+    i: u32,
+    (u, a): (usize, ArcId),
+    stored: Option<crate::prop::ArcDelay>,
+    out: &mut VOut,
+) {
+    let t = &env.boundary.through[i as usize];
+    let ad = stored.unwrap_or(t.delay);
+    if stored.is_none() {
+        for el in El::ALL {
+            for out_rf in Rf::ALL {
+                if Rf::ALL
+                    .iter()
+                    .any(|in_rf| ad[el.idx()][in_rf.idx()][out_rf.idx()].is_finite())
+                {
+                    merge_into(
+                        el,
+                        &mut out.slew[el.idx()][out_rf.idx()],
+                        t.slew[el.idx()][out_rf.idx()],
+                    );
+                }
+            }
+        }
+    }
+    for slot in slots(vals, u) {
+        let Some(tag) = tags.get(vals.tag_slots[slot]) else {
+            continue;
+        };
+        let e = entry(out, tag);
+        for el in El::ALL {
+            for in_rf in Rf::ALL {
+                let x = vals.arrival[Values::time_ix(slot, el, in_rf)];
+                if !x.is_finite() {
+                    continue;
+                }
+                for out_rf in Rf::ALL {
                     let d = ad[el.idx()][in_rf.idx()][out_rf.idx()];
                     if d.is_finite() {
                         merge_into(el, &mut e[el.idx()][out_rf.idx()], x + d);
@@ -1487,6 +1589,7 @@ fn start_job(j: &mut FwdJob<'_, '_>, g: &crate::graph::Graph, nv: usize) -> FwdO
                 edge,
                 from: Origin::Internal,
                 exc: ExcState::NONE,
+                seeded: false,
             })
         })
         .collect();

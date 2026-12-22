@@ -169,6 +169,11 @@ pub enum ArcModel {
         /// Delay per unit of gain in ps.
         g_ps: f64,
     },
+    /// A through arc of a block kept as a cell: the fixed delays and output slews of the paths
+    /// that cross the block from one input bit to one output bit, at this position of the
+    /// table of the boundary seeds ([`crate::boundary::Through`]). It has no library arc, no
+    /// input capacitance and no unateness: every edge pair that has a delay is an arc.
+    Through(u32),
 }
 
 /// The output edges that input edge `in_rf` causes through an arc of unateness `sense`: the same

@@ -158,6 +158,8 @@ pub struct Env<'a> {
     pub seeds: &'a crate::checks::latch::Seeds,
     /// `timing.exc_states`: the most exception states the tags may name.
     pub exc_states: usize,
+    /// The seeds of a block boundary ([`crate::boundary`]); none for an ordinary timer.
+    pub boundary: &'a crate::boundary::BoundarySeeds,
 }
 
 impl Env<'_> {
@@ -183,7 +185,7 @@ impl Env<'_> {
     pub fn rec(&self, m: u32) -> Option<&ArcRec> {
         match self.graph.models[m as usize] {
             ArcModel::Lib(a) => Some(&self.lib.arcs[a as usize]),
-            ArcModel::Line { .. } => None,
+            ArcModel::Line { .. } | ArcModel::Through(_) => None,
         }
     }
 

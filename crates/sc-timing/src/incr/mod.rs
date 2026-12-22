@@ -458,6 +458,9 @@ impl Timer {
         // The moves evaluated so far are compared with this sync, before it patches anything.
         let check = self.take_cone_check(&snap, changes.as_ref());
         let cone_stats = self.cone_stats;
+        // The seeds name vertices of the graph the timer was built on: a timer with seeds
+        // builds again.
+        let changes = changes.filter(|_| self.seeding.is_none());
         let plan = match (changes, self.src.as_netlist_mut()) {
             (Some(d), Some(nl)) => {
                 let reached = |m| nl.reaches(m);
@@ -1531,6 +1534,7 @@ impl Timer {
                 vals: &self.sv[self.cur].vals,
                 out_delays: &self.out_delays,
                 hold_off: self.buffered.is_some(),
+                boundary: &self.bseeds,
             };
             let mut rows = vec![Vec::new(); ends.len()];
             for_chunks_mut(&mut rows, self.grain, |start, chunk| {

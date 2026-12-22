@@ -479,6 +479,18 @@ pub const BLOCK_PIN_NOT_PORT: Code = Code::error("TIM0825");
 pub const BLOCK_PORT_BITS: Code = Code::error("TIM0826");
 /// Block input pins with no load on their net.
 pub const BLOCK_PORT_NO_LOAD: Code = Code::note("TIM0827");
+/// Block ports with no context in the exchange of boundary times.
+pub const BOUNDARY_NO_CONTEXT: Code = Code::note("TIM0828");
+/// Boundary seeds given to a timer with a propagated clock.
+pub const BOUNDARY_PROPAGATED: Code = Code::error("TIM0829");
+/// The clock tables of the two sides of a boundary exchange differ.
+pub const BOUNDARY_CLOCKS: Code = Code::error("TIM0830");
+/// Boundary seeds given to a timer with a wire model or a buffered-net model.
+pub const BOUNDARY_LUMPED: Code = Code::error("TIM0832");
+/// A timing exception reaches a tag that crosses a block boundary.
+pub const BOUNDARY_EXC_TAGS: Code = Code::error("TIM0833");
+/// The exchange of block port times still changed after its last round.
+pub const BOUNDARY_OPEN: Code = Code::error("TIM0835");
 /// A step is given a knob that its timing model fixes.
 pub const STEP_MODEL_FIXES: Code = Code::note("APP1439");
 /// The design has no scenario in the mode a timer is asked for.
@@ -2272,6 +2284,36 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The timer keeps an instance of a block (`design.block`) as one cell with no arcs, and the cell has no pin capacitance: the input pins of the block add no load to the nets they are on, so the delay of the driver of such a net is optimistic. The message counts the pins. Severity: note.",
     },
     CodeInfo {
+        code: BOUNDARY_NO_CONTEXT,
+        summary: "block ports with no context",
+        explanation: "The times at the ports of a block are exchanged between the timer of the top and the timer of the block (`Timer::cut_boundary`, `Timer::port_boundary`). A port that no tag reaches has no arrival at an input or no required time at an output on the side that was read: the other side leaves the port untimed, as flat timing leaves a path with no launch or no capture untimed. No value is invented. The message counts the ports. Severity: note.",
+    },
+    CodeInfo {
+        code: BOUNDARY_PROPAGATED,
+        summary: "boundary seeds with a propagated clock",
+        explanation: "Boundary seeds copy the arrival and required times of the tags of one timer onto the pins of another. They are defined for ideal clocks only: the latency of a propagated clock differs between a top and a block timed alone. The timer has a propagated clock (`set_propagated_clock` or `timing.clocks`). Time the exchange with ideal clocks. Severity: error.",
+    },
+    CodeInfo {
+        code: BOUNDARY_CLOCKS,
+        summary: "the clock tables of a boundary exchange differ",
+        explanation: "The tags of the exchanged times name a clock by its index in the clock table, so both timers must have the same table: the same clocks (name, period and edges) in the same order. The message names the first index where they differ. Declare the clocks of the top in the constraints of the block. Severity: error.",
+    },
+    CodeInfo {
+        code: BOUNDARY_LUMPED,
+        summary: "boundary seeds with a wire model or stored parasitics",
+        explanation: "The load that comes from the other side of a boundary exchange is added to the pin and port load of a net. A timer with a wire model (`timing.wire = steiner`) or a buffered-net model does not read that load, so the seeds would be partly void. Time the exchange with `timing.wire = none` and no buffered-net model; stored parasitics of the RC corner are read whatever the wire knob, so a design that has them is refused too. Severity: error.",
+    },
+    CodeInfo {
+        code: BOUNDARY_EXC_TAGS,
+        summary: "a timing exception reaches a path that crosses a block boundary",
+        explanation: "Each timer numbers the exception states of its tags (a path in the `-from` or `-through` list of a false path, a multicycle or a maximum delay), so a tag with an exception state cannot be copied to another timer, and leaving the path out would hide its violations. The exchange is refused. The message names the first port and counts the tags. Give the exception no `-from` or `-through` list that a path across the boundary meets, or time the block flat. Severity: error.",
+    },
+    CodeInfo {
+        code: BOUNDARY_OPEN,
+        summary: "the exchange of block port times did not settle",
+        explanation: "The exchange of the times at the ports of the blocks (`boundary::exchange`) repeats until a round leaves them unchanged, at most a fixed number of rounds. The last round still changed the times of the ports the message counts, so the slacks of the last round may be more optimistic than a settled exchange gives, and no result is returned. Time the block with a simpler context, or give the exchange more rounds (`boundary::exchange_rounds`). Severity: error.",
+    },
+    CodeInfo {
         code: STEP_MODEL_FIXES,
         summary: "a step is given a knob that its timing model fixes",
         explanation: "The step times with a named model (`m1`, the gain regime of the timer), and the model fixes some knobs: `timing.buffered` at off, `timing.delay_calc` at gain and `timing.wire` at none, and for the remap of the critical region also `map.gain` at `timing.gain_target` and `map.fanout_term` at true. The knob was given another value for the step; the model's value is used and the given value is not. The message names the model, the knob, the value it is fixed at and the given value. Leave the knob out, or set it to the value of the model. Severity: note.",
@@ -2337,7 +2379,8 @@ mod tests {
                 "TIM0801", "TIM0802", "TIM0803", "TIM0804", "TIM0805", "TIM0806", "TIM0807",
                 "TIM0808", "TIM0809", "TIM0810", "TIM0811", "TIM0812", "TIM0813", "TIM0814",
                 "TIM0815", "TIM0816", "TIM0817", "TIM0818", "TIM0819", "TIM0820", "TIM0821",
-                "TIM0822", "TIM0823", "TIM0824", "TIM0825", "TIM0826", "TIM0827"
+                "TIM0822", "TIM0823", "TIM0824", "TIM0825", "TIM0826", "TIM0827", "TIM0828",
+                "TIM0829", "TIM0830", "TIM0832", "TIM0833", "TIM0835"
             ]
         );
     }

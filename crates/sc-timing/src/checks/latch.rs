@@ -164,6 +164,7 @@ fn out_tag(clock: crate::types::ClockId, open_edge: Rf) -> Tag {
         edge: open_edge,
         from: Origin::Internal,
         exc: ExcState::NONE,
+        seeded: false,
     }
 }
 
@@ -259,7 +260,8 @@ fn seed(env: &CheckEnv<'_>, ep: &Endpoint) -> Option<Seed> {
                 | CheckLabel::LibRecovery
                 | CheckLabel::LibRemoval
                 | CheckLabel::OutputDelay
-                | CheckLabel::MaxDelay => continue,
+                | CheckLabel::MaxDelay
+                | CheckLabel::Boundary => continue,
             };
             let open = first_edge(clock, open_edge);
             let width = (first_edge(clock, open_edge.flip()) - open).rem_euclid(clock.period);

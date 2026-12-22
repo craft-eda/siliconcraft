@@ -26,6 +26,7 @@
     reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
 )]
 
+pub mod boundary;
 pub mod build;
 pub mod checks;
 pub mod codes;
@@ -61,6 +62,10 @@ pub mod types;
 pub mod view;
 pub mod wire;
 
+pub use boundary::{
+    Boundary, BoundarySeeds, ClockSig, Exchange, MAX_ROUNDS, PortTimes, Seeding, Through, exchange,
+    exchange_rounds,
+};
 pub use codes::CODES;
 pub use graph::Graph;
 pub use incr::cone::{ConeStats, Delta, Move, StopAt};
