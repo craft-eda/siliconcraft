@@ -1,0 +1,123 @@
+# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate"})
+# MUTATE: restructure.uncovered_fails
+sc.netlist 1
+liberty ../../libs/sky130_and3.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__and3_1.lef
+wire_rc 0.02 0.05
+sdc create_clock -name clk -period 0.9
+sdc set_input_delay 0.85 -clock clk [get_ports a]
+sdc set_input_delay 0 -clock clk [get_ports {c p q r s t}]
+sdc set_input_transition 0.02 [get_ports {a c p q r s t}]
+sdc set_output_delay 0 -clock clk [get_ports y]
+sdc set_output_delay 0.575 -clock clk [get_ports z]
+die 0 0 100000 100000
+pin a 0 50000
+pin c 0 60000
+pin p 0 10000
+pin q 0 20000
+pin r 0 30000
+pin s 0 40000
+pin t 0 70000
+pin y 100000 50000
+pin z 100000 20000
+place g0 30000 20000
+place g1 50000 30000
+place g2 70000 50000
+place b0 80000 20000
+module top (a, c, p, q, r, s, t, y, z);
+  input a, c, p, q, r, s, t;
+  output y, z;
+  wire n1, n;
+  sky130_fd_sc_hd__and3_1 g0 (.A(p), .B(q), .C(r), .X(n1));
+  sky130_fd_sc_hd__and3_1 g1 (.A(n1), .B(s), .C(t), .X(n));
+  sky130_fd_sc_hd__and3_1 g2 (.A(a), .B(n), .C(c), .X(y));
+  sky130_fd_sc_hd__buf_1 b0 (.A(n), .X(z));
+endmodule
+# CHECK: sc.netlist 1
+# CHECK-NEXT: liberty ../../libs/sky130_and3.lib
+# CHECK-NEXT: tech_lef ../../libs/sky130.tlef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__and3_1.lef
+# CHECK-NEXT: wire_rc 0.02 0.05
+# CHECK-NEXT: sdc create_clock -name clk -period 0.9
+# CHECK-NEXT: sdc set_input_delay 0.85 -clock clk [get_ports a]
+# CHECK-NEXT: sdc set_input_delay 0 -clock clk [get_ports {c p q r s t}]
+# CHECK-NEXT: sdc set_input_transition 0.02 [get_ports {a c p q r s t}]
+# CHECK-NEXT: sdc set_output_delay 0 -clock clk [get_ports y]
+# CHECK-NEXT: sdc set_output_delay 0.575 -clock clk [get_ports z]
+# CHECK-NEXT: die 0 0 100000 100000
+# CHECK-NEXT: pin a 0 50000
+# CHECK-NEXT: pin c 0 60000
+# CHECK-NEXT: pin p 0 10000
+# CHECK-NEXT: pin q 0 20000
+# CHECK-NEXT: pin r 0 30000
+# CHECK-NEXT: pin s 0 40000
+# CHECK-NEXT: pin t 0 70000
+# CHECK-NEXT: pin y 100000 50000
+# CHECK-NEXT: pin z 100000 20000
+# CHECK-NEXT: place g2 70000 50000
+# CHECK-NEXT: place g3 19022 18980
+# CHECK-NEXT: place g4 79540 20000
+# CHECK-NEXT: place g5 50460 30000
+# CHECK-NEXT: module top (a, c, p, q, r, s, t, y, z);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   input c;
+# CHECK-NEXT:   input p;
+# CHECK-NEXT:   input q;
+# CHECK-NEXT:   input r;
+# CHECK-NEXT:   input s;
+# CHECK-NEXT:   input t;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   output z;
+# CHECK-NEXT:   wire n1;
+# CHECK-NEXT:   wire n;
+# CHECK-NEXT:   sky130_fd_sc_hd__and3_1 g2 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .B(n),
+# CHECK-NEXT:     .C(c),
+# CHECK-NEXT:     .X(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__and3_1 g3 (
+# CHECK-NEXT:     .A(p),
+# CHECK-NEXT:     .B(q),
+# CHECK-NEXT:     .C(r),
+# CHECK-NEXT:     .X(n1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__and3_1 g4 (
+# CHECK-NEXT:     .A(s),
+# CHECK-NEXT:     .B(t),
+# CHECK-NEXT:     .C(n1),
+# CHECK-NEXT:     .X(z)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g5 (
+# CHECK-NEXT:     .A(z),
+# CHECK-NEXT:     .X(n)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: // diag TIM0425: 10 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__and3_1: A -> X rise, sky130_fd_sc_hd__and3_1: A -> X fall, sky130_fd_sc_hd__and3_1: B -> X rise)
+# CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
+# CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
+# CHECK-NEXT: // diag TIM0210: 2 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y, z)
+# CHECK-NEXT: // diag OPT0169: round 1 of the restructuring covered 1 regions in the form the netlist has: their arrival-driven form has logic no usable cell covers
+# CHECK-NEXT: // diag TIM0425: 10 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__and3_1: A -> X rise, sky130_fd_sc_hd__and3_1: A -> X fall, sky130_fd_sc_hd__and3_1: B -> X rise)
+# CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
+# CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
+# CHECK-NEXT: // diag TIM0210: 2 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y, z)
+# CHECK-NEXT: // diag OPT0130: repaired 0 nets over 0 levels: 0 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 0 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 1 and the capacitance limits by 1)
+# CHECK-NEXT: // diag TIM0425: 10 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__and3_1: A -> X rise, sky130_fd_sc_hd__and3_1: A -> X fall, sky130_fd_sc_hd__and3_1: B -> X rise)
+# CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
+# CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
+# CHECK-NEXT: // diag TIM0210: 2 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y, z)
+# CHECK-NEXT: // diag TIM0425: 10 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__and3_1: A -> X rise, sky130_fd_sc_hd__and3_1: A -> X fall, sky130_fd_sc_hd__and3_1: B -> X rise)
+# CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
+# CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
+# CHECK-NEXT: // diag TIM0210: 2 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y, z)
+# CHECK-NEXT: // diag OPT0153: the main phase left 1 endpoints below the margin as they are: their slack is more than the window of 9.000 ps above the worst slack, -74.68535137176514 ps at the end of the phase
+# CHECK-NEXT: // diag OPT0126: 1 endpoints have no move at any driver of their worst path, the first is endpoint 1
+# CHECK-NEXT: // diag OPT0153: the last gasp left 1 endpoints below the margin as they are: their slack is more than the window of 9.000 ps above the worst slack, -74.68535137176514 ps at the end of the phase
+# CHECK-NEXT: // diag OPT0168: round 1 of the restructuring covered 1 regions again (3 cells replaced by 3) and repaired the design rules and the setup timing of the result: worst slack -78.462 -> -74.685 ps after the covers -> -74.685 ps after the repair, total negative slack -153.147 -> -110.552 ps, area 22.522 -> 22.522 um2 after the covers -> 22.522 um2; the round is kept
+# CHECK-NEXT: // diag OPT0160: round 2 of the restructuring covered 1 regions again (2 cells replaced by 1) and repaired the design rules and the setup timing of the result: worst slack -74.685 -> -74.685 ps after the covers -> -74.685 ps after the repair, total negative slack -110.552 -> -108.413 ps, area 22.522 -> 18.768 um2 after the covers -> 18.768 um2; not better: the round is taken back and the rounds end
