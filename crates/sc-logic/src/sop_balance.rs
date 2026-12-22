@@ -47,7 +47,7 @@
 //!
 //! Departures, each stated:
 //! - Unit delay: a level is one AND gate, an arrival is the level of an input
-//!   ([`AigOps::set_level`]), as in the balancing. The source can also read the delays of a
+//!   ([`crate::algo::AigOps::set_level`]), as in the balancing. The source can also read the delays of a
 //!   library of AND gates.
 //! - The cuts kept are ranked by the delay of their form, not by the order of the source's
 //!   mapper.
@@ -619,7 +619,7 @@ fn sum_of_products<N: Rebuild>(run: &mut Run<'_, N>, plan: &Plan, v: u32, c: &Ca
 }
 
 /// SOP balancing on any [`Storage`], in place, with the levels of the inputs as arrivals
-/// ([`AigOps::set_level`]); the module says what it does. As [`crate::balance::balance_in`]: the
+/// ([`crate::algo::AigOps::set_level`]); the module says what it does. As [`crate::balance::balance_in`]: the
 /// unread gates are deleted first, the network is made again in the one body from the outputs
 /// and then from the nodes a role holds, and the ids that result are the gates in the order
 /// they were made.
