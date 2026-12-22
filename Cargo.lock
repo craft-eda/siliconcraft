@@ -6015,6 +6015,7 @@ dependencies = [
  "sc-logic",
  "sc-pass",
  "sc-power-intent",
+ "sc-prove",
  "sc-sat",
  "sc-sim",
  "sc-synth",

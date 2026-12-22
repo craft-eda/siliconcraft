@@ -26,6 +26,7 @@ sc-kernel = { path = "../sc-kernel" }
 sc-logic = { path = "../sc-logic" }
 sc-pass = { path = "../sc-pass" }
 sc-power-intent = { path = "../sc-power-intent" }
+sc-prove = { path = "../sc-prove" }
 sc-sat = { path = "../sc-sat" }
 sc-sim = { path = "../sc-sim" }
 sc-text = { path = "../sc-text" }

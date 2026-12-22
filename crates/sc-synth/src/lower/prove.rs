@@ -47,6 +47,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use sc_api::diag::Diagnostic;
 use sc_bit::{BitIr, Lit, NodeKind};
 use sc_kernel::Job;
+use sc_prove::linear::{Coef as Co, Form};
 use sc_sat::{BatSolver, Budget, SatResult, SatSolver};
 use sc_word::{OpId, OpKind, ValueId, WordIr};
 
@@ -211,66 +212,30 @@ impl Lowerer<'_> {
 
 // ---- the spec --------------------------------------------------------------------------------
 
-/// A linear form over nodes and a constant, modulo `2^w` (`w <= MAX_WALK_WIDTH`).
-#[derive(Debug)]
-struct Form {
-    mask: Co,
-    k: Co,
-    c: BTreeMap<u32, Co>,
+/// The form 0 of a tree of width `w`.
+fn form(w: usize) -> Form<u32> {
+    Form::new(u32::try_from(w).unwrap_or(u32::MAX))
 }
 
-impl Form {
-    fn new(w: usize) -> Form {
-        Form {
-            mask: Co::low_bits(u32::try_from(w).unwrap_or(u32::MAX)),
-            k: Co::ZERO,
-            c: BTreeMap::new(),
-        }
+/// Adds `coef` times the value of the literal `l`.
+fn add_lit(f: &mut Form<u32>, l: Lit, coef: Co) {
+    let n = l.node().raw();
+    if n != 0 {
+        f.add_bit(n, l.is_compl(), coef);
+    } else if l == Lit::TRUE {
+        f.add_constant(coef);
     }
+}
 
-    /// Adds `coef` times the value of the literal `l`.
-    fn add_lit(&mut self, l: Lit, coef: Co) {
-        let coef = coef & self.mask;
-        let n = l.node().raw();
-        if n == 0 {
-            if l == Lit::TRUE {
-                self.k = self.k.wrapping_add(coef) & self.mask;
-            }
-            return;
-        }
-        let e = self.c.entry(n).or_insert(Co::ZERO);
-        if l.is_compl() {
-            self.k = self.k.wrapping_add(coef) & self.mask;
-            *e = e.wrapping_sub(coef) & self.mask;
-        } else {
-            *e = e.wrapping_add(coef) & self.mask;
-        }
-    }
-
-    fn clean(&mut self) {
-        self.c.retain(|_, v| *v != Co::ZERO);
-    }
-
-    /// Removes the node of `l` and returns the coefficient of the value of `l`.
-    fn take_lit(&mut self, l: Lit) -> Co {
-        let n = l.node().raw();
-        if n == 0 {
-            return Co::ZERO;
-        }
-        let c = self.c.remove(&n).unwrap_or(Co::ZERO);
-        if l.is_compl() {
-            self.k = self.k.wrapping_add(c) & self.mask;
-            c.wrapping_neg() & self.mask
-        } else {
-            c
-        }
-    }
+/// Removes the node of `l` and returns the coefficient of the value of `l`.
+fn take_lit(f: &mut Form<u32>, l: Lit) -> Co {
+    f.take_bit(&l.node().raw(), l.is_compl())
 }
 
 /// The spec of the root: the terms of its `macc` as a linear form over the bits of the operands.
 /// A term that is a product is out of scope before this is asked.
-fn spec_of(word: &WordIr, t: &TreeLog) -> Result<Form, String> {
-    let mut out = Form::new(t.width);
+fn spec_of(word: &WordIr, t: &TreeLog) -> Result<Form<u32>, String> {
+    let mut out = form(t.width);
     if word.op_kind(t.root) != OpKind::Macc {
         return Err(format!("the root op {:?}", word.op_kind(t.root)));
     }
@@ -296,17 +261,16 @@ fn spec_of(word: &WordIr, t: &TreeLog) -> Result<Form, String> {
         if term.shift as usize >= w {
             continue;
         }
-        let scale = sign.wrapping_shl(term.shift) & out.mask;
+        let scale = sign.wrapping_shl(term.shift);
         for (i, l) in (0u32..).zip(lits.iter()) {
             let c = if term.ext == sc_word::Ext::Sext && i as usize + 1 == n {
                 scale.wrapping_neg().wrapping_shl(i)
             } else {
                 scale.wrapping_shl(i)
             };
-            out.add_lit(*l, c);
+            add_lit(&mut out, *l, c);
         }
     }
-    out.clean();
     Ok(out)
 }
 
@@ -378,40 +342,39 @@ fn check_cell(bit: &BitIr, c: &CellLog) -> Result<(), String> {
 // ---- the rewrite -----------------------------------------------------------------------------
 
 /// The sum of the two rows, rewritten backwards through the cells to the operand bits.
-fn rewrite(t: &TreeLog) -> Form {
-    let mut p = Form::new(t.width);
+fn rewrite(t: &TreeLog) -> Form<u32> {
+    let mut p = form(t.width);
     for i in 0..t.width {
         let weight = Co::ONE.wrapping_shl(u32::try_from(i).unwrap_or(u32::MAX));
-        p.add_lit(t.a[i], weight);
-        p.add_lit(t.b[i], weight);
+        add_lit(&mut p, t.a[i], weight);
+        add_lit(&mut p, t.b[i], weight);
     }
     for c in t.cells.iter().rev() {
         let sconst = c.sum.node().raw() == 0;
         let cconst = c.carry.node().raw() == 0;
         if !sconst {
             // sum = a + b + c - 2 carry.
-            let k = p.take_lit(c.sum);
-            p.add_lit(c.a, k);
-            p.add_lit(c.b, k);
-            p.add_lit(c.c, k);
-            p.add_lit(c.carry, k.wrapping_neg().wrapping_mul(Co::TWO));
+            let k = take_lit(&mut p, c.sum);
+            add_lit(&mut p, c.a, k);
+            add_lit(&mut p, c.b, k);
+            add_lit(&mut p, c.c, k);
+            add_lit(&mut p, c.carry, k.wrapping_neg().wrapping_mul(Co::TWO));
         } else if !cconst {
             // 2 carry = a + b + c - sum, with the sum a constant: an even coefficient is needed.
-            let k = p.take_lit(c.carry);
+            let k = take_lit(&mut p, c.carry);
             if k.is_odd() {
-                p.add_lit(c.carry, k);
+                add_lit(&mut p, c.carry, k);
                 continue;
             }
             let h = k.shr1();
-            p.add_lit(c.a, h);
-            p.add_lit(c.b, h);
-            p.add_lit(c.c, h);
+            add_lit(&mut p, c.a, h);
+            add_lit(&mut p, c.b, h);
+            add_lit(&mut p, c.c, h);
             if c.sum == Lit::TRUE {
-                p.k = p.k.wrapping_sub(h) & p.mask;
+                p.add_constant(h.wrapping_neg());
             }
         }
     }
-    p.clean();
     p
 }
 
@@ -571,7 +534,7 @@ pub fn prove_tree(
         }
     }
     let p = rewrite(t);
-    if p.k != spec.k || p.c != spec.c {
+    if p != spec {
         return Verdict::Unproved(
             "the rewrite of the counter tree is not the sum of its operands".into(),
         );
@@ -667,7 +630,7 @@ type Poly = BTreeMap<Vec<Var>, Co>;
 const MAX_MONOS: usize = 1 << 12;
 const MAX_STEPS: usize = 1 << 16;
 
-/// The widest root the walk reads (the coefficients are `Co`, `LIMBS` words). `csa_merge` rewrites
+/// The widest root the walk reads (the width of `Co`). `csa_merge` rewrites
 /// no root with a product that is wider, on either side, so the two sides agree on which roots
 /// are `macc`.
 const MAX_WALK_WIDTH: u32 = 256;
@@ -679,134 +642,7 @@ const MAX_WALK_WIDTH: u32 = 256;
 pub(crate) fn walk_reads(width: u32) -> bool {
     (1..=MAX_WALK_WIDTH).contains(&width)
 }
-const _: () = assert!(LIMBS * 64 == 256);
-
-/// The words of a coefficient.
-const LIMBS: usize = 4;
-
-/// A coefficient: an unsigned integer of `64 * LIMBS` bits, little endian, with the wrapping
-/// operations of the machine integers (the walk masks the result to `w` bits).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Co([u64; LIMBS]);
-
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::needless_range_loop,
-    reason = "limb arithmetic: the casts take the low word of a wider product, the loops index two arrays"
-)]
-impl Co {
-    const ZERO: Co = Co([0; LIMBS]);
-    const ONE: Co = Co([1, 0, 0, 0]);
-    const TWO: Co = Co([2, 0, 0, 0]);
-    const MAX: Co = Co([u64::MAX; LIMBS]);
-
-    /// The two's complement of `x`, sign extended over every word.
-    fn from_i128(x: i128) -> Co {
-        let u = x.cast_unsigned();
-        let fill = if x < 0 { u64::MAX } else { 0 };
-        let mut w = [fill; LIMBS];
-        w[0] = u as u64;
-        w[1] = (u >> 64) as u64;
-        Co(w)
-    }
-
-    /// The `w` low bits set (all of them at `w` of `64 * LIMBS` or more).
-    fn low_bits(w: u32) -> Co {
-        let mut out = [0u64; LIMBS];
-        for (i, o) in out.iter_mut().enumerate() {
-            let lo = 64 * i as u32;
-            *o = if w >= lo + 64 {
-                u64::MAX
-            } else if w > lo {
-                (1u64 << (w - lo)) - 1
-            } else {
-                0
-            };
-        }
-        Co(out)
-    }
-
-    fn wrapping_add(self, o: Co) -> Co {
-        let (mut out, mut carry) = ([0u64; LIMBS], false);
-        for i in 0..LIMBS {
-            let (s, c1) = self.0[i].overflowing_add(o.0[i]);
-            let (s, c2) = s.overflowing_add(u64::from(carry));
-            out[i] = s;
-            carry = c1 || c2;
-        }
-        Co(out)
-    }
-
-    fn wrapping_sub(self, o: Co) -> Co {
-        self.wrapping_add(o.wrapping_neg())
-    }
-
-    fn is_odd(self) -> bool {
-        self.0[0] & 1 == 1
-    }
-
-    /// The value shifted right by one bit.
-    fn shr1(self) -> Co {
-        let mut out = self.0;
-        for i in 0..LIMBS {
-            out[i] >>= 1;
-            if i + 1 < LIMBS {
-                out[i] |= self.0[i + 1] << 63;
-            }
-        }
-        Co(out)
-    }
-
-    fn wrapping_neg(self) -> Co {
-        let mut inv = self;
-        for x in &mut inv.0 {
-            *x = !*x;
-        }
-        inv.wrapping_add(Co::ONE)
-    }
-
-    fn wrapping_shl(self, k: u32) -> Co {
-        let k = k as usize;
-        if k >= 64 * LIMBS {
-            return Co::ZERO;
-        }
-        let (words, bits) = (k / 64, k % 64);
-        let mut out = [0u64; LIMBS];
-        for i in words..LIMBS {
-            out[i] = self.0[i - words] << bits;
-            if bits > 0 && i > words {
-                out[i] |= self.0[i - words - 1] >> (64 - bits);
-            }
-        }
-        Co(out)
-    }
-
-    fn wrapping_mul(self, o: Co) -> Co {
-        let mut out = [0u64; LIMBS];
-        for i in 0..LIMBS {
-            let mut carry = 0u128;
-            for j in 0..LIMBS - i {
-                let cur =
-                    u128::from(out[i + j]) + u128::from(self.0[i]) * u128::from(o.0[j]) + carry;
-                out[i + j] = cur as u64;
-                carry = cur >> 64;
-            }
-        }
-        Co(out)
-    }
-}
-
-impl std::ops::BitAnd for Co {
-    type Output = Co;
-
-    fn bitand(self, o: Co) -> Co {
-        let mut out = self.0;
-        for (x, y) in out.iter_mut().zip(o.0) {
-            *x &= y;
-        }
-        Co(out)
-    }
-}
+const _: () = assert!(MAX_WALK_WIDTH == Co::BITS);
 
 fn ext_code(e: sc_word::Ext) -> u8 {
     match e {
@@ -1412,119 +1248,4 @@ pub fn prove_macc(snapshot: &WordIr, merged: &WordIr, roots: &[OpId]) -> MaccPro
         }
     }
     out
-}
-
-#[cfg(test)]
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "the tests split a u128 into its two low words"
-)]
-mod co_tests {
-    use super::{Co, walk_reads};
-
-    fn co(x: u128) -> Co {
-        Co([x as u64, (x >> 64) as u64, 0, 0])
-    }
-
-    fn val(c: Co) -> u128 {
-        assert_eq!((c.0[2], c.0[3]), (0, 0), "{c:?}");
-        u128::from(c.0[0]) | (u128::from(c.0[1]) << 64)
-    }
-
-    const XS: [u128; 8] = [
-        0,
-        1,
-        u128::MAX,
-        u128::MAX / 3,
-        0x8000_0000_0000_0000,
-        0xffff_ffff_ffff_ffff,
-        0x1_0000_0000_0000_0001,
-        0x0123_4567_89ab_cdef_fedc_ba98_7654_3210,
-    ];
-
-    #[test]
-    fn add_sub_neg_mul_agree_with_u128_below_2_to_128() {
-        for &a in &XS {
-            for &b in &XS {
-                // Sums and products that carry out of 128 bits are not compared: the top words
-                // hold them, so the low 128 bits are.
-                let (sum, diff, prod) = (
-                    co(a).wrapping_add(co(b)),
-                    co(a).wrapping_sub(co(b)),
-                    co(a).wrapping_mul(co(b)),
-                );
-                assert_eq!(sum.0[0], a.wrapping_add(b) as u64);
-                assert_eq!(sum.0[1], (a.wrapping_add(b) >> 64) as u64);
-                assert_eq!(diff.0[0], a.wrapping_sub(b) as u64);
-                assert_eq!(diff.0[1], (a.wrapping_sub(b) >> 64) as u64);
-                assert_eq!(prod.0[0], a.wrapping_mul(b) as u64, "{a:x} * {b:x}");
-                assert_eq!(prod.0[1], (a.wrapping_mul(b) >> 64) as u64, "{a:x} * {b:x}");
-                // The carry of the sum above bit 127 is in the third word.
-                assert_eq!(sum.0[2], u64::from(a.checked_add(b).is_none()));
-            }
-            let n = co(a).wrapping_neg();
-            assert_eq!(n.wrapping_add(co(a)), Co::ZERO);
-            assert_eq!(val(co(a).wrapping_add(n)), 0);
-            // A negation of a small value fills the top words with ones.
-            assert_eq!(n.0[3], if a == 0 { 0 } else { u64::MAX });
-        }
-    }
-
-    #[test]
-    fn mul_carries_across_words() {
-        // (2^64 - 1)^2 = 2^128 - 2^65 + 1: the carry of the low product lands in word 1 and 2.
-        let a = Co([u64::MAX, 0, 0, 0]);
-        assert_eq!(a.wrapping_mul(a).0, [1, u64::MAX - 1, 0, 0]);
-        // 2^64 * 2^64 = 2^128: word 2.
-        let b = Co([0, 1, 0, 0]);
-        assert_eq!(b.wrapping_mul(b).0, [0, 0, 1, 0]);
-        // (2^128 - 1) * (2^128 - 1) mod 2^256 = 2^256 - 2^129 + 1.
-        let m = Co([u64::MAX, u64::MAX, 0, 0]);
-        assert_eq!(m.wrapping_mul(m).0, [1, 0, u64::MAX - 1, u64::MAX]);
-        // The product wraps at 256 bits.
-        let top = Co([0, 0, 0, 1 << 63]);
-        assert_eq!(top.wrapping_mul(Co::TWO), Co::ZERO);
-    }
-
-    #[test]
-    fn shl_moves_bits_across_words() {
-        let x = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3211u128;
-        for k in [
-            0u32, 1, 63, 64, 65, 127, 128, 129, 191, 192, 193, 255, 256, 300,
-        ] {
-            let got = co(x).wrapping_shl(k);
-            // The expected words: bit i of the value moves to bit i + k, below 256.
-            let mut want = [0u64; 4];
-            for i in 0..128u32 {
-                if (x >> i) & 1 == 1 && i + k < 256 {
-                    want[((i + k) / 64) as usize] |= 1 << ((i + k) % 64);
-                }
-            }
-            assert_eq!(got.0, want, "shl {k}");
-            if k < 128 {
-                assert_eq!(
-                    (got.0[0], got.0[1]),
-                    (x.wrapping_shl(k) as u64, (x.wrapping_shl(k) >> 64) as u64),
-                    "shl {k} against u128"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn low_bits_shr_and_sign_extension() {
-        assert_eq!(Co::low_bits(0), Co::ZERO);
-        assert_eq!(Co::low_bits(1).0, [1, 0, 0, 0]);
-        assert_eq!(Co::low_bits(65).0, [u64::MAX, 1, 0, 0]);
-        assert_eq!(Co::low_bits(256), Co::MAX);
-        assert_eq!(Co([2, 1, 0, 0]).shr1().0, [1 | (1 << 63), 0, 0, 0]);
-        assert!(Co([3, 0, 0, 0]).is_odd() && !Co([2, 0, 0, 0]).is_odd());
-        assert_eq!(Co::from_i128(-1), Co::MAX);
-        assert_eq!(
-            Co::from_i128(-2).0,
-            [u64::MAX - 1, u64::MAX, u64::MAX, u64::MAX]
-        );
-        assert_eq!(Co::from_i128(5).0, [5, 0, 0, 0]);
-        assert!(walk_reads(1) && walk_reads(256) && !walk_reads(0) && !walk_reads(257));
-    }
 }

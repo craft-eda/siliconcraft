@@ -10,6 +10,7 @@
 //! - [`mod@patterns`] holds random patterns, 64 per word.
 //! - [`proof`] holds [`Proof`], the proved equalities in order with what proves each, and
 //!   [`parity`] the equations of a proof by equal parities.
+//! - [`linear`] holds integers modulo a power of 2 and linear forms over them.
 //! - [`local`] holds the bounds of the matching by truth tables.
 //!
 //! The engine knows cones and nothing else: no circuit, name, clock, unknown value or diagnostic
@@ -27,6 +28,7 @@ mod classes;
 mod cnf;
 pub mod cone;
 mod hash;
+pub mod linear;
 pub mod local;
 mod miter;
 pub mod parity;
