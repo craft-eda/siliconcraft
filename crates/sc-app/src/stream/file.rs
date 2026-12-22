@@ -360,7 +360,7 @@ impl Sink for StreamSink {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
@@ -372,7 +372,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
     fn after_a_write_error_no_more_lines_are_taken() {
         // /dev/full takes every write with ENOSPC; a step end flushes at once.
         let w = StreamWriter::create(Path::new("/dev/full"), || 0).unwrap();
