@@ -1129,6 +1129,7 @@ fn body(
             bound: u32::try_from(hk.threshold).unwrap_or(u32::MAX),
             per_call: false,
             self_check: sc_kernel::self_check_requested(&ctx.env.knobs)?,
+            unit: None,
         },
     )?;
     let dp_sinks = u32::try_from(bk.dp_sinks).unwrap_or(u32::MAX);

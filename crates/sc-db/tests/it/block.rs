@@ -578,3 +578,90 @@ fn a_constant_on_an_existing_net_is_written_back() {
     write_back(&mut db, &copy).unwrap();
     assert!(nets_of(&db, built.blk).contains(&("nm".to_owned(), Some(false))));
 }
+
+fn clock_cmd(name: &str, period: f64) -> sc_db::constraints::Constraint {
+    use sc_db::constraints::{Cmd, Constraint, ObjSpec, SrcSpan};
+    let at = SrcSpan { start: 0, end: 0 };
+    Constraint {
+        file: 7,
+        at,
+        cmd: Cmd::CreateClock {
+            name: Some(name.to_owned()),
+            period,
+            waveform: None,
+            sources: Vec::<ObjSpec>::new(),
+            add: false,
+        },
+    }
+}
+
+fn top_constraints(db: &mut Db) {
+    let mut t = db.begin();
+    t.add_constraints("top.sdc", "default", vec![clock_cmd("top_clk", 10.0)])
+        .unwrap();
+    let _ = t.commit("sdc");
+}
+
+#[test]
+fn the_copy_takes_its_own_constraints_and_the_design_keeps_its_own() {
+    let mut db = Db::new();
+    let b = build(&mut db, 2);
+    top_constraints(&mut db);
+    let copy = BlockCopy::new_with_constraints(
+        &db,
+        b.blk,
+        "blk.sdc",
+        "default",
+        vec![clock_cmd("blk_clk", 4.0), clock_cmd("other", 8.0)],
+    )
+    .unwrap();
+    let c = copy.db().snapshot().design.constraints.clone();
+    assert_eq!(c.files, ["blk.sdc"]);
+    assert_eq!(c.file_modes, ["default"]);
+    assert_eq!(c.cmds.len(), 2);
+    assert!(c.cmds.iter().all(|k| k.file == 0), "{:?}", c.cmds);
+    let own = db.snapshot().design.constraints.clone();
+    assert_eq!(own.files, ["top.sdc"]);
+    assert_eq!(own.cmds.len(), 1);
+    // The plain copy keeps the constraints of the design.
+    let plain = BlockCopy::new(&db, b.blk).unwrap();
+    assert_eq!(plain.db().snapshot().design.constraints.files, ["top.sdc"]);
+    assert_eq!(copy.members(), [b.leaf, b.blk]);
+}
+
+#[test]
+fn the_constraints_of_the_copy_are_one_undoable_step_of_its_commit() {
+    let mut db = Db::new();
+    let b = build(&mut db, 1);
+    top_constraints(&mut db);
+    let mut copy =
+        BlockCopy::new_with_constraints(&db, b.blk, "blk.sdc", "default", vec![]).unwrap();
+    assert_eq!(copy.db().snapshot().design.constraints.cmds.len(), 0);
+    // The commit of the copy is a group of the copy's history: undo gives the design's set back.
+    copy.db_mut().undo().unwrap();
+    assert_eq!(copy.db().snapshot().design.constraints.files, ["top.sdc"]);
+    copy.db_mut().redo().unwrap();
+    assert_eq!(copy.db().snapshot().design.constraints.files, ["blk.sdc"]);
+}
+
+#[test]
+fn a_broken_command_or_an_empty_mode_is_refused() {
+    let mut db = Db::new();
+    let b = build(&mut db, 1);
+    top_constraints(&mut db);
+    let e = BlockCopy::new_with_constraints(&db, b.blk, "blk.sdc", "", vec![])
+        .err()
+        .unwrap();
+    assert!(matches!(e, DbError::BadConstraint(_)), "{e}");
+    assert!(e.to_string().contains("empty mode"), "{e}");
+    let e = BlockCopy::new_with_constraints(
+        &db,
+        b.blk,
+        "blk.sdc",
+        "default",
+        vec![clock_cmd("nan", f64::NAN)],
+    )
+    .err()
+    .unwrap();
+    assert!(e.to_string().contains("not finite"), "{e}");
+}

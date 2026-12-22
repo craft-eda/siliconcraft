@@ -13,7 +13,7 @@ use sc_core::id::{
 use sc_core::names::NameLookup;
 
 use crate::column::Column;
-use crate::constraints::{Constraint, ConstraintRule};
+use crate::constraints::{Constraint, ConstraintRule, Constraints};
 use crate::corners::{Corner, match_cells};
 use crate::db::{Change, Db};
 use crate::design::Design;
@@ -2586,6 +2586,53 @@ impl<'a> Txn<'a> {
             count: after - before,
         });
         Ok(index)
+    }
+
+    /// Replaces the whole constraint set by one file `file` of the mode `mode` with `cmds`.
+    /// Sets the `file` of each command to 0. Negative zero becomes positive zero. Undo
+    /// restores the set before.
+    ///
+    /// # Errors
+    /// [`DbError::BadConstraint`] as [`Txn::add_constraints`]; [`DbError::ReplaceLosesMode`]
+    /// (`DB0233`) when a scenario of the design is in another mode than `mode` (take the scenarios away
+    /// first). A failing call changes nothing.
+    pub fn set_constraints(
+        &mut self,
+        file: &str,
+        mode: &str,
+        mut cmds: Vec<Constraint>,
+    ) -> Result<(), DbError> {
+        for c in &cmds {
+            if let Some(b) = c.cmd.broken_rule(c.at) {
+                return Err(DbError::BadConstraint(b.rule(file.to_owned(), c.at)));
+            }
+        }
+        if mode.is_empty() {
+            return Err(DbError::BadConstraint(ConstraintRule::EmptyMode {
+                file: file.to_owned(),
+            }));
+        }
+        if let Some(s) = self.design.scenarios.iter().find(|s| s.mode != mode) {
+            return Err(DbError::ReplaceLosesMode {
+                scenario: s.name.clone(),
+                mode: s.mode.clone(),
+                file: file.to_owned(),
+                new_mode: mode.to_owned(),
+            });
+        }
+        let count = u32::try_from(cmds.len())
+            .map_err(|_| DbError::BadConstraint(ConstraintRule::TooMany))?;
+        for c in &mut cmds {
+            c.file = 0;
+            c.cmd.normalise_zero();
+        }
+        self.design.constraints = Arc::new(Constraints {
+            files: vec![file.to_owned()],
+            file_modes: vec![mode.to_owned()],
+            cmds,
+        });
+        self.ops.push(Op::SetConstraints { count });
+        Ok(())
     }
 
     /// Replaces the placement columns of all instances at once. An unplaced instance keeps no

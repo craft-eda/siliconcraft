@@ -313,6 +313,7 @@ impl HierDelta {
                 | Op::DeleteGcellGrid { .. }
                 | Op::DeleteSeg { .. }
                 | Op::AddConstraints { .. }
+                | Op::SetConstraints { .. }
                 | Op::SetLibs { .. }
                 | Op::AddCorner { .. }
                 | Op::SetScenarios { .. }

@@ -292,6 +292,22 @@ impl NetlistSource {
         out
     }
 
+    /// The indices of the cells that are instances of the block module `module` (kept as cells
+    /// by [`NetlistSource::new_cut_blocks`]), ascending.
+    pub(crate) fn block_cells(&self, module: &str) -> BTreeSet<u32> {
+        let d = &self.d;
+        self.flat
+            .cell_inst
+            .iter()
+            .enumerate()
+            .filter(|&(_, &i)| {
+                matches!(*d.insts.master.get(i), MasterRef::Module(m)
+                    if &**d.names.get(d.modules.name.get(m.raw()).raw()) == module)
+            })
+            .filter_map(|(c, _)| u32::try_from(c).ok())
+            .collect()
+    }
+
     /// The name of the top module, which a timer rooted at a block reads the contexts of its
     /// ports under.
     pub(crate) fn top_module_name(&self) -> Option<String> {

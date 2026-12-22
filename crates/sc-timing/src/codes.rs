@@ -491,6 +491,24 @@ pub const BOUNDARY_LUMPED: Code = Code::error("TIM0832");
 pub const BOUNDARY_EXC_TAGS: Code = Code::error("TIM0833");
 /// The exchange of block port times still changed after its last round.
 pub const BOUNDARY_OPEN: Code = Code::error("TIM0835");
+/// A clock reaches a port of a block inverted.
+pub const BLOCK_CLOCK_INVERTED: Code = Code::error("TIM0836");
+/// A clock is defined on a pin of a block.
+pub const BLOCK_CLOCK_INSIDE: Code = Code::error("TIM0837");
+/// A command names a pin or a cell of a block.
+pub const BLOCK_NAMES_INSIDE: Code = Code::error("TIM0838");
+/// A port of a block is reached by two clocks.
+pub const BLOCK_PORT_CLOCKS: Code = Code::error("TIM0839");
+/// A latency or an uncertainty is set on a pin of a block.
+pub const BLOCK_PIN_CLOCK_CMD: Code = Code::error("TIM0840");
+/// A generated clock of the top has a period or an edge that is no whole number of femtoseconds.
+pub const BLOCK_CLOCK_INEXACT: Code = Code::error("TIM0841");
+/// The instances of a block have another constant at a port, or a constant that cannot be given.
+pub const BLOCK_CONSTANT: Code = Code::error("TIM0842");
+/// A clock reaches a port of a block through logic that the top reads as data.
+pub const BLOCK_CLOCK_AS_DATA: Code = Code::error("TIM0843");
+/// Finding the commands that name a pin of a block ran out of its steps.
+pub const BLOCK_NAME_SCAN: Code = Code::error("TIM0844");
 /// A step is given a knob that its timing model fixes.
 pub const STEP_MODEL_FIXES: Code = Code::note("APP1439");
 /// The design has no scenario in the mode a timer is asked for.
@@ -2314,6 +2332,51 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The exchange of the times at the ports of the blocks (`boundary::exchange`) repeats until a round leaves them unchanged, at most a fixed number of rounds. The last round still changed the times of the ports the message counts, so the slacks of the last round may be more optimistic than a settled exchange gives, and no result is returned. Time the block with a simpler context, or give the exchange more rounds (`boundary::exchange_rounds`). Severity: error.",
     },
     CodeInfo {
+        code: BLOCK_CLOCK_INVERTED,
+        summary: "a clock reaches a port of a block inverted",
+        explanation: "The constraints of a block are made from those of its top (`boundary::block_constraints`): each clock of the top is declared again on the clock ports of the block that its network reaches. A clock that reaches a port through an inverter, or in both senses, would need another waveform in the block, and the two sides would then have clock tables that differ (`TIM0830`) and tags that mean other edges. The message names the port and the clock. Time the block with the copies of its instances, or keep the inverter inside the block. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCK_CLOCK_INSIDE,
+        summary: "a clock is defined on a pin of a block",
+        explanation: "A clock of the top is created on a pin of an instance of the block, or is generated from a source pin on one. The top is timed without the contents of its blocks, so the clock has no network of its own on the outside, and the constraints of the block cannot say where it starts. The message names the clock and the pin. Define the clock at a port of the top, or time the block with the copies of its instances. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCK_NAMES_INSIDE,
+        summary: "a command names a pin or a cell of a block",
+        explanation: "A command of the top names a pin of an instance of the block, a cell or a net below it, or an exception goes from, through or to such a pin or cell. Those objects belong to the timer of the block and not to the top, which has no contents of the block, so the constraints of the block cannot be made from the commands of the top. The message names the command and the object. Move the command to the block, or time the block with the copies of its instances. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCK_PORT_CLOCKS,
+        summary: "a port of a block is reached by two clocks",
+        explanation: "A clock port of the block gets two different clocks, in one instance or in two. A timer rooted at the block has one clock on a port, so the constraints of the block cannot be made. The message names the port and the two clocks. Give each instance of the block the same clock at the port, or time the block with the copies of its instances. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCK_PIN_CLOCK_CMD,
+        summary: "a latency or an uncertainty is set on a pin of a block",
+        explanation: "A `set_clock_latency` or `set_clock_uncertainty` of the top names a pin or a port-level object that is a pin of an instance of the block. Such a value is local to one instance and cannot be moved to the clock ports of the block, which all instances share. The message names the pin. Set the value on the clock, or time the block with the copies of its instances. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCK_CLOCK_INEXACT,
+        summary: "a generated clock has no exact period",
+        explanation: "A generated clock of the top reaches the block, which has no source for it, so the constraints of the block declare it with its resolved period and edges. A `create_clock` counts in whole femtoseconds, so a period or an edge that is not (a division by 3, say) would give the block a clock table that differs from the top (`TIM0830`). The message names the clock and the value. Time the block with the copies of its instances, or give the generated clock an exact period. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCK_CONSTANT,
+        summary: "a constant at a port of a block cannot be given to the block",
+        explanation: "A port of the block is tied to a constant in the top (`set_case_analysis`, a tie cell, or logic of constants), and the constraints of the block cannot say so: the instances hold different values or one holds none, or the value comes from logic and not from a case value or a tie. The message names the port. Use the same value on every instance, or time the block with the copies of its instances. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCK_CLOCK_AS_DATA,
+        summary: "a clock reaches a port of a block through logic read as data",
+        explanation: "A clock of the top ends at a gate input and starts again as data there, because the gate leads to no clock pin of the top (the cut pin of the block has no cell arc), but the gate output reaches a port of the block. The block would have no clock at that port, and its registers would be timed with no clock. The message names the port and the pin where the clock turns into data. Time the block with the copies of its instances, or put the gate inside the block. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCK_NAME_SCAN,
+        summary: "the search for commands that name a block ran out of steps",
+        explanation: "Finding the commands of the top that name a pin of an instance of the block, or an object below one, matches their patterns against the names of the pins within a step budget. The budget ran out, so a command might name the block without being seen. The message names the pattern. Use a simpler pattern, or time the block with the copies of its instances. Severity: error.",
+    },
+    CodeInfo {
         code: STEP_MODEL_FIXES,
         summary: "a step is given a knob that its timing model fixes",
         explanation: "The step times with a named model (`m1`, the gain regime of the timer), and the model fixes some knobs: `timing.buffered` at off, `timing.delay_calc` at gain and `timing.wire` at none, and for the remap of the critical region also `map.gain` at `timing.gain_target` and `map.fanout_term` at true. The knob was given another value for the step; the model's value is used and the given value is not. The message names the model, the knob, the value it is fixed at and the given value. Leave the knob out, or set it to the value of the model. Severity: note.",
@@ -2380,7 +2443,8 @@ mod tests {
                 "TIM0808", "TIM0809", "TIM0810", "TIM0811", "TIM0812", "TIM0813", "TIM0814",
                 "TIM0815", "TIM0816", "TIM0817", "TIM0818", "TIM0819", "TIM0820", "TIM0821",
                 "TIM0822", "TIM0823", "TIM0824", "TIM0825", "TIM0826", "TIM0827", "TIM0828",
-                "TIM0829", "TIM0830", "TIM0832", "TIM0833", "TIM0835"
+                "TIM0829", "TIM0830", "TIM0832", "TIM0833", "TIM0835", "TIM0836", "TIM0837",
+                "TIM0838", "TIM0839", "TIM0840", "TIM0841", "TIM0842", "TIM0843", "TIM0844"
             ]
         );
     }

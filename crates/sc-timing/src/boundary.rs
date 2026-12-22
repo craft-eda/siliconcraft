@@ -51,6 +51,8 @@
 //! slews), per edge pair at the ports. An arrival that crosses a latch of a block is not
 //! marked. The rounds run block after block, each build in parallel inside.
 
+mod cons;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -75,6 +77,8 @@ use crate::source::netlist::NetlistSource;
 use crate::source::{CellModel, GraphInput, PinKind, TimingSource};
 use crate::timer::Timer;
 use crate::types::{El, Rf, Scenario, VertexId};
+
+pub use cons::{BlockConstraints, block_constraints, block_constraints_within};
 
 /// The most rounds of [`exchange`].
 pub const MAX_ROUNDS: usize = 8;
@@ -204,9 +208,28 @@ pub struct Boundary {
     /// The through delays, sorted by module, input bit and output bit; the position in this list
     /// is the number of [`ArcModel::Through`].
     pub through: Vec<Through>,
+    /// For the reads of a timer rooted at a block ([`Seeding::Ports`]) only: the required
+    /// times at its output ports are also given to the marked arrivals ([`Tag::seeded`]), so a
+    /// path from an input port to an output port has the slack that flat timing gives it. The
+    /// times that such a timer reads back at its ports then include the paths across the block,
+    /// which the top times with the through arcs, so a [`Boundary`] with this flag is never
+    /// exchanged: only [`Exchange::top_seeding`] makes it, and [`Timer::port_boundary`] refuses
+    /// a timer seeded with it. [`Boundary::exchanged`] gives the same times without it. It is no
+    /// part of [`Boundary::changed`].
+    pub(crate) through_required: bool,
 }
 
 impl Boundary {
+    /// The same times without the read-side flag `through_required`: what the
+    /// block timers of an exchange are seeded with.
+    #[must_use]
+    pub fn exchanged(&self) -> Boundary {
+        Boundary {
+            through_required: false,
+            ..self.clone()
+        }
+    }
+
     /// How many ports have other times than in `other` (a port one has and the other lacks
     /// counts). The comparison is on the printed values, so a NaN equals a NaN.
     #[must_use]
@@ -242,6 +265,20 @@ pub enum Seeding {
     /// A timer rooted at a block: its input ports start the arrivals of the top and its output
     /// ports end at the required times and loads of the top.
     Ports(Arc<Boundary>),
+}
+
+impl PartialEq for Seeding {
+    /// The same kind and the same boundary value (the `Arc` is the identity): a boundary holds
+    /// NaN, so a deep comparison would call two equal values different. A new exchange makes a
+    /// new `Arc`.
+    fn eq(&self, other: &Seeding) -> bool {
+        match (self, other) {
+            (Seeding::Blocks(a), Seeding::Blocks(b)) | (Seeding::Ports(a), Seeding::Ports(b)) => {
+                Arc::ptr_eq(a, b)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// What a vertex starts: the tags with their arrivals and the slew.
@@ -315,6 +352,7 @@ pub(crate) fn resolve(
     };
     // An arrival seeded at the input port of a block timer is marked.
     let mark = matches!(seeding, Seeding::Ports(_));
+    let through = matches!(seeding, Seeding::Ports(b) if b.through_required);
     let mut add = |v: u32, kind: PinKind, t: &PortTimes| match (kind, t) {
         (PinKind::CellOut | PinKind::InPort, PortTimes::Start { arrival, slew }) => {
             let tags = arrival
@@ -325,7 +363,18 @@ pub(crate) fn resolve(
                 .insert(VertexId(v), StartSeed { tags, slew: *slew });
         }
         (PinKind::CellIn | PinKind::OutPort, PortTimes::End { required, load }) => {
-            out.end.insert(VertexId(v), required.clone());
+            let mut rows = required.clone();
+            if through && kind == PinKind::OutPort {
+                // The marked arrivals of the paths across the block end here too (reads only).
+                rows.extend(
+                    required
+                        .iter()
+                        .filter(|(t, _)| !t.seeded)
+                        .map(|(t, a)| (Tag { seeded: true, ..*t }, *a)),
+                );
+                rows.sort_by_key(|r| r.0);
+            }
+            out.end.insert(VertexId(v), rows);
             if let Some(n) = sink_net(v) {
                 out.loads.push((n, *load));
             }
@@ -458,10 +507,41 @@ pub struct Exchange {
     pub top: Timer,
     /// The block timers, in the order of the snapshots given, seeded with the times of the top.
     pub blocks: Vec<Timer>,
+    /// The times of the blocks that seeded `top` in the last round: what a timer of the top
+    /// with cut blocks is built with later ([`Exchange::block_seeding`]), so the timers above
+    /// can be dropped.
+    pub seeds_blocks: Arc<Boundary>,
+    /// The times of the top at the cut points that the block timers had in the last round, with
+    /// the read-side flag of `through_required` set: for timers rooted at the
+    /// blocks that are built later for reads ([`Exchange::top_seeding`]).
+    pub seeds_top: Arc<Boundary>,
     /// The number of rounds that ran.
     pub rounds: usize,
     /// The notes of the last round (`TIM0828`).
     pub notes: Vec<Diagnostic>,
+}
+
+impl Exchange {
+    /// The seeding of a timer of the top with cut blocks ([`Timer::new_seeded`] with
+    /// `cut_blocks`), built again after the exchange.
+    #[must_use]
+    pub fn block_seeding(&self) -> Seeding {
+        Seeding::Blocks(Arc::clone(&self.seeds_blocks))
+    }
+
+    /// The seeding of a timer rooted at a block that is built for reads: a pin on a path across
+    /// the block reads the flat slack. Such a timer is never exchanged back
+    /// ([`Timer::port_boundary`] refuses it).
+    #[must_use]
+    pub fn top_seeding(&self) -> Seeding {
+        Seeding::Ports(Arc::clone(&self.seeds_top))
+    }
+
+    /// The seeding of a block timer of the exchange itself, without the read-side flag.
+    #[must_use]
+    pub fn exchange_seeding(&self) -> Seeding {
+        Seeding::Ports(Arc::new(self.seeds_top.exchanged()))
+    }
 }
 
 /// Times a top with cut blocks and the blocks, each as a design of its own, with the times at
@@ -496,6 +576,7 @@ pub fn exchange_rounds(
     t.update(job)?;
     let (mut cur, mut notes) = t.cut_boundary(sc)?;
     let mut last: Vec<Timer> = Vec::new();
+    let mut last_merged = Arc::new(Boundary::default());
     let mut rounds = 0;
     let mut open = 0;
     while rounds < max_rounds {
@@ -523,11 +604,12 @@ pub fn exchange_rounds(
         merged
             .through
             .sort_by(|a, b| (&a.module, &a.from, &a.to).cmp(&(&b.module, &b.from, &b.to)));
+        last_merged = Arc::new(merged);
         (t, _) = Timer::new_seeded(
             top,
             knobs,
             wire,
-            (true, Seeding::Blocks(Arc::new(merged))),
+            (true, Seeding::Blocks(Arc::clone(&last_merged))),
             job,
         )?;
         t.update(job)?;
@@ -545,9 +627,14 @@ pub fn exchange_rounds(
             format!("{open} block ports still change after {max_rounds} rounds of the exchange"),
         ));
     }
+    // `cur` is what the block timers of the last round were seeded with (the loop ended on a
+    // round that left it as it was).
+    cur.through_required = true;
     Ok(Exchange {
         top: t,
         blocks: last,
+        seeds_blocks: last_merged,
+        seeds_top: Arc::new(cur),
         rounds,
         notes,
     })
@@ -587,6 +674,12 @@ impl Timer {
         &mut self,
         sc: Scenario,
     ) -> Result<(Boundary, Vec<Diagnostic>), Diagnostic> {
+        if matches!(&self.seeding, Some(Seeding::Ports(b)) if b.through_required) {
+            return Err(Diagnostic::new(
+                INVARIANT,
+                "a timer seeded for reads is never exchanged back (`Boundary::through_required`)",
+            ));
+        }
         let Some(top) = self
             .src
             .as_netlist()

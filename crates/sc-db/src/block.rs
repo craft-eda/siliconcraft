@@ -38,6 +38,7 @@ use sc_api::diag::ObjRef;
 use sc_core::id::{DpRegionId, GroupId, InstId, ModuleId, NetId};
 use sc_core::names::NameLookup;
 
+use crate::constraints::Constraint;
 use crate::db::Db;
 use crate::design::Design;
 use crate::error::DbError;
@@ -128,6 +129,33 @@ impl BlockCopy {
     /// [`DbError::BlockShared`] (`DB0232`) when a module below `module` is instantiated by a
     /// module that is not in the block.
     pub fn new(db: &Db, module: ModuleId) -> Result<Self, DbError> {
+        Self::make(db, module, None)
+    }
+
+    /// As [`BlockCopy::new`], with the constraints of the copy replaced in the same commit by
+    /// one file `file` of the mode `mode` with `cmds` ([`Txn::set_constraints`]): the
+    /// constraints of the top name its ports, which the copy does not have. The scenarios in
+    /// another mode than `mode` are dropped from the copy. The write-back never writes
+    /// constraints, so the design keeps its own.
+    ///
+    /// # Errors
+    /// As [`BlockCopy::new`]; [`DbError::BadConstraint`] (`DB0213`) for a broken command or an
+    /// empty mode.
+    pub fn new_with_constraints(
+        db: &Db,
+        module: ModuleId,
+        file: &str,
+        mode: &str,
+        cmds: Vec<Constraint>,
+    ) -> Result<Self, DbError> {
+        Self::make(db, module, Some((file, mode, cmds)))
+    }
+
+    fn make(
+        db: &Db,
+        module: ModuleId,
+        cons: Option<(&str, &str, Vec<Constraint>)>,
+    ) -> Result<Self, DbError> {
         let src = db.snapshot().design;
         if module.raw() >= src.modules.len() {
             return Err(DbError::OutOfRange(ObjRef::Module(module)));
@@ -145,6 +173,14 @@ impl BlockCopy {
             }
         }
         txn.set_top(Some(module))?;
+        if let Some((file, mode, cmds)) = cons {
+            let all = txn.design().scenarios.clone();
+            let keep: Vec<_> = all.iter().filter(|s| s.mode == mode).cloned().collect();
+            if keep.len() != all.len() {
+                txn.set_scenarios(keep)?;
+            }
+            txn.set_constraints(file, mode, cmds)?;
+        }
         // The definition has one occurrence under the new top: the guarded set is computed again.
         let rec = txn
             .design()
@@ -173,6 +209,12 @@ impl BlockCopy {
     #[must_use]
     pub fn module(&self) -> ModuleId {
         self.module
+    }
+
+    /// The modules of the block, ascending: the definition and every module below it.
+    #[must_use]
+    pub fn members(&self) -> &[ModuleId] {
+        &self.members
     }
 
     /// The copy, to read.

@@ -11,6 +11,7 @@
     reason = "test code: a, b, r, t, u, y are ports, instances and the timer"
 )]
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -26,17 +27,40 @@ use sc_timing::{
     exchange_rounds,
 };
 
-const SC: Scenario = Scenario(0);
+pub(crate) const SC: Scenario = Scenario(0);
 
-fn knobs() -> TimingKnobs {
+thread_local! {
+    /// The gain regime of the synthesis steps: delays from the gain mode, no wire, and no cell
+    /// has a position (a design with positions is read in the placed regime).
+    pub(crate) static GAIN: Cell<bool> = const { Cell::new(false) };
+}
+
+thread_local! {
+    /// The block takes its clock from its own port `ck2` of the top, not from `clk`.
+    pub(crate) static BLOCK_CLK: Cell<bool> = const { Cell::new(false) };
+    /// The data input `j` of the instance `b2` is on its own port `c2`, not on `c`.
+    pub(crate) static SPLIT_J: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn gain() -> bool {
+    GAIN.with(Cell::get)
+}
+
+pub(crate) fn knobs() -> TimingKnobs {
     TimingKnobs {
-        delay_calc: "correlate".to_owned(),
+        delay_calc: if gain() { "gain" } else { "correlate" }.to_owned(),
         wire: "none".to_owned(),
         ..TimingKnobs::default()
     }
 }
 
-fn leaf(t: &mut Txn<'_>, m: sc_core::id::ModuleId, name: &str, cell: &str, pins: &[(&str, NetId)]) {
+pub(crate) fn leaf(
+    t: &mut Txn<'_>,
+    m: sc_core::id::ModuleId,
+    name: &str,
+    cell: &str,
+    pins: &[(&str, NetId)],
+) {
     let libs = common::sky130();
     let id = libs.cell(&format!("sky130_fd_sc_hd__{cell}")).unwrap();
     let i = t
@@ -46,21 +70,27 @@ fn leaf(t: &mut Txn<'_>, m: sc_core::id::ModuleId, name: &str, cell: &str, pins:
         let pin = t.add_pin(i, p).unwrap();
         t.connect(pin, Some(*n)).unwrap();
     }
-    t.place(i, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
-        .unwrap();
+    place(t, i);
 }
 
-fn net(t: &mut Txn<'_>, m: sc_core::id::ModuleId, n: &str) -> NetId {
+pub(crate) fn place(t: &mut Txn<'_>, i: sc_core::id::InstId) {
+    if !gain() {
+        t.place(i, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
+            .unwrap();
+    }
+}
+
+pub(crate) fn net(t: &mut Txn<'_>, m: sc_core::id::ModuleId, n: &str) -> NetId {
     t.add_net(sc_db::ROOT_SCOPE, n, m).unwrap()
 }
 
-fn port(t: &mut Txn<'_>, m: sc_core::id::ModuleId, name: &str, dir: PortDir, n: NetId) {
+pub(crate) fn port(t: &mut Txn<'_>, m: sc_core::id::ModuleId, name: &str, dir: PortDir, n: NetId) {
     let p = t.add_port(m, name, None, dir).unwrap();
     t.connect_port(p, Some(n)).unwrap();
 }
 
 /// The contents of the block in module `blk`.
-fn add_block(t: &mut Txn<'_>, blk: sc_core::id::ModuleId) {
+pub(crate) fn add_block(t: &mut Txn<'_>, blk: sc_core::id::ModuleId) {
     let n: Vec<NetId> = ["clk", "i", "o", "q", "j", "k", "bq", "jq"]
         .iter()
         .map(|x| net(t, blk, x))
@@ -97,10 +127,10 @@ fn add_block(t: &mut Txn<'_>, blk: sc_core::id::ModuleId) {
     leaf(t, blk, "g3", "buf_1", &[("A", n[4]), ("X", n[5])]);
 }
 
-const BLOCK_SDC: &str = "create_clock -name clk -period 10 [get_ports clk]\n";
+pub(crate) const BLOCK_SDC: &str = "create_clock -name clk -period 10 [get_ports clk]\n";
 
 /// The block alone, as a design whose top is the block, with the clock table `sdc`.
-fn block_db(sdc: &str) -> Db {
+pub(crate) fn block_db(sdc: &str) -> Db {
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(common::sky130().clone()).unwrap();
@@ -115,7 +145,7 @@ fn block_db(sdc: &str) -> Db {
 
 /// The top with one instance of the block for each `(name, extra)`; `extra` hangs a buffer on the
 /// net that drives the block input (more load, a later and slower arrival). `sdc` is added.
-fn top_db(insts: &[(&str, bool)], sdc: &str) -> Db {
+pub(crate) fn top_db(insts: &[(&str, bool)], sdc: &str) -> Db {
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(common::sky130().clone()).unwrap();
@@ -128,7 +158,21 @@ fn top_db(insts: &[(&str, bool)], sdc: &str) -> Db {
     let c = net(&mut t, top, "c");
     top_port(&mut t, top, "c", PortDir::Input, c);
     let mut text = String::from("create_clock -name clk -period 10 [get_ports clk]\n");
+    let blk_clk = if BLOCK_CLK.with(Cell::get) {
+        let k = net(&mut t, top, "ck2");
+        top_port(&mut t, top, "ck2", PortDir::Input, k);
+        k
+    } else {
+        clk
+    };
     for &(n, extra) in insts {
+        let jn = if SPLIT_J.with(Cell::get) && n == "b2" {
+            let j = net(&mut t, top, "c2");
+            top_port(&mut t, top, "c2", PortDir::Input, j);
+            j
+        } else {
+            c
+        };
         let nm = |s: &str| format!("{s}_{n}");
         let (d, qn, o, qq, y, z, k) = (
             net(&mut t, top, &nm("d")),
@@ -162,18 +206,17 @@ fn top_db(insts: &[(&str, bool)], sdc: &str) -> Db {
             .add_inst(sc_db::ROOT_SCOPE, n, top, MasterRef::Module(blk))
             .unwrap();
         for (p, x) in [
-            ("clk", clk),
+            ("clk", blk_clk),
             ("i", qn),
             ("o", o),
             ("q", qq),
-            ("j", c),
+            ("j", jn),
             ("k", k),
         ] {
             let pin = t.add_pin(u, p).unwrap();
             t.connect(pin, Some(x)).unwrap();
         }
-        t.place(u, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
-            .unwrap();
+        place(&mut t, u);
         leaf(
             &mut t,
             top,
@@ -208,7 +251,7 @@ fn top_db(insts: &[(&str, bool)], sdc: &str) -> Db {
 /// Two instances of the block in a chain: `r0 -> b1 (i -> o) -> x -> b2 (i -> o) -> r1`. With
 /// `unique` the second instance is a module of its own (a copy of the block), so that the design
 /// can be timed flat; without it both are instances of `blk`.
-fn chain_db(unique: bool, sdc: &str) -> Db {
+pub(crate) fn chain_db(unique: bool, sdc: &str) -> Db {
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(common::sky130().clone()).unwrap();
@@ -268,8 +311,7 @@ fn chain_db(unique: bool, sdc: &str) -> Db {
             let pin = t.add_pin(u, p).unwrap();
             t.connect(pin, Some(x)).unwrap();
         }
-        t.place(u, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
-            .unwrap();
+        place(&mut t, u);
     }
     t.set_extension(Arc::new(HierRecord::default().with_block("blk")))
         .unwrap();
@@ -284,7 +326,7 @@ fn chain_db(unique: bool, sdc: &str) -> Db {
     db
 }
 
-fn cut_timer(db: &Db) -> Timer {
+pub(crate) fn cut_timer(db: &Db) -> Timer {
     let (mut t, _) = Timer::new_cut_blocks(
         &db.snapshot(),
         &knobs(),
@@ -297,7 +339,13 @@ fn cut_timer(db: &Db) -> Timer {
 }
 
 /// A port of the top with its pin placed, so that a wire model can be built.
-fn top_port(t: &mut Txn<'_>, m: sc_core::id::ModuleId, name: &str, dir: PortDir, n: NetId) {
+pub(crate) fn top_port(
+    t: &mut Txn<'_>,
+    m: sc_core::id::ModuleId,
+    name: &str,
+    dir: PortDir,
+    n: NetId,
+) {
     let p = t.add_port(m, name, None, dir).unwrap();
     t.connect_port(p, Some(n)).unwrap();
     let pin = t.add_io_pin(p).unwrap();
@@ -311,7 +359,7 @@ fn top_port(t: &mut Txn<'_>, m: sc_core::id::ModuleId, name: &str, dir: PortDir,
         .unwrap();
 }
 
-fn flat_timer(db: &Db) -> Timer {
+pub(crate) fn flat_timer(db: &Db) -> Timer {
     let (mut t, _) = Timer::new(
         &db.snapshot(),
         &knobs(),
@@ -323,7 +371,7 @@ fn flat_timer(db: &Db) -> Timer {
     t
 }
 
-fn seeded(db: &Db, cut: bool, s: Seeding) -> Result<Timer, sc_api::diag::Diagnostic> {
+pub(crate) fn seeded(db: &Db, cut: bool, s: Seeding) -> Result<Timer, sc_api::diag::Diagnostic> {
     let (mut t, _) = Timer::new_seeded(
         &db.snapshot(),
         &knobs(),
@@ -335,7 +383,7 @@ fn seeded(db: &Db, cut: bool, s: Seeding) -> Result<Timer, sc_api::diag::Diagnos
     Ok(t)
 }
 
-fn slack(t: &mut Timer, pin: &str, el: El) -> Option<f64> {
+pub(crate) fn slack(t: &mut Timer, pin: &str, el: El) -> Option<f64> {
     let v = t.vertex(pin).unwrap_or_else(|| panic!("no pin {pin}"));
     t.slack(v, SC, el).unwrap().map(|s| s[0].min(s[1]))
 }
@@ -381,7 +429,7 @@ fn exchange(top: &Db, block: &Db) -> Result<Exchanged, sc_api::diag::Diagnostic>
     exchange_in(top, block, MAX_ROUNDS)
 }
 
-fn bits(x: Option<f64>) -> Option<u64> {
+pub(crate) fn bits(x: Option<f64>) -> Option<u64> {
     x.map(f64::to_bits)
 }
 
@@ -390,6 +438,16 @@ fn bits(x: Option<f64>) -> Option<u64> {
 /// through the combinational logic of the block between top registers.
 #[test]
 fn a_block_used_once_gives_the_flat_slacks() {
+    a_block_used_once_gives_the_flat_slacks_in();
+}
+
+#[test]
+fn a_block_used_once_gives_the_flat_slacks_in_gain() {
+    GAIN.with(|g| g.set(true));
+    a_block_used_once_gives_the_flat_slacks_in();
+}
+
+fn a_block_used_once_gives_the_flat_slacks_in() {
     let top = top_db(&[("b1", false)], "");
     let mut flat = flat_timer(&top);
     let mut x = exchange(&top, &block_db(BLOCK_SDC)).unwrap();
@@ -437,6 +495,16 @@ fn a_block_used_once_gives_the_flat_slacks() {
 /// takes the context of the right instance at each of them.
 #[test]
 fn two_instances_take_the_worst_context() {
+    two_instances_take_the_worst_context_in();
+}
+
+#[test]
+fn two_instances_take_the_worst_context_in_gain() {
+    GAIN.with(|g| g.set(true));
+    two_instances_take_the_worst_context_in();
+}
+
+fn two_instances_take_the_worst_context_in() {
     let top = top_db(&[("b1", false), ("b2", true)], "");
     let mut x = exchange(&top, &block_db(BLOCK_SDC)).unwrap();
     let mut f1 = flat_timer(&top_db(&[("b1", false)], ""));
@@ -483,6 +551,16 @@ fn two_instances_take_the_worst_context() {
 /// optimistic than the flat one).
 #[test]
 fn chained_instances_reach_a_fixed_point_at_the_flat_slack() {
+    chained_instances_reach_a_fixed_point_at_the_flat_slack_in();
+}
+
+#[test]
+fn chained_instances_reach_a_fixed_point_at_the_flat_slack_in_gain() {
+    GAIN.with(|g| g.set(true));
+    chained_instances_reach_a_fixed_point_at_the_flat_slack_in();
+}
+
+fn chained_instances_reach_a_fixed_point_at_the_flat_slack_in() {
     let top = chain_db(false, "");
     let mut flat = flat_timer(&chain_db(true, ""));
     let mut x = exchange(&top, &block_db(BLOCK_SDC)).unwrap();
@@ -815,4 +893,190 @@ fn a_maximum_delay_from_a_seeded_port_invents_no_path() {
     // The one path of the top against the maximum delay: the clock-to-output of `r0_b1` and the
     // net to `i`, 8 ns less its arrival.
     assert!(got > 7000.0 && got < 8000.0, "{got}");
+}
+
+/// The block in the gain regime, the exchange with it and the top it gives back.
+struct GainSetup {
+    top: Db,
+    block: Db,
+    x: sc_timing::Exchange,
+}
+
+fn gain_setup() -> GainSetup {
+    GAIN.with(|g| g.set(true));
+    let top = top_db(&[("b1", false)], "");
+    let block = block_db(BLOCK_SDC);
+    let (k, w) = (knobs(), WireKnobs::default());
+    let x = exchange_rounds(
+        &top.snapshot(),
+        &[&block.snapshot()],
+        (&k, &w),
+        (SC, MAX_ROUNDS),
+        &Job::new(None),
+    )
+    .unwrap();
+    GainSetup { top, block, x }
+}
+
+/// The exchange hands back what it ended with, so a caller can drop the timers and build them
+/// again: the top from the times of the blocks and a block from the times of the top give the
+/// slacks of the timers of the last round, bit for bit.
+#[test]
+fn the_exchange_returns_the_seeds_that_rebuild_its_timers_in_gain() {
+    let mut s = gain_setup();
+    let mut top = seeded(&s.top, true, s.x.block_seeding()).unwrap();
+    // A block built with the seeds of the top without the read-side flag is the block timer of
+    // the last round.
+    let mut block = seeded(&s.block, false, s.x.exchange_seeding()).unwrap();
+    for el in El::ALL {
+        for pin in ["r1_b1/D", "r2_b1/D", "r0_b1/Q"] {
+            let (a, b) = (slack(&mut top, pin, el), slack(&mut s.x.top, pin, el));
+            assert!(a.is_some() && bits(a) == bits(b), "{pin} {el:?}");
+        }
+        let (a, b) = (
+            slack(&mut block, "rb/D", el),
+            slack(&mut s.x.blocks[0], "rb/D", el),
+        );
+        assert!(a.is_some() && bits(a) == bits(b), "rb/D {el:?}");
+    }
+}
+
+/// A pin on a path across the block reads the flat slack in a block timer built from the seeds
+/// of the exchange; without the required times of the top at the output ports for the marked
+/// arrivals the same pin reads no slack (the path would read as met).
+#[test]
+fn a_through_path_pin_of_a_block_timer_reads_the_flat_slack_in_gain() {
+    let s = gain_setup();
+    let mut flat = flat_timer(&s.top);
+    let mut with = seeded(&s.block, false, s.x.top_seeding()).unwrap();
+    let mut off = seeded(&s.block, false, s.x.exchange_seeding()).unwrap();
+    // A timer made for reads is never exchanged back.
+    let e = with.port_boundary(SC).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0001", "{}", e.message);
+    assert!(e.message.contains("seeded for reads"), "{}", e.message);
+    assert!(off.port_boundary(SC).is_ok());
+    for el in El::ALL {
+        // The input of `g1` is on the path from the top register through the block to the top
+        // register; its output only on that path.
+        let want = slack(&mut flat, "b1/g1/X", el);
+        assert!(want.is_some(), "{el:?}");
+        assert_eq!(
+            bits(slack(&mut with, "g1/X", el)),
+            bits(want),
+            "g1/X {el:?}"
+        );
+        assert_ne!(bits(slack(&mut off, "g1/X", el)), bits(want), "off {el:?}");
+        // A pin that no path across the block reaches keeps its slack with the flag.
+        assert_eq!(
+            bits(slack(&mut with, "rb/D", el)),
+            bits(slack(&mut off, "rb/D", el)),
+            "rb/D {el:?}"
+        );
+    }
+}
+
+fn inst_named(db: &Db, name: &str) -> sc_core::id::InstId {
+    let snap = db.snapshot();
+    let d = &snap.design;
+    (0..d.insts.len())
+        .find(|&i| *d.insts.alive.get(i) && d.inst_local(i) == name)
+        .map_or_else(|| panic!("inst {name}"), sc_core::id::InstId::new)
+}
+
+/// The key of a view of a whole design with the knobs of the tests.
+fn plain_key() -> sc_timing::TimingKey {
+    sc_timing::TimingKey {
+        tk: knobs(),
+        wk: WireKnobs::default(),
+        bound: 0,
+        per_call: false,
+        self_check: false,
+        unit: None,
+    }
+}
+
+/// The slacks of `pins` in the gain view of `t` for both analysis kinds, after a sync when asked.
+fn view_slacks(
+    t: &mut sc_timing::Timing,
+    db: &Db,
+    env: &sc_kernel::Env,
+    sync: bool,
+) -> Vec<Option<u64>> {
+    let g = t.gain(db, env).unwrap();
+    if sync {
+        g.sync(db, &env.job).unwrap();
+    }
+    let timer = g.timer_mut();
+    let mut out = Vec::new();
+    for el in El::ALL {
+        for pin in ["rb/D", "g1/X", "g2/X"] {
+            out.push(bits(slack(timer, pin, el)));
+        }
+    }
+    out
+}
+
+/// A `GainView` of a seeded unit, synced after an edit of its block, reads what a view built
+/// fresh on the edited block reads, and the edit moved the values.
+#[test]
+fn a_seeded_gain_view_after_a_sync_equals_a_fresh_seeded_build() {
+    use sc_kernel::{Analyses, Env};
+    use sc_timing::{Timing, TimingKey};
+    let mut s = gain_setup();
+    let mut env = Env::default();
+    let key = TimingKey {
+        unit: Some((false, s.x.top_seeding())),
+        ..plain_key()
+    };
+    let mut an = Analyses::new();
+    let mut l = an
+        .lease::<Timing>(&s.block, &mut env, (), key.clone())
+        .unwrap();
+    let before = view_slacks(&mut l, &s.block, &env, false);
+    assert!(before.iter().all(Option::is_some), "{before:?}");
+    let g1 = inst_named(&s.block, "g1");
+    let big = common::sky130().cell("sky130_fd_sc_hd__buf_4").unwrap();
+    let mut t = s.block.begin();
+    t.set_master(g1, MasterRef::LibCell(big)).unwrap();
+    let _ = t.commit("resize");
+    // The same view, kept across the edit, then synced.
+    let after_sync = view_slacks(&mut l, &s.block, &env, true);
+    an.give_back(&s.block, l);
+    let mut an2 = Analyses::new();
+    let mut l2 = an2.lease::<Timing>(&s.block, &mut env, (), key).unwrap();
+    let fresh = view_slacks(&mut l2, &s.block, &env, false);
+    assert_eq!(after_sync, fresh);
+    assert_ne!(after_sync, before, "the edit changed no value");
+}
+
+/// The key of a lease compares the boundary by identity: a whole design equals itself, a unit
+/// equals itself even when its boundary holds a NaN, and another boundary of the same content,
+/// the other kind of unit or the other side are other keys.
+#[test]
+fn a_timing_key_compares_its_seeding_by_identity() {
+    let base = plain_key();
+    assert_eq!(base, base.clone());
+    assert!(base.unit.is_none());
+    let mut b = Boundary::default();
+    b.clocks = vec![sc_timing::ClockSig {
+        name: "clk".to_owned(),
+        period: f64::NAN,
+        edges: vec![],
+    }];
+    let nan = Arc::new(b);
+    let key = |cut: bool, s: Seeding| sc_timing::TimingKey {
+        unit: Some((cut, s)),
+        ..base.clone()
+    };
+    let k = key(false, Seeding::Ports(Arc::clone(&nan)));
+    assert_eq!(k, k.clone(), "a boundary with a NaN is the same value");
+    assert_ne!(k, base);
+    let copy = Arc::new((*nan).clone());
+    assert_ne!(
+        k,
+        key(false, Seeding::Ports(copy)),
+        "the same content is another unit"
+    );
+    assert_ne!(k, key(true, Seeding::Ports(Arc::clone(&nan))));
+    assert_ne!(k, key(false, Seeding::Blocks(Arc::clone(&nan))));
 }

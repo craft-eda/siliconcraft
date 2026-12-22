@@ -797,6 +797,12 @@ const READERS: &[(&str, &str, usize, &str)] = &[
     // The exceptions.
     (
         ".exceptions",
+        "boundary/cons.rs",
+        1,
+        "read once from a built timer to make the constraints of a block",
+    ),
+    (
+        ".exceptions",
         "checks/flop.rs",
         2,
         "the winner of a check and the hold filter: `-to` marks the endpoint",

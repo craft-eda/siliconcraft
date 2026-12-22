@@ -662,6 +662,7 @@ fn run_body(
             bound: u32::try_from(hk.threshold).unwrap_or(u32::MAX),
             per_call: per_round,
             self_check: sc_kernel::self_check_requested(&ctx.env.knobs)?,
+            unit: None,
         },
     )?;
     let hier_state = an.lease::<HierState>(ctx.db, ctx.env, (), per_round)?;

@@ -228,6 +228,32 @@ mod tests {
     }
 
     #[test]
+    fn replacing_the_constraints_keeps_every_scenario_in_a_mode_of_the_new_set() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut db = db(tmp.path());
+        let mut txn = db.begin();
+        txn.set_scenarios(vec![def("a", "ss", "scan", true, true)])
+            .unwrap();
+        let _ = txn.commit("scenarios");
+        let mut txn = db.begin();
+        let e = txn.set_constraints("n.sdc", "func", vec![]).unwrap_err();
+        let (num, text) = code(e);
+        assert_eq!(num, "DB0233");
+        assert!(text.contains("scan") && text.contains("n.sdc"), "{text}");
+        txn.set_constraints("n.sdc", "scan", vec![]).unwrap();
+        let _ = txn.commit("replace");
+        let design = db.snapshot().design.clone();
+        assert_eq!(design.constraints.files, ["n.sdc"]);
+        assert_eq!(design.constraints.file_modes, ["scan"]);
+        let group = db.history().last().unwrap();
+        assert!(matches!(
+            group.ops.as_slice(),
+            [Op::SetConstraints { count: 0 }]
+        ));
+        assert!(group.dirty().constraints);
+    }
+
+    #[test]
     fn none_declared_is_one_implicit_scenario() {
         let tmp = tempfile::tempdir().unwrap();
         let mut db = db(tmp.path());

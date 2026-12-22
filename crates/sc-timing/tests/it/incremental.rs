@@ -3293,6 +3293,7 @@ mod timing {
                 bound: 11,
                 per_call: false,
                 self_check: false,
+                unit: None,
             }
         }
     }

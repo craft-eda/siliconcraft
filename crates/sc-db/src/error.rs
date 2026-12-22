@@ -178,6 +178,8 @@ pub const DB0230: Code = Code::error("DB0230");
 pub const DB0231: Code = Code::error("DB0231");
 /// Code `DB0232`: a module below a block definition is also used outside the block.
 pub const DB0232: Code = Code::error("DB0232");
+/// Code `DB0233`: replacing the constraints would leave a scenario without its mode.
+pub const DB0233: Code = Code::error("DB0233");
 
 /// Code `DB0301`: invalid extension definition.
 pub const DB0301: Code = Code::error("DB0301");
@@ -392,6 +394,20 @@ pub enum DbError {
         /// The mode it is in.
         mode: String,
         /// The file that was to be added.
+        file: String,
+        /// The mode of that file.
+        new_mode: String,
+    },
+    /// Replacing the constraints would leave a declared scenario without its mode.
+    #[error(
+        "scenario {scenario} is in the mode {mode}, which the replacing constraint file {file} (mode {new_mode}) lacks"
+    )]
+    ReplaceLosesMode {
+        /// The scenario.
+        scenario: String,
+        /// The mode it is in.
+        mode: String,
+        /// The file that replaces the constraints.
         file: String,
         /// The mode of that file.
         new_mode: String,
@@ -624,6 +640,7 @@ impl DbError {
             DbError::BlockStale(_) => DB0230,
             DbError::BlockEdit(_) => DB0231,
             DbError::BlockShared(_) => DB0232,
+            DbError::ReplaceLosesMode { .. } => DB0233,
             DbError::CornerDiff { ref code, .. } => code.clone(),
             DbError::NoTop => DB0013,
             DbError::MibEdit { .. } => DB0021,
@@ -1128,6 +1145,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A copy of a block definition (`sc_db::block`) was asked for, and a module below the definition is also instantiated by a module that is not part of the block. The write-back would change that other use too. The message names the module and the instance outside. The copy is not made. Give the block a copy of that module (the stage `uniquify` of `synthesize`). Severity: error.",
     },
     CodeInfo {
+        code: DB0233,
+        summary: "replacing the constraints loses the mode of a scenario",
+        explanation: "The whole constraint set of a design was to be replaced by one file (`Txn::set_constraints`, used for the copy of a block), and a declared scenario is in another mode than the new file. The scenario would be left without its mode. The message names the scenario, its mode and the new file. Take the scenarios of other modes away first. Severity: error.",
+    },
+    CodeInfo {
         code: DB0301,
         summary: "invalid extension definition",
         explanation: "A crate registered an extension definition that breaks a rule of the section registry. The message names the rule: a name that is not lower-case segments joined by '.' (each segment is a lower-case letter followed by lower-case letters, digits and '_'; section names follow the same rule), a name that is already registered or is a core table prefix, a section that does not start with the extension name, sections that are unsorted or repeated, a section that a core table or another extension already owns, a string pool whose `.offsets` and `.bytes` sections do not come in pairs with the same prefix, or no sections at all. The registry is unchanged. This is a bug in the crate that defines the extension. Severity: error.",
@@ -1320,6 +1342,12 @@ mod tests {
             DbError::BlockStale("s".into()),
             DbError::BlockEdit("s".into()),
             DbError::BlockShared("s".into()),
+            DbError::ReplaceLosesMode {
+                scenario: "s".into(),
+                mode: "m".into(),
+                file: "f".into(),
+                new_mode: "n".into(),
+            },
             DbError::ScenarioLosesMode {
                 scenario: "s".into(),
                 mode: "m".into(),

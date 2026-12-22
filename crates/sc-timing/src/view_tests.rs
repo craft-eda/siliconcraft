@@ -892,6 +892,7 @@ mod placed_reads {
             bound: 11,
             per_call: false,
             self_check: false,
+            unit: None,
         };
         let rules = Rules {
             fanout_fallback: None,

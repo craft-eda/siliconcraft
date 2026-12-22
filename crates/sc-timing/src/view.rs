@@ -34,6 +34,7 @@ use sc_core::id::{Epoch, InstId, ModuleId, NetId};
 use sc_db::{Db, Design, DesignPlacement, MasterRef, PlacementView, Snapshot};
 use sc_kernel::{Env, Job, Refresh};
 
+use crate::boundary::Seeding;
 use crate::drc::{DrcNets, DrcReport, LimitMargin};
 use crate::graph::NONE;
 use crate::incr::IncrStats;
@@ -405,6 +406,13 @@ pub struct TimingKey {
     /// `run.self_check`: the timer checks the resolutions that its edits kept against one
     /// global resolution at the end of the step ([`Timer::check_kept_resolution`]).
     pub self_check: bool,
+    /// A timer of a top with cut blocks (`true`) or rooted at a block (`false`), with the
+    /// times of the other side of the boundary ([`crate::boundary`]); `None` for a whole
+    /// design; the gain view only. A key with a unit is equal to another when the boundary is the same value
+    /// (the same `Arc`, never a deep comparison), so a lease is reused only for the unit that
+    /// made it. The timer builds again on every sync ([`Timer::new_seeded`]); the seeding has
+    /// the limits of the exchange (ideal clocks, no wire model).
+    pub unit: Option<(bool, Seeding)>,
 }
 
 impl TimingKey {
@@ -419,6 +427,7 @@ impl TimingKey {
             bound: 0,
             per_call: false,
             self_check: sc_kernel::self_check_requested(&env.knobs)?,
+            unit: None,
         })
     }
 }
@@ -841,15 +850,27 @@ impl GainView {
         let snap = db.snapshot();
         let at = DesignPlacement::of(db.id(), &snap);
         let regime = regime(&snap.design, &at);
-        let (mut timer, _) = Timer::from_db_buffered(
-            db,
-            &at,
-            &mut Estimator::new(),
-            &regime.knobs(&key.tk),
-            &key.wk,
-            None,
-            &env.job,
-        )?;
+        let knobs = regime.knobs(&key.tk);
+        let (mut timer, _) = match &key.unit {
+            None => Timer::from_db_buffered(
+                db,
+                &at,
+                &mut Estimator::new(),
+                &knobs,
+                &key.wk,
+                None,
+                &env.job,
+            )?,
+            Some(unit) => Timer::from_db_seeded(
+                db,
+                &at,
+                &mut Estimator::new(),
+                &knobs,
+                &key.wk,
+                unit.clone(),
+                &env.job,
+            )?,
+        };
         timer.update_full(&env.job)?;
         let mut view = GainView {
             timer,

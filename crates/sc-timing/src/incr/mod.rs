@@ -370,6 +370,41 @@ impl Timer {
         Ok((t, diags))
     }
 
+    /// As [`Timer::from_db`] for the exchange of block port times ([`crate::boundary`]):
+    /// `cut_blocks` keeps each instance of a block as a cell and `seeding` says what starts and
+    /// ends at the cut pins or at the ports. A later [`Timer::sync`] builds again with the same
+    /// seeding (the timer is not patched), and the seeding has the limits of
+    /// [`Timer::new_seeded`].
+    ///
+    /// # Errors
+    /// As [`Timer::new_seeded`] and [`Estimator::sync`].
+    pub fn from_db_seeded(
+        db: &Db,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
+        knobs: &TimingKnobs,
+        wire: &WireKnobs,
+        (cut_blocks, seeding): (bool, crate::boundary::Seeding),
+        job: &Job,
+    ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
+        para.sync(db, placement, job)?;
+        let snap = db.snapshot();
+        let (mut t, diags) = Timer::new_scoped_packed(
+            &snap,
+            placement,
+            para,
+            (knobs, wire, None),
+            (false, crate::timer::ModeSel::Design),
+            (None, cut_blocks, Some(seeding)),
+            job,
+        )?;
+        t.bound = Some((db.id(), snap.epoch));
+        t.para_at = Some((para.id(), para.version()));
+        t.para_bound = para.bound();
+        t.place_at = Some((placement.id(), placement.version()));
+        Ok((t, diags))
+    }
+
     /// Brings the timer up to date with the latest snapshot of `db`, the positions of
     /// `placement` and the wire models of `para`.
     ///

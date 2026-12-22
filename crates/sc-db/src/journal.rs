@@ -450,6 +450,11 @@ pub enum Op {
         /// The number of commands added.
         count: u32,
     },
+    /// `set_constraints`: the whole constraint set was replaced by one file.
+    SetConstraints {
+        /// The number of commands now.
+        count: u32,
+    },
     /// `set_libs`.
     SetLibs {
         /// The library set now loaded.
@@ -790,7 +795,9 @@ impl Group {
                 | Op::AddGcellGrid { .. }
                 | Op::DeleteGcellGrid { .. } => d.floorplan = true,
                 // The timer reads the scenarios with the constraints.
-                Op::AddConstraints { .. } | Op::SetScenarios { .. } => d.constraints = true,
+                Op::AddConstraints { .. } | Op::SetConstraints { .. } | Op::SetScenarios { .. } => {
+                    d.constraints = true;
+                }
                 Op::DeleteGroup { members, .. } => d.insts.extend(members),
                 Op::AddDpRegion { id, .. } | Op::SetDpRecord { id, .. } | Op::SetDpPorts { id } => {
                     d.dp_regions.push(*id);
@@ -1536,6 +1543,7 @@ pub(crate) mod invalidation_tests {
                 Op::AddConstraints { file: 0, count: 1 },
                 d!(constraints: true),
             ),
+            (Op::SetConstraints { count: 2 }, d!(constraints: true)),
             (Op::SetLibs { libs }, d!(library: true, all_placement: true)),
             (
                 Op::SetScenarios {
