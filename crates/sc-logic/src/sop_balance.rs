@@ -63,7 +63,7 @@
 //! every node reads the arrivals and cuts of the nodes below it. It runs on the scratch Bit IR
 //! of one region, and the regions run in parallel.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::algo::{Edit, is_pinned};
 use crate::balance::{BalanceParams, InPlace, NO_IMAGE, Rebuild, Run};
@@ -212,7 +212,7 @@ struct Plan {
     /// The candidate each used AND node takes.
     choice: Vec<u8>,
     /// The covers by `(leaves, table)`; only looked up, never walked.
-    covers: HashMap<(u8, u64), Covers>,
+    covers: BTreeMap<(u8, u64), Covers>,
     /// Whether no switch of the tests is on that lets a node end above its required level.
     rules_hold: bool,
 }
@@ -300,7 +300,7 @@ impl Plan {
             arrival: vec![0; n],
             required: vec![UNUSED; n],
             choice: vec![0; n],
-            covers: HashMap::new(),
+            covers: BTreeMap::new(),
             rules_hold: rules.arrivals,
         };
         for at in 0..plan.order.len() {
@@ -375,7 +375,7 @@ impl Plan {
                 })
                 .collect();
             let key = (len, cut.truth());
-            if let std::collections::hash_map::Entry::Vacant(e) = self.covers.entry(key) {
+            if let std::collections::btree_map::Entry::Vacant(e) = self.covers.entry(key) {
                 let Some(c) = covers_of(len, cut.truth()) else {
                     continue;
                 };
