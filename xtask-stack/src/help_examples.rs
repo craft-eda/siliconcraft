@@ -317,7 +317,69 @@ fn setup(root: &Path, repo: &Path) -> Result<()> {
         "setup: base flow",
         "target/debug/siliconcraft run out/help/base.toml --run-dir out/help/base",
     )?;
-    offload_setup(root, &dir, &offload_engine(repo)?)
+    offload_setup(root, &dir, &offload_engine(repo)?)?;
+    blocks_setup(&dir)
+}
+
+/// The block constraint examples: in `out/help/blocks`, a netlist part of a small made-up design
+/// (four cells of `top/a`, two of `top/b`, a macro of `top/a/mem`, one net), a base floorplan
+/// part with the cells where they are, and a constraint file of two blocks.
+fn blocks_setup(dir: &Path) -> Result<()> {
+    use sc_bundle::{Cluster, FloorplanHeader, FloorplanWriter, NetlistWriter};
+    let b = dir.join("blocks");
+    let fail = |e: sc_api::diag::Diagnostic| anyhow!("{}: {}", e.code().as_str(), e.message);
+    let w = NetlistWriter::create(&b.join("netlist"), 1000).map_err(fail)?;
+    w.column_all("node_w", &[10, 10, 10, 10, 10, 10, 200])
+        .map_err(fail)?;
+    w.column_all("node_h", &[10, 10, 10, 10, 10, 10, 100])
+        .map_err(fail)?;
+    w.column_all("node_kind", &[0u8, 0, 0, 0, 0, 0, 1])
+        .map_err(fail)?;
+    w.column_all("node_cluster", &[0, 0, 0, 0, 1, 1, 2])
+        .map_err(fail)?;
+    w.column_all("net_start", &[0u64, 7]).map_err(fail)?;
+    w.column_all("pin_node", &[0u32, 1, 2, 3, 4, 5, 6])
+        .map_err(fail)?;
+    w.column_all("pin_dx", &[5, 5, 5, 5, 5, 5, 20])
+        .map_err(fail)?;
+    w.column_all("pin_dy", &[5, 5, 5, 5, 5, 5, 10])
+        .map_err(fail)?;
+    let clusters = ["top/a", "top/b", "top/a/mem"]
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Cluster {
+            name: format!("c{i}"),
+            path: (*p).to_owned(),
+        })
+        .collect();
+    let nh = w.finish(clusters).map_err(fail)?;
+    let header = FloorplanHeader {
+        die: [0, 0, 1000, 1000],
+        rows: None,
+        blocks: Vec::new(),
+    };
+    let f = FloorplanWriter::create(&b.join("floorplan"), nh, header).map_err(fail)?;
+    f.column_all("node_x", &[50, 60, 70, 80, 600, 610, 100])
+        .map_err(fail)?;
+    f.column_all("node_y", &[50, 50, 50, 50, 50, 50, 200])
+        .map_err(fail)?;
+    f.column_all("node_fixed", &[0u8, 0, 0, 0, 0, 0, 1])
+        .map_err(fail)?;
+    f.column_all("node_orient", &[0u8; 7]).map_err(fail)?;
+    f.column_all("node_box", &[0u32; 7]).map_err(fail)?;
+    f.column_all("node_block", &[-1i32; 7]).map_err(fail)?;
+    f.column_all("box", &[0, 0, 1000, 1000]).map_err(fail)?;
+    f.finish().map_err(fail)?;
+    std::fs::write(
+        b.join("blocks.toml"),
+        "format = \"sc.blocks\"\nversion = 1\nmax_utilisation = 0.8\n\n\
+         [[block]]\npath = \"top/a\"\nkind = \"hard\"\nat_um = [0.0, 0.0]\nsize_um = [0.4, 0.4]\norient = \"FN\"\n\
+         routing = { policy = \"over\", h = 1.0, v = 0.5 }\n\n\
+         [[block]]\npath = \"top/b\"\nkind = \"soft\"\nat_um = [0.5, 0.0]\nsize_um = [0.4, 0.4]\norient = \"N\"\n\
+         density_cap = 0.7\n\n\
+         [[macro_rule]]\npath = \"top/a/mem\"\nanchor = \"die\"\n",
+    )?;
+    Ok(())
 }
 
 /// Builds the test engine of the offload examples in the repository `repo`; its path.

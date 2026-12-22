@@ -2177,7 +2177,16 @@ need = "Give a placement problem to another program and read its result back, ch
 reference = "Bookshelf text files"
 status = "in-progress"
 issues = [75]
-note = "Netlist, floorplan and result parts as a JSON manifest plus raw column files named by hash; readers check every column before use. The library reads and writes the parts; no command uses them."
+note = "Netlist, floorplan and result parts as a JSON manifest plus raw column files named by hash; readers check every column before use. The floorplan constraint commands write a floorplan part; the offload commands send parts as inputs."
+
+[[capability]]
+docs = "design/placement/blocks"
+name = "Floorplan constraints over a hierarchy"
+need = "State blocks over hierarchy paths (shape, position, orientation, hard or soft, routing over the block, macro anchors and arrays, blockages) and turn them into a floorplan a placer reads"
+reference = "DEF regions and their fence and guide types"
+status = "in-progress"
+issues = [75, 216]
+note = "A TOML constraint file is checked against a netlist part and a base floorplan part of the placement bundle and resolved into a new floorplan part: node boxes, nodes moved and mirrored with their blocks, macro anchors and arrays, mirrored pin offsets, blockages and utilisation per block. Block shapes are given; no step derives them from a placement."
 
 [[capability]]
 guide = "working/threads#remote-jobs"

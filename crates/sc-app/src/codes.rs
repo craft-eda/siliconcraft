@@ -1884,6 +1884,11 @@ pub fn registered() -> Vec<CrateCodes> {
             about: "The placement bundle (`BND`).",
             codes: &[sc_bundle::codes::CODES],
         },
+        CrateCodes {
+            krate: "sc-blocks",
+            about: "The floorplan constraints over a hierarchy (`BLK`).",
+            codes: &[sc_blocks::CODES],
+        },
     ];
     all.extend(equiv_codes());
     all.push(CrateCodes {

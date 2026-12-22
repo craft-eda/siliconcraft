@@ -1,0 +1,23 @@
+[package]
+name = "sc-blocks"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sc-api = { path = "../sc-api" }
+sc-bundle = { path = "../sc-bundle" }
+sc-core = { path = "../sc-core", features = ["serde"] }
+sc-kernel = { path = "../sc-kernel" }
+serde = { version = "1.0.229", features = ["derive"] }
+# The constraint file is TOML, as the host configuration of the offload commands.
+toml = "1.1.7"
+
+[dev-dependencies]
+rayon = "1.12.0"
+tempfile = "3.27.0"
+toml = "1.1.7"

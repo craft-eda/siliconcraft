@@ -72,6 +72,8 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Fixed cell | A library cell that the RTL instantiates, kept as it is in the Bit IR. Its pins are named by their index in the master. | `sc_bit::CellKind::Fixed` |
 | Fixed-point scale | The declared number of fractional bits used to turn floats into integers, so sums do not depend on order. | `kernel::FixedScale` |
 | Flatten | Moving the cells of every module instance into the top module with joined names, and recording the instance tree in the design. | `db::flatten` |
+| Floorplan block | A hierarchy path with a shape, a position, an orientation of the mirror set, a kind (hard or soft) and a routing policy, stated in a floorplan constraint file; a node belongs to the innermost floorplan block that holds the path of its cluster. | `sc_blocks::Block` |
+| Floorplan constraint file | The TOML file (`sc.blocks`) of floorplan blocks, masters, blockages, macro rules and macro arrays that resolve turns into a floorplan part of the placement bundle. | `sc_blocks::Constraints` |
 | Flow | A tree of steps: each step reads one input, the previous step's output or the step named by `after`. | `app::Flow` |
 | Free value | A bit that the Word IR leaves open (an `undef`, an index past the end, a division by zero and the other cases of the format page). In the Lean export it is a field of the structure `Free`, so a proof holds for every value. | `sc_word_lean::Interface::free` |
 | Flow file | The TOML file that defines a flow. | |
@@ -105,6 +107,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Live attach | Connecting a GUI to a running headless session to follow snapshots and event streams without blocking the engine. | `rpc` |
 | Logic optimisation job | The logic between the cut points of one module or datapath region, exported as an AIGER file; the stage `logic_opt` exports the whole module as one job to count its gates. | `sc_bit::aiger::module_job` |
 | Machine class | A set of machines that run with the same identity tuple. | |
+| Macro array | The macros under a hierarchy path laid out as islands of rows and columns, relative to their floorplan block or to the die, in a floorplan constraint file. | `sc_blocks::MacroArray` |
 | Manifest | The table at the end of a checkpoint that lists every section with one blake3 hash per chunk, and whose own hash in the header identifies the checkpoint content. | `db::checkpoint::Manifest` |
 | Metric | A named numeric value recorded per step or per iteration in `metrics.parquet`. | `api::event::Metric` |
 | Miter | The sequential circuit that holds Gold and Impl side by side with one bad-state literal per output bit, `!(gold_x \| gold_v == impl)`. It is written as `model.aig`. | `sc_equiv_model::miter` |

@@ -39,6 +39,7 @@
 "sc-sim" = 2
 "sc-io" = 2
 "sc-worker" = 2
+"sc-blocks" = 2
 "sc-slang" = 2
 "sc-ghdl" = 2
 "sc-frontend" = 2
@@ -78,6 +79,7 @@
 "sc-equiv-search" = 3
 "sc-equiv-cert" = 3
 "sc-cmd-base" = 4
+"sc-cmd-blocks" = 4
 "sc-cmd-io" = 4
 "sc-cmd-offload" = 4
 "sc-cmd-pass" = 4
@@ -118,6 +120,7 @@
 "sc-replay" = ["sc-power"]
 "sc-irtext" = ["sc-db"]
 "sc-worker" = ["sc-kernel"]
+"sc-blocks" = ["sc-kernel"]
 "sc-pass" = ["sc-kernel"]
 "sc-frontend" = ["sc-kernel", "sc-slang", "sc-ghdl", "sc-worker"]
 "sc-slang" = ["sc-worker"]

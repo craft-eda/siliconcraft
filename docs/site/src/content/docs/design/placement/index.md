@@ -27,3 +27,4 @@ flowchart TD
 7. [Comparison with the reference flow](/design/placement/reference-comparison/): our placement against OpenROAD-flow-scripts on the same netlist, with and without `repair_design`.
 8. [Wire demand](/design/placement/wire-demand/): the RUDY wire-demand map of a placed design and its density summary.
 9. [Placement bundle](/design/placement/placement-bundle/): the exchange of a placement problem with another program, as hashed column files.
+10. [Floorplan constraints over a hierarchy](/design/placement/blocks/): blocks over hierarchy paths, resolved into a floorplan part of the bundle.

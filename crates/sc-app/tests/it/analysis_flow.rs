@@ -359,6 +359,14 @@ fn probes(out: &Path) -> Vec<(&'static str, serde_json::Value)> {
 /// The query commands of the registry that the test does not run between the repair steps, each
 /// with what it needs that the design of this file does not have.
 const NOT_PROBED: &[(&str, &str)] = &[
+    (
+        "blocks.check",
+        "a floorplan constraint file and the parts of a placement bundle",
+    ),
+    (
+        "blocks.resolve",
+        "a floorplan constraint file and the parts of a placement bundle",
+    ),
     ("cts.check", "the clock cells of a kit (`cts.cells`)"),
     ("cts.report", "a clock tree"),
     ("db.migrate", "a checkpoint file of an older format"),

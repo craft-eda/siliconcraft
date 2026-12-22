@@ -44,6 +44,7 @@ sc-frontend = { path = "../crates/sc-frontend" }
 sc-grid = { path = "../crates/sc-grid" }
 sc-format = { path = "../crates/sc-format" }
 sc-bookshelf = { path = "../crates/sc-bookshelf" }
+sc-bundle = { path = "../crates/sc-bundle" }
 sc-routefmt = { path = "../crates/sc-routefmt" }
 sc-gds = { path = "../crates/sc-gds" }
 sc-io = { path = "../crates/sc-io" }

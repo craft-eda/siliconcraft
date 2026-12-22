@@ -4923,11 +4923,13 @@ dependencies = [
  "sc-api",
  "sc-bit",
  "sc-blif",
+ "sc-blocks",
  "sc-bookshelf",
  "sc-buffer",
  "sc-bundle",
  "sc-check",
  "sc-cmd-base",
+ "sc-cmd-blocks",
  "sc-cmd-io",
  "sc-cmd-offload",
  "sc-cmd-pass",
@@ -5020,6 +5022,20 @@ dependencies = [
  "proptest",
  "sc-aiger",
  "sc-api",
+]
+
+[[package]]
+name = "sc-blocks"
+version = "0.0.0"
+dependencies = [
+ "rayon",
+ "sc-api",
+ "sc-bundle",
+ "sc-core",
+ "sc-kernel",
+ "serde",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]
@@ -5121,6 +5137,18 @@ dependencies = [
  "sc-kernel",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "sc-cmd-blocks"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-blocks",
+ "sc-bundle",
+ "sc-kernel",
+ "schemars 1.2.3",
+ "serde",
 ]
 
 [[package]]
@@ -8512,6 +8540,7 @@ dependencies = [
  "sc-blif",
  "sc-bookshelf",
  "sc-buffer",
+ "sc-bundle",
  "sc-check",
  "sc-cli",
  "sc-cmd-base",

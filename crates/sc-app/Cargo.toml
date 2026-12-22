@@ -36,6 +36,7 @@ sc-size = { path = "../sc-size" }
 sc-check = { path = "../sc-check" }
 sc-cmd-base = { path = "../sc-cmd-base" }
 sc-cmd-io = { path = "../sc-cmd-io" }
+sc-cmd-blocks = { path = "../sc-cmd-blocks" }
 sc-cmd-offload = { path = "../sc-cmd-offload" }
 sc-cmd-pass = { path = "../sc-cmd-pass" }
 sc-cmd-synth = { path = "../sc-cmd-synth" }
@@ -51,6 +52,7 @@ sc-cts = { path = "../sc-cts" }
 sc-drc = { path = "../sc-drc" }
 sc-floorplan = { path = "../sc-floorplan" }
 sc-macro = { path = "../sc-macro" }
+sc-blocks = { path = "../sc-blocks" }
 sc-bundle = { path = "../sc-bundle" }
 sc-grid = { path = "../sc-grid" }
 sc-place = { path = "../sc-place" }

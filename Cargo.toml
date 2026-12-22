@@ -83,6 +83,8 @@ default-members = [
   "crates/sc-verilog",
   "crates/sc-bookshelf",
   "crates/sc-bundle",
+  "crates/sc-blocks",
+  "crates/sc-cmd-blocks",
   "crates/sc-routefmt",
   "crates/sc-gds",
   "crates/sc-testdata",

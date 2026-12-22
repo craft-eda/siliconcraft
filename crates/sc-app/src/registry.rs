@@ -155,7 +155,7 @@ fn add_standard_knobs(reg: &mut Registry) {
 }
 
 /// The one list of the crates that register commands, in registration order.
-pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 8] {
+pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 9] {
     [
         CrateEntry {
             krate: OWNER_APP,
@@ -174,6 +174,12 @@ pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 8] {
             about: "The commands that read and write design files, and the hierarchy commands.",
             codes: &[],
             register: |reg, build| sc_cmd_io::register(reg, &build.text),
+        },
+        CrateEntry {
+            krate: "sc-cmd-blocks",
+            about: "The floorplan constraint commands over the placement bundle (`BLK` of `sc-blocks`).",
+            codes: &[],
+            register: |reg, _| sc_cmd_blocks::register(reg),
         },
         CrateEntry {
             krate: "sc-cmd-offload",
