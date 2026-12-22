@@ -439,29 +439,40 @@ fn mark_of(cx: &mut Cx<'_>, an: &mut Analyses, h: &mut dyn RoundHooks) -> sc_ker
     an.mark(cx.db, &mut [st])
 }
 
+/// The parts of a round that its second way reads, as `one_round` holds them.
+#[derive(Clone, Copy)]
+struct RoundParts<'a> {
+    r: &'a Rounds<'a>,
+    hooks: &'a Hooks,
+    round: u32,
+    snap: &'a Snapshot,
+    /// The generator with no arrival-driven form.
+    plain: &'a RemapGenerator<'a>,
+    /// The code and the subject of a failed take-back.
+    undo: (&'a Code, &'a str),
+}
+
 /// The second way of round `round`, when the first way `first` spliced a region in an
 /// arrival-driven form and `plain` is the generator without them: `first` (scored `forms`) is
 /// taken back to `mark` and the round runs with `plain`. Returns the way that stays, its flow
 /// and its open mark; the way with the forms is made again when it wins.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the parts of a round, as one_round holds them"
-)]
 fn both_ways(
     cx: &mut Cx<'_>,
     an: &mut Analyses,
-    r: &Rounds<'_>,
     h: &mut dyn RoundHooks,
-    hooks: &Hooks,
-    round: u32,
-    snap: &Snapshot,
-    plain: &RemapGenerator<'_>,
-    undo: (&Code, &str),
+    of: &RoundParts<'_>,
     first: &Way,
     forms: RoundScore,
     mark: sc_kernel::Mark,
 ) -> Result<(Way, Flow, sc_kernel::Mark), RoundError> {
-    let (code, what) = undo;
+    let RoundParts {
+        r,
+        hooks,
+        round,
+        snap,
+        plain,
+        undo: (code, what),
+    } = *of;
     take_back(cx, an, mark, h, code, what)?;
     let mut mark = mark_of(cx, an, h);
     // The second way says nothing until it is known to stay.
@@ -555,9 +566,15 @@ fn one_round(
         && way.rep.decomposed > 0
     {
         if let (Flow::Judge, Some(forms)) = (flow, h.score()) {
-            (way, flow, mark) = both_ways(
-                cx, an, r, h, &hooks, round, &snap, plain, undo, &way, forms, mark,
-            )?;
+            let parts = RoundParts {
+                r,
+                hooks: &hooks,
+                round,
+                snap: &snap,
+                plain,
+                undo,
+            };
+            (way, flow, mark) = both_ways(cx, an, h, &parts, &way, forms, mark)?;
         } else {
             // A round with no worst slack is not compared; its notes are due.
             h.notes(cx.env, None, &way.rep);

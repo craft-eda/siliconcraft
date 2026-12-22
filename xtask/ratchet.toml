@@ -1,7 +1,7 @@
 # Ratchets (see `src/ratchet.rs`): debts that may only shrink. `cargo xtask ratchet --bless`
 # rewrites this file from the code and refuses to raise a count or add a file.
 
-too-many-lines = 699
+too-many-lines = 698
 too-many-arguments = 201
 
 hash-collections = [

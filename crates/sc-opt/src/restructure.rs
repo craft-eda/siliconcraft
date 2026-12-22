@@ -462,7 +462,7 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
             // them. One more run of the round with no form; it costs a repair, so it runs
             // only here.
             let retry = block.decomposed > 0 && !again && !armed(RestructureFault::NoFallback);
-            let why = take_back(subject, env, mark, round, &what, &block, &j, retry)?;
+            let why = take_back(subject, env, mark, round, &what, &block, (&j, retry))?;
             out.undone_rounds += 1;
             let Some(why) = why else {
                 again = true;
@@ -657,10 +657,6 @@ fn round_text(round: u32, block: &Block, j: &Judgement) -> String {
 /// Takes the block of round `round` back to `mark`, covers and repair, and says why
 /// (`OPT0167` for the design rules, else `OPT0160`): the stop of the rounds. With `retry` the
 /// rounds do not end: the round runs once more with no arrival-driven form (`OPT0234`).
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the parts of a judged round, as the loop holds them"
-)]
 fn take_back(
     subject: &mut NetlistSubject,
     env: &mut Env,
@@ -668,8 +664,7 @@ fn take_back(
     round: u32,
     what: &str,
     block: &Block,
-    j: &Judgement,
-    retry: bool,
+    (j, retry): (&Judgement, bool),
 ) -> Result<Option<&'static str>, Diagnostic> {
     let mut an = sc_kernel::take(env);
     let r = an
