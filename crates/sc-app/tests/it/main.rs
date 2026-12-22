@@ -14,6 +14,7 @@ mod cmd_io_def;
 mod cmd_io_library;
 mod cmd_io_sdc;
 mod cmd_io_verilog;
+mod cmd_io_word;
 mod cmd_synth_tie_tests;
 mod command_history;
 mod command_rollback;

@@ -33,6 +33,9 @@ pub const SDF_WRITE_MODES: Code = Code::error("APP1445");
 /// `design.block` names a definition that no module of the Word IR or of the design comes from.
 pub const BLOCK_UNKNOWN: Code = Code::error("APP1446");
 
+/// `io.write_word` or `io.write_lean` on a design that holds no frozen Word IR.
+pub const WORD_NO_GOLDEN: Code = Code::error("APP1470");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -104,5 +107,10 @@ pub const CODES: &[CodeInfo] = &[
         code: BLOCK_UNKNOWN,
         summary: "design.block names no definition",
         explanation: "`design.block` was given a name that no module of the Word IR and no module of the design comes from. A module comes from a definition when it is named like it, or has a copy link to it (another parameter set in the Word IR, or a copy made by the `uniquify` stage of `synthesize`). The message names the module. Check the spelling: the name is the RTL name of the module, as `read` and `elaborate` have it. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: WORD_NO_GOLDEN,
+        summary: "the design holds no frozen Word IR",
+        explanation: "`io.write_word` and `io.write_lean` read the frozen copy of the Word IR that `elaborate` writes, and the design has none. Run `elaborate` first. `io.write_lean` also takes a Word IR text file in `word`. Severity: error.",
     },
 ];
