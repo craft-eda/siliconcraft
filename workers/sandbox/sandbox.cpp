@@ -385,10 +385,18 @@ int sandboxProbe(SandboxChoice choice, std::ostream& out) {
 
 #elif defined(__APPLE__)
 
+#include <cstdint>
 #include <fcntl.h>
 #include <ostream>
-#include <sandbox.h>
 #include <unistd.h>
+
+// The two entry points of the macOS sandbox, as sandbox(7) and the header `sandbox.h` of the SDK
+// declare them. They are declared here because this folder is on the include path of the
+// workers and its own `sandbox.h` hides the one of the SDK.
+extern "C" {
+int sandbox_init(const char* profile, uint64_t flags, char** errorbuf);
+void sandbox_free_error(char* errorbuf);
+}
 
 namespace sc {
 
