@@ -30,8 +30,9 @@
 //! on the design page.
 //!
 //! **Memory.** The plane holds 2 edges per tile (capacity 8 bytes, demand 4, history 4, cost
-//! 8), 3 search states per tile (16 bytes each), 4 bytes per tile for the sinks and per segment its route tiles (4 bytes each);
-//! it is sized by the design, as the demand map is.
+//! 8), 6 search states per tile (16 bytes each: 3 for the search from the sources, 3 for the
+//! search from the sinks), 4 bytes per tile for the sinks and per segment its route tiles (4
+//! bytes each); it is sized by the design, as the demand map is.
 
 pub mod assign;
 pub mod plane;

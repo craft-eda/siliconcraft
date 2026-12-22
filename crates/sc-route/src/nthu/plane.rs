@@ -137,7 +137,12 @@ pub struct Plane {
     /// The length term of a refinement search: [`REFINE_LENGTH`] or 0.
     len: f64,
     faults: Faults,
+    /// The search states: per tile 3 for the search from the sources (the arrival direction) and
+    /// 3 for the search from the sinks (the direction of the next edge), in one stripe so a step
+    /// reads one place.
     state: Vec<State>,
+    /// The pops of the last search.
+    pops: u64,
     sinks: Vec<u32>,
     epoch: u32,
     own: Vec<u32>,
@@ -170,6 +175,95 @@ struct State {
 /// order as the value does), then its index. The order of keys is the order of `(distance, index)`.
 fn queue_key(dist: f64, st: usize) -> u128 {
     (u128::from(dist.to_bits()) << 32) | st as u128
+}
+
+/// The room the two ends of a search give the limit that cuts states: the sums of the two ends
+/// add the same edges in another order, so they differ from the sums of one end in the last
+/// bits.
+const LIMIT_SLACK: f64 = 1.0 + 1.0e-9;
+
+/// The cost of the edges for one search, with the fields read once.
+#[derive(Clone, Copy)]
+struct Steps<'a> {
+    own: &'a [u32],
+    cost: &'a [f64],
+    dem: &'a [i32],
+    cap: &'a [f64],
+    own_ep: u32,
+    refine: bool,
+    len: f64,
+}
+
+impl Steps<'_> {
+    /// The cost of edge `e` for the net of the last [`Plane::begin_net`] and whether the net
+    /// holds it. An edge of the net costs 0. The refinement stage (paper p. 1934) costs 1 for an
+    /// edge that one more wire would overflow, else 0; the source breaks ties by the length, then
+    /// the bends, and the two small terms do the same on one number.
+    #[inline]
+    fn of(&self, e: usize) -> (f64, bool) {
+        if self.own[e] == self.own_ep {
+            (0.0, true)
+        } else if self.refine {
+            if f64::from(self.dem[e]) + 1.0 > self.cap[e] {
+                (1.0 + self.len, false)
+            } else {
+                (self.len, false)
+            }
+        } else {
+            (self.cost[e], false)
+        }
+    }
+}
+
+/// The distance at the top of a queue, infinity when it is empty. An entry of a state that has a
+/// shorter distance now may be at the top; its distance is still at most every distance in the
+/// queue, which is all the search needs of it.
+#[inline]
+fn top_of(heap: &QuaternaryHeap<Reverse<u128>>) -> f64 {
+    heap.peek().map_or(f64::INFINITY, |&Reverse(key)| {
+        f64::from_bits((key >> 32) as u64)
+    })
+}
+
+/// The cost of the bend where a path that arrived in direction `d` goes on in direction `c`
+/// (0: none, or no bend is charged there).
+#[inline]
+fn joint(d: usize, c: usize, bend: f64) -> f64 {
+    if d != 0 && c != 0 && d != c {
+        bend
+    } else {
+        0.0
+    }
+}
+
+/// What the other end of the search has at tile `t` for the state `(t, d)` of this end, as
+/// `(rest, meet)`. `rest` is a lower bound on the cost of the rest of a path: the distance of a
+/// state the other end has settled, plus the bend where the two meet, and for a state it has not
+/// settled the top of its queue (every distance in the queue and beyond it is at least that);
+/// the states with a distance up to the top are settled. `meet` is the least cost of a path
+/// through a state the other end has reached there (infinity when it has reached none).
+#[inline]
+fn at_tile(
+    other: &[State],
+    t: usize,
+    base: usize,
+    d: usize,
+    top: f64,
+    ep: u32,
+    bend: f64,
+) -> (f64, f64) {
+    let (mut rest, mut meet) = (f64::INFINITY, f64::INFINITY);
+    for c in 0..3 {
+        let s = other[t * 6 + base + c];
+        if s.stamp == ep {
+            let v = s.dist + joint(d, c, bend);
+            meet = meet.min(v);
+            rest = rest.min(if s.dist <= top { v } else { top });
+        } else {
+            rest = rest.min(top);
+        }
+    }
+    (rest, meet)
 }
 
 /// The edge between adjacent tiles `a` and `b`.
@@ -400,7 +494,8 @@ impl Plane {
             refine: false,
             len: 0.0,
             faults,
-            state: vec![State::default(); 3 * n],
+            state: vec![State::default(); 6 * n],
+            pops: 0,
             sinks: vec![0; n],
             epoch: 0,
             own: vec![0; 2 * n],
@@ -580,21 +675,20 @@ impl Plane {
         (t as usize % self.nx, t as usize / self.nx)
     }
 
-    fn step_cost(&self, e: usize) -> f64 {
-        if self.held_now(e) {
-            0.0
-        } else if self.refine {
-            // The refinement stage (paper p. 1934): 1 for an edge that one more wire would
-            // overflow, else 0. The source breaks ties by the length, then the bends; the two
-            // small terms do the same on one number.
-            if f64::from(self.dem[e]) + 1.0 > self.cap[e] {
-                1.0 + self.len
-            } else {
-                self.len
-            }
-        } else {
-            self.cost[e]
+    fn steps(&self) -> Steps<'_> {
+        Steps {
+            own: &self.own,
+            cost: &self.cost,
+            dem: &self.dem,
+            cap: &self.cap,
+            own_ep: self.own_ep,
+            refine: self.refine,
+            len: self.len,
         }
+    }
+
+    fn step_cost(&self, e: usize) -> f64 {
+        self.steps().of(e).0
     }
 
     /// The cost of a route for the net of the last [`Plane::begin_net`]: the cost of each edge
@@ -615,17 +709,39 @@ impl Plane {
         c
     }
 
-    /// Dijkstra over (tile, arrival direction) from `sources` to the first sink tile settled,
-    /// inside `bx = (x0, y0, x1, y1)`. With `mono` only steps that come closer to that tile.
-    /// Paths dearer than `bound` are dropped. The cost of an edge the net holds is 0 and a bend
-    /// on it costs nothing; a bend on a new edge costs `floor(4 b)`. Returns the path from a
-    /// source to a sink and its cost.
+    /// The shortest path from `sources` to a sink tile inside `bx = (x0, y0, x1, y1)`, over
+    /// (tile, arrival direction), and its cost; `None` when no path costs `bound` or less. With
+    /// `mono` the search is the monotonic one of [`Plane::search_mono`], else the two-ended one of
+    /// [`Plane::search_two`]. The cost of an edge the net holds is 0 and a bend on it costs
+    /// nothing; a bend on a new edge costs `floor(4 b)`.
     pub fn search(
         &mut self,
         sources: &[Tile],
         sinks: &[Tile],
         bx: (usize, usize, usize, usize),
         mono: Option<Tile>,
+        bound: f64,
+    ) -> Option<(Vec<Tile>, f64)> {
+        match mono {
+            Some(t) => self.search_mono(sources, sinks, bx, t, bound),
+            None => self.search_two(sources, sinks, bx, bound),
+        }
+    }
+
+    /// The pops of the queues in the last search, stale entries included.
+    #[must_use]
+    pub fn last_pops(&self) -> u64 {
+        self.pops
+    }
+
+    /// Dijkstra from `sources` to the first sink tile settled, with only the steps that come
+    /// closer to the tile `to`. The queue pops by distance, then state.
+    fn search_mono(
+        &mut self,
+        sources: &[Tile],
+        sinks: &[Tile],
+        bx: (usize, usize, usize, usize),
+        to: Tile,
         bound: f64,
     ) -> Option<(Vec<Tile>, f64)> {
         self.epoch += 1;
@@ -639,7 +755,7 @@ impl Plane {
         let bend_on_held = self.faults.bend_on_held || self.refine;
         let mut heap: QuaternaryHeap<Reverse<u128>> = QuaternaryHeap::new();
         for &s in sources {
-            let st = s as usize * 3;
+            let st = s as usize * 6;
             if self.state[st].stamp != ep || self.state[st].dist > 0.0 {
                 self.state[st] = State {
                     dist: 0.0,
@@ -649,69 +765,44 @@ impl Plane {
                 heap.push(Reverse(queue_key(0.0, st)));
             }
         }
-        let target = mono.map(|t| self.xy(t));
-        let (w, h) = (self.nx, self.ny);
-        // With one column `edge_between` reads a vertical step as a horizontal one (its first
-        // test, `b == a + 1`, holds), so such a plane keeps that function; with more columns the
-        // edge of a step is known from the tile.
-        let by_tile = nx > 1;
-        let (refine, len, own_ep) = (self.refine, self.len, self.own_ep);
-        let (own, cost, dem, cap) = (&self.own, &self.cost, &self.dem, &self.cap);
+        let (mx, my) = self.xy(to);
+        let steps = Steps {
+            own: &self.own,
+            cost: &self.cost,
+            dem: &self.dem,
+            cap: &self.cap,
+            own_ep: self.own_ep,
+            refine: self.refine,
+            len: self.len,
+        };
+        let mut pops = 0_u64;
         while let Some(Reverse(key)) = heap.pop() {
+            pops += 1;
             let st = (key & 0xffff_ffff) as usize;
             let g = f64::from_bits((key >> 32) as u64);
             let cur = self.state[st];
             if cur.stamp != ep || g > cur.dist {
                 continue;
             }
-            let t = st / 3;
-            let dir = st % 3;
+            let t = st / 6;
+            let dir = st % 6;
             if self.sinks[t] == ep {
+                self.pops = pops;
                 return Some((self.path_to(st), g));
             }
             let (x, y) = (t % nx, t / nx);
-            // Right, left, up, down; the edge is into the higher tile of the pair.
-            for (k, nd) in [1_usize, 1, 2, 2].into_iter().enumerate() {
-                let (px, py) = match k {
-                    0 => (x + 1, y),
-                    1 => (x.wrapping_sub(1), y),
-                    2 => (x, y + 1),
-                    _ => (x, y.wrapping_sub(1)),
+            for k in 0..4 {
+                let Some((px, py, nt, e, nd)) = self.neighbour(t, x, y, k) else {
+                    continue;
                 };
-                if px < bx.0 || px > bx.2 || py < bx.1 || py > bx.3 || px >= w || py >= h {
+                if px < bx.0 || px > bx.2 || py < bx.1 || py > bx.3 {
                     continue;
                 }
-                if let Some((mx, my)) = target {
-                    let closer =
-                        px.abs_diff(mx) < x.abs_diff(mx) || py.abs_diff(my) < y.abs_diff(my);
-                    if !closer {
-                        continue;
-                    }
+                let closer = px.abs_diff(mx) < x.abs_diff(mx) || py.abs_diff(my) < y.abs_diff(my);
+                if !closer {
+                    continue;
                 }
-                let nt = py * nx + px;
-                let e = if by_tile {
-                    match k {
-                        0 => nt * 2,
-                        1 => t * 2,
-                        2 => nt * 2 + 1,
-                        _ => t * 2 + 1,
-                    }
-                } else {
-                    edge_between(nx, t as Tile, nt as Tile)
-                };
-                // `step_cost` of the edge, with the fields read once for the whole search.
-                let held = own[e] == own_ep;
-                let mut step = if held {
-                    0.0
-                } else if refine {
-                    if f64::from(dem[e]) + 1.0 > cap[e] {
-                        1.0 + len
-                    } else {
-                        len
-                    }
-                } else {
-                    cost[e]
-                };
+                let (mut step, held) = steps.of(e);
                 if dir != 0 && dir != nd && (bend_on_held || !held) {
                     step += bend;
                 }
@@ -719,7 +810,7 @@ impl Plane {
                 if ng > bound {
                     continue;
                 }
-                let ns = nt * 3 + nd;
+                let ns = nt * 6 + nd;
                 let nsr = &mut self.state[ns];
                 if nsr.stamp != ep || ng < nsr.dist {
                     *nsr = State {
@@ -731,16 +822,227 @@ impl Plane {
                 }
             }
         }
+        self.pops = pops;
         None
+    }
+
+    /// The neighbour `k` (right, left, up, down) of tile `t` at `(x, y)`: its column and row, its
+    /// tile, the edge between and the direction of the edge (1 horizontal, 2 vertical); `None`
+    /// outside the grid. With one column `edge_between` reads a vertical step as a horizontal
+    /// one (its first test, `b == a + 1`, holds), so such a plane keeps that function; with more
+    /// columns the edge of a step is known from the tile.
+    #[inline]
+    fn neighbour(
+        &self,
+        t: usize,
+        x: usize,
+        y: usize,
+        k: usize,
+    ) -> Option<(usize, usize, usize, usize, usize)> {
+        let (px, py, nd) = match k {
+            0 => (x + 1, y, 1),
+            1 => (x.wrapping_sub(1), y, 1),
+            2 => (x, y + 1, 2),
+            _ => (x, y.wrapping_sub(1), 2),
+        };
+        if px >= self.nx || py >= self.ny {
+            return None;
+        }
+        let nt = py * self.nx + px;
+        let e = if self.nx > 1 {
+            match k {
+                0 => nt * 2,
+                1 => t * 2,
+                2 => nt * 2 + 1,
+                _ => t * 2 + 1,
+            }
+        } else {
+            edge_between(self.nx, t as Tile, nt as Tile)
+        };
+        Some((px, py, nt, e, nd))
+    }
+
+    /// Dijkstra from `sources` to the first sink tile settled, from both ends (bidirectional
+    /// search: Nicholson 1966 and Pohl 1971, `nicholson66` and `pohl71` on the design page, with
+    /// the exact path of one end kept). The forward search
+    /// is that of a search from the sources alone: it pops by (distance, state), keeps the first
+    /// parent that reaches a state with the least distance, and ends where that search ends, so
+    /// the path is the same, ties included. The backward search runs from the sinks over the
+    /// reversed steps, with the same costs and bends (its state is the tile and the direction of
+    /// the next edge, 0 when no bend is charged for the edge before it), and gives the forward
+    /// search a lower bound on the rest of a path: the distance of a state the backward search
+    /// has settled (plus the bend where the two meet), else the top of its queue.
+    ///
+    /// A forward state is dropped when its distance and that bound pass the limit. Every state
+    /// that lies on a path of the least cost, or on a path that ties with it in the last bits of
+    /// the floats, has a distance and a bound that sum to at most the least cost, and so passes;
+    /// a state it takes its parent from, or whose distance it reads, lies on such a path, so the
+    /// states that stay hold the distances and parents the search from the sources alone gives,
+    /// whatever else is dropped. The limit is `bound` and, once the two ends have met, the cost
+    /// of the best meeting, each with `LIMIT_SLACK` for the float sums that run in the other
+    /// direction. The backward search drops a state the same way with the forward bound. The end
+    /// with the shorter queue goes on, while the tops of both queues add up to no more than the
+    /// limit.
+    ///
+    /// A step goes into a tile of the box only, so the backward search leaves a tile of the box
+    /// only (a sink outside the box has no step to it), and a source outside the box is a start.
+    fn search_two(
+        &mut self,
+        sources: &[Tile],
+        sinks: &[Tile],
+        bx: (usize, usize, usize, usize),
+        bound: f64,
+    ) -> Option<(Vec<Tile>, f64)> {
+        self.epoch += 1;
+        let ep = self.epoch;
+        for &t in sinks {
+            self.sinks[t as usize] = ep;
+        }
+        let nx = self.nx;
+        let bend = self.bend();
+        // The source charges a bend whether or not the edge is held in the refinement stage.
+        let bend_on_held = self.faults.bend_on_held || self.refine;
+        let mut fwd: QuaternaryHeap<Reverse<u128>> = QuaternaryHeap::new();
+        let mut bwd: QuaternaryHeap<Reverse<u128>> = QuaternaryHeap::new();
+        for &s in sources {
+            let st = s as usize * 6;
+            if self.state[st].stamp != ep || self.state[st].dist > 0.0 {
+                self.state[st] = State {
+                    dist: 0.0,
+                    stamp: ep,
+                    par: u32::MAX,
+                };
+                fwd.push(Reverse(queue_key(0.0, st)));
+            }
+        }
+        for &t in sinks {
+            let st = t as usize * 6 + 3;
+            self.state[st] = State {
+                dist: 0.0,
+                stamp: ep,
+                par: u32::MAX,
+            };
+            bwd.push(Reverse(queue_key(0.0, st)));
+        }
+        let steps = Steps {
+            own: &self.own,
+            cost: &self.cost,
+            dem: &self.dem,
+            cap: &self.cap,
+            own_ep: self.own_ep,
+            refine: self.refine,
+            len: self.len,
+        };
+        let mut limit = bound * LIMIT_SLACK;
+        let mut meet = f64::INFINITY;
+        let mut pops = 0_u64;
+        loop {
+            let top_f = top_of(&fwd);
+            let top_b = top_of(&bwd);
+            if top_f.is_infinite() {
+                self.pops = pops;
+                return None;
+            }
+            let back = top_b.is_finite() && top_f + top_b <= limit && fwd.len() > bwd.len();
+            let Some(Reverse(key)) = (if back { bwd.pop() } else { fwd.pop() }) else {
+                continue;
+            };
+            pops += 1;
+            let st = (key & 0xffff_ffff) as usize;
+            let g = f64::from_bits((key >> 32) as u64);
+            let cur = self.state[st];
+            if cur.stamp != ep || g > cur.dist {
+                continue;
+            }
+            let (t, dir) = (st / 6, st % 6 % 3);
+            if back {
+                if g + at_tile(&self.state, t, 0, dir, top_f, ep, bend).0 > limit {
+                    continue;
+                }
+            } else {
+                if self.sinks[t] == ep {
+                    self.pops = pops;
+                    return Some((self.path_to(st), g));
+                }
+                if g + at_tile(&self.state, t, 3, dir, top_b, ep, bend).0 > limit {
+                    continue;
+                }
+            }
+            let (x, y) = (t % nx, t / nx);
+            if back && (x < bx.0 || x > bx.2 || y < bx.1 || y > bx.3) {
+                continue;
+            }
+            for k in 0..4 {
+                let Some((px, py, nt, e, nd)) = self.neighbour(t, x, y, k) else {
+                    continue;
+                };
+                if !back && (px < bx.0 || px > bx.2 || py < bx.1 || py > bx.3) {
+                    continue;
+                }
+                let (mut step, held) = steps.of(e);
+                if back {
+                    if dir != 0 && dir != nd {
+                        step += bend;
+                    }
+                    let ng = g + step;
+                    if ng > limit {
+                        continue;
+                    }
+                    // The next edge of the path from the tile it leaves, as far as it charges a
+                    // bend to the edge before it.
+                    let next = if bend_on_held || !held { nd } else { 0 };
+                    let ns = nt * 6 + 3 + next;
+                    if self.state[ns].stamp == ep && ng >= self.state[ns].dist {
+                        continue;
+                    }
+                    let (rest, met) = at_tile(&self.state, nt, 0, next, top_f, ep, bend);
+                    meet = meet.min(ng + met);
+                    limit = limit.min(meet * LIMIT_SLACK);
+                    if ng + rest > limit {
+                        continue;
+                    }
+                    self.state[ns] = State {
+                        dist: ng,
+                        stamp: ep,
+                        par: st as u32,
+                    };
+                    bwd.push(Reverse(queue_key(ng, ns)));
+                } else {
+                    if dir != 0 && dir != nd && (bend_on_held || !held) {
+                        step += bend;
+                    }
+                    let ng = g + step;
+                    if ng > bound {
+                        continue;
+                    }
+                    let ns = nt * 6 + nd;
+                    if self.state[ns].stamp == ep && ng >= self.state[ns].dist {
+                        continue;
+                    }
+                    let (rest, met) = at_tile(&self.state, nt, 3, nd, top_b, ep, bend);
+                    meet = meet.min(ng + met);
+                    limit = limit.min(meet * LIMIT_SLACK);
+                    if ng + rest > limit {
+                        continue;
+                    }
+                    self.state[ns] = State {
+                        dist: ng,
+                        stamp: ep,
+                        par: st as u32,
+                    };
+                    fwd.push(Reverse(queue_key(ng, ns)));
+                }
+            }
+        }
     }
 
     /// The tiles from a source to state `st` of the last search, following the parents.
     fn path_to(&self, st: usize) -> Vec<Tile> {
-        let mut path = vec![(st / 3) as Tile];
+        let mut path = vec![(st / 6) as Tile];
         let mut at = st;
         while self.state[at].par != u32::MAX {
             at = self.state[at].par as usize;
-            path.push((at / 3) as Tile);
+            path.push((at / 6) as Tile);
         }
         path.dedup();
         path.reverse();

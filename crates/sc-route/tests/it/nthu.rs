@@ -807,9 +807,22 @@ fn the_refinement_stage_ends_after_its_patience_without_a_lower_overflow() {
     assert_eq!(last.stop, sc_route::Stop::Stall, "{last:?}");
 }
 
-/// The search of the earlier code on plain arrays and the queue of `(distance bits, state)` of
-/// the standard library: a state is (tile, arrival direction 0 none, 1 horizontal, 2 vertical),
-/// steps in the order right, left, up, down, a bend costs 3 between the two directions.
+/// What a search is asked: its ends, its box, the edges the net holds and the bound.
+struct Ask<'a> {
+    dims: (usize, usize),
+    sources: &'a [usize],
+    sinks: &'a [usize],
+    bx: (usize, usize, usize, usize),
+    held: &'a std::collections::HashSet<usize>,
+    bend_on_held: bool,
+    bound: f64,
+}
+
+/// The search of one end on plain arrays and the queue of `(distance bits, state)` of the
+/// standard library: a state is (tile, arrival direction 0 none, 1 horizontal, 2 vertical),
+/// steps in the order right, left, up, down into tiles of the box, an edge the net holds costs 0
+/// and a bend on it costs nothing (unless `bend_on_held`), a bend on another edge costs that of
+/// the plane in iteration 1. The path is the one of the first sink popped.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
@@ -817,20 +830,18 @@ fn the_refinement_stage_ends_after_its_patience_without_a_lower_overflow() {
     clippy::cast_sign_loss,
     reason = "a grid of a few tiles"
 )]
-fn first_search(
-    p: &Plane,
-    (nx, ny): (usize, usize),
-    a: usize,
-    b: usize,
-    bound: f64,
-) -> Option<(Vec<u32>, f64)> {
+fn first_search(p: &Plane, ask: &Ask) -> Option<(Vec<u32>, f64)> {
     use std::cmp::Reverse;
     use std::collections::BinaryHeap;
+    let (nx, ny) = ask.dims;
+    let bend = sc_route::nthu::plane::bend_cost(1);
     let mut dist = vec![f64::INFINITY; nx * ny * 3];
     let mut par = vec![u32::MAX; nx * ny * 3];
     let mut heap = BinaryHeap::new();
-    dist[a * 3] = 0.0;
-    heap.push(Reverse((0.0_f64.to_bits(), (a * 3) as u32)));
+    for &a in ask.sources {
+        dist[a * 3] = 0.0;
+        heap.push(Reverse((0.0_f64.to_bits(), (a * 3) as u32)));
+    }
     while let Some(Reverse((db, st))) = heap.pop() {
         let st = st as usize;
         let g = f64::from_bits(db);
@@ -838,7 +849,7 @@ fn first_search(
             continue;
         }
         let (t, dir) = (st / 3, st % 3);
-        if t == b {
+        if ask.sinks.contains(&t) {
             let mut path = vec![t as u32];
             let mut at = st;
             while par[at] != u32::MAX {
@@ -855,13 +866,19 @@ fn first_search(
             if px < 0 || py < 0 || px >= nx as i32 || py >= ny as i32 {
                 continue;
             }
-            let nt = py as usize * nx + px as usize;
-            let mut step = p.edge_cost_now(edge_between(nx, t as u32, nt as u32));
-            if dir != 0 && dir != nd {
-                step += 3.0;
+            let (px, py) = (px as usize, py as usize);
+            if px < ask.bx.0 || px > ask.bx.2 || py < ask.bx.1 || py > ask.bx.3 {
+                continue;
+            }
+            let nt = py * nx + px;
+            let e = edge_between(nx, t as u32, nt as u32);
+            let held = ask.held.contains(&e);
+            let mut step = if held { 0.0 } else { p.edge_cost_now(e) };
+            if dir != 0 && dir != nd && (ask.bend_on_held || !held) {
+                step += bend;
             }
             let ng = g + step;
-            if ng > bound {
+            if ng > ask.bound {
                 continue;
             }
             let ns = nt * 3 + nd;
@@ -875,14 +892,75 @@ fn first_search(
     None
 }
 
+/// A random plane of `nx` by `ny` tiles with demand from a few straight routes (so the costs are
+/// uneven, with some ties), the net `free` holding a route of its own (its edges cost 0) and the
+/// set of the edges it holds.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn search_plane(
+    (nx, ny): (usize, usize),
+    next: &mut impl FnMut(u64) -> u64,
+    loaded: bool,
+    bend_on_held: bool,
+) -> (Plane, std::collections::HashSet<usize>) {
+    let cap = vec![3.0; nx * ny];
+    let mut nets = Vec::new();
+    if loaded {
+        for _ in 0..nx * ny / 4 {
+            let y = next(ny as u64) as usize;
+            let (x0, x1) = (
+                next(nx as u64 - 1) as usize,
+                1 + next(nx as u64 - 1) as usize,
+            );
+            let (lo, hi) = (x0.min(x1), x0.max(x1));
+            let route: Vec<u32> = (lo..=hi).map(|x| (y * nx + x) as u32).collect();
+            if route.len() > 1 {
+                nets.push(net(
+                    &[route[0], route[route.len() - 1]],
+                    2,
+                    &[(0, 1, &route)],
+                ));
+            }
+        }
+    }
+    // The net of the search: a bent route of its own.
+    let (hx, hy) = (next(nx as u64 - 2) as usize, next(ny as u64 - 2) as usize);
+    let held_route: Vec<u32> = [(hx, hy), (hx + 1, hy), (hx + 2, hy), (hx + 2, hy + 1)]
+        .iter()
+        .map(|&(x, y)| (y * nx + x) as u32)
+        .collect();
+    nets.push(net(
+        &[held_route[0], held_route[3]],
+        2,
+        &[(0, 1, &held_route)],
+    ));
+    let free = nets.len() - 1;
+    let mut p = Plane::new(
+        nx,
+        ny,
+        &cap,
+        &cap,
+        nets,
+        Faults {
+            bend_on_held,
+            ..Faults::default()
+        },
+    );
+    p.begin_net(free);
+    let held = held_route
+        .windows(2)
+        .map(|w| edge_between(nx, w[0], w[1]))
+        .collect();
+    (p, held)
+}
+
 #[test]
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-fn the_search_takes_the_path_of_the_queue_by_distance_then_state_and_the_cost_bound_binds() {
-    // Equal costs everywhere (the empty plane) give a tie at almost every pop, so the path
-    // that comes out is a function of the order of the queue among equal distances; random
-    // demand gives some ties and some none. The path, not only its cost, is that of the
-    // earlier queue.
-    let (nx, ny) = (7_usize, 6_usize);
+fn the_search_from_both_ends_takes_the_path_of_the_queue_from_the_sources_alone() {
+    // Equal costs (the empty plane) give a tie at almost every pop, so the path that comes out
+    // is a function of the order of the queue among equal distances; random demand gives
+    // some ties and some none. Several sources and sinks, sources and sinks outside the box,
+    // edges the net holds, bends on those edges or not. The path, not only its cost, is that
+    // of the one-ended search, and a bound equal to the cost keeps it, one below it leaves none.
     let mut seed = 0x2545_f491_u64;
     let mut next = move |m: u64| {
         seed = seed
@@ -890,55 +968,153 @@ fn the_search_takes_the_path_of_the_queue_by_distance_then_state_and_the_cost_bo
             .wrapping_add(1_442_695_040_888_963_407);
         (seed >> 33) % m
     };
-    for round in 0..30 {
-        let cap = vec![3.0; nx * ny];
-        let mut nets = Vec::new();
-        if round % 2 == 1 {
-            for _ in 0..10 {
-                let y = next(ny as u64) as usize;
-                let (x0, x1) = (
-                    next(nx as u64 - 1) as usize,
-                    1 + next(nx as u64 - 1) as usize,
-                );
-                let (lo, hi) = (x0.min(x1), x0.max(x1));
-                let route: Vec<u32> = (lo..=hi).map(|x| (y * nx + x) as u32).collect();
-                if route.len() > 1 {
-                    nets.push(net(
-                        &[route[0], route[route.len() - 1]],
-                        2,
-                        &[(0, 1, &route)],
-                    ));
-                }
-            }
-        }
-        nets.push(net(&[0, 0], 2, &[]));
-        let free = nets.len() - 1;
-        let mut p = Plane::new(nx, ny, &cap, &cap, nets, Faults::default());
-        p.begin_net(free);
-        for _ in 0..4 {
-            let a = next((nx * ny) as u64) as usize;
-            let b = next((nx * ny) as u64) as usize;
-            if a == b {
+    let (mut found, mut held_used) = (0, 0);
+    for round in 0..260 {
+        // Most rounds on a small plane, the last ones on a larger one (more states left unsettled).
+        let (nx, ny) = if round < 160 {
+            (9_usize, 7_usize)
+        } else {
+            (17, 13)
+        };
+        let (mut p, held) = search_plane((nx, ny), &mut next, round % 2 == 1, round % 3 == 0);
+        for _ in 0..6 {
+            let mut pick = |n: u64| -> Vec<usize> {
+                let mut v: Vec<usize> = (0..1 + next(n))
+                    .map(|_| next((nx * ny) as u64) as usize)
+                    .collect();
+                v.sort_unstable();
+                v.dedup();
+                v
+            };
+            let sources = pick(3);
+            let sinks: Vec<usize> = pick(3)
+                .into_iter()
+                .filter(|s| !sources.contains(s))
+                .collect();
+            if sinks.is_empty() {
                 continue;
             }
-            let bx = (0, 0, nx - 1, ny - 1);
-            let want = first_search(&p, (nx, ny), a, b, f64::INFINITY).unwrap();
-            let got = p
-                .search(&[a as u32], &[b as u32], bx, None, f64::INFINITY)
-                .unwrap();
-            assert_eq!(got.0, want.0, "round {round}, {a} to {b}");
-            assert_eq!(got.1.to_bits(), want.1.to_bits());
-            // A bound equal to the cost keeps the path, one below it leaves none.
-            let at = p
-                .search(&[a as u32], &[b as u32], bx, None, want.1)
-                .unwrap();
-            assert_eq!(at.0, want.0);
-            assert!(
-                p.search(&[a as u32], &[b as u32], bx, None, want.1 - 1e-6)
-                    .is_none()
+            // The box leaves out a row or column on a side now and then, so an end may lie
+            // outside it.
+            let mut trim = || usize::from(next(8) == 0);
+            let bx = (trim(), trim(), nx - 1 - trim(), ny - 1 - trim());
+            let ask = Ask {
+                dims: (nx, ny),
+                sources: &sources,
+                sinks: &sinks,
+                bx,
+                held: &held,
+                bend_on_held: round % 3 == 0,
+                bound: f64::INFINITY,
+            };
+            let src: Vec<u32> = sources.iter().map(|&s| s as u32).collect();
+            let snk: Vec<u32> = sinks.iter().map(|&s| s as u32).collect();
+            let run = |p: &mut Plane, bound: f64| p.search(&src, &snk, bx, None, bound);
+            let want = first_search(&p, &ask);
+            let got = run(&mut p, f64::INFINITY);
+            assert_eq!(
+                got.as_ref().map(|g| (&g.0, g.1.to_bits())),
+                want.as_ref().map(|w| (&w.0, w.1.to_bits())),
+                "round {round}, {sources:?} to {sinks:?} in {bx:?}"
             );
+            let Some(want) = want else { continue };
+            found += 1;
+            held_used += usize::from(
+                want.0
+                    .windows(2)
+                    .any(|w| held.contains(&edge_between(nx, w[0], w[1]))),
+            );
+            let at = Ask {
+                bound: want.1,
+                ..ask
+            };
+            let exact = first_search(&p, &at).unwrap();
+            assert_eq!(exact, want);
+            let got = run(&mut p, want.1).unwrap();
+            assert_eq!(got.0, want.0, "bound at the cost");
+            assert_eq!(got.1.to_bits(), want.1.to_bits());
+            // A bound a little below the cost and one float step below it.
+            for bound in [want.1 - 1e-6, want.1.next_down()] {
+                let below = Ask { bound, ..at };
+                let w = first_search(&p, &below);
+                let g = run(&mut p, bound);
+                assert_eq!(
+                    g.map(|g| g.0),
+                    w.map(|w| w.0),
+                    "bound {bound} below {}",
+                    want.1
+                );
+            }
+            // A bound between the cost and twice it keeps the path.
+            let above = run(&mut p, want.1 * 1.5).unwrap();
+            assert_eq!(above.0, want.0);
         }
     }
+    // The cases hold what they are for: many searches, some on paths that use held edges.
+    assert!(found > 400, "{found}");
+    assert!(held_used > 8, "{held_used}");
+}
+
+#[test]
+fn the_search_from_both_ends_settles_few_states_when_one_end_sits_in_a_pocket() {
+    // The sink is in a 3 by 3 pocket whose every edge to the rest is full, the source is a few
+    // tiles away in the open: the cheapest path crosses one full edge, and the search from the
+    // sources alone would settle every tile that is cheaper than that. The two ends settle the
+    // pocket and the tiles round the source only.
+    let (nx, ny) = (60_usize, 60_usize);
+    let pocket = |x: usize, y: usize| (40..43).contains(&x) && (30..33).contains(&y);
+    let mut nets = Vec::new();
+    let mut add = |a: usize, b: usize| {
+        for _ in 0..12 {
+            nets.push(net(
+                &[a as u32, b as u32],
+                2,
+                &[(0, 1, &[a as u32, b as u32])],
+            ));
+        }
+    };
+    for y in 0..ny {
+        for x in 0..nx {
+            let t = y * nx + x;
+            if x + 1 < nx && pocket(x, y) != pocket(x + 1, y) {
+                add(t, t + 1);
+            }
+            if y + 1 < ny && pocket(x, y) != pocket(x, y + 1) {
+                add(t, t + nx);
+            }
+        }
+    }
+    let free = nets.len();
+    nets.push(net(&[0, 0], 2, &[]));
+    let cap = vec![3.0; nx * ny];
+    let mut p = Plane::new(nx, ny, &cap, &cap, nets, Faults::default());
+    p.begin_net(free);
+    let (a, b) = (31 * nx + 33, 31 * nx + 41);
+    let bx = (0, 0, nx - 1, ny - 1);
+    let ask = Ask {
+        dims: (nx, ny),
+        sources: &[a],
+        sinks: &[b],
+        bx,
+        held: &std::collections::HashSet::new(),
+        bend_on_held: false,
+        bound: f64::INFINITY,
+    };
+    let want = first_search(&p, &ask).unwrap();
+    let got = p
+        .search(&[a as u32], &[b as u32], bx, None, f64::INFINITY)
+        .unwrap();
+    assert_eq!(got.0, want.0);
+    assert_eq!(got.1.to_bits(), want.1.to_bits());
+    // The path crosses a full edge (a cost far above the open ones).
+    assert!(want.1 > 20.0, "{}", want.1);
+    // The search from one end settles about every tile (3 states each) within that cost.
+    assert!(
+        p.last_pops() * 4 < (3 * nx * ny) as u64,
+        "{} pops for {} states",
+        p.last_pops(),
+        3 * nx * ny
+    );
 }
 
 #[test]
