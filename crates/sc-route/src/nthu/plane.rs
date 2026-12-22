@@ -861,8 +861,8 @@ impl Plane {
 
     /// The shortest path from `sources` to a sink tile inside `bx = (x0, y0, x1, y1)`, over
     /// (tile, arrival direction), and its cost; `None` when no path costs `bound` or less. With
-    /// `mono` the search is the monotonic one of [`Plane::search_mono`], else the two-ended one of
-    /// [`Plane::search_two`]. The cost of an edge the net holds is 0 and a bend on it costs
+    /// `mono` the search is the monotonic one (`search_mono`), else the one from both ends
+    /// (`search_two`). The cost of an edge the net holds is 0 and a bend on it costs
     /// nothing; a bend on a new edge costs `floor(4 b)`.
     pub fn search(
         &mut self,
