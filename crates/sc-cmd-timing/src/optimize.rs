@@ -474,7 +474,7 @@ impl Command<Ctx> for OptimizeCmd {
         .with_optional_phases(&[
             "unbuffer", "trees", "restructure", "bounds", "grow", "import", "cover", "check", "splice", "rebuffer", "read", "plan", "strip", "remove", "verify", "commit", "classify", "design_rules", "setup", "hold", "repair", "build", "timing", "update", "paths", "stages",
             "rewrite", "resolve", "edit", "sync", "undo", "legalize", "rules", "clamp",
-            "recovery", "recover", "candidates", "judge",
+            "recovery", "recover", "candidates", "judge", "order", "cone", "foresee", "around",
         ])
         .with_progress(&[("repair", "rounds"), ("trees", "nets")])
         .with_cancellable(true)
