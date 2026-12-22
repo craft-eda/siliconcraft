@@ -63,11 +63,12 @@ use crate::cone::{Cone, Lit};
 use crate::hash::{Key, Shape, shape};
 use crate::local::{Fanouts, Merges, local_match};
 use crate::patterns::{Patterns, keyed};
+use crate::proof::{Proof, Rule};
 use crate::rolling::WORDS;
 use crate::sim::{LazySim, Sim};
 use crate::sweep::{HintTable, OverOpen, Pass, first_rung, marks, second_pass_fits, take_second};
 use crate::task::{
-    Cause, Goal, Hint, HintCounts, Outcome, ProveError, ProveOpts, Rule, Stats, Step, Task, Verdict,
+    Cause, Goal, Hint, HintCounts, Outcome, ProveError, ProveOpts, Stats, Task, Verdict,
 };
 
 /// How [`prove_shared`] cuts its work. The numbers bound a task; none depends on the thread
@@ -169,7 +170,7 @@ struct Part {
 /// What a task found. Every literal is of the whole cone.
 #[derive(Default)]
 struct Found {
-    steps: Vec<Step>,
+    proof: Proof,
     /// The pairs that the budget left open.
     open: Vec<u32>,
     /// The nodes that every candidate was refuted for.
@@ -298,20 +299,10 @@ impl Copied {
         }
     }
 
-    /// The literal of the whole cone that `l` of the copy stands for.
-    fn back(&self, l: Lit) -> Lit {
-        Lit::new(self.from[l.node() as usize], l.is_compl())
-    }
-
-    fn steps(&self, steps: &[Step]) -> Vec<Step> {
-        steps
-            .iter()
-            .map(|s| Step {
-                a: self.back(s.a),
-                b: self.back(s.b),
-                by: s.by,
-            })
-            .collect()
+    /// A proof over the copy as one over the whole cone. A gate of the copy reads the literals
+    /// that the fanins of its gate of the whole cone stand for.
+    fn proof(&self, proof: Proof) -> Proof {
+        proof.map(|n| self.from[n as usize])
     }
 
     /// The assignment `v` of the leaves of the copy for a cone of `leaves` leaves. The others are
@@ -376,7 +367,7 @@ struct Run<'a> {
     /// Word 0 of the first patterns, from which every task starts its counterexamples.
     first: Vec<u64>,
     verdicts: Vec<Verdict>,
-    steps: Vec<Step>,
+    proof: Proof,
     stats: Stats,
     const0: u32,
     tables: Tables,
@@ -451,7 +442,7 @@ pub fn prove_shared(
         &mut out,
         Outcome {
             verdicts,
-            steps: copy.steps(&second.steps),
+            proof: copy.proof(second.proof),
             stats: second.stats,
         },
     );
@@ -507,7 +498,7 @@ impl<'a> Run<'a> {
             words: 0,
             first: Vec::new(),
             verdicts: vec![Verdict::Open(Cause::NotAsked); task.goals.len()],
-            steps: Vec::new(),
+            proof: Proof::default(),
             stats: Stats::default(),
             const0: 0,
             tables: Tables::default(),
@@ -583,7 +574,7 @@ impl<'a> Run<'a> {
             self.settle_goals();
         }
         self.ask_goals(task.stop_at_open, left)?;
-        let steps = u32::try_from(self.steps.len()).unwrap_or(u32::MAX);
+        let steps = self.proof.len();
         for v in &mut self.verdicts {
             if let Verdict::Proved { steps: s } = v {
                 *s = steps;
@@ -591,7 +582,7 @@ impl<'a> Run<'a> {
         }
         Ok(Outcome {
             verdicts: self.verdicts,
-            steps: self.steps,
+            proof: self.proof,
             stats: self.stats,
         })
     }
@@ -683,11 +674,7 @@ impl<'a> Run<'a> {
         } else {
             (me, same)
         };
-        self.steps.push(Step {
-            a,
-            b,
-            by: Rule::Hash,
-        });
+        self.proof.push(a, b, Rule::Hash);
         self.stats.hashed += 1;
         self.by_hash[a.node() as usize] = true;
         self.join(a, b, heap);
@@ -710,11 +697,7 @@ impl<'a> Run<'a> {
             for (&n, l) in seeds.iter().zip(found) {
                 if let Some(l) = l {
                     let a = Lit::new(n, false);
-                    self.steps.push(Step {
-                        a,
-                        b: l,
-                        by: Rule::Table,
-                    });
+                    self.proof.push(a, l, Rule::Table);
                     self.stats.merged += 1;
                     self.join(a, l, &mut heap);
                 }
@@ -938,7 +921,7 @@ impl<'a> Run<'a> {
             span.record("conflicts", conflicts);
             let idle = found
                 .iter()
-                .all(|f| f.steps.is_empty() && f.open.is_empty() && f.refuted.is_empty());
+                .all(|f| f.proof.steps.is_empty() && f.open.is_empty() && f.refuted.is_empty());
             for &n in found.iter().flat_map(|f| &f.open) {
                 self.rung[n as usize] = effort.rung;
             }
@@ -1118,10 +1101,10 @@ impl<'a> Run<'a> {
     fn commit(&mut self, found: Vec<Found>, words: &Packed) -> Result<(), ProveError> {
         let mut heap = BinaryHeap::new();
         for f in found {
-            for s in &f.steps {
+            for s in &f.proof.steps {
                 self.join(s.a, s.b, &mut heap);
             }
-            self.steps.extend(f.steps);
+            self.proof.append(f.proof);
             for n in f.open {
                 self.open[n as usize] = true;
                 self.tries[n as usize] = TRIES;
@@ -1247,7 +1230,7 @@ impl<'a> Run<'a> {
         out.hashed = p.hashed;
         out.const0 = p.const0_misses;
         out.exhausted = p.exhausted;
-        out.steps = copy.steps(&p.miter.steps);
+        out.proof = copy.proof(std::mem::take(&mut p.miter.proof));
         copy.clear(at);
         Ok(out)
     }
@@ -1288,7 +1271,7 @@ impl<'a> Run<'a> {
                 v => v,
             });
         }
-        out.steps = copy.steps(&p.miter.steps);
+        out.proof = copy.proof(std::mem::take(&mut p.miter.proof));
         copy.clear(at);
         Ok(out)
     }

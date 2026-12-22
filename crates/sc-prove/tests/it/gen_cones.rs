@@ -57,6 +57,14 @@ pub(crate) fn rewritten(c: &mut Cone, r: &mut Rng, xor: bool, a: Lit, b: Lit) ->
     }
 }
 
+/// `!(a ^ b)` as four NAND gates, a form that the comparison of parities does not read, so that a
+/// parity made of it needs a search.
+pub(crate) fn nands(c: &mut Cone, a: Lit, b: Lit) -> Lit {
+    let m = !c.and(a, b).unwrap();
+    let (p, q) = (c.and(a, m).unwrap(), c.and(b, m).unwrap());
+    c.and(!p, !q).unwrap()
+}
+
 /// A cone of `gates` random gates over `leaves` leaves, and on the second side the same logic
 /// rewritten gate by gate. One goal for each of `outs` gates of the first side and its copy, the
 /// last ones first. The gates of the copy in `wrong` (by the number of the gate) have a

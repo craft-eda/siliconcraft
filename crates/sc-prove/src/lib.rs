@@ -3,18 +3,20 @@
 //! - [`cone`] holds [`Cone`], the graph of a question: two sides over shared free leaves, with
 //!   its own numbering.
 //! - [`task`] holds [`Task`] (a cone, goals, hints and an effort) and [`Outcome`] (a verdict for
-//!   each goal, and the proved equalities in order).
+//!   each goal, and the proof).
 //! - [`sweep`] holds [`prove`], SAT sweeping on one solver, and [`simulate`], patterns only.
 //! - [`shared`] holds [`prove_shared`], the same sweep in parallel tasks that share what they
 //!   prove.
 //! - [`mod@patterns`] holds random patterns, 64 per word.
+//! - [`proof`] holds [`Proof`], the proved equalities in order with what proves each, and
+//!   [`parity`] the equations of a proof by equal parities.
 //! - [`local`] holds the bounds of the matching by truth tables.
 //!
 //! The engine knows cones and nothing else: no circuit, name, clock, unknown value or diagnostic
 //! code. The caller copies its logic in and translates the answer back.
 //!
 //! The engine is not trusted. A caller that needs a verdict to rest on something else replays a
-//! [`Verdict::Refuted`] on its own circuit, and repeats [`Outcome::steps`] with a checker of its
+//! [`Verdict::Refuted`] on its own circuit, and repeats [`Outcome::proof`] with a checker of its
 //! own.
 #![allow(
     clippy::many_single_char_names,
@@ -27,7 +29,9 @@ pub mod cone;
 mod hash;
 pub mod local;
 mod miter;
+pub mod parity;
 pub mod patterns;
+pub mod proof;
 mod rolling;
 pub mod shared;
 mod sim;
@@ -35,10 +39,12 @@ pub mod sweep;
 pub mod task;
 
 pub use cone::{Cone, ConeError, Lit};
+pub use parity::{Linear, Parity};
 pub use patterns::{Patterns, keyed, patterns};
+pub use proof::{Proof, Rule, Step};
 pub use shared::{SharedOpts, prove_shared};
 pub use sweep::{prove, simulate};
 pub use task::{
-    Cause, Goal, Hint, HintCounts, MEMBER_TRIES, Outcome, ProveError, ProveOpts, Rule, Stats, Step,
-    Task, Verdict,
+    Cause, Goal, Hint, HintCounts, MEMBER_TRIES, Outcome, ProveError, ProveOpts, Stats, Task,
+    Verdict,
 };

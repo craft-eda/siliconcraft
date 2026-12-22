@@ -35,17 +35,19 @@
 //! (2005, 2006); see the design page `equivalence`.
 
 use sc_kernel::Job;
-use sc_sat::{Budget, Ladder, SatResult, SatSolver, SatStats};
+use sc_sat::{Budget, Ladder, Model, SatResult, SatSolver, SatStats};
 
 use crate::classes::{Classes, NONE};
 use crate::cone::{Cone, Lit};
 use crate::local::{Fanouts, Merges, local_match, table_equal};
 use crate::miter::Miter;
+use crate::parity;
 use crate::patterns::{Patterns, keyed, patterns};
+use crate::proof::{Proof, Rule};
 use crate::rolling::{Pattern, RollingCex};
 use crate::sim::{LazySim, Sim, Values};
 use crate::task::{
-    Cause, Goal, Hint, HintCounts, Outcome, ProveError, ProveOpts, Rule, Stats, Task, Verdict,
+    Cause, Goal, Hint, HintCounts, Outcome, ProveError, ProveOpts, Stats, Task, Verdict,
 };
 
 /// The rounds of the sweep at most. A proposed bound, not a measured one: a round only asks
@@ -150,7 +152,7 @@ pub fn simulate(task: &Task<'_>) -> Result<Outcome, ProveError> {
             .iter()
             .map(|g| shown(g).map_or(Verdict::Open(Cause::NotAsked), Verdict::Refuted))
             .collect(),
-        steps: Vec::new(),
+        proof: Proof::default(),
         stats: Stats::default(),
     })
 }
@@ -216,8 +218,8 @@ pub(crate) fn first_rung(opts: &ProveOpts) -> u64 {
 /// that the first pass could not answer are answered by the second. The steps of the second come
 /// after those of the first.
 pub(crate) fn take_second(first: &mut Outcome, second: Outcome) {
-    let base = u32::try_from(first.steps.len()).unwrap_or(u32::MAX);
-    first.steps.extend(second.steps);
+    let base = first.proof.len();
+    first.proof.append(second.proof);
     for (o, p) in first.verdicts.iter_mut().zip(second.verdicts) {
         if o.is_open() {
             *o = match p {
@@ -299,6 +301,18 @@ pub(crate) enum OverOpen {
     Tenth,
     /// Not asked: left for another pass.
     Leave,
+}
+
+/// The answer on a candidate pair.
+enum Asked {
+    /// The two have one solver literal already.
+    Same(sc_sat::Lit),
+    /// They are equal, and the later one was merged.
+    Merged,
+    /// They differ under this model.
+    Differ(Model),
+    /// The budget ran out.
+    Open,
 }
 
 /// One pass over the cone.
@@ -386,7 +400,7 @@ fn pass<'c>(
     p.miter.solver.lift_decisions();
     Ok(Outcome {
         verdicts,
-        steps: p.miter.steps,
+        proof: p.miter.proof,
         stats,
     })
 }
@@ -487,7 +501,7 @@ impl<'a, 'c: 'a> Pass<'a, 'c> {
     /// A proof that the steps so far give.
     fn proved(&self) -> Verdict {
         Verdict::Proved {
-            steps: u32::try_from(self.miter.steps.len()).unwrap_or(u32::MAX),
+            steps: self.miter.proof.len(),
         }
     }
 
@@ -711,19 +725,13 @@ impl<'a, 'c: 'a> Pass<'a, 'c> {
                     continue;
                 }
                 self.miter.restart_if_due();
-                let a = self.miter.lit(m);
-                let b = self.miter.lit(me);
-                if a == b {
-                    break;
-                }
-                self.sat_calls += 1;
-                match self.miter.differ((m, me), (a, b), self.opts.budget)? {
-                    SatResult::Unsat(_) => {
-                        self.miter.merge((x, flip), m, (a, b));
+                match self.ask((x, flip), m, self.opts.budget)? {
+                    Asked::Same(_) => break,
+                    Asked::Merged => {
                         self.merged += 1;
                         break;
                     }
-                    SatResult::Sat(model) => {
+                    Asked::Differ(model) => {
                         self.miter.pattern(&model, &mut pat);
                         if !self.rolling.try_add(&pat) {
                             // The classes are split: the class of `x` is another one now.
@@ -734,7 +742,7 @@ impl<'a, 'c: 'a> Pass<'a, 'c> {
                         }
                     }
                     // A hard pair: the next members would cost as much.
-                    SatResult::Exhausted => {
+                    Asked::Open => {
                         self.hard.push(x);
                         break;
                     }
@@ -845,22 +853,18 @@ impl<'a, 'c: 'a> Pass<'a, 'c> {
                         continue;
                     }
                     self.miter.restart_if_due();
-                    let x = self.miter.lit(ra);
-                    let y = self.miter.lit(me);
-                    if x == y {
-                        refuted = false;
-                        break;
-                    }
-                    self.sat_calls += 1;
-                    match self.miter.differ((ra, me), (x, y), budget)? {
-                        SatResult::Unsat(_) => {
+                    match self.ask((n, flip), ra, budget)? {
+                        Asked::Same(_) => {
+                            refuted = false;
+                            break;
+                        }
+                        Asked::Merged => {
                             // Later cones read the first side.
-                            self.miter.merge((n, flip), ra, (x, y));
                             self.merged += 1;
                             refuted = false;
                             break;
                         }
-                        SatResult::Sat(model) => {
+                        Asked::Differ(model) => {
                             self.miter.pattern(&model, &mut pat);
                             refuted = true;
                             if c == 0 {
@@ -883,7 +887,7 @@ impl<'a, 'c: 'a> Pass<'a, 'c> {
                                 break;
                             }
                         }
-                        SatResult::Exhausted => {
+                        Asked::Open => {
                             // A hard pair: the next members would cost as much. Escalation asks
                             // it again.
                             self.exhausted = true;
@@ -925,6 +929,46 @@ impl<'a, 'c: 'a> Pass<'a, 'c> {
         };
         self.miter.merge_proved(n, l);
         true
+    }
+
+    /// Asks whether node `n`, complemented by `flip`, equals the earlier literal `to`, and merges it
+    /// when it does. The parities of the two are compared first ([`parity::reduce`]): then the
+    /// solver is asked about what is left of the difference, or not at all.
+    fn ask(
+        &mut self,
+        (n, flip): (u32, bool),
+        to: Lit,
+        budget: Budget,
+    ) -> Result<Asked, ProveError> {
+        let me = Lit::new(n, flip);
+        let parity = match parity::reduce(self.cone, &self.miter.enc, me, to) {
+            Some(p) if p.rest.is_empty() => {
+                self.miter.merge_parity(n, to.flip(flip), p);
+                return Ok(Asked::Merged);
+            }
+            p => p,
+        };
+        let x = self.miter.lit(to);
+        let y = self.miter.lit(me);
+        if x == y {
+            return Ok(Asked::Same(x));
+        }
+        self.sat_calls += 1;
+        let r = match &parity {
+            Some(p) => self.miter.odd(&p.rest, budget),
+            None => self.miter.differ((to, me), (x, y), budget),
+        };
+        Ok(match r? {
+            SatResult::Unsat(_) => {
+                match parity {
+                    Some(p) => self.miter.merge_parity(n, to.flip(flip), p),
+                    None => self.miter.merge((n, flip), to, (x, y)),
+                }
+                Asked::Merged
+            }
+            SatResult::Sat(model) => Asked::Differ(model),
+            SatResult::Exhausted => Asked::Open,
+        })
     }
 
     /// Asks the hinted literals of node `n` of the second side in turn until one is proved equal
@@ -1177,15 +1221,15 @@ impl<'a, 'c: 'a> Pass<'a, 'c> {
                 self.miter.restart_if_due();
                 let before = self.miter.solver.stats().conflicts;
                 let r = if self.opts.local && self.merge_local(o.n) {
-                    SatResult::Unsat(Vec::new())
+                    Asked::Merged
                 } else {
                     self.prove_open(o, budget)?
                 };
                 ladder.charge(self.conflicts_since(before));
                 match r {
-                    SatResult::Exhausted => kept.push(o),
-                    SatResult::Unsat(_) => self.merged += 1,
-                    SatResult::Sat(_) => {}
+                    Asked::Open => kept.push(o),
+                    Asked::Merged | Asked::Same(_) => self.merged += 1,
+                    Asked::Differ(_) => {}
                 }
             }
             kept.extend(pending);
@@ -1206,17 +1250,10 @@ impl<'a, 'c: 'a> Pass<'a, 'c> {
     }
 
     /// Asks an open candidate pair again within `budget`, and merges it when it is proved.
-    fn prove_open(&mut self, o: Open, budget: Budget) -> Result<SatResult, ProveError> {
-        let me = Lit::new(o.n, o.flip);
-        let x = self.miter.lit(o.ra);
-        let y = self.miter.lit(me);
-        let r = if x == y {
-            SatResult::Unsat(Vec::new())
-        } else {
-            self.miter.differ((o.ra, me), (x, y), budget)?
-        };
-        if let SatResult::Unsat(_) = r {
-            self.miter.merge((o.n, o.flip), o.ra, (x, y));
+    fn prove_open(&mut self, o: Open, budget: Budget) -> Result<Asked, ProveError> {
+        let r = self.ask((o.n, o.flip), o.ra, budget)?;
+        if let Asked::Same(x) = r {
+            self.miter.merge((o.n, o.flip), o.ra, (x, x));
         }
         Ok(r)
     }

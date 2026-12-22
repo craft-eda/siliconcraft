@@ -14,7 +14,7 @@ use sc_prove::{
 };
 use sc_sat::Budget;
 
-use crate::gen_cones::{all_values, fails, random};
+use crate::gen_cones::{all_values, fails, nands, random};
 use crate::steps::check;
 
 /// Tasks of a few pairs, so that a small cone takes many tasks and rounds.
@@ -68,7 +68,7 @@ fn the_steps_of_many_tasks_prove_every_goal() {
             for shared in [SMALL, SharedOpts::default()] {
                 let out = run(&task(&cone, &goals, &opts(local)), &shared);
                 right(&cone, &goals, &out);
-                rules.extend(out.steps.iter().map(|s| s.by));
+                rules.extend(out.proof.steps.iter().map(|s| s.by));
             }
         }
     }
@@ -115,10 +115,10 @@ fn parities(lanes: u32, n: u32) -> (Cone, Vec<Goal>) {
     let down: Vec<Lit> = lanes
         .iter()
         .map(|x| {
-            x[..x.len() - 1].iter().rev().fold(x[x.len() - 1], |a, &l| {
-                let (p, q) = (c.and(a, !l).unwrap(), c.and(!a, l).unwrap());
-                !c.and(!p, !q).unwrap()
-            })
+            x[..x.len() - 1]
+                .iter()
+                .rev()
+                .fold(x[x.len() - 1], |a, &l| !nands(&mut c, a, l))
         })
         .collect();
     let goals = up.iter().zip(down).map(|(&a, b)| Goal::Equal(a, b));
@@ -205,10 +205,7 @@ fn over_a_hard_pair(n: u32) -> (Cone, Vec<Goal>) {
         })
         .collect();
     c.second_side();
-    let down = x[..9].iter().rev().fold(x[9], |a, &l| {
-        let (p, q) = (c.and(a, !l).unwrap(), c.and(!a, l).unwrap());
-        !c.and(!p, !q).unwrap()
-    });
+    let down = x[..9].iter().rev().fold(x[9], |a, &l| !nands(&mut c, a, l));
     let goals = y
         .chunks(2)
         .zip(a)
@@ -283,7 +280,12 @@ fn a_gate_is_matched_by_its_place_where_the_patterns_do_not_tell_nodes_apart() {
                 .iter()
                 .all(|v| matches!(v, Verdict::Proved { .. }))
         );
-        let table = out.steps.iter().filter(|s| s.by == Rule::Table).count();
+        let table = out
+            .proof
+            .steps
+            .iter()
+            .filter(|s| s.by == Rule::Table)
+            .count();
         assert!(table >= 100, "{table} matches");
         let work = job.progress().done;
         assert!(work <= most, "tree {tree}: {work} calls and conflicts");
@@ -351,6 +353,11 @@ fn the_gates_above_a_match_are_hashed() {
     let goals = [Goal::Equal(a, b)];
     let out = run(&task(&c, &goals, &opts(true)), &SMALL);
     assert!(matches!(out.verdicts[..], [Verdict::Proved { .. }]));
-    let hashed = out.steps.iter().filter(|s| s.by == Rule::Hash).count();
-    assert!(hashed >= 10, "{:?}", out.steps);
+    let hashed = out
+        .proof
+        .steps
+        .iter()
+        .filter(|s| s.by == Rule::Hash)
+        .count();
+    assert!(hashed >= 10, "{:?}", out.proof.steps);
 }

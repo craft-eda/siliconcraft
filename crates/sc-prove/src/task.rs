@@ -6,6 +6,7 @@ use sc_api::diag::Diagnostic;
 use sc_sat::Budget;
 
 use crate::cone::{Cone, Lit};
+use crate::proof::Proof;
 
 /// The members of a candidate class that the callers with an escalation ask a node against, at
 /// most ([`ProveOpts::members`]). A proposed bound, not a measured one: it bounds the calls after
@@ -81,30 +82,6 @@ pub struct Task<'a> {
     pub stop_at_open: bool,
 }
 
-/// What proves a [`Step`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Rule {
-    /// The two have the same structure over the literals that the steps before make equal: the
-    /// same kind and fanins up to order and complement, or a one-level identity.
-    Hash,
-    /// The two have the same truth table over points that the steps before make equal.
-    Table,
-    /// A solver call was unsatisfiable, given the steps before.
-    Sat,
-}
-
-/// One proved equality: `a` equals `b` for every value of the leaves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Step {
-    /// The literal that was merged (or one that the steps before make equal to it), or the first
-    /// literal of a goal.
-    pub a: Lit,
-    /// The literal it equals.
-    pub b: Lit,
-    /// Why.
-    pub by: Rule,
-}
-
 /// Why a goal is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
@@ -117,7 +94,7 @@ pub enum Cause {
 /// The answer to one goal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// The goal holds; it follows from the first `steps` steps of [`Outcome::steps`].
+    /// The goal holds; it follows from the first `steps` steps of [`Outcome::proof`].
     Proved {
         /// The number of steps.
         steps: u32,
@@ -177,7 +154,8 @@ pub struct Stats {
     /// Whether any solver call used its budget without an answer. A call on a candidate pair
     /// that is exhausted only costs a merge; a call on a goal leaves it open.
     pub exhausted: bool,
-    /// The pairs proved equal and merged by a solver call or a truth table, on both sides.
+    /// The pairs proved equal and merged by a solver call, a truth table or equal parities, on both
+    /// sides.
     pub merged: u32,
     /// The gates merged by structural hashing.
     pub hashed: u32,
@@ -201,11 +179,8 @@ pub struct Stats {
 pub struct Outcome {
     /// The verdict on each goal, in the order of the goals.
     pub verdicts: Vec<Verdict>,
-    /// The proved equalities in the order they were found: each rests on the steps before it
-    /// only. A checker that repeats them has repeated the proof.
-    ///
-    /// Memory: 12 bytes for each merge.
-    pub steps: Vec<Step>,
+    /// The proved equalities in the order they were found, with what proves each.
+    pub proof: Proof,
     /// The work.
     pub stats: Stats,
 }

@@ -44,6 +44,17 @@ fn form(c: &mut Cone, r: &mut Rng, xor: bool, a: Lit, b: Lit) -> Lit {
     rewritten(c, r, xor, a, b)
 }
 
+/// `q ^ (s & r)`, as it stands or as a multiplexer of `q ^ r` and `q`.
+fn conditional(c: &mut Cone, r: &mut Rng, [s, x, q]: [Lit; 3]) -> Lit {
+    if r.flip() {
+        let p = c.and(s, x).unwrap();
+        return c.xor(q, p).unwrap();
+    }
+    let p = c.xor(x, q).unwrap();
+    let (on, off) = (c.and(p, s).unwrap(), c.and(!s, q).unwrap());
+    !c.and(!on, !off).unwrap()
+}
+
 /// Random logic on the first side, some of it in a rewritten form, and a copy on the second with
 /// up to three errors. The goals and the hints are true and false ones, of both kinds and with
 /// complements, about any gates.
@@ -52,7 +63,7 @@ fn case(r: &mut Rng) -> Case {
     let mut c = Cone::new(u32::try_from(leaves).unwrap(), 0);
     let mut x = vec![Lit::FALSE];
     x.extend((0..leaves).map(|i| c.leaf(u32::try_from(i).unwrap()).unwrap()));
-    let (span, xors) = (2 + r.below(12), 2 + r.below(4));
+    let (span, xors) = (2 + r.below(12), 1 + r.below(5));
     let mut a = x.clone();
     let mut ops = Vec::new();
     for _ in 0..gates {
@@ -64,17 +75,20 @@ fn case(r: &mut Rng) -> Case {
             };
             (l, r.flip())
         };
-        let (p, q) = (pick(a.len()), pick(a.len()));
+        let (p, q, s) = (pick(a.len()), pick(a.len()), pick(a.len()));
         let xor = r.below(xors) == 0;
+        let by = (r.below(4) == 0).then_some(s);
         let (l, m) = (a[p.0].flip(p.1), a[q.0].flip(q.1));
-        a.push(if r.below(4) == 0 {
+        a.push(if let Some(s) = by {
+            conditional(&mut c, r, [a[s.0].flip(s.1), l, m])
+        } else if r.below(4) == 0 {
             form(&mut c, r, xor, l, m)
         } else if xor {
             c.xor(l, m).unwrap()
         } else {
             c.and(l, m).unwrap()
         });
-        ops.push((xor, p, q));
+        ops.push((xor, p, q, by));
     }
     c.second_side();
     let mut wrong = vec![None; gates];
@@ -83,10 +97,13 @@ fn case(r: &mut Rng) -> Case {
         wrong[r.below(gates)] = Some(how);
     }
     let mut b = x.clone();
-    for (&(xor, p, q), wrong) in ops.iter().zip(wrong) {
+    for (&(xor, p, q, by), wrong) in ops.iter().zip(wrong) {
         let operand = matches!(wrong, Some(Wrong::Operand));
         let (p, q) = (b[p.0].flip(p.1), b[q.0].flip(q.1 ^ operand));
-        let mut l = form(&mut c, r, xor, p, q);
+        let mut l = match by {
+            Some(s) => conditional(&mut c, r, [b[s.0].flip(s.1), p, q]),
+            None => form(&mut c, r, xor, p, q),
+        };
         if let Some(Wrong::Minterm) = wrong {
             let all = x[1..].iter().fold(Lit::TRUE, |m, y| {
                 let y = y.flip(r.flip());
@@ -148,12 +165,13 @@ fn configs(r: &mut Rng) -> (ProveOpts, SharedOpts) {
 }
 
 /// Runs `answer` on every case under three configurations, and wants the three kinds of verdicts
-/// often and no open goal with a large allowance.
+/// often and some proofs by parities, and no open goal
+/// with a large allowance.
 fn every_case(answer: impl Fn(&Task<'_>, &SharedOpts) -> Outcome + Sync) {
     let all = map_range(CASES, |seed| {
         let mut r = Rng(seed as u64);
         let case = case(&mut r);
-        let mut sum = [0usize; 3];
+        let mut sum = [0usize; 4];
         for _ in 0..3 {
             let (opts, shared) = configs(&mut r);
             let task = Task {
@@ -168,6 +186,7 @@ fn every_case(answer: impl Fn(&Task<'_>, &SharedOpts) -> Outcome + Sync) {
             let open = out.verdicts.iter().any(Verdict::is_open);
             let ample = opts.escalation == 1_000_000 && !task.stop_at_open;
             assert!(!ample || !open, "seed {seed}: {opts:?} {shared:?}");
+            sum[3] += out.proof.parities.len();
             for v in &out.verdicts {
                 sum[match v {
                     Verdict::Proved { .. } => 0,
@@ -178,9 +197,12 @@ fn every_case(answer: impl Fn(&Task<'_>, &SharedOpts) -> Outcome + Sync) {
         }
         sum
     });
-    let sum = [0, 1, 2].map(|k| all.iter().map(|n| n[k]).sum::<usize>());
+    let sum = [0, 1, 2, 3].map(|k| all.iter().map(|n| n[k]).sum::<usize>());
     let enough = sum[0] > 20 * CASES && sum[1] > 5 * CASES && sum[2] > CASES / 4;
-    assert!(enough, "proved, refuted, open: {sum:?}");
+    assert!(
+        enough && sum[3] > CASES / 8,
+        "proved, refuted, open, parities: {sum:?}"
+    );
 }
 
 #[test]

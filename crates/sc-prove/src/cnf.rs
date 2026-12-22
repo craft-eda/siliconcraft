@@ -91,7 +91,7 @@ impl Encoder {
     pub(crate) fn cone_vars(
         &mut self,
         cone: &Cone,
-        roots: [Lit; 2],
+        roots: &[Lit],
         out: &mut Vec<sc_sat::Var>,
         leaves: &mut Vec<u32>,
     ) {
@@ -102,7 +102,7 @@ impl Encoder {
             self.walk = 1;
         }
         self.walk_stack.clear();
-        self.walk_stack.extend(roots.map(Lit::node));
+        self.walk_stack.extend(roots.iter().map(|l| l.node()));
         while let Some(e) = self.walk_stack.pop() {
             let n = self.canon(Lit::new(e, false)).node();
             if self.seen[n as usize] == self.walk {

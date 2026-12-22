@@ -12,7 +12,7 @@ use sc_prove::{
 };
 use sc_sat::{BatSolver, Budget};
 
-use crate::gen_cones::{all_values, fails, random};
+use crate::gen_cones::{all_values, fails, nands, random};
 use crate::steps::check;
 
 fn opts(local: bool) -> ProveOpts {
@@ -55,7 +55,7 @@ fn the_steps_prove_every_goal_and_every_verdict_is_right() {
                 let refuted = matches!(d, Verdict::Refuted(_));
                 assert_eq!(refuted, fails(&v, *g).is_some(), "{seed} {g:?}");
             }
-            rules.extend(out.steps.iter().map(|s| s.by));
+            rules.extend(out.proof.steps.iter().map(|s| s.by));
         }
     }
     for r in [Rule::Hash, Rule::Table, Rule::Sat] {
@@ -97,10 +97,11 @@ fn parity(n: u32) -> (Cone, Vec<Goal>) {
     let x: Vec<Lit> = (0..n).map(|i| c.leaf(i).unwrap()).collect();
     let up = x[1..].iter().fold(x[0], |a, &l| c.xor(a, l).unwrap());
     c.second_side();
-    let down = x.iter().rev().skip(1).fold(*x.last().unwrap(), |a, &l| {
-        let (p, q) = (c.and(a, !l).unwrap(), c.and(!a, l).unwrap());
-        !c.and(!p, !q).unwrap()
-    });
+    let down = x
+        .iter()
+        .rev()
+        .skip(1)
+        .fold(*x.last().unwrap(), |a, &l| !nands(&mut c, a, l));
     (c, vec![Goal::Equal(up, down), Goal::Equal(x[0], x[0])])
 }
 
@@ -194,5 +195,5 @@ fn patterns_alone_refute_and_never_prove() {
     let refuted = out.verdicts.iter().filter(|d| !d.is_open()).count();
     assert!(refuted > 0);
     assert!(refuted <= goals.iter().filter(|g| fails(&v, **g).is_some()).count());
-    assert_eq!(out.steps, []);
+    assert_eq!(out.proof.steps, []);
 }

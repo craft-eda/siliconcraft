@@ -8,9 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use sc_prove::{Cone, Goal, Lit, Outcome, Rule, Step, Verdict};
+use sc_prove::{Cone, Goal, Linear, Lit, Outcome, Parity, Rule, Step, Verdict};
 
-use crate::gen_cones::{all_values, fails};
+use crate::gen_cones::{all_values, fails, value};
 
 /// The classes of the literals that the steps so far make equal: the parent of each node, with a
 /// complement, ends at the lowest node of the class.
@@ -101,7 +101,140 @@ fn hashes(c: &Cone, u: &Union, a: Lit, b: Lit) -> bool {
     other.get(&key).is_some_and(|v| v.contains(&want))
 }
 
-/// Repeats the steps of `out` over `cone` and checks every verdict against all assignments.
+/// A sum over GF(2) of products of two literals of the classes, by how often each occurs; a node is
+/// its product with 1.
+#[derive(Default)]
+struct Sum(BTreeMap<(Lit, Lit), bool>);
+
+impl Sum {
+    /// Adds the product of `a` and `b`, which may be any two literals.
+    fn add(&mut self, u: &Union, a: Lit, b: Lit) {
+        let (a, b) = (u.find(a), u.find(b));
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let one = |l: Lit| (Lit::TRUE, l);
+        let key = match simple((false, a, b)) {
+            Some(l) if l.is_compl() && l != Lit::TRUE => {
+                self.flip(one(Lit::TRUE));
+                one(!l)
+            }
+            Some(l) => one(l),
+            None => (a, b),
+        };
+        if key != one(Lit::FALSE) {
+            self.flip(key);
+        }
+    }
+
+    fn flip(&mut self, key: (Lit, Lit)) {
+        let e = self.0.entry(key).or_default();
+        *e = !*e;
+    }
+
+    fn is_zero(&self) -> bool {
+        self.0.values().all(|odd| !odd)
+    }
+}
+
+/// The two ways to order a pair.
+fn orders([a, b]: [Lit; 2]) -> [[Lit; 2]; 2] {
+    [[a, b], [b, a]]
+}
+
+/// `s`, `p` and `q` in every way in which gate `g` is `!(s & p) & !(!s & q)`, with `s & p` at `on`
+/// and `!s & q` at `off`.
+fn selects(c: &Cone, u: &Union, g: u32, on: u32, off: u32) -> Vec<[Lit; 3]> {
+    let and = |n: u32| {
+        assert!(c.is_gate(n) && !c.is_xor(n), "{n} is no AND gate");
+        c.fanins(n).map(|f| u.find(f))
+    };
+    let mut inner = and(g);
+    let mut want = [on, off].map(|n| !u.find(Lit::new(n, false)));
+    inner.sort_unstable();
+    want.sort_unstable();
+    assert_eq!(inner, want, "the operands of {g}");
+    let mut out = Vec::new();
+    for [s, p] in orders(and(on)) {
+        for [t, q] in orders(and(off)) {
+            if s == !t {
+                out.push([s, p, q]);
+            }
+        }
+    }
+    out
+}
+
+/// Adds the equation `e` to `sum`, after a check of the gates it names.
+fn add_equation(c: &Cone, u: &Union, e: Linear, sum: &mut Sum) {
+    let lit = |n: u32| Lit::new(n, false);
+    let mut add = |l: Lit| sum.add(u, l, Lit::TRUE);
+    match e {
+        Linear::Xor(g) => {
+            assert!(c.is_xor(g));
+            add(lit(g));
+            for f in c.fanins(g) {
+                add(f);
+            }
+        }
+        Linear::And(g) => {
+            assert!(c.is_gate(g) && !c.is_xor(g));
+            add(lit(g));
+            let [a, b] = c.fanins(g);
+            sum.add(u, a, b);
+        }
+        Linear::XorOfAnds { g, on, off } => {
+            let all = selects(c, u, g, on, off);
+            let [s, _, q] = all.iter().find(|[_, p, q]| *p == !*q).unwrap();
+            for l in [lit(g), Lit::TRUE, *q, *s] {
+                add(l);
+            }
+        }
+        Linear::Mux { g, on, off, data } => {
+            assert!(c.is_xor(data));
+            let all = selects(c, u, g, on, off);
+            // `r = p ^ q` is the other operand of `data`, with the complements collected.
+            let found = all.iter().find_map(|&[s, p, q]| {
+                let d = u.find(lit(data));
+                if p.node() != d.node() {
+                    return None;
+                }
+                let flip = p.is_compl() ^ d.is_compl() ^ q.is_compl();
+                orders(c.fanins(data).map(|f| u.find(f)))
+                    .iter()
+                    .find(|[a, _]| a.node() == q.node())
+                    .map(|&[a, b]| [s, q, b.flip(flip ^ a.is_compl())])
+            });
+            let [s, q, r] = found.unwrap();
+            for l in [lit(g), Lit::TRUE, q] {
+                add(l);
+            }
+            sum.add(u, s, r);
+        }
+    }
+}
+
+/// Checks that `by` proves `a` equal to `b`; `v` holds the values under all assignments, which
+/// decide the claim that the solver answered.
+fn parity(c: &Cone, u: &Union, v: &[Vec<bool>], (a, b): (Lit, Lit), by: &Parity) {
+    let mut sum = Sum::default();
+    for l in [a, b] {
+        sum.add(u, l, Lit::TRUE);
+    }
+    for &e in &by.gates {
+        add_equation(c, u, e, &mut sum);
+    }
+    for &[x, y] in &by.rest {
+        sum.add(u, x, y);
+    }
+    assert!(sum.is_zero(), "{a:?} {b:?}: a rest that is not listed");
+    for k in 0..v[0].len() {
+        let ones = by.rest.iter().filter(|t| t.iter().all(|&l| value(v, l, k)));
+        assert_eq!(ones.count() % 2, 0, "{a:?} {b:?}: the rest is 1");
+    }
+}
+
+/// Repeats the steps of `out` over `cone` and checks every verdict against all assignments. Where
+/// the checker of a real proof repeats a table or a solver call by its own means, all assignments
+/// decide here.
 pub(crate) fn check(cone: &Cone, goals: &[Goal], out: &Outcome) {
     let v = all_values(cone);
     let mut u = Union::new(cone);
@@ -124,7 +257,7 @@ pub(crate) fn check(cone: &Cone, goals: &[Goal], out: &Outcome) {
             Verdict::Open(_) => {}
         }
     }
-    for at in 0..=out.steps.len() {
+    for at in 0..=out.proof.steps.len() {
         for g in due.remove(&at).unwrap_or_default() {
             let holds = match g {
                 Goal::Equal(a, b) => u.find(a) == u.find(b),
@@ -132,13 +265,14 @@ pub(crate) fn check(cone: &Cone, goals: &[Goal], out: &Outcome) {
             };
             assert!(holds, "{g:?} does not follow from the first {at} steps");
         }
-        let Some(&Step { a, b, by }) = out.steps.get(at) else {
+        let Some(&Step { a, b, by }) = out.proof.steps.get(at) else {
             break;
         };
         match by {
             Rule::Hash => assert!(hashes(cone, &u, a, b), "step {at}: {a:?} is not {b:?}"),
-            // The checker of a real proof repeats these with its own means; here all assignments
-            // decide.
+            Rule::Parity(k) => {
+                parity(cone, &u, &v, (a, b), &out.proof.parities[k as usize]);
+            }
             Rule::Table | Rule::Sat => {
                 assert_eq!(fails(&v, Goal::Equal(a, b)), None, "step {at}: {a:?} {b:?}");
             }
