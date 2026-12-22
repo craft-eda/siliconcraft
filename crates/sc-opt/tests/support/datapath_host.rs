@@ -53,6 +53,7 @@ fn datapath_env() -> sc_kernel::Env {
         .chain(sc_timing::TimingKnobs::defs())
         .chain(sc_timing::WireKnobs::defs())
         .chain(sc_opt::OptRemapTimingKnobs::defs())
+        .chain(sc_opt::OptRepairTimingKnobs::defs())
         .chain(sc_synth::SynthKnobs::defs())
     {
         env.knobs.insert(d.name, d.default);
