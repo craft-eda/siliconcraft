@@ -584,6 +584,39 @@ fn an_offset_pin_takes_the_factor_of_the_sinks_of_its_stage() {
     assert_eq!(on(&t), on(&flat_timer));
 }
 
+/// The stage model of the placed buffering asks the calculation for the wire of a net: the rate
+/// of its length and its sink count, which is not the flat rate. The fault hook of the pass
+/// `rebuffer` gives the flat rate.
+#[test]
+fn the_placed_stage_reads_the_wire_of_the_length_and_the_sinks_of_a_net() {
+    let mut t = timer("correlate");
+    let g = t.drc_ready(sc_timing::Scenario(0)).unwrap();
+    let ready = g.ready();
+    let inputs = ready.driver_inputs();
+    let placed = ready
+        .timer()
+        .placed_stage(sc_timing::Scenario(0), StageWire::Signal, &inputs)
+        .unwrap();
+    let calc = signal_calc(ready.timer());
+    let flat = calc.wire_rc_per_dbu().unwrap();
+    assert_eq!(StageModel::wire_rc(&placed), flat);
+    for (len_um, sinks) in [(20.0, 1), (120.0, 3), (400.0, 20)] {
+        let len = i64::from(dbu(len_um));
+        let at = StageModel::wire_rc_at(&placed, len, sinks);
+        assert_eq!(at, calc.wire_rc_per_dbu_at(len, sinks).unwrap());
+        assert_ne!(at, flat, "{len_um} um, {sinks} sinks");
+        assert_eq!(
+            StageModel::wire_rc_at(&placed.with_flat_wire(), len, sinks),
+            flat
+        );
+    }
+    let len = i64::from(dbu(120.0));
+    assert_ne!(
+        StageModel::wire_rc_at(&placed, len, 1),
+        StageModel::wire_rc_at(&placed, len, 3)
+    );
+}
+
 /// The wire a plan reads for a net (`wire_rc_per_dbu_at`) is the wire the stage model times for
 /// it: the detour factor of the sink count of the net and the capacitance of the table at its
 /// detoured length, not the flat mean and not the factor of one sink.

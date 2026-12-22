@@ -52,6 +52,14 @@ fn the_dont_touch_fault_is_seen_at_eight_threads() {
 }
 
 #[test]
+fn the_flat_wire_fault_is_seen_at_eight_threads() {
+    differs_at_eight_threads(
+        "the_dynamic_program_reads_the_wire_of_the_length_and_pins_of_its_net.sn",
+        "rebuffer.flat_wire",
+    );
+}
+
+#[test]
 fn a_run_that_fails_after_its_second_level_gives_the_planner_error() {
     let name = "a_failed_level_takes_back_every_commit.sn";
     let (run, input, dir) = case(name);

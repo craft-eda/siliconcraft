@@ -389,6 +389,7 @@ struct Faults {
     base_slack_ignored: bool,
     no_area_bound: bool,
     failing_only_off: bool,
+    flat_wire: bool,
 }
 
 impl Faults {
@@ -409,6 +410,7 @@ impl Faults {
             base_slack_ignored: armed(RebufferFault::BaseSlackIgnored),
             no_area_bound: armed(RebufferFault::NoAreaBound),
             failing_only_off: armed(RebufferFault::FailingOnlyOff),
+            flat_wire: armed(RebufferFault::FlatWire),
         }
     }
 }
@@ -1473,6 +1475,13 @@ fn body(
                 .timer()
                 .placed_stage(SC, StageWire::of(!tmr.has_wire_model()), &inputs)?
                 .with_ranking();
+            // The dynamic program asks this model for the wire of a net: the rate the timer
+            // gives a net of that length and those pins.
+            let model = if setup.faults.flat_wire {
+                model.with_flat_wire()
+            } else {
+                model
+            };
             let strip = Strip {
                 hier: &hier,
                 routed: &routed,

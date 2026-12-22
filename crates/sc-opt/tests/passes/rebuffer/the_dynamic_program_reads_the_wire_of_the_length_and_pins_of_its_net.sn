@@ -1,0 +1,75 @@
+# RUN: netlist(rebuffer{wire="steiner",delay_calc="correlate"})
+# MUTATE: rebuffer.flat_wire
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.02 0.1
+sdc create_clock -name clk -period 0.2 [get_ports clk]
+sdc set_input_delay 0.1 -clock clk [get_ports a]
+sdc set_input_transition 0.02 [get_ports a]
+sdc set_dont_touch [get_cells *]
+die 0 0 1370000 100000
+pin clk 0 10000
+pin a 0 50000
+place d 5000 50000
+place f0 155000 30000
+place f1 305000 70000
+place f2 455000 30000
+place f3 605000 70000
+place f4 755000 30000
+place f5 905000 70000
+place f6 1055000 30000
+place f7 1205000 70000
+place f8 1355000 30000
+module top (clk, a);
+  input clk;
+  input a;
+  wire w;
+  sky130_fd_sc_hd__inv_1 d (.A(a), .Y(w));
+  wire q0;
+  sky130_fd_sc_hd__dfxtp_1 f0 (.CLK(clk), .D(w), .Q(q0));
+  wire q1;
+  sky130_fd_sc_hd__dfxtp_1 f1 (.CLK(clk), .D(w), .Q(q1));
+  wire q2;
+  sky130_fd_sc_hd__dfxtp_1 f2 (.CLK(clk), .D(w), .Q(q2));
+  wire q3;
+  sky130_fd_sc_hd__dfxtp_1 f3 (.CLK(clk), .D(w), .Q(q3));
+  wire q4;
+  sky130_fd_sc_hd__dfxtp_1 f4 (.CLK(clk), .D(w), .Q(q4));
+  wire q5;
+  sky130_fd_sc_hd__dfxtp_1 f5 (.CLK(clk), .D(w), .Q(q5));
+  wire q6;
+  sky130_fd_sc_hd__dfxtp_1 f6 (.CLK(clk), .D(w), .Q(q6));
+  wire q7;
+  sky130_fd_sc_hd__dfxtp_1 f7 (.CLK(clk), .D(w), .Q(q7));
+  wire q8;
+  sky130_fd_sc_hd__dfxtp_1 f8 (.CLK(clk), .D(w), .Q(q8));
+endmodule
+# CHECK: place f8 1355000 30000
+# CHECK-NEXT: place g0 109641 51360
+# CHECK-NEXT: place g1 259641 51360
+# CHECK-NEXT: place g2 456510 51360
+# CHECK-NEXT: place g3 756510 51360
+# CHECK-NEXT: module top (clk, a);
+# CHECK:   sky130_fd_sc_hd__buf_4 g0 (
+# CHECK:   sky130_fd_sc_hd__buf_8 g1 (
+# CHECK:   sky130_fd_sc_hd__buf_8 g2 (
+# CHECK:   sky130_fd_sc_hd__buf_4 g3 (
+# CHECK: // diag OPT0097: 1 roots rebuffered, 0 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 2 nets left out for other reasons; 0 buffers out, 4 in; largest gains in the slack frame: `w` 1090.2 ps

@@ -1,0 +1,4 @@
+subject = "fix(timing): the model of the pass rebuffer forwards the wire of a net"
+date = "2026-12-21"
+text = "The dynamic program of the pass `rebuffer` reads the wire the timer gives a net (the detour factor of its pins and the table at its detoured length), where it read the flat rate at every length and pin count. The trees of every step that runs the body of `rebuffer` (the pass, and the stall step of `repair_setup`) and all that follows them change."
+stages = ["placement", "cts", "routing"]

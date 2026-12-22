@@ -275,6 +275,9 @@ pub enum RebufferFault {
     /// `opt.rebuffer.failing_only` is read as off: a root with slack is planned too
     /// (`rebuffer.failing_only_off`).
     FailingOnlyOff,
+    /// The dynamic program reads the flat wire at every length and pin count, where it reads
+    /// the wire the timer gives a net of that length and those pins (`rebuffer.flat_wire`).
+    FlatWire,
 }
 /// A fault of the hold repair (pass `repair_hold`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -837,6 +840,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "rebuffer.base_slack_ignored",
     "rebuffer.no_area_bound",
     "rebuffer.failing_only_off",
+    "rebuffer.flat_wire",
     "hold.largest_buffer",
     "hold.driver_placed",
     "hold.no_setup_room",
@@ -893,7 +897,7 @@ mod bit_tests {
             (phase, phase),
             (
                 Fault::Rebuffer(RebufferFault::FailAfterSecondLevel),
-                Fault::Rebuffer(RebufferFault::FailingOnlyOff),
+                Fault::Rebuffer(RebufferFault::FlatWire),
             ),
             (
                 Fault::Hold(HoldFault::LargestBuffer),
@@ -967,9 +971,9 @@ impl TreesFault {
 
 #[cfg(feature = "testing")]
 impl RebufferFault {
-    /// The number of variants: the last one plus one. A variant added after `FailingOnlyOff`
-    /// changes this line.
-    const COUNT: u8 = RebufferFault::FailingOnlyOff as u8 + 1;
+    /// The number of variants: the last one plus one. A variant added after `FlatWire` changes
+    /// this line.
+    const COUNT: u8 = RebufferFault::FlatWire as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

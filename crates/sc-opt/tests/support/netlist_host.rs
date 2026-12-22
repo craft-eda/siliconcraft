@@ -246,6 +246,7 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "rebuffer.base_slack_ignored" => RebufferFault::BaseSlackIgnored.into(),
         "rebuffer.no_area_bound" => RebufferFault::NoAreaBound.into(),
         "rebuffer.failing_only_off" => RebufferFault::FailingOnlyOff.into(),
+        "rebuffer.flat_wire" => RebufferFault::FlatWire.into(),
         "hold.largest_buffer" => HoldFault::LargestBuffer.into(),
         "hold.driver_placed" => HoldFault::DriverPlaced.into(),
         "hold.no_setup_room" => HoldFault::NoSetupRoom.into(),

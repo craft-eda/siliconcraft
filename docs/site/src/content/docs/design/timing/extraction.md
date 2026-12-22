@@ -186,7 +186,7 @@ A repair plans a net with a rate per um before it changes it. The rate (`StageCa
 | design-rule walk (`sc-opt`, `engine/drv/net.rs`: `walk_net`, and the length check `too_long`) | the pin loads of the tree it walks | the tree is what the plan walks; a port load stays on the net of the driver and is not in the tree, so a net with a port load is planned with a count one lower per port than the timer gives it |
 | buffer move of the setup repair (`engine/rebuf.rs`, `generate`) | the sinks of the net of the driver | the plan starts from the net as it is |
 | removal of a buffer (`engine/unbuffer.rs`, `slews_after`) | the sinks of the net in front, the sinks of the net of the buffer and, for the joined net, the sinks of both less the input pin of the buffer | the two nets are read as they are, and the joined net is the one the removal leaves |
-| dynamic program of the stage buffer (`sc-buffer`, `vg.rs`) | the pins on the net before a buffer: one per pin terminal, the pins of a child segment for its terminal and the fixed loads at the entry | the rate only carries a solution between candidates for the prune; a closed stage takes its delay and slews from the stage model. The count reaches the lookup through a model that is a `StageCalc` (the tree step); the model of the pass `rebuffer` (`PlacedStage`) does not forward `wire_rc_at` and gives the flat rate at every length and count |
+| dynamic program of the stage buffer (`sc-buffer`, `vg.rs`) | the pins on the net before a buffer: one per pin terminal, the pins of a child segment for its terminal and the fixed loads at the entry | the rate only carries a solution between candidates for the prune; a closed stage takes its delay and slews from the stage model. The count reaches the lookup through the stage model of the caller: a `StageCalc` (the tree step) or the model of the pass `rebuffer` (`PlacedStage`), which forwards `wire_rc_at` to its calculation |
 | asymptotics of a repeater on a long wire (`wire_rc_per_dbu_long`) | 1 | a wire that is no net yet has no sinks to count |
 
 The estimate of a single stage (`StageCalc::driver_stage_detail` and the calls built on it) is not a planning rate: it builds the tree of its sinks and reads the rate of their count. The moves that the agreement tests of `sc-cmd-timing` compare with the timer (resize, split, pin swap, flop sizing) are stage estimates, so the bounds of the kinds on nets of several sinks (`SIDE_LOAD`, `OTHER_SINKS` in `tests/it/agreement/bounds.rs`) are errors of the stage estimate and do not come from the planning rate.
@@ -216,7 +216,7 @@ The rate by count is on with no knob: a plan and the timer that judges it read t
 #### What would change it
 
 - A point where the area or the slack with the rate by count is worse than with one sink beyond its run-to-run range, or more runs at 700 ps on ASAP7 that show the added area without a gain in slack.
-- A measurement of the pass `rebuffer` with the count forwarded by its model, or of the design-rule walk with the ports of a net counted: either then reads the rate of the timer too.
+- A measurement of the design-rule walk with the ports of a net counted: it then reads the rate of the timer too.
 - A change of the detour factors or of the tables (they are refitted together, above); the planning rate reads them through the one lookup and needs no change of its own.
 
 ### Published practice

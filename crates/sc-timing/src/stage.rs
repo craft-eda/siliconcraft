@@ -663,6 +663,7 @@ impl Timer {
             timer: self,
             sc,
             lumped: matches!(wire, StageWire::Lumped),
+            flat_wire: false,
         })
     }
 
@@ -1892,9 +1893,24 @@ pub struct PlacedStage<'a> {
     timer: &'a Timer,
     sc: Scenario,
     lumped: bool,
+    /// [`PlacedStage::with_flat_wire`].
+    flat_wire: bool,
 }
 
 impl PlacedStage<'_> {
+    /// The model whose wire for a net (`StageModel::wire_rc_at`) is the flat rate at every
+    /// length and sink count, where the model reads the rate the timer gives that net
+    /// ([`StageCalc::wire_rc_per_dbu_at`]). Only for the fault hook `rebuffer.flat_wire` of
+    /// `sc-opt`: no production caller may use it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_flat_wire(self) -> Self {
+        PlacedStage {
+            flat_wire: true,
+            ..self
+        }
+    }
+
     /// [`StageCalc::with_ranking`].
     #[must_use]
     pub fn with_ranking(self) -> Self {
@@ -1996,6 +2012,13 @@ impl sc_buffer::StageModel for PlacedStage<'_> {
 
     fn wire_rc(&self) -> (f64, f64) {
         sc_buffer::StageModel::wire_rc(&self.calc)
+    }
+
+    fn wire_rc_at(&self, length_dbu: i64, sinks: usize) -> (f64, f64) {
+        if self.flat_wire {
+            return sc_buffer::StageModel::wire_rc(&self.calc);
+        }
+        sc_buffer::StageModel::wire_rc_at(&self.calc, length_dbu, sinks)
     }
 
     fn load_axis(&self, cell: LibCellId) -> Vec<f64> {
