@@ -78,7 +78,7 @@ pub fn allowed_orients(s: Symmetry) -> Vec<Orient> {
     let mut k = 0;
     while k < set.len() {
         for &g in &gens {
-            let c = compose(set[k], g);
+            let c = sc_core::geom::compose(set[k], g);
             if !set.contains(&c) {
                 set.push(c);
             }
@@ -86,30 +86,6 @@ pub fn allowed_orients(s: Symmetry) -> Vec<Orient> {
         k += 1;
     }
     ALL.into_iter().filter(|o| set.contains(o)).collect()
-}
-
-/// The orientation of `b` applied after `a`, found by mapping two points.
-fn compose(a: Orient, b: Orient) -> Orient {
-    let probe = |o: Orient| [map(o, [1, 0]), map(o, [0, 1])];
-    let want = [map(b, map(a, [1, 0])), map(b, map(a, [0, 1]))];
-    ALL.into_iter()
-        .find(|&o| probe(o) == want)
-        .unwrap_or(Orient::N)
-}
-
-/// The map of `o` about the origin (LEF/DEF: `W` turns by 90 degrees counter-clockwise, `FN`
-/// mirrors about the y axis, `FS` about the x axis).
-fn map(o: Orient, [x, y]: [i32; 2]) -> [i32; 2] {
-    match o {
-        Orient::N => [x, y],
-        Orient::S => [-x, -y],
-        Orient::W => [-y, x],
-        Orient::E => [y, -x],
-        Orient::FN => [-x, y],
-        Orient::FS => [x, -y],
-        Orient::FW => [y, x],
-        Orient::FE => [-y, -x],
-    }
 }
 
 /// The words of the `SYMMETRY` statement of `s`, or `none`.

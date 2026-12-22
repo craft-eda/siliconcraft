@@ -138,6 +138,30 @@ pub fn centre2(mut it: impl Iterator<Item = Rect>) -> Option<[i32; 2]> {
     ])
 }
 
+/// The eight orientations.
+const ORIENTS: [Orient; 8] = [
+    Orient::N,
+    Orient::W,
+    Orient::S,
+    Orient::E,
+    Orient::FN,
+    Orient::FW,
+    Orient::FS,
+    Orient::FE,
+];
+
+/// The orientation of `b` applied after `a` (all eight orientations), found by mapping two
+/// points about the origin.
+#[must_use]
+pub fn compose(a: Orient, b: Orient) -> Orient {
+    let probe = |o: Orient| [rot([1, 0], o), rot([0, 1], o)];
+    let want = [rot(rot([1, 0], a), b), rot(rot([0, 1], a), b)];
+    ORIENTS
+        .into_iter()
+        .find(|&o| probe(o) == want)
+        .unwrap_or(Orient::N)
+}
+
 /// True when the orientation swaps width and height.
 #[must_use]
 pub fn sideways(o: Orient) -> bool {
@@ -187,6 +211,20 @@ pub fn turn_rect(r: Rect, o: Orient, at: Point) -> Option<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compose_is_the_group_of_the_eight_orientations() {
+        assert_eq!(compose(Orient::FN, Orient::FS), Orient::S);
+        assert_eq!(compose(Orient::W, Orient::W), Orient::S);
+        assert_eq!(compose(Orient::W, Orient::FN), Orient::FW);
+        assert_eq!(compose(Orient::N, Orient::E), Orient::E);
+        for a in ORIENTS {
+            assert!(
+                ORIENTS.iter().any(|&b| compose(a, b) == Orient::N),
+                "{a:?} has an inverse"
+            );
+        }
+    }
 
     #[test]
     fn oriented2_maps_a_pin_with_the_box() {
