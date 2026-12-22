@@ -116,7 +116,20 @@ flowchart TD
   - **Commit.** The results are taken in serially, in the order of the tasks: the merges, the structural hashing above them, the matching by truth tables above them against the whole first circuit, and the counterexamples, which are simulated on the whole graph. The tasks depend on the graph, the options and the rounds before, and a task counts conflicts, so the result is the same at any thread count.
   - **What is hard comes first.** A pair that the budget leaves open makes every pair over it as hard, since its logic is in both sides of the question. One solver that is asked such pairs one after the other keeps what it learns and gets through; solvers that share nothing pay the budget each time (on `ibex.full` 38 open pairs became 90000, 155 million conflicts, and 56310 of 135032 outputs open). So the nodes over an open pair wait while the open pairs are asked again with a doubled budget: up to 32 times that of a call, further while that costs less than asking what waits, and never beyond half of the allowance. What is then still over an open pair is asked with a tenth of the budget, as `&fraig` does.
   - **Place before class.** Where many nodes have equal values on every pattern, the partner of a gate is found by its place in the logic (the truth table over merged points) and not among the first members of its class. A task only sees the candidates it copied, so the match runs over the whole first circuit after every commit.
+  - **A small budget first.** The first sweep has a tenth of the budget of a call, and what it leaves open is asked again with the whole budget. Most pairs need a few conflicts, and a merge often makes an open pair easy.
   - **Allowance.** `check.escalation_conflicts` is one allowance for the whole graph: a wave of calls starts only when the full budget of each fits in what is left, and is charged with what it used.
+- **Parities** (`sc_prove::parity`, in every sweep). A carry-less product is a chain of multiplexers `b ? r ^ a : r` in one circuit and an XOR tree over products in the other. No inner node of one has a partner in the other, and the conflicts of a solver grow exponentially with the terms. So the parities of a candidate pair are compared before the solver is asked. Each gate that is a parity is an equation over GF(2): an XOR, an XOR made of ANDs, and a multiplexer of `q ^ r` and `q` on `s`, which is `q ^ (s & r)`. The equations are summed from the two nodes down until only terms that are no parity are left. No term left is a proof. Up to four terms go to the solver in place of the pair: their sum is 1 exactly when the two differ. Pairs of fewer than 8 parity gates go to the solver as they are.
+- **Words** (`sc_prove::word`, in the shared sweep with local matching). A product or a sum of products has no shared points below its result either. When pairs stay open after the sweep, the engine looks for words in the logic around them:
+  1. A sum is a gate whose function over a cut of at most three nodes is their XOR, whatever gates it is made of. A carry is a gate that has the values of the majority of the inputs of a sum on random patterns and on the counterexamples so far, with none or one of the inputs complemented.
+  2. A word is a chain of sums of circuit A where the carry of a bit is an input of the next, and every bit has a node of circuit B with the same values.
+  3. Both words are written as `sum 2^i x_i` modulo `2^w` and rewritten by their adders: a sum is `x + y + z - 2 M(x, y, z)`, a carry is `M(x, y, z)`, where the majority `M` stays one symbol, so carries and sums cancel whatever the form of the final adder. This is the backward rewriting of the algebraic checkers [@ritirc17; @kaufmann19]; adders in flat logic and a symbol for the carry are in VeSCMul [@temel24] too. What is left of the difference (Booth rows against AND rows) is one polynomial over the nodes, linear in each. Its last node is replaced by what its gate reads, and so on, until nothing is left.
+  4. When the difference is 0 modulo `2^w`, the bits are equal one by one, because a number below `2^w` has one binary form.
+
+  Steps 1 to 3 are a search and are not trusted. A word is used only when the solver has proved every adder in it, sums and carries, and a second pass that knows only the list of adders with their multiples finds the difference 0. The inputs of the adders are free variables in the first calls, so that a call has the size of an adder and not of a multiplier; an adder that needs the logic below them is asked again over the leaves. A carry that is proved stands for the majority of its inputs in the calls after it, and only there, so no fact rests on itself. An equality of another task is used only after it is committed.
+
+  Each word is a task on a solver of its own, so an integer unit, a multiply-add of single and one of double precision are apart by structure alone. A task has 400000 conflicts at most, and rewrites and terms in proportion to its logic, up to 4 and 8 million; they count as work of the job. When they end, or the word is wrong, the sweep goes on without it. When an adder is refused, the bits below it can still be a word. After a word of at least four new bits the logic over it is swept and the search runs again, up to 8 times. Before the search the open pairs get more conflicts as long as that costs at most an eighth of the work so far, so a design with a few hard pairs and no arithmetic seldom pays for it.
+
+  The proof list has a word as the bit pairs, the adders (inputs, output, multiple, the gate that shows it) in the order in which each follows, and the number of steps through which nodes are read. A checker adds up the equations and needs neither the search nor an order of rewriting.
 - **Replay.** Before any output is reported as `Differs`, its assignment is simulated on both circuits (64 assignments a word). An assignment that does not show the difference (or, for a set control against a reset control, does not make a control active) means that the check itself is wrong: the check stops with `CHK0003` and gives no verdict, so a fault of the encoding or the solver never becomes a `CHK0001`.
 - **Deviation from the M2 spec: no induction.** The spec lists induction-based register correspondence (proving register pairs equal by induction over the transition relation). The self-check does not do it. Registers are cut: each register output is a free input and each register pin an output, so a pass that keeps its registers and their names is checked in full. A pass that adds, removes or renames a register leaves points without a partner, and the check refuses it with `CHK0101`.
 
@@ -354,34 +367,34 @@ rIC3 1.5.2 limits that the command handles:
 
 ### The shared sweep against check units
 
-Inputs: miters of a technology mapped netlist against its source (whole designs, and the cones that the logic optimisation wrote, marked `cones`), native XOR, 100000 conflicts for a call. The shared sweep has one allowance of 4194304 conflicts; each check unit has the whole allowance, so the units may spend more. 16 threads on a shared host, 1 minute load 5 to 28.
+Inputs: miters of a technology mapped netlist against its source (whole designs, and the cones that the logic optimisation wrote, marked `cones`), native XOR, 100000 conflicts for a call. The shared sweep has one allowance of 4194304 conflicts; each check unit has the whole allowance, so the units may spend more. 16 threads on a shared host, 1 minute load 5 to 28 for the units and 1 to 9 for the shared sweep. The units run without the comparison of parities, and the shared sweep has 1000 conflicts for a call.
 
 | Miter | Outputs | Open: units, shared | CPU s | Wall s | Peak MiB | Conflicts, thousands |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `ibex.full` | 135032 | 0, 0 | 277, 159 | 38, 18 | 1077, 731 | 6285, 1747 |
-| `cvfpu.full` | 15492 | 0, 0 | 147, 54 | 24, 23 | 1035, 696 | 3267, 978 |
-| `cva6.default` | 80563 | 17, 34 | 120, 69 | 29, 9.5 | 1411, 724 | 7392, 5051 |
-| `ibex.minimal`, cones | 2401 | 0, 0 | 9.9, 8.6 | 3.2, 1.4 | 177, 231 | 124, 98 |
-| `cv32e40p.default`, cones | 2644 | 0, 0 | 3.9, 3.8 | 1.6, 0.7 | 194, 199 | 143, 87 |
-| `cvfpu.full`, cones | 6982 | 163, 163 | 812, 1032 | 814, 138 | 801, 2002 | 6919, 5811 |
-| `cva6.default`, cones | 39408 | 432, 321 | 3200, 790 | 836, 69 | 2414, 1729 | 74039, 7051 |
-| array read, 256 by 32 | 32 | 0, 0 | 1.6, 1.8 | 1.6, 0.3 | 39, 55 | 74, 87 |
-| multiplier, 12 by 12 | 24 | 16, 17 | 104, 83 | 104, 26 | 13, 58 | 4270, 4274 |
+| `ibex.full` | 135032 | 0, 0 | 277, 125 | 38, 14 | 1077, 673 | 6285, 962 |
+| `cvfpu.full` | 15492 | 0, 0 | 147, 55 | 24, 20 | 1035, 698 | 3267, 1280 |
+| `cva6.default` | 80563 | 17, 0 | 120, 52 | 29, 12 | 1411, 701 | 7392, 856 |
+| `ibex.minimal`, cones | 2401 | 0, 0 | 9.9, 6.7 | 3.2, 1.1 | 177, 221 | 124, 99 |
+| `cv32e40p.default`, cones | 2644 | 0, 0 | 3.9, 3.3 | 1.6, 0.5 | 194, 207 | 143, 85 |
+| `cvfpu.full`, cones | 6982 | 163, 163 | 812, 853 | 814, 110 | 801, 1930 | 6919, 5214 |
+| `cva6.default`, cones | 39408 | 432, 0 | 3200, 313 | 836, 37 | 2414, 1599 | 74039, 3679 |
+| array read, 256 by 32 | 32 | 0, 0 | 1.6, 1.7 | 1.6, 0.6 | 39, 65 | 74, 88 |
+| multiplier, 12 by 12 | 24 | 16, 0 | 104, 0.5 | 104, 0.5 | 13, 6 | 4270, 26 |
 
 Each cell holds the value of the units and that of the shared sweep. No output is proved by one and refuted by the other, and circuits with seeded errors give the same refuted outputs. With the one allowance divided over the units, as `synth.check` does, they leave 48 outputs of `ibex.full` and 44 of `cva6.default` open.
 
-| Shared sweep | 1 thread: wall, CPU s | 4 threads | 16 threads | Efficiency at 4, 16 |
-| --- | ---: | ---: | ---: | ---: |
-| `ibex.full` | 75, 74 | 24, 77 | 18, 159 | 0.79, 0.56 |
-| `cvfpu.full` | 32, 32 | 16, 33 | 23, 54 | 0.51, 0.15 |
-| `cva6.default` | 40, 40 | 14, 42 | 9.5, 69 | 0.76, 0.45 |
-| `ibex.minimal`, cones | 4.8, 4.8 | 1.6, 5.0 | 1.4, 8.6 | 0.78, 0.39 |
-| `cv32e40p.default`, cones | 2.5, 2.5 | 0.9, 2.6 | 0.7, 3.8 | 0.74, 0.33 |
-| `cvfpu.full`, cones | 445, 444 | 165, 542 | 138, 1032 | 0.82, 0.47 |
-| `cva6.default`, cones | 377, 374 | 171, 616 | 69, 790 | 0.90, 0.71 |
-| array read, 256 by 32 | 1.3, 1.2 | 0.4, 1.3 | 0.3, 1.8 | 0.87, 0.39 |
+| Shared sweep | 1 thread: wall, CPU s | 16 threads | Efficiency at 16 |
+| --- | ---: | ---: | ---: |
+| `ibex.full` | 74, 74 | 14, 125 | 0.57 |
+| `cvfpu.full` | 45, 45 | 20, 55 | 0.17 |
+| `cva6.default` | 36, 35 | 12, 52 | 0.27 |
+| `ibex.minimal`, cones | 4.7, 4.6 | 1.1, 6.7 | 0.38 |
+| `cv32e40p.default`, cones | 2.4, 2.4 | 0.5, 3.3 | 0.39 |
+| `cvfpu.full`, cones | 482, 476 | 110, 853 | 0.48 |
+| `cva6.default`, cones | 179, 179 | 37, 313 | 0.53 |
+| array read, 256 by 32 | 1.4, 1.3 | 0.6, 1.7 | 0.19 |
 
-The verdict of every output is the same at 1, 4 and 16 threads. The shared sweep is not better everywhere: it leaves 17 outputs of `cva6.default` and one of the multiplier open that the units prove, and on the cones of `cvfpu.full` it needs more CPU time and memory. Its last rounds hold a few hard calls, which bounds the efficiency at 16 threads. The peak memory is that of the solvers that run at once, one for each thread: on the cones of `cvfpu.full` a goal loads up to 380000 variables, at 16 threads 16 of them. The counterexamples that the tasks of a round hold are under 1 MiB there, and are put into 64 words of the round after every 16 tasks for each thread.
+On 4 threads the cones of `cva6.default` take 57 s and 183 CPU s, an efficiency of 0.81. The verdict of every output is the same at 1, 4 and 16 threads. On the cones of `cvfpu.full` the shared sweep needs more CPU time and memory than the units. Its last rounds hold a few hard calls, which bounds the efficiency at 16 threads. The peak memory is that of the solvers that run at once, one for each thread: on the cones of `cvfpu.full` a goal loads up to 380000 variables, at 16 threads 16 of them. The counterexamples that the tasks of a round hold are under 1 MiB there, and are put into 64 words of the round after every 16 tasks for each thread.
 
 
 ### Decisions in the cones of the query, on the flat designs
@@ -400,7 +413,57 @@ Inputs: the flat flow of the corpus (the job path of the logic optimisation with
 
 The runs of one arm agree to 0.3 %. The cells (21,022 and 165,873), the area (165,992 and 1,115,151 um2) and the list of undecided outputs (empty) are the same on both arms, and every step is `ok`. The checks that exhaust the budget on a candidate pair of the sweep are 1 and 1 on `cv32e40p.default` and 12 and 9 on `cvfpu.full`; no note carries that flag, so those checks are not named here. The first version of the walk of the cones, by node and through the index, cost 1.7 s of CPU on `cv32e40p.default` (0.29 s with the table of fanins by local number) and made the step slower than main.
 
+### Parities and words
+
+Inputs: the cones of the netlists of `cva6.default`, `cvfpu.full`, `cv32e40p.default` and `ibex.minimal` against their source, whole miters, and generated products; 1000 conflicts for a call, one allowance of 4194304 (200000 for the products). The host was shared.
+
+| Miter | Outputs | Open: sweep alone, engine | Instructions, 10^9 | Conflicts, thousands |
+| --- | ---: | ---: | ---: | ---: |
+| `cva6.default`, cones | 39408 | 321, 0 | 3575, 2487 | 6989, 3679 |
+| `cvfpu.full`, cones | 6982 | 163, 163 | 4318, 4102 | 5800, 5214 |
+| `cva6.default` | 80563 | 34, 0 | 546, 464 | 5058, 856 |
+| `cvfpu.full` | 15492 | 0, 0 | 448, 534 | 1143, 1280 |
+| `ibex.full` | 135032 | 0, 0 | 1165, 1175 | 1829, 962 |
+| `ibex.minimal`, cones | 2401 | 0, 0 | 80, 80 | 99, 99 |
+| `cv32e40p.default`, cones | 2644 | 0, 0 | 39, 40 | 84, 85 |
+| multiplier, 12 by 12 | 24 | 17, 0 | 618, 4 | 4274, 26 |
+| multiplier, 16 by 16 | 32 | 25, 0 | 760, 7 | 4310, 37 |
+
+"Sweep alone" is the engine without parities, words and the small first budget. The instructions of a run do not depend on the load of the host. On one thread the cones of `cva6.default` take 179 CPU s and 803 MiB; they take 37 s of wall time on 16 threads with 1.6 GiB. The outputs closed there are 82 bits of a carry-less product and 239 sum and sign bits of two multiply-adds, with words of 77 and 164 bits. Seeded errors in `cva6.default` and `ibex.minimal` give the same 350, 1837 and 14 refuted outputs as the sweep alone, and nothing open.
+
+Generated products, AND rows with a Dadda tree and a Brent-Kung adder against another circuit; CPU s on one thread at 12, 16, 32 and 64 bits:
+
+| Other circuit | 12 | 16 | 32 | 64 |
+| --- | ---: | ---: | ---: | ---: |
+| same tree, Kogge-Stone | 0.1 | 0.1 | 12 | 14 |
+| Wallace, Kogge-Stone, minterms | 0.8 | 1.6 | 6.8 | 50 of 128 open |
+| array, ripple | 1.3 | 2.3 | 3.3 | 5.4 |
+| Booth, Wallace, Kogge-Stone | 0.3 | 0.6 | 2.3 | 8.8 |
+| Booth, Dadda, Brent-Kung, minterms | 0.4 | 0.9 | 1.0 | 6.9 |
+| Booth, array, Sklansky | 0.1 | 0.2 | 3.0 | 5.7 |
+| the same, low half of the bits, Wallace | 0.1 | 0.1 | 0.6 | 3.8 |
+| `a b + c` in one tree, Booth | 0.4 | 0.7 | 2.5 | 10 |
+| `a b + c` in one tree, AND rows, 8 bits wider | 2.7 | 3.4 | 5.9 | 48 of 136 open |
+| signed, Wallace, AND rows | 0.3 | 0.7 | 1 of 64 open | 48 of 128 open |
+| signed, Booth | 0.5 | 0.7 | 3.9 | 12 |
+| signed `a b + c`, Booth | 0.3 | 0.8 | 1.9 | 36 of 128 open |
+
+What the choices rest on:
+
+- **Every adder is proved by the solver, not only the carries.** The sums are cheap over free rows, and nothing that the search says is then part of the proof. An adder takes about 7 conflicts.
+- **One symbol for a majority, then one polynomial over the nodes from the last node down.** Stopping at the factors of the products of circuit A left the top bits of the multiply-adds open, because the two circuits read an operand at different depths.
+- **The adders are searched in the logic as it was given**, with the node that stands for each merged node beside it. In logic read through the merges a cut of a netlist adder is often gone.
+- **Counterexamples are among the patterns.** In a multiply-add most of the aligned addend is constant on random operands, and gates agree there that are not equal.
+- **No crate** was found for forms modulo `2^w`: `groebner` 0.7.0 (MIT) has prime fields and rationals. The coefficients and linear forms are those of the proved golden trees, in `sc_prove::linear`. The order of the adders is kept under insertion as in Pearce and Kelly [@pk06], 60 lines; `petgraph` has the method for its own graph types only. The cuts of `sc-logic` and the mapper are over their own networks; here a leaf is a merged node, and three leaves are enough.
+
+Tests: `tests/it/steps.rs` repeats every parity and word with its own arithmetic, and `tests/it/fuzz.rs` runs it over small sums of products in all architectures with seeded errors, some of them on one assignment only.
+
+Known gaps: some products of 64 bits keep their upper bits open (the table), where several gates agree with one majority and the search takes the wrong one. A word has at most 256 bits. A search on `cvfpu.full` costs a fifth more instructions, because its adders are found and its last pairs still need the solver. The cones of `cvfpu.full` do not close: there the netlist has almost no node equal to one of the source above the operands.
+
 ## Revisit when
+
+- a word stays open whose adders are found, or a datapath of the corpus costs more than its share of the check: then the limits of a block and the choice of adders;
+- the sums of a design agree only under a condition of the result (as in `cvfpu.full`): then case splits on the controls before the search;
 
 - Yosys reads the Liberty `statetable` of a clock gate, or the PDK primitive, so that the hand-written model can go;
 - rIC3 reports every property in one run;

@@ -3569,6 +3569,14 @@ pages = "28-36"
 year = 2019
 doi = "10.23919/FMCAD.2019.8894250"
 
+[temel24]
+authors = ["Mertcan Temel"]
+title = "VeSCMul: Verified Implementation of S-C-Rewriting for Multiplier Verification"
+venue = "TACAS 2024 (preprint of the author)"
+year = 2024
+url = "https://temelmertcan.github.io/pdfs/tacas24-vescmul-preprint-paper.pdf"
+summary = "A checker for multipliers that finds the half and full adders in a flat netlist and rewrites both sides with one symbol for the sum and one for the carry of a group of bits. The proof of words in `sc-prove` finds adders in flat logic too and keeps the majority of three bits as one symbol. Our specification is the other circuit, not an expression, so the words are found by the search."
+
 [alpert00d2m]
 authors = ["Charles J. Alpert", "Anirudh Devgan", "Chandramouli Kashyap"]
 title = "A two moment RC delay metric for performance optimization"

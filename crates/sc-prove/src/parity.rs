@@ -17,10 +17,10 @@
 //!
 //! Two literals `a` and `b` are equal when the sum of some of these equations is `a ^ b = 0`. The
 //! equations are found from the two literals down, each node expanded once, so a comparison is
-//! linear in the two trees ([`MIN_GATES`], [`MAX_GATES`]). A sum of equations stays valid when more
+//! linear in the two trees (`MIN_GATES`, `MAX_GATES`). A sum of equations stays valid when more
 //! nodes are merged, so a checker can repeat it at any later point of the proof.
 //!
-//! When a few terms are left ([`MAX_REST`]), `a ^ b` is their sum, and the solver is asked whether
+//! When a few terms are left (`MAX_REST`), `a ^ b` is their sum, and the solver is asked whether
 //! that can be 1. This is the same question with nearly all of the logic gone. A circuit where the
 //! optimisation changed one of the products has such a rest.
 

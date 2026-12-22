@@ -5,15 +5,19 @@
 Layer 2, see `xtask/layers.toml`; same-layer exceptions `sc-kernel`, `sc-sat` and `sc-sim`. The shared proof engine: it decides claims about a small AND/XOR graph. It is not trusted. It holds:
 
 - the graph (`cone.rs`): `Cone` (node 0 the constant 0, leaves and gates in topological order, the first side, then after `second_side` the gates of the second; 8 bytes a node), its `Lit` and `ConeError`. The caller copies its logic in, at a cost linear in it;
-- the question and the answer (`task.rs`): `Task` (cone, goals, hints, `ProveOpts`, `stop_at_open`), `Goal` (`Equal`, `BothZero`), `Hint`, `Outcome` (a `Verdict` for each goal: `Proved { steps }`, `Refuted(assignment)`, `Open(Cause)`; the `Step`s in order; `Stats`), `ProveError`, `HintCounts`, `MEMBER_TRIES`;
-- the sweep (`sweep.rs`): `prove`, SAT sweeping on one solver, and `simulate`, patterns only. `Pass` is one pass: hashing, hints, `reduce_first`, `sweep_second`, the goals (`decide`) and `escalate`; `prove` runs a second pass over the goals that stay open;
-- the shared sweep (`shared.rs`): `prove_shared` with `SharedOpts` (`pairs`, `conflicts`: the bounds of a task), the same sweep in parallel. `Run` holds the state of the whole cone between rounds (one replacement per node, the readers, the table of gate keys, a 64-bit digest of the values of each node); `rounds` gives the nodes in question to tasks (`assign`), runs each on its own `Copied` cone with a `Pass::part` and commits what they found in task order (`commit`: merges, `settle` for the hashing above them, `match_first` for the truth tables above them, `refine` for the counterexamples); `roots` asks the open pairs again while the nodes over them wait; `ask_goals` and `escalate` ask the goals;
+- the question and the answer (`task.rs`): `Task` (cone, goals, hints, `ProveOpts`, `stop_at_open`), `Goal` (`Equal`, `BothZero`), `Hint`, `Outcome` (a `Verdict` for each goal: `Proved { steps }`, `Refuted(assignment)`, `Open(Cause)`; the `Proof`; `Stats`), `ProveError`, `HintCounts`, `MEMBER_TRIES`;
+- the proof list (`proof.rs`): `Proof` (the `Step`s in order, each with its `Rule`, and the entries of the parities and words); `append` renumbers the entries, `map` renames the nodes;
+- the sweep (`sweep.rs`): `prove`, SAT sweeping on one solver, and `simulate`, patterns only. `Pass` is one pass: hashing, hints, `reduce_first`, `sweep_second`, the goals (`decide`) and `escalate`; `ask` is the one question about a candidate pair (parities, then the solver); `prove` runs a second pass over the goals that stay open;
+- the shared sweep (`shared.rs`): `prove_shared` with `SharedOpts` (`pairs`, `conflicts`: the bounds of a task), the same sweep in parallel. `Run` holds the state of the whole cone between rounds (one replacement per node, the readers, the table of gate keys, a 64-bit digest of the values of each node); `rounds` gives the nodes in question to tasks (`assign`), runs each on its own `Copied` cone with a `Pass::part` and commits what they found in task order (`commit`: merges, `settle` for the hashing above them, `match_first` for the truth tables above them, `refine` for the counterexamples); `roots` asks the open pairs again while the nodes over them wait; `words` proves words between the sweep and `roots`; `ask_goals` and `escalate` ask the goals;
+- parities (`parity.rs`): `reduce` gives the equations over GF(2) that take a pair to a few terms, and the terms;
+- words: `adders.rs` finds them (`Logic`, the logic as it was given with the node that stands for each node; `Adders`, sums by cuts, carries by values, `words` the chains), `algebra.rs` rewrites sums of bits (`Sum`) and tells how far a form is 0 (`zero_modulo`), `word.rs` proves one word (`Block`: `solve` chooses the adders, `prove_adders` asks the solver, `holds` is the last check) and has the entry of the proof (`WordProof`, `Adder`);
+- integers modulo `2^w` and linear forms (`linear.rs`: `Coef`, `Form`), used by `sc-synth` `lower/prove.rs` too;
 - the solver side (`miter.rs`): `Miter`, the encoder with its solver, the restarts, the calls with their decisions restricted to the cones asked about, and every merge (`take`, `merge`, `merge_proved`), which is where a `Step` is recorded;
 - the encoder (`cnf.rs`): `Encoder`, one variable per node, clauses from `sc_sat::gates`, and one replacement per node (`canon` follows them);
 - structural hashing (`hash.rs`), local matching by truth tables and the bounds of it (`local.rs`), the candidate classes (`classes.rs`), the counterexample buffer (`rolling.rs`), the simulation on `sc-sim` (`sim.rs`) and the patterns (`patterns.rs`: `Patterns`, `patterns(seed, inputs, words)`, `keyed(seed, keys, words)`; the formula is `sc_sim::keyed_row`).
 
 - Depends on `sc-api` (the diagnostics of a job error), `sc-kernel`, `sc-sat` and `sc-sim`. Never on `sc-bit`, `sc-word`, `sc-db` or a reader.
-- User: `sc-check`.
+- Users: `sc-check`; `sc-synth` for `linear`.
 - Design page: `design/frontend-and-synthesis/equivalence.md` (self-check section).
 - Test: `nix develop -c cargo nextest run -p sc-prove`.
 
@@ -22,8 +26,12 @@ Layer 2, see `xtask/layers.toml`; same-layer exceptions `sc-kernel`, `sc-sat` an
 - The engine knows cones. No circuit type, name, clock, unknown value or diagnostic code comes in; the caller owns those.
 - A verdict is about every value of the leaves. A budget stop is `Open`, never `Refuted`.
 - Budgets count conflicts, never time.
-- Every merge is a SAT proof (unsatisfiable, a hint included), equal truth tables over merged points, or structural hashing (a gate whose normalised kind and fanins, read through their replacements, are those of another gate, or a one-level identity). Nothing else merges. A node is replaced only by an earlier node, and the first side is before the second, so the replacements stay acyclic.
-- `Outcome::steps` holds every merge and every goal proved by a call, in order, and each rests on the steps before it only; `Proved { steps }` says how many a goal needs. `tests/it/steps.rs` is a checker that shares no code with the engine and repeats them; a new kind of merge adds its `Rule` there. `tests/it/fuzz.rs` runs it over generated cones with budgets that run out, tiny tasks and errors that one assignment shows; a new option or budget joins its configurations.
+- Every merge is a SAT proof (unsatisfiable, a hint included), equal truth tables over merged points, equal parities (with a rest that is a SAT proof), a word, or structural hashing (a gate whose normalised kind and fanins, read through their replacements, are those of another gate, or a one-level identity). Nothing else merges. A node is replaced only by an earlier node, and the first side is before the second, so the replacements stay acyclic.
+- `Outcome::proof` holds every merge and every goal proved by a call, in order, and each rests on the steps before it only; `Proved { steps }` says how many a goal needs. `tests/it/steps.rs` is a checker that shares no code with the engine and repeats them; a new kind of merge adds its `Rule` there. `tests/it/fuzz.rs` runs it over generated cones with budgets that run out, tiny tasks and errors that one assignment shows; a new option or budget joins its configurations.
+- What finds adders and words (`adders.rs`, `Block::solve`) is not trusted. A `WordProof` is made only after `prove_adders` proved every adder in it and `holds` found the sum 0 from the list alone. An adder rests on the carries before it in the list, never on itself or a later one; when one is refused, those after it are asked again. New rules for the choice of adders go into the search, never into these two.
+- `WordProof::after` is the number of steps of the whole proof when the round started: a block reads the merges of that moment only. Words are in the first pass only, whose steps come first.
+- `Logic` is closed under fanins and under the node that stands for a node; it asserts it.
+- A block is bounded by conflicts, rewrites and terms (`BLOCK_*`). One that fails gives nothing but the pairs that it proved.
 - A hint is a question, never a merge. A wrong hint costs its query.
 - Classes are made only for the values that a gate of the second side in the sweep has. `Classes::refine` splits the nodes of the second side still ahead in the round and the nodes the round will ask again; the class of any other node of the second side is stale and never read.
 - A leaf that only the second side reads is in no class (`marks`): it stands for itself only.
@@ -36,5 +44,6 @@ Layer 2, see `xtask/layers.toml`; same-layer exceptions `sc-kernel`, `sc-sat` an
 
 ## Recurring mistakes
 
+- Two gates that agree on every pattern can differ on one assignment: the two top bits of a signed product do. A fact by values is a guess.
 - The order of the nodes of a `Cone` is the order of the sweep. A caller that changes it changes the merges and the conflicts.
 - Do not add a goal kind for one caller's bookkeeping. A goal is a claim about literals.

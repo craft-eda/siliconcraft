@@ -14,7 +14,7 @@
 //! and Kauers, FMCAD 2019) with one symbol for each majority, so that the final adder costs no
 //! more than the others whatever its form.
 //!
-//! The search ([`Block`]) guesses which adders to use and where the word ends. What counts is
+//! The search (`Block`) guesses which adders to use and where the word ends. What counts is
 //! [`WordProof`], which is made only when
 //!
 //! 1. the solver proved every adder in it, in order: the output of a gate is the XOR or the
