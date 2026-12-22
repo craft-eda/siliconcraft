@@ -6,8 +6,9 @@
 use sc_api::diag::Diagnostic;
 
 use crate::codes::{WRD0104, WRD0114};
-use crate::ids::OpId;
-use crate::op::OpKind;
+use crate::ids::{OpId, WModuleId};
+use crate::ir::WordIr;
+use crate::op::{OpKind, ResetKind};
 use crate::rank::ValueRank;
 
 use super::bitcycle::{self, Verdict};
@@ -18,7 +19,7 @@ const GREY: u8 = 1;
 const BLACK: u8 = 2;
 
 /// For each input of a module, the outputs it reaches combinationally, by output position.
-type Summary = Vec<Vec<u32>>;
+type Summary = PortReads;
 
 /// The components of the graph reached from the inputs of a module.
 struct Components {
@@ -30,6 +31,94 @@ struct Components {
     grouped: Vec<u32>,
     /// Where each group starts, and the length of `grouped` last.
     starts: Vec<usize>,
+}
+
+/// What the result of a register reads in the same step.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RegReads {
+    /// Nothing: the register cuts every path. The rule of the cycle check.
+    Nothing,
+    /// The result of a register with an asynchronous reset reads its reset signal and value;
+    /// any other register reads nothing.
+    AsyncReset,
+}
+
+/// For each input port of a module, in port order, the outputs (by position) that read it
+/// in the same step.
+pub type PortReads = Vec<Vec<u32>>;
+
+/// The port summaries of the `wanted` modules, in that order: for each input port, the
+/// outputs that read it through the logic of the module and of the instances below it.
+///
+/// Precondition: `ir` is one that the verifier accepted (no recursion, operands are values of
+/// the module). It never panics on any other IR; the answer for one is unspecified. A module
+/// that is dead or out of range has an empty summary. `rule` is the rule of the register; the
+/// graph is the one of the cycle check otherwise (a latch reads nothing, a clock gate reads
+/// its clock, an instance reads as its callee does, a library module as its listed inputs).
+///
+/// Cost: the modules below the wanted ones are summarised once each, callee first, by an
+/// explicit stack, and no other module is read. A module costs time linear in its ops plus
+/// its edges and the size of the summaries of its callees (components and bitsets, no search
+/// per output). The arrays that are indexed by module (a few words each) cost the number of
+/// modules of the IR; everything else is sized by the modules reached. The work is serial.
+#[must_use]
+pub fn port_reads(ir: &WordIr, rule: RegReads, wanted: &[WModuleId]) -> Vec<PortReads> {
+    let mut all = summaries_for(ir, rule, wanted);
+    wanted
+        .iter()
+        .map(|m| {
+            all.get_mut(m.index())
+                .and_then(Option::take)
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// The summaries of the wanted modules and of the ones below them, by module; `None` for a
+/// module that no wanted module reaches.
+fn summaries_for(ir: &WordIr, rule: RegReads, wanted: &[WModuleId]) -> Vec<Option<Summary>> {
+    let n = ir.modules_alive.len();
+    let alive = |m: u32| m < n && *ir.modules_alive.get(m);
+    let calls = |m: u32| -> Vec<u32> {
+        ir.ops_of(WModuleId::new(m))
+            .into_iter()
+            .filter(|o| ir.op_kind(*o) == OpKind::Inst)
+            .map(|o| ir.op_attr(o)[0])
+            .filter(|c| alive(*c))
+            .collect()
+    };
+    // The modules reached, callee first, by an explicit stack. A grey module is skipped, so
+    // a recursion that the verifier would refuse ends the walk instead of looping.
+    let mut color = vec![WHITE; n as usize];
+    let mut order: Vec<u32> = Vec::new();
+    let mut stack: Vec<(u32, Vec<u32>, usize)> = Vec::new();
+    for root in wanted.iter().map(|m| m.raw()).filter(|m| alive(*m)) {
+        if color[root as usize] != WHITE {
+            continue;
+        }
+        color[root as usize] = GREY;
+        stack.push((root, calls(root), 0));
+        while let Some((m, list, next)) = stack.last_mut() {
+            let Some(&callee) = list.get(*next) else {
+                color[*m as usize] = BLACK;
+                order.push(*m);
+                stack.pop();
+                continue;
+            };
+            *next += 1;
+            if color[callee as usize] == WHITE {
+                color[callee as usize] = GREY;
+                stack.push((callee, calls(callee), 0));
+            }
+        }
+    }
+    let ctx = Ctx::for_modules(ir, &order);
+    let mut summaries: Vec<Option<Summary>> = vec![None; n as usize];
+    for m in order {
+        let graph = Graph::build_with(&ctx, m, &summaries, false, rule);
+        summaries[m as usize] = Some(graph.summary(&ctx, m));
+    }
+    summaries
 }
 
 pub(super) fn check(ctx: &Ctx<'_>, sink: &mut Sink) {
@@ -62,7 +151,7 @@ fn run(
             // consumers that order the ops need a module without a word cycle once the
             // instances are cut.
             let on_cycle = graph.cyclic_values();
-            let verdict = if Graph::build_with(ctx, m, &summaries, true)
+            let verdict = if Graph::build_with(ctx, m, &summaries, true, RegReads::Nothing)
                 .find_cycle()
                 .is_some()
             {
@@ -170,12 +259,18 @@ struct Graph {
 
 impl Graph {
     fn build(ctx: &Ctx<'_>, m: u32, summaries: &[Option<Summary>]) -> Graph {
-        Graph::build_with(ctx, m, summaries, false)
+        Graph::build_with(ctx, m, summaries, false, RegReads::Nothing)
     }
 
     /// The graph of module `m`; with `cut_inst` an instance has no edges, as when a consumer
-    /// treats it as state.
-    fn build_with(ctx: &Ctx<'_>, m: u32, summaries: &[Option<Summary>], cut_inst: bool) -> Graph {
+    /// treats it as state. `rule` is the rule of the register.
+    fn build_with(
+        ctx: &Ctx<'_>,
+        m: u32,
+        summaries: &[Option<Summary>],
+        cut_inst: bool,
+        rule: RegReads,
+    ) -> Graph {
         let ir = ctx.ir;
         let ops = &ctx.ops_by_module[m as usize];
         let mut vals: Vec<u32> = ops.iter().flat_map(|o| ctx.results_of(*o)).collect();
@@ -220,9 +315,22 @@ impl Graph {
                 }
                 dsts.clear();
                 dsts.extend(res.map(node));
+                // The operands of a register that its result reads in the same step: the last
+                // two (reset signal and value) of an asynchronous reset, with that rule.
+                let reset_from = match (kind, rule) {
+                    (OpKind::Reg, RegReads::AsyncReset)
+                        if ir
+                            .reg_shape(OpId::new(o))
+                            .is_some_and(|s| s.reset == Some(ResetKind::Async)) =>
+                    {
+                        args.len().saturating_sub(2)
+                    }
+                    _ => usize::MAX,
+                };
                 for (i, a) in args.iter().enumerate() {
                     let keep = match kind {
-                        OpKind::Reg | OpKind::Latch => false,
+                        OpKind::Reg => i >= reset_from,
+                        OpKind::Latch => false,
                         OpKind::ClockGate => i == 0,
                         _ => true,
                     };

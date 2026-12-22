@@ -9,8 +9,8 @@
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed, TestRunner};
 
-use super::{Ctx, Graph, Sink, Summary, hierarchy, run};
-use crate::{OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr};
+use super::{Ctx, Graph, RegReads, Sink, Summary, hierarchy, port_reads, run, summaries_for};
+use crate::{OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 
 /// The summaries of every module and the number of cycle diagnostics, by the bitset pass or,
 /// with `reference`, by the per-input search.
@@ -420,4 +420,112 @@ fn graph_equals_pair_list_reference() {
             Ok(())
         })
         .unwrap();
+}
+
+/// One output `o` that is a register of the given reset, over the inputs clk, d, en, rst and a constant reset value.
+fn reg_module(ir: &mut WordIr, name: &str, kind: Option<ResetKind>) -> WModuleId {
+    let m = ir.add_module(name).unwrap();
+    let clk = input(ir, m, "clk");
+    let d = input(ir, m, "d");
+    let en = input(ir, m, "en");
+    let rst = input(ir, m, "rst");
+    let zero = crate::Bits::zero(1);
+    let k = ir.add_op(m, OpSpec::Const(&zero), None, None).unwrap();
+    let rv = val(ir, k);
+    let spec = OpSpec::Reg {
+        name: "r",
+        clk,
+        d,
+        en: Some(en),
+        reset: kind.map(|kind| Reset {
+            kind,
+            signal: rst,
+            value: rv,
+        }),
+    };
+    let r = ir.add_op(m, spec, None, None).unwrap();
+    let v = val(ir, r);
+    output(ir, m, "o", v);
+    m
+}
+
+/// A module that instantiates `callee` on five fresh inputs and outputs its result.
+fn wrap(ir: &mut WordIr, name: &str, callee: WModuleId) -> WModuleId {
+    let m = ir.add_module(name).unwrap();
+    let pins: Vec<ValueId> = (0..4).map(|i| input(ir, m, &format!("p{i}"))).collect();
+    let spec = OpSpec::Inst {
+        callee,
+        name: "u",
+        args: &pins,
+    };
+    let i = ir.add_op(m, spec, None, None).unwrap();
+    let v = val(ir, i);
+    output(ir, m, "o", v);
+    m
+}
+
+#[test]
+fn port_reads_with_the_cycle_rule_equals_the_run() {
+    let mut runner = TestRunner::new(Config {
+        cases: 256,
+        rng_seed: RngSeed::Fixed(0x0175_0b17),
+        ..Config::default()
+    });
+    runner
+        .run(&proptest::collection::vec(spec(), 3), |specs| {
+            let ir = build(&specs);
+            let (all, _) = summaries(&ir, false);
+            let mods: Vec<WModuleId> = (0..u32::try_from(all.len()).unwrap())
+                .map(WModuleId::new)
+                .collect();
+            let got = port_reads(&ir, RegReads::Nothing, &mods);
+            for (m, g) in all.iter().zip(&got) {
+                prop_assert_eq!(m.clone().unwrap_or_default(), g.clone());
+            }
+            // The top alone gives the same summary and nothing is lost below it.
+            let top = *mods.last().unwrap();
+            let one = port_reads(&ir, RegReads::Nothing, &[top]);
+            prop_assert_eq!(&one[0], &got[top.index()]);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn async_reset_register_reads_its_reset_only() {
+    let mut ir = WordIr::new();
+    let a = reg_module(&mut ir, "a", Some(ResetKind::Async));
+    let s = reg_module(&mut ir, "s", Some(ResetKind::Sync));
+    let n = reg_module(&mut ir, "n", None);
+    let got = port_reads(&ir, RegReads::AsyncReset, &[a, s, n]);
+    // Ports: clk, d, en, rst.
+    assert_eq!(got[0], vec![vec![], vec![], vec![], vec![0]]);
+    assert_eq!(got[1], vec![Vec::<u32>::new(); 4]);
+    assert_eq!(got[2], vec![Vec::<u32>::new(); 4]);
+    let cut = port_reads(&ir, RegReads::Nothing, &[a]);
+    assert_eq!(cut[0], vec![Vec::<u32>::new(); 4]);
+}
+
+#[test]
+fn async_reset_read_passes_two_levels_of_instances() {
+    let mut ir = WordIr::new();
+    let leaf = reg_module(&mut ir, "leaf", Some(ResetKind::Async));
+    let mid = wrap(&mut ir, "mid", leaf);
+    let top = wrap(&mut ir, "top", mid);
+    let got = port_reads(&ir, RegReads::AsyncReset, &[top]);
+    assert_eq!(got[0], vec![vec![], vec![], vec![], vec![0]]);
+    let cut = port_reads(&ir, RegReads::Nothing, &[top]);
+    assert_eq!(cut[0], vec![Vec::<u32>::new(); 4]);
+}
+
+#[test]
+fn port_reads_makes_no_summary_of_a_module_that_no_wanted_one_reaches() {
+    let mut ir = WordIr::new();
+    let leaf = reg_module(&mut ir, "leaf", Some(ResetKind::Async));
+    let other = reg_module(&mut ir, "other", Some(ResetKind::Async));
+    let mid = wrap(&mut ir, "mid", leaf);
+    let top = wrap(&mut ir, "top", mid);
+    let s = summaries_for(&ir, RegReads::AsyncReset, &[mid]);
+    assert!(s[leaf.index()].is_some() && s[mid.index()].is_some());
+    assert!(s[other.index()].is_none() && s[top.index()].is_none());
 }

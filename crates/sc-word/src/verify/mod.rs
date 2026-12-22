@@ -25,6 +25,7 @@ mod onehot;
 mod stage;
 mod wires;
 
+pub use cycle::{PortReads, RegReads, port_reads};
 pub use onehot::{OneHot, OneHotProver, SelectDecode, StructuralProver, select_decode_under};
 pub use stage::{Stage, check_stage, check_undef_single_use};
 
@@ -134,6 +135,33 @@ impl<'a> Ctx<'a> {
                 OpKind::Input => ctx.inputs[m as usize].push(o),
                 OpKind::Output => ctx.outputs[m as usize].push(o),
                 _ => {}
+            }
+        }
+        ctx
+    }
+
+    /// A context that holds the ops of the modules in `mods` only, read through the module
+    /// index; the other modules look empty. For a consumer of a verified IR.
+    pub(crate) fn for_modules(ir: &'a WordIr, mods: &[u32]) -> Self {
+        let n = ir.modules_alive.len() as usize;
+        let mut ctx = Ctx {
+            ir,
+            mods: ir.modules_alive.len(),
+            ops: ir.ops_alive.len(),
+            values: ir.values_op.len(),
+            ops_by_module: vec![Vec::new(); n],
+            inputs: vec![Vec::new(); n],
+            outputs: vec![Vec::new(); n],
+        };
+        for &m in mods {
+            for o in ir.ops_of(crate::ids::WModuleId::new(m)) {
+                let o = o.raw();
+                ctx.ops_by_module[m as usize].push(o);
+                match *ir.ops_kind.get(o) {
+                    OpKind::Input => ctx.inputs[m as usize].push(o),
+                    OpKind::Output => ctx.outputs[m as usize].push(o),
+                    _ => {}
+                }
             }
         }
         ctx

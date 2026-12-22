@@ -66,8 +66,8 @@ pub use text::{MAX_CONST_WORDS, MAX_TEXT_BYTES, parse, print};
 pub use ty::Ty;
 pub use undef::{Anchor, Leaf, UNDEF_RECORDS, UndefRecord, UndefRecords, Value as UndefValue};
 pub use verify::{
-    OneHot, OneHotProver, Report, SelectDecode, Stage, StructuralProver, VerifyOptions,
-    check_stage, check_undef_single_use, select_decode_under, verify,
+    OneHot, OneHotProver, PortReads, RegReads, Report, SelectDecode, Stage, StructuralProver,
+    VerifyOptions, check_stage, check_undef_single_use, port_reads, select_decode_under, verify,
 };
 
 #[cfg(test)]
