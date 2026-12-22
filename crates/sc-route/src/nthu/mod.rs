@@ -11,8 +11,9 @@
 //!    path crosses an overflowed edge then, the rest of the net a free source and sink; the
 //!    box margin starts at `route.global.nthu_box` and grows by 1 per iteration; after each
 //!    iteration the two-pin set of each changed net is rebuilt from the edges it occupies. The
-//!    stage ends at overflow zero or when the overflow in tracks falls to
-//!    `route.global.nthu_switch`.
+//!    stage ends at overflow zero, when the overflow in tracks falls to
+//!    `route.global.nthu_switch`, or at a plateau: the least overflow fell by less than
+//!    `route.global.nthu_plateau` of its value over the last half of the iterations ([`plateau`]).
 //! 4. The refinement stage: at most `route.global.nthu_refine_iterations` iterations; each
 //!    checks the segments that cross overflow, the most overflow and then the larger box first,
 //!    at the cost of 1 per full edge, by monotonic routing and then the maze in a box that
@@ -70,9 +71,26 @@ pub struct NthuSettings {
     pub refine_box: usize,
     /// The growth of the box margin per iteration of the refinement stage, in `GCell`s.
     pub refine_expand: usize,
+    /// The share of the least overflow at half the iterations by which it must fall over the
+    /// other half for the main stage to go on, 0 for none.
+    pub plateau: f64,
     /// The iterations of the refinement stage without a lower overflow after which it ends, 0
     /// for none.
     pub patience: u32,
+}
+
+/// Whether the least overflow fell by less than `share` of its value over the last half of the
+/// iterations: `floor[j]` is the least overflow after `j` iterations (`floor[0]` the initial
+/// stage), so there are `floor.len() - 1` iterations. A rule on ratios, so the same on a design
+/// of any size and at any pace.
+#[must_use]
+pub fn plateau(floor: &[f64], share: f64) -> bool {
+    let k = floor.len() - 1;
+    if share <= 0.0 || k < 2 {
+        return false;
+    }
+    let then = floor[k / 2];
+    then - floor[k] < share * then
 }
 
 /// The net of a tree: the nodes by `GCell` with the pins first (distinct `GCell`s), the edges
@@ -175,6 +193,7 @@ impl PatternRouter {
         let mut iters = vec![stat(0, &o, 0, false, pitch)];
         let mut main_end = None;
         let mut ran = 0_u32;
+        let mut floor = vec![o.tracks];
         for it in 1..=s.iterations {
             if o.edges == 0 {
                 break;
@@ -198,6 +217,11 @@ impl PatternRouter {
             job.charge(r.rerouted.saturating_add(1))?;
             if o.edges > 0 && o.tracks <= s.switch_tracks {
                 main_end = Some(MainEnd::Threshold);
+                break;
+            }
+            floor.push(o.tracks.min(floor[floor.len() - 1]));
+            if o.edges > 0 && plateau(&floor, s.plateau) {
+                main_end = Some(MainEnd::Plateau);
                 break;
             }
         }

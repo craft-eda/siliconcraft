@@ -627,6 +627,53 @@ fn the_refinement_rebuilds_the_two_pin_sets_while_overflow_is_left() {
 }
 
 #[test]
+fn the_plateau_is_the_fall_of_the_least_overflow_over_the_last_half_of_the_iterations() {
+    use sc_route::nthu::plateau;
+    // After 8 iterations the least overflow is 40 at the half (4) and 36 at the end: a fall of
+    // 10 % of its value at the half.
+    let floor = [900.0, 300.0, 120.0, 60.0, 40.0, 38.0, 37.0, 36.0, 36.0];
+    assert!(plateau(&floor[..9], 0.11));
+    assert!(!plateau(&floor[..9], 0.1));
+    assert!(!plateau(&floor[..9], 0.0), "0 switches the rule off");
+    // The same curve at any scale gives the same answer.
+    let big: Vec<f64> = floor.iter().map(|v| v * 1.0e6).collect();
+    assert!(plateau(&big, 0.11) && !plateau(&big, 0.1));
+    // Two iterations are the least that have a half; fewer never stall.
+    assert!(!plateau(&floor[..2], 1.0));
+    assert!(plateau(&floor[..3], 1.0));
+}
+
+#[test]
+fn the_main_stage_ends_at_a_plateau_of_the_least_overflow() {
+    // A share of 1 asks the least overflow to fall to nothing over the last half: it never
+    // does on a case that stays congested, so the stage ends after 2 iterations. With the rule
+    // off the same case runs to its bound.
+    let (g, view) = crate::router::hotspot_case(3, 200);
+    let run = |plateau: f64| {
+        let mut r = PatternRouter::new(nthu_parts_with(
+            &g,
+            RouteGlobalKnobs {
+                nthu_iterations: 8,
+                nthu_refine_iterations: 0,
+                nthu_switch: 0.0,
+                nthu_plateau: plateau,
+                ..RouteGlobalKnobs::default()
+            },
+        ));
+        r.route(&view, &Job::new(None)).unwrap()
+    };
+    let free = run(0.0);
+    assert!(free.kept().overflowed > 0, "the case must stay congested");
+    // The count holds the final row of the layer assignment.
+    assert_eq!(free.runs(), 8 + 1, "{free:?}");
+    let rep = run(1.0);
+    assert_eq!(rep.runs(), 2 + 1, "{rep:?}");
+    assert_eq!(rep.main_end, Some(sc_route::MainEnd::Plateau));
+    let why = &rep.diagnostics()[0].message;
+    assert!(why.contains("nthu_plateau"), "{why}");
+}
+
+#[test]
 fn the_refinement_stage_ends_after_its_patience_without_a_lower_overflow() {
     let (g, view) = crate::router::hotspot_case(5, 200);
     let run = |patience: i64| {

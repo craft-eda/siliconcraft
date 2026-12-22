@@ -172,6 +172,9 @@ pub enum MainEnd {
     /// The least overflow fell by less than `route.global.stall_share` over the last
     /// `route.global.stall_window` iterations.
     Stall,
+    /// The `nthu` engine: the least overflow of the plane fell by less than
+    /// `route.global.nthu_plateau` of its value over the last half of the iterations.
+    Plateau,
 }
 
 /// The lanes of the bound on the speed-up of a barrier: a count for the report, not the thread
@@ -325,6 +328,9 @@ impl NegotiationReport {
                         Some(MainEnd::Stall) => {
                             "the main stage ended on its stall rule (`route.global.stall_window`)"
                         }
+                        Some(MainEnd::Plateau) => {
+                            "the main stage ended on its plateau rule (`route.global.nthu_plateau`)"
+                        }
                         _ => "the main stage reached `route.global.iterations`",
                     };
                     format!("{main}, the refinement stage reached `route.global.refine_iterations`")
@@ -402,6 +408,7 @@ impl Negotiation {
                 refine_iterations: u32_of(g.nthu_refine_iterations),
                 refine_box: usize::try_from(g.nthu_refine_box.max(0)).unwrap_or(0),
                 refine_expand: usize::try_from(g.nthu_refine_expand.max(0)).unwrap_or(0),
+                plateau: g.nthu_plateau,
                 patience: u32_of(g.nthu_refine_patience),
             },
         }
