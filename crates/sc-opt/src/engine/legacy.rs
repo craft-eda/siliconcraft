@@ -234,6 +234,16 @@ pub fn stop_before(passes: u64, idle: u64, rule: StopRule) -> Option<Stop> {
     }
 }
 
+/// `pct` percent of the clock period `period` (ps) in the fixed point of the timer, never below
+/// zero: the band inside which two worst slacks are the same. No period, or a product the fixed
+/// point cannot hold, is no band.
+pub(crate) fn band_of(period: Option<f64>, pct: f64) -> i64 {
+    period
+        .and_then(|p| TNS_SCALE.to_fixed(p * pct / 100.0))
+        .unwrap_or(0)
+        .max(0)
+}
+
 /// The shortest clock period of the constraints in ps: of the clocks with source pins, else of
 /// the virtual clocks (`referencePeriod` of the published batch policy); none without a clock.
 pub(crate) fn shortest_period(t: &sc_timing::Timer) -> Option<f64> {
@@ -694,10 +704,7 @@ impl<'a> Search<'a> {
                     shortest_period(tr.timer()),
                 ))
             })?;
-        let band = period
-            .and_then(|p| TNS_SCALE.to_fixed(p * cfg.wns_band_pct / 100.0))
-            .unwrap_or(0)
-            .max(0);
+        let band = band_of(period, cfg.wns_band_pct);
         let window = period
             .and_then(|p| TNS_SCALE.to_fixed(p * cfg.crit_window_pct / 100.0))
             .map_or(i64::MAX, |w| w.max(0));

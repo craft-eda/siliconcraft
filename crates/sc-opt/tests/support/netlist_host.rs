@@ -79,6 +79,7 @@ fn remap_fault_of(name: &str) -> Option<RemapFault> {
         "remap.band_of_slack" => Some(RemapFault::BandOfSlack),
         "remap.no_decompose" => Some(RemapFault::NoDecompose),
         "remap.no_contest" => Some(RemapFault::NoContest),
+        "remap.no_tie_band" => Some(RemapFault::NoTieBand),
         _ => None,
     }
 }

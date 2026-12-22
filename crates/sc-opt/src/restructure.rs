@@ -136,7 +136,6 @@ use sc_synth::rewrite::{
 use sc_synth::{
     CellLine, CutRank, Decompose, DontUse, MapKnobs, MapOpts, MatchLib, NoWire, RegionRun, Relax,
 };
-use sc_timing::path::TNS_SCALE;
 use sc_timing::{Figures, HfnKnobs, PlacedRegions, RegionTimer as _, Rules, Timing, TimingKey};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -146,7 +145,7 @@ use crate::codes::{
     RESTRUCTURE_NO_GAIN, RESTRUCTURE_NO_GATE, RESTRUCTURE_NO_SLACK, RESTRUCTURE_NO_UNIT,
     RESTRUCTURE_ROUND_LIMIT, RESTRUCTURE_RULES, RESTRUCTURE_RULES_AGAIN, RESTRUCTURE_UNDO_FAILED,
 };
-use crate::engine::legacy::{beyond_band, shortest_period};
+use crate::engine::legacy::{band_of, beyond_band, shortest_period};
 use crate::hooks::{RestructureFault, armed};
 use crate::{OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, OptRestructureKnobs};
 
@@ -207,7 +206,8 @@ pub struct RestructureOut {
     pub start: RestructureFigures,
     /// The figures at the end.
     pub end: RestructureFigures,
-    /// The rounds, kept or undone.
+    /// The rounds, kept or undone. A round with an arrival-driven form that was taken back and
+    /// ran again with no form has two entries with its number.
     pub rounds: Vec<RestructureRound>,
     /// The rounds kept.
     pub kept_rounds: u64,
@@ -219,7 +219,8 @@ pub struct RestructureOut {
     pub replaced: u64,
     /// The cells the covers of the kept rounds made.
     pub created: u64,
-    /// How it stopped: `met`, `no_slack`, `no_gain`, `rules`, `no_gate` or `limit`.
+    /// How it stopped: `met`, `no_slack`, `no_gain`, `rules`, `no_gate` or `limit`. A round that
+    /// was taken back and runs again with no arrival-driven form is no stop.
     pub stop: String,
 }
 
@@ -461,12 +462,13 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
             // them. One more run of the round with no form; it costs a repair, so it runs
             // only here.
             let retry = block.decomposed > 0 && !again && !armed(RestructureFault::NoFallback);
-            stop = take_back(subject, env, mark, round, &what, &block, &j, retry)?;
+            let why = take_back(subject, env, mark, round, &what, &block, &j, retry)?;
             out.undone_rounds += 1;
-            if retry {
+            let Some(why) = why else {
                 again = true;
                 continue;
-            }
+            };
+            stop = why;
             break;
         }
         let mut an = sc_kernel::take(env);
@@ -668,7 +670,7 @@ fn take_back(
     block: &Block,
     j: &Judgement,
     retry: bool,
-) -> Result<&'static str, Diagnostic> {
+) -> Result<Option<&'static str>, Diagnostic> {
     let mut an = sc_kernel::take(env);
     let r = an
         .back_to(subject.db_mut(), mark, &mut [])
@@ -699,7 +701,7 @@ fn take_back(
                 block.decomposed
             ),
         ));
-        return Ok("again");
+        return Ok(None);
     }
     if j.for_rules {
         env.emit(Diagnostic::new(
@@ -709,13 +711,13 @@ fn take_back(
                 j.rules_after, block.rules_before, j.all_rules_after, block.all_rules_before
             ),
         ));
-        Ok("rules")
+        Ok(Some("rules"))
     } else {
         env.emit(Diagnostic::new(
             RESTRUCTURE_NO_GAIN,
             format!("{what}; not better: the round is taken back and the rounds end"),
         ));
-        Ok("no_gain")
+        Ok(Some("no_gain"))
     }
 }
 
@@ -1129,11 +1131,7 @@ fn block_of(
     };
     Covered::Block(Block {
         before: f0,
-        judge_band: from
-            .period
-            .and_then(|p| TNS_SCALE.to_fixed(p * wns_band_pct / 100.0))
-            .unwrap_or(0)
-            .max(0),
+        judge_band: band_of(from.period, wns_band_pct),
         area_before: area0,
         covered: figures(&done.f, area0 + done.area_delta),
         rule_nets: read.rule_nets,

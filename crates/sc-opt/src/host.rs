@@ -95,10 +95,14 @@ const RESTRUCTURE_OPTIONS: &[(&str, &str)] = &[
     ("sop", "opt.restructure.sop"),
 ];
 
-/// The option of `remap_timing` and the knob it sets: `decompose`
-/// (`opt.remap_timing.decompose`). Its other knobs (`opt.remap_timing.*`, `map.*`) are at their
-/// defaults.
-const REMAP_OPTIONS: &[(&str, &str)] = &[("decompose", "opt.remap_timing.decompose")];
+/// The options of `remap_timing` and the knobs they set: `decompose`
+/// (`opt.remap_timing.decompose`) and `wns_band_pct` (`opt.repair_timing.wns_band_pct`, the tie
+/// band of the two ways of a round). Its other knobs (`opt.remap_timing.*`, `map.*`) are at
+/// their defaults.
+const REMAP_OPTIONS: &[(&str, &str)] = &[
+    ("decompose", "opt.remap_timing.decompose"),
+    ("wns_band_pct", "opt.repair_timing.wns_band_pct"),
+];
 
 /// The options of `recover_area` and the knobs they set: `max_passes`
 /// (`opt.recovery.max_passes`), `setup_margin` and `ripple_ps` (`opt.repair_timing.*`), `max_fanout`

@@ -859,10 +859,10 @@ fn body(
     let mut noted_epsilon = false;
     let tie_band_fs = {
         let pct = crate::OptRepairTimingKnobs::from_values(&ctx.env.knobs)?.wns_band_pct;
-        crate::engine::legacy::shortest_period(view.timer_mut())
-            .and_then(|p| sc_timing::path::TNS_SCALE.to_fixed(p * pct / 100.0))
-            .unwrap_or(0)
-            .max(0)
+        crate::engine::legacy::band_of(
+            crate::engine::legacy::shortest_period(view.timer_mut()),
+            pct,
+        )
     };
     let (ended, cur, made, base_figs) = {
         let mut hooks = RemapRounds {

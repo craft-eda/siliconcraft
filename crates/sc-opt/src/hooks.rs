@@ -371,6 +371,9 @@ pub enum RemapFault {
     /// A round that takes an arrival-driven form is not run again without the forms: it is
     /// judged as it is (`remap.no_contest`).
     NoContest,
+    /// The two ways of a round tie only on equal worst slacks: the band of
+    /// `opt.repair_timing.wns_band_pct` is not read (`remap.no_tie_band`).
+    NoTieBand,
 }
 
 /// A fault of the choice of the adder architecture (pass `datapath`).
@@ -740,6 +743,7 @@ pub fn arm_remap(f: RemapFault) -> sc_synth::rewrite::Armed {
         RemapFault::BandOfSlack => sc_synth::rewrite::Hooks::band_of_worst_slack(),
         RemapFault::NoDecompose => sc_synth::rewrite::Hooks::no_arrival_forms(),
         RemapFault::NoContest => sc_synth::rewrite::Hooks::no_second_way(),
+        RemapFault::NoTieBand => sc_synth::rewrite::Hooks::ties_on_equal_slack_only(),
     }
 }
 
@@ -806,6 +810,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "remap.band_of_slack",
     "remap.no_decompose",
     "remap.no_contest",
+    "remap.no_tie_band",
     "restructure.corrupt_splices",
     "restructure.keep_without_gain",
     "restructure.start_when_met",

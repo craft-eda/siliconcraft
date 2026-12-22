@@ -36,6 +36,8 @@ struct Settings {
     no_forms: bool,
     /// A round that takes an arrival-driven form is not run a second way.
     no_contest: bool,
+    /// The two ways of a round tie only on equal worst slacks.
+    no_tie_band: bool,
 }
 
 #[cfg(feature = "testing")]
@@ -48,6 +50,7 @@ const OFF: Settings = Settings {
     band_of_slack: false,
     no_forms: false,
     no_contest: false,
+    no_tie_band: false,
 };
 
 #[cfg(feature = "testing")]
@@ -166,6 +169,17 @@ impl Hooks {
         }
         false
     }
+
+    /// Whether the two ways of a round are compared with no tie band: the higher worst slack
+    /// stays whatever the distance (`RoundHooks::tie_band` is not read).
+    #[must_use]
+    pub fn no_tie_band(&self) -> bool {
+        #[cfg(feature = "testing")]
+        if let Some(s) = &self.set {
+            return s.no_tie_band;
+        }
+        false
+    }
 }
 
 #[cfg(feature = "testing")]
@@ -240,6 +254,11 @@ impl Hooks {
     /// A round that takes an arrival-driven form is not compared with the round without them.
     pub fn no_second_way() -> Armed {
         arm(|s| s.no_contest = true)
+    }
+
+    /// The two ways of a round are compared by their worst slack with no tie band.
+    pub fn ties_on_equal_slack_only() -> Armed {
+        arm(|s| s.no_tie_band = true)
     }
 
     /// The cover of every region of more than `gates` gates reads a constant (a cover that

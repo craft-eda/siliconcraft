@@ -478,10 +478,8 @@ fn both_ways(
         let flow = h.after_splice(cx, an, &mut edit_of(round, snap, &mut w))?;
         committed = w.spliced || flow == Flow::Judge;
         contest.plain = if flow == Flow::Judge { h.score() } else { None };
-        if contest
-            .plain
-            .is_some_and(|p| !forms.beats(&p, h.tie_band()))
-        {
+        let band = if hooks.no_tie_band() { 0 } else { h.tie_band() };
+        if contest.plain.is_some_and(|p| !forms.beats(&p, band)) {
             contest.forms_kept = false;
             h.notes(cx.env, None, &w.rep);
             h.contested(cx.env, round, &contest);
@@ -499,6 +497,9 @@ fn both_ways(
         return Err(RoundError::Round(Vec::new()));
     };
     let flow = h.after_splice(cx, an, &mut edit_of(round, snap, &mut w))?;
+    // The same plan from the same state: the figures of the note are those of the way made
+    // again.
+    debug_assert_eq!(h.score(), Some(forms), "the way made again differs");
     h.contested(cx.env, round, &contest);
     Ok((w, flow, mark))
 }
