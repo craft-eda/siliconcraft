@@ -1,4 +1,0 @@
-subject = "feat(opt): the timing remap and the placed restructuring cover the sum-of-products form of a region"
-date = "2026-12-21"
-text = "A region of a critical round of the stage remap of synthesize whose cover misses a required time is also covered in its arrival-driven forms, the balanced form and the sum-of-products form (opt.remap_timing.decompose = sop by default; it covered the form of the netlist only), and the phase restructure of optimize has the sum-of-products form beside the balanced one (opt.restructure.sop, on by default). The cover with the highest worst output slack is taken. On a design that misses its clock under the step model the netlist after synthesis changes, and with it the cells, the area and every number of the stages after it; a design that meets its clock there is not changed."
-stages = ["synth", "placement", "cts", "routing"]
