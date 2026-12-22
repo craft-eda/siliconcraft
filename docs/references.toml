@@ -2221,6 +2221,22 @@ pages = "632-633"
 year = 1969
 doi = "10.1145/363269.363610"
 
+[nicholson66]
+authors = ["T. A. J. Nicholson"]
+title = "Finding the Shortest Route between Two Points in a Network"
+venue = "The Computer Journal"
+volume = "9(3)"
+pages = "275-280"
+year = 1966
+doi = "10.1093/comjnl/9.3.275"
+
+[pohl71]
+authors = ["Ira Pohl"]
+title = "Bi-directional Search"
+venue = "Machine Intelligence 6"
+pages = "127-140"
+year = 1971
+
 [holte96]
 authors = ["Robert C. Holte", "M. B. Perez", "R. M. Zimmer", "A. J. MacDonald"]
 title = "Hierarchical A*: Searching Abstraction Hierarchies Efficiently"
