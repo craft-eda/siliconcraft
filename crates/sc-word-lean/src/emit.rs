@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BinaryHeap};
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
@@ -780,7 +780,7 @@ impl<'a> Module<'a> {
         let callee = WModuleId::new(self.ir.op_attr(self.ops[at])[0]);
         let sum = self.sums.get(callee);
         let mut classes: Vec<Class> = Vec::new();
-        let mut index: HashMap<&[usize], usize> = HashMap::new();
+        let mut index: BTreeMap<&[usize], usize> = BTreeMap::new();
         for (r, ports) in sum.iter().enumerate() {
             if let Some(k) = index.get(ports.as_slice()) {
                 classes[*k].outputs.push(r);
@@ -1011,50 +1011,41 @@ impl<'a> Module<'a> {
     }
 
     /// The `let`s of the op at position `at`.
-    #[allow(
-        clippy::too_many_lines,
-        clippy::many_single_char_names,
-        reason = "one arm for each op of the format page, with operands a, results r, width w"
-    )]
     fn op(&mut self, at: usize, class: Option<usize>) {
         let ir = self.ir;
         let op = self.ops[at];
         let kind = ir.op_kind(op);
         let args = ir.op_args(op);
-        let attr = ir.op_attr(op);
-        let rv = if ir.op_results(op).is_empty() {
-            None
-        } else {
-            Some(self.res(op))
-        };
-        let a: Vec<String> = args.iter().map(|v| self.nm(*v)).collect();
-        let aw: Vec<u32> = args.iter().map(|v| self.width(*v)).collect();
-        let Some(res) = rv else {
+        let names: Vec<String> = args.iter().map(|v| self.nm(*v)).collect();
+        let widths: Vec<u32> = args.iter().map(|v| self.width(*v)).collect();
+        if ir.op_results(op).is_empty() {
             if kind != OpKind::Inst {
                 self.fail(WLN0010, format!("an op {} without a result", kind.name()));
             }
-            self.inst(at, op, &a, None);
+            self.inst(at, op, &names, None);
             return;
-        };
+        }
+        let res = self.res(op);
         let name = self.nm(res);
         let w = self.width(res);
-        let state = self
-            .state
-            .get(&op.raw())
-            .map(|(n, _)| format!("s.{}", quote(n)));
+        let x = OpCx {
+            op,
+            kind,
+            name: &name,
+            w,
+            a: &names,
+            aw: &widths,
+        };
         let rhs = match kind {
             OpKind::Input => {
                 let k = self.input_no.get(&op.raw()).copied().unwrap_or(0);
-                format!("i.{}", quote(&self.names[&self.m].inputs[k].0))
+                Some(format!("i.{}", quote(&self.names[&self.m].inputs[k].0)))
             }
-            OpKind::Const => format!("ScWord.const {w} {}", hex(ir.const_bits(op).words())),
-            OpKind::Undef => {
-                let f = self.free_field(&name, w);
-                self.line(&name, w, &f);
-                return;
-            }
-            OpKind::Freeze => format!("ScWord.freeze {w} {}", a[0]),
-            OpKind::Bitcast => format!("ScWord.bitcast {w} {}", a[0]),
+            OpKind::Const => Some(format!(
+                "ScWord.const {w} {}",
+                hex(ir.const_bits(op).words())
+            )),
+            OpKind::Undef => Some(self.free_field(&name, w)),
             OpKind::Add | OpKind::And | OpKind::Or | OpKind::Xor => {
                 let f = match kind {
                     OpKind::Add => "add",
@@ -1062,192 +1053,187 @@ impl<'a> Module<'a> {
                     OpKind::Or => "or",
                     _ => "xor",
                 };
-                self.fold(&name, w, &format!("ScWord.{f} {w}"), &a);
-                return;
+                self.fold(&name, w, &format!("ScWord.{f} {w}"), &names);
+                None
             }
-            OpKind::Concat => {
-                let mut acc = a[0].clone();
-                let mut accw = aw[0];
-                for k in 1..a.len() {
-                    let last = k + 1 == a.len();
-                    let t = if last {
-                        name.clone()
-                    } else {
-                        format!("{name}_{k}")
-                    };
-                    let nw = accw + aw[k];
-                    self.line(
-                        &t,
-                        nw,
-                        &format!("ScWord.concat {accw} {} {acc} {}", aw[k], a[k]),
-                    );
-                    acc = t;
-                    accw = nw;
-                }
-                return;
+            OpKind::Macc => {
+                self.macc(&name, w, op, &names);
+                None
             }
+            OpKind::Inst => {
+                self.inst(at, op, &names, class);
+                None
+            }
+            OpKind::Concat | OpKind::OnehotMux | OpKind::ArrayCreate => {
+                self.chain(&x);
+                None
+            }
+            OpKind::ArrayGet | OpKind::ReadPort | OpKind::ArrayInject => self.array(&x),
+            OpKind::Memory | OpKind::Reg => Some(self.reg_out(&x)),
+            _ => self.plain(&x),
+        };
+        if let Some(rhs) = rhs {
+            self.line(&name, w, &rhs);
+        }
+    }
+
+    /// The value of an op that is one call of `ScWord`, or `None` after a diagnostic.
+    fn plain(&mut self, x: &OpCx<'_>) -> Option<String> {
+        let (w, a, aw) = (x.w, x.a, x.aw);
+        let attr = self.ir.op_attr(x.op);
+        Some(match x.kind {
+            OpKind::Freeze => format!("ScWord.freeze {w} {}", a[0]),
+            OpKind::Bitcast => format!("ScWord.bitcast {w} {}", a[0]),
             OpKind::Sub => format!("ScWord.sub {w} {} {}", a[0], a[1]),
             OpKind::Mul => format!("ScWord.mul {w} {} {}", a[0], a[1]),
             OpKind::Neg => format!("ScWord.neg {w} {}", a[0]),
             OpKind::Not => format!("ScWord.not {w} {}", a[0]),
             OpKind::DivU | OpKind::ModU | OpKind::DivS | OpKind::ModS => {
-                let f = match kind {
+                let f = match x.kind {
                     OpKind::DivU => "divu",
                     OpKind::ModU => "modu",
                     OpKind::DivS => "divs",
                     _ => "mods",
                 };
-                let fr = self.free_field(&name, w);
+                let fr = self.free_field(x.name, w);
                 format!("ScWord.{f} {w} {} {} {fr}", a[0], a[1])
             }
             OpKind::AndR => format!("ScWord.andR {} {}", aw[0], a[0]),
             OpKind::OrR => format!("ScWord.orR {} {}", aw[0], a[0]),
             OpKind::XorR => format!("ScWord.xorR {} {}", aw[0], a[0]),
             OpKind::Icmp => {
-                let Some(p) = ir.icmp_pred(op) else {
+                let Some(p) = self.ir.icmp_pred(x.op) else {
                     self.fail(WLN0010, "an icmp with an unknown predicate".to_owned());
-                    return;
+                    return None;
                 };
-                let f = match p {
-                    Pred::Eq => "icmpEq",
-                    Pred::Ne => "icmpNe",
-                    Pred::Ult => "icmpUlt",
-                    Pred::Ule => "icmpUle",
-                    Pred::Ugt => "icmpUgt",
-                    Pred::Uge => "icmpUge",
-                    Pred::Slt => "icmpSlt",
-                    Pred::Sle => "icmpSle",
-                    Pred::Sgt => "icmpSgt",
-                    Pred::Sge => "icmpSge",
-                };
-                format!("ScWord.{f} {} {} {}", aw[0], a[0], a[1])
+                format!("ScWord.{} {} {} {}", icmp_fn(p), aw[0], a[0], a[1])
             }
             OpKind::Shl => format!("ScWord.shl {w} {} {}", a[0], a[1]),
             OpKind::ShrU => format!("ScWord.shru {w} {} {}", a[0], a[1]),
             OpKind::ShrS => format!("ScWord.shrs {w} {} {}", a[0], a[1]),
             OpKind::Extract => format!("ScWord.extract {} {w} {} {}", aw[0], a[0], attr[0]),
             OpKind::Shiftx => {
-                let fr = self.free_field(&name, w);
+                let fr = self.free_field(x.name, w);
                 format!("ScWord.shiftx {} {w} {} {} {fr}", aw[0], a[0], a[1])
             }
             OpKind::Replicate => format!("ScWord.replicate {} {} {}", aw[0], attr[0], a[0]),
             OpKind::Zext => format!("ScWord.zext {} {w} {}", aw[0], a[0]),
             OpKind::Sext => format!("ScWord.sext {} {w} {}", aw[0], a[0]),
-            OpKind::Macc => {
-                self.macc(&name, w, op, &a);
-                return;
-            }
             OpKind::Mux => format!("ScWord.mux {w} {} {} {}", a[0], a[1], a[2]),
-            OpKind::OnehotMux => {
-                let fr = self.free_field(&name, w);
-                let n = aw[0];
-                let mut acc = fr;
-                for k in 1..a.len() {
-                    let last = k + 1 == a.len();
-                    let t = if last {
-                        name.clone()
-                    } else {
-                        format!("{name}_{k}")
-                    };
-                    self.line(
-                        &t,
-                        w,
-                        &format!(
-                            "ScWord.onehotCase {n} {w} {} {} {} {acc}",
-                            a[0],
-                            k - 1,
-                            a[k]
-                        ),
-                    );
-                    acc = t;
-                }
-                return;
-            }
             OpKind::Tristate => {
-                let fr = self.free_field(&name, w);
+                let fr = self.free_field(x.name, w);
                 format!("ScWord.tristate {w} {} {} {fr}", a[0], a[1])
             }
-            OpKind::ArrayCreate => {
-                let ew = aw[0];
-                let mut acc = a[0].clone();
-                let mut accw = ew;
-                for k in 1..a.len() {
-                    let last = k + 1 == a.len();
-                    let t = if last {
-                        name.clone()
-                    } else {
-                        format!("{name}_{k}")
-                    };
-                    let nw = accw + ew;
-                    self.line(
-                        &t,
-                        nw,
-                        &format!("ScWord.arrayCons {ew} {accw} {} {acc}", a[k]),
-                    );
-                    acc = t;
-                    accw = nw;
-                }
-                if a.len() == 1 {
-                    self.line(&name, w, &format!("ScWord.bitcast {w} {}", a[0]));
-                }
-                return;
+            OpKind::Latch => {
+                self.fail(
+                    WLN0010,
+                    format!("{} is a latch, refused by the walk", x.name),
+                );
+                return None;
             }
-            OpKind::ArrayGet | OpKind::ReadPort => {
-                let Ty::Array { len, elem } = ir.value_ty(args[0]) else {
-                    self.fail(
-                        WLN0010,
-                        "an array read of a value that is no array".to_owned(),
-                    );
-                    return;
-                };
+            _ => {
+                self.fail(
+                    WLN0010,
+                    format!(
+                        "{} is a {} op that the export cannot place",
+                        x.name,
+                        x.kind.name()
+                    ),
+                );
+                return None;
+            }
+        })
+    }
+
+    /// The output of a register or a memory: its state, or the reset value while an asynchronous
+    /// reset is on.
+    fn reg_out(&self, x: &OpCx<'_>) -> String {
+        let cur = self
+            .state
+            .get(&x.op.raw())
+            .map(|(n, _)| format!("s.{}", quote(n)))
+            .unwrap_or_default();
+        match self.ir.reg_shape(x.op) {
+            Some(s) if s.reset == Some(ResetKind::Async) => {
+                let (r, v) = (&x.a[x.a.len() - 2], &x.a[x.a.len() - 1]);
+                format!("ScWord.regAsyncOut {} {cur} {r} {v}", x.w)
+            }
+            _ => cur,
+        }
+    }
+
+    /// The value of an array read or write, or `None` after a diagnostic.
+    fn array(&mut self, x: &OpCx<'_>) -> Option<String> {
+        let a = x.a;
+        let Ty::Array { len, elem } = self.ir.value_ty(self.ir.op_args(x.op)[0]) else {
+            let what = if x.kind == OpKind::ArrayInject {
+                "write"
+            } else {
+                "read"
+            };
+            self.fail(
+                WLN0010,
+                format!("an array {what} of a value that is no array"),
+            );
+            return None;
+        };
+        Some(match x.kind {
+            OpKind::ArrayInject => {
+                format!("ScWord.arrayInject {len} {elem} {} {} {}", a[0], a[1], a[2])
+            }
+            kind => {
                 let f = if kind == OpKind::ReadPort {
                     "readPort"
                 } else {
                     "arrayGet"
                 };
-                let fr = self.free_field(&name, w);
+                let fr = self.free_field(x.name, x.w);
                 format!("ScWord.{f} {len} {elem} {} {} {fr}", a[0], a[1])
             }
-            OpKind::ArrayInject => {
-                let Ty::Array { len, elem } = ir.value_ty(args[0]) else {
-                    self.fail(
-                        WLN0010,
-                        "an array write of a value that is no array".to_owned(),
-                    );
-                    return;
-                };
-                format!("ScWord.arrayInject {len} {elem} {} {} {}", a[0], a[1], a[2])
-            }
-            OpKind::Memory | OpKind::Reg => {
-                let cur = state.unwrap_or_default();
-                match ir.reg_shape(op) {
-                    Some(s) if s.reset == Some(ResetKind::Async) => {
-                        let (r, v) = (&a[a.len() - 2], &a[a.len() - 1]);
-                        format!("ScWord.regAsyncOut {w} {cur} {r} {v}")
-                    }
-                    _ => cur,
-                }
-            }
-            OpKind::Latch => {
-                self.fail(WLN0010, format!("{name} is a latch, refused by the walk"));
-                return;
-            }
-            OpKind::Inst => {
-                self.inst(at, op, &a, class);
-                return;
-            }
-            OpKind::ClockGate | OpKind::WritePort | OpKind::Output => {
-                self.fail(
-                    WLN0010,
-                    format!(
-                        "{name} is a {} op that the export cannot place",
-                        kind.name()
-                    ),
-                );
-                return;
-            }
+        })
+    }
+
+    /// The `let`s of an op with any number of operands that is a chain of calls with two
+    /// operands: `concat`, `onehot_mux` and `array_create`.
+    fn chain(&mut self, x: &OpCx<'_>) {
+        let (w, a, aw) = (x.w, x.a, x.aw);
+        let (mut acc, mut accw) = match x.kind {
+            OpKind::OnehotMux => (self.free_field(x.name, w), w),
+            _ => (a[0].clone(), aw[0]),
         };
-        self.line(&name, w, &rhs);
+        for k in 1..a.len() {
+            let t = if k + 1 == a.len() {
+                x.name.to_owned()
+            } else {
+                format!("{}_{k}", x.name)
+            };
+            let (nw, call) = match x.kind {
+                OpKind::Concat => (
+                    accw + aw[k],
+                    format!("ScWord.concat {accw} {} {acc} {}", aw[k], a[k]),
+                ),
+                OpKind::OnehotMux => (
+                    w,
+                    format!(
+                        "ScWord.onehotCase {} {w} {} {} {} {acc}",
+                        aw[0],
+                        a[0],
+                        k - 1,
+                        a[k]
+                    ),
+                ),
+                _ => (
+                    accw + aw[0],
+                    format!("ScWord.arrayCons {} {accw} {} {acc}", aw[0], a[k]),
+                ),
+            };
+            self.line(&t, nw, &call);
+            acc = t;
+            accw = nw;
+        }
+        if x.kind == OpKind::ArrayCreate && a.len() == 1 {
+            self.line(x.name, w, &format!("ScWord.bitcast {w} {}", a[0]));
+        }
     }
 
     /// `op a0 a1 ... an` as a left fold of the two-operand function `f`.
@@ -1432,5 +1418,32 @@ impl<'a> Module<'a> {
                 &format!("{qns}.next a'{at} s.{field} f.{free}"),
             );
         }
+    }
+}
+
+/// One op while its `let`s are written: its kind, the name and width of its result, and the names
+/// and widths of its operands.
+struct OpCx<'x> {
+    op: OpId,
+    kind: OpKind,
+    name: &'x str,
+    w: u32,
+    a: &'x [String],
+    aw: &'x [u32],
+}
+
+/// The function of `ScWord` for a predicate of `icmp`.
+fn icmp_fn(p: Pred) -> &'static str {
+    match p {
+        Pred::Eq => "icmpEq",
+        Pred::Ne => "icmpNe",
+        Pred::Ult => "icmpUlt",
+        Pred::Ule => "icmpUle",
+        Pred::Ugt => "icmpUgt",
+        Pred::Uge => "icmpUge",
+        Pred::Slt => "icmpSlt",
+        Pred::Sle => "icmpSle",
+        Pred::Sgt => "icmpSgt",
+        Pred::Sge => "icmpSge",
     }
 }

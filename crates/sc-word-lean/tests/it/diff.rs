@@ -12,7 +12,6 @@
 
 #![allow(
     clippy::many_single_char_names,
-    clippy::too_many_lines,
     reason = "operands a, b, c and widths w follow the notation of the format page"
 )]
 
@@ -621,19 +620,31 @@ fn evaluate(
         }
         assert!(rounds <= insts.len() + 1, "the instances do not settle");
     }
+    let next = next_state(ir, m, &vals, &callee_next);
+    (vals, next)
+}
+
+/// The next state of the module as leaves: its registers and memories, and the state of each
+/// instance as its callee gave it.
+fn next_state(
+    ir: &WordIr,
+    m: WModuleId,
+    vals: &[(ValueId, Val)],
+    callee_next: &[Vec<Val>],
+) -> Vec<Val> {
     let ports = ir.memory_ports(m);
     let mut next = Vec::new();
     let mut next_inst = 0;
     for op in ir.ops_of(m) {
         match ir.op_kind(op) {
-            OpKind::Reg => next.push(reg_next(ir, op, &vals)),
+            OpKind::Reg => next.push(reg_next(ir, op, vals)),
             OpKind::Memory => {
                 let ps = ports
                     .iter()
                     .find(|(x, _)| *x == op)
                     .map(|(_, p)| p.clone())
                     .unwrap_or_default();
-                next.push(memory_next(ir, op, &ps, &vals));
+                next.push(memory_next(ir, op, &ps, vals));
             }
             OpKind::Inst => {
                 next.extend(callee_next[next_inst].iter().cloned().map(Ok));
@@ -642,11 +653,9 @@ fn evaluate(
             _ => {}
         }
     }
-    let next = next
-        .into_iter()
+    next.into_iter()
         .map(|r| r.unwrap_or_else(|d| panic!("{d:?}")))
-        .collect();
-    (vals, next)
+        .collect()
 }
 
 /// Whether `lean` agrees with `want` on every bit that `want` cares about.
