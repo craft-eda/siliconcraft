@@ -116,6 +116,7 @@ impl Proof {
             for a in &mut w.adders {
                 a.out = lit(a.out);
                 a.of = a.of.map(lit);
+                a.gate = f(a.gate);
             }
         }
         self

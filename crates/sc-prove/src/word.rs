@@ -58,6 +58,8 @@ pub struct Adder {
     pub out: Lit,
     /// The inputs `x`, `y` and `z`; a constant for an adder of two.
     pub of: [Lit; 3],
+    /// A gate that the node of `out` stands for, and whose logic shows the adder.
+    pub gate: u32,
     /// The multiple, modulo `2^w`.
     pub times: Coef,
 }
@@ -91,18 +93,23 @@ const INPUT_CONFLICTS: u64 = 5_000;
 const BLOCK_CONFLICTS: u64 = 400_000;
 const BLOCK_REWRITES: usize = 4_000_000;
 
-/// The terms of polynomials that the search of one block makes at most, and one expansion.
-const BLOCK_TERMS: usize = 8_000_000;
-const CALL_TERMS: usize = 1_000_000;
+/// The rewrites and the terms of a block for each node of its logic, and for a small logic.
+const NODE_WORK: usize = 256;
+const LEAST_WORK: usize = 400_000;
 
-/// The pairs of nodes that a block asks beside its adders, those of one node, and the conflicts of
-/// a call: the logic below them is decided, so an equal pair is easy.
-const MERGES: usize = 100;
-const MERGE_CONFLICTS: u64 = 50;
-const MERGE_TRIES: usize = 4;
+/// The rewrites and terms that count as one unit of work of the job, as a conflict does.
+const UNIT: usize = 1_000;
+
+/// The terms of polynomials that the search of one block makes at most, an eighth of them in one
+/// expansion, and those of the last check.
+const BLOCK_TERMS: usize = 8_000_000;
+const CHECK_TERMS: usize = 1_000_000;
 
 /// The attempts with other adders after one was refused.
-const ATTEMPTS: usize = 12;
+const ATTEMPTS: usize = 16;
+
+/// The top bits that are left out for a trial.
+const DROPS: usize = 4;
 
 /// The bits that a start is tried with, and the fewest right bits that make a word.
 const WINDOW: usize = 12;
@@ -128,8 +135,6 @@ struct Solved {
     /// The number of low bits that are right.
     right: usize,
     used: [Used; 2],
-    /// The nodes that the bits after those keep, ascending.
-    left: Vec<u32>,
 }
 
 /// The proof of one word.
@@ -137,14 +142,14 @@ pub(crate) struct Block<'a, 's> {
     adders: &'a Adders<'a>,
     solver: &'s mut dyn SatSolver,
     job: &'s Job,
-    /// The facts that were refused and those that are proved, by side.
+    /// The facts that were refused, by side.
     bad: BTreeSet<(usize, u32)>,
-    good: BTreeSet<(usize, u32)>,
     /// The conflicts of a call about an adder over its rows, and over the leaves of the logic.
     calls: [u64; 2],
     rewrites: usize,
-    /// The terms of polynomials that may still be made.
+    /// The terms of polynomials that may still be made, and those of one expansion.
     terms: usize,
+    call_terms: usize,
 }
 
 impl<'a, 's> Block<'a, 's> {
@@ -153,15 +158,16 @@ impl<'a, 's> Block<'a, 's> {
         solver: &'s mut dyn SatSolver,
         job: &'s Job,
     ) -> Block<'a, 's> {
+        let most = LEAST_WORK + NODE_WORK * adders.logic.cone.len();
         Block {
             adders,
             solver,
             job,
             bad: BTreeSet::new(),
-            good: BTreeSet::new(),
             calls: [ROW_CONFLICTS, INPUT_CONFLICTS],
-            rewrites: BLOCK_REWRITES,
-            terms: BLOCK_TERMS,
+            rewrites: BLOCK_REWRITES.min(most),
+            terms: BLOCK_TERMS.min(most),
+            call_terms: BLOCK_TERMS.min(most) / 8,
         }
     }
 
@@ -174,11 +180,7 @@ impl<'a, 's> Block<'a, 's> {
     ///
     /// The chain that a word was found by can start below the word, or go on above it: each start
     /// is tried with a few bits, and the longest right part is taken.
-    pub(crate) fn prove(
-        &mut self,
-        bits: &Bits,
-        merges: &mut Vec<[Lit; 2]>,
-    ) -> Result<Option<WordProof>, ProveError> {
+    pub(crate) fn prove(&mut self, bits: &Bits) -> Result<Option<WordProof>, ProveError> {
         let Some(first) = bits.iter().position(|[x, y]| x != y) else {
             return Ok(None);
         };
@@ -186,9 +188,9 @@ impl<'a, 's> Block<'a, 's> {
         let mut start = 0;
         while start + MIN_RIGHT < bits.len() && start <= first && !self.spent() {
             let near = (start + WINDOW).min(bits.len());
-            let mut right = self.solve(&bits[start..near]).right;
+            let mut right = self.solve(&bits[start..near])?.right;
             if right == near - start && near < bits.len() {
-                right = right.max(self.solve(&bits[start..]).right);
+                right = right.max(self.solve(&bits[start..])?.right);
             }
             if right >= MIN_RIGHT && start + right > best.end {
                 best = start..start + right;
@@ -198,74 +200,41 @@ impl<'a, 's> Block<'a, 's> {
             }
             start = (start + 1).max(if right >= MIN_RIGHT { start + right } else { 0 });
         }
-        if best.end < bits.len() && !self.spent() {
-            let left = self.solve(&bits[best.start..]).left;
-            self.merge(&left, merges)?;
-        }
         if best.end <= first {
             return Ok(None);
         }
         self.prove_part(&bits[best])
     }
 
-    /// Asks the solver whether nodes that stand in the way of a word equal earlier ones with the
-    /// same values, and adds those that do to `merges`. The sweep did not ask them when they are
-    /// over an open pair.
-    fn merge(&mut self, left: &[u32], merges: &mut Vec<[Lit; 2]>) -> Result<(), ProveError> {
-        let mut over = Over::new(self.adders.logic, None);
-        let mut pairs = Vec::new();
-        for &n in left {
-            for m in self.adders.earlier(n).take(MERGE_TRIES) {
-                pairs.push((n, m, over.node(n), over.node(m.node()).flip(m.is_compl())));
-            }
-        }
-        pairs.truncate(MERGES);
-        if over.full {
-            return Ok(());
-        }
-        let mut solver = Miter::new(&over.cone, &mut *self.solver, self.job);
-        let mut done = None;
-        for (n, m, a, b) in pairs {
-            if done == Some(n) || solver.solver.stats().conflicts >= BLOCK_CONFLICTS {
-                continue;
-            }
-            solver.restart_if_due();
-            let (x, y) = (solver.lit(a), solver.lit(b));
-            let equal = x == y || {
-                let r = solver.differ((a, b), (x, y), Budget::conflicts(MERGE_CONFLICTS))?;
-                matches!(r, SatResult::Unsat(_))
-            };
-            if equal {
-                solver.tie_goal((a, b), (x, y));
-                merges.push([Lit::new(n, false), m]);
-                done = Some(n);
-            }
-        }
-        Ok(())
-    }
-
     /// Proves the word `bits` or its low bits, with other adders when some are refused.
     fn prove_part(&mut self, mut bits: &[[Lit; 2]]) -> Result<Option<WordProof>, ProveError> {
+        // The bits below the weight of every adder that the last attempt refused.
+        let mut below = 0;
         let mut dropped = 0;
         for _ in 0..ATTEMPTS {
             if self.spent() || bits.len() < MIN_RIGHT || bits.iter().all(|[x, y]| x == y) {
                 return Ok(None);
             }
-            let s = self.solve(bits);
+            let s = self.solve(bits)?;
             if s.right < bits.len() {
-                // Without the refused adders another part may be right: when that is worse, the
-                // top bit goes, whose carry can depend on the range of the whole word.
-                if !self.bad.is_empty() && dropped < 4 {
+                // Other adders can do for the refused ones. If they do not, the refused ones can
+                // come from the top bit, whose carry can depend on the range of the whole word: a
+                // word without it is tried with all adders again. At last the bits below every
+                // refused adder are right without them.
+                let next = s.right.max(below);
+                if next + 1 < bits.len() && !self.bad.is_empty() && dropped < DROPS {
                     dropped += 1;
                     self.bad.clear();
                     bits = &bits[..bits.len() - 1];
                 } else {
-                    bits = &bits[..s.right];
+                    bits = &bits[..next];
+                    below = 0;
                 }
                 continue;
             }
             let adders = self.net(&s.used);
-            if !self.prove_adders(&adders)? {
+            if let Some(weight) = self.prove_adders(&adders)? {
+                below = weight.min(bits.len() - 1);
                 continue;
             }
             let proof = WordProof {
@@ -412,7 +381,17 @@ impl<'a, 's> Block<'a, 's> {
     }
 
     /// Rewrites both words and finds how many low bits are equal.
-    fn solve(&mut self, bits: &[[Lit; 2]]) -> Solved {
+    fn solve(&mut self, bits: &[[Lit; 2]]) -> Result<Solved, ProveError> {
+        let before = self.rewrites + self.terms;
+        let out = self.compare(bits);
+        // The job is charged for the search too, and can stop it here.
+        let done = (before - self.rewrites - self.terms).div_ceil(UNIT);
+        self.job.charge(u64::try_from(done).unwrap_or(u64::MAX))?;
+        Ok(out)
+    }
+
+    /// [`Block::solve`] without the account.
+    fn compare(&mut self, bits: &[[Lit; 2]]) -> Solved {
         let w = u32::try_from(bits.len()).unwrap_or(Coef::BITS);
         let (mut rest, a) = self.rewrite(0, bits);
         let logic = self.adders.logic;
@@ -424,7 +403,6 @@ impl<'a, 's> Block<'a, 's> {
         let mut out = Solved {
             right: rest.trailing_zeros().min(w) as usize,
             used: [a, b],
-            left: Vec::new(),
         };
         if out.right == bits.len() || self.rewrites == 0 {
             return out;
@@ -433,23 +411,13 @@ impl<'a, 's> Block<'a, 's> {
         let deep = rest.terms().filter(|(a, _)| matches!(a, Atom::Majority(_)));
         let below = deep.map(|(_, c)| c.trailing_zeros()).min().unwrap_or(w);
         for w in [w, below] {
-            let mut left = self.terms.min(CALL_TERMS);
+            let mut left = self.terms.min(self.call_terms);
             self.terms -= left;
             out.right = out
                 .right
                 .max(zero_modulo(logic, &rest, w, &mut left) as usize);
             self.terms += left;
         }
-        let near = |c: Coef| c.trailing_zeros() as usize <= out.right + 1;
-        for (atom, _) in rest.terms().filter(|t| near(t.1)) {
-            match *atom {
-                Atom::Node(n) => out.left.push(n),
-                Atom::Product(x, y) => out.left.extend([x, y]),
-                Atom::Majority(k) => out.left.extend(k),
-            }
-        }
-        out.left.sort_unstable();
-        out.left.dedup();
         out
     }
 
@@ -480,11 +448,11 @@ impl<'a, 's> Block<'a, 's> {
                         at,
                         side,
                         k,
-                        gate: fact.gate,
                         adder: Adder {
                             output: fact.output,
                             out: fact.out,
                             of: fact.of,
+                            gate: fact.gate,
                             times,
                         },
                     });
@@ -498,13 +466,15 @@ impl<'a, 's> Block<'a, 's> {
 
     // ------------------------------------------------------------------ the adders
 
-    /// Asks the solver whether each adder is one, and tells whether all are. One that is not, or
-    /// that the budget leaves open, is refused from here on.
+    /// Asks the solver whether each adder is one. One that is not, or that the budget leaves open,
+    /// is refused from here on, and the lowest bit that uses such a one is given; `None` when all
+    /// are adders. A later list is proved again as a
+    /// whole: an answer can rest on a carry of this list that the later one does not have.
     ///
     /// The inputs of the adders, the rows, are free variables first: the logic of an adder that a
     /// circuit has as such ends at them, and the call is small. An adder that needs what is below
     /// its rows is asked again over the leaves of the logic.
-    fn prove_adders(&mut self, adders: &[Net]) -> Result<bool, ProveError> {
+    fn prove_adders(&mut self, adders: &[Net]) -> Result<Option<usize>, ProveError> {
         let rows: BTreeSet<u32> = adders
             .iter()
             .flat_map(|a| a.adder.of)
@@ -521,13 +491,10 @@ impl<'a, 's> Block<'a, 's> {
         } else {
             self.ask(adders, None, open, self.calls[1])?
         };
-        // What was proved after an adder that is open may rest on it.
-        let end = open.first().copied().unwrap_or(adders.len());
-        self.good
-            .extend(adders[..end].iter().map(|a| (a.side, a.k)));
         self.bad
             .extend(open.iter().map(|&i| (adders[i].side, adders[i].k)));
-        Ok(open.is_empty())
+        let weight = |&i: &usize| adders[i].adder.times.trailing_zeros() as usize;
+        Ok(open.iter().map(weight).min())
     }
 
     /// Asks the adders at the positions `ask`, over the logic that ends at `rows` or at its
@@ -549,9 +516,6 @@ impl<'a, 's> Block<'a, 's> {
         let mut open = Vec::new();
         for i in ask {
             let [a, b] = claims[i];
-            if self.good.contains(&(adders[i].side, adders[i].k)) {
-                continue;
-            }
             if m.solver.stats().conflicts >= BLOCK_CONFLICTS {
                 open.push(i);
                 continue;
@@ -575,7 +539,6 @@ struct Net {
     at: u32,
     side: usize,
     k: u32,
-    gate: u32,
     adder: Adder,
 }
 
@@ -610,8 +573,8 @@ impl<'a> Over<'a> {
     /// The two literals that are equal when `a` is an adder: the gate, made of what it reads, and
     /// the XOR or majority of the inputs.
     fn claim(&mut self, a: &Net) -> [Lit; 2] {
-        let gate = self.gate(a.gate);
-        let inv = self.logic.to[a.gate as usize].is_compl() ^ a.adder.out.is_compl();
+        let gate = self.gate(a.adder.gate);
+        let inv = self.logic.to[a.adder.gate as usize].is_compl() ^ a.adder.out.is_compl();
         let [x, y, z] = a.adder.of.map(|l| self.node(l.node()).flip(l.is_compl()));
         let p = self.add(true, x, y);
         let want = match a.adder.output {
@@ -729,7 +692,7 @@ fn holds(logic: &Logic, proof: &WordProof) -> bool {
             Output::Carry => sum.majority(a.of, c),
         }
     }
-    zero_modulo(logic, &sum.atoms, w, &mut { CALL_TERMS }) == w
+    zero_modulo(logic, &sum.atoms, w, &mut { CHECK_TERMS }) == w
 }
 
 #[cfg(test)]
@@ -819,7 +782,7 @@ mod tests {
         for wrong in [None, Some(3), Some(7), Some(10)] {
             let (c, goals) = adders(wrong);
             let logic = logic(&c, &goals);
-            let proof = with_block(&logic, |b, bits| b.prove(bits, &mut Vec::new()).unwrap());
+            let proof = with_block(&logic, |b, bits| b.prove(bits).unwrap());
             let v = rare(&logic);
             let value = |l: Lit| v[l.node() as usize] ^ l.is_compl();
             let proof = proof.unwrap();
@@ -842,7 +805,7 @@ mod tests {
         let logic = logic(&c, &goals);
         let proof = with_block(&logic, |b, bits| {
             b.calls = [0, 0];
-            b.prove(bits, &mut Vec::new()).unwrap()
+            b.prove(bits).unwrap()
         });
         // A word this short is a polynomial that needs no adder.
         assert!(proof.is_none_or(|p| p.adders.is_empty()));
@@ -855,15 +818,14 @@ mod tests {
         let logic = logic(&c, &goals);
         for at in 0..24 {
             with_block(&logic, |b, bits| {
-                let used = b.solve(bits).used;
+                let used = b.solve(bits).unwrap().used;
                 let mut list = b.net(&used);
-                assert!(b.prove_adders(&list).unwrap());
-                b.good.clear();
+                assert_eq!(b.prove_adders(&list).unwrap(), None);
                 let at = at % list.len();
                 list[at].adder.out = !list[at].adder.out;
-                assert!(!b.prove_adders(&list).unwrap(), "{:?}", list[at].adder);
+                assert!(b.prove_adders(&list).unwrap().is_some());
                 let refused = (list[at].side, list[at].k);
-                assert!(b.bad.contains(&refused) && !b.good.contains(&refused));
+                assert!(b.bad.contains(&refused));
             });
         }
     }
@@ -872,7 +834,7 @@ mod tests {
     fn a_list_that_is_not_the_difference_is_refused() {
         let (c, goals) = adders(None);
         let logic = logic(&c, &goals);
-        let proof = with_block(&logic, |b, bits| b.prove(bits, &mut Vec::new()).unwrap());
+        let proof = with_block(&logic, |b, bits| b.prove(bits).unwrap());
         let proof = proof.unwrap();
         assert!(holds(&logic, &proof));
         let refused = |what: &str, change: &dyn Fn(&mut WordProof)| {

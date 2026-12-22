@@ -1249,3 +1249,14 @@ pub fn prove_macc(snapshot: &WordIr, merged: &WordIr, roots: &[OpId]) -> MaccPro
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::walk_reads;
+
+    #[test]
+    fn the_walk_reads_a_root_of_1_to_256_bits() {
+        assert!(walk_reads(1) && walk_reads(256));
+        assert!(!walk_reads(0) && !walk_reads(257));
+    }
+}

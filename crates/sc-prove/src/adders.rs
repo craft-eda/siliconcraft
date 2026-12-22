@@ -40,9 +40,9 @@ const CUTS: usize = 16;
 const SAME: usize = 8;
 
 /// The gates between the logic of the open goals and a gate over it that is searched too, at most.
-const ABOVE: u8 = 3;
+const ABOVE: u8 = 6;
 
-/// The words of one round, and the bits of the shortest and of the longest one.
+/// The chains of one round, and the bits of the shortest and of the longest one.
 const MAX_WORDS: usize = 64;
 const MIN_BITS: usize = 4;
 const MAX_BITS: usize = 256;
@@ -93,17 +93,18 @@ impl Logic {
                 stack.extend(cone.fanins(n).map(Lit::node));
             }
         }
-        // The gates over the logic that read nothing else, and stand for themselves or for a node
+        // The gates over gates of the logic that read nothing else, and stand for themselves or for a node
         // of it: a sum that is proved is not under an open goal, but its carry is.
         let mut above = vec![0u8; cone.len()];
         for n in (1..cone.end()).filter(|&n| mark[n as usize] && cone.is_gate(n)) {
             let to = canon(Lit::new(n, false)).node();
             let of = cone.fanins(n).map(Lit::node);
-            let inside = |f: u32| f == 0 || (at[f as usize] != NONE && cone.is_gate(f));
+            let inside = |f: u32| at[f as usize] != NONE;
             let level = of.map(|f| above[f as usize]).into_iter().max().unwrap_or(0) + 1;
             if at[n as usize] == NONE
                 && level <= ABOVE
                 && of.into_iter().all(inside)
+                && of.into_iter().any(|f| cone.is_gate(f))
                 && (to == n || at[to as usize] != NONE)
             {
                 above[n as usize] = level;
@@ -501,29 +502,31 @@ impl<'a> Adders<'a> {
         // The last sum first, so what follows a sum is known.
         order.sort_by_key(|&n| std::cmp::Reverse(first.rank[n as usize]));
         let mut used = vec![false; self.logic.cone.len()];
+        // Per sum, the length of the longest chain from it, the next sum and the carry between.
+        let mut best: Vec<(usize, Option<(u32, u32)>)> = vec![(0, None); used.len()];
         let mut out = Vec::new();
-        for _ in 0..4 * MAX_WORDS {
-            let mut best: BTreeMap<u32, (usize, Option<(u32, u32)>)> = BTreeMap::new();
+        for _ in 0..MAX_WORDS {
             let mut top = (0, 0);
             for &n in order.iter().filter(|&&n| !used[n as usize]) {
                 let mut b = (1, None);
                 for &(m, c) in &next[&n] {
-                    if let Some(l) = best.get(&m).map(|e| e.0 + 1).filter(|&l| l > b.0) {
+                    let l = best[m as usize].0 + 1;
+                    if !used[m as usize] && l > b.0 {
                         b = (l, Some((m, c)));
                     }
                 }
                 if b.0 > top.0 {
                     top = (b.0, n);
                 }
-                best.insert(n, b);
+                best[n as usize] = b;
             }
-            if top.0 < MIN_BITS || out.len() >= MAX_WORDS {
+            if top.0 < MIN_BITS {
                 break;
             }
             let (mut chain, mut n) = (Vec::new(), top.1);
             loop {
                 used[n as usize] = true;
-                let link = best[&n].1;
+                let link = best[n as usize].1;
                 chain.push((n, link.map(|l| l.1)));
                 match link {
                     Some((m, _)) if chain.len() < MAX_BITS - 1 => n = m,
@@ -536,14 +539,6 @@ impl<'a> Adders<'a> {
             }
         }
         out
-    }
-
-    /// The nodes before `n` that have its values, as the literals that would equal it.
-    pub(crate) fn earlier(&self, n: u32) -> impl Iterator<Item = Lit> {
-        let (class, flip) = self.class[n as usize];
-        let all = self.members.get(&class).into_iter().flatten().copied();
-        all.take_while(move |&m| m < n)
-            .map(move |m| Lit::new(m, self.class[m as usize].1 != flip))
     }
 
     /// Whether two nodes have the same values.

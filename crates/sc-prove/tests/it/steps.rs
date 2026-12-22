@@ -335,6 +335,8 @@ fn word(c: &Cone, proof: &Proof, v: &[Vec<bool>], by: &WordProof) {
         p.add(&[b], (1u128 << i).wrapping_neg());
     }
     for a in &by.adders {
+        let [gate, out] = [Lit::new(a.gate, false), a.out].map(|l| u.find(l).node());
+        assert_eq!(gate, out, "{a:?} is shown by another gate");
         for k in 0..v[0].len() {
             let ones = a.of.iter().filter(|&&l| value(v, l, k)).count();
             let want = match a.output {

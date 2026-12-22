@@ -201,6 +201,49 @@ fn an_error_of_one_assignment_in_a_wide_product_is_never_proved() {
     );
 }
 
+/// `(x + y) + z` against `(y + z) + x`, where a carry of the second is wrong under one assignment.
+/// With hardly a conflict and one word of patterns nothing shows the error before the words are
+/// looked for: the solver has to refuse the adder.
+#[test]
+fn a_carry_that_nothing_has_refuted_is_refused_when_the_words_are_proved() {
+    let mut words = 0;
+    for seed in 0..24 {
+        let mut r = Rng(seed);
+        let w = [12, 16, 24, 40][r.below(4)];
+        let (at, first) = (1 + r.below(w - 2), r.flip());
+        let mut c = Cone::new(u32::try_from(3 * w).unwrap(), 0);
+        let l: Vec<Lit> = (0..3 * w)
+            .map(|i| c.leaf(u32::try_from(i).unwrap()).unwrap())
+            .collect();
+        let (x, y, z) = (&l[..w], &l[w..2 * w], &l[2 * w..]);
+        let s = ripple(&mut c, x, y, false);
+        let a = ripple(&mut c, &s, z, false);
+        c.second_side();
+        let all = l.iter().enumerate().fold(Lit::TRUE, |m, (i, &l)| {
+            c.and(m, l.flip(!rare_value(i))).unwrap()
+        });
+        let s = adder(&mut c, y, z, true, first.then_some((at, all)));
+        let b = adder(&mut c, &s, x, true, (!first).then_some((at, all)));
+        let goals: Vec<Goal> = a.iter().zip(&b).map(|(&a, &b)| Goal::Equal(a, b)).collect();
+        for budget in [0, 1, 3] {
+            let o = ProveOpts {
+                sim_words: 1,
+                members: 2,
+                seed,
+                ..opts(budget, 0)
+            };
+            let out = run(&c, &goals, &o, &Job::default());
+            let v = value_at(&c, rare_value);
+            for s in &out.proof.steps {
+                let [a, b] = [s.a, s.b].map(|l| v[l.node() as usize] ^ l.is_compl());
+                assert_eq!(a, b, "{seed}: {s:?}");
+            }
+            words += out.proof.words.len();
+        }
+    }
+    assert!(words > 24, "{words}");
+}
+
 /// The value of every node when leaf `i` has the value `leaf(i)`.
 fn value_at(c: &Cone, leaf: impl Fn(usize) -> bool) -> Vec<bool> {
     let mut v = vec![false; c.len()];
@@ -344,9 +387,14 @@ fn repeated_and_complemented_rows_are_counted() {
 
 /// `x + y`, with the carry as three products when `other` is set.
 fn ripple(c: &mut Cone, x: &[Lit], y: &[Lit], other: bool) -> Vec<Lit> {
+    adder(c, x, y, other, None)
+}
+
+/// [`ripple`], with the carry out of one bit complemented when a literal is 1.
+fn adder(c: &mut Cone, x: &[Lit], y: &[Lit], other: bool, wrong: Option<(usize, Lit)>) -> Vec<Lit> {
     let mut k = Lit::FALSE;
     let mut out = Vec::new();
-    for (&a, &b) in x.iter().zip(y) {
+    for (i, (&a, &b)) in x.iter().zip(y).enumerate() {
         let p = c.xor(a, b).unwrap();
         out.push(c.xor(p, k).unwrap());
         let g = c.and(a, b).unwrap();
@@ -357,6 +405,9 @@ fn ripple(c: &mut Cone, x: &[Lit], y: &[Lit], other: bool) -> Vec<Lit> {
             c.and(p, k).unwrap()
         };
         k = !c.and(!g, !t).unwrap();
+        if let Some((_, l)) = wrong.filter(|w| w.0 == i) {
+            k = c.xor(k, l).unwrap();
+        }
     }
     out
 }

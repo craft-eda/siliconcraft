@@ -1490,13 +1490,9 @@ impl<'a> Run<'a> {
             let after = self.proof.len();
             let (found, cex) = self.run(&words, |_, bits, solver, job, _| {
                 let mut out = Found::default();
-                let mut merges = Vec::new();
-                if let Some(mut w) = Block::new(&adders, solver, job).prove(bits, &mut merges)? {
+                if let Some(mut w) = Block::new(&adders, solver, job).prove(bits)? {
                     w.after = after;
                     out.proof.push_word(w);
-                }
-                for [a, b] in merges {
-                    out.proof.push(a, b, Rule::Sat);
                 }
                 out.merged = out.proof.len();
                 out.proof = out.proof.map(|n| logic.from[n as usize]);

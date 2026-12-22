@@ -218,6 +218,8 @@ pub(crate) fn first_rung(opts: &ProveOpts) -> u64 {
 /// that the first pass could not answer are answered by the second. The steps of the second come
 /// after those of the first.
 pub(crate) fn take_second(first: &mut Outcome, second: Outcome) {
+    // A word reads nodes through the steps of its own proof only.
+    assert!(second.proof.words.is_empty(), "a second pass has no words");
     let base = first.proof.len();
     first.proof.append(second.proof);
     for (o, p) in first.verdicts.iter_mut().zip(second.verdicts) {

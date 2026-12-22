@@ -263,3 +263,105 @@ fn monomial(of: &[u32]) -> Vec<u32> {
     k.dedup();
     k
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use super::*;
+    use crate::cone::Cone;
+
+    /// Forms over random gates of five leaves against their value under every assignment: a form
+    /// is 0 modulo `2^k` for all of them exactly when that is found.
+    #[test]
+    fn a_form_is_zero_as_far_as_its_values_are() {
+        let mut seed = 5_u64;
+        let mut below = |n: usize| {
+            seed = sc_sim::mix(seed.wrapping_add(sc_sim::GOLDEN));
+            usize::try_from(seed >> 40).unwrap() % n
+        };
+        let (mut zero, mut part) = (0, 0);
+        for _ in 0..400 {
+            let mut c = Cone::new(5, 0);
+            let mut l: Vec<Lit> = (0..5).map(|i| c.leaf(i).unwrap()).collect();
+            for _ in 0..4 {
+                let mut pick = || l[below(l.len())].flip(below(2) == 1);
+                let (a, b) = (pick(), pick());
+                l.push(
+                    if below(2) == 1 {
+                        c.xor(a, b)
+                    } else {
+                        c.and(a, b)
+                    }
+                    .unwrap(),
+                );
+            }
+            // Adders made of gates: the inputs, the sum and the carry.
+            let mut adders = Vec::new();
+            for _ in 0..3 {
+                let of: [Lit; 3] = std::array::from_fn(|_| l[below(l.len())].flip(below(2) == 1));
+                let [x, y, z] = of;
+                let p = c.xor(x, y).unwrap();
+                let s = c.xor(p, z).unwrap();
+                let (g, t) = (c.and(x, y).unwrap(), c.and(p, z).unwrap());
+                let m = !c.and(!g, !t).unwrap();
+                l.extend([s, m]);
+                adders.push((of, s, m));
+            }
+            let marks = vec![true; c.len()];
+            let logic = Logic::new(&c, &marks, |l| l, l.iter().map(|l| l.node()));
+            // Equations of the adders, each 0, and now and then one bit that is not.
+            let mut sum = Sum::new(&logic, None, 4);
+            for (of, s, m) in adders {
+                let k = Coef::ONE.wrapping_shl(u32::try_from(below(4)).unwrap());
+                if below(2) == 0 {
+                    sum.lit(m, k.wrapping_neg());
+                    sum.majority(of, k);
+                } else {
+                    sum.lit(s, k.wrapping_neg());
+                    for x in of {
+                        sum.lit(x, k);
+                    }
+                    sum.majority(of, k.wrapping_mul(Coef::TWO).wrapping_neg());
+                }
+            }
+            if below(3) == 0 {
+                let k = Coef::ONE.wrapping_shl(u32::try_from(below(4)).unwrap());
+                sum.lit(l[below(l.len())], k);
+            }
+            let least = (0..32u32).map(|x| value(&logic, &sum, x).trailing_zeros().min(4));
+            let least = least.min().unwrap();
+            let found = zero_modulo(&logic, &sum.atoms, 4, &mut { 100_000 });
+            assert_eq!(found, least);
+            zero += usize::from(least == 4);
+            part += usize::from(least < 4);
+        }
+        assert!(zero > 100 && part > 50, "{zero} {part}");
+    }
+
+    /// The value of the form when leaf `i` has bit `i` of `x`, modulo 16.
+    fn value(logic: &Logic, sum: &Sum<'_>, x: u32) -> u64 {
+        let c = &logic.cone;
+        let mut v = vec![0u64; c.len()];
+        for n in 1..u32::try_from(c.len()).unwrap() {
+            v[n as usize] = if let Some(i) = c.leaf_of(n) {
+                u64::from(x >> i & 1)
+            } else {
+                let [a, b] = c.fanins(n);
+                let [a, b] = [a, b].map(|l| v[l.node() as usize] ^ u64::from(l.is_compl()));
+                if c.is_xor(n) { a ^ b } else { a & b }
+            };
+        }
+        let at = |n: u32| v[n as usize];
+        let mut out = sum.atoms.constant().words()[0];
+        for (a, c) in sum.atoms.terms() {
+            let bit = match *a {
+                Atom::Node(n) => at(n),
+                Atom::Product(x, y) => at(x) * at(y),
+                Atom::Majority(k) => u64::from(k.map(at).iter().sum::<u64>() >= 2),
+            };
+            out = out.wrapping_add(bit.wrapping_mul(c.words()[0]));
+        }
+        out % 16
+    }
+}
