@@ -172,7 +172,7 @@ pub fn downsize_judged_on(
     budget: &mut SlackBudget,
     job: &Job,
 ) -> Result<Fit, Diagnostic> {
-    downsize_set_judged_on(on, &[(inst, to)], budget, job)
+    Ok(downsize_set_room_on(on, &[(inst, to)], budget, job)?.0)
 }
 
 /// [`downsize_judged_on`] for a set of downsizing moves taken together: one cone for the set
@@ -182,22 +182,10 @@ pub fn downsize_judged_on(
 /// losses of the set into the budget; [`Fit::Alone`] and [`Fit::Budget`] say the set as a whole
 /// does not fit, with nothing taken. A set of one move is that move.
 ///
-/// # Errors
-/// As [`downsize_fits`].
-pub fn downsize_set_judged_on(
-    on: &mut FitTimer<'_>,
-    moves: &[(InstId, sc_core::id::LibCellId)],
-    budget: &mut SlackBudget,
-    job: &Job,
-) -> Result<Fit, Diagnostic> {
-    Ok(downsize_set_room_on(on, moves, budget, job)?.0)
-}
-
-/// [`downsize_set_judged_on`] with the room a set that fits leaves: the least, over the
-/// endpoints it costs slack, of the slack left above what the endpoint is held to (with the
-/// budget counted) over the loss, so a room of 1 says the loss would fit once more at every
-/// endpoint. `INFINITY` when the set costs no endpoint anything; meaningless for a set that
-/// does not fit.
+/// With the fit comes the room a set that fits leaves: the least, over the endpoints it costs
+/// slack, of the slack left above what the endpoint is held to (with the budget counted) over
+/// the loss, so a room of 1 says the loss would fit once more at every endpoint. `INFINITY`
+/// when the set costs no endpoint anything; meaningless for a set that does not fit.
 ///
 /// # Errors
 /// As [`downsize_fits`].

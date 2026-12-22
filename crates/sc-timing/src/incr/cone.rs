@@ -458,6 +458,9 @@ impl Timer {
     /// alone changed at the end. When it answers `true` the cone ends there: the work is the
     /// cone up to that endpoint, the answer has no endpoints and is `truncated`, and nothing
     /// is kept. A caller that refuses a set for one endpoint so pays for the cone up to it.
+    /// The slack handed to the stop is final only when no vertex the cone computes later is
+    /// read by the check of that endpoint, so a stop is for resizes of cells with no pin on
+    /// the clock network (a resize on the network of a propagated clock is `TIM0611` anyway).
     ///
     /// Serial: the cone writes into the timer and puts it back, so one timer evaluates one set
     /// at a time; a level of the cone at or above the bound of the pool is computed in parallel.

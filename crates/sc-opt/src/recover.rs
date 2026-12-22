@@ -37,14 +37,18 @@
 //!    pass, and the slack of an endpoint is that of its worst path: two steps that slow
 //!    another path of the endpoint each change nothing alone and are worse together, which
 //!    only the timer with both sees. The bisection keeps every step that is not part of such
-//!    a set, at a cost of at most two tries for each step of the pass. A half is judged by one
+//!    a set, at a cost of at most two tries for each step of the pass, and one more for a
+//!    step of several sizes that is worse alone: it is tried again as a step of one, judged
+//!    by the cone of the half and by the timer after its commit, not by the budget. A half is judged by one
 //!    cone of its steps before its commit (`foreseen_worse`): one the cone finds worse costs
 //!    that cone and no transaction, no sync and no undo.
 //!
 //! A step that a design rule refuses, that the slack refuses alone, or that the timer judges
 //! worse alone after its commit, is settled: it is tried again only after a cell next to its
 //! cell changed (a driver of its input nets or a load of its nets), so a pass works on what
-//! the pass before it may have changed and not on every candidate again.
+//! the pass before it may have changed and not on every candidate again. The neighbourhood is
+//! an approximation: a change further away that would let a settled step pass does not bring
+//! it back, which can only leave a step out.
 //!
 //! The passes end when one accepts no step, or at `opt.recovery.max_passes`.
 //!
@@ -980,7 +984,6 @@ struct State {
 /// Rules 1 to 3 of a pass: the step of each candidate that is not settled, in the order of the
 /// run, the design-rule trials in parallel and the fit rule. Returns the accepted steps and
 /// counts the refused ones in the row of the pass.
-///
 fn pick_steps(
     cx: &mut Cx<'_>,
     run: &mut Run<'_>,
@@ -1047,8 +1050,10 @@ fn pick_steps(
     for ((i, cur, mut below), n) in offers.into_iter().zip(allowed) {
         if n == 0 {
             st.row.refused_rules += 1;
-            // The trial reads the nets on the pins of the cell: it gives the same answer
-            // until a cell on one of them changes.
+            // The trial reads the nets on the pins of the cell and the slew at its input
+            // pins. It is tried again when a cell on one of those nets changes; a slew that
+            // a cell further up changes does not bring it back, which can only leave a step
+            // out, never take one the rules refuse.
             if !run.faults.retry_rules {
                 st.settled.insert((i, cur));
             }
@@ -1093,13 +1098,15 @@ fn judge_steps(
                 budget = SlackBudget::default();
             }
             // The step of all the sizes asked for, then the step of one size.
-            let mut tries = vec![below.len()];
-            if below.len() > 1 {
-                tries.push(1);
-            }
+            let tries = [below.len(), 1];
+            let tries = if below.len() > 1 {
+                &tries[..]
+            } else {
+                &tries[..1]
+            };
             let mut fit = Fit::Fits;
             let mut taken: Option<Step> = None;
-            for sizes in tries {
+            for &sizes in tries {
                 let to = below[sizes - 1];
                 let room = if run.faults.slack_unchecked {
                     0.0
@@ -1181,17 +1188,17 @@ fn foreseen_worse(
     // The worst slack of each endpoint the cone reached, before and after. An endpoint that
     // falls below what the worst slack is held to decides the part, and the cone ends there.
     let mut olds: Vec<(f64, f64)> = Vec::new();
-    let held_to = base
-        .f
-        .wns_ps
-        .map_or(f64::NEG_INFINITY, |w| w.min(run.margin_ps));
+    // In the fixed point of the figures, as the keep rule compares them.
+    let held_to = base.f.wns_fixed.map(|w| w.min(run.margin_fixed));
+    let below_held =
+        move |new: f64| held_to.is_some_and(|h| TNS_SCALE.to_fixed(new).is_some_and(|n| n < h));
     let mut stop = |_: VertexId, old: [f64; 2], [dr, df]: [f64; 2]| {
         if !old[0].is_finite() && !old[1].is_finite() {
             return false;
         }
         let new = (old[0] + dr).min(old[1] + df);
         olds.push((old[0].min(old[1]), new));
-        new < held_to
+        below_held(new)
     };
     let evaluated = timer.evaluate_resizes(
         &moves,
@@ -1208,7 +1215,7 @@ fn foreseen_worse(
     };
     // A cone the stop ended has the endpoint that decides as its last one; one cut at its
     // limit cannot say.
-    if let Some(&(_, new)) = olds.last().filter(|&&(_, new)| new < held_to) {
+    if let Some(&(_, new)) = olds.last().filter(|&&(_, new)| below_held(new)) {
         return Ok(Some(format!(
             "the setup figures are worse (an endpoint falls to {new:.3} ps, below the worst slack of {} ps)",
             show_ps(base.f.wns_ps)
@@ -1285,7 +1292,8 @@ fn keep_parts(
     // Rule 4: one transaction and one sync, then the keep rule. A part that is worse is
     // taken back and tried again as two halves, in the order of the steps, down to one
     // step, which is then left out: the steps that are worse only together with others
-    // are found by bisection, at most two tries for each step of the pass.
+    // are found by bisection, at most two tries for each step of the pass and a third for a
+    // step of several sizes.
     let all = picks.len();
     let mut changed: Vec<InstId> = Vec::new();
     let mut jump: BTreeMap<InstId, u8> = BTreeMap::new();
@@ -1331,7 +1339,7 @@ fn keep_parts(
             if let [s] = part[..]
                 && s.sizes > 1
                 && !run.faults.no_retry
-                && let Some(to) = next_smaller_with(libs, &run.sizes, &run.vt, s.from, false)
+                && let Some(to) = sizes_below(libs, run, s.from, 1).first().copied()
             {
                 work.push((
                     vec![Step {
