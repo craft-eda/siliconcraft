@@ -941,12 +941,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RECOVERY_PASS_LIMIT,
         summary: "area recovery stopped at its pass limit",
-        explanation: "The pass `recover_area` ran `opt.recovery.max_passes` passes and the last one still took cells down, so more passes may take more area back. A pass takes each cell at most one size down. The message gives the limit and the cells of the last pass. Raise `opt.recovery.max_passes` to go on. Severity: note.",
+        explanation: "The pass `recover_area` ran `opt.recovery.max_passes` passes and the last one still took cells down, so more passes may take more area back. The message gives the limit and the size steps of the last pass. Raise `opt.recovery.max_passes` to go on. Severity: note.",
     },
     CodeInfo {
         code: RECOVERY_PART_UNDONE,
         summary: "parts of a recovery pass were taken back",
-        explanation: "The pass `recover_area` commits the steps of a pass together and then reads the timer. A part of the cells of a pass was taken down together and the timer judged the result worse than before: the worst setup slack fell below the smaller of its value before and the setup margin, the total slack below the margin or the number of endpoints below it grew, the nets around the cells break a design rule that held before, or a hold endpoint below zero is below its slack at the start of the phase by more than `opt.repair_timing.ripple_ps`. Such a part was taken back and tried again as two halves in the order of the steps, down to one cell; a cell that is worse alone is left out of the later passes. The note comes once for a pass with such a part: it gives the pass, the number of parts taken back, the cells of the pass, the largest part taken back with its reason, the cells kept and the cells left out. Severity: note.",
+        explanation: "The pass `recover_area` commits the steps of a pass together and then reads the timer. A part of the cells of a pass was taken down together and the timer judged the result worse than before: the worst setup slack fell below the smaller of its value before and the setup margin, the total slack below the margin or the number of endpoints below it grew, the nets around the cells break a design rule that held before, or a hold endpoint below zero is below its slack at the start of the phase by more than `opt.repair_timing.ripple_ps`. Such a part was taken back and tried again as two halves in the order of the steps, down to one cell; a cell that is worse alone is left out of the later passes. A half that one cone of its steps already shows to be worse is counted as taken back without a commit. The note comes once for a pass with such a part: it gives the pass, the number of parts taken back, the cells of the pass, the largest part taken back with its reason, the cells kept and the cells left out. Severity: note.",
     },
     CodeInfo {
         code: RECOVERY_UNDO_FAILED,

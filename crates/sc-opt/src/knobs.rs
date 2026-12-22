@@ -232,9 +232,10 @@ sc_api::knobs! {
         /// `opt.repair_timing.setup_margin` away for area. A phase named in `phases` runs
         /// whatever this knob says.
         enabled: bool = true, any, measured("ibex.minimal, ASAP7 and sky130, see the design page of the placed area recovery"), experimental, semantic;
-        /// The most passes: a cost cap, not a target. A pass takes each cell at most one size
-        /// down, so a cell goes down at most this many sizes; the passes end earlier when one
-        /// takes no cell. `OPT0175` says the cap ended passes that still took cells.
+        /// The most passes: a cost cap, not a target. A cell goes one size down in a pass,
+        /// and up to four in the pass after one that kept its step with room to spare; the
+        /// passes end earlier when one takes no cell. `OPT0175` says the cap ended passes
+        /// that still took cells.
         max_passes: i64 = 16, range(1, 1000), proposed, experimental, semantic;
     }
 }

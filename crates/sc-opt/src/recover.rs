@@ -9,32 +9,42 @@
 //! 1. The candidates are the live library cells whose size family has a member of strictly
 //!    smaller area in their own Vt class ([`next_smaller`]) and that the guards leave to a
 //!    resize (`candidates`: a fixed place, a cell the hold repair inserted, the clock
-//!    network, a `set_dont_touch` mark). A cell at the least area of its family is never a candidate, so
-//!    the work follows the cells that were sized up, not the design.
-//! 2. Each candidate takes the next smaller member, one step per pass, and only when the
-//!    design rules of the nets around it hold with that cell (`rules_hold`: the trial of a
-//!    resized driver that the design-rule repair makes, and the transition limit of the new
-//!    input pins).
-//! 3. The step is judged by [`crate::remap::downsize_judged_on`] on the placed timer with the
-//!    wires of the committed placement: every endpoint of the cone of the move stays at or
+//!    network, a `set_dont_touch` mark). A cell at the least area of its family is never a
+//!    candidate, so the work follows the cells that were sized up, not the design. A pass works
+//!    on the candidates that are not settled (below), in one topological order made once for
+//!    the run.
+//! 2. Each candidate offers the next smaller member of its family, and more of them in the
+//!    pass after one that kept its step with room to spare: one more size for each two times
+//!    the loss of that step would fit again at every endpoint it cost (`sizes_for`), at most
+//!    `MAX_JUMP`. A member is offered only when the design rules of the nets around the cell
+//!    hold with it (`rules_hold`: the trial of a resized driver that the design-rule repair
+//!    makes, and the transition limit of the new input pins).
+//! 3. The step is judged by [`crate::remap::downsize_set_room_on`] on the placed timer with
+//!    the wires of the committed placement: every endpoint of the cone of the move stays at or
 //!    above the margin of the setup repair (`opt.repair_timing.setup_margin`), or no worse when
-//!    it is below, with the losses of the steps already accepted in the pass counted.
+//!    it is below, with the losses of the steps already accepted in the pass counted. A step
+//!    of several sizes that does not fit is judged again as a step of one. The cone of a step
+//!    that an endpoint refuses ends at that endpoint.
 //! 4. The accepted steps are one transaction and one timer sync, then the keep rule on the
 //!    figures of the timer ([`crate::remap::no_worse_above`] on the worst slack, the total
-//!    slack below the margin and the endpoints below it; no design-rule violation that was not there before on the
-//!    nets around the steps; no hold endpoint harmed, by the guard of the hold repair). A part
-//!    that is worse is taken back and tried again as two halves (in the order of the steps,
-//!    the first half first), down to one step; a single step that is worse is left out of the
-//!    later passes. The judgement of step 3 reads one step at a time on the timer before the
+//!    slack below the margin and the endpoints below it; no design-rule violation that was not
+//!    there before on the nets around the steps; no hold endpoint harmed, by the guard of the
+//!    hold repair). The steps of a pass are applied at once and judged together, as the moves
+//!    of a sizing iteration are \[@coudert97\]. A part that is worse is taken back and tried
+//!    again as two halves \[@hwang72\] (in
+//!    the order of the steps, the first half first), down to one step; a single step that is worse
+//!    is left out of the later passes. The judgement of step 3 reads the timer before the
 //!    pass, and the slack of an endpoint is that of its worst path: two steps that slow
 //!    another path of the endpoint each change nothing alone and are worse together, which
-//!    only the timer after the commit sees. The bisection keeps every step that is not part
-//!    of such a set, at a cost of at most two tries for each step of the pass.
+//!    only the timer with both sees. The bisection keeps every step that is not part of such
+//!    a set, at a cost of at most two tries for each step of the pass. A half is judged by one
+//!    cone of its steps before its commit (`foreseen_worse`): one the cone finds worse costs
+//!    that cone and no transaction, no sync and no undo.
 //!
-//! A step that the slack refuses alone, or that the timer judges worse alone after its
-//! commit, is settled: it is judged again only after a cell next to its cell changed (a
-//! driver of its input nets or a load of its nets), so a pass judges what the pass before it
-//! may have changed and not every candidate again.
+//! A step that a design rule refuses, that the slack refuses alone, or that the timer judges
+//! worse alone after its commit, is settled: it is tried again only after a cell next to its
+//! cell changed (a driver of its input nets or a load of its nets), so a pass works on what
+//! the pass before it may have changed and not on every candidate again.
 //!
 //! The passes end when one accepts no step, or at `opt.recovery.max_passes`.
 //!
@@ -48,14 +58,18 @@
 //!
 //! Sequential cells are not sized: their clock pin is on the clock network.
 //!
-//! Parallel and serial: the scan for the candidates and the design-rule trials run in
-//! parallel, one slot per input in input order. The judgement of the steps is serial, because
-//! `Timer::evaluate` takes `&mut Timer` and the budget makes the answer of a step depend on
-//! the steps accepted before it; its work is the candidates times the cone of a step. The
-//! result is the same at any thread count.
+//! Parallel and serial: the scan for the candidates, the guards that read the timer and the
+//! design-rule trials run in parallel, one slot per input in input order. A cone runs its
+//! levels in parallel from the bound of the timer on (`sc-timing` `incr/cone.rs`); the cones
+//! of a pass run one after the other, because a cone is written into the one timer and put
+//! back, and the budget makes the answer of a step depend on the steps accepted before it.
+//! That serial part is the cones of a pass: one for each step that is not settled, one more
+//! for a jump that does not fit, and one for each part of the bisection. The result is the
+//! same at any thread count.
 //!
 //! Memory: the candidate list, the budget (one entry per endpoint that a cone of the pass
-//! reached) and the nets around the steps of a part. Nothing is sized by the design.
+//! reached), the sizes asked for (one entry per step the last pass kept) and the nets around
+//! the steps of a part. Nothing is sized by the design.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -86,7 +100,9 @@ use crate::engine::drv::net::{TrialNet, stage_trial};
 use crate::engine::vt::VtMap;
 use crate::hold::guard::{hold_base, hold_harm};
 use crate::hooks::{RecoverFault, armed};
-use crate::remap::{Fit, FitTimer, SlackBudget, downsize_judged_on, no_worse_above};
+use crate::remap::{
+    CONE_LIMIT, Fit, FitTimer, SlackBudget, UNJUDGEABLE, downsize_set_room_on, no_worse_above,
+};
 use crate::rewrite::topo_order;
 use crate::{
     Blocked, Fix, HierState, Names, Object, OptBufferKnobs, OptKnobs, OptRecoveryKnobs,
@@ -95,6 +111,12 @@ use crate::{
 
 /// The instances of one block of the parallel scan for the candidates.
 const BLOCK: u32 = 4096;
+
+/// The most sizes a cell goes down in one pass. A cell asks for more than one size only in
+/// the pass after one that kept its step, and for as many as the room that step left allows
+/// (`sizes_for`), so the bound holds the cost of a jump that does not fit (one cone more, then
+/// the step of one size) to cells whose last step left room for it.
+const MAX_JUMP: u8 = 4;
 
 /// Why the passes ended.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
@@ -144,9 +166,10 @@ pub struct RecoverPass {
     pub refused_rules: u64,
     /// The steps the slack of an endpoint refused.
     pub refused_slack: u64,
-    /// The steps accepted.
+    /// The cells whose step the fit rule accepted.
     pub accepted: u64,
-    /// The steps kept after the timer judged them.
+    /// The size steps kept after the timer judged them (a cell that went two sizes down counts
+    /// two).
     pub kept: u64,
     /// The parts of the pass taken back.
     pub undone_parts: u64,
@@ -191,7 +214,7 @@ impl RecoverArea {
     /// cell, and `run.self_check` runs the independent check of every edit (`OPT0004`).
     pub const META: PassMeta = PassMeta::new(
         "recover_area",
-        "Take area back on a placed netlist: each cell above the least area of its family goes one size down per pass while the design rules hold and every endpoint of its cone keeps the setup margin",
+        "Take area back on a placed netlist: each cell above the least area of its family goes down in size pass by pass while the design rules hold and every endpoint of its cone keeps the setup margin",
         IrKind::Netlist,
     )
     .with_parts(&[Fact::Netlist, Fact::Placed], &[Fact::Netlist])
@@ -210,7 +233,19 @@ impl RecoverArea {
         "OPT0004", "OPT0090", "OPT0174", "OPT0175", "OPT0176", "OPT0177", "OPT0178", "DB0225",
         "TIM0108", "TIM0401", "APP1426", "KRN0002", "KRN0003",
     ])
-    .with_phases(&["recover", "candidates", "rules", "judge", "edit", "sync"])
+    .with_phases(&[
+        "recover",
+        "candidates",
+        "order",
+        "rules",
+        "judge",
+        "cone",
+        "foresee",
+        "around",
+        "edit",
+        "sync",
+        "undo",
+    ])
     .with_facts(
         &[Fact::Library, Fact::Netlist, Fact::Constraints, Fact::Placed],
         &[],
@@ -276,6 +311,8 @@ struct Faults {
     by_instance: bool,
     budget_reset: bool,
     judge_settled: bool,
+    retry_rules: bool,
+    one_size: bool,
 }
 
 impl Faults {
@@ -295,6 +332,8 @@ impl Faults {
             by_instance: armed(RecoverFault::ByInstance),
             budget_reset: armed(RecoverFault::BudgetReset),
             judge_settled: armed(RecoverFault::JudgeSettled),
+            retry_rules: armed(RecoverFault::RetryRules),
+            one_size: armed(RecoverFault::OneSize),
         }
     }
 }
@@ -695,6 +734,17 @@ fn show_ps(v: Option<f64>) -> String {
 
 /// What a part of a pass was worse by, for the note of its undo.
 fn worse_by(now: &Judged, base: &Judged, margin_fixed: i64, harmed: u64) -> Option<String> {
+    worse_by_with(now, base, margin_fixed, harmed, false)
+}
+
+/// [`worse_by`]; `by_count` (a test fault) compares the design-rule violations by their number.
+fn worse_by_with(
+    now: &Judged,
+    base: &Judged,
+    margin_fixed: i64,
+    harmed: u64,
+    by_count: bool,
+) -> Option<String> {
     if !no_worse_above(&now.f, &base.f, margin_fixed) {
         return Some(format!(
             "the setup figures are worse (worst slack {} ps after {} ps, {} endpoints below the margin after {})",
@@ -704,7 +754,11 @@ fn worse_by(now: &Judged, base: &Judged, margin_fixed: i64, harmed: u64) -> Opti
             base.f.violators
         ));
     }
-    let new = now.rules.difference(&base.rules).count();
+    let new = if by_count {
+        now.rules.len().saturating_sub(base.rules.len())
+    } else {
+        now.rules.difference(&base.rules).count()
+    };
     if new > 0 {
         return Some(format!(
             "the nets around its cells break {new} design rules that held before ({} violations after {})",
@@ -818,18 +872,21 @@ fn candidates(
         free.extend(f);
     }
     // The guards that read the timer: the clock network and the marks of the constraints.
-    // Serial, one read per pin of a candidate.
+    // The reads are parallel, one per pin of a candidate; the counts and the notes are made in
+    // instance order.
     let at = DesignPlacement::of(cx.db.id(), snap);
     let (view, _) = run.timing.placed(cx.db, &at, run.rules, &cx.env.job)?;
-    let timer = view.timer();
+    let timer: &sc_timing::Timer = view.timer();
     let marks = timer.dont_touch();
-    let mut cands = Vec::with_capacity(free.len());
-    for i in free {
-        let on_clock = d.pins_of(i).iter().any(|&q| {
+    let clocked: Vec<bool> = sc_kernel::map_range(free.len(), |k| {
+        d.pins_of(free[k]).iter().any(|&q| {
             timer
                 .pin_vertex(q)
                 .is_some_and(|v| timer.clock_net().is_member(v))
-        });
+        })
+    });
+    let mut cands = Vec::with_capacity(free.len());
+    for (i, on_clock) in free.into_iter().zip(clocked) {
         if on_clock && !faults.clock_goes {
             out.held.clock += 1;
         } else if marks.inst(i) && !faults.marked_goes {
@@ -842,9 +899,10 @@ fn candidates(
     Ok(cands)
 }
 
-/// The order of the candidates of a pass: topological (a cell after the candidates that drive
-/// its inputs, ties by instance), the order of the recovery of the remap. The steps that
-/// share an endpoint take its slack in this order.
+/// The order of the candidates of every pass: topological (a cell after the candidates that
+/// drive its inputs, ties by instance), the order of the recovery of the remap. The steps that
+/// share an endpoint take its slack in this order. A resize changes no connection, so the order
+/// is made once for the run and a pass reads it.
 fn ordered(snap: &Snapshot, run: &Run<'_>, cands: &[InstId]) -> Vec<InstId> {
     if run.faults.by_instance {
         return cands.to_vec();
@@ -852,8 +910,37 @@ fn ordered(snap: &Snapshot, run: &Run<'_>, cands: &[InstId]) -> Vec<InstId> {
     topo_order(&snap.design, cands)
 }
 
-/// One step: the cell, its master and the next smaller one.
-type Step = (InstId, LibCellId, LibCellId);
+/// One step: the cell, its master, the smaller member it takes and how many sizes below its
+/// master that member is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Step {
+    inst: InstId,
+    from: LibCellId,
+    to: LibCellId,
+    sizes: u8,
+    /// The sizes its cell asks for in the next pass when this step is kept.
+    ask: u8,
+}
+
+/// A candidate of a pass: the cell, its master and the smaller members a step may take, the
+/// nearest first.
+type Offer = (InstId, LibCellId, Vec<LibCellId>);
+
+/// The members of the family of `cur` that a step may take, the nearest in size first, at
+/// most `most` of them (the step of each is [`next_smaller`] of the one before).
+fn sizes_below(libs: &LibSet, run: &Run<'_>, cur: LibCellId, most: u8) -> Vec<LibCellId> {
+    let mut out = Vec::new();
+    let mut c = cur;
+    while out.len() < usize::from(most) {
+        let Some(t) = next_smaller_with(libs, &run.sizes, &run.vt, c, run.faults.smallest_member)
+        else {
+            break;
+        };
+        out.push(t);
+        c = t;
+    }
+    out
+}
 
 /// What the passes of a run carry from one to the next.
 struct State {
@@ -866,11 +953,18 @@ struct State {
     area: f64,
     /// The master each resized cell had at the start.
     first: BTreeMap<InstId, LibCellId>,
-    /// The steps that are settled, (cell, the master it keeps): refused alone by the slack of
-    /// an endpoint, or judged worse alone by the timer after their commit. A settled step is
-    /// not judged again until a cell next to its cell changes, so a pass judges what the pass
-    /// before it may have changed, not every candidate again.
+    /// The steps that are settled, (cell, the master it keeps): refused by a design rule,
+    /// refused alone by the slack of an endpoint, or judged worse alone by the timer after
+    /// their commit. A settled step is not tried again until a cell next to its cell changes,
+    /// so a pass works on what the pass before it may have changed, not on every candidate.
     settled: BTreeSet<(InstId, LibCellId)>,
+    /// The sizes a cell asks for in the next pass, from the room its step that the last pass
+    /// kept left ([`sizes_for`]), at most [`MAX_JUMP`]. A cell that is not here asks for one.
+    /// At most one entry for each step the last pass kept.
+    jump: BTreeMap<InstId, u8>,
+    /// Whether the last pass took a part back: the first part of the next one is then judged
+    /// by a cone before its commit.
+    suspect: bool,
     /// The single steps left out of the later passes.
     left_out: u64,
     /// The number of the pass, from 1.
@@ -879,9 +973,10 @@ struct State {
     row: RecoverPass,
 }
 
-/// Rules 1 to 3 of a pass: the step of each candidate in the order of the pass, the design-rule
-/// trials in parallel and the fit rule one step at a time. Returns the accepted steps and counts
-/// the refused ones in the row of the pass.
+/// Rules 1 to 3 of a pass: the step of each candidate that is not settled, in the order of the
+/// run, the design-rule trials in parallel and the fit rule. Returns the accepted steps and
+/// counts the refused ones in the row of the pass.
+///
 fn pick_steps(
     cx: &mut Cx<'_>,
     run: &mut Run<'_>,
@@ -892,20 +987,29 @@ fn pick_steps(
 ) -> Result<Vec<Step>, Diagnostic> {
     let d = &snap.design;
     let at = DesignPlacement::of(cx.db.id(), snap);
-    // The step of each candidate; a cell at the least area leaves the candidates.
-    let steps: Vec<(InstId, LibCellId, LibCellId)> = ordered(snap, run, cands)
-        .into_iter()
-        .filter_map(|i| {
+    // The offer of each candidate that is not settled; a cell at the least area has none.
+    let offers: Vec<Offer> = cands
+        .iter()
+        .filter_map(|&i| {
             let MasterRef::LibCell(cur) = *d.insts.master.get(i.raw()) else {
                 return None;
             };
-            let to = next_smaller_with(libs, &run.sizes, &run.vt, cur, run.faults.smallest_member)?;
-            (!st.settled.contains(&(i, cur))).then_some((i, cur, to))
+            if st.settled.contains(&(i, cur)) {
+                return None;
+            }
+            let most = if run.faults.one_size {
+                1
+            } else {
+                st.jump.get(&i).copied().unwrap_or(1)
+            };
+            let below = sizes_below(libs, run, cur, most);
+            (!below.is_empty()).then_some((i, cur, below))
         })
         .collect();
-    st.row.candidates = steps.len() as u64;
-    // Rule 2: the design rules of the nets around each step, in parallel.
-    let fits: Vec<bool> = {
+    st.row.candidates = offers.len() as u64;
+    // Rule 2: the design rules of the nets around each step, in parallel: how many of the
+    // members of an offer, the nearest first, the rules allow.
+    let allowed: Vec<usize> = {
         let _p = cx.env.live.phase("rules");
         let (view, _) = run.timing.placed(cx.db, &at, run.rules, &cx.env.job)?;
         let timer = view.timer();
@@ -923,39 +1027,98 @@ fn pick_steps(
             fallback: run.rules.fanout_fallback,
         };
         let unchecked = run.faults.rules_unchecked;
-        try_map(&steps, |_, &(i, _, to)| {
-            Ok(unchecked || rules_hold(&rc, i, to)?)
+        try_map(&offers, |_, (i, _, below)| {
+            if unchecked {
+                return Ok(below.len());
+            }
+            for (k, &to) in below.iter().enumerate() {
+                if !rules_hold(&rc, *i, to)? {
+                    return Ok(k);
+                }
+            }
+            Ok(below.len())
         })?
     };
+    let mut steps: Vec<Offer> = Vec::with_capacity(offers.len());
+    for ((i, cur, mut below), n) in offers.into_iter().zip(allowed) {
+        if n == 0 {
+            st.row.refused_rules += 1;
+            // The trial reads the nets on the pins of the cell: it gives the same answer
+            // until a cell on one of them changes.
+            if !run.faults.retry_rules {
+                st.settled.insert((i, cur));
+            }
+            continue;
+        }
+        below.truncate(n);
+        steps.push((i, cur, below));
+    }
+    judge_steps(cx, run, &at, &steps, st)
+}
+
+/// Rule 3 of a pass: the fit rule for each offer of `steps`, in their order, with one budget
+/// for the pass. Returns the accepted steps and counts and settles the refused ones.
+///
+/// Serial: a cone is written into the one timer and put back, and the budget makes the answer
+/// of a step depend on the steps accepted before it. A cone that an endpoint refuses ends at
+/// that endpoint, so a refusal costs the cone up to it.
+fn judge_steps(
+    cx: &mut Cx<'_>,
+    run: &mut Run<'_>,
+    at: &DesignPlacement<'_>,
+    steps: &[Offer],
+    st: &mut State,
+) -> Result<Vec<Step>, Diagnostic> {
     // Rule 3: the slack of the endpoints of each cone, one step at a time.
-    let mut picks: Vec<(InstId, LibCellId, LibCellId)> = Vec::new();
+    let mut picks: Vec<Step> = Vec::new();
     {
         let _p = cx.env.live.phase("judge");
-        let (view, _) = run.timing.placed(cx.db, &at, run.rules, &cx.env.job)?;
+        let (view, _) = run.timing.placed(cx.db, at, run.rules, &cx.env.job)?;
         let (timer, wires) = view.timer_and_wires();
         let mut on = FitTimer {
             timer,
             scenarios: &[Scenario(0)],
-            place: &at,
+            place: at,
             wires,
             floor_ps: run.margin_ps,
         };
         let mut budget = SlackBudget::default();
-        for (k, &(i, cur, to)) in steps.iter().enumerate() {
-            if !fits[k] {
-                st.row.refused_rules += 1;
-                continue;
-            }
+        for (i, cur, below) in steps {
+            cx.env.job.check()?;
             if run.faults.budget_reset {
                 budget = SlackBudget::default();
             }
-            let fit = if run.faults.slack_unchecked {
-                Fit::Fits
-            } else {
-                downsize_judged_on(&mut on, i, to, &mut budget, &cx.env.job)?
-            };
-            if fit == Fit::Fits {
-                picks.push((i, cur, to));
+            // The step of all the sizes asked for, then the step of one size.
+            let mut tries = vec![below.len()];
+            if below.len() > 1 {
+                tries.push(1);
+            }
+            let mut fit = Fit::Fits;
+            let mut taken: Option<Step> = None;
+            for sizes in tries {
+                let to = below[sizes - 1];
+                let room = if run.faults.slack_unchecked {
+                    0.0
+                } else {
+                    let _p = cx.env.live.phase("cone");
+                    let (f, room) =
+                        downsize_set_room_on(&mut on, &[(*i, to)], &mut budget, &cx.env.job)?;
+                    fit = f;
+                    room
+                };
+                if fit == Fit::Fits {
+                    taken = Some(Step {
+                        inst: *i,
+                        from: *cur,
+                        to,
+                        sizes: u8::try_from(sizes).unwrap_or(u8::MAX),
+                        ask: sizes_for(room),
+                    });
+                    break;
+                }
+            }
+            if let Some(s) = taken {
+                picks.push(s);
                 continue;
             }
             st.row.refused_slack += 1;
@@ -963,16 +1126,147 @@ fn pick_steps(
             // counted) is settled: it is not judged again until a cell next to it
             // changes. One refused for the steps before it is judged again in the next
             // pass, on the timer those steps leave.
-            let alone = fit == Fit::Alone;
-            if alone && !run.faults.judge_settled {
-                st.settled.insert((i, cur));
+            if fit == Fit::Alone && !run.faults.judge_settled {
+                st.settled.insert((*i, *cur));
             }
         }
     }
     Ok(picks)
 }
 
+/// The sizes a cell asks for in the pass after one that kept its step, from the room the step
+/// left ([`crate::remap::downsize_set_room_on`]): one more size for each two times its loss
+/// would fit again at every endpoint it cost, at most [`MAX_JUMP`]. The next size of a family
+/// costs more than the one before it, so a loss that fits once more is not taken as room for
+/// a second size. A step that left less room asks for one size.
+fn sizes_for(room: f64) -> u8 {
+    let pairs = room / 2.0;
+    if pairs.is_nan() || pairs < 1.0 {
+        return 1;
+    }
+    if pairs >= f64::from(MAX_JUMP) {
+        return MAX_JUMP;
+    }
+    // `pairs` is in 1..MAX_JUMP here.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a value in 1..MAX_JUMP"
+    )]
+    let more = pairs.floor() as u8;
+    (1 + more).min(MAX_JUMP)
+}
+
+/// What one cone says of the part `part` before any commit: why the setup figures of the timer
+/// would be worse than `base` with it, or `None` when they would not be or the cone cannot say
+/// (a cone cut at its limit, a move the timer cannot judge). The figures are those of
+/// [`Run::judge`], moved by the endpoints the cone reached: the worst slack of those endpoints,
+/// the change of the total below the margin and of the count below it. Work: the cone of the
+/// part and the endpoints it reached, not the design.
+fn foreseen_worse(
+    cx: &mut Cx<'_>,
+    run: &mut Run<'_>,
+    part: &[Step],
+    base: &Judged,
+) -> Result<Option<String>, Diagnostic> {
+    let snap = cx.db.snapshot();
+    let at = DesignPlacement::of(cx.db.id(), &snap);
+    let (view, _) = run.timing.placed(cx.db, &at, run.rules, &cx.env.job)?;
+    let (timer, wires) = view.timer_and_wires();
+    let moves: Vec<(InstId, LibCellId)> = part.iter().map(|s| (s.inst, s.to)).collect();
+    // The worst slack of each endpoint the cone reached, before and after. An endpoint that
+    // falls below what the worst slack is held to decides the part, and the cone ends there.
+    let mut olds: Vec<(f64, f64)> = Vec::new();
+    let held_to = base
+        .f
+        .wns_ps
+        .map_or(f64::NEG_INFINITY, |w| w.min(run.margin_ps));
+    let mut stop = |_: VertexId, old: [f64; 2], [dr, df]: [f64; 2]| {
+        if !old[0].is_finite() && !old[1].is_finite() {
+            return false;
+        }
+        let new = (old[0] + dr).min(old[1] + df);
+        olds.push((old[0].min(old[1]), new));
+        new < held_to
+    };
+    let evaluated = timer.evaluate_resizes(
+        &moves,
+        Scenario(0),
+        CONE_LIMIT,
+        (&at, wires),
+        &cx.env.job,
+        Some(&mut stop),
+    );
+    let delta = match evaluated {
+        Ok(d) => d,
+        Err(e) if UNJUDGEABLE.contains(&e.code().as_str()) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    // A cone the stop ended has the endpoint that decides as its last one; one cut at its
+    // limit cannot say.
+    if let Some(&(_, new)) = olds.last().filter(|&&(_, new)| new < held_to) {
+        return Ok(Some(format!(
+            "the setup figures are worse (an endpoint falls to {new:.3} ps, below the worst slack of {} ps)",
+            show_ps(base.f.wns_ps)
+        )));
+    }
+    if delta.truncated {
+        return Ok(None);
+    }
+    Ok(moved_figures(&base.f, &olds, run.margin_ps).and_then(|f| {
+        let now = Judged {
+            f,
+            rules: BTreeSet::new(),
+            hold: Vec::new(),
+        };
+        let before = Judged {
+            f: base.f,
+            rules: BTreeSet::new(),
+            hold: Vec::new(),
+        };
+        worse_by(&now, &before, run.margin_fixed, 0)
+    }))
+}
+
+/// The figures `base` after the endpoints of `moved` (the worst setup slack of each before and
+/// after, in ps) changed: the total below `margin_ps` and the count below it move by the
+/// endpoints, and the worst slack is the smaller of the base and the worst of the moved ones,
+/// which is the worst slack whenever that is worse than the base (the keep rule asks no more).
+/// `None` when a slack does not fit the fixed point.
+fn moved_figures(base: &Figures, moved: &[(f64, f64)], margin_ps: f64) -> Option<Figures> {
+    let below = |s: f64| -> Option<i64> {
+        if s.is_finite() && s < margin_ps {
+            TNS_SCALE.to_fixed(s - margin_ps)
+        } else {
+            Some(0)
+        }
+    };
+    let mut f = *base;
+    let mut count = i64::try_from(base.violators).ok()?;
+    for &(old, new) in moved {
+        f.tns_fixed = f
+            .tns_fixed
+            .checked_add(below(new)?.checked_sub(below(old)?)?)?;
+        count += i64::from(new < margin_ps) - i64::from(old < margin_ps);
+        if new.is_finite() {
+            let fixed = TNS_SCALE.to_fixed(new)?;
+            if f.wns_fixed.is_none_or(|w| fixed < w) {
+                f.wns_fixed = Some(fixed);
+                f.wns_ps = Some(new);
+            }
+        }
+    }
+    f.violators = u64::try_from(count).ok()?;
+    Some(f)
+}
+
 /// Rule 4 of a pass, for its accepted steps `picks`. Returns the cells whose step was kept.
+///
+/// A part below the first one of a pass, and the first one after a pass that took a part back,
+/// is judged by one cone before its commit ([`foreseen_worse`]): a part the cone finds worse
+/// costs that cone, with no transaction, no sync and no undo, and only a part the cone lets
+/// through is committed and judged by the timer, which also reads the design rules and the
+/// hold endpoints.
 fn keep_parts(
     cx: &mut Cx<'_>,
     an: &mut Analyses,
@@ -990,93 +1284,160 @@ fn keep_parts(
     // are found by bisection, at most two tries for each step of the pass.
     let all = picks.len();
     let mut changed: Vec<InstId> = Vec::new();
-    let mut work: Vec<Vec<(InstId, LibCellId, LibCellId)>> = vec![picks];
+    let mut jump: BTreeMap<InstId, u8> = BTreeMap::new();
+    let mut work: Vec<(Vec<Step>, bool)> = vec![(picks, st.suspect)];
     let (mut largest, mut left) = (None::<(usize, String)>, 0_u64);
-    while let Some(part) = work.pop() {
+    while let Some((part, suspect)) = work.pop() {
         cx.env.job.check()?;
-        // The design of this try: going back to a mark is a new epoch of the old design.
-        let snap = cx.db.snapshot();
-        let at = DesignPlacement::of(cx.db.id(), &snap);
-        let insts: Vec<InstId> = part.iter().map(|p| p.0).collect();
-        let nets = {
-            let (view, _) = run.timing.placed(cx.db, &at, run.rules, &cx.env.job)?;
-            nets_around(view.timer(), &snap, libs, &insts)
-        };
-        // The state before the try is the one the last kept part left: only its rules on
-        // these nets are read.
-        let before = Judged {
-            f: st.base.f,
-            rules: run.rules_on(cx, &nets)?,
-            hold: Vec::new(),
-        };
-        let mark = an.mark(cx.db, &mut []);
-        {
-            let _p = cx.env.live.phase("edit");
-            commit(cx, hs.as_deref_mut(), &snap, libs, &part, run)?;
-        }
-        let now = {
-            let _p = cx.env.live.phase("sync");
-            run.judge(cx, &nets)?
-        };
-        let harmed = if run.faults.hold_unchecked {
-            0
+        let foreseen = if suspect && !run.faults.keep_worse {
+            let _p = cx.env.live.phase("foresee");
+            foreseen_worse(cx, run, &part, &st.base)?
         } else {
-            hold_harm(&st.hold0, &now.hold, run.ripple_ps).endpoints
+            None
         };
-        let worse = worse_by(&now, &before, run.margin_fixed, harmed);
-        let Some(why) = worse.filter(|_| !run.faults.keep_worse) else {
-            an.release(cx.db, mark, &mut [])?;
-            st.area -= part
-                .iter()
-                .map(|&(_, c, t)| area_of(c) - area_of(t))
-                .sum::<f64>();
-            for &(i, cur, _) in &part {
-                st.first.entry(i).or_insert(cur);
-            }
-            st.row.kept += part.len() as u64;
-            changed.extend(insts);
-            st.base = now;
-            continue;
+        let why = match foreseen {
+            Some(why) => why,
+            None => match commit_part(cx, an, run, hs.as_deref_mut(), libs, st, &part)? {
+                Tried::Worse(why) => why,
+                Tried::Kept(now) => {
+                    st.area -= part
+                        .iter()
+                        .map(|s| area_of(s.from) - area_of(s.to))
+                        .sum::<f64>();
+                    for s in &part {
+                        st.first.entry(s.inst).or_insert(s.from);
+                        if s.ask > 1 {
+                            jump.insert(s.inst, s.ask);
+                        }
+                    }
+                    st.row.kept += part.iter().map(|s| u64::from(s.sizes)).sum::<u64>();
+                    changed.extend(part.iter().map(|s| s.inst));
+                    st.base = now;
+                    continue;
+                }
+            },
         };
-        an.back_to(cx.db, mark, &mut []).map_err(|e| {
-            Diagnostic::new(
-                RECOVERY_UNDO_FAILED,
-                format!(
-                    "a part of a pass of the area recovery could not be taken back: {}",
-                    e.message
-                ),
-            )
-        })?;
-        if let Some(h) = hs.as_deref_mut() {
-            h.reset();
-        }
         st.row.undone_parts += 1;
         if largest.as_ref().is_none_or(|(n, _)| part.len() > *n) {
             largest = Some((part.len(), why));
         }
         let half = part.len() / 2;
         if half == 0 || run.faults.no_retry {
-            for &(i, cur, _) in &part {
-                st.settled.insert((i, cur));
+            // A step of several sizes that is worse alone is tried again as a step of one.
+            if let [s] = part[..]
+                && s.sizes > 1
+                && !run.faults.no_retry
+                && let Some(to) = next_smaller_with(libs, &run.sizes, &run.vt, s.from, false)
+            {
+                work.push((
+                    vec![Step {
+                        to,
+                        sizes: 1,
+                        ask: 1,
+                        ..s
+                    }],
+                    true,
+                ));
+                continue;
+            }
+            for s in &part {
+                st.settled.insert((s.inst, s.from));
             }
             left += part.len() as u64;
             continue;
         }
         // The first half is tried first, then the second on what the first left.
-        work.push(part[half..].to_vec());
-        work.push(part[..half].to_vec());
+        work.push((part[half..].to_vec(), true));
+        work.push((part[..half].to_vec(), true));
     }
+    st.suspect = largest.is_some();
+    st.jump = jump;
     if let Some((n, why)) = largest {
         st.left_out += left;
         cx.env.emit(Diagnostic::new(
             RECOVERY_PART_UNDONE,
             format!(
                 "pass {pass_no} of the area recovery: {} parts of its {all} cells were worse on the timer and were taken back, the largest of {n} cells since {why}; {} of the cells were kept in smaller parts and {left} are left out of the later passes",
-                st.row.undone_parts, st.row.kept
+                st.row.undone_parts,
+                changed.len()
             ),
         ));
     }
     Ok(changed)
+}
+
+/// What the commit of a part gave ([`commit_part`]).
+enum Tried {
+    /// The keep rule holds: the part stays, with the figures of the timer after it.
+    Kept(Judged),
+    /// The part was worse and is taken back; why.
+    Worse(String),
+}
+
+/// One try of a part: its resizes in one transaction, one timer sync and the keep rule against
+/// the state the last kept part left (the figures of `st`, the design rules on the nets around
+/// the cells by their key, the hold floor of the start of the run). A part that is worse is
+/// taken back through its mark.
+fn commit_part(
+    cx: &mut Cx<'_>,
+    an: &mut Analyses,
+    run: &mut Run<'_>,
+    mut hs: Option<&mut HierState>,
+    libs: &LibSet,
+    st: &State,
+    part: &[Step],
+) -> Result<Tried, Diagnostic> {
+    // The design of this try: going back to a mark is a new epoch of the old design.
+    let snap = cx.db.snapshot();
+    let at = DesignPlacement::of(cx.db.id(), &snap);
+    let insts: Vec<InstId> = part.iter().map(|p| p.inst).collect();
+    let around = cx.env.live.phase("around");
+    let nets = {
+        let (view, _) = run.timing.placed(cx.db, &at, run.rules, &cx.env.job)?;
+        nets_around(view.timer(), &snap, libs, &insts)
+    };
+    // The state before the try is the one the last kept part left: only its rules on these
+    // nets are read.
+    let before = Judged {
+        f: st.base.f,
+        rules: run.rules_on(cx, &nets)?,
+        hold: Vec::new(),
+    };
+    drop(around);
+    let mark = an.mark(cx.db, &mut []);
+    {
+        let _p = cx.env.live.phase("edit");
+        commit(cx, hs.as_deref_mut(), &snap, libs, part, run)?;
+    }
+    let now = {
+        let _p = cx.env.live.phase("sync");
+        run.judge(cx, &nets)?
+    };
+    let floor = &st.hold0;
+    let harmed = if run.faults.hold_unchecked {
+        0
+    } else {
+        hold_harm(floor, &now.hold, run.ripple_ps).endpoints
+    };
+    let worse = worse_by_with(&now, &before, run.margin_fixed, harmed, false);
+    let Some(why) = worse.filter(|_| !run.faults.keep_worse) else {
+        an.release(cx.db, mark, &mut [])?;
+        return Ok(Tried::Kept(now));
+    };
+    let _p = cx.env.live.phase("undo");
+    an.back_to(cx.db, mark, &mut []).map_err(|e| {
+        Diagnostic::new(
+            RECOVERY_UNDO_FAILED,
+            format!(
+                "a part of a pass of the area recovery could not be taken back: {}",
+                e.message
+            ),
+        )
+    })?;
+    if let Some(h) = hs.as_deref_mut() {
+        h.reset();
+    }
+    Ok(Tried::Worse(why))
 }
 
 /// The summary of a run (`OPT0174`).
@@ -1124,10 +1485,10 @@ fn passes(
     let mut out = RecoverOut::default();
     let mut blocked = Blocked::default();
     let area0 = crate::area::design_area(snap0)?;
-    let mut base = run.judge(cx, &[])?;
+    let base = run.judge(cx, &[])?;
     // The hold floor of the whole run: the violators at its start. A kept part never replaces
     // it, so an endpoint cannot fall by one ripple in each part.
-    let hold0 = std::mem::take(&mut base.hold);
+    let hold0 = base.hold.clone();
     out.start = figures(&base.f, area0);
     out.end = out.start;
     if base.f.wns_fixed.is_none() {
@@ -1139,6 +1500,10 @@ fn passes(
         return Ok(out);
     }
     let mut cands = candidates(cx, run, snap0, libs, &mut out, &mut blocked)?;
+    {
+        let _p = cx.env.live.phase("order");
+        cands = ordered(snap0, run, &cands);
+    }
     for n in blocked.diagnostics("recover_area", &snap0.design, &snap0.design) {
         cx.env.emit(n);
     }
@@ -1148,6 +1513,8 @@ fn passes(
         area: area0,
         first: BTreeMap::new(),
         settled: BTreeSet::new(),
+        jump: BTreeMap::new(),
+        suspect: false,
         left_out: 0,
         pass_no: 0,
         row: RecoverPass::default(),
@@ -1158,7 +1525,7 @@ fn passes(
             cx.env.emit(Diagnostic::new(
                 RECOVERY_PASS_LIMIT,
                 format!(
-                    "the area recovery stopped at `opt.recovery.max_passes` = {} passes and the last pass still took {} cells down; a higher limit may take more",
+                    "the area recovery stopped at `opt.recovery.max_passes` = {} passes and the last pass still took {} size steps; a higher limit may take more",
                     run.max_passes,
                     out.passes.last().map_or(0, |p| p.kept)
                 ),
@@ -1215,13 +1582,17 @@ fn commit(
     hs: Option<&mut HierState>,
     snap: &Snapshot,
     libs: &LibSet,
-    part: &[(InstId, LibCellId, LibCellId)],
+    part: &[Step],
     run: &Run<'_>,
 ) -> Result<(), Diagnostic> {
     let design = &snap.design;
     let mut resizes: Vec<ResizePlan> = part
         .iter()
-        .map(|&(inst, from, to)| ResizePlan { inst, from, to })
+        .map(|s| ResizePlan {
+            inst: s.inst,
+            from: s.from,
+            to: s.to,
+        })
         .collect();
     resizes.sort_by_key(|r| r.inst);
     // A resize adds no instance and no net: no name is read, so nothing is scanned.
@@ -1339,6 +1710,25 @@ mod tests {
     }
 
     #[test]
+    fn a_cell_asks_for_one_more_size_for_each_two_losses_that_fit_again() {
+        for (room, sizes) in [
+            (0.0, 1),
+            (1.0, 1),
+            (1.99, 1),
+            (2.0, 2),
+            (3.9, 2),
+            (4.0, 3),
+            (6.0, 4),
+            (1.0e9, 4),
+            (f64::INFINITY, 4),
+            (f64::NAN, 1),
+            (-1.0, 1),
+        ] {
+            assert_eq!(sizes_for(room), sizes, "room {room}");
+        }
+    }
+
+    #[test]
     fn a_step_is_the_nearest_member_not_the_smallest() {
         let own = member(9, 0, None);
         let smaller = [member(8, 0, None), member(7, 0, None)];
@@ -1407,6 +1797,56 @@ mod tests {
         // Against the state the first part left, the second fall would pass: the floor of a
         // run is that of its start.
         assert_eq!(hold_harm(&hold_base(&one), &two, 0.5).endpoints, 0);
+    }
+
+    /// The figures of a part read from its cone are those the timer gives after its commit, as
+    /// far as the keep rule reads them.
+    #[test]
+    fn the_figures_of_a_cone_move_by_the_endpoints_it_reached() {
+        let fixed = |ps: f64| TNS_SCALE.to_fixed(ps).unwrap();
+        // Two endpoints below the margin of 10 ps (at -5 and at 4), the worst at -5.
+        let base = Figures {
+            wns_fixed: Some(fixed(-5.0)),
+            tns_fixed: fixed(-15.0) + fixed(-6.0),
+            wns_ps: Some(-5.0),
+            tns_ps: -5.0,
+            violators: 2,
+        };
+        // An endpoint falls from 12 to 9 ps (below the margin now), one rises from 4 to 11
+        // (above it now), one with no slack on either side counts nothing.
+        let moved = [(12.0, 9.0), (4.0, 11.0), (f64::INFINITY, f64::INFINITY)];
+        let f = moved_figures(&base, &moved, 10.0).unwrap();
+        assert_eq!(f.violators, 2);
+        assert_eq!(f.tns_fixed, fixed(-15.0) + fixed(-1.0));
+        assert_eq!(f.wns_fixed, Some(fixed(-5.0)));
+        // The keep rule: the worst slack is not below the base, the total is better.
+        assert!(no_worse_above(&f, &base, fixed(10.0)));
+        // An endpoint that falls below the worst one makes the part worse, with its slack.
+        let f = moved_figures(&base, &[(3.0, -6.0)], 10.0).unwrap();
+        assert_eq!((f.wns_fixed, f.wns_ps), (Some(fixed(-6.0)), Some(-6.0)));
+        assert_eq!(f.violators, 2);
+        assert_eq!(f.tns_fixed, base.tns_fixed + fixed(-16.0) - fixed(-7.0));
+        assert!(!no_worse_above(&f, &base, fixed(10.0)));
+        // One more endpoint below the margin is worse though the worst slack stays.
+        let f = moved_figures(&base, &[(10.0, 9.5)], 10.0).unwrap();
+        assert_eq!(f.violators, 3);
+        assert!(!no_worse_above(&f, &base, fixed(10.0)));
+        // With a margin of 0 the total is the total negative slack.
+        let zero = Figures {
+            wns_fixed: Some(fixed(2.0)),
+            tns_fixed: 0,
+            wns_ps: Some(2.0),
+            tns_ps: 0.0,
+            violators: 0,
+        };
+        let f = moved_figures(&zero, &[(2.0, -1.0)], 0.0).unwrap();
+        assert_eq!((f.tns_fixed, f.violators), (fixed(-1.0), 1));
+        // A design-rule count stands in for the keys only under the test fault.
+        let b = judged(Some(500), 0, 0, 2);
+        let mut now = judged(Some(500), 0, 0, 2);
+        now.rules = [rule(1), rule(7)].into_iter().collect();
+        assert!(worse_by_with(&now, &b, 100, 0, true).is_none());
+        assert!(worse_by_with(&now, &b, 100, 0, false).is_some());
     }
 
     #[test]

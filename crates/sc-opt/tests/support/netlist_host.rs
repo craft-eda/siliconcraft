@@ -144,6 +144,8 @@ fn recover_fault_of(name: &str) -> Option<RecoverFault> {
         "recover.no_pass_limit" => RecoverFault::NoPassLimit,
         "recover.by_instance" => RecoverFault::ByInstance,
         "recover.judge_settled" => RecoverFault::JudgeSettled,
+        "recover.retry_rules" => RecoverFault::RetryRules,
+        "recover.one_size" => RecoverFault::OneSize,
         _ => return None,
     })
 }

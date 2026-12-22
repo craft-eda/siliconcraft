@@ -484,6 +484,11 @@ pub enum RecoverFault {
     /// A step the slack refused alone is judged again in every pass
     /// (`recover.judge_settled`).
     JudgeSettled,
+    /// A step a design rule refused is tried again in every pass (`recover.retry_rules`).
+    RetryRules,
+    /// A cell whose step was kept and left room asks for one size in the next pass too, never
+    /// more (`recover.one_size`).
+    OneSize,
 }
 
 /// A fault of the edit or of the engine, whichever pass it belongs to.
@@ -809,6 +814,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "recover.no_pass_limit",
     "recover.by_instance",
     "recover.judge_settled",
+    "recover.retry_rules",
+    "recover.one_size",
     "trees.threshold_exclusive",
     "trees.corner_placed",
     "remove.fixed_goes",
@@ -922,7 +929,7 @@ mod bit_tests {
             ),
             (
                 Fault::Recover(RecoverFault::SmallestMember),
-                Fault::Recover(RecoverFault::JudgeSettled),
+                Fault::Recover(RecoverFault::OneSize),
             ),
         ];
         for w in groups.windows(2) {
@@ -1025,7 +1032,7 @@ impl RestructureFault {
 
 #[cfg(feature = "testing")]
 impl RecoverFault {
-    /// The number of variants: the last one plus one. A variant added after `JudgeSettled`
+    /// The number of variants: the last one plus one. A variant added after `OneSize`
     /// changes this line.
-    const COUNT: u8 = RecoverFault::JudgeSettled as u8 + 1;
+    const COUNT: u8 = RecoverFault::OneSize as u8 + 1;
 }
