@@ -512,6 +512,9 @@ fn one_round(
     round: u32,
 ) -> Result<Step<()>, RoundError> {
     let hooks = Hooks::current();
+    // Once per round, whatever the number of ways it is run: a test fault that acts from a
+    // round on counts rounds.
+    hooks.begin_round();
     let _phase = r.phase.map(|p| cx.env.live.phase(p));
     h.begin(cx, round, r.limit);
     let snap = cx.db.snapshot();

@@ -496,7 +496,6 @@ pub(super) fn rewrite_round(
     checks: Option<&CheckOpts>,
     hooks: &Hooks,
 ) -> Result<Planned, Vec<Diagnostic>> {
-    hooks.begin_round();
     let design = &snap.design;
     let Some(lib_set) = design.libs.as_deref() else {
         return Err(vec![Diagnostic::new(
