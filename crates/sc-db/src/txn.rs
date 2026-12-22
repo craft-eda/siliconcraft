@@ -2637,7 +2637,8 @@ impl<'a> Txn<'a> {
     /// The dirty set of the group then marks the whole netlist (`netlist`, `topology`,
     /// `names` and `all_placement` of [`Dirty`](crate::journal::Dirty)). Undo and redo are
     /// unchanged: they install the design before or after the group. For steps that
-    /// rebuild most of a design: a netlist read, `flatten` and `uniquify`.
+    /// rebuild most of a design: a netlist read, `flatten`, `uniquify`, the stage `map` (the
+    /// pass `techmap`) and the trial map of the stage `datapath`.
     pub fn bulk(&mut self) {
         self.bulk.get_or_insert_with(Bulk::default);
     }

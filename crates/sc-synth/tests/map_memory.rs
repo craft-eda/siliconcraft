@@ -209,9 +209,9 @@ fn measure(ir: &BitIr, m: BModuleId) -> Measured {
 
 /// The cuts hold their cuts and a few table entries per node, nothing more: the bound is the
 /// cuts at their size plus 40 bytes for each node of the module (local ID, slot, start, area
-/// flow, fanout) and a little for the nodes it reads. The cover holds 12 bytes per candidate
+/// flow, fanout) and a little for the nodes it reads. The cover holds 8 bytes per candidate
 /// and about 80 bytes of tables per node; a node of this circuit has about 60 candidates, so
-/// its peak stays below 1100 bytes per node.
+/// its peak stays below 800 bytes per node.
 #[test]
 fn cuts_and_cover_hold_a_bounded_number_of_bytes_per_node() {
     let _g = SERIAL
@@ -236,7 +236,7 @@ fn cuts_and_cover_hold_a_bounded_number_of_bytes_per_node() {
         r.held
     );
     assert!(
-        per(r.cover_peak) < 1100.0,
+        per(r.cover_peak) < 800.0,
         "the cover peaks at {:.0} bytes per node",
         per(r.cover_peak)
     );

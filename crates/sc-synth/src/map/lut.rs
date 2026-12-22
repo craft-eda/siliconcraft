@@ -239,12 +239,12 @@ impl CellSet for LutCells {
             for (slot, &pos) in keep.iter().enumerate() {
                 ins |= (pos as u32) << (4 * slot);
             }
-            out.push(Packed {
-                cell: intern(LibCellId::new(leaves.len() as u32)),
+            out.push(Packed::new(
+                intern(LibCellId::new(leaves.len() as u32)),
                 ins,
-                cut: u16::try_from(ci).unwrap_or(u16::MAX),
-                flags: leaves.len() as u8,
-            });
+                u16::try_from(ci).unwrap_or(u16::MAX),
+                leaves.len() as u8,
+            ));
         });
     }
 }

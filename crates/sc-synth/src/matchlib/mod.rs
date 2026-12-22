@@ -36,7 +36,7 @@ pub use dont_use::{DontUse, Reason, unusable_reason, usable};
 pub use multi::{MatchedOutput, MultiCell, MultiLeftOut, MultiMatch, MultiOutput, MultiReason};
 pub use tie::{TieCell, best_tie, tie_cell, tie_output};
 
-use crate::codes::{SYN0301, SYN0304};
+use crate::codes::{SYN0301, SYN0304, SYN0306};
 use multi::MultiIndex;
 use npn::{Transform, between, canonical, canonical_all, mask};
 
@@ -757,6 +757,21 @@ fn smallest_buffer(libs: &LibSet, areas: &[f64], d: &DontUse) -> Option<RegionBu
     best.map(|b| b.0)
 }
 
+/// The libraries must not hold more than `limit` cells: a candidate of the cover names its cell
+/// by a 16-bit entry (`limit` is `map::MAX_CELLS`; a parameter so that a test reaches it).
+///
+/// # Errors
+/// `SYN0306` when `count` is above `limit`.
+pub(crate) fn refuse_many_cells(count: u32, limit: u32) -> Result<(), Diagnostic> {
+    if count > limit {
+        return Err(Diagnostic::new(
+            SYN0306,
+            format!("the libraries have {count} cells, and the cover names at most {limit}"),
+        ));
+    }
+    Ok(())
+}
+
 impl MatchLib {
     /// A library with no cell, for lowering a circuit that has none (the scratch circuits of the
     /// self-checks of the expand passes). It has no inverter, so it is no library to map with. Use it
@@ -795,9 +810,11 @@ impl MatchLib {
     /// Reads the usable cells of `libs`.
     ///
     /// # Errors
+    /// `SYN0306` when the libraries hold more cells than a candidate of the cover can name;
     /// `SYN0304` when no usable cell is an inverter. A library without a 2-input AND or XOR
     /// class is accepted; [`MatchLib::estimate`] then has no price for it.
     pub fn new(libs: &LibSet, d: &DontUse) -> Result<MatchLib, Vec<Diagnostic>> {
+        refuse_many_cells(libs.cell_count(), crate::map::MAX_CELLS).map_err(|d| vec![d])?;
         let mut f = Found::default();
         let mut multi = Vec::new();
         let mut areas = vec![f64::NAN; libs.cell_count() as usize];
@@ -1183,6 +1200,19 @@ mod tests {
 
     use sc_db::LoadedLib;
     use sc_libbuild::{LibInputs, SourceFile, build};
+
+    #[test]
+    fn a_library_of_more_cells_than_the_cover_names_is_syn0306() {
+        let d = super::refuse_many_cells(65_537, 65_536).unwrap_err();
+        assert_eq!(d.code().as_str(), "SYN0306", "{d:?}");
+        assert!(
+            d.message.contains("65537 cells") && d.message.contains("at most 65536"),
+            "{}",
+            d.message
+        );
+        assert!(super::refuse_many_cells(65_536, 65_536).is_ok());
+        assert_eq!(crate::map::MAX_CELLS, 65_536);
+    }
 
     use super::*;
 

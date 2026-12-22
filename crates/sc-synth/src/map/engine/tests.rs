@@ -521,9 +521,9 @@ fn cands_digest(cuts: &Cuts, chunk: u64) -> Vec<Vec<CandKey>> {
             (0..cd.count(n))
                 .map(|i| {
                     let p = cd.packed(n, i);
-                    let cell =
-                        (p.flags & Packed::WIRE == 0).then(|| cd.cells()[p.cell as usize].raw());
-                    (cell, p.ins, p.cut, p.flags)
+                    let cell = (p.flags() & Packed::WIRE == 0)
+                        .then(|| cd.cells()[p.cell() as usize].raw());
+                    (cell, p.ins(), p.cut(), p.flags())
                 })
                 .collect()
         })
@@ -578,8 +578,8 @@ fn the_cells_of_the_candidates_are_numbered_in_node_order() {
     for cd in [&whole, &split] {
         let mut first_seen = Vec::new();
         for p in cd.all().copied() {
-            if p.flags & Packed::WIRE == 0 {
-                let c = cd.cells()[p.cell as usize];
+            if p.flags() & Packed::WIRE == 0 {
+                let c = cd.cells()[p.cell() as usize];
                 if !first_seen.contains(&c) {
                     first_seen.push(c);
                 }
@@ -1583,4 +1583,30 @@ fn a_release_that_takes_the_last_use_of_an_earlier_role_holds_it_again() {
         assert_ne!(led.refs[na], [0; 2], "`a` has a net");
         assert_ne!(led.refs[nb], [0; 2], "`b` has a net");
     });
+}
+
+/// A candidate keeps its cell, cut position, six inputs of four bits and its flags apart in
+/// eight bytes: the inputs never reach the flags and the flags never reach the inputs.
+#[test]
+fn a_packed_candidate_keeps_its_fields_apart() {
+    use crate::map::engine::cands::Packed;
+    for (cell, ins, cut, flags) in [
+        (0u32, 0u32, 0u16, 0u8),
+        (65_535, 0x00ff_ffff, u16::MAX, 0xff),
+        (7, 0x0012_3456, 300, 6 | Packed::NEG),
+        (1, 0x0000_0003, 2, 1 | Packed::WIRE | Packed::CONST),
+    ] {
+        let p = Packed::new(cell, ins, cut, flags);
+        assert_eq!(
+            (p.cell(), p.ins(), p.cut(), p.flags()),
+            (cell, ins, cut, flags)
+        );
+    }
+    let mut p = Packed::new(3, 0x00ab_cdef, 9, 4);
+    p.set_cell(40_000);
+    assert_eq!(
+        (p.cell(), p.ins(), p.cut(), p.flags()),
+        (40_000, 0x00ab_cdef, 9, 4)
+    );
+    assert_eq!(std::mem::size_of::<Packed>(), 8);
 }

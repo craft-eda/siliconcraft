@@ -10,6 +10,10 @@ use sc_bit::{BModuleId, BitIr, MAX_NODES, NodeId};
 use sc_db::{LibSet, Txn};
 use sc_kernel::{TASK_COST, map_range, threads, try_map_costed};
 
+/// The most cells the libraries may hold: a candidate of the cover names its cell by a 16-bit
+/// entry of the table of the cells of its module (`MatchLib::new` refuses more, `SYN0306`).
+pub(crate) const MAX_CELLS: u32 = 1 << 16;
+
 pub mod budget;
 pub mod copies;
 pub mod cost;
@@ -153,9 +157,9 @@ type Found = (BModuleId, Cover, multi::PairStats, [RoundStats; 2]);
 /// per module), a task holds the cut sets and the tables of the cover of its own module, sized
 /// by the nodes that the module knows (`Cuts::known`), never by the design: the cuts of all
 /// nodes in one list (48 bytes a cut, up to `priority_cuts` + 1 per logic node) and the
-/// candidates of the cover in one list of 12 bytes each (tens per node), with a few tables of
+/// candidates of the cover in one list of 8 bytes each (tens per node), with a few tables of
 /// about 80 bytes per node. At most one task per pool thread runs, so the peak is the
-/// results plus the threads times the largest module times about 1.3 KB per node.
+/// results plus the threads times the largest module times about 1.0 KB per node.
 ///
 /// # Errors
 /// The errors of [`map_seq_build`], [`cover_demands`], [`netlist::demands`] and [`write()`].

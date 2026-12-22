@@ -383,7 +383,9 @@ pub fn write(
         scope_ids_of.insert(m.raw(), scope_ids);
         // A wire of the cover carries the net of its driver: the delay map looks up the times
         // of a demanded literal by the literal, whatever implements it.
-        let mut nets = w.nets.clone();
+        // The wires read the table as the gates left it, so their rows are found first and
+        // added to the same table after, which then moves on and is not copied.
+        let mut carried: Vec<(u32, NetId)> = Vec::new();
         for &(x, y) in &cover.wires {
             if y.node().raw() == 0 {
                 let v = y == Lit::TRUE;
@@ -391,8 +393,12 @@ pub fn write(
                 stats.constants.insert((m.raw(), x.not().raw()), !v);
             }
             if let Some(&n) = w.nets.get(&y.raw()) {
-                nets.entry(x.raw()).or_insert(n);
+                carried.push((x.raw(), n));
             }
+        }
+        let mut nets = std::mem::take(&mut w.nets);
+        for (x, n) in carried {
+            nets.entry(x).or_insert(n);
         }
         // The nets of the copies of a gate follow the net of copy 0 of their literal, in copy
         // order; a wire carries copy 0.

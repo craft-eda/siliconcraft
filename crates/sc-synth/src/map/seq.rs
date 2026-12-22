@@ -1150,7 +1150,7 @@ struct Pricer<'a> {
     depth: Vec<u32>,
     level_ps: f64,
     /// The registers whose builds use each new node.
-    uses: BTreeMap<NodeId, u32>,
+    uses: &'a BTreeMap<NodeId, u32>,
 }
 
 impl Pricer<'_> {
@@ -1462,7 +1462,7 @@ impl SeqPending {
             flows: Vec::new(),
             depth: depths(&body, &cuts, chunk_cost),
             level_ps: self.level_ps,
-            uses: self.uses.clone(),
+            uses: &self.uses,
         };
         pricer.precompute(&self.new_lits, chunk_cost);
         // The longest path of the module: no register build may lengthen it for area.
@@ -2151,6 +2151,7 @@ mod tests {
         let o = ir.and(m, e.not(), r.not(), None).unwrap().not();
         ir.add_output(m, "o", 0, o).unwrap();
         let cuts = crate::map::enumerate_priced(&ir, m, 6, 8, &ml);
+        let none = BTreeMap::new();
         let mut pricer = Pricer {
             lib: &ml,
             cuts: &cuts,
@@ -2158,11 +2159,12 @@ mod tests {
             flows: Vec::new(),
             depth: depths(&Body::new(&ir, m, &ir.nodes_of(m), None), &cuts, TASK_COST),
             level_ps: 1.0,
-            uses: BTreeMap::new(),
+            uses: &none,
         };
         let one = pricer.marginal(o, &[e, r]);
         assert!(one > 0.0, "{one}");
-        pricer.uses.insert(o.node(), 32);
+        let many = BTreeMap::from([(o.node(), 32)]);
+        pricer.uses = &many;
         let shared = pricer.marginal(o, &[e, r]);
         assert!((shared * 32.0 - one).abs() < 1e-9, "{one} {shared}");
     }

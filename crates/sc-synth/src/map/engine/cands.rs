@@ -1,7 +1,7 @@
 //! The candidates of the cover: for every logic node the ways to implement it from its cuts,
 //! one matcher for all of them.
 //!
-//! A candidate is a reduced cut with a library cell (or a wire) for it, stored as a 12-byte
+//! A candidate is a reduced cut with a library cell (or a wire) for it, stored as an 8-byte
 //! [`Packed`] entry. The candidates of a node depend on its own cuts and the library only,
 //! never on another node or on the order of the visits, so they are made in parallel: the nodes
 //! are cut by cost (the number of cuts) into chunks, a batch of chunks runs at a time, and a
@@ -63,29 +63,66 @@ impl Cand {
 }
 
 /// A [`Cand`] as the cover stores it: the leaves are positions in the cut of the node that it
-/// was made from, and the cell an entry of [`Candidates::cells`], so a candidate takes 12 bytes
+/// was made from, and the cell an entry of [`Candidates::cells`], so a candidate takes 8 bytes
 /// and not the 48 of a [`Cand`]. A node has tens of candidates.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::map) struct Packed {
     /// The entry of the cell in `Candidates::cells`; 0 for a wire.
-    pub(in crate::map) cell: u32,
-    /// Four bits per input, in master pin order: the position of its leaf in the cut (three
-    /// bits), then whether it is negated. For a wire to a leaf, the position of the leaf.
-    pub(in crate::map) ins: u32,
+    cell: u16,
     /// The position of the cut in the cuts of the node.
-    pub(in crate::map) cut: u16,
-    /// The input count (bits 0 to 2), a wire (`WIRE`), the output negation of a cell or the
-    /// complement of a wire (`NEG`), a wire to the constant (`CONST`).
-    pub(in crate::map) flags: u8,
+    cut: u16,
+    /// The inputs in the low 24 bits: four bits per input, in master pin order: the position of
+    /// its leaf in the cut (three bits), then whether it is negated; for a wire to a leaf, the
+    /// position of the leaf. The flags in the top byte: the input count (bits 0 to 2), a wire
+    /// (`WIRE`), the output negation of a cell or the complement of a wire (`NEG`), a wire to
+    /// the constant (`CONST`).
+    bits: u32,
 }
 
 impl Packed {
     pub(in crate::map) const WIRE: u8 = 1 << 3;
     pub(in crate::map) const NEG: u8 = 1 << 4;
     pub(in crate::map) const CONST: u8 = 1 << 5;
+
+    /// A candidate. `ins` has at most 24 bits (six inputs of four bits).
+    pub(in crate::map) fn new(cell: u32, ins: u32, cut: u16, flags: u8) -> Packed {
+        debug_assert!(ins < 1 << 24, "six inputs of four bits");
+        Packed {
+            cell: u16::try_from(cell)
+                .expect("MatchLib::new refuses libraries of more than MAX_CELLS cells"),
+            cut,
+            bits: ins | u32::from(flags) << 24,
+        }
+    }
+
+    /// The entry of the cell in `Candidates::cells`.
+    pub(in crate::map) fn cell(self) -> u32 {
+        u32::from(self.cell)
+    }
+
+    /// Replaces the entry of the cell.
+    pub(in crate::map) fn set_cell(&mut self, cell: u32) {
+        self.cell = u16::try_from(cell)
+            .expect("MatchLib::new refuses libraries of more than MAX_CELLS cells");
+    }
+
+    /// The position of the cut in the cuts of the node.
+    pub(in crate::map) fn cut(self) -> u16 {
+        self.cut
+    }
+
+    /// Four bits per input: the position of its leaf in the cut, then whether it is negated.
+    pub(in crate::map) fn ins(self) -> u32 {
+        self.bits & 0x00ff_ffff
+    }
+
+    /// The input count (bits 0 to 2), `WIRE`, `NEG` and `CONST`.
+    pub(in crate::map) fn flags(self) -> u8 {
+        (self.bits >> 24) as u8
+    }
 }
 
-const _: () = assert!(std::mem::size_of::<Packed>() == 12);
+const _: () = assert!(std::mem::size_of::<Packed>() == 8);
 
 /// The candidates of the nodes of a module, in local order.
 pub(in crate::map) struct Candidates {
@@ -239,8 +276,8 @@ impl Candidates {
             let bounds: Vec<usize> = (0..=outs.len()).collect();
             for_ranges_mut(&mut outs, &bounds, |k, s| {
                 for p in &mut s[0].cands {
-                    if p.flags & Packed::WIRE == 0 {
-                        p.cell = maps[k][p.cell as usize];
+                    if p.flags() & Packed::WIRE == 0 {
+                        p.set_cell(maps[k][p.cell() as usize]);
                     }
                 }
             });
@@ -308,12 +345,12 @@ impl Candidates {
     /// Candidate `i` of node `n`, read from the cut it was made from.
     pub(in crate::map) fn cand(&self, cuts: &Cuts, n: usize, i: usize) -> Cand {
         let p = self.packed(n, i);
-        let cut = cuts.at(self.first_cut[n] + usize::from(p.cut));
-        let leaf = |slot: usize| cut.leaves()[(p.ins >> (4 * slot) & 0b111) as usize];
-        let neg = p.flags & Packed::NEG != 0;
+        let cut = cuts.at(self.first_cut[n] + usize::from(p.cut()));
+        let leaf = |slot: usize| cut.leaves()[(p.ins() >> (4 * slot) & 0b111) as usize];
+        let neg = p.flags() & Packed::NEG != 0;
         let mut ins = [Lit::FALSE; 6];
-        if p.flags & Packed::WIRE != 0 {
-            let leaf = if p.flags & Packed::CONST != 0 {
+        if p.flags() & Packed::WIRE != 0 {
+            let leaf = if p.flags() & Packed::CONST != 0 {
                 NodeId::new(0)
             } else {
                 leaf(0)
@@ -328,11 +365,11 @@ impl Candidates {
                 ins,
             };
         }
-        let len = p.flags & 0b111;
+        let len = p.flags() & 0b111;
         for (slot, x) in ins.iter_mut().enumerate().take(usize::from(len)) {
-            *x = Lit::new(leaf(slot), p.ins >> (4 * slot + 3) & 1 == 1);
+            *x = Lit::new(leaf(slot), p.ins() >> (4 * slot + 3) & 1 == 1);
         }
-        let cell = self.cells[p.cell as usize];
+        let cell = self.cells[p.cell() as usize];
         Cand {
             kind: Kind::Gate { cell, out_neg: neg },
             len,
@@ -456,12 +493,12 @@ impl CellSet for MatchLib {
                     continue;
                 }
                 seen.push(key);
-                out.push(Packed {
-                    cell: intern(mt.cell),
-                    ins: packed,
-                    cut: u16::try_from(ci).expect("a node has at most u16::MAX cuts"),
-                    flags: k as u8 | if mt.out_neg { Packed::NEG } else { 0 },
-                });
+                out.push(Packed::new(
+                    intern(mt.cell),
+                    packed,
+                    u16::try_from(ci).expect("a node has at most u16::MAX cuts"),
+                    k as u8 | if mt.out_neg { Packed::NEG } else { 0 },
+                ));
             }
         });
     }
@@ -504,13 +541,12 @@ pub(in crate::map) fn node_candidates(
 /// A wire from cut `cut` to the leaf at position `leaf` of it, or to the constant (`None`),
 /// complemented when `flip`.
 fn alias(cut: usize, leaf: Option<usize>, flip: bool) -> Packed {
-    Packed {
-        cell: 0,
-        ins: leaf.unwrap_or(0) as u32,
-        cut: u16::try_from(cut).expect("a node has at most u16::MAX cuts"),
-        flags: 1
-            | Packed::WIRE
+    Packed::new(
+        0,
+        leaf.unwrap_or(0) as u32,
+        u16::try_from(cut).expect("a node has at most u16::MAX cuts"),
+        1 | Packed::WIRE
             | if flip { Packed::NEG } else { 0 }
             | if leaf.is_none() { Packed::CONST } else { 0 },
-    }
+    )
 }

@@ -103,6 +103,8 @@ pub const SYN0303: Code = Code::error("SYN0303");
 pub const SYN0304: Code = Code::error("SYN0304");
 /// A cell that the RTL instantiates has a special purpose.
 pub const SYN0305: Code = Code::note("SYN0305");
+/// The libraries have more cells than a candidate of the cover can name.
+pub const SYN0306: Code = Code::error("SYN0306");
 
 /// No cell of the libraries, usable or not, covers a node.
 pub const SYN0401: Code = Code::error("SYN0401");
@@ -895,6 +897,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0304,
         summary: "the libraries have no usable inverter",
         explanation: "No usable cell of the loaded libraries has one input and the negated input as its output. Mapping inserts inverters to fix the phase of a signal, so it cannot run. A cell is usable when its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name, so a pattern that is too wide can cause this. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0306,
+        summary: "the libraries have more cells than the cover can name",
+        explanation: "The loaded libraries hold more than 65536 cells in all, usable or not. A candidate of the area cover names its cell by a 16-bit entry of the table of the cells of its module, so a library of more cells cannot be mapped. The message gives the count and the limit. Load fewer libraries or a library with fewer cells. Severity: error.",
     },
     CodeInfo {
         code: SYN0401,

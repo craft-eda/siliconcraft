@@ -184,6 +184,8 @@ impl<'a> Transition<BitSubject, NetlistSubject> for Techmap<'a> {
         let epoch = db.snapshot().epoch;
         let mapping = env.live.phase("map");
         let mut t: Txn<'a> = Db::begin(db);
+        // The map writes the whole netlist: one counted op, not one logged op for each call.
+        t.bulk();
         let progress = |d, n| env.live.progress(d, n);
         let result = map_design_live(
             &from.ir, self.lib, self.libs, self.opts, &mut t, &progress, &env.live,

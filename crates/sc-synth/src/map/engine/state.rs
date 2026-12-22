@@ -1018,10 +1018,10 @@ impl<'a, O: Objective> State<'a, O> {
         let mut inputs = vec![0u8; self.cd.cells().len()];
         let mut seen = vec![false; inputs.len()];
         for p in self.cd.all() {
-            let e = p.cell as usize;
-            if p.flags & Packed::WIRE == 0 && !seen[e] {
+            let e = p.cell() as usize;
+            if p.flags() & Packed::WIRE == 0 && !seen[e] {
                 seen[e] = true;
-                inputs[e] = p.flags & 0b111;
+                inputs[e] = p.flags() & 0b111;
             }
         }
         Shape {
@@ -1259,8 +1259,8 @@ impl<'a, O: Objective> State<'a, O> {
                         },
                         Imp::Cand(i) => {
                             let c = self.cd.packed(n, i as usize);
-                            if c.flags & Packed::WIRE == 0 {
-                                area(self.cd.cells()[c.cell as usize])
+                            if c.flags() & Packed::WIRE == 0 {
+                                area(self.cd.cells()[c.cell() as usize])
                             } else {
                                 0.0
                             }
@@ -2153,8 +2153,8 @@ impl<O: Objective> State<'_, O> {
             }
             if let Imp::Cand(i) = led.imp[n][0] {
                 let p = self.cd.packed(n, i as usize);
-                if p.flags & Packed::WIRE == 0 {
-                    let cut = self.cuts.at(self.cd.first_cut(n) + usize::from(p.cut));
+                if p.flags() & Packed::WIRE == 0 {
+                    let cut = self.cuts.at(self.cd.first_cut(n) + usize::from(p.cut()));
                     v.push((self.ids[n], reduce(cut).1));
                 }
             }

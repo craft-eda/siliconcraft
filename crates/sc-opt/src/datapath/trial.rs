@@ -45,6 +45,10 @@ pub(super) fn trial(
     opts: &MapOpts,
 ) -> Result<Trial, Diagnostic> {
     let mut fork = db.fork();
+    // The fork is scratch: the map group is not kept for an undo. Its `after` design would keep
+    // the columns of the netlist the map wrote alive for the life of the fork, so the first
+    // edit of the remap would copy each column it touches.
+    fork.set_undo_limit(0);
     let mut t = fork.begin();
     // The fork is scratch and nothing undoes or replays its group, so the netlist calls are
     // counted and not logged one operation each (48 bytes a call, a few for every gate).
@@ -58,6 +62,8 @@ pub(super) fn trial(
         }
     };
     let _ = t.commit("synth.datapath trial");
+    // The rounds of the remap mark their groups and take them back; the groups are kept again.
+    fork.set_undo_limit(usize::MAX);
     drop(map_phase);
     // With a block that several instances use the trial holds a module that they share, and the
     // timer needs one instance of each module. The first instance keeps the original module

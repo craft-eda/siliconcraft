@@ -194,3 +194,37 @@ fn a_database_that_holds_a_library_set_does_not_take_another_syn1510() {
         d.message
     );
 }
+
+/// The map writes the whole netlist in one transaction: its calls are counted into one
+/// operation, not logged one operation each (48 bytes a call on a design of millions of
+/// gates). Without `Txn::bulk` in the pass the group holds an operation for each module,
+/// instance, net and pin.
+#[test]
+fn the_map_logs_its_netlist_calls_as_one_counted_operation() {
+    let text = "sc.bit 1\nmodule \"top\" {\n  %1 = input \"a\" 0\n  %2 = input \"b\" 0\n  %3 = and %1, %2\n  output \"y\" 0 %3\n}\n";
+    let b = BitText::read(text, "b").unwrap();
+    let libs = std::sync::Arc::new(crate::map::libs().clone());
+    let made = run_techmap(&b, "bit(techmap)", &libs).unwrap();
+    let group = made
+        .db
+        .history()
+        .iter()
+        .rev()
+        .find(|g| g.label == "synth.map")
+        .expect("the map commits a group");
+    let bulks: Vec<_> = group
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            sc_db::Op::Bulk(b) => Some(b),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bulks.len(), 1, "{:?}", group.ops);
+    assert!(bulks[0].insts > 0 && bulks[0].nets > 0, "{:?}", bulks[0]);
+    assert!(
+        group.ops.len() < 20,
+        "{} operations are logged one by one",
+        group.ops.len()
+    );
+}
