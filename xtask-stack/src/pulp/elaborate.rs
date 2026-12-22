@@ -1297,6 +1297,8 @@ mod tests {
             sdc_unresolved: Vec::new(),
             cpu_limits: Vec::new(),
             replace: Vec::new(),
+            base: None,
+            blocks: Vec::new(),
         }
     }
 

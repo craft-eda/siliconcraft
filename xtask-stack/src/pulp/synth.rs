@@ -2130,7 +2130,7 @@ pub(crate) fn pulp_shaped(v: &rtl_bench::Variant) -> Variant {
         slang_args: Vec::new(),
         macros: Vec::new(),
         targets: Vec::new(),
-        blocks: vec![],
+        blocks: v.blocks.clone(),
     }
 }
 

@@ -309,18 +309,35 @@ pub(super) fn select(
         &o.max_size,
     )?;
     let data = ChipData::builtin()?;
-    let mut variants = Vec::new();
-    for v in run {
-        if data.row(&v.id, o.kit).is_some() {
-            variants.push(pulp_shaped(v));
-        } else {
-            skipped.push(Skipped {
-                design_id: Corpus::RtlBench.design_id(&v.id),
-                reason: format!("no row for {} in {FLOORPLAN}", o.kit.id()),
-            });
-        }
-    }
+    let (variants, more) = with_rows(run, &data, o.kit);
+    skipped.extend(more);
     Ok((variants, skipped))
+}
+
+/// The variants of `run` that the place-and-route flow takes: those with a row of `kit` in the
+/// floorplan data and no blocks. The others are skipped with their reason.
+fn with_rows(
+    run: Vec<&rtl_bench::Variant>,
+    data: &ChipData,
+    kit: Kit,
+) -> (Vec<Variant>, Vec<Skipped>) {
+    let mut variants = Vec::new();
+    let mut skipped = Vec::new();
+    for v in run {
+        let reason = if !v.blocks.is_empty() {
+            "blocks: synthesis only".to_owned()
+        } else if data.row(&v.id, kit).is_none() {
+            format!("no row for {} in {FLOORPLAN}", kit.id())
+        } else {
+            variants.push(pulp_shaped(v));
+            continue;
+        };
+        skipped.push(Skipped {
+            design_id: Corpus::RtlBench.design_id(&v.id),
+            reason,
+        });
+    }
+    (variants, skipped)
 }
 
 /// The constraint files of the variant as the synthesis flow reads them, or an empty file.
@@ -466,6 +483,50 @@ mod tests {
             let path = crate::xtask_dir().join("..").join(&r.pin_rules);
             assert!(path.is_file(), "{}", path.display());
         }
+    }
+
+    #[test]
+    fn a_variant_with_blocks_is_skipped_even_with_a_row() {
+        let path = crate::xtask_dir()
+            .join("..")
+            .join("bench/corpus/rtl-bench.toml");
+        let m = rtl_bench::Manifest::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let blk = m
+            .variant
+            .iter()
+            .find(|v| v.id == "occamy.q2c2_blocks")
+            .unwrap();
+        let mut plain = blk.clone();
+        plain.id = "occamy.q2c2".into();
+        plain.blocks.clear();
+        let row = |id: &str| {
+            format!(
+                "[[variant]]\nid = \"{id}\"\nkit = \"sky130\"\npin_rules = \"x\"\ndie_um = [1.0, 1.0]\ncore_um = [0.0, 0.0, 1.0, 1.0]\nplacer = \"hier\"\nring_width_um = 2.0\nring_spacing_um = 1.0\nring_offset_um = 3.0\npad_strap_layer = \"met3\"\npad_strap_width_um = 2.0\nreason = \"r\"\n"
+            )
+        };
+        let data = ChipData::parse(&format!(
+            "{}\n{}",
+            row("occamy.q2c2_blocks"),
+            row("occamy.q2c2")
+        ))
+        .unwrap();
+        let (taken, skipped) = with_rows(vec![blk, &plain], &data, Kit::Sky130);
+        assert_eq!(
+            taken.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+            ["occamy.q2c2"]
+        );
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].reason, "blocks: synthesis only");
+        let (none, skipped) = with_rows(
+            vec![&plain],
+            &ChipData::parse(&row("other.v")).unwrap(),
+            Kit::Sky130,
+        );
+        assert_eq!(none.len(), 0);
+        assert_eq!(
+            skipped[0].reason,
+            format!("no row for sky130 in {FLOORPLAN}")
+        );
     }
 
     #[test]

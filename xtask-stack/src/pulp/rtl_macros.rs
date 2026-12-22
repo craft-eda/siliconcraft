@@ -109,7 +109,7 @@ impl RtlMacroData {
         if let Some(v) = self
             .variant
             .iter()
-            .find(|v| !m.variant.iter().any(|x| x.id == v.id))
+            .find(|v| !m.variant.iter().any(|x| x.id == v.id && x.base.is_none()))
         {
             bail!("{MACROS}: `{}` is not a variant of the manifest", v.id);
         }
@@ -117,7 +117,7 @@ impl RtlMacroData {
             let rows: Vec<&str> = self
                 .variant
                 .iter()
-                .find(|v| v.id == x.id)
+                .find(|v| v.id == x.base.as_deref().unwrap_or(&x.id))
                 .map(|v| v.module.iter().map(|r| r.module.as_str()).collect())
                 .unwrap_or_default();
             for mac in &x.macros {
@@ -175,7 +175,7 @@ impl RtlMacroData {
         let rows = self
             .variant
             .iter()
-            .find(|r| r.id == v.id)
+            .find(|r| r.id == v.base.as_deref().unwrap_or(&v.id))
             .with_context(|| format!("{MACROS}: no rows for {}", v.id))?;
         let k = self
             .kit

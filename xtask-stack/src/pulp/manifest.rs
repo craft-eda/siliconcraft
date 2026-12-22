@@ -906,7 +906,7 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
 ///
 /// # Errors
 /// More than `MAX_BLOCKS` names, an empty name or a name twice.
-fn check_blocks(id: &str, blocks: &[String]) -> Result<()> {
+pub(super) fn check_blocks(id: &str, blocks: &[String]) -> Result<()> {
     if blocks.len() > MAX_BLOCKS {
         bail!("{id}: {} blocks, at most {MAX_BLOCKS}", blocks.len());
     }

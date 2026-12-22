@@ -44,6 +44,23 @@ pub(crate) struct Overlay {
     pub cpu_limit: Vec<OverlayCpuLimit>,
     #[serde(default)]
     pub replace: Vec<OverlayReplace>,
+    #[serde(default)]
+    pub derived: Vec<OverlayDerived>,
+}
+
+/// A variant that the package does not have: a copy of its base (after the other rows of the
+/// overlay) with its own id and description, that runs `design.block` for each name of `blocks`
+/// (the RTL name of a definition) right after `elaborate`. Its CPU limits are its own
+/// (`[[cpu_limit]]` rows of its id); it has the periods of its own row in the periods file, and
+/// none when the base has none. It reads the sources of its base and uses the macro rows of its
+/// base.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OverlayDerived {
+    pub id: String,
+    pub base: String,
+    pub description: String,
+    pub blocks: Vec<String>,
 }
 
 /// A module of a variant that one kit builds from an adapter instead of keeping it as a macro:
@@ -538,7 +555,11 @@ impl Overlay {
                 kit: u.kit.clone(),
             });
         }
-        for c in &self.cpu_limit {
+        for c in self
+            .cpu_limit
+            .iter()
+            .filter(|c| !self.is_derived(&c.variant))
+        {
             let i = find(variants, &c.variant)?;
             variants[i].cpu_limits.push(c.into());
         }
@@ -578,6 +599,58 @@ impl Overlay {
                 value: t.value.clone(),
                 kit: t.kit.clone(),
             });
+        }
+        Ok(())
+    }
+}
+
+impl Overlay {
+    fn is_derived(&self, id: &str) -> bool {
+        self.derived.iter().any(|d| d.id == id)
+    }
+
+    /// Adds the derived variants after the variants of the package, each a copy of its base with
+    /// its own CPU limits (the rows of its id) and periods (its row of the periods file).
+    ///
+    /// # Errors
+    /// A base is not a variant of the package, an id is one, or the blocks are not valid.
+    pub(crate) fn derive(&self, variants: &mut Vec<Variant>, periods: &Periods) -> Result<()> {
+        for d in &self.derived {
+            if variants.iter().any(|v| v.id == d.id) {
+                bail!(
+                    "rtl-bench-overlay.toml: {} is a variant of the package",
+                    d.id
+                );
+            }
+            if d.blocks.is_empty() {
+                bail!("rtl-bench-overlay.toml: derived {} has no blocks", d.id);
+            }
+            super::manifest::check_blocks(&d.id, &d.blocks)?;
+            let base = variants
+                .iter()
+                .find(|v| v.id == d.base && v.base.is_none())
+                .with_context(|| {
+                    format!(
+                        "rtl-bench-overlay.toml: {}: base {} is not a variant of the package",
+                        d.id, d.base
+                    )
+                })?;
+            let mut v = base.clone();
+            v.id.clone_from(&d.id);
+            v.base = Some(d.base.clone());
+            v.description.clone_from(&d.description);
+            v.blocks.clone_from(&d.blocks);
+            v.cpu_limits = self
+                .cpu_limit
+                .iter()
+                .filter(|c| c.variant == d.id)
+                .map(Into::into)
+                .collect();
+            let p = periods.period.iter().find(|e| e.variant == d.id);
+            v.sky130_period_ps = p.and_then(|e| e.sky130_period_ps);
+            v.asap7_period_ps = p.and_then(|e| e.asap7_period_ps);
+            v.period_source = p.map(|e| e.source.clone());
+            variants.push(v);
         }
         Ok(())
     }
@@ -726,6 +799,14 @@ pub(crate) struct Variant {
     /// (`bench/corpus/rtl-bench-overlay.toml`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replace: Vec<Replace>,
+    /// The variant of the package this one reads the sources and the macro rows of
+    /// (`[[derived]]` of the overlay). Absent: a variant of the package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// The definitions the flow makes blocks (`design.block`) right after `elaborate`, by their
+    /// RTL name (`blocks` of a `[[derived]]` row of the overlay).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<String>,
 }
 
 impl Variant {
@@ -1002,9 +1083,12 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             sdc_unresolved: Vec::new(),
             cpu_limits: Vec::new(),
             replace: Vec::new(),
+            base: None,
+            blocks: Vec::new(),
         });
     }
     overlay.apply(&mut variants)?;
+    overlay.derive(&mut variants, &periods)?;
     if let Some(e) = periods
         .period
         .iter()
@@ -1118,6 +1202,8 @@ mod tests {
             sdc_unresolved: Vec::new(),
             cpu_limits: Vec::new(),
             replace: Vec::new(),
+            base: None,
+            blocks: Vec::new(),
         }
     }
 
@@ -1291,8 +1377,17 @@ mod tests {
                 "vortex.default",
                 "wally.rv64gc",
                 "xiangshan.minimal",
+                "occamy.q2c2_blocks",
+                "occamy.full_blocks",
             ]
         );
+        let blk = m
+            .variant
+            .iter()
+            .find(|v| v.id == "occamy.q2c2_blocks")
+            .unwrap();
+        assert_eq!(blk.base.as_deref(), Some("occamy.q2c2"));
+        assert_eq!(blk.blocks, ["occamy_cluster_wrapper"]);
         let ot = m
             .variant
             .iter()
@@ -1404,6 +1499,83 @@ mod tests {
         assert_eq!(
             msg(&format!("{t}{t}")),
             "rtl-bench-overlay.toml: CPU limit of a.v for sky130 is listed twice"
+        );
+    }
+
+    #[test]
+    fn a_derived_variant_copies_its_base_with_blocks_and_its_own_cpu_limits_and_periods() {
+        let limit = |id: &str, cpu: u32| {
+            format!(
+                "[[cpu_limit]]\nvariant = \"{id}\"\nkit = \"sky130\"\nmeasured_cpu_s = {cpu}\n\
+                 margin_percent = 200\ncommit = \"abc\"\ndate = \"2026-12-22\"\nloadavg = \"1/1\"\n\
+                 reason = \"r\"\n"
+            )
+        };
+        let t = format!(
+            "[[derived]]\nid = \"a.v_blocks\"\nbase = \"a.v\"\ndescription = \"blk\"\n\
+             blocks = [\"tile\"]\n{}{}",
+            limit("a.v", 50),
+            limit("a.v_blocks", 100)
+        );
+        let own = "[[period]]\nvariant = \"a.v_blocks\"\nsky130_period_ps = 9000\nsource = \"s\"\n";
+        let base_only = "[[period]]\nvariant = \"a.v\"\nsky130_period_ps = 8000\nsource = \"s\"\n";
+        let o = Overlay::parse(&t).unwrap();
+        let run = |periods: &str| {
+            let mut vs = vec![variant("a.v")];
+            let p = Periods::parse(periods).unwrap();
+            vs[0].sky130_period_ps = p
+                .period
+                .iter()
+                .find(|e| e.variant == "a.v")
+                .and_then(|e| e.sky130_period_ps);
+            o.apply(&mut vs).unwrap();
+            o.derive(&mut vs, &p).unwrap();
+            vs
+        };
+        let vs = run(base_only);
+        assert_eq!(vs.len(), 2);
+        let d = &vs[1];
+        assert_eq!(d.id, "a.v_blocks");
+        assert_eq!(d.base.as_deref(), Some("a.v"));
+        assert_eq!(d.blocks, ["tile"]);
+        assert_eq!(d.description, "blk");
+        assert_eq!(d.files, vs[0].files);
+        // The limit row of the base stays with the base; the derived variant has its own only.
+        assert_eq!(vs[0].cpu_limit_for("sky130"), Some(100));
+        assert_eq!(vs[0].cpu_limits.len(), 1);
+        assert_eq!(d.cpu_limit_for("sky130"), Some(200));
+        assert_eq!(d.cpu_limits.len(), 1);
+        assert!(vs[0].blocks.is_empty() && vs[0].base.is_none());
+        // A base with a period and a derived variant without a row has none.
+        assert_eq!(vs[0].sky130_period_ps, Some(8000));
+        assert_eq!(d.sky130_period_ps, None);
+        assert_eq!(d.period_source, None);
+        // A derived variant with its own row has it.
+        let vs = run(own);
+        assert_eq!(vs[1].sky130_period_ps, Some(9000));
+        assert_eq!(vs[1].period_source.as_deref(), Some("s"));
+        let msg = |t: &str| {
+            let mut vs = vec![variant("a.v")];
+            let o = Overlay::parse(t).unwrap();
+            o.apply(&mut vs).unwrap();
+            o.derive(&mut vs, &Periods::parse("").unwrap())
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(
+            msg(&t.replace("base = \"a.v\"", "base = \"q.v\"")),
+            "rtl-bench-overlay.toml: a.v_blocks: base q.v is not a variant of the package"
+        );
+        assert_eq!(
+            msg(&t.replace("blocks = [\"tile\"]", "blocks = []")),
+            "rtl-bench-overlay.toml: derived a.v_blocks has no blocks"
+        );
+        let two = format!(
+            "{t}[[derived]]\nid = \"a.v\"\nbase = \"a.v\"\ndescription = \"d\"\nblocks = [\"t\"]\n"
+        );
+        assert_eq!(
+            msg(&two),
+            "rtl-bench-overlay.toml: a.v is a variant of the package"
         );
     }
 

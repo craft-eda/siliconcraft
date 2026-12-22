@@ -402,3 +402,29 @@ commit = "5fbd6f6b18"
 date = "2026-12-17"
 loadavg = "1.49/4.48"
 reason = "run 20261217T105639Z at one job: the whole flow with run.self_check costs about 8211 CPU s for 4.5 million cells (buffer 1880, opt 1831, check 1522, map 1204), above the default of 2200 s; the audits of these steps on the pulp designs found no step that grows faster than the design"
+
+# `[[derived]]`: a variant that the package does not have, a copy of `base` (after the other rows
+# of this file) that runs `design.block` for each name of `blocks` (the RTL name of a definition)
+# right after `elaborate`, and runs synthesis only. It reads the sources and the macro rows of its
+# base. Its periods and CPU limits are the rows of its own id; it does not take those of its base.
+[[cpu_limit]]
+variant = "occamy.q2c2_blocks"
+kit = "sky130"
+measured_cpu_s = 16213
+margin_percent = 125
+commit = "b2a348f9ed"
+date = "2026-12-22"
+loadavg = "2.57/6.32"
+reason = "run 20261222T131120Z at one job: the whole flow with run.self_check costs about 16213 CPU s for 7.4 million cells, above the default of 2200 s (check 9836, buffer 3010, opt 1533, map 633)"
+
+[[derived]]
+id = "occamy.q2c2_blocks"
+base = "occamy.q2c2"
+description = "Our q2c2 configuration of Occamy, the cluster wrapper a block."
+blocks = ["occamy_cluster_wrapper"]
+
+[[derived]]
+id = "occamy.full_blocks"
+base = "occamy.full"
+description = "The full Occamy of upstream, the cluster wrapper a block."
+blocks = ["occamy_cluster_wrapper"]

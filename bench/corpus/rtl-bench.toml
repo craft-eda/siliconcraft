@@ -1271,3 +1271,98 @@ commit = "5fbd6f6b18"
 date = "2026-12-17"
 loadavg = "1.49/4.48"
 reason = "run 20261217T105639Z at one job: the whole flow with run.self_check costs about 8211 CPU s for 4.5 million cells (buffer 1880, opt 1831, check 1522, map 1204), above the default of 2200 s; the audits of these steps on the pulp designs found no step that grows faster than the design"
+
+[[variant]]
+id = "occamy.q2c2_blocks"
+design = "occamy"
+name = "Occamy"
+description = "Our q2c2 configuration of Occamy, the cluster wrapper a block."
+licence = "SHL-0.51 AND Apache-2.0 AND Apache-2.0 WITH SHL-2.0 AND LGPL-2.1-or-later"
+top = "occamy_top"
+language = "sv-2017"
+files = "designs/occamy/variants/q2c2/synth.f"
+include_dirs = ["designs/occamy/src/deps/apb/include", "designs/occamy/src/deps/axi/include", "designs/occamy/src/deps/axi_stream/include", "designs/occamy/src/deps/common_cells/include", "designs/occamy/src/deps/idma/src/include", "designs/occamy/src/deps/idma/target/rtl/include", "designs/occamy/src/deps/idma/test", "designs/occamy/src/deps/obi/include", "designs/occamy/src/deps/register_interface/include", "designs/occamy/src/deps/snitch_cluster/hw/mem_interface/include", "designs/occamy/src/deps/snitch_cluster/hw/reqrsp_interface/include", "designs/occamy/src/deps/snitch_cluster/hw/snitch/include", "designs/occamy/src/deps/snitch_cluster/hw/snitch_ssr/include", "designs/occamy/src/deps/snitch_cluster/hw/tcdm_interface/include", "designs/occamy/src/occamy/hw/spm_interface/include", "designs/occamy/src/occamy/hw/vendor/openhwgroup_cva6/common/local/util", "designs/occamy/src/occamy/hw/vendor/pulp_platform_axi_tlb/include"]
+single_unit = false
+slang_flags = ["--translate-off-format", "pragma,translate_off,translate_on", "--allow-use-before-declare", "-Wno-duplicate-definition"]
+resets = ["rst_ni", "rst_periph_ni", "jtag_trst_ni"]
+base = "occamy.q2c2"
+blocks = ["occamy_cluster_wrapper"]
+
+[variant.defines]
+SNITCH_ENABLE_PERF = ""
+TARGET_CV64A6_IMAFDC_SV39 = ""
+TARGET_OCCAMY_SIM = ""
+TARGET_RTL = ""
+TARGET_SNITCH_CLUSTER = ""
+TARGET_SYNTHESIS = ""
+WB_DCACHE = "1"
+
+[variant.parameters]
+
+[[variant.macros]]
+module = "tc_sram"
+model = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_sram.sv"
+
+[[variant.macros]]
+module = "tc_sram_impl"
+model = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_sram_impl.sv"
+
+[[variant.clocks]]
+name = "clk_i"
+port = "clk_i"
+
+[[variant.clocks]]
+name = "clk_periph_i"
+port = "clk_periph_i"
+
+[[variant.cpu_limits]]
+kit = "sky130"
+measured_cpu_s = 16213
+margin_percent = 125
+commit = "b2a348f9ed"
+date = "2026-12-22"
+loadavg = "2.57/6.32"
+reason = "run 20261222T131120Z at one job: the whole flow with run.self_check costs about 16213 CPU s for 7.4 million cells, above the default of 2200 s (check 9836, buffer 3010, opt 1533, map 633)"
+
+[[variant]]
+id = "occamy.full_blocks"
+design = "occamy"
+name = "Occamy"
+description = "The full Occamy of upstream, the cluster wrapper a block."
+licence = "SHL-0.51 AND Apache-2.0 AND Apache-2.0 WITH SHL-2.0 AND LGPL-2.1-or-later"
+top = "occamy_top"
+language = "sv-2017"
+files = "designs/occamy/variants/full/synth.f"
+include_dirs = ["designs/occamy/src/deps/apb/include", "designs/occamy/src/deps/axi/include", "designs/occamy/src/deps/axi_stream/include", "designs/occamy/src/deps/common_cells/include", "designs/occamy/src/deps/idma/src/include", "designs/occamy/src/deps/idma/target/rtl/include", "designs/occamy/src/deps/idma/test", "designs/occamy/src/deps/obi/include", "designs/occamy/src/deps/register_interface/include", "designs/occamy/src/deps/snitch_cluster/hw/mem_interface/include", "designs/occamy/src/deps/snitch_cluster/hw/reqrsp_interface/include", "designs/occamy/src/deps/snitch_cluster/hw/snitch/include", "designs/occamy/src/deps/snitch_cluster/hw/snitch_ssr/include", "designs/occamy/src/deps/snitch_cluster/hw/tcdm_interface/include", "designs/occamy/src/occamy/hw/spm_interface/include", "designs/occamy/src/occamy/hw/vendor/openhwgroup_cva6/common/local/util", "designs/occamy/src/occamy/hw/vendor/pulp_platform_axi_tlb/include"]
+single_unit = false
+slang_flags = ["--translate-off-format", "pragma,translate_off,translate_on", "--allow-use-before-declare", "-Wno-duplicate-definition"]
+resets = ["rst_ni", "rst_periph_ni", "jtag_trst_ni"]
+base = "occamy.full"
+blocks = ["occamy_cluster_wrapper"]
+
+[variant.defines]
+SNITCH_ENABLE_PERF = ""
+TARGET_CV64A6_IMAFDC_SV39 = ""
+TARGET_OCCAMY_SIM = ""
+TARGET_RTL = ""
+TARGET_SNITCH_CLUSTER = ""
+TARGET_SYNTHESIS = ""
+WB_DCACHE = "1"
+
+[variant.parameters]
+
+[[variant.macros]]
+module = "tc_sram"
+model = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_sram.sv"
+
+[[variant.macros]]
+module = "tc_sram_impl"
+model = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_sram_impl.sv"
+
+[[variant.clocks]]
+name = "clk_i"
+port = "clk_i"
+
+[[variant.clocks]]
+name = "clk_periph_i"
+port = "clk_periph_i"
