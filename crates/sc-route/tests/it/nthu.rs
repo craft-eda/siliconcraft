@@ -662,19 +662,73 @@ fn the_plateau_is_the_fall_of_the_least_overflow_over_the_last_half_of_the_itera
     // Two iterations are the least that have a half; fewer never stall.
     assert!(!plateau(&floor[..2], 1.0));
     assert!(plateau(&floor[..3], 1.0));
+    // An odd count takes the half below: after 5 iterations the half is 2, where the least
+    // overflow is 40 and falls to 8 (80 %); the half above, 3, is at 10 and would give 20 %.
+    let odd = [100.0, 50.0, 40.0, 10.0, 9.0, 8.0];
+    assert!(!plateau(&odd, 0.5));
 }
 
 #[test]
-fn the_main_stage_ends_at_a_plateau_of_the_least_overflow() {
+fn the_least_overflow_is_kept_so_far_and_never_the_last() {
+    use sc_route::nthu::push_floor;
+    let mut floor = vec![5.0];
+    for t in [3.0, 4.0, 2.0, 2.5] {
+        push_floor(&mut floor, t);
+    }
+    assert_eq!(floor, [5.0, 3.0, 3.0, 2.0, 2.0]);
+}
+
+#[test]
+fn the_count_of_idle_refinement_iterations_resets_on_a_lower_overflow_and_starts_at_the_main_end() {
+    use sc_route::nthu::Idle;
+    let mut idle = Idle::new(5.0);
+    // The first iteration that does not go below the overflow the main stage left is idle.
+    idle.step(5.0);
+    assert!(idle.stalled(1) && !idle.stalled(2));
+    // A lower overflow resets the count; a flat one after it counts again from 0.
+    idle.step(4.0);
+    assert!(!idle.stalled(1));
+    idle.step(4.0);
+    assert!(idle.stalled(1) && !idle.stalled(2));
+    idle.step(3.0);
+    idle.step(3.0);
+    assert!(!idle.stalled(2), "the count was reset by the fall to 3");
+    idle.step(3.0);
+    assert!(idle.stalled(2));
+    assert!(!idle.stalled(0), "0 never stalls");
+}
+
+#[test]
+fn the_cost_of_a_bend_is_zero_from_an_iteration_on_and_not_before() {
+    use sc_route::nthu::plane::bend_cost;
+    let first = (1..200).find(|&i| bend_cost(i) == 0.0).unwrap();
+    assert!(first > 10, "the cost of a bend is above 0 early: {first}");
+    for i in 1..first {
+        assert!(bend_cost(i) > 0.0, "iteration {i}");
+    }
+    for i in first..300 {
+        assert_eq!(bend_cost(i), 0.0, "iteration {i}");
+    }
+    // The cost at iteration 1 is floor(4 * 0.989).
+    assert_eq!(bend_cost(1), 3.0);
+}
+
+#[test]
+fn the_main_stage_ends_at_a_plateau_of_the_least_overflow_once_the_cost_of_a_bend_is_zero() {
     // A share of 1 asks the least overflow to fall to nothing over the last half: it never
-    // does on a case that stays congested, so the stage ends after 2 iterations. With the rule
-    // off the same case runs to its bound.
+    // does on a case that stays congested, so the stage ends at the first iteration where the
+    // plateau is judged, the first with no cost of a bend. With the rule off the same case
+    // runs to its bound.
+    let first = (1..1000)
+        .find(|&i| sc_route::nthu::plane::bend_cost(i) == 0.0)
+        .unwrap();
+    let bound = i64::from(first) + 6;
     let (g, view) = crate::router::hotspot_case(3, 200);
     let run = |plateau: f64| {
         let mut r = PatternRouter::new(nthu_parts_with(
             &g,
             &RouteGlobalKnobs {
-                nthu_iterations: 8,
+                nthu_iterations: bound,
                 nthu_refine_iterations: 0,
                 nthu_switch: 0.0,
                 nthu_plateau: plateau,
@@ -686,12 +740,17 @@ fn the_main_stage_ends_at_a_plateau_of_the_least_overflow() {
     let free = run(0.0);
     assert!(free.kept().overflowed > 0, "the case must stay congested");
     // The count holds the final row of the layer assignment.
-    assert_eq!(free.runs(), 8 + 1, "{free:?}");
+    assert_eq!(
+        u64::from(free.runs()),
+        u64::try_from(bound).unwrap() + 1,
+        "{free:?}"
+    );
     let rep = run(1.0);
-    assert_eq!(rep.runs(), 2 + 1, "{rep:?}");
+    assert_eq!(rep.runs(), first + 1, "{rep:?}");
     assert_eq!(rep.main_end, Some(sc_route::MainEnd::Plateau));
     let why = &rep.diagnostics()[0].message;
     assert!(why.contains("nthu_plateau"), "{why}");
+    assert!(why.contains("nthu_refine_iterations"), "{why}");
 }
 
 #[test]
@@ -730,4 +789,197 @@ fn the_refinement_stage_ends_after_its_patience_without_a_lower_overflow() {
         "{:?}",
         rep.diagnostics()
     );
+    // When the patience runs out on the last iteration the bound allows, the stage still ended
+    // on its patience.
+    let done = rep.runs() - 1 - 2;
+    let mut r = PatternRouter::new(nthu_parts_with(
+        &g,
+        &RouteGlobalKnobs {
+            nthu_iterations: 2,
+            nthu_switch: 0.0,
+            nthu_refine_iterations: i64::from(done),
+            nthu_refine_patience: 1,
+            ..RouteGlobalKnobs::default()
+        },
+    ));
+    let last = r.route(&view, &Job::new(None)).unwrap();
+    assert_eq!(last.runs(), rep.runs(), "{last:?}");
+    assert_eq!(last.stop, sc_route::Stop::Stall, "{last:?}");
+}
+
+/// The search of the earlier code on plain arrays and the queue of `(distance bits, state)` of
+/// the standard library: a state is (tile, arrival direction 0 none, 1 horizontal, 2 vertical),
+/// steps in the order right, left, up, down, a bend costs 3 between the two directions.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "a grid of a few tiles"
+)]
+fn first_search(
+    p: &Plane,
+    (nx, ny): (usize, usize),
+    a: usize,
+    b: usize,
+    bound: f64,
+) -> Option<(Vec<u32>, f64)> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let mut dist = vec![f64::INFINITY; nx * ny * 3];
+    let mut par = vec![u32::MAX; nx * ny * 3];
+    let mut heap = BinaryHeap::new();
+    dist[a * 3] = 0.0;
+    heap.push(Reverse((0.0_f64.to_bits(), (a * 3) as u32)));
+    while let Some(Reverse((db, st))) = heap.pop() {
+        let st = st as usize;
+        let g = f64::from_bits(db);
+        if g > dist[st] {
+            continue;
+        }
+        let (t, dir) = (st / 3, st % 3);
+        if t == b {
+            let mut path = vec![t as u32];
+            let mut at = st;
+            while par[at] != u32::MAX {
+                at = par[at] as usize;
+                path.push((at / 3) as u32);
+            }
+            path.dedup();
+            path.reverse();
+            return Some((path, g));
+        }
+        let (x, y) = (t % nx, t / nx);
+        for (dx, dy, nd) in [(1_i32, 0_i32, 1_usize), (-1, 0, 1), (0, 1, 2), (0, -1, 2)] {
+            let (px, py) = (x as i32 + dx, y as i32 + dy);
+            if px < 0 || py < 0 || px >= nx as i32 || py >= ny as i32 {
+                continue;
+            }
+            let nt = py as usize * nx + px as usize;
+            let mut step = p.edge_cost_now(edge_between(nx, t as u32, nt as u32));
+            if dir != 0 && dir != nd {
+                step += 3.0;
+            }
+            let ng = g + step;
+            if ng > bound {
+                continue;
+            }
+            let ns = nt * 3 + nd;
+            if ng < dist[ns] {
+                dist[ns] = ng;
+                par[ns] = st as u32;
+                heap.push(Reverse((ng.to_bits(), ns as u32)));
+            }
+        }
+    }
+    None
+}
+
+#[test]
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn the_search_takes_the_path_of_the_queue_by_distance_then_state_and_the_cost_bound_binds() {
+    // Equal costs everywhere (the empty plane) give a tie at almost every pop, so the path
+    // that comes out is a function of the order of the queue among equal distances; random
+    // demand gives some ties and some none. The path, not only its cost, is that of the
+    // earlier queue.
+    let (nx, ny) = (7_usize, 6_usize);
+    let mut seed = 0x2545_f491_u64;
+    let mut next = move |m: u64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % m
+    };
+    for round in 0..30 {
+        let cap = vec![3.0; nx * ny];
+        let mut nets = Vec::new();
+        if round % 2 == 1 {
+            for _ in 0..10 {
+                let y = next(ny as u64) as usize;
+                let (x0, x1) = (
+                    next(nx as u64 - 1) as usize,
+                    1 + next(nx as u64 - 1) as usize,
+                );
+                let (lo, hi) = (x0.min(x1), x0.max(x1));
+                let route: Vec<u32> = (lo..=hi).map(|x| (y * nx + x) as u32).collect();
+                if route.len() > 1 {
+                    nets.push(net(
+                        &[route[0], route[route.len() - 1]],
+                        2,
+                        &[(0, 1, &route)],
+                    ));
+                }
+            }
+        }
+        nets.push(net(&[0, 0], 2, &[]));
+        let free = nets.len() - 1;
+        let mut p = Plane::new(nx, ny, &cap, &cap, nets, Faults::default());
+        p.begin_net(free);
+        for _ in 0..4 {
+            let a = next((nx * ny) as u64) as usize;
+            let b = next((nx * ny) as u64) as usize;
+            if a == b {
+                continue;
+            }
+            let bx = (0, 0, nx - 1, ny - 1);
+            let want = first_search(&p, (nx, ny), a, b, f64::INFINITY).unwrap();
+            let got = p
+                .search(&[a as u32], &[b as u32], bx, None, f64::INFINITY)
+                .unwrap();
+            assert_eq!(got.0, want.0, "round {round}, {a} to {b}");
+            assert_eq!(got.1.to_bits(), want.1.to_bits());
+            // A bound equal to the cost keeps the path, one below it leaves none.
+            let at = p
+                .search(&[a as u32], &[b as u32], bx, None, want.1)
+                .unwrap();
+            assert_eq!(at.0, want.0);
+            assert!(
+                p.search(&[a as u32], &[b as u32], bx, None, want.1 - 1e-6)
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_first_refinement_iteration_that_does_not_lower_the_overflow_is_idle() {
+    // Every track is blocked, so every wire overflows and no route lowers the overflow: the
+    // refinement stage finds nothing to gain and, with a patience of 1, ends after its first
+    // iteration, which is already no lower than the overflow the main stage left.
+    use sc_core::geom::Rect;
+    let all: Vec<Vec<Rect>> = vec![
+        vec![Rect::new(
+            crate::common::pt(0, 0),
+            crate::common::pt(500, 300),
+        )],
+        vec![Rect::new(
+            crate::common::pt(0, 0),
+            crate::common::pt(500, 300),
+        )],
+    ];
+    let g = crate::common::grid(5, 3, 2, &all);
+    let view = Nets(vec![
+        vec![crate::common::pt(50, 150), crate::common::pt(450, 150)],
+        vec![crate::common::pt(50, 150), crate::common::pt(450, 150)],
+    ]);
+    let mut r = PatternRouter::new(nthu_parts_with(
+        &g,
+        &RouteGlobalKnobs {
+            nthu_iterations: 3,
+            nthu_switch: 0.0,
+            nthu_plateau: 0.0,
+            nthu_refine_iterations: 6,
+            nthu_refine_patience: 1,
+            ..RouteGlobalKnobs::default()
+        },
+    ));
+    let rep = r.route(&view, &Job::new(None)).unwrap();
+    assert!(rep.kept().overflowed > 0, "{rep:?}");
+    assert_eq!(rep.stop, sc_route::Stop::Stall, "{rep:?}");
+    // The iterations of the refinement stage, bar the final row of the layer assignment.
+    let refine = rep.iterations[..rep.iterations.len() - 1]
+        .iter()
+        .filter(|s| s.refine)
+        .count();
+    assert_eq!(refine, 1, "{rep:?}");
 }

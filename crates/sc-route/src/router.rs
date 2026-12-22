@@ -415,6 +415,7 @@ impl PatternRouter {
             best: 0,
             stop: crate::negotiate::Stop::Clean,
             main_end: None,
+            engine: crate::nthu::Engine::Maze,
         }))
     }
 
@@ -537,6 +538,7 @@ impl PatternRouter {
             best: 0,
             stop: crate::negotiate::Stop::Clean,
             main_end: None,
+            engine: crate::nthu::Engine::Maze,
         }))
     }
 

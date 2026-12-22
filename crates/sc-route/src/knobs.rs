@@ -66,7 +66,8 @@ sc_api::knobs! {
         /// the layers, one two-pin segment at a time, as NTHU-Route 3.0 does, then assigns layers.
         /// Temporary: `maze` stays the default until `nthu` passes the ISPD 2008 gate on the
         /// designs the reference routes clean (milestone gate of the global routing plan); if it
-        /// does not by 2027-02-01 the knob and the engine that loses are removed.
+        /// does not by 2027-02-01 the knob and the engine that loses are removed, and with the `nthu`
+        /// engine the knobs `nthu_*` go.
         engine: String = "maze", one_of("maze", "nthu"), proposed, experimental, semantic;
         /// The most iterations of the main stage of the `nthu` engine. The published source of
         /// NTHU-Route 3.0 runs 150.

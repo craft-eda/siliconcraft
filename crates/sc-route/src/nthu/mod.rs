@@ -29,7 +29,7 @@
 //! on the design page.
 //!
 //! **Memory.** The plane holds 2 edges per tile (capacity 8 bytes, demand 4, history 4, cost
-//! 8), 3 search states per tile (20 bytes each) and per segment its route tiles (4 bytes each);
+//! 8), 3 search states per tile (16 bytes each), 4 bytes per tile for the sinks and per segment its route tiles (4 bytes each);
 //! it is sized by the design, as the demand map is.
 
 pub mod assign;
@@ -82,7 +82,7 @@ pub struct NthuSettings {
 /// Whether the least overflow fell by less than `share` of its value over the last half of the
 /// iterations: `floor[j]` is the least overflow after `j` iterations (`floor[0]` the initial
 /// stage), so there are `floor.len() - 1` iterations. A rule on ratios, so the same on a design
-/// of any size and at any pace.
+/// of any size.
 #[must_use]
 pub fn plateau(floor: &[f64], share: f64) -> bool {
     let k = floor.len() - 1;
@@ -91,6 +91,46 @@ pub fn plateau(floor: &[f64], share: f64) -> bool {
     }
     let then = floor[k / 2];
     then - floor[k] < share * then
+}
+
+/// Appends the overflow after an iteration to `floor`, the least overflow after each iteration.
+pub fn push_floor(floor: &mut Vec<f64>, tracks: f64) {
+    let last = floor.last().copied().unwrap_or(f64::INFINITY);
+    floor.push(tracks.min(last));
+}
+
+/// The count of refinement iterations without a lower overflow.
+#[derive(Clone, Copy, Debug)]
+pub struct Idle {
+    least: f64,
+    idle: u32,
+}
+
+impl Idle {
+    /// The count at the overflow `tracks` of the state the main stage left.
+    #[must_use]
+    pub fn new(tracks: f64) -> Idle {
+        Idle {
+            least: tracks,
+            idle: 0,
+        }
+    }
+
+    /// Counts an iteration that ended at `tracks`: a lower overflow than the least so far resets
+    /// the count, any other raises it.
+    pub fn step(&mut self, tracks: f64) {
+        if tracks < self.least {
+            (self.least, self.idle) = (tracks, 0);
+        } else {
+            self.idle += 1;
+        }
+    }
+
+    /// Whether `patience` iterations in a row gave no lower overflow; 0 never stalls.
+    #[must_use]
+    pub fn stalled(&self, patience: u32) -> bool {
+        patience > 0 && self.idle >= patience
+    }
 }
 
 /// The net of a tree: the nodes by `GCell` with the pins first (distinct `GCell`s), the edges
@@ -203,8 +243,10 @@ fn main_stage(
             main_end = Some(MainEnd::Threshold);
             break;
         }
-        floor.push(o.tracks.min(floor[floor.len() - 1]));
-        if o.edges > 0 && plateau(&floor, s.plateau) {
+        push_floor(&mut floor, o.tracks);
+        // The cost of a bend falls over the first iterations and pushes the overflow up when it
+        // reaches 0, so the plateau is judged only once the schedule has settled.
+        if o.edges > 0 && plane::bend_cost(it) == 0.0 && plateau(&floor, s.plateau) {
             main_end = Some(MainEnd::Plateau);
             break;
         }
@@ -252,13 +294,9 @@ impl PatternRouter {
             main_end_hook(&store, &[]);
         }
         let mut k = ran;
-        let (mut least, mut idle, mut stalled) = (o.tracks, 0_u32, false);
+        let mut idle = Idle::new(o.tracks);
         for r in 0..s.refine_iterations {
-            if o.edges == 0 || end_after_main {
-                break;
-            }
-            if s.patience > 0 && idle >= s.patience {
-                stalled = true;
+            if o.edges == 0 || end_after_main || idle.stalled(s.patience) {
                 break;
             }
             k += 1;
@@ -274,17 +312,10 @@ impl PatternRouter {
             };
             iters.push(stat(k, &o, round.rerouted, true, pitch));
             job.charge(round.rerouted.saturating_add(1))?;
-            if o.tracks < least {
-                (least, idle) = (o.tracks, 0);
-            } else {
-                idle += 1;
-            }
+            idle.step(o.tracks);
         }
-        // The loop ends on the check at the top of the next turn, so the last turn's patience
-        // counts as well.
-        if s.patience > 0 && idle >= s.patience && o.edges > 0 {
-            stalled = true;
-        }
+        // Whether the loop ended on the patience or on its last iteration.
+        let stalled = o.edges > 0 && idle.stalled(s.patience);
         let cur = DemandMap::new(grid.layers(), nt);
         self.maze = assign::assign(&self.p.grid, &plane, self.p.pin_layer, &cur, self.p.window)?;
         self.cur = cur;
@@ -314,6 +345,7 @@ impl PatternRouter {
             best,
             stop,
             main_end: if stop == Stop::Clean { None } else { main_end },
+            engine: Engine::Nthu,
         });
         Ok(())
     }

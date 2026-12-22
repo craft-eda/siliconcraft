@@ -283,6 +283,8 @@ pub struct NegotiationReport {
     pub stop: Stop,
     /// What ended the main stage; `None` when the run ended inside it (clean, or no net left).
     pub main_end: Option<MainEnd>,
+    /// The engine that ran, which decides the knobs the warning names.
+    pub engine: Engine,
 }
 
 impl NegotiationReport {
@@ -306,11 +308,16 @@ impl NegotiationReport {
         let mut out = Vec::new();
         let k = self.kept();
         if k.overflowed > 0 {
+            let nthu = self.engine == Engine::Nthu;
             let why = match self.stop {
                 Stop::Clean => "no overflow left".to_owned(),
                 Stop::Stall if self.iterations.last().is_some_and(|s| s.refine) => {
-                    "the refinement stage found no better state in `route.global.refine_patience` (`route.global.nthu_refine_patience` for the nthu engine) iterations"
-                        .to_owned()
+                    let knob = if nthu {
+                        "route.global.nthu_refine_patience"
+                    } else {
+                        "route.global.refine_patience"
+                    };
+                    format!("the refinement stage found no better state in `{knob}` iterations")
                 }
                 Stop::Stall => {
                     "the main stage ended on its stall rule (`route.global.stall_window`)"
@@ -321,19 +328,29 @@ impl NegotiationReport {
                         .to_owned()
                 }
                 Stop::Bound => {
+                    let (iterations, refine) = if nthu {
+                        ("route.global.nthu_iterations", "route.global.nthu_refine_iterations")
+                    } else {
+                        ("route.global.iterations", "route.global.refine_iterations")
+                    };
                     let main = match self.main_end {
+                        Some(MainEnd::Threshold) if nthu => {
+                            "the main stage ended at `route.global.nthu_switch`".to_owned()
+                        }
                         Some(MainEnd::Threshold) => {
-                            "the main stage ended at `route.global.main_overflow_share`"
+                            "the main stage ended at `route.global.main_overflow_share`".to_owned()
                         }
                         Some(MainEnd::Stall) => {
                             "the main stage ended on its stall rule (`route.global.stall_window`)"
+                                .to_owned()
                         }
                         Some(MainEnd::Plateau) => {
                             "the main stage ended on its plateau rule (`route.global.nthu_plateau`)"
+                                .to_owned()
                         }
-                        _ => "the main stage reached `route.global.iterations`",
+                        _ => format!("the main stage reached `{iterations}`"),
                     };
-                    format!("{main}, the refinement stage reached `route.global.refine_iterations`")
+                    format!("{main}, the refinement stage reached `{refine}`")
                 }
             };
             out.push(Diagnostic::new(
@@ -1826,6 +1843,7 @@ impl PatternRouter {
             best: at,
             stop,
             main_end,
+            engine: Engine::Maze,
         });
         Ok(())
     }

@@ -145,6 +145,18 @@ pub struct Plane {
     trace: Option<Vec<(u32, u32)>>,
 }
 
+/// The base cost `b` of iteration `i` of the main stage: `1 - exp(-5 exp(-0.1 i))`.
+fn base_cost(i: u32) -> f64 {
+    1.0 - libm::exp(-5.0 * libm::exp(-0.1 * f64::from(i)))
+}
+
+/// The cost of a bend in iteration `i` of the main stage, `floor(4 b)`: it falls with the
+/// iterations and is 0 from the iteration on where the schedule has settled.
+#[must_use]
+pub fn bend_cost(i: u32) -> f64 {
+    (4.0 * base_cost(i)).floor()
+}
+
 /// The search state of one (tile, arrival direction): the epoch of the search that set it, the
 /// distance and the state it came from, in one record so a visit touches one cache line.
 #[derive(Clone, Copy, Default)]
@@ -473,7 +485,7 @@ impl Plane {
     /// The constants of iteration `i` and every edge's cost.
     fn set_iter(&mut self, i: u32) {
         let ii = f64::from(i);
-        let b = 1.0 - libm::exp(-5.0 * libm::exp(-0.1 * ii));
+        let b = base_cost(i);
         self.base = b;
         self.ik = ii * (1.5 + 3.0 * b);
         for e in 0..self.cost.len() {
@@ -639,7 +651,10 @@ impl Plane {
         }
         let target = mono.map(|t| self.xy(t));
         let (w, h) = (self.nx, self.ny);
-        let flat = nx > 1;
+        // With one column `edge_between` reads a vertical step as a horizontal one (its first
+        // test, `b == a + 1`, holds), so such a plane keeps that function; with more columns the
+        // edge of a step is known from the tile.
+        let by_tile = nx > 1;
         let (refine, len, own_ep) = (self.refine, self.len, self.own_ep);
         let (own, cost, dem, cap) = (&self.own, &self.cost, &self.dem, &self.cap);
         while let Some(Reverse(key)) = heap.pop() {
@@ -674,7 +689,7 @@ impl Plane {
                     }
                 }
                 let nt = py * nx + px;
-                let e = if flat {
+                let e = if by_tile {
                     match k {
                         0 => nt * 2,
                         1 => t * 2,
