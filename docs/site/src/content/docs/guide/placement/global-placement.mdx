@@ -10,7 +10,7 @@ import GuideSection from "../../../../components/GuideSection.astro";
 
 The global placer spreads the cells to minimise wirelength under a density target, with optional timing weights and congestion handling.
 
-The examples of this chapter place a small multiply-accumulate unit. The counter of the kit is too small for placement to matter, and the Ibex core takes minutes. The unit has 554 cells, a 12 by 12 multiplier and a 28-bit accumulator, so it has long paths and nets with about 50 loads, and it runs in seconds. This script writes its RTL and its constraints, a clock of 4.4 ns:
+The examples of this chapter place a small multiply-accumulate unit. The counter of the kit is too small for placement to matter, and the Ibex core takes minutes. The unit has about 700 cells, a 12 by 12 multiplier and a 28-bit accumulator, so it has long paths and nets with about 50 loads, and it runs in seconds. This script writes its RTL and its constraints, a clock of 4.4 ns:
 
 ```verilog write title="out/mac/mac.sv"
 module mac (
