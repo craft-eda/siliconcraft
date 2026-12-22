@@ -170,6 +170,14 @@ pub const DB0226: Code = Code::error("DB0226");
 pub const DB0227: Code = Code::error("DB0227");
 /// Code `DB0228`: a name or a scope added to a module would read as a path through a scope.
 pub const DB0228: Code = Code::error("DB0228");
+/// Code `DB0229`: an edit of a block copy changes a port of the block.
+pub const DB0229: Code = Code::error("DB0229");
+/// Code `DB0230`: the design changed in the rows of a block after its copy was taken.
+pub const DB0230: Code = Code::error("DB0230");
+/// Code `DB0231`: an edit of a block copy cannot be written back.
+pub const DB0231: Code = Code::error("DB0231");
+/// Code `DB0232`: a module below a block definition is also used outside the block.
+pub const DB0232: Code = Code::error("DB0232");
 
 /// Code `DB0301`: invalid extension definition.
 pub const DB0301: Code = Code::error("DB0301");
@@ -356,6 +364,18 @@ pub enum DbError {
     /// scope has a path that a name or the name of another scope reads through.
     #[error("{0}")]
     ScopeReadsThrough(String),
+    /// An edit of a block copy changes the ports of the block or the pins on them.
+    #[error("{0}")]
+    BlockPort(String),
+    /// The rows of a block changed in the design after its copy was taken.
+    #[error("{0}")]
+    BlockStale(String),
+    /// An edit of a block copy cannot be applied to the design.
+    #[error("{0}")]
+    BlockEdit(String),
+    /// A module below a block definition is also instantiated outside the block.
+    #[error("{0}")]
+    BlockShared(String),
     /// A net is listed twice in one set of RC networks.
     #[error("the net {net} is listed twice in the RC networks")]
     RcNetTwice {
@@ -600,6 +620,10 @@ impl DbError {
             DbError::ConstNotRoot { .. } => DB0226,
             DbError::BadScope(_) => DB0227,
             DbError::ScopeReadsThrough(_) => DB0228,
+            DbError::BlockPort(_) => DB0229,
+            DbError::BlockStale(_) => DB0230,
+            DbError::BlockEdit(_) => DB0231,
+            DbError::BlockShared(_) => DB0232,
             DbError::CornerDiff { ref code, .. } => code.clone(),
             DbError::NoTop => DB0013,
             DbError::MibEdit { .. } => DB0021,
@@ -1084,6 +1108,26 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An edit added a cell, a net or a scope to a module, and its flat name would read as a path through a scope of the module that does not hold it: a local name `a/q` at the root beside a scope `a`, a scope `a` added after such a name, or a scope whose name has several levels (`a/b`, the name of an instance with a `/`) beside a scope `a`, in either order. The database names an object by its scope and its local name, so two such objects would have one flat name. The message names the name and the scope. The call had no effect. Rename the object. Severity: error.",
     },
     CodeInfo {
+        code: DB0229,
+        summary: "edit of a block copy changes a port",
+        explanation: "The write-back of an edited block copy (`sc_db::block`) found that the edit changes the interface of the block: a port of a module of the block was added, removed or changed (name, bit, direction or order), a port is on another net or its net is gone, an output port net does not have the same number of drivers inside the block as before, or an input port net has a driver inside the block. The instances of the block connect to the ports by name, so the block keeps its ports; cells inside the block, buffers on a port net included, may change. The message names the module and the port or net. The design is unchanged. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0230,
+        summary: "rows of a block changed after its copy",
+        explanation: "The write-back of an edited block copy (`sc_db::block`) found that a row of a module of the block (an instance with its pins, a net, a port or a datapath region it uses) is not what it was when the copy was taken: the design was edited in the block after the copy. The write-back would overwrite that edit, so it stops. The message names the table and the row. The design is unchanged. Take a new copy and edit it again. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0231,
+        summary: "edit of a block copy cannot be written back",
+        explanation: "The write-back of an edited block copy (`sc_db::block`) cannot apply a change the edit made: a row outside the modules of the block was changed, a module or a scope was made, an instance or a net was renamed, the pins or the kind of an existing instance or datapath region changed, a datapath region or a group names an object outside the block, or a value other than the hierarchy record changed in an extension. The message says which. The design is unchanged. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0232,
+        summary: "module below a block is used outside the block",
+        explanation: "A copy of a block definition (`sc_db::block`) was asked for, and a module below the definition is also instantiated by a module that is not part of the block. The write-back would change that other use too. The message names the module and the instance outside. The copy is not made. Give the block a copy of that module (the stage `uniquify` of `synthesize`). Severity: error.",
+    },
+    CodeInfo {
         code: DB0301,
         summary: "invalid extension definition",
         explanation: "A crate registered an extension definition that breaks a rule of the section registry. The message names the rule: a name that is not lower-case segments joined by '.' (each segment is a lower-case letter followed by lower-case letters, digits and '_'; section names follow the same rule), a name that is already registered or is a core table prefix, a section that does not start with the extension name, sections that are unsorted or repeated, a section that a core table or another extension already owns, a string pool whose `.offsets` and `.bytes` sections do not come in pairs with the same prefix, or no sections at all. The registry is unchanged. This is a bug in the crate that defines the extension. Severity: error.",
@@ -1272,6 +1316,10 @@ mod tests {
             DbError::ConstNotRoot { name: "n".into() },
             DbError::BadScope("s".into()),
             DbError::ScopeReadsThrough("s".into()),
+            DbError::BlockPort("s".into()),
+            DbError::BlockStale("s".into()),
+            DbError::BlockEdit("s".into()),
+            DbError::BlockShared("s".into()),
             DbError::ScenarioLosesMode {
                 scenario: "s".into(),
                 mode: "m".into(),

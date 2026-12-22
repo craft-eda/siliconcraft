@@ -2,6 +2,7 @@
 //! the undo journal.
 
 pub mod accounting;
+pub mod block;
 pub mod checkpoint;
 pub mod column;
 pub mod command_checkpoint;
