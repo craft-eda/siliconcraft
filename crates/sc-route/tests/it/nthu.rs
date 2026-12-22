@@ -258,11 +258,18 @@ fn the_search_finds_the_least_cost_of_a_plain_relaxation_on_random_costs() {
         let mut nets = Vec::new();
         for _ in 0..12 {
             let y = next(ny as u64) as usize;
-            let (x0, x1) = (next(nx as u64 - 1) as usize, 1 + next(nx as u64 - 1) as usize);
+            let (x0, x1) = (
+                next(nx as u64 - 1) as usize,
+                1 + next(nx as u64 - 1) as usize,
+            );
             let (lo, hi) = (x0.min(x1), x0.max(x1));
             let route: Vec<u32> = (lo..=hi).map(|x| (y * nx + x) as u32).collect();
             if route.len() > 1 {
-                nets.push(net(&[route[0], route[route.len() - 1]], 2, &[(0, 1, &route)]));
+                nets.push(net(
+                    &[route[0], route[route.len() - 1]],
+                    2,
+                    &[(0, 1, &route)],
+                ));
             }
         }
         nets.push(net(&[0, 0], 2, &[]));
@@ -703,7 +710,9 @@ fn the_refinement_stage_ends_after_its_patience_without_a_lower_overflow() {
     let n = it.len();
     assert!(it[n - 1].overflow >= it[n - 2].overflow, "{rep:?}");
     assert!(
-        rep.diagnostics()[0].message.contains("nthu_refine_patience"),
+        rep.diagnostics()[0]
+            .message
+            .contains("nthu_refine_patience"),
         "{:?}",
         rep.diagnostics()
     );

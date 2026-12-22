@@ -28,8 +28,8 @@
     reason = "tile indices, grid sides and small counts, all far below 2^31"
 )]
 
-use std::cmp::Reverse;
 use dary_heap::QuaternaryHeap;
+use std::cmp::Reverse;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sc_api::diag::Diagnostic;
