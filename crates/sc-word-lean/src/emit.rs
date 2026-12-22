@@ -2,14 +2,16 @@
 
 use std::cell::Cell;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
 use rayon::prelude::*;
 use sc_api::diag::{Code, Diagnostic};
 use sc_kernel::{csr_from_pairs, cyclic_components};
-use sc_word::{Ext, OpId, OpKind, Pred, ResetKind, StrId, Ty, ValueId, WModuleId, WordIr};
+use sc_word::{
+    Ext, OpId, OpKind, Pred, RegReads, ResetKind, StrId, Ty, ValueId, WModuleId, WordIr,
+};
 
 use crate::clock;
 use crate::codes::{WLN0001, WLN0002, WLN0003, WLN0004, WLN0005, WLN0007, WLN0009, WLN0010};
@@ -336,22 +338,23 @@ struct Node {
 #[derive(Clone)]
 struct Class {
     /// The input ports that the outputs read (through the logic of the callee).
-    ports: BTreeSet<usize>,
+    ports: Vec<usize>,
     /// The outputs, by result number.
     outputs: Vec<usize>,
 }
 
-/// For each output of a module, in port order, the input ports that it reads in one step.
-type Summary = Vec<BTreeSet<usize>>;
+/// For each output of a module, in port order, the input ports that it reads in one step, in
+/// order.
+type Summary = Vec<Vec<usize>>;
 
-/// The summaries of the modules, made when a split needs one: a module is summarised once, after
-/// the callees on which its outputs depend.
+/// The summaries of the callees of split instances, made when a split needs one. The summary
+/// is `sc_word::port_reads` with the rule `AsyncReset` (the output of a register with an
+/// asynchronous reset reads its reset), turned from per input port to per output port. Each
+/// module is summarised at most once (`OnceLock`; a thread that needs a module waits for the one
+/// that makes it). The result is a function of the IR alone, so it does not depend on which
+/// thread makes it, and the closure takes no other lock, so there is no deadlock.
 struct Sums<'a> {
     ir: &'a WordIr,
-    /// The place of each module in the post-order of the hierarchy.
-    place: BTreeMap<WModuleId, usize>,
-    /// The modules by their place.
-    by_place: Vec<WModuleId>,
     cells: BTreeMap<WModuleId, OnceLock<Summary>>,
 }
 
@@ -359,43 +362,37 @@ impl<'a> Sums<'a> {
     fn new(ir: &'a WordIr, order: &[WModuleId]) -> Self {
         Sums {
             ir,
-            place: order.iter().enumerate().map(|(k, m)| (*m, k)).collect(),
-            by_place: order.to_vec(),
             cells: order.iter().map(|m| (*m, OnceLock::new())).collect(),
         }
     }
 
-    /// The summary of `m`: the summaries of the modules below it are made first, in post-order,
-    /// by an explicit loop. Threads that need the same module wait for the one that makes it.
+    /// The summary of `m`.
     fn get(&self, m: WModuleId) -> &Summary {
         let ir = self.ir;
-        let mut need: BTreeSet<usize> = BTreeSet::new();
-        let mut stack = vec![m];
-        while let Some(x) = stack.pop() {
-            let Some(k) = self.place.get(&x) else {
-                continue;
-            };
-            if !need.insert(*k) {
-                continue;
-            }
-            stack.extend(
-                ir.ops_of(x)
-                    .into_iter()
-                    .filter(|o| ir.op_kind(*o) == OpKind::Inst)
-                    .map(|o| WModuleId::new(ir.op_attr(o)[0])),
-            );
-        }
-        for k in need {
-            let x = self.by_place[k];
-            self.cells[&x].get_or_init(|| summarize(ir, x, self));
-        }
-        self.cells[&m].get_or_init(Vec::new)
+        self.cells[&m].get_or_init(|| {
+            let outputs = ir
+                .ops_of(m)
+                .into_iter()
+                .filter(|o| ir.op_kind(*o) == OpKind::Output)
+                .count();
+            let by_port = sc_word::port_reads(ir, RegReads::AsyncReset, &[m]);
+            per_output(&by_port[0], outputs)
+        })
     }
+}
 
-    /// The summary of a module that `get` has made.
-    fn made(&self, m: WModuleId) -> Option<&Summary> {
-        self.cells.get(&m).and_then(OnceLock::get)
+/// The ports that each of `outputs` outputs reads, from the outputs that each port reaches.
+/// Linear in the size of the summary; the ports of an output come in rising order.
+fn per_output(by_port: &[Vec<u32>], outputs: usize) -> Summary {
+    let mut out: Summary = vec![Vec::new(); outputs];
+    for (p, reached) in by_port.iter().enumerate() {
+        for j in reached {
+            if let Some(o) = out.get_mut(*j as usize) {
+                o.push(p);
+            }
+        }
     }
+    out
 }
 
 /// One `let` of a function body: its name, its type when it is written, its value.
@@ -781,15 +778,18 @@ impl<'a> Module<'a> {
     /// ports of the callee, in order of their first output.
     fn classes(&self, at: usize) -> Vec<Class> {
         let callee = WModuleId::new(self.ir.op_attr(self.ops[at])[0]);
-        let sum = self.sums.get(callee).clone();
+        let sum = self.sums.get(callee);
         let mut classes: Vec<Class> = Vec::new();
+        let mut index: HashMap<&[usize], usize> = HashMap::new();
         for (r, ports) in sum.iter().enumerate() {
-            match classes.iter_mut().find(|c| &c.ports == ports) {
-                Some(c) => c.outputs.push(r),
-                None => classes.push(Class {
+            if let Some(k) = index.get(ports.as_slice()) {
+                classes[*k].outputs.push(r);
+            } else {
+                index.insert(ports.as_slice(), classes.len());
+                classes.push(Class {
                     ports: ports.clone(),
                     outputs: vec![r],
-                }),
+                });
             }
         }
         classes
@@ -1356,11 +1356,7 @@ impl<'a> Module<'a> {
             ),
             Some(c) => {
                 let cl = &self.split[&at][c];
-                (
-                    format!("{at}_{c}"),
-                    cl.ports.iter().copied().collect(),
-                    cl.outputs.clone(),
-                )
+                (format!("{at}_{c}"), cl.ports.clone(), cl.outputs.clone())
             }
         };
         let fields: Vec<String> = ports
@@ -1437,61 +1433,4 @@ impl<'a> Module<'a> {
             );
         }
     }
-}
-
-/// For each output of `m`, the input ports that it reads in one step, through the logic of the
-/// module and of the instances below it (`sums` has made them). State is a source: it reads
-/// nothing, except that the output of a register with an asynchronous reset reads the reset.
-///
-/// One depth-first search from each output, in parallel over the outputs, with an explicit stack.
-/// It runs only for a callee of an instance that the export splits, so the cost (outputs times
-/// the values of the cone) is paid on the few modules that a loop through an instance needs.
-fn summarize(ir: &WordIr, m: WModuleId, sums: &Sums<'_>) -> Summary {
-    let ops = ir.ops_of(m);
-    let ports: BTreeMap<u32, usize> = ops
-        .iter()
-        .filter(|o| ir.op_kind(**o) == OpKind::Input)
-        .enumerate()
-        .map(|(k, o)| (ir.op_results(*o).start, k))
-        .collect();
-    let mut values: Vec<u32> = ops.iter().flat_map(|o| ir.op_results(*o)).collect();
-    values.sort_unstable();
-    let outs: Vec<ValueId> = ops
-        .iter()
-        .filter(|o| ir.op_kind(**o) == OpKind::Output)
-        .map(|o| ir.op_args(*o)[0])
-        .collect();
-    outs.par_iter()
-        .map(|root| {
-            let mut seen = vec![false; values.len()];
-            let mut found = BTreeSet::new();
-            let mut stack = vec![*root];
-            while let Some(v) = stack.pop() {
-                let Ok(k) = values.binary_search(&v.raw()) else {
-                    continue;
-                };
-                if std::mem::replace(&mut seen[k], true) {
-                    continue;
-                }
-                let op = ir.value_op(v);
-                match ir.op_kind(op) {
-                    OpKind::Input => {
-                        if let Some(p) = ports.get(&ir.op_results(op).start) {
-                            found.insert(*p);
-                        }
-                    }
-                    OpKind::Inst => {
-                        let callee = WModuleId::new(ir.op_attr(op)[0]);
-                        let r = (v.raw() - ir.op_results(op).start) as usize;
-                        let args = ir.op_args(op);
-                        if let Some(s) = sums.made(callee).and_then(|s| s.get(r)) {
-                            stack.extend(s.iter().map(|j| args[*j]));
-                        }
-                    }
-                    _ => stack.extend(deps(ir, op)),
-                }
-            }
-            found
-        })
-        .collect()
 }
