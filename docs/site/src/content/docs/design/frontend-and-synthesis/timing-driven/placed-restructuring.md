@@ -49,7 +49,7 @@ Arrivals and required times are levels: the time past the earliest leaf of the r
 
 Against the paper the pass counts one level for each AND gate, takes an XOR as a leaf of every cut, counts area in the gates of a form alone and has its own rule for the required level of a leaf (`crates/sc-logic/src/sop_balance.rs` states each). No form crosses an arithmetic region. The step is serial inside its region and sized by it; the regions of a wave run in parallel.
 
-The forms are candidates and the cover of their cells is the judge, so a form that loses costs its cover only. The sum-of-products form is taken out by `opt.restructure.sop = false`. Cuts of more than six leaves, a level model with the delays of the cells, or a form from structural choices would change the decision when a measurement shows late inputs that three runs do not reach.
+The forms are candidates and the cover of their cells is the judge, so a form that loses costs its cover only. The sum-of-products form is taken out by `opt.restructure.sop = false`. It is on by default: measured without the forms in the remap of synthesis, the form in the phase alone does not move the worst slack by more than the runs differ among themselves, and it costs no measurable run time or memory (see "Measured, the sum-of-products form" under Evidence). Cuts of more than six leaves, a level model with the delays of the cells, or a form from structural choices would change the decision when a measurement shows late inputs that three runs do not reach.
 
 **The cover model.** The delay of a cell is that of its family at the gain `timing.gain_target` [@sutherland99], without the fanout term: the repair that follows sizes each cell to its load. The load of an output of a region is the load of the placed timer, wire included; a net inside a cover is its pins, because its cells have no place yet. The model decides the cover only; the judge reads the placed timer.
 
@@ -113,9 +113,32 @@ The runs of a point are listed in the order of the periods: the target, plus 0.5
 
 **Measured, the knob off.** The arm off of the table, thirty runs, gives the same Verilog after `legalize_new` in every run as a build whose flow does not have the phase in the step `timing_gp`, at the same points and periods.
 
+**Measured, the sum-of-products form.** The measurement of the forms on [Mapping with timing](/design/frontend-and-synthesis/timing-driven/mapping-with-timing/) (the command above, on the six points of that page, five periods each) has two arms that differ in the form of this phase only: its arm neither, a build without the sum-of-products form, and its arm placed only, with `opt.restructure.sop` on. Both cover only the form of the netlist in the remap of synthesis (`opt.remap_timing.decompose` at `none`), so the pair is `opt.restructure.sop` off against on with that remap, and not with the default remap, where it was not measured. The worst slack is that after the last phase of the step `timing_legal`; the figures are the median of the five runs with the range in brackets, and CPU is that of the step `timing_gp`.
+
+| design and kit, target ps | form | worst slack ps | cell area um2 | step CPU s | peak memory GiB |
+|---|---|---|---|---|---|
+| cv32e40p.default ASAP7, 1000 | off | -231.6 (57.1) | 2755.4 | 344.4 | 3.2 |
+| cv32e40p.default ASAP7, 1000 | on | -222.1 (48.9) | 2769.0 | 377.2 | 3.7 |
+| ibex.minimal ASAP7, 700 | off | -704.9 (58.0) | 1897.3 | 706.7 | 2.6 |
+| ibex.minimal ASAP7, 700 | on | -698.5 (97.6) | 1909.0 | 618.1 | 2.9 |
+| ibex.minimal ASAP7, 1000 | off | -386.6 (49.7) | 1932.8 | 853.9 | 3.5 |
+| ibex.minimal ASAP7, 1000 | on | -354.0 (119.3) | 1932.8 | 889.1 | 3.5 |
+| ibex.minimal sky130, 8000 | off | -10.0 (21.6) | 118989.1 | 465.9 | 2.4 |
+| ibex.minimal sky130, 8000 | on | -11.9 (21.7) | 118403.6 | 289.4 | 1.9 |
+
+- **Missed points.** The medians differ by +9.5, +6.4, +32.6 and -1.9 ps, each less than the range of the arm off at its point. Paired, on less off, in ps, periods in rising order: cv32e40p.default ASAP7 at 1000 ps +7.4, -0.5, +9.5, +11.5, -0.8; ibex.minimal ASAP7 at 700 ps 0, +2.2, +15.4, +39.7, +2.0; at 1000 ps -61.9, +64.1, +20.0, 0, +2.9; ibex.minimal sky130 at 8000 ps 0, +0.2, -11.6, 0, 0. Eleven of the twenty pairs are better, five are equal and four are worse; one of the four, -61.9 ps, is larger than the range of the arm off (49.7 ps), as is one of the gains.
+- **Met points.** At ibex.minimal ASAP7 at 1600 ps and sky130 at 13000 ps the slack and the cell area are the same in all ten pairs.
+- **Cost.** The medians of the cell area differ by -0.5 to 0.6 %, those of the CPU time of the step by 0.62 to 1.10 times and those of the peak memory by 0.80 to 1.16 times, with no direction.
+
+The form of this phase alone does not separate from the range of the runs. It stays on because its median is worse at no point by more than a tenth of that range, a form that loses costs its cover only, and the pass cases show what it reaches and the other forms do not: a late input of a chain of selects.
+
 **Measured, threads.** ibex.minimal on ASAP7 at 1000 ps, one host, back to back: the default at 16 threads, the phase off at 16, the default at 1, the phase off at 1, the default at 16 again (load average at the start 12.4 to 13.8). The Verilog after `legalize_new` is the same in the three runs of the default. The step `timing_gp` of the default takes 77.8, 190.2 and 79.4 s of wall time and 438.0, 189.7 and 457.5 s of CPU time at 16, 1 and 16 threads, and the run 3182, 3136 and 3099 MiB at its peak; with the phase off it takes 30.5 s and 173.0 s of CPU time at 16 threads and 81.7 s at one, and the run 1642 and 1601 MiB. The parallel efficiency at 16 threads is 0.35 to 0.36 with the phase and 0.35 without it (CPU time over wall time times threads), and 16 threads are 2.4 times as fast as one with the phase and 2.7 times without it: the step is the setup repair, whose search is serial between its parallel reads, and the phase adds more of the same.
 
+The step `timing_gp` at 1 and at 16 threads with the sum-of-products form, against a build without it, is in "Measured, threads" on [Mapping with timing](/design/frontend-and-synthesis/timing-driven/mapping-with-timing/): the result is the same at both thread counts with and without the form.
+
 ## Revisit when
+
+`opt.restructure.sop` stays on while no measurement shows a loss. A measurement of the knob off against on with the default remap of synthesis, on the points above, changes it: off by default, and the knob and its form in this phase removed, when the median of the worst slack after legalisation is worse with the form at a missed point by more than the range of the runs without it.
 
 The phase stays on while, on the measurement above, the median of the worst slack after legalisation is better with it at every missed point, no pair is worse by more than the range of the five runs without it, and a design that meets its timing is not changed. A design class where one of these fails turns it off for that class or by default.
 

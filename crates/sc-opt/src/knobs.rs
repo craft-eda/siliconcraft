@@ -192,8 +192,11 @@ sc_api::knobs! {
         /// (also with its AND trees built again by the arrivals of their inputs) or `sop` (also
         /// that, and with the nodes on its late paths as balanced sums of products of their
         /// cuts). The cover with the highest worst output slack is taken. The area remap has
-        /// one form only.
-        decompose: String = "sop", one_of("none", "balance", "sop"), literature("mishchenko11 (delay optimisation by SOP balancing: the form `sop`)"), experimental, semantic;
+        /// one form only. `sop` is the default: in the measurement the median of the worst
+        /// slack after legalisation is better with it at every missed point (design page
+        /// "Mapping with timing"). The form `sop` is that of mishchenko11 (delay optimisation
+        /// by SOP balancing).
+        decompose: String = "sop", one_of("none", "balance", "sop"), measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130, see the design page of mapping with timing"), experimental, semantic;
     }
 }
 
