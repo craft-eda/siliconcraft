@@ -306,7 +306,7 @@ impl NegotiationReport {
             let why = match self.stop {
                 Stop::Clean => "no overflow left".to_owned(),
                 Stop::Stall if self.iterations.last().is_some_and(|s| s.refine) => {
-                    "the refinement stage found no better state in `route.global.refine_patience` iterations"
+                    "the refinement stage found no better state in `route.global.refine_patience` (`route.global.nthu_refine_patience` for the nthu engine) iterations"
                         .to_owned()
                 }
                 Stop::Stall => {
@@ -402,6 +402,7 @@ impl Negotiation {
                 refine_iterations: u32_of(g.nthu_refine_iterations),
                 refine_box: usize::try_from(g.nthu_refine_box.max(0)).unwrap_or(0),
                 refine_expand: usize::try_from(g.nthu_refine_expand.max(0)).unwrap_or(0),
+                patience: u32_of(g.nthu_refine_patience),
             },
         }
     }

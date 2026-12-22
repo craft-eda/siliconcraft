@@ -17,7 +17,8 @@
 //!    checks the segments that cross overflow, the most overflow and then the larger box first,
 //!    at the cost of 1 per full edge, by monotonic routing and then the maze in a box that
 //!    starts at `route.global.nthu_refine_box` and grows by `route.global.nthu_refine_expand`,
-//!    then rebuilds the two-pin sets of the nets it changed.
+//!    then rebuilds the two-pin sets of the nets it changed. It ends earlier after
+//!    `route.global.nthu_refine_patience` iterations without a lower overflow.
 //! 5. The layer assignment (`assign.rs`), which gives the routes and the demand of the 3D grid.
 //!
 //! **Parallelism.** The trees (the estimate), the plane's inputs and the rebuild of the
@@ -69,6 +70,9 @@ pub struct NthuSettings {
     pub refine_box: usize,
     /// The growth of the box margin per iteration of the refinement stage, in `GCell`s.
     pub refine_expand: usize,
+    /// The iterations of the refinement stage without a lower overflow after which it ends, 0
+    /// for none.
+    pub patience: u32,
 }
 
 /// The net of a tree: the nodes by `GCell` with the pins first (distinct `GCell`s), the edges
@@ -207,8 +211,13 @@ impl PatternRouter {
             main_end_hook(&store, &[]);
         }
         let mut k = ran;
+        let (mut least, mut idle, mut stalled) = (o.tracks, 0_u32, false);
         for r in 0..s.refine_iterations {
             if o.edges == 0 || end_after_main {
+                break;
+            }
+            if s.patience > 0 && idle >= s.patience {
+                stalled = true;
                 break;
             }
             k += 1;
@@ -224,6 +233,16 @@ impl PatternRouter {
             };
             iters.push(stat(k, &o, round.rerouted, true, pitch));
             job.charge(round.rerouted.saturating_add(1))?;
+            if o.tracks < least {
+                (least, idle) = (o.tracks, 0);
+            } else {
+                idle += 1;
+            }
+        }
+        // The loop ends on the check at the top of the next turn, so the last turn's patience
+        // counts as well.
+        if s.patience > 0 && idle >= s.patience && o.edges > 0 {
+            stalled = true;
         }
         let cur = DemandMap::new(grid.layers(), nt);
         self.maze = assign::assign(&self.p.grid, &plane, self.p.pin_layer, &cur, self.p.window)?;
@@ -244,6 +263,8 @@ impl PatternRouter {
         let best = u32::try_from(iters.len() - 1).unwrap_or(u32::MAX);
         let stop = if scan.overflowed == 0 {
             Stop::Clean
+        } else if stalled {
+            Stop::Stall
         } else {
             Stop::Bound
         };

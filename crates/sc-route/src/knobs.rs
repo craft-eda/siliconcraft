@@ -87,6 +87,10 @@ sc_api::knobs! {
         /// The box margin of the first iteration of the refinement stage of the `nthu` engine,
         /// in GCells around the box of a segment: 10 in the published source.
         nthu_refine_box: i64 = 10, range(0, 65535), literature("nthuroute3"), experimental, semantic;
+        /// The iterations of the refinement stage of the `nthu` engine without a lower overflow
+        /// after which it ends, 0 for none. The published source runs its iterations to the
+        /// bound. Proposed: our own value, see the global routing page.
+        nthu_refine_patience: i64 = 9, range(0, 1000), proposed, experimental, semantic;
         /// The growth of the box margin per iteration of the refinement stage of the `nthu`
         /// engine, in GCells: 15 in the published source.
         nthu_refine_expand: i64 = 15, range(0, 65535), literature("nthuroute3"), experimental, semantic;

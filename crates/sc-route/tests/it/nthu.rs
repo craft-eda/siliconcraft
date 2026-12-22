@@ -290,12 +290,21 @@ fn the_search_finds_the_least_cost_of_a_plain_relaxation_on_random_costs() {
 }
 
 fn nthu_parts(g: &sc_route::grid::RouteGrid, iterations: i64) -> RouterParts {
+    nthu_parts_with(
+        g,
+        RouteGlobalKnobs {
+            nthu_iterations: iterations,
+            ..RouteGlobalKnobs::default()
+        },
+    )
+}
+
+fn nthu_parts_with(g: &sc_route::grid::RouteGrid, knobs: RouteGlobalKnobs) -> RouterParts {
     let mut parts = router_parts(g, WINDOW);
     let knobs = RouteGlobalKnobs {
         engine: "nthu".into(),
-        nthu_iterations: iterations,
         nthu_box: 4,
-        ..RouteGlobalKnobs::default()
+        ..knobs
     };
     parts.pin_layer = 0;
     parts.negotiation = Negotiation::from_knobs(
@@ -615,4 +624,40 @@ fn the_refinement_rebuilds_the_two_pin_sets_while_overflow_is_left() {
         ..Faults::default()
     });
     assert!(q.nets()[0].tps.iter().any(|t| t.route.is_empty()));
+}
+
+#[test]
+fn the_refinement_stage_ends_after_its_patience_without_a_lower_overflow() {
+    let (g, view) = crate::router::hotspot_case(5, 200);
+    let run = |patience: i64| {
+        let mut r = PatternRouter::new(nthu_parts_with(
+            &g,
+            RouteGlobalKnobs {
+                nthu_iterations: 2,
+                nthu_switch: 0.0,
+                nthu_refine_iterations: 12,
+                nthu_refine_patience: patience,
+                ..RouteGlobalKnobs::default()
+            },
+        ));
+        r.route(&view, &Job::new(None)).unwrap()
+    };
+    let free = run(0);
+    assert!(free.kept().overflowed > 0, "the case must stay congested");
+    assert_eq!(free.runs(), 2 + 12 + 1, "{free:?}");
+    let rep = run(1);
+    assert_eq!(rep.stop, sc_route::Stop::Stall, "{rep:?}");
+    // It ended on the first iteration that did not lower the overflow: every one before it did.
+    let it: Vec<_> = rep.iterations[3..rep.iterations.len() - 1].iter().collect();
+    assert!(it.len() < 12, "{rep:?}");
+    for w in it.windows(2).take(it.len() - 2) {
+        assert!(w[1].overflow < w[0].overflow, "{rep:?}");
+    }
+    let n = it.len();
+    assert!(it[n - 1].overflow >= it[n - 2].overflow, "{rep:?}");
+    assert!(
+        rep.diagnostics()[0].message.contains("nthu_refine_patience"),
+        "{:?}",
+        rep.diagnostics()
+    );
 }
