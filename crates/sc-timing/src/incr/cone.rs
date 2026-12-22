@@ -205,6 +205,24 @@ pub(crate) struct ConeScratch {
     order: Vec<(u32, usize)>,
 }
 
+impl ConeScratch {
+    /// Moves the vertices of `level` from the frontier to `batch`, each once: a vertex
+    /// computes in full when one of its entries does.
+    fn take_level(&mut self, level: u32) {
+        self.batch.clear();
+        while let Some(&Reverse((key, v, full))) = self.frontier.peek() {
+            if key.0 != level {
+                break;
+            }
+            self.frontier.pop();
+            match self.batch.last_mut() {
+                Some(last) if last.0 == v => last.1 |= full,
+                _ => self.batch.push((v, full)),
+            }
+        }
+    }
+}
+
 /// The values a cone wrote and the tables it patched, as they were.
 #[derive(Default)]
 struct Journal {
@@ -249,6 +267,16 @@ struct Hop {
     back_load: NetLoad,
 }
 
+/// The stop of [`Timer::evaluate_resizes`]: asked with an endpoint, its setup slack before by
+/// edge and the change of it by edge; `true` ends the cone.
+pub type StopAt<'a> = dyn FnMut(VertexId, [f64; 2], [f64; 2]) -> bool + 'a;
+
+/// What a cone is asked for: one move, or a set of resizes taken together.
+enum Trial<'a> {
+    One(&'a Move),
+    Resizes(&'a [(InstId, LibCellId)]),
+}
+
 /// The vertices a resize seeds the cone with and the endpoints whose check it changes.
 type Touched = (BTreeSet<u32>, BTreeSet<u32>);
 
@@ -258,6 +286,22 @@ struct Raw {
     /// The setup slack by edge of each timed endpoint the cone reached, by endpoint index.
     news: Vec<(u32, [f64; 2])>,
     truncated: bool,
+    /// The stop of the caller ended the cone.
+    stopped: bool,
+    /// The endpoints already handed to the stop.
+    told: BTreeSet<u32>,
+}
+
+impl Raw {
+    /// A cone its stop ended: no endpoint is read, and `told` were handed to the stop.
+    fn stopped(told: BTreeSet<u32>) -> Raw {
+        Raw {
+            news: Vec::new(),
+            truncated: true,
+            stopped: true,
+            told,
+        }
+    }
 }
 
 /// Puts the journal back when it is dropped, so a panic in a cone leaves the timer as it was.
@@ -305,13 +349,25 @@ thread_local! {
 /// levels are worth the pool in the delay modes with wires.
 const POOL_FROM: usize = sc_kernel::INLINE_WAVE;
 
-/// [`POOL_FROM`], or the bound a test set.
-fn pool_from() -> usize {
+/// [`POOL_FROM`] for a timer with a wire model (`wired`): there a vertex that computes in full
+/// solves its stage on the wire (the effective capacitance, the driver waveform, the sink
+/// waveforms), about 25 microseconds a vertex on Ibex with ASAP7, so a level of a few vertices
+/// is worth the wake that a level of table lookups is not. The cones of the area recovery on
+/// the placed timer have about 55 vertices a level; with the bound at 1024, 128 and 16 the
+/// phase took 251, 155 and 78 s on ASAP7 and 63, 56 and 40 s on sky130 (Ibex, 16 threads, one
+/// host), for 1.0, 1.2 and 1.5 times the CPU time on ASAP7 and 1.0, 1.5 and 3.0 times on
+/// sky130. The measurement is on the design page of the placed area recovery. A constant: the
+/// split never depends on the thread count.
+const POOL_FROM_WIRED: usize = 16;
+
+/// The bound of the pool for a cone: [`POOL_FROM`], [`POOL_FROM_WIRED`] with a wire model, or
+/// the bound a test set.
+fn pool_from(wired: bool) -> usize {
     #[cfg(test)]
     if let Some(n) = POOL_FROM_TEST.with(std::cell::Cell::get) {
         return n;
     }
-    POOL_FROM
+    if wired { POOL_FROM_WIRED } else { POOL_FROM }
 }
 
 /// The change from `old` to `new` of a slack, `-0.0` written as `0.0`; 0 for an edge with no
@@ -381,7 +437,56 @@ impl Timer {
     ) -> Result<Delta, Diagnostic> {
         let s = self.one_scenario(sc)?;
         self.refuse_cell_a_corner_lacks(mv)?;
-        self.with_scenario(s, |t| t.evaluate_in(mv, cone_limit, placement, para, job))
+        self.with_scenario(s, |t| {
+            t.evaluate_in(&Trial::One(mv), cone_limit, placement, para, job, None)
+        })
+    }
+
+    /// [`Timer::evaluate`] for a set of resizes taken together: instance and new cell, each a
+    /// [`Move::Resize`]. The answer is the change the commit of all of them in one transaction
+    /// would make, from one cone whose seeds are those of every resize, so the work is the cone
+    /// of the set and not the sum of the cones of its members. The timer is as it was when
+    /// this returns. The set is not kept for [`Timer::cone_stats`], which compares single moves.
+    /// An instance named twice takes the cell of its last entry. A set of one resize is that
+    /// [`Move::Resize`], kept as [`Timer::evaluate`] keeps it. The placement and the estimator
+    /// are those of [`Timer::evaluate`], given as one pair.
+    ///
+    /// `stop` is asked once for each endpoint whose setup slack the set changes, with the
+    /// vertex, the slack before by edge and the change by edge (the values of a row of
+    /// [`Delta::endpoints`]): an endpoint the cone computes as soon as its level is done, in
+    /// the order of the levels and of the vertex IDs in a level, the endpoints whose check
+    /// alone changed at the end. When it answers `true` the cone ends there: the work is the
+    /// cone up to that endpoint, the answer has no endpoints and is `truncated`, and nothing
+    /// is kept. A caller that refuses a set for one endpoint so pays for the cone up to it.
+    ///
+    /// Serial: the cone writes into the timer and puts it back, so one timer evaluates one set
+    /// at a time; a level of the cone at or above the bound of the pool is computed in parallel.
+    ///
+    /// # Errors
+    /// As [`Timer::evaluate`] for a resize, for the first resize of the set that has one.
+    pub fn evaluate_resizes(
+        &mut self,
+        resizes: &[(InstId, LibCellId)],
+        sc: Scenario,
+        cone_limit: u32,
+        (placement, para): (&dyn PlacementView, &mut Estimator),
+        job: &Job,
+        stop: Option<&mut StopAt<'_>>,
+    ) -> Result<Delta, Diagnostic> {
+        let s = self.one_scenario(sc)?;
+        for &(inst, to) in resizes {
+            self.refuse_cell_a_corner_lacks(&Move::Resize { inst, to })?;
+        }
+        let one = match *resizes {
+            [(inst, to)] => Some(Move::Resize { inst, to }),
+            _ => None,
+        };
+        let trial = one
+            .as_ref()
+            .map_or(Trial::Resizes(resizes), |mv| Trial::One(mv));
+        self.with_scenario(s, |t| {
+            t.evaluate_in(&trial, cone_limit, placement, para, job, stop)
+        })
     }
 
     /// Refuses a move to a cell that the corner of any scenario lacks (`TIM0806`): the answer
@@ -421,16 +526,15 @@ impl Timer {
         Ok(())
     }
 
-    /// [`Timer::evaluate`] for the scenario in place (`cur`).
-    fn evaluate_in(
-        &mut self,
-        mv: &Move,
-        cone_limit: u32,
+    /// The moves a cone cannot be asked for: a datapath candidate (`TIM0604`), a buffer on a
+    /// timer with the buffered-net model (`TIM0612`), and any move at a placement other than
+    /// the timer's (`TIM0610`).
+    fn refuse_trial(
+        &self,
+        trial: &Trial<'_>,
         placement: &dyn PlacementView,
-        para: &mut Estimator,
-        job: &Job,
-    ) -> Result<Delta, Diagnostic> {
-        if let Move::SwapCandidate { region, candidate } = mv {
+    ) -> Result<(), Diagnostic> {
+        if let Trial::One(Move::SwapCandidate { region, candidate }) = trial {
             return Err(Diagnostic::new(
                 MOVE_NO_DATAPATH,
                 format!(
@@ -441,7 +545,7 @@ impl Timer {
         }
         // The cone times the split nets with their trees and the commit would select them, so
         // the answer would not be that of the commit.
-        if self.buffered.is_some() && matches!(mv, Move::Buffer { .. }) {
+        if self.buffered.is_some() && matches!(trial, Trial::One(Move::Buffer { .. })) {
             return Err(Diagnostic::new(
                 crate::codes::BUFFERED_BUFFER_MOVE,
                 "a buffer move cannot be evaluated on a timer with the buffered-net model \
@@ -463,6 +567,20 @@ impl Timer {
                 ),
             ));
         }
+        Ok(())
+    }
+
+    /// [`Timer::evaluate`] for the scenario in place (`cur`).
+    fn evaluate_in(
+        &mut self,
+        trial: &Trial<'_>,
+        cone_limit: u32,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
+        job: &Job,
+        mut stop: Option<&mut StopAt<'_>>,
+    ) -> Result<Delta, Diagnostic> {
+        self.refuse_trial(trial, placement)?;
         self.update(job)?;
         let run = {
             let mut g = Restore {
@@ -470,10 +588,26 @@ impl Timer {
                 para,
                 j: Journal::default(),
             };
-            g.t.run_cone(mv, cone_limit, placement, g.para, job, &mut g.j)
+            g.t.run_cone(
+                trial,
+                cone_limit,
+                (placement, &mut *g.para),
+                job,
+                &mut g.j,
+                stop.as_deref_mut(),
+            )
             // Dropped here, error or not: the journal is put back.
         };
         let raw = run?;
+        let stopped = Delta {
+            endpoints: Vec::new(),
+            wns: 0.0,
+            tns: 0.0,
+            truncated: true,
+        };
+        if raw.stopped {
+            return Ok(stopped);
+        }
         // The state is the one before: the old slack of each endpoint the cone reached.
         let mut rows: Vec<(VertexId, [f64; 2])> = Vec::new();
         let mut reached: Vec<Reach> = Vec::new();
@@ -488,6 +622,15 @@ impl Timer {
                 }
             }
             let v = self.endpoints[e].vertex;
+            // An endpoint the cone did not hand to the stop: its check changed, not its
+            // arrival.
+            if delta.iter().any(|d| d.to_bits() != 0)
+                && !raw.told.contains(&ei)
+                && let Some(stop) = stop.as_deref_mut()
+                && stop(v, old, delta)
+            {
+                return Ok(stopped);
+            }
             let src = self.graph.vertex_src[v.0 as usize].0;
             let base = self
                 .src
@@ -516,14 +659,18 @@ impl Timer {
             truncated: raw.truncated,
         };
         // A move the design already holds is not kept: nothing will commit it. A move
-        // evaluated again replaces its earlier answer.
+        // evaluated again replaces its earlier answer. A set is not kept: the comparison is
+        // of single moves.
+        let Trial::One(mv) = trial else {
+            return Ok(delta);
+        };
         let held = self
             .src
             .as_netlist()
             .is_some_and(|nl| holds(mv, nl.design()));
         if !held {
             self.last_eval.insert(
-                (self.cur, mv.clone()),
+                (self.cur, (*mv).clone()),
                 Evaluated {
                     reached,
                     truncated: delta.truncated,
@@ -537,13 +684,31 @@ impl Timer {
     /// reached. The journal has what to put back, whatever the outcome.
     fn run_cone(
         &mut self,
-        mv: &Move,
+        trial: &Trial<'_>,
         limit: u32,
-        placement: &dyn PlacementView,
-        para: &mut Estimator,
+        (placement, para): (&dyn PlacementView, &mut Estimator),
         job: &Job,
         j: &mut Journal,
+        stop: Option<&mut StopAt<'_>>,
     ) -> Result<Raw, Diagnostic> {
+        let mv = match trial {
+            Trial::One(mv) => *mv,
+            Trial::Resizes(list) => {
+                // Each resize patches its tables on top of those before it; the journal puts
+                // them back newest first, so a net or a pin two of them touch ends as it was.
+                let (mut seeds, mut ends) = (BTreeSet::new(), BTreeSet::new());
+                for &(inst, to) in *list {
+                    if let Some((s, e)) = self.prepare_resize(inst, to, placement, para, j)? {
+                        seeds.extend(s);
+                        ends.extend(e);
+                    }
+                }
+                if seeds.is_empty() {
+                    return Ok(Raw::default());
+                }
+                return self.propagate((seeds, ends), None, limit, job, j, stop);
+            }
+        };
         let (seeds, ends, hop) = match mv {
             Move::Resize { inst, to } => {
                 match self.prepare_resize(*inst, *to, placement, para, j)? {
@@ -563,7 +728,7 @@ impl Timer {
             }
             Move::SwapCandidate { .. } => return Err(invariant("a swap reached the cone")),
         };
-        self.propagate(seeds, ends, hop.as_ref(), limit, job, j)
+        self.propagate((seeds, ends), hop.as_ref(), limit, job, j, stop)
     }
 
     /// The resize of `inst` to `to`, as `apply` patches it into the timer: the cell of its
@@ -676,13 +841,19 @@ impl Timer {
         let old = para.swap_master(inst, Some(MasterRef::LibCell(to)));
         j.masters.push((inst, old));
         if let Some(m) = &self.wire {
-            j.fallbacks = Some(m.fallbacks.clone());
+            // The first patch of a trial saves them: a later resize of a set sees the
+            // fallbacks of the scratch wires before it.
+            if j.fallbacks.is_none() {
+                j.fallbacks = Some(m.fallbacks.clone());
+            }
             for &net in &list {
                 j.wire.push((net as usize, m.nets[net as usize].clone()));
             }
         }
         if self.buffered.is_some() {
-            j.bufnets = Some(self.bufnets.mark());
+            if j.bufnets.is_none() {
+                j.bufnets = Some(self.bufnets.mark());
+            }
             for &net in &list {
                 j.buf_slots
                     .push((net as usize, self.bufnets.slot_of(net as usize)));
@@ -955,17 +1126,17 @@ impl Timer {
     #[allow(clippy::too_many_lines, reason = "the level loop, then the endpoints")]
     fn propagate(
         &mut self,
-        seeds: BTreeSet<u32>,
-        ends: BTreeSet<u32>,
+        touched: Touched,
         hop: Option<&Hop>,
         limit: u32,
         job: &Job,
         j: &mut Journal,
+        stop: Option<&mut StopAt<'_>>,
     ) -> Result<Raw, Diagnostic> {
         // The buffers of the walk are the timer's, cleared and kept between calls; a panic
         // leaves them out of the timer, and the next call makes them again.
         let mut sc = std::mem::take(&mut self.cone_scratch);
-        let out = self.propagate_in(&mut sc, (seeds, ends), hop, limit, job, j);
+        let out = self.propagate_in(&mut sc, touched, hop, (limit, job), j, stop);
         self.cone_scratch = sc;
         out
     }
@@ -976,10 +1147,11 @@ impl Timer {
         sc: &mut ConeScratch,
         (seeds, mut ends): Touched,
         hop: Option<&Hop>,
-        limit: u32,
-        job: &Job,
+        (limit, job): (u32, &Job),
         j: &mut Journal,
+        mut stop: Option<&mut StopAt<'_>>,
     ) -> Result<Raw, Diagnostic> {
+        let mut told: BTreeSet<u32> = BTreeSet::new();
         // The frontier is a heap of `(key, vertex, full)`, so a level comes out in the order of
         // `Graph::key` and the entries of one vertex are next to each other. A vertex computes
         // in full when one of its entries is: the seeds (their loads, models or wire changed)
@@ -1011,17 +1183,7 @@ impl Timer {
                 truncated = true;
                 break;
             }
-            sc.batch.clear();
-            while let Some(&Reverse((key, v, full))) = sc.frontier.peek() {
-                if key.0 != level {
-                    break;
-                }
-                sc.frontier.pop();
-                match sc.batch.last_mut() {
-                    Some(last) if last.0 == v => last.1 |= full,
-                    _ => sc.batch.push((v, full)),
-                }
-            }
+            sc.take_level(level);
             if sc.batch.len() > room {
                 sc.batch.truncate(room);
                 truncated = true;
@@ -1049,7 +1211,7 @@ impl Timer {
                     &self.sv[self.cur].arc_delay,
                     Split {
                         grain: self.grain,
-                        pool_from: pool_from(),
+                        pool_from: pool_from(self.wire_ctx.is_some()),
                     },
                     &mut sc.outs,
                 );
@@ -1065,11 +1227,22 @@ impl Timer {
                 .extend(sc.plain.iter().chain(&sc.moved).copied().zip(0..));
             sc.order.sort_unstable();
             for &(v, k) in &sc.order {
+                // The slack of an endpoint before the cone writes its arrival, for the stop.
+                let ei = self.ep_of[v as usize];
+                let before = stop.as_ref().and_then(|_| self.slack_before(ei));
                 let (changed, slew_changed) = self.cone_place(v, &sc.outs[k], j)?;
                 if changed {
                     held |= self.push_targets(v, slew_changed, &mut sc.frontier);
-                    if self.ep_of[v as usize] != NONE {
-                        ends.insert(self.ep_of[v as usize]);
+                    if ei != NONE {
+                        ends.insert(ei);
+                    }
+                    // No vertex of a later level changes an endpoint of this one, so its slack
+                    // is final here.
+                    if let (Some(old), Some(stop)) = (before, stop.as_deref_mut()) {
+                        told.insert(ei);
+                        if self.stops_at(ei, old, stop) {
+                            return Ok(Raw::stopped(told));
+                        }
                     }
                 }
             }
@@ -1081,28 +1254,52 @@ impl Timer {
         Ok(Raw {
             news,
             truncated: truncated || held,
+            stopped: false,
+            told,
         })
+    }
+
+    /// The setup slack by edge of endpoint `ei` as the timer has it, before a cone writes the
+    /// arrival of its vertex; `None` for no endpoint and for one with no constraint.
+    fn slack_before(&self, ei: u32) -> Option<[f64; 2]> {
+        (ei != NONE && self.constrained[ei as usize])
+            .then(|| self.setup_slack(ei as usize, Some(&self.sv[self.cur].init[ei as usize])))
+    }
+
+    /// Hands endpoint `ei`, whose arrival the cone just wrote, to `stop` with its slack `old`
+    /// before and the change of it, when a bit of it changed. Whether the stop ends the cone.
+    fn stops_at(&self, ei: u32, old: [f64; 2], stop: &mut StopAt<'_>) -> bool {
+        let Some(new) = self.reached_slack(ei) else {
+            return false;
+        };
+        let delta = [slack_delta(old[0], new[0]), slack_delta(old[1], new[1])];
+        delta.iter().any(|d| d.to_bits() != 0)
+            && stop(self.endpoints[ei as usize].vertex, old, delta)
     }
 
     /// The slack of the endpoints `ends` the cone reached, from their check rows as they would
     /// be.
     fn reached_slacks(&self, ends: BTreeSet<u32>) -> Vec<(u32, [f64; 2])> {
-        let mut news = Vec::new();
-        for ei in ends {
-            let e = ei as usize;
-            if !self.constrained[e] {
-                continue;
-            }
-            let mut row = {
-                let ce = self.check_env_of(&self.sv[self.cur].tags, &self.sv[self.cur].vals);
-                required_at(&ce, &self.endpoints[e])
-            };
-            if self.sv[self.cur].untimed.binary_search(&ei).is_ok() {
-                row.clear();
-            }
-            news.push((ei, self.setup_slack(e, Some(&row))));
+        ends.into_iter()
+            .filter_map(|ei| self.reached_slack(ei).map(|s| (ei, s)))
+            .collect()
+    }
+
+    /// The setup slack by edge of endpoint `ei` from its check rows as they would be; `None`
+    /// for an endpoint with no constraint.
+    fn reached_slack(&self, ei: u32) -> Option<[f64; 2]> {
+        let e = ei as usize;
+        if !self.constrained[e] {
+            return None;
         }
-        news
+        let mut row = {
+            let ce = self.check_env_of(&self.sv[self.cur].tags, &self.sv[self.cur].vals);
+            required_at(&ce, &self.endpoints[e])
+        };
+        if self.sv[self.cur].untimed.binary_search(&ei).is_ok() {
+            row.clear();
+        }
+        Some(self.setup_slack(e, Some(&row)))
     }
 
     /// Puts the targets of vertex `v`, which changed a bit, on `frontier`, to compute in full

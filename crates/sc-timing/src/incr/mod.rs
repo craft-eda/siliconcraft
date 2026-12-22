@@ -3037,6 +3037,40 @@ impl Timer {
         r
     }
 
+    /// Tests: [`Timer::evaluate_resizes`] at the committed placement the timer was last synced
+    /// to, with its estimator.
+    pub(crate) fn evaluate_resizes_here(
+        &mut self,
+        resizes: &[(sc_core::id::InstId, sc_core::id::LibCellId)],
+        cone_limit: u32,
+        job: &Job,
+        stop: Option<&mut crate::incr::cone::StopAt<'_>>,
+    ) -> Result<crate::incr::cone::Delta, Diagnostic> {
+        let (id, version) = self
+            .place_at
+            .ok_or_else(|| invariant("a timer at no placement"))?;
+        let nl = self
+            .src
+            .as_netlist()
+            .ok_or_else(|| invariant("a timer whose source is not a netlist"))?;
+        let snap = Snapshot {
+            design: nl.design().clone(),
+            epoch: sc_db::Epoch(version),
+        };
+        let at = sc_db::DesignPlacement::of(id & !(1 << 63), &snap);
+        let mut p = self.take_para();
+        let r = self.evaluate_resizes(
+            resizes,
+            crate::types::Scenario(0),
+            cone_limit,
+            (&at, &mut p),
+            job,
+            stop,
+        );
+        Self::put_para(p);
+        r
+    }
+
     /// Gives the first tag slot of vertex `v` another tag ID, so that the next computation of
     /// `v` finds other tags than its slots hold.
     pub(crate) fn corrupt_tag_slot(&mut self, v: VertexId) {

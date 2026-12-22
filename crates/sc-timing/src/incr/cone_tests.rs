@@ -288,6 +288,120 @@ fn evaluate_resize_matches_commit_on_small_cone() {
     }
 }
 
+/// A set of resizes is one cone: its answer is that of the commit of all of them in one
+/// transaction, bit for bit, also where two of them share a net (`g1` drives `n1`, which `g2`
+/// and `g3` read), and the timer is as it was afterwards. The set is no kept move.
+#[test]
+fn a_set_of_resizes_matches_their_commit_in_one_transaction() {
+    let set = [("g1", "inv_2"), ("g2", "buf_2"), ("g3", "inv_4")];
+    for wire in ["none", "steiner"] {
+        for model in ["correlate", "gain"] {
+            let mut db = if wire == "none" {
+                chain().0
+            } else {
+                placed_chain()
+            };
+            let k = TimingKnobs {
+                wire: wire.to_owned(),
+                delay_calc: model.to_owned(),
+                ..crate::timer::tests::knobs()
+            };
+            let mut t = timer(&db, &k);
+            let before = slacks(&mut t);
+            let state = fingerprint(&t);
+            let moves: Vec<_> = set
+                .iter()
+                .map(|&(i, to)| (inst(&db, i), cell(to)))
+                .collect();
+            let d = t
+                .evaluate_resizes_here(&moves, BIG, &NOJOB(), None)
+                .unwrap();
+            let what = format!("wire {wire}, {model}");
+            assert!(!d.truncated, "{what}");
+            assert!(fingerprint(&t) == state, "{what}: the set left a trace");
+            assert!(t.last_eval.is_empty(), "{what}");
+            let got = bits(&t, &d);
+            // The set is not the answer of one of its members: the others count.
+            for &(i, to) in &set {
+                let one = t
+                    .evaluate_here(&resize_move(&db, i, to), BIG, &NOJOB())
+                    .unwrap();
+                assert_ne!(bits(&t, &one), got, "{what}: {i} alone");
+            }
+            // An empty set, and a set of the cells the design has, change nothing.
+            let none = t.evaluate_resizes_here(&[], BIG, &NOJOB(), None).unwrap();
+            assert!(none.endpoints.is_empty() && !none.truncated, "{what}");
+            for &(i, to) in &set {
+                resize(&mut db, i, to);
+            }
+            let after = commit_and_read(&mut t, &db);
+            assert_eq!(got, changes(&before, &after), "{what}");
+            assert_eq!(t.incr_stats().rebuilds, 0, "{what}");
+        }
+    }
+}
+
+/// The stop of a cone is asked once for each endpoint whose slack changes, with the slack
+/// before and the change of the answer, and a `true` ends the cone: no endpoint after it is
+/// asked, the answer is cut, the timer is as it was and nothing is kept.
+#[test]
+fn the_stop_of_a_cone_sees_each_changed_endpoint_once_and_ends_the_cone() {
+    for wire in ["none", "steiner"] {
+        let db = if wire == "none" {
+            chain().0
+        } else {
+            placed_chain()
+        };
+        let k = TimingKnobs {
+            wire: wire.to_owned(),
+            ..crate::timer::tests::knobs()
+        };
+        let mut t = timer(&db, &k);
+        let state = fingerprint(&t);
+        // `g1` drives both branches: its resize changes more than one endpoint.
+        let moves = [(inst(&db, "g1"), cell("inv_2"))];
+        let whole = t
+            .evaluate_resizes_here(&moves, BIG, &NOJOB(), None)
+            .unwrap();
+        assert!(whole.endpoints.len() > 1, "{wire}: {whole:?}");
+        let mut asked: Vec<(crate::VertexId, [f64; 2], [f64; 2])> = Vec::new();
+        let mut every = |v, old, delta| {
+            asked.push((v, old, delta));
+            false
+        };
+        let again = t
+            .evaluate_resizes_here(&moves, BIG, &NOJOB(), Some(&mut every))
+            .unwrap();
+        assert_eq!(
+            again, whole,
+            "{wire}: a stop that never stops changes nothing"
+        );
+        let mut rows: Vec<_> = asked.iter().map(|&(v, _, d)| (v, d)).collect();
+        rows.sort_by_key(|r| t.graph.key(r.0.0));
+        assert_eq!(rows, whole.endpoints, "{wire}");
+        for &(v, old, _) in &asked {
+            assert_eq!(t.slack(v, SC, El::Late).unwrap(), Some(old), "{wire}");
+        }
+        // The first endpoint ends the cone.
+        t.last_eval.clear();
+        let mut calls = 0;
+        let mut first = |_, _, _| {
+            calls += 1;
+            true
+        };
+        let cut = t
+            .evaluate_resizes_here(&moves, BIG, &NOJOB(), Some(&mut first))
+            .unwrap();
+        assert_eq!(calls, 1, "{wire}");
+        assert!(cut.truncated && cut.endpoints.is_empty(), "{wire}: {cut:?}");
+        assert!(t.last_eval.is_empty(), "{wire}: a cut cone is no kept move");
+        assert!(
+            fingerprint(&t) == state,
+            "{wire}: the cut cone left a trace"
+        );
+    }
+}
+
 #[test]
 fn evaluate_buffer_matches_commit_without_wires() {
     let (mut db, _) = chain();
