@@ -170,6 +170,9 @@ pub struct Faults {
     /// [`crate::sop_balance::sop_balance_in`] holds each output to its own required level, also
     /// when another output misses its level.
     pub sop_lateness_not_shared: bool,
+    /// [`crate::sop_balance::sop_balance_in`] gives a frozen gate cuts and a form like any other
+    /// AND gate, so a frozen gate is built again as a sum of products.
+    pub sop_frozen_not_boundary: bool,
     /// A sweep ([`crate::fraig::fraig_in`]) merges a node with its representative on the strength
     /// of the simulation alone: a pair is taken as proved without a SAT call.
     pub sweep_unproved: bool,

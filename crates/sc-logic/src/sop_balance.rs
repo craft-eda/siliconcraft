@@ -230,6 +230,7 @@ struct Rules {
     required: bool,
     pins: bool,
     lateness: bool,
+    frozen: bool,
 }
 
 impl Rules {
@@ -242,6 +243,7 @@ impl Rules {
             required: !f.sop_no_required,
             pins: !f.sop_pins_not_boundary,
             lateness: !f.sop_lateness_not_shared,
+            frozen: !f.sop_frozen_not_boundary,
         }
     }
 }
@@ -310,13 +312,14 @@ impl Plan {
                 }
                 continue;
             };
-            let after = 1 + g
+            let after = g
                 .fanins
                 .iter()
                 .map(|f| plan.arrival[f.node() as usize])
                 .max()
-                .unwrap_or(0);
-            let set = if g.kind == Kind::Xor || s.frozen(v) {
+                .unwrap_or(0)
+                .saturating_add(1);
+            let set = if g.kind == Kind::Xor || (rules.frozen && s.frozen(v)) {
                 None
             } else {
                 store.compute_set(s, v)

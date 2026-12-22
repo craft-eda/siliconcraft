@@ -1,6 +1,7 @@
 //! SOP balancing on the session of a Bit IR module: the function is kept, no output is later
 //! than before, a late input of a chain of selects ends near the output, a node with slack
-//! keeps its two fanins, the boundaries of the balancing hold (roles, region tags, XOR rows),
+//! keeps its two fanins, the boundaries of the balancing hold (roles, region tags, XOR rows,
+//! frozen gates),
 //! and the result is the same on a second run. Each rule has a fault that fails its test.
 
 #![allow(
@@ -14,6 +15,7 @@ use std::collections::BTreeMap;
 use sc_bit::flat::Serial;
 use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeKind};
 use sc_core::id::DpRegionId;
+use sc_logic::frozen::{ACTIVE_EDIT, EDIT};
 use sc_logic::{
     AigOps, BitNet, Faults, Network, SopBalanceParams, SopBalanceStats, Storage, sop_balance_in,
 };
@@ -496,6 +498,108 @@ fn an_xor_row_is_a_leaf_that_is_copied() {
         .count();
     assert_eq!(xors, 1, "the row is copied once");
     assert_eq!(arrivals(&ir, m, &levels), [LATE + 5]);
+}
+
+/// Two selects in series with the data of the first 20 levels late and one gate frozen: the
+/// output gate of the second select (`top`) or that of the first, which every cut of the second
+/// has to stop at. The level of the output above the late input after the pass and the number
+/// of frozen nodes.
+fn frozen_gate(top: bool, f: Faults) -> Result<(u32, usize), String> {
+    let (before, m, late) = selects(2);
+    let levels = BTreeMap::from([(late, LATE)]);
+    let mut ir = before.clone();
+    let out = Lit::from_raw(ir.port_info(*ir.ports_of(m).last().unwrap()).driver).node();
+    // the output gate of a select reads its two products; the one operand of a product of the
+    // second select that is a gate is the output gate of the first select
+    let first = ir
+        .fanins(out)
+        .iter()
+        .flat_map(|p| ir.fanins(p.node()).to_vec())
+        .map(Lit::node)
+        .find(|n| ir.node_kind(*n) == NodeKind::And)
+        .ok_or("the second select reads the first")?;
+    let hold = if top { out } else { first };
+    let (mut s, _) = BitNet::open_with(&mut ir, m, &Serial, f).unwrap();
+    for i in 0..s.num_inputs() {
+        let local = s.input_node(i);
+        let level = if s.body().row_of(local) == Some(late) {
+            LATE
+        } else {
+            0
+        };
+        s.set_level(local, level);
+    }
+    s.set_frozen_active(ACTIVE_EDIT);
+    s.freeze(hold.raw(), EDIT);
+    sop_balance_in(&mut s, &SopBalanceParams::default());
+    let frozen = s.aux().frozen.count();
+    let root = s.output(0).node();
+    let held_by_output = if top {
+        s.frozen(root)
+    } else {
+        // the product of the second select still reads the frozen gate
+        s.gate_of(root).is_some_and(|g| {
+            g.fanins.iter().any(|p| {
+                s.gate_of(p.node())
+                    .is_some_and(|g| g.fanins.iter().any(|l| s.frozen(l.node())))
+            })
+        })
+    };
+    s.commit().unwrap();
+    kept(&before, &ir, m)?;
+    ensure(held_by_output, "the output reads the frozen gate")?;
+    Ok((arrivals(&ir, m, &levels)[0] - LATE, frozen))
+}
+
+/// A frozen gate is copied over the images of its operands: the output gate stays a gate of two
+/// fanins, so the late input is three levels below the output (two with nothing frozen, see
+/// `a_late_input_of_two_selects_ends_two_levels_below_the_output`), and it alone is frozen.
+#[test]
+fn a_frozen_gate_is_copied_and_not_built_as_a_sum_of_products() {
+    assert_eq!(frozen_gate(true, Faults::default()), Ok((3, 1)));
+}
+
+#[test]
+fn the_fault_sop_frozen_not_boundary_builds_the_frozen_gate_again() {
+    let f = Faults {
+        sop_frozen_not_boundary: true,
+        ..Faults::default()
+    };
+    assert_ne!(frozen_gate(true, f), Ok((3, 1)));
+}
+
+/// A frozen gate is a leaf of every cut above it: the second select is built over the output of
+/// the first, so the late input stays four levels below the output.
+#[test]
+fn a_frozen_gate_is_a_leaf_of_the_cuts() {
+    assert_eq!(frozen_gate(false, Faults::default()), Ok((4, 1)));
+}
+
+/// Two guards hold this boundary: the pass gives a frozen gate the cut of itself only, and the
+/// cuts of a session stop at a frozen fanin. With both off the cut of the output goes through.
+#[test]
+fn the_faults_of_both_guards_take_a_cut_through_the_frozen_gate() {
+    let f = Faults {
+        sop_frozen_not_boundary: true,
+        frozen_cut_through: true,
+        ..Faults::default()
+    };
+    assert_eq!(
+        frozen_gate(false, f),
+        Err("the output reads the frozen gate".to_owned())
+    );
+    for one in [
+        Faults {
+            sop_frozen_not_boundary: true,
+            ..Faults::default()
+        },
+        Faults {
+            frozen_cut_through: true,
+            ..Faults::default()
+        },
+    ] {
+        assert_eq!(frozen_gate(false, one), Ok((4, 1)));
+    }
 }
 
 // ---- the same result on a second run ----
