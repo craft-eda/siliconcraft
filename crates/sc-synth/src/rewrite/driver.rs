@@ -182,6 +182,12 @@ pub trait RoundHooks {
         None
     }
 
+    /// The distance inside which two worst slacks of [`RoundHooks::score`] are the same, in the
+    /// fixed point of the timer; 0 by default.
+    fn tie_band(&self) -> i64 {
+        0
+    }
+
     /// A round was run both ways ([`Rounds::plain`]) and `c.forms_kept` says which one stays.
     fn contested(&mut self, _env: &mut Env, _round: u32, _c: &Contest) {}
 }
@@ -196,12 +202,19 @@ pub struct RoundScore {
 }
 
 impl RoundScore {
-    /// Whether this way of a round is kept before `other`: the higher worst slack, then the
-    /// smaller area. Equal figures are no win.
+    /// Whether this way of a round is kept before `other`: the worst slack that is higher by
+    /// more than `band` (the distance inside which the hooks read two worst slacks as the
+    /// same, in the fixed point of the timer), else the smaller area. Equal figures are no win.
     #[must_use]
-    pub fn beats(&self, other: &RoundScore) -> bool {
-        (self.wns_fs, std::cmp::Reverse(self.area_fp))
-            > (other.wns_fs, std::cmp::Reverse(other.area_fp))
+    pub fn beats(&self, other: &RoundScore, band: i64) -> bool {
+        let d = self.wns_fs.saturating_sub(other.wns_fs);
+        if d > band {
+            true
+        } else if d < -band {
+            false
+        } else {
+            self.area_fp < other.area_fp
+        }
     }
 }
 
@@ -226,8 +239,9 @@ pub struct Rounds<'a> {
     pub generator: &'a RemapGenerator<'a>,
     /// The same generator with no arrival-driven form, when the rounds compare the two ways: a
     /// round of `generator` that splices a region in a form is taken back and run with this
-    /// one from the same state, and the way [`RoundScore::beats`] names stays (the round
-    /// without the forms on equal figures). Needs `undo` and hooks with a
+    /// one from the same state, and the way [`RoundScore::beats`] names stays: the higher worst
+    /// slack beyond [`RoundHooks::tie_band`], else the smaller area, the round without the
+    /// forms on equal areas. Needs `undo` and hooks with a
     /// [`RoundHooks::score`].
     pub plain: Option<&'a RemapGenerator<'a>>,
     /// The match library.
@@ -464,7 +478,10 @@ fn both_ways(
         let flow = h.after_splice(cx, an, &mut edit_of(round, snap, &mut w))?;
         committed = w.spliced || flow == Flow::Judge;
         contest.plain = if flow == Flow::Judge { h.score() } else { None };
-        if contest.plain.is_some_and(|p| !forms.beats(&p)) {
+        if contest
+            .plain
+            .is_some_and(|p| !forms.beats(&p, h.tie_band()))
+        {
             contest.forms_kept = false;
             h.notes(cx.env, None, &w.rep);
             h.contested(cx.env, round, &contest);
@@ -591,12 +608,16 @@ mod tests {
     #[test]
     fn a_way_of_a_round_wins_by_its_worst_slack_and_then_by_its_area() {
         // The higher worst slack wins whatever the area.
-        assert!(score(-10, 900).beats(&score(-11, 100)));
-        assert!(!score(-11, 100).beats(&score(-10, 900)));
+        assert!(score(-10, 900).beats(&score(-11, 100), 0));
+        assert!(!score(-11, 100).beats(&score(-10, 900), 0));
         // On the same worst slack the smaller area wins.
-        assert!(score(-10, 100).beats(&score(-10, 101)));
-        assert!(!score(-10, 101).beats(&score(-10, 100)));
+        assert!(score(-10, 100).beats(&score(-10, 101), 0));
+        assert!(!score(-10, 101).beats(&score(-10, 100), 0));
         // Equal figures are no win: the round without the forms stays.
-        assert!(!score(-10, 100).beats(&score(-10, 100)));
+        assert!(!score(-10, 100).beats(&score(-10, 100), 0));
+        // Inside the band two worst slacks are the same and the area decides.
+        assert!(!score(-10, 900).beats(&score(-12, 100), 2));
+        assert!(score(-12, 100).beats(&score(-10, 900), 2));
+        assert!(score(-10, 900).beats(&score(-13, 100), 2));
     }
 }

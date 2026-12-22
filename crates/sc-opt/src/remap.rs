@@ -857,6 +857,13 @@ fn body(
         undo: Some((REMAP_UNDO_FAILED, "a remap round")),
     };
     let mut noted_epsilon = false;
+    let tie_band_fs = {
+        let pct = crate::OptRepairTimingKnobs::from_values(&ctx.env.knobs)?.wns_band_pct;
+        crate::engine::legacy::shortest_period(view.timer_mut())
+            .and_then(|p| sc_timing::path::TNS_SCALE.to_fixed(p * pct / 100.0))
+            .unwrap_or(0)
+            .max(0)
+    };
     let (ended, cur, made, base_figs) = {
         let mut hooks = RemapRounds {
             prov: &mut *view,
@@ -872,6 +879,7 @@ fn body(
             marks: &marks,
             sizes: &sizes,
             gain_target: tk.gain_target,
+            tie_band_fs,
             pending: None,
         };
         let ended = match sc_synth::rewrite::run_rounds(ctx, an, &mut rounds_of, &mut hooks) {
@@ -993,6 +1001,10 @@ struct RemapRounds<'a> {
     marks: &'a sc_db::dont_touch::DontTouch,
     sizes: &'a Sizes,
     gain_target: f64,
+    /// The band inside which the two ways of a round have the same worst slack
+    /// (`opt.repair_timing.wns_band_pct` of the shortest clock period, the band of the setup
+    /// repair), in the fixed point of the timer.
+    tie_band_fs: i64,
     pending: Option<Pending>,
 }
 
@@ -1290,6 +1302,10 @@ impl RoundHooks for RemapRounds<'_> {
             wns_fs: p.f.wns_fixed?,
             area_fp: area_fp(p.after.area_um2),
         })
+    }
+
+    fn tie_band(&self) -> i64 {
+        self.tie_band_fs
     }
 
     fn contested(&mut self, env: &mut sc_kernel::Env, round: u32, c: &Contest) {
