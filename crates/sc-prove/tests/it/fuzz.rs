@@ -1,0 +1,181 @@
+//! Generated cones, small enough to know every answer, under budgets that run out and errors that one assignment shows: every verdict and every step is checked against all
+//! assignments.
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    reason = "tests unwrap, and a, b, x, y name literals"
+)]
+
+use sc_kernel::{Job, map_range};
+use sc_prove::{Cone, Goal, Hint, Lit, Outcome, ProveOpts, Task, Verdict, prove};
+use sc_sat::{BatSolver, Budget};
+
+use crate::gen_cones::{Rng, rewritten};
+use crate::steps::check;
+
+/// The seeds: a fixed set, so a failure repeats.
+const CASES: usize = 1500;
+
+struct Case {
+    cone: Cone,
+    goals: Vec<Goal>,
+    hints: Vec<Hint>,
+}
+
+/// An error in a gate of the second side.
+#[derive(Clone, Copy)]
+enum Wrong {
+    /// An operand is complemented.
+    Operand,
+    /// The value is wrong under one assignment of the leaves.
+    Minterm,
+}
+
+/// `a & b` or `a ^ b` in a rewritten form, or through gates that read a constant.
+fn form(c: &mut Cone, r: &mut Rng, xor: bool, a: Lit, b: Lit) -> Lit {
+    if r.below(5) == 0 {
+        let p = c.and(a, Lit::TRUE).unwrap();
+        let q = c.xor(b, Lit::TRUE).unwrap();
+        return if xor { c.xor(p, !q) } else { c.and(p, !q) }.unwrap();
+    }
+    rewritten(c, r, xor, a, b)
+}
+
+/// Random logic on the first side, some of it in a rewritten form, and a copy on the second with
+/// up to three errors. The goals and the hints are true and false ones, of both kinds and with
+/// complements, about any gates.
+fn case(r: &mut Rng) -> Case {
+    let (leaves, gates) = (2 + r.below(7), 3 + r.below(60));
+    let mut c = Cone::new(u32::try_from(leaves).unwrap(), 0);
+    let mut x = vec![Lit::FALSE];
+    x.extend((0..leaves).map(|i| c.leaf(u32::try_from(i).unwrap()).unwrap()));
+    let (span, xors) = (2 + r.below(12), 2 + r.below(4));
+    let mut a = x.clone();
+    let mut ops = Vec::new();
+    for _ in 0..gates {
+        let mut pick = |n: usize| {
+            let l = if r.below(3) == 0 {
+                r.below(n)
+            } else {
+                n - 1 - r.below(n.min(span))
+            };
+            (l, r.flip())
+        };
+        let (p, q) = (pick(a.len()), pick(a.len()));
+        let xor = r.below(xors) == 0;
+        let (l, m) = (a[p.0].flip(p.1), a[q.0].flip(q.1));
+        a.push(if r.below(4) == 0 {
+            form(&mut c, r, xor, l, m)
+        } else if xor {
+            c.xor(l, m).unwrap()
+        } else {
+            c.and(l, m).unwrap()
+        });
+        ops.push((xor, p, q));
+    }
+    c.second_side();
+    let mut wrong = vec![None; gates];
+    for _ in 0..r.below(4) {
+        let how = [Wrong::Operand, Wrong::Minterm][r.below(2)];
+        wrong[r.below(gates)] = Some(how);
+    }
+    let mut b = x.clone();
+    for (&(xor, p, q), wrong) in ops.iter().zip(wrong) {
+        let operand = matches!(wrong, Some(Wrong::Operand));
+        let (p, q) = (b[p.0].flip(p.1), b[q.0].flip(q.1 ^ operand));
+        let mut l = form(&mut c, r, xor, p, q);
+        if let Some(Wrong::Minterm) = wrong {
+            let all = x[1..].iter().fold(Lit::TRUE, |m, y| {
+                let y = y.flip(r.flip());
+                c.and(m, y).unwrap()
+            });
+            l = c.xor(l, all).unwrap();
+        }
+        b.push(l);
+    }
+    let (goals, hints) = questions(&mut c, r, &a, &b);
+    Case {
+        cone: c,
+        goals,
+        hints,
+    }
+}
+
+/// Goals and hints about the gates `a` of the first side and their copies `b`.
+fn questions(c: &mut Cone, r: &mut Rng, a: &[Lit], b: &[Lit]) -> (Vec<Goal>, Vec<Hint>) {
+    let (mut goals, mut hints) = (Vec::new(), Vec::new());
+    for (&p, &q) in a.iter().zip(b).rev() {
+        let f = r.flip();
+        let other = b[r.below(b.len())].flip(r.flip());
+        match r.below(12) {
+            0..=4 => goals.push(Goal::Equal(p.flip(f), q.flip(f))),
+            5 => goals.push(Goal::Equal(p.flip(f), other)),
+            6 => goals.push(Goal::Equal(Lit::FALSE.flip(f), q)),
+            7 => goals.push(Goal::BothZero(p.flip(f), other)),
+            // Both are 0 when the copy is right.
+            8 => goals.push(Goal::BothZero(c.and(p, !q).unwrap(), c.and(!p, q).unwrap())),
+            _ => {}
+        }
+        match r.below(5) {
+            0 | 1 => hints.push(Hint {
+                a: p.flip(f),
+                b: q.flip(f),
+            }),
+            2 => hints.push(Hint { a: p, b: other }),
+            _ => {}
+        }
+    }
+    (goals, hints)
+}
+
+fn configs(r: &mut Rng) -> ProveOpts {
+    ProveOpts {
+        sim_words: 1,
+        budget: Budget::conflicts([0, 1, 2, 3, 5, 1000][r.below(6)]),
+        escalation: [0, 3, 50, 500, 1_000_000][r.below(5)],
+        members: [1, 2, 4][r.below(3)],
+        local: r.flip(),
+        seed: r.below(1 << 20) as u64,
+    }
+}
+
+/// Runs `answer` on every case under three configurations, and wants the three kinds of verdicts
+/// often and no open goal with a large allowance.
+fn every_case(answer: impl Fn(&Task<'_>) -> Outcome + Sync) {
+    let all = map_range(CASES, |seed| {
+        let mut r = Rng(seed as u64);
+        let case = case(&mut r);
+        let mut sum = [0usize; 3];
+        for _ in 0..3 {
+            let opts = configs(&mut r);
+            let task = Task {
+                cone: &case.cone,
+                goals: &case.goals,
+                hints: if r.below(3) == 0 { &case.hints } else { &[] },
+                opts: &opts,
+                stop_at_open: r.below(8) == 0,
+            };
+            let out = answer(&task);
+            check(&case.cone, &case.goals, &out);
+            let open = out.verdicts.iter().any(Verdict::is_open);
+            let ample = opts.escalation == 1_000_000 && !task.stop_at_open;
+            assert!(!ample || !open, "seed {seed}: {opts:?}");
+            for v in &out.verdicts {
+                sum[match v {
+                    Verdict::Proved { .. } => 0,
+                    Verdict::Refuted(_) => 1,
+                    Verdict::Open(_) => 2,
+                }] += 1;
+            }
+        }
+        sum
+    });
+    let sum = [0, 1, 2].map(|k| all.iter().map(|n| n[k]).sum::<usize>());
+    let enough = sum[0] > 20 * CASES && sum[1] > 5 * CASES && sum[2] > CASES / 4;
+    assert!(enough, "proved, refuted, open: {sum:?}");
+}
+
+#[test]
+fn the_sweep_is_right_under_any_budget() {
+    every_case(|t| prove(t, &mut BatSolver::new(), &Job::default()).unwrap());
+}

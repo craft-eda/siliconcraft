@@ -75,6 +75,7 @@ default-members = [
   "crates/sc-tclcore",
   "crates/sc-upf",
   "crates/sc-power-intent",
+  "crates/sc-prove",
   "crates/sc-synth",
   "crates/sc-format",
   "crates/sc-liberty",

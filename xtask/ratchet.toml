@@ -2,7 +2,7 @@
 # rewrites this file from the code and refuses to raise a count or add a file.
 
 too-many-lines = 699
-too-many-arguments = 202
+too-many-arguments = 201
 
 hash-collections = [
   "crates/sc-aiger/src/model.rs",

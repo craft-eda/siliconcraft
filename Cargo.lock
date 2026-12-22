@@ -5049,9 +5049,9 @@ dependencies = [
  "sc-bit",
  "sc-core",
  "sc-kernel",
+ "sc-prove",
  "sc-sat",
  "sc-sim",
- "tracing",
 ]
 
 [[package]]
@@ -5786,6 +5786,17 @@ dependencies = [
  "sc-upf",
  "serde",
  "tempfile",
+]
+
+[[package]]
+name = "sc-prove"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-kernel",
+ "sc-sat",
+ "sc-sim",
+ "tracing",
 ]
 
 [[package]]

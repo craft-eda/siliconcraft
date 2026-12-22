@@ -5,7 +5,7 @@ description: "The shared bit-parallel simulation kernel: the word layout, the ev
 
 ## Decision
 
-The crate `sc-sim` evaluates a levelled graph of logic nodes on rows of words. It depends on `sc-kernel` and on `multiversion`, and on nothing else: no database, no Bit IR. The self-checks of `sc-check` run on it. Its lanes can also be cycles, for a replay of an RTL trace with library cells. There is no second simulator.
+The crate `sc-sim` evaluates a levelled graph of logic nodes on rows of words. It depends on `sc-kernel` and on `multiversion`, and on nothing else: no database, no Bit IR. The proof engine `sc-prove` and the self-checks of `sc-check` run on it. Its lanes can also be cycles, for a replay of an RTL trace with library cells. There is no second simulator.
 
 - **Layout.** One row of `W` words of 64 lanes for every node. The lanes of a row are patterns (`sc-check`) or cycles (a replay). Lanes never depend on each other, so a row of `W` words is the same as `W` rows of one word.
 - **Nodes.** An input, a zero row, AND, XOR, a multiplexer, or a truth table of up to 6 inputs, each fanin with a complement flag. A truth table is the function of a library cell.
@@ -14,7 +14,7 @@ The crate `sc-sim` evaluates a levelled graph of logic nodes on rows of words. I
 - **Vector instructions.** `multiversion` compiles the two hot loops once for AVX-512, AVX2 and SSE4.2 and picks the best at run time. The loops are plain Rust. Builds name no target CPU.
 - **Words per row.** `W` is 16 for lanes as cycles (1024 cycles per block); the measurement is below.
 - **Sequential runs.** A `Seq` is a graph with inputs and registers: the rows of the registers are filled from the state at each step and the next state is read back after the evaluation. A `Stimulus` makes the input words on the fly from a counter-based `Source`, and `run` steps batches of words from their initial state and shows a sink the values of each step.
-- **Who may use it.** `sc-check`, and the search of the equivalence group for its own sequential model (see the end of the page).
+- **Who may use it.** `sc-prove`, `sc-check`, and the search of the equivalence group for its own sequential model (see the end of the page).
 
 ## Layout and evaluation
 
@@ -87,7 +87,7 @@ The graph is the one above (404 000 nodes, 101 levels), the Intel host with `mul
 
 ## The simulation of `sc-check`
 
-`sc-check` keeps its patterns, its cut and the checks of the cut. The simulation of a module (`SimGraph`) builds a kernel graph once for a module and a cut, and `run` evaluates it under a set of patterns; a check builds one graph per side and runs it for the first simulation, for every later batch of counterexamples (the refinement of the classes) and for the replay of the differences, which takes the graphs the check holds. `SimGraph` borrows the circuit, so a circuit cannot change while a graph of it is in use.
+`sc-check` keeps its cut and the checks of the cut. The simulation of a module (`SimGraph`) builds a kernel graph once for a module and a cut, and `run` evaluates it under a set of patterns. It serves `simulate`, the cones of the clock gating and the replay of the differences of a check. `SimGraph` borrows the circuit, so a circuit cannot change while a graph of it is in use. The sweep simulates its own copy of the cones (`sc-prove`, `sim.rs`): one kernel graph for both sides, run for the first simulation and for every later batch of counterexamples (the refinement of the classes), with the same rule for a small or narrow graph.
 
 The walk that orders the nodes (`topo_in`) also gives the level of every node and, for every gate, its two fanins as local numbers: when every fanin has a lower number than its gate (a module built in one go) it is one pass over the numbers; a module with a gate that reads a higher number is walked depth first. The build then needs no walk of the circuit: one pass over the order gives every node its row (a counting sort by level, 12 bytes per local number), and the kernel makes the nodes in parallel. A module of at most 512 nodes, or whose widest level has at most 512 nodes (a chain has levels of one), is one task at the usual 16 words however it is cut, so it is an ordered graph and runs on the calling thread.
 

@@ -1,0 +1,37 @@
+# sc-prove
+
+## Purpose
+
+Layer 2, see `xtask/layers.toml`; same-layer exceptions `sc-kernel`, `sc-sat` and `sc-sim`. The shared proof engine: it decides claims about a small AND/XOR graph. It is not trusted. It holds:
+
+- the graph (`cone.rs`): `Cone` (node 0 the constant 0, leaves and gates in topological order, the first side, then after `second_side` the gates of the second; 8 bytes a node), its `Lit` and `ConeError`. The caller copies its logic in, at a cost linear in it;
+- the question and the answer (`task.rs`): `Task` (cone, goals, hints, `ProveOpts`, `stop_at_open`), `Goal` (`Equal`, `BothZero`), `Hint`, `Outcome` (a `Verdict` for each goal: `Proved { steps }`, `Refuted(assignment)`, `Open(Cause)`; the `Step`s in order; `Stats`), `ProveError`, `HintCounts`, `MEMBER_TRIES`;
+- the sweep (`sweep.rs`): `prove`, SAT sweeping on one solver, and `simulate`, patterns only. `Pass` is one pass: hashing, hints, `reduce_first`, `sweep_second`, the goals (`decide`) and `escalate`; `prove` runs a second pass over the goals that stay open;
+- the solver side (`miter.rs`): `Miter`, the encoder with its solver, the restarts, the calls with their decisions restricted to the cones asked about, and every merge (`take`, `merge`, `merge_proved`), which is where a `Step` is recorded;
+- the encoder (`cnf.rs`): `Encoder`, one variable per node, clauses from `sc_sat::gates`, and one replacement per node (`canon` follows them);
+- structural hashing (`hash.rs`), local matching by truth tables and the bounds of it (`local.rs`), the candidate classes (`classes.rs`), the counterexample buffer (`rolling.rs`), the simulation on `sc-sim` (`sim.rs`) and the patterns (`patterns.rs`: `Patterns`, `patterns(seed, inputs, words)`, `keyed(seed, keys, words)`; the formula is `sc_sim::keyed_row`).
+
+- Depends on `sc-api` (the diagnostics of a job error), `sc-kernel`, `sc-sat` and `sc-sim`. Never on `sc-bit`, `sc-word`, `sc-db` or a reader.
+- User: `sc-check`.
+- Design page: `design/frontend-and-synthesis/equivalence.md` (self-check section).
+- Test: `nix develop -c cargo nextest run -p sc-prove`.
+
+## Invariants
+
+- The engine knows cones. No circuit type, name, clock, unknown value or diagnostic code comes in; the caller owns those.
+- A verdict is about every value of the leaves. A budget stop is `Open`, never `Refuted`.
+- Budgets count conflicts, never time.
+- Every merge is a SAT proof (unsatisfiable, a hint included), equal truth tables over merged points, or structural hashing (a gate whose normalised kind and fanins, read through their replacements, are those of another gate, or a one-level identity). Nothing else merges. A node is replaced only by an earlier node, and the first side is before the second, so the replacements stay acyclic.
+- `Outcome::steps` holds every merge and every goal proved by a call, in order, and each rests on the steps before it only; `Proved { steps }` says how many a goal needs. `tests/it/steps.rs` is a checker that shares no code with the engine and repeats them; a new kind of merge adds its `Rule` there. `tests/it/fuzz.rs` runs it over generated cones with budgets that run out and errors that one assignment shows; a new option or budget joins its configurations.
+- A hint is a question, never a merge. A wrong hint costs its query.
+- Classes are made only for the values that a gate of the second side in the sweep has. `Classes::refine` splits the nodes of the second side still ahead in the round and the nodes the round will ask again; the class of any other node of the second side is stale and never read.
+- A leaf that only the second side reads is in no class (`marks`): it stands for itself only.
+- Decisions: before each call the solver may decide only on the variables of the cones of the two literals (`Miter::call`, `SatSolver::restrict_decisions`). A node that was replaced keeps its old variable, which stays assigned only because `tie` added the two clauses of the equality before the alias; the note on `tie` lists the sites, and the solver cannot check it.
+- A satisfiable answer is not replayed here. The caller replays a `Refuted` on its own circuit.
+- Determinism: patterns come from the seed, classes and queries go in the order of the nodes, ordered maps only, one solver a task. A caller that runs tasks in parallel uses one solver and one `Job::child` for each.
+- Scale: every table is sized by the cone. The caller sizes the cone by what it asks.
+
+## Recurring mistakes
+
+- The order of the nodes of a `Cone` is the order of the sweep. A caller that changes it changes the merges and the conflicts.
+- Do not add a goal kind for one caller's bookkeeping. A goal is a claim about literals.

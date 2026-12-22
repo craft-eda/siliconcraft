@@ -1,0 +1,40 @@
+//! The shared proof engine: it decides claims about small AND/XOR graphs.
+//!
+//! - [`cone`] holds [`Cone`], the graph of a question: two sides over shared free leaves, with
+//!   its own numbering.
+//! - [`task`] holds [`Task`] (a cone, goals, hints and an effort) and [`Outcome`] (a verdict for
+//!   each goal, and the proved equalities in order).
+//! - [`sweep`] holds [`prove`], SAT sweeping on one solver, and [`simulate`], patterns only.
+//! - [`mod@patterns`] holds random patterns, 64 per word.
+//! - [`local`] holds the bounds of the matching by truth tables.
+//!
+//! The engine knows cones and nothing else: no circuit, name, clock, unknown value or diagnostic
+//! code. The caller copies its logic in and translates the answer back.
+//!
+//! The engine is not trusted. A caller that needs a verdict to rest on something else replays a
+//! [`Verdict::Refuted`] on its own circuit, and repeats [`Outcome::steps`] with a checker of its
+//! own.
+#![allow(
+    clippy::many_single_char_names,
+    reason = "literals and nodes read best as a, b, n, x, y"
+)]
+
+mod classes;
+mod cnf;
+pub mod cone;
+mod hash;
+pub mod local;
+mod miter;
+pub mod patterns;
+mod rolling;
+mod sim;
+pub mod sweep;
+pub mod task;
+
+pub use cone::{Cone, ConeError, Lit};
+pub use patterns::{Patterns, keyed, patterns};
+pub use sweep::{prove, simulate};
+pub use task::{
+    Cause, Goal, Hint, HintCounts, MEMBER_TRIES, Outcome, ProveError, ProveOpts, Rule, Stats, Step,
+    Task, Verdict,
+};

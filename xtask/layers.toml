@@ -48,7 +48,8 @@
 "sc-pins" = 2
 "sc-buffer" = 2
 "sc-size" = 2
-"sc-sat" = 3
+"sc-sat" = 2
+"sc-prove" = 2
 "sc-tiles" = 3
 "sc-check" = 3
 "sc-dft" = 3
@@ -99,26 +100,17 @@
 "sc-bit" = ["sc-aiger", "sc-db", "sc-irtext"]
 "sc-blif" = ["sc-aiger"]
 # `sc-equiv-cert` is a dev-dependency of `sc-logic` only (the certificates of the sweeps in its tests)
-"sc-logic" = ["sc-sat", "sc-equiv-cert"]
-"sc-check" = ["sc-sat"]
-"sc-dft" = ["sc-sat", "sc-replay"]
+"sc-logic" = ["sc-equiv-cert"]
+"sc-dft" = ["sc-replay"]
 "sc-floorplan" = ["sc-drc"]
 "sc-macro" = ["sc-floorplan", "sc-place"]
-"sc-synth" = [
-  "sc-sat",
-  "sc-check",
-  "sc-dft",
-  "sc-logic",
-  "sc-power-intent",
-  "sc-timing",
-  "sc-equiv-word",
-]
+"sc-synth" = ["sc-check", "sc-dft", "sc-logic", "sc-power-intent", "sc-timing", "sc-equiv-word"]
 "sc-cmd-synth" = ["sc-cmd-timing"]
 "sc-cmd-timing" = ["sc-cmd-io"]
 "sc-cmd-view" = ["sc-cmd-base"]
-"sc-route" = ["sc-sat", "sc-drc"]
+"sc-route" = ["sc-drc"]
 "sc-extract" = ["sc-drc"]
-"sc-opt" = ["sc-synth", "sc-place", "sc-timing", "sc-floorplan", "sc-check", "sc-sat"]
+"sc-opt" = ["sc-synth", "sc-place", "sc-timing", "sc-floorplan", "sc-check"]
 "sc-power" = ["sc-timing"]
 "sc-replay" = ["sc-power"]
 "sc-irtext" = ["sc-db"]
@@ -130,6 +122,8 @@
 "sc-libbuild" = ["sc-io"]
 "sc-grid" = ["sc-kernel"]
 "sc-sim" = ["sc-kernel"]
+"sc-sat" = ["sc-kernel"]
+"sc-prove" = ["sc-kernel", "sc-sat", "sc-sim"]
 "sc-ctree" = ["sc-kernel"]
 "sc-buffer" = ["sc-steiner", "sc-kernel"]
 "sc-size" = ["sc-libbuild"]
@@ -146,7 +140,7 @@
 "sc-equiv-rtl" = ["sc-equiv-model"]
 "sc-equiv-word" = ["sc-equiv-model"]
 "sc-equiv-model" = ["sc-equiv-aig"]
-"sc-equiv-search" = ["sc-equiv-aig", "sc-sat", "sc-check"]
+"sc-equiv-search" = ["sc-equiv-aig", "sc-check"]
 
 # The command layer and `sc-app` (see `src/layers/roles.rs`). Layer `command-layer` holds the
 # command crates (`sc-cmd-*`): command bodies, no passes. `sc-app` (layer 5) only holds the
@@ -282,7 +276,8 @@ build-allow = []
 "sc-word" = ["sc-api", "sc-core", "sc-db", "sc-irtext"]
 "sc-bit" = ["sc-aiger", "sc-api", "sc-core", "sc-db", "sc-irtext"]
 "sc-sat" = ["sc-api", "sc-kernel"]
-"sc-check" = ["sc-api", "sc-bit", "sc-kernel", "sc-sat", "sc-sim"]
+"sc-prove" = ["sc-api", "sc-kernel", "sc-sat", "sc-sim"]
+"sc-check" = ["sc-api", "sc-bit", "sc-kernel", "sc-prove", "sc-sat", "sc-sim"]
 "sc-sim" = ["sc-kernel"]
 "sc-alloc-probe" = []
 "sc-text" = ["sc-core"]
@@ -321,7 +316,7 @@ build-allow = []
 "sc-word" = ["num-bigint", "serde_json"]
 "sc-bit" = ["hashbrown", "serde_json"]
 "sc-sat" = ["batsat"]
-"sc-check" = ["tracing"]
+"sc-prove" = ["tracing"]
 "sc-sim" = ["multiversion"]
 
 # Per crate that a group crate may name (or may not name at all): the only paths of it, after

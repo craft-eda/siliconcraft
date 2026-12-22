@@ -3,7 +3,7 @@ title: sc-sat
 description: SAT solving behind one trait, with conflict budgets and cancellation.
 ---
 
-Layer 3. It may use any crate of a lower layer.
+Layer 2. It may use any crate of a lower layer, and `sc-kernel`, its same-layer exception.
 
 `sc-sat` owns SAT solving. It holds:
 

@@ -1,0 +1,236 @@
+//! What a caller asks and what it gets back.
+
+use std::fmt;
+
+use sc_api::diag::Diagnostic;
+use sc_sat::Budget;
+
+use crate::cone::{Cone, Lit};
+
+/// The members of a candidate class that the callers with an escalation ask a node against, at
+/// most ([`ProveOpts::members`]). A proposed bound, not a measured one: it bounds the calls after
+/// a refutation; see the design page `equivalence`.
+pub const MEMBER_TRIES: u32 = 16;
+
+/// The effort of a proof. Every limit counts conflicts or patterns, never time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProveOpts {
+    /// Words of 64 patterns to simulate before SAT is asked. At least one word is run.
+    pub sim_words: u32,
+    /// The conflict budget of each SAT call of the sweep and of the first query of each goal.
+    pub budget: Budget,
+    /// The conflicts that the escalation of the open goals may use in total, 0 for no
+    /// escalation. A goal that the first query leaves open is asked again in rounds, with the
+    /// budget of a call doubled in each round, while the calls fit in what is left.
+    pub escalation: u64,
+    /// The members of a candidate class that a node of the second side is asked against at most,
+    /// in order, until one is proved equal; 1 asks the representative only.
+    pub members: u32,
+    /// Whether the first side is reduced first (a gate proved equal to an earlier member of its
+    /// class is replaced by it) and a node of the second side is then matched to a node of the
+    /// first by its function over the merged points of its cone, before SAT.
+    pub local: bool,
+    /// The seed of the patterns.
+    pub seed: u64,
+}
+
+/// One claim to decide, for every value of the leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goal {
+    /// The two literals are equal. The first is of the first side or a leaf.
+    Equal(Lit, Lit),
+    /// Both literals are 0.
+    BothZero(Lit, Lit),
+}
+
+impl Goal {
+    /// The two literals.
+    #[must_use]
+    pub fn lits(self) -> [Lit; 2] {
+        let (Goal::Equal(a, b) | Goal::BothZero(a, b)) = self;
+        [a, b]
+    }
+}
+
+/// A pair that the caller expects to be equal: a gate of the second side (or its complement) and
+/// a literal of the first. A hint is only a question to ask first: the two are merged only when
+/// they are proved equal, so a wrong hint costs its query and never a wrong verdict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hint {
+    /// The literal of the first side.
+    pub a: Lit,
+    /// The literal of the second side. A hint whose node is no gate of the second side is
+    /// passed.
+    pub b: Lit,
+}
+
+/// The goals over one cone.
+#[derive(Clone, Copy, Debug)]
+pub struct Task<'a> {
+    /// The logic.
+    pub cone: &'a Cone,
+    /// The claims.
+    pub goals: &'a [Goal],
+    /// Pairs to ask first. The hints of one node are asked in the order of the list.
+    pub hints: &'a [Hint],
+    /// The effort.
+    pub opts: &'a ProveOpts,
+    /// Whether to stop at the first goal that stays open, for a caller that refuses the answer
+    /// then. The goals after it are not asked (their simulation still runs), and there is no
+    /// escalation and no second pass.
+    pub stop_at_open: bool,
+}
+
+/// What proves a [`Step`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Rule {
+    /// The two have the same structure over the literals that the steps before make equal: the
+    /// same kind and fanins up to order and complement, or a one-level identity.
+    Hash,
+    /// The two have the same truth table over points that the steps before make equal.
+    Table,
+    /// A solver call was unsatisfiable, given the steps before.
+    Sat,
+}
+
+/// One proved equality: `a` equals `b` for every value of the leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    /// The literal that was merged, or the first literal of a goal.
+    pub a: Lit,
+    /// The literal it equals.
+    pub b: Lit,
+    /// Why.
+    pub by: Rule,
+}
+
+/// Why a goal is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// The conflicts that the goal may use are spent.
+    Budget,
+    /// The goal was not asked ([`Task::stop_at_open`], [`simulate`](crate::simulate)).
+    NotAsked,
+}
+
+/// The answer to one goal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The goal holds; it follows from the first `steps` steps of [`Outcome::steps`].
+    Proved {
+        /// The number of steps.
+        steps: u32,
+    },
+    /// The goal fails under this assignment: the value of every leaf.
+    Refuted(Vec<bool>),
+    /// No answer.
+    Open(Cause),
+}
+
+impl Verdict {
+    /// Whether the goal has no answer.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        matches!(self, Verdict::Open(_))
+    }
+}
+
+/// What became of the hints of a task ([`Hint`]); the counts of several tasks add up.
+///
+/// Tasks with overlapping cones each count a hint of the overlap. A hint is asked only while its
+/// node is not merged yet and only when hashing has not decided every goal, so
+/// `proved_table + proved_sat + refuted + open` can be less than `given`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HintCounts {
+    /// The hints that name a gate of the second side.
+    pub given: u64,
+    /// The hints proved without a solver call: equal truth tables over the cell inputs, or
+    /// literals that encode alike.
+    pub proved_table: u64,
+    /// The hints proved by an unsatisfiable solver call.
+    pub proved_sat: u64,
+    /// The hints refuted by simulation or by a solver counterexample.
+    pub refuted: u64,
+    /// The hints that the budget of a call left open at the first ask; the escalation asks them
+    /// again, and one it proves stays counted here.
+    pub open: u64,
+}
+
+impl HintCounts {
+    /// The sum of two counts.
+    #[must_use]
+    pub fn plus(self, o: HintCounts) -> HintCounts {
+        HintCounts {
+            given: self.given.saturating_add(o.given),
+            proved_table: self.proved_table.saturating_add(o.proved_table),
+            proved_sat: self.proved_sat.saturating_add(o.proved_sat),
+            refuted: self.refuted.saturating_add(o.refuted),
+            open: self.open.saturating_add(o.open),
+        }
+    }
+}
+
+/// The work of a proof.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Whether any solver call used its budget without an answer. A call on a candidate pair
+    /// that is exhausted only costs a merge; a call on a goal leaves it open.
+    pub exhausted: bool,
+    /// The pairs proved equal and merged by a solver call or a truth table, on both sides.
+    pub merged: u32,
+    /// The gates merged by structural hashing.
+    pub hashed: u32,
+    /// The goals asked: all of them, or up to and including the one that stopped the proof.
+    pub asked: u32,
+    /// Whether the proof stopped before it asked every goal ([`Task::stop_at_open`]).
+    pub stopped: bool,
+    /// The rounds of the sweep of the second side: each asks the nodes that the round before
+    /// refuted against every member it asked, after their counterexamples split the classes.
+    pub rounds: u32,
+    /// The second passes of [`ProveOpts::local`] that were not run (0 or 1) because the
+    /// escalation allowance left could not pay one round of escalation (the rule is in the design
+    /// page `equivalence`).
+    pub second_skipped: u32,
+    /// What became of the hints.
+    pub hints: HintCounts,
+}
+
+/// The answer to a [`Task`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    /// The verdict on each goal, in the order of the goals.
+    pub verdicts: Vec<Verdict>,
+    /// The proved equalities in the order they were found: each rests on the steps before it
+    /// only. A checker that repeats them has repeated the proof.
+    ///
+    /// Memory: 12 bytes for each merge.
+    pub steps: Vec<Step>,
+    /// The work.
+    pub stats: Stats,
+}
+
+/// Why a task has no outcome.
+#[derive(Clone, Debug)]
+pub enum ProveError {
+    /// The job was cancelled or its work budget is used (`KRN0002`, `KRN0003`).
+    Job(Box<Diagnostic>),
+    /// The values of the simulation do not fit in memory addressing.
+    TooLarge,
+}
+
+impl From<Diagnostic> for ProveError {
+    fn from(d: Diagnostic) -> ProveError {
+        ProveError::Job(Box::new(d))
+    }
+}
+
+impl fmt::Display for ProveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ProveError::Job(d) => f.write_str(&d.message),
+            ProveError::TooLarge => f.write_str("the simulation has more values than it can index"),
+        }
+    }
+}
+
+impl std::error::Error for ProveError {}

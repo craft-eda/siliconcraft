@@ -1340,11 +1340,11 @@ fn a_drop_keeps_the_verdict_of_the_items_that_did_not_read_the_dropped_claim() {
     let (_, pass, r) = prove_run(ir, check_opts(0, false), &hook);
     r.unwrap();
     assert_eq!(messages(&pass, "SYN0913").len(), 1);
-    // Round 1: the three claims. Round 2: `hard` is gone, and `anded`, which read it, goes with
-    // it (it rested on it in the fixpoint). `hold` is still claimed and did not read `hard`,
-    // so it keeps its verdict and no query is run: 3 queries, not 4.
+    // Round 1: the three claims. Round 2: `hard` is gone. `anded` read it, so it is asked again,
+    // and it still holds: the AND with its own value 0 is 0. `hold` did not read `hard`, so it
+    // keeps its verdict and no query is run: 4 queries, not 5.
     assert_eq!(pass.proof_rounds, 2);
-    assert_eq!(pass.proof_queries, 3);
+    assert_eq!(pass.proof_queries, 4);
 }
 
 #[test]

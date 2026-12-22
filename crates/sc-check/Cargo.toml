@@ -13,9 +13,9 @@ workspace = true
 sc-api = { path = "../sc-api" }
 sc-bit = { path = "../sc-bit" }
 sc-kernel = { path = "../sc-kernel" }
+sc-prove = { path = "../sc-prove" }
 sc-sat = { path = "../sc-sat" }
 sc-sim = { path = "../sc-sim" }
-tracing = "0.1.44"
 
 [dev-dependencies]
 sc-alloc-probe = { path = "../sc-alloc-probe" }

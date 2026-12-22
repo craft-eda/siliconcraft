@@ -52,14 +52,6 @@ impl Values {
         Some(self.rows.row(*self.slots.get(k)? as usize))
     }
 
-    /// Word `w` of local number `k`, or 0 when out of range.
-    #[must_use]
-    pub(crate) fn word_by_local(&self, k: usize, w: u32) -> u64 {
-        self.slots
-            .get(k)
-            .map_or(0, |&s| self.rows.row(s as usize)[w as usize])
-    }
-
     /// Word `w` of the value of `l`, complement applied. `None` for a node that was not
     /// simulated.
     #[must_use]
@@ -95,6 +87,11 @@ pub(crate) struct Topo {
 }
 
 impl Topo {
+    /// The local numbers of the nodes in the order.
+    pub(crate) fn locals(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.order.len()).map(|i| self.ks.get(i).map_or(i + 1, |&k| k as usize))
+    }
+
     /// Per local number: `[SRC, 0]`, `[CONST, 0]`, or `[f0 << 1 | c0, f1 << 1 | c1 | xor]`.
     pub(crate) fn edges(&self) -> &[[u32; 2]] {
         &self.edges
@@ -327,6 +324,15 @@ pub(crate) fn check_cut(
             ),
         ));
     }
+    cut_order(ir, ix, cut)
+}
+
+/// The checks of [`simulate`] on the cut alone, then the topological order of the module of `ix`
+/// with its levels.
+///
+/// # Errors
+/// As [`simulate`].
+pub(crate) fn cut_order(ir: &BitIr, ix: &LocalIndex, cut: &Cut) -> Result<Topo, Diagnostic> {
     for (what, l) in cut
         .inputs
         .iter()
@@ -471,8 +477,7 @@ impl<'ir> SimGraph<'ir> {
         let mut slot = vec![0u32; ix.len()];
         let mut by_slot = vec![0u32; topo.counts.iter().map(|&c| c as usize).sum()];
         let mut sources = Vec::new();
-        for (i, &n) in topo.order.iter().enumerate() {
-            let k = topo.ks.get(i).map_or(i + 1, |&k| k as usize);
+        for (&n, k) in topo.order.iter().zip(topo.locals()) {
             let [e0, _] = topo.edges[k];
             if e0 == CONST {
                 continue;

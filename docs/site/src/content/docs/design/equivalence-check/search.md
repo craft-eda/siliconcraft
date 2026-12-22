@@ -13,7 +13,7 @@ The search suggests lemmas and engines; the certificate decides. Nothing here is
 | Random words | `sc_sim::Counter` (SplitMix64 words keyed by seed, input and step, 64 patterns per word; the same formula as `sc_check::patterns`) |
 | Seeded streams, jobs | `sc_kernel` (`Rng`, `Job`) |
 | Sequential simulation of the miter AIG | `sc-equiv-search` (`SimModel`, one kernel model per AIG) on the kernel `sc-sim` (`Seq`, `run`); the registers, reset values and x rails are the model of the search |
-| Tseitin encoding of the miter AIG | `sc-equiv-search` (the encoder of `sc_check` takes Bit IR) |
+| Tseitin encoding of the miter AIG | `sc-equiv-search` (the encoder of `sc-prove` takes its own graph and is on no allow list of the group) |
 | Name pairs | `sc-equiv-search`, from the `NameTable` of `sc-equiv-aig` |
 
 The two-valued equivalence of `sc_check` is never used: the search only suggests lemmas and never rewrites the model AIG.

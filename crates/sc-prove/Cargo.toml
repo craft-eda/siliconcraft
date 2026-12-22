@@ -1,0 +1,21 @@
+[package]
+autotests = false
+name = "sc-prove"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sc-api = { path = "../sc-api" }
+sc-kernel = { path = "../sc-kernel" }
+sc-sat = { path = "../sc-sat" }
+sc-sim = { path = "../sc-sim" }
+tracing = "0.1.44"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

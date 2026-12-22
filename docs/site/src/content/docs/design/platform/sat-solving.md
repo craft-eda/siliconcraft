@@ -4,7 +4,7 @@ title: SAT solving
 
 ## Decision
 
-Equivalence checks and sweeping call a SAT solver through the `SatSolver` trait in `sc-sat` (layer 3, above `sc-kernel`, below the app). The in-process engine is BatSat.
+Equivalence checks and sweeping call a SAT solver through the `SatSolver` trait in `sc-sat` (layer 2, above `sc-kernel`, below the passes). The in-process engine is BatSat.
 
 One call of `solve` goes like this:
 
@@ -27,7 +27,7 @@ flowchart TD
 ```
 
 Two deviations from the M2 spec, which names `sc-synth` as the home of `SatSolver` and `rustsat-batsat` as the BatSat binding:
-- **A separate crate.** `sc-sat` is its own crate at layer 3, because the solver has no dependency on the passes. `sc-synth` depends on it and is listed as a same-layer exception, as it also sits at layer 3.
+- **A separate crate.** `sc-sat` is its own crate at layer 2, because the solver has no dependency on the passes. The proof engine `sc-prove` is on it in the same layer, and the passes of layer 3 use both.
 - **BatSat directly.** The engine uses the `batsat` crate, not `rustsat-batsat`. The reason is in the crate survey below.
 
 - **Trait.** Clauses are added once. Each `solve(assumptions, budget, job)` returns `Sat(model)`, `Unsat(core)` or `Exhausted`. A model is total (unassigned variables are `false`). `stats` counts the calls, conflicts, propagations and decisions, kept across a `reset`. A core is the sorted subset of the assumptions that is already unsatisfiable with the clauses; it is empty when the clauses alone are unsatisfiable. A literal over a new variable creates the variables up to it. The trait holds the clauses and takes the whole assumption list at each call, so an engine that runs one job per call can implement it. `reset` drops every variable and clause (the work counts keep counting), for a caller that loads only the cones it asks about and starts again when the clauses have grown.

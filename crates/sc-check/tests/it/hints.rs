@@ -8,13 +8,10 @@
     reason = "tests unwrap, and a, b, x, y name the circuits"
 )]
 
-use std::sync::Arc;
-
 use sc_bit::{BModuleId, BitIr, Lit};
-use sc_check::local::table_equal;
 use sc_check::{
-    CheckOpts, CheckReport, Encoder, Hint, HintCounts, LocalIndex, OutStatus, Pairs, Patterns,
-    check_comb, check_comb_hinted, comb_cut, id_key, pair, simulate,
+    CheckOpts, CheckReport, Hint, HintCounts, OutStatus, Pairs, Patterns, check_comb,
+    check_comb_hinted, comb_cut, id_key, pair, simulate,
 };
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget};
@@ -422,54 +419,4 @@ fn a_difference_is_found_and_replayed_despite_a_hint() {
             vb.bit(pairs.outputs[k].b.1, 0)
         );
     }
-}
-
-#[test]
-fn a_truth_table_proves_only_an_equal_function() {
-    // a: y = x0 & x1, z = x0 & !x1. b: w = x0 & x1, its inputs replaced by those of a.
-    let mut a = BitIr::new();
-    let ma = a.add_module("a");
-    let (x0, x1) = (
-        a.add_input(ma, "x", 0).unwrap(),
-        a.add_input(ma, "x", 1).unwrap(),
-    );
-    let y = a.and(ma, x0, x1, None).unwrap();
-    let z = a.and(ma, x0, x1.not(), None).unwrap();
-    let mut b = BitIr::new();
-    let mb = b.add_module("b");
-    let (u0, u1) = (
-        b.add_input(mb, "x", 0).unwrap(),
-        b.add_input(mb, "x", 1).unwrap(),
-    );
-    let w = b.and(mb, u0, u1, None).unwrap();
-    let mut enc = Encoder::new(
-        Arc::new(LocalIndex::new(&a, ma)),
-        Arc::new(LocalIndex::new(&b, mb)),
-    );
-    enc.replace(u0.node(), x0);
-    enc.replace(u1.node(), x1);
-    let irs = (&a, &b);
-    assert_eq!(table_equal(irs, &enc, w.node(), y, &|_| false), Some(true));
-    assert_eq!(
-        table_equal(irs, &enc, w.node(), y.not(), &|_| false),
-        Some(false)
-    );
-    assert_eq!(table_equal(irs, &enc, w.node(), z, &|_| false), Some(false));
-    assert_eq!(
-        table_equal(irs, &enc, w.node(), x0, &|_| false),
-        Some(false)
-    );
-    // A cone that reads a point outside the cut gives no table.
-    let x2 = a.add_input(ma, "x", 2).unwrap();
-    let v = a.and(ma, y, x2, None).unwrap();
-    let enc2 = {
-        let mut e = Encoder::new(
-            Arc::new(LocalIndex::new(&a, ma)),
-            Arc::new(LocalIndex::new(&b, mb)),
-        );
-        e.replace(u0.node(), x0);
-        e.replace(u1.node(), x1);
-        e
-    };
-    assert_eq!(table_equal((&a, &b), &enc2, w.node(), v, &|_| false), None);
 }

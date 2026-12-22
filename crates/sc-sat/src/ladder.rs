@@ -1,7 +1,7 @@
 //! The escalation of an open call: the budget doubles from one round to the next while the
 //! allowance lasts (`check.escalation_conflicts`).
 //!
-//! One rule for every caller (the sweep of `sc-check`, the final adder of a counter tree and the
+//! One rule for every caller (the sweep of `sc-prove`, the final adder of a counter tree and the
 //! register correspondence of `sc-synth`): the budget of a rung is [`ESCALATE_FACTOR`] times the
 //! one before, and a rung is asked only when it fits in what is left. Doubling keeps the
 //! conflicts of all rungs of a call below twice those of its last rung, so a call costs at most
