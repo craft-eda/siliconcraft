@@ -96,7 +96,8 @@ pub enum Rule {
 /// One proved equality: `a` equals `b` for every value of the leaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Step {
-    /// The literal that was merged, or the first literal of a goal.
+    /// The literal that was merged (or one that the steps before make equal to it), or the first
+    /// literal of a goal.
     pub a: Lit,
     /// The literal it equals.
     pub b: Lit,

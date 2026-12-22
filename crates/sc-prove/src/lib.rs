@@ -5,6 +5,8 @@
 //! - [`task`] holds [`Task`] (a cone, goals, hints and an effort) and [`Outcome`] (a verdict for
 //!   each goal, and the proved equalities in order).
 //! - [`sweep`] holds [`prove`], SAT sweeping on one solver, and [`simulate`], patterns only.
+//! - [`shared`] holds [`prove_shared`], the same sweep in parallel tasks that share what they
+//!   prove.
 //! - [`mod@patterns`] holds random patterns, 64 per word.
 //! - [`local`] holds the bounds of the matching by truth tables.
 //!
@@ -27,12 +29,14 @@ pub mod local;
 mod miter;
 pub mod patterns;
 mod rolling;
+pub mod shared;
 mod sim;
 pub mod sweep;
 pub mod task;
 
 pub use cone::{Cone, ConeError, Lit};
 pub use patterns::{Patterns, keyed, patterns};
+pub use shared::{SharedOpts, prove_shared};
 pub use sweep::{prove, simulate};
 pub use task::{
     Cause, Goal, Hint, HintCounts, MEMBER_TRIES, Outcome, ProveError, ProveOpts, Rule, Stats, Step,

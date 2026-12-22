@@ -1,5 +1,6 @@
 //! Bit-parallel simulation of a cone: 64 patterns per word, on the shared kernel `sc-sim`.
 
+use std::cell::OnceCell;
 use std::sync::Arc;
 
 use sc_kernel::TASK_COST;
@@ -24,6 +25,33 @@ pub(crate) struct Sim<'c> {
     graph: sc_sim::Graph,
     /// The kernel row of each node; `None` when it is the node.
     slots: Option<Arc<[u32]>>,
+}
+
+/// The graph of a cone, built when it is first run.
+pub(crate) struct LazySim<'c> {
+    cone: &'c Cone,
+    sim: OnceCell<Sim<'c>>,
+}
+
+impl<'c> LazySim<'c> {
+    pub(crate) fn new(cone: &'c Cone) -> LazySim<'c> {
+        LazySim {
+            cone,
+            sim: OnceCell::new(),
+        }
+    }
+
+    /// [`Sim::run`].
+    ///
+    /// # Errors
+    /// [`ProveError::TooLarge`].
+    pub(crate) fn run(&self, pats: &Patterns) -> Result<Values, ProveError> {
+        if let Some(s) = self.sim.get() {
+            return s.run(pats);
+        }
+        let s = Sim::new(self.cone)?;
+        self.sim.get_or_init(|| s).run(pats)
+    }
 }
 
 /// The value of every node of a cone under a set of patterns.

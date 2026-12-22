@@ -1,4 +1,5 @@
-//! Generated cones, small enough to know every answer, under budgets that run out and errors that one assignment shows: every verdict and every step is checked against all
+//! Generated cones, small enough to know every answer, under budgets that run out, tiny tasks and
+//! errors that one assignment shows: every verdict and every step is checked against all
 //! assignments.
 #![allow(
     clippy::unwrap_used,
@@ -6,8 +7,10 @@
     reason = "tests unwrap, and a, b, x, y name literals"
 )]
 
-use sc_kernel::{Job, map_range};
-use sc_prove::{Cone, Goal, Hint, Lit, Outcome, ProveOpts, Task, Verdict, prove};
+use sc_kernel::{Job, map_range, run_at};
+use sc_prove::{
+    Cone, Goal, Hint, Lit, Outcome, ProveOpts, SharedOpts, Task, Verdict, prove, prove_shared,
+};
 use sc_sat::{BatSolver, Budget};
 
 use crate::gen_cones::{Rng, rewritten};
@@ -128,26 +131,31 @@ fn questions(c: &mut Cone, r: &mut Rng, a: &[Lit], b: &[Lit]) -> (Vec<Goal>, Vec
     (goals, hints)
 }
 
-fn configs(r: &mut Rng) -> ProveOpts {
-    ProveOpts {
+fn configs(r: &mut Rng) -> (ProveOpts, SharedOpts) {
+    let opts = ProveOpts {
         sim_words: 1,
         budget: Budget::conflicts([0, 1, 2, 3, 5, 1000][r.below(6)]),
         escalation: [0, 3, 50, 500, 1_000_000][r.below(5)],
         members: [1, 2, 4][r.below(3)],
         local: r.flip(),
         seed: r.below(1 << 20) as u64,
-    }
+    };
+    let shared = SharedOpts {
+        pairs: [1, 1, 2, 4, 64][r.below(5)],
+        conflicts: [0, 1, 5, 20_000][r.below(4)],
+    };
+    (opts, shared)
 }
 
 /// Runs `answer` on every case under three configurations, and wants the three kinds of verdicts
 /// often and no open goal with a large allowance.
-fn every_case(answer: impl Fn(&Task<'_>) -> Outcome + Sync) {
+fn every_case(answer: impl Fn(&Task<'_>, &SharedOpts) -> Outcome + Sync) {
     let all = map_range(CASES, |seed| {
         let mut r = Rng(seed as u64);
         let case = case(&mut r);
         let mut sum = [0usize; 3];
         for _ in 0..3 {
-            let opts = configs(&mut r);
+            let (opts, shared) = configs(&mut r);
             let task = Task {
                 cone: &case.cone,
                 goals: &case.goals,
@@ -155,11 +163,11 @@ fn every_case(answer: impl Fn(&Task<'_>) -> Outcome + Sync) {
                 opts: &opts,
                 stop_at_open: r.below(8) == 0,
             };
-            let out = answer(&task);
+            let out = answer(&task, &shared);
             check(&case.cone, &case.goals, &out);
             let open = out.verdicts.iter().any(Verdict::is_open);
             let ample = opts.escalation == 1_000_000 && !task.stop_at_open;
-            assert!(!ample || !open, "seed {seed}: {opts:?}");
+            assert!(!ample || !open, "seed {seed}: {opts:?} {shared:?}");
             for v in &out.verdicts {
                 sum[match v {
                     Verdict::Proved { .. } => 0,
@@ -177,5 +185,19 @@ fn every_case(answer: impl Fn(&Task<'_>) -> Outcome + Sync) {
 
 #[test]
 fn the_sweep_is_right_under_any_budget() {
-    every_case(|t| prove(t, &mut BatSolver::new(), &Job::default()).unwrap());
+    every_case(|t, _| prove(t, &mut BatSolver::new(), &Job::default()).unwrap());
+}
+
+#[test]
+fn the_shared_sweep_is_right_and_the_same_under_any_budget() {
+    every_case(|t, shared| {
+        let at = |threads| {
+            let job = Job::default();
+            let out = run_at(threads, || prove_shared(t, shared, &job).unwrap()).unwrap();
+            (out, job.progress().done)
+        };
+        let one = at(1);
+        assert!(one == at(4), "{:?} {shared:?}", t.opts);
+        one.0
+    });
 }

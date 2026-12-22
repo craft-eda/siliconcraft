@@ -19,7 +19,7 @@ use crate::cnf::Encoder;
 use crate::cone::{Cone, Lit};
 
 /// The normalised kind and fanins of a gate: whether it is an XOR, and the two fanins sorted.
-type Key = (bool, Lit, Lit);
+pub(crate) type Key = (bool, Lit, Lit);
 
 /// The table of the gates of a cone by their normalised fanins.
 #[derive(Clone, Debug, Default)]
@@ -28,14 +28,15 @@ pub(crate) struct Strash {
 }
 
 /// What hashing tells about a gate.
-enum Shape {
+pub(crate) enum Shape {
     /// The gate is this literal by a one-level identity.
     Same(Lit),
     /// The gate is its key, complemented when the flag is set.
     Key(Key, bool),
 }
 
-fn shape(xor: bool, x: Lit, y: Lit) -> Shape {
+/// The shape of the AND or XOR of two literals that are not replaced.
+pub(crate) fn shape(xor: bool, x: Lit, y: Lit) -> Shape {
     // Sorted by node, so a constant is `x`.
     let (x, y) = if x <= y { (x, y) } else { (y, x) };
     if xor {

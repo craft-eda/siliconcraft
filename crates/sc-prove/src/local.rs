@@ -16,7 +16,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::cnf::Encoder;
+use sc_kernel::Csr;
+
 use crate::cone::{Cone, Lit};
 
 /// The most cut points of a local match: a truth table of 64 rows.
@@ -33,29 +34,47 @@ pub const MAX_EDGES: usize = 512;
 /// only limits the work of one call.
 pub const MAX_HINT_NODES: usize = 256;
 
+/// The merges as local matching reads them.
+pub(crate) trait Merges {
+    /// The literal that `l` of the first side stands for, for its function and its fanouts.
+    fn first(&self, l: Lit) -> Lit;
+
+    /// The literal of the first side (the constant and the leaves are of it) that node `n`
+    /// stands for, if it is not a gate of the second side.
+    fn in_first(&self, n: u32) -> Option<Lit>;
+
+    /// Whether gate `n` of the second side was merged by structural hashing, not by a proof of
+    /// its own function.
+    fn hashed(&self, n: u32) -> bool;
+}
+
 /// The fanouts of the gates of the first side, by node.
 #[derive(Debug)]
-pub(crate) struct Fanouts(Vec<Vec<u32>>);
+pub(crate) struct Fanouts(Option<Csr<u32>>);
 
 impl Fanouts {
     /// The fanouts of the gates of the first side that `mark` holds, by the node that each fanin
-    /// stands for ([`Encoder::canon_once`]): a node replaced by an earlier one lends its fanouts to
-    /// it.
-    pub(crate) fn new(cone: &Cone, mark: &[bool], enc: &Encoder) -> Fanouts {
-        let mut f = vec![Vec::new(); cone.split() as usize];
-        for n in 1..cone.split() {
-            if mark[n as usize] && cone.is_gate(n) {
-                for x in cone.fanins(n) {
-                    f[enc.canon_once(x).node() as usize].push(n);
-                }
-            }
-        }
-        Fanouts(f)
+    /// stands for ([`Merges::first`]): a node replaced by an earlier one lends its fanouts to it.
+    pub(crate) fn new(cone: &Cone, mark: &[bool], enc: &impl Merges) -> Fanouts {
+        let gates = || (1..cone.split()).filter(|&n| mark[n as usize] && cone.is_gate(n));
+        let reads = |n: u32| cone.fanins(n).map(|x| (enc.first(x).node() as usize, n));
+        Fanouts(Some(Csr::from_pairs(cone.split() as usize, || {
+            gates().flat_map(reads)
+        })))
     }
 
     /// No fanouts, for a proof that does not match locally.
     pub(crate) fn empty() -> Fanouts {
-        Fanouts(Vec::new())
+        Fanouts(None)
+    }
+
+    /// Whether there are fanouts to follow.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    fn of(&self, n: u32) -> &[u32] {
+        self.0.as_ref().map_or(&[], |f| f.row(n as usize))
     }
 }
 
@@ -96,14 +115,19 @@ fn gate(cone: &Cone, n: u32, of: impl Fn(Lit) -> Option<u64>) -> Option<u64> {
 }
 
 /// The table of `l` of the first side from the tables of the nodes that are not replaced.
-fn table_of(tables: &Tables, enc: &Encoder, l: Lit) -> Option<u64> {
-    let c = enc.canon_once(l);
+fn table_of(tables: &Tables, enc: &impl Merges, l: Lit) -> Option<u64> {
+    let c = enc.first(l);
     tables.get(&c.node()).map(|&t| edge(t, c))
 }
 
 /// A literal of the first side that node `n` of the second side equals, found by its function
 /// over the merged points of its logic, or `None`.
-pub(crate) fn local_match(cone: &Cone, enc: &Encoder, fanouts: &Fanouts, n: u32) -> Option<Lit> {
+pub(crate) fn local_match(
+    cone: &Cone,
+    enc: &impl Merges,
+    fanouts: &Fanouts,
+    n: u32,
+) -> Option<Lit> {
     // The cut at every merged point first. A gate merged by structural hashing can be a
     // function of the other points; when the first cut meets one and finds no match, the cut
     // through the hashed gates is tried.
@@ -148,7 +172,7 @@ fn leaf_tables(leaves: &[u32]) -> Tables {
 /// for which `point` holds; it must stand for a literal of the first side.
 fn cut_table(
     cone: &Cone,
-    enc: &Encoder,
+    enc: &impl Merges,
     n: u32,
     point: &dyn Fn(u32) -> bool,
 ) -> Option<(Vec<u32>, u64)> {
@@ -203,11 +227,11 @@ fn cut_table(
 
 /// A literal of the first side with the truth table `want` over `leaves`: a leaf, or a node
 /// whose logic closes on the leaves, found from the leaves through the fanouts. A node replaced
-/// by an earlier one stands for it ([`Encoder::canon_once`]), so the leaves and every table are of
+/// by an earlier one stands for it ([`Merges::first`]), so the leaves and every table are of
 /// nodes that are not replaced.
 fn find_in_first(
     cone: &Cone,
-    enc: &Encoder,
+    enc: &impl Merges,
     fanouts: &Fanouts,
     leaves: &[u32],
     want: u64,
@@ -234,17 +258,14 @@ fn find_in_first(
     while head < queue.len() {
         let u = queue[head];
         head += 1;
-        let Some(out) = fanouts.0.get(u as usize) else {
-            continue;
-        };
-        for &g in out {
+        for &g in fanouts.of(u) {
             edges += 1;
             if edges > MAX_EDGES {
                 return None;
             }
             // A gate stands for the node it is replaced by; its table is that of its fanins'
             // nodes.
-            let cg = enc.canon_once(Lit::new(g, false));
+            let cg = enc.first(Lit::new(g, false));
             if ta.contains_key(&cg.node()) {
                 continue;
             }
@@ -267,14 +288,14 @@ fn find_in_first(
 /// proves `n` equal to `l` for every input because each point of the second side is proved
 /// equal to its node of the first; `Some(false)` when they differ, which proves nothing (the
 /// points can depend on each other); `None` when either logic does not close on at most
-/// [`MAX_LEAVES`] points within the bounds. `l` must not be replaced ([`Encoder::canon_once`] of it
+/// [`MAX_LEAVES`] points within the bounds. `l` must not be replaced ([`Merges::first`] of it
 /// is itself). The points are the leaves and the merged gates for which `boundary` holds (for a
 /// hint: the outputs of other cells). A merged gate inside the cell is followed through, so the
 /// points are the inputs of the cell and not a node that the sweep merged inside it, which can
 /// be a function of the others.
 pub(crate) fn table_equal(
     cone: &Cone,
-    enc: &Encoder,
+    enc: &impl Merges,
     n: u32,
     l: Lit,
     boundary: &dyn Fn(u32) -> bool,
@@ -286,9 +307,9 @@ pub(crate) fn table_equal(
 }
 
 /// The truth table of literal `l` of the first side over `leaves` (sorted nodes that are not
-/// replaced), following its logic through [`Encoder::canon_once`] down to the leaves, or `None` when
+/// replaced), following its logic through [`Merges::first`] down to the leaves, or `None` when
 /// the logic reads another point or has more than [`MAX_HINT_NODES`] gates.
-fn first_table(cone: &Cone, enc: &Encoder, leaves: &[u32], l: Lit) -> Option<u64> {
+fn first_table(cone: &Cone, enc: &impl Merges, leaves: &[u32], l: Lit) -> Option<u64> {
     let mut tab = leaf_tables(leaves);
     let root = l.node();
     let mut stack = vec![root];
@@ -306,7 +327,7 @@ fn first_table(cone: &Cone, enc: &Encoder, leaves: &[u32], l: Lit) -> Option<u64
             stack.pop();
             continue;
         }
-        for c in cone.fanins(u).map(|f| enc.canon_once(f).node()) {
+        for c in cone.fanins(u).map(|f| enc.first(f).node()) {
             if !tab.contains_key(&c) {
                 pushed += 1;
                 if pushed > MAX_HINT_NODES {
@@ -324,6 +345,7 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
     use super::*;
+    use crate::cnf::Encoder;
 
     /// First side over `x0`, `x1`: `y = x0 & x1`, `z = !x0 & x1`, `v = y & x2`. Second side:
     /// `w = !(x1 -> !x0)` built as `x1 & x0`.

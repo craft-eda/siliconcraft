@@ -16,7 +16,7 @@ use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_kernel::Job;
 use sc_prove::{Goal, Outcome, ProveError, Task, Verdict};
-pub use sc_prove::{HintCounts, MEMBER_TRIES, ProveOpts as CheckOpts};
+pub use sc_prove::{HintCounts, MEMBER_TRIES, ProveOpts as CheckOpts, SharedOpts};
 use sc_sat::SatSolver;
 
 use crate::codes::{CHK0001, CHK0002, CHK0003, CHK0103};
@@ -378,6 +378,27 @@ pub fn check_comb_outputs(
         solver,
         job,
     )
+}
+
+/// [`check_comb_hinted`] in parallel ([`sc_prove::prove_shared`]): the two modules are covered
+/// once by many small tasks, each with a solver of its own, which share the pairs they prove. It
+/// is for a pair of modules too large for one solver, in place of units with overlapping cones
+/// ([`check_comb_outputs`]). The allowance `opts.escalation` is one for the whole check. The
+/// report is the same at any thread count; near the budget it can leave other outputs open than
+/// [`check_comb_hinted`].
+///
+/// # Errors
+/// As [`check_comb`].
+pub fn check_comb_shared(
+    a: (&BitIr, BModuleId),
+    b: (&BitIr, BModuleId),
+    pairs: &Pairs,
+    (opts, hints, shared): (&CheckOpts, &[Hint], &SharedOpts),
+    job: &Job,
+) -> Result<CheckReport, Diagnostic> {
+    let question = Question::new(a, b, (pairs, None), hints)?;
+    let task = question.task(opts, Stop::NEVER);
+    question.report(sc_prove::prove_shared(&task, shared, job).map_err(refused)?)
 }
 
 /// [`check_comb_stop`] with hints ([`check_comb_hinted`]).

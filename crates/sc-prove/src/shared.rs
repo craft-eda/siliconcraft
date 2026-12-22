@@ -1,0 +1,1626 @@
+//! SAT sweeping of one cone in parallel, with the proved equalities shared between the tasks.
+//!
+//! [`prove_shared`] decides the goals of one [`Task`] as [`prove`](crate::prove) does, but covers
+//! the cone once with many small tasks, each on a solver of its own, in rounds:
+//!
+//! 1. The nodes that are still in question are read in a depth-first order from the goals, so
+//!    the logic of one goal is together. A node goes to the task that holds the open part of its
+//!    logic; a node with no open node below it goes to the task being filled; a node over open
+//!    nodes of two tasks joins them while they are small, and waits for the next round otherwise
+//!    (`Run::assign`). So a task sees every node below its own decided, by an earlier round or
+//!    by itself, as the sweep on one solver does.
+//! 2. Every task copies the logic of its nodes and of their candidates into a cone of its own,
+//!    read through the merges of the rounds before, and runs the steps of the one solver sweep on
+//!    it (`Pass`): hashing, local matching, the class search, its own counterexamples. A task
+//!    stops after a number of conflicts and leaves the rest to the next round.
+//! 3. The results are committed serially in the order of the tasks: the merges, then the
+//!    structural hashing of the gates above them (`Run::settle`). Then the gates above are
+//!    matched by their truth tables against the whole first side (`Run::match_first`, parallel
+//!    over the gates), and the counterexamples are simulated on the whole cone and split the
+//!    classes.
+//!
+//! A pair that the budget leaves open makes every pair over it as hard, because its logic is in
+//! both sides of the question. One solver that is asked such pairs one after the other learns
+//! its way through; solvers that share nothing pay the budget each time. So the nodes over an
+//! open pair wait, and the open pairs, the roots of what is hard, are asked again first with a
+//! doubled budget (`Run::roots`). Only then is what is still over an open pair asked, with a
+//! tenth of the budget.
+//!
+//! The tasks depend on the cone, the options and the rounds before, never on the thread count,
+//! and a task counts conflicts, never time, so the outcome is the same at any thread count.
+//!
+//! The first side is reduced in rounds of its own before the second side is swept. Then the
+//! goals are asked in parallel, and the escalation follows the ladder of the one solver sweep
+//! with one allowance for the whole cone: a wave of calls starts only when the full budget of
+//! every call in it fits in what is left, and is charged with the conflicts it used.
+//!
+//! Classes: a node carries a 64-bit digest of its values on every pattern so far (up to
+//! complement), in place of the values. Equal digests only make a candidate pair, and every pair
+//! is proved, so a collision costs a query.
+//!
+//! Serial parts: the hashing of the whole cone at the start (one step a gate), the order from the
+//! goals, the assignment of a round (one step for each node still in question) and the commit
+//! (the merges and the readers of the nodes merged). They grow with the cone and take a small
+//! constant for each node, against the solver calls of the tasks; the design page `equivalence`
+//! has the measured share.
+//!
+//! Memory: about 120 bytes for each node of the cone, the values of `BATCH` words of patterns,
+//! and for each thread one task: its cone, its solver and 4 bytes for each node of the whole cone
+//! (a table from nodes to the nodes of the task, made once for each thread and cleared by what a
+//! task touched). The counterexamples of a round take at most 64 words of 16 bytes for each leaf
+//! (`Packed`); those of `WAITING` tasks for each thread wait to be put into them.
+
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::sync::{Mutex, PoisonError};
+
+use hashbrown::HashTable;
+use sc_kernel::{Job, csr_from_pairs, map_range, sort_by_key, threads, try_map_costed};
+use sc_sat::{BatSolver, Budget, Ladder, SatSolver};
+
+use crate::classes::Classes;
+use crate::cone::{Cone, Lit};
+use crate::hash::{Key, Shape, shape};
+use crate::local::{Fanouts, Merges, local_match};
+use crate::patterns::{Patterns, keyed};
+use crate::rolling::WORDS;
+use crate::sim::{LazySim, Sim};
+use crate::sweep::{HintTable, OverOpen, Pass, first_rung, marks, second_pass_fits, take_second};
+use crate::task::{
+    Cause, Goal, Hint, HintCounts, Outcome, ProveError, ProveOpts, Rule, Stats, Step, Task, Verdict,
+};
+
+/// How [`prove_shared`] cuts its work. The numbers bound a task; none depends on the thread
+/// count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SharedOpts {
+    /// The nodes with a candidate that a task takes at most.
+    pub pairs: u32,
+    /// The conflicts after which a task leaves the rest of its nodes to the next round.
+    pub conflicts: u64,
+}
+
+impl Default for SharedOpts {
+    fn default() -> SharedOpts {
+        SharedOpts {
+            pairs: 64,
+            conflicts: 20_000,
+        }
+    }
+}
+
+/// The words of patterns that are simulated at once on the whole cone.
+const BATCH: u32 = 4;
+
+/// The tasks for each thread that run before what they found is taken in. It bounds the
+/// counterexamples that wait, and has no effect on the result.
+const WAITING: usize = 16;
+
+/// The members of a class that a task copies as candidates of one node: the next ones are asked
+/// in a later round, when the counterexamples have split the class.
+const MEMBERS: usize = 4;
+
+/// The rounds in which a node is refuted against its candidates, at most, as the rounds of the
+/// one solver sweep.
+const TRIES: u8 = 8;
+
+/// The goals that are asked together on one solver with the first budget.
+const GOALS: usize = 8;
+
+/// The pairs that a task takes at most where most calls use their whole budget.
+const HARD: u32 = 8;
+
+/// The open pairs that a task takes at most when they are asked again before what is over them.
+const ROOTS: u32 = 2;
+
+/// How often their budget is doubled then in any case: 32 times that of a call. Beyond it the
+/// calls must cost less than what waits for them.
+const ROOT_RUNGS: u8 = 5;
+
+/// The gates that are not merged between a new merge and a gate that is matched again by its
+/// truth table. A library cell is a few gates deep.
+const ABOVE: usize = 4;
+
+/// The tasks that a wave of goals makes at least, when it has as many goals.
+const TASKS: usize = 32;
+
+/// The goals of a wave with the first budget.
+const WAVE_GOALS: usize = 1024;
+
+/// The calls of the escalation that run at once, at most.
+const WAVE: u64 = 256;
+
+/// The solver refutations against the constant after which its class is no longer probed, for the
+/// whole run, and for one task.
+const CONST0_MISS_LIMIT: u32 = 128;
+const CONST0_MISS_TASK: u32 = 16;
+
+/// The label of a node over open nodes of more than one task.
+const WAITS: u32 = u32::MAX;
+
+/// What a round asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// The hints of the nodes of the second side.
+    Hints,
+    /// The nodes of the first side against earlier ones.
+    Reduce,
+    /// The nodes of the second side against the first.
+    Sweep,
+}
+
+/// The effort of the rounds of a sweep.
+#[derive(Clone, Copy, Debug)]
+struct Effort {
+    /// The conflicts of a call.
+    budget: Budget,
+    /// The rung of the escalation: how often the budget was doubled.
+    rung: u8,
+    /// What becomes of the nodes over a node whose pair is open.
+    over: OverOpen,
+}
+
+/// The nodes of one task, ascending, and which of them have a candidate.
+struct Part {
+    nodes: Vec<(u32, bool)>,
+    pairs: u32,
+}
+
+/// What a task found. Every literal is of the whole cone.
+#[derive(Default)]
+struct Found {
+    steps: Vec<Step>,
+    /// The pairs that the budget left open.
+    open: Vec<u32>,
+    /// The nodes that every candidate was refuted for.
+    refuted: Vec<u32>,
+    /// The nodes that were not asked, for want of conflicts.
+    left: Vec<u32>,
+    /// Words of counterexamples, at most [`WORDS`].
+    words: Vec<Word>,
+    verdicts: Vec<Verdict>,
+    hints: HintCounts,
+    merged: u32,
+    hashed: u32,
+    const0: u32,
+    exhausted: bool,
+    conflicts: u64,
+}
+
+/// A word of counterexamples: leaves of the whole cone with their values.
+type Word = Vec<(u32, u64)>;
+
+/// The words of counterexamples of a round. Words of tasks that read no leaf in common are put
+/// into one. It holds [`WORDS`] words at most; what is dropped only leaves a pair that a task
+/// refuted a candidate once more, and [`TRIES`] bounds that.
+#[derive(Default)]
+struct Packed {
+    words: Vec<Word>,
+    /// Per leaf, the words that give it a value, by bit.
+    used: Vec<u64>,
+}
+
+impl Packed {
+    fn add(&mut self, w: Word) {
+        let end = w.iter().map(|&(i, _)| i as usize + 1).max().unwrap_or(0);
+        if self.used.len() < end {
+            self.used.resize(end, 0);
+        }
+        let taken = w.iter().fold(0, |m, &(i, _)| m | self.used[i as usize]);
+        let at = taken.trailing_ones() as usize;
+        if at >= WORDS {
+            return;
+        }
+        for &(i, _) in &w {
+            self.used[i as usize] |= 1 << at;
+        }
+        if at < self.words.len() {
+            self.words[at].extend(w);
+        } else {
+            self.words.push(w);
+        }
+    }
+}
+
+/// The tables from nodes of the whole cone to the nodes of a task, clear, one for each thread
+/// that asked at once.
+type Tables = Mutex<Vec<Vec<u32>>>;
+
+/// The logic of some literals, read through merges, as a cone of its own.
+struct Copied {
+    cone: Cone,
+    /// Per node of the cone, the node of the whole cone.
+    from: Vec<u32>,
+    /// Per leaf of the cone, the leaf of the whole cone.
+    leaves: Vec<u32>,
+}
+
+impl Copied {
+    /// Copies the logic of `roots` from `cone`, each literal read through `canon`. `at` is a clear
+    /// table of the nodes of `cone`; it holds the copy of each node afterwards ([`Copied::clear`]).
+    fn new(
+        cone: &Cone,
+        canon: impl Fn(Lit) -> Lit,
+        roots: impl Iterator<Item = u32>,
+        at: &mut Vec<u32>,
+    ) -> Copied {
+        at.resize(cone.len(), 0);
+        let mut from: Vec<u32> = vec![0];
+        let mut stack: Vec<u32> = roots.map(|n| canon(Lit::new(n, false)).node()).collect();
+        while let Some(n) = stack.pop() {
+            if n == 0 || at[n as usize] != 0 {
+                continue;
+            }
+            at[n as usize] = 1;
+            from.push(n);
+            if cone.is_gate(n) {
+                stack.extend(cone.fanins(n).map(|f| canon(f).node()));
+            }
+        }
+        // The nodes keep their order, so an earlier node stays an earlier node.
+        from.sort_unstable();
+        let leaves: Vec<u32> = from.iter().filter_map(|&n| cone.leaf_of(n)).collect();
+        let mut out = Cone::new(u32::try_from(leaves.len()).unwrap_or(u32::MAX), from.len());
+        let mut leaf = 0u32;
+        for &n in &from[1..] {
+            if n >= cone.split() {
+                out.second_side();
+            }
+            let l = if cone.is_gate(n) {
+                let [a, b] = cone.fanins(n).map(|f| {
+                    let c = canon(f);
+                    Lit::new(at[c.node() as usize], c.is_compl())
+                });
+                if cone.is_xor(n) {
+                    out.xor(a, b)
+                } else {
+                    out.and(a, b)
+                }
+            } else {
+                leaf += 1;
+                out.leaf(leaf - 1)
+            };
+            // A copy has no more nodes than the cone, its leaves come first and its fanins too.
+            at[n as usize] = l.map_or(0, Lit::node);
+        }
+        out.second_side();
+        Copied {
+            cone: out,
+            from,
+            leaves,
+        }
+    }
+
+    /// Clears what the copy wrote in the table.
+    fn clear(&self, at: &mut [u32]) {
+        for &n in &self.from {
+            at[n as usize] = 0;
+        }
+    }
+
+    /// The literal of the whole cone that `l` of the copy stands for.
+    fn back(&self, l: Lit) -> Lit {
+        Lit::new(self.from[l.node() as usize], l.is_compl())
+    }
+
+    fn steps(&self, steps: &[Step]) -> Vec<Step> {
+        steps
+            .iter()
+            .map(|s| Step {
+                a: self.back(s.a),
+                b: self.back(s.b),
+                by: s.by,
+            })
+            .collect()
+    }
+
+    /// The assignment `v` of the leaves of the copy for a cone of `leaves` leaves. The others are
+    /// 0: the logic does not read them.
+    fn assignment(&self, v: &[bool], leaves: u32) -> Vec<bool> {
+        let mut out = vec![false; leaves as usize];
+        for (&i, &x) in self.leaves.iter().zip(v) {
+            out[i as usize] = x;
+        }
+        out
+    }
+}
+
+/// `SplitMix64`-mixed digest of one more word.
+fn digest(h: u64, w: u64) -> u64 {
+    sc_sim::mix(h ^ w).wrapping_add(sc_sim::GOLDEN)
+}
+
+/// A key in one word: a literal is below 2^31.
+fn packed((xor, x, y): Key) -> u64 {
+    u64::from(xor) << 63 | u64::from(x.raw()) << 32 | u64::from(y.raw())
+}
+
+/// The state of the whole cone between the rounds.
+struct Run<'a> {
+    cone: &'a Cone,
+    goals: &'a [Goal],
+    opts: &'a ProveOpts,
+    shared: &'a SharedOpts,
+    job: &'a Job,
+    /// The logic of the goals.
+    mark: Vec<bool>,
+    /// The literal that each node stands for, itself when it is not replaced; never a replaced
+    /// node.
+    to: Vec<Lit>,
+    /// The nodes replaced by each node, as lists: the last of the list, and the next of each.
+    last: Vec<u32>,
+    next: Vec<u32>,
+    /// Per gate of the second side, whether it was merged by structural hashing.
+    by_hash: Vec<bool>,
+    /// The nodes replaced since the gates above them were matched.
+    fresh: Vec<u32>,
+    /// The fanouts of the first side that local matching follows, once that side is reduced.
+    fanouts: Fanouts,
+    /// The gates that read each node, as the cone was given.
+    readers: sc_kernel::Csr<u32>,
+    /// The gates by kind and fanins, read through the merges. It is only looked up, never walked.
+    table: HashTable<(u64, Lit)>,
+    /// The digest of the values of each node, complemented when `flip` is set.
+    digest: Vec<u64>,
+    flip: Vec<bool>,
+    /// Per node, the rounds in which it was refuted; [`TRIES`] for one that is not asked again.
+    tries: Vec<u8>,
+    /// Per node, whether the budget left its pair open, and the rung of the escalation that did.
+    open: Vec<bool>,
+    rung: Vec<u8>,
+    /// The task of the open logic of each node: 0 for none, [`WAITS`], or the number plus one.
+    label: Vec<u32>,
+    sim: Sim<'a>,
+    /// The words of patterns so far, which name the random ones.
+    words: u64,
+    /// Word 0 of the first patterns, from which every task starts its counterexamples.
+    first: Vec<u64>,
+    verdicts: Vec<Verdict>,
+    steps: Vec<Step>,
+    stats: Stats,
+    const0: u32,
+    tables: Tables,
+}
+
+/// Decides the goals of `task` with the proved equalities shared between parallel tasks (the
+/// module describes how). The answer is the same at any thread count. It is as exact as that of
+/// [`prove`](crate::prove), but the two merge other pairs, so near the budget they can leave
+/// other goals open.
+///
+/// The allowance [`ProveOpts::escalation`] is one for the whole cone. A caller with
+/// [`Task::stop_at_open`] gets the goals asked together, not one by one: nothing after the first
+/// ask is run when one of them stays open.
+///
+/// # Errors
+/// [`ProveError`]. The work of the tasks is charged to `job` in the order of the tasks.
+///
+/// # Panics
+/// Panics when a goal or a hint names a node that is not in the cone.
+pub fn prove_shared(
+    task: &Task<'_>,
+    shared: &SharedOpts,
+    job: &Job,
+) -> Result<Outcome, ProveError> {
+    let mut left = task.opts.escalation;
+    let mut out = Run::new(task, shared, job)?.all(task, &mut left)?;
+    let still: Vec<usize> = (0..task.goals.len())
+        .filter(|&k| out.verdicts[k].is_open())
+        .collect();
+    if out.stats.stopped || !task.opts.local || still.is_empty() {
+        return Ok(out);
+    }
+    if !second_pass_fits(task.opts, left) {
+        out.stats.second_skipped = 1;
+        return Ok(out);
+    }
+    // The second pass, on the logic of the goals still open only.
+    let plain = ProveOpts {
+        local: false,
+        members: 1,
+        ..*task.opts
+    };
+    let mut at = Vec::new();
+    let roots = still.iter().flat_map(|&k| task.goals[k].lits());
+    let copy = Copied::new(task.cone, |l| l, roots.map(Lit::node), &mut at);
+    let lit = |l: Lit| Lit::new(at[l.node() as usize], l.is_compl());
+    let goals: Vec<Goal> = still
+        .iter()
+        .map(|&k| match task.goals[k] {
+            Goal::Equal(a, b) => Goal::Equal(lit(a), lit(b)),
+            Goal::BothZero(a, b) => Goal::BothZero(lit(a), lit(b)),
+        })
+        .collect();
+    drop(at);
+    let again = Task {
+        cone: &copy.cone,
+        goals: &goals,
+        hints: &[],
+        opts: &plain,
+        stop_at_open: false,
+    };
+    let second = Run::new(&again, shared, job)?.all(&again, &mut left)?;
+    // The verdicts of the goals that were not asked again are passed: they are not open.
+    let mut verdicts = vec![Verdict::Open(Cause::NotAsked); task.goals.len()];
+    for (&k, v) in still.iter().zip(second.verdicts) {
+        verdicts[k] = match v {
+            Verdict::Refuted(v) => Verdict::Refuted(copy.assignment(&v, task.cone.leaves())),
+            v => v,
+        };
+    }
+    take_second(
+        &mut out,
+        Outcome {
+            verdicts,
+            steps: copy.steps(&second.steps),
+            stats: second.stats,
+        },
+    );
+    Ok(out)
+}
+
+impl Merges for Run<'_> {
+    fn first(&self, l: Lit) -> Lit {
+        self.canon(l)
+    }
+
+    fn in_first(&self, n: u32) -> Option<Lit> {
+        let c = self.canon(Lit::new(n, false));
+        (c.node() < self.cone.split()).then_some(c)
+    }
+
+    fn hashed(&self, n: u32) -> bool {
+        self.by_hash[n as usize]
+    }
+}
+
+impl<'a> Run<'a> {
+    fn new(task: &Task<'a>, shared: &'a SharedOpts, job: &'a Job) -> Result<Run<'a>, ProveError> {
+        let cone = task.cone;
+        let n = cone.len();
+        let mark = marks(cone, task.goals.iter().map(|g| g.lits()));
+        let mut pairs: Vec<(u32, u32)> = Vec::new();
+        for g in (1..cone.end()).filter(|&g| mark[g as usize] && cone.is_gate(g)) {
+            pairs.extend(cone.fanins(g).map(|f| (f.node(), g)));
+        }
+        Ok(Run {
+            cone,
+            goals: task.goals,
+            opts: task.opts,
+            shared,
+            job,
+            mark,
+            to: (0..cone.end()).map(|n| Lit::new(n, false)).collect(),
+            last: (0..cone.end()).collect(),
+            next: vec![0; n],
+            by_hash: vec![false; n],
+            fresh: Vec::new(),
+            fanouts: Fanouts::empty(),
+            readers: csr_from_pairs(n, &pairs)?,
+            table: HashTable::new(),
+            digest: vec![0; n],
+            flip: vec![false; n],
+            tries: vec![0; n],
+            open: vec![false; n],
+            rung: vec![0; n],
+            label: vec![0; n],
+            sim: Sim::new(cone)?,
+            words: 0,
+            first: Vec::new(),
+            verdicts: vec![Verdict::Open(Cause::NotAsked); task.goals.len()],
+            steps: Vec::new(),
+            stats: Stats::default(),
+            const0: 0,
+            tables: Tables::default(),
+        })
+    }
+
+    fn canon(&self, l: Lit) -> Lit {
+        self.to[l.node() as usize].flip(l.is_compl())
+    }
+
+    fn is_replaced(&self, n: u32) -> bool {
+        self.to[n as usize].node() != n
+    }
+
+    /// The whole run: hashing, the hints, the reduction, the sweep, the goals and the escalation.
+    fn all(mut self, task: &Task<'_>, left: &mut u64) -> Result<Outcome, ProveError> {
+        let mut above = BinaryHeap::new();
+        for n in 1..self.cone.end() {
+            if self.mark[n as usize] && self.cone.is_gate(n) {
+                self.hash_gate(n, &mut above);
+                // The gates above are still to come.
+                above.clear();
+            }
+        }
+        let all = self.opts.sim_words.max(1);
+        let mut at = 0;
+        while at < all {
+            let w = BATCH.min(all - at);
+            self.simulate(w, &[])?;
+            at += w;
+        }
+        self.settle_goals();
+        if self.any_open() {
+            let mut live = self.order(false);
+            if !task.hints.is_empty() {
+                self.hints(task.hints, &mut live)?;
+            }
+        }
+        if self.any_open() {
+            if self.opts.local {
+                let mut first = self.order(true);
+                let effort = Effort {
+                    budget: self.opts.budget,
+                    rung: 0,
+                    over: OverOpen::Ask,
+                };
+                self.rounds(Kind::Reduce, &mut first, effort, None)?;
+                self.fanouts = Fanouts::new(self.cone, &self.mark, &self);
+                self.fresh.clear();
+                let all = self.cone.split()..self.cone.end();
+                let gates = all.filter(|&n| {
+                    self.mark[n as usize] && self.cone.is_gate(n) && !self.is_replaced(n)
+                });
+                self.match_first(gates.collect());
+            }
+            let mut live = self.order(false);
+            // First everything whose logic is decided. The pairs that stay open are the roots of
+            // what is hard; the nodes over them wait while the roots get more effort.
+            let base = Effort {
+                budget: self.opts.budget,
+                rung: 0,
+                over: OverOpen::Leave,
+            };
+            self.stats.rounds = self.rounds(Kind::Sweep, &mut live, base, None)?;
+            if !task.stop_at_open {
+                self.stats.rounds += self.roots(&mut live, base, left)?;
+            }
+            let rest = Effort {
+                over: OverOpen::Tenth,
+                ..base
+            };
+            self.stats.rounds += self.rounds(Kind::Sweep, &mut live, rest, None)?;
+            self.settle_goals();
+        }
+        self.ask_goals(task.stop_at_open, left)?;
+        let steps = u32::try_from(self.steps.len()).unwrap_or(u32::MAX);
+        for v in &mut self.verdicts {
+            if let Verdict::Proved { steps: s } = v {
+                *s = steps;
+            }
+        }
+        Ok(Outcome {
+            verdicts: self.verdicts,
+            steps: self.steps,
+            stats: self.stats,
+        })
+    }
+
+    fn any_open(&self) -> bool {
+        self.verdicts.iter().any(Verdict::is_open)
+    }
+
+    /// Proves the open goals that the merges decide.
+    fn settle_goals(&mut self) {
+        for k in 0..self.goals.len() {
+            if self.verdicts[k].is_open() && self.holds(self.goals[k]) {
+                self.verdicts[k] = Verdict::Proved { steps: 0 };
+            }
+        }
+    }
+
+    fn holds(&self, g: Goal) -> bool {
+        match g {
+            Goal::Equal(a, b) => self.canon(a) == self.canon(b),
+            Goal::BothZero(a, b) => [a, b].iter().all(|&l| self.canon(l) == Lit::FALSE),
+        }
+    }
+
+    // ------------------------------------------------------------------ merges and hashing
+
+    /// Makes the literals `a` and `b`, which are proved equal, one: the later node is replaced by
+    /// the earlier. The gates that read what was replaced go to `heap`.
+    fn join(&mut self, a: Lit, b: Lit, heap: &mut BinaryHeap<Reverse<u32>>) {
+        let (a, b) = (self.canon(a), self.canon(b));
+        if a.node() == b.node() {
+            debug_assert_eq!(a, b, "a node is proved equal to its complement");
+            return;
+        }
+        let (hi, lo) = if a.node() > b.node() { (a, b) } else { (b, a) };
+        let to = lo.flip(hi.is_compl());
+        self.fresh.push(hi.node());
+        // `hi` and every node that it stands for.
+        let mut n = hi.node();
+        loop {
+            let c = self.to[n as usize].is_compl();
+            self.to[n as usize] = to.flip(c);
+            heap.extend(self.readers.row(n as usize).iter().map(|&g| Reverse(g)));
+            if self.next[n as usize] == 0 {
+                break;
+            }
+            n = self.next[n as usize];
+        }
+        let l = self.last[lo.node() as usize];
+        self.next[l as usize] = hi.node();
+        self.last[lo.node() as usize] = self.last[hi.node() as usize];
+    }
+
+    /// Hashes the gates of `heap`, the earliest first, and the gates above every merge that this
+    /// makes.
+    fn settle(&mut self, mut heap: BinaryHeap<Reverse<u32>>) {
+        while let Some(Reverse(n)) = heap.pop() {
+            while heap.peek() == Some(&Reverse(n)) {
+                heap.pop();
+            }
+            if !self.is_replaced(n) {
+                self.hash_gate(n, &mut heap);
+            }
+        }
+    }
+
+    /// Merges gate `n` with the literal of the same structure, or enters it in the table.
+    fn hash_gate(&mut self, n: u32, heap: &mut BinaryHeap<Reverse<u32>>) {
+        let me = Lit::new(n, false);
+        let [f, g] = self.cone.fanins(n);
+        let entry = match shape(self.cone.is_xor(n), self.canon(f), self.canon(g)) {
+            Shape::Same(l) => l,
+            Shape::Key(key, c) => {
+                let k = packed(key);
+                let same = |e: &(u64, Lit)| e.0 == k;
+                let hash = |e: &(u64, Lit)| sc_sim::mix(e.0);
+                let e = self.table.entry(sc_sim::mix(k), same, hash);
+                e.or_insert((k, me.flip(c))).get().1.flip(c)
+            }
+        };
+        let same = self.canon(entry);
+        if same == me {
+            return;
+        }
+        // The later node is merged. When that is the gate of the entry (or what it stands for),
+        // the step is about the gate of the entry: it has the structure, and `n` is before it.
+        let (a, b) = if same.node() > n {
+            (entry, me)
+        } else {
+            (me, same)
+        };
+        self.steps.push(Step {
+            a,
+            b,
+            by: Rule::Hash,
+        });
+        self.stats.hashed += 1;
+        self.by_hash[a.node() as usize] = true;
+        self.join(a, b, heap);
+    }
+
+    /// Merges the gates of `seeds`, gates of the second side, that [`local_match`] finds a literal
+    /// of the first side for, then the gates above every merge, until it finds none. Each pass
+    /// reads the merges of the passes before, in parallel over the gates, and is committed in
+    /// their order.
+    ///
+    /// The match that a task tries on its own cone sees only the candidates that it copied. This
+    /// one sees the whole first side: where many nodes have equal values on every pattern, the
+    /// partner of a gate is found by its place in the logic and not by its class.
+    fn match_first(&mut self, mut seeds: Vec<u32>) {
+        while !seeds.is_empty() {
+            let found = map_range(seeds.len(), |i| {
+                local_match(self.cone, self, &self.fanouts, seeds[i])
+            });
+            let mut heap = BinaryHeap::new();
+            for (&n, l) in seeds.iter().zip(found) {
+                if let Some(l) = l {
+                    let a = Lit::new(n, false);
+                    self.steps.push(Step {
+                        a,
+                        b: l,
+                        by: Rule::Table,
+                    });
+                    self.stats.merged += 1;
+                    self.join(a, l, &mut heap);
+                }
+            }
+            self.settle(heap);
+            seeds = self.above();
+        }
+    }
+
+    /// The gates of the second side that are not merged and read a node replaced since the last
+    /// call, through at most [`ABOVE`] gates that are not merged, in order.
+    fn above(&mut self) -> Vec<u32> {
+        let split = self.cone.split();
+        let mut out: Vec<u32> = Vec::new();
+        let mut from = std::mem::take(&mut self.fresh);
+        for _ in 0..ABOVE {
+            let mut next: Vec<u32> = Vec::new();
+            for &n in &from {
+                let reads = self.readers.row(n as usize).iter().copied();
+                next.extend(reads.filter(|&g| g >= split && !self.is_replaced(g)));
+            }
+            next.sort_unstable();
+            next.dedup();
+            out.extend(&next);
+            from = next;
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    // ------------------------------------------------------------------ patterns
+
+    /// Simulates `words` more words of patterns on the whole cone: `fixed[w]` gives some leaves of
+    /// word `w` a value, and the others are random. Every digest takes the words in, and an open
+    /// goal that they refute is refuted.
+    fn simulate(&mut self, words: u32, fixed: &[Vec<(u32, u64)>]) -> Result<(), ProveError> {
+        let leaves = self.cone.leaves();
+        let base = self.words;
+        self.words += u64::from(words);
+        // One stream for each leaf; the block of a word is part of the seed.
+        let mut pats: Patterns = keyed(
+            sc_sim::mix(self.opts.seed ^ base),
+            (0..leaves).map(u64::from),
+            words,
+        );
+        for (w, leaves) in fixed.iter().enumerate() {
+            for &(i, x) in leaves {
+                pats.row_mut(i)[w] = x;
+            }
+        }
+        if base == 0 {
+            self.first = (0..leaves).map(|i| pats.row(i)[0]).collect();
+        }
+        let v = self.sim.run(&pats)?;
+        let n = self.cone.len();
+        if base == 0 {
+            self.flip = map_range(n, |k| v.node(node(k))[0] & 1 == 1);
+        }
+        let (old, flip) = (&self.digest, &self.flip);
+        self.digest = map_range(n, |k| {
+            let m = if flip[k] { u64::MAX } else { 0 };
+            v.node(node(k))
+                .iter()
+                .fold(old[k], |h, &w| digest(h, w ^ m))
+        });
+        for (g, d) in self.goals.iter().zip(&mut self.verdicts) {
+            if let Goal::Equal(a, b) = *g
+                && d.is_open()
+                && let Some(p) = v.first_difference(a, b)
+            {
+                *d = Verdict::Refuted((0..leaves).map(|i| pats.bit(i, p)).collect());
+            }
+        }
+        Ok(())
+    }
+
+    /// Splits the classes by the counterexamples of a round.
+    fn refine(&mut self, words: &Packed) -> Result<(), ProveError> {
+        for c in words.words.chunks(BATCH as usize) {
+            self.simulate(u32::try_from(c.len()).unwrap_or(BATCH), c)?;
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------ rounds
+
+    /// The gates of one side in the logic of the goals that are still open, in a depth-first order
+    /// from them, fanins first.
+    fn order(&self, first: bool) -> Vec<u32> {
+        let split = self.cone.split();
+        let mut seen = vec![false; self.cone.len()];
+        let mut out = Vec::new();
+        let open = self.goals.iter().zip(&self.verdicts);
+        for (g, _) in open.filter(|(_, v)| v.is_open()) {
+            for l in g.lits() {
+                let mut stack = vec![(l.node(), false)];
+                while let Some((n, done)) = stack.pop() {
+                    if done {
+                        out.push(n);
+                        continue;
+                    }
+                    if seen[n as usize] || !self.cone.is_gate(n) || (n < split) != first {
+                        continue;
+                    }
+                    seen[n as usize] = true;
+                    stack.push((n, true));
+                    let [a, b] = self.cone.fanins(n);
+                    stack.push((b.node(), false));
+                    stack.push((a.node(), false));
+                }
+            }
+        }
+        out
+    }
+
+    /// The nodes of the first side that are not replaced, by digest and then in order, after the
+    /// constant: the members of every class.
+    fn members(&self) -> Vec<(u64, u32)> {
+        let mut v: Vec<(u64, u32)> = (0..self.cone.split())
+            .filter(|&n| n == 0 || (self.mark[n as usize] && !self.is_replaced(n)))
+            .map(|n| (self.digest[n as usize], n))
+            .collect();
+        sort_by_key(&mut v, |e| *e);
+        v
+    }
+
+    /// Runs rounds until no node of `live` has a candidate. With `ladder` the calls of a round are
+    /// limited by the allowance and charged to it, and the rounds stop when a call does not fit.
+    /// Gives the number of rounds.
+    fn rounds(
+        &mut self,
+        kind: Kind,
+        live: &mut Vec<u32>,
+        effort: Effort,
+        mut ladder: Option<&mut Ladder>,
+    ) -> Result<u32, ProveError> {
+        let mut rounds = 0;
+        let hints = HintTable::of_rows(Vec::new());
+        let tries = match ladder {
+            Some(_) => 1,
+            None => MEMBERS.min(self.opts.members.max(1) as usize),
+        };
+        // Whether the calls are long, so that a few of them make a task: in the escalation, and
+        // after a round that left more pairs open than it merged.
+        let mut hard = ladder.is_some();
+        loop {
+            let members = self.members();
+            // The class of each live node, as the place of its first member.
+            let zero = self.digest[0];
+            let probe0 = kind == Kind::Sweep && self.const0 < CONST0_MISS_LIMIT;
+            let class: Vec<Option<u32>> = {
+                let (s, live) = (&*self, &*live);
+                map_range(live.len(), |i| {
+                    let n = live[i];
+                    let d = s.digest[n as usize];
+                    if s.is_replaced(n) || s.tries[n as usize] >= TRIES || (d == zero && !probe0) {
+                        return None;
+                    }
+                    let at = members.partition_point(|e| e.0 < d);
+                    let first = members.get(at).filter(|e| e.0 == d)?.1;
+                    (first < n).then(|| node(at))
+                })
+            };
+            let met = (kind == Kind::Reduce).then(|| self.met(&members));
+            let asks = |i: usize| class[i].filter(|&c| met.as_ref().is_none_or(|m| m[c as usize]));
+            let limit = ladder.as_ref().map(|l| calls(l, effort.budget));
+            if limit == Some(0) {
+                break;
+            }
+            let cap = match (effort.over, hard) {
+                (OverOpen::Leave, _) if ladder.is_some() => ROOTS,
+                (_, true) => HARD,
+                _ => self.shared.pairs,
+            };
+            let with = |i| asks(i).map(|c| members[c as usize].1);
+            let wait = effort.over == OverOpen::Leave;
+            let limits = (cap, limit, wait);
+            let (parts, settled) = self.assign(live, limits, |i| asks(i).is_some(), with);
+            if parts.is_empty() {
+                if settled {
+                    continue;
+                }
+                break;
+            }
+            rounds += 1;
+            let span = tracing::info_span!(
+                "shared_round",
+                ?kind,
+                live = live.len(),
+                tasks = parts.len(),
+                pairs = parts.iter().map(|p| p.pairs).sum::<u32>(),
+                merged = tracing::field::Empty,
+                open = tracing::field::Empty,
+                conflicts = tracing::field::Empty
+            )
+            .entered();
+            let candidates = |n: u32| {
+                let d = self.digest[n as usize];
+                let at = members.partition_point(|e| e.0 < d);
+                members[at..]
+                    .iter()
+                    .take_while(move |e| e.0 == d && e.1 < n)
+                    .take(tries)
+                    .map(|e| e.1)
+                    .collect::<Vec<u32>>()
+            };
+            let (found, words) = self.run(&parts, |s, p, solver, job, at| {
+                let how = (kind, effort, node(tries));
+                s.sweep_part(how, (p, &hints), &candidates, (solver, job), at)
+            })?;
+            let open: usize = found.iter().map(|f| f.open.len()).sum();
+            let merged: usize = found.iter().map(|f| f.merged as usize).sum();
+            hard = ladder.is_some() || open > merged;
+            let conflicts: u64 = found.iter().map(|f| f.conflicts).sum();
+            if let Some(l) = ladder.as_deref_mut() {
+                l.charge(conflicts);
+            }
+            span.record("merged", merged);
+            span.record("open", open);
+            span.record("conflicts", conflicts);
+            let idle = found
+                .iter()
+                .all(|f| f.steps.is_empty() && f.open.is_empty() && f.refuted.is_empty());
+            for &n in found.iter().flat_map(|f| &f.open) {
+                self.rung[n as usize] = effort.rung;
+            }
+            self.commit(found, &words)?;
+            if idle || (ladder.is_some() && effort.over == OverOpen::Leave) {
+                // Every node of the round was left for later: the next round would do the same. Or
+                // the roots had their call: what is over them is asked with the base effort.
+                break;
+            }
+        }
+        // What stays in question when the allowance ends holds no task any more.
+        for &n in &*live {
+            self.label[n as usize] = 0;
+        }
+        Ok(rounds)
+    }
+
+    /// Per place in `members`, whether a node of the second side that is not merged into the
+    /// first has the digest of the class.
+    fn met(&self, members: &[(u64, u32)]) -> Vec<bool> {
+        let split = self.cone.split() as usize;
+        let at: Vec<Option<usize>> = map_range(self.cone.len() - split, |k| {
+            let n = split + k;
+            if !self.mark[n] || !self.cone.is_gate(node(n)) || self.is_replaced(node(n)) {
+                return None;
+            }
+            let d = self.digest[n];
+            let at = members.partition_point(|e| e.0 < d);
+            members.get(at).is_some_and(|e| e.0 == d).then_some(at)
+        });
+        let mut met = vec![false; members.len()];
+        for i in at.into_iter().flatten() {
+            met[i] = true;
+        }
+        met
+    }
+
+    /// Gives the nodes of `live` to tasks. `asks(i)` tells whether node `i` of the list has a
+    /// candidate, `with(i)` the candidate whose logic it waits for too. A node that is merged, or
+    /// that has no candidate and nothing open below it, leaves the list. At most `limit` nodes with
+    /// a candidate are given out, and at most `cap` to a task. With `wait` the nodes over a node
+    /// whose pair is open wait. Tells whether a node left the list.
+    fn assign(
+        &mut self,
+        live: &mut Vec<u32>,
+        (cap, limit, wait): (u32, Option<u64>, bool),
+        asks: impl Fn(usize) -> bool,
+        with: impl Fn(usize) -> Option<u32>,
+    ) -> (Vec<Part>, bool) {
+        // An open node that is not reached yet in this round makes its readers wait: after a merge
+        // a gate can read a node that is later in the list.
+        for &n in &*live {
+            self.label[n as usize] = WAITS;
+        }
+        let cap = cap.max(1);
+        let mut left = limit.unwrap_or(u64::MAX);
+        // The tasks as sets that can be joined: the parent, and the pairs of a root.
+        let mut up: Vec<u32> = vec![0];
+        let mut size: Vec<u32> = vec![0];
+        let mut filling = 0u32;
+        let mut taken: Vec<(u32, u32, bool)> = Vec::new();
+        let mut kept = Vec::with_capacity(live.len());
+        for (i, &n) in live.iter().enumerate() {
+            if self.is_replaced(n) {
+                self.label[n as usize] = 0;
+                continue;
+            }
+            if wait && self.open[n as usize] {
+                kept.push(n);
+                continue;
+            }
+            let mut below = 0u32;
+            let reads = self.cone.fanins(n).map(|f| self.canon(f).node());
+            for f in reads.into_iter().chain(with(i)) {
+                below = join_labels(below, self.label[f as usize], (&mut up, &mut size), cap);
+            }
+            let pair = asks(i);
+            let l = match below {
+                0 if !pair => {
+                    self.label[n as usize] = 0;
+                    continue;
+                }
+                WAITS => WAITS,
+                _ if pair && left == 0 => WAITS,
+                0 => {
+                    if filling == 0 || size[root(&mut up, filling) as usize] >= cap {
+                        filling = node(up.len());
+                        up.push(filling);
+                        size.push(0);
+                    }
+                    filling
+                }
+                t if pair && size[t as usize] >= cap => WAITS,
+                t => t,
+            };
+            self.label[n as usize] = l;
+            if l != WAITS {
+                if pair {
+                    size[root(&mut up, l) as usize] += 1;
+                    left -= 1;
+                }
+                taken.push((l, n, pair));
+            }
+            kept.push(n);
+        }
+        let settled = kept.len() < live.len();
+        *live = kept;
+        let mut part_of = vec![u32::MAX; up.len()];
+        let mut parts: Vec<Part> = Vec::new();
+        for (l, n, pair) in taken {
+            let r = root(&mut up, l) as usize;
+            if part_of[r] == u32::MAX {
+                part_of[r] = node(parts.len());
+                parts.push(Part {
+                    nodes: Vec::new(),
+                    pairs: 0,
+                });
+            }
+            let p = &mut parts[part_of[r] as usize];
+            p.nodes.push((n, pair));
+            p.pairs += u32::from(pair);
+        }
+        for p in &mut parts {
+            p.nodes.sort_unstable();
+        }
+        (parts, settled)
+    }
+
+    /// Runs `f` on every item in parallel, each on a solver and a child job of its own, and takes
+    /// the work and the counterexamples in, in the order of the items.
+    ///
+    /// Each child may do the work that is left when the round starts: that is known without the
+    /// other tasks, so a task stops at the same place at any thread count. A run whose budget ends
+    /// can overrun it by the tasks that run at once, [`WAITING`] for each thread.
+    ///
+    /// Memory: the counterexamples of [`WAITING`] tasks for each thread and those of the round
+    /// ([`Packed`]), next to one task for each thread.
+    fn run<P: Weight + Sync>(
+        &self,
+        items: &[P],
+        f: impl Fn(&Self, &P, &mut dyn SatSolver, &Job, &mut Vec<u32>) -> Result<Found, ProveError>
+        + Sync,
+    ) -> Result<(Vec<Found>, Packed), ProveError> {
+        let budget = self.job.remaining();
+        let one = |_, p: &P| {
+            let child = self.job.child(budget);
+            let mut solver = BatSolver::new();
+            let mut tables = self.tables.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut at = tables.pop().unwrap_or_default();
+            drop(tables);
+            let mut r = f(self, p, &mut solver, &child, &mut at);
+            if let Ok(r) = &mut r {
+                r.conflicts = solver.stats().conflicts;
+                // A task that failed did not clear its table.
+                let mut tables = self.tables.lock().unwrap_or_else(PoisonError::into_inner);
+                tables.push(at);
+            }
+            Ok((r, child.progress().done))
+        };
+        let mut out = Vec::with_capacity(items.len());
+        let mut words = Packed::default();
+        for batch in items.chunks(WAITING * threads()) {
+            for (r, work) in try_map_costed(batch, Weight::weight, one)? {
+                self.job.charge(work)?;
+                let mut r = r?;
+                for w in r.words.drain(..) {
+                    words.add(w);
+                }
+                out.push(r);
+            }
+        }
+        Ok((out, words))
+    }
+
+    /// Takes in what the tasks of a round found, in the order of the tasks, and the
+    /// counterexamples of them all.
+    fn commit(&mut self, found: Vec<Found>, words: &Packed) -> Result<(), ProveError> {
+        let mut heap = BinaryHeap::new();
+        for f in found {
+            for s in &f.steps {
+                self.join(s.a, s.b, &mut heap);
+            }
+            self.steps.extend(f.steps);
+            for n in f.open {
+                self.open[n as usize] = true;
+                self.tries[n as usize] = TRIES;
+            }
+            for n in f.refuted {
+                self.tries[n as usize] += 1;
+            }
+            self.stats.merged += f.merged;
+            self.stats.hashed += f.hashed;
+            self.stats.hints = self.stats.hints.plus(f.hints);
+            self.stats.exhausted |= f.exhausted;
+            self.const0 += f.const0;
+        }
+        self.settle(heap);
+        if !self.fanouts.is_empty() {
+            let seeds = self.above();
+            self.match_first(seeds);
+        }
+        self.refine(words)
+    }
+
+    // ------------------------------------------------------------------ tasks
+
+    /// One task of a round on its own cone.
+    fn sweep_part(
+        &self,
+        (kind, effort, tries): (Kind, Effort, u32),
+        (part, hints): (&Part, &HintTable),
+        candidates: &dyn Fn(u32) -> Vec<u32>,
+        (solver, job): (&mut dyn SatSolver, &Job),
+        at: &mut Vec<u32>,
+    ) -> Result<Found, ProveError> {
+        let roots: Vec<u32> = part
+            .nodes
+            .iter()
+            .flat_map(|&(n, pair)| {
+                let with = match (pair, kind) {
+                    (false, _) => Vec::new(),
+                    (true, Kind::Hints) => hints.of(n).iter().map(|h| h.1.node()).collect(),
+                    (true, _) => candidates(n),
+                };
+                with.into_iter().chain([n])
+            })
+            .collect();
+        let copy = Copied::new(self.cone, |l| self.canon(l), roots.into_iter(), at);
+        let cone = &copy.cone;
+        let opts = ProveOpts {
+            budget: effort.budget,
+            members: self.opts.members.min(tries),
+            ..*self.opts
+        };
+        // Every node of the copy is in the logic of the task.
+        let mark = vec![true; cone.len()];
+        let mut own = vec![false; cone.len()];
+        let mut asked = vec![false; cone.len()];
+        for &(n, pair) in &part.nodes {
+            own[at[n as usize] as usize] = true;
+            asked[at[n as usize] as usize] = pair;
+        }
+        let first: Vec<u64> = copy
+            .leaves
+            .iter()
+            .map(|&i| self.first[i as usize])
+            .collect();
+        let sim = LazySim::new(cone);
+        let limits = (self.shared.conflicts, CONST0_MISS_TASK);
+        let mut p = Pass::part(cone, (&opts, &mark, &sim), first, (solver, job), limits);
+        let mut out = Found::default();
+        p.rehash(1..cone.split());
+        p.rehash(cone.split()..cone.end());
+        if kind == Kind::Hints {
+            // The hint of a gate that is not asked only says that the gate is the output of a cell,
+            // so its literal does not matter.
+            let mut rows = Vec::new();
+            for (k, &n) in (0..).zip(&copy.from) {
+                for &(_, l) in hints.of(n) {
+                    let c = self.canon(l);
+                    rows.push((k, Lit::new(at[c.node() as usize], c.is_compl())));
+                }
+            }
+            p.hint_nodes(&HintTable::of_rows(rows), (&own, &asked), &mut out.hints)?;
+        } else {
+            let digest = |n: u32| {
+                let g = copy.from[n as usize] as usize;
+                (self.digest[g], self.flip[g])
+            };
+            let mut classes = Classes::of_digests(cone, digest, &asked);
+            if kind == Kind::Reduce {
+                p.reduce_first(&mut classes, None, (&own, &asked))?;
+            } else {
+                p.set_fanouts();
+                // A node of the first side has no pair that a node over it could wait for.
+                let split = self.cone.split();
+                let open = copy
+                    .from
+                    .iter()
+                    .map(|&n| n >= split && self.open[n as usize]);
+                p.set_open(open.collect(), effort.over);
+                p.sweep_second(&mut classes, &own)?;
+            }
+        }
+        for &n in p.left() {
+            asked[n as usize] = false;
+            out.left.push(copy.from[n as usize]);
+        }
+        if kind != Kind::Hints {
+            for n in p.open_nodes() {
+                asked[n as usize] = false;
+                out.open.push(copy.from[n as usize]);
+            }
+            // What was asked and is not merged, open or left is refuted.
+            for (n, &g) in (0..).zip(&copy.from) {
+                if asked[n as usize] && !p.miter.enc.is_replaced(n) {
+                    out.refuted.push(g);
+                }
+            }
+        }
+        for w in p.words() {
+            let leaves = copy.leaves.iter().copied();
+            out.words.push(leaves.zip(w.iter().copied()).collect());
+        }
+        out.merged = p.merged;
+        out.hashed = p.hashed;
+        out.const0 = p.const0_misses;
+        out.exhausted = p.exhausted;
+        out.steps = copy.steps(&p.miter.steps);
+        copy.clear(at);
+        Ok(out)
+    }
+
+    /// Asks the goals `goals` (by number) on one solver.
+    fn goal_part(
+        &self,
+        goals: &[usize],
+        budget: Budget,
+        (solver, job): (&mut dyn SatSolver, &Job),
+        at: &mut Vec<u32>,
+    ) -> Result<Found, ProveError> {
+        let roots = goals.iter().flat_map(|&k| self.goals[k].lits());
+        let copy = Copied::new(self.cone, |l| self.canon(l), roots.map(Lit::node), at);
+        let mark = vec![true; copy.cone.len()];
+        let first: Vec<u64> = copy
+            .leaves
+            .iter()
+            .map(|&i| self.first[i as usize])
+            .collect();
+        let sim = LazySim::new(&copy.cone);
+        let with = (self.opts, &*mark, &sim);
+        let limits = (u64::MAX, CONST0_MISS_TASK);
+        let mut p = Pass::part(&copy.cone, with, first, (solver, job), limits);
+        let mut out = Found::default();
+        for &k in goals {
+            let lit = |l: Lit| {
+                let c = self.canon(l);
+                Lit::new(at[c.node() as usize], c.is_compl())
+            };
+            let g = match self.goals[k] {
+                Goal::Equal(a, b) => Goal::Equal(lit(a), lit(b)),
+                Goal::BothZero(a, b) => Goal::BothZero(lit(a), lit(b)),
+            };
+            p.miter.restart_if_due();
+            out.verdicts.push(match p.decide(g, budget, true)? {
+                Verdict::Refuted(v) => Verdict::Refuted(copy.assignment(&v, self.cone.leaves())),
+                v => v,
+            });
+        }
+        out.steps = copy.steps(&p.miter.steps);
+        copy.clear(at);
+        Ok(out)
+    }
+
+    // ------------------------------------------------------------------ hints
+
+    /// Asks the hints first, in rounds, then takes the gates inside proved cells out of the logic
+    /// that is swept.
+    fn hints(&mut self, hints: &[Hint], live: &mut Vec<u32>) -> Result<(), ProveError> {
+        let table = HintTable::new(self.cone, hints);
+        self.stats.hints.given = table.len() as u64;
+        // A hint that the patterns refute is not asked.
+        let same = |n: u32, l: Lit| {
+            let (a, b) = (l.node() as usize, n as usize);
+            self.digest[a] == self.digest[b] && self.flip[a] ^ l.is_compl() == self.flip[b]
+        };
+        let mut asked: Vec<bool> = vec![false; self.cone.len()];
+        let mut refuted = 0;
+        for &n in &*live {
+            if !self.is_replaced(n) {
+                let of = table.of(n);
+                let ok = of.iter().filter(|h| same(n, h.1)).count();
+                refuted += (of.len() - ok) as u64;
+                asked[n as usize] = ok > 0;
+            }
+        }
+        self.stats.hints.refuted += refuted;
+        let table = table.keep(same);
+        loop {
+            let list = live.clone();
+            let (parts, settled) = self.assign(
+                live,
+                (self.shared.pairs, None, false),
+                |i| asked[list[i] as usize],
+                |_| None,
+            );
+            if parts.is_empty() {
+                if settled {
+                    continue;
+                }
+                break;
+            }
+            let given: usize = parts.iter().map(|p| p.pairs as usize).sum();
+            for &(n, _) in parts.iter().flat_map(|p| &p.nodes) {
+                asked[n as usize] = false;
+            }
+            let (found, words) = self.run(&parts, |s, p, solver, job, at| {
+                let effort = Effort {
+                    budget: s.opts.budget,
+                    rung: 0,
+                    over: OverOpen::Ask,
+                };
+                s.sweep_part(
+                    (Kind::Hints, effort, 1),
+                    (p, &table),
+                    &|_| Vec::new(),
+                    (solver, job),
+                    at,
+                )
+            })?;
+            for &n in found.iter().flat_map(|f| &f.left) {
+                asked[n as usize] = true;
+            }
+            let left: usize = found.iter().map(|f| f.left.len()).sum();
+            self.commit(found, &words)?;
+            if left == given {
+                // No task asked anything: the next round would do the same.
+                break;
+            }
+        }
+        // The gates of the second side on a path from an open goal that avoids every gate merged
+        // into the first side: the others are inside proved cells.
+        self.settle_goals();
+        let split = self.cone.split();
+        let mut reach = vec![false; self.cone.len()];
+        for (g, _) in self
+            .goals
+            .iter()
+            .zip(&self.verdicts)
+            .filter(|(_, v)| v.is_open())
+        {
+            reach[self.canon(g.lits()[1]).node() as usize] = true;
+        }
+        for n in (split..self.cone.end()).rev() {
+            if reach[n as usize] && self.cone.is_gate(n) {
+                for f in self.cone.fanins(n) {
+                    reach[self.canon(f).node() as usize] = true;
+                }
+            }
+        }
+        for (n, &reach) in reach.iter().enumerate().skip(split as usize) {
+            self.mark[n] &= reach;
+            if !reach {
+                self.tries[n] = TRIES;
+            }
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------ goals
+
+    /// Asks the open goals, then escalates the ones that stay open.
+    fn ask_goals(&mut self, stop: bool, left: &mut u64) -> Result<(), ProveError> {
+        self.stats.asked = node(self.goals.len());
+        let mut budget = self.opts.budget;
+        for wave in self.open_goals().chunks(WAVE_GOALS) {
+            let groups: Vec<Vec<usize>> = wave.chunks(GOALS).map(<[usize]>::to_vec).collect();
+            self.goal_wave(&groups, budget)?;
+            let open = wave.iter().filter(|&&k| self.verdicts[k].is_open()).count();
+            if open * 8 > wave.len() * 7 {
+                // Hardly a goal is decided by a call: the rest gets a tenth of it.
+                budget = Budget::conflicts((first_rung(self.opts) / 10).max(1));
+            }
+        }
+        self.stats.exhausted |= self.any_open();
+        if stop && self.any_open() {
+            self.stats.stopped = true;
+            return Ok(());
+        }
+        let mut ladder = Ladder::new(first_rung(self.opts), *left);
+        let r = self.escalate(&mut ladder);
+        *left = ladder.left();
+        r
+    }
+
+    fn open_goals(&self) -> Vec<usize> {
+        (0..self.goals.len())
+            .filter(|&k| self.verdicts[k].is_open())
+            .collect()
+    }
+
+    /// Asks groups of goals in parallel and takes the answers in. Gives the conflicts used.
+    fn goal_wave(&mut self, groups: &[Vec<usize>], budget: Budget) -> Result<u64, ProveError> {
+        let (mut found, words) = self.run(groups, |s, g, solver, job, at| {
+            s.goal_part(g, budget, (solver, job), at)
+        })?;
+        for (g, f) in groups.iter().zip(&mut found) {
+            for (&k, v) in g.iter().zip(f.verdicts.drain(..)) {
+                self.verdicts[k] = v;
+            }
+        }
+        let used = found.iter().map(|f| f.conflicts).sum();
+        self.commit(found, &words)?;
+        self.settle_goals();
+        Ok(used)
+    }
+
+    /// Asks the open pairs of `live` again, with the budget of a call doubled each time, while the
+    /// nodes over them wait: a pair that is proved this way decides most of what is over it
+    /// without a long call. It ends when no pair is open, or before the calls of a rung could take
+    /// the allowance `left` below its half, which is for the goals; and after [`ROOT_RUNGS`] when
+    /// the calls could cost more than asking what waits. Gives the rounds.
+    fn roots(
+        &mut self,
+        live: &mut Vec<u32>,
+        base: Effort,
+        left: &mut u64,
+    ) -> Result<u32, ProveError> {
+        let keep = *left / 2;
+        let mut ladder = Ladder::new(first_rung(self.opts), *left);
+        let mut rounds = 0;
+        for rung in 1.. {
+            let budget = ladder.double();
+            let open = |r: &Run<'_>, n: u32| r.open[n as usize] && !r.is_replaced(n);
+            let count = live.iter().filter(|&&n| open(self, n)).count() as u64;
+            let cost = count.saturating_mul(budget);
+            // What waits is asked with a tenth of the budget of a call when the roots stay open.
+            let waits = (live.len() as u64).saturating_mul(first_rung(self.opts) / 10);
+            if count == 0
+                || cost > ladder.left().saturating_sub(keep)
+                || (rung > ROOT_RUNGS && cost > waits)
+            {
+                break;
+            }
+            for &n in &*live {
+                if open(self, n) {
+                    self.ask_again(n);
+                }
+            }
+            let effort = Effort {
+                budget: Budget::conflicts(budget),
+                rung,
+                over: OverOpen::Leave,
+            };
+            // The roots alone, each task a few of them; then what they decided, at the base effort.
+            rounds += self.rounds(Kind::Sweep, live, effort, Some(&mut ladder))?;
+            rounds += self.rounds(Kind::Sweep, live, base, None)?;
+        }
+        *left = ladder.left();
+        Ok(rounds)
+    }
+
+    /// Gives node `n`, whose pair is open, one more try.
+    fn ask_again(&mut self, n: u32) {
+        self.open[n as usize] = false;
+        self.tries[n as usize] = TRIES - 1;
+    }
+
+    /// The rounds of the escalation: in each the budget of a call doubles; the open goals are
+    /// asked, then the open pairs in their logic are swept again. The rounds stop when every goal
+    /// is decided or a call does not fit in the allowance.
+    fn escalate(&mut self, ladder: &mut Ladder) -> Result<(), ProveError> {
+        for rung in 1.. {
+            if !self.any_open() {
+                break;
+            }
+            let budget = Budget::conflicts(ladder.double());
+            let mut queue = self.open_goals();
+            while !queue.is_empty() {
+                let k = usize::try_from(calls(ladder, budget).min(WAVE)).unwrap_or(1);
+                if k == 0 {
+                    return Ok(());
+                }
+                let rest = queue.split_off(k.min(queue.len()));
+                // Goals next to each other share logic, and so what a solver learns: with many
+                // open they are asked a few at a time.
+                let few = (queue.len() / TASKS).clamp(1, GOALS);
+                let groups: Vec<Vec<usize>> = queue.chunks(few).map(<[usize]>::to_vec).collect();
+                let used = self.goal_wave(&groups, budget)?;
+                ladder.charge(used);
+                queue = rest;
+                queue.retain(|&g| self.verdicts[g].is_open());
+            }
+            if !self.any_open() {
+                break;
+            }
+            let mut live = self.order(false);
+            let mut again = false;
+            for &n in &live {
+                // What an earlier rung with this budget or more left open is not asked again.
+                if self.open[n as usize] && self.rung[n as usize] < rung {
+                    self.ask_again(n);
+                    again = true;
+                }
+            }
+            if again {
+                let effort = Effort {
+                    budget,
+                    rung,
+                    over: OverOpen::Ask,
+                };
+                self.rounds(Kind::Sweep, &mut live, effort, Some(ladder))?;
+                self.settle_goals();
+            }
+            if !ladder.fits(1) {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The calls of `budget` conflicts that fit in the allowance of `ladder`.
+fn calls(ladder: &Ladder, budget: Budget) -> u64 {
+    ladder.left() / budget.conflicts.unwrap_or(1).max(1)
+}
+
+/// A position as a node number: a cone has fewer than 2^30 nodes.
+fn node(k: usize) -> u32 {
+    u32::try_from(k).unwrap_or(u32::MAX)
+}
+
+/// The estimated cost of a task, to start the costliest first.
+trait Weight {
+    fn weight(&self) -> u64;
+}
+
+impl Weight for Part {
+    fn weight(&self) -> u64 {
+        self.nodes.len() as u64 + 32 * u64::from(self.pairs)
+    }
+}
+
+impl Weight for Vec<usize> {
+    fn weight(&self) -> u64 {
+        self.len() as u64
+    }
+}
+
+/// The root of task `t`.
+fn root(up: &mut [u32], mut t: u32) -> u32 {
+    while up[t as usize] != t {
+        let p = up[up[t as usize] as usize];
+        up[t as usize] = p;
+        t = p;
+    }
+    t
+}
+
+/// The label of a node that reads nodes with the labels `a` and `b`: two tasks become one while
+/// they hold at most `cap` pairs together, and the node waits otherwise.
+fn join_labels(a: u32, b: u32, (up, size): (&mut [u32], &mut [u32]), cap: u32) -> u32 {
+    if a == WAITS || b == WAITS {
+        return WAITS;
+    }
+    if a == 0 || b == 0 {
+        return root(up, a.max(b));
+    }
+    let (a, b) = (root(up, a), root(up, b));
+    if a == b {
+        return a;
+    }
+    let both = size[a as usize] + size[b as usize];
+    if both > cap {
+        return WAITS;
+    }
+    let (lo, hi) = (a.min(b), a.max(b));
+    up[hi as usize] = lo;
+    size[lo as usize] = both;
+    lo
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_share_a_word_of_the_round_when_they_fix_no_leaf_in_common() {
+        let mut p = Packed::default();
+        p.add(vec![(0, 1), (3, 2)]);
+        p.add(vec![(1, 3)]);
+        p.add(vec![(3, 4)]);
+        p.add(vec![(0, 5), (1, 6)]);
+        assert_eq!(
+            p.words,
+            [vec![(0, 1), (3, 2), (1, 3)], vec![(3, 4), (0, 5), (1, 6)],]
+        );
+        // The round keeps a fixed number of words, however many tasks it has.
+        for k in 0..100 {
+            p.add(vec![(3, k)]);
+        }
+        assert_eq!(p.words.len(), WORDS);
+        assert_eq!(p.words[WORDS - 1], [(3, WORDS as u64 - 3)]);
+    }
+}

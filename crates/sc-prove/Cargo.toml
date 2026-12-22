@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+hashbrown = { version = "0.17.1", default-features = false }
 sc-api = { path = "../sc-api" }
 sc-kernel = { path = "../sc-kernel" }
 sc-sat = { path = "../sc-sat" }

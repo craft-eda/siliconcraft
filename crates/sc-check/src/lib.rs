@@ -34,8 +34,9 @@ pub use knobs::CheckKnobs;
 pub use sc_prove::{Patterns, keyed, patterns};
 pub use sim::{ConeSim, Values, simulate};
 pub use sweep::{
-    CheckOpts, CheckReport, Hint, HintCounts, MEMBER_TRIES, OutStatus, PairIndex, Stop, check_comb,
-    check_comb_hinted, check_comb_outputs, check_comb_stop, check_simulated,
+    CheckOpts, CheckReport, Hint, HintCounts, MEMBER_TRIES, OutStatus, PairIndex, SharedOpts, Stop,
+    check_comb, check_comb_hinted, check_comb_outputs, check_comb_shared, check_comb_stop,
+    check_simulated,
 };
 
 #[cfg(test)]

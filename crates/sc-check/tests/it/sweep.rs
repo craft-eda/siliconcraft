@@ -11,8 +11,9 @@
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
 use sc_check::{
     CHK0001, CHK0002, CHK0101, CHK0102, CHK0103, CHK0104, CHK0105, CHK0106, CheckOpts, CutPoint,
-    MEMBER_TRIES, OutStatus, PairIndex, Pairs, Patterns, SeqPin, Stop, check_comb,
-    check_comb_outputs, check_comb_stop, check_simulated, comb_cut, id_key, pair, simulate,
+    MEMBER_TRIES, OutStatus, PairIndex, Pairs, Patterns, SeqPin, SharedOpts, Stop, check_comb,
+    check_comb_outputs, check_comb_shared, check_comb_stop, check_simulated, comb_cut, id_key,
+    pair, simulate,
 };
 use sc_core::id::LibCellId;
 use sc_kernel::{Job, determinism_check};
@@ -1013,6 +1014,46 @@ fn planted_differences_are_found_across_restarts() {
         (0..64).any(|p| mine.iter().all(|&i| pats.bit(i, p)))
     };
     assert!(plant.iter().all(|&l| !lane_hit(l)), "a lane is all ones");
+}
+
+#[test]
+fn the_shared_check_gives_the_verdicts_of_the_check_at_any_thread_count() {
+    let plant: Vec<usize> = (0..LANES).step_by(4).collect();
+    let a = lanes(LANES, Adder::Ripple, &[]);
+    let b = lanes(LANES, Adder::Sklansky, &plant);
+    let pairs = paired(&a, &b);
+    for local in [false, true] {
+        let o = CheckOpts {
+            sim_words: 1,
+            local,
+            members: if local { MEMBER_TRIES } else { 1 },
+            ..opts()
+        };
+        let small = SharedOpts {
+            pairs: 16,
+            conflicts: 100,
+        };
+        let shared = determinism_check(|| {
+            let (a, b) = ((&a.0, a.1), (&b.0, b.1));
+            check_comb_shared(a, b, &pairs, (&o, &[], &small), &Job::default()).unwrap()
+        });
+        let r = run(&a, &b, &o);
+        let kinds = |r: &sc_check::CheckReport| -> Vec<u8> {
+            r.outputs.iter().map(|o| kind(&o.1)).collect()
+        };
+        assert_eq!(kinds(&shared), kinds(&r));
+        assert_eq!(shared.asked, r.asked);
+        for (k, (_, st)) in shared.outputs.iter().enumerate() {
+            if let OutStatus::Differs(cex) = st {
+                assert!(replay_differs(&a, &b, &pairs, k, cex), "{k}: {cex:?}");
+            }
+        }
+        assert_eq!(
+            shared.diagnostics(&id_key(&a.0)).len(),
+            plant.len(),
+            "one difference for each planted lane"
+        );
+    }
 }
 
 #[test]

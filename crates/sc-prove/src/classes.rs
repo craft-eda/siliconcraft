@@ -72,6 +72,46 @@ impl Classes {
         c
     }
 
+    /// The classes of the digests (`digest(n)`: equal for two nodes that the patterns do not tell
+    /// apart up to complement, and whether `n` is complemented) that a node of `asked` has. The
+    /// nodes of the first side with such a digest are the members; of the second side only the
+    /// nodes of `asked` are in a class.
+    pub(crate) fn of_digests(
+        cone: &Cone,
+        digest: impl Fn(u32) -> (u64, bool),
+        asked: &[bool],
+    ) -> Classes {
+        let mut ids: std::collections::BTreeMap<u64, u32> = std::collections::BTreeMap::new();
+        for n in (1..cone.end()).filter(|&n| asked[n as usize]) {
+            ids.insert(digest(n).0, NONE);
+        }
+        ids.insert(digest(0).0, 0);
+        let mut c = Classes {
+            split: cone.split(),
+            class: vec![NONE; cone.len()],
+            flip: vec![false; cone.len()],
+            members: vec![vec![Lit::FALSE]],
+        };
+        for n in 1..cone.end() {
+            let second = n >= cone.split();
+            if second && !asked[n as usize] {
+                continue;
+            }
+            let (d, flip) = digest(n);
+            let Some(id) = ids.get_mut(&d) else { continue };
+            if !second {
+                if *id == NONE {
+                    *id = u32::try_from(c.members.len()).unwrap_or(NONE);
+                    c.members.push(Vec::new());
+                }
+                c.members[*id as usize].push(Lit::new(n, flip));
+            }
+            c.class[n as usize] = *id;
+            c.flip[n as usize] = flip;
+        }
+        c
+    }
+
     /// The class of node `n` and whether it is in it complemented.
     pub(crate) fn of(&self, n: u32) -> (u32, bool) {
         (self.class[n as usize], self.flip[n as usize])

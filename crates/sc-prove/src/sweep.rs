@@ -39,11 +39,11 @@ use sc_sat::{Budget, Ladder, SatResult, SatSolver, SatStats};
 
 use crate::classes::{Classes, NONE};
 use crate::cone::{Cone, Lit};
-use crate::local::{Fanouts, local_match, table_equal};
+use crate::local::{Fanouts, Merges, local_match, table_equal};
 use crate::miter::Miter;
 use crate::patterns::{Patterns, keyed, patterns};
 use crate::rolling::{Pattern, RollingCex};
-use crate::sim::{Sim, Values};
+use crate::sim::{LazySim, Sim, Values};
 use crate::task::{
     Cause, Goal, Hint, HintCounts, Outcome, ProveError, ProveOpts, Rule, Stats, Task, Verdict,
 };
@@ -88,7 +88,7 @@ pub fn prove(
     job: &Job,
 ) -> Result<Outcome, ProveError> {
     let cone = task.cone;
-    let sim = Sim::new(cone)?;
+    let sim = LazySim::new(cone);
     let mark = marks(cone, task.goals.iter().map(|g| g.lits()));
     let opts = task.opts;
     // The escalation allowance, shared by both passes.
@@ -197,7 +197,7 @@ fn goal_rows(task: &Task<'_>) -> Patterns {
 ///
 /// Soundness: skipping the second pass only leaves goals open, never proves one; a difference
 /// that only the second pass would have found stays open, the same class as any other open goal.
-fn second_pass_fits(opts: &ProveOpts, left: u64) -> bool {
+pub(crate) fn second_pass_fits(opts: &ProveOpts, left: u64) -> bool {
     if opts.escalation == 0 {
         return true;
     }
@@ -215,7 +215,7 @@ pub(crate) fn first_rung(opts: &ProveOpts) -> u64 {
 /// and sets `exhausted` to whether `second` ran out of budget or a goal stays open: the goals
 /// that the first pass could not answer are answered by the second. The steps of the second come
 /// after those of the first.
-fn take_second(first: &mut Outcome, second: Outcome) {
+pub(crate) fn take_second(first: &mut Outcome, second: Outcome) {
     let base = u32::try_from(first.steps.len()).unwrap_or(u32::MAX);
     first.steps.extend(second.steps);
     for (o, p) in first.verdicts.iter_mut().zip(second.verdicts) {
@@ -289,33 +289,55 @@ fn record_work(span: &tracing::Span, now: SatStats, base: SatStats) {
     span.record("decisions", now.decisions.saturating_sub(base.decisions));
 }
 
+/// What a pass does with a node over a node whose pair is open: the logic of the open node is in
+/// both sides of the question, so the call mostly costs its budget and proves nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OverOpen {
+    /// Asked like any other.
+    Ask,
+    /// Asked with a tenth of the budget, as the sweeper `&fraig` of ABC does (`Cec4_ManSolveTwo`).
+    Tenth,
+    /// Not asked: left for another pass.
+    Leave,
+}
+
 /// One pass over the cone.
-struct Pass<'a, 'c> {
+pub(crate) struct Pass<'a, 'c> {
     cone: &'c Cone,
     opts: &'a ProveOpts,
-    sim: &'a Sim<'c>,
+    sim: &'a LazySim<'c>,
     /// The logic of the goals ([`marks`]).
     mark: &'a [bool],
-    /// The patterns and the values of the cone on them.
-    pats: Patterns,
-    vals: Values,
-    miter: Miter<'a>,
+    /// The patterns and the values of the cone on them, for a pass that has them.
+    vals: Option<(Patterns, Values)>,
+    pub(crate) miter: Miter<'a>,
     rolling: RollingCex<'c>,
     /// The fanouts that local matching follows: none before the first side is reduced, and none
     /// without [`ProveOpts::local`].
     fanouts: Fanouts,
     /// The candidate pairs that the budget left open, in the order they were asked.
     open: Vec<Open>,
-    exhausted: bool,
-    merged: u32,
-    hashed: u32,
+    /// The nodes of the first side that the budget left open.
+    hard: Vec<u32>,
+    /// The nodes that were not asked because the pass spent its conflicts.
+    left: Vec<u32>,
+    /// The nodes that were open before the pass, and what to do with the nodes over an open one.
+    over: Option<(Vec<bool>, OverOpen)>,
+    /// The conflicts of the solver at which the pass stops asking pairs.
+    stop: Option<u64>,
+    /// The refutations against the constant so far, and the number that ends its class.
+    pub(crate) const0_misses: u32,
+    const0_limit: u32,
+    pub(crate) exhausted: bool,
+    pub(crate) merged: u32,
+    pub(crate) hashed: u32,
     sat_calls: u32,
 }
 
 /// One pass of [`prove`] with the strategies of the options, on the patterns `pats`.
 fn pass<'c>(
     task: &Task<'c>,
-    (sim, mark): (&Sim<'c>, &[bool]),
+    (sim, mark): (&LazySim<'c>, &[bool]),
     pats: Patterns,
     left: &mut u64,
     solver: &mut dyn SatSolver,
@@ -325,22 +347,9 @@ fn pass<'c>(
     let vals = sim.run(&pats)?;
     drop(sim_span);
     let base = solver.stats();
-    let mut p = Pass {
-        cone: task.cone,
-        opts: task.opts,
-        sim,
-        mark,
-        rolling: RollingCex::new(task.cone, &vals, &pats),
-        pats,
-        vals,
-        miter: Miter::new(task.cone, solver, job),
-        fanouts: Fanouts::empty(),
-        open: Vec::new(),
-        exhausted: false,
-        merged: 0,
-        hashed: 0,
-        sat_calls: 0,
-    };
+    let rolling = RollingCex::new(task.cone, &vals, &pats);
+    let mut p = Pass::new(task.cone, (task.opts, mark, sim), rolling, (solver, job));
+    p.vals = Some((pats, vals));
     let sweep_span = tracing::info_span!(
         "check_sweep",
         sweep_nodes = p.second().len(),
@@ -382,7 +391,94 @@ fn pass<'c>(
     })
 }
 
-impl Pass<'_, '_> {
+impl<'a, 'c: 'a> Pass<'a, 'c> {
+    fn new(
+        cone: &'c Cone,
+        (opts, mark, sim): (&'a ProveOpts, &'a [bool], &'a LazySim<'c>),
+        rolling: RollingCex<'c>,
+        (solver, job): (&'a mut dyn SatSolver, &'a Job),
+    ) -> Pass<'a, 'c> {
+        Pass {
+            cone,
+            opts,
+            sim,
+            mark,
+            vals: None,
+            miter: Miter::new(cone, solver, job),
+            rolling,
+            fanouts: Fanouts::empty(),
+            open: Vec::new(),
+            hard: Vec::new(),
+            left: Vec::new(),
+            over: None,
+            stop: None,
+            const0_misses: 0,
+            const0_limit: CONST0_MISS_LIMIT,
+            exhausted: false,
+            merged: 0,
+            hashed: 0,
+            sat_calls: 0,
+        }
+    }
+
+    /// A pass over a part of a larger cone, copied into `cone`: it has no patterns but the word
+    /// `first` of each leaf, from which its counterexamples start. It stops asking pairs after
+    /// `conflicts` conflicts and stops probing the class of the constant after `const0`
+    /// refutations.
+    pub(crate) fn part(
+        cone: &'c Cone,
+        with: (&'a ProveOpts, &'a [bool], &'a LazySim<'c>),
+        first: Vec<u64>,
+        (solver, job): (&'a mut dyn SatSolver, &'a Job),
+        (conflicts, const0): (u64, u32),
+    ) -> Pass<'a, 'c> {
+        let stop = solver.stats().conflicts.saturating_add(conflicts);
+        let mut p = Pass::new(cone, with, RollingCex::logged(cone, first), (solver, job));
+        p.stop = Some(stop);
+        p.const0_limit = const0;
+        p
+    }
+
+    /// Tells the pass which nodes were left open before it, and what to do with the nodes over an
+    /// open one.
+    pub(crate) fn set_open(&mut self, open: Vec<bool>, over: OverOpen) {
+        self.over = Some((open, over));
+    }
+
+    /// The nodes whose pair the budget left open, on both sides.
+    pub(crate) fn open_nodes(&self) -> impl Iterator<Item = u32> {
+        self.open
+            .iter()
+            .map(|o| o.n)
+            .chain(self.hard.iter().copied())
+    }
+
+    /// The nodes that were not asked because the pass spent its conflicts.
+    pub(crate) fn left(&self) -> &[u32] {
+        &self.left
+    }
+
+    /// The counterexamples so far, one word of each leaf for a batch.
+    pub(crate) fn words(&self) -> impl Iterator<Item = &[u64]> {
+        self.rolling.words()
+    }
+
+    /// Whether the pass spent its conflicts. The first call is always made, so a pass that has a
+    /// pair to ask gets on with any number of conflicts, 0 too.
+    fn spent(&self) -> bool {
+        self.sat_calls > 0
+            && self
+                .stop
+                .is_some_and(|s| self.miter.solver.stats().conflicts >= s)
+    }
+
+    /// Finds the fanouts that local matching follows, once the first side is reduced.
+    pub(crate) fn set_fanouts(&mut self) {
+        if self.opts.local {
+            self.fanouts = Fanouts::new(self.cone, self.mark, &self.miter.enc);
+        }
+    }
+
     /// The nodes of the second side.
     fn second(&self) -> std::ops::Range<u32> {
         self.cone.split()..self.cone.end()
@@ -405,7 +501,7 @@ impl Pass<'_, '_> {
 
     /// Hashes the gates of `nodes` that are in the logic of the goals and not replaced, in
     /// order: before the sweep, and again after merges made outside it.
-    fn rehash(&mut self, nodes: std::ops::Range<u32>) {
+    pub(crate) fn rehash(&mut self, nodes: std::ops::Range<u32>) {
         for n in nodes {
             if self.mark[n as usize]
                 && self.cone.is_gate(n)
@@ -448,17 +544,7 @@ impl Pass<'_, '_> {
         // first side and the class search see only the gates left.
         let mut swept = self.mark.to_vec();
         if !table.rows.is_empty() {
-            for n in self.second() {
-                if !swept[n as usize] || !self.cone.is_gate(n) || self.miter.enc.is_replaced(n) {
-                    continue;
-                }
-                if self.miter.hash(n) {
-                    self.hashed += 1;
-                } else if self.ask_hints(&table, n, &mut counts)? {
-                    self.merged += 1;
-                    hinted += 1;
-                }
-            }
+            hinted = self.hint_nodes(&table, (&swept, &swept), &mut counts)?;
             if self.all_merged(goals) {
                 return Ok((None, hinted, counts));
             }
@@ -468,7 +554,10 @@ impl Pass<'_, '_> {
                 swept[i] = swept[i] && reach[i] && self.miter.enc.in_first(n).is_none();
             }
         }
-        let mut classes = Classes::new(self.cone, &self.vals, &swept);
+        let Some((_, vals)) = &self.vals else {
+            unreachable!("a pass over a whole cone has its patterns")
+        };
+        let mut classes = Classes::new(self.cone, vals, &swept);
         // The first side is reduced (with `local`, hashed again after each merge) in the classes
         // that the second side still meets: those of its gates that are still open and of their
         // fanins, which the open gates read (with hints, a fanin merged into the first side is
@@ -490,12 +579,10 @@ impl Pass<'_, '_> {
         }
         {
             let _s = tracing::info_span!("reduce_first", open = open.len()).entered();
-            self.reduce_first(&mut classes, &open)?;
+            self.reduce_first(&mut classes, Some(&open), (self.mark, self.mark))?;
         }
         self.flush(&mut classes, self.second())?;
-        if self.opts.local {
-            self.fanouts = Fanouts::new(self.cone, self.mark, &self.miter.enc);
-        }
+        self.set_fanouts();
         let rounds = self.sweep_second(&mut classes, &swept)?;
         Ok((Some(rounds), hinted, counts))
     }
@@ -535,9 +622,36 @@ impl Pass<'_, '_> {
         mark
     }
 
+    /// Asks the hints of the gates of the second side in `asks`, in order, each gate of `nodes`
+    /// hashed again first. Gives the number of gates merged by a hint.
+    pub(crate) fn hint_nodes(
+        &mut self,
+        table: &HintTable,
+        (nodes, asks): (&[bool], &[bool]),
+        counts: &mut HintCounts,
+    ) -> Result<u32, ProveError> {
+        let mut hinted = 0;
+        for n in self.second() {
+            if !nodes[n as usize] || !self.cone.is_gate(n) || self.miter.enc.is_replaced(n) {
+                continue;
+            }
+            if self.miter.hash(n) {
+                self.hashed += 1;
+            } else if !asks[n as usize] {
+            } else if self.spent() {
+                self.left.push(n);
+            } else if self.ask_hints(table, n, counts)? {
+                self.merged += 1;
+                hinted += 1;
+            }
+        }
+        Ok(hinted)
+    }
+
     /// Reduces the first side (only hashed again without [`ProveOpts::local`]). Each gate in the
-    /// logic of a goal that is in a class that one of `open`, the nodes of the second side that
-    /// are still open, is in, that is not the first member of its class and not in the class of
+    /// logic of a goal (`nodes` and `asks`: the gates to hash again and, of them, to ask) that is
+    /// in a class that one of `open`, the nodes of the second side that are still open, is in (any
+    /// class without `open`), that is not the first member of its class and not in the class of
     /// the constant, is asked, in order, against the earlier members that are not replaced, at
     /// most [`ProveOpts::members`] of them, and replaced by the first that is proved equal. The
     /// second side then meets one node of the first for each function, and a node of the second
@@ -545,15 +659,22 @@ impl Pass<'_, '_> {
     /// other (Kuehlmann et al. 2002 and Mishchenko et al. 2005 merge every pair of equal nodes of
     /// the miter, not only pairs across the two circuits). Every 64 counterexamples split the
     /// classes, as in the sweep.
-    fn reduce_first(&mut self, classes: &mut Classes, open: &[u32]) -> Result<(), ProveError> {
+    pub(crate) fn reduce_first(
+        &mut self,
+        classes: &mut Classes,
+        open: Option<&[u32]>,
+        (nodes, asks): (&[bool], &[bool]),
+    ) -> Result<(), ProveError> {
+        let met_by = |c: &Classes| open.map(|o| c.met(o));
+        let open = open.unwrap_or_default();
         let mut pat = Pattern::new();
-        let mut met = classes.met(open);
+        let mut met = met_by(classes);
         for x in 1..self.cone.split() {
             if self.rolling.is_full() {
                 self.flush(classes, open.iter().copied())?;
-                met = classes.met(open);
+                met = met_by(classes);
             }
-            if !self.mark[x as usize] || !self.cone.is_gate(x) || self.miter.enc.is_replaced(x) {
+            if !nodes[x as usize] || !self.cone.is_gate(x) || self.miter.enc.is_replaced(x) {
                 continue;
             }
             // Hashed again: an earlier gate may have been merged by SAT since the first pass.
@@ -561,14 +682,18 @@ impl Pass<'_, '_> {
                 self.hashed += 1;
                 continue;
             }
-            if !self.opts.local {
+            if !self.opts.local || !asks[x as usize] {
+                continue;
+            }
+            if self.spent() {
+                self.left.push(x);
                 continue;
             }
             let (c, flip) = classes.of(x);
             // A class that no node of the second side is in: nothing will be matched to it.
             // The class of the constant: its members are 0 on every pattern, many, rarely equal
             // and slow to refute.
-            if c == NONE || c == 0 || !met[c as usize] {
+            if c == NONE || c == 0 || met.as_ref().is_some_and(|m| !m[c as usize]) {
                 continue;
             }
             let me = Lit::new(x, flip);
@@ -604,12 +729,15 @@ impl Pass<'_, '_> {
                             // The classes are split: the class of `x` is another one now.
                             self.flush(classes, open.iter().copied())?;
                             let _ = self.rolling.try_add(&pat);
-                            met = classes.met(open);
+                            met = met_by(classes);
                             break;
                         }
                     }
                     // A hard pair: the next members would cost as much.
-                    SatResult::Exhausted => break,
+                    SatResult::Exhausted => {
+                        self.hard.push(x);
+                        break;
+                    }
                 }
             }
         }
@@ -626,18 +754,34 @@ impl Pass<'_, '_> {
         clippy::too_many_lines,
         reason = "one loop: a round, a node, its candidates"
     )]
-    fn sweep_second(&mut self, classes: &mut Classes, swept: &[bool]) -> Result<u32, ProveError> {
+    pub(crate) fn sweep_second(
+        &mut self,
+        classes: &mut Classes,
+        swept: &[bool],
+    ) -> Result<u32, ProveError> {
         let end = self.cone.end();
         let mut pat = Pattern::new();
         let mut ask = vec![true; self.cone.len()];
         let mut rounds = 0u32;
-        let mut const0_misses = 0u32;
         while rounds < ROUNDS {
             rounds += 1;
             // The nodes of this round to ask again, in order: with the nodes still ahead, they
             // are the nodes whose classes a split must keep.
             let mut pend: Vec<u32> = Vec::new();
+            // The nodes that are open or over an open one, for a pass that asks.
+            let mut shaky = self.over.as_ref().map(|o| o.0.clone());
             for n in self.second() {
+                let over_open = match &mut shaky {
+                    Some(s) if self.cone.is_gate(n) => {
+                        let reads = self.cone.fanins(n);
+                        let over = reads
+                            .into_iter()
+                            .any(|f| s[self.miter.enc.canon(f).node() as usize]);
+                        s[n as usize] |= over;
+                        over
+                    }
+                    _ => false,
+                };
                 if self.rolling.is_full() {
                     self.flush(classes, pend.iter().copied().chain(n..end))?;
                 }
@@ -652,12 +796,32 @@ impl Pass<'_, '_> {
                     continue;
                 }
                 let (c, flip) = classes.of(n);
-                if c == NONE || (c == 0 && const0_misses >= CONST0_MISS_LIMIT) {
+                if c == NONE || (c == 0 && self.const0_misses >= self.const0_limit) {
+                    continue;
+                }
+                if self.spent() {
+                    // Asked by another pass; a node that was asked already is not left.
+                    if rounds == 1 {
+                        self.left.push(n);
+                    }
                     continue;
                 }
                 if self.opts.local && self.merge_local(n) {
                     self.merged += 1;
                     continue;
+                }
+                let mut budget = self.opts.budget;
+                match self.over {
+                    Some((_, OverOpen::Leave)) if over_open => {
+                        if rounds == 1 {
+                            self.left.push(n);
+                        }
+                        continue;
+                    }
+                    Some((_, OverOpen::Tenth)) if over_open => {
+                        budget.conflicts = budget.conflicts.map(|c| (c / 10).max(1));
+                    }
+                    _ => {}
                 }
                 // The members of the class in turn, until one is proved equal (Mishchenko et al.
                 // 2005, figure 4): a class of the first side can hold nodes that simulation did
@@ -688,7 +852,7 @@ impl Pass<'_, '_> {
                         break;
                     }
                     self.sat_calls += 1;
-                    match self.miter.differ((ra, me), (x, y), self.opts.budget)? {
+                    match self.miter.differ((ra, me), (x, y), budget)? {
                         SatResult::Unsat(_) => {
                             // Later cones read the first side.
                             self.miter.merge((n, flip), ra, (x, y));
@@ -700,8 +864,8 @@ impl Pass<'_, '_> {
                             self.miter.pattern(&model, &mut pat);
                             refuted = true;
                             if c == 0 {
-                                const0_misses += 1;
-                                if const0_misses >= CONST0_MISS_LIMIT {
+                                self.const0_misses += 1;
+                                if self.const0_misses >= self.const0_limit {
                                     // The class of the constant is no longer probed, so the node
                                     // is not asked again either.
                                     refuted = false;
@@ -715,7 +879,7 @@ impl Pass<'_, '_> {
                                 let _ = self.rolling.try_add(&pat);
                                 break;
                             }
-                            if c == 0 && const0_misses >= CONST0_MISS_LIMIT {
+                            if c == 0 && self.const0_misses >= self.const0_limit {
                                 break;
                             }
                         }
@@ -724,6 +888,12 @@ impl Pass<'_, '_> {
                             // it again.
                             self.exhausted = true;
                             self.open.push(Open { n, flip, ra });
+                            if let Some((open, _)) = &mut self.over {
+                                open[n as usize] = true;
+                            }
+                            if let Some(s) = &mut shaky {
+                                s[n as usize] = true;
+                            }
                             refuted = false;
                             break;
                         }
@@ -772,8 +942,8 @@ impl Pass<'_, '_> {
         let me = Lit::new(n, false);
         for &(_, l) in table.of(n) {
             // The literal of the first side that `l` stands for after the reduction.
-            let target = self.miter.enc.canon_once(l);
-            if self.vals.first_difference(l, me).is_some() || !self.rolling.same(l, me) {
+            let target = self.miter.enc.first(l);
+            if self.on_patterns(l, me).is_some() || !self.rolling.same(l, me) {
                 counts.refuted += 1;
                 continue;
             }
@@ -875,17 +1045,26 @@ impl Pass<'_, '_> {
         let Goal::Equal(a, b) = g else {
             return None;
         };
-        self.vals
-            .first_difference(a, b)
-            .map(|p| column(&self.pats, p))
+        self.on_patterns(a, b)
             .or_else(|| self.rolling.difference(a, b))
+    }
+
+    /// The value of every leaf in the first pattern on which `a` and `b` differ.
+    fn on_patterns(&self, a: Lit, b: Lit) -> Option<Vec<bool>> {
+        let (pats, vals) = self.vals.as_ref()?;
+        vals.first_difference(a, b).map(|p| column(pats, p))
     }
 
     /// Decides one goal within `budget` conflicts a solver call: simulation first (a differing
     /// pattern is a counterexample; the buffer of the sweep is read, and gets the counterexample
     /// of the solver, only with `rolling`), then the solver. For [`Goal::BothZero`] the solver is
     /// asked whether one of the two can be 1. The goal is open when a call used its budget.
-    fn decide(&mut self, g: Goal, budget: Budget, rolling: bool) -> Result<Verdict, ProveError> {
+    pub(crate) fn decide(
+        &mut self,
+        g: Goal,
+        budget: Budget,
+        rolling: bool,
+    ) -> Result<Verdict, ProveError> {
         let [a, b] = g.lits();
         if matches!(g, Goal::BothZero(..)) {
             let (x, y) = (self.miter.lit(a), self.miter.lit(b));
@@ -902,8 +1081,7 @@ impl Pass<'_, '_> {
         let shown = if rolling {
             self.shown(g)
         } else {
-            let p = self.vals.first_difference(a, b);
-            p.map(|p| column(&self.pats, p))
+            self.on_patterns(a, b)
         };
         if let Some(v) = shown {
             return Ok(Verdict::Refuted(v));
@@ -1047,25 +1225,40 @@ impl Pass<'_, '_> {
 /// The hints of a task by node of the second side: per entry the node, and the literal of the
 /// first side that the node (not complemented) should equal, sorted by the node and in the order
 /// of the list for one node.
-struct HintTable {
+pub(crate) struct HintTable {
     rows: Vec<(u32, Lit)>,
 }
 
 impl HintTable {
     /// The hints that name a gate of the second side.
-    fn new(cone: &Cone, hints: &[Hint]) -> HintTable {
-        let mut rows: Vec<(u32, Lit)> = hints
+    pub(crate) fn new(cone: &Cone, hints: &[Hint]) -> HintTable {
+        let rows = hints
             .iter()
             .filter(|h| h.b.node() >= cone.split() && cone.is_gate(h.b.node()))
             .map(|h| (h.b.node(), h.a.flip(h.b.is_compl())))
             .collect();
+        HintTable::of_rows(rows)
+    }
+
+    /// The table of `rows`: nodes, and the literal that each should equal.
+    pub(crate) fn of_rows(mut rows: Vec<(u32, Lit)>) -> HintTable {
         // Stable: the hints of one node keep the order of the list.
         rows.sort_by_key(|e| e.0);
         HintTable { rows }
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The hints for which `keep` holds.
+    pub(crate) fn keep(mut self, keep: impl Fn(u32, Lit) -> bool) -> HintTable {
+        self.rows.retain(|&(n, l)| keep(n, l));
+        self
+    }
+
     /// The hinted literals of node `n`.
-    fn of(&self, n: u32) -> &[(u32, Lit)] {
+    pub(crate) fn of(&self, n: u32) -> &[(u32, Lit)] {
         let lo = self.rows.partition_point(|e| e.0 < n);
         let hi = self.rows.partition_point(|e| e.0 <= n);
         &self.rows[lo..hi]

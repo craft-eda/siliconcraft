@@ -4,11 +4,16 @@ use crate::ProveError;
 use crate::classes::Classes;
 use crate::cone::{Cone, Lit};
 use crate::patterns::Patterns;
-use crate::sim::{Sim, Values};
+use crate::sim::{LazySim, Values};
 
 /// The counterexamples of candidate pairs that are collected, one pattern each, before they
 /// are simulated to split the classes.
 pub(crate) const CEX_BATCH: usize = 64;
+
+/// The words that a buffer logs at most: one round over the whole cone takes no more
+/// (`crate::shared`), and the words of one buffer all fix the same leaves, so none of them can
+/// share a word with another.
+pub(crate) const WORDS: usize = 64;
 
 /// The stamp of the constant and the leaves, whose values are always up to date.
 const ALWAYS: u32 = u32::MAX;
@@ -38,6 +43,8 @@ pub(crate) struct RollingCex<'c> {
     stamp: Vec<u32>,
     epoch: u32,
     stack: Vec<u32>,
+    /// The words that split the classes so far, for a caller that wants them.
+    log: Option<Vec<Vec<u64>>>,
 }
 
 impl<'c> RollingCex<'c> {
@@ -56,7 +63,40 @@ impl<'c> RollingCex<'c> {
                 .collect(),
             epoch: 1,
             stack: Vec::new(),
+            log: None,
         }
+    }
+
+    /// A buffer that starts from the word `word` of each leaf and keeps the words that split the
+    /// classes ([`RollingCex::words`]).
+    pub(crate) fn logged(cone: &'c Cone, word: Vec<u64>) -> RollingCex<'c> {
+        let mut val = vec![0; cone.len()];
+        for (&n, &w) in cone.leaf_nodes().iter().zip(&word) {
+            if n != 0 {
+                val[n as usize] = w;
+            }
+        }
+        RollingCex {
+            cone,
+            present: vec![0; word.len()],
+            word,
+            cursor: CEX_BATCH - 1,
+            packed: 0,
+            val,
+            stamp: (0..cone.end())
+                .map(|n| if cone.is_gate(n) { 0 } else { ALWAYS })
+                .collect(),
+            epoch: 1,
+            stack: Vec::new(),
+            log: Some(Vec::new()),
+        }
+    }
+
+    /// The word of each leaf of every batch of counterexamples so far, the unfinished one last.
+    pub(crate) fn words(&self) -> impl Iterator<Item = &[u64]> {
+        let last = (!self.is_empty()).then_some(self.word.as_slice());
+        let done = self.log.iter().flatten().map(Vec::as_slice);
+        done.chain(last).take(WORDS)
     }
 
     /// Whether no counterexample waits.
@@ -207,11 +247,16 @@ impl<'c> RollingCex<'c> {
     pub(crate) fn flush(
         &mut self,
         classes: &mut Classes,
-        sim: &Sim<'_>,
+        sim: &LazySim<'_>,
         rest: impl Iterator<Item = u32>,
     ) -> Result<(), ProveError> {
         if self.is_empty() {
             return Ok(());
+        }
+        if let Some(log) = &mut self.log
+            && log.len() < WORDS
+        {
+            log.push(self.word.clone());
         }
         if let Some(word) = Patterns::from_rows(1, self.word.clone()) {
             let v = sim.run(&word)?;

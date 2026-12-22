@@ -38,6 +38,12 @@ impl Lit {
         Lit(self.0 ^ c as u32)
     }
 
+    /// The node times two, plus one for a complement.
+    #[must_use]
+    pub(crate) const fn raw(self) -> u32 {
+        self.0
+    }
+
     /// The literal without its complement.
     #[must_use]
     pub const fn positive(self) -> Lit {

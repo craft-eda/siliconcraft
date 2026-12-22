@@ -316,7 +316,7 @@ build-allow = []
 "sc-word" = ["num-bigint", "serde_json"]
 "sc-bit" = ["hashbrown", "serde_json"]
 "sc-sat" = ["batsat"]
-"sc-prove" = ["tracing"]
+"sc-prove" = ["hashbrown", "tracing"]
 "sc-sim" = ["multiversion"]
 
 # Per crate that a group crate may name (or may not name at all): the only paths of it, after

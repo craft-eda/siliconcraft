@@ -10,6 +10,7 @@ use sc_sat::SatSolver;
 use sc_sat::gates::{add_and, add_xor};
 
 use crate::cone::{Cone, Lit};
+use crate::local::Merges;
 
 /// The encoding of a cone in one solver, and the replacements of its nodes.
 ///
@@ -62,11 +63,6 @@ impl Encoder {
         self.hashed[n as usize] = true;
     }
 
-    /// Whether gate `n` was merged by structural hashing.
-    pub(crate) fn hashed(&self, n: u32) -> bool {
-        self.hashed[n as usize]
-    }
-
     /// The literal that `l` stands for: through the replacements, to a node that is not replaced.
     pub(crate) fn canon(&self, l: Lit) -> Lit {
         let mut l = l;
@@ -74,20 +70,6 @@ impl Encoder {
             l = r.flip(l.is_compl());
         }
         l
-    }
-
-    /// [`Encoder::canon`] by one replacement only. Local matching and the hints read the first side
-    /// through it: a gate hashed onto a node that the reduction replaces later stands for that
-    /// node there and not for its partner, so a few matches are left to the solver.
-    pub(crate) fn canon_once(&self, l: Lit) -> Lit {
-        self.subst[l.node() as usize].map_or(l, |r| r.flip(l.is_compl()))
-    }
-
-    /// The literal of the first side (the constant and the leaves are of it) that node `n`
-    /// stands for, if it is not a gate of the second side.
-    pub(crate) fn in_first(&self, n: u32) -> Option<Lit> {
-        let c = self.canon(Lit::new(n, false));
-        (c.node() < self.split).then_some(c)
     }
 
     /// Whether node `n` is replaced by another literal.
@@ -223,5 +205,22 @@ impl Encoder {
             unreachable!("the fanins of an encoded node are encoded")
         };
         if l.is_compl() { !v } else { v }
+    }
+}
+
+impl Merges for Encoder {
+    /// One replacement only: a gate hashed onto a node that the reduction replaces later stands
+    /// for that node here and not for its partner, so a few matches are left to the solver.
+    fn first(&self, l: Lit) -> Lit {
+        self.subst[l.node() as usize].map_or(l, |r| r.flip(l.is_compl()))
+    }
+
+    fn in_first(&self, n: u32) -> Option<Lit> {
+        let c = self.canon(Lit::new(n, false));
+        (c.node() < self.split).then_some(c)
+    }
+
+    fn hashed(&self, n: u32) -> bool {
+        self.hashed[n as usize]
     }
 }

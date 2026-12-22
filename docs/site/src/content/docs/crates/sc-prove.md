@@ -10,6 +10,7 @@ Layer 2. It may use any crate of a lower layer, and `sc-kernel`, `sc-sat` and `s
 - `Cone`, an AND/XOR graph of two sides over shared free leaves, with its own numbering,
 - `Task` (a cone, goals, hints and an effort) and `Outcome` (for each goal proved, refuted with an assignment, or open with a cause; and the proved equalities in order),
 - `prove`: simulation classes, structural hashing, matching by truth tables, SAT on candidate pairs, then the goals, with an escalation for the open ones,
+- `prove_shared`: the same sweep in parallel tasks that share what they prove, the same at any thread count,
 - `simulate`: random patterns only,
 - random patterns (SplitMix64, 64 per word).
 

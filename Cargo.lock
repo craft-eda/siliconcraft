@@ -5792,6 +5792,7 @@ dependencies = [
 name = "sc-prove"
 version = "0.0.0"
 dependencies = [
+ "hashbrown 0.17.1",
  "sc-api",
  "sc-kernel",
  "sc-sat",
