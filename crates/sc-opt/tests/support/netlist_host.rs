@@ -146,6 +146,8 @@ fn recover_fault_of(name: &str) -> Option<RecoverFault> {
         "recover.judge_settled" => RecoverFault::JudgeSettled,
         "recover.retry_rules" => RecoverFault::RetryRules,
         "recover.one_size" => RecoverFault::OneSize,
+        "recover.hold_floor_moves" => RecoverFault::HoldFloorMoves,
+        "recover.rules_by_count" => RecoverFault::RulesByCount,
         _ => return None,
     })
 }

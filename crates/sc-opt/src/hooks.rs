@@ -489,6 +489,12 @@ pub enum RecoverFault {
     /// A cell whose step was kept and left room asks for one size in the next pass too, never
     /// more (`recover.one_size`).
     OneSize,
+    /// The hold floor is that of the last kept part, not that of the start of the run
+    /// (`recover.hold_floor_moves`).
+    HoldFloorMoves,
+    /// The design-rule violations of a part are compared by their number, not one by one
+    /// (`recover.rules_by_count`).
+    RulesByCount,
 }
 
 /// A fault of the edit or of the engine, whichever pass it belongs to.
@@ -816,6 +822,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "recover.judge_settled",
     "recover.retry_rules",
     "recover.one_size",
+    "recover.hold_floor_moves",
+    "recover.rules_by_count",
     "trees.threshold_exclusive",
     "trees.corner_placed",
     "remove.fixed_goes",
@@ -929,7 +937,7 @@ mod bit_tests {
             ),
             (
                 Fault::Recover(RecoverFault::SmallestMember),
-                Fault::Recover(RecoverFault::OneSize),
+                Fault::Recover(RecoverFault::RulesByCount),
             ),
         ];
         for w in groups.windows(2) {
@@ -1032,7 +1040,7 @@ impl RestructureFault {
 
 #[cfg(feature = "testing")]
 impl RecoverFault {
-    /// The number of variants: the last one plus one. A variant added after `OneSize`
+    /// The number of variants: the last one plus one. A variant added after `RulesByCount`
     /// changes this line.
-    const COUNT: u8 = RecoverFault::OneSize as u8 + 1;
+    const COUNT: u8 = RecoverFault::RulesByCount as u8 + 1;
 }

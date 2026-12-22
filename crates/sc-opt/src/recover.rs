@@ -313,6 +313,8 @@ struct Faults {
     judge_settled: bool,
     retry_rules: bool,
     one_size: bool,
+    hold_floor_moves: bool,
+    rules_by_count: bool,
 }
 
 impl Faults {
@@ -334,6 +336,8 @@ impl Faults {
             judge_settled: armed(RecoverFault::JudgeSettled),
             retry_rules: armed(RecoverFault::RetryRules),
             one_size: armed(RecoverFault::OneSize),
+            hold_floor_moves: armed(RecoverFault::HoldFloorMoves),
+            rules_by_count: armed(RecoverFault::RulesByCount),
         }
     }
 }
@@ -1413,13 +1417,23 @@ fn commit_part(
         let _p = cx.env.live.phase("sync");
         run.judge(cx, &nets)?
     };
-    let floor = &st.hold0;
+    let floor = if run.faults.hold_floor_moves {
+        &st.base.hold
+    } else {
+        &st.hold0
+    };
     let harmed = if run.faults.hold_unchecked {
         0
     } else {
         hold_harm(floor, &now.hold, run.ripple_ps).endpoints
     };
-    let worse = worse_by_with(&now, &before, run.margin_fixed, harmed, false);
+    let worse = worse_by_with(
+        &now,
+        &before,
+        run.margin_fixed,
+        harmed,
+        run.faults.rules_by_count,
+    );
     let Some(why) = worse.filter(|_| !run.faults.keep_worse) else {
         an.release(cx.db, mark, &mut [])?;
         return Ok(Tried::Kept(now));
