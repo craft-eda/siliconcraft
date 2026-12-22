@@ -1168,7 +1168,7 @@ mod tests {
         );
     }
 
-    /// Only `synth.check`, `equiv.frontend` and the stage `uniquify` (which reads the module names, to
+    /// Only `synth.check`, `equiv.frontend`, the writers `io.write_word` and `io.write_lean`, and the stage `uniquify` (which reads the module names, to
     /// give no copy a golden name) name the extension in shipped code
     /// (`elaborate` makes the golden value with `.golden()`), and they only read it: they
     /// never open a transaction, set an extension or make a golden value.
@@ -1178,6 +1178,7 @@ mod tests {
             golden_users(&root(), &["WORD_GOLDEN"]),
             [
                 "crates/sc-app/src/equiv/frontend.rs",
+                "crates/sc-cmd-io/src/word.rs",
                 "crates/sc-cmd-synth/src/check.rs",
                 "crates/sc-cmd-synth/src/golden_side.rs",
                 "crates/sc-synth/src/uniquify.rs"
@@ -1187,6 +1188,7 @@ mod tests {
             "crates/sc-cmd-synth/src/check.rs",
             "crates/sc-cmd-synth/src/golden_side.rs",
             "crates/sc-app/src/equiv/frontend.rs",
+            "crates/sc-cmd-io/src/word.rs",
         ] {
             let text = std::fs::read_to_string(root().join(file)).unwrap();
             let code = without_test_items(&code_of(&text));
