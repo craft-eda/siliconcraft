@@ -163,6 +163,55 @@ fn stat(k: u32, o: &plane::Overflow, rerouted: u64, refine: bool, pitch: u64) ->
     }
 }
 
+/// The main stage: the iterations from the plane as the initial stage left it, with `o` its
+/// overflow, until none is left, the threshold or the plateau. Returns the iterations run, what
+/// ended the stage (`None` when it ran to its bound or had nothing to do) and the overflow.
+fn main_stage(
+    plane: &mut Plane,
+    job: &Job,
+    live: &Live,
+    s: &NthuSettings,
+    pitch: u64,
+    iters: &mut Vec<IterStat>,
+    mut o: plane::Overflow,
+) -> Result<(u32, Option<MainEnd>, plane::Overflow), Diagnostic> {
+    let mut main_end = None;
+    let mut ran = 0_u32;
+    let mut floor = vec![o.tracks];
+    for it in 1..=s.iterations {
+        if o.edges == 0 {
+            break;
+        }
+        let _iteration = live.phase("iteration");
+        let dexp = s.box_base + (it as usize - 1);
+        let r = {
+            let _maze = live.phase("maze");
+            plane.iterate(it, dexp)
+        };
+        {
+            let _merge = live.phase("merge");
+            plane.rebuild(&r.dirty)?;
+        }
+        ran = it;
+        o = {
+            let _scan = live.phase("scan");
+            plane.overflow()
+        };
+        iters.push(stat(it, &o, r.rerouted, false, pitch));
+        job.charge(r.rerouted.saturating_add(1))?;
+        if o.edges > 0 && o.tracks <= s.switch_tracks {
+            main_end = Some(MainEnd::Threshold);
+            break;
+        }
+        floor.push(o.tracks.min(floor[floor.len() - 1]));
+        if o.edges > 0 && plateau(&floor, s.plateau) {
+            main_end = Some(MainEnd::Plateau);
+            break;
+        }
+    }
+    Ok((ran, main_end, o))
+}
+
 impl PatternRouter {
     /// The 2D stage in place of the maze stage of [`PatternRouter::negotiate`]: the plane, the
     /// stages of the module docs, the layer assignment, the routes in the maze store and the
@@ -189,42 +238,10 @@ impl PatternRouter {
         let nt = grid.tiles().len();
         let (mut plane, pitch) = self.build_plane()?;
         plane.initial();
-        let mut o = plane.overflow();
+        let o = plane.overflow();
         let mut iters = vec![stat(0, &o, 0, false, pitch)];
-        let mut main_end = None;
-        let mut ran = 0_u32;
-        let mut floor = vec![o.tracks];
-        for it in 1..=s.iterations {
-            if o.edges == 0 {
-                break;
-            }
-            let _iteration = live.phase("iteration");
-            let dexp = s.box_base + (it as usize - 1);
-            let r = {
-                let _maze = live.phase("maze");
-                plane.iterate(it, dexp)
-            };
-            {
-                let _merge = live.phase("merge");
-                plane.rebuild(&r.dirty)?;
-            }
-            ran = it;
-            o = {
-                let _scan = live.phase("scan");
-                plane.overflow()
-            };
-            iters.push(stat(it, &o, r.rerouted, false, pitch));
-            job.charge(r.rerouted.saturating_add(1))?;
-            if o.edges > 0 && o.tracks <= s.switch_tracks {
-                main_end = Some(MainEnd::Threshold);
-                break;
-            }
-            floor.push(o.tracks.min(floor[floor.len() - 1]));
-            if o.edges > 0 && plateau(&floor, s.plateau) {
-                main_end = Some(MainEnd::Plateau);
-                break;
-            }
-        }
+        let (ran, mut main_end, mut o) =
+            main_stage(&mut plane, job, live, &s, pitch, &mut iters, o)?;
         if o.edges > 0 && main_end.is_none() {
             main_end = Some(MainEnd::Bound);
         }

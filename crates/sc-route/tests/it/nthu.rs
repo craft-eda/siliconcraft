@@ -194,6 +194,13 @@ fn a_bend_on_a_new_edge_costs_the_floor_of_four_times_the_base() {
 /// The least cost from `a` to `b` inside `bx` over (tile, arrival direction), by the plain
 /// relaxation of every edge until nothing improves: the cost of an edge of the plane, a bend of
 /// `bend` between a horizontal and a vertical step.
+#[allow(
+    clippy::cast_possible_wrap,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "a grid of a few tiles"
+)]
 fn relaxed(
     p: &Plane,
     (nx, ny): (usize, usize),
@@ -239,6 +246,13 @@ fn relaxed(
     (0..3).map(|k| d[b * 3 + k]).fold(f64::INFINITY, f64::min)
 }
 
+#[allow(
+    clippy::cast_possible_wrap,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "a grid of a few tiles"
+)]
 #[test]
 fn the_search_finds_the_least_cost_of_a_plain_relaxation_on_random_costs() {
     // Random capacities and demand give every edge its own cost; the net searched holds
@@ -299,19 +313,19 @@ fn the_search_finds_the_least_cost_of_a_plain_relaxation_on_random_costs() {
 fn nthu_parts(g: &sc_route::grid::RouteGrid, iterations: i64) -> RouterParts {
     nthu_parts_with(
         g,
-        RouteGlobalKnobs {
+        &RouteGlobalKnobs {
             nthu_iterations: iterations,
             ..RouteGlobalKnobs::default()
         },
     )
 }
 
-fn nthu_parts_with(g: &sc_route::grid::RouteGrid, knobs: RouteGlobalKnobs) -> RouterParts {
+fn nthu_parts_with(g: &sc_route::grid::RouteGrid, knobs: &RouteGlobalKnobs) -> RouterParts {
     let mut parts = router_parts(g, WINDOW);
     let knobs = RouteGlobalKnobs {
         engine: "nthu".into(),
         nthu_box: 4,
-        ..knobs
+        ..knobs.clone()
     };
     parts.pin_layer = 0;
     parts.negotiation = Negotiation::from_knobs(
@@ -659,7 +673,7 @@ fn the_main_stage_ends_at_a_plateau_of_the_least_overflow() {
     let run = |plateau: f64| {
         let mut r = PatternRouter::new(nthu_parts_with(
             &g,
-            RouteGlobalKnobs {
+            &RouteGlobalKnobs {
                 nthu_iterations: 8,
                 nthu_refine_iterations: 0,
                 nthu_switch: 0.0,
@@ -686,7 +700,7 @@ fn the_refinement_stage_ends_after_its_patience_without_a_lower_overflow() {
     let run = |patience: i64| {
         let mut r = PatternRouter::new(nthu_parts_with(
             &g,
-            RouteGlobalKnobs {
+            &RouteGlobalKnobs {
                 nthu_iterations: 2,
                 nthu_switch: 0.0,
                 nthu_refine_iterations: 12,

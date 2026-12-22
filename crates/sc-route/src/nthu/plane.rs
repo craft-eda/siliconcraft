@@ -652,15 +652,7 @@ impl Plane {
             let t = st / 3;
             let dir = st % 3;
             if self.sinks[t] == ep {
-                let mut path = vec![t as Tile];
-                let mut at = st;
-                while self.state[at].par != u32::MAX {
-                    at = self.state[at].par as usize;
-                    path.push((at / 3) as Tile);
-                }
-                path.dedup();
-                path.reverse();
-                return Some((path, g));
+                return Some((self.path_to(st), g));
             }
             let (x, y) = (t % nx, t / nx);
             // Right, left, up, down; the edge is into the higher tile of the pair.
@@ -725,6 +717,19 @@ impl Plane {
             }
         }
         None
+    }
+
+    /// The tiles from a source to state `st` of the last search, following the parents.
+    fn path_to(&self, st: usize) -> Vec<Tile> {
+        let mut path = vec![(st / 3) as Tile];
+        let mut at = st;
+        while self.state[at].par != u32::MAX {
+            at = self.state[at].par as usize;
+            path.push((at / 3) as Tile);
+        }
+        path.dedup();
+        path.reverse();
+        path
     }
 
     /// The two L shapes between tiles `a` and `b`.
