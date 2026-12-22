@@ -1456,7 +1456,7 @@ fn commit_part(
             ),
         )
     })?;
-    if let Some(h) = hs.as_deref_mut() {
+    if let Some(h) = hs {
         h.reset();
     }
     Ok(Tried::Worse(why))

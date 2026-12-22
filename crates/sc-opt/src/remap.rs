@@ -235,7 +235,7 @@ pub fn downsize_set_room_on(
             moves,
             sc,
             CONE_LIMIT,
-            (on.place, &mut *on.wires),
+            (on.place, on.wires),
             job,
             Some(&mut stop),
         );
