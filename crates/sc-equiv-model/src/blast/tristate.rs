@@ -17,6 +17,10 @@
 //!   when a driver that may drive has an x value, when the drivers that may drive disagree, or
 //!   when none may drive. Otherwise it is the common value.
 //!
+//! The value rail follows the rule of [`super::logic`]: the data of a driver, and the or of the
+//! value rails of the drivers that may drive. The drive itself is no value rail: its `v` is 0
+//! for an x enable, because it says "driven for sure" and the miter and [`resolve`] read it so.
+//!
 //! In the two-valued encoding the x literals are `Lit::FALSE` on the way in, so only the value
 //! of a conflict (and of a bit that no driver drives) is x, and that is a free value there.
 //!
@@ -63,7 +67,7 @@ pub fn resolve(
     let mut out_values = Vec::with_capacity(width);
     let mut out_drives = Vec::with_capacity(width);
     for j in 0..width {
-        let (mut on, mut unknown) = (Lit::FALSE, Lit::FALSE);
+        let (mut on, mut unknown, mut value) = (Lit::FALSE, Lit::FALSE, Lit::FALSE);
         let (mut some_x, mut some_1, mut some_0, mut may) =
             (Lit::FALSE, Lit::FALSE, Lit::FALSE, Lit::FALSE);
         for (val, drv) in values.iter().zip(drives) {
@@ -75,16 +79,18 @@ pub fn resolve(
             may = g.or(may, mays);
             let x = g.and(mays, v.x);
             some_x = g.or(some_x, x);
+            let one = g.and(mays, v.v);
+            value = g.or(value, one);
+            let defined_1 = g.and(one, !v.x);
+            some_1 = g.or(some_1, defined_1);
             let defined = g.and(mays, !v.x);
-            let one = g.and(defined, v.v);
-            some_1 = g.or(some_1, one);
-            let zero = g.and(defined, !v.v);
-            some_0 = g.or(some_0, zero);
+            let defined_0 = g.and(defined, !v.v);
+            some_0 = g.or(some_0, defined_0);
         }
         let conflict = g.and(some_1, some_0);
         let none = !may;
         let x = g.or_all([some_x, conflict, none]);
-        let bit = XLit { v: some_1, x };
+        let bit = XLit { v: value, x };
         out_values.push(match enc {
             Encoding::Dual => bit,
             Encoding::Two => g.defined(bit),

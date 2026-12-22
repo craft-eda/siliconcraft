@@ -58,6 +58,18 @@ pub enum Mutation {
     LabelXzTaintDropped,
     /// The conversion to a two-state value keeps an x bit instead of reading 0.
     TwoStateKeepsX,
+    /// The conversion to a two-state value passes the value rail of an x bit on as a defined bit
+    /// instead of reading 0.
+    TwoStateReadsValueRail,
+    /// The x rail of `==` and `!=` counts a difference of the value rails under an x as a defined
+    /// mismatch: an x rail reads the value rail of an x bit.
+    EqMismatchReadsX,
+    /// The value rail of `==` and `!=` leaves the x bits out: it is not the two-valued comparison
+    /// of the value rails (a defined result is the same).
+    EqValueSkipsX,
+    /// An x condition of a conditional, or an x control of a register, gives a defined bit where
+    /// the two values it chooses between are defined but differ.
+    CondOnXIgnoresArms,
     /// A fused sum builds a subtracted bit as a complemented bit without the borrow in the
     /// constant row.
     FuseDropsBorrow,

@@ -17,6 +17,7 @@ mod rules;
 mod rules_arith;
 mod rules_fuse;
 mod rules_logic;
+mod rules_rails;
 mod rules_seq;
 mod tristate;
 mod verify_loops;

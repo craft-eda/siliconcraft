@@ -8,8 +8,11 @@
 //! must have the clause's value.
 //!
 //! A bit of an operand is one of four codes: `0`, `1`, `x` (value rail 0, x rail 1) and `z`
-//! (value rail 1, x rail 1). The rules read z as x, so the blaster must not look at the value
-//! rail of an x bit.
+//! (value rail 1, x rail 1). The rules read z as x, so neither the x rail nor a defined value of
+//! a result may depend on the value rail of an x bit.
+//!
+//! The value rail is checked in every bit, an x bit included: it is the clause on the value
+//! rails of the operands alone (`two_valued`), with 0 for a bit that the op makes x itself.
 //!
 //! The two-valued encoding is checked on the two-valued inputs: where the clause gives x the
 //! result must be a free value (both values occur over the free inputs), elsewhere it must be
@@ -36,7 +39,7 @@ type Res = Result<(), String>;
 
 // ---- the clause data --------------------------------------------------------------------------
 
-fn idx(b: Bit4) -> usize {
+pub(super) fn idx(b: Bit4) -> usize {
     match b {
         Zero => 0,
         One => 1,
@@ -46,37 +49,37 @@ fn idx(b: Bit4) -> usize {
 }
 
 /// Table 11-11 (bitwise and), rows and columns in the order 0, 1, x, z.
-const AND_T: [[Bit4; 4]; 4] = [
+pub(super) const AND_T: [[Bit4; 4]; 4] = [
     [Zero, Zero, Zero, Zero],
     [Zero, One, X, X],
     [Zero, X, X, X],
     [Zero, X, X, X],
 ];
 /// Table 11-12 (bitwise or).
-const OR_T: [[Bit4; 4]; 4] = [
+pub(super) const OR_T: [[Bit4; 4]; 4] = [
     [Zero, One, X, X],
     [One, One, One, One],
     [X, One, X, X],
     [X, One, X, X],
 ];
 /// Table 11-13 (bitwise xor).
-const XOR_T: [[Bit4; 4]; 4] = [
+pub(super) const XOR_T: [[Bit4; 4]; 4] = [
     [Zero, One, X, X],
     [One, Zero, X, X],
     [X, X, X, X],
     [X, X, X, X],
 ];
 /// Table 11-14 (bitwise xnor).
-const XNOR_T: [[Bit4; 4]; 4] = [
+pub(super) const XNOR_T: [[Bit4; 4]; 4] = [
     [One, Zero, X, X],
     [Zero, One, X, X],
     [X, X, X, X],
     [X, X, X, X],
 ];
 /// Table 11-15 (bitwise not).
-const NOT_T: [Bit4; 4] = [One, Zero, X, X];
+pub(super) const NOT_T: [Bit4; 4] = [One, Zero, X, X];
 
-fn known(b: Bit4) -> Option<bool> {
+pub(super) fn known(b: Bit4) -> Option<bool> {
     match b {
         Zero => Some(false),
         One => Some(true),
@@ -84,22 +87,22 @@ fn known(b: Bit4) -> Option<bool> {
     }
 }
 
-fn from_bool(b: bool) -> Bit4 {
+pub(super) fn from_bool(b: bool) -> Bit4 {
     if b { One } else { Zero }
 }
 
-fn table(t: &[[Bit4; 4]; 4], a: &[Bit4], b: &[Bit4]) -> Vec<Bit4> {
+pub(super) fn table(t: &[[Bit4; 4]; 4], a: &[Bit4], b: &[Bit4]) -> Vec<Bit4> {
     a.iter().zip(b).map(|(a, b)| t[idx(*a)][idx(*b)]).collect()
 }
 
 /// The reduction of 11.4.9: the bitwise operator applied to the bits in turn.
-fn reduce(t: &[[Bit4; 4]; 4], a: &[Bit4]) -> Bit4 {
+pub(super) fn reduce(t: &[[Bit4; 4]; 4], a: &[Bit4]) -> Bit4 {
     let first = a[0];
     a[1..].iter().fold(first, |acc, b| t[idx(acc)][idx(*b)])
 }
 
 /// The logical value of 11.4.7 / 12.4: 1 when a bit is 1, 0 when all bits are 0, else x.
-fn truth(a: &[Bit4]) -> Bit4 {
+pub(super) fn truth(a: &[Bit4]) -> Bit4 {
     if a.contains(&One) {
         One
     } else if a.iter().all(|b| *b == Zero) {
@@ -118,7 +121,7 @@ fn number(a: &[Bit4]) -> Option<u64> {
 
 /// 11.4.5: `==` is 0 when a position is defined on both sides and differs, else x when a bit is
 /// x or z, else 1.
-fn eq_ref(a: &[Bit4], b: &[Bit4]) -> Bit4 {
+pub(super) fn eq_ref(a: &[Bit4], b: &[Bit4]) -> Bit4 {
     let mism = a
         .iter()
         .zip(b)
@@ -132,14 +135,14 @@ fn eq_ref(a: &[Bit4], b: &[Bit4]) -> Bit4 {
     }
 }
 
-fn not1(b: Bit4) -> Bit4 {
+pub(super) fn not1(b: Bit4) -> Bit4 {
     NOT_T[idx(b)]
 }
 
 /// 11.4.6: `a ==? pattern` treats x and z of the constant right operand as wildcards. A
 /// defined mismatch gives 0; otherwise an x or z bit of the left operand against a non-wildcard
 /// bit gives x; else 1.
-fn wild_eq_ref(a: &[Bit4], pattern: &[Bit4]) -> Bit4 {
+pub(super) fn wild_eq_ref(a: &[Bit4], pattern: &[Bit4]) -> Bit4 {
     let mut ambiguous = false;
     for (a, b) in a.iter().zip(pattern) {
         let Some(q) = known(*b) else { continue };
@@ -153,7 +156,7 @@ fn wild_eq_ref(a: &[Bit4], pattern: &[Bit4]) -> Bit4 {
 }
 
 /// 11.4.10: a shift by an amount with an x or z bit is all x.
-fn shift_ref(op: &Op, a: &[Bit4], amount: &[Bit4]) -> Vec<Bit4> {
+pub(super) fn shift_ref(op: &Op, a: &[Bit4], amount: &[Bit4]) -> Vec<Bit4> {
     let Some(n) = number(amount) else {
         return vec![X; a.len()];
     };
@@ -193,7 +196,7 @@ fn merge_ref(a: Bit4, b: Bit4) -> Bit4 {
 
 /// 11.4.11: a true condition gives the first value, a false one the second, otherwise Table
 /// 11-20 per bit.
-fn cond_ref(sel: &[Bit4], a: &[Bit4], b: &[Bit4]) -> Vec<Bit4> {
+pub(super) fn cond_ref(sel: &[Bit4], a: &[Bit4], b: &[Bit4]) -> Vec<Bit4> {
     match truth(sel) {
         One => a.to_vec(),
         Zero => b.to_vec(),
@@ -203,7 +206,7 @@ fn cond_ref(sel: &[Bit4], a: &[Bit4], b: &[Bit4]) -> Vec<Bit4> {
 
 /// 11.5.1: a bit select or part select with an x or z index, or a part outside the value, reads
 /// x. The index is unsigned and counts from bit 0.
-fn dyn_ref(v: &[Bit4], i: &[Bit4], width: u32, base: Base) -> Vec<Bit4> {
+pub(super) fn dyn_ref(v: &[Bit4], i: &[Bit4], width: u32, base: Base) -> Vec<Bit4> {
     let Some(n) = number(i) else {
         return vec![X; width as usize];
     };
@@ -230,7 +233,7 @@ fn dyn_ref(v: &[Bit4], i: &[Bit4], width: u32, base: Base) -> Vec<Bit4> {
 /// merges (Table 11-20 per bit) the values of every item taken for some assignment, and the
 /// default if some assignment takes it. So an item whose label an earlier identical defined
 /// label repeats is never merged, and a label with an unknown bit can match either value.
-fn select_ref(
+pub(super) fn select_ref(
     sel: &[Bit4],
     items: &[(Vec<Bit4>, Vec<Bit4>)],
     wild: &[Vec<bool>],
@@ -319,7 +322,12 @@ struct Case<'a> {
     oracle: Oracle<'a>,
 }
 
-fn code(b: Bit4) -> (bool, bool) {
+/// The operand with only its value rail: `x` is 0 and `z` is 1.
+pub(super) fn two_valued(a: &[Bit4]) -> Vec<Bit4> {
+    a.iter().map(|b| from_bool(code(*b).0)).collect()
+}
+
+pub(super) fn code(b: Bit4) -> (bool, bool) {
     match b {
         Zero => (false, false),
         One => (true, false),
@@ -457,6 +465,13 @@ fn run_enc(
                 out.len()
             ));
         }
+        // Every bit of the value rail; `TwoState` alone reads the x rail for it.
+        let rail: Vec<bool> = if matches!(case.op, Op::TwoState) {
+            want.iter().map(|b| *b == One).collect()
+        } else {
+            let two: Vec<Vec<Bit4>> = ops.iter().map(|o| two_valued(o)).collect();
+            (case.oracle)(&two).iter().map(|b| *b == One).collect()
+        };
         let show = || {
             ops.iter()
                 .map(|o| Bits4::new(o.clone()).to_string())
@@ -490,6 +505,16 @@ fn run_enc(
                             show(),
                             u8::from(at(0, b.v)),
                             w.to_char()
+                        ));
+                    }
+                    _ if at(0, b.v) != rail[i] => {
+                        return Err(format!(
+                            "{} {enc:?}: inputs {} give bit {i} the value rail {}, the clause on \
+                             the value rails gives {}",
+                            case.label,
+                            show(),
+                            u8::from(at(0, b.v)),
+                            u8::from(rail[i])
                         ));
                     }
                     _ => {}

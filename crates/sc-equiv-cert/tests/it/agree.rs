@@ -283,10 +283,11 @@ fn seeded_wrong_certificates() {
 }
 
 /// The certificates of the don't-care rule (`dont_care_cert.rs` of `sc-equiv`): a register that
-/// stores an x while the netlist resolves it to the complement of the gold value. Witness A
-/// (the full proof, the pair guarded by the gold x rail) is accepted by both checkers. Witness B is the witness of the run with
-/// the guard dropped in `Reduced::back_rails`: the pair is false in a reachable state, so both
-/// checkers reject it, and with the same failed checks.
+/// stores an x while the netlist resolves it otherwise than the value rail of gold. Witness A
+/// (the full proof, the lemma "the gold bit is 0" guarded by the gold x rail) is accepted by both
+/// checkers. Witness B is the witness of the run with the guard dropped in
+/// `Reduced::back_rails`: the lemma is false in a reachable state, so both checkers reject it,
+/// and with the same failed checks.
 #[test]
 #[ignore = "needs the pinned tools of nix develop .#synth"]
 fn dont_care_certificates_are_judged_alike() {

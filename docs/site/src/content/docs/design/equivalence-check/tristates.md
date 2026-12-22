@@ -8,6 +8,7 @@ The model has no z rail (see [Semantics](/design/equivalence-check/semantics/)).
 ## Rules
 
 - `Op::Tristate { en, d }` drives `d` where `en` is 1 and does not drive where `en` is 0. An x enable gives an unknown drive and an x value.
+- The value rail of an x bit follows [Semantics](/design/equivalence-check/semantics/#the-value-of-an-x-bit); the drive is no value rail.
 - `Op::Resolve` joins the drivers of one net by IEEE 1800-2023 6.6.1, Table 6-2 [@ieee1800-2023, p. 92]: no driver on, the bit is not driven and reads x; one driver on, its value; several on with the same value, that value; several on with different values, x. An operand that is not a three-state net (a plain driver) is refused with `EQV0333`.
 - The drive follows the net through copies: a slice, a concatenation, a replication and an extension keep the drive of each source bit, and a bit that no operand supplies (the fill of an extension) is driven. A continuous assignment or a port connection that copies a net is such a copy, so a 4-state variable assigned from a net has the net's drive.
 - An operator that reads a bit that may be z is refused with `EQV0311` [@ieee1364-1-2002, p. 13]: this includes the data of a conditional or a select, a dynamic slice, the enable and data of a driver, the input of a library cell on the gold side and the data and controls of a register, a latch or a clock gate.

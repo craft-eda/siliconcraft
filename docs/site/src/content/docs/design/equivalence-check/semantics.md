@@ -53,6 +53,45 @@ Propagation is exact per the rule: a rule gives x in exactly the bits and cases 
 
 A select with wildcard labels decides labels that cannot overlap without enumeration. A group of labels that may overlap enumerates the possibly-x selector bits it tests, at most 12; a larger group is refused with `EQV0313`.
 
+### The value of an x bit
+
+The value rail of a bit whose x rail is 1 has no meaning: no verdict depends on it, so the model is free to choose it. The rule: the value rail of a result is the two-valued operator on the value rails of the operands, and a bit that an operator makes x itself is 0. So gold computes, behind an x, what the RTL computes when the x is a 0. Where synthesis resolves an x to 0 too, an inner signal of the netlist has an equal value rail in gold, which the search needs to merge the two ([Search](/design/equivalence-check/search/)). Our measurement on one lane of `cvfpu.full` (sky130 netlist of our flow, whose format registers can hold values that no table has): 515 of the 659 XOR signals at level 40 or more have an equal gold signal; with a value rail that leaves x bits out of `==`, `!`, `&&` and `||` and takes the first arm of an unknown condition it is 1.
+
+Two properties of the x rules make this sound:
+
+- (a) No x rail depends on the value rail of an operand bit that is x. So the choice of a value rail changes no x rail anywhere.
+- (b) Where the x rail of a result bit is 0, the two-valued operator gives the same bit for every value of the operand bits that are x. So the value rail of a defined bit is the value of the rules above, whatever the value rails under an x hold.
+
+`TwoState` is the exception to (b): its two-valued operator is the identity, but an x bit gives a defined 0. Its value rail therefore reads the x rail (`v & !x`).
+
+| Place | Value rail |
+|---|---|
+| Operators, fused sums | The two-valued operator. |
+| x or z bit of a constant, part of a dynamic slice outside the value, net without a driver | 0. |
+| Division or modulus by zero | The output of the divider circuit for a zero divisor (all bits x). |
+| Controls of a register | `s ? a : b` on the value rails, as a conditional. |
+| Enables of a clock gate | The and and or of the value rails. |
+| x bit of an initial or a reset value | 0, as a constant. |
+| Three-state driver | The data, also where the enable is x. |
+| Net with several drivers | The or of the value rails of the drivers that may drive. |
+| Drive of a three-state net | No value rail: its first literal means "driven for sure" and is 0 for an x enable, because the comparison and the resolution read it so. |
+
+The checks give every x bit both values of its value rail and compare both rails of the result with the clauses: every operator on every value of small operands, random graphs of all kinds of operators, a register with every control behind two clock gates, and a net with two drivers.
+
+The cost: the two rails share fewer gates. An x rail tests its operands behind their x rails (`v & !x`), the value rail does not, so a comparison or a select whose operands may be x has the logic twice. Our measurement (sky130 netlists of our flow, default budgets) against a value rail that leaves x bits out:
+
+| | This rule | x bits left out |
+|---|---|---|
+| `ibex.minimal`, outputs proved, of 394 | 134 (260 undecided) | 394 |
+| `ibex.minimal`, simulation seeds 1 to 8: runs whose first induction loop proves every output | 0 | 3 |
+| `ibex.minimal`, sweep calls of the first round that run out of conflicts | 8,086 | 5,082 |
+| `cv32e40p.default`, outputs proved, of 232 | 232 | 232 |
+| `cv32e40p.default`, CPU | 549 s | 417 s |
+
+The open outputs of `ibex.minimal` follow from the register pairs behind its multiplier, whose step calls run out of conflicts. On random patterns with every register defined, both rules give the same number of gold signal bits with an equal netlist signal there (366,409 of 382,379), so the choice of 0 is not the reason.
+
+What would change the rule: the result on `ibex.minimal`, or a synthesis flow that resolves x by another choice (for example the first arm of an unknown select), which would need another value in place of the 0.
+
 ### State
 
 The model has one clock and one edge, or none. One step is one cycle.
@@ -126,6 +165,10 @@ Every mutation is in exactly one of two lists. A model-level mutation is a fault
 | `ShiftXAmountIsZero` | An x shift amount shifts by 0. | `check_shift_x_amount` |
 | `DynSliceXIndexIsZero` | An x index reads at 0. | `check_select_x_index` |
 | `TwoStateKeepsX` | The two-state conversion keeps an x bit. | `check_two_state` |
+| `TwoStateReadsValueRail` | The two-state conversion passes the value rail of an x bit on as a defined bit (the exception to property (b) is left out). | `check_two_state` |
+| `EqMismatchReadsX` | The x rail of `==` reads the value rail of an x bit (against property (a)). | `check_eq` |
+| `EqValueSkipsX` | The value rail of `==` leaves the x bits out: a defined result is right, the value under an x is not the two-valued comparison. | `check_eq` |
+| `CondOnXIgnoresArms` | An x condition or an x register control gives a defined bit where the two defined values differ (against property (b)). | `check_registers` |
 | `FuseDropsBorrow` | A fused sum builds a subtracted bit without the borrow in the constant. | `check_fused_sums_values` |
 | `FuseReversesTerms` | A fused sum places its addends in reverse order. | `check_fused_sums_structure_is_pinned` |
 | `FuseDropsProductRow` | A fused sum leaves out the first row of each product. | `check_fused_sums_values` |

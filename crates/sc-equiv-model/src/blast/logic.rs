@@ -5,9 +5,21 @@
 //! IEEE 1800-2023: bitwise operators (11.4.8, Tables 11-11 to 11-15), reductions (11.4.9),
 //! logical operators (11.4.7), equality operators (11.4.5 and 11.4.6), shifts (11.4.10), the
 //! conditional operator (11.4.11, Table 11-20) and bit and part selects (11.5.1). `===` and
-//! `!==` are `==` and `!=` (a run-time value is never a real x). The value rail of a bit whose
-//! x rail is 1 is not meaningful. A constant z never reaches this blaster as a value: `comb`
-//! refuses a z that reaches real logic, and a z in a wildcard is in a mask or a pattern.
+//! `!==` are `==` and `!=` (a run-time value is never a real x). A constant z never reaches this
+//! blaster as a value: `comb` refuses a z that reaches real logic, and a z in a wildcard is in a
+//! mask or a pattern.
+//!
+//! The x rail of a result follows the tables. The value rail is the two-valued operator on the
+//! value rails of the operands, whatever their x rails say, and a bit that an op makes x itself
+//! (an x constant, a slice part outside the value) is 0 on it. The value rail of a bit whose x
+//! rail is 1 has no meaning. This is right because of two properties:
+//!
+//! - (a) no x rail depends on the value rail of an operand bit that is x;
+//! - (b) where the x rail of a result bit is 0, the two-valued operator gives the same bit for
+//!   every value of the operand bits that are x, so also for the one on their value rails.
+//!
+//! [`Op::TwoState`] is the exception to (b): it is the identity on two values, but its result is
+//! 0 and never x for an x bit, so its value rail reads the x rail.
 //!
 //! [`Encoding::Two`] runs the same rules on operands whose x rail is `Lit::FALSE`; every result
 //! bit that keeps a non-constant x rail (a constant with an x or z bit, a dynamic slice part
@@ -115,6 +127,28 @@ impl<'a> G<'a> {
         self.and(!b.v, !b.x)
     }
 
+    /// `a & b`, IEEE 1800-2023 11.4.8, Table 11-11: a definite 0 dominates an x.
+    pub(crate) fn and_x(&mut self, a: XLit, b: XLit) -> XLit {
+        let (a0, b0) = (self.is0(a), self.is0(b));
+        let any_x = self.or(a.x, b.x);
+        let definite0 = self.or(a0, b0);
+        XLit {
+            v: self.and(a.v, b.v),
+            x: self.and(any_x, !definite0),
+        }
+    }
+
+    /// `a | b`, IEEE 1800-2023 11.4.8, Table 11-12: a definite 1 dominates an x.
+    pub(crate) fn or_x(&mut self, a: XLit, b: XLit) -> XLit {
+        let (a1, b1) = (self.is1(a), self.is1(b));
+        let any_x = self.or(a.x, b.x);
+        let definite1 = self.or(a1, b1);
+        XLit {
+            v: self.or(a.v, b.v),
+            x: self.and(any_x, !definite1),
+        }
+    }
+
     /// Bitwise choice between two bits on a defined select.
     fn mux_bit(&mut self, s: Lit, t: XLit, e: XLit) -> XLit {
         XLit {
@@ -134,6 +168,11 @@ impl<'a> G<'a> {
         let zeros: Vec<Lit> = bits.iter().map(|b| self.is0(*b)).collect();
         let f = self.and_all(zeros);
         (t, f)
+    }
+
+    /// Whether some value rail is 1: the truth of a vector on its value rails.
+    fn any_v(&mut self, bits: &[XLit]) -> Lit {
+        self.or_all(bits.iter().map(|b| b.v))
     }
 
     fn any_x(&mut self, bits: &[XLit]) -> Lit {
@@ -174,7 +213,7 @@ fn same_width(op: &Op, a: &[XLit], b: &[XLit]) -> Result<(), Refusal> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Hook {
+pub(crate) enum Hook {
     IfOnX,
     CondOnX,
     CaseOnX,
@@ -184,10 +223,14 @@ enum Hook {
     ShiftXAmount,
     DynSliceXIndex,
     TwoStateKeepsX,
+    TwoStateReadsValueRail,
+    EqMismatchReadsX,
+    EqValueSkipsX,
+    CondOnXIgnoresArms,
 }
 
 #[cfg(feature = "mutation-controls")]
-fn mutated(rules: Rules, hook: Hook) -> bool {
+pub(crate) fn mutated(rules: Rules, hook: Hook) -> bool {
     use crate::rules::Mutation;
     rules.mutation()
         == Some(match hook {
@@ -200,11 +243,15 @@ fn mutated(rules: Rules, hook: Hook) -> bool {
             Hook::ShiftXAmount => Mutation::ShiftXAmountIsZero,
             Hook::DynSliceXIndex => Mutation::DynSliceXIndexIsZero,
             Hook::TwoStateKeepsX => Mutation::TwoStateKeepsX,
+            Hook::TwoStateReadsValueRail => Mutation::TwoStateReadsValueRail,
+            Hook::EqMismatchReadsX => Mutation::EqMismatchReadsX,
+            Hook::EqValueSkipsX => Mutation::EqValueSkipsX,
+            Hook::CondOnXIgnoresArms => Mutation::CondOnXIgnoresArms,
         })
 }
 
 #[cfg(not(feature = "mutation-controls"))]
-fn mutated(_rules: Rules, _hook: Hook) -> bool {
+pub(crate) fn mutated(_rules: Rules, _hook: Hook) -> bool {
     false
 }
 
@@ -226,7 +273,7 @@ pub fn blast(
         aig,
         ands: HashMap::new(),
     };
-    let out = dual(&mut g, op, args, width, rules, Form::Merged)?;
+    let out = dual(&mut g, op, args, width, rules)?;
     if out.len() != width as usize {
         return Err(internal(format!(
             "{op:?} gives {} bits, but the result has width {width}",
@@ -246,7 +293,6 @@ fn dual(
     args: &[&[XLit]],
     width: u32,
     rules: Rules,
-    form_of: Form,
 ) -> Result<Vec<XLit>, Refusal> {
     match op {
         Op::Const(c) => Ok(c
@@ -266,12 +312,16 @@ fn dual(
             .iter()
             .map(|b| XLit { v: !b.v, x: b.x })
             .collect()),
-        // x and z read 0 (6.11.2); the x rail is structurally 0, so the property that an x rail
-        // is 0 when the x rails it reads are holds trivially.
+        // x and z read 0 (6.11.2), so the value rail reads the x rail (the exception to property
+        // (b)); the x rail is structurally 0, so the property that an x rail is 0 when the x
+        // rails it reads are holds trivially.
         Op::TwoState => {
             let a = arg(op, args, 0)?;
             if mutated(rules, Hook::TwoStateKeepsX) {
                 return Ok(a.to_vec());
+            }
+            if mutated(rules, Hook::TwoStateReadsValueRail) {
+                return Ok(a.iter().map(|b| XLit::defined(b.v)).collect());
             }
             Ok(a.iter().map(|b| XLit::defined(g.and(b.v, !b.x))).collect())
         }
@@ -295,15 +345,17 @@ fn dual(
                 x,
             }])
         }
-        Op::RedOr | Op::RedNor => {
+        // `!` is the reduction nor: true when every bit is 0, x when no bit is 1 and one is x
+        // (11.4.7).
+        Op::RedOr | Op::RedNor | Op::LogNot => {
             let a = arg(op, args, 0)?;
             let any_x = g.any_x(a);
             let ones: Vec<Lit> = a.iter().map(|b| g.is1(*b)).collect();
             let any1 = g.or_all(ones);
             let x = g.and(any_x, !any1);
-            let v = g.or_all(a.iter().map(|b| b.v));
+            let v = g.any_v(a);
             Ok(vec![XLit {
-                v: if matches!(op, Op::RedNor) { !v } else { v },
+                v: if matches!(op, Op::RedOr) { v } else { !v },
                 x,
             }])
         }
@@ -316,38 +368,31 @@ fn dual(
                 x,
             }])
         }
-        // The x rails below are gated by "some operand bit is x": without one, the operand is
-        // surely true or surely false, so the gate changes no value, and a structural constant
+        // The x rail is gated by "some operand bit is x": without one, each operand is surely
+        // true or surely false, so the gate changes no value, and a structural constant
         // propagation that knows the x rails are 0 sees the result x rail as 0.
-        Op::LogNot => {
-            let a = arg(op, args, 0)?;
-            let (t, f) = g.truth(a);
-            let some_x = g.any_x(a);
-            let neither = g.and(!t, !f);
-            let x = g.and(some_x, neither);
-            Ok(vec![XLit { v: !t, x }])
-        }
         Op::LogAnd | Op::LogOr => {
             let (a, b) = (arg(op, args, 0)?, arg(op, args, 1)?);
             let (ta, fa) = g.truth(a);
             let (tb, fb) = g.truth(b);
-            let (one, zero) = if matches!(op, Op::LogAnd) {
-                (g.and(ta, tb), g.or(fa, fb))
+            let (va, vb) = (g.any_v(a), g.any_v(b));
+            let (one, zero, v) = if matches!(op, Op::LogAnd) {
+                (g.and(ta, tb), g.or(fa, fb), g.and(va, vb))
             } else {
-                (g.or(ta, tb), g.and(fa, fb))
+                (g.or(ta, tb), g.and(fa, fb), g.or(va, vb))
             };
             let (xa, xb) = (g.any_x(a), g.any_x(b));
             let some_x = g.or(xa, xb);
             let neither = g.and(!one, !zero);
             let x = g.and(some_x, neither);
-            Ok(vec![XLit { v: one, x }])
+            Ok(vec![XLit { v, x }])
         }
         // `===` and `!==` are `==` and `!=`: a run-time value is never a real x (IEEE 1364.1-2002
         // 5.5, owner decision).
         Op::Eq | Op::Ne | Op::CaseEq | Op::CaseNe => {
             let (a, b) = (arg(op, args, 0)?, arg(op, args, 1)?);
             same_width(op, a, b)?;
-            Ok(vec![equality(g, op, a, b)])
+            Ok(vec![equality(g, op, a, b, rules)])
         }
         Op::WildEq { pattern } | Op::WildNe { pattern } => {
             let a = arg(op, args, 0)?;
@@ -402,9 +447,9 @@ fn dual(
         Op::Mux { form } => {
             let (s, t, e) = (arg(op, args, 0)?, arg(op, args, 1)?, arg(op, args, 2)?);
             same_width(op, t, e)?;
-            Ok(cond_mux(g, *form, s, t, e, rules, form_of))
+            Ok(cond_mux(g, *form, s, t, e, rules))
         }
-        Op::Select { form, wild } => select(g, op, *form, wild, args, rules, form_of),
+        Op::Select { form, wild } => select(g, op, *form, wild, args, rules),
         _ => Err(internal(format!(
             "the logic blaster does not handle {op:?}"
         ))),
@@ -414,28 +459,12 @@ fn dual(
 /// 11.4.8, Tables 11-11 to 11-15.
 fn bitwise(g: &mut G<'_>, op: &Op, a: XLit, b: XLit, rules: Rules) -> XLit {
     match op {
-        Op::And => {
-            let (a0, b0) = (g.is0(a), g.is0(b));
-            let any_x = g.or(a.x, b.x);
-            let definite0 = g.or(a0, b0);
-            XLit {
-                v: g.and(a.v, b.v),
-                x: if mutated(rules, Hook::AndIgnoresDefinite0) {
-                    any_x
-                } else {
-                    g.and(any_x, !definite0)
-                },
-            }
-        }
-        Op::Or => {
-            let (a1, b1) = (g.is1(a), g.is1(b));
-            let any_x = g.or(a.x, b.x);
-            let definite1 = g.or(a1, b1);
-            XLit {
-                v: g.or(a.v, b.v),
-                x: g.and(any_x, !definite1),
-            }
-        }
+        Op::And if mutated(rules, Hook::AndIgnoresDefinite0) => XLit {
+            v: g.and(a.v, b.v),
+            x: g.or(a.x, b.x),
+        },
+        Op::And => g.and_x(a, b),
+        Op::Or => g.or_x(a, b),
         Op::Xor if mutated(rules, Hook::ReconvergentXCancels) && a.v == b.v && a.x == b.x => XLit {
             v: Lit::FALSE,
             x: Lit::FALSE,
@@ -451,33 +480,45 @@ fn bitwise(g: &mut G<'_>, op: &Op, a: XLit, b: XLit, rules: Rules) -> XLit {
     }
 }
 
-/// 11.4.5 (`==`, `!=`); `===` and `!==` are the same (IEEE 1364.1-2002 5.5).
-fn equality(g: &mut G<'_>, op: &Op, a: &[XLit], b: &[XLit]) -> XLit {
+/// 11.4.5 (`==`, `!=`); `===` and `!==` are the same (IEEE 1364.1-2002 5.5). The value is the
+/// comparison of the value rails; the x rail asks for a mismatch of two defined bits.
+fn equality(g: &mut G<'_>, op: &Op, a: &[XLit], b: &[XLit], rules: Rules) -> XLit {
+    let mut diff = Vec::new();
     let mut mism = Vec::new();
     let mut any_x = Vec::new();
     for (a, b) in a.iter().zip(b) {
         let vdiff = g.xor(a.v, b.v);
-        let known = g.and(!a.x, !b.x);
+        let known = if mutated(rules, Hook::EqMismatchReadsX) {
+            Lit::TRUE
+        } else {
+            g.and(!a.x, !b.x)
+        };
+        diff.push(vdiff);
         mism.push(g.and(known, vdiff));
         any_x.push(g.or(a.x, b.x));
     }
     let mism = g.or_all(mism);
     let any_x = g.or_all(any_x);
-    let x = g.and(any_x, !mism);
+    let differ = if mutated(rules, Hook::EqValueSkipsX) {
+        mism
+    } else {
+        g.or_all(diff)
+    };
     XLit {
         v: if matches!(op, Op::Eq | Op::CaseEq) {
-            !mism
+            !differ
         } else {
-            mism
+            differ
         },
-        x,
+        x: g.and(any_x, !mism),
     }
 }
 
 /// 11.4.6: `==?` and `!=?` with a constant right operand; an x or z bit of the pattern is a
 /// wildcard. A defined mismatch gives 0; otherwise an x bit of the left operand against a
-/// non-wildcard bit gives x; else 1.
+/// non-wildcard bit gives x; else 1. The value is the comparison of the value rail.
 fn wild_equality(g: &mut G<'_>, equal: bool, a: &[XLit], pattern: &[Bit4]) -> XLit {
+    let mut diff = Vec::new();
     let mut mism = Vec::new();
     let mut amb = Vec::new();
     for (a, p) in a.iter().zip(pattern) {
@@ -487,15 +528,16 @@ fn wild_equality(g: &mut G<'_>, equal: bool, a: &[XLit], pattern: &[Bit4]) -> XL
             Bit4::X | Bit4::Z => continue,
         };
         let differs = if want { !a.v } else { a.v };
+        diff.push(differs);
         mism.push(g.and(!a.x, differs));
         amb.push(a.x);
     }
+    let differ = g.or_all(diff);
     let mism = g.or_all(mism);
     let amb = g.or_all(amb);
-    let x = g.and(amb, !mism);
     XLit {
-        v: if equal { !mism } else { mism },
-        x,
+        v: if equal { !differ } else { differ },
+        x: g.and(amb, !mism),
     }
 }
 
@@ -625,29 +667,11 @@ fn dyn_slice(
         .collect()
 }
 
-/// The gate form of a conditional or a select whose selector may be x. Both forms give the same
-/// function on both rails of every result bit; [`Form::Merged`] is the one that ships, and
-/// [`Form::Chain`] is the earlier form, kept for the test that compares the two.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Form {
-    /// A conditional: the value rail is one mux on "not surely false". A select: the merge of the
-    /// reachable values alone, whose reach is the first matching item when everything is defined.
-    Merged,
-    /// A conditional: two muxes on "surely true" and "surely false" around the merge. A select: a
-    /// priority chain for the defined case, the merge for the x case, and a mux between them.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "the reference form of the tests")
-    )]
-    Chain,
-}
-
 /// 11.4.11, Table 11-20: a true condition takes the first value, a false one the second, an
 /// x condition merges per bit (equal defined bits stay, every other pair is x).
 ///
-/// With `st` and `sf` the selector surely true and surely false (never both), the
-/// [`Form::Merged`] gates are: value `sf ? b.v : a.v` (the merge keeps the first value rail, so
-/// "surely true" and "neither" agree), x `sf ? b.x : a.x | (!st & (b.x | a.v ^ b.v))`.
+/// The value is one mux on the truth of the value rails. With `st` and `sf` the selector surely
+/// true and surely false (never both), the x is `sf ? b.x : a.x | (!st & (b.x | a.v ^ b.v))`.
 fn cond_mux(
     g: &mut G<'_>,
     form: SelectForm,
@@ -655,9 +679,9 @@ fn cond_mux(
     t: &[XLit],
     e: &[XLit],
     rules: Rules,
-    form_of: Form,
 ) -> Vec<XLit> {
     let (st, sf) = g.truth(sel);
+    let sv = g.any_v(sel);
     let sel_x = g.any_x(sel);
     let takes_else = match form {
         SelectForm::If => mutated(rules, Hook::IfOnX),
@@ -670,39 +694,29 @@ fn cond_mux(
             if takes_else || sel.iter().all(|s| s.x == Lit::FALSE) {
                 return g.mux_bit(st, *a, *b);
             }
-            if form_of == Form::Merged {
-                let diff = g.xor(a.v, b.v);
-                let other = g.or(b.x, diff);
-                // Gated by "some selector bit is x", which changes no value (a defined selector
-                // is surely true or surely false) and lets a structural constant propagation
-                // that knows the x rails are 0 see the x rail as 0.
-                let open = g.and(sel_x, !st);
-                let unsure = g.and(open, other);
-                let keep = g.or(a.x, unsure);
-                return XLit {
-                    v: g.mux(sf, b.v, a.v),
-                    x: g.mux(sf, b.x, keep),
-                };
+            let diff = if mutated(rules, Hook::CondOnXIgnoresArms) {
+                Lit::FALSE
+            } else {
+                g.xor(a.v, b.v)
+            };
+            let other = g.or(b.x, diff);
+            // Gated by "some selector bit is x", which changes no value (a defined selector is
+            // surely true or surely false) and lets a structural constant propagation that knows
+            // the x rails are 0 see the x rail as 0.
+            let open = g.and(sel_x, !st);
+            let unsure = g.and(open, other);
+            let keep = g.or(a.x, unsure);
+            XLit {
+                v: g.mux(sv, a.v, b.v),
+                x: g.mux(sf, b.x, keep),
             }
-            let m = merge2(g, *a, *b);
-            let rest = g.mux_bit(sf, *b, m);
-            g.mux_bit(st, *a, rest)
         })
         .collect()
 }
 
-/// Table 11-20 for two bits: equal defined bits stay, every other pair is x.
-fn merge2(g: &mut G<'_>, a: XLit, b: XLit) -> XLit {
-    let any_x = g.or(a.x, b.x);
-    let diff = g.xor(a.v, b.v);
-    XLit {
-        v: a.v,
-        x: g.or(any_x, diff),
-    }
-}
-
-/// The n-way select, see the module documentation.
-#[allow(clippy::too_many_lines, reason = "one rule, three stages")]
+/// The n-way select, see the module documentation. The value is the first item whose label
+/// matches on the value rails; the x is that of the merge of the reachable values.
+#[allow(clippy::too_many_lines, reason = "one rule, two rails")]
 fn select(
     g: &mut G<'_>,
     op: &Op,
@@ -710,7 +724,6 @@ fn select(
     wild: &[Vec<bool>],
     args: &[&[XLit]],
     rules: Rules,
-    form_of: Form,
 ) -> Result<Vec<XLit>, Refusal> {
     if args.len() < 4 || !args.len().is_multiple_of(2) {
         return Err(internal(format!("{op:?} has {} operands", args.len())));
@@ -735,10 +748,13 @@ fn select(
     let sel_x = g.any_x(sel);
     // lx[i]: a bit of label i that no wildcard covers is x.
     let mut lx = Vec::new();
+    // hit[i]: the label i matches on the value rails.
+    let mut hit = Vec::new();
     // can[i]: the label i matches some value of the x bits of the selector and of the label.
-    // For a defined selector and label this is plain equality.
+    // For a defined selector and label this is `hit[i]`.
     let mut can = Vec::new();
     for (i, (label, _)) in items.iter().enumerate() {
+        let mut eqs: Vec<Lit> = Vec::new();
         let mut bits: Vec<Lit> = Vec::new();
         let mut xs: Vec<Lit> = Vec::new();
         for (j, (s, l)) in sel.iter().zip(*label).enumerate() {
@@ -747,93 +763,57 @@ fn select(
             }
             let eq = !g.xor(s.v, l.v);
             let unknown = g.or(s.x, l.x);
+            eqs.push(eq);
             bits.push(g.or(unknown, eq));
             xs.push(l.x);
         }
+        hit.push(g.and_all(eqs));
         can.push(g.and_all(bits));
         lx.push(g.or_all(xs));
     }
     let any_label_x = g.or_all(lx.iter().copied());
     let any_x = g.or(sel_x, any_label_x);
     let width = default.len();
-    // Everything defined: the first matching item wins.
-    let chain = |g: &mut G<'_>| -> Vec<XLit> {
-        let mut chain: Vec<XLit> = default.to_vec();
-        for (i, (_, value)) in items.iter().enumerate().rev() {
-            chain = value
-                .iter()
-                .zip(&chain)
-                .map(|(v, c)| g.mux_bit(can[i], *v, *c))
-                .collect();
-        }
-        chain
-    };
+    let on_x_takes_default = mutated(rules, Hook::CaseOnX) && matches!(form, SelectForm::Case);
+    // The first item with a hit on the value rails. With a defined selector and defined labels
+    // this is the result, so its x is kept too; otherwise only its value is used.
+    let keep_x = any_x == Lit::FALSE || on_x_takes_default;
+    let bit = |b: &XLit| if keep_x { *b } else { XLit::defined(b.v) };
+    let mut first: Vec<XLit> = default.iter().map(bit).collect();
+    for (i, (_, value)) in items.iter().enumerate().rev() {
+        first = value
+            .iter()
+            .zip(&first)
+            .map(|(v, c)| g.mux_bit(hit[i], bit(v), *c))
+            .collect();
+    }
     if any_x == Lit::FALSE {
-        return Ok(chain(g));
+        return Ok(first);
     }
-    if mutated(rules, Hook::CaseOnX) && matches!(form, SelectForm::Case) {
-        let chain = chain(g);
-        return Ok(chain_on_x(g, any_x, &chain, default));
+    if on_x_takes_default {
+        return Ok(first
+            .iter()
+            .zip(default)
+            .map(|(c, d)| g.mux_bit(any_x, *d, *c))
+            .collect());
     }
-    let (reach, default_reachable) = if masked {
+    let (reach, mut default_reachable) = if masked {
         masked_reach(g, sel, &items, wild, &can, &lx)?
     } else {
         unmasked_reach(g, sel, &items, &can, &lx)
     };
-    // The merged form needs the reach of a defined selector and defined labels to be the first
-    // matching item, which the mutation breaks; it keeps the chain.
-    let form_of = if mutated(rules, Hook::DefaultAlwaysReachable) {
-        Form::Chain
-    } else {
-        form_of
-    };
-    let default_reachable = if mutated(rules, Hook::DefaultAlwaysReachable) {
-        Lit::TRUE
-    } else {
-        default_reachable
-    };
-    // The merge of the reachable values.
+    if mutated(rules, Hook::DefaultAlwaysReachable) {
+        default_reachable = g.or(default_reachable, any_x);
+    }
+    // The merge of the reachable values. With everything defined the reach is the first matching
+    // item alone, or the default when no item matches, so the x is the x of that value.
     let mut members: Vec<(Lit, &[XLit])> = items
         .iter()
         .enumerate()
         .map(|(i, (_, v))| (reach[i], *v))
         .collect();
     members.push((default_reachable, default));
-    // With everything defined the reach is the first matching item alone, or the default when no
-    // item matches, so the merge is that value: its x rail is the item's x rail, and the value
-    // rail of the item is the "some reachable value rail is 1" term. The chain is not needed.
-    if form_of == Form::Merged {
-        return Ok((0..width)
-            .map(|k| {
-                let mut ones = Vec::new();
-                let mut zeros = Vec::new();
-                let mut xs = Vec::new();
-                let mut vs = Vec::new();
-                for (r, v) in &members {
-                    let b = v[k];
-                    let (b1, b0) = (g.is1(b), g.is0(b));
-                    ones.push(g.and(*r, b1));
-                    zeros.push(g.and(*r, b0));
-                    xs.push(g.and(*r, b.x));
-                    vs.push(g.and(*r, b.v));
-                }
-                let any1 = g.or_all(ones);
-                let any0 = g.or_all(zeros);
-                let some_x = g.or_all(xs);
-                let some_v = g.or_all(vs);
-                // Both a 1 and a 0 reachable needs an x selector or label: gated by `any_x`,
-                // which changes no value and keeps the x rail structurally 0 without one.
-                let both = g.and(any1, any0);
-                let both = g.and(any_x, both);
-                XLit {
-                    v: g.mux(any_x, any1, some_v),
-                    x: g.or(some_x, both),
-                }
-            })
-            .collect());
-    }
-    let chain = chain(g);
-    let merged: Vec<XLit> = (0..width)
+    Ok((0..width)
         .map(|k| {
             let mut ones = Vec::new();
             let mut zeros = Vec::new();
@@ -847,18 +827,16 @@ fn select(
             }
             let any1 = g.or_all(ones);
             let any0 = g.or_all(zeros);
-            let any_x = g.or_all(xs);
+            let some_x = g.or_all(xs);
+            // Both a 1 and a 0 reachable needs an x selector or label: gated by `any_x`, which
+            // changes no value and keeps the x rail structurally 0 without one.
             let both = g.and(any1, any0);
+            let both = g.and(any_x, both);
             XLit {
-                v: any1,
-                x: g.or(any_x, both),
+                v: first[k].v,
+                x: g.or(some_x, both),
             }
         })
-        .collect();
-    Ok(chain
-        .iter()
-        .zip(&merged)
-        .map(|(c, m)| g.mux_bit(any_x, *m, *c))
         .collect())
 }
 
@@ -943,14 +921,6 @@ fn shl(g: &mut G<'_>, n: &[Lit], m: &[Lit], width: usize) -> Vec<Lit> {
             .collect();
     }
     cur
-}
-
-fn chain_on_x(g: &mut G<'_>, any_x: Lit, chain: &[XLit], default: &[XLit]) -> Vec<XLit> {
-    chain
-        .iter()
-        .zip(default)
-        .map(|(c, d)| g.mux_bit(any_x, *d, *c))
-        .collect()
 }
 
 /// Whether bit `b` of label `e` is defined and equal to bit `b` of `l`.
@@ -1190,188 +1160,4 @@ fn masked_reach(
     let k = popcount(g, &xs);
     let default_reachable = below_pow2(g, &total, &k, sel.len());
     Ok((reach, default_reachable))
-}
-
-#[cfg(test)]
-mod tests {
-    //! The merged gate form of a conditional and a select gives the same function on both rails
-    //! of every result bit as the chain form, on random operands with a fixed seed.
-
-    use super::{Form, G, dual};
-    use crate::aig::{AigBuilder, Lit};
-    use crate::blast::XLit;
-    use crate::ir::{Op, SelectForm};
-    use crate::rules::Rules;
-
-    /// The `SplitMix64` generator.
-    struct Rng(u64);
-
-    impl Rng {
-        fn next(&mut self) -> u64 {
-            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = self.0;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
-        }
-
-        fn below(&mut self, n: u64) -> u64 {
-            self.next() % n
-        }
-
-        fn pick(&mut self, n: usize) -> usize {
-            usize::try_from(self.below(n as u64)).unwrap_or(0)
-        }
-    }
-
-    /// A random operand bit: a constant 0, 1 or x, a defined input or a four-state input.
-    fn bit(rng: &mut Rng, aig: &mut AigBuilder, constants: bool) -> XLit {
-        let kind = rng.below(if constants { 6 } else { 2 });
-        let input = |aig: &mut AigBuilder| {
-            let n = aig.num_inputs();
-            aig.input(format!("i{n}"))
-        };
-        match kind {
-            1 => XLit::defined(input(aig)),
-            2 => XLit::defined(Lit::FALSE),
-            3 => XLit::defined(Lit::TRUE),
-            4 => XLit {
-                v: Lit::FALSE,
-                x: Lit::TRUE,
-            },
-            _ => XLit {
-                v: input(aig),
-                x: input(aig),
-            },
-        }
-    }
-
-    fn word(rng: &mut Rng, aig: &mut AigBuilder, w: u64, constants: bool) -> Vec<XLit> {
-        (0..w).map(|_| bit(rng, aig, constants)).collect()
-    }
-
-    /// A random conditional or select with its operands.
-    fn case(rng: &mut Rng, aig: &mut AigBuilder) -> (Op, Vec<Vec<XLit>>) {
-        let width = 1 + rng.below(3);
-        if rng.below(3) == 0 {
-            let sw = 1 + rng.below(2);
-            let args = vec![
-                word(rng, aig, sw, true),
-                word(rng, aig, width, true),
-                word(rng, aig, width, true),
-            ];
-            let form = [SelectForm::Cond, SelectForm::If][rng.pick(2)];
-            return (Op::Mux { form }, args);
-        }
-        let sw = 1 + rng.below(3);
-        let items = 1 + rng.below(5);
-        let masked = rng.below(3) == 0;
-        let mut args = vec![word(rng, aig, sw, false)];
-        let mut wild = Vec::new();
-        for _ in 0..items {
-            // Labels are mostly constants, as the mapper makes them; some read inputs.
-            let label = if rng.below(4) == 0 {
-                word(rng, aig, sw, true)
-            } else {
-                (0..sw)
-                    .map(|_| {
-                        XLit::defined(if rng.below(2) == 1 {
-                            Lit::TRUE
-                        } else {
-                            Lit::FALSE
-                        })
-                    })
-                    .collect()
-            };
-            args.push(label);
-            args.push(word(rng, aig, width, true));
-            if masked {
-                wild.push((0..sw).map(|_| rng.below(3) == 0).collect());
-            }
-        }
-        args.push(word(rng, aig, width, true));
-        let form = [SelectForm::Case, SelectForm::Unique, SelectForm::Priority][rng.pick(3)];
-        (Op::Select { form, wild }, args)
-    }
-
-    fn eval(aig: &crate::aig::Aig, inputs: &[bool]) -> Vec<bool> {
-        let mut val = vec![false; aig.num_vars() as usize + 1];
-        for (k, (_, var)) in aig.inputs().enumerate() {
-            val[var as usize] = inputs[k];
-        }
-        let lit = |val: &[bool], l: Lit| val[l.var() as usize] ^ l.is_negated();
-        for (v, a, b) in aig.ands() {
-            val[v as usize] = lit(&val, a) && lit(&val, b);
-        }
-        val
-    }
-
-    #[test]
-    fn merged_form_equals_chain_form_on_both_rails() {
-        let mut rng = Rng(20_261_101);
-        let (mut cases, mut merged_ands, mut chain_ands) = (0usize, 0usize, 0usize);
-        for _ in 0..4000 {
-            let mut aig = AigBuilder::new();
-            let (op, args) = case(&mut rng, &mut aig);
-            let refs: Vec<&[XLit]> = args.iter().map(Vec::as_slice).collect();
-            let width = u32::try_from(args.last().map_or(0, Vec::len)).unwrap_or(0);
-            let before = aig.num_vars();
-            let new = dual(
-                &mut G::new(&mut aig),
-                &op,
-                &refs,
-                width,
-                Rules::exact(),
-                Form::Merged,
-            );
-            let mid = aig.num_vars();
-            let old = dual(
-                &mut G::new(&mut aig),
-                &op,
-                &refs,
-                width,
-                Rules::exact(),
-                Form::Chain,
-            );
-            let (new, old) = match (new, old) {
-                (Ok(n), Ok(o)) => (n, o),
-                (Err(a), Err(b)) => {
-                    assert_eq!(a, b);
-                    continue;
-                }
-                (n, o) => panic!("{op:?}: the forms disagree on a refusal: {n:?} {o:?}"),
-            };
-            cases += 1;
-            merged_ands += (mid - before) as usize;
-            chain_ands += (aig.num_vars() - mid) as usize;
-            let n_in = aig.num_inputs();
-            let aig = aig.finish().unwrap_or_else(|e| panic!("{e}"));
-            let rounds = if n_in <= 10 { 1usize << n_in } else { 1024 };
-            for r in 0..rounds {
-                let inputs: Vec<bool> = (0..n_in)
-                    .map(|k| {
-                        if n_in <= 10 {
-                            r >> k & 1 == 1
-                        } else {
-                            rng.below(2) == 1
-                        }
-                    })
-                    .collect();
-                let val = eval(&aig, &inputs);
-                let lit = |l: Lit| val[l.var() as usize] ^ l.is_negated();
-                for (k, (a, b)) in new.iter().zip(&old).enumerate() {
-                    assert_eq!(
-                        (lit(a.v), lit(a.x)),
-                        (lit(b.v), lit(b.x)),
-                        "{op:?}, bit {k}, inputs {inputs:?}"
-                    );
-                }
-            }
-        }
-        assert!(cases > 3000, "only {cases} cases were not refused");
-        assert!(
-            merged_ands < chain_ands,
-            "the merged form has {merged_ands} gates, the chain form {chain_ands}"
-        );
-    }
 }

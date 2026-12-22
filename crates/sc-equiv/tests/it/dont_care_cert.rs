@@ -1,14 +1,15 @@
 //! Certificates of the don't-care rule with a register that stores an x: the recorded gold
 //! `dc_reg` (`sc-equiv-rtl/tests/rtl/dc_reg.sv`) holds an x in its low bit after the first
 //! clock, and the hand-written netlist `tests/dont_care/dc_reg_comp.v` resolves that x to 1, the
-//! complement of the value the gold keeps. The pair of the registers is only true where the
-//! gold bit is defined, so the certificate needs the guarded form of the pair.
+//! complement of the value rail of gold until the first clock with `s[0]` at 1. The lemma "the
+//! gold bit is 0" is only true where that bit is defined, so the certificate needs its guarded
+//! form.
 //!
 //! The files `dc-reg.{model,witness}.aig` (a full proof) and `dc-reg-part.{model,witness}.aig`
 //! (a partial proof: `hold_o`, whose gold register has no reset, is left open) of
 //! `sc-equiv-cert` are what the run writes; `agree.rs` there shows that the own checker and
 //! certifaiger both accept them. `SC_UPDATE_FIXTURES=1` rewrites them.
-//! `dc-reg-unguarded.witness.aig` is the witness of the run with the guard of the pair dropped
+//! `dc-reg-unguarded.witness.aig` is the witness of the run with the guard of the lemma dropped
 //! in `Reduced::back_rails` (a seeded fault, recorded once; no code writes it again): both
 //! checkers must reject it with the same failed checks.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]

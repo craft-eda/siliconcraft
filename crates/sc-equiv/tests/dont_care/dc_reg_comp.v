@@ -1,6 +1,6 @@
 // A netlist of dc_reg that resolves the x of the stored low bit to 1, the complement of the
-// value the gold keeps (it holds 0 when the x enable is read as 0): the register loads 1 on every
-// clock. The high bit is the constant 0, as in gold.
+// value rail of gold, which holds 0 until the first clock with `s[0]` at 1: the register loads 1
+// on every clock. The high bit is the constant 0, as in gold.
 module dc_reg (clk_i, rst_ni, s, st, y_agree, y_x);
   input clk_i, rst_ni;
   input [1:0] s;

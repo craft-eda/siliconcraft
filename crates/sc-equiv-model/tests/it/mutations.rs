@@ -2,7 +2,7 @@
 //!
 //! Every `Mutation` variant is in exactly one of two lists. A model-level mutation is a seeded
 //! fault of the blasters or the sequential encoder: this file runs every `check_*` function of
-//! the shared rule files (`rules/{logic,arith,seq}.rs`, the same functions that the named tests
+//! the shared rule files (`rules/{logic,arith,seq,fuse,rails}.rs`, the same functions that the named tests
 //! call with `Rules::exact()`) with `Rules::mutated(m)` and requires that at least one fails,
 //! and that the check named in the table is among the ones that fail. A mapping-level mutation
 //! is a fault of the RTL mapping; this crate has no test that catches it, and `MAPPING_LEVEL`
@@ -23,7 +23,7 @@ compile_error!("tests/it/mutations.rs needs the feature mutation-controls");
 
 use crate::rules;
 
-use rules::{arith, fuse, logic, seq};
+use rules::{arith, fuse, logic, rails, seq};
 use sc_equiv_model::rules::{Mutation, Rules};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -415,7 +415,12 @@ fn all_checks() -> Vec<Check> {
             fuse::check_fused_sums_z_operands_are_refused,
         ),
     ];
-    [logic, seq, arith, fuse].concat()
+    let rails: &[Check] = &[
+        ("rails::check_graphs", rails::check_graphs),
+        ("rails::check_registers", rails::check_registers),
+        ("rails::check_three_state_net", rails::check_three_state_net),
+    ];
+    [logic, seq, arith, fuse, rails].concat()
 }
 
 /// Where a mutation is checked.
@@ -445,6 +450,10 @@ fn place(m: Mutation) -> Place {
         | Mutation::ClockGateLatchIgnored
         | Mutation::ResetXMakesAllX
         | Mutation::TwoStateKeepsX
+        | Mutation::TwoStateReadsValueRail
+        | Mutation::EqMismatchReadsX
+        | Mutation::EqValueSkipsX
+        | Mutation::CondOnXIgnoresArms
         | Mutation::FuseDropsBorrow
         | Mutation::FuseReversesTerms
         | Mutation::FuseDropsProductRow
@@ -564,6 +573,10 @@ const MODEL_LEVEL: &[(Mutation, &str)] = &[
         "seq::check_x_label_on_async_reset_output_is_eqv0311",
     ),
     (Mutation::TwoStateKeepsX, "logic::check_two_state"),
+    (Mutation::TwoStateReadsValueRail, "logic::check_two_state"),
+    (Mutation::EqMismatchReadsX, "logic::check_eq"),
+    (Mutation::EqValueSkipsX, "logic::check_eq"),
+    (Mutation::CondOnXIgnoresArms, "rails::check_registers"),
 ];
 
 /// Mapping-level mutations, each with the test of `crates/sc-equiv-rtl/tests/` that catches it.
@@ -672,6 +685,10 @@ model_mutation_tests! {
     model_mutation_reset_x_makes_all_x_is_caught => Mutation::ResetXMakesAllX,
     model_mutation_label_xz_taint_dropped_is_caught => Mutation::LabelXzTaintDropped,
     model_mutation_two_state_keeps_x_is_caught => Mutation::TwoStateKeepsX,
+    model_mutation_two_state_reads_value_rail_is_caught => Mutation::TwoStateReadsValueRail,
+    model_mutation_eq_mismatch_reads_x_is_caught => Mutation::EqMismatchReadsX,
+    model_mutation_eq_value_skips_x_is_caught => Mutation::EqValueSkipsX,
+    model_mutation_cond_on_x_ignores_arms_is_caught => Mutation::CondOnXIgnoresArms,
     model_mutation_fuse_drops_borrow_is_caught => Mutation::FuseDropsBorrow,
     model_mutation_fuse_reverses_terms_is_caught => Mutation::FuseReversesTerms,
     model_mutation_fuse_drops_product_row_is_caught => Mutation::FuseDropsProductRow,
@@ -708,6 +725,24 @@ fn mutation_if_on_x_takes_else_is_caught() {
     );
 }
 
+/// The four faults of the two rails also show in random graphs, and the one that conditionals
+/// and registers share fails the check of the conditional too.
+#[test]
+fn mutations_of_the_rails_are_caught_in_graphs() {
+    for m in [
+        Mutation::TwoStateReadsValueRail,
+        Mutation::EqMismatchReadsX,
+        Mutation::EqValueSkipsX,
+        Mutation::CondOnXIgnoresArms,
+    ] {
+        let e = rails::check_graphs(&Rules::mutated(m)).unwrap_err();
+        assert!(e.contains("has the rails"), "{m:?}: {e}");
+    }
+    let r = Rules::mutated(Mutation::CondOnXIgnoresArms);
+    let e = logic::check_cond_x_condition_merges_arms(&r).unwrap_err();
+    assert!(e.contains("the clause gives x"), "{e}");
+}
+
 /// The variants of `enum Mutation`, read from its source.
 fn declared_variants() -> Vec<String> {
     let src = include_str!("../../src/rules.rs");
@@ -740,7 +775,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 40, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 44, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");
@@ -779,6 +814,7 @@ fn every_rule_check_is_run() {
         ("seq", include_str!("rules/seq.rs")),
         ("arith", include_str!("rules/arith.rs")),
         ("fuse", include_str!("rules/fuse.rs")),
+        ("rails", include_str!("rules/rails.rs")),
     ] {
         for line in src.lines() {
             let t = line.trim_start();

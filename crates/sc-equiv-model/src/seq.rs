@@ -81,7 +81,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::hier_name::HierPath;
 
 use crate::aig::{AigBuilder, Init, LatchId, Lit};
-use crate::blast::logic::{self, G};
+use crate::blast::logic::{self, G, Hook, mutated};
 use crate::blast::{self, Blasted, Encoding, Refusal, XLit};
 use crate::clock_gate::{self, Gates, NetSrc};
 use crate::codes::{
@@ -1079,7 +1079,8 @@ fn async_ctl(g: &mut G<'_>, rules: &Rules, sel: XLit) -> XLit {
 }
 
 /// `sel ? a : b` per bit, with an x select giving the merge: a bit is defined only where `a`
-/// and `b` are defined and equal (IEEE 1800-2023 11.4.11, Table 11-20).
+/// and `b` are defined and equal (IEEE 1800-2023 11.4.11, Table 11-20). The value rail is the
+/// mux of the value rails, as for a conditional of the logic blaster.
 fn mux_x(g: &mut G<'_>, rules: &Rules, sel: XLit, a: &[XLit], b: &[XLit]) -> Vec<XLit> {
     a.iter()
         .zip(b)
@@ -1091,7 +1092,11 @@ fn mux_x(g: &mut G<'_>, rules: &Rules, sel: XLit, a: &[XLit], b: &[XLit]) -> Vec
             } else if all_x(rules) {
                 g.mux(sel.x, Lit::TRUE, inner)
             } else {
-                let diff = g.xor(a.v, b.v);
+                let diff = if mutated(*rules, Hook::CondOnXIgnoresArms) {
+                    Lit::FALSE
+                } else {
+                    g.xor(a.v, b.v)
+                };
                 let any = g.or(a.x, b.x);
                 let merge = g.or(any, diff);
                 g.mux(sel.x, merge, inner)
@@ -1099,37 +1104,6 @@ fn mux_x(g: &mut G<'_>, rules: &Rules, sel: XLit, a: &[XLit], b: &[XLit]) -> Vec
             XLit { v, x }
         })
         .collect()
-}
-
-/// `a & b` on defined-or-x bits (a 0 dominates an x).
-pub(crate) fn and_x(g: &mut G<'_>, a: XLit, b: XLit) -> XLit {
-    let (a1, b1) = (g.and(a.v, !a.x), g.and(b.v, !b.x));
-    let one = g.and(a1, b1);
-    let a0 = g.and(!a.v, !a.x);
-    let b0 = g.and(!b.v, !b.x);
-    let zero = g.or(a0, b0);
-    let some = g.or(one, zero);
-    // Gated by "an operand is x": the same function, and structurally 0 without one.
-    let any = g.or(a.x, b.x);
-    XLit {
-        v: one,
-        x: g.and(any, !some),
-    }
-}
-
-/// `a | b` on defined-or-x bits (a 1 dominates an x).
-pub(crate) fn or_x(g: &mut G<'_>, a: XLit, b: XLit) -> XLit {
-    let (a1, b1) = (g.and(a.v, !a.x), g.and(b.v, !b.x));
-    let one = g.or(a1, b1);
-    let a0 = g.and(!a.v, !a.x);
-    let b0 = g.and(!b.v, !b.x);
-    let zero = g.and(a0, b0);
-    let some = g.or(one, zero);
-    let any = g.or(a.x, b.x);
-    XLit {
-        v: one,
-        x: g.and(any, !some),
-    }
 }
 
 struct State {
@@ -1726,17 +1700,17 @@ fn encode(
                 NetSrc::Alias(s) => net_en[&s],
                 NetSrc::Latch { src, latch } => {
                     let d = bit0(&values, fm.latches[latch].d)?;
-                    and_x(&mut g, net_en[&src], d)
+                    g.and_x(net_en[&src], d)
                 }
                 NetSrc::Gate { src, gate } => {
                     let cg = &fm.clock_gates[gate];
                     let (e, te) = (bit0(&values, cg.en)?, bit0(&values, cg.te)?);
-                    let either = or_x(&mut g, e, te);
-                    and_x(&mut g, net_en[&src], either)
+                    let either = g.or_x(e, te);
+                    g.and_x(net_en[&src], either)
                 }
                 NetSrc::Bare { src, other } => {
                     let d = bit0(&values, other)?;
-                    and_x(&mut g, net_en[&src], d)
+                    g.and_x(net_en[&src], d)
                 }
             };
             net_en.insert(n, en);

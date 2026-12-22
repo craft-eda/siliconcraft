@@ -10,7 +10,9 @@
 //! assignment: exhaustive over 0, 1 and x per operand bit up to width 3 (dual), exhaustive
 //! two-valued up to width 6 and random at the widths 8 to 64. In the dual encoding the result
 //! must have the x rail on in every bit when the oracle says x, and off with the exact value
-//! otherwise, for both values of the value rail of an x bit. In the two-valued encoding the
+//! otherwise, for both values of the value rail of an x bit; the value rail of an x result is the
+//! operator on the value rails of the operands (a zero divisor there leaves it open). In the
+//! two-valued encoding the
 //! result must equal the oracle when it is defined, and an x result must be a free input in
 //! every bit (it follows the free inputs, so it differs between the two extreme assignments).
 
@@ -292,14 +294,27 @@ fn check_dual_pair(c: &Circuit, op: &Op, w: usize, a: &[Trit], b: &[Trit]) {
         };
         let xa = xv(a);
         let xb = xv(b);
+        let rail = |a: &[Trit], x: &[bool]| -> Vec<Trit> {
+            a.iter().zip(x).map(|(a, x)| a.or(Some(*x))).collect()
+        };
+        let on_rails = oracle(op, w, &rail(a, &xa), &rail(b, &xb));
         let ops: Vec<&[Trit]> = if nargs(op) == 1 { vec![a] } else { vec![a, b] };
         let got = run(c, &ops, &[xa, xb], &|_| false);
         let ctx = format!("{op:?} w={w} a={} b={} xval={s:#x}", fmt(a), fmt(b));
         match want {
-            None => assert!(
-                got.iter().all(|&(_, x)| x),
-                "{ctx}: want every result bit x, got {got:?}"
-            ),
+            None => {
+                assert!(
+                    got.iter().all(|&(_, x)| x),
+                    "{ctx}: want every result bit x, got {got:?}"
+                );
+                for (i, &(v, _)) in got.iter().enumerate() {
+                    assert!(
+                        on_rails.is_none_or(|n| v == (n >> i & 1 == 1)),
+                        "{ctx}: value rail of bit {i}, the operator on the value rails gives \
+                         {on_rails:x?}"
+                    );
+                }
+            }
             Some(n) => {
                 for (i, &(v, x)) in got.iter().enumerate() {
                     assert!(!x, "{ctx}: bit {i} is x, want defined {n:#x}");
