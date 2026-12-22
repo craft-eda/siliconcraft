@@ -1582,3 +1582,47 @@ impl Plane {
         es
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The 6 states of tile 0 with the three of the end at `base` reached at `dists`.
+    fn tile(base: usize, dists: [f64; 3], ep: u32) -> Vec<State> {
+        let mut s = vec![State::default(); 6];
+        for (c, &dist) in dists.iter().enumerate() {
+            s[base + c] = State {
+                dist,
+                stamp: ep,
+                par: u32::MAX,
+            };
+        }
+        s
+    }
+
+    #[test]
+    fn the_bound_of_the_rest_counts_a_state_only_once_the_other_end_has_settled_it() {
+        let (ep, bend, top) = (7, 3.0, 2.0);
+        // All three states at the tile are reached but none is settled (every label is above the
+        // top of the queue): the rest is at least the top, whatever the labels are. A label
+        // taken for a distance would give 5 here.
+        let s = tile(3, [5.0, 6.0, 7.0], ep);
+        let (rest, meet) = at_tile(&s, 0, 3, 1, top, ep, bend);
+        assert_eq!(rest.to_bits(), top.to_bits());
+        // The meeting cost reads the labels all the same: the least, with a bend for a turn.
+        assert_eq!(meet.to_bits(), 5.0_f64.to_bits());
+        // A settled state counts its distance, plus the bend where the two paths turn.
+        let s = tile(3, [9.0, 1.5, 1.0], ep);
+        let rest = |d| at_tile(&s, 0, 3, d, top, ep, bend).0.to_bits();
+        assert_eq!(rest(1), 1.5_f64.to_bits());
+        assert_eq!(rest(2), 1.0_f64.to_bits());
+        // 1 and the bend of 3 are above the top, so the top is the bound.
+        let s = tile(3, [9.0, 1.0, 9.0], ep);
+        let (rest, _) = at_tile(&s, 0, 3, 2, top, ep, bend);
+        assert_eq!(rest.to_bits(), top.to_bits());
+        // States of an older search do not count.
+        let (rest, meet) = at_tile(&tile(3, [0.0; 3], ep - 1), 0, 3, 1, top, ep, bend);
+        assert_eq!(rest.to_bits(), top.to_bits());
+        assert!(meet.is_infinite());
+    }
+}
