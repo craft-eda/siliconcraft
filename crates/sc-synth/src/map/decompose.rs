@@ -14,8 +14,8 @@
 //!   and the sum a tree with the two earliest inputs first, so it looks through complemented
 //!   edges; a node with slack keeps its two fanins. The required level of an output is its
 //!   required time in the same unit as the arrivals. The pass runs again on its result while
-//!   the latest output gets earlier, at most [`SOP_RUNS`] times: one run moves a late leaf up
-//!   by the reach of one cut.
+//!   the lateness of the outputs gets smaller (the most an output is above its required level),
+//!   at most [`SOP_RUNS`] times: one run moves a late leaf up by the reach of one cut.
 //!
 //! The arrival of a leaf is its level: its arrival past the earliest leaf of the region in
 //! units of one gate delay ([`Decompose::unit`]). An XOR row is copied over the images of its
@@ -54,7 +54,7 @@ use crate::timing::ModuleNets;
 const MAX_LEVELS: Fs = 1 << 20;
 
 /// The most runs of the SOP balancing on one region: a run after the first works on the result
-/// of the one before, and the runs end when the latest output is no earlier.
+/// of the one before, and the runs end when the lateness of the outputs is no smaller.
 pub const SOP_RUNS: u32 = 3;
 
 /// An arrival-driven form of a region.
@@ -222,9 +222,22 @@ fn set_levels(net: &mut BitNet<&mut BitIr>, levels: &BTreeMap<u32, u32>) {
     }
 }
 
+/// The lateness of a set of outputs, each given as its level and the level required of it: the
+/// most an output is above its required level, below zero when every output is early. An
+/// output with no required level counts as required at level 0, and no output at all is the
+/// least lateness there is. The covers of the forms are compared by their worst output slack,
+/// so this, and not the level of the latest output, says whether a run gained.
+fn lateness(outputs: impl IntoIterator<Item = (u32, Option<u32>)>) -> i64 {
+    outputs
+        .into_iter()
+        .map(|(level, need)| i64::from(level) - i64::from(need.unwrap_or(0)))
+        .max()
+        .unwrap_or(i64::MIN)
+}
+
 /// The SOP balancing of the session `net` with the inputs at `levels` and each output held to
-/// the required level `needs` has for its row: run again on its result while the latest output
-/// gets earlier, at most [`SOP_RUNS`] times.
+/// the required level `needs` has for its row: run again on its result while the lateness of
+/// the outputs ([`lateness`]) gets smaller, at most [`SOP_RUNS`] times.
 fn sop_runs(net: &mut BitNet<&mut BitIr>, levels: &BTreeMap<u32, u32>, needs: &BTreeMap<u32, u32>) {
     // The rows of the outputs are read before the first run: a run makes the gates again.
     let required: Vec<Option<u32>> = (0..net.num_outputs())
@@ -234,21 +247,22 @@ fn sop_runs(net: &mut BitNet<&mut BitIr>, levels: &BTreeMap<u32, u32>, needs: &B
         })
         .collect();
     let params = SopBalanceParams {
-        required,
+        required: required.clone(),
         ..SopBalanceParams::default()
     };
-    let mut latest = u32::MAX;
+    let mut late = i64::MAX;
     for _ in 0..SOP_RUNS {
         set_levels(net, levels);
         let stats = sop_balance_in(net, &params);
-        let now = (0..net.num_outputs())
-            .map(|k| net.level(net.output(k).node()))
-            .max()
-            .unwrap_or(0);
-        if stats.sop == 0 || now >= latest {
+        let now = lateness(
+            (0..net.num_outputs())
+                .zip(&required)
+                .map(|(k, need)| (net.level(net.output(k).node()), *need)),
+        );
+        if stats.sop == 0 || now >= late {
             break;
         }
-        latest = now;
+        late = now;
     }
 }
 
@@ -462,4 +476,22 @@ pub fn worst_slack(cover: &RegionCover, times: &ModuleTimes, outputs: &[Lit]) ->
         })
         .min();
     slack.or_else(|| t.arrival.iter().map(|a| a.1.saturating_neg()).min())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lateness;
+
+    #[test]
+    fn the_lateness_is_that_of_the_output_most_above_its_required_level() {
+        // The latest output (level 9) is early by 3; the output at level 5 is late by 2.
+        assert_eq!(lateness([(9, Some(12)), (5, Some(3))]), 2);
+        // A run that leaves the latest output where it is and brings the late one down gains.
+        assert!(lateness([(9, Some(12)), (4, Some(3))]) < lateness([(9, Some(12)), (5, Some(3))]));
+        // Every output early: the lateness is below zero, and a run can still gain.
+        assert_eq!(lateness([(2, Some(4)), (1, Some(7))]), -2);
+        // An output with no required level counts by its level.
+        assert_eq!(lateness([(3, None), (5, Some(4))]), 3);
+        assert_eq!(lateness(std::iter::empty()), i64::MIN);
+    }
 }
