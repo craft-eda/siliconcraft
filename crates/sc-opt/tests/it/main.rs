@@ -34,6 +34,7 @@ mod rebuffer_driver;
 mod rebuffer_faults_threads;
 mod recover_threads;
 mod remap_band_period;
+mod remap_contest_threads;
 mod remove;
 mod repair_design_threads;
 mod repair_setup_stall;

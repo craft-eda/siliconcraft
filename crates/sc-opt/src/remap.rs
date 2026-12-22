@@ -1129,8 +1129,13 @@ impl RoundHooks for RemapRounds<'_> {
             st.is_gate(i)
         }));
         let (marks, blocked) = (self.marks, &mut *self.blocked);
+        // Every cell of `grow_only` is a gate of the state, and `exclude_marked` took the
+        // marked gates out before the first round, so this guard holds no cell back and adds
+        // nothing to `blocked`: a way of a round that is taken back (the judge, or the
+        // comparison of the two ways) leaves no entry for the notes at the end of the run.
         grow_only.retain(|&i| {
             let free = !marks.inst(i);
+            debug_assert!(free, "a marked cell is a gate of a region");
             if !free {
                 blocked.add(crate::Object::Inst(i), crate::Fix::Resize);
             }

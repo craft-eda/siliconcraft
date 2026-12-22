@@ -1,4 +1,4 @@
-# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",wns_band_pct=3.3})
+# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",wns_band_pct=1})
 # MUTATE: restructure.no_fallback
 sc.netlist 1
 liberty ../../../../sc-cmd-timing/tests/libs/timing.lib
@@ -11,10 +11,10 @@ cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
 cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
 cell_lef ../../../../sc-cmd-timing/tests/libs/sky130_fd_sc_hd__and2_1.lef
 cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
-wire_rc 0.02 0.05
+wire_rc 0.02 0.15
 sdc create_clock -name clk -period 0.9
 sdc set_input_delay 0.82 -clock clk [get_ports a]
-sdc set_input_delay 0.70 -clock clk [get_ports x1]
+sdc set_input_delay 0.68 -clock clk [get_ports x1]
 sdc set_input_delay 0 -clock clk [get_ports {s0 d0 d1}]
 sdc set_input_transition 0.02 [get_ports {a s0 d0 x1 d1}]
 sdc set_output_delay 0 -clock clk [get_ports {y z}]
@@ -67,10 +67,10 @@ endmodule
 # CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
 # CHECK-NEXT: cell_lef ../../../../sc-cmd-timing/tests/libs/sky130_fd_sc_hd__and2_1.lef
 # CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
-# CHECK-NEXT: wire_rc 0.02 0.05
+# CHECK-NEXT: wire_rc 0.02 0.15
 # CHECK-NEXT: sdc create_clock -name clk -period 0.9
 # CHECK-NEXT: sdc set_input_delay 0.82 -clock clk [get_ports a]
-# CHECK-NEXT: sdc set_input_delay 0.70 -clock clk [get_ports x1]
+# CHECK-NEXT: sdc set_input_delay 0.68 -clock clk [get_ports x1]
 # CHECK-NEXT: sdc set_input_delay 0 -clock clk [get_ports {s0 d0 d1}]
 # CHECK-NEXT: sdc set_input_transition 0.02 [get_ports {a s0 d0 x1 d1}]
 # CHECK-NEXT: sdc set_output_delay 0 -clock clk [get_ports {y z}]
@@ -93,9 +93,9 @@ endmodule
 # CHECK-NEXT: place g11 32956 49438
 # CHECK-NEXT: place g12 33103 66213
 # CHECK-NEXT: place g13 60000 50000
-# CHECK-NEXT: place g14 34063 61360
-# CHECK-NEXT: place g15 40485 71195
-# CHECK-NEXT: place g16 34063 61360
+# CHECK-NEXT: place g14 39295 69373
+# CHECK-NEXT: place g15 34063 61360
+# CHECK-NEXT: place g16 40815 71195
 # CHECK-NEXT: module top (a, s0, d0, x1, d1, y, z);
 # CHECK-NEXT:   input a;
 # CHECK-NEXT:   input s0;
@@ -122,7 +122,7 @@ endmodule
 # CHECK-NEXT:     .X(s1)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 iz (
-# CHECK-NEXT:     .A(sc_hfn1),
+# CHECK-NEXT:     .A(sc_hfn2),
 # CHECK-NEXT:     .Y(z)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 i0 (
@@ -149,8 +149,8 @@ endmodule
 # CHECK-NEXT:     .Y(p0)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g11 (
-# CHECK-NEXT:     .A(sc_hfn2),
-# CHECK-NEXT:     .B(p0),
+# CHECK-NEXT:     .A(p0),
+# CHECK-NEXT:     .B(sc_hfn1),
 # CHECK-NEXT:     .Y(q0)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g12 (
@@ -163,16 +163,16 @@ endmodule
 # CHECK-NEXT:     .B(q0),
 # CHECK-NEXT:     .Y(y)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_2 g14 (
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_4 g14 (
 # CHECK-NEXT:     .A(s1),
 # CHECK-NEXT:     .X(sc_hfn0)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g15 (
-# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .A(s1),
 # CHECK-NEXT:     .X(sc_hfn1)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g16 (
-# CHECK-NEXT:     .A(s1),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .X(sc_hfn2)
 # CHECK-NEXT:   );
 # CHECK-NEXT: endmodule
@@ -183,7 +183,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0210: 2 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y, z)
 # CHECK-NEXT: // diag OPT0090: `opt.restructure` left instance `bs` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no remap was made
 # CHECK-NEXT: // diag OPT0090: `opt.restructure` left instance `iz` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no remap was made
-# CHECK-NEXT: // diag OPT0234: round 1 of the restructuring covered 1 regions again (8 cells replaced by 9) and repaired the design rules and the setup timing of the result: worst slack -168.461 -> -177.449 ps after the covers -> -141.667 ps after the repair, total negative slack -168.461 -> -279.446 ps, area 45.043 -> 51.299 um2 after the covers -> 60.058 um2; not better: the round is taken back, and since 1 of its regions were covered in an arrival-driven form it is run once more without the forms
+# CHECK-NEXT: // diag OPT0234: round 1 of the restructuring covered 1 regions again (8 cells replaced by 9) and repaired the design rules and the setup timing of the result: worst slack -237.653 -> -312.482 ps after the covers -> -305.481 ps after the repair, total negative slack -307.050 -> -417.960 ps, area 45.043 -> 51.299 um2 after the covers -> 58.806 um2; not better: the round is taken back, and since 1 of its regions were covered in an arrival-driven form it is run once more without the forms
 # CHECK-NEXT: // diag OPT0090: `opt.restructure` left instance `bs` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no remap was made
 # CHECK-NEXT: // diag OPT0090: `opt.restructure` left instance `iz` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no remap was made
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
@@ -202,8 +202,13 @@ endmodule
 # CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0210: 2 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y, z)
-# CHECK-NEXT: // diag OPT0126: 2 endpoints have no move at any driver of their worst path, the first is endpoint 1
-# CHECK-NEXT: // diag OPT0168: round 1 of the restructuring covered 1 regions again (8 cells replaced by 6) and repaired the design rules and the setup timing of the result: worst slack -168.461 -> -125.181 ps after the covers -> -135.959 ps after the repair, total negative slack -168.461 -> -268.040 ps, area 45.043 -> 37.536 um2 after the covers -> 50.048 um2; the round is kept
+# CHECK-NEXT: // diag OPT0153: the main phase left 1 endpoints below the margin as they are: their slack is more than the window of 9.000 ps above the worst slack, -212.60521125793457 ps at the end of the phase
+# CHECK-NEXT: // diag OPT0126: 1 endpoints have no move at any driver of their worst path, the first is endpoint 1
+# CHECK-NEXT: // diag OPT0153: the last gasp left 1 endpoints below the margin as they are: their slack is more than the window of 9.000 ps above the worst slack, -212.60521125793457 ps at the end of the phase
+# CHECK-NEXT: // diag OPT0168: round 1 of the restructuring covered 1 regions again (8 cells replaced by 6) and repaired the design rules and the setup timing of the result: worst slack -237.653 -> -223.669 ps after the covers -> -212.605 ps after the repair, total negative slack -307.050 -> -396.297 ps, area 45.043 -> 37.536 um2 after the covers -> 52.550 um2; the round is kept
 # CHECK-NEXT: // diag OPT0090: `opt.restructure` left instance `bs` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no remap was made
 # CHECK-NEXT: // diag OPT0090: `opt.restructure` left instance `iz` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no remap was made
-# CHECK-NEXT: // diag OPT0160: round 2 of the restructuring covered 1 regions again (5 cells replaced by 5) and repaired the design rules and the setup timing of the result: worst slack -135.959 -> -134.830 ps after the covers -> -118.409 ps after the repair, total negative slack -268.040 -> -179.130 ps, area 50.048 -> 48.797 um2 after the covers -> 45.043 um2; not better: the round is taken back and the rounds end
+# CHECK-NEXT: // diag OPT0234: round 2 of the restructuring covered 1 regions again (7 cells replaced by 9) and repaired the design rules and the setup timing of the result: worst slack -212.605 -> -247.072 ps after the covers -> -280.411 ps after the repair, total negative slack -396.297 -> -486.852 ps, area 52.550 -> 62.560 um2 after the covers -> 62.560 um2; not better: the round is taken back, and since 1 of its regions were covered in an arrival-driven form it is run once more without the forms
+# CHECK-NEXT: // diag OPT0090: `opt.restructure` left instance `bs` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no remap was made
+# CHECK-NEXT: // diag OPT0090: `opt.restructure` left instance `iz` of module `top` as it is: it is marked don't-touch (keep or set_dont_touch), so no remap was made
+# CHECK-NEXT: // diag OPT0160: round 2 of the restructuring covered 1 regions again (7 cells replaced by 6) and repaired the design rules and the setup timing of the result: worst slack -212.605 -> -224.865 ps after the covers -> -212.605 ps after the repair, total negative slack -396.297 -> -396.297 ps, area 52.550 -> 48.797 um2 after the covers -> 52.550 um2; not better: the round is taken back and the rounds end
