@@ -124,6 +124,7 @@ mod tests {
             ("sc-libbuild", vec!["LB"]),
             ("sc-tiles", vec!["TIL"]),
             ("sc-word", vec!["WRD"]),
+            ("sc-word-lean", vec!["WLN"]),
             ("sc-aiger", vec!["BIT"]),
             ("sc-blif", vec!["BLF"]),
             ("sc-bit", vec!["BIT"]),
