@@ -181,6 +181,7 @@ export default defineConfig({
                 "design/frontend-and-synthesis/rtl-frontend",
                 "design/frontend-and-synthesis/rtl-lowering",
                 "design/frontend-and-synthesis/word-ir",
+                "design/frontend-and-synthesis/lean-export",
                 "design/frontend-and-synthesis/word-optimisation",
                 "design/frontend-and-synthesis/bit-ir",
                 "design/frontend-and-synthesis/bit-lowering",

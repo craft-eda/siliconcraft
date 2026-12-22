@@ -5068,3 +5068,20 @@ pages = "605-608"
 year = 1972
 doi = "10.1080/01621459.1972.10481257"
 summary = "Adaptive group testing by halving: a group that fails is split and its halves are tested, which finds the defective members in a number of tests that grows with their count times the logarithm of the group size. The area recovery halves a part of a pass that the timer judges worse in this way."
+
+[lean4-cade21]
+authors = ["Leonardo de Moura", "Sebastian Ullrich"]
+title = "The Lean 4 Theorem Prover and Programming Language"
+venue = "CADE-28, Lecture Notes in Computer Science"
+volume = "12699"
+pages = "625-635"
+year = 2021
+doi = "10.1007/978-3-030-79876-5_37"
+summary = "Describes Lean 4 as a proof assistant with a small kernel and as a programming language, with the elaborator and the tactic framework written in Lean. The Lean export is a shallow embedding in this system, and a proof over it is checked by its kernel."
+
+[lean4-tactics]
+title = "Lean 4 source, src/Init/Tactics.lean: the docstring of the tactic bv_decide"
+venue = "leanprover/lean4"
+url = "https://github.com/leanprover/lean4/blob/master/src/Init/Tactics.lean"
+note = "The tactic closes fixed-width BitVec and Bool goals by a proof from an external SAT solver that is verified inside Lean; it trusts the correctness of the code generator and adds axioms that assert its result."
+summary = "States what the tactic bv_decide decides and what it adds to the trusted base. The trust statement of the Lean export names that addition for the proofs that use the tactic."

@@ -43,5 +43,6 @@ flowchart LR
 17. [Word IR optimisation](/design/frontend-and-synthesis/word-optimisation/): the passes that rewrite the Word IR before it is frozen, starting with value numbering.
 18. [Structural hashing](/design/frontend-and-synthesis/structural-hashing/): merging equal gates, folding, XOR recovery and the roles of the datapath regions on the stored body of the Bit IR.
 19. [Timer error at arithmetic nets](/design/frontend-and-synthesis/timer-error/): how far the first timer is from the placed timer at the operand and result nets of arithmetic regions, and the knob `datapath.timer_error`.
+20. [Lean export](/design/frontend-and-synthesis/lean-export/): the shallow embedding of the Word IR in Lean 4, what it trusts and what it refuses.
 
 The solver behind equivalence checks is on [SAT solving](/design/platform/sat-solving/).

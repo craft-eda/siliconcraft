@@ -73,6 +73,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Fixed-point scale | The declared number of fractional bits used to turn floats into integers, so sums do not depend on order. | `kernel::FixedScale` |
 | Flatten | Moving the cells of every module instance into the top module with joined names, and recording the instance tree in the design. | `db::flatten` |
 | Flow | A tree of steps: each step reads one input, the previous step's output or the step named by `after`. | `app::Flow` |
+| Free value | A bit that the Word IR leaves open (an `undef`, an index past the end, a division by zero and the other cases of the format page). In the Lean export it is a field of the structure `Free`, so a proof holds for every value. | `sc_word_lean::Interface::free` |
 | Flow file | The TOML file that defines a flow. | |
 | Footprint class | Cells with the same footprint and pin positions, so one can replace another in place (Liberty `cell_footprint`). | `db::library::Footprint` |
 | Generation tag | A counter attached to IDs that leave the process (Python, RPC, events), so a stale ID fails instead of naming another object. | `core::GenId` |
@@ -97,6 +98,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Knob | A typed, documented tuning parameter with range, default and stability tier. | `api::knob` |
 | Knob schema | The versioned definition of all knobs: the list of `KnobDef`s. | `api::knob::KnobDef` |
 | Layer range | The routing layers a kind of net (signal or clock) is assumed to use: from a lowest to a highest routing layer named by the technology LEF, both included; none is every routing layer. The knobs `wire.signal_layer_range` and `wire.clock_layer_range`. | `sc_timing::wire::unit_rc::routing_layers` |
+| Lean export | The Lean 4 file that `io.write_lean` writes from the Word IR: one namespace per module with `Inputs`, `State`, `Free`, `Outputs` and the functions `outputs`, `next` and `step`. One step is one clock period. | `sc_word_lean::export` |
 | Lib build | The step that compiles Liberty and LEF into a compiled library. | `sc-libbuild` |
 | Library set | The compiled libraries a design uses for one corner: the corner name and the libraries in order, each named by its body digest. | `db::LibSet` |
 | Literal table | The net of each Bit IR literal and the gate of each cover root, per module, that `map_design` returns with the netlist it writes. The caller turns the literals of a region into the nets that the timer view `sc_timing::Timing` is asked about. | `sc_synth::LitNets` |
@@ -139,6 +141,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Scenario | A corner and a mode analysed together. M1a has one, `Scenario(0)`. | `sc_timing::Scenario` |
 | Scope | One expanded module instance of a flatten, or a level that the synthesis kept inside a module; a row of the scope table of the design. A flat cell or net belongs to the scope its `scope` column says, never to one found by reading its name. | `db::ScopeTable`, `db::TopScopes` |
 | Scope state | What the hierarchy record holds of the border of a scope: kept (its ports, pins and nets are listed, so it can be written back as a module) or dissolved (the inline took it out of the body, and only the boundary buffers of the pins a constraint named are left). The top is always kept. | `db::hierarchy::ScopeState` |
+| ScWord | The Lake package of the Lean export: one Lean definition per Word IR op, the trusted meaning of the ops, and the simp set `sc_ops`. | `crates/sc-word-lean/lean` |
 | Section | One column stored in a checkpoint as an aligned little-endian plain array. | `db::checkpoint::SectionEntry` |
 | Section registry | The list of extension definitions a build reads. A checkpoint section that is neither a core section nor listed by a registered extension is an error. | `db::ext::SectionRegistry` |
 | Self-check | A check of our own work inside a synthesis pass, by simulation on random patterns and SAT sweeping of the cut points. Never the sign-off verdict, which comes from an external tool. | `sc_check::check_comb` |
@@ -258,6 +261,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Scan DEF | The `SCANCHAINS` section of a DEF file: the order of the scan cells of each chain and the pins where it starts and ends. | |
 | Scan enable | The signal that selects the scan in value of a scan cell instead of its functional data. It is active while a chain shifts. | |
 | SDC | Constraint format for clocks, I/O delays and exceptions. It uses Tcl syntax, but we parse it as data. | |
+| Shallow embedding | A circuit written as functions of the proof assistant itself, so that a proof rewrites and decides its terms directly, not the syntax tree of an interpreter. The Lean export is one. | `sc_word_lean::export` |
 | Shift | The step of a scan test where a chain moves its values one cell on each clock, with scan enable active. | |
 | Slack, WNS, TNS | Required minus arrival time for setup (arrival minus required for hold); the worst negative slack; the total of negative slacks over endpoints. | |
 | Steiner tree | A minimum interconnect tree that may add branch points; used to estimate wirelength. | `sc_steiner` |

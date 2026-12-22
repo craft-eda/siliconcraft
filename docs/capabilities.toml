@@ -5445,3 +5445,21 @@ status = "done"
 issues = [1694]
 own = true
 note = "The pass `mark_array_reads` (first pass of `elaborate`, no knob) marks a `onehot_mux` whose select is a `concat` of at least 16 hits of `index == constant`, distinct constants, with distinct signals as entries. It is the only place that marks a `case` merge; the frontend sets no mark."
+
+[[capability]]
+docs = "design/frontend-and-synthesis/lean-export"
+name = "Lean 4 export of the Word IR"
+need = "Start a proof of an RTL design from the Word IR, in a proof assistant with a bit-vector decision procedure"
+reference = "none"
+status = "done"
+issues = []
+note = "`io.write_lean` writes the top module and the modules below it as one Lean 4 file, a namespace per module with `Inputs`, `State`, `Free`, `Outputs` and the functions `outputs`, `next` and `step`; one step is one clock period, every free value is a field of `Free`, and the Lake package `ScWord` holds one definition per op. A latch, a clock gate, an inout port, a library instance, a design with more than one clock, a clock that is not an input port of the top or its inverse and an `undef` with more than one reader are refused with their own codes."
+
+[[capability]]
+docs = "design/frontend-and-synthesis/lean-export"
+name = "Word IR text writer"
+need = "Write the frozen Word IR as text for the equivalence tools and the Lean export"
+reference = "none"
+status = "done"
+issues = []
+note = "`io.write_word` writes the frozen Word IR in the canonical text form of the format reference; it changes no design state."
