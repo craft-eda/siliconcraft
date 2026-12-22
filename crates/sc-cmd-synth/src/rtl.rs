@@ -359,19 +359,46 @@ fn parse_roots(specs: &[String]) -> Result<Vec<Root>, Vec<Diagnostic>> {
 
 /// The logical path of `path`: under the first root that holds it, `NAME/<rest>`; otherwise
 /// the path as given.
+///
+/// A root holds a path when the directory of the root is a prefix of the path as both are
+/// written, or as both resolve on the host: a caller may have resolved the links of one and not
+/// of the other (a session resolves its input paths, and the directory of a root is no input
+/// path), and both then name the same file.
 fn logical(path: &str, roots: &[Root]) -> String {
     let p = Path::new(path);
+    let under = |name: &str, rest: &Path| {
+        let mut out = name.to_owned();
+        for c in rest.components() {
+            out.push('/');
+            out.push_str(&c.as_os_str().to_string_lossy());
+        }
+        out
+    };
+    // The resolved path, made at the first root that needs it.
+    let mut real: Option<Option<std::path::PathBuf>> = None;
     for r in roots {
         if let Ok(rest) = p.strip_prefix(&r.dir) {
-            let mut out = r.name.clone();
-            for c in rest.components() {
-                out.push('/');
-                out.push_str(&c.as_os_str().to_string_lossy());
-            }
-            return out;
+            return under(&r.name, rest);
+        }
+        let Some(real) = real.get_or_insert_with(|| resolved(p)) else {
+            continue;
+        };
+        if let Ok(dir) = std::fs::canonicalize(&r.dir)
+            && let Ok(rest) = real.strip_prefix(&dir)
+        {
+            return under(&r.name, rest);
         }
     }
     path.to_owned()
+}
+
+/// The path with the links of the host resolved. A path that does not exist resolves through
+/// its directory, so a file that is missing still gets the logical path of its place.
+fn resolved(path: &Path) -> Option<std::path::PathBuf> {
+    std::fs::canonicalize(path).ok().or_else(|| {
+        let dir = std::fs::canonicalize(path.parent()?).ok()?;
+        Some(dir.join(path.file_name()?))
+    })
 }
 
 /// The sources without a file that is listed again, and a note for each one that was left out.

@@ -149,3 +149,36 @@ fn an_interactive_session_offers_the_rtl_before_a_span_diagnostic() {
     }
     check(&seen);
 }
+
+/// A root whose directory is written through a link holds a source that is written by its real
+/// path, and the other way round: the logical path is `R/a.sv` both times.
+#[cfg(unix)]
+#[test]
+fn a_root_through_a_link_holds_a_source_by_its_real_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().canonicalize().unwrap().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = dir.path().canonicalize().unwrap().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    std::fs::write(real.join("a.sv"), TEXT).unwrap();
+    for (source, root) in [(&real, &link), (&link, &real)] {
+        let params = format!(
+            "params = {{ sources = [\"{}/a.sv\"], roots = [\"R={}\"], compilation_unit = \"single\" }}",
+            source.display(),
+            root.display()
+        );
+        let flow = Flow::parse(
+            &flow_of(&[("read", "read", &params), ("span", "t.span", "")]),
+            "t.toml",
+            &reg(),
+        )
+        .unwrap();
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let mut s = Session::new(reg(), build(), &sc_worker::Workers::default()).unwrap();
+        let report = s
+            .run_flow(&flow, &opts(), &mut [Box::new(Spy(Arc::clone(&seen)))])
+            .unwrap();
+        assert!(report.ok);
+        check(&seen);
+    }
+}
