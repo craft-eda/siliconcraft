@@ -1484,10 +1484,7 @@ impl<'a> Run<'a> {
             }
             let roots = self.near_open(live).into_iter();
             let logic = Logic::new(self.cone, &self.mark, |l| self.canon(l), roots);
-            let same = |n: u32| {
-                let g = logic.from[n as usize] as usize;
-                (self.digest[g], self.flip[g])
-            };
+            let same = |n: u32| self.digest[logic.from[n as usize] as usize];
             let adders = Adders::new(&logic, (self.opts.seed, &self.shown), &same)?;
             let words = adders.words();
             let after = self.proof.len();

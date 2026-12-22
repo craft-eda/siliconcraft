@@ -95,8 +95,10 @@ const BLOCK_REWRITES: usize = 4_000_000;
 const BLOCK_TERMS: usize = 8_000_000;
 const CALL_TERMS: usize = 1_000_000;
 
-/// The pairs of nodes that a block asks beside its adders, and those of one node.
+/// The pairs of nodes that a block asks beside its adders, those of one node, and the conflicts of
+/// a call: the logic below them is decided, so an equal pair is easy.
 const MERGES: usize = 100;
+const MERGE_CONFLICTS: u64 = 50;
 const MERGE_TRIES: usize = 4;
 
 /// The attempts with other adders after one was refused.
@@ -138,6 +140,8 @@ pub(crate) struct Block<'a, 's> {
     /// The facts that were refused and those that are proved, by side.
     bad: BTreeSet<(usize, u32)>,
     good: BTreeSet<(usize, u32)>,
+    /// The conflicts of a call about an adder over its rows, and over the leaves of the logic.
+    calls: [u64; 2],
     rewrites: usize,
     /// The terms of polynomials that may still be made.
     terms: usize,
@@ -155,6 +159,7 @@ impl<'a, 's> Block<'a, 's> {
             job,
             bad: BTreeSet::new(),
             good: BTreeSet::new(),
+            calls: [ROW_CONFLICTS, INPUT_CONFLICTS],
             rewrites: BLOCK_REWRITES,
             terms: BLOCK_TERMS,
         }
@@ -227,7 +232,7 @@ impl<'a, 's> Block<'a, 's> {
             solver.restart_if_due();
             let (x, y) = (solver.lit(a), solver.lit(b));
             let equal = x == y || {
-                let r = solver.differ((a, b), (x, y), Budget::conflicts(ROW_CONFLICTS))?;
+                let r = solver.differ((a, b), (x, y), Budget::conflicts(MERGE_CONFLICTS))?;
                 matches!(r, SatResult::Unsat(_))
             };
             if equal {
@@ -509,12 +514,12 @@ impl<'a, 's> Block<'a, 's> {
             adders,
             Some(&rows),
             (0..adders.len()).collect(),
-            ROW_CONFLICTS,
+            self.calls[0],
         )?;
         let open = if open.is_empty() {
             open
         } else {
-            self.ask(adders, None, open, INPUT_CONFLICTS)?
+            self.ask(adders, None, open, self.calls[1])?
         };
         // What was proved after an adder that is open may rest on it.
         let end = open.first().copied().unwrap_or(adders.len());
@@ -725,4 +730,172 @@ fn holds(logic: &Logic, proof: &WordProof) -> bool {
         }
     }
     zero_modulo(logic, &sum.atoms, w, &mut { CALL_TERMS }) == w
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use sc_sat::BatSolver;
+
+    use super::*;
+
+    /// The bits of each operand, and the leaves.
+    const N: usize = 12;
+    const LEAVES: u32 = 24;
+
+    /// The one assignment under which a carry is wrong: bit `i` for leaf `i`.
+    const RARE: u32 = 0x00b5_37c9;
+
+    /// `x + y` as a ripple adder on both sides, the second in other gates. With `wrong` the carry
+    /// out of that bit of the second is complemented under [`RARE`].
+    fn adders(wrong: Option<usize>) -> (Cone, Vec<[Lit; 2]>) {
+        let mut c = Cone::new(LEAVES, 0);
+        let x: Vec<Lit> = (0..LEAVES).map(|i| c.leaf(i).unwrap()).collect();
+        let mut sums = Vec::new();
+        for side in 0..2 {
+            if side == 1 {
+                c.second_side();
+            }
+            let (mut k, mut sum) = (Lit::FALSE, Vec::new());
+            for i in 0..N {
+                let (a, b) = (x[i], x[N + i]);
+                let p = c.xor(a, b).unwrap();
+                sum.push(c.xor(p, k).unwrap());
+                let g = c.and(a, b).unwrap();
+                let t = if side == 0 {
+                    c.and(p, k).unwrap()
+                } else {
+                    let (u, v) = (c.and(a, k).unwrap(), c.and(b, k).unwrap());
+                    !c.and(!u, !v).unwrap()
+                };
+                k = !c.and(!g, !t).unwrap();
+                if side == 1 && wrong == Some(i) {
+                    let all = (0..x.len()).fold(Lit::TRUE, |m, j| {
+                        c.and(m, x[j].flip(RARE >> j & 1 == 0)).unwrap()
+                    });
+                    k = c.xor(k, all).unwrap();
+                }
+            }
+            sum.push(k);
+            sums.push(sum);
+        }
+        let pairs = sums[0].iter().zip(&sums[1]).map(|(&a, &b)| [a, b]);
+        let pairs = pairs.collect();
+        (c, pairs)
+    }
+
+    fn logic(c: &Cone, goals: &[[Lit; 2]]) -> Logic {
+        let roots = goals.iter().flatten().map(|l| l.node());
+        Logic::new(c, &vec![true; c.len()], |l| l, roots)
+    }
+
+    /// Runs `f` on a block over the longest word of the logic, with no pattern but the random ones.
+    fn with_block<T>(logic: &Logic, f: impl FnOnce(&mut Block<'_, '_>, &Bits) -> T) -> T {
+        let adders = Adders::new(logic, (1, &[]), &|_| 0).unwrap();
+        let words = adders.words();
+        let (mut solver, job) = (BatSolver::new(), Job::default());
+        f(&mut Block::new(&adders, &mut solver, &job), &words[0])
+    }
+
+    /// The value of every node of the logic under [`RARE`].
+    fn rare(logic: &Logic) -> Vec<bool> {
+        let mut v = vec![false; logic.cone.len()];
+        for n in 1..logic.cone.len() {
+            let k = u32::try_from(n).unwrap();
+            v[n] = if let Some(i) = logic.cone.leaf_of(k) {
+                RARE >> i & 1 == 1
+            } else {
+                let [a, b] = logic.cone.fanins(k);
+                let [a, b] = [a, b].map(|l| v[l.node() as usize] ^ l.is_compl());
+                if logic.cone.is_xor(k) { a ^ b } else { a & b }
+            };
+        }
+        v
+    }
+
+    #[test]
+    fn a_carry_that_is_wrong_under_one_assignment_is_refused() {
+        for wrong in [None, Some(3), Some(7), Some(10)] {
+            let (c, goals) = adders(wrong);
+            let logic = logic(&c, &goals);
+            let proof = with_block(&logic, |b, bits| b.prove(bits, &mut Vec::new()).unwrap());
+            let v = rare(&logic);
+            let value = |l: Lit| v[l.node() as usize] ^ l.is_compl();
+            let proof = proof.unwrap();
+            for [a, b] in &proof.bits {
+                assert_eq!(value(*a), value(*b), "{wrong:?}");
+            }
+            // The bits up to the wrong carry are a word still.
+            let right = wrong.map_or(N, |k| k + 1);
+            assert!(
+                proof.bits.len() + 1 >= right,
+                "{wrong:?}: {}",
+                proof.bits.len()
+            );
+        }
+    }
+
+    #[test]
+    fn adders_that_the_budget_leaves_open_are_not_used() {
+        let (c, goals) = adders(None);
+        let logic = logic(&c, &goals);
+        let proof = with_block(&logic, |b, bits| {
+            b.calls = [0, 0];
+            b.prove(bits, &mut Vec::new()).unwrap()
+        });
+        // A word this short is a polynomial that needs no adder.
+        assert!(proof.is_none_or(|p| p.adders.is_empty()));
+    }
+
+    /// A list with one entry that is no adder, whichever output it is about and wherever it is.
+    #[test]
+    fn an_entry_that_is_no_adder_is_refused() {
+        let (c, goals) = adders(None);
+        let logic = logic(&c, &goals);
+        for at in 0..24 {
+            with_block(&logic, |b, bits| {
+                let used = b.solve(bits).used;
+                let mut list = b.net(&used);
+                assert!(b.prove_adders(&list).unwrap());
+                b.good.clear();
+                let at = at % list.len();
+                list[at].adder.out = !list[at].adder.out;
+                assert!(!b.prove_adders(&list).unwrap(), "{:?}", list[at].adder);
+                let refused = (list[at].side, list[at].k);
+                assert!(b.bad.contains(&refused) && !b.good.contains(&refused));
+            });
+        }
+    }
+
+    #[test]
+    fn a_list_that_is_not_the_difference_is_refused() {
+        let (c, goals) = adders(None);
+        let logic = logic(&c, &goals);
+        let proof = with_block(&logic, |b, bits| b.prove(bits, &mut Vec::new()).unwrap());
+        let proof = proof.unwrap();
+        assert!(holds(&logic, &proof));
+        let refused = |what: &str, change: &dyn Fn(&mut WordProof)| {
+            let mut p = proof.clone();
+            change(&mut p);
+            assert!(!holds(&logic, &p), "{what}");
+        };
+        // The equation of an adder with another input is not 0.
+        for k in 0..proof.adders.len() {
+            refused("another input", &|p| p.adders[k].of[2] = !p.adders[k].of[2]);
+        }
+        let last = proof.bits.len() - 1;
+        refused("a complemented top bit", &|p| {
+            p.bits[last][1] = !p.bits[last][1];
+        });
+        refused("two bits that change places", &|p| {
+            let b = p.bits[last][1];
+            p.bits[last][1] = p.bits[last - 1][1];
+            p.bits[last - 1][1] = b;
+        });
+        refused("one bit more", &|p| p.bits.push([Lit::FALSE, Lit::TRUE]));
+        refused("more bits than a number has", &|p| {
+            p.bits.resize(300, [Lit::FALSE; 2]);
+        });
+    }
 }

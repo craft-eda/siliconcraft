@@ -42,7 +42,11 @@ fn product(n: usize, r: &mut Rng, (odds, fault): (usize, Fault)) -> (Cone, Vec<G
     for (i, &s) in b.iter().enumerate() {
         for (j, &y) in a.iter().enumerate() {
             let q = p[i + j];
-            let d = c.xor(q, y).unwrap();
+            let d = match r.below(3) {
+                0 => c.xor(q, y).unwrap(),
+                1 => !c.xor(q, !y).unwrap(),
+                _ => c.xor(!y, !q).unwrap(),
+            };
             let (on, off) = (c.and(s, d).unwrap(), c.and(!s, q).unwrap());
             p[i + j] = !c.and(!on, !off).unwrap();
         }

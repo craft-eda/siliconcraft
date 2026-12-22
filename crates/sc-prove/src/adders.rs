@@ -253,7 +253,7 @@ impl Found {
 
 /// An order of nodes in which every node is after those that it depends on, kept while
 /// dependencies are added: only the nodes between the two ends of a new one are looked at (Pearce
-/// and Kelly, 2007).
+/// and Kelly, 2006).
 struct Order {
     /// Per node, its number here, [`NONE`] for one that no fact names.
     of: Vec<u32>,
@@ -378,13 +378,12 @@ pub(crate) struct Adders<'a> {
 pub(crate) type Bits = Vec<[Lit; 2]>;
 
 impl<'a> Adders<'a> {
-    /// The adders of `logic`. `same` numbers the values of each node on all patterns that the
-    /// caller has, up to complement, with the complement: a finer answer than the patterns here
-    /// give alone.
+    /// The adders of `logic`. `same` is equal for nodes that have the same values on all patterns
+    /// of the caller, up to complement: a finer answer than the patterns here give alone.
     pub(crate) fn new(
         logic: &'a Logic,
         patterns: (u64, &[Word]),
-        same: &(dyn Fn(u32) -> (u64, bool) + Sync),
+        same: &dyn Fn(u32) -> u64,
     ) -> Result<Adders<'a>, ProveError> {
         let n = logic.cone.len();
         let cuts = cuts(logic);
@@ -434,9 +433,9 @@ impl<'a> Adders<'a> {
         let mut ids: BTreeMap<(u64, u64), u32> = BTreeMap::new();
         let class: Vec<(u32, bool)> = (0..node(n))
             .map(|g| {
-                let ((a, x), (b, _)) = (same(g), values[g as usize]);
+                let (a, (b, flip)) = (same(g), values[g as usize]);
                 let next = node(ids.len());
-                (*ids.entry((a, b)).or_insert(next), x)
+                (*ids.entry((a, b)).or_insert(next), flip)
             })
             .collect();
         let mut members: BTreeMap<u32, Vec<u32>> = BTreeMap::new();

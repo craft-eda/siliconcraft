@@ -253,3 +253,27 @@ pub(crate) fn reduce(cone: &Cone, enc: &Encoder, a: Lit, b: Lit) -> Option<Parit
     }
     (rest.len() <= MAX_REST).then_some(Parity { gates, rest })
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use super::*;
+
+    /// A chain and a tree over the same six leaves.
+    #[test]
+    fn a_parity_and_its_complement_leave_the_constant() {
+        let mut c = Cone::new(6, 0);
+        let x: Vec<Lit> = (0..6).map(|i| c.leaf(i).unwrap()).collect();
+        let mut xor = |a, b| c.xor(a, b).unwrap();
+        let a = x[1..].iter().fold(x[0], |a, &l| xor(a, l));
+        let [p, q, r] = [0, 2, 4].map(|i| xor(x[i], !x[i + 1]));
+        let b = xor(q, p);
+        let b = xor(b, r);
+        let enc = Encoder::new(&c);
+        let rest = |b| reduce(&c, &enc, a, b).unwrap().rest;
+        // Three complemented leaves complement the parity.
+        assert_eq!(rest(!b), Vec::<[Lit; 2]>::new());
+        assert_eq!(rest(b), [[Lit::TRUE; 2]], "the sum is 1 for all values");
+    }
+}
