@@ -953,3 +953,13 @@ origin = "generated"
 licence = "Apache-2.0"
 source = "recordings and pictures of our own tools on the example kit (sky130 HD cells, Ibex core)"
 how = "cargo xtask screenshots: VHS records docs/demo/tui.tape, ffmpeg sets the window on its background"
+
+# ---------------------------------------------------------------------------------------------
+# The Lean export (`sc-word-lean`)
+
+[[data]]
+path = "crates/sc-word-lean/tests/data/ibex_alu.sw"
+origin = "generated"
+licence = "Apache-2.0"
+source = "the Word IR of the module ibex_alu of lowRISC Ibex (Apache-2.0) at a896ef22, as the frontend lowers it"
+how = "elaborate the module ibex_alu of the pinned Ibex sources (nix/ibex-src.nix) and print the Word IR text of the result"

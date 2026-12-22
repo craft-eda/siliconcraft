@@ -1,0 +1,5 @@
+name = "ScWord"
+defaultTargets = ["ScWord"]
+
+[[lean_lib]]
+name = "ScWord"

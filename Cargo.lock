@@ -6200,6 +6200,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-word-lean"
+version = "0.0.0"
+dependencies = [
+ "rayon",
+ "sc-api",
+ "sc-kernel",
+ "sc-word",
+ "tempfile",
+]
+
+[[package]]
 name = "sc-worker"
 version = "0.0.0"
 dependencies = [
