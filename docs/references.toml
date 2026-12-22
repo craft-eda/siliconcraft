@@ -4148,7 +4148,6 @@ volume = "5(4)"
 pages = "465-472"
 year = 1997
 summary = "Describes a gate sizing algorithm that picks a library cell per node of a mapped netlist to reduce power or area under a delay constraint (or the reverse), with discrete choices from the library and a cost model that is cheap enough for large circuits. It is relevant to the sizing moves of post-map timing and area optimisation, where a cell is swapped for another drive strength on the critical region."
-uncited = true
 
 [jang08]
 authors = ["Stephen Jang", "Billy Chan", "Kevin Chung", "Alan Mishchenko"]
@@ -5059,3 +5058,13 @@ volume = "24(6)"
 pages = "573-577"
 year = 1980
 summary = "A heuristic for the Steiner tree in a graph: start from one terminal and repeatedly join the nearest terminal not yet in the tree by a shortest path, which is within a factor of two of the optimum. `io.read_guides` uses it to connect the pins of a net inside the region of its route guide."
+
+[hwang72]
+authors = ["F. K. Hwang"]
+title = "A Method for Detecting All Defective Members in a Population by Group Testing"
+venue = "Journal of the American Statistical Association"
+volume = "67(339)"
+pages = "605-608"
+year = 1972
+doi = "10.1080/01621459.1972.10481257"
+summary = "Adaptive group testing by halving: a group that fails is split and its halves are tested, which finds the defective members in a number of tests that grows with their count times the logarithm of the group size. The area recovery halves a part of a pass that the timer judges worse in this way."
