@@ -212,6 +212,12 @@ pub const RESTRUCTURE_RULES_AGAIN: Code = Code::note("OPT0230");
 /// The step model has no gate delay to turn arrivals into levels; the timing remap covers no
 /// region in an arrival-driven form.
 pub const REMAP_NO_UNIT: Code = Code::warning("OPT0232");
+/// A round of the timing remap that took an arrival-driven form was run without the forms too;
+/// the note says which round stays.
+pub const REMAP_BOTH_WAYS: Code = Code::note("OPT0233");
+/// A round of the restructuring with an arrival-driven form was taken back and is run once more
+/// without the forms.
+pub const RESTRUCTURE_AGAIN: Code = Code::note("OPT0234");
 /// A pass of the area recovery could not be taken back.
 pub const REMAP_RECOVER_UNDO_FAILED: Code = Code::error("OPT0087");
 /// Nets that need more than one stage of the largest allowed buffer (`select = stage`).
@@ -724,6 +730,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The stage `remap` of `synthesize` covers a region whose cover misses a required time also in its arrival-driven forms (`opt.remap_timing.decompose`), with arrivals counted in gate delays: the delay of the smallest usable 2-input AND cell of any phase (else of the inverter) at the reference load. The step model gives no delay above zero for that cell, so each region is covered in the form its cells have only. Check the timing tables of that cell, or set `opt.remap_timing.decompose = none`. Severity: warning.",
     },
     CodeInfo {
+        code: REMAP_BOTH_WAYS,
+        summary: "a round of the timing remap was run with and without the arrival-driven forms",
+        explanation: "A critical round of the stage `remap` of `synthesize` spliced a region in an arrival-driven form (`opt.remap_timing.decompose`). A form is chosen by the times of its own cover, which the timer of the step model does not always confirm, so such a round is run a second time from the same state with no form, and the round with the higher worst slack after its sizing on that timer stays, the one with the smaller area on a tie and the one without the forms on equal figures. The message gives the round, the count of regions in a form, the worst slack and the area of both rounds and which one stays; the round that stays is then judged against the slack before it like any round. A round without the forms that makes no edit is named so, and the round with the forms stays. Nothing to do. Severity: note.",
+    },
+    CodeInfo {
+        code: RESTRUCTURE_AGAIN,
+        summary: "a restructure round with an arrival-driven form was taken back and is run again without the forms",
+        explanation: "A round of the phase `restructure` of `optimize` that spliced a region in an arrival-driven form was not kept after its repair: it was no gain on the placed timer or it added design-rule violations. The round is taken back, covers and repair together, and run once more with every region covered in the form the netlist has only; that second round is kept, or taken back with the rounds ended, by the same rules. The message gives the figures of the round that was taken back and why. The second round costs one more repair of the design rules and the setup timing, so it runs only after a round with a form was taken back. Nothing to do. Severity: note.",
+    },
+    CodeInfo {
         code: RESTRUCTURE_NO_UNIT,
         summary: "the restructuring has no gate delay for the decomposition",
         explanation: "The phase `restructure` of `optimize` orders the inputs of the logic of a region by their arrival before it covers the region, with arrivals counted in gate delays: the delay of the smallest usable 2-input AND cell of any phase (else of the inverter) at the reference load. The cover model gives no delay above zero for that cell, so no region is decomposed and each is covered in the form its cells have. Check the timing tables of that cell. Severity: warning.",
@@ -1048,6 +1064,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 134);
+        assert_eq!(CODES.len(), 136);
     }
 }

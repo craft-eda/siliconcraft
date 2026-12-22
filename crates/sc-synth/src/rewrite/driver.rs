@@ -13,6 +13,18 @@
 //! 5. [`RoundHooks::judge`]: keep (the mark ends) or take back (the groups since the mark go
 //!    back, the state follows through its rollback hook, the timer syncs).
 //!
+//! Steps 1 to 4 are one way of a round. With [`Rounds::plain`] a round whose first way splices a
+//! region in an arrival-driven form has a second way, the same round with no such form: the
+//! first way is scored ([`RoundHooks::score`]) and taken back, the second runs from the same
+//! state (the database, the gates and the timer go back through the mark; the hooks keep
+//! nothing of a way but what their next `after_splice` overwrites), and the better one goes to
+//! step 5. When that is the first way, the second is taken back and the first is made again:
+//! such a round costs three times the plan, splices and sizing of a round, a round the second
+//! way wins twice, a round that takes no form once. The ways run one after the other, because
+//! each one writes the one database and the one timer of the loop (the journal is ordered); the
+//! parallel work inside each is that of a round, and so is the memory: one way is live at a
+//! time.
+//!
 //! A round that finds no region asks [`RoundHooks::replan`], which may answer with a smaller
 //! region cost: the round is planned again with no commit. The loop ends on the round limit, on
 //! a stop of the hooks or when a round makes no edit.
@@ -162,6 +174,48 @@ pub trait RoundHooks {
     /// # Errors
     /// A diagnostic that ends the loop.
     fn undone(&mut self, cx: &mut Cx<'_>, edit: &mut RoundEdit<'_>) -> Result<Next, Diagnostic>;
+
+    /// What the judge will read of the round [`RoundHooks::after_splice`] just finished, for
+    /// the comparison of the two ways of a round ([`Rounds::plain`]). `None` (the default) for
+    /// hooks whose rounds are never compared and for a round with no worst slack.
+    fn score(&self) -> Option<RoundScore> {
+        None
+    }
+
+    /// A round was run both ways ([`Rounds::plain`]) and `c.forms_kept` says which one stays.
+    fn contested(&mut self, _env: &mut Env, _round: u32, _c: &Contest) {}
+}
+
+/// The figures of one way of a round after its sizing, on the timer of the hooks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoundScore {
+    /// The worst setup slack in the fixed point of the timer.
+    pub wns_fs: i64,
+    /// The cell area in a fixed point of the hooks.
+    pub area_fp: i64,
+}
+
+impl RoundScore {
+    /// Whether this way of a round is kept before `other`: the higher worst slack, then the
+    /// smaller area. Equal figures are no win.
+    #[must_use]
+    pub fn beats(&self, other: &RoundScore) -> bool {
+        (self.wns_fs, std::cmp::Reverse(self.area_fp))
+            > (other.wns_fs, std::cmp::Reverse(other.area_fp))
+    }
+}
+
+/// A round that was run both ways: with the arrival-driven forms and without them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Contest {
+    /// The regions the round with the forms spliced in a form.
+    pub decomposed: u32,
+    /// The round with the forms.
+    pub forms: RoundScore,
+    /// The round without them; `None` when it makes no edit.
+    pub plain: Option<RoundScore>,
+    /// Whether the round with the forms stays.
+    pub forms_kept: bool,
 }
 
 /// What a loop is told besides its hooks.
@@ -170,6 +224,12 @@ pub struct Rounds<'a> {
     pub limit: u32,
     /// The generator of the rounds.
     pub generator: &'a RemapGenerator<'a>,
+    /// The same generator with no arrival-driven form, when the rounds compare the two ways: a
+    /// round of `generator` that splices a region in a form is taken back and run with this
+    /// one from the same state, and the way [`RoundScore::beats`] names stays (the round
+    /// without the forms on equal figures). Needs `undo` and hooks with a
+    /// [`RoundHooks::score`].
+    pub plain: Option<&'a RemapGenerator<'a>>,
     /// The match library.
     pub lib: &'a MatchLib,
     /// The mapping options.
@@ -262,26 +322,34 @@ pub fn run_rounds(
     })
 }
 
-/// One round of [`run_rounds`].
-#[allow(
-    clippy::too_many_lines,
-    reason = "the steps of one round in order, see the module"
-)]
-fn one_round(
+/// The splices of one way of a round, committed.
+struct Way {
+    rep: ScopeReport,
+    /// Whether the splices were committed.
+    spliced: bool,
+    splice_delta: f64,
+    notes: Vec<Diagnostic>,
+}
+
+/// What the plan of one way of a round came to.
+enum Tried {
+    /// No change and nothing committed; the mark is open.
+    Noop(NoopWhy, ScopeReport),
+    /// The splices are committed, or the regions are unchanged and the hooks size them.
+    Done(Way),
+}
+
+/// The plan, the splices and their commit for one way of a round, with `generator`. The notes
+/// of the plan are emitted when `say` allows it for what the round found.
+fn splices(
     cx: &mut Cx<'_>,
-    an: &mut Analyses,
-    r: &mut Rounds<'_>,
+    r: &Rounds<'_>,
     h: &mut dyn RoundHooks,
-    round: u32,
-) -> Result<Step<()>, RoundError> {
-    let hooks = Hooks::current();
-    let _phase = r.phase.map(|p| cx.env.live.phase(p));
-    h.begin(cx, round, r.limit);
-    let snap = cx.db.snapshot();
-    let mark = {
-        let (_, st) = h.parts();
-        an.mark(cx.db, &mut [st])
-    };
+    generator: &RemapGenerator<'_>,
+    hooks: &Hooks,
+    snap: &Snapshot,
+    say: impl Fn(&ScopeReport) -> bool,
+) -> Result<Tried, RoundError> {
     let mut t = cx.db.begin();
     let planned = {
         let (prov, st) = h.parts();
@@ -289,14 +357,14 @@ fn one_round(
             cx.env,
             prov,
             st,
-            &snap,
+            snap,
             &mut t,
             r.lib,
-            r.generator,
+            generator,
             r.opts,
             r.region_cost,
             r.checks,
-            &hooks,
+            hooks,
         )
     };
     let planned = match planned {
@@ -310,6 +378,138 @@ fn one_round(
         Planned::Noop(NoopWhy::Unchanged, rep) if h.sizes_unchanged() => (rep, false),
         Planned::Noop(why, rep) => {
             drop(t);
+            return Ok(Tried::Noop(why, rep));
+        }
+        Planned::Spliced(rep) => (rep, true),
+    };
+    if say(&rep) {
+        h.notes(cx.env, None, &rep);
+    }
+    let mut notes: Vec<Diagnostic> = Vec::new();
+    let splice_delta = if spliced {
+        h.before_commit(&mut t, &rep)?;
+        let delta = area_delta(&snap.design, t.design(), &rep);
+        let change = t.commit(r.label);
+        notes.extend(change.notes);
+        let epoch = cx.db.snapshot().epoch;
+        h.parts().1.at(epoch);
+        h.committed(cx)?;
+        delta
+    } else {
+        drop(t);
+        0.0
+    };
+    Ok(Tried::Done(Way {
+        rep,
+        spliced,
+        splice_delta,
+        notes,
+    }))
+}
+
+/// The edit of the way `w` of round `round`, for the hooks.
+fn edit_of<'a>(round: u32, snap: &'a Snapshot, w: &'a mut Way) -> RoundEdit<'a> {
+    RoundEdit {
+        round,
+        snap,
+        rep: &w.rep,
+        spliced: w.spliced,
+        splice_delta: w.splice_delta,
+        notes: &mut w.notes,
+    }
+}
+
+/// A mark on the journal with the state of the gates.
+fn mark_of(cx: &mut Cx<'_>, an: &mut Analyses, h: &mut dyn RoundHooks) -> sc_kernel::Mark {
+    let (_, st) = h.parts();
+    an.mark(cx.db, &mut [st])
+}
+
+/// The second way of round `round`, when the first way `first` spliced a region in an
+/// arrival-driven form and `plain` is the generator without them: `first` (scored `forms`) is
+/// taken back to `mark` and the round runs with `plain`. Returns the way that stays, its flow
+/// and its open mark; the way with the forms is made again when it wins.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parts of a round, as one_round holds them"
+)]
+fn both_ways(
+    cx: &mut Cx<'_>,
+    an: &mut Analyses,
+    r: &Rounds<'_>,
+    h: &mut dyn RoundHooks,
+    hooks: &Hooks,
+    round: u32,
+    snap: &Snapshot,
+    plain: &RemapGenerator<'_>,
+    undo: (&Code, &str),
+    first: &Way,
+    forms: RoundScore,
+    mark: sc_kernel::Mark,
+) -> Result<(Way, Flow, sc_kernel::Mark), RoundError> {
+    let (code, what) = undo;
+    take_back(cx, an, mark, h, code, what)?;
+    let mut mark = mark_of(cx, an, h);
+    // The second way says nothing until it is known to stay.
+    let second = splices(cx, r, h, plain, hooks, snap, |_| false)?;
+    let mut contest = Contest {
+        decomposed: first.rep.decomposed,
+        forms,
+        plain: None,
+        forms_kept: true,
+    };
+    // Whether the second way committed anything under its mark.
+    let mut committed = false;
+    if let Tried::Done(mut w) = second {
+        let flow = h.after_splice(cx, an, &mut edit_of(round, snap, &mut w))?;
+        committed = w.spliced || flow == Flow::Judge;
+        contest.plain = if flow == Flow::Judge { h.score() } else { None };
+        if contest.plain.is_some_and(|p| !forms.beats(&p)) {
+            contest.forms_kept = false;
+            h.notes(cx.env, None, &w.rep);
+            h.contested(cx.env, round, &contest);
+            return Ok((w, flow, mark));
+        }
+    }
+    // The way with the forms stays: it is made again from the state both ways started from.
+    if committed {
+        take_back(cx, an, mark, h, code, what)?;
+        mark = mark_of(cx, an, h);
+    }
+    let Tried::Done(mut w) = splices(cx, r, h, r.generator, hooks, snap, |_| true)? else {
+        // The same plan from the same state found nothing the second time: a fault of the
+        // take-back, never a result.
+        return Err(RoundError::Round(Vec::new()));
+    };
+    let flow = h.after_splice(cx, an, &mut edit_of(round, snap, &mut w))?;
+    h.contested(cx.env, round, &contest);
+    Ok((w, flow, mark))
+}
+
+/// One round of [`run_rounds`].
+fn one_round(
+    cx: &mut Cx<'_>,
+    an: &mut Analyses,
+    r: &mut Rounds<'_>,
+    h: &mut dyn RoundHooks,
+    round: u32,
+) -> Result<Step<()>, RoundError> {
+    let hooks = Hooks::current();
+    let _phase = r.phase.map(|p| cx.env.live.phase(p));
+    h.begin(cx, round, r.limit);
+    let snap = cx.db.snapshot();
+    // The second way of a round, when the loop compares them.
+    let contest = match (r.plain, &r.undo) {
+        (Some(plain), Some((code, what))) if !hooks.no_contest() => Some((plain, (code, *what))),
+        _ => None,
+    };
+    let mut mark = mark_of(cx, an, h);
+    // A round that may get a second way says what it found once it is known which way stays.
+    let first = splices(cx, r, h, r.generator, &hooks, &snap, |rep| {
+        contest.is_none() || rep.decomposed == 0
+    })?;
+    let mut way = match first {
+        Tried::Noop(why, rep) => {
             {
                 let (_, st) = h.parts();
                 an.release(cx.db, mark, &mut [st])?;
@@ -327,37 +527,28 @@ fn one_round(
                 counted: false,
             });
         }
-        Planned::Spliced(rep) => (rep, true),
+        Tried::Done(w) => w,
     };
-    h.notes(cx.env, None, &rep);
-    let mut notes: Vec<Diagnostic> = Vec::new();
-    let splice_delta = if spliced {
-        h.before_commit(&mut t, &rep)?;
-        let delta = area_delta(&snap.design, t.design(), &rep);
-        let change = t.commit(r.label);
-        notes.extend(change.notes);
-        let epoch = cx.db.snapshot().epoch;
-        h.parts().1.at(epoch);
-        h.committed(cx)?;
-        delta
-    } else {
-        drop(t);
-        0.0
-    };
-    let mut edit = RoundEdit {
-        round,
-        snap: &snap,
-        rep: &rep,
-        spliced,
-        splice_delta,
-        notes: &mut notes,
-    };
-    if h.after_splice(cx, an, &mut edit)? == Flow::NoEdit {
+    let mut flow = h.after_splice(cx, an, &mut edit_of(round, &snap, &mut way))?;
+    if let Some((plain, undo)) = contest
+        && way.rep.decomposed > 0
+    {
+        if let (Flow::Judge, Some(forms)) = (flow, h.score()) {
+            (way, flow, mark) = both_ways(
+                cx, an, r, h, &hooks, round, &snap, plain, undo, &way, forms, mark,
+            )?;
+        } else {
+            // A round with no worst slack is not compared; its notes are due.
+            h.notes(cx.env, None, &way.rep);
+        }
+    }
+    let mut edit = edit_of(round, &snap, &mut way);
+    if flow == Flow::NoEdit {
         {
             let (_, st) = h.parts();
             an.release(cx.db, mark, &mut [st])?;
         }
-        h.no_edit(cx, round, None, &rep);
+        h.no_edit(cx, round, None, edit.rep);
         return Ok(Step::End {
             stop: "no_gate",
             counted: false,
@@ -387,4 +578,25 @@ fn one_round(
         },
         Next::Go => Step::Go(Vec::new()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RoundScore;
+
+    fn score(wns_fs: i64, area_fp: i64) -> RoundScore {
+        RoundScore { wns_fs, area_fp }
+    }
+
+    #[test]
+    fn a_way_of_a_round_wins_by_its_worst_slack_and_then_by_its_area() {
+        // The higher worst slack wins whatever the area.
+        assert!(score(-10, 900).beats(&score(-11, 100)));
+        assert!(!score(-11, 100).beats(&score(-10, 900)));
+        // On the same worst slack the smaller area wins.
+        assert!(score(-10, 100).beats(&score(-10, 101)));
+        assert!(!score(-10, 101).beats(&score(-10, 100)));
+        // Equal figures are no win: the round without the forms stays.
+        assert!(!score(-10, 100).beats(&score(-10, 100)));
+    }
 }

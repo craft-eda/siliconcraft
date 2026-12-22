@@ -160,6 +160,7 @@ pub(crate) fn run(
     let mut rounds = Rounds {
         limit: 1,
         generator: rw,
+        plain: None,
         lib,
         opts,
         region_cost: bound,

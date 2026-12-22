@@ -368,6 +368,9 @@ pub enum RemapFault {
     /// No region is covered in an arrival-driven form, whatever `opt.remap_timing.decompose`
     /// says (`remap.no_decompose`).
     NoDecompose,
+    /// A round that takes an arrival-driven form is not run again without the forms: it is
+    /// judged as it is (`remap.no_contest`).
+    NoContest,
 }
 
 /// A fault of the choice of the adder architecture (pass `datapath`).
@@ -404,6 +407,9 @@ pub enum RestructureFault {
     /// No region is decomposed by the arrivals of its leaves before its cover
     /// (`restructure.no_decompose`).
     NoDecompose,
+    /// A round with an arrival-driven form that is taken back ends the rounds: it is not run
+    /// again without the forms (`restructure.no_fallback`).
+    NoFallback,
     /// A buffer is no gate of a region and an inverter only under the name `g<k>`, as in the
     /// synthesis remap (`restructure.buffers_no_gates`).
     BuffersNoGates,
@@ -733,6 +739,7 @@ pub fn arm_remap(f: RemapFault) -> sc_synth::rewrite::Armed {
         RemapFault::CorruptSplices => sc_synth::rewrite::Hooks::corrupt_splices(),
         RemapFault::BandOfSlack => sc_synth::rewrite::Hooks::band_of_worst_slack(),
         RemapFault::NoDecompose => sc_synth::rewrite::Hooks::no_arrival_forms(),
+        RemapFault::NoContest => sc_synth::rewrite::Hooks::no_second_way(),
     }
 }
 
@@ -798,11 +805,13 @@ pub const MUTATION_NAMES: &[&str] = &[
     "remap.corrupt_splices",
     "remap.band_of_slack",
     "remap.no_decompose",
+    "remap.no_contest",
     "restructure.corrupt_splices",
     "restructure.keep_without_gain",
     "restructure.start_when_met",
     "restructure.cells_unplaced",
     "restructure.no_decompose",
+    "restructure.no_fallback",
     "restructure.buffers_no_gates",
     "restructure.rules_unchecked",
     "restructure.no_anchor",

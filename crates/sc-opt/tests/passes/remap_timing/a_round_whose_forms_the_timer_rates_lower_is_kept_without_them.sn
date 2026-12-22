@@ -1,0 +1,129 @@
+# RUN: netlist(remap_timing)
+# MUTATE: remap.no_contest
+sc.netlist 1
+liberty ../../../../sc-cmd-timing/tests/libs/timing.lib
+tech_lef ../../../../sc-cmd-timing/tests/libs/timing.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../../../sc-cmd-timing/tests/libs/sky130_fd_sc_hd__and2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+wire_rc 0.001 0.1
+sdc create_clock -name clk -period 0.9 [get_ports clk]
+sdc set_input_delay 0.85 -clock clk [get_ports a]
+sdc set_input_delay 0.70 -clock clk [get_ports x1]
+sdc set_input_delay 0 -clock clk [get_ports {s0 d0 d1}]
+sdc set_output_delay 0 -clock clk [get_ports {y z}]
+module top (clk, a, s0, d0, x1, d1, y, z);
+  input clk, a, s0, d0, x1, d1;
+  output y, z;
+  wire s1, na, aa, ns0, ns1, p0, q0, m0, p1, q1;
+  sky130_fd_sc_hd__buf_1 bs (.A(x1), .X(s1));
+  sky130_fd_sc_hd__inv_1 iz (.A(s1), .Y(z));
+  sky130_fd_sc_hd__inv_1 i0 (.A(s0), .Y(ns0));
+  sky130_fd_sc_hd__inv_1 g6 (.A(a), .Y(na));
+  sky130_fd_sc_hd__inv_1 g7 (.A(na), .Y(aa));
+  sky130_fd_sc_hd__nand2_1 g0 (.A(aa), .B(s0), .Y(p0));
+  sky130_fd_sc_hd__nand2_1 g1 (.A(d0), .B(ns0), .Y(q0));
+  sky130_fd_sc_hd__nand2_1 g2 (.A(p0), .B(q0), .Y(m0));
+  sky130_fd_sc_hd__inv_1 i1 (.A(s1), .Y(ns1));
+  sky130_fd_sc_hd__nand2_1 g3 (.A(m0), .B(s1), .Y(p1));
+  sky130_fd_sc_hd__nand2_1 g4 (.A(d1), .B(ns1), .Y(q1));
+  sky130_fd_sc_hd__nand2_1 g5 (.A(p1), .B(q1), .Y(y));
+endmodule
+# CHECK: sc.netlist 1
+# CHECK-NEXT: liberty ../../../../sc-cmd-timing/tests/libs/timing.lib
+# CHECK-NEXT: tech_lef ../../../../sc-cmd-timing/tests/libs/timing.tlef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+# CHECK-NEXT: cell_lef ../../../../sc-cmd-timing/tests/libs/sky130_fd_sc_hd__and2_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+# CHECK-NEXT: wire_rc 0.001 0.1
+# CHECK-NEXT: sdc create_clock -name clk -period 0.9 [get_ports clk]
+# CHECK-NEXT: sdc set_input_delay 0.85 -clock clk [get_ports a]
+# CHECK-NEXT: sdc set_input_delay 0.70 -clock clk [get_ports x1]
+# CHECK-NEXT: sdc set_input_delay 0 -clock clk [get_ports {s0 d0 d1}]
+# CHECK-NEXT: sdc set_output_delay 0 -clock clk [get_ports {y z}]
+# CHECK-NEXT: module top (clk, a, s0, d0, x1, d1, y, z);
+# CHECK-NEXT:   input clk;
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   input s0;
+# CHECK-NEXT:   input d0;
+# CHECK-NEXT:   input x1;
+# CHECK-NEXT:   input d1;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   output z;
+# CHECK-NEXT:   wire s1;
+# CHECK-NEXT:   wire na;
+# CHECK-NEXT:   wire aa;
+# CHECK-NEXT:   wire ns0;
+# CHECK-NEXT:   wire ns1;
+# CHECK-NEXT:   wire p0;
+# CHECK-NEXT:   wire q0;
+# CHECK-NEXT:   wire m0;
+# CHECK-NEXT:   wire p1;
+# CHECK-NEXT:   wire q1;
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 bs (
+# CHECK-NEXT:     .A(x1),
+# CHECK-NEXT:     .X(s1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 iz (
+# CHECK-NEXT:     .A(s1),
+# CHECK-NEXT:     .Y(z)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 i0 (
+# CHECK-NEXT:     .A(s0),
+# CHECK-NEXT:     .Y(ns0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 i1 (
+# CHECK-NEXT:     .A(s1),
+# CHECK-NEXT:     .Y(ns1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g8 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .B(s0),
+# CHECK-NEXT:     .Y(na)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g9 (
+# CHECK-NEXT:     .A(d0),
+# CHECK-NEXT:     .B(ns0),
+# CHECK-NEXT:     .Y(aa)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g10 (
+# CHECK-NEXT:     .A(na),
+# CHECK-NEXT:     .B(aa),
+# CHECK-NEXT:     .Y(p0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g11 (
+# CHECK-NEXT:     .A(s1),
+# CHECK-NEXT:     .B(p0),
+# CHECK-NEXT:     .Y(q0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g12 (
+# CHECK-NEXT:     .A(d1),
+# CHECK-NEXT:     .B(ns1),
+# CHECK-NEXT:     .Y(m0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g13 (
+# CHECK-NEXT:     .A(q0),
+# CHECK-NEXT:     .B(m0),
+# CHECK-NEXT:     .Y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0307: gain mode uses `sky130_fd_sc_hd__buf_1` as the reference buffer: the smallest buffer by area
+# CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
+# CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
+# CHECK-NEXT: // diag TIM0209: 6 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk, a, s0, d0, x1, ...)
+# CHECK-NEXT: // diag TIM0210: 2 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y, z)
+# CHECK-NEXT: // diag SYN0465: no measured timer error for the model `m1`: the epsilon of `map.critical = wns_range` is 4.866499130360044 ps, the registered `map.critical_range` of 0.03 times the delay of the worst path
+# CHECK-NEXT: // diag OPT0233: round 1 of the remap took an arrival-driven form in 1 regions and was run without the forms too: worst slack -81.782 ps and area 51.299 um2 with the forms, worst slack -75.380 ps and area 37.536 um2 without them; the round without the forms stays
+# CHECK-NEXT: // diag OPT0233: round 2 of the remap took an arrival-driven form in 1 regions and was run without the forms too: worst slack -81.782 ps and area 51.299 um2 with the forms, the round without them makes no edit; the round with the forms stays
+# CHECK-NEXT: // diag OPT0080: round 2 of the remap was undone: worst slack -75.380 -> -81.782 ps

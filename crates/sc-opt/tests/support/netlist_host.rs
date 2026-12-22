@@ -78,6 +78,7 @@ fn remap_fault_of(name: &str) -> Option<RemapFault> {
         "remap.corrupt_splices" => Some(RemapFault::CorruptSplices),
         "remap.band_of_slack" => Some(RemapFault::BandOfSlack),
         "remap.no_decompose" => Some(RemapFault::NoDecompose),
+        "remap.no_contest" => Some(RemapFault::NoContest),
         _ => None,
     }
 }
@@ -110,6 +111,7 @@ fn restructure_fault_of(name: &str) -> Option<RestructureFault> {
         "restructure.start_when_met" => RestructureFault::StartWhenMet,
         "restructure.cells_unplaced" => RestructureFault::CellsUnplaced,
         "restructure.no_decompose" => RestructureFault::NoDecompose,
+        "restructure.no_fallback" => RestructureFault::NoFallback,
         "restructure.buffers_no_gates" => RestructureFault::BuffersNoGates,
         "restructure.rules_unchecked" => RestructureFault::RulesUnchecked,
         "restructure.no_anchor" => RestructureFault::NoAnchor,

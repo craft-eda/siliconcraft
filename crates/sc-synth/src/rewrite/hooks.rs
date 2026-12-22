@@ -16,6 +16,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// What a thread has set.
 #[cfg(feature = "testing")]
 #[derive(Clone, Copy)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one switch for each test fault, each read on its own"
+)]
 struct Settings {
     corrupt: bool,
     /// The first round (counted from 1) in which the corruption acts; 0 is every round.
@@ -30,6 +34,8 @@ struct Settings {
     band_of_slack: bool,
     /// No region is covered in an arrival-driven form.
     no_forms: bool,
+    /// A round that takes an arrival-driven form is not run a second way.
+    no_contest: bool,
 }
 
 #[cfg(feature = "testing")]
@@ -41,6 +47,7 @@ const OFF: Settings = Settings {
     const_above: -1,
     band_of_slack: false,
     no_forms: false,
+    no_contest: false,
 };
 
 #[cfg(feature = "testing")]
@@ -148,6 +155,17 @@ impl Hooks {
         }
         false
     }
+
+    /// Whether a round that takes an arrival-driven form stays as it is, with no second way of
+    /// the round to compare it with (`Rounds::plain` is not read).
+    #[must_use]
+    pub fn no_contest(&self) -> bool {
+        #[cfg(feature = "testing")]
+        if let Some(s) = &self.set {
+            return s.no_contest;
+        }
+        false
+    }
 }
 
 #[cfg(feature = "testing")]
@@ -217,6 +235,11 @@ impl Hooks {
     /// No region is covered in an arrival-driven form.
     pub fn no_arrival_forms() -> Armed {
         arm(|s| s.no_forms = true)
+    }
+
+    /// A round that takes an arrival-driven form is not compared with the round without them.
+    pub fn no_second_way() -> Armed {
+        arm(|s| s.no_contest = true)
     }
 
     /// The cover of every region of more than `gates` gates reads a constant (a cover that

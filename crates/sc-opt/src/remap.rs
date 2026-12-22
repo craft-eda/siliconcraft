@@ -45,8 +45,8 @@ use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_sat::SatKnobs;
 use sc_synth::NetlistSubject;
 use sc_synth::rewrite::{
-    EngineState, Flow, Next, NoopWhy, RemapGenerator, RoundEdit, RoundError, RoundHooks, Rounds,
-    ScopeReport, Selector, Verdict, fixed_names,
+    Contest, EngineState, Flow, Next, NoopWhy, RemapGenerator, RoundEdit, RoundError, RoundHooks,
+    RoundScore, Rounds, ScopeReport, Selector, Verdict, fixed_names,
 };
 use sc_synth::{
     CellLine, CutRank, Decompose, DontUse, MapKnobs, MapOpts, MatchLib, NoWire, RegionRun, Relax,
@@ -59,8 +59,8 @@ use serde::Serialize;
 
 use crate::OptRemapTimingKnobs;
 use crate::codes::{
-    REMAP_AREA_UNDONE, REMAP_MET, REMAP_NO_GAIN, REMAP_NO_GATE, REMAP_NO_SLACK, REMAP_NO_UNIT,
-    REMAP_RECOVER_UNDO_FAILED, REMAP_ROUND_LIMIT, REMAP_UNDO_FAILED,
+    REMAP_AREA_UNDONE, REMAP_BOTH_WAYS, REMAP_MET, REMAP_NO_GAIN, REMAP_NO_GATE, REMAP_NO_SLACK,
+    REMAP_NO_UNIT, REMAP_RECOVER_UNDO_FAILED, REMAP_ROUND_LIMIT, REMAP_UNDO_FAILED,
 };
 use crate::rewrite::{RoundView, Sized, drivers_of, in_tree_regime, size_by_gain, topo_order};
 
@@ -506,7 +506,7 @@ impl RemapTiming {
     ])
     .with_codes(&[
         "OPT0080", "OPT0081", "OPT0082", "OPT0083", "OPT0084", "OPT0085", "OPT0086", "OPT0087",
-        "OPT0232", "SYN0436",
+        "OPT0232", "OPT0233", "SYN0436",
         "SYN0429", "SYN0432", "SYN0433", "SYN0461", "SYN0465",
     ])
     .with_phases(&["remap"])
@@ -827,8 +827,14 @@ fn body(
     let sat = SatKnobs::from_values(&ctx.env.knobs)?;
     let checks = sc_synth::self_check_on(&ctx.env.knobs)?
         .then(|| sc_synth::check_opts(&*ctx.env, &check, &sat));
+    let decompose = forms(ctx.env, &rk.decompose, &line, libs0, &lib);
+    // The same rounds with no arrival-driven form: a round that takes a form is run this way
+    // too and the timer of the step picks the one that stays (`OPT0233`).
+    let plain = decompose
+        .is_some()
+        .then(|| RemapGenerator::critical(run(opts.multi_output), select.clone(), halo));
     let critical = RemapGenerator::critical(run(opts.multi_output), select.clone(), halo)
-        .decomposing(forms(ctx.env, &rk.decompose, &line, libs0, &lib));
+        .decomposing(decompose);
     let mut st = an.lease::<EngineState>(ctx.db, ctx.env, fixed, ())?;
     // The marked cells and nets are no gates of a region and are not sized.
     let marks = view.dont_touch();
@@ -841,6 +847,7 @@ fn body(
     let mut rounds_of = Rounds {
         limit: rounds,
         generator: &critical,
+        plain: plain.as_ref(),
         lib: &lib,
         opts: &opts,
         region_cost: bound,
@@ -906,6 +913,7 @@ fn body(
         let mut area_rounds = Rounds {
             limit: 1,
             generator: &area,
+            plain: None,
             lib: &lib,
             opts: &opts,
             region_cost: bound,
@@ -1275,6 +1283,43 @@ impl RoundHooks for RemapRounds<'_> {
         ));
         Ok(Next::Stop("no_gain"))
     }
+
+    fn score(&self) -> Option<RoundScore> {
+        let p = self.pending.as_ref()?;
+        Some(RoundScore {
+            wns_fs: p.f.wns_fixed?,
+            area_fp: area_fp(p.after.area_um2),
+        })
+    }
+
+    fn contested(&mut self, env: &mut sc_kernel::Env, round: u32, c: &Contest) {
+        env.emit(Diagnostic::new(REMAP_BOTH_WAYS, both_ways_text(round, c)));
+    }
+}
+
+/// The text of `OPT0233` for round `round`.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "figures of a note, far below 2^53"
+)]
+fn both_ways_text(round: u32, c: &Contest) -> String {
+    let show = |s: &RoundScore| {
+        format!(
+            "worst slack {} ps and area {:.3} um2",
+            show_ps(Some(sc_timing::path::TNS_SCALE.to_f64(s.wns_fs))),
+            s.area_fp as f64 / 1000.0
+        )
+    };
+    let plain = c.plain.as_ref().map_or_else(
+        || "the round without them makes no edit".to_owned(),
+        |p| format!("{} without them", show(p)),
+    );
+    format!(
+        "round {round} of the remap took an arrival-driven form in {} regions and was run without the forms too: {} with the forms, {plain}; the round {} the forms stays",
+        c.decomposed,
+        show(&c.forms),
+        if c.forms_kept { "with" } else { "without" }
+    )
 }
 
 /// What the area remap decided about its round.

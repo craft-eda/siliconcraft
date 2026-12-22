@@ -61,7 +61,13 @@
 //!    (`OPT0167`; the second count is for the sinks the repair moved to a new net). Otherwise the whole
 //!    block, the covers and the repair, is taken back through the journal and the rounds end
 //!    (`OPT0160`); the notes and metrics of its repairs are dropped with it. A kept round
-//!    is followed by the next, up to `opt.restructure.rounds`.
+//!    is followed by the next, up to `opt.restructure.rounds`;
+//! 7. a block that is taken back and had a region spliced in an arrival-driven form does not end
+//!    the rounds: the round runs once more from the same state with no form (`OPT0234`, steps
+//!    1 to 6 with `Setup::again`), because a form is chosen by the times of its cover and the
+//!    repair may not confirm them. That second run is kept or ends the rounds like any round.
+//!    It costs one more repair, so it never runs beside the first: only after a take-back, at
+//!    most once per round number, and it is not counted against `opt.restructure.rounds`.
 //!
 //! The phase does nothing on a design that meets its timing (`OPT0161`), and stops when a
 //! round reaches it.
@@ -136,9 +142,9 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::codes::{
-    RESTRUCTURE_FORM_UNCOVERED, RESTRUCTURE_KEPT, RESTRUCTURE_MET, RESTRUCTURE_NO_GAIN,
-    RESTRUCTURE_NO_GATE, RESTRUCTURE_NO_SLACK, RESTRUCTURE_NO_UNIT, RESTRUCTURE_ROUND_LIMIT,
-    RESTRUCTURE_RULES, RESTRUCTURE_RULES_AGAIN, RESTRUCTURE_UNDO_FAILED,
+    RESTRUCTURE_AGAIN, RESTRUCTURE_FORM_UNCOVERED, RESTRUCTURE_KEPT, RESTRUCTURE_MET,
+    RESTRUCTURE_NO_GAIN, RESTRUCTURE_NO_GATE, RESTRUCTURE_NO_SLACK, RESTRUCTURE_NO_UNIT,
+    RESTRUCTURE_ROUND_LIMIT, RESTRUCTURE_RULES, RESTRUCTURE_RULES_AGAIN, RESTRUCTURE_UNDO_FAILED,
 };
 use crate::engine::legacy::{beyond_band, shortest_period};
 use crate::hooks::{RestructureFault, armed};
@@ -248,7 +254,7 @@ impl RestructureTiming {
     ])
     .with_codes(&[
         "OPT0160", "OPT0161", "OPT0162", "OPT0163", "OPT0164", "OPT0165", "OPT0166", "OPT0167",
-        "OPT0168", "OPT0169", "OPT0230", "OPT0090", "SYN0416", "SYN0418", "SYN0429", "SYN0432", "SYN0433", "SYN0436",
+        "OPT0168", "OPT0169", "OPT0230", "OPT0234", "OPT0090", "SYN0416", "SYN0418", "SYN0429", "SYN0432", "SYN0433", "SYN0436",
         "SYN0437",
     ])
     .with_phases(&["restructure"])
@@ -404,7 +410,11 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
     let limit = u32::try_from(rk.rounds).unwrap_or(u32::MAX);
     let mut out = RestructureOut::default();
     let mut stop = "limit";
-    for round in 1..=limit {
+    let mut round = 1;
+    // Whether the round is the second run of its number: a round with an arrival-driven form
+    // that was taken back, run once more with no form.
+    let mut again = false;
+    while round <= limit {
         let mut an = sc_kernel::take(env);
         let mark = an.mark(subject.db_mut(), &mut []);
         let r = covers(
@@ -413,7 +423,7 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
                 env,
             },
             &mut an,
-            round,
+            (round, again),
             &mut out,
         );
         let block = match r {
@@ -446,8 +456,17 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
             env.events.append(std::mem::take(&mut j.repairs));
         }
         if !j.keep {
-            stop = take_back(subject, env, mark, round, &what, &block, &j)?;
+            // A round that took a form and is not kept says nothing of the round without one:
+            // the form is chosen by the times of its cover, and the repair may not confirm
+            // them. One more run of the round with no form; it costs a repair, so it runs
+            // only here.
+            let retry = block.decomposed > 0 && !again && !armed(RestructureFault::NoFallback);
+            stop = take_back(subject, env, mark, round, &what, &block, &j, retry)?;
             out.undone_rounds += 1;
+            if retry {
+                again = true;
+                continue;
+            }
             break;
         }
         let mut an = sc_kernel::take(env);
@@ -475,6 +494,8 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
                 ),
             ));
         }
+        round += 1;
+        again = false;
     }
     stop.clone_into(&mut out.stop);
     Ok(out)
@@ -632,7 +653,12 @@ fn round_text(round: u32, block: &Block, j: &Judgement) -> String {
 }
 
 /// Takes the block of round `round` back to `mark`, covers and repair, and says why
-/// (`OPT0167` for the design rules, else `OPT0160`): the stop of the rounds.
+/// (`OPT0167` for the design rules, else `OPT0160`): the stop of the rounds. With `retry` the
+/// rounds do not end: the round runs once more with no arrival-driven form (`OPT0234`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parts of a judged round, as the loop holds them"
+)]
 fn take_back(
     subject: &mut NetlistSubject,
     env: &mut Env,
@@ -641,6 +667,7 @@ fn take_back(
     what: &str,
     block: &Block,
     j: &Judgement,
+    retry: bool,
 ) -> Result<&'static str, Diagnostic> {
     let mut an = sc_kernel::take(env);
     let r = an
@@ -656,6 +683,24 @@ fn take_back(
             )
         });
     sc_kernel::put_back(env, an, r)?;
+    if retry {
+        let why = if j.for_rules {
+            format!(
+                "the nets the covers touched have {} design-rule violations, {} before, and the design has {}, {} before",
+                j.rules_after, block.rules_before, j.all_rules_after, block.all_rules_before
+            )
+        } else {
+            "not better".to_owned()
+        };
+        env.emit(Diagnostic::new(
+            RESTRUCTURE_AGAIN,
+            format!(
+                "{what}; {why}: the round is taken back, and since {} of its regions were covered in an arrival-driven form it is run once more without the forms",
+                block.decomposed
+            ),
+        ));
+        return Ok("again");
+    }
     if j.for_rules {
         env.emit(Diagnostic::new(
             RESTRUCTURE_RULES,
@@ -739,6 +784,8 @@ struct Setup<'a> {
     gain_target: f64,
     /// The rules of the timer of the phase.
     rules: Rules,
+    /// The second run of a round: no region is covered in an arrival-driven form.
+    again: bool,
 }
 
 /// The covers of round `round`: the timer, the guards and one round of the round driver. The
@@ -748,7 +795,7 @@ struct Setup<'a> {
 fn covers(
     cx: &mut Cx<'_>,
     an: &mut Analyses,
-    round: u32,
+    (round, again): (u32, bool),
     out: &mut RestructureOut,
 ) -> Result<Covered, Diagnostic> {
     let rk = OptRestructureKnobs::from_values(&cx.env.knobs)?;
@@ -790,6 +837,7 @@ fn covers(
         wns_band_pct: tk.wns_band_pct,
         gain_target,
         rules,
+        again,
     };
     let r = covers_on(cx, an, &mut timing, setup, round, out);
     an.give_back(cx.db, timing);
@@ -857,7 +905,7 @@ fn decomposition(
     lib: &MatchLib,
     round: u32,
 ) -> Option<Decompose> {
-    if armed(RestructureFault::NoDecompose) {
+    if armed(RestructureFault::NoDecompose) || s.again {
         return None;
     }
     let d = Decompose::of(line, s.libs, lib)
@@ -926,7 +974,7 @@ fn covers_on(
     out: &mut RestructureOut,
 ) -> Result<Covered, Diagnostic> {
     let (mut view, notes) = PlacedRegions::new(timing, cx.db, s.rules, &cx.env.job)?;
-    if round == 1 {
+    if round == 1 && !s.again {
         for n in notes {
             cx.env.emit(n);
         }
@@ -989,6 +1037,9 @@ fn covers_on(
     let mut one = Rounds {
         limit: 1,
         generator: &critical,
+        // The block is judged after its repair, so the two ways of a round are not compared
+        // here: the round without the forms runs only after a take-back (`rounds`).
+        plain: None,
         lib: &lib,
         opts: &opts,
         region_cost: if armed(RestructureFault::UnboundedRegions) {

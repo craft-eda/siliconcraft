@@ -49,7 +49,8 @@ pub use bit_refactor::RefactorGen;
 pub use bit_resub::ResubGen;
 pub use bit_rwr::RewriteGen;
 pub use driver::{
-    Ended, Flow, Next, RoundEdit, RoundError, RoundHooks, Rounds, Verdict, area_delta, run_rounds,
+    Contest, Ended, Flow, Next, RoundEdit, RoundError, RoundHooks, RoundScore, Rounds, Verdict,
+    area_delta, run_rounds,
 };
 pub use generator::{RemapGenerator, Selector};
 #[cfg(feature = "testing")]
