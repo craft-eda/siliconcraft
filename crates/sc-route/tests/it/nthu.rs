@@ -191,6 +191,104 @@ fn a_bend_on_a_new_edge_costs_the_floor_of_four_times_the_base() {
     assert!((cost - (edges + 3.0)).abs() < 1e-9, "{cost} {edges}");
 }
 
+/// The least cost from `a` to `b` inside `bx` over (tile, arrival direction), by the plain
+/// relaxation of every edge until nothing improves: the cost of an edge of the plane, a bend of
+/// `bend` between a horizontal and a vertical step.
+fn relaxed(
+    p: &Plane,
+    (nx, ny): (usize, usize),
+    a: usize,
+    b: usize,
+    bx: (usize, usize, usize, usize),
+    bend: f64,
+) -> f64 {
+    let mut d = vec![f64::INFINITY; nx * ny * 3];
+    d[a * 3] = 0.0;
+    loop {
+        let mut moved = false;
+        for t in 0..nx * ny {
+            let (x, y) = (t % nx, t / nx);
+            for dir in 0..3 {
+                let g = d[t * 3 + dir];
+                if g.is_infinite() {
+                    continue;
+                }
+                for (dx, dy, nd) in [(1_i64, 0_i64, 1), (-1, 0, 1), (0, 1, 2), (0, -1, 2)] {
+                    let (px, py) = (x as i64 + dx, y as i64 + dy);
+                    if px < bx.0 as i64 || px > bx.2 as i64 || py < bx.1 as i64 || py > bx.3 as i64
+                    {
+                        continue;
+                    }
+                    let nt = py as usize * nx + px as usize;
+                    let e = edge_between(nx, t as u32, nt as u32);
+                    let mut c = g + p.edge_cost_now(e);
+                    if dir != 0 && dir != nd {
+                        c += bend;
+                    }
+                    if c < d[nt * 3 + nd] {
+                        d[nt * 3 + nd] = c;
+                        moved = true;
+                    }
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    (0..3).map(|k| d[b * 3 + k]).fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn the_search_finds_the_least_cost_of_a_plain_relaxation_on_random_costs() {
+    // Random capacities and demand give every edge its own cost; the net searched holds
+    // nothing, so each edge costs its own cost and each turn 3 at iteration 1. All four steps
+    // out of a tile are used, in the whole grid and in a box inside it.
+    let (nx, ny) = (7_usize, 6_usize);
+    let mut seed = 0x9e37_79b9_u64;
+    let mut next = move |m: u64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % m
+    };
+    for _ in 0..40 {
+        let cap: Vec<f64> = (0..nx * ny).map(|_| 1.0 + next(5) as f64).collect();
+        let vcap: Vec<f64> = (0..nx * ny).map(|_| 1.0 + next(5) as f64).collect();
+        let mut nets = Vec::new();
+        for _ in 0..12 {
+            let y = next(ny as u64) as usize;
+            let (x0, x1) = (next(nx as u64 - 1) as usize, 1 + next(nx as u64 - 1) as usize);
+            let (lo, hi) = (x0.min(x1), x0.max(x1));
+            let route: Vec<u32> = (lo..=hi).map(|x| (y * nx + x) as u32).collect();
+            if route.len() > 1 {
+                nets.push(net(&[route[0], route[route.len() - 1]], 2, &[(0, 1, &route)]));
+            }
+        }
+        nets.push(net(&[0, 0], 2, &[]));
+        let free = nets.len() - 1;
+        let mut p = Plane::new(nx, ny, &cap, &vcap, nets, Faults::default());
+        p.begin_net(free);
+        for bx in [(0, 0, nx - 1, ny - 1), (1, 1, nx - 2, ny - 2)] {
+            let a = (bx.1 + next((bx.3 - bx.1 + 1) as u64) as usize) * nx
+                + bx.0
+                + next((bx.2 - bx.0 + 1) as u64) as usize;
+            let b = (bx.1 + next((bx.3 - bx.1 + 1) as u64) as usize) * nx
+                + bx.0
+                + next((bx.2 - bx.0 + 1) as u64) as usize;
+            if a == b {
+                continue;
+            }
+            let want = relaxed(&p, (nx, ny), a, b, bx, 3.0);
+            let (path, cost) = p
+                .search(&[a as u32], &[b as u32], bx, None, f64::INFINITY)
+                .unwrap();
+            assert!((cost - want).abs() < 1e-9 * want, "{cost} against {want}");
+            assert_eq!((path[0] as usize, path[path.len() - 1] as usize), (a, b));
+        }
+    }
+}
+
 fn nthu_parts(g: &sc_route::grid::RouteGrid, iterations: i64) -> RouterParts {
     let mut parts = router_parts(g, WINDOW);
     let knobs = RouteGlobalKnobs {

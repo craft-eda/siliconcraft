@@ -29,7 +29,7 @@
 )]
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use dary_heap::QuaternaryHeap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sc_api::diag::Diagnostic;
@@ -137,14 +137,27 @@ pub struct Plane {
     /// The length term of a refinement search: [`REFINE_LENGTH`] or 0.
     len: f64,
     faults: Faults,
-    stamp: Vec<u32>,
-    dist: Vec<f64>,
-    par: Vec<u32>,
+    state: Vec<State>,
     sinks: Vec<u32>,
     epoch: u32,
     own: Vec<u32>,
     own_ep: u32,
     trace: Option<Vec<(u32, u32)>>,
+}
+
+/// The search state of one (tile, arrival direction): the epoch of the search that set it, the
+/// distance and the state it came from, in one record so a visit touches one cache line.
+#[derive(Clone, Copy, Default)]
+struct State {
+    dist: f64,
+    stamp: u32,
+    par: u32,
+}
+
+/// The queue key of a state: the bits of its distance (a distance is never negative, so the bits
+/// order as the value does), then its index. The order of keys is the order of `(distance, index)`.
+fn queue_key(dist: f64, st: usize) -> u128 {
+    (u128::from(dist.to_bits()) << 32) | st as u128
 }
 
 /// The edge between adjacent tiles `a` and `b`.
@@ -375,9 +388,7 @@ impl Plane {
             refine: false,
             len: 0.0,
             faults,
-            stamp: vec![0; 3 * n],
-            dist: vec![0.0; 3 * n],
-            par: vec![0; 3 * n],
+            state: vec![State::default(); 3 * n],
             sinks: vec![0; n],
             epoch: 0,
             own: vec![0; 2 * n],
@@ -614,43 +625,55 @@ impl Plane {
         let bend = self.bend();
         // The source charges a bend whether or not the edge is held in the refinement stage.
         let bend_on_held = self.faults.bend_on_held || self.refine;
-        let mut heap: BinaryHeap<Reverse<(u64, u32)>> = BinaryHeap::new();
+        let mut heap: QuaternaryHeap<Reverse<u128>> = QuaternaryHeap::new();
         for &s in sources {
             let st = s as usize * 3;
-            if self.stamp[st] != ep || self.dist[st] > 0.0 {
-                self.stamp[st] = ep;
-                self.dist[st] = 0.0;
-                self.par[st] = u32::MAX;
-                heap.push(Reverse((0.0_f64.to_bits(), st as u32)));
+            if self.state[st].stamp != ep || self.state[st].dist > 0.0 {
+                self.state[st] = State {
+                    dist: 0.0,
+                    stamp: ep,
+                    par: u32::MAX,
+                };
+                heap.push(Reverse(queue_key(0.0, st)));
             }
         }
         let target = mono.map(|t| self.xy(t));
-        while let Some(Reverse((db, st))) = heap.pop() {
-            let st = st as usize;
-            let g = f64::from_bits(db);
-            if self.stamp[st] != ep || g > self.dist[st] {
+        let (w, h) = (self.nx, self.ny);
+        let flat = nx > 1;
+        let (refine, len, own_ep) = (self.refine, self.len, self.own_ep);
+        let (own, cost, dem, cap) = (&self.own, &self.cost, &self.dem, &self.cap);
+        while let Some(Reverse(key)) = heap.pop() {
+            let st = (key & 0xffff_ffff) as usize;
+            let g = f64::from_bits((key >> 32) as u64);
+            let cur = self.state[st];
+            if cur.stamp != ep || g > cur.dist {
                 continue;
             }
             let t = st / 3;
             let dir = st % 3;
             if self.sinks[t] == ep {
                 let mut path = vec![t as Tile];
-                let mut cur = st;
-                while self.par[cur] != u32::MAX {
-                    cur = self.par[cur] as usize;
-                    path.push((cur / 3) as Tile);
+                let mut at = st;
+                while self.state[at].par != u32::MAX {
+                    at = self.state[at].par as usize;
+                    path.push((at / 3) as Tile);
                 }
                 path.dedup();
                 path.reverse();
                 return Some((path, g));
             }
             let (x, y) = (t % nx, t / nx);
-            for (dx, dy, nd) in [(1_i64, 0_i64, 1_usize), (-1, 0, 1), (0, 1, 2), (0, -1, 2)] {
-                let (px, py) = (x as i64 + dx, y as i64 + dy);
-                if px < bx.0 as i64 || px > bx.2 as i64 || py < bx.1 as i64 || py > bx.3 as i64 {
+            // Right, left, up, down; the edge is into the higher tile of the pair.
+            for (k, nd) in [1_usize, 1, 2, 2].into_iter().enumerate() {
+                let (px, py) = match k {
+                    0 => (x + 1, y),
+                    1 => (x.wrapping_sub(1), y),
+                    2 => (x, y + 1),
+                    _ => (x, y.wrapping_sub(1)),
+                };
+                if px < bx.0 || px > bx.2 || py < bx.1 || py > bx.3 || px >= w || py >= h {
                     continue;
                 }
-                let (px, py) = (px as usize, py as usize);
                 if let Some((mx, my)) = target {
                     let closer =
                         px.abs_diff(mx) < x.abs_diff(mx) || py.abs_diff(my) < y.abs_diff(my);
@@ -659,9 +682,30 @@ impl Plane {
                     }
                 }
                 let nt = py * nx + px;
-                let e = edge_between(nx, t as Tile, nt as Tile);
-                let mut step = self.step_cost(e);
-                if dir != 0 && dir != nd && (bend_on_held || !self.held_now(e)) {
+                let e = if flat {
+                    match k {
+                        0 => nt * 2,
+                        1 => t * 2,
+                        2 => nt * 2 + 1,
+                        _ => t * 2 + 1,
+                    }
+                } else {
+                    edge_between(nx, t as Tile, nt as Tile)
+                };
+                // `step_cost` of the edge, with the fields read once for the whole search.
+                let held = own[e] == own_ep;
+                let mut step = if held {
+                    0.0
+                } else if refine {
+                    if f64::from(dem[e]) + 1.0 > cap[e] {
+                        1.0 + len
+                    } else {
+                        len
+                    }
+                } else {
+                    cost[e]
+                };
+                if dir != 0 && dir != nd && (bend_on_held || !held) {
                     step += bend;
                 }
                 let ng = g + step;
@@ -669,11 +713,14 @@ impl Plane {
                     continue;
                 }
                 let ns = nt * 3 + nd;
-                if self.stamp[ns] != ep || ng < self.dist[ns] {
-                    self.stamp[ns] = ep;
-                    self.dist[ns] = ng;
-                    self.par[ns] = st as u32;
-                    heap.push(Reverse((ng.to_bits(), ns as u32)));
+                let nsr = &mut self.state[ns];
+                if nsr.stamp != ep || ng < nsr.dist {
+                    *nsr = State {
+                        dist: ng,
+                        stamp: ep,
+                        par: st as u32,
+                    };
+                    heap.push(Reverse(queue_key(ng, ns)));
                 }
             }
         }
