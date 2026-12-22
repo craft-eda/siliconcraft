@@ -58,6 +58,7 @@ use hashbrown::HashTable;
 use sc_kernel::{Job, csr_from_pairs, map_range, sort_by_key, threads, try_map_costed};
 use sc_sat::{BatSolver, Budget, Ladder, SatSolver};
 
+use crate::adders::{Adders, Bits, Logic};
 use crate::classes::Classes;
 use crate::cone::{Cone, Lit};
 use crate::hash::{Key, Shape, shape};
@@ -70,6 +71,7 @@ use crate::sweep::{HintTable, OverOpen, Pass, first_rung, marks, second_pass_fit
 use crate::task::{
     Cause, Goal, Hint, HintCounts, Outcome, ProveError, ProveOpts, Stats, Task, Verdict,
 };
+use crate::word::Block;
 
 /// How [`prove_shared`] cuts its work. The numbers bound a task; none depends on the thread
 /// count.
@@ -121,6 +123,30 @@ const ROOT_RUNGS: u8 = 5;
 /// The gates that are not merged between a new merge and a gate that is matched again by its
 /// truth table. A library cell is a few gates deep.
 const ABOVE: usize = 4;
+
+/// The leaves with a value in the words of counterexamples that are kept for the search for adders:
+/// 16 MiB.
+const SHOWN: usize = 1 << 20;
+
+/// The part of the budget of a call that the first sweep has.
+const LOW: u64 = 10;
+
+/// The nodes over open pairs that are taken into the search for words. A bound on the cost of the
+/// search where most of a design waits: a multiply-add of 53 bits has 60000 gates.
+const NEAR: usize = 1 << 16;
+
+/// The nodes of the first side with the values of one of them that are taken too: the top bit of a
+/// product agrees with several nodes on nearly every pattern.
+const ALIKE: usize = 8;
+
+/// The part of the work so far that open pairs may take before words are looked for.
+const CHEAP: u64 = 8;
+
+/// The steps that one word gives at least for another round.
+const WORTH: usize = 4;
+
+/// The rounds of the search for words, at most.
+const WORD_ROUNDS: usize = 8;
 
 /// The tasks that a wave of goals makes at least, when it has as many goals.
 const TASKS: usize = 32;
@@ -189,7 +215,7 @@ struct Found {
 }
 
 /// A word of counterexamples: leaves of the whole cone with their values.
-type Word = Vec<(u32, u64)>;
+pub(crate) type Word = Vec<(u32, u64)>;
 
 /// The words of counterexamples of a round. Words of tasks that read no leaf in common are put
 /// into one. It holds [`WORDS`] words at most; what is dropped only leaves a pair that a task
@@ -366,6 +392,8 @@ struct Run<'a> {
     words: u64,
     /// Word 0 of the first patterns, from which every task starts its counterexamples.
     first: Vec<u64>,
+    /// Words of counterexamples, for the search for adders ([`SHOWN`]).
+    shown: Vec<Word>,
     verdicts: Vec<Verdict>,
     proof: Proof,
     stats: Stats,
@@ -497,6 +525,7 @@ impl<'a> Run<'a> {
             sim: Sim::new(cone)?,
             words: 0,
             first: Vec::new(),
+            shown: Vec::new(),
             verdicts: vec![Verdict::Open(Cause::NotAsked); task.goals.len()],
             proof: Proof::default(),
             stats: Stats::default(),
@@ -562,9 +591,26 @@ impl<'a> Run<'a> {
                 rung: 0,
                 over: OverOpen::Leave,
             };
-            self.stats.rounds = self.rounds(Kind::Sweep, &mut live, base, None)?;
+            if self.opts.local {
+                // Most pairs need a few conflicts. A small budget first merges them all before a
+                // call is made that another merge would have made easy.
+                let low = Effort {
+                    budget: Budget::conflicts((first_rung(self.opts) / LOW).max(1)),
+                    ..base
+                };
+                self.stats.rounds += self.rounds(Kind::Sweep, &mut live, low, None)?;
+                self.ask_all_again(&live);
+            }
+            self.stats.rounds += self.rounds(Kind::Sweep, &mut live, base, None)?;
+            if self.opts.local && !task.stop_at_open {
+                // A few hard pairs are tried with more conflicts first, as long as that is cheap
+                // for this cone. Many, or ones that stay open, can be bits of words.
+                let cheap = self.job.progress().done / CHEAP;
+                self.stats.rounds += self.roots(&mut live, base, left, cheap)?;
+                self.stats.rounds += self.words(&mut live, base)?;
+            }
             if !task.stop_at_open {
-                self.stats.rounds += self.roots(&mut live, base, left)?;
+                self.stats.rounds += self.roots(&mut live, base, left, u64::MAX)?;
             }
             let rest = Effort {
                 over: OverOpen::Tenth,
@@ -777,6 +823,11 @@ impl<'a> Run<'a> {
 
     /// Splits the classes by the counterexamples of a round.
     fn refine(&mut self, words: &Packed) -> Result<(), ProveError> {
+        for w in &words.words {
+            if self.shown.iter().map(Vec::len).sum::<usize>() + w.len() <= SHOWN {
+                self.shown.push(w.clone());
+            }
+        }
         for c in words.words.chunks(BATCH as usize) {
             self.simulate(u32::try_from(c.len()).unwrap_or(BATCH), c)?;
         }
@@ -1419,16 +1470,66 @@ impl<'a> Run<'a> {
         Ok(used)
     }
 
+    /// Proves words that the two sides compute as sums (`crate::word`), and sweeps what is over
+    /// them, until no word is left that can be proved. Gives the rounds.
+    ///
+    /// Each word is a task of its own, on a solver of its own. The adders are looked for in the
+    /// logic of the open goals, once for all tasks.
+    fn words(&mut self, live: &mut Vec<u32>, base: Effort) -> Result<u32, ProveError> {
+        let mut rounds = 0;
+        for _ in 0..WORD_ROUNDS {
+            self.settle_goals();
+            if !self.any_open() || self.open_pairs(live) == 0 {
+                break;
+            }
+            let roots = self.near_open(live).into_iter();
+            let logic = Logic::new(self.cone, &self.mark, |l| self.canon(l), roots);
+            let same = |n: u32| {
+                let g = logic.from[n as usize] as usize;
+                (self.digest[g], self.flip[g])
+            };
+            let adders = Adders::new(&logic, (self.opts.seed, &self.shown), &same)?;
+            let words = adders.words();
+            let after = self.proof.len();
+            let (found, cex) = self.run(&words, |_, bits, solver, job, _| {
+                let mut out = Found::default();
+                let mut merges = Vec::new();
+                if let Some(mut w) = Block::new(&adders, solver, job).prove(bits, &mut merges)? {
+                    w.after = after;
+                    out.proof.push_word(w);
+                }
+                for [a, b] in merges {
+                    out.proof.push(a, b, Rule::Sat);
+                }
+                out.merged = out.proof.len();
+                out.proof = out.proof.map(|n| logic.from[n as usize]);
+                Ok(out)
+            })?;
+            let proved = found.iter().any(|f| f.proof.steps.len() >= WORTH);
+            drop(adders);
+            self.commit(found, &cex)?;
+            if !proved {
+                break;
+            }
+            // What is over the words is other logic now: its open pairs are asked again.
+            self.ask_all_again(live);
+            rounds += self.rounds(Kind::Sweep, live, base, None)?;
+        }
+        Ok(rounds)
+    }
+
     /// Asks the open pairs of `live` again, with the budget of a call doubled each time, while the
     /// nodes over them wait: a pair that is proved this way decides most of what is over it
     /// without a long call. It ends when no pair is open, or before the calls of a rung could take
     /// the allowance `left` below its half, which is for the goals; and after [`ROOT_RUNGS`] when
-    /// the calls could cost more than asking what waits. Gives the rounds.
+    /// the calls could cost more than asking what waits; and before a rung that could take more than
+    /// `most` conflicts. Gives the rounds.
     fn roots(
         &mut self,
         live: &mut Vec<u32>,
         base: Effort,
         left: &mut u64,
+        most: u64,
     ) -> Result<u32, ProveError> {
         let keep = *left / 2;
         let mut ladder = Ladder::new(first_rung(self.opts), *left);
@@ -1441,6 +1542,7 @@ impl<'a> Run<'a> {
             // What waits is asked with a tenth of the budget of a call when the roots stay open.
             let waits = (live.len() as u64).saturating_mul(first_rung(self.opts) / 10);
             if count == 0
+                || cost > most
                 || cost > ladder.left().saturating_sub(keep)
                 || (rung > ROOT_RUNGS && cost > waits)
             {
@@ -1462,6 +1564,48 @@ impl<'a> Run<'a> {
         }
         *left = ladder.left();
         Ok(rounds)
+    }
+
+    /// The open pairs of `live`, and the nodes that wait over one, the closest [`NEAR`], each with
+    /// the first [`ALIKE`] nodes of the first side that have its values: where a word can be.
+    fn near_open(&self, live: &[u32]) -> Vec<u32> {
+        let members = self.members();
+        let mut seen = vec![false; self.cone.len()];
+        let open = |&n: &u32| self.open[n as usize] && !self.is_replaced(n);
+        let mut now: Vec<u32> = live.iter().copied().filter(open).collect();
+        let mut out = Vec::new();
+        while !now.is_empty() && out.len() < NEAR {
+            let mut next = Vec::new();
+            for n in now {
+                if std::mem::replace(&mut seen[n as usize], true) || self.is_replaced(n) {
+                    continue;
+                }
+                let d = self.digest[n as usize];
+                let at = members.partition_point(|e| e.0 < d);
+                let same = members[at..]
+                    .iter()
+                    .take_while(|e| e.0 == d && d != self.digest[0]);
+                out.extend(same.take(ALIKE).map(|e| e.1).chain([n]));
+                next.extend(self.readers.row(n as usize));
+            }
+            now = next;
+        }
+        out
+    }
+
+    /// The number of nodes of `live` whose pair is open.
+    fn open_pairs(&self, live: &[u32]) -> usize {
+        let open = |&&n: &&u32| self.open[n as usize] && !self.is_replaced(n);
+        live.iter().filter(open).count()
+    }
+
+    /// Gives every node of `live` whose pair is open one more try.
+    fn ask_all_again(&mut self, live: &[u32]) {
+        for &n in live {
+            if self.open[n as usize] && !self.is_replaced(n) {
+                self.ask_again(n);
+            }
+        }
     }
 
     /// Gives node `n`, whose pair is open, one more try.
@@ -1542,6 +1686,12 @@ trait Weight {
 impl Weight for Part {
     fn weight(&self) -> u64 {
         self.nodes.len() as u64 + 32 * u64::from(self.pairs)
+    }
+}
+
+impl Weight for Bits {
+    fn weight(&self) -> u64 {
+        self.len() as u64
     }
 }
 

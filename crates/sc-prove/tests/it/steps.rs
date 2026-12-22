@@ -6,9 +6,11 @@
     reason = "tests unwrap, and a, b, x, y name literals"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use sc_prove::{Cone, Goal, Linear, Lit, Outcome, Parity, Rule, Step, Verdict};
+use sc_prove::{
+    Cone, Goal, Linear, Lit, Outcome, Output, Parity, Proof, Rule, Step, Verdict, WordProof,
+};
 
 use crate::gen_cones::{all_values, fails, value};
 
@@ -232,12 +234,139 @@ fn parity(c: &Cone, u: &Union, v: &[Vec<bool>], (a, b): (Lit, Lit), by: &Parity)
     }
 }
 
+/// A polynomial over the nodes of the classes, modulo `2^w`: the coefficient of each product of
+/// nodes. A bit times itself is the bit, so a product is a set.
+struct Poly {
+    w: u32,
+    terms: BTreeMap<BTreeSet<u32>, u128>,
+}
+
+impl Poly {
+    fn new(w: u32) -> Poly {
+        Poly {
+            w,
+            terms: BTreeMap::new(),
+        }
+    }
+
+    /// Adds `c` times the product of the literals `of`.
+    fn add(&mut self, of: &[Lit], c: u128) {
+        let Some((l, rest)) = of
+            .iter()
+            .enumerate()
+            .find(|(_, l)| l.is_compl())
+            .map(|(i, l)| {
+                let mut rest = of.to_vec();
+                rest.remove(i);
+                (*l, rest)
+            })
+        else {
+            let product: BTreeSet<u32> = of.iter().map(|l| l.node()).collect();
+            if !product.contains(&0) {
+                let e = self.terms.entry(product).or_default();
+                *e = e.wrapping_add(c) & ((1 << self.w) - 1);
+            }
+            return;
+        };
+        // `(1 - x) y` is `y - x y`.
+        self.add(&rest, c);
+        let with: Vec<Lit> = rest.into_iter().chain([!l]).collect();
+        self.add(&with, c.wrapping_neg());
+    }
+
+    fn majority(&mut self, [x, y, z]: [Lit; 3], c: u128) {
+        for t in [[x, y], [x, z], [y, z]] {
+            self.add(&t, c);
+        }
+        self.add(&[x, y, z], c.wrapping_mul(2).wrapping_neg());
+    }
+
+    /// Whether the polynomial is 0 for all values of the leaves: every gate is replaced by what it
+    /// reads, the last one first.
+    fn vanishes(mut self, c: &Cone, u: &Union) -> bool {
+        loop {
+            self.terms.retain(|_, c| *c != 0);
+            let gates = self
+                .terms
+                .keys()
+                .flatten()
+                .copied()
+                .filter(|&n| c.is_gate(n));
+            let Some(n) = gates.max() else {
+                return self.terms.is_empty();
+            };
+            let [a, b] = c.fanins(n).map(|f| u.find(f));
+            let with: Vec<_> = self
+                .terms
+                .keys()
+                .filter(|k| k.contains(&n))
+                .cloned()
+                .collect();
+            for mut k in with {
+                let d = self.terms.remove(&k).unwrap();
+                k.remove(&n);
+                let rest: Vec<Lit> = k.into_iter().map(|m| Lit::new(m, false)).collect();
+                let both = [&rest[..], &[a, b]].concat();
+                if c.is_xor(n) {
+                    self.add(&[&rest[..], &[a]].concat(), d);
+                    self.add(&[&rest[..], &[b]].concat(), d);
+                    self.add(&both, d.wrapping_mul(2).wrapping_neg());
+                } else {
+                    self.add(&both, d);
+                }
+            }
+        }
+    }
+}
+
+/// Checks that the two words of `by` are equal: every adder in it is one, and the listed multiples
+/// of their equations are the difference of the two words.
+fn word(c: &Cone, proof: &Proof, v: &[Vec<bool>], by: &WordProof) {
+    let mut u = Union::new(c);
+    for s in &proof.steps[..by.after as usize] {
+        u.join(s.a, s.b);
+    }
+    let w = u32::try_from(by.bits.len()).unwrap();
+    assert!((1..128).contains(&w), "the checker counts with 128 bits");
+    let mut p = Poly::new(w);
+    for (i, bits) in by.bits.iter().enumerate() {
+        let [a, b] = bits.map(|l| u.find(l));
+        p.add(&[a], 1 << i);
+        p.add(&[b], (1u128 << i).wrapping_neg());
+    }
+    for a in &by.adders {
+        for k in 0..v[0].len() {
+            let ones = a.of.iter().filter(|&&l| value(v, l, k)).count();
+            let want = match a.output {
+                Output::Sum => ones % 2 == 1,
+                Output::Carry => ones >= 2,
+            };
+            assert_eq!(value(v, a.out, k), want, "{a:?} is no adder");
+        }
+        let words = a.times.words();
+        let times = u128::from(words[0]) | u128::from(words[1]) << 64;
+        let of = a.of.map(|l| u.find(l));
+        p.add(&[u.find(a.out)], times.wrapping_neg());
+        match a.output {
+            Output::Sum => {
+                for l in of {
+                    p.add(&[l], times);
+                }
+                p.majority(of, times.wrapping_mul(2).wrapping_neg());
+            }
+            Output::Carry => p.majority(of, times),
+        }
+    }
+    assert!(p.vanishes(c, &u), "the equations are not the difference");
+}
+
 /// Repeats the steps of `out` over `cone` and checks every verdict against all assignments. Where
 /// the checker of a real proof repeats a table or a solver call by its own means, all assignments
 /// decide here.
 pub(crate) fn check(cone: &Cone, goals: &[Goal], out: &Outcome) {
     let v = all_values(cone);
     let mut u = Union::new(cone);
+    let mut words = BTreeSet::new();
     let mut due: BTreeMap<usize, Vec<Goal>> = BTreeMap::new();
     for (g, d) in goals.iter().zip(&out.verdicts) {
         let truth = fails(&v, *g);
@@ -272,6 +401,14 @@ pub(crate) fn check(cone: &Cone, goals: &[Goal], out: &Outcome) {
             Rule::Hash => assert!(hashes(cone, &u, a, b), "step {at}: {a:?} is not {b:?}"),
             Rule::Parity(k) => {
                 parity(cone, &u, &v, (a, b), &out.proof.parities[k as usize]);
+            }
+            Rule::Word(k) => {
+                let by = &out.proof.words[k as usize];
+                assert!(by.after as usize <= at, "step {at} rests on a later step");
+                assert!(by.bits.contains(&[a, b]), "step {at} is no bit of its word");
+                if words.insert(k) {
+                    word(cone, &out.proof, &v, by);
+                }
             }
             Rule::Table | Rule::Sat => {
                 assert_eq!(fails(&v, Goal::Equal(a, b)), None, "step {at}: {a:?} {b:?}");

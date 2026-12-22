@@ -9,7 +9,8 @@
 //!   prove.
 //! - [`mod@patterns`] holds random patterns, 64 per word.
 //! - [`proof`] holds [`Proof`], the proved equalities in order with what proves each, and
-//!   [`parity`] the equations of a proof by equal parities.
+//!   [`parity`] the equations of a proof by equal parities, and [`word`] those of a proof that
+//!   two words are one integer.
 //! - [`linear`] holds integers modulo a power of 2 and linear forms over them.
 //! - [`local`] holds the bounds of the matching by truth tables.
 //!
@@ -24,6 +25,8 @@
     reason = "literals and nodes read best as a, b, n, x, y"
 )]
 
+mod adders;
+mod algebra;
 mod classes;
 mod cnf;
 pub mod cone;
@@ -39,6 +42,7 @@ pub mod shared;
 mod sim;
 pub mod sweep;
 pub mod task;
+pub mod word;
 
 pub use cone::{Cone, ConeError, Lit};
 pub use parity::{Linear, Parity};
@@ -50,3 +54,4 @@ pub use task::{
     Cause, Goal, Hint, HintCounts, MEMBER_TRIES, Outcome, ProveError, ProveOpts, Stats, Task,
     Verdict,
 };
+pub use word::{Adder, Output, WordProof};

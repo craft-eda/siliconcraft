@@ -81,6 +81,12 @@ impl Coef {
         self.0[0] & 1 == 1
     }
 
+    /// The words of 64 bits, the lowest first.
+    #[must_use]
+    pub fn words(self) -> [u64; 4] {
+        self.0
+    }
+
     /// The number of zero bits below the lowest bit that is set, [`Coef::BITS`] for 0.
     #[must_use]
     pub fn trailing_zeros(self) -> u32 {
@@ -230,6 +236,36 @@ impl<K: Ord> Form<K> {
         } else {
             c
         }
+    }
+
+    /// Removes the last variable and gives it with its coefficient.
+    pub fn pop_last(&mut self) -> Option<(K, Coef)> {
+        self.terms.pop_last()
+    }
+
+    /// `c` modulo `2^w`.
+    #[must_use]
+    pub fn reduce(&self, c: Coef) -> Coef {
+        c & self.mask
+    }
+
+    /// The number of variables.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.terms.len()
+    }
+
+    /// Whether the form has no variable.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.terms.is_empty()
+    }
+
+    /// The greatest `k` for which the form is 0 modulo `2^k`, [`Coef::BITS`] for the form 0.
+    #[must_use]
+    pub fn trailing_zeros(&self) -> u32 {
+        let all = self.terms.values().chain([&self.constant]);
+        all.map(|c| c.trailing_zeros()).min().unwrap_or(Coef::BITS)
     }
 
     /// The coefficient of `k`.

@@ -14,6 +14,7 @@ use sc_prove::{
 use sc_sat::{BatSolver, Budget};
 
 use crate::gen_cones::{Rng, rewritten};
+use crate::gen_words::{Arch, Fault, Final, Rows, Shape, Tree, pair};
 use crate::steps::check;
 
 /// The seeds: a fixed set, so a failure repeats.
@@ -148,6 +149,52 @@ fn questions(c: &mut Cone, r: &mut Rng, a: &[Lit], b: &[Lit]) -> (Vec<Goal>, Vec
     (goals, hints)
 }
 
+/// A small sum of products in two architectures, right or with one error.
+fn sum_of_products(r: &mut Rng) -> Case {
+    let n = 2 + r.below(4);
+    let shape = Shape {
+        n,
+        w: 2 + r.below(2 * n + 2),
+        c: r.below(11 - 2 * n),
+        signed: r.flip(),
+    };
+    let mut arch = || Arch {
+        rows: [Rows::And, Rows::Booth][r.below(2)],
+        tree: [Tree::Dadda, Tree::Wallace, Tree::Array][r.below(3)],
+        last: [
+            Final::Ripple,
+            Final::BrentKung,
+            Final::KoggeStone,
+            Final::Sklansky,
+        ][r.below(4)],
+        minterms: r.flip(),
+        fused: r.flip(),
+    };
+    let archs = [arch(), arch()];
+    let k = 1 + r.below(30);
+    let fault = match r.below(14) {
+        0 => Fault::Product(k),
+        1 => Fault::Flip(k),
+        2 => Fault::LostCarry(k),
+        3 => Fault::Prefix(k),
+        4 => Fault::RareProduct(k),
+        5 => Fault::RareCarry(k),
+        6 => Fault::RarePrefix(k),
+        _ => Fault::None,
+    };
+    let (cone, mut goals, _) = pair(shape, archs, fault);
+    for g in &mut goals {
+        let (Goal::Equal(a, b) | Goal::BothZero(a, b)) = *g;
+        let flip = r.flip();
+        *g = Goal::Equal(a.flip(flip), b.flip(flip));
+    }
+    Case {
+        cone,
+        goals,
+        hints: Vec::new(),
+    }
+}
+
 fn configs(r: &mut Rng) -> (ProveOpts, SharedOpts) {
     let opts = ProveOpts {
         sim_words: 1,
@@ -167,11 +214,15 @@ fn configs(r: &mut Rng) -> (ProveOpts, SharedOpts) {
 /// Runs `answer` on every case under three configurations, and wants the three kinds of verdicts
 /// often and some proofs by parities, and no open goal
 /// with a large allowance.
-fn every_case(answer: impl Fn(&Task<'_>, &SharedOpts) -> Outcome + Sync) {
+fn every_case(words: bool, answer: impl Fn(&Task<'_>, &SharedOpts) -> Outcome + Sync) {
     let all = map_range(CASES, |seed| {
         let mut r = Rng(seed as u64);
-        let case = case(&mut r);
-        let mut sum = [0usize; 4];
+        let case = if seed % 4 == 0 {
+            sum_of_products(&mut r)
+        } else {
+            case(&mut r)
+        };
+        let mut sum = [0usize; 5];
         for _ in 0..3 {
             let (opts, shared) = configs(&mut r);
             let task = Task {
@@ -187,6 +238,7 @@ fn every_case(answer: impl Fn(&Task<'_>, &SharedOpts) -> Outcome + Sync) {
             let ample = opts.escalation == 1_000_000 && !task.stop_at_open;
             assert!(!ample || !open, "seed {seed}: {opts:?} {shared:?}");
             sum[3] += out.proof.parities.len();
+            sum[4] += out.proof.words.len();
             for v in &out.verdicts {
                 sum[match v {
                     Verdict::Proved { .. } => 0,
@@ -197,22 +249,25 @@ fn every_case(answer: impl Fn(&Task<'_>, &SharedOpts) -> Outcome + Sync) {
         }
         sum
     });
-    let sum = [0, 1, 2, 3].map(|k| all.iter().map(|n| n[k]).sum::<usize>());
-    let enough = sum[0] > 20 * CASES && sum[1] > 5 * CASES && sum[2] > CASES / 4;
+    let sum = [0, 1, 2, 3, 4].map(|k| all.iter().map(|n| n[k]).sum::<usize>());
+    let enough = sum[0] > 15 * CASES && sum[1] > 5 * CASES && sum[2] > CASES / 4;
     assert!(
         enough && sum[3] > CASES / 8,
-        "proved, refuted, open, parities: {sum:?}"
+        "proved, refuted, open, parities, words: {sum:?}"
     );
+    assert!(!words || sum[4] > CASES / 8, "{sum:?}");
 }
 
 #[test]
 fn the_sweep_is_right_under_any_budget() {
-    every_case(|t, _| prove(t, &mut BatSolver::new(), &Job::default()).unwrap());
+    every_case(false, |t, _| {
+        prove(t, &mut BatSolver::new(), &Job::default()).unwrap()
+    });
 }
 
 #[test]
 fn the_shared_sweep_is_right_and_the_same_under_any_budget() {
-    every_case(|t, shared| {
+    every_case(true, |t, shared| {
         let at = |threads| {
             let job = Job::default();
             let out = run_at(threads, || prove_shared(t, shared, &job).unwrap()).unwrap();

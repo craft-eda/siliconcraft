@@ -2,6 +2,7 @@
 
 use crate::cone::Lit;
 use crate::parity::Parity;
+use crate::word::WordProof;
 
 /// What proves a [`Step`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -16,6 +17,9 @@ pub enum Rule {
     /// The two are the same XOR of the same terms, by the entry of [`Proof::parities`] at this
     /// number.
     Parity(u32),
+    /// The two are the bits at one position of two words that are one integer, by the entry of
+    /// [`Proof::words`] at this number.
+    Word(u32),
 }
 
 /// One proved equality: `a` equals `b` for every value of the leaves.
@@ -40,6 +44,8 @@ pub struct Proof {
     pub steps: Vec<Step>,
     /// The equations of the steps by [`Rule::Parity`].
     pub parities: Vec<Parity>,
+    /// The proofs of the steps by [`Rule::Word`].
+    pub words: Vec<WordProof>,
 }
 
 /// A length as the number of the next entry. A proof has fewer steps than its cone has nodes, and
@@ -64,16 +70,29 @@ impl Proof {
         self.push(a, b, Rule::Parity(k));
     }
 
-    /// Puts the steps of `next` after those so far.
+    /// Adds a step for each pair of bits of two words that is not one literal yet.
+    pub(crate) fn push_word(&mut self, by: WordProof) {
+        let k = count(&self.words);
+        for &[a, b] in by.bits.iter().filter(|[a, b]| a != b) {
+            self.push(a, b, Rule::Word(k));
+        }
+        self.words.push(by);
+    }
+
+    /// Puts the steps of `next` after those so far. The words of `next` read nodes through steps
+    /// of this proof, so their number stays.
     pub(crate) fn append(&mut self, mut next: Proof) {
-        let base = count(&self.parities);
+        let (base, words) = (count(&self.parities), count(&self.words));
         for s in &mut next.steps {
-            if let Rule::Parity(k) = &mut s.by {
-                *k += base;
+            match &mut s.by {
+                Rule::Parity(k) => *k += base,
+                Rule::Word(k) => *k += words,
+                _ => {}
             }
         }
         self.steps.append(&mut next.steps);
         self.parities.append(&mut next.parities);
+        self.words.append(&mut next.words);
     }
 
     /// The proof with every node read through `f`.
@@ -88,6 +107,15 @@ impl Proof {
             }
             for l in p.rest.iter_mut().flatten() {
                 *l = lit(*l);
+            }
+        }
+        for w in &mut self.words {
+            for l in w.bits.iter_mut().flatten() {
+                *l = lit(*l);
+            }
+            for a in &mut w.adders {
+                a.out = lit(a.out);
+                a.of = a.of.map(lit);
             }
         }
         self
