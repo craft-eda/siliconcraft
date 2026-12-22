@@ -1056,6 +1056,10 @@ fn the_search_from_both_ends_takes_the_path_of_the_queue_from_the_sources_alone(
 }
 
 #[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "a plane of a few thousand tiles"
+)]
 fn the_search_from_both_ends_settles_few_states_when_one_end_sits_in_a_pocket() {
     // The sink is in a 3 by 3 pocket whose every edge to the rest is full, the source is a few
     // tiles away in the open: the cheapest path crosses one full edge, and the search from the
