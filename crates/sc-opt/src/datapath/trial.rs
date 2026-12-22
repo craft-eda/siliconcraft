@@ -46,8 +46,11 @@ pub(super) fn trial(
 ) -> Result<Trial, Diagnostic> {
     let mut fork = db.fork();
     let mut t = fork.begin();
+    // The fork is scratch and nothing undoes or replays its group, so the netlist calls are
+    // counted and not logged one operation each (48 bytes a call, a few for every gate).
+    t.bulk();
     let map_phase = env.live.phase("trial_map");
-    let mapped = match map_design_live(bit, lib, libs, opts, &mut t, &|_, _| {}, &env.live) {
+    let mut mapped = match map_design_live(bit, lib, libs, opts, &mut t, &|_, _| {}, &env.live) {
         Ok(m) => m,
         Err(diags) => {
             drop(t);
@@ -70,12 +73,15 @@ pub(super) fn trial(
             copies = made_copy_nets(&fork, &mapped.stats.lit_nets);
         }
     }
+    // The table moves out of the result of the map: a copy of it beside it is one more row for
+    // every literal of the design while the remap and the timer run.
+    let nets = std::mem::take(&mut mapped.stats.lit_nets);
+    drop(mapped);
     // The timing remap of the flow runs on the trial, so the times are those of the netlist that
     // the flow reaches and not of the first cover (which is slower by the rounds of the remap).
     let remap_phase = env.live.phase("trial_remap");
     crate::remap::run_rounds(&mut sc_kernel::Cx { db: &mut fork, env }, an)?;
     drop(remap_phase);
-    let nets = mapped.stats.lit_nets.clone();
     // The times are those of the step model of the flow (`step_model`: the delay of each arc
     // at its gain, a net above the gain target priced as an ideal buffer tree), not the tables
     // at the loads of a netlist that has no buffer trees and no sizing yet.

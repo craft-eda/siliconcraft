@@ -50,7 +50,7 @@ use super::engine::cands::Matchers;
 use super::engine::cuts::{Cuts, enumerate_priced_with, priced_in};
 use super::engine::pass::forward;
 use super::scan::{MuxBind, NoScanTwin, ScanCounts, ScanMap, ScanMode, ScanNames, ScanPins};
-use crate::codes::{SYN0402, SYN0403, SYN0404, SYN0406, SYN0409};
+use crate::codes::{SYN0402, SYN0403, SYN0404, SYN0406, SYN0409, SYN0438};
 use crate::matchlib::{FlopTwin, MatchLib, ScanMux, SeqCell};
 
 /// The literal that drives one input pin of a cell.
@@ -711,14 +711,68 @@ fn plan_gate(
 /// node. The nodes it makes take the origin of the register they are built for; a node shared
 /// by several registers keeps the origin of the first one that asked.
 struct Builder<'a> {
-    ir: &'a mut BitIr,
+    gates: Gates<'a>,
     m: BModuleId,
     region: Option<DpRegionId>,
     origin: u32,
-    made: BTreeMap<(Option<DpRegionId>, Lit, Lit), Lit>,
 }
 
-impl Builder<'_> {
+/// The gates made so far, by (region, operands).
+type Made = BTreeMap<(Option<DpRegionId>, Lit, Lit), Lit>;
+
+/// Where a [`Builder`] gets its gates: it makes them in the Bit IR, or it replays a build that
+/// made them already and finds every one in the table (the build is a function of the register
+/// and the table alone, so the replay gives the same literals and makes no node).
+enum Gates<'a> {
+    Make { ir: &'a mut BitIr, made: Made },
+    Replay { ir: &'a BitIr, made: &'a Made },
+}
+
+impl<'a> Builder<'a> {
+    fn making(
+        ir: &'a mut BitIr,
+        made: Made,
+        m: BModuleId,
+        (region, origin): (Option<DpRegionId>, u32),
+    ) -> Builder<'a> {
+        Builder {
+            gates: Gates::Make { ir, made },
+            m,
+            region,
+            origin,
+        }
+    }
+
+    fn replaying(
+        ir: &'a BitIr,
+        made: &'a Made,
+        m: BModuleId,
+        (region, origin): (Option<DpRegionId>, u32),
+    ) -> Builder<'a> {
+        Builder {
+            gates: Gates::Replay { ir, made },
+            m,
+            region,
+            origin,
+        }
+    }
+
+    fn ir(&self) -> &BitIr {
+        match &self.gates {
+            Gates::Make { ir, .. } => ir,
+            Gates::Replay { ir, .. } => ir,
+        }
+    }
+
+    /// The table of the gates made, given back after the builds of a register. A replay makes
+    /// none and gives an empty table.
+    fn into_made(self) -> Made {
+        match self.gates {
+            Gates::Make { made, .. } => made,
+            Gates::Replay { .. } => Made::new(),
+        }
+    }
+
     fn and(&mut self, a: Lit, b: Lit) -> Result<Lit, Diagnostic> {
         if a == Lit::FALSE || b == Lit::FALSE || a == b.not() {
             return Ok(Lit::FALSE);
@@ -730,15 +784,25 @@ impl Builder<'_> {
             return Ok(a);
         }
         let key = (self.region, a.min(b), a.max(b));
-        if let Some(l) = self.made.get(&key) {
-            return Ok(*l);
+        match &mut self.gates {
+            Gates::Replay { made, .. } => made.get(&key).copied().ok_or_else(|| {
+                Diagnostic::new(
+                    SYN0438,
+                    "the replay of the builds of a register asks for a gate that the first pass did not make",
+                )
+            }),
+            Gates::Make { ir, made } => {
+                if let Some(l) = made.get(&key) {
+                    return Ok(*l);
+                }
+                let l = ir.and(self.m, a, b, self.region)?;
+                if self.origin != 0 {
+                    ir.set_node_origin(l.node(), self.origin)?;
+                }
+                made.insert(key, l);
+                Ok(l)
+            }
         }
-        let l = self.ir.and(self.m, a, b, self.region)?;
-        if self.origin != 0 {
-            self.ir.set_node_origin(l.node(), self.origin)?;
-        }
-        self.made.insert(key, l);
-        Ok(l)
     }
 
     fn or(&mut self, a: Lit, b: Lit) -> Result<Lit, Diagnostic> {
@@ -1114,23 +1178,11 @@ impl Pricer<'_> {
         }
     }
 
-    /// Makes the price of every literal that the builds of `regs` add, in parallel: the
-    /// literals are cut into chunks by their cuts (`chunk_cost`, as the waves of the cuts are),
-    /// and a chunk takes a matcher from the pool. Same prices at any chunk cost and thread
-    /// count, since a price depends on the literal alone.
-    fn precompute(&mut self, regs: &[(SeqId, Vec<Build>)], chunk_cost: u64) {
-        let mut lits: Vec<Lit> = Vec::new();
-        for (_, builds) in regs {
-            for b in builds {
-                for (l, bases) in &b.logic {
-                    if l.node().raw() != 0 && !bases.iter().any(|x| x.node() == l.node()) {
-                        lits.push(*l);
-                    }
-                }
-            }
-        }
-        lits.sort_by_key(|l| l.raw());
-        lits.dedup();
+    /// Makes the price of every literal in `lits` (the ones the builds add, ascending), in
+    /// parallel: the literals are cut into chunks by their cuts (`chunk_cost`, as the waves of the
+    /// cuts are), and a chunk takes a matcher from the pool. Same prices at any chunk cost and
+    /// thread count, since a price depends on the literal alone.
+    fn precompute(&mut self, lits: &[Lit], chunk_cost: u64) {
         let prefix = row_offsets(lits.len(), |i| {
             u32::try_from(self.cuts.mappable(lits[i].node()).len()).unwrap_or(u32::MAX)
         })
@@ -1315,6 +1367,13 @@ pub fn map_seq_priced(
     pending.finish(ir, priced)
 }
 
+/// The choice of one register: the flags of its build (enable on a pin, enable in the data,
+/// synchronous control on a pin, in the data, chosen by delay) and its binding.
+struct Picked {
+    counts: [bool; 5],
+    binding: SeqBinding,
+}
+
 /// A module whose sequential elements are bound or built, before the builds of its flops are
 /// priced and the builds that lose are removed.
 #[derive(Debug)]
@@ -1322,8 +1381,13 @@ pub struct SeqPending {
     shapes: Shapes,
     map: SeqMap,
     module: String,
-    made: BTreeMap<(Option<DpRegionId>, Lit, Lit), Lit>,
-    regs: Vec<(SeqId, Vec<Build>)>,
+    made: Made,
+    /// The registers with builds, in register order.
+    regs: Vec<RegPlan>,
+    /// How many registers use each node their builds add.
+    uses: BTreeMap<NodeId, u32>,
+    /// The new literals of all builds, ascending, which the choice prices.
+    new_lits: Vec<Lit>,
     level_ps: f64,
 }
 
@@ -1332,6 +1396,9 @@ pub struct SeqPending {
 pub struct Priced {
     bindings: Vec<SeqBinding>,
     builds: BuildCounts,
+    /// The first register whose builds could not be made again (`SYN0438`); the choice is then
+    /// no choice.
+    failed: Option<Diagnostic>,
 }
 
 impl SeqPending {
@@ -1388,16 +1455,6 @@ impl SeqPending {
         }
         let body = Body::new(ir, m, nodes, None);
         let (cuts, _) = priced_in(&body, (cut_size, keep, false), cost, chunk_cost);
-        let mut uses: BTreeMap<NodeId, u32> = BTreeMap::new();
-        for (_, builds) in &self.regs {
-            let nodes: BTreeSet<NodeId> = builds
-                .iter()
-                .flat_map(|b| b.logic.iter().map(|(l, _)| l.node()))
-                .collect();
-            for n in nodes {
-                *uses.entry(n).or_insert(0) += 1;
-            }
-        }
         let mut pricer = Pricer {
             lib,
             cuts: &cuts,
@@ -1405,9 +1462,9 @@ impl SeqPending {
             flows: Vec::new(),
             depth: depths(&body, &cuts, chunk_cost),
             level_ps: self.level_ps,
-            uses,
+            uses: self.uses.clone(),
         };
-        pricer.precompute(&self.regs, chunk_cost);
+        pricer.precompute(&self.new_lits, chunk_cost);
         // The longest path of the module: no register build may lengthen it for area.
         let crit = comb_cut(ir, m)
             .outputs
@@ -1415,31 +1472,67 @@ impl SeqPending {
             .map(|(_, l)| pricer.arrival(*l))
             .fold(0.0, f64::max);
         // The choice of a register reads the prices and the depths only, so the registers are
-        // chosen in parallel (chunks cut by their builds) and taken in register order.
-        let costs = row_offsets(self.regs.len(), |i| {
-            u32::try_from(self.regs[i].1.len()).unwrap_or(u32::MAX)
-        })
-        .unwrap_or_default();
+        // chosen in parallel (chunks cut by their builds) and taken in register order. Each
+        // register makes its builds again from the table of the gates and drops them after its
+        // choice, so a chunk holds the builds of its own registers and the peak of the step is
+        // the threads times one chunk, not the builds of every register.
+        let costs = row_offsets(self.regs.len(), |i| self.regs[i].builds).unwrap_or_default();
         let ranges = cost_ranges_by(&costs, chunk_cost);
         let pricer = &pricer;
-        let picks: Vec<Vec<(usize, bool)>> = map_range(ranges.len(), |k| {
+        let dl = lib.delays();
+        let picks: Vec<Vec<Result<Picked, Diagnostic>>> = map_range(ranges.len(), |k| {
             ranges[k]
                 .clone()
-                .map(|i| choose(&self.regs[i].1, &self.shapes, pricer, crit))
+                .map(|i| self.pick(&self.regs[i], (ir, m), pricer, crit, dl))
                 .collect()
         });
-        let picks = picks.into_iter().flatten();
-        for ((seq, builds), (chosen, by_delay)) in self.regs.iter().zip(picks) {
-            let b = &builds[chosen];
-            let s = &self.shapes.flops[b.shape];
-            let c = &mut out.builds;
-            c.enable_pin += u32::from(b.enable_pin);
-            c.enable_data += u32::from(b.enable_data);
-            c.sync_pin += u32::from(b.sync_pin);
-            c.sync_data += u32::from(b.sync_data);
-            c.by_delay += u32::from(by_delay);
-            out.bindings.push(SeqBinding {
-                seq: *seq,
+        for pick in picks.into_iter().flatten() {
+            match pick {
+                Ok(p) => {
+                    let c = &mut out.builds;
+                    c.enable_pin += u32::from(p.counts[0]);
+                    c.enable_data += u32::from(p.counts[1]);
+                    c.sync_pin += u32::from(p.counts[2]);
+                    c.sync_data += u32::from(p.counts[3]);
+                    c.by_delay += u32::from(p.counts[4]);
+                    out.bindings.push(p.binding);
+                }
+                Err(d) => {
+                    out.failed = Some(d);
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// The choice for one register: its builds again from the table of the gates, the choice
+    /// among them and the binding of the one chosen.
+    fn pick(
+        &self,
+        reg: &RegPlan,
+        (ir, m): (&BitIr, BModuleId),
+        pricer: &Pricer<'_>,
+        crit: f64,
+        dl: crate::matchlib::DelayEstimate,
+    ) -> Result<Picked, Diagnostic> {
+        let info = ir.seq_info(reg.seq);
+        let at = (ir.node_dp_region(info.node), ir.node_origin(info.node));
+        let mut b = Builder::replaying(ir, &self.made, m, at);
+        let builds = dff_builds(&mut b, &info, &reg.fit, reg.mode, &self.shapes, dl)?;
+        let (chosen, by_delay) = choose(&builds, &self.shapes, pricer, crit);
+        let b = &builds[chosen];
+        let s = &self.shapes.flops[b.shape];
+        Ok(Picked {
+            counts: [
+                b.enable_pin,
+                b.enable_data,
+                b.sync_pin,
+                b.sync_data,
+                by_delay,
+            ],
+            binding: SeqBinding {
+                seq: reg.seq,
                 cell: s.cell,
                 area: s.area,
                 pins: b.pins.clone(),
@@ -1454,9 +1547,8 @@ impl SeqPending {
                         mux,
                         data_pin: s.sync.d,
                     }),
-            });
-        }
-        out
+            },
+        })
     }
 
     /// Adds the chosen bindings, removes the logic of the builds that lost and returns the map.
@@ -1464,6 +1556,9 @@ impl SeqPending {
     /// # Errors
     /// The error of removing nodes from `ir`.
     pub fn finish(mut self, ir: &mut BitIr, priced: Priced) -> Result<SeqMap, Vec<Diagnostic>> {
+        if let Some(d) = priced.failed {
+            return Err(vec![d]);
+        }
         let mut map = std::mem::take(&mut self.map);
         map.builds = priced.builds;
         map.bindings.extend(priced.bindings);
@@ -1540,58 +1635,38 @@ pub fn map_seq_build_scan(
     map.notes.extend(names.notes(&module));
     map.scan = names.counts();
     map.exclude_hits.clone_from(&names.hits);
-    let mut made = BTreeMap::new();
-    let mut regs: Vec<(SeqId, Vec<Build>)> = Vec::new();
-    for (seq, plan) in &plans {
-        let info = ir.seq_info(*seq);
-        let region = ir.node_dp_region(info.node);
-        let origin = ir.node_origin(info.node);
-        let name = ir.str(ir.seq_name(*seq)).to_owned();
-        let mut b = Builder {
-            ir,
-            m,
-            region,
-            origin,
-            made,
-        };
-        let bound = match plan {
+    let mut made: Made = BTreeMap::new();
+    let mut regs: Vec<RegPlan> = Vec::new();
+    let mut shared = Shared::default();
+    for (seq, plan) in plans {
+        let info = ir.seq_info(seq);
+        let at = (ir.node_dp_region(info.node), ir.node_origin(info.node));
+        let name = ir.str(ir.seq_name(seq)).to_owned();
+        let mut b = Builder::making(ir, made, m, at);
+        match plan {
             Plan::Dff { shapes: fit, mode } => {
-                let seen = views(b.ir, &info);
-                let mux = if *mode == ScanMode::Mux {
-                    shapes.scan.as_ref().and_then(|c| c.mux)
-                } else {
-                    None
-                };
-                let mut builds = Vec::new();
-                for &i in fit {
-                    for v in &seen {
-                        let mut bd = build_dff(&mut b, &info, v, i, &shapes.flops[i], dl)
-                            .map_err(|d| vec![d])?;
-                        if let Some(mx) = mux {
-                            // The multiplexer adds its area and one delay to the data path.
-                            bd.mux = true;
-                            bd.extra = mx.area;
-                            if let Some(path) = bd.paths.first_mut() {
-                                for x in &mut path.1 {
-                                    x.1 += dl.mux_ps;
-                                }
-                            }
-                        }
-                        builds.push(bd);
-                    }
+                // The builds are made here for their nodes and their shared logic only; the
+                // choice makes them again from the table (`SeqPending::pick`), so the builds of
+                // every register are never alive at once.
+                let builds =
+                    dff_builds(&mut b, &info, &fit, mode, &shapes, dl).map_err(|d| vec![d])?;
+                shared.note(&builds);
+                regs.push(RegPlan {
+                    seq,
+                    fit,
+                    mode,
+                    builds: u32::try_from(builds.len()).unwrap_or(u32::MAX),
+                });
+            }
+            other => {
+                let binding = bind_one(&mut b, seq, &info, &other, &shapes).map_err(|d| vec![d])?;
+                if let Some(note) = latch_note(&info, &other, &shapes, &module, &name) {
+                    map.notes.push(note);
                 }
-                regs.push((*seq, builds));
-                None
+                map.bindings.push(binding);
             }
-            _ => Some(bind_one(&mut b, *seq, &info, plan, &shapes).map_err(|d| vec![d])?),
-        };
-        made = b.made;
-        if let Some(binding) = bound {
-            if let Some(note) = latch_note(&info, plan, &shapes, &module, &name) {
-                map.notes.push(note);
-            }
-            map.bindings.push(binding);
         }
+        made = b.into_made();
     }
     Ok(SeqPending {
         shapes,
@@ -1599,17 +1674,90 @@ pub fn map_seq_build_scan(
         module,
         made,
         regs,
+        uses: shared.uses,
+        new_lits: shared.lits.into_values().collect(),
         level_ps: dl.level_ps,
     })
 }
 
+/// The builds of one register: every view of it on every flop that fits, with the multiplexer
+/// of the test-ready mapping in front of the data pin for `ScanMode::Mux`. A function of the
+/// register and the table of the gates made, so the choice can make them again.
+fn dff_builds(
+    b: &mut Builder<'_>,
+    info: &SeqInfo,
+    fit: &[usize],
+    mode: ScanMode,
+    shapes: &Shapes,
+    dl: crate::matchlib::DelayEstimate,
+) -> Result<Vec<Build>, Diagnostic> {
+    let seen = views(b.ir(), info);
+    let mux = if mode == ScanMode::Mux {
+        shapes.scan.as_ref().and_then(|c| c.mux)
+    } else {
+        None
+    };
+    let mut builds = Vec::new();
+    for &i in fit {
+        for v in &seen {
+            let mut bd = build_dff(b, info, v, i, &shapes.flops[i], dl)?;
+            if let Some(mx) = mux {
+                // The multiplexer adds its area and one delay to the data path.
+                bd.mux = true;
+                bd.extra = mx.area;
+                if let Some(path) = bd.paths.first_mut() {
+                    for x in &mut path.1 {
+                        x.1 += dl.mux_ps;
+                    }
+                }
+            }
+            builds.push(bd);
+        }
+    }
+    Ok(builds)
+}
+
+/// A register with builds: what the choice needs to make them again.
+#[derive(Debug)]
+struct RegPlan {
+    seq: SeqId,
+    /// The flops that fit it, and how the test-ready mapping treats it.
+    fit: Vec<usize>,
+    mode: ScanMode,
+    /// The number of its builds, the cost of its choice.
+    builds: u32,
+}
+
+/// What the choice reads of the builds of all registers together: how many registers use each
+/// new node, and the new literals to price (ascending by literal).
+#[derive(Default)]
+struct Shared {
+    uses: BTreeMap<NodeId, u32>,
+    lits: BTreeMap<u32, Lit>,
+}
+
+impl Shared {
+    fn note(&mut self, builds: &[Build]) {
+        let nodes: BTreeSet<NodeId> = builds
+            .iter()
+            .flat_map(|b| b.logic.iter().map(|(l, _)| l.node()))
+            .collect();
+        for n in nodes {
+            *self.uses.entry(n).or_insert(0) += 1;
+        }
+        for b in builds {
+            for (l, bases) in &b.logic {
+                if l.node().raw() != 0 && !bases.iter().any(|x| x.node() == l.node()) {
+                    self.lits.insert(l.raw(), *l);
+                }
+            }
+        }
+    }
+}
+
 /// Removes the logic of the builds that lost: every node the builder made that no pin of a
 /// binding reaches.
-fn drop_losers(
-    ir: &mut BitIr,
-    made: &BTreeMap<(Option<DpRegionId>, Lit, Lit), Lit>,
-    bindings: &[SeqBinding],
-) -> Result<(), Diagnostic> {
+fn drop_losers(ir: &mut BitIr, made: &Made, bindings: &[SeqBinding]) -> Result<(), Diagnostic> {
     let created: BTreeSet<NodeId> = made.values().map(|l| l.node()).collect();
     let roots: Vec<NodeId> = bindings
         .iter()

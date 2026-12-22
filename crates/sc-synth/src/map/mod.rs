@@ -143,6 +143,12 @@ type Found = (BModuleId, Cover, multi::PairStats, [RoundStats; 2]);
 /// an error is the one the serial order would raise first (the lowest module, its sequential
 /// mapping before its cover).
 ///
+/// Memory of the sequential mapping: the builds of the flops are made once for their nodes and
+/// the table of the gates they share, and dropped; the choice of a flop makes its builds again
+/// from that table (`SeqPending::pick`, a replay that makes no node) and drops them, so the
+/// builds alive are those of the registers of the chunks that run, not of every register of the
+/// module (a flat module has them all: several KB for each register).
+///
 /// Memory: besides the working copy and the results (a cover and a list of notes and bindings
 /// per module), a task holds the cut sets and the tables of the cover of its own module, sized
 /// by the nodes that the module knows (`Cuts::known`), never by the design: the cuts of all

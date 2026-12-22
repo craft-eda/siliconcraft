@@ -21,7 +21,9 @@
 //! times of the regions are serial (the timer view takes `&mut self`), one call for each region
 //! sized by its own gates. Memory: threads
 //! times the largest candidate module, plus one netlist in a fork of the database while a trial
-//! is timed.
+//! is timed. The trial map of the flat module is one unit (its cuts and candidates, about 1.3 KB
+//! a node, and the netlist and timer that follow it, are alive for the whole module), and the
+//! builds of the flops are not alive all at once (`map_design_live`).
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
 use sc_api::diag::Diagnostic;

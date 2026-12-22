@@ -160,6 +160,8 @@ pub const SYN0433: Code = Code::warning("SYN0433");
 pub const SYN0431: Code = Code::warning("SYN0431");
 /// A region with logic that no usable cell of the libraries covers, left as it is.
 pub const SYN0437: Code = Code::warning("SYN0437");
+/// The choice of the flop builds asks for a gate that the builds did not make.
+pub const SYN0438: Code = Code::error("SYN0438");
 /// A latch in clock-gate form stays a latch: its output is also read elsewhere.
 pub const SYN0419: Code = Code::note("SYN0419");
 /// A latch in clock-gate form stays a latch: no usable clock-gate cell.
@@ -983,6 +985,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0437,
         summary: "a region with logic no usable cell covers is left as it is",
         explanation: "A pass covers a region of a netlist again and the cover finds a node of the region that no cell the mapping may choose implements: the region holds a cell whose function, or the function of one of its outputs, has no usable single cell in the libraries (a half adder cell in a library with no XOR cell, or an XOR cell that `synth.dont_use` keeps out). The netlist is legal as it is, so the region is not covered again and its cells stay. The message names the module and gives the message of the cover. The synthesis remap does not raise this code: there a node that cannot be covered is the error of the cover. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0438,
+        summary: "the choice of a flop build asks for a gate the builds did not make",
+        explanation: "The mapping of the flops builds every candidate of every register once, in the Bit IR, and keeps the table of the gates it made. The choice of the build of a register makes its candidates again from that table and finds every gate in it. A gate that is not in the table means the two builds of the register differ, which is an internal fault. The module is not mapped. Severity: error.",
     },
     CodeInfo {
         code: SYN0418,

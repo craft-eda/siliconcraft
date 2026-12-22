@@ -20,11 +20,11 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use sc_alloc_probe::Live;
-use sc_bit::{BModuleId, BitIr, Lit};
+use sc_bit::{BModuleId, BitIr, DffSpec, Lit, MAX_NODES, SetReset};
 use sc_check::comb_cut;
 use sc_db::{LibSet, LoadedLib};
 use sc_libbuild::{LibInputs, SourceFile, build};
-use sc_synth::{Cover, Cut, DontUse, MatchLib, cover_demands, enumerate_priced};
+use sc_synth::{Cover, Cut, DontUse, MatchLib, cover_demands, enumerate_priced, map_seq_build};
 
 #[global_allocator]
 static ALLOC: Live = Live::new();
@@ -321,5 +321,58 @@ fn the_cover_is_the_one_pinned() {
     assert_eq!(
         digest(&b.cover),
         "5b4bb83ea45bcce32a6783ba93f516ca9b5bf3de0697c005a5f644310f3f6e22"
+    );
+}
+
+/// A module of `n` registers on one clock with a shared enable and a shared synchronous reset
+/// and a data input each, so every register has its own builds (the flops that fit, with the
+/// enable and the reset on a pin or in front of the data) and logic of its own.
+fn add_registers(ir: &mut BitIr, n: u32) -> BModuleId {
+    let m = ir.add_module("regs");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let en = ir.add_input(m, "en", 0).unwrap();
+    let sr = ir.add_input(m, "sr", 0).unwrap();
+    for r in 0..n {
+        let d = ir.add_input(m, "d", r).unwrap();
+        let spec = DffSpec {
+            clk,
+            d,
+            en: Some(en),
+            async_ctrl: None,
+            sync_ctrl: Some((sr, SetReset::Reset)),
+        };
+        let (_, q) = ir.dff(m, spec, &format!("q{r}"), None).unwrap();
+        ir.add_output(m, "q", r, q).unwrap();
+    }
+    m
+}
+
+/// The builds of a register are made for their nodes and their shared logic, and dropped: the
+/// choice makes the builds of a register again when it prices it. The module waits for its
+/// choice with the plan of each register, a few words, and not with the builds of every
+/// register (about thirty allocations of a few hundred bytes for each). Without the choice
+/// being able to make them again the bytes alive grow with the builds of all registers.
+#[test]
+fn the_builds_of_the_registers_are_not_alive_all_at_once() {
+    let _g = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let n = 20_000u32;
+    let mut ir = BitIr::new();
+    let m = add_registers(&mut ir, n);
+    let lib = sky_lib();
+    ALLOC.start();
+    let base = ALLOC.live();
+    let pending = map_seq_build(&mut ir, m, lib, MAX_NODES).unwrap();
+    let held = ALLOC.live() - base;
+    let per = held as f64 / f64::from(n);
+    println!("pending after the build: {per:.0} B per register");
+    drop(pending);
+    ALLOC.stop();
+    // The rows the build adds to the Bit IR and the table of the gates it made are alike
+    // whatever the builds are held; the plans of the registers are a few words each.
+    assert!(
+        per < 1500.0,
+        "{per:.0} bytes alive for each register after the build"
     );
 }
