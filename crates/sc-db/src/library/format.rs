@@ -796,7 +796,7 @@ fn check_route(lib: &Library) -> Result<(), LibraryError> {
         if l.spacing_tables.iter().any(|t| !t.well_formed()) {
             return Err(invalid(format!("{f}: SPACINGTABLE has the wrong shape")));
         }
-        check_layer_rules(l, f)?;
+        check_layer_rules(l, &r.layers, f)?;
         non_negative(l.thickness_um, format_args!("{f}.thickness_um"))?;
     }
     for (i, n) in r.non_default_rules.iter().enumerate() {
@@ -815,8 +815,13 @@ fn check_route(lib: &Library) -> Result<(), LibraryError> {
 
 /// Checks the shapes that the rule queries rely on: cut class references in range and class
 /// names unique, cut tables of the right shape, width tables and corner rows non-empty and
-/// ascending, one antenna entry per oxide model with non-empty tables.
-fn check_layer_rules(l: &crate::library::LayerRules, f: Arguments<'_>) -> Result<(), LibraryError> {
+/// ascending, one antenna entry per oxide model with non-empty tables. In a table with a
+/// `LAYER` clause the rows and the second class of each pair are classes of the second layer.
+fn check_layer_rules(
+    l: &crate::library::LayerRules,
+    all: &[crate::library::LayerRules],
+    f: Arguments<'_>,
+) -> Result<(), LibraryError> {
     use super::rules::ascending;
     let classes = l.cut_classes.len();
     let names: std::collections::BTreeSet<&str> =
@@ -825,10 +830,28 @@ fn check_layer_rules(l: &crate::library::LayerRules, f: Arguments<'_>) -> Result
         return Err(invalid(format!("{f}: a cut class name is given twice")));
     }
     let in_range = |c: u32| (c as usize) < classes;
-    let tables_ok = l
-        .cut_spacing_tables
-        .iter()
-        .all(|t| t.well_formed() && t.class_refs().all(|r| in_range(r.class)));
+    let tables_ok = l.cut_spacing_tables.iter().all(|t| {
+        let second = match &t.layer {
+            Some(s) => all.get(s.layer.index()).map_or(0, |o| o.cut_classes.len()),
+            None => classes,
+        };
+        let in_second = |c: u32| (c as usize) < second;
+        let pairs = t
+            .center_to_center
+            .iter()
+            .chain(t.center_and_edge.iter().flat_map(|(_, p)| p.iter()))
+            .all(|&(a, b)| in_range(a.class) && in_second(b.class));
+        let prl = t.prl.iter().all(|p| {
+            p.pairs
+                .iter()
+                .all(|&(a, b, _)| in_range(a.class) && in_second(b.class))
+        });
+        t.well_formed()
+            && t.cols.iter().all(|r| in_range(r.class))
+            && t.rows.iter().all(|r| in_second(r.class))
+            && pairs
+            && prl
+    });
     let enc_ok = l
         .cut_enclosure
         .iter()
@@ -3378,6 +3401,56 @@ mod tests {
             // The reader rejects the same body.
             assert_eq!(decode(&raw_file(&l)).unwrap_err(), e, "{want}");
         }
+    }
+
+    #[test]
+    fn cut_table_rows_are_classes_of_the_second_layer() {
+        use crate::library::{CutClass, LayerRules};
+        let mut l = route_lib();
+        let mut second = l.layers[0].clone();
+        second.name = "second".into();
+        l.layers.push(second);
+        let class = |n: &str| CutClass {
+            name: n.into(),
+            width: 24,
+            length: None,
+            cuts: None,
+        };
+        l.route.layers.push(LayerRules {
+            cut_classes: vec![class("x"), class("y"), class("z")],
+            ..LayerRules::default()
+        });
+        let t = &mut l.route.layers[0].cut_spacing_tables[0];
+        t.layer.as_mut().unwrap().layer = LayerId::new(1);
+        t.rows[0].class = 2;
+        t.center_to_center = vec![(t.cols[0], t.rows[0])];
+        l.validate().unwrap();
+        l.route.layers[0].cut_spacing_tables[0].rows[0].class = 3;
+        let e = l.validate().unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("a cut class table has the wrong shape or a cut class is out of range"),
+            "{e}"
+        );
+        l.route.layers[0].cut_spacing_tables[0].rows[0].class = 2;
+        l.route.layers[0].cut_spacing_tables[0].cols[0].class = 1;
+        // A column is a class of the own layer, which has fewer classes here.
+        let e = l.validate().unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("a cut class table has the wrong shape or a cut class is out of range"),
+            "{e}"
+        );
+        // A second layer the library does not have is refused as a layer out of range.
+        l.route.layers[0].cut_spacing_tables[0].cols[0].class = 0;
+        l.validate().unwrap();
+        l.route.layers[0].cut_spacing_tables[0]
+            .layer
+            .as_mut()
+            .unwrap()
+            .layer = LayerId::new(7);
+        let e = l.validate().unwrap_err();
+        assert!(e.to_string().contains("layer out of range"), "{e}");
     }
 
     #[test]
