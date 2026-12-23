@@ -23,12 +23,12 @@ use sc_equiv::aig::{Aig, Form, Init, Lit, Side, write};
 use sc_equiv::cert::checker::check::{Options, check};
 use sc_equiv::cert::checker::cones::file::{Certificate, Entry};
 use sc_equiv::cones::testing::{Found, check_models};
-use sc_equiv::model::miter::{Miter, build};
+use sc_equiv::model::miter::Miter;
 use sc_equiv::model::rules::Rules;
 use sc_equiv::model::step::{Step, one_step};
 use sc_equiv::testing::EngineSolver;
 
-use crate::cones_random::{Case, Count, draw, pairs_of};
+use crate::cones_random::{Case, Count, Starts, draw};
 
 /// The witness of `cert` for `m`: the bads of the miter, and one for each gold register bit in
 /// `held` and each initial value.
@@ -128,9 +128,7 @@ fn pair(seed: u64, other: bool) -> Option<[Vec<u8>; 2]> {
         &std::collections::BTreeSet::new(),
     )
     .unwrap();
-    let mut spec = spec;
-    spec.start_pairs = pairs_of(&cert, &step);
-    let m = build(&gold, &imp, &spec, &rules).unwrap();
+    let m = Starts::of(&cert, &step).miter(&gold, &imp, &spec, rules);
     if other && let Some(Entry::Latch(_, inverted)) = &mut cert.map[k] {
         *inverted ^= true;
         // For a register that is always x the complement is as good.

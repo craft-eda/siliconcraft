@@ -27,7 +27,13 @@ The set of points is bookkeeping that no solver sees. The checker does not take 
 
 ## The base
 
-The points say that a step keeps the map. The base says that the map holds after the `equiv.reset_steps` steps with the resets active, from every start of the netlist. A gold bit without an initial value whose entry is a flop that can start at any value starts at the start of that flop (the rule "paired start" of [Semantics](/design/equivalence-check/semantics/#state)); every other bit has its initial value or any value.
+The points say that a step keeps the map. The base says that the map holds after the `equiv.reset_steps` steps with the resets active, from every start of the netlist. A gold bit without an initial value starts at what its entry says, the start of a flop or a constant (the rule "paired start" of [Semantics](/design/equivalence-check/semantics/#state)); every other bit has its initial value or any value.
+
+The choice is sound because the claim is that for every start of the netlist some start of gold has equal outputs. The start $s_0$ that shows it has the value $M_r(n_0)$ in each bit $r$ without an initial value and with an entry:
+
+- It is a start that gold may have. A bit with an initial value has no choice, and neither has a bit with an x in it.
+- It depends on the start $n_0$ of the netlist and on the map only. A bit has one entry, so it has one start in every claim, every output and every step.
+- The runs that show that gold defines a bit ([Bits that gold defines](#bits-that-gold-defines)) have the same starts. So a start that makes an output undefined does not hide a difference behind it: the bit does not count as compared.
 
 The phase is taken step by step. $H$ is the set of register bits for which the map holds.
 

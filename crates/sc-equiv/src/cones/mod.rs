@@ -615,12 +615,11 @@ pub mod testing {
 
     use sc_api::diag::Diagnostic;
     use sc_api::live::Live;
-    use sc_equiv_aig::Init;
     use sc_equiv_cert::cones::design::Design;
     use sc_equiv_cert::cones::file::{Certificate, Claims};
     use sc_equiv_cert::cones::{Options, Refusal, Stats};
     use sc_equiv_model::ir::Model;
-    use sc_equiv_model::miter::{MiterSpec, RegBitRef, StartPair};
+    use sc_equiv_model::miter::{MiterSpec, RegBitRef};
     use sc_equiv_model::rules::Rules;
     use sc_equiv_model::step::{Step, one_step};
     use sc_equiv_search::SearchBudget;
@@ -644,8 +643,6 @@ pub mod testing {
         pub searched: u64,
         /// The register bits of the netlist that a claim reads and that no entry of the map names.
         pub without_partner: u64,
-        /// The pairs of the register map whose starts the check chose.
-        pub pairs: Vec<StartPair>,
         /// The claims of the reset phase that were asked and those that folding decided.
         pub base: (u64, u64),
         /// The rows of the report.
@@ -759,25 +756,6 @@ pub mod testing {
             found.map_or(0, |c| c.1)
         };
         let table = out.table();
-        let start = |var: u32| {
-            let found = step.aig.latches().iter().find(|l| l.var == var);
-            found.map(|l| l.init)
-        };
-        let pairs = step
-            .gold
-            .iter()
-            .zip(&out.entries)
-            .filter(|(g, _)| !g.has_init)
-            .filter_map(|(g, e)| {
-                let to = (*e)?;
-                let at = step.imp.iter().position(|l| l.var() == to.var())?;
-                (start(to.var()) == Some(Init::Free)).then_some(StartPair {
-                    gold: g.bit,
-                    imp: step.imp_bits[at],
-                    inverted: to.is_negated(),
-                })
-            })
-            .collect();
         let runs = out.hunt.trails.iter().map(|t| {
             let names = t.inputs.iter().map(|n| n.0.clone());
             let row = |row: &Vec<bool>| names.clone().zip(row.iter().copied()).collect();
@@ -793,7 +771,6 @@ pub mod testing {
                 .map(|d| *d == Defined::Somewhere)
                 .collect(),
             never_defined: out.defined.iter().map(|d| *d == Defined::Never).collect(),
-            pairs,
             searched: count("defined-by-search"),
             without_partner: count("netlist-without-partner"),
             base: (count("base-asked"), count("base-folded")),

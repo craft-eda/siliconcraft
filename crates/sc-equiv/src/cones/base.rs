@@ -5,8 +5,8 @@
 //! every start of gold that the check does not choose. From then on the points carry it.
 //!
 //! The check chooses the start of a gold register bit only by the rule "paired start": a bit without
-//! an initial value whose entry is a flop without one starts at the start of that flop. Every other
-//! bit has its initial value, or any value (a bit that the map says is constant, for example).
+//! an initial value starts at what its entry says, the start of a flop or a constant. Every other bit
+//! has its initial value, or any value (a bit without an entry, for example).
 //!
 //! The steps of the reset phase are taken one by one. `H` is the set of the register bits for
 //! which the map holds. In a step a bit whose proved point reads bits of `H` only is in `H` after
@@ -68,6 +68,10 @@ fn starts_right(step: &Step, map: &RegisterMap, k: usize) -> bool {
         return false;
     };
     let g = &step.gold[k];
+    // The rule "paired start".
+    if !g.has_init && g.start == Init::Free {
+        return true;
+    }
     let value = |i: Init| match i {
         Init::Zero => Some(false),
         Init::One => Some(true),
@@ -81,10 +85,8 @@ fn starts_right(step: &Step, map: &RegisterMap, k: usize) -> bool {
         _ => None,
     };
     match imp.map(value) {
-        // The rule "paired start".
-        Some(None) => !g.has_init,
         Some(Some(v)) => value(g.start) == Some(v != e.to.is_negated()),
-        None => false,
+        Some(None) | None => false,
     }
 }
 

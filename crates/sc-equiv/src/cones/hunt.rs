@@ -313,7 +313,8 @@ impl<'a> Search<'a> {
             .collect();
         let gold = step.gold.iter().enumerate().map(|(k, g)| {
             let to = self.this.map.entry(k).map(|e| e.to);
-            match to.filter(|t| !g.has_init && !t.is_const() && init(*t) == Init::Free) {
+            match to.filter(|_| !g.has_init && g.start == Init::Free) {
+                Some(t) if t.is_const() => u64::from(t == Lit::TRUE).wrapping_neg(),
                 Some(t) => {
                     let x = imp[self.imp[t.var() as usize] as usize - 1];
                     if t.is_negated() { !x } else { x }

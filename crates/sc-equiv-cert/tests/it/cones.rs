@@ -693,6 +693,107 @@ fn the_reset_phase_takes_a_register_to_its_flop() {
     assert_eq!(e, Err(Refusal::Open(1, vec![What::Register(0)])));
 }
 
+/// The rule "paired start": a register bit without an initial value starts at the value of its entry,
+/// and only such a bit.
+#[test]
+fn a_start_is_chosen_only_without_an_initial_value() {
+    // Gold: a shift register of `n` bits that loads 0. The netlist has a 0 at the output. The first bit
+    // has the reset literal `reset`, or none.
+    let shift = |n: u32, steps: u32, has_init: bool, reset: Option<Lit>| {
+        let mut g = G::new(0, n as usize);
+        for k in 0..n {
+            let q = g.latch(k);
+            let next = if k == 0 { 0 } else { q - 2 };
+            let reset = reset.filter(|_| k == 0).unwrap_or(q);
+            g.0.latches[k as usize] = Latch { next, reset };
+        }
+        let claims = Claims {
+            reset_steps: steps,
+            ports: vec![1],
+            register_bits: u64::from(n),
+            compares: vec![Compare {
+                kind: Compared::Output(0),
+                gold: g.latch(n - 1),
+                undefined: 0,
+                netlist: 0,
+            }],
+            registers: (0..n)
+                .map(|latch| Register {
+                    latch,
+                    undefined: 0,
+                    has_init: has_init && latch == 0,
+                })
+                .collect(),
+            ..Claims::default()
+        };
+        let cert = Certificate {
+            map: vec![Some(Entry::Constant(false)); n as usize],
+            choices: Choices::default(),
+            sections: vec![],
+        };
+        verdict(&Design::new(g.0, claims).unwrap(), &cert)
+    };
+    for n in 1..=4 {
+        for steps in 0..=4 {
+            assert!(shift(n, steps, false, None).is_ok());
+            assert!(shift(n, steps, true, Some(0)).is_ok());
+            // The 1 is in bit `steps` after the phase, or it left the register. The same for an x in an
+            // initial value, and for a graph with a start that the list does not know.
+            let want = if steps < n {
+                Err(Refusal::Reset(1, vec![What::Register(steps)]))
+            } else {
+                Ok(())
+            };
+            for (has_init, reset) in [(true, Some(1)), (true, None), (false, Some(1))] {
+                let is = shift(n, steps, has_init, reset).map(|_| ());
+                assert_eq!(is, want, "{n} {steps} {has_init} {reset:?}");
+            }
+        }
+    }
+
+    // A register that holds its value, on both sides. The flop of the netlist starts at 0.
+    let hold = |has_init: bool, reset: Option<Lit>, inverted: bool| {
+        let mut g = G::new(0, 2);
+        let (q, f) = (g.latch(0), g.latch(1));
+        g.0.latches[0] = Latch {
+            next: q,
+            reset: reset.unwrap_or(q),
+        };
+        g.0.latches[1] = Latch { next: f, reset: 0 };
+        let claims = Claims {
+            reset_steps: 3,
+            ports: vec![1],
+            register_bits: 1,
+            compares: vec![Compare {
+                kind: Compared::Output(0),
+                gold: q,
+                undefined: 0,
+                netlist: f ^ u32::from(inverted),
+            }],
+            registers: vec![Register {
+                latch: 0,
+                undefined: 0,
+                has_init,
+            }],
+            ..Claims::default()
+        };
+        let cert = Certificate {
+            map: vec![Some(Entry::Latch(1, inverted))],
+            choices: Choices::default(),
+            sections: vec![],
+        };
+        verdict(&Design::new(g.0, claims).unwrap(), &cert).map(|_| ())
+    };
+    let no = Err(Refusal::Reset(1, vec![What::Register(0)]));
+    for inverted in [false, true] {
+        let same = u32::from(inverted);
+        assert_eq!(hold(false, None, inverted), Ok(()));
+        assert_eq!(hold(true, Some(same), inverted), Ok(()));
+        assert_eq!(hold(true, Some(same ^ 1), inverted), no);
+        assert_eq!(hold(true, None, inverted), no);
+    }
+}
+
 /// A reset of the netlist at the wrong level: each side loads its value while its own level is
 /// active, so the claims of one step fail; with the claims of one step alone the check would be
 /// blind to the phase.

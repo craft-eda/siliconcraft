@@ -27,7 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_equiv::aig::aig::Node as ANode;
-use sc_equiv::aig::{Aig, Init, Lit};
+use sc_equiv::aig::{Aig, Init, Lit, Side};
 use sc_equiv::cert::checker::cones::file::{Certificate, Entry};
 use sc_equiv::cones::Fault;
 use sc_equiv::cones::testing::{Found, check_models};
@@ -35,10 +35,10 @@ use sc_equiv::model::ir::{
     Base, Bit4, Bits4, CellTarget, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Level,
     Model, Module, ModuleId, Node, Op, Port, Reg, RegName, SelectForm, Sig, SigId, net_inst_name,
 };
-use sc_equiv::model::miter::{MiterSpec, StartPair, build};
+use sc_equiv::model::miter::{Miter, MiterSpec, RegBitRef, StartPair, build, cover};
 use sc_equiv::model::rules::Rules;
 use sc_equiv::model::seq::ClockSpec;
-use sc_equiv::model::step::{GoldBit, Step, one_step};
+use sc_equiv::model::step::{Step, one_step};
 use sc_equiv::model::verify::verify;
 
 pub struct R(pub u64);
@@ -833,6 +833,10 @@ pub struct Count {
     /// With a bit that only the search defines.
     searched: u32,
     free_inputs: u32,
+    /// With a proved bit and a constant start that the map chose, and those of them where another start
+    /// of gold shows a difference at such a bit.
+    fixed_start: u32,
+    fixed_start_needed: u32,
     no_reset: u32,
 }
 
@@ -922,21 +926,83 @@ fn faults(r: &mut R, g: &Model, i: &Model, sp: &MiterSpec, rules: Rules) -> Vec<
         .collect()
 }
 
-/// The starts that the rule "paired start" gives with the map of a certificate.
-pub fn pairs_of(cert: &Certificate, s: &Step) -> Vec<StartPair> {
-    let first = s.gold.len();
-    let pair = |(g, e): (&GoldBit, &Option<Entry>)| {
-        let Some(Entry::Latch(l, inverted)) = *e else {
-            return None;
+/// The starts of the gold register bits without an initial value that a map chooses.
+#[derive(Clone, PartialEq, Default)]
+pub struct Starts {
+    /// Those that are the start of a flop.
+    pub pairs: Vec<StartPair>,
+    /// Those that are a constant.
+    pub fixed: BTreeMap<RegBitRef, bool>,
+}
+
+impl Starts {
+    /// The starts that the rule "paired start" gives with the map of a certificate.
+    pub fn of(cert: &Certificate, s: &Step) -> Starts {
+        let mut out = Starts::default();
+        for (g, e) in s.gold.iter().zip(&cert.map).filter(|(g, _)| !g.has_init) {
+            match *e {
+                None => {}
+                Some(Entry::Constant(one)) => _ = out.fixed.insert(g.bit, one),
+                Some(Entry::Latch(l, inverted)) => match s.aig.latches()[l as usize].init {
+                    Init::Free => out.pairs.push(StartPair {
+                        gold: g.bit,
+                        imp: s.imp_bits[l as usize - s.gold.len()],
+                        inverted,
+                    }),
+                    known => _ = out.fixed.insert(g.bit, (known == Init::One) != inverted),
+                },
+            }
+        }
+        out
+    }
+
+    /// The miter from these starts.
+    pub fn miter(&self, g: &Model, imp: &Model, spec: &MiterSpec, rules: Rules) -> Miter {
+        let mut spec = spec.clone();
+        spec.start_pairs.clone_from(&self.pairs);
+        let mut m = build(g, imp, &spec, &rules).unwrap_or_else(|d| panic!("{d:?}"));
+        let cover = cover(g, imp, &spec, &rules).unwrap_or_else(|d| panic!("{d:?}"));
+        let of = |bit: &RegBitRef| {
+            let mut all = m.reg_bits.iter();
+            all.find(|b| *b.1 == (Side::Gold, *bit)).unwrap().0.var()
         };
-        let free = s.aig.latches()[l as usize].init == Init::Free;
-        (free && !g.has_init).then(|| StartPair {
-            gold: g.bit,
-            imp: s.imp_bits[l as usize - first],
-            inverted,
-        })
-    };
-    s.gold.iter().zip(&cert.map).filter_map(pair).collect()
+        let model = self.fixed.iter().map(|(bit, x)| (of(bit), *x)).collect();
+        let covers = self.fixed.iter();
+        let covers = covers.map(|(bit, x)| (cover.free_starts[bit].var(), *x));
+        m.cover = with_starts(&cover.aig, &covers.collect());
+        m.model = with_starts(&m.model, &model);
+        m
+    }
+}
+
+/// `aig` with other starts for some latches, by variable.
+fn with_starts(aig: &Aig, starts: &BTreeMap<u32, bool>) -> Aig {
+    let mut b = Aig::builder();
+    let mut ids = Vec::new();
+    let names: Vec<&str> = aig.inputs().map(|i| i.0).collect();
+    for var in 1..=aig.num_vars() {
+        match aig.node(var).unwrap() {
+            ANode::Input(k) => _ = b.input(names[k]),
+            ANode::Latch(id) => {
+                let l = &aig.latches()[id.index()];
+                let init = match starts.get(&var) {
+                    Some(false) => Init::Zero,
+                    Some(true) => Init::One,
+                    None => l.init,
+                };
+                assert!(init == l.init || l.init == Init::Free);
+                ids.push(b.latch(l.name.clone(), init));
+            }
+            ANode::And(x, y) => _ = b.and(x, y),
+        }
+    }
+    for (id, l) in ids.iter().zip(aig.latches()) {
+        b.set_next(*id, l.next);
+    }
+    for (n, l) in aig.bads() {
+        b.bad(n.clone(), *l);
+    }
+    b.finish().unwrap()
 }
 
 /// Certificates with seeded errors, for all bits. One that the checker accepts has to be right by
@@ -945,7 +1011,7 @@ fn spoiled(
     r: &mut R,
     found: &Found,
     (g, imp, sp, rules): (&Model, &Model, &MiterSpec, &Rules),
-    bad: &[bool],
+    (starts, bad): (&Starts, &[bool]),
     (seed, n): (u64, &mut Count),
 ) {
     let all = vec![true; bad.len()];
@@ -965,12 +1031,11 @@ fn spoiled(
             n.refused += 1;
             continue;
         }
-        let mut now = sp.clone();
-        now.start_pairs = pairs_of(&cert, &both);
-        let bad = if now.start_pairs == sp.start_pairs {
+        let now = Starts::of(&cert, &both);
+        let bad = if now == *starts {
             bad.to_vec()
         } else {
-            reachable(&build(g, imp, &now, rules).unwrap().model)
+            reachable(&now.miter(g, imp, sp, *rules).model)
         };
         assert!(
             !bad.contains(&true),
@@ -1041,7 +1106,7 @@ pub fn draw(seed: u64, n: &mut Count) -> Option<Case> {
 
 fn one(seed: u64, n: &mut Count) {
     let Some(case) = draw(seed, n) else { return };
-    let (g, imp, mut sp, s, faults) = (case.gold, case.imp, case.spec, case.alone, case.faults);
+    let (g, imp, sp, s, faults) = (case.gold, case.imp, case.spec, case.alone, case.faults);
     let (mut rng, rules) = (case.rng, Rules::exact());
     let r = &mut rng;
     // In half of the runs a claim that reads an undefined bit is left open for free values.
@@ -1055,12 +1120,12 @@ fn one(seed: u64, n: &mut Count) {
     }
     let found: Found = check_models(&g, &imp, &sp, &rules, seed, &with)
         .unwrap_or_else(|d| panic!("seed {seed}: {d:?}"));
-    sp.start_pairs.clone_from(&found.pairs);
-    let m = build(&g, &imp, &sp, &rules).unwrap_or_else(|d| panic!("seed {seed}: {d:?}"));
+    let both = one_step(&g, &imp, &sp, &rules, &BTreeSet::new()).unwrap();
+    let starts = Starts::of(&found.files.certificate, &both);
+    let m = starts.miter(&g, &imp, &sp, rules);
     if m.model.latches().len() > 20 || m.model.num_inputs() > 12 {
         return;
     }
-    let both = one_step(&g, &imp, &sp, &rules, &BTreeSet::new()).unwrap();
     for (k, reads) in reads_open_cell(&both, &found).into_iter().enumerate() {
         assert!(
             !(reads && found.proved[k]),
@@ -1102,7 +1167,18 @@ fn one(seed: u64, n: &mut Count) {
             n.chosen_differ += u32::from(s.chosen > 0 && bad.contains(&true));
         }
     }
-    spoiled(r, &found, (&g, &imp, &sp, &rules), &bad, (seed, n));
+    let models = (&g, &imp, &sp, &rules);
+    spoiled(r, &found, models, (&starts, &bad), (seed, n));
+    // Whether the choice of a constant start matters: some proved bit has a difference without it.
+    if !starts.fixed.is_empty() && found.proved.contains(&true) {
+        n.fixed_start += 1;
+        let free = Starts {
+            fixed: BTreeMap::new(),
+            ..starts
+        };
+        let free = reachable(&free.miter(&g, &imp, &sp, rules).model);
+        n.fixed_start_needed += u32::from((0..bad.len()).any(|k| found.proved[k] && free[k]));
+    }
     let proved = found.proved.iter().filter(|p| **p).count();
     let open = |k: &usize| found.proved[*k] && !found.defined[*k] && !found.never_defined[*k];
     n.open_defined += u32::from((0..bad.len()).any(|k| open(&k) && cover[k]));
@@ -1148,6 +1224,8 @@ fn a_proved_bit_has_no_reachable_difference() {
         ("with a cell and proved", n.with_cell_proved),
         ("with a question in the reset phase", n.asked_base),
         ("with a sub-module", n.sub_module / 5),
+        ("with a chosen constant start", n.fixed_start),
+        ("where a constant start is needed", n.fixed_start_needed),
         ("with a certificate that is refused", n.refused / 100),
         ("with a certificate that is spoiled", n.spoiled / 200),
         ("with a chosen value", n.chosen / 4),

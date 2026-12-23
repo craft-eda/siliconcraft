@@ -528,17 +528,16 @@ impl<'a> Phase<'a> {
             let k = k as usize;
             let r = &design.claims.registers[k];
             let mine = start(&mut graph, r.latch);
-            let holds = match map[k] {
-                None => false,
-                Some(Entry::Constant(v)) => mine == u32::from(v),
-                Some(Entry::Latch(l, inverted)) => {
-                    let flop = &design.aig.latches[l as usize];
-                    // The rule "paired start": a bit without an initial value whose flop has none
-                    // starts at the start of the flop.
-                    let paired = !r.has_init && flop.reset > TRUE;
-                    paired || mine == netlist[l as usize] ^ u32::from(inverted)
-                }
-            };
+            let entry = map[k].map(|e| match e {
+                Entry::Constant(v) => u32::from(v),
+                Entry::Latch(l, inverted) => netlist[l as usize] ^ u32::from(inverted),
+            });
+            // The rule "paired start": gold may start at any value of a bit without an initial value,
+            // so for each start of the netlist it starts at the value of the entry. That is one start
+            // for the whole run, because the bit has one entry. A bit with an initial value, or
+            // with an x in it, has no choice.
+            let chosen = !r.has_init && design.latch(k).reset > TRUE;
+            let holds = entry.is_some_and(|e| chosen || mine == e);
             if !holds {
                 own[k] = Some(mine);
             }

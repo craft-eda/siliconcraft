@@ -227,49 +227,122 @@ fn models_after(steps: u32, gold: B, imp: B, reset: (&str, Level), faults: &[Fau
     check_models(&g, &i, &spec, &Rules::exact(), 1, faults).unwrap()
 }
 
-/// `c <= 0` without a reset or an initial value, so its entry is the constant 0 and it holds after
-/// one step. `r` is 1 then when `c` started at 1: every entry has to hold after the phase, not
-/// only those that no start satisfies.
+/// `r0 <= 0`, `r1 <= r0` and so on, `n` registers without a reset, and an output that reads the last
+/// one, which is 0 in the netlist. `init` is the initial value of `r0`.
+fn shift_of_zeros(n: usize, init: Option<Bit4>) -> [B; 2] {
+    let (mut gold, clk, _) = top();
+    let mut d = gold.bit(Bit4::Zero);
+    for k in 0..n {
+        let q = gold.sig(1);
+        let r = gold.reg(&format!("r{k}"), clk, d, q);
+        r.init = init.filter(|_| k == 0).map(|b| Bits4::new(vec![b]));
+        d = q;
+    }
+    gold.output("y", d);
+    let (mut imp, ..) = top();
+    let zero = imp.bit(Bit4::Zero);
+    imp.output("y", zero);
+    [gold, imp]
+}
+
+/// Gold may start at any value of a register bit without an initial value, so the check takes the one
+/// of the entry of the map, here the constant 0. An initial value is no choice: the 1 of `r0` is in the
+/// last register after `n - 1` steps, and every entry has to hold after the phase.
+#[test]
+fn a_start_is_chosen_only_without_an_initial_value() {
+    for n in 1..=5 {
+        for steps in 1..=5 {
+            let found = |init| {
+                let [gold, imp] = shift_of_zeros(n, init);
+                models_after(steps, gold, imp, ("rst", Level::High), &[])
+            };
+            let is = |init, want: bool| {
+                let f = found(init);
+                assert_eq!(f.proved, [want], "{n} {steps} {init:?}\n{}", f.table);
+                let all = [true];
+                let checked = f.files.check(&f.files.certificate, &all);
+                assert_eq!(checked.is_ok(), want, "{n} {steps} {init:?}: {checked:?}");
+            };
+            is(None, true);
+            is(Some(Bit4::Zero), true);
+            // The value left the last register, or it did not.
+            is(Some(Bit4::One), n <= steps as usize);
+            // An x in an initial value is any value, not a choice of the check.
+            is(Some(Bit4::X), n <= steps as usize);
+        }
+    }
+}
+
+/// The start of a bit is one value for every output and every step: no start of a register that holds
+/// makes `y`, its complement `z` and the copy `r` of an earlier step what this netlist has.
+#[test]
+fn a_chosen_start_is_the_same_everywhere() {
+    let side = |gold: bool, values: [Bit4; 3]| {
+        let (mut b, clk, _) = top();
+        let [y, z, late] = if gold {
+            let (c, r) = (b.sig(1), b.sig(1));
+            b.reg("c", clk, c, c);
+            b.reg("r", clk, c, r);
+            [c, b.node(Op::Not, &[c], 1), r]
+        } else {
+            values.map(|v| b.bit(v))
+        };
+        for (name, s) in [("y", y), ("z", z), ("late", late)] {
+            b.output(name, s);
+        }
+        b
+    };
+    for k in 0..8 {
+        let bit = |i: u32| {
+            if k >> i & 1 == 1 {
+                Bit4::One
+            } else {
+                Bit4::Zero
+            }
+        };
+        let f = models(
+            side(true, [bit(0); 3]),
+            side(false, [bit(0), bit(1), bit(2)]),
+        );
+        let right = bit(0) != bit(1) && bit(0) == bit(2);
+        let all = f.proved.iter().all(|p| *p);
+        assert!(right || !all, "{k}: {}", f.table);
+        // The samples find the entry of a register that holds only when that is 0.
+        assert_eq!(all, right && k == 2, "{k}: {}", f.table);
+    }
+}
+
+/// A register that no start satisfies is not the only one that has to hold after the phase: `r1` read
+/// the 1 of `r0`. With a reset on `r1` the constants of the phase decide it, without a question.
 #[test]
 fn a_register_that_read_a_wrong_start_is_open() {
-    let zero = |b: &mut B| b.bit(Bit4::Zero);
-    let gold = || {
+    let netlist = |resets: bool| {
         let (mut b, clk, _) = top();
-        let (c, r, z) = (b.sig(1), b.sig(1), zero(&mut b));
-        b.reg("c", clk, z, c);
-        b.reg("r", clk, c, r);
+        let (r, z) = (b.sig(1), b.bit(Bit4::Zero));
+        let reg = b.reg("r1", clk, z, r);
+        reg.sync_rst = resets.then(|| (RST, Bits4::from_u64(1, 0)));
         b.output("y", r);
         b
     };
-    let (mut imp, clk, _) = top();
-    let (r, z) = (imp.sig(1), zero(&mut imp));
-    imp.reg("r", clk, z, r);
-    imp.output("y", r);
-    let f = models(gold(), imp);
+    let [gold, _] = shift_of_zeros(2, Some(Bit4::One));
+    let f = models(gold, netlist(false));
     assert_eq!(f.proved, [false], "{}", f.table);
     assert!(
-        f.table.contains("register\tgold.r\tbase\tfirst\t"),
+        f.table.contains("register\tgold.r1\tbase\tfirst\t"),
         "{}",
         f.table
     );
-    // With the reset on `r` the constants of the phase decide it, without a question.
-    let reset = |b: &mut B, k: usize| b.0.regs[k].sync_rst = Some((RST, Bits4::from_u64(1, 0)));
-    let mut g = gold();
-    reset(&mut g, 1);
-    let (mut imp, clk, _) = top();
-    let (r, z) = (imp.sig(1), zero(&mut imp));
-    imp.reg("r", clk, z, r);
-    reset(&mut imp, 0);
-    imp.output("y", r);
-    let f = models(g, imp);
+    let [mut gold, _] = shift_of_zeros(2, Some(Bit4::One));
+    gold.0.regs[1].sync_rst = Some((RST, Bits4::from_u64(1, 0)));
+    let f = models(gold, netlist(true));
     assert_eq!(f.proved, [true], "{}", f.table);
     assert_eq!(f.base.0, 0, "no question");
     assert!(f.base.1 > 0, "decided by folding");
 }
 
 /// Names of inputs are not unique: a free value of the netlist can have the name of a reset port,
-/// and only the port is active in the reset phase. `c` starts at any value, so `r` can hold the x of
-/// the netlist after the phase where gold has 0.
+/// and only the port is active in the reset phase. `c` starts at 1, so `r` can hold the x of the netlist
+/// after the phase where gold has a value.
 #[test]
 fn a_free_value_with_the_name_of_a_reset_port_stays_free() {
     for port in [
@@ -291,7 +364,7 @@ fn a_free_value_with_the_name_of_a_reset_port_stays_free() {
                 let (r, c) = (b.sig(1), b.sig(1));
                 let (zero, x) = (b.bit(Bit4::Zero), b.bit(Bit4::X));
                 let next = if gold {
-                    b.reg("c", clk, zero, c);
+                    b.reg("c", clk, zero, c).init = Some(Bits4::from_u64(1, 1));
                     let v = b.bit(if level == Level::Low {
                         Bit4::Zero
                     } else {
@@ -362,10 +435,12 @@ fn an_output_that_only_a_stored_x_hides_is_not_equivalent() {
 }
 
 /// `c` keeps its start, so no run defines both outputs: each needs a run of its own, and a run is a
-/// witness only for the bits that it defines.
+/// witness only for the bits that it defines. With an entry in the map the check chooses the start of `c`,
+/// here 0. Then `y` is undefined in each run that the proof is about, and it does not count
+/// as compared, also when the netlist has another value there.
 #[test]
 fn two_outputs_that_no_run_defines_together_are_both_compared() {
-    let side = |gold: bool| {
+    let side = |gold: bool, wrong: bool| {
         let (mut b, clk, a) = top();
         let (mut y, mut z) = (a, a);
         if gold {
@@ -373,14 +448,29 @@ fn two_outputs_that_no_run_defines_together_are_both_compared() {
             b.reg("c", clk, c, c);
             y = b.node(MUX, &[c, a, x], 1);
             z = b.node(MUX, &[c, x, a], 1);
+        } else if wrong {
+            y = b.node(Op::Not, &[a], 1);
         }
         b.output("y", y);
         b.output("z", z);
         b
     };
-    let f = models(side(true), side(false));
+    let gold = "c".to_owned();
+    let any = [Fault::NoEntry { gold }];
+    let run = |wrong, faults: &[Fault]| {
+        let reset = ("rst", Level::High);
+        models_with(side(true, false), side(false, wrong), reset, faults)
+    };
+    let f = run(false, &any);
     assert_eq!((f.proved, f.defined), (vec![true, true], vec![true, true]));
     assert_eq!(f.searched, 0);
+    let f = run(true, &any);
+    assert_eq!((f.proved, f.defined), (vec![false, true], vec![true, true]));
+    for wrong in [false, true] {
+        let f = run(wrong, &[]);
+        assert_eq!((f.proved, f.defined), (vec![true, true], vec![false, true]));
+        assert_eq!(f.never_defined, [true, false]);
+    }
 }
 
 /// Gold defines `y` for one value of 24 input bits and two steps in a row: no sample meets it, and
@@ -434,7 +524,10 @@ fn a_cell_input_that_only_the_reset_phase_defines_is_not_called_never_defined() 
         b.output("y", o);
         b
     };
-    let run = |steps| models_after(steps, side(true), side(false), ("rst", Level::High), &[]);
+    // Without an entry `before` has any start, and not one that the check chooses.
+    let gold = "before".to_owned();
+    let any = [Fault::NoEntry { gold }];
+    let run = |steps| models_after(steps, side(true), side(false), ("rst", Level::High), &any);
     let f = run(2);
     assert_eq!(
         (&f.proved, &f.defined),
@@ -446,8 +539,8 @@ fn a_cell_input_that_only_the_reset_phase_defines_is_not_called_never_defined() 
     assert_eq!(run(1).defined, [true, true]);
 }
 
-/// The same register drives a cell that is not modelled: the cell is fed another value in the reset
-/// step, so its later outputs are not one value for both sides.
+/// A register that starts at 1 drives a cell that is not modelled: the cell is fed another value in the
+/// reset step, so its later outputs are not one value for both sides.
 #[test]
 fn a_cell_that_was_fed_another_value_in_the_reset_phase_proves_nothing() {
     let side = |held: bool, resets: bool| {
@@ -456,6 +549,7 @@ fn a_cell_that_was_fed_another_value_in_the_reset_phase_proves_nothing() {
         let i = if held {
             let c = b.sig(1);
             let reg = b.reg("c", clk, z, c);
+            reg.init = Some(Bits4::from_u64(1, 1));
             // With an asynchronous reset the input is 0 in the reset step already.
             reg.async_rst = resets.then_some((RST, Level::High, z));
             c

@@ -86,7 +86,8 @@ fn proved(gold: &str) -> (tempfile::TempDir, Report) {
 /// every start of the implementation some gold start matches", and the constant matches the
 /// gold start 0 (`hold_noreset`, the first reset step 0, an internal reset never applied), so
 /// the bit is not `different` but undecided: the trace refutes its own gold start only
-/// (`EQV0016`, confirmed by the gold start check), and no certificate exists.
+/// (`EQV0016`, confirmed by the gold start check), and no certificate exists. The engine `cones`
+/// proves the claim: it chooses the start 0 for the register, which has no initial value.
 fn not_proved(gold: &str, steps: u32) {
     let d = tempfile::tempdir().unwrap();
     let rn = no_runner();
@@ -108,7 +109,7 @@ fn not_proved(gold: &str, steps: u32) {
     assert!(rn.calls().is_empty(), "{gold}: no certificate");
     let t = std::fs::read_to_string(d.path().join("equiv/cex/b0.witness")).unwrap();
     assert!(read_trace(&t).is_ok(), "{gold}");
-    cones_agree(&job(d.path(), gold, steps), RunStatus::Undecided);
+    cones_agree(&job(d.path(), gold, steps), RunStatus::Equivalent);
 }
 
 #[test]

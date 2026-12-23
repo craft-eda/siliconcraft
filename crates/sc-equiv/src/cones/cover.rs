@@ -99,13 +99,23 @@ struct Part {
     inputs: Vec<usize>,
 }
 
-/// The part of `aig` that the targets `keep` read, with only these targets. In step 0 a latch of
-/// `starts` (by variable) reads the latch that it names there, or its complement.
+/// The start that a register map gives a latch.
+#[derive(Clone, Copy, Debug)]
+enum Start {
+    /// That of another latch, by variable, or its complement.
+    Latch(u32, bool),
+    /// A constant.
+    Value(bool),
+}
+
+/// The part of `aig` that the targets `keep` read, with only these targets. `starts` has the latches
+/// (by variable) with another start than their own: a constant, or in step 0 they read the latch that it
+/// names.
 fn part(
     aig: &Aig,
     keep: &[u32],
     first: Option<Lit>,
-    starts: &BTreeMap<u32, (u32, bool)>,
+    starts: &BTreeMap<u32, Start>,
 ) -> Result<Part, String> {
     let target = |k: &u32| aig.bads()[*k as usize].1;
     let mut seen = vec![false; aig.num_vars() as usize + 1];
@@ -118,7 +128,7 @@ fn part(
             Some(Node::And(a, b)) => stack.extend([a.var(), b.var()]),
             Some(Node::Latch(id)) => {
                 stack.push(aig.latches()[id.index()].next.var());
-                if let Some((from, _)) = starts.get(&v) {
+                if let Some(Start::Latch(from, _)) = starts.get(&v) {
                     stack.extend(first.map(Lit::var).into_iter().chain([*from]));
                 }
             }
@@ -140,7 +150,12 @@ fn part(
     }
     for (k, l) in aig.latches().iter().enumerate() {
         if seen[l.var as usize] {
-            let id = b.latch(l.name.clone(), l.init);
+            let init = match starts.get(&l.var) {
+                Some(Start::Value(false)) => Init::Zero,
+                Some(Start::Value(true)) => Init::One,
+                Some(Start::Latch(..)) | None => l.init,
+            };
+            let id = b.latch(l.name.clone(), init);
             to[l.var as usize] = b.latch_lit(id);
             latches.push(k);
             ids.push(id);
@@ -149,7 +164,10 @@ fn part(
     if let Some(first) = first {
         let first = get(&to, first);
         // A latch that is named has no entry of its own, so the order does not matter.
-        for (v, (from, inverted)) in starts.iter().filter(|(v, _)| seen[**v as usize]) {
+        for (v, start) in starts.iter().filter(|(v, _)| seen[**v as usize]) {
+            let Start::Latch(from, inverted) = start else {
+                continue;
+            };
             let own = to[*v as usize];
             let start = get(&to, Lit::new(*from, *inverted));
             let (p, q) = (b.and(first, start), b.and(!first, own));
@@ -191,24 +209,32 @@ pub(crate) fn gold_only(cover: Cover) -> Result<Cover, Diagnostic> {
     })
 }
 
-/// The starts that the rule "paired start" makes one: those of gold register bits without an initial
-/// value whose entry is one flop without one. Every other start is a value of its own.
-fn shared_starts(cover: &Cover, step: &Step, map: &RegisterMap) -> BTreeMap<u32, (u32, bool)> {
-    let is_free = |v: u32| match step.aig.node(v) {
-        Some(Node::Latch(id)) => step.aig.latches()[id.index()].init == Init::Free,
-        _ => false,
+/// The starts that the rule "paired start" gives the gold register bits without an initial value: the
+/// bits whose entry is one flop start at one value, that of the flop if it has one, and a bit whose
+/// entry is a constant starts at it. Every other start is a value of its own.
+fn chosen_starts(cover: &Cover, step: &Step, map: &RegisterMap) -> BTreeMap<u32, Start> {
+    let init = |l: Lit| match step.aig.node(l.var()) {
+        Some(Node::Latch(id)) => step.aig.latches()[id.index()].init,
+        _ if l == Lit::TRUE => Init::One,
+        _ => Init::Zero,
     };
     let latch = |bit: &RegBitRef| cover.free_starts.get(bit).map(|l| l.var());
     let mut leader: BTreeMap<u32, (u32, bool)> = BTreeMap::new();
     let mut out = BTreeMap::new();
     for (k, g) in step.gold.iter().enumerate() {
-        let to = map.entry(k).map(|e| e.to).filter(|l| is_free(l.var()));
+        let to = map.entry(k).map(|e| e.to);
         let (Some(to), Some(own)) = (to, latch(&g.bit)) else {
             continue;
         };
-        let (l, inverted) = *leader.entry(to.var()).or_insert((own, to.is_negated()));
-        if l != own {
-            out.insert(own, (l, inverted != to.is_negated()));
+        let not = to.is_negated() && !to.is_const();
+        match init(to) {
+            Init::Free => {
+                let (l, inverted) = *leader.entry(to.var()).or_insert((own, not));
+                if l != own {
+                    out.insert(own, Start::Latch(l, inverted != not));
+                }
+            }
+            known => _ = out.insert(own, Start::Value((known == Init::One) != not)),
         }
     }
     out
@@ -306,7 +332,7 @@ impl Runs {
     ) -> Result<Runs, Diagnostic> {
         check_targets(&cover.aig, step)?;
         let all: Vec<u32> = (0..index(cover.aig.bads().len())).collect();
-        let starts = shared_starts(&cover, step, map);
+        let starts = chosen_starts(&cover, step, map);
         let aig = part(&cover.aig, &all, cover.first, &starts)
             .map_err(|e| bad(&e))?
             .aig;
