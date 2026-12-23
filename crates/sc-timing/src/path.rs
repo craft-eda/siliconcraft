@@ -299,6 +299,9 @@ pub struct SummaryRow {
     pub wns: f64,
     /// The sum of the negative slacks in ps, summed in fixed point at [`TNS_SCALE`].
     pub tns: f64,
+    /// The same sum as the integer of the fixed point (units of `2^-20` ps), so a caller can add
+    /// the sums of several timers with no rounding.
+    pub tns_fixed: i128,
     /// The number of endpoints with a negative slack.
     pub violators: u32,
 }
@@ -1798,6 +1801,22 @@ impl Timer {
     /// `TIM0001` for a slack that the fixed-point sum cannot hold or an endpoint with a slack
     /// and no check.
     pub fn summary(&mut self, sc: Scenario) -> Result<Vec<SummaryRow>, Diagnostic> {
+        self.summary_with(sc, true)
+    }
+
+    /// [`Timer::summary`] with the endpoints that end at the required times of the other side
+    /// of a block boundary ([`crate::checks::EndKind::Boundary`]) left out when `boundary` is
+    /// false: a path that crosses a block then counts at the endpoint where it really ends, in
+    /// the timer of the top or in the timer of the block, and no row has the class
+    /// [`PathClass::Boundary`].
+    ///
+    /// # Errors
+    /// As [`Timer::summary`].
+    pub fn summary_with(
+        &mut self,
+        sc: Scenario,
+        boundary: bool,
+    ) -> Result<Vec<SummaryRow>, Diagnostic> {
         let all = self.scenario_list(sc, None)?;
         let mut acc: BTreeMap<(PathGroup, Check, PathClass), Acc> = BTreeMap::new();
         for check in [Check::Setup, Check::Hold] {
@@ -1811,7 +1830,9 @@ impl Timer {
             };
             self.ensure_scenarios(&list)?;
             for ei in 0..self.endpoints.len() {
-                if !self.constrained[ei] {
+                if !self.constrained[ei]
+                    || (!boundary && self.endpoints[ei].kind == EndKind::Boundary)
+                {
                     continue;
                 }
                 // The worst slack of this endpoint in each row it belongs to, over the
@@ -1839,6 +1860,7 @@ impl Timer {
                 class,
                 wns: a.wns,
                 tns: a.tns_ps(),
+                tns_fixed: a.tns,
                 violators: a.violators,
             })
             .collect())

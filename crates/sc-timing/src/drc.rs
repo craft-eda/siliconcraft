@@ -35,6 +35,7 @@ use crate::graph::NONE;
 use crate::prop::NetHop;
 use crate::prop::untimed::{LocalSlews, Untimed, untimed_slews};
 use crate::scenario::Held;
+use crate::source::PinKind;
 use crate::timer::Timer;
 use crate::types::{ClockId, El, Rf, Scenario, VertexId};
 use crate::wire::{Fallback, FallbackLog};
@@ -88,6 +89,42 @@ pub enum DrcNets {
     All,
     /// The nets of the clock network only, with their real loads.
     Clock,
+}
+
+/// What a check leaves to another timer of the same design: the units of a design with blocks
+/// (`crate::boundary`) check each net at its driver in the unit of the driver, and each sink pin
+/// in the unit that holds it, so every pin of the flat design is checked once. The fanout of a
+/// net that crosses a block is read by no unit (each lacks the sinks on the other side) and
+/// [`DrcReport::crossing_fanouts`] counts such nets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrcSkip {
+    /// Nothing.
+    None,
+    /// A timer of the top with its blocks cut: of a net driven by a pin of a cut cell only the
+    /// sink pins are checked (the driver, its load and its fanout belong to the block, and the
+    /// net is counted there), and a pin of a cut cell is no sink (the sinks behind it are those
+    /// of the block).
+    CutDriven,
+    /// A timer rooted at a block: of a net driven by an input port only the sink pins are
+    /// checked (the port, the load and the net belong to the top), and an output port is no sink
+    /// (the sinks behind it are those of the top).
+    PortDriven,
+}
+
+/// What the check of one net owns.
+#[derive(Clone, Copy, Default)]
+struct Own<'a> {
+    /// Only the sink pins: the driver, the load, the fanout and the counts of the net belong to
+    /// another timer.
+    sinks_only: bool,
+    /// An output port is no sink.
+    no_out_ports: bool,
+    /// The vertices (sorted) of the pins of the cut cells, which are no sinks: the sinks behind
+    /// them belong to the block.
+    cut_sinks: &'a [u32],
+    /// The net crosses a block (a sink is a pin of a cut cell, or an output port): the other side
+    /// holds sinks that this timer does not see, so the fanout of the net is not read.
+    crossing: bool,
 }
 
 /// A limit and where it comes from.
@@ -253,6 +290,10 @@ pub struct DrcReport {
     pub untimed_unsettled: u64,
     /// The sink terminals of checked fanouts that had no `fanout_load` and counted 1.
     pub assumed_fanout_loads: u64,
+    /// The drivers with a fanout limit on a net that crosses a block, which a unit of a design
+    /// with blocks does not check (the sinks on the other side are not in its timer): see
+    /// [`DrcSkip`].
+    pub crossing_fanouts: u64,
 }
 
 impl DrcReport {
@@ -986,6 +1027,47 @@ impl Timer {
 
     /// Checks the design rules of the nets `nets`. It reads arrivals and slews only.
     pub(crate) fn design_rules(&self, nets: DrcNets) -> DrcReport {
+        self.design_rules_skipping(nets, DrcSkip::None)
+    }
+
+    /// [`Timer::design_rules`] without the nets that `skip` names (they are not counted in any
+    /// figure of the report).
+    pub(crate) fn design_rules_skipping(&self, nets: DrcNets, skip: DrcSkip) -> DrcReport {
+        let cut: Vec<u32> = if skip == DrcSkip::CutDriven {
+            let mut v: Vec<u32> = self
+                .src
+                .as_netlist()
+                .map(crate::source::netlist::NetlistSource::block_pin_refs)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|r| self.graph.vertex(r.pin))
+                .collect();
+            v.sort_unstable();
+            v
+        } else {
+            Vec::new()
+        };
+        let own = |n: usize| {
+            let d = self.graph.nets.driver[n];
+            let sinks = self.graph.nets.sinks.row(n);
+            Own {
+                cut_sinks: &cut,
+                crossing: match skip {
+                    DrcSkip::None => false,
+                    DrcSkip::CutDriven => sinks.iter().any(|s| cut.binary_search(s).is_ok()),
+                    DrcSkip::PortDriven => sinks
+                        .iter()
+                        .any(|&s| self.info[s as usize].kind == PinKind::OutPort),
+                },
+                sinks_only: d != NONE
+                    && match skip {
+                        DrcSkip::None => false,
+                        DrcSkip::CutDriven => cut.binary_search(&d).is_ok(),
+                        DrcSkip::PortDriven => self.info[d as usize].kind == PinKind::InPort,
+                    },
+                no_out_ports: skip == DrcSkip::PortDriven,
+            }
+        };
         let slews = untimed_slews(&self.env(), &self.sv[self.cur].vals, self.grain);
         let ix = self.drc_index();
         let mut rep = DrcReport {
@@ -997,7 +1079,7 @@ impl Timer {
             self.check_net(
                 &ix,
                 &slews,
-                u32::try_from(n).unwrap_or(NONE),
+                (u32::try_from(n).unwrap_or(NONE), own(n)),
                 nets,
                 &mut rep,
             );
@@ -1015,7 +1097,7 @@ impl Timer {
         let ix = self.drc_index();
         let mut rep = DrcReport::default();
         for &net in flat {
-            self.check_net(&ix, &slews, net, DrcNets::All, &mut rep);
+            self.check_net(&ix, &slews, (net, Own::default()), DrcNets::All, &mut rep);
         }
         rep
     }
@@ -1025,7 +1107,7 @@ impl Timer {
         &self,
         ix: &DrcIndex<'_>,
         slews: &dyn CheckSlews,
-        net: u32,
+        (net, own): (u32, Own<'_>),
         nets: DrcNets,
         rep: &mut DrcReport,
     ) {
@@ -1033,15 +1115,15 @@ impl Timer {
         match self.net_kind(net) {
             NetKind::NoDriver => return,
             NetKind::Ideal => {
-                rep.ideal_nets += 1;
+                rep.ideal_nets += u64::from(!own.sinks_only);
                 return;
             }
             NetKind::Constant => {
-                rep.constant_nets += 1;
+                rep.constant_nets += u64::from(!own.sinks_only);
                 return;
             }
             NetKind::Clock if nets == DrcNets::All => {
-                rep.clock_nets += 1;
+                rep.clock_nets += u64::from(!own.sinks_only);
                 return;
             }
             NetKind::Data if nets == DrcNets::Clock => return,
@@ -1052,9 +1134,19 @@ impl Timer {
         };
         let dv = nl.driver;
         // Transition, at the driver and at every sink.
-        self.check_transition(slews, nl.driver_transition, net, dv.0, rep);
+        if !own.sinks_only {
+            self.check_transition(slews, nl.driver_transition, net, dv.0, rep);
+        }
         for s in &nl.sinks {
+            if (own.no_out_ports && self.info[s.vertex.0 as usize].kind == PinKind::OutPort)
+                || own.cut_sinks.binary_search(&s.vertex.0).is_ok()
+            {
+                continue;
+            }
             self.check_transition(slews, s.transition, net, s.vertex.0, rep);
+        }
+        if own.sinks_only {
+            return;
         }
         // Capacitance and fanout, at the driver.
         if let Some((limit, source)) = nl.cap {
@@ -1073,6 +1165,7 @@ impl Timer {
             }
         }
         match nl.fanout {
+            Some(_) if own.crossing => rep.crossing_fanouts += 1,
             Some((limit, source)) => {
                 rep.checked[class_ix(DrcClass::Fanout)] += 1;
                 rep.fallback_fanout_limits += u64::from(source == LimitSource::Fallback);
@@ -1198,10 +1291,10 @@ impl Timer {
     #[must_use]
     pub fn drc_diagnostics(&self, rep: &DrcReport) -> Vec<Diagnostic> {
         let mut out = Vec::new();
-        for (class, code, unit, what) in [
-            (DrcClass::Transition, DRC_TRANSITION, "ps", "pins"),
-            (DrcClass::Capacitance, DRC_CAPACITANCE, "fF", "nets"),
-            (DrcClass::Fanout, DRC_FANOUT, "", "nets"),
+        for class in [
+            DrcClass::Transition,
+            DrcClass::Capacitance,
+            DrcClass::Fanout,
         ] {
             let all: Vec<&DrcRecord> = rep.of(class).collect();
             let Some(worst) = all.iter().copied().fold(None::<&DrcRecord>, |b, r| {
@@ -1213,36 +1306,63 @@ impl Timer {
             }) else {
                 continue;
             };
-            let edge = worst.edge.map_or(String::new(), |e| {
-                format!(" ({} edge)", if e == Rf::Rise { "rise" } else { "fall" })
-            });
-            let cell = match worst.source {
-                LimitSource::DrivingCellPin(e) | LimitSource::DrivingCellDefault(e) => self
-                    .driving_cell(worst.vertex, e)
-                    .map_or(String::new(), |(c, _)| {
-                        format!(", driving cell `{}`", self.lib_cell_name(c))
-                    }),
-                _ => String::new(),
-            };
-            let sep = if unit.is_empty() { "" } else { " " };
-            out.push(Diagnostic::new(
-                code,
-                format!(
-                    "{} {what} above their {} limit; worst: `{}`{edge} value {}{sep}{unit}, \
-                     limit {}{sep}{unit} ({}{cell})",
-                    all.len(),
-                    match class {
-                        DrcClass::Transition => "transition",
-                        DrcClass::Capacitance => "capacitance",
-                        DrcClass::Fanout => "fanout",
-                    },
-                    self.name(worst.vertex),
-                    worst.value,
-                    worst.limit,
-                    worst.source.name()
-                ),
-            ));
+            out.push(self.drc_class_diagnostic(class, all.len() as u64, worst, None));
         }
+        out.extend(self.drc_notes(rep));
+        out
+    }
+
+    /// The warning of one class: `count` violations and the worst one `worst` of this timer, in
+    /// the unit `unit` when the count is that of a design read as units.
+    #[must_use]
+    pub fn drc_class_diagnostic(
+        &self,
+        class: DrcClass,
+        count: u64,
+        worst: &DrcRecord,
+        unit: Option<&str>,
+    ) -> Diagnostic {
+        let (code, unit_of, what) = match class {
+            DrcClass::Transition => (DRC_TRANSITION, "ps", "pins"),
+            DrcClass::Capacitance => (DRC_CAPACITANCE, "fF", "nets"),
+            DrcClass::Fanout => (DRC_FANOUT, "", "nets"),
+        };
+        let edge = worst.edge.map_or(String::new(), |e| {
+            format!(" ({} edge)", if e == Rf::Rise { "rise" } else { "fall" })
+        });
+        let cell = match worst.source {
+            LimitSource::DrivingCellPin(e) | LimitSource::DrivingCellDefault(e) => self
+                .driving_cell(worst.vertex, e)
+                .map_or(String::new(), |(c, _)| {
+                    format!(", driving cell `{}`", self.lib_cell_name(c))
+                }),
+            _ => String::new(),
+        };
+        let sep = if unit_of.is_empty() { "" } else { " " };
+        let in_unit = unit.map_or(String::new(), |u| format!(" in `{u}`"));
+        Diagnostic::new(
+            code,
+            format!(
+                "{count} {what} above their {} limit; worst: `{}`{in_unit}{edge} value {}{sep}{unit_of}, \
+                 limit {}{sep}{unit_of} ({}{cell})",
+                match class {
+                    DrcClass::Transition => "transition",
+                    DrcClass::Capacitance => "capacitance",
+                    DrcClass::Fanout => "fanout",
+                },
+                self.name(worst.vertex),
+                worst.value,
+                worst.limit,
+                worst.source.name()
+            ),
+        )
+    }
+
+    /// The notes of a report on what the check skipped or assumed, without the warnings of the
+    /// classes.
+    #[must_use]
+    pub fn drc_notes(&self, rep: &DrcReport) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
         if rep.no_fanout_limit > 0 {
             out.push(Diagnostic::new(
                 DRC_NO_FANOUT_LIMIT,
@@ -1333,6 +1453,13 @@ impl<'a> DrcReady<'a> {
     #[must_use]
     pub fn design_rules(&self, nets: DrcNets) -> DrcReport {
         self.t.design_rules(nets)
+    }
+
+    /// [`DrcReady::design_rules`] without the nets that `skip` names: the check of one unit of
+    /// a design with blocks, so that each net is checked once, in the unit of its driver.
+    #[must_use]
+    pub fn design_rules_skipping(&self, nets: DrcNets, skip: DrcSkip) -> DrcReport {
+        self.t.design_rules_skipping(nets, skip)
     }
 
     /// The design-rule violations of the flat nets `flat` only: the cost follows their pins and

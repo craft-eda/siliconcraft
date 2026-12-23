@@ -1,13 +1,18 @@
 //! `timing.summary`: the figures of `timing.report` as JSON: worst slack, total negative slack and
 //! failing endpoints per capture clock and for the whole design, and a slack histogram per check.
 
+use std::collections::BTreeMap;
+
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
+use sc_api::knob::Knobs as _;
 use sc_kernel::Ctx;
+use sc_timing::checks::EndKind;
+use sc_timing::path::TNS_SCALE;
 use sc_timing::path::{Check, PathClass, PathGroup};
 use sc_timing::report::summary::auto_histogram;
-use sc_timing::{ClockId, El, Scenario, Timer};
+use sc_timing::{ClockId, El, Scenario, Timer, TimingKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -251,6 +256,146 @@ pub(crate) fn summarise(
     })
 }
 
+/// The figures of a group and a check, summed over the units.
+#[derive(Default)]
+struct Sum {
+    wns: Option<f64>,
+    /// In the fixed point of `TNS_SCALE`: an exact integer sum.
+    tns: i128,
+    failing: u64,
+}
+
+/// The figures of a sum over the units.
+fn sum_figures(g: &Sum) -> Figures {
+    Figures {
+        wns: g.wns.and_then(finite),
+        tns: z(TNS_SCALE.to_f64_wide(g.tns)),
+        failing: u32::try_from(g.failing).unwrap_or(u32::MAX),
+    }
+}
+
+/// One row per capture clock in clock order, the unclocked row last, from the sums of the groups.
+fn clock_rows(top: &Timer, groups: &BTreeMap<(PathGroup, Check), Sum>) -> Vec<ClockRow> {
+    let mut clocks: Vec<ClockRow> = top
+        .resolved()
+        .clocks
+        .iter()
+        .map(|c| blank_row(c.name.clone(), finite(c.period)))
+        .collect();
+    let mut unclocked: Option<ClockRow> = None;
+    for (&(group, check), g) in groups {
+        let slot = match group {
+            PathGroup::Total => continue,
+            PathGroup::Clock(ClockId(i)) => match clocks.get_mut(i as usize) {
+                Some(c) => c,
+                None => continue,
+            },
+            PathGroup::Unclocked => unclocked
+                .get_or_insert_with(|| blank_row(sc_timing::path::UNCLOCKED_NAME.to_owned(), None)),
+        };
+        match check {
+            Check::Setup => slot.setup = sum_figures(g),
+            Check::Hold => slot.hold = sum_figures(g),
+        }
+    }
+    clocks.extend(unclocked);
+    clocks
+}
+
+/// The summary of a design read as units (`units::units`): the top and each block, the block
+/// counted once for each of its instances.
+///
+/// The rows of each unit are those of `Timer::summary_with` without the endpoints that end at the
+/// required times of the other side of a block boundary (the input pins of the cut cells in the
+/// top, the output ports in a block), so a path that crosses a block counts at the endpoint where
+/// it ends, once. The worst slack of a group is the least over the units. The total negative
+/// slack is the sum in the fixed point of the timer (`2^-20` ps, an integer) of the top and of
+/// each block times its instances, converted once at the end; the failing endpoints add the
+/// same way. A block is read in the worst context of its instances: the worst times of every port
+/// over all instances at once, which can be worse than the context of any one instance. So the
+/// worst slack can be pessimistic and the sums are an upper bound. The clock rows and the groups
+/// `(total)` and `(unclocked)` follow the same rule, per clock and check. The histogram has the
+/// bin width and first edge of the slacks of all units and counts each endpoint of a block once
+/// for each instance; `timed` and `endpoints` count the same way and leave the boundary
+/// endpoints out.
+///
+/// # Errors
+/// The errors of the slack figures and of an unknown scenario name (the design has one scenario).
+fn summarise_units(
+    units: &mut [super::units::Unit],
+    scenario: Option<&str>,
+    corner: String,
+) -> Result<SummaryOut, Diagnostic> {
+    let sc = scenario_of(&units[0].timer, scenario)?;
+    let mut groups: BTreeMap<(PathGroup, Check), Sum> = BTreeMap::new();
+    let mut endpoints = 0_u64;
+    let mut slacks: [Vec<(f64, u64)>; 2] = [Vec::new(), Vec::new()];
+    let mut timed = [0_u64; 2];
+    for u in units.iter_mut() {
+        let w = u.instances;
+        for r in u
+            .timer
+            .summary_with(sc, false)?
+            .into_iter()
+            .filter(|r| r.class == PathClass::All)
+        {
+            let g = groups.entry((r.group, r.check)).or_default();
+            g.wns = Some(g.wns.map_or(r.wns, |a| a.min(r.wns)));
+            g.tns = g
+                .tns
+                .saturating_add(r.tns_fixed.saturating_mul(i128::from(w)));
+            g.failing = g
+                .failing
+                .saturating_add(u64::from(r.violators).saturating_mul(w));
+        }
+        endpoints = endpoints.saturating_add(
+            w.saturating_mul(
+                u.timer
+                    .endpoints()
+                    .iter()
+                    .filter(|e| e.kind != EndKind::Boundary)
+                    .count() as u64,
+            ),
+        );
+        for (k, check) in [Check::Setup, Check::Hold].into_iter().enumerate() {
+            for (i, s) in u.timer.endpoint_slacks(sc, check.el())? {
+                if u.timer.endpoints()[i].kind != EndKind::Boundary {
+                    slacks[k].push((s, w));
+                    timed[k] = timed[k].saturating_add(w);
+                }
+            }
+        }
+    }
+    let top = &units[0].timer;
+    let clocks = clock_rows(top, &groups);
+    let figs = sum_figures;
+    let mut checks = Vec::new();
+    for (k, check) in [Check::Setup, Check::Hold].into_iter().enumerate() {
+        let h = sc_timing::report::summary::weighted_histogram(slacks[k].iter().copied());
+        checks.push(CheckSummary {
+            check: check_name(check).to_owned(),
+            timed: timed[k],
+            total: groups
+                .get(&(PathGroup::Total, check))
+                .map_or_else(|| figures(f64::NAN, 0.0, 0), figs),
+            histogram: HistogramOut {
+                width: h.width,
+                first: h.first,
+                counts: h.counts,
+            },
+        });
+    }
+    Ok(SummaryOut {
+        wire_model: top.wire_name().to_owned(),
+        clock_mode: top.clocks_name().to_owned(),
+        corner,
+        endpoints,
+        clocks,
+        checks,
+        scenarios: Vec::new(),
+    })
+}
+
 struct SummaryCmd;
 
 impl Command<Ctx> for SummaryCmd {
@@ -268,7 +413,8 @@ impl Command<Ctx> for SummaryCmd {
         )
         .with_description(
             "Returns the figures of the summary of `timing.report` as data: for each capture clock and for the whole design the worst slack (WNS), the total negative slack (TNS) and the number of failing endpoints, for setup and hold, and a slack histogram of the timed endpoints of each check. The rows are those of the table of `timing.report` (the rows for all classes), the histogram has the smallest width of 1, 2 or 5 times a power of ten in ps for which at most 64 bins span the slacks, with 0 always on a bin edge. The output also names the wire model (`timing.wire`) and the corner of the library set. With more than one scenario (`timing.scenarios`) the figures are the worst over the scenarios, or those of the scenario named by `scenario` (an unknown name is `APP1425`), and `scenarios` lists the figures of each scenario.\n\n\
-            The viewer server runs the command on the timer of the served checkpoint. The command builds the timer from the committed design and changes nothing. With `timing.wire = steiner` the design must be placed (`TIM0404`).",
+            The viewer server runs the command on the timer of the served checkpoint. The command builds the timer from the committed design and changes nothing. With `timing.wire = steiner` the design must be placed (`TIM0404`).\n\n\
+            A design with a block that several instances use (`design.block`) is read as units: the top with its blocks cut, and each block as a design of its own, with the times at the ports exchanged between them. A block is read once, in the worst context of its instances (the worst times of every port over all instances, which can be worse than the context of any one instance), and counts once for each instance. A path across a block counts where it ends, once. The worst slack is the least over the units and can be pessimistic; the total negative slack is the sum over the units with each block times its instances, summed in the fixed point of the timer, and the failing endpoints add the same way, so these sums are an upper bound, equal to the design with a copy per instance when the contexts are equal. The histogram counts each endpoint of a block once for each instance. The units time the first scenario, without a wire model or a buffered-net model; a design they cannot read is refused with the code of the reason and the advice to run `synthesize -from uniquify -to uniquify` first.",
         )
         .with_examples(const { &[
             Example::script(
@@ -282,7 +428,7 @@ timing.summary -label summary
             ),
         ]})
         .with_see_also(&["timing.report", "timing.paths"])
-        .with_diagnostics(&["TIM0404", "APP1425"])
+        .with_diagnostics(&["TIM0404", "APP1425", "APP1471", "TIM0832", "DB0225"])
         .with_plain_strings(&["scenario"])
         .with_phases(&["build", "update"])
         .with_serving(sc_api::command::Serving::WithTimer)
@@ -314,6 +460,10 @@ timing.summary -label summary
             .libs
             .as_ref()
             .map_or_else(String::new, |l| l.corner.clone());
+        let knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
+        if let Some(mut units) = super::units::units(ctx, knobs, false)? {
+            return summarise_units(&mut units, p.scenario.as_deref(), corner);
+        }
         let mut t = timer(ctx)?;
         let wire = t.wire_name().to_owned();
         let sc = scenario_of(&t, p.scenario.as_deref())?;

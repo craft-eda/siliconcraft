@@ -406,6 +406,7 @@ fn the_summary_text_has_the_counts_the_rows_and_the_histogram() {
         class,
         wns,
         tns,
+        tns_fixed: 0,
         violators,
     };
     let rows = [

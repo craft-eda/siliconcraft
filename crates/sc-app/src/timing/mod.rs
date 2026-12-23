@@ -18,6 +18,7 @@ mod query;
 mod report;
 mod scenarios;
 mod summary;
+mod units;
 
 pub(crate) use summary::{SummaryOut, summarise};
 

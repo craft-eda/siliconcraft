@@ -171,6 +171,7 @@ pub fn block_constraints_within(
     cmds.extend(constants(top, &pins, &name)?);
     cmds.extend(latencies(res, &cut, &pin_name, &spec)?);
     cmds.extend(transitions_and_groups(res, &spec));
+    cmds.extend(drc_limits(res, &spec));
     let cells = nl.block_cells(&name);
     cmds.extend(exceptions(res, (&cut, &cells), &name, &spec)?);
     let mode = sc_db::scenarios::timed_constraints(design)
@@ -296,6 +297,45 @@ fn latencies(
         });
     }
     Ok(cmds)
+}
+
+/// The design-rule limits of the whole design and of the clocks (`set_max_transition`,
+/// `set_max_capacitance` and `set_max_fanout` on `[current_design]` or a clock), which hold
+/// inside the block as they do in the top. A limit on a port or a pin of the top names the top.
+fn drc_limits(res: &Resolved, spec: &dyn Fn(ClockId) -> ObjSpec) -> Vec<Cmd> {
+    use crate::cons::{DrcClass, DrcScope};
+    res.drc
+        .iter()
+        .filter_map(|l| {
+            let objects = vec![match l.scope {
+                DrcScope::Design => ObjSpec::Query(Query::plain(QueryKind::Design, Vec::new(), AT)),
+                DrcScope::Clock(c) => spec(c),
+                DrcScope::Pin(_) => return None,
+            }];
+            let rf = match l.rf {
+                [true, false] => RiseFall::Rise,
+                [false, true] => RiseFall::Fall,
+                _ => RiseFall::Both,
+            };
+            Some(match l.class {
+                DrcClass::Transition => Cmd::SetMaxTransition {
+                    value: l.value,
+                    rf,
+                    path: l.path,
+                    objects,
+                },
+                DrcClass::Capacitance => Cmd::SetMaxCapacitance {
+                    value: l.value,
+                    path: l.path,
+                    objects,
+                },
+                DrcClass::Fanout => Cmd::SetMaxFanout {
+                    value: l.value,
+                    objects,
+                },
+            })
+        })
+        .collect()
 }
 
 /// The clock transitions and the clock groups.

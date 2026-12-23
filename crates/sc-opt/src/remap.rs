@@ -529,18 +529,6 @@ fn unit_defs(cx: &Cx<'_>) -> Result<Option<Vec<sc_core::id::ModuleId>>, Diagnost
     Ok(sc_synth::block_units(&snap.design).ok())
 }
 
-/// A refusal of the units: the stage fails with the code of the reason, since no copy of a
-/// block was made to time it alone.
-fn needs_copies_first(mut e: Diagnostic) -> Diagnostic {
-    if crate::units::falls_back(&e) {
-        e.message = format!(
-            "{}; run `synthesize -from uniquify -to uniquify` first to give each instance of a block a copy of its own",
-            e.message
-        );
-    }
-    e
-}
-
 /// The remap of each block alone on a copy, the blocks written back, then the top with its
 /// blocks cut on the times the remapped blocks give (module doc of `datapath/trial.rs` for the
 /// units).
@@ -567,18 +555,6 @@ fn run_units(
     }
 }
 
-/// The live instances of each module, in one pass over the instance column (not one per block).
-fn instance_counts(d: &sc_db::Design) -> BTreeMap<sc_core::id::ModuleId, u32> {
-    let mut counts = BTreeMap::new();
-    for i in 0..d.insts.len() {
-        if let (true, MasterRef::Module(c)) = (*d.insts.alive.get(i), *d.insts.master.get(i)) {
-            let n: &mut u32 = counts.entry(c).or_insert(0);
-            *n = n.saturating_add(1);
-        }
-    }
-    counts
-}
-
 fn units_body(
     cx: &mut Cx<'_>,
     an: &mut Analyses,
@@ -596,10 +572,10 @@ fn units_body(
     let name_of = |d: &sc_db::Design, m: sc_core::id::ModuleId| {
         d.name(*d.modules.name.get(m.raw())).to_owned()
     };
-    let counts = instance_counts(&snap0.design);
+    let counts = crate::units::instance_counts(&snap0.design);
     let instances = |m: sc_core::id::ModuleId| counts.get(&m).copied().unwrap_or(0);
-    let mut units =
-        crate::units::Units::build(cx.env, cx.db, defs, false).map_err(needs_copies_first)?;
+    let mut units = crate::units::Units::build(cx.env, cx.db, defs, false)
+        .map_err(crate::units::needs_copies_first)?;
     let mut rows_out: Vec<UnitRemap> = Vec::with_capacity(defs.len() + 1);
     for (copy, &def) in units.copies.iter_mut().zip(defs) {
         let seeding = (!unseeded).then(|| (false, units.block_seed.clone()));
@@ -632,7 +608,7 @@ fn units_body(
     }
     let second = units
         .exchange(cx.env, &cx.db.snapshot())
-        .map_err(needs_copies_first)?;
+        .map_err(crate::units::needs_copies_first)?;
     for n in &second.notes {
         cx.env.emit(n.clone());
     }

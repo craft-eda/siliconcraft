@@ -17,7 +17,7 @@ use sc_core::id::ModuleId;
 use sc_core::names::NameLookup;
 use sc_db::block::BlockCopy;
 use sc_db::constraints::{
-    ClockSel, Cmd, GroupKind, MinMax, ObjSpec, QueryKind, RiseFall, SetupHold, StartEnd,
+    ClockSel, Cmd, GroupKind, MinMax, ObjSpec, PathClass, QueryKind, RiseFall, SetupHold, StartEnd,
 };
 use sc_db::{Db, HierRecord, MasterRef, PortDir};
 use sc_timing::{BlockConstraints, Seeding, block_constraints};
@@ -271,6 +271,118 @@ fn transitions_and_groups_of_the_clocks_are_copied() {
         .map(|grp| grp.iter().map(clock_of).collect())
         .collect();
     assert_eq!(names, [["clk"], ["vclk"]]);
+}
+
+/// What a design-rule command of the block names.
+#[derive(Debug, PartialEq)]
+enum Scope {
+    Design,
+    Clock(String),
+}
+
+fn scope_of(o: &ObjSpec) -> Scope {
+    match o {
+        ObjSpec::Query(q) if q.kind == QueryKind::Design => Scope::Design,
+        ObjSpec::Query(q) if q.kind == QueryKind::Clocks => Scope::Clock(q.patterns[0].clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The design-rule limits of the block as `(class, value, rise or fall, path, scope)`.
+fn drc_of(c: &BlockConstraints) -> Vec<(&'static str, f64, RiseFall, PathClass, Scope)> {
+    c.cmds
+        .iter()
+        .filter_map(|k| match &k.cmd {
+            Cmd::SetMaxTransition {
+                value,
+                rf,
+                path,
+                objects,
+            } => Some(("transition", *value, *rf, *path, scope_of(&objects[0]))),
+            Cmd::SetMaxCapacitance {
+                value,
+                path,
+                objects,
+            } => Some((
+                "capacitance",
+                *value,
+                RiseFall::Both,
+                *path,
+                scope_of(&objects[0]),
+            )),
+            Cmd::SetMaxFanout { value, objects } => Some((
+                "fanout",
+                *value,
+                RiseFall::Both,
+                PathClass::Both,
+                scope_of(&objects[0]),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The limits on the whole design hold inside the block, in the units of its file (ps, fF, the
+/// fanout load as it is).
+#[test]
+fn the_limits_of_the_design_are_copied_in_the_units_of_the_file() {
+    let c = of("set_max_transition 0.2 [current_design]\n\
+                set_max_capacitance 0.05 [current_design]\n\
+                set_max_fanout 4 [current_design]\n");
+    assert_eq!(
+        drc_of(&c),
+        [
+            (
+                "transition",
+                200.0,
+                RiseFall::Both,
+                PathClass::Both,
+                Scope::Design
+            ),
+            (
+                "capacitance",
+                50.0,
+                RiseFall::Both,
+                PathClass::Both,
+                Scope::Design
+            ),
+            (
+                "fanout",
+                4.0,
+                RiseFall::Both,
+                PathClass::Both,
+                Scope::Design
+            ),
+        ]
+    );
+}
+
+/// A limit on a clock keeps its clock, its edge and its path class (`-clock_path`,
+/// `-data_path`).
+#[test]
+fn the_limits_of_a_clock_keep_the_clock_the_edge_and_the_path_class() {
+    let c = of(
+        "set_max_transition -rise -clock_path 0.3 [get_clocks clk]\n\
+                set_max_transition -fall -data_path 0.25 [get_clocks clk]\n\
+                set_max_capacitance -data_path 0.04 [get_clocks clk]\n",
+    );
+    let clk = || Scope::Clock("clk".to_owned());
+    assert_eq!(
+        drc_of(&c),
+        [
+            ("transition", 300.0, RiseFall::Rise, PathClass::Clock, clk()),
+            ("transition", 250.0, RiseFall::Fall, PathClass::Data, clk()),
+            ("capacitance", 40.0, RiseFall::Both, PathClass::Data, clk()),
+        ]
+    );
+}
+
+/// A limit on a pin or a port of the top stays with the top.
+#[test]
+fn the_limits_on_pins_and_ports_of_the_top_stay_with_the_top() {
+    let c = of("set_max_transition 0.2 [get_ports c]\n\
+                set_max_fanout 3 [get_ports c]\n");
+    assert_eq!(drc_of(&c), []);
 }
 
 /// The exceptions between clocks are copied, one for each check.

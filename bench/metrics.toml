@@ -1586,6 +1586,14 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
+key = "drc_before.units"
+stage = "synth"
+label = "drc_before: block units read (absent without a shared block)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "buffer.nets_selected"
 stage = "synth"
 label = "buffer: nets selected"
@@ -11808,6 +11816,14 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
+key = "drc_after.units"
+stage = "synth"
+label = "drc_after: block units read (absent without a shared block)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "drc.violations"
 stage = "cts"
 label = "drc: violations"
@@ -11815,6 +11831,14 @@ unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
+
+[[metric]]
+key = "drc.units"
+stage = "cts"
+label = "drc: block units read (absent without a shared block)"
+unit = ""
+digits = 0
+better = "none"
 
 [[metric]]
 key = "place_check.violations"
@@ -13167,6 +13191,10 @@ key = "timing_flat.violations"
 ignore = true
 
 [[metric]]
+key = "timing_flat.units"
+ignore = true
+
+[[metric]]
 key = "front_grt.gcell_dbu"
 ignore = true
 
@@ -13694,7 +13722,7 @@ better = "none"
 [[metric]]
 key = "remap.units"
 stage = "synth"
-label = "remap: block units remapped once each (0 without a shared block)"
+label = "remap: block units remapped once each (absent without a shared block)"
 unit = ""
 digits = 0
 better = "none"

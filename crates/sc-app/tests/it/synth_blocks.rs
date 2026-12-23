@@ -18,26 +18,26 @@ use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-fn registry() -> Arc<Registry> {
+pub(crate) fn registry() -> Arc<Registry> {
     let build = BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false);
     Arc::new(Registry::standard(&build).unwrap())
 }
 
-fn input(ir: &mut WordIr, m: WModuleId, name: &str, width: u32) -> ValueId {
+pub(crate) fn input(ir: &mut WordIr, m: WModuleId, name: &str, width: u32) -> ValueId {
     let op = ir
         .add_op(m, OpSpec::Input { name, width }, None, None)
         .unwrap();
     ValueId::new(ir.op_results(op).start)
 }
 
-fn nary(ir: &mut WordIr, m: WModuleId, kind: OpKind, args: &[ValueId]) -> ValueId {
+pub(crate) fn nary(ir: &mut WordIr, m: WModuleId, kind: OpKind, args: &[ValueId]) -> ValueId {
     let op = ir
         .add_op(m, OpSpec::Nary { kind, args }, None, None)
         .unwrap();
     ValueId::new(ir.op_results(op).start)
 }
 
-fn constant(ir: &mut WordIr, m: WModuleId, width: u32, v: u64) -> ValueId {
+pub(crate) fn constant(ir: &mut WordIr, m: WModuleId, width: u32, v: u64) -> ValueId {
     let bits = Bits::from_u64(width, v).unwrap();
     let op = ir.add_op(m, OpSpec::Const(&bits), None, None).unwrap();
     ValueId::new(ir.op_results(op).start)
@@ -121,7 +121,11 @@ fn ctx(reg: &Registry, set: &[(&str, KnobValue)]) -> Ctx {
     ctx_of(reg, set, design())
 }
 
-fn ctx_of(reg: &Registry, set: &[(&str, KnobValue)], design: (WordIr, WModuleId)) -> Ctx {
+pub(crate) fn ctx_of(
+    reg: &Registry,
+    set: &[(&str, KnobValue)],
+    design: (WordIr, WModuleId),
+) -> Ctx {
     let mut c = Ctx::new(Db::new());
     let mut knobs = KnobValues::new();
     for k in reg.knobs() {
@@ -306,7 +310,7 @@ fn a_block_used_three_times_is_one_module_whatever_its_instances_tie() {
 }
 
 /// Runs the commands in order, each with no parameters.
-fn steps(reg: &Registry, c: &mut Ctx, ids: &[&str]) {
+pub(crate) fn steps(reg: &Registry, c: &mut Ctx, ids: &[&str]) {
     for id in ids {
         call(reg, c, id, json!({}))
             .unwrap_or_else(|e| panic!("{id}: {} {}", e.code().as_str(), e.message));
@@ -315,7 +319,7 @@ fn steps(reg: &Registry, c: &mut Ctx, ids: &[&str]) {
 
 /// Runs the stage `id` of `synthesize` when it is one (`lower`, `dce`, `map`, `uniquify`), else
 /// the registered command of that id.
-fn call(reg: &Registry, c: &mut Ctx, id: &str, p: Value) -> Result<Value, Diagnostic> {
+pub(crate) fn call(reg: &Registry, c: &mut Ctx, id: &str, p: Value) -> Result<Value, Diagnostic> {
     if matches!(
         id,
         "lower" | "datapath" | "dce" | "logic_opt" | "map" | "uniquify" | "remap" | "ties"
@@ -1791,7 +1795,7 @@ fn zero_or_several_tops_are_refused_by_lower() {
 }
 
 /// Reads the SDC `text` into the design of `c`.
-fn read_sdc(reg: &Registry, c: &mut Ctx, text: &str) {
+pub(crate) fn read_sdc(reg: &Registry, c: &mut Ctx, text: &str) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("d.sdc");
     std::fs::write(&file, text).unwrap();
@@ -3349,7 +3353,7 @@ fn remap_and_ties(uses: usize, threads: usize) -> (Value, Value, usize, String, 
 }
 
 /// The flow up to the map, with the block `adder` marked and no `uniquify`.
-fn block_flow(reg: &Registry, design: (WordIr, WModuleId)) -> Ctx {
+pub(crate) fn block_flow(reg: &Registry, design: (WordIr, WModuleId)) -> Ctx {
     let mut c = ctx_of(reg, &[], design);
     read_sdc(
         reg,

@@ -39,6 +39,33 @@ pub fn falls_back(e: &Diagnostic) -> bool {
     ) || ("TIM0836"..="TIM0844").contains(&c)
 }
 
+/// A refusal of the units: the stage or command fails with the code of the reason, since no
+/// copy of a block was made to time it alone.
+#[must_use]
+pub fn needs_copies_first(mut e: Diagnostic) -> Diagnostic {
+    if falls_back(&e) {
+        e.message = format!(
+            "{}; run `synthesize -from uniquify -to uniquify` first to give each instance of a block a copy of its own",
+            e.message
+        );
+    }
+    e
+}
+
+/// The live instances of each module, in one pass over the instance column (not one per block).
+#[must_use]
+pub fn instance_counts(d: &sc_db::Design) -> std::collections::BTreeMap<ModuleId, u32> {
+    let mut counts = std::collections::BTreeMap::new();
+    for i in 0..d.insts.len() {
+        if let (true, sc_db::MasterRef::Module(c)) = (*d.insts.alive.get(i), *d.insts.master.get(i))
+        {
+            let n: &mut u32 = counts.entry(c).or_insert(0);
+            *n = n.saturating_add(1);
+        }
+    }
+    counts
+}
+
 /// An error of the build of the top with cut blocks, as the units read it: the top has no cell of
 /// a block, so a name of the constraints that lies inside one resolves to nothing there
 /// (`TIM0201`), which is `TIM0838` for the units.
@@ -97,9 +124,24 @@ impl Units {
         drop_clock: bool,
     ) -> Result<Units, Diagnostic> {
         let tk = sc_timing::TimingKnobs::from_values(&env.knobs)?;
-        let wk = sc_timing::WireKnobs::from_values(&env.knobs)?;
         // The regime of the units is the gain regime, as the leases read it.
-        let gk = Regime::Gain.knobs(&tk);
+        Units::build_with(env, db, defs, drop_clock, Regime::Gain.knobs(&tk))
+    }
+
+    /// [`Units::build`] with the timer knobs `gk` the units are timed with, for a reader that
+    /// has a regime of its own (the design-rule check reads the Liberty tables). The wire knobs
+    /// are those of `env`.
+    ///
+    /// # Errors
+    /// As [`Units::build`].
+    pub fn build_with(
+        env: &Env,
+        db: &Db,
+        defs: &[ModuleId],
+        drop_clock: bool,
+        gk: sc_timing::TimingKnobs,
+    ) -> Result<Units, Diagnostic> {
+        let wk = sc_timing::WireKnobs::from_values(&env.knobs)?;
         let _phase = env.live.phase("unit_boundary");
         let snap = db.snapshot();
         let mut copies: Vec<BlockCopy> = Vec::with_capacity(defs.len());
@@ -122,8 +164,8 @@ impl Units {
         let first = exchange_of(env, &snap, &copies, (&gk, &wk))?;
         Ok(Units {
             copies,
-            block_seed: first.for_blocks,
-            top_seed: first.for_top,
+            block_seed: first.top_seeding(),
+            top_seed: first.block_seeding(),
             gk,
             wk,
         })
@@ -134,6 +176,28 @@ impl Units {
     /// # Errors
     /// The errors of the timers and of the readers of the ports.
     pub fn exchange(&self, env: &Env, top: &sc_db::Snapshot) -> Result<Seeds, Diagnostic> {
+        let x = self.exchanged(env, top)?;
+        Ok(Seeds {
+            for_blocks: x.top_seeding(),
+            for_top: x.block_seeding(),
+            notes: x.notes.clone(),
+        })
+    }
+
+    /// The exchange of the port times between the top `top` and the copies as they are now,
+    /// with the timers of its last round: the top with its blocks cut and each block, seeded with
+    /// the times of the other side and updated. Readers of one scenario (`Scenario(0)`) read
+    /// them without a build of their own.
+    ///
+    /// Memory: the timers of the top and of every block at once.
+    ///
+    /// # Errors
+    /// As [`Units::exchange`].
+    pub fn exchanged(
+        &self,
+        env: &Env,
+        top: &sc_db::Snapshot,
+    ) -> Result<sc_timing::Exchange, Diagnostic> {
         exchange_of(env, top, &self.copies, (&self.gk, &self.wk))
     }
 }
@@ -144,13 +208,8 @@ fn exchange_of(
     top: &sc_db::Snapshot,
     copies: &[BlockCopy],
     (gk, wk): (&sc_timing::TimingKnobs, &sc_timing::WireKnobs),
-) -> Result<Seeds, Diagnostic> {
+) -> Result<sc_timing::Exchange, Diagnostic> {
     let snaps: Vec<sc_db::Snapshot> = copies.iter().map(|c| c.db().snapshot()).collect();
     let refs: Vec<&sc_db::Snapshot> = snaps.iter().collect();
-    let x = sc_timing::exchange(top, &refs, (gk, wk), Scenario(0), &env.job)?;
-    Ok(Seeds {
-        for_blocks: x.top_seeding(),
-        for_top: x.block_seeding(),
-        notes: x.notes.clone(),
-    })
+    sc_timing::exchange(top, &refs, (gk, wk), Scenario(0), &env.job)
 }

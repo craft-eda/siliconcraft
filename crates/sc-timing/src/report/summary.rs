@@ -55,16 +55,25 @@ pub struct AutoHistogram {
 /// [`MAX_BINS`]. `first` is a multiple of the width, so 0 is always an edge and no bin holds both
 /// failing and passing endpoints. `-0.0` is written `0.0`.
 #[must_use]
+pub fn auto_histogram(slacks: &[f64]) -> AutoHistogram {
+    weighted_histogram(slacks.iter().map(|&s| (s, 1)))
+}
+
+/// [`auto_histogram`] of slacks that each count a weight given with it: the units of a design with
+/// blocks, where an endpoint of a block counts once for each instance of the block. The bin
+/// width and the first edge come from the least and the greatest slack, whatever the weights.
+/// The iterator is read twice.
+#[must_use]
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_precision_loss,
     reason = "bin indices are small non-negative whole numbers"
 )]
-pub fn auto_histogram(slacks: &[f64]) -> AutoHistogram {
+pub fn weighted_histogram(slacks: impl Iterator<Item = (f64, u64)> + Clone) -> AutoHistogram {
     let (lo, hi) = slacks
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &s| {
+        .clone()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), (s, _)| {
             (a.min(s), b.max(s))
         });
     if !lo.is_finite() {
@@ -88,9 +97,9 @@ pub fn auto_histogram(slacks: &[f64]) -> AutoHistogram {
     let first_ix = (lo / width).floor();
     let bins = ((hi / width).floor() - first_ix) as usize + 1;
     let mut counts = vec![0_u64; bins];
-    for &s in slacks {
+    for (s, w) in slacks {
         let ix = (((s / width).floor() - first_ix) as usize).min(bins - 1);
-        counts[ix] += 1;
+        counts[ix] += w;
     }
     AutoHistogram {
         width,

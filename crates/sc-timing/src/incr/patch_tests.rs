@@ -850,6 +850,12 @@ const READERS: &[(&str, &str, usize, &str)] = &[
     ),
     (".dont_touch", "timer.rs", 1, "read per call"),
     (".dont_touch", "view.rs", 1, "read per call"),
+    (
+        "res.drc",
+        "boundary/cons.rs",
+        1,
+        "read once from a built timer to make the constraints of a block; no timer keeps the result",
+    ),
     ("res.drc", "drc.rs", 1, "read per query (`DrcIndex::new`)"),
     ("res.drc", "incr/renumber.rs", 1, "follows a renumbering"),
 ];

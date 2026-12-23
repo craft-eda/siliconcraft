@@ -344,6 +344,10 @@ pub const SERVED_NO_FILE: Code = Code::error("APP1421");
 pub const SERVED_DRC_NOT_RUN: Code = Code::error("APP1422");
 /// A timing command names a scenario the design does not have.
 pub const UNKNOWN_SCENARIO: Code = Code::error("APP1425");
+/// A design with blocks read as units has more than one scenario.
+pub const UNIT_ONE_SCENARIO: Code = Code::error("APP1471");
+/// The fanout of a net that crosses a block cannot be checked in the units of a design with blocks.
+pub const UNIT_FANOUT: Code = Code::error("APP1472");
 /// A step times one corner of a design that has more.
 pub const STEP_ONE_CORNER: Code = Code::note("APP1427");
 /// The rules file and the library have different numbers of routing layers.
@@ -1196,6 +1200,16 @@ pub const CODES: &[CodeInfo] = &[
         code: UNKNOWN_SCENARIO,
         summary: "a timing command names a scenario the design does not have",
         explanation: "The `scenario` parameter of a timing command names a scenario that the timer does not time. The message names it and lists the scenarios of the design (`timing.scenarios`). Give one of them, or leave `scenario` out for the worst over the scenarios. Severity: error.",
+    },
+    CodeInfo {
+        code: UNIT_ONE_SCENARIO,
+        summary: "a design with blocks is read as units, which time the first scenario only",
+        explanation: "`timing.drc` and `timing.summary` read a design with a block that several instances use as units: the top with its blocks cut, and each block as a design of its own, with the times at the ports exchanged between them. The exchange times the first scenario only, and the design has more than one scenario (`timing.scenarios`). The message gives the number of scenarios. Run `synthesize -from uniquify -to uniquify` first to give each instance of a block a copy of its own, so that every scenario is timed. Severity: error.",
+    },
+    CodeInfo {
+        code: UNIT_FANOUT,
+        summary: "the fanout of a net that crosses a block cannot be checked in the units of a design with blocks",
+        explanation: "`timing.drc` reads a design with a block that several instances use as units: the top with its blocks cut, and each block as a design of its own. The fanout of a net is the sum of the `fanout_load` of its sinks, and a net that crosses a block has sinks on both sides, so no unit holds all of them. A net that crosses a block has a fanout limit (`set_max_fanout`, or `max_fanout` or `default_max_fanout` of the library). The message gives the number of such nets. Run `synthesize -from uniquify -to uniquify` first to give each instance of a block a copy of its own, so that the nets are whole. Severity: error.",
     },
     CodeInfo {
         code: EXTRACT_LAYER_COUNT,
