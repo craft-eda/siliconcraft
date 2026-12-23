@@ -125,6 +125,10 @@ flowchart TD
   3. Both words are written as `sum 2^i x_i` modulo `2^w` and rewritten by their adders: a sum is `x + y + z - 2 M(x, y, z)`, a carry is `M(x, y, z)`, where the majority `M` stays one symbol, so carries and sums cancel whatever the form of the final adder. This is the backward rewriting of the algebraic checkers [@ritirc17; @kaufmann19]; adders in flat logic and a symbol for the carry are in VeSCMul [@temel24] too. What is left of the difference (Booth rows against AND rows) is one polynomial over the nodes, linear in each. Its last node is replaced by what its gate reads, and so on, until nothing is left.
   4. When the difference is 0 modulo `2^w`, the bits are equal one by one, because a number below `2^w` has one binary form.
 
+  Where the difference of two words is not 0, its lowest bit can name an adder that no gate showed: a node that is the XOR of the one or two others there, or that is the majority left there. That is one more guess, asked like the others.
+
+  *Carries inside a word* (`SharedOpts::carries`, off by default). The sums of a word can be merged while the carries into them are still two nodes, because the two sides add other rows. A carry-select or a prefix adder then keeps those carries, and what reads them stays open. Such a carry is the top bit of a word of its own, the bits below it and the carry. It is asked with the merges from before its word, since after them the logic that shows why the carries are equal is gone. It is a word like any other in the proof list. A wide word has hundreds of carries, so the check of the synthesis steps leaves this off: on a multiply-add of 53 bits it took up to seven times the work.
+
   Steps 1 to 3 are a search and are not trusted. A word is used only when the solver has proved every adder in it, sums and carries, and a second pass that knows only the list of adders with their multiples finds the difference 0. The inputs of the adders are free variables in the first calls, so that a call has the size of an adder and not of a multiplier; an adder that needs the logic below them is asked again over the leaves. A carry that is proved stands for the majority of its inputs in the calls after it, and only there, so no fact rests on itself. An equality of another task is used only after it is committed.
 
   Each word is a task on a solver of its own, so an integer unit, a multiply-add of single and one of double precision are apart by structure alone. A task has 400000 conflicts at most, and rewrites and terms in proportion to its logic, up to 4 and 8 million; they count as work of the job. When they end, or the word is wrong, the sweep goes on without it. When an adder is refused, the bits below it can still be a word. After a word of at least four new bits the logic over it is swept and the search runs again, up to 8 times. Before the search the open pairs get more conflicts as long as that costs at most an eighth of the work so far, so a design with a few hard pairs and no arithmetic seldom pays for it.
@@ -458,12 +462,12 @@ What the choices rest on:
 
 Tests: `tests/it/steps.rs` repeats every parity and word with its own arithmetic, and `tests/it/fuzz.rs` runs it over small sums of products in all architectures with seeded errors, some of them on one assignment only.
 
-Known gaps: some products of 64 bits keep their upper bits open (the table), where several gates agree with one majority and the search takes the wrong one. A word has at most 256 bits. A search on `cvfpu.full` costs a fifth more instructions, because its adders are found and its last pairs still need the solver. The cones of `cvfpu.full` do not close: there the netlist has almost no node equal to one of the source above the operands.
+Known gaps: some products of 64 bits keep their upper bits open (the table), where several gates agree with one majority and the search takes the wrong one. A word has at most 256 bits. A search on `cvfpu.full` costs a fifth more instructions, because its adders are found and its last pairs still need the solver. The cones of `cvfpu.full` do not close with free values for the undefined bits of gold: its sums agree only where gold is defined.
 
 ## Revisit when
 
 - a word stays open whose adders are found, or a datapath of the corpus costs more than its share of the check: then the limits of a block and the choice of adders;
-- the sums of a design agree only under a condition of the result (as in `cvfpu.full`): then case splits on the controls before the search;
+- a pair stays open because its two sides agree only under a condition: then case splits on the controls, which need a new rule of the proof list;
 
 - Yosys reads the Liberty `statetable` of a clock gate, or the PDK primitive, so that the hand-written model can go;
 - rIC3 reports every property in one run;

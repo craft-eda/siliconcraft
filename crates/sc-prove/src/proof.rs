@@ -81,10 +81,11 @@ impl Proof {
         self.push(a, b, Rule::Parity(k));
     }
 
-    /// Adds a step for each pair of bits of two words that is not one literal yet.
-    pub(crate) fn push_word(&mut self, by: WordProof) {
+    /// Adds a step for each pair of bits of two words, from bit `new` on, that is not one literal
+    /// yet.
+    pub(crate) fn push_word(&mut self, by: WordProof, new: usize) {
         let k = count(&self.words);
-        for &[a, b] in by.bits.iter().filter(|[a, b]| a != b) {
+        for &[a, b] in by.bits[new..].iter().filter(|[a, b]| a != b) {
             self.push(a, b, Rule::Word(k));
         }
         self.words.push(by);

@@ -111,12 +111,19 @@ const ATTEMPTS: usize = 16;
 /// The top bits that are left out for a trial.
 const DROPS: usize = 4;
 
+/// The terms of a difference that is looked at for more adders, at most.
+const CLOSE_TERMS: usize = 4_096;
+
 /// The bits that a start is tried with, and the fewest right bits that make a word.
 const WINDOW: usize = 12;
+const WINDOW_PART: usize = 16;
 const MIN_RIGHT: usize = 3;
 
 /// The times a word is rewritten, each time with what the times before showed.
 const PASSES: usize = 6;
+
+/// The side of an adder that no side showed.
+const EXTRA: usize = 2;
 
 /// The multiples of the facts of one side.
 type Used = BTreeMap<u32, Coef>;
@@ -130,11 +137,53 @@ struct Learnt {
     wrong: BTreeSet<u32>,
 }
 
+/// An adder that no side showed: the output that it is about, the output and the inputs.
+type Guess = (Output, Lit, [Lit; 3]);
+
+/// The adder that makes the terms of `form` with the weight `2^z`, its lowest bit, even: the last
+/// node of at most three, as the XOR of the others, or the only node next to a majority. With the
+/// coefficient of that node.
+fn lowest(form: &Form<Atom>, z: u32) -> Option<(Guess, Coef)> {
+    let low: Vec<(&Atom, Coef)> = form
+        .terms()
+        .filter(|(_, c)| c.trailing_zeros() == z)
+        .take(4)
+        .collect();
+    let mut nodes: Vec<(u32, Coef)> = Vec::new();
+    let mut carry = None;
+    for (a, c) in &low {
+        match **a {
+            Atom::Node(n) => nodes.push((n, *c)),
+            Atom::Product(x, y) => carry = Some([0, x, y]),
+            Atom::Majority(k) => carry = Some(k),
+        }
+    }
+    let (n, c) = nodes.iter().copied().max_by_key(|e| e.0)?;
+    let (output, of) = match (carry, low.len()) {
+        (Some(k), 2) => (Output::Carry, k),
+        (None, 1..=3) => {
+            let mut k = [0; 3];
+            let others = nodes.iter().map(|e| e.0).filter(|&m| m != n);
+            for (k, m) in k.iter_mut().rev().zip(others) {
+                *k = m;
+            }
+            (Output::Sum, k)
+        }
+        _ => return None,
+    };
+    // The bit of the constant is the complement.
+    let compl = form.constant().trailing_zeros() == z;
+    let of = of.map(|k| Lit::new(k, false));
+    Some(((output, Lit::new(n, compl), of), c))
+}
+
 /// How far two words are equal by the adders that were chosen.
 struct Solved {
     /// The number of low bits that are right.
     right: usize,
     used: [Used; 2],
+    /// What the two forms still differed by, as adders by their numbers in [`Block::extra`].
+    extra: Vec<(u32, Coef)>,
 }
 
 /// The proof of one word.
@@ -144,6 +193,8 @@ pub(crate) struct Block<'a, 's> {
     job: &'s Job,
     /// The facts that were refused, by side.
     bad: BTreeSet<(usize, u32)>,
+    /// The adders that a difference of the two forms asked for; their side in `bad` is [`EXTRA`].
+    extra: Vec<Guess>,
     /// The conflicts of a call about an adder over its rows, and over the leaves of the logic.
     calls: [u64; 2],
     rewrites: usize,
@@ -164,6 +215,7 @@ impl<'a, 's> Block<'a, 's> {
             solver,
             job,
             bad: BTreeSet::new(),
+            extra: Vec::new(),
             calls: [ROW_CONFLICTS, INPUT_CONFLICTS],
             rewrites: BLOCK_REWRITES.min(most),
             terms: BLOCK_TERMS.min(most),
@@ -188,7 +240,12 @@ impl<'a, 's> Block<'a, 's> {
         let mut start = 0;
         while start + MIN_RIGHT < bits.len() && start <= first && !self.spent() {
             let near = (start + WINDOW).min(bits.len());
-            let mut right = self.solve(&bits[start..near])?.right;
+            // A start is a guess, and most are wrong: it gets a part of the terms of an expansion.
+            let most = self.call_terms;
+            self.call_terms = most / WINDOW_PART;
+            let right = self.solve(&bits[start..near]);
+            self.call_terms = most;
+            let mut right = right?.right;
             if right == near - start && near < bits.len() {
                 right = right.max(self.solve(&bits[start..])?.right);
             }
@@ -232,7 +289,7 @@ impl<'a, 's> Block<'a, 's> {
                 }
                 continue;
             }
-            let adders = self.net(&s.used);
+            let adders = self.net(&s);
             if let Some(weight) = self.prove_adders(&adders)? {
                 below = weight.min(bits.len() - 1);
                 continue;
@@ -403,8 +460,15 @@ impl<'a, 's> Block<'a, 's> {
         let mut out = Solved {
             right: rest.trailing_zeros().min(w) as usize,
             used: [a, b],
+            extra: Vec::new(),
         };
         if out.right == bits.len() || self.rewrites == 0 {
+            return out;
+        }
+        let (closed, extra) = self.close(&rest, w);
+        if closed == bits.len() {
+            out.right = closed;
+            out.extra = extra;
             return out;
         }
         // A majority that is left can be a deep function: the bits below it are tried alone.
@@ -418,16 +482,59 @@ impl<'a, 's> Block<'a, 's> {
                 .max(zero_modulo(logic, &rest, w, &mut left) as usize);
             self.terms += left;
         }
+        if closed > out.right {
+            out.right = closed;
+            out.extra = extra;
+        }
         out
+    }
+
+    /// Makes the lowest bits of a difference 0 with adders that the two sides did not show: where the
+    /// lowest bit is the sum of at most three nodes, the last of them is the XOR of the others; and
+    /// where it is that of a node and a majority, the node is the carry. Gives the number of low
+    /// bits that are 0 then, and the adders with their multiples.
+    ///
+    /// Each adder is a guess, as those of the two sides are: the solver decides.
+    fn close(&mut self, rest: &Form<Atom>, w: u32) -> (usize, Vec<(u32, Coef)>) {
+        let mut sum = Sum::new(self.adders.logic, None, w);
+        sum.atoms = rest.clone();
+        let mut extra = Vec::new();
+        loop {
+            let z = sum.atoms.trailing_zeros().min(w);
+            let guess = if z == w || sum.atoms.len() > CLOSE_TERMS {
+                None
+            } else {
+                lowest(&sum.atoms, z)
+            };
+            // A leaf is no output of an adder.
+            let gate = |g: &(Guess, Coef)| self.adders.logic.cone.is_gate(g.0.1.node());
+            let Some((fact, c)) = guess.filter(gate) else {
+                return (z as usize, extra);
+            };
+            let k = self.extra.iter().position(|f| *f == fact);
+            let k = k.unwrap_or_else(|| {
+                self.extra.push(fact);
+                self.extra.len() - 1
+            });
+            let k = u32::try_from(k).unwrap_or(u32::MAX);
+            if self.bad.contains(&(EXTRA, k)) {
+                return (z as usize, extra);
+            }
+            let (output, out, of) = fact;
+            let times = if out.is_compl() { c.wrapping_neg() } else { c };
+            self.rewrites = self.rewrites.saturating_sub(1);
+            sum.adder(output, out, of, times);
+            extra.push((k, times));
+        }
     }
 
     /// The adders of both sides with the multiples that are left when the two are subtracted, in
     /// the order of the nodes of each side.
-    fn net(&self, used: &[Used; 2]) -> Vec<Net> {
+    fn net(&self, s: &Solved) -> Vec<Net> {
         type Key = (Output, Lit, [Lit; 3]);
         let mut all: BTreeMap<Key, Net> = BTreeMap::new();
         let mut at = 0;
-        for (side, used) in used.iter().enumerate() {
+        for (side, used) in s.used.iter().enumerate() {
             let found = &self.adders.sides[side];
             let mut list: Vec<(u32, u32)> = used
                 .keys()
@@ -461,6 +568,21 @@ impl<'a, 's> Block<'a, 's> {
         let mut out: Vec<Net> = all.into_values().collect();
         out.retain(|n| n.adder.times != Coef::ZERO);
         out.sort_unstable_by_key(|n| n.at);
+        out.extend(s.extra.iter().map(|&(k, times)| {
+            let (output, out, of) = self.extra[k as usize];
+            Net {
+                at,
+                side: EXTRA,
+                k,
+                adder: Adder {
+                    output,
+                    out,
+                    of,
+                    gate: out.node(),
+                    times,
+                },
+            }
+        }));
         out
     }
 
@@ -680,17 +802,7 @@ fn holds(logic: &Logic, proof: &WordProof) -> bool {
         sum.lit(b, c.wrapping_neg());
     }
     for a in &proof.adders {
-        let c = a.times;
-        sum.lit(a.out, c.wrapping_neg());
-        match a.output {
-            Output::Sum => {
-                for l in a.of {
-                    sum.lit(l, c);
-                }
-                sum.majority(a.of, c.wrapping_mul(Coef::TWO).wrapping_neg());
-            }
-            Output::Carry => sum.majority(a.of, c),
-        }
+        sum.adder(a.output, a.out, a.of, a.times);
     }
     zero_modulo(logic, &sum.atoms, w, &mut { CHECK_TERMS }) == w
 }
@@ -756,9 +868,9 @@ mod tests {
     /// Runs `f` on a block over the longest word of the logic, with no pattern but the random ones.
     fn with_block<T>(logic: &Logic, f: impl FnOnce(&mut Block<'_, '_>, &Bits) -> T) -> T {
         let adders = Adders::new(logic, (1, &[]), &|_| 0).unwrap();
-        let words = adders.words();
+        let words = adders.words(true);
         let (mut solver, job) = (BatSolver::new(), Job::default());
-        f(&mut Block::new(&adders, &mut solver, &job), &words[0])
+        f(&mut Block::new(&adders, &mut solver, &job), &words[0].bits)
     }
 
     /// The value of every node of the logic under [`RARE`].
@@ -811,6 +923,105 @@ mod tests {
         assert!(proof.is_none_or(|p| p.adders.is_empty()));
     }
 
+    /// A word that ends at a carry inside a chain is proved with its top bit, and never when that
+    /// carry is wrong, under whichever assignment.
+    #[test]
+    fn a_carry_inside_a_word_is_proved_as_its_top_bit() {
+        for wrong in [None, Some(3), Some(7)] {
+            let (c, goals) = adders(wrong);
+            let logic = logic(&c, &goals);
+            let adders = Adders::new(&logic, (1, &[]), &|_| 0).unwrap();
+            let inner = adders.words(true).swap_remove(0).inner;
+            assert!(inner.len() + 4 >= N, "{}", inner.len());
+            let v = rare(&logic);
+            let value = |l: Lit| v[l.node() as usize] ^ l.is_compl();
+            let mut refused = 0;
+            for bits in &inner {
+                let (mut solver, job) = (BatSolver::new(), Job::default());
+                let proof = Block::new(&adders, &mut solver, &job).prove(bits).unwrap();
+                let whole = proof.is_some_and(|p| p.bits.len() == bits.len());
+                let right = bits.iter().all(|[a, b]| value(*a) == value(*b));
+                assert_eq!(whole, right, "{wrong:?}: {bits:?}");
+                refused += usize::from(!whole);
+            }
+            assert_eq!(refused > 0, wrong.is_some());
+        }
+    }
+
+    /// `x + y` where one bit of `x` is an XOR, which the second side has in gates that no cut of
+    /// three nodes sees, or its complement. With `wrong` that bit is complemented under [`RARE`].
+    fn hidden(wrong: bool, compl: bool) -> (Cone, Vec<[Lit; 2]>) {
+        const AT: usize = 5;
+        let mut c = Cone::new(LEAVES, 0);
+        let l: Vec<Lit> = (0..LEAVES).map(|i| c.leaf(i).unwrap()).collect();
+        let mut sums = Vec::new();
+        for side in 0..2 {
+            let (mut k, mut sum) = (Lit::FALSE, Vec::new());
+            let bit = if side == 0 {
+                c.xor(l[AT], l[0]).unwrap()
+            } else {
+                c.second_side();
+                let (p, q, t) = (l[AT], l[0], l[1]);
+                // The two products of the XOR, or those of its complement, each over both values of
+                // a third leaf.
+                let mut none = Lit::TRUE;
+                for (p, q) in [(p, !q), (!p, q)] {
+                    for t in [t, !t] {
+                        let m = c.and(q.flip(compl), t).unwrap();
+                        let m = c.and(p, m).unwrap();
+                        none = c.and(none, !m).unwrap();
+                    }
+                }
+                let all = (0..l.len()).fold(Lit::TRUE, |m, j| {
+                    c.and(m, l[j].flip(RARE >> j & 1 == 0)).unwrap()
+                });
+                let bit = none.flip(!compl);
+                if wrong { c.xor(bit, all).unwrap() } else { bit }
+            };
+            for i in 0..N {
+                let (a, b) = (if i == AT { bit } else { l[i] }, l[N + i]);
+                let p = c.xor(a, b).unwrap();
+                sum.push(c.xor(p, k).unwrap());
+                let (g, t) = (c.and(a, b).unwrap(), c.and(p, k).unwrap());
+                k = !c.and(!g, !t).unwrap();
+            }
+            sum.push(k);
+            sums.push(sum);
+        }
+        let pairs = sums[0].iter().zip(&sums[1]).map(|(&a, &b)| [a, b]);
+        let pairs = pairs.collect();
+        (c, pairs)
+    }
+
+    #[test]
+    fn a_sum_that_no_gate_shows_is_taken_from_the_difference() {
+        let mut signs = [false; 2];
+        for compl in [false, true] {
+            let (c, goals) = hidden(false, compl);
+            let l = logic(&c, &goals);
+            let (proof, extra) = with_block(&l, |b, bits| {
+                (b.prove(bits).unwrap().unwrap(), b.extra.clone())
+            });
+            assert_eq!(proof.bits.len(), N + 1);
+            let of = |g: &&Guess| {
+                let mut all = proof.adders.iter();
+                all.any(|a| (a.output, a.out, a.of) == **g)
+            };
+            let used = extra.iter().find(of);
+            signs[usize::from(used.unwrap().1.is_compl())] = true;
+        }
+        assert_eq!(signs, [true; 2], "the output and its complement");
+        // The same guess where it is wrong under one assignment: nothing from that bit on.
+        let (c, goals) = hidden(true, false);
+        let l = logic(&c, &goals);
+        let proof = with_block(&l, |b, bits| b.prove(bits).unwrap());
+        let v = rare(&l);
+        let value = |l: Lit| v[l.node() as usize] ^ l.is_compl();
+        for [a, b] in proof.into_iter().flat_map(|p| p.bits) {
+            assert_eq!(value(a), value(b));
+        }
+    }
+
     /// A list with one entry that is no adder, whichever output it is about and wherever it is.
     #[test]
     fn an_entry_that_is_no_adder_is_refused() {
@@ -818,8 +1029,8 @@ mod tests {
         let logic = logic(&c, &goals);
         for at in 0..24 {
             with_block(&logic, |b, bits| {
-                let used = b.solve(bits).unwrap().used;
-                let mut list = b.net(&used);
+                let s = b.solve(bits).unwrap();
+                let mut list = b.net(&s);
                 assert_eq!(b.prove_adders(&list).unwrap(), None);
                 let at = at % list.len();
                 list[at].adder.out = !list[at].adder.out;

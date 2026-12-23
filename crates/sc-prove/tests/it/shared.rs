@@ -21,6 +21,7 @@ use crate::steps::check;
 const SMALL: SharedOpts = SharedOpts {
     pairs: 4,
     conflicts: 100,
+    carries: false,
 };
 
 fn opts(local: bool) -> ProveOpts {
@@ -165,6 +166,7 @@ fn the_outcome_is_the_same_at_any_thread_count() {
     let shared = SharedOpts {
         pairs: 32,
         conflicts: 500,
+        carries: false,
     };
     let at = |threads: usize| {
         let job = Job::default();
@@ -302,6 +304,7 @@ fn a_task_without_conflicts_still_asks_one_pair() {
     let shared = SharedOpts {
         pairs: 4,
         conflicts: 0,
+        carries: false,
     };
     for hints in [&[][..], &hints] {
         let t = Task {

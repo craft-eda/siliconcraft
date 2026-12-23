@@ -12,7 +12,9 @@
 //!
 //! An open bit whose values in the samples are those of no flop, or that a round takes out of its
 //! class, tries the flops of the other bits of its register, one after the other. An undefined value
-//! that a register stored is a reason: the netlist has another value there.
+//! that a register stored is a reason: the netlist has another value there. Where the next value of
+//! an open bit is undefined, several parts of a class that splits can agree with it; it takes the
+//! first and tries the others when that one is wrong.
 //!
 //! Then the points of the open bits are asked alone. A failure shows a state of the map; it is
 //! completed to a state of the partition and refines it too. A failure that splits nothing takes
@@ -35,7 +37,7 @@ use sc_kernel::{Job, try_map};
 use super::graph::mix;
 use super::map::{Entry, RegisterMap, Source, constant};
 use super::points::{self, Answer, Effort, Point};
-use super::samples::Trail;
+use super::samples::{self, Trail};
 use super::view::{Word, get, next_of, reached, run};
 
 /// The words of 64 states of one round.
@@ -213,9 +215,10 @@ impl Classes {
         // The parts of each class in the order of the flops, and the part of each row. The constant
         // is a part of its class.
         let zero = [0; WORDS];
-        let mut parts: BTreeMap<u32, Vec<(Row, u32)>> = BTreeMap::new();
+        // Each part has its row, its class and its first flop.
+        let mut parts: BTreeMap<u32, Vec<(Row, u32, Option<usize>)>> = BTreeMap::new();
         let mut part_of: BTreeMap<(u32, Row), u32> = BTreeMap::new();
-        parts.insert(CONSTANT, vec![(zero, CONSTANT)]);
+        parts.insert(CONSTANT, vec![(zero, CONSTANT, None)]);
         part_of.insert((CONSTANT, zero), CONSTANT);
         let mut changed = false;
         for (k, r) in live.iter().zip(flops) {
@@ -232,7 +235,7 @@ impl Classes {
                     self.count += 1;
                     self.count - 1
                 };
-                of.push((r, c));
+                of.push((r, c, Some(*k)));
                 c
             });
         }
@@ -247,7 +250,18 @@ impl Classes {
                 part_of.get(&(m.class, r)).copied()
             } else {
                 let agrees = |p: &Row| (0..WORDS).all(|w| (p[w] ^ r[w]) & !undefined[w] == 0);
-                of.iter().find(|p| agrees(&p.0)).map(|p| p.1)
+                let mut agreeing = of.iter().filter(|p| agrees(&p.0));
+                let first = agreeing.next().map(|p| p.1);
+                // The other parts that agree are tried when the first turns out to be wrong.
+                let list = self.spare.entry(*k).or_default();
+                let at = list.len();
+                for (_, _, f) in agreeing.take(TRIED) {
+                    let not = f.is_some_and(|f| self.flops[f].flip) != m.flip;
+                    if !list.contains(&(*f, not)) {
+                        list.insert(at, (*f, not));
+                    }
+                }
+                first
             };
             match part {
                 Some(c) => {
@@ -529,7 +543,7 @@ pub(super) struct Guessed {
 pub(super) fn complete(
     step: &Step,
     map: &mut RegisterMap,
-    trail: &Trail,
+    reset_steps: u32,
     effort: &Effort,
     job: &Job,
 ) -> Result<Guessed, Diagnostic> {
@@ -542,6 +556,7 @@ pub(super) fn complete(
         return Ok(out);
     }
     let named = map.clone();
+    let trail = &samples::beside(step, &named, &open, reset_steps, effort.seed)?;
     let mut refine = Refine::new(step, &named, trail, &open, effort.seed);
     refine.settle_all()?;
     let mut all = refine.classes.guesses(step, &named, trail);

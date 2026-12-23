@@ -1,15 +1,21 @@
-//! One simulation of the step from reset: the trail of each register bit, for the map.
+//! Runs of the netlist from reset, with the resets active in the reset phase and inactive after it, in
+//! which gold follows the netlist: what each register bit did ([`beside`]), for the map.
 //!
-//! Both sides run on their own registers, the resets active in the reset phase and inactive after
-//! it. An undefined bit of gold has a random value. The simulation is untrusted: its results are
-//! guesses of the map.
+//! The runs are untrusted: their results are guesses of the map.
 
-use sc_equiv_aig::Aig;
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
+use sc_api::diag::Diagnostic;
 use sc_equiv_aig::aig::Node;
-use sc_equiv_model::step::Step;
-use sc_equiv_search::simulate::{Hold, RunKind, SimModel, sample_run};
+use sc_equiv_aig::{Aig, Init, Lit};
+use sc_equiv_model::step::{GoldBit, Step};
+use sc_kernel::try_map;
 
 use super::graph::mix;
+use super::map::RegisterMap;
+use super::report::name_of;
+use super::view::{Word, get, next_of, reached, run};
 
 /// The steps after the reset phase, a value of our own.
 const STEPS: u32 = 64;
@@ -51,30 +57,247 @@ impl Trail {
     }
 }
 
-/// Runs `rounds` rounds of 64 patterns.
-pub(super) fn take(step: &Step, rounds: u32, reset_steps: u32, seed: u64) -> Trail {
-    let steps = STEPS.saturating_add(reset_steps);
-    let (model, kind) = if step.resets.is_empty() {
-        (SimModel::new(&step.aig), RunKind::Random)
-    } else {
-        let hold = Hold {
-            resets: step.resets.iter().map(|r| (r.0.clone(), r.1)).collect(),
-            reset_steps: reset_steps as usize,
-            steps,
-        };
-        (SimModel::held(&step.aig, &hold), RunKind::Held)
-    };
-    let latches = step.aig.latches();
-    let mut trail = Trail(vec![None; latches.len()]);
-    sample_run(&model, rounds, steps, seed, kind, |s| {
-        if s.step < reset_steps as usize {
-            return;
+/// The words of 64 runs that [`beside`] takes.
+const WORDS_BESIDE: u64 = 4;
+
+/// The times that [`beside`] runs at most.
+const PASSES: u32 = 8;
+
+/// The other values that are tried for the bits that an undefined value reached. One finds what an
+/// enable of two such bits lets through only with luck.
+const ALTERNATIVES: usize = 24;
+
+/// The register bits after one step, 64 runs in a word.
+struct Row {
+    /// The flops of the netlist.
+    imp: Vec<u64>,
+    /// The next values of the open gold bits.
+    gold: Vec<u64>,
+    /// The runs in which an undefined value reached the open gold bit.
+    loose: Vec<u64>,
+}
+
+/// The flop that an open gold bit follows, by position in [`Step::imp`], and whether it is the
+/// complement.
+type Follows = Vec<Option<(usize, bool)>>;
+
+/// What every flop, and every gold register bit in `open`, did in runs of the netlist from reset
+/// in which the gold register bits with an entry follow the netlist.
+///
+/// On its own registers a gold bit goes its own way after the first undefined value that reaches a
+/// control register, and then agrees with no flop that stands for it. An open bit that an undefined
+/// value reached is compared with the flops where none did, and follows one that agrees in the
+/// next pass: one of its own register, else the one whose name ends most alike. That gives the bits that read it their values,
+/// so it goes on until no bit changes its flop.
+///
+/// Each word is a task. Cost: at most [`PASSES`] passes, each with one evaluation of the logic for
+/// each step and word, and [`ALTERNATIVES`] more after an undefined value was stored. Memory: 8 bytes
+/// for each variable of the step and evaluation, so 200 bytes for each thread of at most
+/// [`WORDS_BESIDE`], and the values of the flops and the open bits in all steps.
+///
+/// # Errors
+/// A diagnostic of the parallel map (a cancel).
+pub(super) fn beside(
+    step: &Step,
+    map: &RegisterMap,
+    open: &[usize],
+    reset_steps: u32,
+    seed: u64,
+) -> Result<Trail, Diagnostic> {
+    let lockstep = Lockstep::new(step, map, open, reset_steps, seed);
+    let mut follows: Follows = vec![None; open.len()];
+    let mut rows = lockstep.rows(&follows)?;
+    for _ in 1..PASSES {
+        let new = try_map(open, |i, _| Ok(lockstep.flop_of(&rows, i, follows[i])))?;
+        if new == follows {
+            break;
         }
-        for (k, l) in latches.iter().enumerate() {
-            for w in &s.row(l.var)[..s.words()] {
-                trail.add(k, *w);
+        follows = new;
+        rows = lockstep.rows(&follows)?;
+    }
+    let mut trail = Trail(vec![None; step.aig.latches().len()]);
+    let place = |v: u32| match step.aig.node(v) {
+        Some(Node::Latch(id)) => Some(id.index()),
+        _ => None,
+    };
+    for r in rows {
+        let bits = follows.iter().zip(&r.gold);
+        let bits = bits.map(|(f, own)| f.map_or(*own, |f| followed(&r.imp, f)));
+        let bits = open.iter().map(|k| step.gold[*k].latch.var()).zip(bits);
+        let flops = step.imp.iter().map(|l| l.var()).zip(r.imp.iter().copied());
+        for (v, x) in flops.chain(bits) {
+            if let Some(k) = place(v) {
+                trail.add(k, x);
             }
         }
-    });
-    trail
+    }
+    Ok(trail)
+}
+
+fn followed(imp: &[u64], (flop, not): (usize, bool)) -> u64 {
+    if not { !imp[flop] } else { imp[flop] }
+}
+
+/// The runs of [`beside`].
+struct Lockstep<'a> {
+    step: &'a Step,
+    map: &'a RegisterMap,
+    open: &'a [usize],
+    reset_steps: u32,
+    seed: u64,
+    live: Vec<bool>,
+    /// The position of each flop by variable plus 1, 0 for another variable.
+    at: Vec<u32>,
+    /// The position of each open bit in `open`.
+    open_at: BTreeMap<usize, usize>,
+}
+
+impl<'a> Lockstep<'a> {
+    fn new(
+        step: &'a Step,
+        map: &'a RegisterMap,
+        open: &'a [usize],
+        reset_steps: u32,
+        seed: u64,
+    ) -> Lockstep<'a> {
+        let roots = step.imp.iter().filter_map(|l| next_of(&step.aig, l.var()));
+        let own = open.iter().map(|k| &step.gold[*k]);
+        let own = own.flat_map(|g| [g.next, g.undefined]);
+        let live = reached(step, roots.chain(own));
+        let mut at = vec![0u32; step.aig.num_vars() as usize + 1];
+        for (l, k) in step.imp.iter().zip(1..) {
+            at[l.var() as usize] = k;
+        }
+        Lockstep {
+            step,
+            map,
+            open,
+            reset_steps,
+            seed,
+            live,
+            at,
+            open_at: open.iter().copied().zip(0..).collect(),
+        }
+    }
+
+    /// The values of all variables in step `t` of the runs with `salt`: the flops at `imp`, the
+    /// open bits at `gold`.
+    fn values(&self, (salt, t): (u64, u32), imp: &[u64], gold: &[u64]) -> Vec<u64> {
+        let now = mix(salt ^ u64::from(t + 1));
+        let flop = |v: u32| (self.at[v as usize] as usize).checked_sub(1);
+        run(self.step, &self.live, &mut Word, &mut |_, v| {
+            if let Some(k) = flop(v) {
+                return imp[k];
+            }
+            if let Some(k) = self.map.bit(v) {
+                return match self.map.stands_for(v) {
+                    Some(l) if l.is_const() => u64::from(l == Lit::TRUE).wrapping_neg(),
+                    Some(l) => flop(l.var()).map_or(0, |k| followed(imp, (k, l.is_negated()))),
+                    None => self.open_at.get(&k).map_or(0, |i| gold[*i]),
+                };
+            }
+            match self.step.resets.iter().find(|r| r.2.var() == v) {
+                Some(r) if (t < self.reset_steps) == r.1 => u64::MAX,
+                Some(_) => 0,
+                None => mix(now ^ mix(u64::from(v))),
+            }
+        })
+    }
+
+    /// The value of a latch at the start.
+    fn start(&self, v: u32, salt: u64) -> u64 {
+        match self.step.aig.node(v) {
+            Some(Node::Latch(id)) => match self.step.aig.latch(id).map(|l| l.init) {
+                Some(Init::Zero) => 0,
+                Some(Init::One) => u64::MAX,
+                _ => mix(salt ^ mix(u64::from(v))),
+            },
+            _ => 0,
+        }
+    }
+
+    /// One pass: the registers after each step that the reset phase leaves, word by word.
+    fn rows(&self, follows: &Follows) -> Result<Vec<Row>, Diagnostic> {
+        let step = self.step;
+        let words: Vec<u64> = (0..WORDS_BESIDE).collect();
+        let runs = try_map(&words, |_, w| {
+            let salt = mix(self.seed ^ 0x6265_7369_6465 ^ (w << 48));
+            let start = |l: Lit| self.start(l.var(), salt);
+            let mut imp: Vec<u64> = step.imp.iter().map(|l| start(*l)).collect();
+            let latches = self.open.iter().map(|k| step.gold[*k].latch);
+            let mut gold: Vec<u64> = latches.map(start).collect();
+            // Where an undefined value reached an open bit. The same runs with the other value there,
+            // in all these bits and in some halves of them, show what it reaches in the next step.
+            let mut loose = vec![0u64; gold.len()];
+            let mut rows = Vec::new();
+            for t in 0..STEPS + self.reset_steps {
+                let vals = self.values((salt, t), &imp, &gold);
+                let of = |l: Lit| get(&Word, &vals, l);
+                let half =
+                    |k: usize| mix(salt ^ mix(0x6861_6c66 << 32 | (k as u64) << 16 | u64::from(t)));
+                let others: [_; ALTERNATIVES] = std::array::from_fn(|k| {
+                    loose.iter().any(|x| *x != 0).then(|| {
+                        let flip = |i: u64| if k == 0 { u64::MAX } else { mix(half(k) ^ i) };
+                        let bits = gold.iter().zip(&loose).zip(0..);
+                        let other = bits.map(|((x, l), i)| x ^ (l & flip(i)));
+                        self.values((salt, t), &imp, &other.collect::<Vec<u64>>())
+                    })
+                });
+                let reaches = |g: &GoldBit| {
+                    let others = others.iter().flatten();
+                    others.fold(of(g.undefined), |u, vals| {
+                        let of_other = |l: Lit| get(&Word, vals, l);
+                        u | of_other(g.undefined) | (of(g.next) ^ of_other(g.next))
+                    })
+                };
+                let next = |l: &Lit| next_of(&step.aig, l.var()).map_or(0, of);
+                imp = step.imp.iter().map(next).collect();
+                let own = || self.open.iter().map(|k| &step.gold[*k]);
+                let row = Row {
+                    imp: imp.clone(),
+                    gold: own().map(|g| of(g.next)).collect(),
+                    loose: own().map(reaches).collect(),
+                };
+                for (i, f) in follows.iter().enumerate() {
+                    gold[i] = f.map_or(row.gold[i], |f| followed(&imp, f));
+                    loose[i] = if f.is_some() { 0 } else { row.loose[i] };
+                }
+                if t + 1 >= self.reset_steps {
+                    rows.push(row);
+                }
+            }
+            Ok(rows)
+        })?;
+        Ok(runs.into_iter().flatten().collect())
+    }
+
+    /// The flop that open bit `i` follows in the next pass: `now`, as long as it agrees. None for a
+    /// bit that no undefined value reached or that never changed elsewhere.
+    fn flop_of(&self, rows: &[Row], i: usize, now: Option<(usize, bool)>) -> Option<(usize, bool)> {
+        let agrees = |&(f, not): &(usize, bool)| {
+            let differs = |r: &Row| (followed(&r.imp, (f, not)) ^ r.gold[i]) & !r.loose[i] != 0;
+            !rows.iter().any(differs)
+        };
+        if let Some(f) = now.filter(agrees) {
+            return Some(f);
+        }
+        let moves = |not: u64| rows.iter().any(|r| (r.gold[i] ^ not) & !r.loose[i] != 0);
+        if rows.iter().all(|r| r.loose[i] == 0) || !moves(0) || !moves(u64::MAX) {
+            return None;
+        }
+        let either = |f: usize| [(f, false), (f, true)].into_iter().find(agrees);
+        let near = self.map.near(self.step, self.open[i]).into_iter();
+        let mut near = near.filter_map(|v| (self.at[v as usize] as usize).checked_sub(1));
+        near.find_map(either).or_else(|| {
+            // Several can agree: the one whose name ends most alike, as bits of one place do.
+            let own = name_of(self.step, self.step.gold[self.open[i]].latch.var());
+            let alike = |f: usize| {
+                let name = name_of(self.step, self.step.imp[f].var());
+                let ends = own.bytes().rev().zip(name.bytes().rev());
+                ends.take_while(|(a, b)| a == b).count()
+            };
+            let all = (0..self.step.imp.len()).filter_map(either);
+            all.min_by_key(|(f, _)| (Reverse(alike(*f)), *f))
+        })
+    }
 }

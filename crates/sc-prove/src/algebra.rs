@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use crate::adders::{Found, Logic, inputs};
 use crate::cone::Lit;
 use crate::linear::{Coef, Form};
+use crate::word::Output;
 
 /// What a form is linear in, beside the constant. Every node is one that is not replaced.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -117,6 +118,23 @@ impl<'a> Sum<'a> {
             }
         }
         self.atoms.add(Atom::Majority(inputs(of)), c);
+    }
+}
+
+impl Sum<'_> {
+    /// Subtracts `times` times the equation of an adder: `out - x - y - z + 2 M(x, y, z) = 0` for a
+    /// sum, `out - M(x, y, z) = 0` for a carry.
+    pub(crate) fn adder(&mut self, output: Output, out: Lit, of: [Lit; 3], times: Coef) {
+        self.lit(out, times.wrapping_neg());
+        match output {
+            Output::Sum => {
+                for l in of {
+                    self.lit(l, times);
+                }
+                self.majority(of, times.wrapping_mul(Coef::TWO).wrapping_neg());
+            }
+            Output::Carry => self.majority(of, times),
+        }
     }
 }
 

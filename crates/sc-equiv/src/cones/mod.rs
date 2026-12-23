@@ -402,13 +402,13 @@ pub(crate) fn check(
         conflicts: cfg.conflicts,
         escalation: cfg.conflicts.saturating_mul(4096),
         seed: cfg.seed,
+        carries: false,
     };
     let phase = live.phase("map");
-    let trail = samples::take(step, cfg.rounds, cfg.reset_steps, cfg.seed);
     let mut map = RegisterMap::empty(step);
     map.add_named(step, cfg.record);
     let named = step.gold.len() - map.without_entry();
-    let guessed = guess::complete(step, &mut map, &trail, &effort, job)?;
+    let guessed = guess::complete(step, &mut map, cfg.reset_steps, &effort, job)?;
     spoil_map(step, &mut map, cfg.faults);
     drop(phase);
 

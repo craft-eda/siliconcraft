@@ -207,6 +207,7 @@ fn configs(r: &mut Rng) -> (ProveOpts, SharedOpts) {
     let shared = SharedOpts {
         pairs: [1, 1, 2, 4, 64][r.below(5)],
         conflicts: [0, 1, 5, 20_000][r.below(4)],
+        carries: r.flip(),
     };
     (opts, shared)
 }

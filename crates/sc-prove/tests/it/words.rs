@@ -411,3 +411,34 @@ fn adder(c: &mut Cone, x: &[Lit], y: &[Lit], other: bool, wrong: Option<(usize, 
     }
     out
 }
+
+/// The carries inside a word are asked only on demand, and here they close the last goals.
+#[test]
+fn the_carries_inside_a_word_close_the_goals_over_them() {
+    let archs = [arch("adbns"), arch("adkns")];
+    let (cone, goals, _) = pair(shape(12, 24, 24, false), archs, Fault::None);
+    let opts = opts(10, 2000);
+    let open = |carries| {
+        let task = Task {
+            cone: &cone,
+            goals: &goals,
+            hints: &[],
+            opts: &opts,
+            stop_at_open: false,
+        };
+        let shared = SharedOpts {
+            carries,
+            ..SharedOpts::default()
+        };
+        let at = |threads| {
+            let job = Job::default();
+            let out = run_at(threads, || prove_shared(&task, &shared, &job).unwrap()).unwrap();
+            (out, job.progress().done)
+        };
+        let out = at(1);
+        assert!(out == at(4), "carries: {carries}");
+        out.0.verdicts.iter().filter(|v| v.is_open()).count()
+    };
+    assert!(open(false) > 0);
+    assert_eq!(open(true), 0);
+}

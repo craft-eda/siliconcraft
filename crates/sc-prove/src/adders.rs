@@ -378,6 +378,15 @@ pub(crate) struct Adders<'a> {
 /// The bits of a word from the lowest, as the literals of the two sides.
 pub(crate) type Bits = Vec<[Lit; 2]>;
 
+/// A chain of sums as a word, and the words that end at a carry inside it.
+///
+/// A sum bit that is merged says nothing about the carry into it, where the two sides add other
+/// rows. A carry `c` out of bit `i` is the top bit of a word of its own, the bits up to `i` and `c`.
+pub(crate) struct Chain {
+    pub(crate) bits: Bits,
+    pub(crate) inner: Vec<Bits>,
+}
+
 impl<'a> Adders<'a> {
     /// The adders of `logic`. `same` is equal for nodes that have the same values on all patterns
     /// of the caller, up to complement: a finer answer than the patterns here give alone.
@@ -455,8 +464,8 @@ impl<'a> Adders<'a> {
     ///
     /// Each bit comes with a literal of the second side that has its values. The complements of the
     /// bits are such that a carry goes from bit to bit with one sign. Words whose bits are all
-    /// merged are left out.
-    pub(crate) fn words(&self) -> Vec<Bits> {
+    /// merged are left out, but for those with an open carry inside, which `carries` asks for.
+    pub(crate) fn words(&self, carries: bool) -> Vec<Chain> {
         let first = &self.sides[0];
         let partners = |n: u32| {
             let all = self.members.get(&self.class[n as usize].0).into_iter();
@@ -533,11 +542,14 @@ impl<'a> Adders<'a> {
                     _ => break,
                 }
             }
-            let bits = self.bits(&chain, partners);
-            if bits.iter().any(|[x, y]| x != y) {
-                out.push(bits);
-            }
+            let (bits, open) = self.bits(&chain, partners);
+            // A carry inside the chain that is not merged is the top bit of the word below it.
+            let open = open.into_iter().filter(|_| carries);
+            let open = open.filter(|(i, _)| (MIN_BITS..=bits.len() + 1).contains(&(i + 1)));
+            let inner = open.map(|(i, c)| [&bits[..i], &[c]].concat()).collect();
+            out.push(Chain { bits, inner });
         }
+        out.retain(|c: &Chain| !c.inner.is_empty() || c.bits.iter().any(|[x, y]| x != y));
         out
     }
 
@@ -551,11 +563,12 @@ impl<'a> Adders<'a> {
         &self,
         chain: &[(u32, Option<u32>)],
         partners: impl Fn(u32) -> I,
-    ) -> Bits {
+    ) -> (Bits, Vec<(usize, [Lit; 2])>) {
         let first = &self.sides[0];
         let mut out: Vec<Lit> = Vec::new();
         // The carry into the bit, with its sign.
         let mut carry: Option<Lit> = None;
+        let mut carries = Vec::new();
         for (i, &(n, link)) in chain.iter().enumerate() {
             // The last bit has a carry out when it reads the carry in.
             let link = link.or_else(|| {
@@ -594,6 +607,14 @@ impl<'a> Adders<'a> {
             out.push(Lit::new(n, compl));
             if i + 1 == chain.len() {
                 out.extend(out_carry);
+            } else if let Some(c) = out_carry {
+                // Every gate of the second side with its values: one that is merged later does not
+                // help the others.
+                let others = partners(c.node()).filter(|&m| m >= self.logic.split);
+                for m in others.take(SAME) {
+                    let flip = self.class[m as usize].1 != self.class[c.node() as usize].1;
+                    carries.push((i + 1, [c, Lit::new(m, c.is_compl() ^ flip)]));
+                }
             }
             carry = out_carry;
         }
@@ -609,13 +630,13 @@ impl<'a> Adders<'a> {
             of.extend(ends(&others, run.len() - of.len()));
             for (i, &x) in run.iter().enumerate() {
                 let Some(&m) = of.get(i).or(of.last()) else {
-                    return bits;
+                    return (bits, carries);
                 };
                 let flip = self.class[m as usize].1 != self.class[x.node() as usize].1;
                 bits.push([x, Lit::new(m, x.is_compl() ^ flip)]);
             }
         }
-        bits
+        (bits, carries)
     }
 }
 

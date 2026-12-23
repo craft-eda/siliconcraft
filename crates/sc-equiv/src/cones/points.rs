@@ -178,6 +178,8 @@ pub(super) struct Effort {
     /// The conflicts that all repeated calls may use together.
     pub(super) escalation: u64,
     pub(super) seed: u64,
+    /// Whether the carries inside a word are asked ([`SharedOpts::carries`]).
+    pub(super) carries: bool,
 }
 
 /// What the engine did, for the counts of the run.
@@ -234,8 +236,12 @@ pub(super) fn ask(
         opts: &opts,
         stop_at_open: false,
     };
+    let shared = SharedOpts {
+        carries: effort.carries,
+        ..SharedOpts::default()
+    };
     let before = job.progress().done;
-    let out = prove_shared(&task, &SharedOpts::default(), job).map_err(job_error)?;
+    let out = prove_shared(&task, &shared, job).map_err(job_error)?;
     let work = Work {
         leaves: u64::from(cone.leaves()),
         gates: cone.len() as u64,

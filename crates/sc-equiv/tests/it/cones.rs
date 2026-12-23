@@ -532,6 +532,29 @@ fn the_first_open_claim_is_named() {
     assert_eq!(f.proved, [false], "{}", f.table);
 }
 
+/// `v` stores an undefined value while `a`, and the netlist takes 0 for it in one design and 1 in the
+/// other. The register that reads `v` has another name in the netlist, so only samples can pair the
+/// two, and they agree only when gold reads what the netlist stored.
+#[test]
+fn a_renamed_register_behind_an_undefined_value_is_found() {
+    let side = |x: Bit4, name: &str| {
+        let (mut b, clk, a) = top();
+        let i = b.input("i", 1);
+        let x = b.bit(x);
+        let d = b.node(crate::cones_random::MUX, &[a, x, i], 1);
+        let (v, p) = (b.sig(1), b.sig(1));
+        b.reg("v", clk, d, v).sync_rst = Some((RST, Bits4::from_u64(1, 0)));
+        let next = b.node(Op::Xor, &[v, p], 1);
+        b.reg(name, clk, next, p).sync_rst = Some((RST, Bits4::from_u64(1, 0)));
+        b.output("y", p);
+        b
+    };
+    for taken in [Bit4::Zero, Bit4::One] {
+        let f = models(side(Bit4::X, "count"), side(taken, "other"));
+        assert_eq!(f.proved, [true], "{taken:?}: {}", f.table);
+    }
+}
+
 /// The map goes from gold to the netlist, so it cannot say that two flops of the netlist are equal:
 /// a register that synthesis copied is not proved. It is never called different.
 #[test]

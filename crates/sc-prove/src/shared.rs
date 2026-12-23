@@ -81,6 +81,10 @@ pub struct SharedOpts {
     pub pairs: u32,
     /// The conflicts after which a task leaves the rest of its nodes to the next round.
     pub conflicts: u64,
+    /// Whether the carries inside a word that no sweep merged are proved as the top bits of the
+    /// words below them. Each is a task of its own, so a wide word can cost many times more: it is
+    /// for claims that are worth much effort.
+    pub carries: bool,
 }
 
 impl Default for SharedOpts {
@@ -88,6 +92,7 @@ impl Default for SharedOpts {
         SharedOpts {
             pairs: 64,
             conflicts: 20_000,
+            carries: false,
         }
     }
 }
@@ -1475,7 +1480,8 @@ impl<'a> Run<'a> {
     /// them, until no word is left that can be proved. Gives the rounds.
     ///
     /// Each word is a task of its own, on a solver of its own. The adders are looked for in the
-    /// logic of the open goals, once for all tasks.
+    /// logic of the open goals, once for all tasks. Then the carries inside the words that hold
+    /// ([`SharedOpts::carries`]).
     fn words(&mut self, live: &mut Vec<u32>, base: Effort) -> Result<u32, ProveError> {
         let mut rounds = 0;
         for _ in 0..WORD_ROUNDS {
@@ -1487,29 +1493,79 @@ impl<'a> Run<'a> {
             let logic = Logic::new(self.cone, &self.mark, |l| self.canon(l), roots);
             let same = |n: u32| self.digest[logic.from[n as usize] as usize];
             let adders = Adders::new(&logic, (self.opts.seed, &self.shown), &same)?;
-            let words = adders.words();
+            let (words, inner): (Vec<Bits>, Vec<Vec<Bits>>) = adders
+                .words(self.shared.carries)
+                .into_iter()
+                .map(|c| (c.bits, c.inner))
+                .unzip();
             let after = self.proof.len();
-            let (found, cex) = self.run(&words, |_, bits, solver, job, _| {
-                let mut out = Found::default();
-                if let Some(mut w) = Block::new(&adders, solver, job).prove(bits)? {
-                    w.after = after;
-                    out.proof.push_word(w);
-                }
-                out.merged = out.proof.len();
-                out.proof = out.proof.map(|n| logic.from[n as usize]);
-                Ok(out)
-            })?;
-            let proved = found.iter().any(|f| f.proof.steps.len() >= WORTH);
-            drop(adders);
+            let (found, cex) = self.prove_words(&words, &adders, after, false)?;
+            // The carries inside the words that hold.
+            let mut inner: Vec<Bits> = (0..words.len())
+                .flat_map(|i| {
+                    let old = words[i].iter().all(|[x, y]| x == y);
+                    let n = found[i].proof.words.first().map_or(0, |w| w.bits.len());
+                    let n = if old { usize::MAX } else { n };
+                    inner[i].iter().filter(move |w| w.len() <= n)
+                })
+                .cloned()
+                .collect();
+            let worth_it = |f: &Found| f.proof.steps.len() >= WORTH;
+            let mut proved = found.iter().any(worth_it);
             self.commit(found, &cex)?;
+            let mut more = proved;
+            loop {
+                if more {
+                    // What is over the words is other logic now: its open pairs are asked again.
+                    self.ask_all_again(live);
+                    rounds += self.rounds(Kind::Sweep, live, base, None)?;
+                }
+                // The carries that the sweep did not merge either. They rest on the merges from
+                // before the word: after them the two sides are one node a bit, and the logic that
+                // shows why the carries are equal is gone.
+                inner.retain(|w| {
+                    let [a, b] = w[w.len() - 1]
+                        .map(|l| self.canon(Lit::new(logic.from[l.node() as usize], false)));
+                    a.node() != b.node()
+                });
+                let ask = std::mem::take(&mut inner);
+                if ask.is_empty() {
+                    break;
+                }
+                let (found, cex) = self.prove_words(&ask, &adders, after, true)?;
+                more = found.iter().any(|f| !f.proof.steps.is_empty());
+                proved |= more;
+                self.commit(found, &cex)?;
+            }
             if !proved {
                 break;
             }
-            // What is over the words is other logic now: its open pairs are asked again.
-            self.ask_all_again(live);
-            rounds += self.rounds(Kind::Sweep, live, base, None)?;
         }
         Ok(rounds)
+    }
+
+    /// Proves `words`, each in a task. Of a word that ends at a `carry` only the last bit is new, and
+    /// it counts only when the whole word is proved.
+    fn prove_words(
+        &self,
+        words: &[Bits],
+        adders: &Adders<'_>,
+        after: u32,
+        carry: bool,
+    ) -> Result<(Vec<Found>, Packed), ProveError> {
+        let _span = tracing::info_span!("shared_words", words = words.len(), carry).entered();
+        self.run(words, |_, bits, solver, job, _| {
+            let mut out = Found::default();
+            let proof = Block::new(adders, solver, job).prove(bits)?;
+            if let Some(mut w) = proof.filter(|w| !carry || w.bits.len() == bits.len()) {
+                w.after = after;
+                let new = if carry { bits.len() - 1 } else { 0 };
+                out.proof.push_word(w, new);
+            }
+            out.merged = out.proof.len();
+            out.proof = out.proof.map(|n| adders.logic.from[n as usize]);
+            Ok(out)
+        })
     }
 
     /// Asks the open pairs of `live` again, with the budget of a call doubled each time, while the
