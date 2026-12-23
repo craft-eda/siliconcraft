@@ -410,12 +410,22 @@ reason = "run 20261217T105639Z at one job: the whole flow with run.self_check co
 [[cpu_limit]]
 variant = "occamy.q2c2_blocks"
 kit = "sky130"
-measured_cpu_s = 16213
+measured_cpu_s = 9681
 margin_percent = 125
-commit = "b2a348f9ed"
-date = "2026-12-22"
-loadavg = "2.57/6.32"
-reason = "run 20261222T131120Z at one job: the whole flow with run.self_check costs about 16213 CPU s for 7.4 million cells, above the default of 2200 s (check 9836, buffer 3010, opt 1533, map 633)"
+commit = "4d48782057"
+date = "2026-12-23"
+loadavg = "7.33/3.00"
+reason = "run 20261223T164239Z at one job: the whole flow with run.self_check and the block kept as one unit costs about 9681 CPU s for 7.2 million cells, above the default of 2200 s (buffer 3390, check 3028, opt 1493, map 589)"
+
+[[cpu_limit]]
+variant = "occamy.full_blocks"
+kit = "sky130"
+measured_cpu_s = 17904
+margin_percent = 125
+commit = "4d48782057"
+date = "2026-12-23"
+loadavg = "1.81/1.38"
+reason = "run 20261223T172604Z at one job: the whole flow with run.self_check and the cluster kept as one unit costs about 17904 CPU s for 37 million cells, above the default of 2200 s (buffer 7933, check 4088, opt 2271, lower 1136); peak 30.3 GB in buffer"
 
 [[derived]]
 id = "occamy.q2c2_blocks"
