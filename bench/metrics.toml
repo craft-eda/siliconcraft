@@ -1281,6 +1281,22 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "uniquify.blocks_units"
+stage = "synth"
+label = "uniquify: blocks kept as units (absent without a shared block)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.units"
+stage = "synth"
+label = "uniquify: blocks kept as units, as the length of a list longer than the row keeps"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "map_delay.modules"
 stage = "synth"
 label = "map_delay: modules"

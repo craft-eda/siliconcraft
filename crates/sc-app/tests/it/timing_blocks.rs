@@ -146,7 +146,8 @@ fn flow_libs(
     call(reg, &mut c, "design.block", json!({"module": "adder"})).unwrap();
     steps(reg, &mut c, &["lower", "map"]);
     if uniquified {
-        call(reg, &mut c, "uniquify", json!({})).unwrap();
+        // `buffering = logical` has no unit mode: the stage makes the copies.
+        call(reg, &mut c, "uniquify", json!({"buffering": "logical"})).unwrap();
     }
     c
 }

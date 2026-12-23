@@ -307,13 +307,14 @@ const LEGACY_STEPS: [&str; 14] = [
 
 /// The steps whose printed output is also kept as `<step>.output.json`, which the buffering
 /// columns read. Every step prints its output (`siliconcraft run --print-output`) for the row's `outputs`.
-const OUTPUT_STEPS: [&str; 6] = [
+const OUTPUT_STEPS: [&str; 7] = [
     "datapath",
     "remap",
     TREES_LOGICAL,
     "drc_before",
     "buffer",
     "drc_after",
+    "uniquify",
 ];
 
 /// True when the flow in `mode` runs a step that the modes `modes` run. `DelayMap` runs none:
@@ -989,6 +990,9 @@ fn back_steps_with(
             p
         } else if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
+        } else if command == "synthesize:uniquify" && mode == Buffering::Logical {
+            // The logical trees have no unit mode: the stage makes the copies for them.
+            serde_json::json!({"buffering": "logical"})
         } else if command == "synthesize:logical_trees" {
             // The stage runs in the logical buffering mode only.
             serde_json::json!({"buffering": "logical"})
@@ -4435,6 +4439,19 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     }
 
     #[test]
+    fn the_stage_uniquify_gets_the_logical_mode_and_its_output_is_kept() {
+        assert!(OUTPUT_STEPS.contains(&"uniquify"));
+        let text = |m| back_steps(Path::new("/c.sdc"), None, m, false).unwrap();
+        let step = |t: &str| {
+            let at = t.find("from = \"uniquify\"").unwrap();
+            t[at.saturating_sub(120)..at + 60].to_owned()
+        };
+        // The logical trees have no unit mode, so the stage is told and makes the copies.
+        assert!(step(&text(Buffering::Logical)).contains("buffering = \"logical\""));
+        assert!(!step(&text(Buffering::Full)).contains("buffering"));
+    }
+
+    #[test]
     fn buffering_commands_and_knobs_are_in_the_flow_text() {
         let job = crate::corpus::Job {
             sources: vec![PathBuf::from("/a.sv")],
@@ -4500,7 +4517,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         // The steps that the row reads print their output.
         assert_eq!(OUTPUT_STEPS[..2], ["datapath", "remap"]);
         assert_eq!(
-            OUTPUT_STEPS[2..],
+            OUTPUT_STEPS[2..6],
             [TREES_LOGICAL, "drc_before", "buffer", "drc_after"]
         );
         let kit = BufferingKit {

@@ -236,7 +236,13 @@ fn uniquified() -> (std::sync::Arc<sc_app::Registry>, Ctx) {
     let mut c = crate::synth_check::flow_with(&reg, &r, "hier_uniquify", &[], &[], None);
     call(&reg, &mut c, "design.block", json!({"module": "leaf"})).unwrap();
     for id in ["lower", "dce", "logic_opt", "map", "uniquify"] {
-        crate::synth_check::stage(&reg, &mut c, id, json!({})).unwrap();
+        // `buffering = logical` has no unit mode: the stage makes the copies.
+        let params = if id == "uniquify" {
+            json!({"buffering": "logical"})
+        } else {
+            json!({})
+        };
+        crate::synth_check::stage(&reg, &mut c, id, params).unwrap();
     }
     check(&reg, &mut c).unwrap();
     (reg, c)

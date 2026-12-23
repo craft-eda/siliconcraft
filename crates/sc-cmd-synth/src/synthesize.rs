@@ -37,7 +37,7 @@ use super::map::{MapCmd, MapParams, Mapping};
 use super::remove_unread::{RemoveUnreadCmd, RemoveUnreadParams, UnreadRemoval};
 use super::tie::{InsertTiesCmd, InsertTiesParams, TiesInserted};
 use crate::dft::insert::{Inserted, ScanCmd};
-use crate::uniquify::{DesignUniquified, DesignUniquifyParams, UniquifyCmd};
+use crate::uniquify::{DesignUniquified, UniquifyCmd, UniquifyContext};
 use sc_cmd_timing::{BufferCmd, BufferOut, LogicalTreesCmd, RemapTimingCmd};
 use sc_opt::remap::RemapTimingOut;
 use sc_synth::ScanPorts;
@@ -257,6 +257,7 @@ fn run_stage(
     stage: StageName,
     ctx: &mut Ctx,
     scan: bool,
+    logical: bool,
     ports: &ScanPorts,
     def_out: Option<&str>,
     out: &mut Synthesis,
@@ -275,7 +276,10 @@ fn run_stage(
         }
         StageName::Map => out.map = Some(MapCmd.run(ctx, MapParams { scan })?),
         StageName::Uniquify => {
-            out.uniquify = Some(UniquifyCmd.run(ctx, DesignUniquifyParams {})?);
+            out.uniquify = Some(crate::uniquify::run_with(
+                ctx,
+                UniquifyContext { scan, logical },
+            )?);
         }
         StageName::Scan => {
             // The pipeline of the step may leave the pass out; the stage did not run then.
@@ -559,6 +563,7 @@ impl Command<Ctx> for SynthesizeCmd {
         }
         let SynthesizeParams {
             scan,
+            buffering,
             scan_ports,
             def_out,
             ..
@@ -568,7 +573,15 @@ impl Command<Ctx> for SynthesizeCmd {
         let mut out = Synthesis::default();
         let r = stages.into_iter().try_for_each(|stage| {
             ctx.env.job.check()?;
-            run_stage(stage, ctx, scan, &scan_ports, def_out.as_deref(), &mut out)
+            run_stage(
+                stage,
+                ctx,
+                scan,
+                buffering == Buffering::Logical,
+                &scan_ports,
+                def_out.as_deref(),
+                &mut out,
+            )
         });
         match r {
             Ok(()) => ctx

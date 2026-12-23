@@ -23,6 +23,10 @@ pub const SYNTHESIZE_LOGICAL_TREES_LEFT_OUT: Code = Code::note("APP1467");
 /// The stage `buffer` of `synthesize` did not run because the pipeline of the step leaves out the
 /// pass `buffer_trial`.
 pub const SYNTHESIZE_BUFFER_LEFT_OUT: Code = Code::note("APP1468");
+/// The stage `uniquify` made copies of the modules that several instances share, and says why.
+pub const UNIQUIFY_COPIES_MADE: Code = Code::note("APP1473");
+/// The stage `uniquify` kept the blocks that several instances share as units.
+pub const UNIQUIFY_UNITS_KEPT: Code = Code::note("APP1474");
 /// Tie cells were added to a placed design and are unplaced.
 pub const TIE_UNPLACED: Code = Code::note("APP0904");
 
@@ -32,6 +36,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SCAN_AREA_FAILED,
         summary: "the area of the scan structures could not be measured",
         explanation: "With `synth.word.scan_area` on, the stage `lower` maps the logic that the chains and prefix patterns of the Word IR cover, alone and with the area map of the flow, to report its area. The scratch circuit or the map failed; the message gives the reason. The areas are left out of the output and the lowering is not affected. Severity: note.",
+    },
+    CodeInfo {
+        code: UNIQUIFY_COPIES_MADE,
+        summary: "the stage `uniquify` made copies of the modules that several instances share",
+        explanation: "A design with a module that several instances share keeps the sharing when each such module is a block (`design.block`), no block lies in another block, and the block constraints and the exchange of the port times carry the design. Otherwise the stage gives each instance a module of its own, so that the later stages edit each one. The message names the reason: a shared module that is no block (`OPT0235`), a block in a block (`OPT0237`), the code of the constraint or exchange refusal (for example `TIM0836` to `TIM0844`, `TIM0829`, `DB0225`), `scan` on, `buffering` or `opt.buffer.topology` `logical`, more than one scenario, or no library set. The copies are the result, not an error. Severity: note.",
+    },
+    CodeInfo {
+        code: UNIQUIFY_UNITS_KEPT,
+        summary: "the stage `uniquify` kept the shared blocks as units",
+        explanation: "Every module that several instances share is a block, the constraints of each block and the exchange of the port times carry the design, and no choice of the step needs copies, so the stage makes no copy. The message gives the number of blocks and, for each, the module and its instances. The later stages edit and time each block once, with the top and its block instances as footprints. Severity: note.",
     },
     CodeInfo {
         code: SYNTHESIZE_RANGE,

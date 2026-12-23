@@ -150,7 +150,17 @@ fn uniquify_contract_and_knobs() {
     assert_eq!(m.kind, CommandKind::Mutation);
     assert!(m.undoable);
     assert!(m.keeps_power_intent, "the copies keep the power intent");
-    assert_eq!(m.knobs, ["synth.self_check_patterns", "run.self_check"]);
+    assert_eq!(
+        m.knobs,
+        [
+            "synth.self_check_patterns",
+            "run.self_check",
+            "opt.buffer",
+            "timing",
+            "wire",
+            "kernel.backend.sta"
+        ]
+    );
     assert_eq!(Uniquify::META.name, "uniquify");
 }
 

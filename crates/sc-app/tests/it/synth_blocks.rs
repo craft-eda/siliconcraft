@@ -320,9 +320,17 @@ fn a_block_used_three_times_is_one_module_whatever_its_instances_tie() {
 }
 
 /// Runs the commands in order, each with no parameters.
+///
+/// The stage `uniquify` runs with `buffering = logical`, which has no unit mode, so it makes the
+/// copies that the tests of the copies and of the timing reports read.
 pub(crate) fn steps(reg: &Registry, c: &mut Ctx, ids: &[&str]) {
     for id in ids {
-        call(reg, c, id, json!({}))
+        let params = if *id == "uniquify" {
+            json!({"buffering": "logical"})
+        } else {
+            json!({})
+        };
+        call(reg, c, id, params)
             .unwrap_or_else(|e| panic!("{id}: {} {}", e.code().as_str(), e.message));
     }
 }
@@ -1157,7 +1165,8 @@ fn a_block_goes_through_the_default_synthesize_check_and_writer() {
     assert_eq!(out["outputs_different"], 0, "{out}");
     let v = verilog(&reg, &mut c);
     assert!(
-        v.contains("module small") && v.contains("module top"),
+        // `small` is a Verilog keyword, so the writer escapes it; the block is one module.
+        v.contains("module \\small ") && v.contains("module top") && !v.contains("small_1"),
         "{v}"
     );
     assert!(v.contains(r"\small  \w/m1/s "), "{v}");
@@ -1181,6 +1190,11 @@ fn block_three_times() -> (WordIr, WModuleId) {
 /// [`block_three_times`] with `uses` instances, and with the constant output `k` only when
 /// `constant_out` is set.
 fn block_times(uses: usize, constant_out: bool) -> (WordIr, WModuleId) {
+    block_times_with(uses, constant_out, false)
+}
+
+/// [`block_times`] with `invert_clock`: the clock of the instance `u1` goes through an inverter.
+fn block_times_with(uses: usize, constant_out: bool, invert_clock: bool) -> (WordIr, WModuleId) {
     let mut ir = WordIr::new();
     let m = ir.add_module("adder").unwrap();
     let clk = input(&mut ir, m, "clk", 1);
@@ -1221,6 +1235,11 @@ fn block_times(uses: usize, constant_out: bool) -> (WordIr, WModuleId) {
     for k in 0..uses {
         let name = format!("u{k}");
         let args = if k == 1 { [clk, b, a] } else { [clk, a, b] };
+        let args = if invert_clock && k == 1 {
+            [nary(&mut ir, top, OpKind::Not, &[clk]), args[1], args[2]]
+        } else {
+            args
+        };
         let u = ir
             .add_op(
                 top,
@@ -1251,16 +1270,14 @@ fn block_times(uses: usize, constant_out: bool) -> (WordIr, WModuleId) {
     (ir, top)
 }
 
-/// A block used three times, with a tie constant inside it and a critical path through it, goes
-/// through the full default `synthesize` (`buffering = full`, `scan` on): the stage `uniquify`
-/// gives each use a module of its own, the late stages (`remap`, `ties`, `scan`, `buffer`) edit
-/// the copies without `DB0021`, `synth.check` proves the netlist and `io.write_verilog` writes it.
-#[test]
-fn a_block_used_three_times_goes_through_the_full_default_synthesize() {
-    use sc_core::names::NameLookup as _;
-    let reg = registry();
-    let (word, top) = block_three_times();
-    let mut c = ctx_of(&reg, &[], (word, top));
+const THREE_USES_SDC: &str = "create_clock -name clk -period 1 [get_ports clk]\n\
+     set_input_delay 0.1 -clock clk [get_ports {a[*] b[*]}]\n\
+     set_output_delay 0.1 -clock clk [all_outputs]\n";
+
+/// A context for `synthesize` on `design` with the block `adder`, the wire knobs of the trial
+/// placement and the constraints `sdc`.
+fn block_synth_ctx(reg: &Registry, design: (WordIr, WModuleId), sdc: &str) -> Ctx {
+    let mut c = ctx_of(reg, &[], design);
     for (k, v) in [
         ("synth.wire.site", KnobValue::List(vec!["unithd".into()])),
         (
@@ -1274,21 +1291,19 @@ fn a_block_used_three_times_goes_through_the_full_default_synthesize() {
     ] {
         c.env.knobs.insert(k.to_owned(), v);
     }
-    read_sdc(
-        &reg,
-        &mut c,
-        "create_clock -name clk -period 1 [get_ports clk]\n\
-         set_input_delay 0.1 -clock clk [get_ports {a[*] b[*]}]\n\
-         set_output_delay 0.1 -clock clk [all_outputs]\n",
-    );
-    call(&reg, &mut c, "design.block", json!({"module": "adder"})).unwrap();
-    let out = crate::synth_check::call(
-        &reg,
-        &mut c,
-        "synthesize",
-        json!({"buffering": "full", "scan": true}),
-    )
-    .unwrap_or_else(|e| {
+    read_sdc(reg, &mut c, sdc);
+    call(reg, &mut c, "design.block", json!({"module": "adder"})).unwrap();
+    c
+}
+
+/// Runs `synthesize` with `params`; the output and the notes of the stage `uniquify` (code and
+/// message).
+fn synthesize(
+    reg: &Registry,
+    c: &mut Ctx,
+    params: Value,
+) -> (Value, Vec<(String, String)>, Vec<String>) {
+    let out = crate::synth_check::call(reg, c, "synthesize", params).unwrap_or_else(|e| {
         let all: Vec<String> = c
             .env
             .events
@@ -1299,21 +1314,117 @@ fn a_block_used_three_times_goes_through_the_full_default_synthesize() {
             .collect();
         panic!("{} {}\n{all:#?}", e.code().as_str(), e.message)
     });
-    assert_eq!(out["uniquify"]["copies"], 2, "{out}");
-    // The runner ran the pass: it recorded its metrics (the control of the one-instance test).
-    let (_, metrics) = c.env.events.take_sorted();
-    assert!(
-        metrics
-            .iter()
-            .any(|m| m.name.starts_with("synth.uniquify.")),
-        "no metric of the pass"
-    );
+    let (events, metrics) = c.env.events.take_sorted();
+    let notes = events
+        .into_iter()
+        .map(|(_, _, d)| (d.code().as_str().to_owned(), d.message))
+        .filter(|(code, _)| code == "APP1473" || code == "APP1474")
+        .collect();
+    let metrics = metrics.into_iter().map(|m| m.name).collect();
+    (out, notes, metrics)
+}
+
+/// The live modules of the design, by name.
+fn live_module_names(c: &Ctx) -> Vec<String> {
     let snap = c.db.snapshot();
     let d = &snap.design;
-    let names: Vec<String> = (0..d.modules.len())
+    (0..d.modules.len())
         .filter(|&m| *d.modules.alive.get(m))
-        .map(|m| d.name(*d.modules.name.get(m)).to_owned())
-        .collect();
+        .map(|m| sc_core::names::NameLookup::name(d, *d.modules.name.get(m)).to_owned())
+        .collect()
+}
+
+/// How many times the Verilog text declares the module `name`.
+fn declared(v: &str, name: &str) -> usize {
+    format!("\n{v}")
+        .split("\nmodule ")
+        .skip(1)
+        .filter(|b| b.starts_with(name) && b[name.len()..].starts_with([' ', '\n', '(', '\t']))
+        .count()
+}
+
+/// A block used three times goes through the default `synthesize` (`buffering = full`, `scan`
+/// off) with no copy: the stage `uniquify` keeps the block as one unit (the note `APP1474`, the
+/// output `units`), the design has the two modules `adder` and `top`, `synth.check` proves the
+/// netlist, `io.write_verilog` writes `module adder` once, and one and eight threads write the
+/// same bytes.
+/// Mutation: a stage that always copies gives `copies` 2 and three modules.
+#[test]
+fn a_block_used_three_times_stays_one_unit_through_the_default_synthesize() {
+    let reg = registry();
+    let run = |threads: usize| {
+        sc_kernel::run_at(threads, || {
+            let mut c = block_synth_ctx(&reg, block_three_times(), THREE_USES_SDC);
+            let (out, notes, metrics) = synthesize(&reg, &mut c, json!({"buffering": "full"}));
+            let check = call(&reg, &mut c, "synth.check", json!({}))
+                .unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
+            (
+                out,
+                notes,
+                metrics,
+                check,
+                live_module_names(&c),
+                verilog(&reg, &mut c),
+            )
+        })
+        .unwrap()
+    };
+    let (out, notes, metrics, check, names, v) = run(1);
+    assert_eq!(out["uniquify"]["copies"], 0, "{out}");
+    assert_eq!(out["uniquify"]["blocks_units"], 1, "{out}");
+    assert_eq!(
+        out["uniquify"]["units"],
+        json!([{"module": "adder", "instances": 3}]),
+        "{out}"
+    );
+    assert!(out["uniquify"].get("reason").is_none(), "{out}");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].0, "APP1474", "{notes:?}");
+    assert!(notes[0].1.contains("1 blocks kept as units"), "{notes:?}");
+    assert!(notes[0].1.contains("`adder` (3 instances)"), "{notes:?}");
+    // The pass did not run: it recorded no metric.
+    assert!(
+        metrics.iter().all(|m| !m.starts_with("synth.uniquify.")),
+        "{metrics:?}"
+    );
+    assert_eq!(check["outputs_different"], 0, "{check}");
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(sorted, ["adder", "top"], "{names:?}");
+    assert_eq!(declared(&v, "adder"), 1, "{v}");
+    assert_eq!(declared(&v, "adder_1"), 0, "{v}");
+    // The late stages edited the block once: its tie cell is in the block.
+    assert!(v.contains("conb"), "{v}");
+    let again = run(8);
+    assert_eq!((again.0, again.4, again.5), (out, names, v));
+}
+
+/// With `scan` on a block used three times goes through the full default `synthesize` on copies:
+/// the stage `uniquify` gives each use a module of its own (the note `APP1473` names `scan`), the
+/// late stages (`remap`, `ties`, `scan`, `buffer`) edit the copies without `DB0021`,
+/// `synth.check` proves the netlist and `io.write_verilog` writes it.
+#[test]
+fn a_block_used_three_times_goes_through_the_full_default_synthesize_with_scan() {
+    let reg = registry();
+    let mut c = block_synth_ctx(&reg, block_three_times(), THREE_USES_SDC);
+    let (out, notes, metrics) =
+        synthesize(&reg, &mut c, json!({"buffering": "full", "scan": true}));
+    assert_eq!(out["uniquify"]["copies"], 2, "{out}");
+    assert!(out["uniquify"].get("units").is_none(), "{out}");
+    let reason = out["uniquify"]["reason"].as_str().unwrap();
+    assert!(reason.contains("`scan` is on"), "{reason}");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].0, "APP1473", "{notes:?}");
+    assert!(
+        notes[0].1.contains("copies made because `scan` is on"),
+        "{notes:?}"
+    );
+    // The runner ran the pass: it recorded its metrics (the control of the one-instance test).
+    assert!(
+        metrics.iter().any(|m| m.starts_with("synth.uniquify.")),
+        "no metric of the pass"
+    );
+    let names = live_module_names(&c);
     for want in ["adder", "adder_1", "adder_2", "top"] {
         assert!(names.iter().any(|n| n == want), "{want} in {names:?}");
     }
@@ -1339,8 +1450,65 @@ fn a_block_used_three_times_goes_through_the_full_default_synthesize() {
     }
 }
 
+/// A design the block constraints or the exchange refuse gets copies, and the note `APP1473`
+/// names the code of the refusal. Mutation: a stage that fails on the refusal, or that keeps the
+/// units, breaks both cases.
+#[test]
+fn a_refused_design_gets_copies_and_the_note_names_the_code() {
+    let reg = registry();
+    for (design, extra, code) in [
+        (
+            block_three_times(),
+            "set_false_path -through [get_pins u0/*/*]\n",
+            "TIM0838",
+        ),
+        (block_times_with(3, true, true), "", "TIM0836"),
+    ] {
+        let mut c = block_synth_ctx(&reg, design, &format!("{THREE_USES_SDC}{extra}"));
+        let (out, notes, _) = synthesize(&reg, &mut c, json!({"buffering": "off"}));
+        assert_eq!(out["uniquify"]["copies"], 2, "{code} {out}");
+        let reason = out["uniquify"]["reason"].as_str().unwrap();
+        assert!(reason.starts_with(&format!("{code}: ")), "{reason}");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0].0, "APP1473", "{notes:?}");
+        assert!(
+            notes[0]
+                .1
+                .contains(&format!("copies made because {code}: ")),
+            "{notes:?}"
+        );
+        assert_eq!(live_module_names(&c).len(), 4, "{code}");
+    }
+}
+
+/// `buffering = logical` has no unit mode: the stage makes the copies and names the choice, and
+/// so does `opt.buffer.topology = logical` with the stage alone.
+#[test]
+fn logical_buffering_gets_copies_and_the_note_names_the_choice() {
+    let reg = registry();
+    let mut c = block_synth_ctx(&reg, block_three_times(), THREE_USES_SDC);
+    let (out, notes, _) = synthesize(&reg, &mut c, json!({"buffering": "logical"}));
+    assert_eq!(out["uniquify"]["copies"], 2, "{out}");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].0, "APP1473", "{notes:?}");
+    assert!(notes[0].1.contains("`buffering` is `logical`"), "{notes:?}");
+    assert_eq!(live_module_names(&c).len(), 4);
+
+    let mut c = block_synth_ctx(&reg, block_three_times(), THREE_USES_SDC);
+    c.env.knobs.insert(
+        "opt.buffer.topology".to_owned(),
+        KnobValue::Str("logical".into()),
+    );
+    let (out, notes, _) = synthesize(&reg, &mut c, json!({"buffering": "off"}));
+    assert_eq!(out["uniquify"]["copies"], 2, "{out}");
+    assert!(
+        notes[0].1.contains("`opt.buffer.topology` is `logical`"),
+        "{notes:?}"
+    );
+}
+
 const PIN_BLOCK_SYNTHESIZE: &str =
-    "1b7912bbab1726e9afd0cda3e73c56125282ea49e04671e272da2e5030b5d9b3";
+    "85461e7271ef72e2729df44eb2711352f6e43d9dcc55b8ec6b88832893a9bb27";
 
 /// The Verilog of a flat synthesis with scopes, without and with a block, in the bytes it had
 /// before the scope of a cell was a column.
@@ -2588,6 +2756,10 @@ fn uniquify_leaves_a_one_instance_netlist_as_it_is() {
     let _ = c.env.events.take_sorted();
     let out = call(&reg, &mut c, "uniquify", json!({})).unwrap();
     assert_eq!(out["copies"], 0, "{out}");
+    assert!(
+        out.get("units").is_none() && out.get("reason").is_none(),
+        "{out}"
+    );
     assert_eq!(c.db.snapshot().epoch, before);
     // The stage returned before the runner: the pass recorded no metric.
     let (_, metrics) = c.env.events.take_sorted();
