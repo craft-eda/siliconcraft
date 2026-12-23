@@ -125,6 +125,10 @@ const ROOTS: u32 = 2;
 /// calls must cost less than what waits for them.
 const ROOT_RUNGS: u8 = 5;
 
+/// How often the budget of a call is doubled at most: 1024 times that of a first call. What stays open
+/// then does not take the whole allowance of a cone with many goals.
+const MAX_RUNG: u8 = 10;
+
 /// The gates that are not merged between a new merge and a gate that is matched again by its
 /// truth table. A library cell is a few gates deep.
 const ABOVE: usize = 4;
@@ -1584,7 +1588,7 @@ impl<'a> Run<'a> {
         let keep = *left / 2;
         let mut ladder = Ladder::new(first_rung(self.opts), *left);
         let mut rounds = 0;
-        for rung in 1.. {
+        for rung in 1..=MAX_RUNG {
             let budget = ladder.double();
             let open = |r: &Run<'_>, n: u32| r.open[n as usize] && !r.is_replaced(n);
             let count = live.iter().filter(|&&n| open(self, n)).count() as u64;
@@ -1668,7 +1672,7 @@ impl<'a> Run<'a> {
     /// asked, then the open pairs in their logic are swept again. The rounds stop when every goal
     /// is decided or a call does not fit in the allowance.
     fn escalate(&mut self, ladder: &mut Ladder) -> Result<(), ProveError> {
-        for rung in 1.. {
+        for rung in 1..=MAX_RUNG {
             if !self.any_open() {
                 break;
             }

@@ -116,7 +116,7 @@ const CLOSE_TERMS: usize = 4_096;
 
 /// The bits that a start is tried with, and the fewest right bits that make a word.
 const WINDOW: usize = 12;
-const WINDOW_PART: usize = 16;
+const WINDOW_PART: usize = 4;
 const MIN_RIGHT: usize = 3;
 
 /// The times a word is rewritten, each time with what the times before showed.
@@ -248,6 +248,7 @@ impl<'a, 's> Block<'a, 's> {
             let mut right = right?.right;
             if right == near - start && near < bits.len() {
                 right = right.max(self.solve(&bits[start..])?.right);
+                right = self.longer(&bits[start..], right)?;
             }
             if right >= MIN_RIGHT && start + right > best.end {
                 best = start..start + right;
@@ -261,6 +262,27 @@ impl<'a, 's> Block<'a, 's> {
             return Ok(None);
         }
         self.prove_part(&bits[best])
+    }
+
+    /// How many low bits of `bits` are right, when `right` are: the word that ends with the next bit is
+    /// tried, as long as that is right. The end of a word is rewritten in another way than its middle,
+    /// and only the terms of its own weight are left there. The sign rows of a product can leave more
+    /// in the whole word than an expansion can hold. Half of what the block has left stays for the proof
+    /// of what is right.
+    fn longer(&mut self, bits: &[[Lit; 2]], mut right: usize) -> Result<usize, ProveError> {
+        let keep = (self.rewrites / 2, self.terms / 2);
+        while right >= MIN_RIGHT
+            && right < bits.len()
+            && self.rewrites > keep.0
+            && self.terms > keep.1
+        {
+            let next = self.solve(&bits[..=right])?.right;
+            if next <= right {
+                break;
+            }
+            right = next;
+        }
+        Ok(right)
     }
 
     /// Proves the word `bits` or its low bits, with other adders when some are refused.
@@ -948,6 +970,50 @@ mod tests {
         }
     }
 
+    /// The words of two adders whose sums are merged, and so are the gates with the same fanins. The
+    /// carries inside are not, and the last one only with `top`.
+    fn merged_sums(carries: bool, top: bool) -> Vec<crate::adders::Chain> {
+        let (c, goals) = adders(None);
+        let gate = |n: u32| (c.is_xor(n), c.fanins(n));
+        // The carry out is the last gate of the first side.
+        let first = goals[N][0].node() + 1;
+        let merged = if top { N + 1 } else { N };
+        let to = |l: Lit| {
+            let of = goals[..merged].iter().find(|[_, b]| b.node() == l.node());
+            let same = (1..first).find(|&n| {
+                l.node() >= first
+                    && c.is_gate(n)
+                    && c.is_gate(l.node())
+                    && gate(n) == gate(l.node())
+            });
+            let same = same.map(|n| Lit::new(n, l.is_compl()));
+            let of = of.map(|[a, b]| a.flip(l.is_compl() != b.is_compl()));
+            of.or(same).unwrap_or(l)
+        };
+        let roots = goals.iter().flatten().map(|l| l.node());
+        let logic = Logic::new(&c, &vec![true; c.len()], to, roots);
+        let adders = Adders::new(&logic, (1, &[]), &|_| 0).unwrap();
+        adders.words(carries)
+    }
+
+    /// A chain without an open bit is no word, but one with open carries inside is for a caller that
+    /// asks for those, and one with an open carry out always is.
+    #[test]
+    fn a_chain_with_an_open_carry_alone_is_a_word() {
+        assert_eq!(merged_sums(false, true).len(), 0);
+        assert!(
+            merged_sums(true, true)
+                .iter()
+                .any(|w| w.inner.len() + 4 >= N)
+        );
+        let words = merged_sums(false, false);
+        assert!(
+            words
+                .iter()
+                .any(|w| w.bits.last().is_some_and(|[a, b]| a != b))
+        );
+    }
+
     /// `x + y` where one bit of `x` is an XOR, which the second side has in gates that no cut of
     /// three nodes sees, or its complement. With `wrong` that bit is complemented under [`RARE`].
     fn hidden(wrong: bool, compl: bool) -> (Cone, Vec<[Lit; 2]>) {
@@ -1039,6 +1105,29 @@ mod tests {
                 assert!(b.bad.contains(&refused));
             });
         }
+    }
+
+    /// Without adders a word is an expansion of all its logic. The whole word has more terms than are
+    /// allowed here, and a shorter one has not.
+    #[test]
+    fn a_word_is_right_as_far_as_its_expansion_goes() {
+        let (c, goals) = adders(None);
+        let logic = logic(&c, &goals);
+        with_block(&logic, |b, bits| {
+            let facts = |s: usize| {
+                (0..)
+                    .take(b.adders.sides[s].facts.len())
+                    .map(move |k| (s, k))
+            };
+            let guesses = (0..1000).map(|k| (EXTRA, k));
+            b.bad = facts(0).chain(facts(1)).chain(guesses).collect();
+            b.call_terms = 1000;
+            let whole = b.solve(bits).unwrap().right;
+            let right = b.longer(bits, MIN_RIGHT).unwrap();
+            assert!(whole < right && right < bits.len(), "{whole} {right}");
+            b.call_terms = 10_000;
+            assert_eq!(b.longer(bits, MIN_RIGHT).unwrap(), bits.len());
+        });
     }
 
     #[test]

@@ -18,7 +18,7 @@
 //! each; the cuts, the values and the search for carries, which take most of the time, are
 //! parallel over the nodes. The search runs once for a round, before the words, which are tasks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_kernel::{map_range, sort_by_key};
 
@@ -508,6 +508,29 @@ impl<'a> Adders<'a> {
             }
             next.insert(n, to.into_iter().collect());
         }
+        // The sums that are linked to no open bit are in no word. A large design has many, and
+        // their chains must not take the places of the words.
+        let mut group: BTreeMap<u32, u32> = order.iter().map(|&n| (n, n)).collect();
+        for (&n, to) in &next {
+            for &(m, _) in to {
+                let (a, b) = (end(&mut group, n), end(&mut group, m));
+                group.insert(a.max(b), a.min(b));
+            }
+        }
+        // The carry out of the last sum is a bit of the word too, and `carries` asks for the others.
+        let is_open = |n: u32| {
+            let own = first.sums[&n].iter().flat_map(|&f| {
+                let of = inputs(first.facts[f as usize].of);
+                first.carries_of(of).iter()
+            });
+            let mut own = own.map(|&c| first.facts[c as usize].out.node());
+            let open = |c: u32| partners(c).any(|m| m != c);
+            !self.logic.has(n, 1) || (carries || next[&n].is_empty()) && own.any(open)
+        };
+        let open = order.iter().filter(|&&n| is_open(n));
+        let open: Vec<u32> = open.copied().collect();
+        let open: BTreeSet<u32> = open.into_iter().map(|n| end(&mut group, n)).collect();
+        order.retain(|&n| open.contains(&end(&mut group, n)));
         // The last sum first, so what follows a sum is known.
         order.sort_by_key(|&n| std::cmp::Reverse(first.rank[n as usize]));
         let mut used = vec![false; self.logic.cone.len()];
@@ -637,6 +660,19 @@ impl<'a> Adders<'a> {
             }
         }
         (bits, carries)
+    }
+}
+
+/// The lowest node of the group of `n`. The way to it is made shorter.
+fn end(group: &mut BTreeMap<u32, u32>, mut n: u32) -> u32 {
+    loop {
+        let up = group[&n];
+        if up == n {
+            return n;
+        }
+        let next = group[&up];
+        group.insert(n, next);
+        n = next;
     }
 }
 

@@ -385,6 +385,168 @@ fn repeated_and_complemented_rows_are_counted() {
     }
 }
 
+/// `r + 2 m`, where `r` and `m` are the sums and the carries of three rows. All rows are 0 without
+/// `on`, and `on` is 0 without `part`. The carries of the second side read the third row with `part`
+/// alone, which is another function of its own and the same majority: the other two are 0 without `on`.
+/// With `wrong` a second row does that too, and then it is another majority. A bit of a row is a small
+/// function of six leaves.
+fn masked(w: usize, wrong: bool) -> (Cone, Vec<Goal>) {
+    let leaves = u32::try_from(18 * w + 2).unwrap();
+    let mut c = Cone::new(leaves, 0);
+    let l: Vec<Lit> = (0..leaves).map(|i| c.leaf(i).unwrap()).collect();
+    let (part, other) = (l[18 * w], l[18 * w + 1]);
+    let on = c.and(part, other).unwrap();
+    let rows: Vec<Lit> = (0..3 * w)
+        .map(|k| {
+            let f = &l[6 * k..6 * k + 6];
+            let [p, q, r] = [0, 2, 4].map(|i| c.and(f[i], !f[i + 1]).unwrap());
+            let p = c.xor(p, q).unwrap();
+            c.xor(p, r).unwrap()
+        })
+        .collect();
+    let mut sums = Vec::new();
+    for side in 0..2 {
+        if side == 1 {
+            c.second_side();
+        }
+        let (mut r, mut m) = (Vec::new(), vec![Lit::FALSE]);
+        for i in 0..w {
+            let of = [rows[3 * i], rows[3 * i + 1], rows[3 * i + 2]];
+            let [x, y, z] = of.map(|l| c.and(l, on).unwrap());
+            let p = c.xor(x, y).unwrap();
+            r.push(c.xor(p, z).unwrap());
+            let (mut y, mut z) = (y, z);
+            if side == 1 {
+                z = c.and(of[2], part).unwrap();
+                if wrong {
+                    y = c.and(of[1], part).unwrap();
+                }
+            }
+            let (g, p) = (c.and(x, y).unwrap(), c.xor(x, y).unwrap());
+            let t = c.and(p, z).unwrap();
+            m.push(!c.and(!g, !t).unwrap());
+        }
+        m.truncate(w);
+        // The second side adds in the other order, with other gates.
+        let [a, b] = if side == 0 { [&r, &m] } else { [&m, &r] };
+        sums.push(ripple(&mut c, a, b, side == 1));
+    }
+    let goals = sums[0].iter().zip(&sums[1]);
+    let goals = goals.map(|(&a, &b)| Goal::Equal(a, b)).collect();
+    (c, goals)
+}
+
+/// The two majorities are one function, and every bit is proved.
+#[test]
+fn a_majority_that_reads_less_is_the_same_one() {
+    let (cone, goals) = masked(24, false);
+    let out = run(&cone, &goals, &opts(2, 0), &Job::default());
+    assert!(!out.verdicts.iter().any(Verdict::is_open));
+    let v = value_at(&cone, rare_value);
+    for s in &out.proof.steps {
+        let [a, b] = [s.a, s.b].map(|l| v[l.node() as usize] ^ l.is_compl());
+        assert_eq!(a, b, "{s:?}");
+    }
+}
+
+/// A goal that no call decides ends after 1024 times the conflicts of a first call, and does not take
+/// the allowance.
+#[test]
+fn a_hard_goal_does_not_take_the_whole_allowance() {
+    let (cone, goals, _) = pair(
+        shape(16, 32, 0, false),
+        [golden(), arch("bwkns")],
+        Fault::None,
+    );
+    let middle = [goals[16]];
+    let o = ProveOpts {
+        local: false,
+        ..opts(4, 50_000_000)
+    };
+    let job = Job::default();
+    let out = run(&cone, &middle, &o, &job);
+    assert!(out.verdicts[0].is_open());
+    let work = job.progress().done;
+    assert!(work < 5_000_000, "{work}");
+}
+
+/// A majority that is another one is no part of a proof.
+#[test]
+fn a_majority_of_another_row_is_refused() {
+    for budget in [0, 2, 1000] {
+        let (cone, goals) = masked(1, true);
+        exact(
+            &cone,
+            &goals,
+            &run(&cone, &goals, &opts(budget, 0), &Job::default()),
+        );
+        let (cone, goals) = masked(24, true);
+        let out = run(&cone, &goals, &opts(budget, 0), &Job::default());
+        // All rows are 1 with `part` alone: the second carries are wrong.
+        let value = value_at(&cone, |i| i != 18 * 24 + 1 && i % 2 == 0);
+        for (g, d) in goals.iter().zip(&out.verdicts) {
+            let [a, b] = g.lits().map(|l| value[l.node() as usize] ^ l.is_compl());
+            assert!(a == b || !matches!(d, Verdict::Proved { .. }));
+        }
+    }
+}
+
+/// The number of bits that are 1 among one bit of each of many sums. The sums are the same on both
+/// sides, so their chains have no open bit and are longer than the chain of the number.
+#[test]
+fn chains_that_are_merged_do_not_take_the_places_of_the_words() {
+    const SUMS: usize = 80;
+    const W: usize = 12;
+    let leaves = 2 * W * SUMS;
+    let mut c = Cone::new(u32::try_from(leaves).unwrap(), 0);
+    let l: Vec<Lit> = (0..leaves)
+        .map(|i| c.leaf(u32::try_from(i).unwrap()).unwrap())
+        .collect();
+    let mut numbers = Vec::new();
+    for side in 0..2 {
+        if side == 1 {
+            c.second_side();
+        }
+        let mut bits: Vec<Lit> = (0..SUMS)
+            .map(|k| {
+                let (x, y) = l[2 * W * k..2 * W * (k + 1)].split_at(W);
+                // Other gates, so that a call merges them and not their structure.
+                let sum = ripple(&mut c, x, y, side == 1);
+                sum[1..].iter().fold(sum[0], |a, &b| !c.and(a, b).unwrap())
+            })
+            .collect();
+        if side == 1 {
+            bits.rotate_left(SUMS / 3);
+        }
+        numbers.push(count(&mut c, &bits));
+    }
+    let goals = numbers[0].iter().zip(&numbers[1]);
+    let goals: Vec<Goal> = goals.map(|(&a, &b)| Goal::Equal(a, b)).collect();
+    let out = run(&c, &goals, &opts(20, 0), &Job::default());
+    assert_ne!(out.proof.words.len(), 0);
+}
+
+/// The number of literals that are 1, by a tree of adders.
+fn count(c: &mut Cone, bits: &[Lit]) -> Vec<Lit> {
+    if let [one] = bits {
+        return vec![*one];
+    }
+    let (a, b) = bits.split_at(bits.len() / 2);
+    let (mut a, mut b) = (count(c, a), count(c, b));
+    let w = a.len().max(b.len()) + 1;
+    a.resize(w, Lit::FALSE);
+    b.resize(w, Lit::FALSE);
+    let mut k = Lit::FALSE;
+    let mut out = Vec::new();
+    for (a, b) in a.into_iter().zip(b) {
+        let p = c.xor(a, b).unwrap();
+        out.push(c.xor(p, k).unwrap());
+        let (g, t) = (c.and(a, b).unwrap(), c.and(p, k).unwrap());
+        k = !c.and(!g, !t).unwrap();
+    }
+    out
+}
+
 /// `x + y`, with the carry as three products when `other` is set.
 fn ripple(c: &mut Cone, x: &[Lit], y: &[Lit], other: bool) -> Vec<Lit> {
     adder(c, x, y, other, None)
