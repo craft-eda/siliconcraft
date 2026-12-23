@@ -458,7 +458,7 @@ pub(super) fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
         env.buffering_kit,
         env.equiv,
     )?;
-    std::fs::write(work.join("sets.txt"), sets.join("\n"))?;
+    std::fs::write(work.join("sets.txt"), crate::pulp::synth::sets_text(&sets))?;
     let macro_flow = fp.macro_flow();
     Ok(Prepared {
         work,

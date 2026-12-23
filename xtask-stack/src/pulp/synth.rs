@@ -1956,6 +1956,18 @@ fn thread_set(threads: u32) -> [String; 2] {
     ["--set".to_owned(), format!("run.threads={threads}")]
 }
 
+/// The text of `sets.txt`: one argument per line, and every line ends with a newline, the last
+/// one too. A shell `read` loop drops a last line that has none, and a driver that appends to
+/// the file would join its first argument to that line.
+pub(crate) fn sets_text(sets: &[String]) -> String {
+    let mut text = String::new();
+    for a in sets {
+        text.push_str(a);
+        text.push('\n');
+    }
+    text
+}
+
 /// The `--set` arguments with one pair per knob: a knob given twice keeps its last value, in the
 /// place of its last pair, so `sets.txt` shows the effective settings and a driver that reads
 /// the file and appends to it cannot be overridden by an earlier value (issue 1209).
@@ -2223,7 +2235,7 @@ fn prepare(
         libs.black_boxes.as_ref(),
     )?;
     std::fs::write(work.join("flow.toml"), flow)?;
-    std::fs::write(work.join("sets.txt"), sets.join("\n"))?;
+    std::fs::write(work.join("sets.txt"), sets_text(&sets))?;
     Ok((work, sets, libs))
 }
 
@@ -3046,6 +3058,15 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
 mod tests {
     use super::timing::ModeTiming;
     use super::*;
+
+    /// Every argument of `sets.txt` is a line that ends with a newline, so a reader that takes
+    /// whole lines only (a shell `read` loop) gets the last argument too.
+    #[test]
+    fn every_line_of_the_sets_file_ends_with_a_newline() {
+        let sets = ["--set".to_owned(), "a.b=1".to_owned()];
+        assert_eq!(sets_text(&sets), "--set\na.b=1\n");
+        assert_eq!(sets_text(&[]), "");
+    }
 
     /// No `[[cpu_limit]]` rows.
     static NO_LIMITS: BTreeMap<String, u64> = BTreeMap::new();

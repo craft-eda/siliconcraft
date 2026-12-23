@@ -3450,7 +3450,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     let mut sets = set_args_with(&v.id, &job.knobs, &dont_use, env.buffering_kit, env.equiv)?;
     sets.extend(super::scan::flow_sets(fp.scan_ports.as_ref()));
     let sets = if split { without_dont_use(sets) } else { sets };
-    std::fs::write(work.join("sets.txt"), sets.join("\n"))?;
+    std::fs::write(work.join("sets.txt"), super::synth::sets_text(&sets))?;
     Ok(Prepared {
         work,
         flow,
@@ -7995,6 +7995,11 @@ mod tests {
         assert!(
             sets_txt.contains(&compat_set),
             "PULP pnr::prepare must write the PULP compatibility mode into sets.txt: {sets_txt}"
+        );
+        // The last argument ends with a newline too, so a shell `read` loop sees it.
+        assert!(
+            sets_txt.ends_with('\n') && !sets_txt.ends_with("\n\n"),
+            "{sets_txt:?}"
         );
         // `--rtl-trace`: the names of the flow list, the flow file and the floorplan record all
         // carry the replay steps and the traces.
