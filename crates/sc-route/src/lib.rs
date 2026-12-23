@@ -58,4 +58,4 @@ pub use negotiate::{
 pub use pattern::{EdgeRec, GridRun, LayerAssign, NetTree, PatternDp};
 pub use router::{GlobalRouter, Mode, PatternRouter, PlacedView, RouterParts, Stage, Totals};
 pub use rows::RowUnits;
-pub use topology::{SteinerTopology, TopologySource};
+pub use topology::{SteinerTopology, TopologySource, global_topology};

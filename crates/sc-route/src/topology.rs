@@ -47,3 +47,23 @@ impl TopologySource for SteinerTopology {
         steiner(buf, &self.knobs, self.lut)
     }
 }
+
+/// The tree source of the global route step for the engine named by the knob `route.global.engine`
+/// (the one place that decides it, for the flow and the ISPD 2008 harness): the maze engine
+/// takes the trees of the routing estimate (FLUTE up to `pd_degree` pins, Prim-Dijkstra with
+/// `pd_alpha` above); the NTHU-Route engine takes FLUTE for nets of every degree, as the method
+/// does, because it reroutes one segment at a time and keeps the tree.
+///
+/// # Errors
+/// `STN0001` when the embedded FLUTE tables do not parse.
+pub fn global_topology(
+    engine: &str,
+    pd_degree: usize,
+    pd_alpha: f64,
+) -> Result<SteinerTopology, Diagnostic> {
+    SteinerTopology::new(if engine == "nthu" {
+        SteinerKnobs::min_length()
+    } else {
+        SteinerKnobs::new(pd_degree, pd_alpha)
+    })
+}

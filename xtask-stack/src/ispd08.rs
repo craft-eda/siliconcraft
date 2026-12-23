@@ -37,10 +37,8 @@ use sc_kernel::Job;
 use sc_route::{
     GVia, GridRun, LogisticCost, MazeStore, Negotiation, PatternDp, PatternRouter, PlacedView,
     RouteEstimateKnobs, RouteGlobalKnobs, RouteGrid, RouteMazeKnobs, RouterParts, RowUnits,
-    SteinerTopology,
 };
 use sc_routefmt::ispd08::{Problem, RouteNet, Segment};
-use sc_steiner::SteinerKnobs;
 use serde::Deserialize;
 use stage::{Saved, Stage, StageRow};
 
@@ -337,7 +335,7 @@ impl<'a> Session<'a> {
             grid,
             cost: Box::new(base),
             topology: Box::new(
-                SteinerTopology::new(SteinerKnobs::new(11, 0.45))
+                sc_route::global_topology(&gk.engine, 11, 0.45)
                     .map_err(|d| anyhow::anyhow!("{}", d.message))?,
             ),
             assign: Box::new(PatternDp),

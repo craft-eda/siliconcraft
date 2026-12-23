@@ -32,7 +32,6 @@ use sc_grid::layers::RoutingLayer;
 use sc_grid::usable::{Capacity, Item, ReserveParams, UsableError, UsableParams};
 use sc_grid::{Host, Hosting, SourceFactory};
 use sc_kernel::Env;
-use sc_steiner::SteinerKnobs;
 
 use crate::codes::{
     ESTIMATE_NEEDS, LAYER_NO_R, PIN_LAYER, RESERVE, RESERVE_ACCESS_LAYER, RESERVE_LAYER,
@@ -43,7 +42,7 @@ use crate::grid::RouteGrid;
 use crate::knobs::{RouteEstimateKnobs, RouteGlobalKnobs, RouteMazeKnobs};
 use crate::pattern::PatternDp;
 use crate::router::RouterParts;
-use crate::topology::SteinerTopology;
+use crate::topology::global_topology;
 use crate::{LogisticCost, Negotiation, RowUnits};
 
 /// What `route.estimate` reads of a provider: the demand of every layer, at the cost of a step.
@@ -359,10 +358,11 @@ pub fn pattern_provider_with(
     let est = PatternEstimator::pattern(RouterParts {
         grid,
         cost: Box::new(base),
-        topology: Box::new(SteinerTopology::new(SteinerKnobs::new(
+        topology: Box::new(global_topology(
+            spec.full.as_ref().map_or("maze", |(g, _)| g.engine.as_str()),
             spec.pd_degree,
             spec.pd_alpha,
-        ))?),
+        )?),
         assign: Box::new(PatternDp),
         pin_layer,
         z: knobs.z,
