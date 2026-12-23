@@ -1,6 +1,7 @@
 //! What was proved, in order, with what a checker needs to repeat it.
 
 use crate::cone::Lit;
+use crate::local::Cut;
 use crate::parity::Parity;
 use crate::word::WordProof;
 
@@ -8,10 +9,12 @@ use crate::word::WordProof;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Rule {
     /// The two have the same structure over the literals that the steps before make equal: the
-    /// same kind and fanins up to order and complement, or a one-level identity.
-    Hash,
-    /// The two have the same truth table over points that the steps before make equal.
-    Table,
+    /// same kind and fanins up to order and complement, or a one-level identity. The number is
+    /// the gate whose kind and fanins those of `a` are, 0 for an identity.
+    Hash(u32),
+    /// The two have the same truth table over points that the steps before make equal, by the
+    /// entry of [`Proof::cuts`] at this number.
+    Table(u32),
     /// A solver call was unsatisfiable, given the steps before.
     Sat,
     /// The two are the same XOR of the same terms, by the entry of [`Proof::parities`] at this
@@ -37,11 +40,13 @@ pub struct Step {
 /// The proved equalities in the order they were found: each rests on the steps before it only. A
 /// checker that repeats them has repeated the proof.
 ///
-/// Memory: 16 bytes for each step, and the equations of the parities.
+/// Memory: 16 bytes for each step, the nodes of the cuts and the equations of the parities.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Proof {
     /// The equalities.
     pub steps: Vec<Step>,
+    /// The points and gates of the steps by [`Rule::Table`].
+    pub cuts: Vec<Cut>,
     /// The equations of the steps by [`Rule::Parity`].
     pub parities: Vec<Parity>,
     /// The proofs of the steps by [`Rule::Word`].
@@ -64,6 +69,12 @@ impl Proof {
         self.steps.push(Step { a, b, by });
     }
 
+    pub(crate) fn push_table(&mut self, a: Lit, b: Lit, by: Cut) {
+        let k = count(&self.cuts);
+        self.cuts.push(by);
+        self.push(a, b, Rule::Table(k));
+    }
+
     pub(crate) fn push_parity(&mut self, a: Lit, b: Lit, by: Parity) {
         let k = count(&self.parities);
         self.parities.push(by);
@@ -82,15 +93,18 @@ impl Proof {
     /// Puts the steps of `next` after those so far. The words of `next` read nodes through steps
     /// of this proof, so their number stays.
     pub(crate) fn append(&mut self, mut next: Proof) {
-        let (base, words) = (count(&self.parities), count(&self.words));
+        let (cuts, base) = (count(&self.cuts), count(&self.parities));
+        let words = count(&self.words);
         for s in &mut next.steps {
             match &mut s.by {
+                Rule::Table(k) => *k += cuts,
                 Rule::Parity(k) => *k += base,
                 Rule::Word(k) => *k += words,
-                _ => {}
+                Rule::Hash(_) | Rule::Sat => {}
             }
         }
         self.steps.append(&mut next.steps);
+        self.cuts.append(&mut next.cuts);
         self.parities.append(&mut next.parities);
         self.words.append(&mut next.words);
     }
@@ -100,6 +114,15 @@ impl Proof {
         let lit = |l: Lit| Lit::new(f(l.node()), l.is_compl());
         for s in &mut self.steps {
             (s.a, s.b) = (lit(s.a), lit(s.b));
+            if let Rule::Hash(g) = &mut s.by {
+                *g = f(*g);
+            }
+        }
+        for c in &mut self.cuts {
+            let [a, b] = &mut c.gates;
+            for n in c.points.iter_mut().chain(a).chain(b) {
+                *n = f(*n);
+            }
         }
         for p in &mut self.parities {
             for e in &mut p.gates {

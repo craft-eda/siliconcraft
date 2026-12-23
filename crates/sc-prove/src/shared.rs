@@ -699,14 +699,15 @@ impl<'a> Run<'a> {
     fn hash_gate(&mut self, n: u32, heap: &mut BinaryHeap<Reverse<u32>>) {
         let me = Lit::new(n, false);
         let [f, g] = self.cone.fanins(n);
-        let entry = match shape(self.cone.is_xor(n), self.canon(f), self.canon(g)) {
-            Shape::Same(l) => l,
+        let (entry, gate) = match shape(self.cone.is_xor(n), self.canon(f), self.canon(g)) {
+            Shape::Same(l) => (l, 0),
             Shape::Key(key, c) => {
                 let k = packed(key);
                 let same = |e: &(u64, Lit)| e.0 == k;
                 let hash = |e: &(u64, Lit)| sc_sim::mix(e.0);
                 let e = self.table.entry(sc_sim::mix(k), same, hash);
-                e.or_insert((k, me.flip(c))).get().1.flip(c)
+                let l = e.or_insert((k, me.flip(c))).get().1;
+                (l.flip(c), l.node())
             }
         };
         let same = self.canon(entry);
@@ -715,12 +716,12 @@ impl<'a> Run<'a> {
         }
         // The later node is merged. When that is the gate of the entry (or what it stands for),
         // the step is about the gate of the entry: it has the structure, and `n` is before it.
-        let (a, b) = if same.node() > n {
-            (entry, me)
+        let (a, b, by) = if same.node() > n {
+            (entry, me, n)
         } else {
-            (me, same)
+            (me, same, gate)
         };
-        self.proof.push(a, b, Rule::Hash);
+        self.proof.push(a, b, Rule::Hash(by));
         self.stats.hashed += 1;
         self.by_hash[a.node() as usize] = true;
         self.join(a, b, heap);
@@ -741,9 +742,9 @@ impl<'a> Run<'a> {
             });
             let mut heap = BinaryHeap::new();
             for (&n, l) in seeds.iter().zip(found) {
-                if let Some(l) = l {
+                if let Some((l, cut)) = l {
                     let a = Lit::new(n, false);
-                    self.proof.push(a, l, Rule::Table);
+                    self.proof.push_table(a, l, cut);
                     self.stats.merged += 1;
                     self.join(a, l, &mut heap);
                 }

@@ -72,9 +72,10 @@ fn the_steps_of_many_tasks_prove_every_goal() {
             }
         }
     }
-    for r in [Rule::Hash, Rule::Table, Rule::Sat] {
-        assert!(rules.contains(&r), "no step by {r:?}");
-    }
+    let some = |f: fn(&Rule) -> bool| rules.iter().any(f);
+    assert!(some(|r| matches!(r, Rule::Hash(_))));
+    assert!(some(|r| matches!(r, Rule::Table(_))));
+    assert!(some(|r| *r == Rule::Sat));
 }
 
 #[test]
@@ -284,7 +285,7 @@ fn a_gate_is_matched_by_its_place_where_the_patterns_do_not_tell_nodes_apart() {
             .proof
             .steps
             .iter()
-            .filter(|s| s.by == Rule::Table)
+            .filter(|s| matches!(s.by, Rule::Table(_)))
             .count();
         assert!(table >= 100, "{table} matches");
         let work = job.progress().done;
@@ -357,7 +358,7 @@ fn the_gates_above_a_match_are_hashed() {
         .proof
         .steps
         .iter()
-        .filter(|s| s.by == Rule::Hash)
+        .filter(|s| matches!(s.by, Rule::Hash(_)))
         .count();
     assert!(hashed >= 10, "{:?}", out.proof.steps);
 }

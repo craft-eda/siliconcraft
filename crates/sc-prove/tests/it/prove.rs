@@ -58,9 +58,10 @@ fn the_steps_prove_every_goal_and_every_verdict_is_right() {
             rules.extend(out.proof.steps.iter().map(|s| s.by));
         }
     }
-    for r in [Rule::Hash, Rule::Table, Rule::Sat] {
-        assert!(rules.contains(&r), "no step by {r:?}");
-    }
+    let some = |f: fn(&Rule) -> bool| rules.iter().any(f);
+    assert!(some(|r| matches!(r, Rule::Hash(_))));
+    assert!(some(|r| matches!(r, Rule::Table(_))));
+    assert!(some(|r| *r == Rule::Sat));
 }
 
 #[test]

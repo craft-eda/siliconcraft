@@ -45,6 +45,7 @@ pub mod task;
 pub mod word;
 
 pub use cone::{Cone, ConeError, Lit};
+pub use local::Cut;
 pub use parity::{Linear, Parity};
 pub use patterns::{Patterns, keyed, patterns};
 pub use proof::{Proof, Rule, Step};

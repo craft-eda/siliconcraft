@@ -39,7 +39,7 @@ use sc_sat::{Budget, Ladder, Model, SatResult, SatSolver, SatStats};
 
 use crate::classes::{Classes, NONE};
 use crate::cone::{Cone, Lit};
-use crate::local::{Fanouts, Merges, local_match, table_equal};
+use crate::local::{Cut, Fanouts, Merges, local_match, table_equal};
 use crate::miter::Miter;
 use crate::parity;
 use crate::patterns::{Patterns, keyed, patterns};
@@ -926,10 +926,10 @@ impl<'a, 'c: 'a> Pass<'a, 'c> {
     /// Merges node `n` of the second side with a literal of the first that [`local_match`] finds
     /// equal to it, and tells whether it found one.
     fn merge_local(&mut self, n: u32) -> bool {
-        let Some(l) = local_match(self.cone, &self.miter.enc, &self.fanouts, n) else {
+        let Some((l, cut)) = local_match(self.cone, &self.miter.enc, &self.fanouts, n) else {
             return false;
         };
-        self.miter.merge_proved(n, l);
+        self.miter.merge_proved(n, l, cut);
         true
     }
 
@@ -996,8 +996,9 @@ impl<'a, 'c: 'a> Pass<'a, 'c> {
             // Different tables prove nothing (the points can depend on each other), so they go to
             // the solver like a cone without a table.
             let boundary = |v: u32| !table.of(v).is_empty();
-            if table_equal(self.cone, &self.miter.enc, n, target, &boundary) == Some(true) {
-                self.miter.merge_proved(n, target);
+            let table = table_equal(self.cone, &self.miter.enc, n, target, &boundary);
+            if let Some((true, cut)) = table {
+                self.miter.merge_proved(n, target, cut);
                 counts.proved_table += 1;
                 return Ok(true);
             }
@@ -1005,7 +1006,7 @@ impl<'a, 'c: 'a> Pass<'a, 'c> {
             let x = self.miter.lit(target);
             let y = self.miter.lit(me);
             if x == y {
-                self.miter.merge_proved(n, target);
+                self.miter.merge_proved(n, target, Cut::default());
                 counts.proved_table += 1;
                 return Ok(true);
             }

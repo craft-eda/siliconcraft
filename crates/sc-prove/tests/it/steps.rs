@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_prove::{
-    Cone, Goal, Linear, Lit, Outcome, Output, Parity, Proof, Rule, Step, Verdict, WordProof,
+    Cone, Cut, Goal, Linear, Lit, Outcome, Output, Parity, Proof, Rule, Step, Verdict, WordProof,
 };
 
 use crate::gen_cones::{all_values, fails, value};
@@ -81,26 +81,28 @@ fn simple((xor, a, b): (bool, Lit, Lit)) -> Option<Lit> {
     }
 }
 
-/// Whether the structure makes gate `a` equal to `b`: a one-level identity gives `b`, or a gate of
-/// the class of `b` has the same kind and fanins. The second can hold alone for a gate that an
+/// Whether the structure makes gate `a` equal to `b`: a one-level identity gives `b`, or the gate
+/// `by` of the class of `b` has the same kind and fanins. The second can hold alone for a gate that an
 /// identity simplifies: a proved goal is a step but no replacement in the engine, so the engine can
 /// hash two gates before it reads their fanins as one literal.
-fn hashes(c: &Cone, u: &Union, a: Lit, b: Lit) -> bool {
+fn hashes(c: &Cone, u: &Union, a: Lit, b: Lit, by: u32) -> bool {
     let (key, flip) = shape(c, u, a.node());
     let want = u.find(b).flip(a.is_compl() ^ flip);
-    if simple(key).is_some_and(|l| u.find(l) == want) {
-        return true;
+    if by == 0 {
+        return simple(key).is_some_and(|l| u.find(l) == want);
     }
-    let mut other: BTreeMap<(bool, Lit, Lit), Vec<Lit>> = BTreeMap::new();
-    let end = u32::try_from(c.len()).unwrap();
-    for n in (0..end).filter(|&n| c.is_gate(n) && n != a.node()) {
-        let (k, f) = shape(c, u, n);
-        other
-            .entry(k)
-            .or_default()
-            .push(u.find(Lit::new(n, false)).flip(f));
-    }
-    other.get(&key).is_some_and(|v| v.contains(&want))
+    let (k, f) = shape(c, u, by);
+    k == key && u.find(Lit::new(by, false)).flip(f) == want
+}
+
+/// Whether `l` is a function of the points `cut`, by its values under all assignments.
+fn depends_on(v: &[Vec<bool>], l: Lit, cut: &Cut) -> bool {
+    let mut of: BTreeMap<Vec<bool>, bool> = BTreeMap::new();
+    (0..v[0].len()).all(|k| {
+        let at: Vec<bool> = cut.points.iter().map(|&n| v[n as usize][k]).collect();
+        let x = value(v, l, k);
+        *of.entry(at).or_insert(x) == x
+    })
 }
 
 /// A sum over GF(2) of products of two literals of the classes, by how often each occurs; a node is
@@ -400,7 +402,9 @@ pub(crate) fn check(cone: &Cone, goals: &[Goal], out: &Outcome) {
             break;
         };
         match by {
-            Rule::Hash => assert!(hashes(cone, &u, a, b), "step {at}: {a:?} is not {b:?}"),
+            Rule::Hash(g) => {
+                assert!(hashes(cone, &u, a, b, g), "step {at}: {a:?} is not {b:?}");
+            }
             Rule::Parity(k) => {
                 parity(cone, &u, &v, (a, b), &out.proof.parities[k as usize]);
             }
@@ -412,7 +416,15 @@ pub(crate) fn check(cone: &Cone, goals: &[Goal], out: &Outcome) {
                     word(cone, &out.proof, &v, by);
                 }
             }
-            Rule::Table | Rule::Sat => {
+            Rule::Table(k) => {
+                assert_eq!(fails(&v, Goal::Equal(a, b)), None, "step {at}: {a:?} {b:?}");
+                let cut = &out.proof.cuts[k as usize];
+                assert!(
+                    u.find(a) == u.find(b) || depends_on(&v, a, cut),
+                    "step {at}"
+                );
+            }
+            Rule::Sat => {
                 assert_eq!(fails(&v, Goal::Equal(a, b)), None, "step {at}: {a:?} {b:?}");
             }
         }

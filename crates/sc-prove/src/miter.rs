@@ -8,6 +8,7 @@ use sc_sat::{Budget, Model, SatResult, SatSolver};
 use crate::cnf::Encoder;
 use crate::cone::{Cone, Lit};
 use crate::hash::Strash;
+use crate::local::Cut;
 use crate::parity::Parity;
 use crate::proof::{Proof, Rule};
 use crate::rolling::Pattern;
@@ -94,12 +95,12 @@ impl<'a> Miter<'a> {
     /// structure, if there is one (`crate::hash`). A gate is only merged onto an earlier node
     /// (the whole first side is before the second), so the replacements stay acyclic.
     pub(crate) fn hash(&mut self, n: u32) -> bool {
-        let Some(to) = self.hash.find(self.cone, &self.enc, n) else {
+        let Some((to, by)) = self.hash.find(self.cone, &self.enc, n) else {
             return false;
         };
         let ok = to.node() < n;
         if ok {
-            self.take(n, to);
+            self.take(n, to, by);
             if n >= self.cone.split() {
                 self.enc.mark_hashed(n);
             }
@@ -107,12 +108,12 @@ impl<'a> Miter<'a> {
         ok
     }
 
-    /// Replaces node `n` by `to`, whose structure it has. A variable that `n` already has is tied
+    /// Replaces node `n` by `to`, the literal of gate `by`, whose structure it has. A variable that `n` already has is tied
     /// to the variable of `to`.
-    fn take(&mut self, n: u32, to: Lit) {
+    fn take(&mut self, n: u32, to: Lit, by: u32) {
         let old = self.enc.var(n);
         self.enc.replace(n, to);
-        self.step(Lit::new(n, false), to, Rule::Hash);
+        self.step(Lit::new(n, false), to, Rule::Hash(by));
         if let Some(y) = old {
             let x = self.lit(to);
             tie(self.solver, x, y);
@@ -134,10 +135,10 @@ impl<'a> Miter<'a> {
         self.step(Lit::new(n, flip), to, Rule::Sat);
     }
 
-    /// Replaces node `n` by `to`, which a truth table proved equal to it.
-    pub(crate) fn merge_proved(&mut self, n: u32, to: Lit) {
+    /// Replaces node `n` by `to`, which a truth table over `by` proved equal to it.
+    pub(crate) fn merge_proved(&mut self, n: u32, to: Lit, by: Cut) {
         self.replace_proved(n, to);
-        self.step(Lit::new(n, false), to, Rule::Table);
+        self.proof.push_table(Lit::new(n, false), to, by);
     }
 
     /// Replaces node `n` by `to`, the same parity by the equations `by`.

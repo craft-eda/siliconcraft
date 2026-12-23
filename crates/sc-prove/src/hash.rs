@@ -61,16 +61,16 @@ pub(crate) fn shape(xor: bool, x: Lit, y: Lit) -> Shape {
 
 impl Strash {
     /// Hashes gate `n`, which is not replaced: the literal of another node that it equals by its
-    /// structure, or `None`, and then the gate is entered in the table (unless an equal gate is
+    /// structure and the gate that has it (0 for an identity), or `None`, and then the gate is entered in the table (unless an equal gate is
     /// there already). The literal it gives is not replaced itself.
-    pub(crate) fn find(&mut self, cone: &Cone, enc: &Encoder, n: u32) -> Option<Lit> {
+    pub(crate) fn find(&mut self, cone: &Cone, enc: &Encoder, n: u32) -> Option<(Lit, u32)> {
         if !cone.is_gate(n) {
             return None;
         }
         let [f, g] = cone.fanins(n);
         let me = Lit::new(n, false);
         let found = match shape(cone.is_xor(n), enc.canon(f), enc.canon(g)) {
-            Shape::Same(l) => l,
+            Shape::Same(l) => (l, 0),
             Shape::Key(key, c) => {
                 let Some(&l) = self.table.get(&key) else {
                     self.table.insert(key, me.flip(c));
@@ -78,9 +78,9 @@ impl Strash {
                 };
                 // An entry may have been replaced since it was entered: it stands for its
                 // replacement.
-                enc.canon(l).flip(c)
+                (enc.canon(l).flip(c), l.node())
             }
         };
-        (found.positive() != me).then_some(found)
+        (found.0.positive() != me).then_some(found)
     }
 }

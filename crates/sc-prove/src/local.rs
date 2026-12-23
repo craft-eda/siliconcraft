@@ -34,6 +34,17 @@ pub const MAX_EDGES: usize = 512;
 /// only limits the work of one call.
 pub const MAX_HINT_NODES: usize = 256;
 
+/// What a match rests on. The tables of the gates of a list, one after the other, are functions of
+/// the points: a fanin is a gate of the list before, or stands for a point or for what such a gate
+/// stands for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cut {
+    /// The points: at most [`MAX_LEAVES`] nodes that are not replaced, ascending.
+    pub points: Vec<u32>,
+    /// The gates that give the two literals; none for a literal that is a point.
+    pub gates: [Vec<u32>; 2],
+}
+
 /// The merges as local matching reads them.
 pub(crate) trait Merges {
     /// The literal that `l` of the first side stands for, for its function and its fanouts.
@@ -121,13 +132,13 @@ fn table_of(tables: &Tables, enc: &impl Merges, l: Lit) -> Option<u64> {
 }
 
 /// A literal of the first side that node `n` of the second side equals, found by its function
-/// over the merged points of its logic, or `None`.
+/// over the merged points of its logic, with the points, or `None`.
 pub(crate) fn local_match(
     cone: &Cone,
     enc: &impl Merges,
     fanouts: &Fanouts,
     n: u32,
-) -> Option<Lit> {
+) -> Option<(Lit, Cut)> {
     // The cut at every merged point first. A gate merged by structural hashing can be a
     // function of the other points; when the first cut meets one and finds no match, the cut
     // through the hashed gates is tried.
@@ -137,18 +148,21 @@ pub(crate) fn local_match(
         met.set(met.get() || (r && enc.hashed(v)));
         r
     };
-    if let Some((leaves, want)) = cut_table(cone, enc, n, &at_merged)
-        && let Some(l) = find_in_first(cone, enc, fanouts, &leaves, want)
+    if let Some((points, own, want)) = cut_table(cone, enc, n, &at_merged)
+        && let Some((l, first)) = find_in_first(cone, enc, fanouts, &points, want)
     {
-        return Some(l);
+        let gates = [own, first];
+        return Some((l, Cut { points, gates }));
     }
     if !met.get() {
         return None;
     }
-    let (leaves, want) = cut_table(cone, enc, n, &|v| {
+    let (points, own, want) = cut_table(cone, enc, n, &|v| {
         enc.in_first(v).is_some() && !enc.hashed(v)
     })?;
-    find_in_first(cone, enc, fanouts, &leaves, want)
+    let (l, first) = find_in_first(cone, enc, fanouts, &points, want)?;
+    let gates = [own, first];
+    Some((l, Cut { points, gates }))
 }
 
 /// The table of node `a` over `leaves` (sorted): the projection of the leaf, 0 for the constant.
@@ -168,14 +182,14 @@ fn leaf_tables(leaves: &[u32]) -> Tables {
 }
 
 /// The cut of node `n` of the second side (the nodes of the first side that the points of its
-/// logic stand for, sorted) and the truth table of `n` over it. A point is a node other than `n`
+/// logic stand for, sorted), the gates down to it, fanins first, and the truth table of `n` over it. A point is a node other than `n`
 /// for which `point` holds; it must stand for a literal of the first side.
 fn cut_table(
     cone: &Cone,
     enc: &impl Merges,
     n: u32,
     point: &dyn Fn(u32) -> bool,
-) -> Option<(Vec<u32>, u64)> {
+) -> Option<(Vec<u32>, Vec<u32>, u64)> {
     // The logic of `n` down to the cut, fanins first.
     let mut leaves: Vec<u32> = Vec::new();
     let mut inner: Vec<u32> = Vec::new();
@@ -222,20 +236,20 @@ fn cut_table(
         tb.insert(v, t);
     }
     let want = tb.get(&n)? & mask(leaves.len());
-    Some((leaves, want))
+    Some((leaves, inner, want))
 }
 
 /// A literal of the first side with the truth table `want` over `leaves`: a leaf, or a node
 /// whose logic closes on the leaves, found from the leaves through the fanouts. A node replaced
 /// by an earlier one stands for it ([`Merges::first`]), so the leaves and every table are of
-/// nodes that are not replaced.
+/// nodes that are not replaced. With the gates that give the table, fanins first.
 fn find_in_first(
     cone: &Cone,
     enc: &impl Merges,
     fanouts: &Fanouts,
     leaves: &[u32],
     want: u64,
-) -> Option<Lit> {
+) -> Option<(Lit, Vec<u32>)> {
     let m = mask(leaves.len());
     let found = |l: Lit, t: u64| {
         if t == want {
@@ -249,10 +263,12 @@ fn find_in_first(
     let mut ta = leaf_tables(leaves);
     for &a in leaves {
         if let Some(l) = found(Lit::new(a, false), ta[&a] & m) {
-            return Some(l);
+            return Some((l, Vec::new()));
         }
     }
     let mut queue: Vec<u32> = leaves.to_vec();
+    // The gate that gave the table of each node after the leaves in the queue.
+    let mut by: Vec<u32> = Vec::new();
     let mut edges = 0usize;
     let mut head = 0;
     while head < queue.len() {
@@ -274,13 +290,29 @@ fn find_in_first(
             };
             // `g` equals `cg`, so the node of `cg` has the table of `g` complemented by `cg`.
             ta.insert(cg.node(), edge(t, cg) & m);
-            if let Some(l) = found(cg, t & m) {
-                return Some(l);
-            }
             queue.push(cg.node());
+            by.push(g);
+            if let Some(l) = found(cg, t & m) {
+                return Some((l, behind(cone, enc, &queue[leaves.len()..], &by)));
+            }
         }
     }
     None
+}
+
+/// The gates among `by` that the last one reads, itself included, in their order: `by[i]` gave the
+/// table of `nodes[i]`.
+fn behind(cone: &Cone, enc: &impl Merges, nodes: &[u32], by: &[u32]) -> Vec<u32> {
+    let mut read: BTreeSet<u32> = nodes.last().copied().into_iter().collect();
+    let mut out = Vec::new();
+    for (n, &g) in nodes.iter().zip(by).rev() {
+        if read.contains(n) {
+            out.push(g);
+            read.extend(cone.fanins(g).map(|f| enc.first(f).node()));
+        }
+    }
+    out.reverse();
+    out
 }
 
 /// Whether node `n` of the second side equals literal `l` of the first, by their truth
@@ -288,7 +320,7 @@ fn find_in_first(
 /// proves `n` equal to `l` for every input because each point of the second side is proved
 /// equal to its node of the first; `Some(false)` when they differ, which proves nothing (the
 /// points can depend on each other); `None` when either logic does not close on at most
-/// [`MAX_LEAVES`] points within the bounds. `l` must not be replaced ([`Merges::first`] of it
+/// [`MAX_LEAVES`] points within the bounds; with the points. `l` must not be replaced ([`Merges::first`] of it
 /// is itself). The points are the leaves and the merged gates for which `boundary` holds (for a
 /// hint: the outputs of other cells). A merged gate inside the cell is followed through, so the
 /// points are the inputs of the cell and not a node that the sweep merged inside it, which can
@@ -299,18 +331,21 @@ pub(crate) fn table_equal(
     n: u32,
     l: Lit,
     boundary: &dyn Fn(u32) -> bool,
-) -> Option<bool> {
+) -> Option<(bool, Cut)> {
     let point = |v: u32| enc.in_first(v).is_some() && (!cone.is_gate(v) || boundary(v));
-    let (leaves, want) = cut_table(cone, enc, n, &point)?;
-    let have = first_table(cone, enc, &leaves, l)?;
-    Some(have == want)
+    let (points, own, want) = cut_table(cone, enc, n, &point)?;
+    let (have, first) = first_table(cone, enc, &points, l)?;
+    let gates = [own, first];
+    Some((have == want, Cut { points, gates }))
 }
 
 /// The truth table of literal `l` of the first side over `leaves` (sorted nodes that are not
 /// replaced), following its logic through [`Merges::first`] down to the leaves, or `None` when
-/// the logic reads another point or has more than [`MAX_HINT_NODES`] gates.
-fn first_table(cone: &Cone, enc: &impl Merges, leaves: &[u32], l: Lit) -> Option<u64> {
+/// the logic reads another point or has more than [`MAX_HINT_NODES`] gates. With the gates, fanins
+/// first.
+fn first_table(cone: &Cone, enc: &impl Merges, leaves: &[u32], l: Lit) -> Option<(u64, Vec<u32>)> {
     let mut tab = leaf_tables(leaves);
+    let mut gates = Vec::new();
     let root = l.node();
     let mut stack = vec![root];
     let mut pushed = 0usize;
@@ -324,6 +359,7 @@ fn first_table(cone: &Cone, enc: &impl Merges, leaves: &[u32], l: Lit) -> Option
         }
         if let Some(t) = gate(cone, u, |f| table_of(&tab, enc, f)) {
             tab.insert(u, t);
+            gates.push(u);
             stack.pop();
             continue;
         }
@@ -337,7 +373,7 @@ fn first_table(cone: &Cone, enc: &impl Merges, leaves: &[u32], l: Lit) -> Option
             }
         }
     }
-    Some(edge(*tab.get(&root)?, l) & mask(leaves.len()))
+    Some((edge(*tab.get(&root)?, l) & mask(leaves.len()), gates))
 }
 
 #[cfg(test)]
@@ -359,7 +395,7 @@ mod tests {
         c.second_side();
         let w = c.and(x1, x0).unwrap();
         let enc = Encoder::new(&c);
-        let ask = |l: Lit| table_equal(&c, &enc, w.node(), l, &|_| false);
+        let ask = |l: Lit| table_equal(&c, &enc, w.node(), l, &|_| false).map(|t| t.0);
         assert_eq!(ask(y), Some(true));
         assert_eq!(ask(!y), Some(false), "the polarity counts");
         assert_eq!(ask(z), Some(false), "another gate");
