@@ -48,7 +48,7 @@ use sc_timing::{TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use self::trial::{Times, Trial, site_times, trial};
+use self::trial::{Times, site_times, trial};
 use self::truth::{Spec, Truth};
 use crate::codes::ADDER_PROFILE_TOO_WIDE;
 
@@ -569,7 +569,7 @@ impl<'a> Datapath<'a> {
     .with_codes(&[
         "SYN0001", "SYN1401", "SYN1402", "SYN1403", "SYN1404", "SYN1405", "SYN1406", "SYN1407",
         "SYN1408", "SYN1409", "SYN1410", "SYN1411", "SYN1412", "SYN1413", "APP1450", "OPT0154",
-        "OPT0155",
+        "OPT0155", "OPT0235", "OPT0236", "OPT0237", "TIM0828",
     ])
     .with_phases(&["estimate", "rank", "profile", "judge", "rebuild"])
     .with_facts(
@@ -702,14 +702,7 @@ impl Datapath<'_> {
         let times = site_times(env, &mut first, &sites)?;
         // The netlist of the estimate and its timer go before the ranking: nothing reads them
         // again, and the rank (and a rebuilt copy of the Bit IR) need the memory.
-        let Trial {
-            prov,
-            fork,
-            nets,
-            copies,
-        } = first;
-        an.discard(prov);
-        drop((fork, nets, copies));
+        first.discard(an);
         drop(estimate);
         out.trials = 1;
 

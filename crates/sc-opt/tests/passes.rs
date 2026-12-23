@@ -40,6 +40,10 @@ fn datapath_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outc
         Some("datapath.profile_for_met") => Some(DatapathFault::ProfileForMet),
         Some("datapath.profile_ignores_arrivals") => Some(DatapathFault::ProfileIgnoresArrivals),
         Some("datapath.profile_any_width") => Some(DatapathFault::ProfileAnyWidth),
+        Some("datapath.unit_unseeded") => Some(DatapathFault::UnitUnseeded),
+        Some("datapath.unit_top_keeps_blocks") => Some(DatapathFault::UnitTopKeepsBlocks),
+        Some("datapath.unit_clock_dropped") => Some(DatapathFault::UnitClockDropped),
+        Some("datapath.unit_wrong_site_unit") => Some(DatapathFault::UnitWrongSiteUnit),
         Some(other) => {
             return Err(Failure {
                 code: String::new(),

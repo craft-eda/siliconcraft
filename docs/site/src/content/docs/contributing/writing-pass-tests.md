@@ -55,7 +55,7 @@ Every case is checked twice. The `CHECK` lines say what the pass printed. The fu
 - Bit IR after `clock_gating`: the same, without the clock, enable and gate pins of the elements, which the pass changes by design (the enable of a register moves to a gate and its clock to the gate output). The ports and the data and reset pins of the registers are compared, and no output may depend on the output of a gate that the pass added. That a gate has the right enable is the self-check of the pass (it proves each enable again), which runs in every case, and the `CHECK` lines.
 - Word IR to Bit IR (`lower`): the Bit IR is simulated on every input pattern and each care bit of each output of the evaluator must equal the output port bit of the same name. A free value (an `undef`, a division by zero, a `onehot_mux` that is not one-hot) is no care bit. Keep a case at 20 input bits or fewer: it is exhaustive. A module with a `reg`, `latch`, `clock_gate`, `inst` or `tristate` is not compared, because the evaluator needs the values of its state; the self-check of the pass compares those on random patterns, and the `CHECK` lines say what the case is about.
 
-A case has exactly one module (Word IR), except a `lower` case, which may have several (a hierarchy is not compared).
+A case has exactly one module (Word IR), except a `lower` case and a `datapath` case, which may have several (a hierarchy is not compared). A `datapath` case may put `block=<module>` on its `RUN:` line, once for each block (`design.block`), and `knob=<name>:<value>` for a knob of the run, read as the type of its default.
 
 ## The mutation rule
 

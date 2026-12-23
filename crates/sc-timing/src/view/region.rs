@@ -197,7 +197,10 @@ impl Reads<'_> {
             } else {
                 0.0
             };
-            load_ff.push(max_load(self.timer, self.scs, &sinks)? + wire);
+            // The load of a seeded endpoint on the net (the top's side of a block port) is no
+            // sink of it.
+            let seeded = self.timer.seeded_load_ff(f);
+            load_ff.push(max_load(self.timer, self.scs, &sinks)? + wire + seeded);
         }
         Ok(BoundaryTimes {
             arrival,

@@ -460,7 +460,7 @@ pub fn run(cx: &mut Cx<'_>, an: &mut Analyses) -> Result<RemapTimingOut, Diagnos
     let mut rows = Rows::new(0);
     // The commits of the rounds, to take back when the command fails.
     let start = an.mark(cx.db, &mut []);
-    match body(cx, an, &mut rows, true) {
+    match body(cx, an, &mut rows, true, &UnitRun::WHOLE) {
         Ok(o) => an.release(cx.db, start, &mut []).map(|()| o),
         Err(mut e) => {
             rows.fail(cx);
@@ -550,8 +550,40 @@ impl Pass<NetlistSubject> for RemapTiming {
 /// # Errors
 /// The errors of the remap rounds.
 pub fn run_rounds(cx: &mut Cx<'_>, an: &mut Analyses) -> Result<(), Diagnostic> {
+    run_rounds_on(cx, an, &UnitRun::WHOLE)
+}
+
+/// The part of a design that a run of the remap rounds works on, when the design is timed as
+/// units (the top with its blocks cut, or one block, see `datapath/trial.rs`).
+pub struct UnitRun<'a> {
+    /// The boundary of the timer of the run: the side of the cut and the times of the other side
+    /// (`TimingKey::unit`); `None` times the design whole.
+    pub unit: Option<(bool, sc_timing::Seeding)>,
+    /// The modules whose gates no round may change, ascending: the members of the blocks that the top unit
+    /// cuts. The timer of that unit has no gate of them.
+    pub frozen: &'a [sc_core::id::ModuleId],
+}
+
+impl UnitRun<'_> {
+    /// The whole design, nothing frozen.
+    pub const WHOLE: UnitRun<'static> = UnitRun {
+        unit: None,
+        frozen: &[],
+    };
+}
+
+/// [`run_rounds`] on one unit of a design: the timer of the unit is the one of `unit.unit`, and
+/// the gates of the modules in `unit.frozen` are no gate of a region.
+///
+/// # Errors
+/// The errors of the remap rounds.
+pub fn run_rounds_on(
+    cx: &mut Cx<'_>,
+    an: &mut Analyses,
+    unit: &UnitRun<'_>,
+) -> Result<(), Diagnostic> {
     let mut rows = Rows::new(0);
-    body(cx, an, &mut rows, false).map(|_| ())
+    body(cx, an, &mut rows, false, unit).map(|_| ())
 }
 
 /// The rows of the loop (`remap_timing.iter`): the start as iteration 0, one row per round and
@@ -683,6 +715,7 @@ fn body(
     an: &mut Analyses,
     rows: &mut Rows,
     keep_state: bool,
+    unit: &UnitRun<'_>,
 ) -> Result<RemapTimingOut, Diagnostic> {
     let rk = OptRemapTimingKnobs::from_values(&ctx.env.knobs)?;
     let map = MapKnobs::from_values(&ctx.env.knobs)?;
@@ -738,7 +771,10 @@ fn body(
         .ext::<BitIr>(&BIT)
         .map(fixed_names)
         .unwrap_or_default();
-    let key = sc_timing::TimingKey::of(ctx.env)?;
+    let key = sc_timing::TimingKey {
+        unit: unit.unit.clone(),
+        ..sc_timing::TimingKey::of(ctx.env)?
+    };
     let mut prov = an.lease::<Timing>(ctx.db, ctx.env, (), key)?;
     let view = prov.gain(ctx.db, ctx.env)?;
     let timing_notes: Vec<Diagnostic> = view.notes().to_vec();
@@ -764,7 +800,7 @@ fn body(
             "the design has no worst setup slack under the step model: nothing is remapped",
         ));
         "no_slack".clone_into(&mut out.stop);
-        an.give_back(ctx.db, prov);
+        end_timer(an, ctx.db, unit, prov);
         return Ok(out);
     };
     let rounds = u32::try_from(rk.rounds).unwrap_or(u32::MAX);
@@ -780,7 +816,7 @@ fn body(
         ));
         "met".clone_into(&mut out.stop);
         rows.finish(ctx, "met", &cur);
-        an.give_back(ctx.db, prov);
+        end_timer(an, ctx.db, unit, prov);
         return Ok(out);
     }
     // The epsilon of `wns_range` is the measured error of the timer of the model, or the
@@ -839,6 +875,15 @@ fn body(
     // The marked cells and nets are no gates of a region and are not sized.
     let marks = view.dont_touch();
     let mut blocked = crate::guard::exclude_marked(&mut st, &snap0.design, &marks);
+    // The gates of the blocks that a top unit cuts are no gates of its regions: the timer of the
+    // unit has none of them, and the blocks are remapped in units of their own.
+    let cut: Vec<InstId> = st
+        .gates()
+        .iter()
+        .filter(|(m, _)| unit.frozen.binary_search(m).is_ok())
+        .flat_map(|(_, g)| g.iter().map(|g| g.inst))
+        .collect();
+    st.exclude(&snap0.design, &cut);
     // The gates that touch a constant net of the timer (a tie, a case analysis, a value
     // propagated from them) stay as they are: the net is never folded and no edit makes the
     // timer build again. The regions grow from the other gates, so the constants of a design do
@@ -969,8 +1014,24 @@ fn body(
     } else {
         an.discard(st);
     }
-    an.give_back(ctx.db, prov);
+    end_timer(an, ctx.db, unit, prov);
     Ok(out)
+}
+
+/// The end of the lease of the timer of a run: it stays in `an` for a caller that leases it
+/// again for the same design, but a unit run drops it (the next read of the unit has other
+/// seeds, so it would hold a stale timer of the unit).
+fn end_timer(
+    an: &mut Analyses,
+    db: &sc_db::Db,
+    unit: &UnitRun<'_>,
+    prov: sc_kernel::Lease<Timing>,
+) {
+    if unit.unit.is_some() {
+        an.discard(prov);
+    } else {
+        an.give_back(db, prov);
+    }
 }
 
 /// What the sizing and the figures of a round left for its judge.

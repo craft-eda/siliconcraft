@@ -28,6 +28,8 @@ pub(crate) struct Datapathed {
     pub(crate) db: Db,
     /// The notes of the pass and one line for each adder region, as comment lines.
     pub(crate) lines: Vec<String>,
+    /// What the pass reported: the times each region read and how its candidates ranked.
+    pub(crate) out: DatapathOut,
 }
 
 impl Datapathed {
@@ -59,6 +61,53 @@ fn datapath_env() -> sc_kernel::Env {
         env.knobs.insert(d.name, d.default);
     }
     env
+}
+
+/// What a `RUN:` line says besides the pipeline: the `block=<module>` words (each marks a module
+/// as a block, `design.block`) and the `knob=<name>:<value>` words (a knob of the run, of the
+/// type of its default).
+struct Extras {
+    blocks: Vec<String>,
+    knobs: Vec<(String, String)>,
+}
+
+/// The pipeline text of `run` without its extra words, and the words.
+fn split_extras(run: &str) -> (String, Extras) {
+    let mut extras = Extras {
+        blocks: Vec::new(),
+        knobs: Vec::new(),
+    };
+    let mut rest = Vec::new();
+    for w in run.split_whitespace() {
+        if let Some(name) = w.strip_prefix("block=") {
+            extras.blocks.push(name.to_owned());
+        } else if let Some((k, v)) = w.strip_prefix("knob=").and_then(|x| x.split_once(':')) {
+            extras.knobs.push((k.to_owned(), v.to_owned()));
+        } else {
+            rest.push(w);
+        }
+    }
+    (rest.join(" "), extras)
+}
+
+/// Sets the knob `name` to the text `v`, read as the type of its default. A knob of the `RUN:`
+/// line that is none of this host's, or a value that does not read, is an error of the case.
+///
+/// # Panics
+/// On such a knob or value.
+fn set_knob(env: &mut sc_kernel::Env, name: &str, v: &str) {
+    use sc_api::knob::KnobValue;
+    let bad = || -> ! {
+        panic!("`knob={name}:{v}` of the RUN line: no such knob, or the value does not read")
+    };
+    let value = match env.knobs.get(name) {
+        Some(KnobValue::Float(_)) => KnobValue::Float(v.parse().unwrap_or_else(|_| bad())),
+        Some(KnobValue::Int(_)) => KnobValue::Int(v.parse().unwrap_or_else(|_| bad())),
+        Some(KnobValue::Bool(_)) => KnobValue::Bool(v.parse().unwrap_or_else(|_| bad())),
+        Some(KnobValue::Str(_)) => KnobValue::Str(v.to_owned()),
+        _ => bad(),
+    };
+    env.knobs.insert(name.to_owned(), value);
 }
 
 /// The `datapath` pass of `pipeline`, which has to be `word(lower),bit(datapath)`.
@@ -109,7 +158,8 @@ fn report_lines(env: &mut sc_kernel::Env, out: &DatapathOut) -> Vec<String> {
         .into_iter()
         .filter(|(_, _, d)| {
             let c = d.code().as_str();
-            c.starts_with("SYN14") || c == "OPT0154" || c == "OPT0155"
+            c.starts_with("SYN14")
+                || matches!(c, "OPT0154" | "OPT0155" | "OPT0235" | "OPT0236" | "OPT0237")
         })
         .map(|(_, _, d)| format!("{}: {}", d.code().as_str(), d.message.replace('\n', " ")))
         .collect();
@@ -181,7 +231,7 @@ fn record_lines(db: &Db) -> Vec<String> {
 ///
 /// # Errors
 /// `SYN1501` to `SYN1505` and `SYN1507` for the pipeline (`SYN1504` for an option that is no knob
-/// of `datapath`), `SYN1509` and the codes of the SDC reader for the constraints, `SYN1510` for
+/// of `datapath`; a `block=<module>` word of the line marks that module as a block), `SYN1509` and the codes of the SDC reader for the constraints, `SYN1510` for
 /// the library set, and whatever the runner, the lowering and the pass raise.
 pub(crate) fn run_datapath(
     word: &WordText,
@@ -189,8 +239,13 @@ pub(crate) fn run_datapath(
     sdc: Option<(&str, &str)>,
     libs: &Arc<LibSet>,
 ) -> Result<Datapathed, Diagnostic> {
-    let spec = datapath_spec(pipeline)?;
+    let (pipeline, extras) = split_extras(pipeline);
+    let blocks = extras.blocks;
+    let spec = datapath_spec(&pipeline)?;
     let mut env = datapath_env();
+    for (k, v) in &extras.knobs {
+        set_knob(&mut env, k, v);
+    }
     for (k, v) in &spec.options {
         let knob = format!("datapath.{k}");
         if !DatapathKnobs::defs().iter().any(|d| d.name == knob) {
@@ -236,6 +291,9 @@ pub(crate) fn run_datapath(
         }
         t.set_extension(Arc::new(before.clone()))
             .map_err(Diagnostic::from)?;
+        for name in &blocks {
+            sc_db::set_block(&mut t, name).map_err(Diagnostic::from)?;
+        }
         if let Some((text, name)) = sdc {
             let (cmds, _) = sc_io::sdc::read(text.as_bytes(), name).map_err(|ds| {
                 let why = ds.first().map_or_else(String::new, |d| {
@@ -266,5 +324,6 @@ pub(crate) fn run_datapath(
         after,
         db,
         lines,
+        out,
     })
 }

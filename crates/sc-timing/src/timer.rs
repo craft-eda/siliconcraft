@@ -2342,6 +2342,25 @@ impl Timer {
         Ok(l.pin[0].max(l.pin[1]) + l.port[El::Late.idx()])
     }
 
+    /// The load in fF that the seeded endpoints of the boundary put on flat net `n`: the pin
+    /// capacitance and the late port load summed per edge, as [`add_seed_loads`] adds them,
+    /// then the larger edge; 0 for a net with none. A reader of the load at the sinks of a net
+    /// adds it, since a seeded endpoint is no sink vertex of it. Work: a binary search in the
+    /// seeded loads, which are sorted by net.
+    #[must_use]
+    pub(crate) fn seeded_load_ff(&self, n: usize) -> f64 {
+        let loads = &self.bseeds.loads;
+        let first = loads.partition_point(|(k, _)| *k < n);
+        let (mut pin, mut port) = ([0.0_f64; 2], 0.0_f64);
+        for (_, l) in loads[first..].iter().take_while(|(k, _)| *k == n) {
+            for rf in Rf::ALL {
+                pin[rf.idx()] += l.pin[rf.idx()];
+            }
+            port += l.port[El::Late.idx()];
+        }
+        pin[0].max(pin[1]) + port
+    }
+
     /// How net `n` is read: the one accessor of the loads and net hops, as `Env::net_hop`.
     #[must_use]
     pub(crate) fn net_hop(&self, n: usize) -> NetHop<'_> {

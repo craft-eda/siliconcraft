@@ -18,6 +18,7 @@ mod cross;
 )]
 mod datapath_host;
 mod datapath_host_codes;
+mod datapath_units;
 mod edit;
 mod expose;
 mod hier_patch;

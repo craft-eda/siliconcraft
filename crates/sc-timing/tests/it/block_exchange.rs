@@ -20,6 +20,7 @@ use crate::common;
 use sc_core::geom::Rect;
 use sc_core::geom::{Orient, Point};
 use sc_core::id::NetId;
+use sc_core::names::NameLookup as _;
 use sc_db::{Db, HierRecord, MasterRef, PlaceStatus, PortDir, Txn};
 use sc_kernel::{Job, run_at};
 use sc_timing::{
@@ -1079,4 +1080,70 @@ fn a_timing_key_compares_its_seeding_by_identity() {
     );
     assert_ne!(k, key(true, Seeding::Ports(Arc::clone(&nan))));
     assert_ne!(k, key(false, Seeding::Blocks(Arc::clone(&nan))));
+}
+
+/// The module and the net of `net` in module `module` of `db`.
+fn net_of(db: &Db, module: &str, net: &str) -> (sc_core::id::ModuleId, NetId) {
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let m = (0..d.modules.len())
+        .find(|&m| d.name(*d.modules.name.get(m)) == module)
+        .unwrap_or_else(|| panic!("module {module}"));
+    let n = (0..d.nets.len())
+        .find(|&n| {
+            *d.nets.alive.get(n)
+                && d.nets.parent.get(n).raw() == m
+                && d.net_local(NetId::new(n)) == net
+        })
+        .unwrap_or_else(|| panic!("net {net}"));
+    (sc_core::id::ModuleId::new(m), NetId::new(n))
+}
+
+/// The load that a boundary read gives at the root net `net` of `module`, in a view built with
+/// the key `key`.
+fn root_load(db: &Db, key: sc_timing::TimingKey, module: &str, net: &str) -> f64 {
+    use sc_kernel::{Analyses, Env};
+    let mut env = Env::default();
+    let (m, n) = net_of(db, module, net);
+    let mut an = Analyses::new();
+    let mut l = an
+        .lease::<sc_timing::Timing>(db, &mut env, (), key)
+        .unwrap();
+    let g = l.gain(db, &env).unwrap();
+    g.boundary(m, &[], &[], &[Some(n)], &env.job)
+        .unwrap()
+        .load_ff[0]
+}
+
+/// A boundary read at a block output root of a seeded view gives the load the top puts on the
+/// port (its `set_load`), as the same read at the net of the whole design does; the view of the
+/// block with no seeds has none. Without the seeded load in the read the first is 0.
+#[test]
+fn a_boundary_read_at_a_seeded_block_output_has_the_load_of_the_top() {
+    GAIN.with(|g| g.set(true));
+    let top = top_db(&[("b1", false)], "set_load 3 [get_ports z2_b1]\n");
+    let block = block_db(BLOCK_SDC);
+    let (k, w) = (knobs(), WireKnobs::default());
+    let x = exchange_rounds(
+        &top.snapshot(),
+        &[&block.snapshot()],
+        (&k, &w),
+        (SC, MAX_ROUNDS),
+        &Job::new(None),
+    )
+    .unwrap();
+    let whole = root_load(&top, plain_key(), "top", "k_b1");
+    assert!(whole > 0.0, "{whole}");
+    let seeded = root_load(
+        &block,
+        sc_timing::TimingKey {
+            unit: Some((false, x.top_seeding())),
+            ..plain_key()
+        },
+        "blk",
+        "k",
+    );
+    assert_eq!(seeded.to_bits(), whole.to_bits());
+    let plain = root_load(&block, plain_key(), "blk", "k");
+    assert_eq!(plain.to_bits(), 0.0_f64.to_bits());
 }

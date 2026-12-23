@@ -391,6 +391,15 @@ pub enum DatapathFault {
     /// A region wider than the bound on the positions gets graphs of its arrival profile too
     /// (`datapath.profile_any_width`).
     ProfileAnyWidth,
+    /// The timer of a block unit is built with no seeds, so its inputs have no arrival and its
+    /// outputs no required time (`datapath.unit_unseeded`).
+    UnitUnseeded,
+    /// The top unit remaps the gates of the block modules too (`datapath.unit_top_keeps_blocks`).
+    UnitTopKeepsBlocks,
+    /// The constraints of a block unit carry no clock of the top (`datapath.unit_clock_dropped`).
+    UnitClockDropped,
+    /// A site reads the top unit whatever module it lies in (`datapath.unit_wrong_site_unit`).
+    UnitWrongSiteUnit,
 }
 
 /// A fault of the restructuring on the placed timer (pass `restructure_timing`).
@@ -911,6 +920,10 @@ pub const MUTATION_NAMES: &[&str] = &[
     "datapath.profile_for_met",
     "datapath.profile_ignores_arrivals",
     "datapath.profile_any_width",
+    "datapath.unit_unseeded",
+    "datapath.unit_top_keeps_blocks",
+    "datapath.unit_clock_dropped",
+    "datapath.unit_wrong_site_unit",
 ];
 
 #[cfg(all(test, feature = "testing"))]
@@ -983,9 +996,9 @@ mod bit_tests {
 
 #[cfg(feature = "testing")]
 impl DatapathFault {
-    /// The number of variants: the last one plus one. A variant added after `ProfileAnyWidth`
+    /// The number of variants: the last one plus one. A variant added after `UnitWrongSiteUnit`
     /// changes this line.
-    const COUNT: u8 = DatapathFault::ProfileAnyWidth as u8 + 1;
+    const COUNT: u8 = DatapathFault::UnitWrongSiteUnit as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

@@ -163,6 +163,18 @@ impl EventBuf {
         self.diags.push((task, seq, d));
     }
 
+    /// The number of diagnostics recorded so far: a point for [`EventBuf::drop_diags_since`].
+    #[must_use]
+    pub fn diag_mark(&self) -> usize {
+        self.diags.len()
+    }
+
+    /// Drops the diagnostics recorded after `mark` ([`EventBuf::diag_mark`]), for a caller that
+    /// takes back the work that noted them. Metrics stay.
+    pub fn drop_diags_since(&mut self, mark: usize) {
+        self.diags.truncate(mark);
+    }
+
     /// Records a metric from serial code, with no task key. See [`EventBuf::metric_in`].
     ///
     /// # Panics

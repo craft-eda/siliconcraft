@@ -218,6 +218,14 @@ pub const REMAP_BOTH_WAYS: Code = Code::note("OPT0233");
 /// A round of the restructuring with an arrival-driven form was taken back and is run once more
 /// without the forms.
 pub const RESTRUCTURE_AGAIN: Code = Code::note("OPT0234");
+/// The stage `datapath` timed its trial with the copies of a module that several instances
+/// share, because the module is no block.
+pub const UNIT_SHARED_NOT_BLOCK: Code = Code::note("OPT0235");
+/// The stage `datapath` could not time its trial by block units and timed it with copies.
+/// The stage `datapath` timed its trial with copies because a block lies in another block.
+pub const UNIT_NESTED_BLOCK: Code = Code::note("OPT0237");
+/// The stage `datapath` could not time its trial by block units and timed it with copies.
+pub const UNIT_FALLBACK: Code = Code::note("OPT0236");
 /// A pass of the area recovery could not be taken back.
 pub const REMAP_RECOVER_UNDO_FAILED: Code = Code::error("OPT0087");
 /// Nets that need more than one stage of the largest allowed buffer (`select = stage`).
@@ -735,6 +743,21 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A critical round of the stage `remap` of `synthesize` spliced a region in an arrival-driven form (`opt.remap_timing.decompose`). A form is chosen by the times of its own cover, which the timer of the step model does not always confirm, so such a round is run a second time from the same state with no form, and the round with the higher worst slack after its sizing on that timer stays. Two worst slacks within `opt.repair_timing.wns_band_pct` percent of the shortest clock period of each other are a tie, the band inside which the setup repair reads two worst slacks as the same: the round with the smaller area stays then, and the one without the forms on equal areas. The message gives the round, the count of regions in a form, the worst slack and the area of both rounds and which one stays; the round that stays is then judged against the slack before it like any round. A round without the forms that makes no edit is named so, and the round with the forms stays. Nothing to do. Severity: note.",
     },
     CodeInfo {
+        code: UNIT_SHARED_NOT_BLOCK,
+        summary: "a module that several instances share is no block, so the trial of the datapath is timed with copies",
+        explanation: "The stage `datapath` times its trial map of a design with blocks that several instances use (`design.block`) as units: the top with its blocks cut, and each block as a design of its own, with the times at the ports exchanged between them. That needs every shared module to be the definition of a block and no block to lie in another block. Here a module that several instances share is no block, so the trial is timed as before, with a copy of each shared module made for the timer. The message names the module. The result is correct; the times of a site in a shared module are the worst over its copies. Mark the module with `design.block` to time it as a unit. Severity: note.",
+    },
+    CodeInfo {
+        code: UNIT_NESTED_BLOCK,
+        summary: "a block lies in another block, so the trial of the datapath is timed with copies",
+        explanation: "The stage `datapath` times its trial map of a design with blocks that several instances use (`design.block`) as units: the top with its blocks cut, and each block as a design of its own. A block that holds another block has no timer of its own with that block cut, so the trial is timed as before, with a copy of each shared module made for the timer. The message names the two blocks. The result is correct; the times of a site in a shared module are the worst over its copies. Severity: note.",
+    },
+    CodeInfo {
+        code: UNIT_FALLBACK,
+        summary: "the trial of the datapath could not be timed by block units and is timed with copies",
+        explanation: "The stage `datapath` times its trial map of a design with blocks that several instances use as units (the top with its blocks cut, each block as a design of its own, the times at the ports exchanged), but the constraints or the clocks of the design cannot be carried to the blocks, or the exchange of the port times does not settle. The message gives the code of the reason (`TIM0829`, `TIM0830`, `TIM0832`, `TIM0833`, `TIM0835`, `TIM0836` to `TIM0844`, `DB0225` or `DB0232`) and its text. The units are dropped and the trial is timed as before, with a copy of each shared module made for the timer: the times of a site in a block are the worst over its copies. The result is correct; the times are those of a block with no context of its own. Severity: note.",
+    },
+    CodeInfo {
         code: RESTRUCTURE_AGAIN,
         summary: "a restructure round with an arrival-driven form was taken back and is run again without the forms",
         explanation: "A round of the phase `restructure` of `optimize` that spliced a region in an arrival-driven form was not kept after its repair: it was no gain on the placed timer or it added design-rule violations. The round is taken back, covers and repair together, and run once more with every region covered in the form the netlist has only; that second round is kept, or taken back with the rounds ended, by the same rules. The message gives the figures of the round that was taken back and why. The second round costs one more repair of the design rules and the setup timing, so it runs only after a round with a form was taken back. Nothing to do. Severity: note.",
@@ -1064,6 +1087,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 136);
+        assert_eq!(CODES.len(), 139);
     }
 }

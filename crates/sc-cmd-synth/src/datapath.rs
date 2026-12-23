@@ -94,7 +94,7 @@ impl Command<Ctx> for DatapathCmd {
         )
         .with_see_also(&["synthesize", "io.read_sdc"])
         .with_diagnostics(&[
-            "SYN0001", "SYN0006", "SYN1401", "SYN1402", "SYN1403", "SYN1404", "SYN1405", "SYN1406", "SYN1407", "SYN1408", "SYN1409", "SYN1410", "SYN1411", "SYN1412", "SYN1413", "APP1450", "OPT0154", "OPT0155", "APP1439", "TIM0824",
+            "SYN0001", "SYN0006", "SYN1401", "SYN1402", "SYN1403", "SYN1404", "SYN1405", "SYN1406", "SYN1407", "SYN1408", "SYN1409", "SYN1410", "SYN1411", "SYN1412", "SYN1413", "APP1450", "OPT0154", "OPT0155", "OPT0235", "OPT0236", "OPT0237", "TIM0828", "APP1439", "TIM0824",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -103,7 +103,7 @@ impl Command<Ctx> for DatapathCmd {
             "verify", "trial_map", "trial_remap", "trial_time", "region_gates", "bounds", "grow",
             "import", "cover", "splice", "flops", "flop_price", "demands", "cuts", "pairs",
             "candidates", "flow", "references", "emit", "write", "check", "size", "sync",
-            "recover",
+            "recover", "unit_boundary", "unit_remap", "unit_time",
         ])
         .with_summary(&["synth.datapath.sites", "synth.datapath.chosen"])
         .with_facts(
