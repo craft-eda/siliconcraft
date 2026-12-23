@@ -299,6 +299,9 @@ pub fn crossings(d: &Deck<'_>, log: &str) -> Result<Vec<Crossing>> {
         .collect()
 }
 
+/// The start file ngspice reads from its working folder.
+const SPICE_INIT: &str = ".spiceinit";
+
 /// Writes the deck to `<dir>/<tag>.sp`, runs ngspice on it and writes the log to
 /// `<dir>/<tag>.log`; returns the log.
 ///
@@ -309,6 +312,14 @@ pub fn run(ngspice: &Path, dir: &Path, tag: &str, deck: &str) -> Result<String> 
     use std::time::{Duration, Instant};
     let path = dir.join(format!("{tag}.sp"));
     std::fs::write(&path, deck).with_context(|| path.display().to_string())?;
+    // One thread a process: ngspice starts `num_threads` OpenMP threads for the device models
+    // whatever `OMP_NUM_THREADS` says, and with one process per job the host has more threads
+    // than cores, which made a deck of seconds take minutes. The start file of the folder is not
+    // part of the deck text, so the characterisation cache keeps its digests.
+    let init = dir.join(SPICE_INIT);
+    if !init.exists() {
+        std::fs::write(&init, "set num_threads=1\n").with_context(|| init.display().to_string())?;
+    }
     let log_path = dir.join(format!("{tag}.log"));
     let log_file = std::fs::File::create(&log_path)?;
     let mut child = Command::new(ngspice)

@@ -54,6 +54,10 @@ pub enum NetModel {
 }
 
 /// The command line.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the switches of the command line, each on its own"
+)]
 pub struct Options {
     /// The driver model of the timer side.
     pub net_model: NetModel,
@@ -89,6 +93,10 @@ pub struct Options {
     pub save_waves: bool,
     /// Whether the sink slew of a waveform is floored at the driver slew, as the timer does.
     pub sink_floor: bool,
+    /// The factor on every resistor of the nets of the case (1: the nets as they are).
+    pub scale_r: f64,
+    /// Also time each stage with `OpenSTA` on the same network.
+    pub opensta: bool,
 }
 
 /// `f` over `items` on `jobs` threads; the results are in the order of `items`.
@@ -135,6 +143,14 @@ struct Ctx<'a> {
     lib: &'a PackedLib,
     net_model: NetModel,
     sink_floor: bool,
+    /// `OpenSTA` and the Liberty files it reads, with `--opensta`.
+    sta: Option<Sta>,
+}
+
+/// `OpenSTA` for the stages of a run.
+struct Sta {
+    bin: PathBuf,
+    liberty: Vec<PathBuf>,
 }
 
 /// The load of a deck, what is measured on it and how long the run lasts.
@@ -348,6 +364,7 @@ struct Ours {
 /// The timer's model of the stage on `lib`.
 fn ours(
     ctx: &Ctx<'_>,
+    model: NetModel,
     lib: &PackedLib,
     stage: &Stage,
     load: &sample::Load,
@@ -368,7 +385,7 @@ fn ours(
     let mut fallback = None;
     let mut reason = None;
     let mut extrapolated = Vec::new();
-    let waved = if ctx.net_model == NetModel::Waveform {
+    let waved = if model == NetModel::Waveform {
         match wave::solve(lib, arc, &thr, out, stage.in_slew_ps, load.pi) {
             Ok(s) => {
                 // A read that continued the load axis is used and counted.
@@ -470,6 +487,94 @@ fn one() -> f64 {
     1.0
 }
 
+/// The driver delay of each arm of the timer's model on `lib`: the waveform, then the effective
+/// capacitance of the tables.
+fn arms(
+    ctx: &Ctx<'_>,
+    lib: &PackedLib,
+    stage: &Stage,
+    load: &sample::Load,
+    arc_i: usize,
+) -> Result<[f64; 2]> {
+    Ok([
+        ours(ctx, NetModel::Waveform, lib, stage, load, arc_i)?.driver_delay,
+        ours(ctx, NetModel::Ceff, lib, stage, load, arc_i)?.driver_delay,
+    ])
+}
+
+/// What `OpenSTA` gives for a stage, with the Liberty tables of the kit beside it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct StaRow {
+    /// The driver delay of `OpenSTA` on the network.
+    driver_delay: f64,
+    /// The driver delay of `OpenSTA` on one capacitor of the total load: the same design with
+    /// every resistor of the net at a millionth, so the arc and the load are those of the run on
+    /// the network. None in a file from before this run.
+    #[serde(default)]
+    cap_delay: Option<f64>,
+    /// The delay table of the kit library at the total load.
+    table_delay: f64,
+    /// The driver delay of each arm of the timer's model on the kit library (the waveform,
+    /// then the effective capacitance), whatever the mode of the run.
+    arms: [f64; 2],
+}
+
+/// The factor on every resistor of a net that makes it one capacitor for `OpenSTA`.
+const STA_CAP_R: f64 = 1e-6;
+
+/// `OpenSTA` on the network of `stage` and on one capacitor of its total load, and the timer's
+/// arms on the kit library.
+fn sta_row(
+    ctx: &Ctx<'_>,
+    sta: &Sta,
+    tag: &str,
+    stage: &Stage,
+    load: &sample::Load,
+    arc_i: usize,
+) -> Result<StaRow> {
+    let name = stage.name();
+    let on = |tag: &str, net: &super::Network| {
+        super::run_opensta(
+            tag,
+            &ctx.dir,
+            &sta.bin,
+            &sta.liberty,
+            &super::StaStage {
+                name: &name,
+                cell: &stage.cell,
+                from: &stage.from,
+                to: &stage.to,
+                side: &stage.side,
+                in_slew_ps: stage.in_slew_ps,
+            },
+            net,
+            stage.out_edge(),
+            None,
+        )
+    };
+    let (d, _) = on(&format!("{tag}o"), &load.net)?;
+    let mut lumped = load.net.clone();
+    for r in &mut lumped.res {
+        r.2 *= STA_CAP_R;
+    }
+    let (cap, _) = on(&format!("{tag}oc"), &lumped)?;
+    let table = calc(DelayMode::Correlate)
+        .arc(
+            ctx.lib,
+            &ctx.lib.arcs[arc_i],
+            stage.in_slew_ps,
+            load.total,
+            stage.out_edge(),
+        )
+        .context("no table at the total load")?;
+    Ok(StaRow {
+        driver_delay: d.delay,
+        cap_delay: Some(cap.delay),
+        table_delay: table.delay,
+        arms: arms(ctx, ctx.lib, stage, load, arc_i)?,
+    })
+}
+
 /// One sink of a row.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct SinkRow {
@@ -517,6 +622,17 @@ struct Row {
     /// The re-run failed (the stage is still ok).
     #[serde(default)]
     rerun_failed: bool,
+    /// The driver delay of each arm of the timer's model on the tables of the run: the
+    /// waveform, then the effective capacitance of the tables. None in a file from before the
+    /// arms.
+    #[serde(default)]
+    arms: Option<[f64; 2]>,
+    /// `--opensta`: the stage in `OpenSTA`.
+    #[serde(default)]
+    sta: Option<StaRow>,
+    /// Why `OpenSTA` gave no value (the stage is still ok).
+    #[serde(default)]
+    sta_why: Option<String>,
 }
 
 /// The inputs of every stage run.
@@ -562,6 +678,9 @@ fn stage_row(
         cap_failed: false,
         rerun_diff_ps: None,
         rerun_failed: false,
+        arms: None,
+        sta: None,
+        sta_why: None,
     };
     match stage_inner(run, index, stage, load, &mut row) {
         Ok(()) => "ok".clone_into(&mut row.status),
@@ -591,7 +710,8 @@ fn stage_inner(
     } else {
         ctx.lib
     };
-    let o = ours(ctx, lib, stage, load, ac.arc)?;
+    let o = ours(ctx, ctx.net_model, lib, stage, load, ac.arc)?;
+    row.arms = Some(arms(ctx, lib, stage, load, ac.arc)?);
     row.c_eff = o.c_eff;
     row.ours_driver_delay = o.driver_delay;
     row.ours_driver_slew = o.driver_slew;
@@ -680,6 +800,12 @@ fn stage_inner(
                 row.cap = Some([c[0].t, c[0].slew, o.table_delay_total, o.table_slew_total]);
             }
             Err(_) => row.cap_failed = true,
+        }
+    }
+    if let Some(sta) = &ctx.sta {
+        match sta_row(ctx, sta, &tag, stage, load, ac.arc) {
+            Ok(r) => row.sta = Some(r),
+            Err(e) => row.sta_why = Some(format!("{e:#}")),
         }
     }
     Ok(())
@@ -1122,6 +1248,143 @@ fn worst_text(rows: &[Row]) -> String {
     s
 }
 
+/// How much of the delay on one capacitor of the total load a side loses to the resistance of
+/// the net, in ps of the capacitor delay of SPICE: one minus the side's driver delay over the
+/// same side's delay on the capacitor, times `spice_cap`. Each side is divided by its own
+/// capacitor delay, so a difference between the tables and the netlist does not enter.
+fn shield(driver: f64, cap: f64, spice_cap: f64) -> f64 {
+    (1.0 - driver / cap) * spice_cap
+}
+
+/// `num / den`, or `n/a` when the denominator is no shielding at all.
+fn ratio_text(num: f64, den: f64) -> String {
+    if den.abs() < 1e-9 {
+        "n/a".to_owned()
+    } else {
+        format!("{:.3}", num / den)
+    }
+}
+
+/// The shielding tables of a run with `--ratio`: per class of load and over all, the shielding
+/// of the driver delay in SPICE and the ratio of each arm of the timer's model to it; with
+/// `--opensta` the same against `OpenSTA` on the tables of the kit library. Sums over the
+/// stages, each counted as often as the stages it stands for.
+fn shielding_text(rows: &[Row]) -> String {
+    let mut s = String::new();
+    let used: Vec<&Row> = rows
+        .iter()
+        .filter(|r| r.status == "ok" && r.weight > 0.0 && r.cap.is_some() && r.arms.is_some())
+        .collect();
+    let mut groups: BTreeMap<Case, Vec<&Row>> = BTreeMap::new();
+    for r in &used {
+        groups.entry(r.stratum.case).or_default().push(r);
+    }
+    let mut sets: Vec<(String, Vec<&Row>)> = groups
+        .into_iter()
+        .map(|(c, v)| (format!("{c:?}"), v))
+        .collect();
+    sets.push(("all".to_owned(), used));
+    let _ = writeln!(
+        s,
+        "\nshielding of the driver delay by the resistance of the net: the delay on one capacitor \
+         of the total load minus the delay on the net, each side against its own capacitor value, \
+         in ps of the capacitor delay of SPICE. `ps` is the mean in SPICE, `%` its share of the \
+         capacitor delay; the arms are the sum of the timer's model over the sum of SPICE."
+    );
+    let _ = writeln!(
+        s,
+        "{:<12} {:>5} {:>8} {:>9} {:>7} {:>9} {:>9}",
+        "class", "n", "pop", "SPICE ps", "%", "waveform", "ceff"
+    );
+    for (name, set) in &sets {
+        let (mut pop, mut sp, mut capsum, mut arm) = (0.0, 0.0, 0.0, [0.0_f64; 2]);
+        for r in set {
+            let (Some([cd, _, td, _]), Some(a)) = (r.cap, r.arms) else {
+                continue;
+            };
+            pop += r.weight;
+            capsum += r.weight * cd;
+            sp += r.weight * (cd - r.spice_driver_delay);
+            for (sum, own) in arm.iter_mut().zip(a) {
+                *sum += r.weight * shield(own, td, cd);
+            }
+        }
+        if set.is_empty() {
+            continue;
+        }
+        let _ = writeln!(
+            s,
+            "{:<12} {:>5} {:>8.0} {:>9.3} {:>7.2} {:>9} {:>9}",
+            name,
+            set.len(),
+            pop,
+            sp / pop,
+            100.0 * sp / capsum,
+            ratio_text(arm[0], sp),
+            ratio_text(arm[1], sp)
+        );
+    }
+    if rows.iter().all(|r| r.sta.is_none()) {
+        return s;
+    }
+    let _ = writeln!(
+        s,
+        "\nthe same against OpenSTA, both on the tables of the kit library: `ps` is the mean of \
+         the driver delay of OpenSTA on one capacitor of the total load minus its driver delay \
+         on the net, the arms are the sum of the timer's model (the table at the total load \
+         minus the arm) over the sum of OpenSTA, `sta/SPICE` the sum of OpenSTA over the sum of \
+         SPICE (each side against its own capacitor value)."
+    );
+    let _ = writeln!(
+        s,
+        "{:<12} {:>5} {:>8} {:>9} {:>9} {:>9} {:>9}",
+        "class", "n", "pop", "sta ps", "waveform", "ceff", "sta/SPICE"
+    );
+    for (name, set) in &sets {
+        let (mut n, mut pop, mut st, mut arm) = (0_usize, 0.0, 0.0, [0.0_f64; 2]);
+        let (mut st_sp, mut sp) = (0.0, 0.0);
+        for r in set {
+            let (Some([cd, ..]), Some(o)) = (r.cap, &r.sta) else {
+                continue;
+            };
+            let Some(sta_cap) = o.cap_delay else {
+                continue;
+            };
+            n += 1;
+            pop += r.weight;
+            st += r.weight * (sta_cap - o.driver_delay);
+            for (sum, own) in arm.iter_mut().zip(o.arms) {
+                *sum += r.weight * (o.table_delay - own);
+            }
+            st_sp += r.weight * shield(o.driver_delay, sta_cap, cd);
+            sp += r.weight * (cd - r.spice_driver_delay);
+        }
+        if n == 0 {
+            continue;
+        }
+        let _ = writeln!(
+            s,
+            "{:<12} {:>5} {:>8.0} {:>9.3} {:>9} {:>9} {:>9}",
+            name,
+            n,
+            pop,
+            st / pop,
+            ratio_text(arm[0], st),
+            ratio_text(arm[1], st),
+            ratio_text(st_sp, sp)
+        );
+    }
+    let failed: Vec<&str> = rows.iter().filter_map(|r| r.sta_why.as_deref()).collect();
+    if let Some(first) = failed.first() {
+        let _ = writeln!(
+            s,
+            "OpenSTA gave no value for {} stages; the first: {first}",
+            failed.len()
+        );
+    }
+    s
+}
+
 /// The text of the tables: per class and over all (both weighted by the stratum of the draw,
 /// so they describe the population of stages), then the worst-path stages as their own row.
 fn report(rows: &[Row]) -> String {
@@ -1197,6 +1460,9 @@ const WORST: usize = 20;
 /// A missing tool or input, or a run that cannot go on.
 pub fn run(root: &Path, opts: &Options) -> Result<()> {
     let started = Instant::now();
+    if opts.opensta && !opts.ratio {
+        bail!("--opensta needs --ratio: its table compares the shielding of the driver delay");
+    }
     let case_dir = opts.case.as_deref();
     let stem = case_dir
         .and_then(|c| c.file_name())
@@ -1234,6 +1500,7 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
         lib: &lib,
         net_model: opts.net_model,
         sink_floor: opts.sink_floor,
+        sta: sta_of(root, opts)?,
     };
     let cpu0 = cpu_seconds();
     if !opts.check_cells.is_empty() {
@@ -1258,6 +1525,7 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
         (&set, &lib),
         opts.jobs,
         opts.worst_paths,
+        opts.scale_r,
     )?;
     let always: Vec<usize> = stages
         .iter()
@@ -1392,6 +1660,9 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
             ed.bias_pct, ed.p95_pct, ed.p99_pct, es.bias_pct, es.p95_pct, es.p99_pct
         );
     }
+    if opts.ratio {
+        text.push_str(&shielding_text(&rows));
+    }
     let mut worst: Vec<&Row> = rows.iter().filter(|r| r.status == "ok").collect();
     worst.sort_by(|a, b| {
         let err = |r: &Row| (r.ours_driver_delay - r.spice_driver_delay).abs();
@@ -1414,9 +1685,10 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
     let wall = started.elapsed().as_secs_f64();
     let cpu = cpu_seconds() - cpu0;
     println!(
-        "mode {:?}, {:?}, jobs {}, wall {wall:.0} s, CPU {cpu:.0} s, {:.1} decks/s, characterisation decks {}, load {}",
+        "mode {:?}, {:?}, resistance scale {}, jobs {}, wall {wall:.0} s, CPU {cpu:.0} s, {:.1} decks/s, characterisation decks {}, load {}",
         opts.mode,
         opts.pdk,
+        opts.scale_r,
         opts.jobs,
         (rows.len() + char_stats.decks) as f64 / wall.max(1e-9),
         char_stats.decks,
@@ -1424,6 +1696,41 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
     );
     println!("wrote {}", out.join("rows.json").display());
     Ok(())
+}
+
+/// `OpenSTA` and its Liberty files when the run asks for it.
+fn sta_of(root: &Path, opts: &Options) -> Result<Option<Sta>> {
+    if !opts.opensta {
+        return Ok(None);
+    }
+    Ok(Some(Sta {
+        bin: PathBuf::from(
+            std::env::var_os("SC_OPENSTA")
+                .context("SC_OPENSTA is not set (`nix develop .#ref`)")?,
+        )
+        .join("bin/sta"),
+        liberty: sta_libertys(root, opts.pdk)?,
+    }))
+}
+
+/// The Liberty files `OpenSTA` reads for `pdk`: the file of the sky130 library, the plain
+/// files of the ASAP7 kit (the same tables as its CCS files).
+fn sta_libertys(root: &Path, pdk: Kind) -> Result<Vec<PathBuf>> {
+    let dir = |v: &str| {
+        std::env::var_os(v)
+            .map(PathBuf::from)
+            .with_context(|| format!("{v} is not set"))
+    };
+    match pdk {
+        Kind::Sky130 => Ok(vec![
+            dir("SC_SKY130_HD")?.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+        ]),
+        Kind::Asap7 => {
+            let text = std::fs::read_to_string(root.join("bench/reference/synth.toml"))?;
+            let e = crate::pulp::kit::entry(&text, crate::pulp::kit::Kit::Asap7.entry_name())?;
+            Ok(crate::pulp::kit::reference_libertys(&dir("SC_ASAP7")?, &e))
+        }
+    }
 }
 
 /// The stages of a case with the load and stratum of each.
@@ -1443,6 +1750,7 @@ fn read_case(
     (set, lib): (&LibSet, &PackedLib),
     jobs: usize,
     worst_paths: usize,
+    scale_r: f64,
 ) -> Result<CaseData> {
     let spef_path = case.join("design.spef");
     let spef_text =
@@ -1469,7 +1777,7 @@ fn read_case(
         .capacitance_ff_per_um;
     // The load and the stratum of every stage.
     let loads: Vec<std::result::Result<sample::Load, String>> = par_map(&stages, jobs, |_, s| {
-        sample::load(s, &by_driver, &nets, &cells, set, lib).map_err(|e| format!("{e:#}"))
+        sample::load(s, &by_driver, &nets, &cells, set, lib, scale_r).map_err(|e| format!("{e:#}"))
     });
     let mut strata: Vec<Option<Stratum>> = Vec::new();
     for l in &loads {
@@ -1587,7 +1895,11 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
         lib: &lib,
         net_model: opts.net_model,
         sink_floor: opts.sink_floor,
+        sta: sta_of(root, opts)?,
     };
+    if dir.canonicalize()? == out {
+        bail!("--out is the folder of the stored run: the rescore would replace its rows.json");
+    }
     let text = std::fs::read_to_string(dir.join("rows.json"))
         .with_context(|| format!("{}/rows.json", dir.display()))?;
     let stored: Vec<Row> = serde_json::from_str(&text).context("rows.json")?;
@@ -1598,6 +1910,7 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
         (&set, &lib),
         opts.jobs,
         opts.worst_paths,
+        opts.scale_r,
     )?;
     let simulator = ctx.ngspice.display().to_string();
     // The decks of the stored run name its folder.
@@ -1635,6 +1948,7 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
     let mut old: Vec<Row> = Vec::new();
     let mut new: Vec<Row> = Vec::new();
     let mut dropped: Vec<String> = Vec::new();
+    let mut arcs: Vec<usize> = Vec::new();
     let mut stage_extrapolated: Vec<Vec<&'static str>> = Vec::new();
     let mut extrapolations: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut fallback_reasons: BTreeMap<&'static str, usize> = BTreeMap::new();
@@ -1660,7 +1974,7 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
             patched = char::patch(&lib, ac.arc, stage.out_edge(), table, &ac.out_thr)?;
             &patched
         };
-        let o = ours(&ctx, used, stage, load, ac.arc)?;
+        let o = ours(&ctx, opts.net_model, used, stage, load, ac.arc)?;
         for &code in &o.extrapolated {
             *extrapolations.entry(code).or_default() += 1;
             *fallback_by_class.entry((r.stratum.case, code)).or_default() += 1;
@@ -1684,14 +1998,36 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
         n.c_eff = o.c_eff;
         n.ours_driver_delay = o.driver_delay;
         n.ours_driver_slew = o.driver_slew;
+        n.arms = Some(arms(&ctx, used, stage, load, ac.arc)?);
+        if let Some(sta) = &mut n.sta {
+            sta.arms = arms(&ctx, &lib, stage, load, ac.arc)?;
+        }
         for (s, v) in n.sinks.iter_mut().zip(&o.sinks) {
             s.ours_delay = v.0;
             s.ours_slew = v.1;
         }
         old.push((*r).clone());
         new.push(n);
+        arcs.push(ac.arc);
         stage_fallbacks.push(o.fallback.map(|c| (c, o.reason)));
         stage_extrapolated.push(o.extrapolated);
+    }
+    // `--opensta`: the stages of the stored run in `OpenSTA`, which needs no simulation.
+    if let Some(sta) = &ctx.sta {
+        let timed = par_map(&arcs, opts.jobs, |i, &arc| {
+            let r = &new[i];
+            let stage = &cd.stages[r.index];
+            let load = cd.loads[r.index]
+                .as_ref()
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            sta_row(&ctx, sta, &format!("s{}", r.index), stage, load, arc)
+        });
+        for (n, t) in new.iter_mut().zip(timed) {
+            match t {
+                Ok(row) => (n.sta, n.sta_why) = (Some(row), None),
+                Err(e) => (n.sta, n.sta_why) = (None, Some(format!("{e:#}"))),
+            }
+        }
     }
     let mut s = String::new();
     let _ = writeln!(
@@ -1762,6 +2098,7 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
             let _ = writeln!(s, "    {c:?} {code}: {n}");
         }
     }
+    s.push_str(&shielding_text(&new));
     let _ = writeln!(s, "\nrows that differ in a bit, by class");
     let mut by: BTreeMap<Case, (usize, usize, [usize; 5])> = BTreeMap::new();
     for (a, b) in old.iter().zip(&new) {
@@ -1806,6 +2143,8 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
             serde_json::to_string_pretty(&rows)?,
         )?;
     }
+    // The rows of this build, in the form of a run, so the folder can be rescored itself.
+    std::fs::write(out.join("rows.json"), serde_json::to_string_pretty(&new)?)?;
     std::fs::write(out.join("rescore.txt"), &s)?;
     println!("{s}");
     println!("wrote {}", out.join("rescore.txt").display());
@@ -2196,7 +2535,99 @@ mod tests {
             cap_failed: false,
             rerun_diff_ps: None,
             rerun_failed: false,
+            arms: None,
+            sta: None,
+            sta_why: None,
         }
+    }
+
+    /// Per class the arms are the sum of the timer's shielding over the sum of SPICE's, each
+    /// side against its own capacitor delay and each stage as often as it stands for; a stage
+    /// without a capacitor run is not counted.
+    #[test]
+    fn the_shielding_table_has_the_ratio_of_each_arm_per_class() {
+        // SPICE: 100 ps on the capacitor, 90 on the net: 10 ps of shielding. The tables are
+        // twice the netlist (200 ps): the waveform at 176 shields 12 %, the tables at 184
+        // shield 8 %.
+        let mut a = row("a", Case::Shield1, 1, 1.0, "ok");
+        a.spice_driver_delay = 90.0;
+        a.cap = Some([100.0, 100.0, 200.0, 100.0]);
+        a.arms = Some([176.0, 184.0]);
+        // A second stage with three times the weight and no shielding on either side but 4 ps
+        // of the waveform arm.
+        let mut b = row("b", Case::Shield1, 1, 1.0, "ok");
+        b.weight = 3.0;
+        b.cap = Some([100.0, 100.0, 100.0, 100.0]);
+        b.arms = Some([96.0, 100.0]);
+        // Not counted: no capacitor run.
+        let mut c = row("c", Case::Shield1, 1, 1.0, "ok");
+        c.spice_driver_delay = 50.0;
+        c.arms = Some([50.0, 50.0]);
+        let mut d = row("d", Case::Capacitive, 1, 1.0, "ok");
+        d.cap = Some([100.0, 100.0, 100.0, 100.0]);
+        d.arms = Some([100.0, 100.0]);
+        let text = shielding_text(&[a, b, c, d]);
+        let line = |name: &str| -> Vec<String> {
+            text.lines()
+                .find(|l| l.starts_with(name))
+                .unwrap_or_else(|| panic!("no line {name} in {text}"))
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect()
+        };
+        // n 2, pop 4, mean 10 / 4 ps, 10 of 400 ps, waveform (12 + 3 * 4) / 10, ceff 8 / 10.
+        assert_eq!(
+            line("Shield1"),
+            ["Shield1", "2", "4", "2.500", "2.50", "2.400", "0.800"]
+        );
+        // No shielding in SPICE: no ratio.
+        assert_eq!(
+            line("Capacitive"),
+            ["Capacitive", "1", "1", "0.000", "0.00", "n/a", "n/a"]
+        );
+        assert!(!text.contains("OpenSTA"), "{text}");
+    }
+
+    /// With `OpenSTA` the second table compares on the tables of the kit library, and says how
+    /// many stages the tool gave no value for.
+    #[test]
+    fn the_shielding_table_against_opensta_reads_the_kit_tables() {
+        let mut a = row("a", Case::Shield01, 1, 1.0, "ok");
+        a.spice_driver_delay = 95.0;
+        a.cap = Some([100.0, 100.0, 100.0, 100.0]);
+        a.arms = Some([95.0, 95.0]);
+        // OpenSTA has 202 ps on the capacitor where the table of the timer has 200.
+        a.sta = Some(StaRow {
+            driver_delay: 194.0,
+            cap_delay: Some(202.0),
+            table_delay: 200.0,
+            arms: [188.0, 190.0],
+        });
+        let mut b = row("b", Case::Shield01, 1, 1.0, "ok");
+        b.cap = Some([100.0, 100.0, 100.0, 100.0]);
+        b.arms = Some([100.0, 100.0]);
+        b.sta_why = Some("b: OpenSTA: Warning: x".to_owned());
+        let text = shielding_text(&[a, b]);
+        let sta = text
+            .split("the same against OpenSTA")
+            .nth(1)
+            .unwrap_or_else(|| panic!("no second table in {text}"));
+        let line: Vec<&str> = sta
+            .lines()
+            .find(|l| l.starts_with("Shield01"))
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        // One stage: 8 ps in OpenSTA against its own capacitor, the arms 12 / 8 and 10 / 8
+        // against their table, OpenSTA 8 / 202 of 100 ps over the 5 ps of SPICE.
+        assert_eq!(
+            line,
+            ["Shield01", "1", "1", "8.000", "1.500", "1.250", "0.792"]
+        );
+        assert!(
+            sta.contains("OpenSTA gave no value for 1 stages; the first: b: OpenSTA: Warning: x"),
+            "{sta}"
+        );
     }
 
     fn stat<'a>(m: &'a [(&'static str, Stat)], name: &str) -> &'a Stat {

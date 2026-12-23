@@ -520,6 +520,16 @@ pub enum Suite {
         /// its shape at the sinks, the default) or `ceff` (the tables).
         #[arg(long, value_enum, default_value_t = crate::spice::run::NetModel::Waveform)]
         net_model: crate::spice::run::NetModel,
+        /// Multiply every resistor of the nets of the case by this factor before the stages
+        /// are classed and drawn, so the sample has more stages with strong shielding (longer
+        /// nets on the same drivers). With `--rescore`: the factor of the stored run.
+        #[arg(long, value_name = "FACTOR", default_value_t = 1.0)]
+        scale_r: f64,
+        /// Also time each stage with `OpenSTA` (`SC_OPENSTA`) on the same network and input
+        /// slew, with the Liberty files of the kit, for the shielding table of `--ratio`. With
+        /// `--rescore`: the stages of the stored run, with no simulation.
+        #[arg(long)]
+        opensta: bool,
         /// With `--rescore`: do not floor the sink slew of the waveform model at the driver
         /// slew (`wire::sink::sink_shaped`), to compare the floor against SPICE. A measurement
         /// switch of the harness, not a knob of the timer.
@@ -1823,6 +1833,8 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             replay,
             rescore,
             net_model,
+            scale_r,
+            opensta,
             no_sink_floor,
             prepare_def,
             sdc,
@@ -1850,6 +1862,8 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     only: Vec::new(),
                     save_waves: false,
                     sink_floor: !*no_sink_floor,
+                    scale_r: *scale_r,
+                    opensta: *opensta,
                 };
                 return crate::spice::run::rescore(root, &opts, dir);
             }
@@ -1883,6 +1897,8 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     only: only.clone(),
                     save_waves: *save_waves,
                     sink_floor: true,
+                    scale_r: *scale_r,
+                    opensta: *opensta,
                 },
             );
         }

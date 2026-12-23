@@ -258,7 +258,7 @@ pub struct Load {
     pub case: Case,
 }
 
-/// The load of `stage` from its net of the SPEF.
+/// The load of `stage` from its net of the SPEF, with every resistor of the net times `scale_r`.
 ///
 /// # Errors
 /// No net, a loop in the resistors, a sink cell not in the library, or no table.
@@ -269,11 +269,15 @@ pub fn load(
     cells: &BTreeMap<String, String>,
     set: &LibSet,
     lib: &PackedLib,
+    scale_r: f64,
 ) -> Result<Load> {
     let &ni = nets
         .get(&stage.driver)
         .with_context(|| format!("no net driven by {}", stage.driver))?;
-    let net = Network::from_spef(&all[ni], cells)?;
+    let mut net = Network::from_spef(&all[ni], cells)?;
+    for r in &mut net.res {
+        r.2 *= scale_r;
+    }
     let out = stage.out_edge();
     let mut pin_c = vec![0.0; net.node_count];
     for s in &net.sinks {

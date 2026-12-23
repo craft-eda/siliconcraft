@@ -412,17 +412,54 @@ fn run_deck(
     deck::crossings(&deck, &log)
 }
 
-/// The design of the stage for `OpenSTA`, its SPEF and script; returns per sink and at the driver
-/// the delay and slew it gives.
+/// What `OpenSTA` reads of a stage.
+struct StaStage<'a> {
+    /// The name in errors.
+    name: &'a str,
+    /// The Liberty cell of the driver.
+    cell: &'a str,
+    /// The input pin that switches.
+    from: &'a str,
+    /// The output pin.
+    to: &'a str,
+    /// The other inputs, 0 or 1.
+    side: &'a BTreeMap<String, u8>,
+    /// The slew of the input ramp in ps.
+    in_slew_ps: f64,
+}
+
+/// The receiver that stands in for a sink without a cell: the Liberty cell, its input pin and
+/// the capacitance of that pin in fF.
+type Receiver<'a> = (&'a str, &'a str, f64);
+
+/// The line the script of a stage prints after it has read the Liberty files.
+const LIBERTY_READ: &str = "SC LIBERTY READ";
+
+/// The first line of the output of `OpenSTA` that fails the stage: an error anywhere, or a
+/// warning after the Liberty files were read. A warning on a Liberty file of the kit is about
+/// the kit, is the same for every stage and is in the log; a warning on the design, the SPEF or
+/// the timing of the stage fails it.
+fn sta_complaint(text: &str) -> Option<&str> {
+    let mut read = false;
+    text.lines().find(|l| {
+        read |= l.trim() == LIBERTY_READ;
+        l.starts_with("Error") || (read && l.starts_with("Warning"))
+    })
+}
+
+/// The design of the stage for `OpenSTA`, its SPEF and script; returns at the driver and per sink
+/// the delay and slew it gives. `OpenSTA` reads every file of `liberty`. A sink without a cell
+/// gets `receiver`, or is an error when there is none.
 #[allow(clippy::too_many_arguments, reason = "the parts of the run")]
 fn run_opensta(
     tag: &str,
     out: &Path,
     sta: &Path,
-    liberty: &Path,
-    stage: &Stage,
+    liberty: &[PathBuf],
+    stage: &StaStage<'_>,
     net: &Network,
     out_edge: Rf,
+    receiver: Option<Receiver<'_>>,
 ) -> Result<(Point, Vec<Point>)> {
     let mut v = String::from("module top (input a);\n  wire n;\n");
     write!(
@@ -430,7 +467,7 @@ fn run_opensta(
         "  {} u0 (.{}(a), .{}(n)",
         stage.cell, stage.from, stage.to
     )?;
-    for (p, val) in &stage.side {
+    for (p, val) in stage.side {
         write!(v, ", .{p}(1'b{val})")?;
     }
     v.push_str(");\n");
@@ -440,11 +477,13 @@ fn run_opensta(
     let mut wire_c = net.wire_c.clone();
     let mut sinks = net.sinks.clone();
     if extra {
+        let (cell, pin, cap) =
+            receiver.with_context(|| format!("{}: a sink without a cell", stage.name))?;
         for s in &mut sinks {
             if s.cell.is_empty() {
-                "sky130_fd_sc_hd__buf_1".clone_into(&mut s.cell);
-                "A".clone_into(&mut s.pin);
-                wire_c[s.node] = (wire_c[s.node] - 2.1).max(0.0);
+                cell.clone_into(&mut s.cell);
+                pin.clone_into(&mut s.pin);
+                wire_c[s.node] = (wire_c[s.node] - cap).max(0.0);
             }
         }
     }
@@ -493,8 +532,16 @@ fn run_opensta(
     let spef_path = out.join(format!("{tag}.spef"));
     std::fs::write(&spef_path, spef)?;
     let o = if out_edge == Rf::Rise { "rise" } else { "fall" };
-    let mut tcl = format!(
-        "read_liberty {}\nread_verilog {}\nlink_design top\nread_spef {}\n\
+    let mut tcl = String::new();
+    for l in liberty {
+        writeln!(tcl, "read_liberty {}", l.display())?;
+    }
+    writeln!(tcl, "puts \"{LIBERTY_READ}\"")?;
+    // The script gives and reads times in ns, whatever the unit of the first Liberty file.
+    writeln!(tcl, "set_cmd_units -time ns")?;
+    write!(
+        tcl,
+        "read_verilog {}\nlink_design top\nread_spef {}\n\
          create_clock -name v -period 1000000\nset_input_delay 0 -clock v [get_ports a]\n\
          set_input_transition {} [get_ports a]\n\
          sta::find_timing_cmd 1\n\
@@ -503,11 +550,10 @@ fn run_opensta(
            set p [sta::vertex_worst_arrival_path_rf $v {o} max]\n\
            puts \"POINT $pin [sta::time_sta_ui [$p arrival]] [sta::time_sta_ui [$v slew {o} max]]\"\n\
          }}\n",
-        liberty.display(),
         verilog.display(),
         spef_path.display(),
         stage.in_slew_ps / 1000.0,
-    );
+    )?;
     writeln!(tcl, "point u0/{}", stage.to)?;
     for (i, s) in sinks.iter().enumerate() {
         writeln!(tcl, "point u{}/{}", i + 1, s.pin)?;
@@ -526,10 +572,7 @@ fn run_opensta(
         String::from_utf8_lossy(&output.stderr)
     );
     std::fs::write(out.join(format!("{tag}.sta.log")), &text)?;
-    if let Some(l) = text
-        .lines()
-        .find(|l| l.starts_with("Warning") || l.starts_with("Error"))
-    {
+    if let Some(l) = sta_complaint(&text) {
         bail!("{}: OpenSTA: {l}, see {tag}.sta.log", stage.name);
     }
     let mut pts: BTreeMap<String, Point> = BTreeMap::new();
@@ -721,10 +764,18 @@ fn run_stage(
             tag,
             out,
             &tools.opensta,
-            &tools.liberty,
-            stage,
+            std::slice::from_ref(&tools.liberty),
+            &StaStage {
+                name: &stage.name,
+                cell: &stage.cell,
+                from: &stage.from,
+                to: &stage.to,
+                side: &stage.side,
+                in_slew_ps: stage.in_slew_ps,
+            },
             &net,
             out_edge,
+            Some(("sky130_fd_sc_hd__buf_1", "A", 2.1)),
         )?;
         (Some(d), w.map(|w| s[w]))
     };
@@ -1027,6 +1078,26 @@ mod tests {
         assert_eq!(cells["a.b/u1/A"], "sky130_fd_sc_hd__buf_1");
         assert_eq!(cells["u2/B1"], "sky130_fd_sc_hd__o21ai_0");
         assert_eq!(cells["a.b/u0/Y"], "sky130_fd_sc_hd__inv_1");
+    }
+
+    /// A warning of a Liberty file of the kit does not fail a stage; a warning after the
+    /// files were read does, and an error does anywhere.
+    #[test]
+    fn a_warning_fails_a_stage_only_after_the_liberty_files() {
+        let kit = "Warning 1212: kit.lib line 3, timing group from output port.";
+        let ok = format!("{kit}\n{LIBERTY_READ}\nPOINT u0/Y 0.1 0.2\n");
+        assert_eq!(sta_complaint(&ok), None);
+        let spef =
+            format!("{kit}\n{LIBERTY_READ}\nWarning 1650: t.spef line 9, pin u1/A not found.\n");
+        assert_eq!(
+            sta_complaint(&spef),
+            Some("Warning 1650: t.spef line 9, pin u1/A not found.")
+        );
+        let early = format!("Error 2141: kit.lib line 1, syntax error\n{LIBERTY_READ}\n");
+        assert_eq!(
+            sta_complaint(&early),
+            Some("Error 2141: kit.lib line 1, syntax error")
+        );
     }
 
     #[test]
