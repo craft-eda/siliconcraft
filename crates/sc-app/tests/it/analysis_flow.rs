@@ -3,6 +3,9 @@
 //! in the first run and builds its own in the second, and everything the flow records agrees
 //! except the metrics of `sc_app::registry::CROSS_STEP_METRIC_PREFIXES` (what the analysis
 //! manager reports about itself and the counts of the kept timer).
+//!
+//! The same design with a query step between two repair steps: the step after the query gives
+//! what it gives without the query, for every query command of the registry.
 #![allow(
     clippy::unwrap_used,
     clippy::manual_assert_eq,
@@ -14,15 +17,19 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use sc_api::command::CommandKind;
 use sc_api::diag::Diagnostic;
 use sc_api::event::{Event, EventBody, Metric};
 use sc_app::Registry;
-use sc_app::flow::Flow;
+use sc_app::flow::{Flow, StepPath};
 use sc_app::prepare::RunOptions;
 use sc_app::run::{Invocation, execute_with};
 use sc_app::session::RunReport;
 use sc_app::sink::{MemorySink, Sink};
+use sc_app::store::resolve_step;
 use sc_cmd_base::BuildId;
+use sc_db::Db;
+use sc_db::checkpoint::Reader;
 
 const INV: &str = "sky130_fd_sc_hd__inv_1";
 const DFF: &str = "sky130_fd_sc_hd__dfxtp_1";
@@ -114,6 +121,27 @@ fn chains(n: usize) -> String {
 }
 
 fn flow(dir: &Path) -> String {
+    let mut text = placed(dir, true);
+    for s in [
+        step(
+            "rebuffer",
+            "optimize",
+            &serde_json::json!({"phases": ["rebuffer"]}),
+        ),
+        step(
+            "repair",
+            "optimize",
+            &serde_json::json!({"phases": ["design_rules"]}),
+        ),
+    ] {
+        text.push_str(&s);
+    }
+    text
+}
+
+/// The steps up to the global placement of the generated design, with the two inverters of each
+/// chain marked `dont_touch` or not.
+fn placed(dir: &Path, dont_touch: bool) -> String {
     let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
@@ -128,10 +156,14 @@ fn flow(dir: &Path) -> String {
         &sdc,
         "create_clock -name clk -period 0.2 [get_ports clk]\n\
          set_input_delay 0.1 -clock clk [get_ports a]\n\
-         set_input_transition 0.02 [get_ports a]\n\
-         set_dont_touch [get_cells d*]\n",
+         set_input_transition 0.02 [get_ports a]\n",
     )
     .unwrap();
+    if dont_touch {
+        let mut text = std::fs::read_to_string(&sdc).unwrap();
+        text.push_str("set_dont_touch [get_cells d*]\n");
+        std::fs::write(&sdc, text).unwrap();
+    }
     let mut text = String::from(
         "[knobs]\n\"timing.wire\" = \"steiner\"\n\"timing.delay_calc\" = \"correlate\"\n\
          \"place.timing.enabled\" = false\n",
@@ -176,16 +208,6 @@ fn flow(dir: &Path) -> String {
             "global",
             "place.global",
             &serde_json::json!({"init": "center"}),
-        ),
-        step(
-            "rebuffer",
-            "optimize",
-            &serde_json::json!({"phases": ["rebuffer"]}),
-        ),
-        step(
-            "repair",
-            "optimize",
-            &serde_json::json!({"phases": ["design_rules"]}),
         ),
     ] {
         text.push_str(&s);
@@ -276,4 +298,227 @@ fn a_resumed_two_step_repair_flow_equals_the_straight_one() {
     let (m, n) = (ss.metrics(&["repair"]), rs.metrics(&["repair"]));
     assert_ne!(m.len(), 0);
     assert_eq!(m, n);
+}
+
+/// The query commands that run on the placed design of this file, with their parameters. The
+/// files they write go to `out`.
+fn probes(out: &Path) -> Vec<(&'static str, serde_json::Value)> {
+    use serde_json::json;
+    let f = |name: &str| out.join(name).display().to_string();
+    let grid = json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"});
+    vec![
+        ("db.stats", json!({})),
+        (
+            "design.find",
+            json!({"kind": "instance", "name": "f0_*", "limit": 5}),
+        ),
+        ("design.object", json!({"ref": "inst:f0_0"})),
+        ("dft.check", json!({})),
+        ("floorplan.pin_check", json!({"require": "report"})),
+        ("floorplan.write_pin_rules", json!({"out": f("pins.toml")})),
+        (
+            "io.write_def",
+            json!({"out": f("d.def"), "def_version": "5.8"}),
+        ),
+        ("io.write_sdc", json!({"path": f("d.sdc")})),
+        ("io.write_sdf", json!({"path": f("d.sdf")})),
+        (
+            "io.write_verilog",
+            json!({"out": f("d.v"), "hierarchy": "stored"}),
+        ),
+        ("lib.io_cells", json!({})),
+        ("place.check", json!({"require": "report"})),
+        ("place.congestion", grid.clone()),
+        ("place.rudy", json!({"tile_um": 15.0})),
+        ("power.report", json!({})),
+        ("route.antenna_check", json!({"require": "report"})),
+        ("route.check", json!({"require": "report", "scope": "all"})),
+        ("route.estimate", grid),
+        (
+            "route.pin_access",
+            json!({"min_layer": "met1", "max_layer": "met5"}),
+        ),
+        ("timing.clock_latency", json!({})),
+        ("timing.clock_skew", json!({})),
+        ("timing.drc", json!({"nets": "all"})),
+        ("timing.paths", json!({"check": "setup", "count": 3})),
+        (
+            "timing.report",
+            json!({
+                "out_dir": f("report"), "paths": 5, "digits": 4, "fanout": true, "cap": true,
+                "nets": true, "summary": true, "paths_txt": true, "paths_json": true,
+                "points": true, "paths_per_endpoint": 1, "endpoint_slacks": "setup_hold",
+                "slack_bins": [],
+            }),
+        ),
+        ("timing.slack", json!({"pin": "f0_0/D"})),
+        ("timing.summary", json!({})),
+    ]
+}
+
+/// The query commands of the registry that the test does not run between the repair steps, each
+/// with what it needs that the design of this file does not have.
+const NOT_PROBED: &[(&str, &str)] = &[
+    ("cts.check", "the clock cells of a kit (`cts.cells`)"),
+    ("cts.report", "a clock tree"),
+    ("db.migrate", "a checkpoint file of an older format"),
+    ("dft.report", "a scan record"),
+    ("equiv.frontend", "the RTL and the equivalence tools"),
+    ("equiv.netlist", "the RTL and the equivalence tools"),
+    ("floorplan.pdn_check", "supply nets and a power grid"),
+    ("io.write_bookshelf", "a design read from Bookshelf files"),
+    (
+        "io.write_cell_models",
+        "the equivalence record of a synthesis",
+    ),
+    (
+        "io.write_equiv_record",
+        "the equivalence record of a synthesis",
+    ),
+    ("io.write_gds", "the GDS of the cells"),
+    ("io.write_guides", "a global route"),
+    ("io.write_lean", "a Word IR"),
+    ("io.write_stil", "a scan record"),
+    ("io.write_upf", "a power intent record"),
+    ("io.write_word", "a Word IR"),
+    (
+        "lib.build",
+        "nothing of the design: it runs before the design is read",
+    ),
+    ("pass.run", "an IR text file"),
+    (
+        "place.trial",
+        "the floorplan knobs of the trial placement (`synth.wire`)",
+    ),
+    ("synth.check", "the RTL"),
+    ("view.colour", "a served view"),
+    ("view.select", "a served view"),
+];
+
+/// The design of `step` in a finished run, through an alias if the step has one.
+fn design(run: &Path, step: &str) -> Db {
+    let scratch = tempfile::tempdir().unwrap();
+    let file = resolve_step(run, &StepPath::parse(step).unwrap()).unwrap();
+    let r = Reader::open_copy(&file, scratch.path()).unwrap();
+    Db::from_checkpoint(&r, &sc_app::sections::section_registry()).unwrap()
+}
+
+/// The two repair steps of the query test, with the query `probe` between them or none. The
+/// first one stops after a few passes, so both have work.
+fn probed(dir: &Path, probe: Option<&(&'static str, serde_json::Value)>) -> String {
+    let mut text = placed(dir, false);
+    text.push_str(&step(
+        "repair",
+        "optimize",
+        &serde_json::json!({"phases": ["setup"]}),
+    ));
+    text.push_str("knobs = { \"opt.repair_timing.max_passes\" = 3 }\n");
+    if let Some((command, params)) = probe {
+        text.push_str(&step("probe", command, params));
+    }
+    text.push_str(&step(
+        "setup",
+        "optimize",
+        &serde_json::json!({"phases": ["setup"]}),
+    ));
+    text
+}
+
+/// A query step between two repair steps changes nothing after it. Without the query the second
+/// repair step reads the timer the first one left, as its edits left it; with it the timer is
+/// dropped at the query and built again. The design, the output, the diagnostics and the metrics
+/// of the second step are the same for every query command of the registry: a new query command
+/// is added to `probes` or, when this design cannot run it, to `NOT_PROBED`.
+#[test]
+fn a_query_step_between_two_repair_steps_changes_nothing_after_it() {
+    let reg = Arc::new(Registry::standard(&build()).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let probes = probes(&out);
+    // Every query command of the registry is classified.
+    let listed: Vec<&str> = probes
+        .iter()
+        .map(|p| p.0)
+        .chain(NOT_PROBED.iter().map(|p| p.0))
+        .collect();
+    let queries: Vec<&str> = reg
+        .commands()
+        .filter_map(|c| {
+            let m = c.meta();
+            (m.kind == CommandKind::Query).then_some(m.id)
+        })
+        .collect();
+    let unlisted: Vec<&&str> = queries.iter().filter(|q| !listed.contains(q)).collect();
+    assert!(
+        unlisted.is_empty(),
+        "query commands in no list: {unlisted:?}"
+    );
+    let gone: Vec<&&str> = listed.iter().filter(|l| !queries.contains(l)).collect();
+    assert!(gone.is_empty(), "listed and no query command: {gone:?}");
+
+    // The placed design once; every run below starts from it.
+    let base = dir.path().join("base");
+    go(&reg, &probed(dir.path(), None), base.clone(), None, |o| {
+        o.to = Some("global".into());
+    });
+    let from_repair = |o: &mut RunOptions| o.from = Some("repair".into());
+    let plain = dir.path().join("plain");
+    let (pr, ps) = go(
+        &reg,
+        &probed(dir.path(), None),
+        plain.clone(),
+        Some(base.clone()),
+        from_repair,
+    );
+    // Both steps have work, and the second one reads the timer of the first.
+    let first = serde_json::from_str::<serde_json::Value>(&output(&pr, "repair")).unwrap();
+    assert!(
+        first["phases"][0]["setup"]["kept_rounds"].as_u64().unwrap() > 0,
+        "{first}"
+    );
+    let second = serde_json::from_str::<serde_json::Value>(&output(&pr, "setup")).unwrap();
+    assert!(
+        second["phases"][0]["setup"]["kept_rounds"]
+            .as_u64()
+            .unwrap()
+            > 0,
+        "{second}"
+    );
+    assert_eq!(ps.metric("setup", "analysis.timing.builds"), Some(0.0));
+    assert_eq!(ps.metric("setup", "analysis.timing.reused"), Some(1.0));
+    let want = design(&plain, "setup");
+    let want_metrics = ps.metrics(&["setup"]);
+    assert_ne!(want_metrics.len(), 0);
+
+    for (i, probe) in probes.iter().enumerate() {
+        let run = dir.path().join(format!("probe-{i}"));
+        let (r, s) = go(
+            &reg,
+            &probed(dir.path(), Some(probe)),
+            run.clone(),
+            Some(base.clone()),
+            from_repair,
+        );
+        let name = probe.0;
+        // The query broke the hand-over of the timer: the step built its own.
+        assert_eq!(
+            s.metric("setup", "analysis.timing.builds"),
+            Some(1.0),
+            "{name}"
+        );
+        let got = design(&run, "setup");
+        assert!(
+            got.snapshot().design.content_eq(&want.snapshot().design)
+                && got.high_water() == want.high_water(),
+            "{name}: the design after the next step differs"
+        );
+        assert_eq!(output(&r, "setup"), output(&pr, "setup"), "{name}");
+        assert_eq!(
+            s.diagnostics(&["setup"]),
+            ps.diagnostics(&["setup"]),
+            "{name}"
+        );
+        assert_eq!(s.metrics(&["setup"]), want_metrics, "{name}");
+    }
 }
