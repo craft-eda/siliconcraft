@@ -337,36 +337,22 @@ pub const NET_FACTS_PORT: &str = "module net_facts_port (clk_i, rst_ni, hold_i, 
 endmodule
 ";
 
-/// Every phase of a run and its steps: a handle built on this list stops a debug build at a
-/// phase the run opens and the list leaves out.
-const ALL_PHASES: &[&str] = &[
-    "read",
-    "miter",
-    "induct",
-    "cert",
-    "ric3",
-    "bmc",
-    "cover",
-    "gold",
-    "impl",
-    "write",
-    "x-rate",
-    "sim-model",
-    "prune",
-    "candidates",
-    "bmc-search",
-    "bmc-claims",
-    "cover-bmc-search",
-    "cover-induct",
-];
-
 /// Runs `f` with a handle for the step `check` under a phase log, and returns its result and
 /// the phase paths (`induct/prune`) in the order they begin. The handle is made inside the
 /// recording subscriber, so its spans belong to it.
 pub fn with_phase_log<T>(f: impl FnOnce(&Live) -> T) -> (T, Vec<String>) {
     let log = PhaseLog::default();
     let r = log.record(|| {
-        let live = Live::for_step(0, "check".to_owned(), "equiv.check", ALL_PHASES, &[], &[]);
+        // The phases that the commands declare: a debug build stops at any other.
+        let optional = sc_equiv::run::OPTIONAL_PHASES;
+        let live = Live::for_step(
+            0,
+            "check".to_owned(),
+            "equiv.check",
+            &["read"],
+            optional,
+            &[],
+        );
         f(&live)
     });
     (r, log.paths())

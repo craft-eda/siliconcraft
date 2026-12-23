@@ -69,9 +69,9 @@ The converse is false: the claims are stricter than the miter. A stored x that t
 
 A bit is proved when its point holds and nothing that it rests on is open: one walk takes out the points that read a register bit whose point is open, theirs in turn, and those that read the outputs of a cell with an open input. The status is `equivalent` only when every compared bit is proved.
 
-A claim that fails shows a state that may be out of reach. So a difference is never reported from a claim: when one fails, the bounded search of the other engines looks for a trace from reset on the miter with the x rail in the registers and the rule of the aggregates, the trace is replayed, and the check of the gold start follows ([The run in frontend mode](/design/equivalence-check/#the-run-in-frontend-mode)). Without a trace the bit stays undecided, and `EQV0033` names first the open claims that read no other register bit whose claim is open. `equiv/points.tsv` has every claim with its entry, its status and, for the first failures, the variables at 1.
+A claim that fails shows a state that may be out of reach. So a difference is never reported from a claim: a search looks for a run from reset (next section), and only its replay on the miter makes a bit `different`. Without one the bit stays undecided. `EQV0033` then names first the open claims that read no other register bit whose claim is open, and `EQV0038` describes one mismatch: the bit, its two values, the registers and inputs at 1 that show it, and whether a run from reset made a register bit wrong or the state may be out of reach. `equiv/points.tsv` has every claim with its entry, its status and, for the first failures, the variables at 1.
 
-The run reads its inputs again for the search and for the report. Files with other content then are refused (`EQV0037`).
+The run reads its inputs again for the replay and for the report. Files with other content then are refused (`EQV0037`).
 
 ## Bits that gold defines
 
@@ -93,6 +93,21 @@ The runs use the cover model of the other engines, gold with the x rail in its r
 A bit that gold defines in some state of the map but in no reachable one stays open. The engine `induct` tries to prove such a bit unreachable by an induction. Neither result is `equivalent`.
 
 The model has the plain merge of aggregates, like the claims. So a bit that only the rule of the unpacked aggregates makes x counts as compared here, where the engine `induct` calls it `vacuous`.
+
+## The search for a difference
+
+`cones/hunt.rs` looks for a run from reset on the graph of the step, which is in memory already. It mixes simulation with short questions to a solver from the states that the simulation reached [@ho00], and takes the failed claims as its targets:
+
+1. **Run.** 2048 random runs of 192 steps. The inputs hold their values for some steps, by a rule of each word of 64 runs, and the resets come again in one word of eight.
+2. **Split.** When no run shows a difference, the solver gets 64 states of these runs, 16 at a time, and looks up to 6 steps ahead for inputs that make a register bit differ from what the map says, or a compared bit. All registers are constants in such a question, so it holds the logic of the inputs only.
+3. **Show.** What differs is brought closer to an output. Every register bit has a distance, the steps to a compared bit at least. From a state with a difference, random runs and then the solver look for one in a bit that is closer, again and again. A few steps are an easy question where the whole way at once is none.
+
+Both sides run on their own registers. A gold bit that is undefined takes the value of the netlist, as in the proof above. A run that is found is no difference of the design yet, for two reasons, and both are checked outside the search:
+
+- The step reads a stored x as one value. So the run is replayed on the miter with the x rail in the registers and the rule of the aggregates, and a defined gold bit has to differ there.
+- A register without a reset starts at any value in gold. So the bit counts only when no start of gold keeps it equal in every step of the run ([The run in frontend mode](/design/equivalence-check/#the-run-in-frontend-mode)). Three values decide that for most runs: with every free start unknown, a bit that differs for certain differs for every start. The rest goes to the solver. A run whose difference comes early often rests on such a start, so the search also keeps runs that differ after 24 and after 96 steps.
+
+At most 16 bits are confirmed, each with its trace on disk; the other bits that rest on a failed claim stay undecided. Every bound counts runs, steps and conflicts, and the first find in the order of the tasks wins, so the result is the same at any thread count.
 
 ## The register map
 
@@ -161,7 +176,18 @@ The default engine takes 152 s and 581 s of CPU for `ibex.minimal` and 127 s and
 - **`ibex.full`** stays open, with 13 of 394 outputs proved after 1,140 s: 733 claims fail, 55,524 run out of their conflict budget, 256 register bits have no entry, and 18 entries do not hold after one reset step.
 - **Undefined bits.** `cva6.default` has 485,292 of them. As free variables they cost the engine nothing: a value for each, chosen by simulation so that gold looks like the netlist, left as many claims open on `cvfpu.full` (163) and none on the others.
 - **Without the record** the first three designs are proved too, with entries from the samples (44, 284 and 5,600 bits). `cvfpu.full` proves no output: 4,580 claims fail and 920 register bits have no entry.
-- **Seeded errors.** One wrong gate, three places in each of the first three designs: no run is `equivalent`. Two are `different` with a replayed trace, the others are undecided, because the bounded search does not reach the difference. That search holds the miter with x rails: 10.4 GB on `cva6.default` against 3.1 GB for a proof.
+- **Seeded errors.** 15 netlists with one error for each of the first three designs. No run is `equivalent`, and every `different` has a replayed trace from reset (6 threads, load 40 to 130):
+
+  | Error | `ibex.minimal` | `cv32e40p.default` | `cva6.default` |
+  |---|---|---|---|
+  | another gate | 3 of 3 | 1 of 3 | 0 of 3 |
+  | an inverter is a buffer | 3 of 3 | 3 of 3 | 0 of 3 |
+  | two pins of an and-or cell swapped | 3 of 3 | 2 of 3 | 0 of 3 |
+  | a reset flop is set | 2 of 3 | 2 of 3 | 0 of 3 |
+  | the enable of a clock gate is 1 | 3 of 3 | 3 of 3 | 0 of 3 |
+  | peak memory | 385 MiB | 788 MiB | 2,526 MiB |
+
+  A run that is not `different` names the register bit with its values, and says whether a run from reset gets there (for example a counter carry after 101 steps that no output shows). On `cva6.default` random inputs seldom make instructions that reach the place of the error, and a few steps of the solver are too few from there.
 - **Threads.** The verdict, `points.tsv`, the certificate, the log of the checker and the runs from reset are the same at 1 and 16 threads on `ibex.minimal` and `cv32e40p.default`.
 - **Random modules** (`tests/it/cones_random.rs`): small modules of gold with every operator that is allowed, cells that are not modelled, clock gates, resets of both kinds and levels and drivers of a net, against netlists that are right or wrong, and with wrong entries of the map. The miter is decided by enumeration of its reachable states. In 90,436 decided modules no proved bit has a reachable difference and no bit called never defined is defined, and the checker accepts every certificate of the engine. 138,922 certificates got one to three random errors and were checked for all bits: 129,517 are refused, and none of the others is about a module with a reachable difference (an error can be harmless, like a step that nothing needs). Each bit that counts as compared has a reachable state that defines it, and no proved bit with such a state stays open. In 2.4 % of the modules a proved bit that no reachable state defines stays open, because no proof was found. The test shares the x rules of the encoder with the engine, so it says nothing about those; [Semantics](/design/equivalence-check/semantics/#mutation-controls) has their tests.
 - **Random proofs** (`cones_fuzz.rs` of `sc-equiv-cert`): 250,000 lists of random steps of all rules against the truth tables of their nodes. No list with a false step is accepted.

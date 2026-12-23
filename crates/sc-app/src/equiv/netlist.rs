@@ -118,7 +118,7 @@ equiv.netlist -top sel_reg \
             "EQV0001", "EQV0002", "EQV0003", "EQV0004", "EQV0005", "EQV0006",
             "EQV0007", "EQV0008", "EQV0009", "EQV0010", "EQV0011", "EQV0012", "EQV0013",
             "EQV0014", "EQV0015", "EQV0017", "EQV0020", "EQV0021", "EQV0022", "EQV0033",
-            "EQV0034", "EQV0035", "EQV0036", "EQV0037", "EQV0195",
+            "EQV0034", "EQV0035", "EQV0036", "EQV0037", "EQV0038", "EQV0195",
             "EQV0196", "RTL0011", "RTL0012", "RTL0436",
         ])
         .with_outputs(&["out_dir"])

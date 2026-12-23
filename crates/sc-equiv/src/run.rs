@@ -64,7 +64,7 @@ use sc_equiv_model::rules::{Rules, ValueRail};
 use sc_equiv_model::seq::ClockSpec;
 use sc_equiv_model::step::one_step;
 use sc_equiv_model::verify::verify;
-use sc_equiv_search::bmc::{BmcProgress, BmcResult, bmc_counted, covers_observed};
+use sc_equiv_search::bmc::{BmcProgress, BmcResult, covers_observed};
 use sc_equiv_search::candidate::Candidate;
 use sc_equiv_search::cover::{CoverParams, Simulation};
 use sc_equiv_search::induct::{
@@ -84,11 +84,13 @@ use crate::cert::check;
 use crate::codes::{
     EQV0005, EQV0006, EQV0007, EQV0008, EQV0010, EQV0013, EQV0014, EQV0015, EQV0016, EQV0017,
     EQV0018, EQV0020, EQV0021, EQV0022, EQV0023, EQV0025, EQV0026, EQV0027, EQV0033, EQV0034,
-    EQV0035, EQV0037,
+    EQV0035, EQV0037, EQV0038,
 };
 use crate::cone;
 use crate::cones;
 use crate::cones::cover::Shows;
+use crate::cones::graph::{Edge, Graph};
+use crate::cones::hunt::Trail;
 use crate::cones::report::{Defined, Outcome, first_names};
 use crate::outputs::{Layout, write_file};
 use crate::ric3::Answer;
@@ -195,9 +197,9 @@ pub struct FrontendJob {
 /// lemmas, `cert` when they prove every bad, `ric3` for the run of rIC3 (engines `ric3` and
 /// `both`), `cert` again when rIC3 answers that every bad holds, `bmc` for the counterexample
 /// search, `cover` for the cover traces. The engine `cones` opens `cones` after `read`, then
-/// `miter` and `bmc` when a claim fails.
+/// `miter` and `replay` when its search found a run.
 pub const PHASES: &[&str] = &[
-    "read", "cones", "miter", "induct", "cert", "ric3", "bmc", "cover",
+    "read", "cones", "miter", "induct", "cert", "ric3", "bmc", "cover", "replay",
 ];
 
 /// The phases a run opens only as far as it gets: every phase after `read`, then the steps
@@ -227,7 +229,9 @@ pub const OPTIONAL_PHASES: &[&str] = &[
     "points",
     "base",
     "defined",
+    "hunt",
     "check",
+    "replay",
 ];
 
 /// The steps inside a phase, which a run opens nested in it when it reaches them: `gold` and
@@ -235,7 +239,8 @@ pub const OPTIONAL_PHASES: &[&str] = &[
 /// simulation before the proof), `sim-model` (the kernel model of an AIG, inside `x-rate` and
 /// `candidates`), `prune` and `candidates` (of the induction), `bmc-search` and
 /// `bmc-claims` (of the counterexample search), `cover-bmc-search` and `cover-induct` (of
-/// the cover traces) and `step`, `cover-model`, `map`, `points`, `base`, `defined` and `check`
+/// the cover traces) and `step`, `cover-model`, `map`, `points`, `base`, `defined`, `hunt` and
+/// `check`
 /// (of the engine `cones`).
 pub const SUB_PHASES: &[&str] = &[
     "gold",
@@ -255,6 +260,7 @@ pub const SUB_PHASES: &[&str] = &[
     "points",
     "base",
     "defined",
+    "hunt",
     "check",
 ];
 
@@ -2087,8 +2093,18 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
             b.status = BitStatus::Undecided;
         }
     }
-    if found.may_differ() && !proved.iter().all(|p| *p) {
-        cone_difference(cx, st, &proved);
+    show_difference(cx, st, &proved, found);
+}
+
+/// Replays the runs that the search for a difference found. Without a difference the message about
+/// the mismatch to look at first.
+fn show_difference(cx: &Ctx<'_>, st: &mut State, proved: &[bool], found: Outcome) {
+    if !found.hunt.trails.is_empty() {
+        cone_difference(cx, st, proved, &found.hunt.trails);
+    }
+    let different = |b: &OutputBit| b.status == BitStatus::Different;
+    if let Some(look) = found.look.filter(|_| !st.bits.iter().any(different)) {
+        st.diags.push(Diagnostic::new(EQV0038, look));
     }
 }
 
@@ -2313,14 +2329,14 @@ fn cone_diagnostics(st: &mut State, found: &Outcome) {
     }
 }
 
-/// Looks for a difference in the bits that are not proved: the bounded search on the miter from
-/// reset, with the replay of every trace and the check of its gold start.
+/// Replays the runs that the search of the engine `cones` found on the miter, from reset, and checks
+/// the start of gold. Only a run that shows a defined gold bit that differs there makes a bit
+/// different.
 ///
 /// The miter has the x rail in the registers of gold and the rule of the unpacked aggregates, as
-/// the page of the semantics says. A failed point is stricter: it reads a stored x as one value and
-/// merges aggregates bit by bit.
-fn cone_difference(cx: &Ctx<'_>, st: &mut State, proved: &[bool]) {
-    cx.begin("miter");
+/// the page of the semantics says. The step that the runs come from is stricter: it reads a stored x
+/// as one value and merges aggregates bit by bit.
+fn cone_difference(cx: &Ctx<'_>, st: &mut State, proved: &[bool], trails: &[Trail]) {
     let (gold, imp) = match load_again(cx, &st.input_hashes, cx.rules) {
         Ok(models) => models,
         Err(d) => return refuse(st, vec![d]),
@@ -2341,16 +2357,135 @@ fn cone_difference(cx: &Ctx<'_>, st: &mut State, proved: &[bool]) {
     if !put_model(st, "model.aig", &cx.layout.model(), &m.model) {
         return;
     }
-    let skip: Vec<u32> = (0u32..)
-        .zip(proved)
-        .filter(|(_, p)| **p)
-        .map(|(k, _)| k)
-        .collect();
-    let different = counterexamples(cx, st, &m, &skip, unpaired.as_ref().unwrap_or(&m));
-    for (b, d) in st.bits.iter_mut().zip(different) {
-        if d {
-            b.status = BitStatus::Different;
+    cx.begin("replay");
+    let bytes = std::fs::read(cx.layout.model()).unwrap_or_default();
+    let read = read_model(&bytes);
+    drop(bytes);
+    let budget = cx.bmc_budget(st, "replay");
+    let mut found = 0;
+    let mut replayed = 0u64;
+    // The bits that a run showed, but not for every start of gold.
+    let mut excused: BTreeSet<usize> = BTreeSet::new();
+    for t in trails {
+        let mut trace = miter_trace(&m, t);
+        let values = sc_equiv_aig::eval(&m.model, &trace);
+        // The run was found for its last step.
+        let Some(last) = trace.steps.len().checked_sub(1) else {
+            continue;
+        };
+        let mut bads: Vec<usize> = (0..proved.len())
+            .filter(|k| !proved[*k] && st.bits[*k].status != BitStatus::Different)
+            .filter(|k| values.bad_at(*k, last))
+            .collect();
+        drop(values);
+        replayed += u64::from(!bads.is_empty());
+        trace.steps.truncate(last + 1);
+        // A few bits at a time, those that no run showed yet first: a run that says nothing for a
+        // few seldom does for the others.
+        bads.sort_by_key(|k| excused.contains(k));
+        let mut misses = 0;
+        for bads in bads.chunks(FEW_BITS) {
+            if misses == MISSES || found >= DIFFERENT_BITS {
+                break;
+            }
+            let targets: Vec<u32> = bads
+                .iter()
+                .map(|k| u32::try_from(*k).unwrap_or(u32::MAX))
+                .filter(|&target| {
+                    let path = cx.layout.cex(target);
+                    let checked = check_one(cx.corrupt, &read, &trace, Claim::Bad(target), &path);
+                    settle(st, checked, &path, Source::Search).is_some()
+                })
+                .collect();
+            let pair = (&m, unpaired.as_ref().unwrap_or(&m));
+            let refuted = claims_refuted(cx, st, pair, &trace, &targets, &budget);
+            let before = found;
+            for (&target, refuted) in targets.iter().zip(refuted) {
+                if !refuted {
+                    excused.insert(target as usize);
+                    continue;
+                }
+                found += 1;
+                st.bits[target as usize].status = BitStatus::Different;
+                let vcd = cx.layout.cex_vcd(target);
+                write_waveform(st, &m.model, &m.names, &trace, target, &vcd);
+            }
+            misses += u32::from(found == before);
         }
+    }
+    // One note for each bit that only runs with a matching start showed.
+    let mut named = BTreeSet::new();
+    let bits = &st.bits;
+    st.diags.retain(|d| {
+        let bit = d.message.split('`').nth(1).unwrap_or_default().to_owned();
+        let open = bits
+            .iter()
+            .any(|b| b.bit == bit && b.status != BitStatus::Different);
+        *d.code() != EQV0016 || (open && named.insert(bit))
+    });
+    st.counts.push(("hunt-replayed".to_owned(), replayed));
+    flush_claims(cx, st);
+    report_stop(st, "claims", "equiv.bmc_work", st.claims.first_stop);
+    flush_stats(cx, st);
+}
+
+/// The bits that a run of the engine `cones` shows to be different at most: each has a trace of its
+/// own on disk.
+const DIFFERENT_BITS: usize = 16;
+
+/// The bits of a run that are checked at once, and the times that none of them is confirmed after which
+/// the run is left.
+const FEW_BITS: usize = 4;
+const MISSES: u32 = 2;
+
+/// The trace of a run of the step on the miter `m`: the inputs by name and place among those of one
+/// name, the registers by their bits. What the miter has beside them is 0.
+fn miter_trace(m: &Miter, t: &Trail) -> Trace {
+    let mut times: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    let at: std::collections::BTreeMap<(&str, usize), usize> = t
+        .inputs
+        .iter()
+        .zip(0..)
+        .map(|((n, k), i)| ((n.as_str(), *k), i))
+        .collect();
+    let mut from: Vec<Option<usize>> = Vec::with_capacity(m.model.num_inputs());
+    let mut input_of = std::collections::BTreeMap::new();
+    for (i, (name, v)) in m.model.inputs().enumerate() {
+        let k = times.entry(name).or_default();
+        from.push(at.get(&(name, *k)).copied());
+        *k += 1;
+        input_of.insert(v, i);
+    }
+    let imp: std::collections::BTreeMap<RegBitRef, bool> = t.imp.iter().copied().collect();
+    let gold: std::collections::BTreeMap<RegBitRef, bool> = t.gold.iter().copied().collect();
+    // The start that a pair of registers shares is an input.
+    let start: Vec<(usize, bool)> = m
+        .start_inputs
+        .iter()
+        .filter_map(|(bit, l)| Some((*input_of.get(&l.var())?, *imp.get(bit)? != l.is_negated())))
+        .collect();
+    let steps = t.steps.iter().map(|row| {
+        let mut out: Vec<bool> = from.iter().map(|k| k.is_some_and(|k| row[k])).collect();
+        for (i, x) in &start {
+            out[*i] = *x;
+        }
+        out
+    });
+    let init = m.model.latches().iter().map(|l| {
+        let of = m.reg_bits.get(&Lit::new(l.var, false));
+        let x = of.and_then(|(side, bit)| match side {
+            Side::Gold => gold.get(bit),
+            Side::Impl => imp.get(bit),
+        });
+        match l.init {
+            Init::Zero => false,
+            Init::One => true,
+            Init::Free => x.copied().unwrap_or(false),
+        }
+    });
+    Trace {
+        init: init.collect(),
+        steps: steps.collect(),
     }
 }
 
@@ -3577,6 +3712,24 @@ fn claim_refuted(
     target: u32,
     budget: &SearchBudget,
 ) -> bool {
+    claims_refuted(cx, st, (m, m0), trace, &[target], budget) == [true]
+}
+
+/// The gates that the starts of gold reach in the unrolled miter at most, 16 bytes each: a check
+/// with more is not run, and the bit stays undecided.
+const START_GATES: usize = 1 << 25;
+
+/// [`claim_refuted`] for several bits of one trace, with one answer for each: they share the
+/// unrolling and the solver.
+fn claims_refuted(
+    cx: &Ctx<'_>,
+    st: &mut State,
+    (m, m0): (&Miter, &Miter),
+    trace: &Trace,
+    targets: &[u32],
+    budget: &SearchBudget,
+) -> Vec<bool> {
+    let none = vec![false; targets.len()];
     let gold_free = m.model.latches().iter().any(|l| {
         l.init == Init::Free
             && matches!(
@@ -3585,10 +3738,48 @@ fn claim_refuted(
             )
     });
     if !gold_free && m.start_inputs.is_empty() {
-        return true;
+        return vec![true; targets.len()];
     }
-    let Some(query) = gold_start_query(m, m0, trace, target) else {
-        return false;
+    // A bit that differs whatever gold chooses, by three values, needs no solver.
+    let always = unroll_starts(&mut Ternary, m, m0, trace, targets);
+    let always: Vec<bool> = always.map_or_else(
+        || none,
+        |v| v.into_iter().map(|d| d == Some(true)).collect(),
+    );
+    let left: Vec<u32> = (targets.iter().zip(&always))
+        .filter(|(_, a)| !**a)
+        .map(|(t, _)| *t)
+        .collect();
+    let mut asked = start_answers(cx, st, (m, m0), trace, &left, budget).into_iter();
+    targets
+        .iter()
+        .zip(always)
+        .map(|(&target, always)| {
+            let r = if always {
+                Some(BmcResult::NoneUpTo(0))
+            } else {
+                asked.next()
+            };
+            r.is_some_and(|r| settle_start(cx, st, m, (target, trace.steps.len()), &r))
+        })
+        .collect()
+}
+
+/// Asks the solver whether some gold start keeps the bits `targets` equal over `trace`: a trace in
+/// the answer is such a start. No answer at all when the check cannot run.
+fn start_answers(
+    cx: &Ctx<'_>,
+    st: &mut State,
+    (m, m0): (&Miter, &Miter),
+    trace: &Trace,
+    targets: &[u32],
+    budget: &SearchBudget,
+) -> Vec<BmcResult> {
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    let Some(query) = gold_start_query(m, m0, trace, targets) else {
+        return Vec::new();
     };
     // All gold start checks of the run share one budget of `bmc_work` units: a check gets what
     // the earlier ones left, and none runs once it is used.
@@ -3596,15 +3787,15 @@ fn claim_refuted(
         st.claims.work_stops += 1;
         st.claims.first_stop.get_or_insert(SearchStop::Work);
         flush_claims(cx, st);
-        return false;
+        return Vec::new();
     };
     let started = cx.clock.ms();
-    let (r, work) = bmc_counted(&query, 0, 0, &budget);
+    let (results, work) = covers_observed(&query, 0, &budget, &mut |_| {});
     st.sat_calls += 1;
     st.claims.checks += 1;
     st.claims.work += work;
     st.claims.ms += cx.clock.ms().saturating_sub(started);
-    if let BmcResult::Stopped(stop) = r {
+    if let Some(stop) = first_stop(&results) {
         match stop {
             SearchStop::Work => st.claims.work_stops += 1,
             SearchStop::Time => st.claims.guard_stops += 1,
@@ -3614,7 +3805,18 @@ fn claim_refuted(
         st.claims.first_stop.get_or_insert(stop);
     }
     flush_claims(cx, st);
-    let steps = trace.steps.len();
+    results.into_iter().map(|r| r.1).collect()
+}
+
+/// Writes what the gold start check of bit `target` found next to its trace of `steps` steps, and
+/// tells whether the difference is confirmed.
+fn settle_start(
+    cx: &Ctx<'_>,
+    st: &mut State,
+    m: &Miter,
+    (target, steps): (u32, usize),
+    r: &BmcResult,
+) -> bool {
     let (refuted, text) = match r {
         BmcResult::NoneUpTo(_) => (
             Some(true),
@@ -3702,17 +3904,92 @@ fn flush_claims(cx: &Ctx<'_>, st: &mut State) {
     flush_stats(cx, st);
 }
 
-/// The combinational graph of the gold start check of [`claim_refuted`]: the miter without
-/// pairs `m0` unrolled over the steps of `trace` (a trace of the paired miter `m`), with the
-/// inputs and the impl starts of the trace as constants and a fresh input for each free gold
-/// start and, in each step, for each gold free value (`Miter::gold_frees`). Its one bad says
-/// that bad `target` of `m0` holds in no step. `None` when the inputs or the latches of the two
-/// miters do not line up.
+/// The gates that the check of the gold start is unrolled with.
+trait StartGates {
+    type V: Copy;
+    fn constant(&mut self, one: bool) -> Self::V;
+    /// A value that gold may choose.
+    fn free(&mut self) -> Self::V;
+    fn not(v: Self::V) -> Self::V;
+    fn and(&mut self, x: Self::V, y: Self::V) -> Self::V;
+    /// Whether the unrolling is too large to go on.
+    fn is_full(&self) -> bool {
+        false
+    }
+}
+
+/// A graph with hashing, where the constants of the trace fold most of the logic.
+impl StartGates for Graph {
+    type V = Edge;
+    fn constant(&mut self, one: bool) -> Edge {
+        if one { Edge::TRUE } else { Edge::FALSE }
+    }
+    fn free(&mut self) -> Edge {
+        self.leaf()
+    }
+    fn not(v: Edge) -> Edge {
+        !v
+    }
+    fn and(&mut self, x: Edge, y: Edge) -> Edge {
+        Graph::and(self, x, y)
+    }
+    fn is_full(&self) -> bool {
+        self.len() > START_GATES
+    }
+}
+
+/// Three values: `None` is a value that depends on what gold chooses, or may do so. So a constant
+/// is the value for every choice.
+struct Ternary;
+
+impl StartGates for Ternary {
+    type V = Option<bool>;
+    fn constant(&mut self, one: bool) -> Option<bool> {
+        Some(one)
+    }
+    fn free(&mut self) -> Option<bool> {
+        None
+    }
+    fn not(v: Option<bool>) -> Option<bool> {
+        v.map(|v| !v)
+    }
+    fn and(&mut self, x: Option<bool>, y: Option<bool>) -> Option<bool> {
+        match (x, y) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), Some(true)) => Some(true),
+            _ => None,
+        }
+    }
+}
+
+/// The combinational graph of the gold start check of [`claim_refuted`]: [`unroll_starts`] as a
+/// graph. Bad `k` says that the bad `targets[k]` of `m0` holds in no step.
+fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace, targets: &[u32]) -> Option<Aig> {
+    let mut g = Graph::new();
+    let differs = unroll_starts(&mut g, m, m0, trace, targets)?;
+    let mut b = Aig::builder();
+    for e in g.to_aig(&mut b, &differs) {
+        b.bad("equal", !e);
+    }
+    b.finish().ok()
+}
+
+/// The miter without pairs `m0` unrolled over the steps of `trace` (a trace of the paired miter
+/// `m`), with the inputs and the impl starts of the trace as constants and a value that gold
+/// chooses for each free gold start and, in each step, for each gold free value
+/// (`Miter::gold_frees`). Gives for each of `targets` whether that bad of `m0` holds in some step.
+/// `None` when the inputs or the latches of the two miters do not line up.
 #[allow(
     clippy::many_single_char_names,
-    reason = "m, b, n, k, l, v: the miter, the builder and indices of one unrolling"
+    reason = "m, g, n, k, l, v: the miter, the gates and indices of one unrolling"
 )]
-fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace, target: u32) -> Option<Aig> {
+fn unroll_starts<G: StartGates>(
+    g: &mut G,
+    m: &Miter,
+    m0: &Miter,
+    trace: &Trace,
+    targets: &[u32],
+) -> Option<Vec<G::V>> {
     let start_vars: std::collections::BTreeSet<u32> =
         m.start_inputs.values().map(|l| l.var()).collect();
     // The inputs of `m` without the start inputs are the inputs of `m0`, in order.
@@ -3736,62 +4013,64 @@ fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace, target: u32) -> Option
         .enumerate()
         .map(|(k, (_, v))| (v, k))
         .collect();
-    let mut b = Aig::builder();
     let n = m0.model.num_vars() as usize + 1;
-    let konst = |v: bool| if v { Lit::TRUE } else { Lit::FALSE };
     // Step 0 latch values.
-    let mut state: Vec<Lit> = Vec::with_capacity(m0.model.latches().len());
+    let mut state: Vec<G::V> = Vec::with_capacity(m0.model.latches().len());
     for (k, l) in m0.model.latches().iter().enumerate() {
         let pos = Lit::new(l.var, false);
         let v = match (l.init, m0.reg_bits.get(&pos)) {
-            (Init::Zero, _) => Lit::FALSE,
-            (Init::One, _) => Lit::TRUE,
-            (Init::Free, Some((Side::Gold, _))) => b.input(format!("gold_start{k}")),
+            (Init::Zero, _) => g.constant(false),
+            (Init::One, _) => g.constant(true),
+            (Init::Free, Some((Side::Gold, _))) => g.free(),
             (Init::Free, Some((Side::Impl, r))) => match m.start_inputs.get(r) {
                 Some(s) => {
                     let i = *input_index.get(&s.var())?;
-                    konst(*trace.steps.first()?.get(i)?)
+                    g.constant(*trace.steps.first()?.get(i)?)
                 }
-                None => konst(*trace.init.get(k)?),
+                None => g.constant(*trace.init.get(k)?),
             },
-            (Init::Free, None) => konst(*trace.init.get(k)?),
+            (Init::Free, None) => g.constant(*trace.init.get(k)?),
         };
         state.push(v);
     }
     let gold_frees: std::collections::BTreeSet<u32> =
         m0.gold_frees.iter().map(|l| l.var()).collect();
-    let mut all_equal = Lit::TRUE;
+    let mut all_equal = vec![g.constant(true); targets.len()];
     // Some side-condition bad holds in some step of the trace under this gold start.
-    let mut fired = Lit::FALSE;
+    let mut none_fired = g.constant(true);
     for step in &trace.steps {
-        let mut map = vec![Lit::FALSE; n];
-        for (j, (name, var)) in m0.model.inputs().enumerate() {
+        if g.is_full() {
+            return None;
+        }
+        let mut map = vec![g.constant(false); n];
+        for (j, (_, var)) in m0.model.inputs().enumerate() {
             let (k, _) = m_inputs[j];
             map[var as usize] = if gold_frees.contains(&var) {
-                b.input(format!("gold_{name}"))
+                g.free()
             } else {
-                konst(*step.get(k)?)
+                g.constant(*step.get(k)?)
             };
         }
         for (l, v) in m0.model.latches().iter().zip(&state) {
             map[l.var as usize] = *v;
         }
-        let get = |map: &[Lit], l: Lit| {
-            let m = map[l.var() as usize];
-            if l.is_negated() { !m } else { m }
+        let get = |map: &[G::V], l: Lit| {
+            let v = map[l.var() as usize];
+            if l.is_negated() { G::not(v) } else { v }
         };
         for (var, x, y) in m0.model.ands() {
             let (x, y) = (get(&map, x), get(&map, y));
-            map[var as usize] = b.and(x, y);
+            map[var as usize] = g.and(x, y);
         }
-        let (_, bad) = m0.model.bads().get(target as usize)?;
-        let bad = get(&map, *bad);
-        all_equal = b.and(all_equal, !bad);
+        for (all, target) in all_equal.iter_mut().zip(targets) {
+            let (_, bad) = m0.model.bads().get(*target as usize)?;
+            let bad = get(&map, *bad);
+            *all = g.and(*all, G::not(bad));
+        }
         for o in &m0.side_conditions {
             let (_, ob) = m0.model.bads().get(o.bad)?;
             let ob = get(&map, *ob);
-            let none = b.and(!fired, !ob);
-            fired = !none;
+            none_fired = g.and(none_fired, G::not(ob));
         }
         state = m0
             .model
@@ -3803,9 +4082,8 @@ fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace, target: u32) -> Option
     // Rule "paired start": some gold start keeps the bit equal in every step, or makes some
     // side-condition bad hold in some step (then the side condition fails, and the trace says
     // nothing about the claim).
-    let reaches = b.and(!all_equal, !fired);
-    b.bad("equal", !reaches);
-    b.finish().ok()
+    let differs = all_equal.into_iter();
+    Some(differs.map(|all| g.and(G::not(all), none_fired)).collect())
 }
 
 /// Step 6: a checked trace for each cover target, or a proof that it is unreachable.
@@ -4184,9 +4462,9 @@ mod tests {
             init: vec![false, true],
             steps: vec![vec![true]],
         };
-        let q = super::gold_start_query(m, m, &trace, 0).unwrap();
-        // The query has one free input per free gold start (here one).
-        assert_eq!(q.inputs().count(), 1);
+        let q = super::gold_start_query(m, m, &trace, &[0]).unwrap();
+        // The query has one free input per free gold start that is read (here at most one).
+        assert!(q.inputs().count() <= 1);
         [false, true].into_iter().any(|g| {
             let t = sc_equiv_aig::Trace {
                 init: vec![],
@@ -4203,6 +4481,26 @@ mod tests {
         // stays undecided). Without the side condition no gold start matches (a difference).
         assert!(start_query_satisfiable(&start_miter(true)));
         assert!(!start_query_satisfiable(&start_miter(false)));
+    }
+
+    /// Three values say that a bit differs only where it does for every gold start, and they do say it
+    /// where no start is read.
+    #[test]
+    fn three_values_confirm_only_what_every_start_does() {
+        let trace = |input| sc_equiv_aig::Trace {
+            init: vec![false, true],
+            steps: vec![vec![input]],
+        };
+        let always = |m: &sc_equiv_model::miter::Miter, input, target| {
+            super::unroll_starts(&mut super::Ternary, m, m, &trace(input), &[target]).unwrap()[0]
+        };
+        let (with, without) = (start_miter(true), start_miter(false));
+        assert_eq!(always(&without, true, 0), Some(true));
+        assert_eq!(always(&without, false, 0), Some(false));
+        // The start that fires the side condition is not excluded.
+        assert_eq!(always(&with, true, 0), None);
+        // Bad 1 is the start itself.
+        assert_eq!(always(&with, true, 1), None);
     }
 
     fn settle_gold() -> sc_equiv_model::ir::Model {

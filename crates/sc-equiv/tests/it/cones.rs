@@ -532,6 +532,45 @@ fn the_first_open_claim_is_named() {
     assert_eq!(f.proved, [false], "{}", f.table);
 }
 
+/// A register that takes the comparison of a 24-bit input with one value, and three registers after
+/// it. The netlist has 0 there: no random run shows it, and the difference is seen four steps later.
+#[test]
+fn a_rare_difference_behind_registers_is_found() {
+    const KEY: u64 = 0x00c3_5a7e;
+    let side = |wrong: bool| {
+        let (mut b, clk, _) = top();
+        let key = b.input("key", 24);
+        let want = b.konst(Bits4::from_u64(24, KEY));
+        let mut d = if wrong {
+            b.bit(Bit4::Zero)
+        } else {
+            b.node(Op::Eq, &[key, want], 1)
+        };
+        for name in ["hit", "p0", "p1", "p2"] {
+            let q = b.sig(1);
+            b.reg(name, clk, d, q).sync_rst = Some((RST, Bits4::from_u64(1, 0)));
+            d = q;
+        }
+        b.output("y", d);
+        b
+    };
+    let f = models(side(false), side(true));
+    assert_eq!(f.proved, [false], "{}", f.table);
+    assert!(!f.runs.is_empty(), "{:?}", f.look);
+    for run in &f.runs {
+        // The last step shows `y`, so the value came four steps before it, after the reset.
+        let at = run.len() - 1 - 4;
+        let bit = |i: usize| {
+            let name = format!("key[{i}]");
+            let v = run[at].iter().find(|(n, _)| *n == name);
+            v.unwrap_or_else(|| panic!("no `{name}` in {:?}", run[at]))
+                .1
+        };
+        let key = (0..24).fold(0, |k, i| k | u64::from(bit(i)) << i);
+        assert_eq!(key, KEY, "{} steps", run.len());
+    }
+}
+
 /// `v` stores an undefined value while `a`, and the netlist takes 0 for it in one design and 1 in the
 /// other. The register that reads `v` has another name in the netlist, so only samples can pair the
 /// two, and they agree only when gold reads what the netlist stored.
@@ -553,6 +592,32 @@ fn a_renamed_register_behind_an_undefined_value_is_found() {
         let f = models(side(Bit4::X, "count"), side(taken, "other"));
         assert_eq!(f.proved, [true], "{taken:?}: {}", f.table);
     }
+}
+
+/// `r` starts at 0 and keeps its value, and the netlist reads it wrongly when it is 1: the claim
+/// fails, no run gets there, and the message says what the state is.
+#[test]
+fn a_mismatch_out_of_reach_is_described() {
+    let side = |wrong: bool| {
+        let (mut b, clk, a) = top();
+        let r = b.sig(1);
+        b.reg("r", clk, r, r).sync_rst = Some((RST, Bits4::from_u64(1, 0)));
+        let y = if wrong {
+            a
+        } else {
+            b.node(Op::Xor, &[r, a], 1)
+        };
+        b.output("y", y);
+        b.output("z", r);
+        b
+    };
+    let f = models(side(false), side(true));
+    assert_eq!(f.proved, [false, true], "{}", f.table);
+    assert_eq!(f.runs.len(), 0);
+    let look = f.look.unwrap();
+    assert!(look.starts_with("the value of `y` is "), "{look}");
+    assert!(look.contains("impl.r"), "{look}");
+    assert!(look.ends_with("this state may be out of reach"), "{look}");
 }
 
 /// The map goes from gold to the netlist, so it cannot say that two flops of the netlist are equal:
@@ -618,6 +683,13 @@ fn a_wrong_entry_of_the_map_proves_nothing_that_reads_it() {
             assert_eq!(s, want, "{faults:?}: {p}");
         }
         assert!(message(&r, "EQV0033").starts_with("claims that are not proved: "));
+        // The netlist is right, so no trace shows a difference and the mismatch is described.
+        let look = message(&r, "EQV0038");
+        assert!(look.contains(" in gold and "), "{look}");
+        assert!(
+            look.contains("differ from the netlist") || look.contains("may be out of reach"),
+            "{look}"
+        );
     }
 }
 
@@ -885,7 +957,10 @@ endmodule
     message(&r, "EQV0037");
 }
 
-/// The cases of the frontend run: the verdicts that `run.rs` asserts for the induction.
+/// The cases of the frontend run: the verdicts that `run.rs` asserts for the induction, but for
+/// `run_two_reads`. Its first differences rest on the start of `r`, and the search of the induction
+/// stops at them. This engine finds the later ones too, which no start explains: after a load `a_o`
+/// is `!r`, in the first netlist once the reset has cleared `v` again.
 #[test]
 fn frontend_cases_agree() {
     use RunStatus::{Different, Equivalent, Undecided, Vacuous};
@@ -915,8 +990,8 @@ fn frontend_cases_agree() {
             Different,
         ),
         ("run_two_state", common::TWO_STATE, true, Different),
-        ("run_two_reads", common::TWO_READS, true, Undecided),
-        ("run_two_reads", common::TWO_READS_HALF, true, Undecided),
+        ("run_two_reads", common::TWO_READS, true, Different),
+        ("run_two_reads", common::TWO_READS_HALF, true, Different),
         ("run_valid_data", common::VALID_DATA, true, Equivalent),
         ("run_x_load", common::X_LOAD_5, true, Equivalent),
     ];
@@ -934,6 +1009,17 @@ fn frontend_cases_agree() {
         j.engine = Engine::Cones;
         let r = run_frontend(&j, &checker(), &meter());
         let s = r.verdict.status();
+        if text == common::UNRESET_READ_COMPLEMENT {
+            // Runs show it, but another start of gold matches each: one note for a bit, and the
+            // message does not say that no run gets there.
+            let look = message(&r, "EQV0038");
+            assert!(look.contains("but only for one start"), "{look}");
+            let notes = r.diagnostics.iter();
+            let notes = notes.filter(|d| d.code().as_str() == "EQV0016");
+            let bits: Vec<&str> = notes.map(|d| d.message.as_str()).collect();
+            let one: std::collections::BTreeSet<&str> = bits.iter().copied().collect();
+            assert!(!bits.is_empty() && bits.len() == one.len(), "{bits:?}");
+        }
         if s != want {
             wrong.push(format!(
                 "{gold}: {s:?}, not {want:?}\n{text}\n{:?}",
@@ -942,4 +1028,25 @@ fn frontend_cases_agree() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The phases of the engine are those that the commands declare.
+#[test]
+fn a_run_that_finds_a_difference_opens_known_phases() {
+    let d = tempfile::tempdir().unwrap();
+    let job = map_job(&d, &MAP.replace(".A0(v_i[0])", ".A0(lo)"));
+    let (r, phases) = common::with_phase_log(|live| {
+        sc_equiv::run::run_netlist_observed(&job, &checker(), &meter(), live)
+    });
+    assert_eq!(r.verdict.status(), RunStatus::Different);
+    for p in [
+        "cones",
+        "cones/points",
+        "cones/hunt",
+        "cones/check",
+        "miter",
+        "replay",
+    ] {
+        assert!(phases.iter().any(|x| x == p), "no `{p}` in {phases:?}");
+    }
 }

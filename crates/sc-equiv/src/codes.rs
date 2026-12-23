@@ -77,6 +77,8 @@ pub const EQV0035: Code = Code::note("EQV0035");
 pub const EQV0036: Code = Code::error("EQV0036");
 /// An input file changed during the run.
 pub const EQV0037: Code = Code::error("EQV0037");
+/// The state and the inputs for which a claim fails, when no trace shows a difference.
+pub const EQV0038: Code = Code::note("EQV0038");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -375,6 +377,19 @@ pub const CODES: &[CodeInfo] = &[
                       or had other content then, so the results would speak about two designs. \
                       Run the check again and leave the files alone. Severity: error.",
     },
+    CodeInfo {
+        code: EQV0038,
+        summary: "the mismatch to look at first",
+        explanation: "A claim of the engine `cones` fails and no trace from reset shows a \
+                      difference, so the output bits stay undecided. The message names one \
+                      register bit or output whose claim fails, its value in gold and in the \
+                      netlist, and the registers and inputs at 1 that show it; all others that \
+                      its logic reads are 0. When a run from reset made a register bit differ, \
+                      the message says after how many steps: the netlist is wrong there or the \
+                      register map is. Without such a run the state may be out of reach, and \
+                      the netlist may be right. Compare the logic of the named bit on both \
+                      sides. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -403,7 +418,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 35);
+        assert_eq!(seen.len(), 36);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -440,6 +455,7 @@ mod tests {
             (EQV0035, Severity::Note),
             (EQV0036, Severity::Error),
             (EQV0037, Severity::Error),
+            (EQV0038, Severity::Note),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {

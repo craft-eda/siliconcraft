@@ -11,6 +11,7 @@ use sc_equiv_model::miter::BadKind;
 use sc_equiv_model::step::Step;
 
 use super::cover::Shows;
+use super::hunt::Hunt;
 use super::points::{self, Answer, Point, Replay, What};
 use super::{Asked, Run, exact, view};
 use crate::codes::EQV0036;
@@ -105,6 +106,10 @@ pub(crate) struct Outcome {
     pub(crate) shows: Shows,
     /// What the checker has to repeat.
     pub(crate) certificate: Certificate,
+    /// What the search from reset found, when a claim fails.
+    pub(crate) hunt: Hunt,
+    /// The mismatch to look at first, in words.
+    pub(crate) look: Option<String>,
 }
 
 impl Outcome {
@@ -373,8 +378,8 @@ pub(super) fn make(run: &Run<'_>, end: &Asked) -> Outcome {
     out
 }
 
-/// The variables at 1 among those that the point reads, as evidence of a failure.
-fn failure(run: &Run<'_>, p: &Point, values: &[(u32, bool)]) -> String {
+/// The variables at 1 among those that the point reads.
+fn at_one(run: &Run<'_>, p: &Point, values: &[(u32, bool)]) -> Vec<u32> {
     let live = view::reached(run.step, p.lits().into_iter());
     let mut read = vec![false; live.len()];
     for v in (1..live.len()).filter(|v| live[*v]) {
@@ -382,11 +387,16 @@ fn failure(run: &Run<'_>, p: &Point, values: &[(u32, bool)]) -> String {
         let at = run.map.stands_for(var).map_or(v, |l| l.var() as usize);
         read[at] = true;
     }
-    let on: Vec<u32> = values
+    values
         .iter()
         .filter(|(v, x)| *x && read[*v as usize])
         .map(|(v, _)| *v)
-        .collect();
+        .collect()
+}
+
+/// The variables at 1 as evidence of a failure.
+fn failure(run: &Run<'_>, p: &Point, values: &[(u32, bool)]) -> String {
+    let on = at_one(run, p, values);
     let n = on.len();
     let names: Vec<String> = on
         .iter()
@@ -398,6 +408,65 @@ fn failure(run: &Run<'_>, p: &Point, values: &[(u32, bool)]) -> String {
         let _ = write!(out, " and {} more", n - SHOWN);
     }
     out
+}
+
+/// The register bits and inputs at 1 that a message lists.
+const LISTED: usize = 16;
+
+/// The mismatch to look at first: a claim that fails, with the state and the inputs that show it.
+/// A register bit that a run from reset made wrong comes first, then a claim that reads no other
+/// register bit with an open claim.
+pub(super) fn look(run: &Run<'_>, end: &Asked, out: &Outcome) -> Option<String> {
+    let step = run.step;
+    let list = &end.points.list;
+    let split = out.hunt.split.as_ref();
+    let any_run = !out.hunt.trails.is_empty();
+    let reached = split.map(|s| {
+        format!(
+            "a run of {} steps from reset makes `{}` differ from the netlist, and no compared bit \
+             was seen to show it",
+            s.steps,
+            name_of(step, step.gold[s.gold].latch.var())
+        )
+    });
+    let shown = |i: &usize| matches!(end.answers[*i], Answer::Fails(Some(_)));
+    let fails = || (0..list.len()).filter(shown);
+    let of_split = |i: &usize| split.is_some_and(|s| list[*i].what == What::Register(s.gold));
+    let i = fails()
+        .find(of_split)
+        .or_else(|| fails().find(|i| out.rows[*i].first))
+        .or_else(|| fails().next());
+    let Some((p, Answer::Fails(Some(values)))) = i.map(|i| (&list[i], &end.answers[i])) else {
+        return reached;
+    };
+    let (_, name, entry) = describe(run, p.what);
+    let [gold, _, imp] = points::values(step, &run.map, p, values, true).map(u8::from);
+    let on = at_one(run, p, values);
+    let mut names: Vec<String> = on.iter().take(LISTED).map(|v| name_of(step, *v)).collect();
+    if on.len() > LISTED {
+        names.push(format!("{} more", on.len() - LISTED));
+    }
+    if names.is_empty() {
+        names.push("none".to_owned());
+    }
+    let (what, entry) = match p.what {
+        What::Register(_) => ("the next value of", format!(" (`{entry}`)")),
+        What::Compare(_) => ("the value of", String::new()),
+    };
+    Some(format!(
+        "{what} `{name}` is {gold} in gold and {imp} in the netlist{entry} when these of the \
+         registers and inputs that it reads are 1 and the others 0: {}; {}",
+        names.join(", "),
+        reached.unwrap_or_else(|| {
+            let why = if any_run {
+                "runs from reset end in a mismatch, but only for one start of a register without a \
+                 reset or one reading of an undefined value that a register stores"
+            } else {
+                "no run from reset was found that gets there, so this state may be out of reach"
+            };
+            why.to_owned()
+        })
+    ))
 }
 
 /// The names of the first of `list`, and how many more there are.

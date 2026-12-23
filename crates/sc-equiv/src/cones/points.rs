@@ -432,6 +432,26 @@ pub(super) fn replay(
     point: &Point,
     values: &[(u32, bool)],
 ) -> Replay {
+    let see = |with_undefined| self::values(step, map, point, values, with_undefined);
+    let [g, u, i] = see(true);
+    if u || g == i {
+        Replay::Holds
+    } else if see(false) == [g, u, i] {
+        Replay::Fails
+    } else {
+        Replay::Leaks
+    }
+}
+
+/// The value of gold, whether it is undefined, and the value of the netlist in a point, for values
+/// of the variables of the step. The undefined bits of gold are 0 unless `with_undefined`.
+pub(super) fn values(
+    step: &Step,
+    map: &RegisterMap,
+    point: &Point,
+    values: &[(u32, bool)],
+    with_undefined: bool,
+) -> [bool; 3] {
     struct Bits;
     impl Logic for Bits {
         type V = bool;
@@ -448,22 +468,12 @@ pub(super) fn replay(
     let of: BTreeMap<u32, bool> = values.iter().copied().collect();
     let live = reached(step, point.lits().into_iter());
     let hidden: BTreeSet<u32> = step.undefined.iter().map(|l| l.var()).collect();
-    let see = |with_hidden: bool| {
-        let vals = run(step, &live, &mut Bits, &mut |_, v| {
-            let l = map.stands_for(v).unwrap_or(Lit::new(v, false));
-            let x = !l.is_const() && of.get(&l.var()).copied().unwrap_or(false);
-            x != l.is_negated() && (with_hidden || !hidden.contains(&v))
-        });
-        point.lits().map(|l| get(&Bits, &vals, l))
-    };
-    let [g, u, i] = see(true);
-    if u || g == i {
-        Replay::Holds
-    } else if see(false) == [g, u, i] {
-        Replay::Fails
-    } else {
-        Replay::Leaks
-    }
+    let vals = run(step, &live, &mut Bits, &mut |_, v| {
+        let l = map.stands_for(v).unwrap_or(Lit::new(v, false));
+        let x = !l.is_const() && of.get(&l.var()).copied().unwrap_or(false);
+        x != l.is_negated() && (with_undefined || !hidden.contains(&v))
+    });
+    point.lits().map(|l| get(&Bits, &vals, l))
 }
 
 #[cfg(test)]

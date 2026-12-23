@@ -5116,3 +5116,21 @@ title = "BLAKE3: one function, fast everywhere"
 year = 2020
 url = "https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.pdf"
 summary = "Specifies BLAKE3, a hash built as a binary tree of 1 KiB chunks, so one input can be hashed on many threads with the same result. The placement bundle names every column file and every part by its BLAKE3 hash and hashes a large column on all threads; the offload store names its objects by the same hash."
+
+[ho00]
+authors = [
+  "Pei-Hsin Ho",
+  "Thomas R. Shiple",
+  "Kevin Harer",
+  "James H. Kukula",
+  "Robert F. Damiano",
+  "Valeria Bertacco",
+  "Jerry Taylor",
+  "Jiang Long",
+]
+title = "Smart Simulation Using Collaborative Formal and Simulation Engines"
+venue = "Proceedings of the 2000 IEEE/ACM International Conference on Computer-Aided Design"
+year = 2000
+pages = "120-126"
+doi = "10.1109/ICCAD.2000.896461"
+summary = "Reaches rare states of a design by turns of random simulation and short formal searches that start from the states the simulation visited. The search of the engine `cones` for a run from reset that shows a difference works this way, with the claims that fail as its targets."

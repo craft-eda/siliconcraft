@@ -33,8 +33,9 @@ mod base;
 pub(crate) mod certify;
 pub(crate) mod cover;
 mod exact;
-mod graph;
+pub(crate) mod graph;
 mod guess;
+pub(crate) mod hunt;
 mod map;
 mod points;
 pub(crate) mod report;
@@ -386,7 +387,8 @@ fn defined(
     Ok(())
 }
 
-/// Runs the check. `live` opens the phases `map`, `points`, `base` and `defined`.
+/// Runs the check. `live` opens the phases `map`, `points`, `base`, `defined` and
+/// `hunt`.
 ///
 /// # Errors
 /// A diagnostic of the job (a cancel), or of a question that is too large.
@@ -442,6 +444,14 @@ pub(crate) fn check(
     let phase = live.phase("defined");
     defined(&run, &mut out, cover, encode)?;
     drop(phase);
+    if out.may_differ() {
+        let phase = live.phase("hunt");
+        let open = |p: &&Point| matches!(p.what, What::Compare(k) if !out.proved[k]);
+        let list: Vec<Point> = end.points.list.iter().filter(open).copied().collect();
+        out.hunt = hunt::search(&run, &list)?;
+        out.look = report::look(&run, &end, &out);
+        drop(phase);
+    }
     let base = &end.base;
     for (name, n) in [
         ("map-names-and-record", named as u64),
@@ -465,6 +475,9 @@ pub(crate) fn check(
         ("base-folded", base.folded),
         ("base-gates", base.work.gates),
         ("base-work", base.work.units),
+        ("hunt-runs", out.hunt.runs),
+        ("hunt-asked", out.hunt.asked),
+        ("hunt-trails", out.hunt.trails.len() as u64),
         ("undefined-bits", step.undefined.len() as u64),
     ] {
         out.counts.push((name.to_owned(), n));
@@ -515,6 +528,11 @@ pub mod testing {
         pub base: (u64, u64),
         /// The rows of the report.
         pub table: String,
+        /// The runs from reset that the search for a difference found: the inputs with their names
+        /// in each step.
+        pub runs: Vec<Vec<Vec<(String, bool)>>>,
+        /// The mismatch to look at first.
+        pub look: Option<String>,
         /// What the checker reads.
         pub files: Files,
         /// For each gold register bit whether its entry of the map holds.
@@ -638,8 +656,15 @@ pub mod testing {
                 })
             })
             .collect();
+        let runs = out.hunt.trails.iter().map(|t| {
+            let names = t.inputs.iter().map(|n| n.0.clone());
+            let row = |row: &Vec<bool>| names.clone().zip(row.iter().copied()).collect();
+            t.steps.iter().map(row).collect()
+        });
         Ok(Found {
             files: files(&step, spec.reset_steps, &out.certificate),
+            runs: runs.collect(),
+            look: out.look.clone(),
             defined: out
                 .defined
                 .iter()

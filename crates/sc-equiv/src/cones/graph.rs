@@ -5,8 +5,8 @@
 //! rule here is a Boolean identity: the graph is on the path of the verdict, because a wrong fold
 //! would ask another question.
 
-use sc_equiv_aig::Aig;
 use sc_equiv_aig::aig::Node;
+use sc_equiv_aig::{Aig, AigBuilder, Lit as AigLit};
 use sc_prove::{Cone, ConeError};
 
 use super::view::Logic;
@@ -21,11 +21,11 @@ pub(super) fn mix(v: u64) -> u64 {
 
 /// A literal of a [`Graph`]: twice the node, plus one for the complement. Node 0 is 0.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub(super) struct Edge(u32);
+pub(crate) struct Edge(u32);
 
 impl Edge {
-    pub(super) const FALSE: Edge = Edge(0);
-    pub(super) const TRUE: Edge = Edge(1);
+    pub(crate) const FALSE: Edge = Edge(0);
+    pub(crate) const TRUE: Edge = Edge(1);
 
     pub(super) fn node(self) -> usize {
         (self.0 >> 1) as usize
@@ -103,13 +103,13 @@ impl Made {
 }
 
 /// A graph under construction. Its gates are in topological order.
-pub(super) struct Graph {
+pub(crate) struct Graph {
     gates: Vec<Gate>,
     made: Made,
 }
 
 impl Graph {
-    pub(super) fn new() -> Graph {
+    pub(crate) fn new() -> Graph {
         Graph {
             gates: vec![Gate::Zero],
             made: Made::default(),
@@ -117,7 +117,7 @@ impl Graph {
     }
 
     /// The number of nodes.
-    pub(super) fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.gates.len()
     }
 
@@ -132,7 +132,7 @@ impl Graph {
     }
 
     /// A new free variable.
-    pub(super) fn leaf(&mut self) -> Edge {
+    pub(crate) fn leaf(&mut self) -> Edge {
         self.push(Gate::Leaf)
     }
 
@@ -160,7 +160,7 @@ impl Graph {
         }
     }
 
-    pub(super) fn and(&mut self, a: Edge, b: Edge) -> Edge {
+    pub(crate) fn and(&mut self, a: Edge, b: Edge) -> Edge {
         let (a, b) = (a.min(b), a.max(b));
         if a == Edge::FALSE || a == !b {
             return Edge::FALSE;
@@ -194,11 +194,11 @@ impl Graph {
         self.hashed(false, a, b)
     }
 
-    pub(super) fn or(&mut self, a: Edge, b: Edge) -> Edge {
+    pub(crate) fn or(&mut self, a: Edge, b: Edge) -> Edge {
         !self.and(!a, !b)
     }
 
-    pub(super) fn xor(&mut self, a: Edge, b: Edge) -> Edge {
+    pub(crate) fn xor(&mut self, a: Edge, b: Edge) -> Edge {
         let flip = a.is_negated() != b.is_negated();
         let (a, b) = (a.flip(a.is_negated()), b.flip(b.is_negated()));
         let (a, b) = (a.min(b), a.max(b));
@@ -225,6 +225,33 @@ impl Graph {
             }
         }
         seen
+    }
+
+    /// Adds what `roots` read to `b`, each leaf as an input, and gives the literals of the roots.
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "the operands of a gate and its two products"
+    )]
+    pub(crate) fn to_aig(&self, b: &mut AigBuilder, roots: &[Edge]) -> Vec<AigLit> {
+        let live = self.reached(roots.iter().copied());
+        let mut at = vec![AigLit::FALSE; self.gates.len()];
+        let of = |at: &[AigLit], e: Edge| {
+            let l = at[e.node()];
+            if e.is_negated() { !l } else { l }
+        };
+        for (n, g) in self.gates.iter().enumerate().filter(|(n, _)| live[*n]) {
+            at[n] = match *g {
+                Gate::Zero => AigLit::FALSE,
+                Gate::Leaf => b.input(format!("free{n}")),
+                Gate::And(x, y) => b.and(of(&at, x), of(&at, y)),
+                Gate::Xor(x, y) => {
+                    let (x, y) = (of(&at, x), of(&at, y));
+                    let (p, q) = (b.and(x, !y), b.and(!x, y));
+                    !b.and(!p, !q)
+                }
+            };
+        }
+        roots.iter().map(|e| of(&at, *e)).collect()
     }
 
     /// Whether `node` is a free variable.
