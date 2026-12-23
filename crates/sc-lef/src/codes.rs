@@ -1,4 +1,4 @@
-//! Diagnostic codes of the LEF reader (`LEF0001` to `LEF0013`).
+//! Diagnostic codes of the LEF reader (`LEF0001` to `LEF0014`).
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -12,7 +12,7 @@ pub const LEF0003: Code = Code::note("LEF0003");
 pub const LEF0004: Code = Code::warning("LEF0004");
 /// A LEF value of the wrong type or arity.
 pub const LEF0005: Code = Code::error("LEF0005");
-/// A LEF `UNITS` factor other than 1.
+/// A LEF `UNITS` factor that is not a positive number.
 pub const LEF0006: Code = Code::error("LEF0006");
 /// A LEF construct that the declared `VERSION` does not define (warning, folded per construct).
 pub const LEF0007: Code = Code::warning("LEF0007");
@@ -29,6 +29,8 @@ pub const LEF0011: Code = Code::note("LEF0011");
 pub const LEF0012: Code = Code::note("LEF0012");
 /// A `PWL` antenna table whose diffusion areas do not strictly ascend.
 pub const LEF0013: Code = Code::error("LEF0013");
+/// A LEF `UNITS` factor other than 1 that the reader does not apply (note, folded per unit).
+pub const LEF0014: Code = Code::note("LEF0014");
 
 /// Every code of this crate, in code order.
 pub const CODES: &[CodeInfo] = &[
@@ -71,10 +73,9 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: LEF0006,
-        summary: "LEF UNITS factor other than 1",
-        explanation: "A `UNITS` statement in the LEF file gives a factor other than 1. The \
-                      reader accepts only the factor 1 and takes the scale from \
-                      `DATABASE MICRONS`. Severity: error.",
+        summary: "LEF UNITS factor is not a positive number",
+        explanation: "A `UNITS` statement in the LEF file gives a factor that is zero, \
+                      negative or not finite. Severity: error.",
     },
     CodeInfo {
         code: LEF0007,
@@ -133,6 +134,17 @@ pub const CODES: &[CodeInfo] = &[
         summary: "LEF antenna PWL table not ascending",
         explanation: "A `PWL` antenna ratio or reduction table has a diffusion area that is not larger than the one before it. The LEF/DEF 6.0 reference requires the points in ascending order of the diffusion area; a repeated or falling value would make a limit undefined. The message names the statement. Severity: error.",
     },
+    CodeInfo {
+        code: LEF0014,
+        summary: "LEF UNITS factor other than 1 not applied",
+        explanation: "A `UNITS` statement gives a `TIME`, `CAPACITANCE` or `RESISTANCE` factor \
+                      other than 1. The LEF/DEF references (6.0 and 5.8, November 2024, Units) fix the units of \
+                      every unit but the database unit and the capacitance, and say \
+                      that other factor values are ignored; their Convert Factors section covers only the \
+                      database unit and gives no scale for a capacitance factor. The reader keeps the values of the file as they \
+                      are, read as nanoseconds, picofarads and ohms. One note per unit, with \
+                      a count. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -150,6 +162,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 13);
+        assert_eq!(CODES.len(), 14);
     }
 }

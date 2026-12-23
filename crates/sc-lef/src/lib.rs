@@ -1,5 +1,5 @@
 //! LEF reader: scanner, parse model, routing, `LEF58_*` and antenna rules, construct table,
-//! inventory and reader codes (`LEF0001` to `LEF0013`).
+//! inventory and reader codes (`LEF0001` to `LEF0014`).
 //!
 //! No database: `sc-libbuild` maps this parse model into the compiled library.
 
@@ -22,7 +22,7 @@ pub(crate) use sc_text::num;
 
 pub use codes::{
     CODES, LEF0001, LEF0002, LEF0003, LEF0004, LEF0005, LEF0006, LEF0007, LEF0008, LEF0009,
-    LEF0010, LEF0011, LEF0012, LEF0013,
+    LEF0010, LEF0011, LEF0012, LEF0013, LEF0014,
 };
 pub use constructs::{CONSTRUCTS, INTRODUCED};
 pub use model::{

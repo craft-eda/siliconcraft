@@ -149,6 +149,16 @@ title = "What’s New in LEF/DEF 6.0"
 edition = "Product Version 6.0, January 2023"
 year = 2023
 
+[lefdef60nov24]
+title = "LEF/DEF 6.0 Language Reference"
+edition = "Product Version 6.0, November 2024"
+year = 2024
+
+[lefdef58nov24]
+title = "LEF/DEF 5.8 Language Reference"
+edition = "Product Version 5.8, November 2024"
+year = 2024
+
 [lefdef58]
 title = "LEF/DEF 5.8 Language Reference"
 edition = "Product Version 5.8, March 2020"

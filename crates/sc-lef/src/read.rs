@@ -10,6 +10,7 @@ use sc_api::diag::{Code, Diagnostic};
 
 use crate::codes::{
     LEF0001, LEF0002, LEF0003, LEF0004, LEF0005, LEF0006, LEF0007, LEF0008, LEF0009, LEF0010,
+    LEF0014,
 };
 use crate::constructs;
 use crate::coverage::{Support, Tally};
@@ -1030,16 +1031,24 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn unit_factor(&self, args: &[Tok], unit: &str, span: Span) -> Result<(), Bad> {
+    /// `<UNIT> <convertFactor>`. The 5.8 reference fixes every unit but the database unit and
+    /// the capacitance and says other factors are ignored; it gives no scale for a capacitance
+    /// factor. A factor other than 1 is accepted with a note and not applied.
+    fn unit_factor(&mut self, args: &[Tok], unit: &str, span: Span) -> Result<(), Bad> {
         let v = self.keyed(args, unit, span)?;
-        if v.to_bits() == 1.0f64.to_bits() {
-            return Ok(());
+        if !(v.is_finite() && v > 0.0) {
+            return Err(Bad {
+                code: LEF0006,
+                why: format!("{unit} factor must be a positive number, got {v}"),
+                span,
+            });
         }
-        Err(Bad {
-            code: LEF0006,
-            why: format!("{unit} factor must be 1, got {v}"),
-            span,
-        })
+        if v.to_bits() != 1.0f64.to_bits() {
+            self.folds.add(LEF0014, "UNITS", unit, span, || {
+                format!("{unit} factor {v} is not applied: values are read as {unit} (one unit per value)")
+            });
+        }
+        Ok(())
     }
 
     fn apply(&mut self, ctx: &'static str, kw: &str, args: &[Tok], span: Span) -> Result<(), Bad> {
@@ -1789,10 +1798,46 @@ END LIBRARY
     }
 
     #[test]
-    fn units_factor_must_be_one() {
-        let src = "UNITS\n RESISTANCE OHMS 10 ;\nEND UNITS\n";
-        let err = read(src.as_bytes(), "t.lef").unwrap_err();
-        assert_eq!(codes(&err), vec!["LEF0006"]);
+    fn units_factor_other_than_one_is_a_note() {
+        let src = "UNITS\n TIME NANOSECONDS 1 ;\n CAPACITANCE PICOFARADS 4 ;\n RESISTANCE OHMS 1000 ;\nEND UNITS\n";
+        let (_, d) = read(src.as_bytes(), "t.lef").unwrap();
+        let notes: Vec<_> = d.iter().filter(|d| d.code() == LEF0014).collect();
+        assert_eq!(notes.len(), 2, "{d:?}");
+        assert_eq!(notes[0].severity(), Severity::Note);
+        assert!(
+            notes[0]
+                .message
+                .contains("PICOFARADS factor 4 is not applied"),
+            "{}",
+            notes[0].message
+        );
+        assert!(
+            notes[1].message.contains("OHMS factor 1000 is not applied"),
+            "{}",
+            notes[1].message
+        );
+        assert!(!d.iter().any(|d| d.severity() == Severity::Error), "{d:?}");
+    }
+
+    #[test]
+    fn units_factor_one_gives_no_note() {
+        let src = "UNITS\n CAPACITANCE PICOFARADS 1 ;\nEND UNITS\n";
+        let (_, d) = read(src.as_bytes(), "t.lef").unwrap();
+        assert!(d.iter().all(|d| d.code() != LEF0014), "{d:?}");
+    }
+
+    #[test]
+    fn units_factor_must_be_positive() {
+        for bad in ["0", "-2"] {
+            let src = format!("UNITS\n RESISTANCE OHMS {bad} ;\nEND UNITS\n");
+            let err = read(src.as_bytes(), "t.lef").unwrap_err();
+            assert_eq!(codes(&err), vec!["LEF0006"]);
+            assert!(
+                err[0].message.contains("must be a positive number"),
+                "{}",
+                err[0].message
+            );
+        }
     }
 
     #[test]
