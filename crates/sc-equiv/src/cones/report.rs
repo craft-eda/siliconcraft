@@ -10,8 +10,8 @@ use sc_equiv_cert::cones::file::Certificate;
 use sc_equiv_model::miter::BadKind;
 use sc_equiv_model::step::Step;
 
+use super::cover::Shows;
 use super::points::{self, Answer, Point, Replay, What};
-use super::samples::Samples;
 use super::{Asked, Run, exact, view};
 use crate::codes::EQV0036;
 
@@ -67,12 +67,12 @@ pub(crate) struct Row {
     pub(crate) note: String,
 }
 
-/// Whether some state of the netlist defines a compared bit of gold.
+/// Whether a run from reset defines a compared bit of gold.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Defined {
-    /// Some state does.
+    /// A run that was replayed does.
     Somewhere,
-    /// None does: the bit is undefined in every state and for every input.
+    /// Proved: none does.
     Never,
     /// Not decided.
     Unknown,
@@ -83,7 +83,7 @@ pub(crate) enum Defined {
 pub(crate) struct Outcome {
     /// For each compared bit of the step whether it is proved and rests on nothing open.
     pub(crate) proved: Vec<bool>,
-    /// For each compared bit whether some state defines it.
+    /// For each compared bit whether a run from reset defines it.
     pub(crate) defined: Vec<Defined>,
     /// For each compared bit the samples from reset in which it is undefined, and all samples.
     pub(crate) undefined: Vec<(u64, u64)>,
@@ -101,17 +101,19 @@ pub(crate) struct Outcome {
     /// The gold register bits without an entry that a cone reads.
     pub(crate) free: Vec<String>,
     pub(crate) counts: Vec<(String, u64)>,
+    /// The runs from reset behind `defined`.
+    pub(crate) shows: Shows,
     /// What the checker has to repeat.
     pub(crate) certificate: Certificate,
 }
 
 impl Outcome {
     /// The result of a run that found a defect of its own.
-    pub(super) fn refused(step: &Step, samples: &Samples, why: Diagnostic) -> Outcome {
+    pub(super) fn refused(step: &Step, why: Diagnostic) -> Outcome {
         Outcome {
             proved: vec![false; step.compares.len()],
             defined: vec![Defined::Unknown; step.compares.len()],
-            undefined: undefined(samples),
+            undefined: vec![(0, 0); step.compares.len()],
             refused: Some(why),
             ..Outcome::default()
         }
@@ -158,11 +160,6 @@ impl Outcome {
         }
         out
     }
-}
-
-fn undefined(samples: &Samples) -> Vec<(u64, u64)> {
-    let total = samples.total;
-    samples.undefined.iter().map(|n| (*n, total)).collect()
 }
 
 /// The name of variable `v` of the step.
@@ -300,7 +297,7 @@ fn look_first(run: &Run<'_>, list: &[Point], own: &[Status]) -> Vec<bool> {
 }
 
 /// The result of a run that ended with `end`.
-pub(super) fn make(run: &Run<'_>, end: &Asked, samples: &Samples) -> Outcome {
+pub(super) fn make(run: &Run<'_>, end: &Asked) -> Outcome {
     let step = run.step;
     let list = &end.points.list;
     let own = own_status(end);
@@ -319,7 +316,7 @@ pub(super) fn make(run: &Run<'_>, end: &Asked, samples: &Samples) -> Outcome {
         proved: vec![false; step.compares.len()],
         held: vec![false; step.gold.len()],
         defined: vec![Defined::Unknown; step.compares.len()],
-        undefined: undefined(samples),
+        undefined: vec![(0, 0); step.compares.len()],
         free: end
             .points
             .free
@@ -371,7 +368,7 @@ pub(super) fn make(run: &Run<'_>, end: &Asked, samples: &Samples) -> Outcome {
                 first_names(leaks.iter().map(String::as_str))
             ),
         );
-        return Outcome::refused(step, samples, why);
+        return Outcome::refused(step, why);
     }
     out
 }

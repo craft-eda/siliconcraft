@@ -534,6 +534,23 @@ fn aigsim_real_agrees_with_check_trace_on_the_first_hit() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// One trace that names two properties: each is looked for in every step, and nothing else is.
+#[test]
+fn hits_says_which_of_the_named_properties_a_trace_shows() {
+    let m = bytes(&counter(), Form::Binary);
+    let model = sc_equiv_aig::Model::read(&m).unwrap_or_else(|e| panic!("{e}"));
+    let hits = |t: &str| model.hits(t);
+    let long = counter_trace(4, "b0 b1");
+    assert_eq!(hits(&long), Ok(vec![(0, true), (1, true)]));
+    assert_eq!(hits(&counter_trace(4, "b1")), Ok(vec![(1, true)]));
+    // Three steps end before the first property holds.
+    let short = counter_trace(3, "b0 b1");
+    assert_eq!(hits(&short), Ok(vec![(0, false), (1, true)]));
+    let none = TraceError::NoSuchProperty { index: 7, count: 2 };
+    assert_eq!(hits(&counter_trace(4, "b7")), Err(none));
+    assert!(matches!(hits("1\nb0\n01\n.\n"), Err(TraceError::Shape(_))));
+}
+
 #[test]
 fn first_hits_names_the_first_step_of_each_property() {
     let m = bytes(&counter(), Form::Binary);

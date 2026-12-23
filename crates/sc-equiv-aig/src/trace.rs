@@ -717,6 +717,12 @@ impl Model {
         })
     }
 
+    /// The graph of the file, `None` when it is refused.
+    #[must_use]
+    pub fn graph(&self) -> Option<&Aig> {
+        self.aig.as_ref().ok()
+    }
+
     /// [`check_trace`] on this model. Takes `&self` and keeps all scratch (two rows of values)
     /// in the call, so memory is the shared model plus one call's rows per thread.
     ///
@@ -748,6 +754,43 @@ impl Model {
         } else {
             TraceVerdict::NotReached
         })
+    }
+
+    /// For each bad-state property that the witness text `trace` names, whether it holds in some
+    /// step of the replay: one trace that shows several properties, each in its own step. Cost and
+    /// memory are those of [`Model::check`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Model::check`]; [`TraceError::NoSuchProperty`] for a named property that the model does
+    /// not have.
+    pub fn hits(&self, trace: &str) -> Result<Vec<(u32, bool)>, TraceError> {
+        let aig = self
+            .aig
+            .as_ref()
+            .map_err(|e| TraceError::Graph(e.clone()))?;
+        let (named, trace) = read_witness(trace).map_err(TraceError::Witness)?;
+        let mut out = Vec::with_capacity(named.len());
+        let mut lits = Vec::with_capacity(named.len());
+        for b in named {
+            let index = u32::try_from(b).unwrap_or(u32::MAX);
+            let Some((_, l)) = aig.bads().get(b) else {
+                let count = self.bads;
+                return Err(TraceError::NoSuchProperty { index, count });
+            };
+            out.push((index, false));
+            lits.push(*l);
+        }
+        trace.check_shape(aig).map_err(TraceError::Shape)?;
+        if trace.steps.is_empty() {
+            return Err(TraceError::NoSteps);
+        }
+        replay(aig, &trace, |_, row| {
+            for ((_, hit), l) in out.iter_mut().zip(&lits) {
+                *hit |= row[l.var() as usize] ^ l.is_negated();
+            }
+        });
+        Ok(out)
     }
 }
 

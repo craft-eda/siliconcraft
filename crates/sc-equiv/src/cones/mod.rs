@@ -8,8 +8,8 @@
 //! 3. One run of the proof engine `sc-prove` decides all points together.
 //! 4. The base checks that the map holds after the reset phase (`base`).
 //! 5. A walk over the graph takes out what rests on a point that is not proved (`exact`).
-//! 6. The compared bits that gold never defines are named, because a proof says nothing about them
-//!    (`vacuous`).
+//! 6. A proof says nothing about a compared bit that gold never defines. A run from reset shows that
+//!    gold defines the bit (`cover`), or a proof that it never does (`vacuous`).
 //!
 //! Why this proves the netlist: with the base and all points, gold can follow each run of the
 //! netlist. It starts where the map says, and where a register bit or an output is undefined it
@@ -24,12 +24,14 @@
 //! again, a bounded number of times.
 //!
 //! Parallel: the samples, the guesses and the proof. Serial:
-//! the encoding, the building of the two sides of the question (one task each), the walks. They
+//! the encoding of the step and of the cover model, the building of the two sides of the question
+//! (one task each), the walks, the copy and the file of the cover model (`cover`). They
 //! grow with the design with a small constant for each gate; the design page has the measured
 //! share.
 
 mod base;
 pub(crate) mod certify;
+pub(crate) mod cover;
 mod exact;
 mod graph;
 mod guess;
@@ -45,7 +47,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
 use sc_equiv_cert::cones::file::{Certificate, Section};
-use sc_equiv_model::miter::RegBitRef;
+use sc_equiv_model::miter::{BadKind, Cover, RegBitRef};
 use sc_equiv_model::step::Step;
 use sc_equiv_search::record::Record;
 use sc_kernel::Job;
@@ -68,6 +70,8 @@ pub(crate) struct Config<'a> {
     /// The conflicts of a first call of the solver.
     pub(crate) conflicts: u64,
     pub(crate) record: Option<&'a Record>,
+    /// The search for a run from reset that defines a compared bit.
+    pub(crate) search: cover::Search,
     /// Seeded errors of a test.
     pub(crate) faults: &'a [Fault],
 }
@@ -295,42 +299,75 @@ impl Run<'_> {
 /// Encodes the step again with some gold register bits that read as x.
 pub(crate) type Encode<'a> = &'a mut dyn FnMut(&BTreeSet<RegBitRef>) -> Result<Step, Diagnostic>;
 
-/// For each compared bit whether gold defines it, for the result `out`.
+/// Which compared bits gold defines, for the result `out`: a run from reset, a proof that there is
+/// none, or a bounded search for one.
 fn defined(
     run: &Run<'_>,
-    out: &Outcome,
-    samples: &samples::Samples,
+    out: &mut Outcome,
+    cover: Cover,
     encode: Encode<'_>,
-) -> Result<Vec<Defined>, Diagnostic> {
-    let step = run.step;
-    // Bits that read as x can show a register bit that no claim reads. So only the entries with a
-    // claim that is proved count here, and every other bit has any value.
-    let mut proved = run.map.clone();
-    for k in (0..step.gold.len()).filter(|k| !out.held[*k]) {
-        proved.remove(k);
-    }
-    let first = vacuous::find(step, &proved, &run.effort, run.job)?;
-    let mut again = |stuck: &BTreeSet<RegBitRef>| {
-        let new = encode(stuck)?;
-        let map = proved.carry(step, &new);
-        Ok((new, map))
+) -> Result<(), Diagnostic> {
+    let (step, cfg, job) = (run.step, run.cfg, run.job);
+    let n = (cfg.rounds, cfg.reset_steps, cfg.seed);
+    let mut runs = cover::Runs::take(cover, step, &run.map, n, job)?;
+    let missed = |runs: &cover::Runs, never: &BTreeSet<usize>| -> Vec<usize> {
+        let open = |k: &usize| !runs.shows.defined[*k] && !never.contains(k);
+        (0..step.compares.len()).filter(open).collect()
     };
-    let before = run.cfg.reset_steps.max(1);
-    let found = vacuous::through_registers(first, before, &run.effort, run.job, &mut again)?;
-    // "Never" is a claim about the states that the map gives, so it needs a map that holds.
-    Ok(found
-        .into_iter()
-        .zip(&out.proved)
-        .zip(step.compares.iter().zip(&samples.undefined))
-        .map(|((d, proved), (c, undefined))| match d {
-            Defined::Never if !proved => Defined::Unknown,
-            // The state that defines it may be out of reach, and no sample from reset does.
-            Defined::Somewhere if !c.undefined.is_const() && *undefined == samples.total => {
-                Defined::Unknown
-            }
-            d => d,
-        })
-        .collect())
+    let mut never = BTreeSet::new();
+    let left = missed(&runs, &never);
+    if !left.is_empty() {
+        // "Never" is about the states that the map gives. So only the entries that hold in every
+        // reachable state count, those with a claim that is proved and rests on nothing open, and
+        // every other bit has any value. (Bits that read as x can show one that no claim reads.)
+        let mut proved = run.map.clone();
+        for k in (0..step.gold.len()).filter(|k| !out.held[*k]) {
+            proved.remove(k);
+        }
+        let is_early =
+            |k: &usize| step.compares[*k].kind == BadKind::CellInput && cfg.reset_steps > 1;
+        let (early, after): (Vec<usize>, Vec<usize>) = left.iter().copied().partition(is_early);
+        let ask = vacuous::Asked {
+            after: &after,
+            early: &early,
+        };
+        let mut again = |stuck: &BTreeSet<RegBitRef>| {
+            let new = encode(stuck)?;
+            let map = proved.carry(step, &new);
+            Ok((new, map))
+        };
+        let before = cfg.reset_steps.max(1);
+        never = vacuous::find(step, &proved, ask, before, (&run.effort, job), &mut again)?;
+    }
+    let open: Vec<u32> = (missed(&runs, &never).into_iter())
+        .map(|k| u32::try_from(k).unwrap_or(u32::MAX))
+        .collect();
+    runs.search(&open, &cfg.search, job)?;
+    let shows = std::mem::take(&mut runs.shows);
+    let status = |(k, shown): (usize, &bool)| match shown {
+        true => Defined::Somewhere,
+        false if never.contains(&k) => Defined::Never,
+        false => Defined::Unknown,
+    };
+    out.defined = shows.defined.iter().enumerate().map(status).collect();
+    let is_open = |d: &&Defined| **d == Defined::Unknown;
+    let unknown = out.defined.iter().filter(is_open).count();
+    for (name, n) in [
+        ("defined-by-samples", step.compares.len() - left.len()),
+        ("defined-by-search", open.len() - unknown),
+        ("defined-never", never.len()),
+        ("defined-unknown", unknown),
+        ("defined-runs", shows.runs.len()),
+    ] {
+        out.counts.push((name.to_owned(), n as u64));
+    }
+    if let Some(steps) = shows.searched {
+        let name = "defined-search-steps".to_owned();
+        out.counts.push((name, u64::from(steps)));
+    }
+    out.undefined.clone_from(&shows.undefined);
+    out.shows = shows;
+    Ok(())
 }
 
 /// Runs the check. `live` opens the phases `map`, `points`, `base` and `defined`.
@@ -339,6 +376,7 @@ fn defined(
 /// A diagnostic of the job (a cancel), or of a question that is too large.
 pub(crate) fn check(
     step: &Step,
+    cover: Cover,
     cfg: &Config<'_>,
     job: &Job,
     live: &Live,
@@ -350,11 +388,11 @@ pub(crate) fn check(
         seed: cfg.seed,
     };
     let phase = live.phase("map");
-    let samples = samples::take(step, cfg.rounds, cfg.reset_steps, cfg.seed);
+    let trail = samples::take(step, cfg.rounds, cfg.reset_steps, cfg.seed);
     let mut map = RegisterMap::empty(step);
     map.add_named(step, cfg.record);
     let named = step.gold.len() - map.without_entry();
-    let guessed = guess::complete(step, &mut map, &samples.trail, &effort, job)?;
+    let guessed = guess::complete(step, &mut map, &trail, &effort, job)?;
     spoil_map(step, &mut map, cfg.faults);
     drop(phase);
 
@@ -370,7 +408,7 @@ pub(crate) fn check(
     };
     let (mut end, rounds) = run.rounds(live)?;
 
-    let mut out = report::make(&run, &end, &samples);
+    let mut out = report::make(&run, &end);
     if out.refused.is_some() {
         return Ok(out);
     }
@@ -386,7 +424,7 @@ pub(crate) fn check(
             .for_each(|s| s.steps.clear());
     }
     let phase = live.phase("defined");
-    out.defined = defined(&run, &out, &samples, encode)?;
+    defined(&run, &mut out, cover, encode)?;
     drop(phase);
     let base = &end.base;
     for (name, n) in [
@@ -430,6 +468,7 @@ pub mod testing {
     use sc_equiv_model::miter::{MiterSpec, RegBitRef, StartPair};
     use sc_equiv_model::rules::Rules;
     use sc_equiv_model::step::{Step, one_step};
+    use sc_equiv_search::SearchBudget;
     use sc_kernel::Job;
 
     use super::report::Defined;
@@ -444,8 +483,10 @@ pub mod testing {
         pub proved: Vec<bool>,
         /// For each compared bit whether it is never defined.
         pub never_defined: Vec<bool>,
-        /// For each compared bit whether it counts as compared: some sample from reset defines it.
+        /// For each compared bit whether it counts as compared: a replayed run from reset defines it.
         pub defined: Vec<bool>,
+        /// The compared bits that only the bounded search defines.
+        pub searched: u64,
         /// The pairs of the register map whose starts the check chose.
         pub pairs: Vec<StartPair>,
         /// The claims of the reset phase that were asked and those that folding decided.
@@ -522,21 +563,35 @@ pub mod testing {
     ) -> Result<Found, Vec<Diagnostic>> {
         let none = BTreeSet::new();
         let step = one_step(gold, imp, spec, rules, &none)?;
+        let cover = sc_equiv_model::miter::cover(gold, imp, spec, rules)?;
+        let cover = super::cover::gold_only(cover).map_err(|d| vec![d])?;
         let cfg = Config {
             rounds: 1,
             reset_steps: spec.reset_steps,
             seed,
             conflicts: 1000,
             record: None,
+            search: super::cover::Search {
+                depth: 8,
+                budget: SearchBudget {
+                    conflicts: Some(1000),
+                    work: 10_000,
+                    backstop: std::time::Duration::from_secs(3600),
+                    rounds: u32::MAX,
+                },
+            },
             faults,
         };
         let mut again = |stuck: &BTreeSet<RegBitRef>| {
             one_step(gold, imp, spec, rules, stuck).map_err(|mut d| d.remove(0))
         };
         let live = Live::none();
-        let out = check(&step, &cfg, &Job::new(None), &live, &mut again).map_err(|d| vec![d])?;
+        let job = Job::new(None);
+        let out = check(&step, cover, &cfg, &job, &live, &mut again).map_err(|d| vec![d])?;
         assert!(out.refused.is_none(), "{:?}", out.refused);
         assert!(out.unconfirmed.is_empty(), "{:?}", out.unconfirmed);
+        let bad = &out.shows.unconfirmed;
+        assert!(bad.is_empty(), "{bad:?}");
         let count = |name: &str| {
             let found = out.counts.iter().find(|c| c.0 == name);
             found.map_or(0, |c| c.1)
@@ -570,6 +625,7 @@ pub mod testing {
                 .collect(),
             never_defined: out.defined.iter().map(|d| *d == Defined::Never).collect(),
             pairs,
+            searched: count("defined-by-search"),
             base: (count("base-asked"), count("base-folded")),
             table,
             held: out.held,

@@ -18,6 +18,7 @@
 //! equiv/cert/ric3.log           standard error of rIC3, when it ran
 //! equiv/cover/cover.aig         the cover model
 //! equiv/cover/c<i>.witness      the checked trace of cover target i
+//! equiv/cover/run<k>.witness    the same for the targets that it names (engine `cones`)
 //! equiv/cex/b<i>.witness        the checked counterexample of bad i
 //! equiv/cex/b<i>.vcd            the same trace as a waveform of gold and impl names
 //! ```
@@ -196,6 +197,12 @@ impl Layout {
     #[must_use]
     pub fn cover_trace(&self, i: u32) -> PathBuf {
         self.root.join(format!("cover/c{i}.witness"))
+    }
+
+    /// The trace `k` of the engine `cones`, which stands for the cover targets that it names.
+    #[must_use]
+    pub fn cover_run(&self, k: usize) -> PathBuf {
+        self.root.join(format!("cover/run{k}.witness"))
     }
 
     /// The counterexample of bad `i`.

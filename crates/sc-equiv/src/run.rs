@@ -58,7 +58,7 @@ use sc_equiv_model::cells::{CellLib, from_liberty};
 use sc_equiv_model::facts::{FactKind, Facts};
 use sc_equiv_model::ir::{Level, Model};
 use sc_equiv_model::miter::{
-    BadKind, Miter, MiterSpec, OutputBitRef, RegBitRef, SideConditionBad, StartPair, build,
+    BadKind, Cover, Miter, MiterSpec, OutputBitRef, RegBitRef, SideConditionBad, StartPair, build,
 };
 use sc_equiv_model::rules::{Rules, ValueRail};
 use sc_equiv_model::seq::ClockSpec;
@@ -88,6 +88,7 @@ use crate::codes::{
 };
 use crate::cone;
 use crate::cones;
+use crate::cones::cover::Shows;
 use crate::cones::report::{Defined, Outcome, first_names};
 use crate::outputs::{Layout, write_file};
 use crate::ric3::Answer;
@@ -221,6 +222,7 @@ pub const OPTIONAL_PHASES: &[&str] = &[
     "cover-bmc-search",
     "cover-induct",
     "step",
+    "cover-model",
     "map",
     "points",
     "base",
@@ -233,7 +235,7 @@ pub const OPTIONAL_PHASES: &[&str] = &[
 /// simulation before the proof), `sim-model` (the kernel model of an AIG, inside `x-rate` and
 /// `candidates`), `prune` and `candidates` (of the induction), `bmc-search` and
 /// `bmc-claims` (of the counterexample search), `cover-bmc-search` and `cover-induct` (of
-/// the cover traces) and `step`, `map`, `points`, `base`, `defined` and `check`
+/// the cover traces) and `step`, `cover-model`, `map`, `points`, `base`, `defined` and `check`
 /// (of the engine `cones`).
 pub const SUB_PHASES: &[&str] = &[
     "gold",
@@ -248,6 +250,7 @@ pub const SUB_PHASES: &[&str] = &[
     "cover-bmc-search",
     "cover-induct",
     "step",
+    "cover-model",
     "map",
     "points",
     "base",
@@ -1482,9 +1485,13 @@ fn aig_bytes(aig: &Aig) -> Vec<u8> {
 
 /// Writes one model file and records its hash. `false` after an error (recorded).
 fn put_model(st: &mut State, name: &str, path: &Path, aig: &Aig) -> bool {
-    let bytes = aig_bytes(aig);
-    st.model_hashes.push((name.to_owned(), hash(&bytes)));
-    match write_file(path, &bytes) {
+    put_bytes(st, name, path, &aig_bytes(aig))
+}
+
+/// [`put_model`] with the bytes of the file.
+fn put_bytes(st: &mut State, name: &str, path: &Path, bytes: &[u8]) -> bool {
+    st.model_hashes.push((name.to_owned(), hash(bytes)));
+    match write_file(path, bytes) {
         Ok(()) => true,
         Err(d) => {
             st.internal_errors += 1;
@@ -1962,6 +1969,21 @@ fn load_again(
     }
 }
 
+/// The graph of one step and the cover model of the engine `cones`.
+fn cone_models(
+    cx: &Ctx<'_>,
+    (gold, imp): (&Model, &Model),
+    spec: &MiterSpec,
+) -> Result<(Step, Cover), Vec<Diagnostic>> {
+    let phase = cx.live.phase("step");
+    let step = one_step(gold, imp, spec, &cx.rules, &BTreeSet::new())?;
+    drop(phase);
+    let _phase = cx.live.phase("cover-model");
+    let cover = sc_equiv_model::miter::cover(gold, imp, spec, &cx.rules)?;
+    let cover = cones::cover::gold_only(cover).map_err(|d| vec![d])?;
+    Ok((step, cover))
+}
+
 /// The engine `cones`: the claims of one step, the base, and the search for a difference when a
 /// claim fails.
 fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
@@ -1975,17 +1997,13 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
         constants: job.constants.to_vec(),
         ignored_outputs: job.ignored_outputs.to_vec(),
     };
-    let phase = cx.live.phase("step");
-    let step = match one_step(&gold, &imp, &spec, &cx.rules, &BTreeSet::new()) {
-        Ok(s) => s,
-        Err(ds) => {
-            refuse(st, ds);
-            return;
-        }
-    };
-    drop(phase);
+    let models = cone_models(cx, (&gold, &imp), &spec);
     // The models are read again in the rare cases that need them: they are as large as the step.
     drop((gold, imp));
+    let (step, cover) = match models {
+        Ok(m) => m,
+        Err(ds) => return refuse(st, ds),
+    };
     st.held = step.held.clone();
     for (name, n) in [
         ("inputs", step.aig.num_inputs()),
@@ -2008,6 +2026,10 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
         seed: job.seed,
         conflicts: job.budget.conflicts.unwrap_or(CONE_CONFLICTS),
         record: record.as_ref(),
+        search: cones::cover::Search {
+            depth: job.bmc_depth,
+            budget: cx.bmc_budget(st, "cover-bmc"),
+        },
         faults: cx.faults,
     };
     let guard = Guard::start(cx.remaining());
@@ -2022,7 +2044,7 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
             .map_err(|ds| ds.into_iter().next().unwrap_or_else(changed))
     };
     let result = guard.watch(cx.meter, |job| {
-        cones::check(&step, &cfg, job, cx.live, &mut encode)
+        cones::check(&step, cover, &cfg, job, cx.live, &mut encode)
     });
     drop(again);
     let mut found = match result {
@@ -2033,6 +2055,10 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
             } else if d.code() == EQV0037 {
                 refuse(st, vec![d]);
             } else {
+                // A defect of an encoder or of a list of bits.
+                if [&EQV0034, &sc_equiv_model::codes::EQV0320].contains(&d.code()) {
+                    st.internal_errors += 1;
+                }
                 st.diags.push(d);
             }
             st.bits = cone_bits(&step, None);
@@ -2045,6 +2071,7 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
     if let Err(d) = write_file(&cx.layout.points(), found.table().as_bytes()) {
         st.diags.push(d);
     }
+    put_shows(cx, st, &std::mem::take(&mut found.shows));
     flush_stats(cx, st);
     cone_diagnostics(st, &found);
     let proved: Vec<bool> = st
@@ -2062,6 +2089,29 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
     }
     if found.may_differ() && !proved.iter().all(|p| *p) {
         cone_difference(cx, st, &proved);
+    }
+}
+
+/// Writes the runs from reset that define the compared bits, and the model that they were replayed on.
+fn put_shows(cx: &Ctx<'_>, st: &mut State, shows: &Shows) {
+    report_stop(st, "cover-bmc", "equiv.bmc_work", shows.stopped);
+    if shows.model.is_empty() {
+        return;
+    }
+    put_bytes(st, "cover.aig", &cx.layout.cover(), &shows.model);
+    for (run, k) in shows.runs.iter().zip(0..) {
+        if let Err(d) = write_file(&cx.layout.cover_run(k), run.as_bytes()) {
+            st.internal_errors += 1;
+            st.diags.push(d);
+        }
+    }
+    if !shows.unconfirmed.is_empty() {
+        st.internal_errors += 1;
+        let why = first_names(shows.unconfirmed.iter().map(String::as_str));
+        st.diags.push(Diagnostic::new(
+            EQV0007,
+            format!("a run from reset was not confirmed: {why}"),
+        ));
     }
 }
 

@@ -120,6 +120,11 @@ fn a_proof_needs_an_accepted_certificate() {
     for f in ["step.aig", "step.claims", "cones.cert"] {
         assert!(eq.join("cert").join(f).is_file(), "{f}");
     }
+    // The run from reset that defines the outputs can be replayed on its model by anyone.
+    let model = std::fs::read(eq.join("cover/cover.aig")).unwrap();
+    let model = sc_equiv::aig::Model::read(&model).unwrap();
+    let hits = model.hits(&read("cover/run0.witness")).unwrap();
+    assert_eq!(hits, [(0, true), (1, true), (2, true), (3, true)]);
 
     // No tools: every claim holds, and nothing is proved.
     let d = tempfile::tempdir().unwrap();
@@ -202,13 +207,18 @@ fn models(gold: B, imp: B) -> Found {
 }
 
 fn models_with(gold: B, imp: B, reset: (&str, Level), faults: &[Fault]) -> Found {
+    models_after(1, gold, imp, reset, faults)
+}
+
+/// The check with a reset phase of `steps` steps.
+fn models_after(steps: u32, gold: B, imp: B, reset: (&str, Level), faults: &[Fault]) -> Found {
     let spec = MiterSpec {
         clock: ClockSpec::One {
             port: "clk".to_owned(),
             edge: Edge::Pos,
         },
         resets: vec![(reset.0.to_owned(), reset.1)],
-        reset_steps: 1,
+        reset_steps: steps,
         start_pairs: vec![],
         constants: vec![],
         ignored_outputs: vec![],
@@ -322,6 +332,118 @@ fn a_bit_that_no_sample_defines_is_not_equivalent() {
     };
     let f = models(side(true), side(false));
     assert_eq!((f.proved, f.defined), (vec![true, true], vec![false, true]));
+}
+
+/// `r` stores an x once `c` is 1, and `y` reads it only then: every run gives x, but the graph of one
+/// step does not show it, because `r` holds a 0 or a 1 there and `c` is 0 in the first step after a
+/// reset.
+#[test]
+fn an_output_that_only_a_stored_x_hides_is_not_equivalent() {
+    let side = |gold: bool, hidden: bool| {
+        let (mut b, clk, a) = top();
+        let (c, d, r) = (b.sig(1), b.sig(1), b.sig(1));
+        let (one, zero) = (b.bit(Bit4::One), b.bit(Bit4::Zero));
+        let x = if gold { b.bit(Bit4::X) } else { zero };
+        let low = Some((RST, Bits4::from_u64(1, 0)));
+        b.reg("c", clk, one, c).sync_rst = low.clone();
+        b.reg("d", clk, c, d).sync_rst = low;
+        let on = if hidden { x } else { a };
+        let next = b.node(MUX, &[c, on, zero], 1);
+        b.reg("r", clk, next, r);
+        let y = b.node(MUX, &[d, r, x], 1);
+        b.output("y", y);
+        b
+    };
+    let f = models(side(true, true), side(false, true));
+    assert_eq!((&f.proved, &f.defined), (&vec![true], &vec![false]));
+    assert_eq!(f.never_defined, [false], "no proof");
+    let f = models(side(true, false), side(false, false));
+    assert_eq!((&f.proved, &f.defined), (&vec![true], &vec![true]));
+}
+
+/// `c` keeps its start, so no run defines both outputs: each needs a run of its own, and a run is a
+/// witness only for the bits that it defines.
+#[test]
+fn two_outputs_that_no_run_defines_together_are_both_compared() {
+    let side = |gold: bool| {
+        let (mut b, clk, a) = top();
+        let (mut y, mut z) = (a, a);
+        if gold {
+            let (c, x) = (b.sig(1), b.bit(Bit4::X));
+            b.reg("c", clk, c, c);
+            y = b.node(MUX, &[c, a, x], 1);
+            z = b.node(MUX, &[c, x, a], 1);
+        }
+        b.output("y", y);
+        b.output("z", z);
+        b
+    };
+    let f = models(side(true), side(false));
+    assert_eq!((f.proved, f.defined), (vec![true, true], vec![true, true]));
+    assert_eq!(f.searched, 0);
+}
+
+/// Gold defines `y` for one value of 24 input bits and two steps in a row: no sample meets it, and
+/// the bounded search does. The run is replayed like one of the samples.
+#[test]
+fn a_rare_state_that_defines_a_bit_is_found_by_the_search() {
+    let side = |gold: bool| {
+        let (mut b, clk, a) = top();
+        let w = b.input("w", 24);
+        let q = b.sig(1);
+        let key = b.konst(Bits4::from_u64(24, 0x5A_C3E1));
+        let hit = b.node(Op::Eq, &[w, key], 1);
+        b.reg("q", clk, hit, q).sync_rst = Some((RST, Bits4::from_u64(1, 0)));
+        let both = b.node(Op::And, &[q, hit], 1);
+        let x = b.bit(Bit4::X);
+        let y = if gold {
+            b.node(MUX, &[both, a, x], 1)
+        } else {
+            a
+        };
+        b.output("y", y);
+        b
+    };
+    let f = models(side(true), side(false));
+    assert_eq!((&f.proved, &f.defined), (&vec![true], &vec![true]));
+    assert_eq!(f.searched, 1);
+}
+
+/// A cell input is compared in the reset phase too, from step 1 on. `c` holds a start until step 1
+/// and is 0 after the phase, so gold defines the input in step 1 only, for one value of 24 bits. The
+/// register map says 0 for `c`, which is right after the phase: it must not make the input look
+/// undefined in every step.
+#[test]
+fn a_cell_input_that_only_the_reset_phase_defines_is_not_called_never_defined() {
+    let side = |gold: bool| {
+        let (mut b, clk, a) = top();
+        let w = b.input("w", 24);
+        let (o, zero, x) = (b.sig(1), b.bit(Bit4::Zero), b.bit(Bit4::X));
+        let i = if gold {
+            let (before, c) = (b.sig(1), b.sig(1));
+            b.reg("before", clk, zero, before);
+            b.reg("c", clk, before, c);
+            let key = b.konst(Bits4::from_u64(24, 0x5A_C3E1));
+            let hit = b.node(Op::Eq, &[w, key], 1);
+            let on = b.node(Op::And, &[c, hit], 1);
+            b.node(MUX, &[on, a, x], 1)
+        } else {
+            a
+        };
+        b.cell(i, o, false);
+        b.output("y", o);
+        b
+    };
+    let run = |steps| models_after(steps, side(true), side(false), ("rst", Level::High), &[]);
+    let f = run(2);
+    assert_eq!(
+        (&f.proved, &f.defined),
+        (&vec![true, true], &vec![true, true])
+    );
+    assert_eq!(f.searched, 1);
+    // With three steps the same run is in the phase. With one it is the first compared step.
+    assert_eq!(run(3).defined, [true, true]);
+    assert_eq!(run(1).defined, [true, true]);
 }
 
 /// The same register drives a cell that is not modelled: the cell is fed another value in the reset
@@ -662,7 +784,16 @@ fn the_verdict_and_the_table_do_not_depend_on_the_threads() {
         j.budget.jobs = std::num::NonZeroUsize::new(threads).unwrap();
         let r = sc_kernel::run_at(threads, || run(&j, &[])).unwrap();
         let read = |f: &str| std::fs::read(d.path().join("equiv").join(f)).unwrap();
-        (r.stats.counts, read("verdict.json"), read("points.tsv"))
+        let mut files = Vec::new();
+        for f in [
+            "verdict.json",
+            "points.tsv",
+            "cover/cover.aig",
+            "cover/run0.witness",
+        ] {
+            files.push(read(f));
+        }
+        (r.stats.counts, files)
     };
     let one = at(1);
     let host = |c: &[(String, u64)]| {
@@ -672,7 +803,7 @@ fn the_verdict_and_the_table_do_not_depend_on_the_threads() {
     };
     for threads in [2, 8] {
         let n = at(threads);
-        assert_eq!((&n.1, &n.2), (&one.1, &one.2), "{threads} threads");
+        assert_eq!(n.1, one.1, "{threads} threads");
         assert_eq!(host(&n.0), host(&one.0), "{threads} threads");
     }
 }

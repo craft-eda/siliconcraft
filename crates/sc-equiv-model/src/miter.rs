@@ -774,6 +774,9 @@ pub(crate) struct Sides<'a> {
     start_inputs: BTreeMap<RegBitRef, Lit>,
 }
 
+/// A bit of an output port: the port, the label, gold and impl, and their drives when a side has one.
+type OutputRow = (String, String, XLit, XLit, Option<(XLit, XLit)>);
+
 /// The two values of a compared bit: gold and impl, each with its x literal.
 pub(crate) struct Compared {
     pub(crate) kind: BadKind,
@@ -852,12 +855,7 @@ impl Sides<'_> {
     /// The bits of the paired output ports with the drive of each side, in port then bit order:
     /// the port, the label, gold and impl with their drives. A side without a drive drives the
     /// bit; `None` when neither has one.
-    #[allow(clippy::type_complexity, reason = "one row of a table, read twice")]
-    fn outputs(
-        &self,
-        gold: &Model,
-        imp: &Model,
-    ) -> Result<Vec<(String, String, XLit, XLit, Option<(XLit, XLit)>)>, Vec<Diagnostic>> {
+    fn outputs(&self, gold: &Model, imp: &Model) -> Result<Vec<OutputRow>, Vec<Diagnostic>> {
         let gtop = &gold.modules[gold.top.index()];
         let itop = &imp.modules[imp.top.index()];
         let mut out = Vec::new();
@@ -1194,7 +1192,7 @@ pub fn build(
     let names = sides.names();
     let outputs = sides.outputs(gold, imp)?;
     let mut b = std::mem::take(&mut sides.b);
-    let (first, phase) = (sides.first, sides.phase);
+    let first = sides.first;
     let mut reg_bits = BTreeMap::new();
     for (side, e) in [(Side::Gold, &sides.ge), (Side::Impl, &sides.ie)] {
         for (ri, bits) in e.regs.iter().enumerate() {
@@ -1209,20 +1207,9 @@ pub fn build(
     }
 
     let mut props = Props::default();
-    {
-        let mut g = G::new(&mut b);
-        for (name, label, gx, ix, drives) in outputs {
-            match drives {
-                None => props.add(&mut g, first, phase, BadKind::Output, gx, ix, &name, label),
-                Some((gd, id)) => {
-                    props.add_tristate(&mut g, first, phase, (gx, gd), (ix, id), &name, label);
-                }
-            }
-        }
-        cell_input_props(&sides.ge.cells, &sides.ie.cells, &mut g, first, &mut props)?;
-        // Last, so that the bads of the outputs and the cell inputs keep their places.
-        props.add_side_conditions(&mut g, gold, &sides.ge.side_signals);
-    }
+    props.add_all(&sides, &mut b, outputs)?;
+    // Last, so that the bads of the outputs and the cell inputs keep their places.
+    props.add_side_conditions(&mut G::new(&mut b), gold, &sides.ge.side_signals);
     let Props {
         model_bads,
         cover_bads,
@@ -1273,6 +1260,54 @@ pub fn build(
             .into_iter()
             .map(|(n, high, _)| (n, high))
             .collect(),
+    })
+}
+
+/// The cover model alone: the graph of [`Miter::cover`], for a caller that needs no miter.
+#[derive(Clone, Debug)]
+pub struct Cover {
+    /// Both designs from reset, with the targets of [`Miter::cover`] in the same order.
+    pub aig: Aig,
+    /// The literal that is 1 in step 0 only; `None` without a clock.
+    pub first: Option<Lit>,
+    /// The value latches of the register bits of gold without an initial value, which start at any
+    /// value.
+    pub free_starts: BTreeMap<RegBitRef, Lit>,
+    /// As [`Miter::reset_inputs`].
+    pub reset_inputs: Vec<(String, bool)>,
+}
+
+/// Builds the cover model of `gold` and `imp`.
+///
+/// # Errors
+/// As [`build`].
+pub fn cover(
+    gold: &Model,
+    imp: &Model,
+    spec: &MiterSpec,
+    rules: &Rules,
+) -> Result<Cover, Vec<Diagnostic>> {
+    let mut sides = sides(gold, imp, spec, *rules, None)?;
+    let outputs = sides.outputs(gold, imp)?;
+    let mut b = std::mem::take(&mut sides.b);
+    let mut props = Props::default();
+    props.add_all(&sides, &mut b, outputs)?;
+    let mut free_starts = BTreeMap::new();
+    for ((bits, (_, has_init)), reg) in sides.ge.regs.iter().zip(&sides.gold_registers).zip(0..) {
+        for (r, bit) in bits.iter().zip(0..).filter(|_| !has_init) {
+            free_starts.insert(RegBitRef { reg, bit }, b.latch_lit(r.value));
+        }
+    }
+    for (n, l) in props.cover_bads {
+        b.bad(n, l);
+    }
+    Ok(Cover {
+        first: sides.first,
+        free_starts,
+        reset_inputs: (sides.reset_inputs.into_iter())
+            .map(|(n, high, _)| (n, high))
+            .collect(),
+        aig: b.finish().map_err(|e| internal(&e))?,
     })
 }
 
@@ -1372,6 +1407,26 @@ struct Props {
 }
 
 impl Props {
+    /// Adds the properties of the output bits and of the cell input bits.
+    fn add_all(
+        &mut self,
+        sides: &Sides<'_>,
+        b: &mut AigBuilder,
+        outputs: Vec<OutputRow>,
+    ) -> Result<(), Vec<Diagnostic>> {
+        let (first, phase) = (sides.first, sides.phase);
+        let mut g = G::new(b);
+        for (name, label, gx, ix, drives) in outputs {
+            match drives {
+                None => self.add(&mut g, first, phase, BadKind::Output, gx, ix, &name, label),
+                Some((gd, id)) => {
+                    self.add_tristate(&mut g, first, phase, (gx, gd), (ix, id), &name, label);
+                }
+            }
+        }
+        cell_input_props(&sides.ge.cells, &sides.ie.cells, &mut g, first, self)
+    }
+
     /// Adds the two properties of an output bit that either side can leave undriven. The enable
     /// bad `port[i].en` says gold's drive is known and differs from impl's enable; the value bad
     /// `port[i]` says gold drives a defined value and impl's differs. The targets of the cover

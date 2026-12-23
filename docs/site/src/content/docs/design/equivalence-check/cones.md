@@ -5,7 +5,7 @@ description: "The engine `cones`: a fixed register map, one claim of one step fo
 
 The engine `cones` (`equiv.engine = cones`) proves a netlist against the RTL without a joint induction. It fixes what stands for each register of the RTL in a state of the netlist, asks one claim about one clock step for each cone, and checks that the correspondence holds after the reset. No claim needs the proof of another one, so all of them go to the proof engine `sc-prove` in one run and an open claim takes nothing else down but what reads it.
 
-The proof goes to the checker of `sc-equiv-cert` as a certificate ([The certificate](#the-certificate)). A bit is proved only when the checker accepts it, so a fault in `sc-prove` or in the search for the register map can cost a proof but never hide a difference at a bit that gold defines. Whether gold defines a bit at all (`vacuous`) is a result of the engine without a certificate. The engine is off by default.
+The proof goes to the checker of `sc-equiv-cert` as a certificate ([The certificate](#the-certificate)). A bit is proved only when the checker accepts it, so a fault in `sc-prove` or in the search for the register map can cost a proof but never hide a difference at a bit that gold defines. That gold defines the bit is shown by a run from reset that is replayed ([Bits that gold defines](#bits-that-gold-defines)). The engine is off by default.
 
 ## The claims
 
@@ -71,9 +71,28 @@ A bit is proved when its point holds and nothing that it rests on is open: one w
 
 A claim that fails shows a state that may be out of reach. So a difference is never reported from a claim: when one fails, the bounded search of the other engines looks for a trace from reset on the miter with the x rail in the registers and the rule of the aggregates, the trace is replayed, and the check of the gold start follows ([The run in frontend mode](/design/equivalence-check/#the-run-in-frontend-mode)). Without a trace the bit stays undecided, and `EQV0033` names first the open claims that read no other register bit whose claim is open. `equiv/points.tsv` has every claim with its entry, its status and, for the first failures, the variables at 1.
 
-An output that gold defines in no state of the map is `vacuous`. Its own cone does not show an x that a register stored, so the bits that store an x in every step are encoded as x and the question is asked again, once for each step before the first compared one (`cones/vacuous.rs`). Only the entries of the map with a proved claim count for it. A state of the map may be out of reach, so an output counts as compared only when a sample from reset defines it too; else it stays undecided ("cover open"). The samples run on two-valued registers, which has two effects: an output that is undefined only through a stored x in every reachable state can count as compared, and the x rate of the verdict leaves stored x out. The other engines find a cover trace on the miter and have neither limit.
-
 The run reads its inputs again for the search and for the report. Files with other content then are refused (`EQV0037`).
+
+## Bits that gold defines
+
+A claim says nothing about a bit where gold is undefined. So a bit counts as compared only with evidence from reset (`cones/cover.rs`, `cones/vacuous.rs`):
+
+| Result | Evidence |
+|---|---|
+| covered | a run from reset that defines the bit in a compared step, replayed on `cover/cover.aig` |
+| unreachable (the bit is `vacuous`) | a proof by `sc-prove` that no state that the proved entries of the map allow defines it |
+| open (the bit is undecided) | neither |
+
+The runs use the cover model of the other engines, gold with the x rail in its registers. A register that stores an x holds an x there, which the graph of one step does not show. The starts are those of [The base](#the-base).
+
+1. **Samples.** `equiv.sim_rounds` rounds of 64 random runs from reset, 64 steps after the reset phase, with the resets inactive after it. They give the x rate of the verdict.
+2. **Replay.** A greedy choice takes the run that defines the most bits that have none yet, until each bit that some run defines has one, with at most 128 runs. The witness of a run names its bits (`cover/run<k>.witness`). The reader and the evaluation that check a counterexample replay it. A run that does not show every bit that it names shows none, and is an internal error (`EQV0007`).
+3. **Proof of never.** It is asked only about bits that no run defines. The bits of registers that store an x in every step are encoded as x, once for each step before the first compared one, and `sc-prove` decides whether a state of the map defines the bit. Only the entries of the map with a proved claim count. A cell input is compared in the reset phase too, where the map need not hold, so the proof for it uses every state of gold.
+4. **Search.** For the bits that are left the bounded search looks for a run up to step `equiv.bmc_depth` within the budget `equiv.bmc_work`, with at most 8 million variables in all steps together. A larger logic takes fewer steps (`defined-search-steps` in `stats.json`). A search that ends early is reported (`EQV0021`, `EQV0022`). Its runs are replayed too.
+
+A bit that gold defines in some state of the map but in no reachable one stays open. The engine `induct` tries to prove such a bit unreachable by an induction. Neither result is `equivalent`.
+
+The model has the plain merge of aggregates, like the claims. So a bit that only the rule of the unpacked aggregates makes x counts as compared here, where the engine `induct` calls it `vacuous`.
 
 ## The register map
 
@@ -110,7 +129,7 @@ A section is about one step from any state or about a step of the reset phase. I
 
 **Many steps in one CNF.** One solver process for each step would not scale. The steps of a list rest on each other, so one CNF asks for the first of up to 64 steps that fails: $d_i$ means that step $i$ fails and everything before it holds, and the clause is $d_1 \lor d_2 \lor \dots$ If some step is wrong for some values of the leaves, take such values and the first step that fails for them. The clauses use gates and the classes before the first step of the CNF only, so these values satisfy it. A CNF without a solution proves all its steps. The adders of a word are asked the same way, 128 at a time, first with their inputs as free variables. A step that fails there is asked alone with all of its logic.
 
-**What stays trusted.** The readers and the encoder up to the first two files, the checker, CaDiCaL with lrat-trim, and the argument above. The reports of bits that gold never defines, the x rate and the samples that show that a bit can be defined are results of the engine without a certificate.
+**What stays trusted.** The readers and the encoder up to the first two files, the checker, CaDiCaL with lrat-trim, and the argument above. A run that defines a bit rests on the encoder of the cover model, the reader and the evaluation of a trace, as for the other engines. The proof that gold never defines a bit has no certificate; a fault there can call a bit `vacuous`, never `equivalent`.
 
 **certifaiger as the oracle.** For a reset phase of one step the register map is an inductive invariant of the miter from reset: after the first step a gold register bit is x or has the value of its entry. That is a witness for certifaiger, on a model that has the x rail in the registers, so it looks at the whole argument and not at the claims alone. `tests/it/cones_oracle.rs` makes it for random modules; `agree.rs` of `sc-equiv-cert` runs certifaiger on some of them. In a longer phase a register can differ from its entry in between, and what it holds then is no function of the state. It is an oracle for small designs: one property over all registers and no proof steps do not scale.
 
@@ -139,12 +158,14 @@ The default engine takes 152 s and 581 s of CPU for `ibex.minimal` and 127 s and
 
 - **The base.** On `cva6.default` and `cv32e40p.default` the constants of the reset decide all 20,795 and 2,410 claims of the phase that one step leaves. `ibex.minimal` asks 177.
 - **`cvfpu.full`** stays open. The 168 open claims are not decided within their conflict budget; 158 register bits have no entry. The checker accepts the proof of the 4 outputs that do not read them.
+- **`ibex.full`** stays open, with 13 of 394 outputs proved after 1,140 s: 733 claims fail, 55,524 run out of their conflict budget, 256 register bits have no entry, and 18 entries do not hold after one reset step.
 - **Undefined bits.** `cva6.default` has 485,292 of them. As free variables they cost the engine nothing: a value for each, chosen by simulation so that gold looks like the netlist, left as many claims open on `cvfpu.full` (163) and none on the others.
 - **Without the record** the first three designs are proved too, with entries from the samples (44, 284 and 5,600 bits). `cvfpu.full` proves no output: 4,580 claims fail and 920 register bits have no entry.
 - **Seeded errors.** One wrong gate, three places in each of the first three designs: no run is `equivalent`. Two are `different` with a replayed trace, the others are undecided, because the bounded search does not reach the difference. That search holds the miter with x rails: 10.4 GB on `cva6.default` against 3.1 GB for a proof.
 - **Threads.** The verdict, `points.tsv`, the certificate and the log of the checker are the same at 1 and 16 threads on `ibex.minimal` and `cv32e40p.default`.
-- **Random modules** (`tests/it/cones_random.rs`): small modules of gold with every operator that is allowed, cells that are not modelled, clock gates, resets of both kinds and levels and drivers of a net, against netlists that are right or wrong, and with wrong entries of the map. The miter is decided by enumeration of its reachable states. In 43,308 decided modules no proved bit has a reachable difference and no bit called never defined is defined, and the checker accepts every certificate of the engine. 66,626 certificates got one to three random errors and were checked for all bits: 62,160 are refused, and none of the others is about a module with a reachable difference (an error can be harmless, like a step that nothing needs). In about 1 % of the modules the engine calls a design equivalent that has an output with no reachable defined state (a stored x). The test shares the x rules of the encoder with the engine, so it says nothing about those; [Semantics](/design/equivalence-check/semantics/#mutation-controls) has their tests.
+- **Random modules** (`tests/it/cones_random.rs`): small modules of gold with every operator that is allowed, cells that are not modelled, clock gates, resets of both kinds and levels and drivers of a net, against netlists that are right or wrong, and with wrong entries of the map. The miter is decided by enumeration of its reachable states. In 43,308 decided modules no proved bit has a reachable difference and no bit called never defined is defined, and the checker accepts every certificate of the engine. 66,626 certificates got one to three random errors and were checked for all bits: 62,160 are refused, and none of the others is about a module with a reachable difference (an error can be harmless, like a step that nothing needs). Each bit that counts as compared has a reachable state that defines it. The test shares the x rules of the encoder with the engine, so it says nothing about those; [Semantics](/design/equivalence-check/semantics/#mutation-controls) has their tests.
 - **Random proofs** (`cones_fuzz.rs` of `sc-equiv-cert`): 250,000 lists of random steps of all rules against the truth tables of their nodes. No list with a false step is accepted.
+- **Bits that gold defines.** On `ibex.minimal`, `cv32e40p.default`, `cva6.default` and `cvfpu.full` one replayed run defines every compared bit (394, 232, 10,499 and 73), so nothing is left for the proof or the search and no bit is open. The same holds for `ibex.full` (394), `cvfpu.fp32_fma` (44) and `spi_host.default` (52).
 - **Oracle** (`tests/it/cones_oracle.rs`): the register maps of 866 accepted certificates are inductive invariants of the miter for the split checker, and certifaiger agrees on 6 right and 6 wrong ones.
 - **Aggregates.** None of the four designs has a `?:` over an unpacked array with a condition that may be x (`TwoState`), so the plain merge changes nothing for them.
 

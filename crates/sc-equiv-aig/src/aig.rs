@@ -374,7 +374,9 @@ impl AigBuilder {
     /// Returns [`AigError::LatchWithoutNext`] for a latch without next state,
     /// [`AigError::LiteralOutOfRange`] for a literal of a variable that does not exist and
     /// [`AigError::ForwardReference`] for a gate that reads a later variable.
-    pub fn finish(self) -> Result<Aig, AigError> {
+    pub fn finish(mut self) -> Result<Aig, AigError> {
+        // The nodes grew one by one, up to twice the room that they need.
+        self.nodes.shrink_to_fit();
         let max_var = self.next_var() - 1;
         let check = |place: &dyn Fn() -> String, lit: Lit| {
             if lit.var() > max_var {

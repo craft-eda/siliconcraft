@@ -9,7 +9,8 @@
 //! check chose, and
 //!
 //! - no bad is reachable for a bit that the check calls proved, also when others are open;
-//! - no cover target is reachable for a bit that the check calls never defined;
+//! - no cover target is reachable for a bit that the check calls never defined, and one is for each
+//!   bit that it calls defined;
 //! - the checker accepts the certificate for the bits that are proved, and a certificate with a seeded
 //!   error that it accepts is about bits without a reachable difference;
 //! - no proved bit reads an output of a cell with an input that is not proved. The miter cannot
@@ -34,7 +35,7 @@ use sc_equiv::model::ir::{
     Base, Bit4, Bits4, CellTarget, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Level,
     Model, Module, ModuleId, Node, Op, Port, Reg, RegName, SelectForm, Sig, SigId, net_inst_name,
 };
-use sc_equiv::model::miter::{BadKind, MiterSpec, StartPair, build};
+use sc_equiv::model::miter::{MiterSpec, StartPair, build};
 use sc_equiv::model::rules::Rules;
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::model::step::{GoldBit, Step, one_step};
@@ -818,8 +819,11 @@ pub struct Count {
     faulty: u32,
     faulty_proved: u32,
     two_cells: u32,
-    missed_vacuous: u32,
-    missed_vacuous_all: u32,
+    /// With a proved bit that a run defines, or that none defines, and that the check leaves open.
+    open_defined: u32,
+    open_never: u32,
+    /// With a bit that only the search defines.
+    searched: u32,
     free_inputs: u32,
     no_reset: u32,
 }
@@ -1056,11 +1060,14 @@ fn one(seed: u64, n: &mut Count) {
             o.bit,
             found.table
         );
-        // The cover of a cell input counts the reset phase too, the report the steps after it.
-        let after_phase = o.kind != BadKind::CellInput || sp.reset_steps <= 1;
         assert!(
-            !(found.never_defined[k] && cover[k] && after_phase),
+            !(found.never_defined[k] && cover[k]),
             "seed {seed}: `{}` is called never defined, and a run defines it",
+            o.bit
+        );
+        assert!(
+            !found.defined[k] || cover[k],
+            "seed {seed}: `{}` is called defined, and no run defines it",
             o.bit
         );
     }
@@ -1073,9 +1080,10 @@ fn one(seed: u64, n: &mut Count) {
     }
     spoiled(r, &found, (&g, &imp, &sp, &rules), &bad, (seed, n));
     let proved = found.proved.iter().filter(|p| **p).count();
-    let missed = (0..bad.len()).any(|k| found.proved[k] && found.defined[k] && !cover[k]);
-    n.missed_vacuous += u32::from(missed);
-    n.missed_vacuous_all += u32::from(missed && proved == bad.len());
+    let open = |k: &usize| found.proved[*k] && !found.defined[*k] && !found.never_defined[*k];
+    n.open_defined += u32::from((0..bad.len()).any(|k| open(&k) && cover[k]));
+    n.open_never += u32::from((0..bad.len()).any(|k| open(&k) && !cover[k]));
+    n.searched += u32::from(found.searched > 0);
     n.faulty_proved += u32::from(!faults.is_empty() && proved > 0);
     n.two_cells += u32::from(s.boxes.len() > 1);
     n.free_inputs += u32::from(m.model.inputs().any(|i| i.0.starts_with("free")));
@@ -1101,6 +1109,8 @@ fn a_proved_bit_has_no_reachable_difference() {
         one(seed, &mut n);
     }
     println!("{n:?}");
+    // A bit that some run defines stays open only when the samples and the search miss it.
+    assert!(u64::from(n.open_defined) <= runs / 100, "{n:?}");
     // The runs reach every part of the check.
     let least = u32::try_from(runs / 100).unwrap();
     for (what, k) in [
@@ -1109,6 +1119,7 @@ fn a_proved_bit_has_no_reachable_difference() {
         ("some proved", n.some_proved),
         ("different", n.differ / 5),
         ("never defined", n.never),
+        ("with a bit that only the search defines", n.searched),
         ("with a cell", n.with_cell / 5),
         ("with a cell and proved", n.with_cell_proved),
         ("with a question in the reset phase", n.asked_base),

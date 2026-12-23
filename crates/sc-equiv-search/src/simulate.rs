@@ -23,10 +23,8 @@
 
 use std::sync::{Arc, OnceLock};
 
-#[cfg(test)]
-use sc_equiv_aig::Trace;
 use sc_equiv_aig::aig::Node;
-use sc_equiv_aig::{Aig, Init, Lit};
+use sc_equiv_aig::{Aig, Init, Lit, Trace};
 use sc_kernel::{Rng, TaskKey};
 use sc_sim::{
     Counter, Edge, Flow, Id, Input, Role, Schedule, Seq, Spec, Stimulus, Tick, Values, run,
@@ -400,6 +398,27 @@ impl SimModel {
     }
 }
 
+/// The trace of lane `lane` of round `round` of a run of [`sample_run`], for its first `steps`
+/// steps: the values of that lane, for a replay.
+#[must_use]
+pub fn run_trace(
+    model: &SimModel,
+    seed: u64,
+    kind: RunKind,
+    (round, lane): (u32, u32),
+    steps: usize,
+) -> Trace {
+    let stim = match kind {
+        RunKind::Random => stimulus(round + 1, seed),
+        RunKind::Held => held_stimulus(model, round + 1, seed),
+    };
+    let bits = stim.lane_bits(model.seq(), round as usize, lane, steps);
+    Trace {
+        init: bits.init,
+        steps: bits.steps,
+    }
+}
+
 /// Salt of the seed of the run with the reset held, so its words are not those of run 0.
 const HELD_SALT: u64 = 0x4845_4C44_5245_5345;
 
@@ -513,12 +532,7 @@ pub(crate) fn lane_trace(
     steps: usize,
     lane: u32,
 ) -> Trace {
-    let stim = stimulus(round + 1, seed);
-    let bits = stim.lane_bits(model.seq(), round as usize, lane, steps);
-    Trace {
-        init: bits.init,
-        steps: bits.steps,
-    }
+    run_trace(model, seed, RunKind::Random, (round, lane), steps)
 }
 
 #[cfg(test)]

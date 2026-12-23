@@ -1,21 +1,19 @@
-//! Compared bits that gold never defines: a proof says nothing about them, so the report must
-//! name them.
+//! The proof that gold never defines a compared bit, for the bits that no run from reset defines
+//! ([`super::cover`]).
 //!
 //! The cone of a bit shows only the x that starts in it. A register that stores an x in every step
 //! holds x from the next step on, and the cone that reads it does not show that. So the search
 //! goes through the registers: the bits whose next value is always undefined are encoded as x
 //! ([`sc_equiv_model::step::one_step`] with `stuck`), which can make more bits undefined, once for
-//! each step before the first compared one. That is where the cover of the miter begins too (an
-//! input pin of a cell is compared in the reset phase as well, but the report is about the steps
-//! after it).
+//! each step before the first compared one. An input pin of a cell is compared in the reset phase
+//! too, from step 1 on, where the map need not hold: there one step counts, and every state of gold.
 //!
 //! "Always" is for every state that the map allows and every input: random states first, and a
 //! question to the proof engine for what they leave. A state that defines a bit may be out of
-//! reach, so such a bit counts as compared only when a sample from reset defines it too
-//! ([`super::check`]).
+//! reach, so a bit that some state defines is not decided here.
 //!
-//! Cost: one simulation of the "undefined" logic. The logic is encoded again only when a register
-//! bit is always undefined.
+//! Cost: nothing when every bit has a run that defines it. Else one simulation of the "undefined"
+//! logic, and the logic is encoded again only when a register bit is always undefined.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,19 +28,18 @@ use super::base::cone_of;
 use super::graph::{Edge, Graph, mix};
 use super::map::RegisterMap;
 use super::points::{Effort, ask};
-use super::report::Defined;
 use super::view::{Logic, Word, get, reached, run};
 
 /// The words of 64 states.
 const WORDS: u64 = 16;
 
-/// What is always undefined in one encoding of the step.
-#[derive(Clone, Debug)]
-pub(crate) struct Always {
-    /// For each compared bit whether some state defines it.
-    pub(crate) compared: Vec<Defined>,
-    /// The gold register bits whose next value no state defines.
-    pub(crate) registers: BTreeSet<RegBitRef>,
+/// The compared bits that the search is about, by position.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Asked<'a> {
+    /// The bits that are compared after the reset phase only.
+    pub(super) after: &'a [usize],
+    /// The bits that are compared from step 1 on, when the reset phase has more steps.
+    pub(super) early: &'a [usize],
 }
 
 /// The value of a register bit or input `v` with `of` for what stands for it.
@@ -60,41 +57,40 @@ fn stands<L: Logic>(
     if l.is_negated() { g.not(&x) } else { x }
 }
 
-/// Decides which bits no state defines. For a register bit every state of gold counts, not only
-/// those of the map: the reset phase, in which the map need not hold yet, stores the first x.
-///
-/// # Errors
-/// A diagnostic of the job.
-pub(super) fn find(
-    step: &Step,
-    map: &RegisterMap,
-    effort: &Effort,
-    job: &Job,
-) -> Result<Always, Diagnostic> {
-    let compared: Vec<Lit> = step.compares.iter().map(|c| c.undefined).collect();
+/// The gold register bits whose next value no state of gold defines. Not only the states of the map
+/// count: the reset phase, in which the map need not hold yet, stores the first x.
+fn stores_x(step: &Step, effort: &Effort, job: &Job) -> Result<BTreeSet<RegBitRef>, Diagnostic> {
     let next: Vec<Lit> = step.gold.iter().map(|g| g.undefined).collect();
-    let any = RegisterMap::empty(step);
-    let registers = step
-        .gold
-        .iter()
-        .zip(decide(step, &any, &next, effort, job)?)
-        .filter(|(_, a)| *a == Defined::Never)
-        .map(|(g, _)| g.bit)
-        .collect();
-    Ok(Always {
-        compared: decide(step, map, &compared, effort, job)?,
-        registers,
-    })
+    let never = decide(step, &RegisterMap::empty(step), &next, effort, job)?;
+    let bits = step.gold.iter().zip(never);
+    Ok(bits.filter(|b| b.1).map(|b| b.0.bit).collect())
 }
 
-/// For each "undefined" literal whether some state that `map` allows makes it 0.
+/// The bits of `ask` that no state that `map` allows defines.
+fn compared(
+    step: &Step,
+    map: &RegisterMap,
+    ask: &[usize],
+    effort: &Effort,
+    job: &Job,
+) -> Result<BTreeSet<usize>, Diagnostic> {
+    let lits: Vec<Lit> = ask.iter().map(|k| step.compares[*k].undefined).collect();
+    let never = decide(step, map, &lits, effort, job)?;
+    let bits = ask.iter().zip(never);
+    Ok(bits.filter(|x| x.1).map(|x| *x.0).collect())
+}
+
+/// For each "undefined" literal whether it is proved that no state that `map` allows makes it 0.
 fn decide(
     step: &Step,
     map: &RegisterMap,
     all: &[Lit],
     effort: &Effort,
     job: &Job,
-) -> Result<Vec<Defined>, Diagnostic> {
+) -> Result<Vec<bool>, Diagnostic> {
+    if all.is_empty() {
+        return Ok(Vec::new());
+    }
     let live = reached(step, all.iter().copied());
     let words: Vec<u64> = (0..WORDS).collect();
     let resets: Vec<(u32, bool)> = step.resets.iter().map(|r| (r.2.var(), r.1)).collect();
@@ -130,12 +126,12 @@ fn decide(
             *leaves.entry(v).or_insert_with(|| g.leaf())
         })
     });
-    let mut answers = vec![Defined::Somewhere; all.len()];
+    let mut answers = vec![false; all.len()];
     let mut claims = Vec::new();
     for k in left {
         let e = get(&graph, &vals, all[k]);
         if e == Edge::TRUE {
-            answers[k] = Defined::Never;
+            answers[k] = true;
         } else {
             claims.push((k, e, Edge::TRUE));
         }
@@ -144,11 +140,7 @@ fn decide(
         let (cone, goals, _) = cone_of(&graph, &claims)?;
         let (verdicts, _, _) = ask(&cone, &goals, effort, job)?;
         for ((k, _, _), v) in claims.iter().zip(verdicts) {
-            answers[*k] = match v {
-                Verdict::Proved { .. } => Defined::Never,
-                Verdict::Refuted(_) => Defined::Somewhere,
-                Verdict::Open(_) => Defined::Unknown,
-            };
+            answers[*k] = matches!(v, Verdict::Proved { .. });
         }
     }
     Ok(answers)
@@ -158,28 +150,41 @@ fn decide(
 pub(super) type Again<'a> =
     &'a mut dyn FnMut(&BTreeSet<RegBitRef>) -> Result<(Step, RegisterMap), Diagnostic>;
 
-/// The compared bits that are undefined in every compared step, through the registers. `before` is
-/// the number of steps before the first compared one, `encode` encodes the step again with the
-/// register bits that read as x.
+/// The compared bits of `ask` that are undefined in every compared step, through the registers.
+/// `before` is the number of steps before the first compared one, `again` encodes the step again
+/// with the register bits that read as x.
 ///
 /// # Errors
 /// A diagnostic of the job or of the encoder.
-pub(super) fn through_registers(
-    first: Always,
+pub(super) fn find(
+    step: &Step,
+    map: &RegisterMap,
+    ask: Asked<'_>,
     before: u32,
-    effort: &Effort,
-    job: &Job,
-    encode: Again<'_>,
-) -> Result<Vec<Defined>, Diagnostic> {
-    let mut now = first;
+    (effort, job): (&Effort, &Job),
+    again: Again<'_>,
+) -> Result<BTreeSet<usize>, Diagnostic> {
     let mut stuck: BTreeSet<RegBitRef> = BTreeSet::new();
+    let mut now: Option<(Step, RegisterMap)> = None;
+    let mut early = None;
     for _ in 0..before {
-        if now.registers == stuck {
+        let next = stores_x(now.as_ref().map_or(step, |n| &n.0), effort, job)?;
+        if next == stuck {
             break;
         }
-        stuck.clone_from(&now.registers);
-        let (step, map) = encode(&stuck)?;
-        now = find(&step, &map, effort, job)?;
+        stuck = next;
+        let new = again(&stuck)?;
+        if early.is_none() {
+            let any = RegisterMap::empty(&new.0);
+            early = Some(compared(&new.0, &any, ask.early, effort, job)?);
+        }
+        now = Some(new);
     }
-    Ok(now.compared)
+    let mut out = match early {
+        Some(e) => e,
+        None => compared(step, &RegisterMap::empty(step), ask.early, effort, job)?,
+    };
+    let (step, map) = now.as_ref().map_or((step, map), |n| (&n.0, &n.1));
+    out.extend(compared(step, map, ask.after, effort, job)?);
+    Ok(out)
 }
