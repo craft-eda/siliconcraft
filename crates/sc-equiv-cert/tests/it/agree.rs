@@ -235,6 +235,26 @@ fn held_input_certificates_are_accepted_by_both() {
     }
 }
 
+/// Certificates of the engine `cones` as invariants of the miter from reset (`cones_oracle.rs` of
+/// `sc-equiv`): the register map of an accepted one is an inductive invariant for both checkers, and
+/// one with the complement of an entry is not.
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn register_maps_of_the_engine_cones_are_judged_alike() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, accepted) in [("ok", true), ("wrong", false)] {
+        for k in 0..6 {
+            let n = format!("cone-map-{name}{k}");
+            let failed = agree(
+                &fixture(&format!("{n}.model.aig")),
+                &fixture(&format!("{n}.witness.aig")),
+                tmp.path(),
+            );
+            assert_eq!(failed.is_empty(), accepted, "{n}: {failed:?}");
+        }
+    }
+}
+
 /// Seeded wrong certificates of the search fixtures: every lemma dropped in turn, every
 /// witness latch with a negated next state, every constant witness reset flipped.
 #[test]

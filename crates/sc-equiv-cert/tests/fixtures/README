@@ -30,3 +30,7 @@ Cone inputs (written by `cone_cert_fixtures_are_current` in `sc-equiv`, `cargo x
 - cone-class-old, cone-class-new: bad d, d' = a & !b, a and b take the input as c does, c outside the cone of d. Lemmas c = a, c = b, d = 0. The cone alone (old) keeps only d = 0, which is not inductive: only Inductive fails. The cut closed under the lemmas (new) keeps c and all three lemmas: accepted.
 - cone-gate-old, cone-gate-new: the same model; the lemmas are x = 0 for a second copy x of a & !b that no bad reads, and d = 0. Old: only Inductive fails. New: accepted.
 
+
+Register maps of the engine `cones` (written by `cone_map_fixtures_are_current` in `sc-equiv`; `SC_UPDATE_FIXTURES=1` rewrites them)
+- cone-map-ok0 to cone-map-ok5: the miter from reset of a random module, and as its witness the same circuit with a property for each register bit that the certificate maps: after the first step it is x or has the value of its entry. The checker of the engine accepts the certificate; the property is an inductive invariant: accepted.
+- cone-map-wrong0 to cone-map-wrong5: the same with the complement of one entry, which the checker of the engine refuses: rejected.
