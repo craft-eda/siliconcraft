@@ -14,7 +14,7 @@
 //! `h` the condition that the tree chooses a hold (the same tree with `1` for each hold and `0`
 //! for each other leaf, built with constants folded, so `s ? 1 : 0` is `s`), the flop becomes
 //!
-//! - enable `en & !h` (`!h` without an enable), and
+//! - enable `en & !h`, and
 //! - data: the tree with each multiplexer that has a hold arm replaced by its other arm (a
 //!   multiplexer with two hold arms is a hold).
 //!
@@ -23,14 +23,17 @@
 //! every flop (`next = en ? d : q`), and `synth.check` the whole design.
 //!
 //! Which flops. The rule runs only with a clock gate as a carrier of the enable (the clock
-//! gating is on), on flops with a clock and no synchronous control, and only for a group of at
-//! least `min_width` flops that get the same new enable: the same module, clock, old enable and
-//! the same tree shape over the same selects, with each subtree that has no hold read as one
-//! leaf (so the same `h`, built once). The new enable of a group is one literal, so the stage
-//! `clock_gating` sees the group as one group of that enable and gives it a gate when it has
-//! `synth.clock_gating.min_width` bits; a smaller group may get no gate, and where no usable
+//! gating is on), on flops with a clock, an enable and no synchronous control, and only for a
+//! group of at least `min_width` flops that get the same new enable: the same module, clock, old
+//! enable and the same tree shape over the same selects, with each subtree that has no hold read
+//! as one leaf (so the same `h`, built once). The new enable of a group is one literal, so the
+//! stage `clock_gating` sees the group as one group of that enable and gives it a gate when it
+//! has `synth.clock_gating.min_width` bits; a smaller group may get no gate, and where no usable
 //! flop carries the enable it would be built as logic in front of the data pin (`SYN0130`),
-//! which is no gain, so it keeps its hold in the data.
+//! which is no gain, so it keeps its hold in the data. A flop with no enable keeps its holds in
+//! the data too: the rule splits a group that has an enable by the enable of its bits and makes
+//! no group where the register had no enable (measured, design page "Bit lowering": on the open
+//! corpus the holds of flops without an enable gain no area).
 //!
 //! Depth. `h` is a tree over the selects of the multiplexers it leaves, of at most the depth of
 //! that tree, so the new enable is no deeper than the select part of the data cone it leaves,
@@ -159,7 +162,8 @@ fn candidate(
     }
     let info = ir.seq_info(seq);
     let sync_ok = info.sync_ctrl.is_none() || fault == Some(DffFault::HoldSyncTaken);
-    if info.clk.is_none() || !sync_ok || !enable_stays(carriers, &info) {
+    let en_ok = info.en.is_some() || fault == Some(DffFault::HoldWithoutEnable);
+    if info.clk.is_none() || !sync_ok || !en_ok || !enable_stays(carriers, &info) {
         return None;
     }
     let mut muxes = 0;
@@ -168,7 +172,8 @@ fn candidate(
     (any && !all).then_some((module, t))
 }
 
-/// The key of the group of a flop: module, clock, enable (`u32::MAX` for none), then the shape.
+/// The key of the group of a flop: module, clock, enable (`u32::MAX` for none, which only the
+/// fault `HoldWithoutEnable` lets in), then the shape.
 fn key(ir: &BitIr, seq: SeqId, module: BModuleId, t: &Tree) -> Vec<u32> {
     let info = ir.seq_info(seq);
     let mut k = vec![

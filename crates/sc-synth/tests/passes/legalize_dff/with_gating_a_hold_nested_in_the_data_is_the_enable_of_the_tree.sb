@@ -9,22 +9,23 @@ module "top" {
   %5 = input "x" 1
   %6 = input "y" 0
   %7 = input "y" 1
-  %8 = and %3, %20
-  %9 = and ~%3, %4
-  %10 = and ~%8, ~%9
-  %11 = and %2, ~%10
-  %12 = and ~%2, %6
-  %13 = and ~%11, ~%12
-  %14 = and %3, %21
-  %15 = and ~%3, %5
-  %16 = and ~%14, ~%15
-  %17 = and %2, ~%16
-  %18 = and ~%2, %7
-  %19 = and ~%17, ~%18
-  %20 = dff "q[0]" clk %1 d ~%13
-  %21 = dff "q[1]" clk %1 d ~%19
-  output "q" 0 %20
-  output "q" 1 %21
+  %8 = input "e" 0
+  %9 = and %3, %21
+  %10 = and ~%3, %4
+  %11 = and ~%9, ~%10
+  %12 = and %2, ~%11
+  %13 = and ~%2, %6
+  %14 = and ~%12, ~%13
+  %15 = and %3, %22
+  %16 = and ~%3, %5
+  %17 = and ~%15, ~%16
+  %18 = and %2, ~%17
+  %19 = and ~%2, %7
+  %20 = and ~%18, ~%19
+  %21 = dff "q[0]" clk %1 d ~%14 en %8
+  %22 = dff "q[1]" clk %1 d ~%20 en %8
+  output "q" 0 %21
+  output "q" 1 %22
 }
 # CHECK: sc.bit 1
 # CHECK-NEXT: module "top" {
@@ -35,27 +36,29 @@ module "top" {
 # CHECK-NEXT:   %5 = input "x" 1
 # CHECK-NEXT:   %6 = input "y" 0
 # CHECK-NEXT:   %7 = input "y" 1
-# CHECK-NEXT:   %8 = and %3, %20
-# CHECK-NEXT:   %9 = and ~%3, %4
-# CHECK-NEXT:   %10 = and ~%8, ~%9
-# CHECK-NEXT:   %11 = and %2, ~%10
-# CHECK-NEXT:   %12 = and ~%2, %6
-# CHECK-NEXT:   %13 = and ~%11, ~%12
-# CHECK-NEXT:   %14 = and %3, %21
-# CHECK-NEXT:   %15 = and ~%3, %5
-# CHECK-NEXT:   %16 = and ~%14, ~%15
-# CHECK-NEXT:   %17 = and %2, ~%16
-# CHECK-NEXT:   %18 = and ~%2, %7
-# CHECK-NEXT:   %19 = and ~%17, ~%18
-# CHECK-NEXT:   %20 = dff "q[0]" clk %1 d ~%25 en ~%22
-# CHECK-NEXT:   %21 = dff "q[1]" clk %1 d ~%28 en ~%22
-# CHECK-NEXT:   %22 = and %2, %3
-# CHECK-NEXT:   %23 = and %2, %4
-# CHECK-NEXT:   %24 = and ~%2, %6
-# CHECK-NEXT:   %25 = and ~%23, ~%24
-# CHECK-NEXT:   %26 = and %2, %5
-# CHECK-NEXT:   %27 = and ~%2, %7
-# CHECK-NEXT:   %28 = and ~%26, ~%27
-# CHECK-NEXT:   output "q" 0 %20
-# CHECK-NEXT:   output "q" 1 %21
+# CHECK-NEXT:   %8 = input "e" 0
+# CHECK-NEXT:   %9 = and %3, %21
+# CHECK-NEXT:   %10 = and ~%3, %4
+# CHECK-NEXT:   %11 = and ~%9, ~%10
+# CHECK-NEXT:   %12 = and %2, ~%11
+# CHECK-NEXT:   %13 = and ~%2, %6
+# CHECK-NEXT:   %14 = and ~%12, ~%13
+# CHECK-NEXT:   %15 = and %3, %22
+# CHECK-NEXT:   %16 = and ~%3, %5
+# CHECK-NEXT:   %17 = and ~%15, ~%16
+# CHECK-NEXT:   %18 = and %2, ~%17
+# CHECK-NEXT:   %19 = and ~%2, %7
+# CHECK-NEXT:   %20 = and ~%18, ~%19
+# CHECK-NEXT:   %21 = dff "q[0]" clk %1 d ~%26 en %27
+# CHECK-NEXT:   %22 = dff "q[1]" clk %1 d ~%30 en %27
+# CHECK-NEXT:   %23 = and %2, %3
+# CHECK-NEXT:   %24 = and %2, %4
+# CHECK-NEXT:   %25 = and ~%2, %6
+# CHECK-NEXT:   %26 = and ~%24, ~%25
+# CHECK-NEXT:   %27 = and %8, ~%23
+# CHECK-NEXT:   %28 = and %2, %5
+# CHECK-NEXT:   %29 = and ~%2, %7
+# CHECK-NEXT:   %30 = and ~%28, ~%29
+# CHECK-NEXT:   output "q" 0 %21
+# CHECK-NEXT:   output "q" 1 %22
 # CHECK-NEXT: }

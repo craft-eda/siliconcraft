@@ -1,0 +1,36 @@
+# RUN: bit(legalize_dff{flops=["plain"], gating=true, holds=2})
+# MUTATE: legalize_dff.hold_without_enable
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "s" 0
+  %3 = input "x" 0
+  %4 = input "x" 1
+  %5 = and %2, %11
+  %6 = and ~%2, %3
+  %7 = and ~%5, ~%6
+  %8 = and %2, %12
+  %9 = and ~%2, %4
+  %10 = and ~%8, ~%9
+  %11 = dff "q[0]" clk %1 d ~%7
+  %12 = dff "q[1]" clk %1 d ~%10
+  output "q" 0 %11
+  output "q" 1 %12
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "clk" 0
+# CHECK-NEXT:   %2 = input "s" 0
+# CHECK-NEXT:   %3 = input "x" 0
+# CHECK-NEXT:   %4 = input "x" 1
+# CHECK-NEXT:   %5 = and %2, %11
+# CHECK-NEXT:   %6 = and ~%2, %3
+# CHECK-NEXT:   %7 = and ~%5, ~%6
+# CHECK-NEXT:   %8 = and %2, %12
+# CHECK-NEXT:   %9 = and ~%2, %4
+# CHECK-NEXT:   %10 = and ~%8, ~%9
+# CHECK-NEXT:   %11 = dff "q[0]" clk %1 d ~%7
+# CHECK-NEXT:   %12 = dff "q[1]" clk %1 d ~%10
+# CHECK-NEXT:   output "q" 0 %11
+# CHECK-NEXT:   output "q" 1 %12
+# CHECK-NEXT: }

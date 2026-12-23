@@ -628,7 +628,7 @@ need = "Keep the enable and the synchronous reset or set of a register on its fl
 reference = "Yosys dfflegalize"
 status = "done"
 issues = [1760]
-note = "The lowering keeps every enable and every synchronous control to a constant on the flop; the pass `legalize_dff` of stage `dce` folds the ones that no usable flop carries into the data, exactly and in parallel, and keeps every enable when clock gating is on; then it also takes the holds that stay in the data of a flop (a slice of a register that holds while another loads) into the enable, for groups wide enough for a clock gate."
+note = "The lowering keeps every enable and every synchronous control to a constant on the flop; the pass `legalize_dff` of stage `dce` folds the ones that no usable flop carries into the data, exactly and in parallel, and keeps every enable when clock gating is on; then it also takes the holds that stay in the data of a flop that has an enable (a slice of a register that holds while another loads) into the enable, for groups wide enough for a clock gate."
 
 [[capability]]
 guide = "synthesis/mapping#multi-output-cells"
@@ -663,7 +663,7 @@ need = "Insert clock gates for power"
 reference = "cgt (clock-gate insertion; enable conditions proved by simulation and SAT)"
 status = "done"
 issues = [209]
-note = "`clock_gating` stage (on by default) puts one library clock gate in front of each group of flops that share a clock and an enable; every merge is proved by SAT. A memory written by rows gets one gate for each row, because `elaborate` makes each row hold an enable of its register; a memory with a bit mask has one enable for each bit and is not changed."
+note = "`clock_gating` stage (on by default) puts one library clock gate in front of each group of flops that share a clock and an enable; every merge is proved by SAT. A memory written by rows gets one gate for each row, because `elaborate` makes each row hold an enable of its register; a memory with a bit mask has one enable for each bit and is not changed. A register with an enable whose slices load under different conditions, such as a counter written by halves, gets one gate for each slice that is wide enough."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#retiming"

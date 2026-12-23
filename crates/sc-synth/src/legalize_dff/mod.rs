@@ -105,11 +105,13 @@ pub enum DffFault {
     HoldSyncTaken,
     /// The holds are taken without a clock gate as the carrier of the enable.
     HoldWithoutGate,
+    /// The holds of a flop that has no enable are taken too.
+    HoldWithoutEnable,
 }
 
 impl DffFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [DffFault; 14] = [
+    pub const ALL: [DffFault; 15] = [
         DffFault::HoldDropped,
         DffFault::ResetDropped,
         DffFault::ResetValueFlipped,
@@ -124,6 +126,7 @@ impl DffFault {
         DffFault::HoldBelowMinWidth,
         DffFault::HoldSyncTaken,
         DffFault::HoldWithoutGate,
+        DffFault::HoldWithoutEnable,
     ];
 
     /// The name of the fault as the `MUTATE:` line of a case writes it after `legalize_dff.`.
@@ -144,6 +147,7 @@ impl DffFault {
             DffFault::HoldBelowMinWidth => "hold_below_min_width",
             DffFault::HoldSyncTaken => "hold_sync_taken",
             DffFault::HoldWithoutGate => "hold_without_gate",
+            DffFault::HoldWithoutEnable => "hold_without_enable",
         }
     }
 
