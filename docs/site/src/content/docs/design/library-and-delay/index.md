@@ -24,3 +24,4 @@ flowchart TD
 4. [Delay calculation](/design/library-and-delay/delay-calculation/): the trait and its two modes.
 5. [I/O cell roles](/design/library-and-delay/io-cell-roles/): the roles of pad, corner, filler, bond pad and bump cells, and the markers that decide them.
 6. [Low-power cell data](/design/library-and-delay/low-power-cell-data/): the supply pins, related pins, pin roles and ranges of every cell.
+7. [Masks and spacing of cell shapes](/design/library-and-delay/cell-shape-masks/): what the library keeps of `MASK` and of an obstruction `SPACING`.

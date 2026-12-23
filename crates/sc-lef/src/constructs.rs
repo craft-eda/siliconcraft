@@ -124,10 +124,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("MACRO", ""; "CLASS", "ORIGIN", "FOREIGN", "SIZE", "SYMMETRY", "SITE", "PIN", "OBS", "PROPERTY");
     Supported("PROPERTY", "marks an abstract, estimated view"; "sc_abstract");
     Supported("PIN", ""; "DIRECTION", "USE", "PORT");
-    Supported("PORT", ""; "LAYER", "RECT", "POLYGON");
-    Supported("OBS", ""; "LAYER", "RECT", "POLYGON");
-    Error("PORT", "multi-patterning masks are not supported"; "RECT MASK", "POLYGON MASK");
-    Error("OBS", "multi-patterning masks are not supported"; "RECT MASK", "POLYGON MASK");
+    Supported("PORT", ""; "LAYER", "RECT", "POLYGON", "RECT MASK", "POLYGON MASK");
+    Supported("OBS", ""; "LAYER", "RECT", "POLYGON", "RECT MASK", "POLYGON MASK");
     Ignored("top", "names are always case sensitive"; "NAMESCASESENSITIVE");
     Ignored("top", "global spacing settings are lost"; "USEMINSPACING",
         "CLEARANCEMEASURE");
@@ -187,9 +185,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "LEF58_MANUFACTURINGGRID");
     Ignored("MACRO DENSITY", "macro density lost"; "LAYER", "RECT");
     Ignored("OBS LAYER", "power net exception lost"; "EXCEPTPGNET");
-    Error("OBS LAYER", "LAYER SPACING on an obstruction is not supported"; "SPACING");
-    Error("OBS LAYER", "LAYER DESIGNRULEWIDTH on an obstruction is not supported";
-        "DESIGNRULEWIDTH");
+    Ignored("OBS LAYER", "the spacing that other shapes keep to the obstruction is lost";
+        "SPACING", "DESIGNRULEWIDTH");
     Error("OBS", "path shapes are not supported"; "PATH");
     Error("OBS ITERATE", "iterated shapes are not supported"; "DO");
     Ignored("PORT LAYER", "power net exception lost"; "EXCEPTPGNET");

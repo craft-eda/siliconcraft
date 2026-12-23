@@ -512,6 +512,9 @@ pub const LB0163: Code = Code::note("LB0163");
 pub const LB0164: Code = Code::error("LB0164");
 /// A gzip-compressed Liberty or LEF input does not decompress.
 pub const LB0165: Code = Code::error("LB0165");
+/// A pin or obstruction shape names a mask (`RECT MASK`, `POLYGON MASK`); the shape is
+/// stored without it.
+pub const LB0166: Code = Code::note("LB0166");
 
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
@@ -1737,6 +1740,11 @@ pub const CODES: &[CodeInfo] = &[
         code: LB0165,
         summary: "a gzip-compressed input does not decompress",
         explanation: "An input file of the build starts with the gzip magic bytes (1f 8b), so it is read as gzip, and the stream is damaged: a bad header, a failed checksum or length check, bad compressed data, or a file that ends before the end of the stream. The message names the file and what the decoder found. A file is taken as gzip by its first two bytes, never by its name, and all its members are read one after the other. The file is not read as plain text and no library is built. Compress the file again from its source. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0166,
+        summary: "mask of a pin or obstruction shape is not stored",
+        explanation: "A `RECT` or `POLYGON` of a macro pin port or obstruction names a multi-patterning mask (`MASK maskNum`, LEF/DEF 6.0 p49). The library stores the layer and the geometry of the shape and not its mask, so the mask number is dropped and the shape keeps its place. One note for pin shapes and one for obstruction shapes in each build, with the count. Severity: note.",
     },
 ];
 

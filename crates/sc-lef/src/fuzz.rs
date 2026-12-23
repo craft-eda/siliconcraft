@@ -258,10 +258,16 @@ MACRO m
       LAYER met1 DESIGNRULEWIDTH 0.3 NOROUTE ;
         RECT 0 0 1 1 ;
       VIA PROPERTY k "v" MASK 1 0.5 0.5 via1 ;
+      LAYER met1 ;
+        RECT MASK 1 0 0 1 1 ;
+        POLYGON MASK 2 0 0 1 0 1 1 ;
     END
   END a
   OBS
     VIA PROPERTY k 2 0.5 0.5 via1 ;
+    LAYER met1 SPACING 0.05 ;
+      RECT MASK 3 0 0 1 1 ;
+      POLYGON MASK 1 0 0 1 0 1 1 ;
   END
   OBSSPACING FULLDRC LAYER met1 ;
   OBSSPACING 0.2 LAYER met2 ;

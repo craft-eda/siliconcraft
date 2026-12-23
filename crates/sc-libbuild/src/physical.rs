@@ -20,7 +20,7 @@ use sc_lef::{Lef, Macro, Pin, Stmts};
 
 use crate::codes::{
     LB0002, LB0005, LB0006, LB0007, LB0011, LB0013, LB0016, LB0018, LB0019, LB0020, LB0037, LB0041,
-    LB0060, LB0072, LB0073, LB0088, LB0089, LB0100, LB0105, LB0106, LB0156,
+    LB0060, LB0072, LB0073, LB0088, LB0089, LB0100, LB0105, LB0106, LB0156, LB0166,
 };
 use crate::ctx::Ctx;
 use crate::techrc::TechRc;
@@ -458,6 +458,24 @@ impl Geo<'_> {
         true
     }
 
+    /// Notes (`LB0166`) a shape that names a mask: the library stores no mask.
+    fn mask_dropped(&self, mask: Option<u32>, obstruction: bool, span: Span, ctx: &mut Ctx) {
+        if mask.is_some() {
+            let (key, msg) = if obstruction {
+                (
+                    "obstruction",
+                    "the mask of obstruction shapes (`MASK` of `RECT` and `POLYGON`) is not stored",
+                )
+            } else {
+                (
+                    "pin",
+                    "the mask of pin shapes (`MASK` of `RECT` and `POLYGON`) is not stored",
+                )
+            };
+            ctx.fold(LB0166, key, msg, Some(span.loc(self.file)));
+        }
+    }
+
     fn coord(&self, v: f64, origin: f64, span: Span, what: &str, ctx: &mut Ctx) -> Dbu {
         conv(self.dbu, v + origin, self.file, span, what, ctx)
     }
@@ -487,6 +505,7 @@ impl Geo<'_> {
         let Some(layer) = u32::try_from(idx).ok().map(LayerId::new) else {
             return Vec::new();
         };
+        self.mask_dropped(poly.mask, obstruction, poly.span, ctx);
         let (ox, oy) = self.origin;
         // A coordinate that does not convert has its error; the polygon is then not decomposed.
         let mut pts: Vec<Point> = Vec::with_capacity(poly.points.len());
@@ -588,7 +607,7 @@ impl Geo<'_> {
         .without_negative_zero()
     }
 
-    fn shape(&self, shape: &sc_lef::Shape, ctx: &mut Ctx) -> Option<Shape> {
+    fn shape(&self, shape: &sc_lef::Shape, obstruction: bool, ctx: &mut Ctx) -> Option<Shape> {
         if self.undefined_overlap(&shape.layer, shape.span, ctx) {
             return None;
         }
@@ -600,6 +619,7 @@ impl Geo<'_> {
             );
             return None;
         };
+        self.mask_dropped(shape.mask, obstruction, shape.span, ctx);
         let [x1, y1, x2, y2] = shape.rect;
         let (ox, oy) = self.origin;
         let sp = shape.span;
@@ -859,7 +879,11 @@ fn master(
     });
     let mut pins: Vec<MasterPin> = Vec::new();
     for p in &m.pins {
-        let mut shapes: Vec<Shape> = p.shapes.iter().filter_map(|s| geo.shape(s, ctx)).collect();
+        let mut shapes: Vec<Shape> = p
+            .shapes
+            .iter()
+            .filter_map(|s| geo.shape(s, false, ctx))
+            .collect();
         let owner = format!("macro {} pin {}", m.name, p.name);
         for poly in &p.polygons {
             shapes.extend(geo.polygon(poly, &owner, false, ctx));
@@ -926,7 +950,11 @@ fn master(
         });
     }
     pins.sort_by(|a, b| a.name.cmp(&b.name));
-    let mut obstructions: Vec<Shape> = m.obs.iter().filter_map(|s| geo.shape(s, ctx)).collect();
+    let mut obstructions: Vec<Shape> = m
+        .obs
+        .iter()
+        .filter_map(|s| geo.shape(s, true, ctx))
+        .collect();
     let owner = format!("macro {} OBS", m.name);
     for poly in &m.obs_polygons {
         obstructions.extend(geo.polygon(poly, &owner, true, ctx));
@@ -1237,6 +1265,47 @@ END met2
             "{}",
             d[0].message
         );
+    }
+
+    #[test]
+    fn masked_shapes_are_stored_without_the_mask_and_noted_once_per_kind() {
+        let src = format!(
+            "VERSION 5.8 ;\n{}",
+            macro_lef(
+                " PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n PORT\n LAYER met1 ;\n \
+                 RECT MASK 1 0.1 0.2 0.3 0.4 ;\n RECT MASK 2 0.5 0.2 0.7 0.4 ;\n \
+                 POLYGON MASK 1 0 0.6 0.2 0.6 0.2 0.8 0 0.8 ;\n END\n END A\n \
+                 OBS\n LAYER met1 SPACING 0.05 ;\n RECT MASK 3 0.1 0.2 0.3 0.4 ;\n \
+                 POLYGON MASK 1 0 0.6 0.2 0.6 0.2 0.8 0 0.8 ;\n END"
+            )
+        );
+        let (m, d) = build(&src);
+        let mut notes: Vec<_> = d
+            .iter()
+            .filter(|d| d.code().as_str() == "LB0166")
+            .map(|d| (d.message.clone(), d.payload["count"].as_u64()))
+            .collect();
+        notes.sort();
+        assert_eq!(notes.len(), 2, "{d:?}");
+        assert!(
+            notes[0].0.starts_with("the mask of obstruction shapes"),
+            "{notes:?}"
+        );
+        assert_eq!(notes[0].1, Some(2));
+        assert!(
+            notes[1].0.starts_with("the mask of pin shapes"),
+            "{notes:?}"
+        );
+        assert_eq!(notes[1].1, Some(3));
+        assert!(
+            d.iter()
+                .all(|d| d.severity() == sc_api::diag::Severity::Note),
+            "{d:?}"
+        );
+        let r = m[0].pins[0].shapes[0].rect;
+        assert_eq!((r.lo.x, r.lo.y, r.hi.x, r.hi.y), (100, 200, 300, 400));
+        assert_eq!(m[0].pins[0].shapes.len(), 3);
+        assert_eq!(m[0].obstructions.len(), 2);
     }
 
     #[test]

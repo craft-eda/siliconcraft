@@ -1380,25 +1380,65 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    /// The `[MASK maskNum]` clause that starts the arguments of a `RECT` or `POLYGON` of a
+    /// port or an obstruction (LEF/DEF 6.0 p49). Returns the mask and the arguments after it.
+    /// An iterated shape is an error (`LEF0002`) and gives `None`, as does no shape to read.
+    fn mask_prefix<'t>(
+        &mut self,
+        ctx: &'static str,
+        kind: &str,
+        args: &'t [Tok],
+        span: Span,
+    ) -> Result<Option<Masked<'t>>, Bad> {
+        let Some(first) = args.first() else {
+            return Ok(Some((None, args)));
+        };
+        let word = self.sc.bytes(*first);
+        let masked = word == b"MASK";
+        let name = if kind == "RECT" {
+            "RECT MASK"
+        } else {
+            "POLYGON MASK"
+        };
+        let iterate = if kind == "RECT" {
+            "RECT ITERATE"
+        } else {
+            "POLYGON ITERATE"
+        };
+        let iterated = word == b"ITERATE"
+            || (masked && args.get(2).is_some_and(|t| self.sc.bytes(*t) == b"ITERATE"));
+        if masked {
+            self.version_check(ctx, name, span);
+        }
+        if iterated {
+            self.not_supported(ctx, iterate, span);
+            return Ok(None);
+        }
+        if !masked {
+            return Ok(Some((None, args)));
+        }
+        let num = args
+            .get(1)
+            .ok_or_else(|| bad(format!("`{name}` needs a mask number"), span))?;
+        let text = self.text(*num)?;
+        let mask = text
+            .parse::<u32>()
+            .map_err(|_| bad(format!("`{}` is not a mask number", clip(text)), num.span()))?;
+        // `maskNum` is a positive integer (LEF/DEF 6.0 p49).
+        if mask == 0 {
+            return Err(bad(
+                format!("the mask number of `{name}` must be positive, got 0"),
+                num.span(),
+            ));
+        }
+        Ok(Some((Some(mask), &args[2..])))
+    }
+
     /// `POLYGON x1 y1 x2 y2 x3 y3 ... ;` of a port or an obstruction.
     fn polygon_stmt(&mut self, ctx: &'static str, args: &[Tok], span: Span) -> Result<(), Bad> {
-        if let Some(first) = args.first() {
-            let word = self.sc.bytes(*first);
-            let iterated = word == b"ITERATE"
-                || (word == b"MASK"
-                    && args.get(2).is_some_and(|t| self.sc.bytes(*t) == b"ITERATE"));
-            if word == b"MASK" {
-                self.version_check(ctx, "POLYGON MASK", span);
-            }
-            if iterated {
-                self.not_supported(ctx, "POLYGON ITERATE", span);
-                return Ok(());
-            }
-            if word == b"MASK" {
-                self.not_supported(ctx, "POLYGON MASK", span);
-                return Ok(());
-            }
-        }
+        let Some((mask, args)) = self.mask_prefix(ctx, "POLYGON", args, span)? else {
+            return Ok(());
+        };
         if args.len() < 6 || !args.len().is_multiple_of(2) {
             return Err(bad("expected three or more points", span));
         }
@@ -1416,6 +1456,7 @@ impl<'a> Reader<'a> {
         let shape = PolygonShape {
             layer,
             points,
+            mask,
             span,
         };
         let depth = self.stack.len();
@@ -1443,24 +1484,9 @@ impl<'a> Reader<'a> {
             return self.polygon_stmt(ctx, args, span);
         }
         // `RECT`.
-        if let Some(first) = args.first() {
-            let word = self.sc.bytes(*first);
-            let iterated = word == b"ITERATE"
-                || (word == b"MASK"
-                    && args.get(2).is_some_and(|t| self.sc.bytes(*t) == b"ITERATE"));
-            if iterated {
-                if word == b"MASK" {
-                    self.version_check(ctx, "RECT MASK", span);
-                }
-                self.not_supported(ctx, "RECT ITERATE", span);
-                return Ok(());
-            }
-            if word == b"MASK" {
-                self.version_check(ctx, "RECT MASK", span);
-                self.not_supported(ctx, "RECT MASK", span);
-                return Ok(());
-            }
-        }
+        let Some((mask, args)) = self.mask_prefix(ctx, "RECT", args, span)? else {
+            return Ok(());
+        };
         let [x1, y1, x2, y2] = args else {
             return Err(bad("expected four numbers", span));
         };
@@ -1477,7 +1503,12 @@ impl<'a> Reader<'a> {
         let Some(layer) = layer else {
             return Err(bad("`RECT` before any `LAYER`", span));
         };
-        let shape = Shape { layer, rect, span };
+        let shape = Shape {
+            layer,
+            rect,
+            mask,
+            span,
+        };
         let depth = self.stack.len();
         if depth >= 2 {
             match &mut self.stack[depth - 2] {
@@ -1535,6 +1566,14 @@ impl Reader<'_> {
                 self.not_supported(clause_ctx, row.name, span);
                 return Ok(());
             }
+            if ctx == "OBS" && matches!(row.name, "SPACING" | "DESIGNRULEWIDTH") {
+                // The value follows; the library keeps no spacing of an obstruction.
+                let name = row.name;
+                let value = rest
+                    .next()
+                    .ok_or_else(|| bad(format!("`{name}` needs a value"), t.span()))?;
+                self.float(*value)?;
+            }
             self.tally
                 .ignored(LEF0003, clause_ctx, row.name, t.span(), row.note);
             if word == "PROPERTY" {
@@ -1563,6 +1602,9 @@ impl Reader<'_> {
         Ok(())
     }
 }
+
+/// The mask of a shape statement and its arguments after the `MASK` clause.
+type Masked<'t> = (Option<u32>, &'t [Tok]);
 
 fn clip(s: &str) -> String {
     s.chars().take(MAX_NAME).collect()
@@ -1793,10 +1835,33 @@ END LIBRARY
         let src = "MACRO m\n OBS\n POLYGON 0 0 1 0 1 1 ;\n END\nEND m\n";
         let err = read(src.as_bytes(), "t.lef").unwrap_err();
         assert!(err[0].message.contains("before any `LAYER`"), "{err:?}");
-        let src = "VERSION 5.8 ;\nMACRO m\n PIN a\n PORT\n LAYER l ;\n RECT MASK 1 0 0 1 1 ;\n END\n END a\nEND m\n";
+        let src = "VERSION 5.8 ;\nMACRO m\n PIN a\n PORT\n LAYER l ;\n RECT MASK 1 0 0 1 ;\n END\n END a\nEND m\n";
         let err = read(src.as_bytes(), "t.lef").unwrap_err();
-        assert_eq!(codes(&err), vec!["LEF0002"]);
-        assert!(err[0].message.contains("RECT MASK"), "{}", err[0].message);
+        assert_eq!(codes(&err), vec!["LEF0005"]);
+        for bad in [
+            "RECT MASK x 0 0 1 1 ;",
+            "RECT MASK 1.5 0 0 1 1 ;",
+            "RECT MASK -1 0 0 1 1 ;",
+            "RECT MASK ;",
+            "POLYGON MASK 1 0 0 1 0 ;",
+        ] {
+            let err = one_error(&geometry(bad)[0]);
+            assert_eq!(codes(&err), vec!["LEF0005"], "{bad}: {err:?}");
+        }
+        for (zero, name) in [
+            ("RECT MASK 0 0 0 1 1 ;", "RECT MASK"),
+            ("POLYGON MASK 0 0 0 1 0 1 1 ;", "POLYGON MASK"),
+        ] {
+            let err = one_error(&geometry(zero)[0]);
+            assert_eq!(codes(&err), vec!["LEF0005"], "{zero}: {err:?}");
+            assert!(
+                err[0]
+                    .message
+                    .contains(&format!("the mask number of `{name}` must be positive")),
+                "{}",
+                err[0].message
+            );
+        }
     }
 
     #[test]
@@ -2116,8 +2181,6 @@ END m
             "PATH ITERATE 0 0 1 1 DO 2 BY 2 STEP 1 1 ;",
             "RECT ITERATE 0 0 1 1 DO 2 BY 2 STEP 1 1 ;",
             "RECT MASK 1 ITERATE 0 0 1 1 DO 2 BY 2 STEP 1 1 ;",
-            "RECT MASK 1 0 0 1 1 ;",
-            "POLYGON MASK 1 0 0 1 0 1 1 ;",
             "POLYGON MASK 1 ITERATE 0 0 1 0 1 1 DO 2 BY 2 STEP 1 1 ;",
             "POLYGON ITERATE 0 0 1 0 1 1 DO 2 BY 2 STEP 1 1 ;",
             "VIA ITERATE 0 0 v1 DO 2 BY 2 STEP 1 1 ;",
@@ -2164,23 +2227,19 @@ END m
                 "VERSION 6.0 ;\nMACRO m\n OBS\n  LAYER met1 {clause} ;\n  RECT 0 0 1 1 ;\n END\nEND m\n"
             )
         };
+        let err = one_error(&layer("MASK 1"));
+        let errors: Vec<_> = err
+            .iter()
+            .filter(|d| d.severity() == Severity::Error)
+            .collect();
+        assert!(
+            errors.len() == 1 && errors[0].code() == LEF0002,
+            "MASK 1: {err:?}"
+        );
         for clause in [
             "SPACING 0.2",
             "DESIGNRULEWIDTH 0.3",
-            "MASK 1",
             "EXCEPTPGNET SPACING 0.2",
-        ] {
-            let err = one_error(&layer(clause));
-            let errors: Vec<_> = err
-                .iter()
-                .filter(|d| d.severity() == Severity::Error)
-                .collect();
-            assert!(
-                errors.len() == 1 && errors[0].code() == LEF0002,
-                "{clause}: {err:?}"
-            );
-        }
-        for clause in [
             "EXCEPTPGNET",
             "PROPERTY p 1 q 2",
             "REAL",
@@ -2198,6 +2257,59 @@ END m
         }
         let err = one_error(&layer("BOGUS"));
         assert_eq!(codes(&err), vec!["LEF0005"]);
+    }
+
+    #[test]
+    fn masked_shapes_keep_geometry_and_mask() {
+        let src = "VERSION 5.8 ;\nMACRO m\n PIN a\n  PORT\n   LAYER m1 ;\n   RECT MASK 2 0 0.5 1 1.5 ;\n   RECT 1 1 2 2 ;\n   POLYGON MASK 3 0 0 1 0 1 1 ;\n   POLYGON 0 0 2 0 2 2 ;\n  END\n END a\n OBS\n  LAYER m2 ;\n  RECT MASK 1 3 4 5 6 ;\n  POLYGON MASK 2 0 0 1 0 1 1 ;\n END\nEND m\n";
+        let (lef, d) = read(src.as_bytes(), "t.lef").unwrap();
+        assert_eq!(d, vec![]);
+        let m = &lef.macros[0];
+        let masks: Vec<_> = m.pins[0].shapes.iter().map(|s| s.mask).collect();
+        assert_eq!(masks, vec![Some(2), None]);
+        assert_eq!(m.pins[0].shapes[0].rect, [0.0, 0.5, 1.0, 1.5]);
+        assert_eq!(m.pins[0].shapes[0].layer, "m1");
+        let masks: Vec<_> = m.pins[0].polygons.iter().map(|s| s.mask).collect();
+        assert_eq!(masks, vec![Some(3), None]);
+        assert_eq!(m.pins[0].polygons[0].points.len(), 3);
+        assert_eq!(m.obs[0].mask, Some(1));
+        assert_eq!(m.obs[0].rect, [3.0, 4.0, 5.0, 6.0]);
+        assert_eq!(m.obs[0].layer, "m2");
+        assert_eq!(m.obs_polygons[0].mask, Some(2));
+    }
+
+    #[test]
+    fn obstruction_spacing_is_ignored_with_a_note_and_keeps_the_shapes() {
+        let src = |clause: &str| {
+            format!(
+                "VERSION 5.8 ;\nMACRO m\n OBS\n  LAYER m1 {clause} ;\n  RECT 0 0 1 1 ;\n  RECT MASK 1 2 2 3 3 ;\n END\nEND m\n"
+            )
+        };
+        for (clause, name) in [
+            ("SPACING 0.05", "SPACING"),
+            ("DESIGNRULEWIDTH 0.1", "DESIGNRULEWIDTH"),
+            ("EXCEPTPGNET SPACING 0.05", "SPACING"),
+        ] {
+            let (lef, d) = read(src(clause).as_bytes(), "t.lef").unwrap();
+            assert_eq!(lef.macros[0].obs.len(), 2, "{clause}");
+            let notes: Vec<_> = d
+                .iter()
+                .filter(|d| d.payload["construct"] == name)
+                .collect();
+            assert_eq!(notes.len(), 1, "{clause}: {d:?}");
+            assert_eq!(notes[0].code(), LEF0003);
+            assert_eq!(notes[0].severity(), Severity::Note);
+            assert_eq!(notes[0].payload["context"], "OBS LAYER");
+            assert!(
+                notes[0].message.contains("spacing that other shapes keep"),
+                "{}",
+                notes[0].message
+            );
+        }
+        for clause in ["SPACING", "SPACING x", "DESIGNRULEWIDTH"] {
+            let err = one_error(&src(clause));
+            assert_eq!(codes(&err), vec!["LEF0005"], "{clause}: {err:?}");
+        }
     }
 
     #[test]
@@ -2438,24 +2550,19 @@ END m
             let (_, d) = read(src(v).as_bytes(), "t.lef").unwrap();
             assert_eq!(constructs_of(&d, &LEF0007), vec![], "{v}");
         }
-        // A masked shape is an error in every version, and a 5.7 file is also warned.
+        // A masked shape is read in every version, and a 5.7 file is also warned.
         let shape =
             "VERSION 5.7 ;\nMACRO m\n OBS\n  LAYER m1 ;\n  RECT MASK 1 0 0 1 1 ;\n END\nEND m\n";
-        let err = one_error(shape);
-        assert_eq!(
-            constructs_of(&err, &LEF0007),
-            pairs(&[("OBS", "RECT MASK")])
-        );
-        assert_eq!(err.iter().filter(|d| d.code() == LEF0002).count(), 1);
+        let (lef, d) = read(shape.as_bytes(), "t.lef").unwrap();
+        assert_eq!(constructs_of(&d, &LEF0007), pairs(&[("OBS", "RECT MASK")]));
+        assert_eq!(lef.macros[0].obs[0].mask, Some(1));
         let poly = "VERSION 5.7 ;\nMACRO m\n PIN a\n  PORT\n  LAYER m1 ;\n  POLYGON MASK 1 0 0 1 0 1 1 ;\n  END\n END a\nEND m\n";
-        let err = one_error(poly);
+        let (lef, d) = read(poly.as_bytes(), "t.lef").unwrap();
         assert_eq!(
-            constructs_of(&err, &LEF0007),
+            constructs_of(&d, &LEF0007),
             pairs(&[("PORT", "POLYGON MASK")])
         );
-        let e2: Vec<_> = err.iter().filter(|d| d.code() == LEF0002).collect();
-        assert_eq!(e2.len(), 1);
-        assert!(e2[0].message.contains("POLYGON MASK"), "{}", e2[0].message);
+        assert_eq!(lef.macros[0].pins[0].polygons[0].mask, Some(1));
     }
 
     #[test]
@@ -2569,9 +2676,14 @@ END m
             let err = one_error(&src("6.0", clause));
             assert_eq!(codes(&err), vec!["LEF0005"], "{clause}: {err:?}");
         }
-        // An obstruction keeps the rule as an error in 6.0 too.
+        // An obstruction skips the rule with a note and keeps its shapes.
         let obs = "VERSION 6.0 ;\nMACRO m\n OBS\n  LAYER m1 SPACING 0.2 ;\n  RECT 0 0 1 1 ;\n END\nEND m\n";
-        assert_eq!(codes(&one_error(obs)), vec!["LEF0002"]);
+        let (lef, d) = read(obs.as_bytes(), "t.lef").unwrap();
+        assert_eq!(lef.macros[0].obs.len(), 1);
+        assert_eq!(
+            constructs_of(&d, &LEF0003),
+            pairs(&[("OBS LAYER", "SPACING")])
+        );
         // The obstruction kinds do not apply to a pin shape: noted, not an error.
         let (_, d) = read(src("6.0", "REAL").as_bytes(), "t.lef").unwrap();
         assert_eq!(

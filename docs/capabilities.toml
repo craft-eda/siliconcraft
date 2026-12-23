@@ -184,7 +184,7 @@ need = "Full via and shape detail for routing and extraction"
 reference = "odb lefin"
 status = "in-progress"
 issues = [35]
-note = "Vias (fixed and generated, polygons as rectangles), via rules, via resistance, the layer routing rules and the pin and obstruction polygons (as rectangles) are in .sclib; masks are errors"
+note = "Vias (fixed and generated, polygons as rectangles), via rules, via resistance, the layer routing rules and the pin and obstruction polygons (as rectangles) are in .sclib; the mask of a pin or obstruction shape is read and noted but not stored, and a mask in a via is an error"
 
 [[capability]]
 guide = "preparing/design-rules#routing-rules-from-the-technology"

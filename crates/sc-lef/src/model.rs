@@ -228,6 +228,9 @@ pub struct Shape {
     pub layer: String,
     /// `[x1, y1, x2, y2]` as written.
     pub rect: [f64; 4],
+    /// The mask of `RECT MASK maskNum`, as written; `None` when the shape names none
+    /// (LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks).
+    pub mask: Option<u32>,
     /// The `RECT` statement.
     pub span: Span,
 }
@@ -239,6 +242,8 @@ pub struct PolygonShape {
     pub layer: String,
     /// The points as written, at least three.
     pub points: Vec<(f64, f64)>,
+    /// The mask of `POLYGON MASK maskNum`, as written; `None` when the shape names none.
+    pub mask: Option<u32>,
     /// The `POLYGON` statement.
     pub span: Span,
 }
