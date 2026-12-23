@@ -78,11 +78,9 @@ fn small_nets_get_the_same_tree_with_both_engines() {
 fn a_net_of_thousands_of_pins_gets_a_flute_tree() {
     let p = pins(5000);
     let mut buf = Vec::new();
-    let t0 = std::time::Instant::now();
     let t = global_topology("nthu", 11, 0.45)
         .unwrap()
         .tree(&p, &mut buf);
-    eprintln!("5000 pins: {:?}", t0.elapsed());
     assert!(t.nodes.len() >= 5000);
     assert_eq!(t.length(), expect(&p, &SteinerKnobs::min_length()).length());
 }
