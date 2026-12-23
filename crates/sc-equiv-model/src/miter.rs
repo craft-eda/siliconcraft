@@ -83,7 +83,8 @@ use crate::ir::{Dir, Level, Model, ModuleId, Port};
 use crate::rules::Rules;
 use crate::seq::SideSignalBits;
 use crate::seq::{
-    CellPin, CellPinInfo, ClockSpec, Encoded, Shared, bit_name, clock_nets_with, one_clock_shared,
+    CellPin, CellPinInfo, ClockNets, ClockSpec, Encoded, Shared, bit_name, clock_nets_with,
+    one_clock_shared,
 };
 use sc_equiv_aig::{NameTable, RailMap, Side};
 
@@ -304,7 +305,7 @@ fn tag(side: &str, ds: Vec<Diagnostic>) -> impl Iterator<Item = Diagnostic> + us
 
 /// The paired ports as positions in the port lists of the tops, in the order of gold.
 #[derive(Default)]
-struct Paired {
+pub(crate) struct Paired {
     /// The input ports of gold (the clock excluded).
     ins: Vec<usize>,
     /// The output ports: position in gold, position in impl.
@@ -317,7 +318,7 @@ struct Paired {
 }
 
 /// The ports a spec holds or leaves out, by name.
-struct Admit<'a> {
+pub(crate) struct Admit<'a> {
     constants: BTreeMap<&'a str, bool>,
     ignored: BTreeSet<&'a str>,
 }
@@ -341,7 +342,7 @@ impl<'a> Admit<'a> {
     }
 }
 
-struct TopPort {
+pub(crate) struct TopPort {
     width: u32,
     port: usize,
 }
@@ -741,38 +742,305 @@ fn differs(g: &mut G<'_>, gold: XLit, imp: XLit) -> Lit {
     g.and(!gold.x, d)
 }
 
-/// Builds the miter and the cover model.
-///
-/// # Errors
-///
-/// The diagnostics of the clock trace and of the encoder for either side (their messages start
-/// with `gold:` or `impl:`), `EQV0319` among them for a clock port that is missing or not one
-/// bit; `EQV0323` for a top port or a cell pin that is on one side only, `EQV0324` for a width
-/// that differs, `EQV0325` for a cell instance without a partner, `EQV0327` for paired
-/// instances of different cells, `EQV0328` for an instance name bound twice on one side,
-/// `EQV0326` for a reset port that is not a one-bit input, `EQV0329` for resets without a
-/// clock, `EQV0330` for a reset that names the clock and `EQV0331` for a reset named twice.
-/// `EQV0320` for a broken invariant of the encoding (a missing value, a bit count that differs
-/// after pairing, an input bound twice).
-///
-/// # Panics
-///
-/// Never on a valid model; an index of a paired port is checked by the pairing.
-#[allow(clippy::too_many_lines, reason = "one pass per phase of the build")]
-pub fn build(
+/// The two encoded sides of a run over shared inputs, before any property is made.
+pub(crate) struct Sides<'a> {
+    pub(crate) b: AigBuilder,
+    /// The literal that is 1 in step 0 only; `None` without a clock and for one step.
+    first: Option<Lit>,
+    /// The literal that is 1 in the reset phase.
+    phase: Option<Lit>,
+    paired: Paired,
+    admit: Admit<'a>,
+    /// The input ports of each side by name.
+    ins: [BTreeMap<String, TopPort>; 2],
+    pub(crate) ge: Encoded,
+    pub(crate) ie: Encoded,
+    pub(crate) shared: Shared,
+    /// The inputs that the encoding of gold made.
+    gold_inputs: std::ops::Range<usize>,
+    /// The last variable of the gold side.
+    pub(crate) gold_end: u32,
+    gold_reg_origins: Vec<(ModuleId, u32)>,
+    /// The input bits of the library cells of gold that are not modelled, counted before the
+    /// encoding.
+    pub(crate) cell_input_bits: u64,
+    /// The width of each register of gold and whether it has an initial value.
+    pub(crate) gold_registers: Vec<(u32, bool)>,
+    /// The input of each reset port with its name and its active level (`true` is high). The names
+    /// of inputs are not unique: a free value or the output of a cell can have the name of a port.
+    pub(crate) reset_inputs: Vec<(String, bool, Lit)>,
+    /// The inputs of impl that gold has not and no constant holds, with their literals.
+    free_impl: Vec<(String, Vec<Lit>)>,
+    start_inputs: BTreeMap<RegBitRef, Lit>,
+}
+
+/// The two values of a compared bit: gold and impl, each with its x literal.
+pub(crate) struct Compared {
+    pub(crate) kind: BadKind,
+    pub(crate) port: String,
+    pub(crate) bit: String,
+    /// Gold; its x is 1 where the bit is not compared.
+    pub(crate) gold: XLit,
+    pub(crate) imp: Lit,
+}
+
+impl Sides<'_> {
+    /// The declared bit behind each register latch, by side.
+    pub(crate) fn names(&self) -> NameTable {
+        let mut names = NameTable::new();
+        for (side, e) in [(Side::Gold, &self.ge), (Side::Impl, &self.ie)] {
+            for bit in e.regs.iter().flatten() {
+                if let Some(n) = &bit.name {
+                    names.insert(bit.value, side, n.clone());
+                    if let Some(f) = &bit.flat {
+                        names.insert_flat(bit.value, f.clone());
+                    }
+                    if bit.inverted {
+                        names.mark_inverted(bit.value);
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    /// `EQV0360` for each input of impl only that `read` (by variable) says is read.
+    pub(crate) fn check_free_impl(&self, read: &[bool]) -> Result<(), Vec<Diagnostic>> {
+        let diags: Vec<Diagnostic> = self
+            .free_impl
+            .iter()
+            .filter(|(_, lits)| lits.iter().any(|l| read[l.var() as usize]))
+            .map(|(name, _)| {
+                Diagnostic::new(
+                    EQV0360,
+                    format!(
+                        "the input port `{name}` is only in the implementation and a compared \
+                         output depends on it; hold it in `equiv.constants`"
+                    ),
+                )
+            })
+            .collect();
+        if diags.is_empty() {
+            Ok(())
+        } else {
+            Err(diags_cap(diags, "inputs of impl only"))
+        }
+    }
+
+    /// What the held inputs and the left out ports are.
+    pub(crate) fn held(&self) -> Held {
+        Held {
+            constants: self
+                .admit
+                .constants
+                .iter()
+                .map(|(&n, &value)| HeldInput {
+                    port: n.to_owned(),
+                    value,
+                    on: match (self.ins[0].contains_key(n), self.ins[1].contains_key(n)) {
+                        (true, true) => HeldOn::Both,
+                        (true, false) => HeldOn::GoldOnly,
+                        _ => HeldOn::ImplOnly,
+                    },
+                })
+                .collect(),
+            ignored_outputs: self.paired.ignored.clone(),
+            free_impl_inputs: self.free_impl.iter().map(|(n, _)| n.clone()).collect(),
+        }
+    }
+
+    /// The bits of the paired output ports with the drive of each side, in port then bit order:
+    /// the port, the label, gold and impl with their drives. A side without a drive drives the
+    /// bit; `None` when neither has one.
+    #[allow(clippy::type_complexity, reason = "one row of a table, read twice")]
+    fn outputs(
+        &self,
+        gold: &Model,
+        imp: &Model,
+    ) -> Result<Vec<(String, String, XLit, XLit, Option<(XLit, XLit)>)>, Vec<Diagnostic>> {
+        let gtop = &gold.modules[gold.top.index()];
+        let itop = &imp.modules[imp.top.index()];
+        let mut out = Vec::new();
+        for &(gi, ii) in &self.paired.outs {
+            let (gp, ip) = (&gtop.ports[gi], &itop.ports[ii]);
+            let name = gp.name.to_string();
+            let (Some(gb), Some(ib)) = (self.ge.sigs.get(&gp.sig), self.ie.sigs.get(&ip.sig))
+            else {
+                return Err(internal_msg(format!(
+                    "the output port `{name}` has no value"
+                )));
+            };
+            if gb.len() != ib.len() {
+                return Err(internal_msg(format!(
+                    "the output port `{name}` has {} bits in gold and {} in impl after encoding",
+                    gb.len(),
+                    ib.len()
+                )));
+            }
+            let (gd, id) = (self.ge.drives.get(&gp.sig), self.ie.drives.get(&ip.sig));
+            for (i, (gx, ix)) in gb.iter().zip(ib).enumerate() {
+                let label = bit_label(gold, gp, u32::try_from(i).unwrap_or(u32::MAX));
+                let drives = (gd.is_some() || id.is_some()).then(|| {
+                    // Either side can leave the bit undriven: a bit that has no drive entry is
+                    // driven (a plain net).
+                    let driven = XLit::defined(Lit::TRUE);
+                    (
+                        gd.and_then(|d| d.get(i)).copied().unwrap_or(driven),
+                        id.and_then(|d| d.get(i)).copied().unwrap_or(driven),
+                    )
+                });
+                out.push((name.clone(), label, *gx, *ix, drives));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Every compared bit: the output bits (a bit that either side can leave undriven gives its
+    /// enable, then its value where gold drives it), then the bits of the cell input pins.
+    pub(crate) fn compared(
+        &mut self,
+        gold: &Model,
+        imp: &Model,
+    ) -> Result<Vec<Compared>, Vec<Diagnostic>> {
+        let mut out = Vec::new();
+        for (port, bit, gx, ix, drives) in self.outputs(gold, imp)? {
+            let mut value = gx;
+            if let Some((gd, id)) = drives {
+                out.push(Compared {
+                    kind: BadKind::TristateEnable,
+                    port: port.clone(),
+                    bit: format!("{bit}.en"),
+                    gold: gd,
+                    imp: id.v,
+                });
+                // Gold drives a defined value: `gd.v` implies `!gd.x`.
+                let compared = self.b.and(gd.v, !gx.x);
+                value.x = !compared;
+            }
+            out.push(Compared {
+                kind: BadKind::Output,
+                port,
+                bit,
+                gold: value,
+                imp: ix.v,
+            });
+        }
+        for (base, bit, gx, ix) in cell_input_bits(&self.ge.cells, &self.ie.cells)? {
+            out.push(Compared {
+                kind: BadKind::CellInput,
+                port: base,
+                bit,
+                gold: gx,
+                imp: ix.v,
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// Makes the inputs of both designs.
+struct Inputs<'a, 's> {
+    shared: &'a mut Shared,
+    admit: &'a Admit<'s>,
+    /// The resets are plain inputs, for one step from any state.
+    free: bool,
+    /// The marker of the reset phase.
+    phase: Option<Lit>,
+}
+
+impl Inputs<'_, '_> {
+    /// The inputs of the ports of gold. Returns the input of each reset port with its name and
+    /// whether its active level is high.
+    fn of_gold(
+        &mut self,
+        b: &mut AigBuilder,
+        gold: &Model,
+        paired: &Paired,
+        spec: &MiterSpec,
+    ) -> Result<Vec<(String, bool, Lit)>, Vec<Diagnostic>> {
+        let mut reset_inputs = Vec::new();
+        let gtop = &gold.modules[gold.top.index()];
+        let levels: BTreeMap<&str, Level> =
+            spec.resets.iter().map(|(n, l)| (n.as_str(), *l)).collect();
+        for &pi in &paired.ins {
+            let port = &gtop.ports[pi];
+            let name = port.name.key();
+            let w = gtop.sigs[port.sig.index()].width;
+            let level = levels.get(name.as_str()).copied();
+            for i in 0..w {
+                if let Some(&v) = self.admit.constants.get(name.as_str()) {
+                    let held = if v { Lit::TRUE } else { Lit::FALSE };
+                    self.shared.bind_top(&name, i, held)?;
+                    continue;
+                }
+                let n = bit_name(&name, w, i);
+                let raw = b.input(n.clone());
+                if let Some(l) = level.filter(|_| self.phase.is_some() || self.free) {
+                    reset_inputs.push((n, l == Level::High, raw));
+                }
+                let lit = match (self.phase, level) {
+                    (Some(p), Some(Level::High)) => !b.and(!p, !raw),
+                    (Some(p), Some(Level::Low)) => b.and(!p, raw),
+                    _ => raw,
+                };
+                self.shared.bind_top(&name, i, lit)?;
+            }
+        }
+        Ok(reset_inputs)
+    }
+
+    /// The inputs of impl that gold has not: held at their constant, or free inputs that the
+    /// finished graph is checked for ([`Sides::check_free_impl`]).
+    fn of_impl(
+        &mut self,
+        b: &mut AigBuilder,
+        imp: &Model,
+        paired: &Paired,
+    ) -> Result<Vec<(String, Vec<Lit>)>, Vec<Diagnostic>> {
+        let itop = &imp.modules[imp.top.index()];
+        let mut free = Vec::new();
+        for (name, pi, held) in &paired.impl_ins {
+            let w = itop.sigs[itop.ports[*pi].sig.index()].width;
+            let mut lits = Vec::new();
+            for i in 0..w {
+                if *held {
+                    let v = self.admit.constants.get(name.as_str()).copied();
+                    let held = if v == Some(true) {
+                        Lit::TRUE
+                    } else {
+                        Lit::FALSE
+                    };
+                    self.shared.bind_top(name, i, held)?;
+                } else {
+                    let lit = b.input(bit_name(name, w, i));
+                    self.shared.bind_top(name, i, lit)?;
+                    lits.push(lit);
+                }
+            }
+            if !*held {
+                free.push((name.clone(), lits));
+            }
+        }
+        Ok(free)
+    }
+}
+
+/// The clock nets of both designs, or the diagnostics of both. The implementation has no side
+/// conditions.
+fn both_nets(
     gold: &Model,
     imp: &Model,
-    spec: &MiterSpec,
-    rules: &Rules,
-) -> Result<Miter, Vec<Diagnostic>> {
+    clock: &ClockSpec,
+    rules: Rules,
+) -> Result<(ClockNets, ClockNets), Vec<Diagnostic>> {
     if !imp.side_conditions.is_empty() {
         return Err(internal_msg(
             "the implementation has side conditions, which the miter does not lower".to_owned(),
         ));
     }
     let (gn, inn) = (
-        clock_nets_with(gold, &spec.clock, rules),
-        clock_nets_with(imp, &spec.clock, rules),
+        clock_nets_with(gold, clock, &rules),
+        clock_nets_with(imp, clock, &rules),
     );
     let (gn, inn) = match (gn, inn) {
         (Ok(g), Ok(i)) => (g, i),
@@ -783,11 +1051,32 @@ pub fn build(
             return Err(d);
         }
     };
+    Ok((gn, inn))
+}
+
+/// Pairs the ports, the cells and the resets of the two models and encodes both. With `one_step`
+/// (the gold register bits that read as x, [`Shared::one_step`]) the graph is one step from any state: the resets are plain inputs
+/// and there is no step counter.
+pub(crate) fn sides<'a>(
+    gold: &Model,
+    imp: &Model,
+    spec: &'a MiterSpec,
+    rules: Rules,
+    one_step: Option<&BTreeSet<RegBitRef>>,
+) -> Result<Sides<'a>, Vec<Diagnostic>> {
+    let mut shared = match one_step {
+        Some(stuck) => Shared::one_step(stuck.iter().map(|b| (b.reg, b.bit)).collect()),
+        None => Shared::new(),
+    };
+    let one_step = one_step.is_some();
+    let rules = &rules;
+    let (gn, inn) = both_nets(gold, imp, &spec.clock, *rules)?;
     let clock = match &spec.clock {
         ClockSpec::None => None,
         ClockSpec::One { port, .. } => Some(port.as_str()),
     };
     let gold_reg_origins = gn.reg_origins();
+    let (cell_input_bits, gold_registers) = gn.census();
     let ins = [ports_by_name(gold, Dir::In), ports_by_name(imp, Dir::In)];
     let admit = Admit::new(spec);
     let mut ports = Vec::new();
@@ -819,61 +1108,20 @@ pub fn build(
     }
 
     let mut b = AigBuilder::new();
-    let first = clock.map(|_| {
+    let first = clock.filter(|_| !one_step).map(|_| {
         let id = b.latch("first", Init::One);
         b.set_next(id, Lit::FALSE);
         b.latch_lit(id)
     });
     let phase = first.map(|f| reset_phase(&mut b, f, spec.reset_steps));
-    let mut shared = Shared::new();
-    let mut reset_inputs: Vec<(String, bool)> = Vec::new();
-    let gtop = &gold.modules[gold.top.index()];
-    let levels: BTreeMap<&str, Level> = spec.resets.iter().map(|(n, l)| (n.as_str(), *l)).collect();
-    for &pi in &paired.ins {
-        let port = &gtop.ports[pi];
-        let name = port.name.key();
-        let w = gtop.sigs[port.sig.index()].width;
-        let level = levels.get(name.as_str()).copied();
-        for i in 0..w {
-            if let Some(&v) = admit.constants.get(name.as_str()) {
-                shared.bind_top(&name, i, if v { Lit::TRUE } else { Lit::FALSE })?;
-                continue;
-            }
-            let n = bit_name(&name, w, i);
-            let raw = b.input(n.clone());
-            if let (Some(_), Some(l)) = (phase, level) {
-                reset_inputs.push((n, l == Level::High));
-            }
-            let lit = match (phase, level) {
-                (Some(p), Some(Level::High)) => !b.and(!p, !raw),
-                (Some(p), Some(Level::Low)) => b.and(!p, raw),
-                _ => raw,
-            };
-            shared.bind_top(&name, i, lit)?;
-        }
-    }
-
-    // The inputs of impl that gold has not: held at their constant, or free inputs that the
-    // finished graph is checked for (below).
-    let itop = &imp.modules[imp.top.index()];
-    let mut free_impl: Vec<(String, Vec<Lit>)> = Vec::new();
-    for (name, pi, held) in &paired.impl_ins {
-        let w = itop.sigs[itop.ports[*pi].sig.index()].width;
-        let mut lits = Vec::new();
-        for i in 0..w {
-            if *held {
-                let v = admit.constants.get(name.as_str()).copied().unwrap_or(false);
-                shared.bind_top(name, i, if v { Lit::TRUE } else { Lit::FALSE })?;
-            } else {
-                let lit = b.input(bit_name(name, w, i));
-                shared.bind_top(name, i, lit)?;
-                lits.push(lit);
-            }
-        }
-        if !*held {
-            free_impl.push((name.clone(), lits));
-        }
-    }
+    let mut inputs = Inputs {
+        shared: &mut shared,
+        admit: &admit,
+        free: one_step,
+        phase,
+    };
+    let reset_inputs = inputs.of_gold(&mut b, gold, &paired, spec)?;
+    let free_impl = inputs.of_impl(&mut b, imp, &paired)?;
 
     let tagged = |side: &'static str| move |d: Vec<Diagnostic>| tag(side, d).collect::<Vec<_>>();
     let (gold_starts, imp_starts) = start_maps(&spec.start_pairs)?;
@@ -885,6 +1133,7 @@ pub fn build(
     let ge = one_clock_shared(gold, &gn, Encoding::Dual, rules, &mut b, &mut shared)
         .map_err(tagged("gold"))?;
     let gold_inputs = gold_inputs..b.num_inputs();
+    let gold_end = b.num_vars();
     check_starts_used(&shared, pairs, gold_starts.len(), "gold")?;
     if let Some(f) = pairs {
         shared.set_starts(f, imp_starts.clone());
@@ -897,8 +1146,57 @@ pub fn build(
         .iter()
         .map(|(&(reg, bit), &l)| (RegBitRef { reg, bit }, l))
         .collect();
+    Ok(Sides {
+        b,
+        first,
+        phase,
+        paired,
+        admit,
+        ins,
+        ge,
+        ie,
+        shared,
+        gold_inputs,
+        gold_end,
+        gold_reg_origins,
+        cell_input_bits,
+        gold_registers,
+        reset_inputs,
+        free_impl,
+        start_inputs,
+    })
+}
+
+/// Builds the miter and the cover model.
+///
+/// # Errors
+///
+/// The diagnostics of the clock trace and of the encoder for either side (their messages start
+/// with `gold:` or `impl:`), `EQV0319` among them for a clock port that is missing or not one
+/// bit; `EQV0323` for a top port or a cell pin that is on one side only, `EQV0324` for a width
+/// that differs, `EQV0325` for a cell instance without a partner, `EQV0327` for paired
+/// instances of different cells, `EQV0328` for an instance name bound twice on one side,
+/// `EQV0326` for a reset port that is not a one-bit input, `EQV0329` for resets without a
+/// clock, `EQV0330` for a reset that names the clock and `EQV0331` for a reset named twice.
+/// `EQV0320` for a broken invariant of the encoding (a missing value, a bit count that differs
+/// after pairing, an input bound twice).
+///
+/// # Panics
+///
+/// Never on a valid model; an index of a paired port is checked by the pairing.
+pub fn build(
+    gold: &Model,
+    imp: &Model,
+    spec: &MiterSpec,
+    rules: &Rules,
+) -> Result<Miter, Vec<Diagnostic>> {
+    let mut sides = sides(gold, imp, spec, *rules, None)?;
+    let names = sides.names();
+    let outputs = sides.outputs(gold, imp)?;
+    let mut b = std::mem::take(&mut sides.b);
+    let (first, phase) = (sides.first, sides.phase);
     let mut reg_bits = BTreeMap::new();
-    for (side, e) in [(Side::Gold, &ge), (Side::Impl, &ie)] {
+    for (side, e) in [(Side::Gold, &sides.ge), (Side::Impl, &sides.ie)] {
         for (ri, bits) in e.regs.iter().enumerate() {
             for (k, bit) in bits.iter().enumerate() {
                 let r = RegBitRef {
@@ -910,74 +1208,20 @@ pub fn build(
         }
     }
 
-    let mut names = NameTable::new();
-    for (side, e) in [(Side::Gold, &ge), (Side::Impl, &ie)] {
-        for bit in e.regs.iter().flatten() {
-            if let Some(n) = &bit.name {
-                names.insert(bit.value, side, n.clone());
-                if let Some(f) = &bit.flat {
-                    names.insert_flat(bit.value, f.clone());
-                }
-                if bit.inverted {
-                    names.mark_inverted(bit.value);
-                }
-            }
-        }
-    }
-
     let mut props = Props::default();
     {
         let mut g = G::new(&mut b);
-        for &(gi, ii) in &paired.outs {
-            let (gp, ip) = (&gtop.ports[gi], &itop.ports[ii]);
-            let name = gp.name.to_string();
-            let (Some(gb), Some(ib)) = (ge.sigs.get(&gp.sig), ie.sigs.get(&ip.sig)) else {
-                return Err(internal_msg(format!(
-                    "the output port `{name}` has no value"
-                )));
-            };
-            if gb.len() != ib.len() {
-                return Err(internal_msg(format!(
-                    "the output port `{name}` has {} bits in gold and {} in impl after encoding",
-                    gb.len(),
-                    ib.len()
-                )));
-            }
-            let (gd, id) = (ge.drives.get(&gp.sig), ie.drives.get(&ip.sig));
-            for (i, (gx, ix)) in gb.iter().zip(ib).enumerate() {
-                let label = bit_label(gold, gp, u32::try_from(i).unwrap_or(u32::MAX));
-                if gd.is_none() && id.is_none() {
-                    props.add(
-                        &mut g,
-                        first,
-                        phase,
-                        BadKind::Output,
-                        *gx,
-                        *ix,
-                        &name,
-                        label,
-                    );
-                } else {
-                    // Either side can leave the bit undriven: a bit that has no drive entry is
-                    // driven (a plain net).
-                    let driven = XLit::defined(Lit::TRUE);
-                    let gdrive = gd.and_then(|d| d.get(i)).copied().unwrap_or(driven);
-                    let idrive = id.and_then(|d| d.get(i)).copied().unwrap_or(driven);
-                    props.add_tristate(
-                        &mut g,
-                        first,
-                        phase,
-                        (*gx, gdrive),
-                        (*ix, idrive),
-                        &name,
-                        label,
-                    );
+        for (name, label, gx, ix, drives) in outputs {
+            match drives {
+                None => props.add(&mut g, first, phase, BadKind::Output, gx, ix, &name, label),
+                Some((gd, id)) => {
+                    props.add_tristate(&mut g, first, phase, (gx, gd), (ix, id), &name, label);
                 }
             }
         }
-        cell_input_props(&ge.cells, &ie.cells, &mut g, first, &mut props)?;
+        cell_input_props(&sides.ge.cells, &sides.ie.cells, &mut g, first, &mut props)?;
         // Last, so that the bads of the outputs and the cell inputs keep their places.
-        props.add_side_conditions(&mut g, gold, &ge.side_signals);
+        props.add_side_conditions(&mut g, gold, &sides.ge.side_signals);
     }
     let Props {
         model_bads,
@@ -991,7 +1235,7 @@ pub fn build(
         o.bad = first_side + k;
     }
 
-    let rails = rail_map(&mut b, &ge);
+    let rails = rail_map(&mut b, &sides.ge);
     let mut cover = b.clone();
     for (n, l) in model_bads {
         b.bad(n, l);
@@ -1003,46 +1247,14 @@ pub fn build(
     let gold_frees = model
         .inputs()
         .enumerate()
-        .filter(|(k, (name, _))| gold_inputs.contains(k) && name.starts_with("free"))
+        .filter(|(k, (name, _))| sides.gold_inputs.contains(k) && name.starts_with("free"))
         .map(|(_, (_, var))| Lit::new(var, false))
         .collect();
     let cover = cover.finish().map_err(|e| internal(&e))?;
-    if !free_impl.is_empty() {
-        let read = read_by_bads(&model);
-        let diags: Vec<Diagnostic> = free_impl
-            .iter()
-            .filter(|(_, lits)| lits.iter().any(|l| read[l.var() as usize]))
-            .map(|(name, _)| {
-                Diagnostic::new(
-                    EQV0360,
-                    format!(
-                        "the input port `{name}` is only in the implementation and a compared \
-                         output depends on it; hold it in `equiv.constants`"
-                    ),
-                )
-            })
-            .collect();
-        if !diags.is_empty() {
-            return Err(diags_cap(diags, "inputs of impl only"));
-        }
+    if !sides.free_impl.is_empty() {
+        sides.check_free_impl(&read_by_bads(&model))?;
     }
-    let held = Held {
-        constants: admit
-            .constants
-            .iter()
-            .map(|(&n, &value)| HeldInput {
-                port: n.to_owned(),
-                value,
-                on: match (ins[0].contains_key(n), ins[1].contains_key(n)) {
-                    (true, true) => HeldOn::Both,
-                    (true, false) => HeldOn::GoldOnly,
-                    _ => HeldOn::ImplOnly,
-                },
-            })
-            .collect(),
-        ignored_outputs: paired.ignored.clone(),
-        free_impl_inputs: free_impl.iter().map(|(n, _)| n.clone()).collect(),
-    };
+    let held = sides.held();
     Ok(Miter {
         model,
         cover,
@@ -1052,11 +1264,15 @@ pub fn build(
         names,
         rails,
         reg_bits,
-        start_inputs,
+        start_inputs: sides.start_inputs,
         gold_frees,
-        gold_reg_origins,
+        gold_reg_origins: sides.gold_reg_origins,
         held,
-        reset_inputs,
+        reset_inputs: sides
+            .reset_inputs
+            .into_iter()
+            .map(|(n, high, _)| (n, high))
+            .collect(),
     })
 }
 
@@ -1137,11 +1353,11 @@ fn check_starts_used(
     )])
 }
 
-fn internal(e: &sc_equiv_aig::AigError) -> Vec<Diagnostic> {
+pub(crate) fn internal(e: &sc_equiv_aig::AigError) -> Vec<Diagnostic> {
     internal_msg(format!("the miter is not a valid graph: {e}"))
 }
 
-fn internal_msg(message: String) -> Vec<Diagnostic> {
+pub(crate) fn internal_msg(message: String) -> Vec<Diagnostic> {
     vec![Diagnostic::new(EQV0320, message)]
 }
 
@@ -1289,16 +1505,15 @@ impl Props {
     }
 }
 
-/// The properties of every bit of every cell input pin, in the order of the pins of gold. The
+/// A bit of a cell input pin: the name of the pin, the name of the bit, gold and impl.
+type PinBit = (String, String, XLit, XLit);
+
+/// Every bit of every cell input pin, in the order of the pins of gold: the name of the pin, the
+/// name of the bit, gold and impl. The
 /// pairing has checked that both sides have the pins with the same widths, so a pin without a
 /// partner, without values or with another number of bits is an internal error.
-fn cell_input_props(
-    gold: &[CellPin],
-    imp: &[CellPin],
-    g: &mut G<'_>,
-    first: Option<Lit>,
-    props: &mut Props,
-) -> Result<(), Vec<Diagnostic>> {
+fn cell_input_bits(gold: &[CellPin], imp: &[CellPin]) -> Result<Vec<PinBit>, Vec<Diagnostic>> {
+    let mut out = Vec::new();
     let theirs: BTreeMap<(&HierPath, &str), &CellPin> = imp
         .iter()
         .filter(|p| p.dir == Dir::In)
@@ -1326,9 +1541,7 @@ fn cell_input_props(
         let w = u32::try_from(p.bits.len()).unwrap_or(u32::MAX);
         for (i, (a, c)) in p.bits.iter().zip(&q.bits).enumerate() {
             let bit = bit_name(&base, w, u32::try_from(i).unwrap_or(u32::MAX));
-            // No reset phase mask: the shared cell outputs are sound only while the cell inputs
-            // agree in every step (see the module description).
-            props.add(g, first, None, BadKind::CellInput, *a, *c, &base, bit);
+            out.push((base.clone(), bit, *a, *c));
         }
     }
     if used != theirs.len() {
@@ -1336,6 +1549,22 @@ fn cell_input_props(
             "impl has {} cell input pins and gold {used} after pairing",
             theirs.len()
         )));
+    }
+    Ok(out)
+}
+
+/// The properties of every bit of every cell input pin ([`cell_input_bits`]).
+fn cell_input_props(
+    gold: &[CellPin],
+    imp: &[CellPin],
+    g: &mut G<'_>,
+    first: Option<Lit>,
+    props: &mut Props,
+) -> Result<(), Vec<Diagnostic>> {
+    for (base, bit, a, c) in cell_input_bits(gold, imp)? {
+        // No reset phase mask: the shared cell outputs are sound only while the cell inputs agree
+        // in every step (see the module description).
+        props.add(g, first, None, BadKind::CellInput, a, c, &base, bit);
     }
     Ok(())
 }

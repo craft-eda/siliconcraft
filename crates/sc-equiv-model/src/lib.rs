@@ -12,6 +12,7 @@ pub mod name;
 pub mod profile;
 pub mod rules;
 pub mod seq;
+pub mod step;
 pub mod verify;
 pub mod wires;
 

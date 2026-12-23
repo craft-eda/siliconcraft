@@ -70,6 +70,9 @@ pub enum Mutation {
     /// An x condition of a conditional, or an x control of a register, gives a defined bit where
     /// the two values it chooses between are defined but differ.
     CondOnXIgnoresArms,
+    /// The free input of the undefined part of a dynamic slice ([`crate::blast::fill`]) is also
+    /// read inside the value, where the slice is defined.
+    FillInsideTheValue,
     /// A fused sum builds a subtracted bit as a complemented bit without the borrow in the
     /// constant row.
     FuseDropsBorrow,
@@ -116,6 +119,21 @@ pub enum Mutation {
     CarryReadsType,
 }
 
+/// What the value rail of a gold bit holds where its x rail is 1. The x rails and every defined
+/// bit are the same functions in both, so a proof means the same.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum ValueRail {
+    /// The two-valued operator on the value rails of the operands, whatever their x rails say.
+    /// The check of one cone at a time reads it.
+    #[default]
+    TwoValued,
+    /// As `TwoValued`, but a comparison, a logical operator and a selector read an x bit of an
+    /// operand as "not known": the bit takes no part, and an x condition takes the first arm.
+    /// The induction over the whole design reads it: its lemmas are chosen by simulation and
+    /// it keeps fewer of them on the other rail.
+    KnownBits,
+}
+
 /// The rule set the blasters apply.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Rules {
@@ -126,6 +144,11 @@ pub struct Rules {
     /// Whether a sum of several terms, or a sum with a product, is one counter tree and one
     /// final adder, as synthesis lowers it (`blast::fuse`): a structure, never a function.
     fuse_sums: bool,
+    /// The value rail of gold under an x.
+    value_rail: ValueRail,
+    /// Whether `?:` over an unpacked aggregate with an x condition merges bit by bit, as over any
+    /// other value ([`Rules::with_plain_aggregates`]).
+    plain_aggregates: bool,
 }
 
 impl Rules {
@@ -137,6 +160,8 @@ impl Rules {
             mutation: None,
             mul: MulArch::default(),
             fuse_sums: true,
+            value_rail: ValueRail::TwoValued,
+            plain_aggregates: false,
         }
     }
 
@@ -167,6 +192,37 @@ impl Rules {
         self.fuse_sums
     }
 
+    /// The same rules with the value rail `rail`. No defined bit and no x rail changes.
+    #[must_use]
+    pub fn with_value_rail(mut self, rail: ValueRail) -> Rules {
+        self.value_rail = rail;
+        self
+    }
+
+    /// Whether a comparison or a selector leaves the x bits of its operands out of its value
+    /// ([`ValueRail::KnownBits`]).
+    #[must_use]
+    pub fn known_bits(&self) -> bool {
+        self.value_rail == ValueRail::KnownBits
+    }
+
+    /// The same rules with `on` for the merge of unpacked aggregates. The rule of IEEE 1800-2023
+    /// 11.4.11 lets an x match an x, so more x in the operands can make a result bit defined. The
+    /// check of one cone at a time needs that this never happens. The plain merge has a defined bit,
+    /// with the same value, wherever the rule of the aggregates has one, so what is proved with it
+    /// holds under the rule. Read by the RTL mapping.
+    #[must_use]
+    pub fn with_plain_aggregates(mut self, on: bool) -> Rules {
+        self.plain_aggregates = on;
+        self
+    }
+
+    /// Whether `?:` over an unpacked aggregate is the plain merge.
+    #[must_use]
+    pub fn plain_aggregates(&self) -> bool {
+        self.plain_aggregates
+    }
+
     /// The exact rules with one seeded fault.
     #[cfg(feature = "mutation-controls")]
     #[must_use]
@@ -175,6 +231,8 @@ impl Rules {
             mutation: Some(mutation),
             mul: MulArch::default(),
             fuse_sums: true,
+            value_rail: ValueRail::TwoValued,
+            plain_aggregates: false,
         }
     }
 

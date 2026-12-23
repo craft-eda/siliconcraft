@@ -55,14 +55,20 @@ A select with wildcard labels decides labels that cannot overlap without enumera
 
 ### The value of an x bit
 
-The value rail of a bit whose x rail is 1 has no meaning: no verdict depends on it, so the model is free to choose it. The rule: the value rail of a result is the two-valued operator on the value rails of the operands, and a bit that an operator makes x itself is 0. So gold computes, behind an x, what the RTL computes when the x is a 0. Where synthesis resolves an x to 0 too, an inner signal of the netlist has an equal value rail in gold, which the search needs to merge the two ([Search](/design/equivalence-check/search/)). Our measurement on one lane of `cvfpu.full` (sky130 netlist of our flow, whose format registers can hold values that no table has): 515 of the 659 XOR signals at level 40 or more have an equal gold signal; with a value rail that leaves x bits out of `==`, `!`, `&&` and `||` and takes the first arm of an unknown condition it is 1.
+The value rail of a bit whose x rail is 1 has no meaning: no verdict depends on it, so the model is free to choose it. There are two choices (`rules::ValueRail`), and one encoder with one x rail for both.
 
-Two properties of the x rules make this sound:
+- `TwoValued`, the rule of the engine `cones` ([One check for each cone](/design/equivalence-check/cones/)): the value rail of a result is the two-valued operator on the value rails of the operands, and a bit that an operator makes x itself is 0. So gold computes, behind an x, what the RTL computes when the x is a 0. Where synthesis resolves an x to 0 too, an inner signal of the netlist has an equal value rail in gold, which the search needs to merge the two ([Search](/design/equivalence-check/search/)). Our measurement on one lane of `cvfpu.full` (sky130 netlist of our flow, whose format registers can hold values that no table has): 515 of the 659 XOR signals at level 40 or more have an equal gold signal; with a value rail that leaves x bits out of `==`, `!`, `&&` and `||` and takes the first arm of an unknown condition it is 1.
+
+- `KnownBits`, the rule of the engines that search for an induction: the logical operators, equality, the wildcard equality and the select leave x bits out, so the two rails share gates. Every other operator is as in the first rule.
+
+Two properties of the x rules make both sound:
 
 - (a) No x rail depends on the value rail of an operand bit that is x. So the choice of a value rail changes no x rail anywhere.
 - (b) Where the x rail of a result bit is 0, the two-valued operator gives the same bit for every value of the operand bits that are x. So the value rail of a defined bit is the value of the rules above, whatever the value rails under an x hold.
 
 `TwoState` is the exception to (b): its two-valued operator is the identity, but an x bit gives a defined 0. Its value rail therefore reads the x rail (`v & !x`).
+
+The value rail of `TwoValued`:
 
 | Place | Value rail |
 |---|---|
@@ -78,9 +84,9 @@ Two properties of the x rules make this sound:
 
 The checks give every x bit both values of its value rail and compare both rails of the result with the clauses: every operator on every value of small operands, random graphs of all kinds of operators, a register with every control behind two clock gates, and a net with two drivers.
 
-The cost: the two rails share fewer gates. An x rail tests its operands behind their x rails (`v & !x`), the value rail does not, so a comparison or a select whose operands may be x has the logic twice. Our measurement (sky130 netlists of our flow, default budgets) against a value rail that leaves x bits out:
+Why there are two. With `TwoValued` the two rails share fewer gates. An x rail tests its operands behind their x rails (`v & !x`), the value rail does not, so a comparison or a select whose operands may be x has the logic twice. Our measurement (sky130 netlists of our flow, default budgets, engine `induct`):
 
-| | This rule | x bits left out |
+| | `TwoValued` | `KnownBits` |
 |---|---|---|
 | `ibex.minimal`, outputs proved, of 394 | 134 (260 undecided) | 394 |
 | `ibex.minimal`, simulation seeds 1 to 8: runs whose first induction loop proves every output | 0 | 3 |
@@ -88,9 +94,11 @@ The cost: the two rails share fewer gates. An x rail tests its operands behind t
 | `cv32e40p.default`, outputs proved, of 232 | 232 | 232 |
 | `cv32e40p.default`, CPU | 549 s | 417 s |
 
-The open outputs of `ibex.minimal` follow from the register pairs behind its multiplier, whose step calls run out of conflicts. On random patterns with every register defined, both rules give the same number of gold signal bits with an equal netlist signal there (366,409 of 382,379), so the choice of 0 is not the reason.
+So the engines of the induction keep `KnownBits`. The open outputs of `ibex.minimal` follow from the register pairs behind its multiplier, whose step calls run out of conflicts. On random patterns with every register defined, both rules give the same number of gold signal bits with an equal netlist signal there (366,409 of 382,379), so the choice of 0 is not the reason.
 
-What would change the rule: the result on `ibex.minimal`, or a synthesis flow that resolves x by another choice (for example the first arm of an unknown select), which would need another value in place of the 0.
+The engine `cones` reads registers without an x rail and asks no question about pairs of registers, so it does not pay this cost, and it needs a gold value that is a function of the values of the registers.
+
+What would change it: one rule for all engines once the engine `cones` is the default, or a synthesis flow that resolves x by another choice (for example the first arm of an unknown select), which would need another value in place of the 0.
 
 ### State
 

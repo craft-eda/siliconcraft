@@ -1441,6 +1441,7 @@ fn conditional(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     let a = arm(ctx, e, left, ty)?;
     let b = arm(ctx, e, right, ty)?;
     if !ctx.is_defined(sel)
+        && !ctx.rules.plain_aggregates()
         && let Some(agg) = ctx.aggregate_units(e)?
     {
         return cond_aggregate(ctx, sel, a, b, ty, agg);

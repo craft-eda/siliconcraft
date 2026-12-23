@@ -20,6 +20,7 @@ Layer 3, see `xtask/layers.toml`. The equivalence model: the IR, the x rules, bi
 
 ## Encodings and rules
 
+- `step` builds the graph of one step with a two-valued gold state, from the same `miter::sides` as the miter; it refuses what the argument of `design/equivalence-check/cones.md` does not cover (`EQV0320`). An operator that is not monotone in the order "x or equal" needs a refusal there.
 - Two encodings: `Dual` (gold: a value literal and an x literal per bit, IEEE 1800 four-state tables) and `Two` (impl: two-valued, the x literal is `Lit::FALSE`, every x source is a free value).
 - Propagation is exact per the rule of the semantics page, never more and never less x. `Rules::exact()` is the only rule set that ships.
 - Feature `mutation-controls` turns on `Rules::mutated(Mutation)` for the mutation control tests. It is enabled only through dev-dependency edges (Task 24 checks it), never by a normal dependency of `sc-equiv` or `sc-app`.

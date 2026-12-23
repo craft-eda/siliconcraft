@@ -9,6 +9,11 @@ fn random_graphs_keep_both_rails() {
 }
 
 #[test]
+fn the_rail_of_the_known_bits_keeps_every_defined_bit() {
+    assert_eq!(rails::check_known_bits(&Rules::exact()), Ok(()));
+}
+
+#[test]
 fn registers_and_clock_gates_keep_both_rails() {
     assert_eq!(rails::check_registers(&Rules::exact()), Ok(()));
 }

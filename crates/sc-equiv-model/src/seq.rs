@@ -73,7 +73,7 @@
     reason = "bits a, b, d, e, g, s are the names of the rules; Rules is passed by reference like in the blasters"
 )]
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
@@ -81,6 +81,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::hier_name::HierPath;
 
 use crate::aig::{AigBuilder, Init, LatchId, Lit};
+use crate::blast::fill::Fills;
 use crate::blast::logic::{self, G, Hook, mutated};
 use crate::blast::{self, Blasted, Encoding, Refusal, XLit};
 use crate::clock_gate::{self, Gates, NetSrc};
@@ -724,6 +725,21 @@ impl ClockNets {
             .map(|o| (f.path_mod[o.path as usize], o.index))
             .collect()
     }
+
+    /// The bits of the input pins of the library cells that are not modelled (without their clock
+    /// pins, which are no value), and of every register in order its width and whether it has an
+    /// initial value.
+    pub(crate) fn census(&self) -> (u64, Vec<(u32, bool)>) {
+        let f = &self.flat;
+        let pins = f.cell_in.iter().map(|c| u64::from(f.width(c.3))).sum();
+        let regs = f
+            .module
+            .regs
+            .iter()
+            .map(|r| (f.width(r.q), r.init.is_some()))
+            .collect();
+        (pins, regs)
+    }
 }
 
 /// Traces the top clock port through instance ports, identity copies and recognised clock
@@ -1120,6 +1136,7 @@ fn reg_state(
     label: &str,
     width: u32,
     init: Option<&Bits4>,
+    one_step: bool,
 ) -> State {
     let mut stored = Vec::new();
     let mut ids = Vec::new();
@@ -1131,6 +1148,9 @@ fn reg_state(
             format!("{label}[{i}]")
         };
         let (vi, xi) = match (enc, bit) {
+            (Encoding::Dual, Some(Bit4::Zero)) if one_step => (Init::Zero, None),
+            (Encoding::Dual, Some(Bit4::One)) if one_step => (Init::One, None),
+            (Encoding::Dual, _) if one_step => (Init::Free, None),
             (Encoding::Dual, None) => {
                 let (v, x) = unreset_gold_start(rules);
                 (v, Some(x))
@@ -1236,6 +1256,10 @@ pub struct Shared {
     top: BTreeMap<(String, u32), Lit>,
     cells: BTreeMap<(HierPath, String, u32), Lit>,
     starts: Starts,
+    /// The undefined bits of the gold side, for the encoding of one step ([`Shared::one_step`]).
+    fills: Option<Fills>,
+    /// The gold register bits (register, bit) that read as x in the encoding of one step.
+    stuck: BTreeSet<(u32, u32)>,
 }
 
 /// The paired starts of a miter (rule "paired start"): a register bit of this side that is
@@ -1258,6 +1282,25 @@ impl Shared {
     #[must_use]
     pub fn new() -> Shared {
         Shared::default()
+    }
+
+    /// An empty table for the encoding of one step from any state. A gold register then has no
+    /// x rail: it holds a 0 or a 1, and the x of its next value is only reported
+    /// ([`RegBit::undefined`]). Each undefined bit that gold makes is a free input
+    /// ([`crate::blast::fill`]). The bits in `stuck` (register, bit) read as x.
+    #[must_use]
+    pub fn one_step(stuck: BTreeSet<(u32, u32)>) -> Shared {
+        Shared {
+            fills: Some(Fills::default()),
+            stuck,
+            ..Shared::default()
+        }
+    }
+
+    /// The undefined bits of the gold side encoded with [`Shared::one_step`].
+    #[must_use]
+    pub fn take_fills(&mut self) -> Fills {
+        self.fills.take().unwrap_or_default()
     }
 
     /// Sets the paired starts of the side encoded next: each entry maps a (register, bit) of
@@ -1343,6 +1386,9 @@ pub struct RegBit {
     pub value: LatchId,
     /// The latch of the x rail (dual encoding).
     pub x: Option<LatchId>,
+    /// The x of the next value of a gold bit without an x latch ([`Shared::one_step`]); 0 for
+    /// every other bit.
+    pub undefined: Lit,
 }
 
 /// What [`one_clock_shared`] returns.
@@ -1580,6 +1626,7 @@ fn encode(
     }
 
     // Register state: the stored value of every register is an input of the nodes.
+    let one_step = enc == Encoding::Dual && shared.as_ref().is_some_and(|s| s.fills.is_some());
     let mut states: Vec<State> = Vec::with_capacity(fm.regs.len());
     let mut stored: HashSet<SigId> = HashSet::new();
     for (i, r) in fm.regs.iter().enumerate() {
@@ -1597,7 +1644,16 @@ fn encode(
             &label,
             flat.width(r.q),
             r.init.as_ref(),
+            one_step,
         ));
+        if let Some(sh) = shared.as_deref().filter(|_| one_step) {
+            let reg = u32::try_from(i).unwrap_or(u32::MAX);
+            for (b, k) in states[i].stored.iter_mut().zip(0..) {
+                if sh.stuck.contains(&(reg, k)) {
+                    b.x = Lit::TRUE;
+                }
+            }
+        }
         if let Some(sh) = shared.as_deref_mut() {
             pair_starts(sh, aig, flat, i, r, &label, &mut states[i])?;
         }
@@ -1656,6 +1712,10 @@ fn encode(
             &input_z,
             spans.as_mut(),
             Some(&external),
+            shared
+                .as_deref_mut()
+                .filter(|_| one_step)
+                .and_then(|s| s.fills.as_mut()),
         )
         .map_err(|e| {
             let at = match &e {
@@ -1720,6 +1780,7 @@ fn encode(
     // Next states.
     let next_first = aig.num_vars();
     let mut nexts: Vec<(LatchId, Lit)> = Vec::new();
+    let mut undefined: Vec<Vec<Lit>> = Vec::with_capacity(fm.regs.len());
     for (ri, r) in fm.regs.iter().enumerate() {
         let st = &states[ri];
         let d = values
@@ -1764,6 +1825,11 @@ fn encode(
             let sel = async_ctl(&mut g, rules, *sel);
             next = mux_x(&mut g, rules, sel, v, &next);
         }
+        undefined.push(if one_step {
+            next.iter().map(|b| b.x).collect()
+        } else {
+            vec![Lit::FALSE; next.len()]
+        });
         for (k, (v, x)) in st.ids.iter().enumerate() {
             nexts.push((*v, next[k].v));
             if let Some(x) = x {
@@ -1863,6 +1929,7 @@ fn encode(
                             inverted: *inverted,
                             value: *v,
                             x: *x,
+                            undefined: undefined[ri][k],
                         };
                     }
                     RegBit {
@@ -1879,6 +1946,7 @@ fn encode(
                         inverted: false,
                         value: *v,
                         x: *x,
+                        undefined: undefined[ri][k],
                     }
                 })
                 .collect()

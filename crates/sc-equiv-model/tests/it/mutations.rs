@@ -23,7 +23,7 @@ compile_error!("tests/it/mutations.rs needs the feature mutation-controls");
 
 use crate::rules;
 
-use rules::{arith, fuse, logic, rails, seq};
+use rules::{arith, fuse, logic, rails, seq, step};
 use sc_equiv_model::rules::{Mutation, Rules};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -417,8 +417,10 @@ fn all_checks() -> Vec<Check> {
     ];
     let rails: &[Check] = &[
         ("rails::check_graphs", rails::check_graphs),
+        ("rails::check_known_bits", rails::check_known_bits),
         ("rails::check_registers", rails::check_registers),
         ("rails::check_three_state_net", rails::check_three_state_net),
+        ("step::check_fills", step::check_fills),
     ];
     [logic, seq, arith, fuse, rails].concat()
 }
@@ -454,6 +456,7 @@ fn place(m: Mutation) -> Place {
         | Mutation::EqMismatchReadsX
         | Mutation::EqValueSkipsX
         | Mutation::CondOnXIgnoresArms
+        | Mutation::FillInsideTheValue
         | Mutation::FuseDropsBorrow
         | Mutation::FuseReversesTerms
         | Mutation::FuseDropsProductRow
@@ -577,6 +580,7 @@ const MODEL_LEVEL: &[(Mutation, &str)] = &[
     (Mutation::EqMismatchReadsX, "logic::check_eq"),
     (Mutation::EqValueSkipsX, "logic::check_eq"),
     (Mutation::CondOnXIgnoresArms, "rails::check_registers"),
+    (Mutation::FillInsideTheValue, "step::check_fills"),
 ];
 
 /// Mapping-level mutations, each with the test of `crates/sc-equiv-rtl/tests/` that catches it.
@@ -689,6 +693,7 @@ model_mutation_tests! {
     model_mutation_eq_mismatch_reads_x_is_caught => Mutation::EqMismatchReadsX,
     model_mutation_eq_value_skips_x_is_caught => Mutation::EqValueSkipsX,
     model_mutation_cond_on_x_ignores_arms_is_caught => Mutation::CondOnXIgnoresArms,
+    model_mutation_fill_inside_the_value_is_caught => Mutation::FillInsideTheValue,
     model_mutation_fuse_drops_borrow_is_caught => Mutation::FuseDropsBorrow,
     model_mutation_fuse_reverses_terms_is_caught => Mutation::FuseReversesTerms,
     model_mutation_fuse_drops_product_row_is_caught => Mutation::FuseDropsProductRow,
@@ -775,7 +780,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 44, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 45, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");

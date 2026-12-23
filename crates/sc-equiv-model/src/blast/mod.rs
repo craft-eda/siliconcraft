@@ -20,6 +20,7 @@ use crate::ir::{Bit4, Module, Op, SigId};
 use crate::rules::Rules;
 
 pub mod arith;
+pub mod fill;
 pub mod fuse;
 pub mod logic;
 pub mod mul;
@@ -292,6 +293,7 @@ pub fn comb(
         design_has_z || m.has_z_source(),
         None,
         None,
+        None,
     )
     .map(|(b, _)| b)
 }
@@ -310,7 +312,9 @@ pub fn comb_with_z(
     inputs: &BTreeMap<SigId, Vec<XLit>>,
     input_z: &BTreeMap<SigId, Vec<bool>>,
 ) -> Result<(Blasted, BTreeMap<SigId, Vec<bool>>), Refusal> {
-    comb_inner(m, enc, *rules, aig, inputs, input_z, false, None, None)
+    comb_inner(
+        m, enc, *rules, aig, inputs, input_z, false, None, None, None,
+    )
 }
 
 /// As [`comb_with_z`], and records for each node the AIG variables its blast added: `spans[i]`
@@ -328,8 +332,11 @@ pub(crate) fn comb_with_z_spans(
     input_z: &BTreeMap<SigId, Vec<bool>>,
     spans: Option<&mut Vec<(u32, u32)>>,
     fuse: Option<&[SigId]>,
+    fills: Option<&mut fill::Fills>,
 ) -> Result<(Blasted, BTreeMap<SigId, Vec<bool>>), Refusal> {
-    comb_inner(m, enc, rules, aig, inputs, input_z, false, spans, fuse)
+    comb_inner(
+        m, enc, rules, aig, inputs, input_z, false, spans, fuse, fills,
+    )
 }
 
 /// As [`comb`], and builds the sums that `Rules::fuse_sums` says as counter trees (see
@@ -359,6 +366,7 @@ pub fn comb_fused(
         m.has_z_source(),
         None,
         Some(external),
+        None,
     )
     .map(|(b, _)| b)
 }
@@ -379,7 +387,10 @@ pub fn comb_z(
     inputs: &BTreeMap<SigId, Vec<XLit>>,
     input_z: &BTreeMap<SigId, Vec<bool>>,
 ) -> Result<Blasted, Refusal> {
-    comb_inner(m, enc, *rules, aig, inputs, input_z, false, None, None).map(|(b, _)| b)
+    comb_inner(
+        m, enc, *rules, aig, inputs, input_z, false, None, None, None,
+    )
+    .map(|(b, _)| b)
 }
 
 #[allow(
@@ -397,6 +408,7 @@ fn comb_inner(
     z_source: bool,
     mut spans: Option<&mut Vec<(u32, u32)>>,
     fuse: Option<&[SigId]>,
+    mut fills: Option<&mut fill::Fills>,
 ) -> Result<(Blasted, BTreeMap<SigId, Vec<bool>>), Refusal> {
     if let Some(s) = spans.as_deref_mut() {
         s.clear();
@@ -481,9 +493,27 @@ fn comb_inner(
         }
         let n = eff.get(&i).unwrap_or(&m.nodes[i]);
         let first_var = aig.num_vars();
+        let arms = match fills.as_deref_mut() {
+            Some(f) => {
+                let around = fill::Around {
+                    module: m,
+                    def: &def,
+                    users: &users,
+                    values: &values,
+                };
+                f.arms(&around, i, n, aig)
+            }
+            None => BTreeMap::new(),
+        };
         let args: Vec<&[XLit]> = reads(i)
             .iter()
-            .map(|s| values.get(s).map(Vec::as_slice).unwrap_or_default())
+            .enumerate()
+            .map(|(k, s)| {
+                arms.get(&k)
+                    .or_else(|| values.get(s))
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+            })
             .collect();
         let width = m.sigs.get(n.out.index()).map_or(0, |s| s.width);
         let arg_z: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &zmap, *a)).collect();
@@ -518,7 +548,7 @@ fn comb_inner(
                 u
             },
         );
-        let bits = match OpClass::of(&n.op) {
+        let mut bits = match OpClass::of(&n.op) {
             _ if fuse_plan.roots.contains_key(&i) => fuse::blast(
                 &fuse_plan.roots[&i],
                 &args,
@@ -539,6 +569,9 @@ fn comb_inner(
                 bits
             }
         };
+        if let Some(f) = fills.as_deref_mut() {
+            f.own(&n.op, &args, rules, aig, &mut bits)?;
+        }
         if !matches!(n.op, Op::Tristate { .. } | Op::Resolve | Op::Undriven)
             && let Some(d) = drive_through(&n.op, &n.args, &values, &drives, width)
         {

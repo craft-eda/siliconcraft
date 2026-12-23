@@ -1,0 +1,299 @@
+//! One step of the two designs from any state: the graph of the check of one cone at a time.
+//!
+//! [`one_step`] encodes gold and the implementation into one AIG over shared inputs, without a
+//! step counter, a reset phase or a property. The registers of both sides are latches, which the
+//! caller reads as free variables. A gold register holds a 0 or a 1 and has no x rail: the x of a
+//! bit starts at the sources of x inside its own cone. So every compared bit ([`Compare`]) and
+//! every next value of a gold register ([`GoldBit`]) is a value and an "undefined" literal.
+//!
+//! The list of the compared bits and of the gold register bits is trusted bookkeeping: a bit that
+//! is missing here is a bit that nobody checks. [`Step::expected`] is counted from the models
+//! alone, for a second look.
+//!
+//! Cost: the two encodings, and one pass over the ports, the pins and the registers.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sc_api::diag::Diagnostic;
+use sc_core::hier_name::HierPath;
+use sc_equiv_aig::NameTable;
+
+use crate::aig::{Aig, Init, Lit};
+use crate::blast::fill::Fills;
+use crate::ir::{Dir, Model, Op};
+use crate::miter::{BadKind, Held, MiterSpec, RegBitRef, internal, internal_msg, sides};
+use crate::rules::{Rules, ValueRail};
+use crate::seq::CellPin;
+
+/// A bit that both sides have: the claim is `undefined | (gold == imp)`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Compare {
+    /// What the bit is.
+    pub kind: BadKind,
+    /// The port, or `inst:<instance>.<pin>` for a cell input.
+    pub port: String,
+    /// The bit, named by the declared index of gold; with `.en` for the enable of a three-state
+    /// bit.
+    pub bit: String,
+    /// The value of gold.
+    pub gold: Lit,
+    /// 1 where gold is x, or does not drive the bit.
+    pub undefined: Lit,
+    /// The value of the implementation.
+    pub imp: Lit,
+}
+
+/// One bit of a gold register.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct GoldBit {
+    /// The bit in the flattened design.
+    pub bit: RegBitRef,
+    /// Its latch.
+    pub latch: Lit,
+    /// Its next value.
+    pub next: Lit,
+    /// 1 where the next value is x.
+    pub undefined: Lit,
+    /// Its start: free without an initial value and for an x in it.
+    pub start: Init,
+    /// Whether the register has an initial value, so the start is no choice of the check.
+    pub has_init: bool,
+}
+
+/// A library cell that is not modelled. Both sides read the same free outputs.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct BlackBox {
+    /// The instance.
+    pub inst: String,
+    /// The compared bits of its input pins, by position in [`Step::compares`].
+    pub inputs: Vec<usize>,
+    /// The free inputs of the graph that are its outputs.
+    pub outputs: Vec<Lit>,
+}
+
+/// What the models say there is to compare.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Expected {
+    /// The output ports of gold with their widths, in port order.
+    pub outputs: Vec<(String, u32)>,
+    /// The bits of the input pins of the library cells of gold that are not modelled.
+    pub cell_input_bits: u64,
+    /// The register bits of gold.
+    pub register_bits: u64,
+}
+
+/// One step of both designs.
+#[derive(Clone, Debug)]
+pub struct Step {
+    /// Both sides. The latches are the register bits, gold first; there is no bad.
+    pub aig: Aig,
+    /// The last variable of the gold side.
+    pub gold_end: u32,
+    /// The compared bits: the output bits in port then bit order, then the cell input bits.
+    pub compares: Vec<Compare>,
+    /// The gold register bits, in register then bit order.
+    pub gold: Vec<GoldBit>,
+    /// The latches of the register bits of the implementation.
+    pub imp: Vec<Lit>,
+    /// The bits behind `imp`, in the flattened design of the implementation.
+    pub imp_bits: Vec<RegBitRef>,
+    /// The library cells that are not modelled.
+    pub boxes: Vec<BlackBox>,
+    /// The undefined bits of gold.
+    pub fills: Fills,
+    /// The names of the register bits.
+    pub names: NameTable,
+    /// The reset inputs: the name, the active level (`true` is high) and the input itself. An
+    /// input is never found by its name, because names of inputs are not unique.
+    pub resets: Vec<(String, bool, Lit)>,
+    /// The held inputs and the ports left out.
+    pub held: Held,
+    /// What there is to compare, counted from the models.
+    pub expected: Expected,
+}
+
+/// The variables of `aig` that the roots of `step` read, through the next values of the latches.
+fn read_by(aig: &Aig, compares: &[Compare], gold: &[GoldBit]) -> Vec<bool> {
+    use crate::aig::aig::Node;
+    let mut seen = vec![false; aig.num_vars() as usize + 1];
+    let mut stack: Vec<u32> = compares
+        .iter()
+        .flat_map(|c| [c.gold, c.undefined, c.imp])
+        .chain(gold.iter().flat_map(|g| [g.next, g.undefined]))
+        .map(Lit::var)
+        .collect();
+    while let Some(v) = stack.pop() {
+        if std::mem::replace(&mut seen[v as usize], true) {
+            continue;
+        }
+        match aig.node(v) {
+            Some(Node::And(a, b)) => stack.extend([a.var(), b.var()]),
+            Some(Node::Latch(id)) => stack.extend(aig.latch(id).map(|l| l.next.var())),
+            Some(Node::Input(_)) | None => {}
+        }
+    }
+    seen
+}
+
+/// The library cells of gold that are not modelled, with their compared input bits, which come in the
+/// order of the input pins of gold.
+fn black_boxes(cells: &[CellPin], compares: &[Compare]) -> Result<Vec<BlackBox>, Vec<Diagnostic>> {
+    let mut boxes: Vec<BlackBox> = Vec::new();
+    let mut at: BTreeMap<&HierPath, usize> = BTreeMap::new();
+    let mut next = compares
+        .iter()
+        .position(|c| c.kind == BadKind::CellInput)
+        .unwrap_or(compares.len());
+    for p in cells {
+        let k = *at.entry(&p.key).or_insert_with(|| {
+            boxes.push(BlackBox {
+                inst: p.inst.clone(),
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+            });
+            boxes.len() - 1
+        });
+        if p.dir == Dir::In {
+            boxes[k].inputs.extend(next..next + p.bits.len());
+            next += p.bits.len();
+        } else {
+            boxes[k].outputs.extend(p.bits.iter().map(|b| b.v));
+        }
+    }
+    if next != compares.len() {
+        return Err(internal_msg(
+            "the cell input bits do not line up with the pins of gold".to_owned(),
+        ));
+    }
+    Ok(boxes)
+}
+
+/// Refuses a gold model that the argument for the check of one step does not cover.
+fn refuse(gold: &Model) -> Result<(), Vec<Diagnostic>> {
+    if !gold.side_conditions.is_empty() {
+        return Err(internal_msg(
+            "gold has side conditions, which the check of one step does not lower".to_owned(),
+        ));
+    }
+    for m in &gold.modules {
+        // `TwoState` reads an x as 0, so more x can define a bit; a free value of gold would be
+        // asked for every value, where gold may choose one.
+        if let Some(n) = m
+            .nodes
+            .iter()
+            .find(|n| matches!(n.op, Op::TwoState | Op::Free))
+        {
+            return Err(internal_msg(format!(
+                "module `{}` of gold has the op {:?}, which the check of one step does not allow",
+                m.name, n.op
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Encodes one step of `gold` and `imp`. `spec` gives the clock, the resets (plain inputs here),
+/// the held inputs and the outputs left out; its reset phase and its start pairs are not used. The
+/// register bits in `stuck` read as x: the caller knows that they always store one.
+///
+/// # Errors
+/// As [`crate::miter::build`]. `EQV0320` for a gold model with side conditions, with `TwoState`
+/// (map the RTL with [`Rules::with_plain_aggregates`]) or with `Free`.
+pub fn one_step(
+    gold: &Model,
+    imp: &Model,
+    spec: &MiterSpec,
+    rules: &Rules,
+    stuck: &BTreeSet<RegBitRef>,
+) -> Result<Step, Vec<Diagnostic>> {
+    refuse(gold)?;
+    let spec = MiterSpec {
+        start_pairs: Vec::new(),
+        ..spec.clone()
+    };
+    let rules = rules.with_value_rail(ValueRail::TwoValued);
+    let mut s = sides(gold, imp, &spec, rules, Some(stuck))?;
+    let gtop = &gold.modules[gold.top.index()];
+    let expected = Expected {
+        outputs: gtop
+            .ports
+            .iter()
+            .filter(|p| p.dir == Dir::Out)
+            .map(|p| (p.name.to_string(), gtop.sigs[p.sig.index()].width))
+            .collect(),
+        cell_input_bits: s.cell_input_bits,
+        register_bits: s.gold_registers.iter().map(|r| u64::from(r.0)).sum(),
+    };
+    let compares: Vec<Compare> = s
+        .compared(gold, imp)?
+        .into_iter()
+        .map(|c| Compare {
+            kind: c.kind,
+            port: c.port,
+            bit: c.bit,
+            gold: c.gold.v,
+            undefined: c.gold.x,
+            imp: c.imp,
+        })
+        .collect();
+
+    let boxes = black_boxes(&s.ge.cells, &compares)?;
+    let names = s.names();
+    let fills = s.shared.take_fills();
+    let b = std::mem::take(&mut s.b);
+    let mut bits = Vec::new();
+    for (ri, r) in s.ge.regs.iter().enumerate() {
+        for (k, bit) in r.iter().enumerate() {
+            bits.push((
+                RegBitRef {
+                    reg: u32::try_from(ri).unwrap_or(u32::MAX),
+                    bit: u32::try_from(k).unwrap_or(u32::MAX),
+                },
+                bit.value,
+                bit.undefined,
+                s.gold_registers[ri].1,
+            ));
+        }
+    }
+    let imp_ids: Vec<_> = s.ie.regs.iter().flatten().map(|r| r.value).collect();
+    let mut imp_bits = Vec::with_capacity(imp_ids.len());
+    for (r, reg) in s.ie.regs.iter().zip(0..) {
+        imp_bits.extend((0..).zip(r).map(|(bit, _)| RegBitRef { reg, bit }));
+    }
+    let aig = b.finish().map_err(|e| internal(&e))?;
+    let latch = |id| {
+        aig.latch(id)
+            .ok_or_else(|| internal_msg("a register bit has no latch".to_owned()))
+    };
+    let mut gold_bits = Vec::with_capacity(bits.len());
+    for (bit, id, undefined, has_init) in bits {
+        let l = latch(id)?;
+        gold_bits.push(GoldBit {
+            bit,
+            latch: Lit::new(l.var, false),
+            next: l.next,
+            undefined,
+            start: l.init,
+            has_init,
+        });
+    }
+    let mut imps = Vec::with_capacity(imp_ids.len());
+    for id in imp_ids {
+        imps.push(Lit::new(latch(id)?.var, false));
+    }
+    s.check_free_impl(&read_by(&aig, &compares, &gold_bits))?;
+    Ok(Step {
+        gold_end: s.gold_end,
+        compares,
+        gold: gold_bits,
+        imp: imps,
+        imp_bits,
+        boxes,
+        fills,
+        names,
+        resets: std::mem::take(&mut s.reset_inputs),
+        held: s.held(),
+        expected,
+        aig,
+    })
+}

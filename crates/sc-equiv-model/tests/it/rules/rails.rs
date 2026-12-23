@@ -191,7 +191,7 @@ fn one_bit(rng: &mut Rng, n: u64, signed: bool, [p, q, k]: [SigId; 3]) -> (Op, V
 
 /// Two four-state inputs of 2 bits, one of 1 bit and constants, then `n` random nodes. Returns
 /// the module, its inputs, and whether a division leaves the value rail of an x bit open.
-fn graph(rng: &mut Rng, n: u64) -> (B, Vec<SigId>, bool) {
+pub(super) fn graph(rng: &mut Rng, n: u64) -> (B, Vec<SigId>, bool) {
     let mut b = B::new("t");
     let ins = vec![b.sig(2), b.sig(2), b.sig(1)];
     let x = b.konst(Bits4::repeat(X, 2));
@@ -416,6 +416,70 @@ pub fn check_graphs(rules: &Rules) -> Res {
         return Err(format!(
             "{undefined} x bits, {fused} graphs with a fused sum, {refused} refused, {zero} bits \
              without an x source"
+        ));
+    }
+    Ok(())
+}
+
+/// The other value rail changes no x rail and no defined bit, on random graphs.
+pub fn check_known_bits(rules: &Rules) -> Res {
+    use sc_equiv_model::rules::ValueRail;
+    let mut rng = Rng(0x6b6e_6f77);
+    let mut other = 0u32;
+    for round in 0..3000 {
+        let n = 3 + rng.next() % 8;
+        let (b, ins, _) = graph(&mut rng, n);
+        let m = b.0;
+        let last = m.nodes.last().unwrap().out;
+        let mut aig = AigBuilder::new();
+        let mut inputs = BTreeMap::new();
+        for s in &ins {
+            let bits: Vec<XLit> = (0..m.sigs[s.index()].width)
+                .map(|k| XLit {
+                    v: aig.input(format!("v{}_{k}", s.0)),
+                    x: aig.input(format!("x{}_{k}", s.0)),
+                })
+                .collect();
+            inputs.insert(*s, bits);
+        }
+        let known = rules.with_value_rail(ValueRail::KnownBits);
+        let mut blast = |r: &Rules| comb_fused(&m, Encoding::Dual, r, &mut aig, &inputs, &[last]);
+        let (Ok(a), Ok(b)) = (blast(rules), blast(&known)) else {
+            continue;
+        };
+        let steps: Vec<Vec<bool>> = (0..32)
+            .map(|_| (0..aig.num_inputs()).map(|_| rng.next() % 2 == 1).collect())
+            .collect();
+        let n = steps.len();
+        let aig = aig.finish().map_err(|e| e.to_string())?;
+        let ev = eval(
+            &aig,
+            &Trace {
+                init: vec![],
+                steps,
+            },
+        );
+        for (s, bits) in &a.sigs {
+            for (i, (p, q)) in bits.iter().zip(&b.sigs[s]).enumerate() {
+                for t in 0..n {
+                    let (pv, px) = (ev.value(t, p.v), ev.value(t, p.x));
+                    let (qv, qx) = (ev.value(t, q.v), ev.value(t, q.x));
+                    if px != qx || (!px && pv != qv) {
+                        return Err(format!(
+                            "graph {round}: signal {} bit {i} is {:?} and {:?}",
+                            s.0,
+                            (pv, px),
+                            (qv, qx)
+                        ));
+                    }
+                    other += u32::from(pv != qv);
+                }
+            }
+        }
+    }
+    if other < 1000 {
+        return Err(format!(
+            "the two rails differ under an x {other} times only"
         ));
     }
     Ok(())
