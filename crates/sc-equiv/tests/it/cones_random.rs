@@ -4,7 +4,7 @@
 //! kinds, nested clock gates, a net with one or two drivers, a sub-module and a library cell
 //! whose output does or does not depend on its input. The implementation is made of truth tables:
 //! gold on two-valued registers with a value of its own at each x, then sometimes a wrong bit, a
-//! merged, dropped or complemented register, or a wrong name. The miter with the x rail in the
+//! merged, dropped, complemented or copied register, or a wrong name. The miter with the x rail in the
 //! registers is then decided by enumeration of its reachable states, with the starts that the
 //! check chose, and
 //!
@@ -519,8 +519,9 @@ fn gold_reg(m: &Model, s: &Step, k: usize) -> Option<Reg> {
     m.modules[0].regs.get(s.gold[k].bit.reg as usize).cloned()
 }
 
-/// The implementation of gold by truth tables over the inputs, the cell output and the flops.
-fn implement(r: &mut R, m: &Model, s: &Step) -> Option<Model> {
+/// The implementation of gold by truth tables over the inputs, the cell output and the flops, and the
+/// entry of a flop that is a copy of another one: each table reads one of the two.
+fn implement(r: &mut R, m: &Model, s: &Step) -> Option<(Model, Option<Fault>)> {
     let bits = s.gold.len();
     let inputs: Vec<(String, u32)> = s
         .aig
@@ -625,13 +626,23 @@ fn implement(r: &mut R, m: &Model, s: &Step) -> Option<Model> {
     }
     let qs: Vec<SigId> = flops.iter().map(|_| b.sig(1)).collect();
     index.extend(&qs);
+    // A copy of a flop, or its complement, and what the tables read in place of the flop.
+    let copy = (!flops.is_empty() && r.pct(25)).then(|| (r.below(flops.len()), r.pct(40)));
+    let copy = copy.map(|(k, not)| {
+        let q = b.sig(1);
+        let read = if not { b.node(Op::Not, &[q], 1) } else { q };
+        (k, not, q, read)
+    });
+    let turn = std::cell::Cell::new(r.next());
     // The input of a cell reads its output as 0: the cell may be combinational.
     let table = |b: &mut B, t: &[bool], flip: bool, pin: Option<usize>| {
         let one = |x: &bool| if *x == flip { Bit4::Zero } else { Bit4::One };
         let c = b.konst(Bits4::new(t.iter().map(one).collect()));
         let zero = b.bit(Bit4::Zero);
-        let of = |s: &SigId| match pin {
-            Some(p) if cell_os[p] == *s || (blind && cell_os.contains(s)) => zero,
+        turn.set(turn.get().rotate_right(1));
+        let of = |s: &SigId| match (pin, copy) {
+            (Some(p), _) if cell_os[p] == *s || (blind && cell_os.contains(s)) => zero,
+            (_, Some((k, _, _, read))) if qs[k] == *s && turn.get() & 1 == 1 => read,
             _ => *s,
         };
         let msb: Vec<SigId> = index.iter().rev().map(of).collect();
@@ -693,8 +704,32 @@ fn implement(r: &mut R, m: &Model, s: &Step) -> Option<Model> {
             init.filter(Bits4::is_two_valued)
         };
         let reg = b.reg(name, clk, d, *q);
-        (reg.async_rst, reg.init) = (asy, init);
+        (reg.async_rst, reg.init) = (asy, init.clone());
+        let Some((of, not, copied, _)) = copy.filter(|c| qs[c.0] == *q) else {
+            continue;
+        };
+        debug_assert_eq!(flops[of], *k);
+        // The copy has a next value of its own, and the same reset. Its start is its own too, so the two
+        // are equal after a step only, or never when the register holds.
+        let mut d = table(&mut b, &tables[t], flip, None);
+        if not {
+            d = b.node(Op::Not, &[d], 1);
+        }
+        let asy = asy.map(|(rst, l, v)| {
+            let v = if not { b.node(Op::Not, &[v], 1) } else { v };
+            (rst, l, v)
+        });
+        let same = r.pct(70);
+        let reg = b.reg("copy", clk, d, copied);
+        reg.async_rst = asy;
+        let init = init.filter(|_| same && !not);
+        reg.init = init;
     }
+    let entry = copy.map(|(k, inverted, ..)| Fault::Flop {
+        flop: "copy".to_owned(),
+        other: Some(names[k].clone()),
+        inverted,
+    });
     let mut at = 0;
     for p in top.ports.iter().filter(|p| p.dir == Dir::Out) {
         let w = top.sigs[p.sig.index()].width as usize;
@@ -740,7 +775,7 @@ fn implement(r: &mut R, m: &Model, s: &Step) -> Option<Model> {
         let y = table(&mut b, &tables[k], false, None);
         b.output("so", y);
     }
-    Some(model(vec![b.0]))
+    Some((model(vec![b.0]), entry))
 }
 
 /// Which bads of `aig` some run from a start reaches.
@@ -837,6 +872,12 @@ pub struct Count {
     /// of gold shows a difference at such a bit.
     fixed_start: u32,
     fixed_start_needed: u32,
+    /// With a flop of the netlist that has an entry, all bits proved and a claim that reads the flop.
+    flop_entry: u32,
+    /// With a flop whose claim the engine does not make, and those of them where it proves all others
+    /// and the checker refuses.
+    silent: u32,
+    silent_refused: u32,
     no_reset: u32,
 }
 
@@ -905,8 +946,13 @@ fn faults(r: &mut R, g: &Model, i: &Model, sp: &MiterSpec, rules: Rules) -> Vec<
                 return None;
             }
             let gold = name(s.gold[r.below(s.gold.len())].latch);
-            Some(match r.below(10) {
+            Some(match r.below(12) {
                 0 => Fault::NoEntry { gold },
+                10 | 11 if !s.imp.is_empty() => Fault::Flop {
+                    flop: name(s.imp[r.below(s.imp.len())]),
+                    other: (r.pct(80)).then(|| name(s.imp[r.below(s.imp.len())])),
+                    inverted: r.pct(40),
+                },
                 1..=3 => Fault::Constant {
                     gold,
                     value: r.pct(50),
@@ -1044,6 +1090,50 @@ fn spoiled(
     }
 }
 
+/// Certificates of an engine that takes two flops for equal, or one for a constant, and does not say so:
+/// the claims about the flops are missing and everything else is proved. One that the checker accepts has
+/// to be right by the exact answer.
+fn silent(
+    r: &mut R,
+    (g, imp, sp, rules): (&Model, &Model, &MiterSpec, &Rules),
+    (seed, n): (u64, &mut Count),
+) {
+    let both = one_step(g, imp, sp, rules, &BTreeSet::new()).unwrap();
+    let name = |l: Lit| {
+        let id = both.aig.latches().iter().position(|x| x.var == l.var());
+        let found = both.names.iter().find(|x| Some(x.0.index()) == id);
+        found.unwrap().2.to_owned()
+    };
+    if both.imp.len() < 2 || !r.pct(40) {
+        return;
+    }
+    let (i, k) = (r.below(both.imp.len()), r.below(both.imp.len()));
+    if i == k {
+        return;
+    }
+    let faults = [
+        Fault::Flop {
+            flop: name(both.imp[i]),
+            other: r.pct(80).then(|| name(both.imp[k])),
+            inverted: r.pct(40),
+        },
+        Fault::NoFlopPoints,
+    ];
+    let found = check_models(g, imp, sp, rules, seed, &faults).unwrap();
+    n.silent += 1;
+    let all = vec![true; found.proved.len()];
+    let cert = &found.files.certificate;
+    if found.files.check(cert, &all).is_err() {
+        n.silent_refused += u32::from(!found.proved.contains(&false));
+        return;
+    }
+    let m = Starts::of(cert, &both).miter(g, imp, sp, *rules);
+    assert!(
+        !reachable(&m.model).contains(&true),
+        "seed {seed}: accepted with {faults:?}, and a run from reset shows a difference"
+    );
+}
+
 /// A random gold, an implementation, what to compare and the seeded errors.
 pub struct Case {
     pub gold: Model,
@@ -1080,7 +1170,7 @@ pub fn draw(seed: u64, n: &mut Count) -> Option<Case> {
     }
     let rules = Rules::exact();
     let s = one_step(&g, &g, &sp, &rules, &BTreeSet::new()).ok()?;
-    let imp = implement(r, &g, &s)?;
+    let (imp, copied) = implement(r, &g, &s)?;
     if verify(&imp).is_err() {
         n.impl_loop += 1;
         return None;
@@ -1092,7 +1182,8 @@ pub fn draw(seed: u64, n: &mut Count) -> Option<Case> {
     {
         sp.ignored_outputs = vec!["so".to_owned()];
     }
-    let faults = faults(r, &g, &imp, &sp, rules);
+    let mut faults = faults(r, &g, &imp, &sp, rules);
+    faults.extend(copied.filter(|_| r.pct(85)));
     n.faulty += u32::from(!faults.is_empty());
     Some(Case {
         gold: g,
@@ -1179,6 +1270,7 @@ fn one(seed: u64, n: &mut Count) {
         let free = reachable(&free.miter(&g, &imp, &sp, rules).model);
         n.fixed_start_needed += u32::from((0..bad.len()).any(|k| found.proved[k] && free[k]));
     }
+    silent(r, models, (seed, n));
     let proved = found.proved.iter().filter(|p| **p).count();
     let open = |k: &usize| found.proved[*k] && !found.defined[*k] && !found.never_defined[*k];
     n.open_defined += u32::from((0..bad.len()).any(|k| open(&k) && cover[k]));
@@ -1187,6 +1279,8 @@ fn one(seed: u64, n: &mut Count) {
     n.faulty_proved += u32::from(!faults.is_empty() && proved > 0);
     n.two_cells += u32::from(s.boxes.len() > 1);
     n.free_inputs += u32::from(m.model.inputs().any(|i| i.0.starts_with("free")));
+    let read = found.table.contains("\nflop\t") || found.table.starts_with("flop\t");
+    n.flop_entry += u32::from(proved == bad.len() && read);
     n.no_reset += u32::from(sp.resets.is_empty());
     n.decided += 1;
     n.all_proved += u32::from(proved == bad.len());
@@ -1225,17 +1319,21 @@ fn a_proved_bit_has_no_reachable_difference() {
         ("with a question in the reset phase", n.asked_base),
         ("with a sub-module", n.sub_module / 5),
         ("with a chosen constant start", n.fixed_start),
+        ("proved with the entry of a flop", n.flop_entry),
+        ("refused for the claim of a flop alone", n.silent_refused),
         ("where a constant start is needed", n.fixed_start_needed),
         ("with a certificate that is refused", n.refused / 100),
         ("with a certificate that is spoiled", n.spoiled / 200),
         ("with a chosen value", n.chosen / 4),
-        ("with a chosen value in the reset phase", 4 * n.chosen_reset),
         ("with a chosen value and a cell", n.chosen_cell),
         ("with a chosen value and a difference", n.chosen_differ),
         ("with a spoiled choice", n.spoiled_choice / 8),
     ] {
         assert!(k >= least / 2, "too few runs {what}: {n:?}");
     }
+    // About one run in 600, so a short range can have none. The test
+    // `a_chosen_value_in_the_reset_phase_reads_the_inputs_of_the_step` always has it.
+    assert!(runs < 5000 || n.chosen_reset > 0, "{n:?}");
 }
 
 /// Every op is monotone: a defined result bit stays when an x of an operand becomes 0 or 1. The

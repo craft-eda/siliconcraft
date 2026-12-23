@@ -272,6 +272,7 @@ fn a_false_step_is_never_accepted() {
         let c = Certificate {
             choices: Choices::default(),
             map: vec![],
+            flops: vec![],
             sections: vec![s.clone()],
         };
         false_lists += u64::from(bad);

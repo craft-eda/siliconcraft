@@ -11,6 +11,9 @@ use sc_equiv::cert::checker::cones::logic::Name;
 /// to spoil. `below(n)` draws a number below `n`.
 pub fn spoil(below: &mut dyn FnMut(usize) -> usize, cert: &mut Certificate) -> Option<String> {
     let small = |n: usize| u32::try_from(n).unwrap();
+    if below(8) == 0 {
+        return Some(in_flops(below, cert));
+    }
     if below(4) == 0 {
         let k = pick(below, cert.map.len())?;
         // The latches of the netlist follow those of gold.
@@ -96,6 +99,46 @@ fn in_choices(below: &mut dyn FnMut(usize) -> usize, c: &mut Choices) -> Option<
             format!("gate {g} of the choices is of the other kind")
         }
     })
+}
+
+/// An error in the entries of the flops of the netlist.
+fn in_flops(below: &mut dyn FnMut(usize) -> usize, cert: &mut Certificate) -> String {
+    let small = |n: usize| u32::try_from(n).unwrap();
+    let latch = small(cert.map.len() + below(5));
+    let at = cert.flops.iter().position(|f| f.0 == latch);
+    let other = small(cert.map.len() + below(5));
+    match (below(4), at) {
+        (0, Some(k)) => {
+            cert.flops.remove(k);
+            format!("flop {latch} has no entry")
+        }
+        (1, Some(k)) => {
+            let e = &mut cert.flops[k].1;
+            *e = match *e {
+                Entry::Constant(v) => Entry::Constant(!v),
+                Entry::Latch(l, i) => Entry::Latch(l, !i),
+            };
+            format!("the entry of flop {latch} is the complement")
+        }
+        (way, _) => {
+            let e = match way {
+                0 | 1 => Entry::Constant(way == 1),
+                _ => Entry::Latch(other, below(2) == 0),
+            };
+            cert.flops.retain(|f| f.0 != latch);
+            cert.flops.push((latch, e));
+            // Without this most errors are only refused for the form.
+            for x in cert.map.iter_mut().flatten() {
+                if let Entry::Latch(l, not) = *x
+                    && l == latch
+                    && let Entry::Latch(o, i) = e
+                {
+                    *x = Entry::Latch(o, not != i);
+                }
+            }
+            format!("the entry of flop {latch} is {e:?}")
+        }
+    }
 }
 
 fn pick(below: &mut dyn FnMut(usize) -> usize, n: usize) -> Option<usize> {

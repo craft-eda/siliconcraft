@@ -49,7 +49,7 @@ use crate::solver::{Answer, SolveError, Solver};
 use choice::Chosen;
 use closed::Closed;
 use cnf::Asked;
-use design::{Design, Phase, Point, What};
+use design::{Design, Map, Phase, Point, What};
 use file::{Certificate, Claims, FileError, Section};
 use proof::{Proof, Question};
 
@@ -128,6 +128,7 @@ impl fmt::Display for Refusal {
                 .map(|w| match w {
                     What::Compare(k) => format!("compared bit {k}"),
                     What::Register(k) => format!("register bit {k}"),
+                    What::Flop(l) => format!("flop {l} of the netlist"),
                 })
                 .collect();
             v.join(", ")
@@ -339,12 +340,12 @@ impl Run<'_> {
 
     fn points(
         &mut self,
-        design: &Design,
+        (design, map): (&Design, &Map<'_>),
         cert: &Certificate,
         points: &[Point],
         chosen: &Chosen<'_>,
     ) -> Result<(), Refusal> {
-        let q = design.question(&cert.map, points, None);
+        let q = design.question(map, points, None);
         let (mut holds, folded) = self.decide(cert, (None, false), &q.graph, &q.pairs)?;
         self.stats.points = points.len() as u64;
         self.stats.folded = folded;
@@ -352,7 +353,7 @@ impl Run<'_> {
         if !left.is_empty() && !chosen.is_empty() {
             drop(q);
             let again: Vec<Point> = left.iter().map(|k| points[*k]).collect();
-            let q = design.question(&cert.map, &again, Some(chosen));
+            let q = design.question(map, &again, Some(chosen));
             let (now, _) = self.decide(cert, (None, true), &q.graph, &q.pairs)?;
             let rests = design.rests(&again, chosen);
             for ((k, now), rests) in left.into_iter().zip(now).zip(rests) {
@@ -369,12 +370,12 @@ impl Run<'_> {
 
     fn reset_phase(
         &mut self,
-        design: &Design,
+        (design, map): (&Design, &Map<'_>),
         cert: &Certificate,
         points: &[Point],
         chosen: &Chosen<'_>,
     ) -> Result<(), Refusal> {
-        let mut phase = Phase::new(design, &cert.map, points, chosen);
+        let mut phase = Phase::new(design, map, points, chosen);
         while let Some(asked) = phase.ask() {
             let t = phase.step();
             let kind = (Some(t), false);
@@ -395,9 +396,7 @@ impl Run<'_> {
             self.stats.reset_folded += folded;
             phase.take(&asked, &holds).map_err(|w| Refusal::Pin(t, w))?;
         }
-        let open = phase.open().into_iter();
-        let open = open.map(|k| What::Register(u32::try_from(k).unwrap_or(u32::MAX)));
-        match listed(open) {
+        match listed(phase.open().into_iter()) {
             (0, _) => Ok(()),
             (n, first) => Err(Refusal::Reset(n, first)),
         }
@@ -414,17 +413,17 @@ pub fn check(
     solver: &dyn Solver,
     opts: &Options<'_>,
 ) -> Result<Stats, Refusal> {
-    design.check_map(cert).map_err(Refusal::File)?;
+    let map = design.map(cert).map_err(Refusal::File)?;
     let chosen = Chosen::new(design, &cert.choices).map_err(Refusal::File)?;
     let want = |k: usize| opts.want.is_none_or(|w| w.get(k) == Some(&true));
-    let points = design.points(&cert.map, &want).map_err(Refusal::File)?;
+    let points = design.points(&map, &want).map_err(Refusal::File)?;
     let mut run = Run {
         solver,
         opts: *opts,
         stats: Stats::default(),
     };
-    run.points(design, cert, &points, &chosen)?;
-    run.reset_phase(design, cert, &points, &chosen)?;
+    run.points((design, &map), cert, &points, &chosen)?;
+    run.reset_phase((design, &map), cert, &points, &chosen)?;
     Ok(run.stats)
 }
 

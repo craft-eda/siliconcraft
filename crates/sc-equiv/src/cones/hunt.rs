@@ -638,7 +638,7 @@ pub(super) fn search(this: &Run<'_>, list: &[Point]) -> Result<Hunt, Diagnostic>
             gold,
             steps: f.path.steps.len(),
         }),
-        What::Compare(_) => None,
+        What::Compare(_) | What::Flop(_) => None,
     });
     if out.trails.is_empty() {
         show(&s, splits.into_iter().map(|x| x.0).collect(), &mut out)?;

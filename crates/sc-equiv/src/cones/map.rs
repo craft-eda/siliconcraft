@@ -6,9 +6,14 @@
 //! ([`super::guess`]). Nothing here is trusted: a wrong entry gives a point that does not hold. A bit
 //! without an entry is a free variable of the points, and the run says how many there are.
 //!
+//! A flop of the netlist can have an entry too: another flop, its complement, or a constant. The
+//! netlist may read one where gold reads the other, because synthesis proved for the reachable states
+//! that two registers are equal and kept both. The record names the two gold bits, and the entries of
+//! these give the flops. An entry of a gold bit reads through the entry of its flop.
+//!
 //! Cost: linear in the names and the entries of the record.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use sc_equiv_aig::Lit;
 use sc_equiv_model::step::Step;
@@ -55,6 +60,13 @@ pub(super) struct RegisterMap {
     entries: Vec<Option<Entry>>,
     /// By variable: the position of a gold register bit plus one, 0 for any other variable.
     at: Vec<u32>,
+    /// The entries of flops of the netlist, by variable. None names a flop with an entry.
+    flops: BTreeMap<u32, Entry>,
+}
+
+/// `to`, or its complement.
+fn flip(to: Lit, not: bool) -> Lit {
+    if not { !to } else { to }
 }
 
 impl RegisterMap {
@@ -67,10 +79,11 @@ impl RegisterMap {
         RegisterMap {
             entries: vec![None; step.gold.len()],
             at,
+            flops: BTreeMap::new(),
         }
     }
 
-    /// The same map on `to`, another encoding of the designs of `from`.
+    /// The same map on `to`, another encoding of the designs of `from`, without the entries of flops.
     pub(super) fn carry(&self, from: &Step, to: &Step) -> RegisterMap {
         let at: BTreeMap<u32, usize> = from.imp.iter().map(|l| l.var()).zip(0..).collect();
         let mut out = RegisterMap::empty(to);
@@ -91,13 +104,35 @@ impl RegisterMap {
         (self.at[v as usize] as usize).checked_sub(1)
     }
 
+    /// The entry of a gold register bit. It names no flop with an entry.
     pub(super) fn entry(&self, bit: usize) -> Option<Entry> {
-        self.entries[bit]
+        self.entries[bit].map(|e| Entry {
+            to: self.through(e.to),
+            ..e
+        })
     }
 
-    /// What stands for variable `v` when it is a gold register bit with an entry.
+    /// The entry of the flop of variable `v`.
+    pub(super) fn flop(&self, v: u32) -> Option<Entry> {
+        self.flops.get(&v).copied()
+    }
+
+    /// The flops with an entry, by variable.
+    pub(super) fn flops(&self) -> impl Iterator<Item = (u32, Entry)> + '_ {
+        self.flops.iter().map(|(v, e)| (*v, *e))
+    }
+
+    /// `l` read through the entry of its flop.
+    fn through(&self, l: Lit) -> Lit {
+        self.flop(l.var()).map_or(l, |e| flip(e.to, l.is_negated()))
+    }
+
+    /// What stands for variable `v` when it is a register bit with an entry.
     pub(super) fn stands_for(&self, v: u32) -> Option<Lit> {
-        Some(self.entries[self.bit(v)?]?.to)
+        match self.bit(v) {
+            Some(k) => Some(self.entry(k)?.to),
+            None => Some(self.flop(v)?.to),
+        }
     }
 
     pub(super) fn without_entry(&self) -> usize {
@@ -106,6 +141,56 @@ impl RegisterMap {
 
     pub(super) fn remove(&mut self, bit: usize) {
         self.entries[bit] = None;
+    }
+
+    /// Takes the entries of the flops of the variables `gone` out, and gives the gold register bits
+    /// whose entry was read through one of them.
+    pub(super) fn remove_flops(&mut self, gone: &BTreeSet<u32>) -> Vec<usize> {
+        self.flops.retain(|v, _| !gone.contains(v));
+        let names = |e: &Option<Entry>| e.is_some_and(|e| gone.contains(&e.to.var()));
+        (0..self.entries.len())
+            .filter(|k| names(&self.entries[*k]))
+            .collect()
+    }
+
+    pub(super) fn without_flops(&self) -> RegisterMap {
+        RegisterMap {
+            flops: BTreeMap::new(),
+            ..self.clone()
+        }
+    }
+
+    /// Says for each pair that the two flops, or a flop and a constant, are equal in every state. The one
+    /// with the lowest variable stands for all that are equal.
+    pub(super) fn join_flops(&mut self, pairs: &[(Lit, Lit)], source: Source) {
+        for &(a, b) in pairs {
+            let (a, b) = (self.last(a), self.last(b));
+            if a.var() == b.var() {
+                continue;
+            }
+            let (keep, gone) = if a.var() < b.var() { (a, b) } else { (b, a) };
+            let to = flip(keep, gone.is_negated());
+            self.flops.insert(gone.var(), Entry { to, source });
+        }
+        // An entry names a lower variable, so the entry of that is final when it is read.
+        let all: Vec<u32> = self.flops.keys().copied().collect();
+        for v in all {
+            let to = self.flops[&v].to;
+            let to = self.through(to);
+            if let Some(e) = self.flops.get_mut(&v) {
+                e.to = to;
+            }
+        }
+    }
+
+    /// The end of the entries from `l`, which are made shorter on the way.
+    fn last(&mut self, mut l: Lit) -> Lit {
+        while let Some(e) = self.flop(l.var()) {
+            let next = self.through(e.to);
+            self.flops.insert(l.var(), Entry { to: next, ..e });
+            l = flip(next, l.is_negated());
+        }
+        l
     }
 
     /// Puts an entry in place of any other one.
@@ -151,12 +236,32 @@ impl RegisterMap {
         }
         let Some(record) = record else { return };
         let seeds = seeds_of(record, &step.aig, names);
+        let mut equal = Vec::new();
         for c in &seeds.consts {
-            if let Candidate::Const(l, v) = *c {
-                self.add(step, l, constant(v), Source::Record);
+            if let Candidate::Const(l, v) = *c
+                && !self.add(step, l, constant(v), Source::Record)
+            {
+                equal.push((l, constant(v)));
             }
         }
         self.spread(step, &seeds.merges);
+        equal.extend(seeds.merges.iter().filter_map(|c| match *c {
+            Candidate::Equal(a, b) => Some((a, b)),
+            Candidate::Inverse(a, b) => Some((a, !b)),
+            _ => None,
+        }));
+        // What stands for two gold bits that the record says are equal is equal too.
+        let of = |l: Lit| {
+            if l.is_const() {
+                return Some(l);
+            }
+            Some(flip(self.entries[self.bit(l.var())?]?.to, l.is_negated()))
+        };
+        let pairs = equal
+            .into_iter()
+            .filter_map(|(a, b)| Some((of(a)?, of(b)?)));
+        let pairs: Vec<(Lit, Lit)> = pairs.collect();
+        self.join_flops(&pairs, Source::Record);
     }
 
     /// Spreads the entries along relations between gold register bits: a bit that is equal to a

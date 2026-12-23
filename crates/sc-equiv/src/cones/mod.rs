@@ -51,6 +51,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
+use sc_equiv_aig::Lit;
 use sc_equiv_cert::cones::file::{Certificate, Section};
 use sc_equiv_model::miter::{BadKind, Cover, RegBitRef};
 use sc_equiv_model::step::Step;
@@ -102,6 +103,16 @@ pub enum Fault {
         /// The constant.
         value: bool,
     },
+    /// The flop bit `flop` of the netlist has an entry: the flop bit `other`, or the constant 0 without
+    /// one, or the complement.
+    Flop {
+        /// The name of the netlist bit.
+        flop: String,
+        /// The name of the other netlist bit.
+        other: Option<String>,
+        /// Whether the entry is the complement.
+        inverted: bool,
+    },
     /// The gold register bit has no entry.
     NoEntry {
         /// The name of the gold bit.
@@ -112,6 +123,8 @@ pub enum Fault {
         /// The name of the gold bit.
         gold: String,
     },
+    /// The points of the flops with an entry are dropped after the points are collected.
+    NoFlopPoints,
     /// The point of the compared bit is dropped after the points are collected.
     NoComparePoint {
         /// The bit as the report names it.
@@ -142,6 +155,16 @@ fn gold_named(step: &Step, name: &str) -> usize {
     found.unwrap_or_else(|| panic!("no register bit `{want}` to seed"))
 }
 
+/// The register bit of the netlist with the declared name `name`, for the seeded errors.
+///
+/// # Panics
+/// When there is none.
+fn flop_named(step: &Step, name: &str) -> Lit {
+    let want = format!("impl.{name}");
+    let to = step.imp.iter().find(|l| name_of(step, l.var()) == want);
+    *to.unwrap_or_else(|| panic!("no register bit `{want}` to seed"))
+}
+
 /// Puts the seeded errors of the map in.
 fn spoil_map(step: &Step, map: &mut RegisterMap, faults: &[Fault]) {
     for f in faults {
@@ -151,10 +174,18 @@ fn spoil_map(step: &Step, map: &mut RegisterMap, faults: &[Fault]) {
                 flop,
                 inverted,
             } => {
-                let want = format!("impl.{flop}");
-                let to = step.imp.iter().find(|l| name_of(step, l.var()) == want);
-                let to = to.unwrap_or_else(|| panic!("no register bit `{want}` to seed"));
-                (gold, if *inverted { !*to } else { *to })
+                let to = flop_named(step, flop);
+                (gold, if *inverted { !to } else { to })
+            }
+            Fault::Flop {
+                flop,
+                other,
+                inverted,
+            } => {
+                let to = other.as_ref().map_or(Lit::FALSE, |o| flop_named(step, o));
+                let to = if *inverted { !to } else { to };
+                map.join_flops(&[(flop_named(step, flop), to)], Source::Seeded);
+                continue;
             }
             Fault::Constant { gold, value } => (gold, map::constant(*value)),
             Fault::NoEntry { gold } => {
@@ -162,6 +193,7 @@ fn spoil_map(step: &Step, map: &mut RegisterMap, faults: &[Fault]) {
                 continue;
             }
             Fault::NoRegisterPoint { .. }
+            | Fault::NoFlopPoints
             | Fault::NoComparePoint { .. }
             | Fault::OtherInput
             | Fault::OpenForFree
@@ -183,12 +215,17 @@ fn spoil_points(step: &Step, points: &mut Points, faults: &[Fault]) {
                 let k = gold_named(step, gold);
                 points.list.retain(|p| p.what != What::Register(k));
             }
+            Fault::NoFlopPoints => {
+                points.list.retain(|p| !matches!(p.what, What::Flop(_)));
+                continue;
+            }
             Fault::NoComparePoint { bit } => {
                 points.list.retain(
                     |p| !matches!(p.what, What::Compare(k) if step.compares[k].bit == *bit),
                 );
             }
             Fault::Entry { .. }
+            | Fault::Flop { .. }
             | Fault::Constant { .. }
             | Fault::NoEntry { .. }
             | Fault::OtherInput
@@ -202,12 +239,13 @@ fn spoil_points(step: &Step, points: &mut Points, faults: &[Fault]) {
 }
 
 /// The answers so far, by what a point is about.
-type Answers = BTreeMap<(bool, usize), Answer>;
+type Answers = BTreeMap<(u8, usize), Answer>;
 
-fn slot(w: What) -> (bool, usize) {
+fn slot(w: What) -> (u8, usize) {
     match w {
-        What::Compare(k) => (false, k),
-        What::Register(k) => (true, k),
+        What::Compare(k) => (0, k),
+        What::Register(k) => (1, k),
+        What::Flop(v) => (2, v as usize),
     }
 }
 
@@ -274,11 +312,37 @@ impl Run<'_> {
         Ok((points, answers))
     }
 
-    /// Takes back the guesses of the samples that failed, with the answers that read them.
-    /// `false` when there is none.
-    fn take_back(&mut self, asked: &Asked) -> bool {
+    /// Takes back the guesses of the samples that failed and the entries of flops that are not proved,
+    /// with the answers that read them. `false` when there is none.
+    ///
+    /// The claim of a flop can hold only because of a wrong entry that it reads. Each round finds the next
+    /// one, and there are few rounds. So in the `last` one every entry of a flop goes that rests on an
+    /// open claim: one wrong entry costs no more than the entries that rest on it.
+    fn take_back(&mut self, asked: &Asked, last: bool) -> bool {
+        let walk = exact::Walk::new(self.step, &asked.points.list);
         let after_reset: BTreeSet<usize> = asked.base.registers.iter().copied().collect();
+        let apart: BTreeSet<u32> = asked.base.flops.iter().copied().collect();
         let mut wrong = BTreeSet::new();
+        let mut flops = BTreeSet::new();
+        let open = |p: &Point, a: &Answer| {
+            let in_base = match p.what {
+                What::Register(k) => after_reset.contains(&k),
+                What::Flop(v) => apart.contains(&v),
+                What::Compare(_) => false,
+            };
+            *a != Answer::Holds || in_base
+        };
+        let points = asked.points.list.iter().zip(&asked.answers);
+        let mut gone: Vec<bool> = points.map(|(p, a)| open(p, a)).collect();
+        if last {
+            let open: Vec<usize> = (0..gone.len()).filter(|k| gone[*k]).collect();
+            gone = walk.lost(&open);
+        }
+        for (p, gone) in asked.points.list.iter().zip(&gone) {
+            if let (What::Flop(v), true) = (p.what, gone) {
+                flops.insert(v);
+            }
+        }
         for (p, a) in asked.points.list.iter().zip(&asked.answers) {
             if let What::Register(k) = p.what
                 && let Some(e) = self.map.entry(k)
@@ -288,13 +352,24 @@ impl Run<'_> {
                 wrong.insert(k);
             }
         }
-        if wrong.is_empty() {
+        if wrong.is_empty() && flops.is_empty() {
             return false;
         }
-        let walk = exact::Walk::new(self.step, &asked.points.list);
-        let reads = walk.reading(wrong.iter().map(|k| self.step.gold[*k].latch));
+        // The gold bits whose entry was read through one of the flops have another entry now.
+        let other = if flops.is_empty() {
+            Vec::new()
+        } else {
+            self.map.remove_flops(&flops)
+        };
+        let changed: BTreeSet<usize> = wrong.iter().copied().chain(other).collect();
+        let latches = changed.iter().map(|k| self.step.gold[*k].latch);
+        let reads = walk.reading(latches.chain(flops.iter().map(|v| Lit::new(*v, false))));
         for (p, r) in asked.points.list.iter().zip(reads) {
-            let gone = matches!(p.what, What::Register(k) if wrong.contains(&k));
+            let gone = match p.what {
+                What::Register(k) => changed.contains(&k),
+                What::Flop(v) => flops.contains(&v),
+                What::Compare(_) => false,
+            };
             if r || gone {
                 self.known.remove(&slot(p.what));
             }
@@ -323,7 +398,7 @@ impl Run<'_> {
                 base,
                 leaks: Vec::new(),
             };
-            if rounds == TRIES || !self.take_back(&asked) {
+            if rounds == TRIES || !self.take_back(&asked, rounds + 1 == TRIES) {
                 return Ok((asked, rounds));
             }
         }
@@ -351,7 +426,7 @@ impl Run<'_> {
             ..self.effort
         };
         let more = Effort {
-            escalation: self.effort.escalation.saturating_mul(4),
+            again: 4 * self.effort.again,
             ..free
         };
         let mut passes = vec![(false, free), (true, more)];
@@ -416,6 +491,9 @@ fn without_partner(step: &Step, map: &RegisterMap, points: &[Point]) -> Vec<usiz
     for e in (0..step.gold.len()).filter_map(|k| map.entry(k)) {
         named[e.to.var() as usize] = true;
     }
+    for (v, _) in map.flops() {
+        named[v as usize] = true;
+    }
     let read = view::reached(step, points.iter().map(|p| p.imp));
     (0..step.imp.len())
         .filter(|k| {
@@ -448,8 +526,9 @@ fn defined(
     if !left.is_empty() {
         // "Never" is about the states that the map gives. So only the entries that hold in every
         // reachable state count, those with a claim that is proved and rests on nothing open, and
-        // every other bit has any value. (Bits that read as x can show one that no claim reads.)
-        let mut proved = run.map.clone();
+        // every other bit has any value. (Bits that read as x can show one that no claim reads.) The
+        // flops of the netlist have any values.
+        let mut proved = run.map.without_flops();
         for k in (0..step.gold.len()).filter(|k| !out.held[*k]) {
             proved.remove(k);
         }
@@ -514,7 +593,7 @@ pub(crate) fn check(
 ) -> Result<Outcome, Diagnostic> {
     let effort = Effort {
         conflicts: cfg.conflicts,
-        escalation: cfg.conflicts.saturating_mul(4096),
+        again: 1,
         seed: cfg.seed,
         carries: false,
     };
@@ -553,6 +632,7 @@ pub(crate) fn check(
     }
     out.certificate = Certificate {
         map: certify::map(step, &run.map),
+        flops: certify::flops(step, &run.map),
         sections: std::mem::take(&mut run.sections),
         choices: run.choices.certificate(step),
     };
@@ -581,6 +661,7 @@ pub(crate) fn check(
         ("map-guessed", guessed.made),
         ("map-rounds", guessed.rounds),
         ("map-without-entry", run.map.without_entry() as u64),
+        ("map-flops", run.map.flops().count() as u64),
         ("points", end.points.list.len() as u64),
         ("points-free-register-bits", end.points.free.len() as u64),
         (
@@ -623,6 +704,7 @@ pub mod testing {
     use sc_equiv_model::rules::Rules;
     use sc_equiv_model::step::{Step, one_step};
     use sc_equiv_search::SearchBudget;
+    use sc_equiv_search::record::Record;
     use sc_kernel::Job;
 
     use super::report::Defined;
@@ -656,6 +738,8 @@ pub mod testing {
         pub files: Files,
         /// For each gold register bit whether its entry of the map holds.
         pub held: Vec<bool>,
+        /// The flops of the netlist whose entry of the map holds, by latch.
+        pub flops_held: Vec<u32>,
     }
 
     /// The design and the certificate of a check, as the checker reads them from their files.
@@ -705,13 +789,13 @@ pub mod testing {
         }
     }
 
-    /// Runs the check on `gold` and `imp`.
+    /// Runs the check on `gold` and `imp` without a record.
     ///
     /// # Errors
-    /// The diagnostics of the encoder or of the job.
+    /// As [`check_with_record`].
     ///
     /// # Panics
-    /// When the set of points is not complete, which no design may reach.
+    /// As [`check_with_record`].
     pub fn check_models(
         gold: &Model,
         imp: &Model,
@@ -719,6 +803,23 @@ pub mod testing {
         rules: &Rules,
         seed: u64,
         faults: &[Fault],
+    ) -> Result<Found, Vec<Diagnostic>> {
+        check_with_record((gold, imp), spec, rules, seed, (faults, None))
+    }
+
+    /// Runs the check on gold and the netlist.
+    ///
+    /// # Errors
+    /// The diagnostics of the encoder or of the job.
+    ///
+    /// # Panics
+    /// When the set of points is not complete, which no design may reach.
+    pub fn check_with_record(
+        (gold, imp): (&Model, &Model),
+        spec: &MiterSpec,
+        rules: &Rules,
+        seed: u64,
+        (faults, record): (&[Fault], Option<&Record>),
     ) -> Result<Found, Vec<Diagnostic>> {
         let none = BTreeSet::new();
         let step = one_step(gold, imp, spec, rules, &none)?;
@@ -729,7 +830,7 @@ pub mod testing {
             reset_steps: spec.reset_steps,
             seed,
             conflicts: 1000,
-            record: None,
+            record,
             search: super::cover::Search {
                 depth: 8,
                 budget: SearchBudget {
@@ -776,6 +877,7 @@ pub mod testing {
             base: (count("base-asked"), count("base-folded")),
             table,
             held: out.held,
+            flops_held: super::certify::latches(&step, &out.flops_held),
             proved: out.proved,
         })
     }

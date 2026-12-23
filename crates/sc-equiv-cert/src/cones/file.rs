@@ -11,6 +11,8 @@
 //! ```text
 //! map       <n>, for each gold register bit: 0 no entry, 1 the constant 0, 2 the constant 1,
 //!           else 3 + twice the latch + the complement
+//! flops     <n>, for each flop of the netlist that equals another one or a constant: its latch,
+//!           then the entry in the same numbers
 //! sections  <n>, for each: <0 for one step, or 1 + the step of the reset phase>,
 //!           <whether it is about the claims with the choices put in>
 //!   leaves    <n>, for each: <kind> <number> <step>
@@ -426,6 +428,9 @@ pub struct Choices {
 pub struct Certificate {
     /// For each gold register bit, in the order of the design, what stands for it.
     pub map: Vec<Option<Entry>>,
+    /// The flops of the netlist that equal another one, its complement or a constant in every state
+    /// after the reset phase, by latch, in ascending order.
+    pub flops: Vec<(u32, Entry)>,
     /// The proofs.
     pub sections: Vec<Section>,
     /// The values of undefined bits, one for each in the whole certificate.
@@ -771,12 +776,14 @@ impl Certificate {
     pub fn write(&self, w: &mut impl Write) -> std::io::Result<()> {
         w.write_all(MAGIC)?;
         let mut o = Out(w);
-        o.list(&self.map, |o, e| {
-            o.num(match e {
-                None => 0,
-                Some(Entry::Constant(v)) => 1 + u64::from(*v),
-                Some(Entry::Latch(k, inverted)) => 3 + 2 * u64::from(*k) + u64::from(*inverted),
-            })
+        let number = |e: &Entry| match *e {
+            Entry::Constant(v) => 1 + u64::from(v),
+            Entry::Latch(k, inverted) => 3 + 2 * u64::from(k) + u64::from(inverted),
+        };
+        o.list(&self.map, |o, e| o.num(e.as_ref().map_or(0, number)))?;
+        o.list(&self.flops, |o, (l, e)| {
+            o.num(u64::from(*l))?;
+            o.num(number(e))
         })?;
         o.list(&self.sections, Out::section)?;
         o.choices(&self.choices)
@@ -794,13 +801,19 @@ impl Certificate {
                 return Err(s.bad("another first line"));
             }
         }
-        let map = s.list(|s| {
+        let entry = |s: &mut In<_>| {
             Ok(match s.num()? {
                 0 => None,
                 1 => Some(Entry::Constant(false)),
                 2 => Some(Entry::Constant(true)),
                 k => Some(Entry::Latch((k - 3) >> 1, (k - 3) & 1 == 1)),
             })
+        };
+        let map = s.list(entry)?;
+        let flops = s.list(|s| {
+            let l = s.num()?;
+            let e = entry(s)?.ok_or_else(|| s.bad("a flop without an entry"))?;
+            Ok((l, e))
         })?;
         let sections = s.list(In::section)?;
         let choices = s.choices()?;
@@ -809,6 +822,7 @@ impl Certificate {
         }
         Ok(Certificate {
             map,
+            flops,
             sections,
             choices,
         })

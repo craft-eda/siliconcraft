@@ -31,8 +31,8 @@ use sc_equiv::testing::EngineSolver;
 use crate::cones_random::{Case, Count, Starts, draw};
 
 /// The witness of `cert` for `m`: the bads of the miter, and one for each gold register bit in
-/// `held` and each initial value.
-fn witness(m: &Miter, step: &Step, cert: &Certificate, held: &[bool]) -> Aig {
+/// `held`, each flop with an entry in `read` and each initial value.
+fn witness(m: &Miter, step: &Step, cert: &Certificate, held: &[bool], read: &[u32]) -> Aig {
     let first = m.first.unwrap();
     let mut b = Aig::builder();
     let mut ids = Vec::new();
@@ -88,6 +88,19 @@ fn witness(m: &Miter, step: &Step, cert: &Certificate, held: &[bool]) -> Aig {
         let bad = b.and(!first, bad);
         b.bad(format!("entry of {}", g.latch.var()), bad);
     }
+    // The entries of the flops that a claim reads.
+    let flop = |l: u32| latch(Side::Impl, step.imp_bits[l as usize - step.gold.len()]);
+    for (l, e) in cert.flops.iter().filter(|f| read.contains(&f.0)) {
+        let to = match *e {
+            Entry::Constant(one) => Lit::new(0, one),
+            Entry::Latch(l, inverted) => Lit::new(flop(l).var(), inverted),
+        };
+        let v = flop(*l);
+        let (p, q) = (b.and(v, !to), b.and(!v, to));
+        let bad = !b.and(!p, !q);
+        let bad = b.and(!first, bad);
+        b.bad(format!("entry of flop {l}"), bad);
+    }
     b.finish().unwrap()
 }
 
@@ -136,7 +149,7 @@ fn pair(seed: u64, other: bool) -> Option<[Vec<u8>; 2]> {
             return None;
         }
     }
-    let w = witness(&m, &step, &cert, &found.held);
+    let w = witness(&m, &step, &cert, &found.held, &found.flops_held);
     Some([bytes(&m.model), bytes(&w)])
 }
 

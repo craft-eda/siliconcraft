@@ -13,7 +13,8 @@
 //! the step; no question is asked. For every other bit the claim of its point is asked on the
 //! unrolled logic, from the starts on, with the resets at their active level. A bit for which it is
 //! not proved carries its own logic to the next step, where an undefined value is the value of the
-//! netlist (a start of gold is free to take it).
+//! netlist (a start of gold is free to take it). A flop of the netlist with an entry is a register bit of
+//! this kind too, but nothing chooses its start.
 //!
 //! The input pins of the library cells that are not modelled are claims of every step, the reset
 //! phase included: their outputs are shared only while both sides fed them the same values so far.
@@ -25,7 +26,7 @@
 //! Cost: a step without a question costs one walk over the graph. A step with questions adds the
 //! logic they read, which the constants of the resets fold.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_equiv_aig::aig::Node;
@@ -51,6 +52,8 @@ use super::view::{Logic, get, next_of, reached, run};
 pub(super) struct Base {
     /// The gold register bits for which the map is not proved after the reset phase.
     pub(super) registers: Vec<usize>,
+    /// The flops of the netlist with an entry, by variable, for which it is not proved then.
+    pub(super) flops: Vec<u32>,
     /// The compared bits of cell input pins that are not proved in some step of the phase.
     pub(super) pins: Vec<usize>,
     /// The claims asked on unrolled logic.
@@ -149,6 +152,14 @@ impl Logic for Unrolled {
     }
 }
 
+/// For which register bits the map holds before a step.
+struct Holds {
+    /// The gold register bits, by position.
+    gold: Vec<bool>,
+    /// The flops of the netlist with an entry for which it does not, by variable.
+    apart: BTreeSet<u32>,
+}
+
 /// The state of the unrolling before a step.
 #[derive(Default)]
 struct State {
@@ -181,13 +192,31 @@ fn start_of(graph: &mut Unrolled, i: Init, latch: u32) -> Edge {
 }
 
 impl Phase<'_> {
-    /// The state before step 0. `holds` says which gold bits start where the map says.
-    fn start(&self, graph: &mut Unrolled, bits: &[usize], holds: &[bool]) -> State {
+    /// The value of what stands for the flop of variable `v` in the state `netlist`.
+    fn entry_of(&self, netlist: &BTreeMap<u32, Edge>, v: u32) -> Option<Edge> {
+        let to = self.map.flop(v)?.to;
+        Some(if to.is_const() {
+            Edge::FALSE.flip(to == Lit::TRUE)
+        } else {
+            netlist[&to.var()].flip(to.is_negated())
+        })
+    }
+
+    /// The state before step 0. `holds` says which gold bits start where the map says. A flop has any
+    /// start, and an entry of it holds when both start at one constant.
+    fn start(
+        &self,
+        graph: &mut Unrolled,
+        (bits, flops): (&[usize], &[u32]),
+        holds: &mut Holds,
+    ) -> State {
         let mut state = State::default();
         for l in &self.step.imp {
             state.netlist.insert(l.var(), self.start_of(graph, l.var()));
         }
-        for k in bits.iter().filter(|k| !holds[**k]) {
+        let differs = |v: &&u32| self.entry_of(&state.netlist, **v) != Some(state.netlist[*v]);
+        holds.apart = flops.iter().filter(differs).copied().collect();
+        for k in bits.iter().filter(|k| !holds.gold[**k]) {
             let e = self.start_of(graph, self.step.gold[*k].latch.var());
             state.gold.insert(index(*k), e);
         }
@@ -206,13 +235,7 @@ impl Phase<'_> {
     }
 
     /// The value of register bit or input `v` in step `t` from `state`.
-    fn leaf(
-        &self,
-        graph: &mut Unrolled,
-        state: &State,
-        holds: &[bool],
-        (v, t): (u32, u32),
-    ) -> Edge {
+    fn leaf(&self, graph: &mut Unrolled, state: &State, holds: &Holds, (v, t): (u32, u32)) -> Edge {
         let Some(k) = self.map.bit(v) else {
             if let Some(e) = state.netlist.get(&v) {
                 return *e;
@@ -226,7 +249,7 @@ impl Phase<'_> {
         match self.map.entry(k) {
             // A bit without an entry is any value in every step.
             None => graph.leaf(certify::name(self.step, v, t)),
-            Some(_) if !holds[k] => state.gold[&index(k)],
+            Some(_) if !holds.gold[k] => state.gold[&index(k)],
             Some(e) if e.to.is_const() => Edge::FALSE.flip(e.to == Lit::TRUE),
             Some(e) => state.netlist[&e.to.var()].flip(e.to.is_negated()),
         }
@@ -238,7 +261,7 @@ impl Phase<'_> {
         &self,
         graph: &mut Unrolled,
         state: &State,
-        holds: &[bool],
+        holds: &Holds,
         open: &[usize],
         (t, last): (u32, bool),
         out: &mut Base,
@@ -277,6 +300,16 @@ impl Phase<'_> {
         if !last {
             for (v, n) in netlist_next() {
                 next.netlist.insert(v, get(graph, &vals, n));
+            }
+            // A flop whose claim holds has the value of its entry, as the checker takes it.
+            let apart: BTreeSet<usize> = wrong.iter().map(|k| open[*k]).collect();
+            for (p, k) in self.points.iter().zip(0..) {
+                if let What::Flop(v) = p.what
+                    && !apart.contains(&k)
+                    && let Some(e) = self.entry_of(&next.netlist, v)
+                {
+                    next.netlist.insert(v, e);
+                }
             }
             for k in &wrong {
                 if let What::Register(bit) = self.points[open[*k]].what {
@@ -351,30 +384,37 @@ pub(super) fn check(this: &Run<'_>, points: &[Point], proved: &[bool]) -> Result
     };
     let mut out = Base::default();
     // The register bits with a point, which are those with an entry that a cone reads.
-    let bits: Vec<usize> = points
-        .iter()
-        .filter_map(|p| match p.what {
-            What::Register(k) => Some(k),
-            What::Compare(_) => None,
-        })
-        .collect();
-    let mut holds = vec![true; step.gold.len()];
+    let mut bits: Vec<usize> = Vec::new();
+    let mut flops: Vec<u32> = Vec::new();
+    for p in points {
+        match p.what {
+            What::Register(k) => bits.push(k),
+            What::Flop(v) => flops.push(v),
+            What::Compare(_) => {}
+        }
+    }
+    let mut holds = Holds {
+        gold: vec![true; step.gold.len()],
+        apart: BTreeSet::new(),
+    };
     for k in &bits {
-        holds[*k] = starts_right(step, map, *k);
+        holds.gold[*k] = starts_right(step, map, *k);
     }
     let mut graph = Unrolled {
         graph: Graph::new(),
         names: BTreeMap::new(),
         leaves: BTreeMap::new(),
     };
-    let mut state = phase.start(&mut graph, &bits, &holds);
+    let mut state = phase.start(&mut graph, (&bits, &flops), &mut holds);
     for t in 0..reset_steps {
-        let wrong = bits.iter().filter(|k| !holds[**k]);
-        let reads_wrong = walk.reading(wrong.map(|k| step.gold[*k].latch));
+        let wrong = bits.iter().filter(|k| !holds.gold[**k]);
+        let wrong = wrong.map(|k| step.gold[*k].latch);
+        let apart = holds.apart.iter().map(|v| Lit::new(*v, false));
+        let reads_wrong = walk.reading(wrong.chain(apart));
         let open: Vec<usize> = (0..points.len())
             .filter(|p| {
                 let asked = match points[*p].what {
-                    What::Register(_) => true,
+                    What::Register(_) | What::Flop(_) => true,
                     What::Compare(k) => step.compares[k].kind == BadKind::CellInput,
                 };
                 asked && (reads_wrong[*p] || !proved[*p])
@@ -382,17 +422,20 @@ pub(super) fn check(this: &Run<'_>, points: &[Point], proved: &[bool]) -> Result
             .collect();
         if open.is_empty() {
             // Every bit and every pin holds after this step, and so in every later one.
-            holds.fill(true);
+            holds.gold.fill(true);
+            holds.apart.clear();
             break;
         }
         let last = t + 1 == reset_steps;
         let (wrong, next) = phase.take(&mut graph, &state, &holds, &open, (t, last), &mut out)?;
         state = next;
-        holds.fill(true);
+        holds.gold.fill(true);
+        holds.apart.clear();
         for k in wrong {
             match points[open[k]].what {
                 What::Compare(pin) => out.pins.push(pin),
-                What::Register(bit) => holds[bit] = false,
+                What::Register(bit) => holds.gold[bit] = false,
+                What::Flop(v) => _ = holds.apart.insert(v),
             }
         }
         if !out.pins.is_empty() {
@@ -400,7 +443,8 @@ pub(super) fn check(this: &Run<'_>, points: &[Point], proved: &[bool]) -> Result
             break;
         }
     }
-    out.registers = bits.into_iter().filter(|k| !holds[*k]).collect();
+    out.registers = bits.into_iter().filter(|k| !holds.gold[*k]).collect();
+    out.flops = holds.apart.into_iter().collect();
     Ok(out)
 }
 

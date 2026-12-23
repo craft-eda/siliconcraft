@@ -58,7 +58,7 @@ impl Status {
 /// One row of the report.
 #[derive(Clone, Debug)]
 pub(crate) struct Row {
-    /// `register`, or the kind of the compared bit.
+    /// `register`, `flop`, or the kind of the compared bit.
     pub(crate) kind: &'static str,
     pub(crate) name: String,
     pub(crate) status: Status,
@@ -96,6 +96,8 @@ pub(crate) struct Outcome {
     /// For each gold register bit whether its entry holds: its claim is proved and rests on nothing
     /// open.
     pub(super) held: Vec<bool>,
+    /// The flops of the netlist whose entry holds, by variable, for the tests.
+    pub(super) flops_held: Vec<u32>,
     /// One row for each point.
     pub(crate) rows: Vec<Row>,
     /// A defect of this check that was found before a claim counted. Nothing is proved with one.
@@ -205,6 +207,7 @@ fn literal_name(step: &Step, l: Lit) -> String {
 fn own_status(end: &Asked) -> Vec<Status> {
     let registers: BTreeSet<usize> = end.base.registers.iter().copied().collect();
     let pins: BTreeSet<usize> = end.base.pins.iter().copied().collect();
+    let flops: BTreeSet<u32> = end.base.flops.iter().copied().collect();
     end.points
         .list
         .iter()
@@ -213,6 +216,7 @@ fn own_status(end: &Asked) -> Vec<Status> {
             let in_base = match p.what {
                 What::Register(k) => registers.contains(&k),
                 What::Compare(k) => pins.contains(&k),
+                What::Flop(v) => flops.contains(&v),
             };
             match a {
                 Answer::Holds | Answer::Chosen if in_base => Status::Base,
@@ -244,14 +248,20 @@ fn describe(run: &Run<'_>, what: What) -> (&'static str, String, String) {
             });
             ("register", name_of(step, step.gold[k].latch.var()), entry)
         }
+        What::Flop(v) => {
+            let entry = run.map.flop(v).map_or_else(String::new, |e| {
+                format!("{} ({})", literal_name(step, e.to), e.source.as_str())
+            });
+            ("flop", name_of(step, v), entry)
+        }
     }
 }
 
-/// The register bits of a set that a signal reads.
+/// The register bits of a set that a signal reads, by variable.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Reads {
     None,
-    One(usize),
+    One(u32),
     Several,
 }
 
@@ -280,17 +290,26 @@ impl view::Logic for Join {
 fn look_first(run: &Run<'_>, list: &[Point], own: &[Status]) -> Vec<bool> {
     let step = run.step;
     let open = |i: &usize| own[*i] != Status::Holds;
+    let own_var = |w: What| match w {
+        What::Register(k) => Some(step.gold[k].latch.var()),
+        What::Flop(v) => Some(v),
+        What::Compare(_) => None,
+    };
     let mut bad = vec![false; step.aig.num_vars() as usize + 1];
-    for i in (0..list.len()).filter(open) {
-        if let What::Register(k) = list[i].what {
-            bad[step.gold[k].latch.var() as usize] = true;
-        }
+    for v in (0..list.len())
+        .filter(open)
+        .filter_map(|i| own_var(list[i].what))
+    {
+        bad[v as usize] = true;
     }
     let roots = (0..list.len()).filter(open).flat_map(|i| list[i].lits());
     let live = view::reached(step, roots);
-    let reads = view::run(step, &live, &mut Join, &mut |_, v| match run.map.bit(v) {
-        Some(k) if bad[v as usize] => Reads::One(k),
-        _ => Reads::None,
+    let reads = view::run(step, &live, &mut Join, &mut |_, v| {
+        if bad[v as usize] {
+            Reads::One(v)
+        } else {
+            Reads::None
+        }
     });
     let of = |p: &Point| {
         let [g, u, i] = p.lits().map(|l| view::get(&Join, &reads, l));
@@ -299,10 +318,10 @@ fn look_first(run: &Run<'_>, list: &[Point], own: &[Status]) -> Vec<bool> {
     (0..list.len())
         .map(|i| {
             open(&i)
-                && match (of(&list[i]), list[i].what) {
-                    (Reads::None, _) => true,
-                    (Reads::One(k), What::Register(own)) => k == own,
-                    _ => false,
+                && match of(&list[i]) {
+                    Reads::None => true,
+                    Reads::One(v) => own_var(list[i].what) == Some(v),
+                    Reads::Several => false,
                 }
         })
         .collect()
@@ -350,6 +369,8 @@ pub(super) fn make(run: &Run<'_>, end: &Asked) -> Outcome {
         match p.what {
             What::Compare(k) => out.proved[k] = status == Status::Holds,
             What::Register(k) => out.held[k] = status == Status::Holds,
+            What::Flop(v) if status == Status::Holds => out.flops_held.push(v),
+            What::Flop(_) => {}
         }
         let (kind, name, entry) = describe(run, p.what);
         let mut note = String::new();
@@ -442,7 +463,10 @@ pub(super) fn look(run: &Run<'_>, end: &Asked, out: &Outcome) -> Option<String> 
             name_of(step, step.gold[s.gold].latch.var())
         )
     });
-    let shown = |i: &usize| matches!(end.answers[*i], Answer::Fails(Some(_)));
+    // A claim about a flop is about the netlist alone: no mismatch of the two sides.
+    let shown = |i: &usize| {
+        matches!(end.answers[*i], Answer::Fails(Some(_))) && !matches!(list[*i].what, What::Flop(_))
+    };
     let fails = || (0..list.len()).filter(shown);
     let of_split = |i: &usize| split.is_some_and(|s| list[*i].what == What::Register(s.gold));
     let i = fails()
@@ -464,7 +488,7 @@ pub(super) fn look(run: &Run<'_>, end: &Asked, out: &Outcome) -> Option<String> 
     }
     let (what, entry) = match p.what {
         What::Register(_) => ("the next value of", format!(" (`{entry}`)")),
-        What::Compare(_) => ("the value of", String::new()),
+        What::Compare(_) | What::Flop(_) => ("the value of", String::new()),
     };
     Some(format!(
         "{what} `{name}` is {gold} in gold and {imp} in the netlist{entry} when these of the \

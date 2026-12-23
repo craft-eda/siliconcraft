@@ -2,7 +2,7 @@
 //!
 //! A point holds for a step only while the map holds for the register bits that its cone reads.
 //! So a register bit whose point is open takes with it every point that reads it, and theirs in
-//! turn, until nothing changes. A library cell that is not modelled is the same: its outputs are
+//! turn, until nothing changes. A flop of the netlist with an entry of the map is the same. A library cell that is not modelled is the same: its outputs are
 //! shared only while its inputs agree, so an open input bit takes the points that read an output.
 //! What is left rests on nothing that is open.
 //!
@@ -73,6 +73,7 @@ impl<'a> Walk<'a> {
                 }
                 match self.points[p].what {
                     What::Register(k) => stack.push(self.step.gold[k].latch.var()),
+                    What::Flop(v) => stack.push(v),
                     What::Compare(k) => {
                         if let Some(b) = (self.box_of[k] as usize).checked_sub(1) {
                             stack.extend(self.step.boxes[b].outputs.iter().map(|l| l.var()));

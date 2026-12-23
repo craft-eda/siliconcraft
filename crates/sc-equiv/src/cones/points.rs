@@ -39,6 +39,8 @@ pub(super) enum What {
     Compare(usize),
     /// A gold register bit, by position in [`Step::gold`].
     Register(usize),
+    /// A flop of the netlist with an entry, by variable.
+    Flop(u32),
 }
 
 /// One claim, in literals of the graph of the step.
@@ -69,13 +71,7 @@ impl Point {
 
     /// The point of a gold register bit with an entry.
     pub(super) fn register(step: &Step, map: &RegisterMap, k: usize) -> Option<Point> {
-        let to = map.entry(k)?.to;
-        let next = if to.is_const() {
-            to
-        } else {
-            let n = next_of(&step.aig, to.var())?;
-            if to.is_negated() { !n } else { n }
-        };
+        let next = Point::next(step, map.entry(k)?.to)?;
         let g = &step.gold[k];
         Some(Point {
             what: What::Register(k),
@@ -83,6 +79,26 @@ impl Point {
             undefined: g.undefined,
             imp: next,
         })
+    }
+
+    /// The point of the flop of variable `v`, when it has an entry: a step keeps the relation. Both
+    /// sides are logic of the netlist, which has no undefined bit.
+    pub(super) fn flop(step: &Step, map: &RegisterMap, v: u32) -> Option<Point> {
+        Some(Point {
+            what: What::Flop(v),
+            gold: next_of(&step.aig, v)?,
+            undefined: Lit::FALSE,
+            imp: Point::next(step, map.flop(v)?.to)?,
+        })
+    }
+
+    /// The next value of an entry.
+    fn next(step: &Step, to: Lit) -> Option<Lit> {
+        if to.is_const() {
+            return Some(to);
+        }
+        let n = next_of(&step.aig, to.var())?;
+        Some(if to.is_negated() { !n } else { n })
     }
 }
 
@@ -94,7 +110,8 @@ pub(super) struct Points {
 }
 
 /// The points of the compared bits, then those of the gold register bits that a cone reads,
-/// directly or through the point of another register bit. In the order of the step.
+/// directly or through the point of another register bit, then those of the flops with an entry that a
+/// cone reads. In the order of the step.
 pub(super) fn collect(step: &Step, map: &RegisterMap) -> Points {
     let compares: Vec<Point> = (0..step.compares.len())
         .map(|k| Point::compare(step, k))
@@ -129,10 +146,11 @@ pub(super) fn without_entry(step: &Step, map: &RegisterMap) -> Vec<usize> {
     found
 }
 
-/// `list` and the points of every gold register bit that a cone reads.
+/// `list` and the points of every register bit that a cone reads.
 fn closure(step: &Step, map: &RegisterMap, mut list: Vec<Point>) -> Points {
     let mut seen = vec![false; step.aig.num_vars() as usize + 1];
     let mut read = vec![false; step.gold.len()];
+    let mut flops = Vec::new();
     let mut stack: Vec<u32> = list.iter().flat_map(Point::lits).map(Lit::var).collect();
     while let Some(v) = stack.pop() {
         if std::mem::replace(&mut seen[v as usize], true) {
@@ -144,6 +162,9 @@ fn closure(step: &Step, map: &RegisterMap, mut list: Vec<Point>) -> Points {
             read[k] = true;
             let p = Point::register(step, map, k);
             stack.extend(p.iter().flat_map(Point::lits).map(Lit::var));
+        } else if let Some(p) = Point::flop(step, map, v) {
+            stack.extend(p.lits().map(Lit::var));
+            flops.push((v, p));
         }
     }
     let mut free = Vec::new();
@@ -153,6 +174,8 @@ fn closure(step: &Step, map: &RegisterMap, mut list: Vec<Point>) -> Points {
             None => free.push(k),
         }
     }
+    flops.sort_unstable_by_key(|f| f.0);
+    list.extend(flops.into_iter().map(|f| f.1));
     Points { list, free }
 }
 
@@ -186,11 +209,25 @@ impl Answer {
 pub(super) struct Effort {
     /// The conflicts of a first call.
     pub(super) conflicts: u64,
-    /// The conflicts that all repeated calls may use together.
-    pub(super) escalation: u64,
+    /// The first calls for each claim that the repeated calls may cost.
+    pub(super) again: u64,
     pub(super) seed: u64,
     /// Whether the carries inside a word are asked ([`SharedOpts::carries`]).
     pub(super) carries: bool,
+}
+
+/// The claims that a question has at least for the allowance of its repeated calls. A question of a
+/// few claims can be as hard as one of many.
+const FEW: usize = 4096;
+
+impl Effort {
+    /// The conflicts that all repeated calls of a question of `claims` claims may use together: those
+    /// of `again` first calls for each claim. So the work is bounded by the size of the question, and a few hard
+    /// claims of a large design get what the many easy ones leave.
+    fn escalation(&self, claims: usize) -> u64 {
+        let each = self.conflicts.saturating_mul(self.again);
+        each.saturating_mul(claims.max(FEW) as u64)
+    }
 }
 
 /// What the engine did, for the counts of the run.
@@ -235,7 +272,7 @@ pub(super) fn ask(
     let opts = ProveOpts {
         sim_words: 16,
         budget: Budget::conflicts(effort.conflicts),
-        escalation: effort.escalation,
+        escalation: effort.escalation(goals.len()),
         members: MEMBER_TRIES,
         local: true,
         seed: effort.seed,
@@ -510,6 +547,21 @@ pub(super) fn values(
 mod tests {
     use super::*;
     use sc_prove::Cause;
+
+    /// The allowance of the repeated calls grows with the claims, and has a least value.
+    #[test]
+    fn the_allowance_grows_with_the_claims() {
+        let effort = Effort {
+            conflicts: 1000,
+            again: 1,
+            seed: 1,
+            carries: false,
+        };
+        let of = [1, FEW, 2 * FEW, 64_000].map(|n| effort.escalation(n));
+        assert_eq!(of, [4_096_000, 4_096_000, 8_192_000, 64_000_000]);
+        let more = Effort { again: 4, ..effort };
+        assert_eq!(more.escalation(FEW), 16_384_000);
+    }
 
     /// Only a proof counts as one: a goal without an answer stays open, and a failure keeps its
     /// values up to the limit.

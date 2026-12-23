@@ -14,7 +14,7 @@ use sc_equiv_model::miter::BadKind;
 use sc_equiv_model::step::Step;
 use sc_prove::{Cone, Linear, Output, Proof, Rule};
 
-use super::map::RegisterMap;
+use super::map::{Entry, RegisterMap};
 
 /// What the literals of `step.aig` are.
 ///
@@ -95,6 +95,13 @@ fn latch_of(step: &Step, l: Lit) -> Option<u32> {
     }
 }
 
+/// The positions of the latches of some variables.
+#[cfg(any(test, feature = "testing"))]
+pub(super) fn latches(step: &Step, vars: &[u32]) -> Vec<u32> {
+    let of = |v: &u32| latch_of(step, Lit::new(*v, false));
+    vars.iter().filter_map(of).collect()
+}
+
 /// The name of variable `v` in a question about step `t` of the reset phase, or about one step from
 /// any state with `t` 0. A gold register bit is the bit without an entry.
 pub(super) fn name(step: &Step, v: u32, t: u32) -> Name {
@@ -113,18 +120,27 @@ pub(super) fn name(step: &Step, v: u32, t: u32) -> Name {
     }
 }
 
+fn entry(step: &Step, to: Lit) -> Option<cert::Entry> {
+    Some(if to.is_const() {
+        cert::Entry::Constant(to == Lit::TRUE)
+    } else {
+        cert::Entry::Latch(latch_of(step, to)?, to.is_negated())
+    })
+}
+
 /// The register map.
 pub(super) fn map(step: &Step, map: &RegisterMap) -> Vec<Option<cert::Entry>> {
     (0..step.gold.len())
-        .map(|k| {
-            let to = map.entry(k)?.to;
-            Some(if to.is_const() {
-                cert::Entry::Constant(to == Lit::TRUE)
-            } else {
-                cert::Entry::Latch(latch_of(step, to)?, to.is_negated())
-            })
-        })
+        .map(|k| entry(step, map.entry(k)?.to))
         .collect()
+}
+
+/// The entries of the flops of the netlist, by latch.
+pub(super) fn flops(step: &Step, map: &RegisterMap) -> Vec<(u32, cert::Entry)> {
+    let of = |(v, e): (u32, Entry)| Some((latch_of(step, Lit::new(v, false))?, entry(step, e.to)?));
+    let mut out: Vec<_> = map.flops().filter_map(of).collect();
+    out.sort_unstable_by_key(|f| f.0);
+    out
 }
 
 /// A proof with its graph. `names` gives the name of each leaf of the cone.

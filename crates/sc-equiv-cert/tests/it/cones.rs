@@ -102,6 +102,7 @@ fn one(section: Section) -> Certificate {
     Certificate {
         choices: Choices::default(),
         map: Vec::new(),
+        flops: vec![],
         sections: vec![section],
     }
 }
@@ -606,6 +607,7 @@ fn registers() -> (Aig, Claims, Certificate) {
     let cert = Certificate {
         choices: Choices::default(),
         map: vec![Some(Entry::Latch(1, false))],
+        flops: vec![],
         sections: vec![proof(None), proof(Some(0))],
     };
     // Gold starts at 0 here in some tests, so the first claims of the latch are about its reset value.
@@ -729,6 +731,7 @@ fn a_start_is_chosen_only_without_an_initial_value() {
         let cert = Certificate {
             map: vec![Some(Entry::Constant(false)); n as usize],
             choices: Choices::default(),
+            flops: vec![],
             sections: vec![],
         };
         verdict(&Design::new(g.0, claims).unwrap(), &cert)
@@ -780,6 +783,7 @@ fn a_start_is_chosen_only_without_an_initial_value() {
         let cert = Certificate {
             map: vec![Some(Entry::Latch(1, inverted))],
             choices: Choices::default(),
+            flops: vec![],
             sections: vec![],
         };
         verdict(&Design::new(g.0, claims).unwrap(), &cert).map(|_| ())
@@ -792,6 +796,156 @@ fn a_start_is_chosen_only_without_an_initial_value() {
         assert_eq!(hold(true, Some(same ^ 1), inverted), no);
         assert_eq!(hold(true, None, inverted), no);
     }
+}
+
+/// A flop of the netlist with an entry: the relation is a claim of its own, for a step and for the reset
+/// phase, and nothing chooses its start.
+#[test]
+fn a_flop_with_an_entry_has_its_claims() {
+    // Gold: `q <= rst ? 0 : (e ? a : q)`. The netlist has the flop `f` for it and `c`, which is the same
+    // or the complement, and reads `c` at the output. `resets` says whether the reset sets `c`,
+    // `loads` whether `c` loads at all.
+    const RST_AT: u32 = 1;
+    const E: u32 = 2;
+    let build = |inverted: bool, resets: bool, loads: bool| {
+        let mut g = G::new(3, 3);
+        let not = u32::from(inverted);
+        let [a, rst, e] = [0, RST_AT, E].map(G::input);
+        let q = [0, 1, 2].map(|k| g.latch(k));
+        for (k, own) in q.into_iter().enumerate() {
+            // The data of the copy is the complement.
+            let c = if k == 2 { not } else { 0 };
+            let (t, h) = (g.and(e, a ^ c), g.and(e ^ 1, own));
+            let next = g.and(t ^ 1, h ^ 1) ^ 1;
+            let next = match k {
+                2 if !loads => own,
+                2 if !resets => next,
+                2 if inverted => g.and(rst ^ 1, next ^ 1) ^ 1,
+                _ => g.and(rst ^ 1, next),
+            };
+            g.0.latches[k] = Latch { next, reset: own };
+        }
+        let claims = Claims {
+            reset_steps: 2,
+            ports: vec![1],
+            register_bits: 1,
+            resets: vec![(rst, true)],
+            compares: vec![Compare {
+                kind: Compared::Output(0),
+                gold: q[0],
+                undefined: 0,
+                netlist: q[2] ^ not,
+            }],
+            registers: vec![Register {
+                latch: 0,
+                undefined: 0,
+                has_init: false,
+            }],
+            ..Claims::default()
+        };
+        Design::new(g.0, claims).unwrap()
+    };
+    // For the complement the solver says that the next values are complements.
+    let proof = |inverted: bool| {
+        let input = |k| Name::Input(k, 0);
+        let mut s = S::leaves(&[input(0), input(RST_AT), input(E), Name::State(1)]);
+        let [a, rst, e, f] = [0, 1, 2, 3].map(S::leaf);
+        let mut load = |c: u32| {
+            let (t, h) = (s.and(e, a ^ c), s.and(e ^ 1, f ^ c));
+            let n = s.and(t ^ 1, h ^ 1) ^ 1;
+            s.and(rst ^ 1, n ^ c)
+        };
+        let (plain, other) = (load(0), load(1));
+        if inverted {
+            s.step(other, plain, Rule::Sat);
+        }
+        s.0
+    };
+    let cert = |inverted: bool| Certificate {
+        choices: Choices::default(),
+        map: vec![Some(Entry::Latch(1, false))],
+        flops: vec![(2, Entry::Latch(1, inverted))],
+        sections: vec![proof(inverted)],
+    };
+    for inverted in [false, true] {
+        let d = build(inverted, true, true);
+        let c = cert(inverted);
+        // The output, the register bit and the flop.
+        assert_eq!(verdict(&d, &c).unwrap().points, 3);
+        refused(&d, &c, "claims are not proved: compared bit 0", |c| {
+            c.flops.clear();
+        });
+        refused(&d, &c, "flop 2 of the netlist", |c| {
+            c.flops[0].1 = Entry::Latch(1, !inverted);
+        });
+        refused(&d, &c, "flop 2 of the netlist", |c| {
+            c.flops[0].1 = Entry::Constant(false);
+        });
+        let form = "is no flop of the netlist, or it has two entries";
+        refused(&d, &c, form, |c| c.flops[0].0 = 0);
+        refused(&d, &c, form, |c| c.flops[0].0 = 3);
+        refused(&d, &c, form, |c| c.flops.push((2, Entry::Constant(true))));
+        let form = "is no register bit of the netlist, or one with an entry";
+        for bad in [0, 2, 3] {
+            refused(&d, &c, form, |c| c.flops[0].1 = Entry::Latch(bad, false));
+        }
+        refused(&d, &c, form, |c| c.flops.push((1, Entry::Latch(2, false))));
+        refused(&d, &c, form, |c| c.map[0] = Some(Entry::Latch(2, false)));
+
+        // A flop that never loads: a step from an equal state gives other values.
+        let e = verdict(&build(inverted, true, false), &c);
+        assert_eq!(e, Err(Refusal::Open(1, vec![What::Flop(2)])));
+    }
+    // A copy without the reset is another one while the reset is active, in any step.
+    let e = verdict(&build(false, false, true), &cert(false));
+    assert_eq!(e, Err(Refusal::Open(1, vec![What::Flop(2)])));
+}
+
+/// Two flops that hold: a step keeps them equal, and they start at any value each. Only the reset
+/// phase shows it.
+#[test]
+fn flops_that_hold_are_not_equal_by_their_step() {
+    let build = |starts: [Option<Lit>; 2], resets: bool| {
+        let mut g = G::new(1, 2);
+        let rst = G::input(0);
+        let f = [g.latch(0), g.latch(1)];
+        for k in 0..2 {
+            let next = if resets { g.and(rst ^ 1, f[k]) } else { f[k] };
+            let reset = starts[k].unwrap_or(f[k]);
+            g.0.latches[k] = Latch { next, reset };
+        }
+        // Gold has a 0 at the output, and the netlist the XOR of the two flops.
+        let netlist = g.xor(f[0], f[1]);
+        let claims = Claims {
+            reset_steps: 3,
+            ports: vec![1],
+            resets: vec![(rst, true)],
+            compares: vec![Compare {
+                kind: Compared::Output(0),
+                gold: 0,
+                undefined: 0,
+                netlist,
+            }],
+            ..Claims::default()
+        };
+        Design::new(g.0, claims).unwrap()
+    };
+    let cert = |e| Certificate {
+        flops: vec![(1, e)],
+        ..Certificate::default()
+    };
+    let same = cert(Entry::Latch(0, false));
+    let no = Err(Refusal::Reset(1, vec![What::Flop(1)]));
+    let is = |d: &Design, c: &Certificate| verdict(d, c).map(|_| ());
+    assert_eq!(is(&build([None, None], false), &same), no);
+    assert_eq!(is(&build([Some(0), Some(1)], false), &same), no);
+    assert_eq!(is(&build([Some(0), None], false), &same), no);
+    assert_eq!(is(&build([Some(1), Some(1)], false), &same), Ok(()));
+    assert_eq!(is(&build([None, None], true), &same), Ok(()));
+    // The relation to a constant: the output is the other flop, which is not 0.
+    let zero = cert(Entry::Constant(false));
+    let e = is(&build([Some(0), Some(0)], true), &zero);
+    assert_eq!(e, Err(Refusal::Open(1, vec![What::Compare(0)])));
 }
 
 /// A reset of the netlist at the wrong level: each side loads its value while its own level is
@@ -831,6 +985,7 @@ fn a_register_that_only_the_reset_sets_needs_its_level() {
     let cert = Certificate {
         choices: Choices::default(),
         map: vec![Some(Entry::Latch(1, false))],
+        flops: vec![],
         sections: vec![],
     };
     // The first reset step takes both to 0, and the second asks nothing.
@@ -1067,6 +1222,7 @@ fn with_x(netlist: impl Fn(&mut G, [Lit; 3]) -> Lit) -> (Aig, Claims) {
 /// The certificate with only the value `leaf` for the input `bit`.
 fn choose(bit: u32, leaf: Name) -> Certificate {
     Certificate {
+        flops: vec![],
         map: vec![None],
         sections: Vec::new(),
         choices: Choices {
@@ -1098,6 +1254,7 @@ fn a_claim_can_rest_on_the_value_of_an_undefined_bit() {
 
     // A claim that a section proves for all values does not count.
     let mut free = Certificate {
+        flops: vec![],
         map: vec![None],
         sections: vec![S::inputs(3).0],
         choices: Choices::default(),

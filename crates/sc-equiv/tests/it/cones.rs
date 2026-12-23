@@ -13,7 +13,7 @@ use crate::common::{self, checker, cones_run, netlist_job, no_runner, runner};
 use crate::cones_random::{B, MUX, model};
 
 use sc_equiv::cones::Fault;
-use sc_equiv::cones::testing::{Found, check_models};
+use sc_equiv::cones::testing::{Found, check_models, check_with_record};
 use sc_equiv::model::ir::{Bit4, Bits4, Edge, Level, Op, SigId};
 use sc_equiv::model::miter::MiterSpec;
 use sc_equiv::model::rules::{Mutation, Rules};
@@ -212,7 +212,13 @@ fn models_with(gold: B, imp: B, reset: (&str, Level), faults: &[Fault]) -> Found
 
 /// The check with a reset phase of `steps` steps.
 fn models_after(steps: u32, gold: B, imp: B, reset: (&str, Level), faults: &[Fault]) -> Found {
-    let spec = MiterSpec {
+    let spec = spec_after(steps, reset);
+    let (g, i) = (model(vec![gold.0]), model(vec![imp.0]));
+    check_models(&g, &i, &spec, &Rules::exact(), 1, faults).unwrap()
+}
+
+fn spec_after(steps: u32, reset: (&str, Level)) -> MiterSpec {
+    MiterSpec {
         clock: ClockSpec::One {
             port: "clk".to_owned(),
             edge: Edge::Pos,
@@ -222,9 +228,7 @@ fn models_after(steps: u32, gold: B, imp: B, reset: (&str, Level), faults: &[Fau
         start_pairs: vec![],
         constants: vec![],
         ignored_outputs: vec![],
-    };
-    let (g, i) = (model(vec![gold.0]), model(vec![imp.0]));
-    check_models(&g, &i, &spec, &Rules::exact(), 1, faults).unwrap()
+    }
 }
 
 /// `r0 <= 0`, `r1 <= r0` and so on, `n` registers without a reset, and an output that reads the last
@@ -714,10 +718,11 @@ fn a_mismatch_out_of_reach_is_described() {
     assert!(look.ends_with("this state may be out of reach"), "{look}");
 }
 
-/// The map goes from gold to the netlist, so it cannot say that two flops of the netlist are equal:
-/// a register that synthesis copied is not proved. It is never called different.
+/// A register that synthesis copied is not proved when nothing says that the two flops of the netlist
+/// are equal, and it is never called different. With an entry for the copy it is, and a wrong entry
+/// proves nothing.
 #[test]
-fn a_copied_flop_is_open() {
+fn a_copied_flop_needs_an_entry() {
     let (mut g, clk, a) = top();
     let r = g.sig(1);
     g.reg("r", clk, a, r);
@@ -730,10 +735,112 @@ fn a_copied_flop_is_open() {
     let both = imp.node(Op::And, &[r, copy], 1);
     let y = imp.node(Op::Not, &[both], 1);
     imp.output("y", y);
-    let f = models(g, imp);
+    let (g, imp) = (model(vec![g.0]), model(vec![imp.0]));
+    let run = |faults: &[Fault]| {
+        let spec = spec_after(1, ("rst", Level::High));
+        check_models(&g, &imp, &spec, &Rules::exact(), 1, faults).unwrap()
+    };
+    let f = run(&[]);
     assert_eq!(f.proved, [false], "{}", f.table);
     assert!(f.table.contains("output\ty\tfails\tfirst\t"), "{}", f.table);
     assert_eq!(f.without_partner, 1, "the copy");
+    for (inverted, want) in [(false, true), (true, false)] {
+        let f = run(&[Fault::Flop {
+            flop: "copy".to_owned(),
+            other: Some("r".to_owned()),
+            inverted,
+        }]);
+        assert_eq!(f.proved, [want], "{}", f.table);
+        let checked = f.files.check(&f.files.certificate, &[true]);
+        assert_eq!(checked.is_ok(), want, "{checked:?}");
+        assert_eq!(f.without_partner, u64::from(!want));
+        let row = "flop\timpl.copy\tholds\t\timpl.r (seeded)";
+        assert_eq!(f.table.contains(row), want, "{}", f.table);
+    }
+}
+
+/// A wrong entry of a flop is taken back, and what does not need it is proved.
+#[test]
+fn a_wrong_entry_of_a_flop_is_taken_back() {
+    let side = || {
+        let (mut b, clk, a) = top();
+        let (r, s) = (b.sig(1), b.sig(1));
+        b.reg("r", clk, a, r);
+        b.reg("s", clk, r, s);
+        b.output("y", s);
+        b
+    };
+    for (other, inverted) in [(Some("r"), false), (Some("r"), true), (None, false)] {
+        let wrong = Fault::Flop {
+            flop: "s".to_owned(),
+            other: other.map(str::to_owned),
+            inverted,
+        };
+        let f = models_with(side(), side(), ("rst", Level::High), &[wrong]);
+        assert_eq!(f.proved, [true], "{other:?} {inverted}\n{}", f.table);
+        assert!(!f.table.contains("flop\t"), "{}", f.table);
+    }
+}
+
+/// Two shift registers, the same on both sides, and a record that says of each bit of one that it is the
+/// bit of the other. Only the first of these entries fails by itself, and each of the others when the one
+/// before it is gone. They cost no output, however many there are.
+#[test]
+fn a_chain_of_wrong_merges_costs_no_output() {
+    const N: usize = 8;
+    let side = || {
+        let (mut b, clk, a) = top();
+        let other = b.input("b", 1);
+        for (name, mut d) in [("p", a), ("q", other)] {
+            for k in 0..N {
+                let out = b.sig(1);
+                b.reg(&format!("{name}{k}"), clk, d, out).sync_rst =
+                    Some((RST, Bits4::from_u64(1, 0)));
+                d = out;
+            }
+            b.output(&format!("{name}y"), d);
+        }
+        model(vec![b.0])
+    };
+    let mut text = vec!["equiv-record 1".to_owned()];
+    text.extend((0..N).map(|k| format!("merge p{k} q{k} same")));
+    let record = sc_equiv::search::record::parse((text.join("\n") + "\n").as_bytes());
+    let spec = spec_after(1, ("rst", Level::High));
+    let with = (&[][..], Some(&record));
+    let f = check_with_record((&side(), &side()), &spec, &Rules::exact(), 1, with).unwrap();
+    assert_eq!(f.proved, [true, true], "{}", f.table);
+    assert!(!f.table.contains("flop\t"), "{}", f.table);
+}
+
+/// `p` and `q` change places in each step and start as 1 and 0, so `q` is `!p` in every reachable
+/// state. The netlist keeps both flops and reads `!p` for `q` at the output. The record says that the
+/// two registers are complements, and that gives the entry of a flop.
+#[test]
+fn a_merge_of_the_record_relates_two_flops_that_the_netlist_keeps() {
+    let side = |gold: bool| {
+        let (mut b, clk, _) = top();
+        let (p, q) = (b.sig(1), b.sig(1));
+        for (name, d, out, reset) in [("p", q, p, 1), ("q", p, q, 0)] {
+            b.reg(name, clk, d, out).sync_rst = Some((RST, Bits4::from_u64(1, reset)));
+        }
+        let y = if gold { q } else { b.node(Op::Not, &[p], 1) };
+        b.output("y", y);
+        model(vec![b.0])
+    };
+    let (gold, imp) = (side(true), side(false));
+    let run = |record: &str| {
+        let record = sc_equiv::search::record::parse(record.as_bytes());
+        let spec = spec_after(1, ("rst", Level::High));
+        let with = (&[][..], Some(&record));
+        check_with_record((&gold, &imp), &spec, &Rules::exact(), 1, with).unwrap()
+    };
+    let f = run("equiv-record 1\n");
+    assert_eq!(f.proved, [false], "{}", f.table);
+    let f = run("equiv-record 1\nmerge q p inverted\n");
+    assert_eq!(f.proved, [true], "{}", f.table);
+    assert!(f.table.contains("\nflop\timpl."), "{}", f.table);
+    let f = run("equiv-record 1\nmerge q p same\n");
+    assert_eq!(f.proved, [false], "{}", f.table);
 }
 
 /// Wrong entries of the register map. None may give `equivalent`, and an output that reads no
