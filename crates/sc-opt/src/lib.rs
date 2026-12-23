@@ -48,6 +48,7 @@ pub mod setup;
 pub mod swap;
 pub mod tree;
 pub mod trial;
+pub mod units;
 pub mod verify;
 
 pub use buffers::{site_widths, usable_buffers, width_in_sites};

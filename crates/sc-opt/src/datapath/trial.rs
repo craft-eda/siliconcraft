@@ -3,21 +3,20 @@
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
 use sc_bit::{BitIr, Lit};
 use sc_core::id::{ModuleId, NetId};
-use sc_core::names::NameLookup as _;
 use sc_db::{Db, LibSet, block::BlockCopy};
 use sc_kernel::{Analyses, Env, fail_in};
 use sc_synth::datapath::AdderSite;
 use sc_synth::timing::ModuleNets;
 use sc_synth::{FS_INF, Fs, LitNets, MapOpts, MatchLib, fs_of_ps, map_design_live};
 use sc_timing::codes::NET_NOT_TIMED;
-use sc_timing::{GainView, Regime, Scenario, Timer, Timing, TimingKey};
+use sc_timing::{GainView, Timing, TimingKey};
 
-use crate::codes::{UNIT_FALLBACK, UNIT_NESTED_BLOCK, UNIT_SHARED_NOT_BLOCK};
+use crate::codes::UNIT_FALLBACK;
 use crate::hooks::{DatapathFault, armed};
 use crate::remap::UnitRun;
+use crate::units::{Units, falls_back};
 
 /// The times a region reads from a trial: arrivals of its operand nodes, required times and
 /// loads of its outputs.
@@ -199,96 +198,6 @@ struct TimedUnits {
     blocks: Vec<BlockUnit>,
 }
 
-/// Whether the trial is timed as units: the definitions of its blocks, ascending, when every
-/// module that several instances share is the definition of a block and no block lies in
-/// another. Else `None`, with the note `OPT0235` when a shared module is the reason.
-fn unit_plan(env: &mut Env, fork: &Db) -> Option<Vec<ModuleId>> {
-    let snap = fork.snapshot();
-    let d = &snap.design;
-    let names: std::collections::BTreeSet<&str> = d
-        .ext::<sc_db::HierRecord>(&sc_db::HIER)
-        .map(|rec| sc_db::blocks(rec).collect())
-        .unwrap_or_default();
-    let name_of = |m: ModuleId| d.name(*d.modules.name.get(m.raw())).to_owned();
-    let defs: Vec<ModuleId> = (0..d.modules.len())
-        .filter(|&m| *d.modules.alive.get(m))
-        .map(ModuleId::new)
-        .filter(|&m| names.contains(name_of(m).as_str()))
-        .collect();
-    let why = |env: &mut Env, text: String| {
-        env.emit(Diagnostic::new(UNIT_SHARED_NOT_BLOCK, text));
-    };
-    for m in sc_synth::shared_modules(d) {
-        if !defs.contains(&m) {
-            why(
-                env,
-                format!(
-                    "the module `{}` is used by several instances and is no block",
-                    name_of(m)
-                ),
-            );
-            return None;
-        }
-    }
-    let mut children: BTreeMap<ModuleId, Vec<ModuleId>> = BTreeMap::new();
-    for i in 0..d.insts.len() {
-        if let (true, sc_db::MasterRef::Module(c)) = (*d.insts.alive.get(i), *d.insts.master.get(i))
-        {
-            children.entry(*d.insts.parent.get(i)).or_default().push(c);
-        }
-    }
-    for &b in &defs {
-        let mut todo = vec![b];
-        let mut seen = std::collections::BTreeSet::new();
-        while let Some(m) = todo.pop() {
-            for &c in children.get(&m).into_iter().flatten() {
-                if seen.insert(c) {
-                    if defs.contains(&c) {
-                        env.emit(Diagnostic::new(
-                            UNIT_NESTED_BLOCK,
-                            format!(
-                                "the block `{}` lies in the block `{}`",
-                                name_of(c),
-                                name_of(b)
-                            ),
-                        ));
-                        return None;
-                    }
-                    todo.push(c);
-                }
-            }
-        }
-    }
-    Some(defs)
-}
-
-/// The codes with which the trial goes back to the copies: what the constraints of a block and
-/// the exchange of the port times cannot carry.
-fn falls_back(e: &Diagnostic) -> bool {
-    let c = e.code().as_str();
-    matches!(
-        c,
-        "TIM0829" | "TIM0830" | "TIM0832" | "TIM0833" | "TIM0835" | "DB0225" | "DB0232"
-    ) || ("TIM0836"..="TIM0844").contains(&c)
-}
-
-/// An error of the build of the top with cut blocks, as the units read it: the top has no cell of
-/// a block, so a name of the constraints that lies inside one resolves to nothing there
-/// (`TIM0201`), which is `TIM0838` for the units and sends the trial to the copies.
-fn names_inside(e: Diagnostic) -> Diagnostic {
-    if e.code() == sc_timing::codes::QUERY_EMPTY {
-        Diagnostic::new(
-            sc_timing::codes::BLOCK_NAMES_INSIDE,
-            format!(
-                "a command names an object that the top with its blocks cut lacks: {}",
-                e.message
-            ),
-        )
-    } else {
-        e
-    }
-}
-
 /// Times the trial as units: the top with its blocks cut and each block as a design of its own,
 /// the times at the ports exchanged ([`sc_timing::exchange`]), the timing remap run on each unit,
 /// the times exchanged again and one seeded timer of each unit built for the reads.
@@ -311,42 +220,16 @@ fn time_units(
     defs: &[ModuleId],
 ) -> Result<TimedUnits, Diagnostic> {
     let faults = UnitFaults::current();
-    let tk = sc_timing::TimingKnobs::from_values(&env.knobs)?;
-    let wk = sc_timing::WireKnobs::from_values(&env.knobs)?;
-    // The regime of the trial is the gain regime, as the leases read it.
-    let gk = Regime::Gain.knobs(&tk);
-    let boundary_phase = env.live.phase("unit_boundary");
-    let snap = fork.snapshot();
-    let mut copies: Vec<BlockCopy> = Vec::with_capacity(defs.len());
-    {
-        let (mut top, _) =
-            Timer::new_cut_blocks(&snap, &gk, &wk, &env.job).map_err(names_inside)?;
-        top.update(&env.job).map_err(names_inside)?;
-        for &m in defs {
-            let mut c = sc_timing::block_constraints(&top, &snap.design, m)?;
-            if faults.clock_dropped {
-                c.cmds
-                    .retain(|c| !matches!(c.cmd, sc_db::constraints::Cmd::CreateClock { .. }));
-            }
-            let mut copy = BlockCopy::new_with_constraints(fork, m, &c.file, &c.mode, c.cmds)
-                .map_err(Diagnostic::from)?;
-            // The rounds of the remap mark their groups and take them back.
-            copy.db_mut().set_undo_limit(usize::MAX);
-            copies.push(copy);
-        }
-    }
+    let mut units = Units::build(env, fork, defs, faults.clock_dropped)?;
     // The blocks are remapped on the seeds with the required times of the top also on the
     // paths across a block (`top_seeding`), so a path from port to port is as critical as on the
     // copies path; that timer is never exchanged back.
-    let first = exchange_of(env, &snap, &copies, &gk, &wk)?;
-    let (block_seed, top_seed) = (first.top_seeding(), first.block_seeding());
-    drop(first);
-    drop(boundary_phase);
+    let (block_seed, top_seed) = (units.block_seed.clone(), units.top_seed.clone());
     // The remap of each unit.
     let remap_phase = env.live.phase("unit_remap");
     let mut top = fork.fork();
     top.set_undo_limit(usize::MAX);
-    for copy in &mut copies {
+    for copy in &mut units.copies {
         let seeding = (!faults.unseeded).then(|| (false, block_seed.clone()));
         crate::remap::run_rounds_on(
             &mut sc_kernel::Cx {
@@ -363,7 +246,11 @@ fn time_units(
     let frozen: Vec<ModuleId> = if faults.top_keeps_blocks {
         Vec::new()
     } else {
-        let mut f: Vec<ModuleId> = copies.iter().flat_map(|c| c.members().to_vec()).collect();
+        let mut f: Vec<ModuleId> = units
+            .copies
+            .iter()
+            .flat_map(|c| c.members().to_vec())
+            .collect();
         f.sort_unstable();
         f.dedup();
         f
@@ -380,15 +267,14 @@ fn time_units(
     // The times at the ports of the remapped units, and a seeded timer of each for the reads;
     // the timers of the exchange go once the seeds are taken.
     let _time_phase = env.live.phase("unit_time");
-    let second = exchange_of(env, &top.snapshot(), &copies, &gk, &wk)?;
+    let second = units.exchange(env, &top.snapshot())?;
     for n in &second.notes {
         env.emit(n.clone());
     }
-    let (read_block, read_top) = (second.top_seeding(), second.block_seeding());
-    drop(second);
+    let (read_block, read_top) = (second.for_blocks, second.for_top);
     let base = TimingKey::of(env)?;
-    let mut blocks = Vec::with_capacity(copies.len());
-    for copy in copies {
+    let mut blocks = Vec::with_capacity(units.copies.len());
+    for copy in units.copies {
         let unit = (!faults.unseeded).then(|| (false, read_block.clone()));
         let key = TimingKey {
             unit,
@@ -411,17 +297,16 @@ fn time_units(
     })
 }
 
-/// The exchange of the port times between the top `top` and the block copies, in the gain regime.
-fn exchange_of(
-    env: &Env,
-    top: &sc_db::Snapshot,
-    copies: &[BlockCopy],
-    gk: &sc_timing::TimingKnobs,
-    wk: &sc_timing::WireKnobs,
-) -> Result<sc_timing::Exchange, Diagnostic> {
-    let snaps: Vec<sc_db::Snapshot> = copies.iter().map(|c| c.db().snapshot()).collect();
-    let refs: Vec<&sc_db::Snapshot> = snaps.iter().collect();
-    sc_timing::exchange(top, &refs, (gk, wk), Scenario(0), &env.job)
+/// Whether the trial is timed as units: the definitions of its blocks, else `None`, with the
+/// note `OPT0235` when a shared module is the reason and `OPT0237` for a block in a block.
+fn unit_plan(env: &mut Env, fork: &Db) -> Option<Vec<ModuleId>> {
+    match sc_synth::block_units(&fork.snapshot().design) {
+        Ok(defs) => Some(defs),
+        Err(r) => {
+            env.emit(crate::units::refusal_note(&r));
+            None
+        }
+    }
 }
 
 /// The number of live modules of `db`.

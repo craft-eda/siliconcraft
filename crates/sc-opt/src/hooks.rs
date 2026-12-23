@@ -376,6 +376,19 @@ pub enum RemapFault {
     NoTieBand,
 }
 
+/// A fault of the units of the stage `remap` (pass `remap_timing`, a design with a block that
+/// several instances use).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemapUnitFault {
+    /// The timer of a block unit is built with no seeds (`remap.unit_unseeded`).
+    Unseeded,
+    /// The top unit remaps the gates of the block modules too (`remap.unit_top_keeps_blocks`).
+    TopKeepsBlocks,
+    /// The top unit is remapped on the seeds of the first exchange, not on those of the
+    /// exchange after the blocks were remapped (`remap.unit_stale_top_seeds`).
+    StaleTopSeeds,
+}
+
 /// A fault of the choice of the adder architecture (pass `datapath`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DatapathFault {
@@ -552,6 +565,14 @@ pub enum Fault {
     /// A fault of the pass `restructure_timing`.
     Restructure(RestructureFault),
     Recover(RecoverFault),
+    /// A fault of the units of the stage `remap`.
+    RemapUnit(RemapUnitFault),
+}
+
+impl From<RemapUnitFault> for Fault {
+    fn from(f: RemapUnitFault) -> Fault {
+        Fault::RemapUnit(f)
+    }
 }
 
 impl From<DatapathFault> for Fault {
@@ -628,7 +649,8 @@ impl From<PhaseFault> for Fault {
 mod bits {
     use super::{
         DatapathFault, DrvFault, EditFault, EngineFault, HoldFault, LogicalFault, PhaseFault,
-        RebufferFault, RecoverFault, RemoveFault, RestructureFault, TreesFault, TrialFault,
+        RebufferFault, RecoverFault, RemapUnitFault, RemoveFault, RestructureFault, TreesFault,
+        TrialFault,
     };
 
     pub(super) const EDIT: u8 = 0;
@@ -647,7 +669,8 @@ mod bits {
     pub(super) const RESTRUCTURE: u8 = DATAPATH + DatapathFault::COUNT;
     /// One past the last bit in use.
     pub(super) const RECOVER: u8 = RESTRUCTURE + RestructureFault::COUNT;
-    pub(super) const END: u8 = RECOVER + RecoverFault::COUNT;
+    pub(super) const REMAP_UNIT: u8 = RECOVER + RecoverFault::COUNT;
+    pub(super) const END: u8 = REMAP_UNIT + RemapUnitFault::COUNT;
 
     // `END` is a `u8`, so a table past 255 bits fails to evaluate; the armed set has 256.
     const _: () = assert!(END as usize <= super::SET_BITS, "the faults need more bits");
@@ -671,6 +694,7 @@ impl Fault {
             Fault::Datapath(f) => bits::DATAPATH + f as u8,
             Fault::Restructure(f) => bits::RESTRUCTURE + f as u8,
             Fault::Recover(f) => bits::RECOVER + f as u8,
+            Fault::RemapUnit(f) => bits::REMAP_UNIT + f as u8,
         };
         ((b / 128) as usize, 1_u128 << (b % 128))
     }
@@ -924,6 +948,9 @@ pub const MUTATION_NAMES: &[&str] = &[
     "datapath.unit_top_keeps_blocks",
     "datapath.unit_clock_dropped",
     "datapath.unit_wrong_site_unit",
+    "remap.unit_unseeded",
+    "remap.unit_top_keeps_blocks",
+    "remap.unit_stale_top_seeds",
 ];
 
 #[cfg(all(test, feature = "testing"))]
@@ -979,6 +1006,10 @@ mod bit_tests {
                 Fault::Recover(RecoverFault::SmallestMember),
                 Fault::Recover(RecoverFault::RulesByCount),
             ),
+            (
+                Fault::RemapUnit(RemapUnitFault::Unseeded),
+                Fault::RemapUnit(RemapUnitFault::StaleTopSeeds),
+            ),
         ];
         for w in groups.windows(2) {
             assert!(
@@ -992,6 +1023,13 @@ mod bit_tests {
             assert!(a.bit() <= b.bit());
         }
     }
+}
+
+#[cfg(feature = "testing")]
+impl RemapUnitFault {
+    /// The number of variants: the last one plus one. A variant added after `StaleTopSeeds`
+    /// changes this line.
+    const COUNT: u8 = RemapUnitFault::StaleTopSeeds as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

@@ -62,6 +62,7 @@ use crate::codes::{
     REMAP_AREA_UNDONE, REMAP_BOTH_WAYS, REMAP_MET, REMAP_NO_GAIN, REMAP_NO_GATE, REMAP_NO_SLACK,
     REMAP_NO_UNIT, REMAP_RECOVER_UNDO_FAILED, REMAP_ROUND_LIMIT, REMAP_UNDO_FAILED,
 };
+use crate::hooks::{RemapUnitFault, armed};
 use crate::rewrite::{RoundView, Sized, drivers_of, in_tree_regime, size_by_gain, topo_order};
 
 /// The cone of a move that [`downsize_fits`] follows, in vertices.
@@ -448,6 +449,32 @@ pub struct RemapTimingOut {
     pub timer_rebuilds: BTreeMap<String, u64>,
     /// How it stopped: `disabled`, `met`, `no_slack`, `no_gain`, `no_gate` or `limit`.
     pub stop: String,
+    /// The units of a design with blocks that several instances use, blocks ascending then the
+    /// top; empty for any other design. The figures above are then over the units like a
+    /// summary: `start` and `end` have the least worst slack of the units, the total negative
+    /// slack of the top plus that of each block times its instances, and the area and the
+    /// two-output cells of the design; the rounds are those of the units in that order, the
+    /// counts their sums, and `stop` is that of the unit with the least worst slack at the end
+    /// (the first of equal ones). The total negative slack of a unit counts no endpoint of the
+    /// kind boundary (a pin that ends at the required times of the other side of a cut), so a
+    /// path across a block is counted once, where it ends. The blocks run on the design as it
+    /// is and the top on the design with the blocks written back, so the `start` of the top
+    /// already holds the remapped blocks and the summary `start` is no figure of the design
+    /// before the stage.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub units: Vec<UnitRemap>,
+}
+
+/// The remap of one unit of a design with blocks: a block, run alone on a copy, or the top with
+/// its blocks cut.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct UnitRemap {
+    /// The module of the unit: the definition of the block or the top.
+    pub module: String,
+    /// The instances of the module in the design (1 for the top).
+    pub instances: u32,
+    /// What the remap did in the unit, with the figures of the unit alone.
+    pub out: RemapTimingOut,
 }
 
 /// The remap of the critical region on the design of `cx` with the analyses `an`: the rows of
@@ -457,6 +484,9 @@ pub struct RemapTimingOut {
 /// # Errors
 /// The errors of the remap rounds; the design is as it was.
 pub fn run(cx: &mut Cx<'_>, an: &mut Analyses) -> Result<RemapTimingOut, Diagnostic> {
+    if let Some(defs) = unit_defs(cx)? {
+        return run_units(cx, an, &defs);
+    }
     let mut rows = Rows::new(0);
     // The commits of the rounds, to take back when the command fails.
     let start = an.mark(cx.db, &mut []);
@@ -464,15 +494,272 @@ pub fn run(cx: &mut Cx<'_>, an: &mut Analyses) -> Result<RemapTimingOut, Diagnos
         Ok(o) => an.release(cx.db, start, &mut []).map(|()| o),
         Err(mut e) => {
             rows.fail(cx);
-            if let Err(u) = an.back_to(cx.db, start, &mut []) {
-                e.message = format!(
-                    "{} (and the commits of the earlier rounds could not be taken back: {})",
-                    e.message, u.message
-                );
-            }
-            Err(e)
+            Err(undo_run(cx, an, start, &mut e))
         }
     }
+}
+
+/// Goes back to `start` and gives `e` back, with what the failed undo says added.
+fn undo_run(
+    cx: &mut Cx<'_>,
+    an: &mut Analyses,
+    start: sc_kernel::Mark,
+    e: &mut Diagnostic,
+) -> Diagnostic {
+    if let Err(u) = an.back_to(cx.db, start, &mut []) {
+        e.message = format!(
+            "{} (and the commits of the earlier rounds could not be taken back: {})",
+            e.message, u.message
+        );
+    }
+    e.clone()
+}
+
+/// The definitions of the blocks when the design is remapped as units: the remap is enabled and a
+/// module has several instances, each such module being a block (`sc_synth::block_units`).
+/// The check of `opt.remap_timing.enabled` comes first, so a disabled remap builds nothing.
+fn unit_defs(cx: &Cx<'_>) -> Result<Option<Vec<sc_core::id::ModuleId>>, Diagnostic> {
+    if !OptRemapTimingKnobs::from_values(&cx.env.knobs)?.enabled {
+        return Ok(None);
+    }
+    let snap = cx.db.snapshot();
+    if !sc_synth::needs_copies(&snap.design) {
+        return Ok(None);
+    }
+    Ok(sc_synth::block_units(&snap.design).ok())
+}
+
+/// A refusal of the units: the stage fails with the code of the reason, since no copy of a
+/// block was made to time it alone.
+fn needs_copies_first(mut e: Diagnostic) -> Diagnostic {
+    if crate::units::falls_back(&e) {
+        e.message = format!(
+            "{}; run `synthesize -from uniquify -to uniquify` first to give each instance of a block a copy of its own",
+            e.message
+        );
+    }
+    e
+}
+
+/// The remap of each block alone on a copy, the blocks written back, then the top with its
+/// blocks cut on the times the remapped blocks give (module doc of `datapath/trial.rs` for the
+/// units).
+///
+/// The blocks run one after the other, each on the seeds of the exchange of the design as it
+/// is (the times of the top at its ports): one pass, a stated departure from rounds of the remap
+/// and the exchange alternating. All blocks are then written back in one transaction
+/// (`BlockCopy::write_back`, each module of a block once whatever the number of instances), the
+/// times are exchanged again on the edited design, and the top is remapped on those: blocks on
+/// the old top, the top on the new blocks. The members of the blocks are frozen in the top (no
+/// gate of theirs is a gate of a region). One mark takes everything back on an error.
+///
+/// Memory: one remap state at a time (the timer, gate lists and undo records of one unit) on
+/// top of the copies of the blocks (their edited rows) and the seeds (port times only).
+fn run_units(
+    cx: &mut Cx<'_>,
+    an: &mut Analyses,
+    defs: &[sc_core::id::ModuleId],
+) -> Result<RemapTimingOut, Diagnostic> {
+    let start = an.mark(cx.db, &mut []);
+    match units_body(cx, an, defs) {
+        Ok(o) => an.release(cx.db, start, &mut []).map(|()| o),
+        Err(mut e) => Err(undo_run(cx, an, start, &mut e)),
+    }
+}
+
+/// The live instances of each module, in one pass over the instance column (not one per block).
+fn instance_counts(d: &sc_db::Design) -> BTreeMap<sc_core::id::ModuleId, u32> {
+    let mut counts = BTreeMap::new();
+    for i in 0..d.insts.len() {
+        if let (true, MasterRef::Module(c)) = (*d.insts.alive.get(i), *d.insts.master.get(i)) {
+            let n: &mut u32 = counts.entry(c).or_insert(0);
+            *n = n.saturating_add(1);
+        }
+    }
+    counts
+}
+
+fn units_body(
+    cx: &mut Cx<'_>,
+    an: &mut Analyses,
+    defs: &[sc_core::id::ModuleId],
+) -> Result<RemapTimingOut, Diagnostic> {
+    use sc_core::names::NameLookup as _;
+    let unseeded = armed(RemapUnitFault::Unseeded);
+    let top_keeps_blocks = armed(RemapUnitFault::TopKeepsBlocks);
+    let stale_top_seeds = armed(RemapUnitFault::StaleTopSeeds);
+    let snap0 = cx.db.snapshot();
+    let before = (
+        crate::area::design_area(&snap0)?,
+        two_output_cells(&snap0.design),
+    );
+    let name_of = |d: &sc_db::Design, m: sc_core::id::ModuleId| {
+        d.name(*d.modules.name.get(m.raw())).to_owned()
+    };
+    let counts = instance_counts(&snap0.design);
+    let instances = |m: sc_core::id::ModuleId| counts.get(&m).copied().unwrap_or(0);
+    let mut units =
+        crate::units::Units::build(cx.env, cx.db, defs, false).map_err(needs_copies_first)?;
+    let mut rows_out: Vec<UnitRemap> = Vec::with_capacity(defs.len() + 1);
+    for (copy, &def) in units.copies.iter_mut().zip(defs) {
+        let seeding = (!unseeded).then(|| (false, units.block_seed.clone()));
+        let out = run_rounds_on(
+            &mut Cx {
+                db: copy.db_mut(),
+                env: &mut *cx.env,
+            },
+            an,
+            &UnitRun {
+                unit: seeding,
+                frozen: &[],
+            },
+        )?;
+        rows_out.push(UnitRemap {
+            module: name_of(&snap0.design, def),
+            instances: instances(def),
+            out,
+        });
+    }
+    if rows_out.iter().any(|u| u.out.kept_rounds > 0) {
+        let mut t = cx.db.begin();
+        for c in &units.copies {
+            if let Err(e) = c.write_back(&mut t) {
+                drop(t);
+                return Err(Diagnostic::from(e));
+            }
+        }
+        let _ = t.commit("opt.remap_timing blocks");
+    }
+    let second = units
+        .exchange(cx.env, &cx.db.snapshot())
+        .map_err(needs_copies_first)?;
+    for n in &second.notes {
+        cx.env.emit(n.clone());
+    }
+    let top_seed = if stale_top_seeds {
+        units.top_seed.clone()
+    } else {
+        second.for_top
+    };
+    let frozen: Vec<sc_core::id::ModuleId> = if top_keeps_blocks {
+        Vec::new()
+    } else {
+        let mut f: Vec<_> = units
+            .copies
+            .iter()
+            .flat_map(|c| c.members().to_vec())
+            .collect();
+        f.sort_unstable();
+        f.dedup();
+        f
+    };
+    let out = run_rounds_on(
+        cx,
+        an,
+        &UnitRun {
+            unit: Some((true, top_seed)),
+            frozen: &frozen,
+        },
+    )?;
+    let end = cx.db.snapshot();
+    let top = end
+        .design
+        .top
+        .map_or_else(String::new, |m| name_of(&end.design, m));
+    rows_out.push(UnitRemap {
+        module: top,
+        instances: 1,
+        out,
+    });
+    let after = (
+        crate::area::design_area(&end)?,
+        two_output_cells(&end.design),
+    );
+    Ok(combine(rows_out, before, after))
+}
+
+/// The output of the stage over its units, as the field `units` of [`RemapTimingOut`] says.
+fn combine(
+    units: Vec<UnitRemap>,
+    (area0, two0): (f64, u64),
+    (area1, two1): (f64, u64),
+) -> RemapTimingOut {
+    let figures = |pick: fn(&RemapTimingOut) -> RemapFigures, area: f64, two: u64| {
+        let mut wns: Option<f64> = None;
+        let mut tns = 0.0;
+        for u in &units {
+            let f = pick(&u.out);
+            wns = match (wns, f.wns_ps) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            tns += f.tns_ps * f64::from(u.instances);
+        }
+        RemapFigures {
+            wns_ps: wns,
+            tns_ps: tns,
+            area_um2: area,
+            two_output_cells: two,
+        }
+    };
+    let start = figures(|o| o.start, area0, two0);
+    let end = figures(|o| o.end, area1, two1);
+    let mut out = RemapTimingOut {
+        enabled: true,
+        model: GAIN_MODEL.to_owned(),
+        start,
+        end,
+        rounds: Vec::new(),
+        constant_gates: 0,
+        kept_rounds: 0,
+        undone_rounds: 0,
+        area_remap: None,
+        table_rebuilds: 0,
+        timer_rebuilds: BTreeMap::new(),
+        stop: String::new(),
+        units: Vec::new(),
+    };
+    let mut worst: Option<(f64, &str)> = None;
+    for u in &units {
+        let o = &u.out;
+        out.rounds.extend(o.rounds.iter().cloned());
+        out.constant_gates += o.constant_gates;
+        out.kept_rounds += o.kept_rounds;
+        out.undone_rounds += o.undone_rounds;
+        out.table_rebuilds += o.table_rebuilds;
+        for (k, v) in &o.timer_rebuilds {
+            *out.timer_rebuilds.entry(k.clone()).or_insert(0) += v;
+        }
+        if let Some(a) = &o.area_remap {
+            let t = out.area_remap.get_or_insert(AreaRemapOut {
+                regions: 0,
+                regions_kept: 0,
+                regions_skipped: 0,
+                replaced: 0,
+                created: 0,
+                kept: false,
+                area_delta_um2: 0.0,
+            });
+            t.regions += a.regions;
+            t.regions_kept += a.regions_kept;
+            t.regions_skipped += a.regions_skipped;
+            t.replaced += a.replaced;
+            t.created += a.created;
+            t.kept |= a.kept;
+            t.area_delta_um2 += a.area_delta_um2;
+        }
+        if let Some(w) = o.end.wns_ps
+            && worst.is_none_or(|(b, _)| w < b)
+        {
+            worst = Some((w, &o.stop));
+        }
+    }
+    out.stop = worst
+        .map(|(_, s)| s.to_owned())
+        .or_else(|| units.last().map(|u| u.out.stop.clone()))
+        .unwrap_or_default();
+    out.units = units;
+    out
 }
 
 /// The pass that remaps the critical region of a mapped netlist against the timer, round by
@@ -550,7 +837,7 @@ impl Pass<NetlistSubject> for RemapTiming {
 /// # Errors
 /// The errors of the remap rounds.
 pub fn run_rounds(cx: &mut Cx<'_>, an: &mut Analyses) -> Result<(), Diagnostic> {
-    run_rounds_on(cx, an, &UnitRun::WHOLE)
+    run_rounds_on(cx, an, &UnitRun::WHOLE).map(|_| ())
 }
 
 /// The part of a design that a run of the remap rounds works on, when the design is timed as
@@ -573,7 +860,8 @@ impl UnitRun<'_> {
 }
 
 /// [`run_rounds`] on one unit of a design: the timer of the unit is the one of `unit.unit`, and
-/// the gates of the modules in `unit.frozen` are no gate of a region.
+/// the gates of the modules in `unit.frozen` are no gate of a region. Gives what the rounds did,
+/// with the figures of the unit alone.
 ///
 /// # Errors
 /// The errors of the remap rounds.
@@ -581,9 +869,9 @@ pub fn run_rounds_on(
     cx: &mut Cx<'_>,
     an: &mut Analyses,
     unit: &UnitRun<'_>,
-) -> Result<(), Diagnostic> {
+) -> Result<RemapTimingOut, Diagnostic> {
     let mut rows = Rows::new(0);
-    body(cx, an, &mut rows, false, unit).map(|_| ())
+    body(cx, an, &mut rows, false, unit).inspect_err(|_| rows.fail(cx))
 }
 
 /// The rows of the loop (`remap_timing.iter`): the start as iteration 0, one row per round and
@@ -739,6 +1027,7 @@ fn body(
         table_rebuilds: 0,
         timer_rebuilds: BTreeMap::new(),
         stop: "disabled".to_owned(),
+        units: Vec::new(),
     };
     if !rk.enabled {
         return Ok(out);
@@ -790,8 +1079,13 @@ fn body(
         area_um2: area0,
         two_output_cells: two0,
     };
-    out.start = cur;
-    out.end = cur;
+    // The figures of the summary count no endpoint on a block boundary (a path across it ends in
+    // the unit that owns its end, so it is counted once); a timer with no seeds has none.
+    out.start = RemapFigures {
+        tns_ps: f0.tns_ps - f0.tns_boundary_ps,
+        ..cur
+    };
+    out.end = out.start;
     // The figures after the last kept round: what the area remap is judged against.
     let base_figs = f0;
     let Some(wns_fs) = f0.wns_fixed else {
@@ -994,6 +1288,11 @@ fn body(
         cur = hooks.cur;
     }
     out.end = cur;
+    if unit.unit.is_some() {
+        view.sync(ctx.db, &ctx.env.job)?;
+        let f = view.figures()?;
+        out.end.tns_ps = f.tns_ps - f.tns_boundary_ps;
+    }
     {
         let end = ctx.db.snapshot();
         for d in blocked.diagnostics("opt.remap_timing", &end.design, &end.design) {
@@ -1797,6 +2096,7 @@ mod tests {
             tns_fixed: tns,
             wns_ps: None,
             tns_ps: 0.0,
+            tns_boundary_ps: 0.0,
             violators,
         }
     }

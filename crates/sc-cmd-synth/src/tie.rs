@@ -43,6 +43,10 @@ pub(crate) struct TiesInserted {
     pub ties_both: u32,
     /// The number of loads (instance pins and module ports) moved off a constant net.
     pub loads: u32,
+    /// The number of tie cells in the design, a cell of a block counted once for each instance
+    /// of the block. `ties_low`, `ties_high` and `ties_both` count each cell once, where it is
+    /// defined; the two are equal when no module is shared.
+    pub ties_in_design: u32,
     /// The tie cell used for constant 0, if any was added.
     pub cell_low: Option<String>,
     /// The tie cell used for constant 1, if any was added.
@@ -60,6 +64,7 @@ impl TiesInserted {
             ties_high: 0,
             ties_both: 0,
             loads: 0,
+            ties_in_design: 0,
             cell_low: None,
             cell_high: None,
             netlist,
@@ -107,7 +112,7 @@ impl Command<Ctx> for InsertTiesCmd {
         .with_description(
             "Moves the loads of each constant net onto the output of a tie cell of the loaded library. The cell is chosen by function: a usable cell with no signal input and an output that is constant 0 or constant 1, the smallest area first. A cell is usable when its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name. The knob `tie.cell` names cells instead; a named cell wins over the Liberty `dont_use` flag (a note), but a cell excluded by a pattern of `synth.dont_use` and named is an error.\n\n\
             Each constant value of each module gets one tie cell. One cell serves both values of a module when the chosen cell gives both from two outputs. A new cell starts where the sum of the load pin capacitances would pass `max_capacitance` of the tie output, or where `tie.max_fanout` loads are reached.\n\n\
-            New cells are unplaced. Names are `tie_lo_<k>` and `tie_hi_<k>` per module, and `tie_both_<k>` for a cell that serves both values, with the nets `tie_both_<k>_lo_net` and `tie_both_<k>_hi_net`. A constant net with a driver is an error, and so is a missing tie cell. Running it again changes nothing. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",
+            New cells are unplaced. Names are `tie_lo_<k>` and `tie_hi_<k>` per module, and `tie_both_<k>` for a cell that serves both values, with the nets `tie_both_<k>_lo_net` and `tie_both_<k>_hi_net`. A constant net with a driver is an error, and so is a missing tie cell. A design with blocks that several instances use is done one block at a time, in a copy of the block (inner blocks first): an output port on a constant net moves to the net of its tie cell, the one change of a port that a block allows. Running it again changes nothing. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",
         )
         .with_see_also(&["synthesize", "io.read_verilog", "place.global"])
         .with_diagnostics(&["APP0901", "APP0902", "APP0903", "APP0904", "APP0905", "APP0906", "SYN0303", "SYN1601", "SYN1602", "SYN1603", "SYN1604"])
@@ -162,6 +167,7 @@ impl Command<Ctx> for InsertTiesCmd {
             ties_high: r.ties_high,
             ties_both: r.ties_both,
             loads: r.loads,
+            ties_in_design: r.cells_in_design,
             cell_low: r.cell_low.clone(),
             cell_high: r.cell_high.clone(),
             netlist: netlist_stats(&ctx.db),

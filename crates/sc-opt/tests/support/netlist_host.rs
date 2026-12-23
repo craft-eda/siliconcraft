@@ -21,7 +21,8 @@ use sc_lit::{Case, Failure, Outcome};
 use sc_opt::RepairDesign;
 use sc_opt::hooks::{
     DrvFault, EditFault, EngineFault, Fault, HoldFault, LogicalFault, RebufferFault, RecoverFault,
-    RemapFault, RemoveFault, RestructureFault, TreesFault, TrialFault, arm, arm_remap,
+    RemapFault, RemapUnitFault, RemoveFault, RestructureFault, TreesFault, TrialFault, arm,
+    arm_remap,
 };
 use sc_pass::{NoCheck, run_pass};
 
@@ -277,6 +278,9 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "trial.no_repair" => TrialFault::NoRepair.into(),
         "trial.no_setup" => TrialFault::NoSetup.into(),
         "trial.setup_no_wire" => TrialFault::SetupNoWire.into(),
+        "remap.unit_unseeded" => RemapUnitFault::Unseeded.into(),
+        "remap.unit_top_keeps_blocks" => RemapUnitFault::TopKeepsBlocks.into(),
+        "remap.unit_stale_top_seeds" => RemapUnitFault::StaleTopSeeds.into(),
         _ => return Err(bad_request(format!("no fault `{name}`"))),
     })
 }

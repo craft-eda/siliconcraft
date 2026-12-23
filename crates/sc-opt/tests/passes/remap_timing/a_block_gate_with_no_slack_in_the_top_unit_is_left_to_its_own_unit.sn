@@ -1,0 +1,208 @@
+# RUN: netlist(remap_timing{critical="percent_cells",critical_percent=100}) block=blk
+# MUTATE: remap.unit_top_keeps_blocks
+# MUTATE: remap.unit_unseeded
+sc.netlist 1
+liberty ../../../../sc-cmd-timing/tests/libs/timing.lib
+tech_lef ../../../../sc-cmd-timing/tests/libs/timing.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../../../sc-cmd-timing/tests/libs/sky130_fd_sc_hd__and2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+wire_rc 0.001 0.1
+sdc create_clock -name clk -period 1.03
+sdc set_input_delay 0.85 -clock clk [get_ports a0]
+sdc set_input_delay 0 -clock clk [get_ports {a1 s0 d0 s1 d1}]
+sdc set_output_delay 0 -clock clk [get_ports {y0 y1}]
+module blk (a, s0, d0, s1, d1, y);
+  input a, s0, d0, s1, d1;
+  output y;
+  wire ns0, ns1, p0, q0, m0, p1, q1;
+  sky130_fd_sc_hd__inv_1 i0 (.A(s0), .Y(ns0));
+  sky130_fd_sc_hd__nand2_1 g0 (.A(a), .B(s0), .Y(p0));
+  sky130_fd_sc_hd__nand2_1 g1 (.A(d0), .B(ns0), .Y(q0));
+  sky130_fd_sc_hd__nand2_1 g2 (.A(p0), .B(q0), .Y(m0));
+  sky130_fd_sc_hd__inv_1 i1 (.A(s1), .Y(ns1));
+  sky130_fd_sc_hd__nand2_1 g3 (.A(m0), .B(s1), .Y(p1));
+  sky130_fd_sc_hd__nand2_1 g4 (.A(d1), .B(ns1), .Y(q1));
+  sky130_fd_sc_hd__nand2_1 g5 (.A(p1), .B(q1), .Y(y));
+endmodule
+module top (a0, a1, s0, d0, s1, d1, y0, y1);
+  input a0, a1, s0, d0, s1, d1;
+  output y0, y1;
+  wire w0, ns0, ns1, p0, q0, m0, p1, q1;
+  blk u0 (.a(a0), .s0(s0), .d0(d0), .s1(s1), .d1(d1), .y(w0));
+  blk u1 (.a(a1), .s0(s0), .d0(d0), .s1(s1), .d1(d1), .y(y1));
+  sky130_fd_sc_hd__inv_1 t0 (.A(s0), .Y(ns0));
+  sky130_fd_sc_hd__nand2_1 t1 (.A(w0), .B(s0), .Y(p0));
+  sky130_fd_sc_hd__nand2_1 t2 (.A(d0), .B(ns0), .Y(q0));
+  sky130_fd_sc_hd__nand2_1 t3 (.A(p0), .B(q0), .Y(m0));
+  sky130_fd_sc_hd__inv_1 t4 (.A(s1), .Y(ns1));
+  sky130_fd_sc_hd__nand2_1 t5 (.A(m0), .B(s1), .Y(p1));
+  sky130_fd_sc_hd__nand2_1 t6 (.A(d1), .B(ns1), .Y(q1));
+  sky130_fd_sc_hd__nand2_1 t7 (.A(p1), .B(q1), .Y(y0));
+endmodule
+# CHECK: sc.netlist 1
+# CHECK-NEXT: liberty ../../../../sc-cmd-timing/tests/libs/timing.lib
+# CHECK-NEXT: tech_lef ../../../../sc-cmd-timing/tests/libs/timing.tlef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+# CHECK-NEXT: cell_lef ../../../../sc-cmd-timing/tests/libs/sky130_fd_sc_hd__and2_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+# CHECK-NEXT: wire_rc 0.001 0.1
+# CHECK-NEXT: sdc create_clock -name clk -period 1.03
+# CHECK-NEXT: sdc set_input_delay 0.85 -clock clk [get_ports a0]
+# CHECK-NEXT: sdc set_input_delay 0 -clock clk [get_ports {a1 s0 d0 s1 d1}]
+# CHECK-NEXT: sdc set_output_delay 0 -clock clk [get_ports {y0 y1}]
+# CHECK-NEXT: module blk (a, s0, d0, s1, d1, y);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   input s0;
+# CHECK-NEXT:   input d0;
+# CHECK-NEXT:   input s1;
+# CHECK-NEXT:   input d1;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   wire ns0;
+# CHECK-NEXT:   wire ns1;
+# CHECK-NEXT:   wire p0;
+# CHECK-NEXT:   wire q0;
+# CHECK-NEXT:   wire m0;
+# CHECK-NEXT:   wire p1;
+# CHECK-NEXT:   wire q1;
+# CHECK-NEXT:   wire n6;
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 i0 (
+# CHECK-NEXT:     .A(s0),
+# CHECK-NEXT:     .Y(ns0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 i1 (
+# CHECK-NEXT:     .A(s1),
+# CHECK-NEXT:     .Y(ns1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__and2_1 g7 (
+# CHECK-NEXT:     .A(s0),
+# CHECK-NEXT:     .B(s1),
+# CHECK-NEXT:     .X(p0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g8 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .B(p0),
+# CHECK-NEXT:     .Y(q0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g9 (
+# CHECK-NEXT:     .A(d1),
+# CHECK-NEXT:     .B(ns1),
+# CHECK-NEXT:     .Y(m0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__and2_1 g10 (
+# CHECK-NEXT:     .A(d0),
+# CHECK-NEXT:     .B(ns0),
+# CHECK-NEXT:     .X(p1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g11 (
+# CHECK-NEXT:     .A(s1),
+# CHECK-NEXT:     .B(p1),
+# CHECK-NEXT:     .Y(q1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__and2_1 g12 (
+# CHECK-NEXT:     .A(m0),
+# CHECK-NEXT:     .B(q1),
+# CHECK-NEXT:     .X(n6)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g13 (
+# CHECK-NEXT:     .A(q0),
+# CHECK-NEXT:     .B(n6),
+# CHECK-NEXT:     .Y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: 
+# CHECK-NEXT: module top (a0, a1, s0, d0, s1, d1, y0, y1);
+# CHECK-NEXT:   input a0;
+# CHECK-NEXT:   input a1;
+# CHECK-NEXT:   input s0;
+# CHECK-NEXT:   input d0;
+# CHECK-NEXT:   input s1;
+# CHECK-NEXT:   input d1;
+# CHECK-NEXT:   output y0;
+# CHECK-NEXT:   output y1;
+# CHECK-NEXT:   wire w0;
+# CHECK-NEXT:   wire ns0;
+# CHECK-NEXT:   wire ns1;
+# CHECK-NEXT:   wire p0;
+# CHECK-NEXT:   wire q0;
+# CHECK-NEXT:   wire m0;
+# CHECK-NEXT:   wire p1;
+# CHECK-NEXT:   wire q1;
+# CHECK-NEXT:   blk u0 (
+# CHECK-NEXT:     .a(a0),
+# CHECK-NEXT:     .s0(s0),
+# CHECK-NEXT:     .d0(d0),
+# CHECK-NEXT:     .s1(s1),
+# CHECK-NEXT:     .d1(d1),
+# CHECK-NEXT:     .y(w0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   blk u1 (
+# CHECK-NEXT:     .a(a1),
+# CHECK-NEXT:     .s0(s0),
+# CHECK-NEXT:     .d0(d0),
+# CHECK-NEXT:     .s1(s1),
+# CHECK-NEXT:     .d1(d1),
+# CHECK-NEXT:     .y(y1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 t0 (
+# CHECK-NEXT:     .A(s0),
+# CHECK-NEXT:     .Y(ns0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 t1 (
+# CHECK-NEXT:     .A(w0),
+# CHECK-NEXT:     .B(s0),
+# CHECK-NEXT:     .Y(p0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 t2 (
+# CHECK-NEXT:     .A(d0),
+# CHECK-NEXT:     .B(ns0),
+# CHECK-NEXT:     .Y(q0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 t3 (
+# CHECK-NEXT:     .A(p0),
+# CHECK-NEXT:     .B(q0),
+# CHECK-NEXT:     .Y(m0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 t4 (
+# CHECK-NEXT:     .A(s1),
+# CHECK-NEXT:     .Y(ns1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 t5 (
+# CHECK-NEXT:     .A(m0),
+# CHECK-NEXT:     .B(s1),
+# CHECK-NEXT:     .Y(p1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 t6 (
+# CHECK-NEXT:     .A(d1),
+# CHECK-NEXT:     .B(ns1),
+# CHECK-NEXT:     .Y(q1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 t7 (
+# CHECK-NEXT:     .A(p1),
+# CHECK-NEXT:     .B(q1),
+# CHECK-NEXT:     .Y(y0)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0307: gain mode uses `sky130_fd_sc_hd__buf_1` as the reference buffer: the smallest buffer by area
+# CHECK-NEXT: // diag TIM0209: 5 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a, s0, d0, s1, d1)
+# CHECK-NEXT: // diag TIM0210: 1 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y)
+# CHECK-NEXT: // diag OPT0233: round 1 of the remap took an arrival-driven form in 1 regions and was run without the forms too: worst slack -8.196 ps and area 71.318 um2 with the forms, worst slack -86.571 ps and area 60.058 um2 without them; the round with the forms stays
+# CHECK-NEXT: // diag OPT0085: round 2 of the remap made no edit: every one of 1 regions has the cells its cover gives and no cell needs another size; the rounds end
+# CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0307: gain mode uses `sky130_fd_sc_hd__buf_1` as the reference buffer: the smallest buffer by area
+# CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
+# CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
+# CHECK-NEXT: // diag TIM0209: 6 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a0, a1, s0, d0, s1, ...)
+# CHECK-NEXT: // diag TIM0210: 2 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y0, y1)
+# CHECK-NEXT: // diag OPT0085: round 1 of the remap made no edit: no gate is in the scope (0 gates); the rounds end

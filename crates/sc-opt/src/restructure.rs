@@ -1592,6 +1592,7 @@ mod tests {
             tns_fixed: t,
             wns_ps: None,
             tns_ps: 0.0,
+            tns_boundary_ps: 0.0,
             violators: 1,
         };
         let base = f(-100, -500);

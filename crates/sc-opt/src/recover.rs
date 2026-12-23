@@ -684,6 +684,7 @@ impl Run<'_> {
                     tns_fixed: sf.tns,
                     wns_ps,
                     tns_ps,
+                    tns_boundary_ps: 0.0,
                     violators: sf.violating,
                 },
                 hold_base(&tr.violating_endpoints(El::Early)),
@@ -1777,6 +1778,7 @@ mod tests {
                 tns_fixed: tns,
                 wns_ps: None,
                 tns_ps: 0.0,
+                tns_boundary_ps: 0.0,
                 violators,
             },
             rules: (0..rules).map(rule).collect(),
@@ -1832,6 +1834,7 @@ mod tests {
             tns_fixed: fixed(-15.0) + fixed(-6.0),
             wns_ps: Some(-5.0),
             tns_ps: -5.0,
+            tns_boundary_ps: 0.0,
             violators: 2,
         };
         // An endpoint falls from 12 to 9 ps (below the margin now), one rises from 4 to 11
@@ -1859,6 +1862,7 @@ mod tests {
             tns_fixed: 0,
             wns_ps: Some(2.0),
             tns_ps: 0.0,
+            tns_boundary_ps: 0.0,
             violators: 0,
         };
         let f = moved_figures(&zero, &[(2.0, -1.0)], 0.0).unwrap();

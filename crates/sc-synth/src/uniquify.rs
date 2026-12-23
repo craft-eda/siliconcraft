@@ -139,6 +139,71 @@ pub fn needs_copies(d: &Design) -> bool {
     !shared_modules(d).is_empty()
 }
 
+/// Why a design cannot be timed or edited as units of blocks ([`block_units`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UnitRefusal {
+    /// A module that several instances share is the definition of no block.
+    SharedNotBlock {
+        /// The name of the module.
+        module: String,
+    },
+    /// A block lies in another block.
+    Nested {
+        /// The inner block.
+        inner: String,
+        /// The outer block.
+        outer: String,
+    },
+}
+
+/// The definitions of the blocks of the design as units, ascending, when every module that
+/// several instances share is the definition of a block and no block lies in another block.
+/// One pass over the instances and one walk below each block.
+///
+/// # Errors
+/// [`UnitRefusal`] for a shared module that is no block, or a block in a block.
+pub fn block_units(d: &Design) -> Result<Vec<ModuleId>, UnitRefusal> {
+    let names: BTreeSet<&str> = d
+        .ext::<sc_db::HierRecord>(&sc_db::HIER)
+        .map(|rec| sc_db::blocks(rec).collect())
+        .unwrap_or_default();
+    let name_of = |m: ModuleId| d.name(*d.modules.name.get(m.raw())).to_owned();
+    let defs: Vec<ModuleId> = (0..d.modules.len())
+        .filter(|&m| *d.modules.alive.get(m))
+        .map(ModuleId::new)
+        .filter(|&m| names.contains(name_of(m).as_str()))
+        .collect();
+    for m in shared_modules(d) {
+        if !defs.contains(&m) {
+            return Err(UnitRefusal::SharedNotBlock { module: name_of(m) });
+        }
+    }
+    let mut children: BTreeMap<ModuleId, Vec<ModuleId>> = BTreeMap::new();
+    for i in 0..d.insts.len() {
+        if let (true, MasterRef::Module(c)) = (*d.insts.alive.get(i), *d.insts.master.get(i)) {
+            children.entry(*d.insts.parent.get(i)).or_default().push(c);
+        }
+    }
+    for &b in &defs {
+        let mut todo = vec![b];
+        let mut seen = BTreeSet::new();
+        while let Some(m) = todo.pop() {
+            for &c in children.get(&m).into_iter().flatten() {
+                if seen.insert(c) {
+                    if defs.contains(&c) {
+                        return Err(UnitRefusal::Nested {
+                            inner: name_of(c),
+                            outer: name_of(b),
+                        });
+                    }
+                    todo.push(c);
+                }
+            }
+        }
+    }
+    Ok(defs)
+}
+
 /// The copies of the modules that are instantiated more than once, as a pass of the runner.
 #[derive(Debug, Default)]
 pub struct Uniquify {

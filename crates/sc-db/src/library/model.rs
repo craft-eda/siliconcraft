@@ -1535,6 +1535,30 @@ pub struct RepeaterPins {
 }
 
 impl Master {
+    /// The output pin of a cell without signal inputs that is constant `value`, as an index
+    /// into `pins`: the one rule of a tie output. A cell with a signal or clock input, a
+    /// sequential cell, a three-state output and any output that is not constant do not
+    /// qualify.
+    #[must_use]
+    pub fn tie_output(&self, value: bool) -> Option<usize> {
+        let has_input = self.pins.iter().any(|p| {
+            matches!(p.direction, PinDirection::Input | PinDirection::Inout)
+                && matches!(p.use_, PinUse::Signal | PinUse::Clock)
+        });
+        if has_input || self.seq.is_some() {
+            return None;
+        }
+        self.pins.iter().position(|p| {
+            p.direction == PinDirection::Output
+                && p.use_ == PinUse::Signal
+                && p.three_state.is_none()
+                && matches!(
+                    &p.function,
+                    Some(Function::TruthTable { vars, bits }) if vars.is_empty() && (bits & 1 == 1) == value
+                )
+        })
+    }
+
     /// The cell as a repeater: a core cell with no sequential part, one signal input and one
     /// signal output that is not three-state, whose function is the input (a buffer) or its
     /// complement (an inverter), with a combinational arc of the matching sense (positive or

@@ -208,7 +208,18 @@ fn netlist_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outco
     };
     let before = read().map_err(|d| read_failure(&d))?;
     let mut text = read().map_err(|d| read_failure(&d))?;
-    run_netlist(text.db_mut(), &case.run, mutation).map_err(|d| failure(&d))?;
+    // `block=<module>` words after the pipeline mark modules as blocks (`design.block`).
+    let pipeline = case.run.split(" block=").next().unwrap_or(&case.run);
+    for name in case
+        .run
+        .split_whitespace()
+        .filter_map(|w| w.strip_prefix("block="))
+    {
+        let mut t = text.db_mut().begin();
+        sc_db::set_block(&mut t, name).map_err(|e| failure(&sc_api::diag::Diagnostic::from(e)))?;
+        let _ = t.commit("block");
+    }
+    run_netlist(text.db_mut(), pipeline, mutation).map_err(|d| failure(&d))?;
     // The function check of `insert_ties` is the tie rule. `scan` changes what the netlist does
     // in test mode only: its rule check before the insertion and the `CHECK` lines guard it, and
     // `synth.check` reads the netlist in functional mode (`tests/it/scan_check.rs`).

@@ -29,7 +29,6 @@ use sc_db::dont_touch::DontTouch;
 use sc_db::library::PinDirection;
 use sc_db::{Design, LibSet, MasterRef, PlaceStatus, PortDir};
 use sc_kernel::{Ctx, try_map};
-use sc_synth::tie_output;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -117,7 +116,7 @@ fn tie_outputs(libs: &LibSet) -> Vec<Vec<usize>> {
             let m = libs.master(LibCellId::new(c));
             let mut v: Vec<usize> = [false, true]
                 .into_iter()
-                .filter_map(|value| tie_output(m, value))
+                .filter_map(|value| m.tie_output(value))
                 .collect();
             v.sort_unstable();
             v.dedup();

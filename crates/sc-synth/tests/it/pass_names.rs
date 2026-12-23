@@ -120,6 +120,8 @@ fn case_files() -> Vec<(String, std::path::PathBuf)> {
 /// The pass ids of a pipeline text such as `word(canonicalize{decoders=false}, width_reduce)`: the
 /// words that are neither an anchor (`word`, `bit`), a nest (`modules`) nor inside an option block.
 fn pass_ids(pipeline: &str) -> Vec<String> {
+    // `block=<module>` words follow the pipeline.
+    let pipeline = pipeline.split(" block=").next().unwrap_or(pipeline);
     let mut depth = 0u32;
     let mut text = String::new();
     for c in pipeline.chars() {

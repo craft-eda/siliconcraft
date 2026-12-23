@@ -117,6 +117,19 @@ impl<'a> TimingReady<'a> {
         self.t.figure_violating(el)
     }
 
+    /// The total negative slack in ps of the endpoints of `kind` for `el`: the part of
+    /// [`TimingReady::wns_tns`] on them. The cost follows the violating endpoints.
+    #[must_use]
+    pub fn tns_of_kind(&self, el: El, kind: crate::checks::EndKind) -> f64 {
+        let ends = self.t.endpoints();
+        self.violating_endpoints(el)
+            .iter()
+            .filter(|&&(ei, _)| ends.get(ei).is_some_and(|e| e.kind == kind))
+            .map(|&(_, s)| s)
+            .sum::<f64>()
+            + 0.0
+    }
+
     /// The number of endpoints with a slack below zero for `el`: the length of
     /// [`TimingReady::violating_endpoints`], counted without building the list.
     #[must_use]

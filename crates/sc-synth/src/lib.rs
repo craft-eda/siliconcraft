@@ -161,7 +161,7 @@ pub use mark_array_reads::{MarkArrayReads, MarkCounts, MarkFault};
 pub use matchlib::{
     ArcDelay, AreaEstimate, DelayEstimate, DontUse, Excluded, FlopTwin, Match, MatchLib,
     MatchedOutput, MultiCell, MultiLeftOut, MultiMatch, MultiOutput, MultiReason, Reason,
-    RegionBuffer, ScanMux, best_tie, tie_cell, tie_output, usable,
+    RegionBuffer, ScanMux, best_tie, tie_cell, usable,
 };
 pub use memory_map::{MemoryMap, MemoryMapCfg, MemoryMapCounts, MemoryMapEvidence, MemoryMapFault};
 pub use memory_share::{MemoryShare, MemoryShareCfg, MemoryShareCounts, MemoryShareFault};
@@ -196,6 +196,9 @@ pub use tops::{
     CsaRecord, TOPS, Tops, applied_in, blocks_in, is_module_of, pin_rows, pins_in, sealed_in,
     word_ids_of,
 };
-pub use uniquify::{Uniquify, UniquifyFault, UniquifyRefinement, needs_copies, shared_modules};
+pub use uniquify::{
+    Uniquify, UniquifyFault, UniquifyRefinement, UnitRefusal, block_units, needs_copies,
+    shared_modules,
+};
 pub use width_reduce::{NarrowCounts, WidthReduce, narrow};
 pub use word::{WordRefinement, WordSubject};

@@ -1,0 +1,156 @@
+//! The units of a design with blocks that several instances use: the top with its blocks cut
+//! and each block as a design of its own (`sc_db::block::BlockCopy`), with the times at the
+//! ports exchanged between them (`sc_timing::exchange`). The stage `datapath` times its trial
+//! with them, and the stage `remap` runs on them.
+
+use sc_api::diag::Diagnostic;
+use sc_api::knob::Knobs as _;
+use sc_core::id::ModuleId;
+use sc_db::{Db, block::BlockCopy};
+use sc_kernel::Env;
+use sc_synth::UnitRefusal;
+use sc_timing::{Regime, Scenario, Seeding, Timer};
+
+use crate::codes::{UNIT_NESTED_BLOCK, UNIT_SHARED_NOT_BLOCK};
+
+/// The note for a design that cannot be timed or edited as units.
+#[must_use]
+pub fn refusal_note(r: &UnitRefusal) -> Diagnostic {
+    match r {
+        UnitRefusal::SharedNotBlock { module } => Diagnostic::new(
+            UNIT_SHARED_NOT_BLOCK,
+            format!("the module `{module}` is used by several instances and is no block"),
+        ),
+        UnitRefusal::Nested { inner, outer } => Diagnostic::new(
+            UNIT_NESTED_BLOCK,
+            format!("the block `{inner}` lies in the block `{outer}`"),
+        ),
+    }
+}
+
+/// The codes with which a caller goes back to copies: what the constraints of a block and the
+/// exchange of the port times cannot carry.
+#[must_use]
+pub fn falls_back(e: &Diagnostic) -> bool {
+    let c = e.code().as_str();
+    matches!(
+        c,
+        "TIM0829" | "TIM0830" | "TIM0832" | "TIM0833" | "TIM0835" | "DB0225" | "DB0232"
+    ) || ("TIM0836"..="TIM0844").contains(&c)
+}
+
+/// An error of the build of the top with cut blocks, as the units read it: the top has no cell of
+/// a block, so a name of the constraints that lies inside one resolves to nothing there
+/// (`TIM0201`), which is `TIM0838` for the units.
+fn names_inside(e: Diagnostic) -> Diagnostic {
+    if e.code() == sc_timing::codes::QUERY_EMPTY {
+        Diagnostic::new(
+            sc_timing::codes::BLOCK_NAMES_INSIDE,
+            format!(
+                "a command names an object that the top with its blocks cut lacks: {}",
+                e.message
+            ),
+        )
+    } else {
+        e
+    }
+}
+
+/// The seeds of the two sides after an exchange.
+pub struct Seeds {
+    /// For the timers of the blocks (read side: a path across a block reads the flat slack).
+    pub for_blocks: Seeding,
+    /// For the timer of the top with its blocks cut.
+    pub for_top: Seeding,
+    /// The notes of the exchange (`TIM0828`).
+    pub notes: Vec<Diagnostic>,
+}
+
+/// The blocks of a design as designs of their own, with the seeds of the first exchange.
+///
+/// Memory: one copy of each distinct block (its edited rows) and the seeds, which are the port
+/// times only; the timers of the exchange are dropped when the seeds are taken.
+pub struct Units {
+    /// The copies, ascending by block module.
+    pub copies: Vec<BlockCopy>,
+    /// The seeds a block is remapped and read with: the times of the top at its ports, with the
+    /// required times of the top on the paths across a block.
+    pub block_seed: Seeding,
+    /// The seeds the top is remapped with: the times of the blocks at the cut points.
+    pub top_seed: Seeding,
+    gk: sc_timing::TimingKnobs,
+    wk: sc_timing::WireKnobs,
+}
+
+impl Units {
+    /// Makes a copy of each block of `defs` of `db` with the constraints of `block_constraints`
+    /// and exchanges the port times once, in the gain regime. The copies keep every group of
+    /// their edits (`set_undo_limit(usize::MAX)`): the rounds of the remap mark and take back.
+    /// `drop_clock` is the test fault that leaves the clocks out of the constraints.
+    ///
+    /// # Errors
+    /// The errors of the constraints of a block and of the exchange (`falls_back`).
+    pub fn build(
+        env: &Env,
+        db: &Db,
+        defs: &[ModuleId],
+        drop_clock: bool,
+    ) -> Result<Units, Diagnostic> {
+        let tk = sc_timing::TimingKnobs::from_values(&env.knobs)?;
+        let wk = sc_timing::WireKnobs::from_values(&env.knobs)?;
+        // The regime of the units is the gain regime, as the leases read it.
+        let gk = Regime::Gain.knobs(&tk);
+        let _phase = env.live.phase("unit_boundary");
+        let snap = db.snapshot();
+        let mut copies: Vec<BlockCopy> = Vec::with_capacity(defs.len());
+        {
+            let (mut top, _) =
+                Timer::new_cut_blocks(&snap, &gk, &wk, &env.job).map_err(names_inside)?;
+            top.update(&env.job).map_err(names_inside)?;
+            for &m in defs {
+                let mut c = sc_timing::block_constraints(&top, &snap.design, m)?;
+                if drop_clock {
+                    c.cmds
+                        .retain(|c| !matches!(c.cmd, sc_db::constraints::Cmd::CreateClock { .. }));
+                }
+                let mut copy = BlockCopy::new_with_constraints(db, m, &c.file, &c.mode, c.cmds)
+                    .map_err(Diagnostic::from)?;
+                copy.db_mut().set_undo_limit(usize::MAX);
+                copies.push(copy);
+            }
+        }
+        let first = exchange_of(env, &snap, &copies, (&gk, &wk))?;
+        Ok(Units {
+            copies,
+            block_seed: first.for_blocks,
+            top_seed: first.for_top,
+            gk,
+            wk,
+        })
+    }
+
+    /// The exchange of the port times between the top `top` and the copies as they are now.
+    ///
+    /// # Errors
+    /// The errors of the timers and of the readers of the ports.
+    pub fn exchange(&self, env: &Env, top: &sc_db::Snapshot) -> Result<Seeds, Diagnostic> {
+        exchange_of(env, top, &self.copies, (&self.gk, &self.wk))
+    }
+}
+
+/// The exchange of the port times between `top` and `copies`, in the gain regime.
+fn exchange_of(
+    env: &Env,
+    top: &sc_db::Snapshot,
+    copies: &[BlockCopy],
+    (gk, wk): (&sc_timing::TimingKnobs, &sc_timing::WireKnobs),
+) -> Result<Seeds, Diagnostic> {
+    let snaps: Vec<sc_db::Snapshot> = copies.iter().map(|c| c.db().snapshot()).collect();
+    let refs: Vec<&sc_db::Snapshot> = snaps.iter().collect();
+    let x = sc_timing::exchange(top, &refs, (gk, wk), Scenario(0), &env.job)?;
+    Ok(Seeds {
+        for_blocks: x.top_seeding(),
+        for_top: x.block_seeding(),
+        notes: x.notes.clone(),
+    })
+}

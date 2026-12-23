@@ -180,6 +180,7 @@ fn verilog_constants_reach_def() {
             "ties_high": 1,
             "ties_both": 1,
             "loads": 4,
+            "ties_in_design": 1,
             "cell_low": "sky130_fd_sc_hd__conb_1",
             "cell_high": "sky130_fd_sc_hd__conb_1",
             "netlist": {

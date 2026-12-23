@@ -1127,7 +1127,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0229,
         summary: "edit of a block copy changes a port",
-        explanation: "The write-back of an edited block copy (`sc_db::block`) found that the edit changes the interface of the block: a port of a module of the block was added, removed or changed (name, bit, direction or order), a port is on another net or its net is gone, an output port net does not have the same number of drivers inside the block as before, or an input port net has a driver inside the block. The instances of the block connect to the ports by name, so the block keeps its ports; cells inside the block, buffers on a port net included, may change. The message names the module and the port or net. The design is unchanged. Severity: error.",
+        explanation: "The write-back of an edited block copy (`sc_db::block`) found that the edit changes the interface of the block: a port of a module of the block was added, removed or changed (name, bit, direction or order), a port is on another net (but for a tie: an output port that was on a constant net may move to a new net of its module that only a new tie cell of that value drives) or its net is gone, an output port net does not have the same number of drivers inside the block as before, or an input port net has a driver inside the block. The instances of the block connect to the ports by name, so the block keeps its ports; cells inside the block, buffers on a port net included, may change. The message names the module and the port or net. The design is unchanged. Severity: error.",
     },
     CodeInfo {
         code: DB0230,

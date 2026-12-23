@@ -6,7 +6,7 @@
 //! `LibCellId`.
 
 use sc_core::id::LibCellId;
-use sc_db::library::{Function, Master, MasterClass, PinDirection, PinUse};
+use sc_db::library::{Master, MasterClass};
 
 use super::dont_use::{DontUse, usable};
 
@@ -23,34 +23,6 @@ pub struct TieCell {
     pub high: Option<usize>,
 }
 
-/// The constant that a function gives, if it has no variable.
-fn constant_of(f: &Function) -> Option<bool> {
-    match f {
-        Function::TruthTable { vars, bits } if vars.is_empty() => Some(bits & 1 == 1),
-        _ => None,
-    }
-}
-
-/// The output pin of a cell without signal inputs that is constant `value`, as an index into
-/// `Master::pins`. A cell with a signal or clock input, a sequential cell, a three-state
-/// output and any output that is not constant do not qualify.
-#[must_use]
-pub fn tie_output(m: &Master, value: bool) -> Option<usize> {
-    let has_input = m.pins.iter().any(|p| {
-        matches!(p.direction, PinDirection::Input | PinDirection::Inout)
-            && matches!(p.use_, PinUse::Signal | PinUse::Clock)
-    });
-    if has_input || m.seq.is_some() {
-        return None;
-    }
-    m.pins.iter().position(|p| {
-        p.direction == PinDirection::Output
-            && p.use_ == PinUse::Signal
-            && p.three_state.is_none()
-            && p.function.as_ref().and_then(constant_of) == Some(value)
-    })
-}
-
 /// The cell as a tie cell, if it is one and usable.
 #[must_use]
 pub fn tie_cell(id: LibCellId, m: &Master, d: &DontUse) -> Option<TieCell> {
@@ -62,7 +34,7 @@ pub fn tie_cell(id: LibCellId, m: &Master, d: &DontUse) -> Option<TieCell> {
     if !tie_class || !usable(m, d) {
         return None;
     }
-    let (low, high) = (tie_output(m, false), tie_output(m, true));
+    let (low, high) = (m.tie_output(false), m.tie_output(true));
     (low.is_some() || high.is_some()).then_some(TieCell {
         cell: id,
         area,

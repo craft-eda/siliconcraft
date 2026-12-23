@@ -294,6 +294,9 @@ pub struct Figures {
     pub wns_ps: Option<f64>,
     /// The total negative slack in ps.
     pub tns_ps: f64,
+    /// The part of `tns_ps` on endpoints of the kind `EndKind::Boundary` (the pins that end at
+    /// the required times of the other side of a block boundary): 0 for a timer with no seeds.
+    pub tns_boundary_ps: f64,
     /// The endpoints with a negative setup slack, summed over the scenarios.
     pub violators: u64,
 }

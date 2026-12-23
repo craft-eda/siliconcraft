@@ -6,7 +6,7 @@
 //! its net, and a net is read as
 //!
 //! - a constant, when the net is marked constant or its one driver is a tie cell output
-//!   (`matchlib::tie_output`: a cell with no signal input whose output is constant);
+//!   (`Master::tie_output`: a cell with no signal input whose output is constant);
 //! - else a source: its one driver, an instance output pin or an input port, keyed by module,
 //!   instance, pin and the name of its master (so a driver whose cell was swapped for another
 //!   is another source). A net with no driver is a source keyed by its own name, and a net with

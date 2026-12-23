@@ -1147,3 +1147,38 @@ fn a_boundary_read_at_a_seeded_block_output_has_the_load_of_the_top() {
     let plain = root_load(&block, plain_key(), "blk", "k");
     assert_eq!(plain.to_bits(), 0.0_f64.to_bits());
 }
+
+/// The total negative slack on the endpoints of the kind boundary is a part of the total of the
+/// timer, read from the violating endpoints one by one (`TimingReady::tns_of_kind`), so a caller
+/// that adds the totals of the two sides counts a path across the cut once.
+#[test]
+fn the_slack_on_boundary_endpoints_is_a_part_of_the_total() {
+    use sc_timing::checks::EndKind;
+    // An uncertainty that is most of the period: every setup path of both sides violates.
+    let tight = "set_clock_uncertainty -setup 9.95 [get_clocks clk]\n";
+    let top = top_db(&[("b1", false)], tight);
+    let mut x = exchange(&top, &block_db(&format!("{BLOCK_SDC}{tight}"))).unwrap();
+    let mut boundary_total = 0.0;
+    for t in [&mut x.top, &mut x.block] {
+        let guard = t.timing_ready(SC).unwrap();
+        let tr = guard.ready();
+        let (_, tns) = tr.wns_tns(El::Late);
+        let ends = tr.timer().endpoints();
+        let (mut on, mut off) = (0.0, 0.0);
+        for (ei, s) in tr.violating_endpoints(El::Late) {
+            if ends[ei].kind == EndKind::Boundary {
+                on += s;
+            } else {
+                off += s;
+            }
+        }
+        assert_eq!(
+            tr.tns_of_kind(El::Late, EndKind::Boundary).to_bits(),
+            on.to_bits()
+        );
+        // The total is summed in fixed point, so it differs by the rounding of each slack.
+        assert!((tns - on - off).abs() < 1e-3, "{tns} {on} {off}");
+        boundary_total += on;
+    }
+    assert!(boundary_total < 0.0, "no boundary endpoint violates");
+}

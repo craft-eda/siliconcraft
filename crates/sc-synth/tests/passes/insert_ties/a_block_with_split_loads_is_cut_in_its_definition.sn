@@ -1,0 +1,79 @@
+# RUN: netlist(insert_ties{max_fanout=1}) block=sub
+# MUTATE: insert_ties.skip_load
+sc.netlist 1
+liberty ../../libs/ties.lib
+tech_lef ../../libs/ties.tlef
+cell_lef ../../libs/buf_1.lef
+cell_lef ../../libs/conb_1.lef
+cell_lef ../../libs/inv_1.lef
+module sub (y, z, q, r);
+  output y, z, q, r;
+  assign y = 1'b1;
+  assign z = 1'b0;
+  sky130_fd_sc_hd__buf_1 m0 (.A(1'b1), .X(q));
+  sky130_fd_sc_hd__buf_1 m1 (.A(1'b1), .X(r));
+endmodule
+module top (a0, a1, b0, b1, c0, c1, d0, d1);
+  output a0, a1, b0, b1, c0, c1, d0, d1;
+  sub u0 (.y(a0), .z(b0), .q(c0), .r(d0));
+  sub u1 (.y(a1), .z(b1), .q(c1), .r(d1));
+endmodule
+# CHECK: sc.netlist 1
+# CHECK-NEXT: liberty ../../libs/ties.lib
+# CHECK-NEXT: tech_lef ../../libs/ties.tlef
+# CHECK-NEXT: cell_lef ../../libs/buf_1.lef
+# CHECK-NEXT: cell_lef ../../libs/conb_1.lef
+# CHECK-NEXT: cell_lef ../../libs/inv_1.lef
+# CHECK-NEXT: module sub (y, z, q, r);
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   output z;
+# CHECK-NEXT:   output q;
+# CHECK-NEXT:   output r;
+# CHECK-NEXT:   wire tie_both_0_lo_net;
+# CHECK-NEXT:   wire tie_both_0_hi_net;
+# CHECK-NEXT:   wire tie_hi_0_net;
+# CHECK-NEXT:   wire tie_hi_1_net;
+# CHECK-NEXT:   assign y = tie_both_0_hi_net;
+# CHECK-NEXT:   assign z = tie_both_0_lo_net;
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 m0 (
+# CHECK-NEXT:     .A(tie_hi_0_net),
+# CHECK-NEXT:     .X(q)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 m1 (
+# CHECK-NEXT:     .A(tie_hi_1_net),
+# CHECK-NEXT:     .X(r)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__conb_1 tie_both_0 (
+# CHECK-NEXT:     .LO(tie_both_0_lo_net),
+# CHECK-NEXT:     .HI(tie_both_0_hi_net)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__conb_1 tie_hi_0 (
+# CHECK-NEXT:     .HI(tie_hi_0_net)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__conb_1 tie_hi_1 (
+# CHECK-NEXT:     .HI(tie_hi_1_net)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: 
+# CHECK-NEXT: module top (a0, a1, b0, b1, c0, c1, d0, d1);
+# CHECK-NEXT:   output a0;
+# CHECK-NEXT:   output a1;
+# CHECK-NEXT:   output b0;
+# CHECK-NEXT:   output b1;
+# CHECK-NEXT:   output c0;
+# CHECK-NEXT:   output c1;
+# CHECK-NEXT:   output d0;
+# CHECK-NEXT:   output d1;
+# CHECK-NEXT:   sub u0 (
+# CHECK-NEXT:     .y(a0),
+# CHECK-NEXT:     .z(b0),
+# CHECK-NEXT:     .q(c0),
+# CHECK-NEXT:     .r(d0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sub u1 (
+# CHECK-NEXT:     .y(a1),
+# CHECK-NEXT:     .z(b1),
+# CHECK-NEXT:     .q(c1),
+# CHECK-NEXT:     .r(d1)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule

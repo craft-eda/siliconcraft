@@ -92,6 +92,7 @@ impl Reads<'_> {
             };
             out.tns_fixed = out.tns_fixed.saturating_add(tns_fixed);
             out.tns_ps += tns_ps;
+            out.tns_boundary_ps += tr.tns_of_kind(El::Late, crate::checks::EndKind::Boundary);
             out.violators += tr.violating_count(El::Late) as u64;
         }
         Ok(out)

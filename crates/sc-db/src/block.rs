@@ -11,7 +11,9 @@
 //!
 //! The block keeps its interface (`DB0229`): the ports of every member (names, bits,
 //! directions, order) are the same, each port stays on its own live net, an output port net has
-//! as many drivers inside the block as before and an input port net has none. Cells on a port
+//! as many drivers inside the block as before and an input port net has none. One port change is
+//! allowed, a tie (`check_tie_moves`): an output port on a constant net `v` moves to a new
+//! unmarked net of its module that only a new tie cell of `v` drives. Cells on a port
 //! net may change (a buffer, a removed buffer, a replaced driver). The instances of the block
 //! connect to the ports by name, so they stay valid.
 //!
@@ -561,6 +563,128 @@ fn driver_counts(
     out
 }
 
+/// The drivers inside the members on each net of `nets`, as (instance, pin), in row order.
+fn drivers_of(
+    d: &Design,
+    insts: &[InstId],
+    nets: &BTreeSet<NetId>,
+    dirs: &PortDirs,
+) -> BTreeMap<NetId, Vec<(InstId, sc_core::id::PinId)>> {
+    let mut out: BTreeMap<NetId, Vec<_>> = BTreeMap::new();
+    for &i in insts {
+        for pin in d.pins_of(i) {
+            if let Some(n) = *d.pins.net.get(pin.raw())
+                && nets.contains(&n)
+                && drives(d, dirs, pin)
+            {
+                out.entry(n).or_default().push((i, pin));
+            }
+        }
+    }
+    out
+}
+
+/// A port of the block that the edit moved from the constant net `from` to the net `to`.
+type Moved = (NetId, NetId);
+
+/// The one change of a port net that `DB0229` allows: a tie. The port was on the net `from`,
+/// constant `v` (marked); the edit moved it to a net `to` made by the edit in the same module,
+/// unmarked and alive, whose only driver is an instance the edit made, a library cell whose
+/// driving pin is `Master::tie_output(v)`. The net `from` stays constant `v`, dies, or is
+/// unmarked with nothing left on it (no pin and no port).
+fn check_tie_moves(
+    base: &Design,
+    edited: &Design,
+    new: &Rows,
+    moved: &[Moved],
+    dirs: &PortDirs,
+) -> Result<(), DbError> {
+    if moved.is_empty() {
+        return Ok(());
+    }
+    let to_set: BTreeSet<NetId> = moved.iter().map(|m| m.1).collect();
+    let drivers = drivers_of(edited, &new.insts, &to_set, dirs);
+    let mut unmarked: BTreeSet<NetId> = BTreeSet::new();
+    for &(from, to) in moved {
+        let (old_name, new_name) = (edited.net_local(from.raw()), edited.net_local(to.raw()));
+        let refused = |why: String| -> Result<(), DbError> {
+            Err(DbError::BlockPort(format!(
+                "the edit moves a port from the net `{old_name}` to the net `{new_name}`: {why}"
+            )))
+        };
+        let Some(v) = base.nets.constant_of(from) else {
+            return refused("the old net was not constant".into());
+        };
+        if to.raw() < base.nets.len() || !*edited.nets.alive.get(to.raw()) {
+            return refused("the new net is not a net the edit made".into());
+        }
+        if edited.nets.parent.get(to.raw()) != base.nets.parent.get(from.raw()) {
+            return refused("the new net is in another module".into());
+        }
+        if edited.nets.constant_of(to).is_some() {
+            return refused("the new net is marked constant".into());
+        }
+        let found = drivers.get(&to).map_or(&[][..], Vec::as_slice);
+        let [(inst, pin)] = found else {
+            return refused(format!("the new net has {} drivers, not 1", found.len()));
+        };
+        let MasterRef::LibCell(c) = *edited.insts.master.get(inst.raw()) else {
+            return refused("its driver is not a library cell".into());
+        };
+        if inst.raw() < base.insts.len() {
+            return refused("its driver is not an instance the edit made".into());
+        }
+        let Some(libs) = edited.libs.as_ref() else {
+            return refused("the design has no library".into());
+        };
+        let m = libs.master(c);
+        let pin_name = edited.name(*edited.pins.port.get(pin.raw()));
+        if m.tie_output(v).is_none_or(|k| m.pins[k].name != pin_name) {
+            return refused(format!(
+                "its driver `{}` pin `{pin_name}` is no tie of the constant {}",
+                m.name,
+                u8::from(v)
+            ));
+        }
+        if *edited.nets.alive.get(from.raw()) {
+            match edited.nets.constant_of(from) {
+                Some(x) if x == v => {}
+                Some(_) => return refused("the old net changed its constant".into()),
+                None => {
+                    unmarked.insert(from);
+                }
+            }
+        }
+    }
+    if unmarked.is_empty() {
+        return Ok(());
+    }
+    // An old net that lost its mark must be empty: a pin or a port left on it would float.
+    for &i in &new.insts {
+        for pin in edited.pins_of(i) {
+            if let Some(n) = *edited.pins.net.get(pin.raw())
+                && unmarked.contains(&n)
+            {
+                return Err(DbError::BlockPort(format!(
+                    "the edit clears the constant mark of the net `{}`, which a pin is still on",
+                    edited.net_local(n.raw())
+                )));
+            }
+        }
+    }
+    for &p in &new.ports {
+        if let Some(n) = edited.ports.net_of(sc_core::id::PortId::new(p))
+            && unmarked.contains(&n)
+        {
+            return Err(DbError::BlockPort(format!(
+                "the edit clears the constant mark of the net `{}`, which a port is still on",
+                edited.net_local(n.raw())
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// `DB0229`: the interface of the block is the same.
 fn check_ports(base: &Design, edited: &Design, old: &Rows, new: &Rows) -> Result<(), DbError> {
     let at = |d: &Design, p: u32| {
@@ -579,6 +703,7 @@ fn check_ports(base: &Design, edited: &Design, old: &Rows, new: &Rows) -> Result
     }
     let mut out_nets = BTreeSet::new();
     let mut in_nets = BTreeSet::new();
+    let mut moved: Vec<Moved> = Vec::new();
     for (&po, &pn) in old.ports.iter().zip(&new.ports) {
         let same = base.ports.module.get(po) == edited.ports.module.get(pn)
             && base.name(*base.ports.name.get(po)) == edited.name(*edited.ports.name.get(pn))
@@ -595,10 +720,18 @@ fn check_ports(base: &Design, edited: &Design, old: &Rows, new: &Rows) -> Result
             edited.ports.net_of(sc_core::id::PortId::new(pn)),
         );
         if nb != ne || ne.is_some_and(|n| !*edited.nets.alive.get(n.raw())) {
-            return Err(DbError::BlockPort(format!(
-                "the edit puts {} on another net",
-                at(base, po)
-            )));
+            // A tie is the one move allowed: an output port off a constant net (checked below).
+            let tie = matches!(base.ports.dir.get(po), PortDir::Output)
+                .then_some((nb, ne))
+                .and_then(|m| Some((m.0?, m.1?)))
+                .filter(|&(_, b)| *edited.nets.alive.get(b.raw()));
+            let Some(m) = tie else {
+                return Err(DbError::BlockPort(format!(
+                    "the edit puts {} on another net",
+                    at(base, po)
+                )));
+            };
+            moved.push(m);
         }
         match (base.ports.dir.get(po), nb) {
             (PortDir::Output, Some(n)) => out_nets.insert(n),
@@ -639,7 +772,7 @@ fn check_ports(base: &Design, edited: &Design, old: &Rows, new: &Rows) -> Result
             )));
         }
     }
-    Ok(())
+    check_tie_moves(base, edited, new, &moved, &dirs)
 }
 
 /// `DB0231`: what the edit did inside the members can be applied.
@@ -791,6 +924,15 @@ fn apply(
         groups: BTreeMap::new(),
     };
     apply_nets(txn, base, edited, new, &mut made)?;
+    for (&po, &pn) in old.ports.iter().zip(&new.ports) {
+        let (from, to) = (
+            base.ports.net_of(sc_core::id::PortId::new(po)),
+            edited.ports.net_of(sc_core::id::PortId::new(pn)),
+        );
+        if from != to {
+            txn.connect_port(sc_core::id::PortId::new(po), to.map(|n| made.net(n)))?;
+        }
+    }
     apply_groups(txn, base, edited, new, &mut made)?;
     let (regions, _) = new.refs(edited);
     for &r in &regions {

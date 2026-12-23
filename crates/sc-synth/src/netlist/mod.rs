@@ -35,7 +35,7 @@ use crate::codes::{SYN1601, SYN1602, SYN1603, SYN1604, SYN1605, SYN1607};
 use crate::knobs::RunSelfCheck;
 
 pub use refine::NetlistRefinement;
-pub use roles::{PortDirs, constant_output, drives, port_dirs};
+pub use roles::{PortDirs, constant_output, drives, port_dirs, port_dirs_of};
 
 /// The netlist of a database that a pass edits.
 #[derive(Debug)]

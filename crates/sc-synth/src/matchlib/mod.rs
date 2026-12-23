@@ -34,7 +34,7 @@ use sc_db::library::{
 pub use delay::{ArcDelay, DelayEstimate};
 pub use dont_use::{DontUse, Reason, unusable_reason, usable};
 pub use multi::{MatchedOutput, MultiCell, MultiLeftOut, MultiMatch, MultiOutput, MultiReason};
-pub use tie::{TieCell, best_tie, tie_cell, tie_output};
+pub use tie::{TieCell, best_tie, tie_cell};
 
 use crate::codes::{SYN0301, SYN0304, SYN0306};
 use multi::MultiIndex;

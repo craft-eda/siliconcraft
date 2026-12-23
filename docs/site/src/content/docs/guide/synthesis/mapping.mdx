@@ -266,7 +266,7 @@ A constant net of the netlist, such as a tied-off input of a cell or a constant 
 ### Tie cell insertion
 
 <GuideSection id="tie-cell-insertion" written>
-The stage `ties` of `synthesize` moves the loads of every constant net onto a tie cell. It takes the cell from the library by its function: sky130 has `conb`, one cell with a low and a high output, so one cell can serve both constants. Its output counts the tie cells (`ties_low`, `ties_high`, `ties_both`), the loads moved and the cells chosen.
+The stage `ties` of `synthesize` moves the loads of every constant net onto a tie cell. It takes the cell from the library by its function: sky130 has `conb`, one cell with a low and a high output, so one cell can serve both constants. Its output counts the tie cells (`ties_low`, `ties_high`, `ties_both`), the loads moved and the cells chosen. `ties_in_design` counts the tie cells in the design, a cell of a block once for each instance of the block. A block that several instances use gets its ties once, in one copy of the block.
 
 The knobs:
 

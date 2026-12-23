@@ -318,7 +318,7 @@ fn steps(reg: &Registry, c: &mut Ctx, ids: &[&str]) {
 fn call(reg: &Registry, c: &mut Ctx, id: &str, p: Value) -> Result<Value, Diagnostic> {
     if matches!(
         id,
-        "lower" | "datapath" | "dce" | "logic_opt" | "map" | "uniquify"
+        "lower" | "datapath" | "dce" | "logic_opt" | "map" | "uniquify" | "remap" | "ties"
     ) {
         crate::synth_check::stage(reg, c, id, p)
     } else {
@@ -1161,6 +1161,12 @@ fn a_block_goes_through_the_default_synthesize_check_and_writer() {
 /// the constant 1 as `k` (a tie cell after the map); `top` has three instances of it, `u0` to
 /// `u2`, with the inputs of its own.
 fn block_three_times() -> (WordIr, WModuleId) {
+    block_times(3, true)
+}
+
+/// [`block_three_times`] with `uses` instances, and with the constant output `k` only when
+/// `constant_out` is set.
+fn block_times(uses: usize, constant_out: bool) -> (WordIr, WModuleId) {
     let mut ir = WordIr::new();
     let m = ir.add_module("adder").unwrap();
     let clk = input(&mut ir, m, "clk", 1);
@@ -1185,7 +1191,12 @@ fn block_three_times() -> (WordIr, WModuleId) {
         ValueId::new(ir.op_results(op).start)
     };
     let one = constant(&mut ir, m, 1, 1);
-    for (name, value) in [("y", q), ("k", one)] {
+    let outs: &[(&str, ValueId)] = if constant_out {
+        &[("y", q), ("k", one)]
+    } else {
+        &[("y", q)]
+    };
+    for &(name, value) in outs {
         ir.add_op(m, OpSpec::Output { name, value }, None, None)
             .unwrap();
     }
@@ -1193,7 +1204,7 @@ fn block_three_times() -> (WordIr, WModuleId) {
     let clk = input(&mut ir, top, "clk", 1);
     let a = input(&mut ir, top, "a", 16);
     let b = input(&mut ir, top, "b", 16);
-    for k in 0..3 {
+    for k in 0..uses {
         let name = format!("u{k}");
         let args = if k == 1 { [clk, b, a] } else { [clk, a, b] };
         let u = ir
@@ -1208,7 +1219,7 @@ fn block_three_times() -> (WordIr, WModuleId) {
                 None,
             )
             .unwrap();
-        for (j, port) in ["y", "k"].into_iter().enumerate() {
+        for (j, port) in ["y", "k"].into_iter().take(outs.len()).enumerate() {
             let v = ValueId::new(ir.op_results(u).start + u32::try_from(j).unwrap());
             let out = format!("{port}{k}");
             ir.add_op(
@@ -3312,4 +3323,112 @@ fn a_removed_hier_knob_is_an_unknown_knob() {
             e.message
         );
     }
+}
+
+/// What the stages `remap` and `ties` made of a block used `uses` times with no `uniquify`
+/// before them: the outputs of the two stages, the number of live modules, the Verilog and the
+/// result of `synth.check`.
+fn remap_and_ties(uses: usize, threads: usize) -> (Value, Value, usize, String, Value) {
+    let reg = registry();
+    sc_kernel::run_at(threads, || {
+        let (word, top) = block_times(uses, false);
+        let mut c = block_flow(&reg, (word, top));
+        let remap = call(&reg, &mut c, "remap", json!({}))
+            .unwrap_or_else(|e| panic!("remap: {} {}", e.code().as_str(), e.message));
+        let ties = call(&reg, &mut c, "ties", json!({}))
+            .unwrap_or_else(|e| panic!("ties: {} {}", e.code().as_str(), e.message));
+        let check = call(&reg, &mut c, "synth.check", json!({}))
+            .unwrap_or_else(|e| panic!("check: {} {}", e.code().as_str(), e.message));
+        let d = c.db.snapshot().design;
+        let modules = (0..d.modules.len())
+            .filter(|&m| *d.modules.alive.get(m))
+            .count();
+        (remap, ties, modules, verilog(&reg, &mut c), check)
+    })
+    .unwrap()
+}
+
+/// The flow up to the map, with the block `adder` marked and no `uniquify`.
+fn block_flow(reg: &Registry, design: (WordIr, WModuleId)) -> Ctx {
+    let mut c = ctx_of(reg, &[], design);
+    read_sdc(
+        reg,
+        &mut c,
+        "create_clock -name clk -period 1 [get_ports clk]\n\
+         set_input_delay 0.1 -clock clk [get_ports {a[*] b[*]}]\n\
+         set_output_delay 0.1 -clock clk [all_outputs]\n",
+    );
+    call(reg, &mut c, "design.block", json!({"module": "adder"})).unwrap();
+    steps(reg, &mut c, &["lower", "map"]);
+    c
+}
+
+/// `remap` on a block used three times, with no copy of it: it runs on the block alone (`units`
+/// of the output: the block with its three instances, then the top), the design keeps its two
+/// modules, `synth.check` proves the result, and one and eight threads write the same bytes.
+#[test]
+fn remap_and_ties_work_on_a_block_used_three_times_without_a_copy() {
+    let (remap, ties, modules, v, check) = remap_and_ties(3, 1);
+    assert_eq!(modules, 2, "{v}");
+    assert_eq!(check["outputs_different"], 0, "{check}");
+    let units = remap["units"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{remap}"));
+    assert_eq!(units.len(), 2, "{remap}");
+    assert_eq!(units[0]["module"], "adder");
+    assert_eq!(units[0]["instances"], 3);
+    assert_eq!(units[1]["module"], "top");
+    assert_eq!(units[1]["instances"], 1);
+    assert_eq!(ties["ties_in_design"], 0, "{ties}");
+    assert!(!v.contains("adder_1"), "{v}");
+    let again = remap_and_ties(3, 8);
+    assert_eq!(
+        (again.0, again.1, again.2, again.3),
+        (remap, ties, modules, v)
+    );
+}
+
+/// A block used once is not shared: the stages take the path of a design with no block, with no
+/// `units` in the output of the remap.
+#[test]
+fn a_block_used_once_takes_the_path_of_a_design_without_units() {
+    let (remap, _, modules, v, check) = remap_and_ties(1, 1);
+    assert!(remap.get("units").is_none(), "{remap}");
+    assert_eq!(modules, 2, "{v}");
+    assert_eq!(check["outputs_different"], 0, "{check}");
+}
+
+/// A constant output of a block used three times is on the `<const1>` net of the block. The stage
+/// `ties` ties it once, in the definition of the block (the port moves to the net of the tie
+/// cell, `DB0229` allows that one change), and the design keeps its two modules, no copy of the
+/// block; `ties_in_design` counts the cell once for each of the three instances, and
+/// `synth.check` proves the result.
+#[test]
+fn a_constant_output_of_a_shared_block_is_tied_once_in_the_block() {
+    let reg = registry();
+    let mut c = block_flow(&reg, block_three_times());
+    let ties = call(&reg, &mut c, "ties", json!({}))
+        .unwrap_or_else(|e| panic!("ties: {} {}", e.code().as_str(), e.message));
+    assert_eq!(ties["ties_high"], 1, "{ties}");
+    assert_eq!(ties["ties_in_design"], 3, "{ties}");
+    let check = call(&reg, &mut c, "synth.check", json!({}))
+        .unwrap_or_else(|e| panic!("check: {} {}", e.code().as_str(), e.message));
+    assert_eq!(check["outputs_different"], 0, "{check}");
+    let d = c.db.snapshot().design;
+    let modules = (0..d.modules.len())
+        .filter(|&m| *d.modules.alive.get(m))
+        .count();
+    assert_eq!(modules, 2, "{}", verilog(&reg, &mut c));
+    // The tie cell is in the block, none in the top.
+    let tie_cells = |module: &str| {
+        (0..d.insts.len())
+            .filter(|&i| *d.insts.alive.get(i))
+            .filter(|&i| {
+                let m = *d.insts.parent.get(i);
+                sc_core::names::NameLookup::name(&d, *d.modules.name.get(m.raw())) == module
+            })
+            .filter(|&i| d.inst_local(i).starts_with("tie_"))
+            .count()
+    };
+    assert_eq!((tie_cells("adder"), tie_cells("top")), (1, 0));
 }

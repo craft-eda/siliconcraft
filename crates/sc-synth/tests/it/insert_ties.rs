@@ -305,6 +305,7 @@ impl Built {
             "ties_high": r.ties_high,
             "ties_both": r.ties_both,
             "loads": r.loads,
+            "ties_in_design": r.cells_in_design,
             "cell_low": r.cell_low,
             "cell_high": r.cell_high,
         }))
@@ -1061,4 +1062,54 @@ fn a_tie_cell_below_an_escaped_scope_keeps_it() {
     b.load(top, r"gen_sram\[0\]/l0", true);
     b.run().unwrap();
     assert_eq!(tie_names(&b, top), [r"gen_sram\[0\]/tie_hi_0"]);
+}
+
+/// Block `inner` is used twice inside block `mid`, which is used twice in `top`: `inner` is four
+/// occurrences, `mid` two. `inner` is tied first on a copy of its own (in the copy of `mid` it
+/// has two occurrences, which the guard leaves no edit in, `DB0021`), each module gets its tie
+/// once, and the cells in the design are weighted by occurrences: 4 + 2 + 1.
+#[test]
+fn nested_blocks_are_one_copy_and_the_cells_are_counted_by_occurrence() {
+    let mut b = built(vec![tie("tie1", 2.0), load_cell("load")]);
+    let top = b.top;
+    // The loads come first: a module that a block with several occurrences reaches takes no edit.
+    let (mid, inner) = {
+        let mut t = b.ctx.db.begin();
+        let mid = t.add_module("mid");
+        let inner = t.add_module("inner");
+        let _ = t.commit("modules");
+        (mid, inner)
+    };
+    for (m, n) in [(top, "t0"), (mid, "m0"), (inner, "i0")] {
+        b.load(m, n, true);
+    }
+    {
+        let mut t = b.ctx.db.begin();
+        for k in 0..2 {
+            t.add_inst(
+                sc_db::ROOT_SCOPE,
+                &format!("u_mid{k}"),
+                top,
+                MasterRef::Module(mid),
+            )
+            .unwrap();
+            t.add_inst(
+                sc_db::ROOT_SCOPE,
+                &format!("u_in{k}"),
+                mid,
+                MasterRef::Module(inner),
+            )
+            .unwrap();
+        }
+        t.set_top(Some(top)).unwrap();
+        sc_db::set_block(&mut t, "mid").unwrap();
+        sc_db::set_block(&mut t, "inner").unwrap();
+        let _ = t.commit("nest");
+    }
+    let out = b.run().unwrap();
+    assert_eq!(out["ties_high"], 3, "{out}");
+    assert_eq!(out["ties_in_design"], 7, "{out}");
+    for m in [top, mid, inner] {
+        assert_eq!(b.ties(m).len(), 1, "{:?}", b.ties(m));
+    }
 }

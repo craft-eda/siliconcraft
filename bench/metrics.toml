@@ -1437,6 +1437,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "ties.ties_in_design"
+stage = "synth"
+label = "ties: tie cells in the design (a block's cells once for each instance)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "drc_before.transition.checked"
 stage = "synth"
 label = "drc_before: transition checked"
@@ -13679,6 +13687,14 @@ better = "none"
 key = "remap.constant_gates"
 stage = "synth"
 label = "remap: gates left out of every round because they touch a constant net of the timer"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "remap.units"
+stage = "synth"
+label = "remap: block units remapped once each (0 without a shared block)"
 unit = ""
 digits = 0
 better = "none"

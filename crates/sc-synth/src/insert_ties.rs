@@ -17,24 +17,41 @@
 //! `<const1>` net (the net of an `assign`) loses its constant mark, so the writer states no
 //! second driver for its port. The self-check is [`crate::netlist::NetlistRefinement`]: every
 //! load of the input reads the same constant afterwards.
+//!
+//! A design with a module that several instances share (every such module a block,
+//! `design.block`) is done per block, inner blocks first: each block is a copy of its own
+//! ([`sc_db::block::BlockCopy`]) and the plain pass runs on the copy, reading only the modules
+//! its top reaches. A block keeps its ports, but a port on a constant net may move to the net
+//! of a new tie (the write-back allows that one change, `DB0229`), which is what the plain pass
+//! does with a port load. The edits of each copy are written back, then the plain pass runs on
+//! the design and edits only the modules that no copy covered. One mark of the database takes
+//! everything back on an error. The rows of each module are listed once for the run (`Index`:
+//! one pass over the instance, net and port columns, one `u32` per live row), and the steps of
+//! the pass on a copy (the scan of the constants, the pins, the used names) read only the rows
+//! of the modules the copy reaches, so they cost in proportion to the copy. The bound that
+//! remains is that of `BlockCopy` (`sc-db`): making a copy and writing it back each read the
+//! instance, net and port columns of the design once, so that part grows with blocks times
+//! design. The count of tie cells in the design weights each cell by the occurrences of its
+//! module under the top (`Index::weight`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
-use sc_core::id::{LibCellId, ModuleId, NetId, PinId, PortId};
+use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
+use sc_db::block::BlockCopy;
 use sc_db::library::Master;
-use sc_db::{Design, LibSet, MasterRef, PortDir};
+use sc_db::{Db, Design, LibSet, MasterRef, PortDir};
 use sc_kernel::{Env, try_map_costed};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
 use crate::codes::{
     TIE_CELL_CHOICE, TIE_CELL_EXCLUDED, TIE_CELL_FLAGGED, TIE_CONSTANT_DRIVEN, TIE_NO_CELL,
 };
-use crate::matchlib::{DontUse, best_tie, tie_cell, tie_output};
-use crate::netlist::{NetlistSubject, drives, port_dirs};
+use crate::matchlib::{DontUse, best_tie, tie_cell};
+use crate::netlist::{NetlistSubject, PortDirs, drives, port_dirs, port_dirs_of};
 
 sc_api::knobs! {
     /// Knobs of tie insertion.
@@ -63,6 +80,11 @@ pub struct TiesReport {
     pub cell_low: Option<String>,
     /// The tie cell used for constant 1, if any was added.
     pub cell_high: Option<String>,
+    /// The tie cells of the design counted once for each occurrence of the module they are in
+    /// (the instances below the top): `ties_low + ties_high - ties_both` count each cell once
+    /// (per definition), this counts the cells that the netlist holds. Equal to that number when
+    /// no module is shared.
+    pub cells_in_design: u32,
 }
 
 /// A test-only fault of [`InsertTies`].
@@ -153,6 +175,227 @@ impl Pass<NetlistSubject> for InsertTies {
     fn run(&mut self, subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
         env.job.check()?;
         self.report = TiesReport::default();
+        let blocks = sc_synth_blocks(&subject.design());
+        if blocks.is_empty() {
+            self.report = self.ties_on(subject.db_mut(), env, None, false)?;
+            return Ok(());
+        }
+        // One mark for the whole run: the copies, the write-back and the plain pass.
+        let db = subject.db_mut();
+        let mark = db.mark();
+        match self.per_block(db, env, &blocks) {
+            Ok(r) => {
+                self.report = r;
+                db.release_mark(mark).map_err(Diagnostic::from)
+            }
+            Err(mut e) => {
+                if let Err(u) = db.back_to(mark) {
+                    e.message = format!(
+                        "{} (and the commits of the run could not be taken back: {})",
+                        e.message, u
+                    );
+                }
+                Err(e)
+            }
+        }
+    }
+}
+
+/// The shared modules when every one is the definition of a block (ascending), else none: a
+/// shared module that is no block is left to the plain pass, which refuses it as it did.
+fn sc_synth_blocks(d: &Design) -> Vec<ModuleId> {
+    let shared = crate::shared_modules(d);
+    let blocks: BTreeSet<&str> = d
+        .ext::<sc_db::HierRecord>(&sc_db::HIER)
+        .map(|rec| sc_db::blocks(rec).collect())
+        .unwrap_or_default();
+    let is_block = |m: &ModuleId| blocks.contains(d.name(*d.modules.name.get(m.raw())));
+    if shared.iter().all(is_block) {
+        shared
+    } else {
+        Vec::new()
+    }
+}
+
+impl TiesReport {
+    /// Adds the report of one part of a design: a block copy, or the rest of the design.
+    fn add(&mut self, r: TiesReport) {
+        self.ties_low += r.ties_low;
+        self.ties_high += r.ties_high;
+        self.ties_both += r.ties_both;
+        self.loads += r.loads;
+        self.cells_in_design = self.cells_in_design.saturating_add(r.cells_in_design);
+        if self.cell_low.is_none() {
+            self.cell_low = r.cell_low;
+        }
+        if self.cell_high.is_none() {
+            self.cell_high = r.cell_high;
+        }
+    }
+}
+
+/// The live rows of each module and the occurrences of each module under the top, made once for
+/// a run on a design with blocks. A copy of a block reads the rows of its own modules through
+/// it, so no step of a copy scans a column of the design.
+struct Index {
+    rows: BTreeMap<u32, ModuleRows>,
+    /// Instances of each module under the top, by path (the top is 1). Empty without a top.
+    occurrences: BTreeMap<u32, u32>,
+    has_top: bool,
+}
+
+/// The live rows of one module, ascending.
+#[derive(Default)]
+struct ModuleRows {
+    insts: Vec<u32>,
+    nets: Vec<u32>,
+    ports: Vec<u32>,
+    /// The modules of its instances (a module twice for two instances).
+    children: Vec<u32>,
+}
+
+impl Index {
+    /// One pass over each of the instance, net and port columns.
+    fn of(d: &Design) -> Self {
+        let mut rows: BTreeMap<u32, ModuleRows> = BTreeMap::new();
+        for i in 0..d.insts.len() {
+            if *d.insts.alive.get(i) {
+                let r = rows.entry(d.insts.parent.get(i).raw()).or_default();
+                r.insts.push(i);
+                if let MasterRef::Module(c) = *d.insts.master.get(i) {
+                    r.children.push(c.raw());
+                }
+            }
+        }
+        for n in 0..d.nets.len() {
+            if *d.nets.alive.get(n) {
+                rows.entry(d.nets.parent.get(n).raw())
+                    .or_default()
+                    .nets
+                    .push(n);
+            }
+        }
+        for p in 0..d.ports.len() {
+            if *d.ports.alive.get(p) {
+                rows.entry(d.ports.module.get(p).raw())
+                    .or_default()
+                    .ports
+                    .push(p);
+            }
+        }
+        let mut index = Self {
+            rows,
+            occurrences: BTreeMap::new(),
+            has_top: d.top.is_some(),
+        };
+        if let Some(top) = d.top {
+            index.occurrences = index.count_occurrences(top.raw());
+        }
+        index
+    }
+
+    fn children(&self, m: u32) -> &[u32] {
+        self.rows.get(&m).map_or(&[], |r| r.children.as_slice())
+    }
+
+    /// The modules below `m` (`m` included), ascending.
+    fn below(&self, m: u32) -> BTreeSet<u32> {
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![m];
+        while let Some(x) = todo.pop() {
+            if seen.insert(x) {
+                todo.extend_from_slice(self.children(x));
+            }
+        }
+        seen
+    }
+
+    /// The number of instance paths from `top` to each module it reaches: the modules in
+    /// topological order (reverse post-order of a walk), each adding its count to its children
+    /// once for every instance.
+    fn count_occurrences(&self, top: u32) -> BTreeMap<u32, u32> {
+        let mut post: Vec<u32> = Vec::new();
+        let mut seen = BTreeSet::from([top]);
+        let mut stack: Vec<(u32, usize)> = vec![(top, 0)];
+        while let Some((m, k)) = stack.pop() {
+            if let Some(&c) = self.children(m).get(k) {
+                stack.push((m, k + 1));
+                if seen.insert(c) {
+                    stack.push((c, 0));
+                }
+            } else {
+                post.push(m);
+            }
+        }
+        let mut count: BTreeMap<u32, u32> = BTreeMap::from([(top, 1)]);
+        for &m in post.iter().rev() {
+            let here = count.get(&m).copied().unwrap_or(0);
+            for &c in self.children(m) {
+                let e = count.entry(c).or_insert(0);
+                *e = e.saturating_add(here);
+            }
+        }
+        count
+    }
+
+    /// How many cells of module `m` the netlist holds for one cell of its definition.
+    fn weight(&self, m: ModuleId) -> u32 {
+        if self.has_top {
+            self.occurrences.get(&m.raw()).copied().unwrap_or(0)
+        } else {
+            1
+        }
+    }
+}
+
+impl InsertTies {
+    /// The ties of each block on a copy of it, written back at once, then the plain pass. A
+    /// block that holds another is done after it, on a copy made from the design with the inner
+    /// block tied: inside the copy of the outer block the inner one has several occurrences,
+    /// which the guard of the copy (`DB0021`) leaves no edit in.
+    fn per_block(
+        &self,
+        db: &mut Db,
+        env: &mut Env,
+        blocks: &[ModuleId],
+    ) -> Result<TiesReport, Diagnostic> {
+        let mut report = TiesReport::default();
+        let index = Index::of(&db.snapshot().design);
+        // The modules below a block include the modules below the blocks in it, so an inner
+        // block has fewer: ascending by that count is inner first.
+        let mut order: Vec<(usize, ModuleId)> = blocks
+            .iter()
+            .map(|&b| (index.below(b.raw()).len(), b))
+            .collect();
+        order.sort_unstable();
+        // One block at a time: the memory is one copy of a block on top of the design.
+        for (_, m) in order {
+            env.job.check()?;
+            let mut copy = BlockCopy::new(db, m).map_err(Diagnostic::from)?;
+            let r = self.ties_on(copy.db_mut(), env, Some(&index), true)?;
+            if r.ties_low + r.ties_high > 0 {
+                let mut t = db.begin();
+                if let Err(e) = copy.write_back(&mut t) {
+                    drop(t);
+                    return Err(Diagnostic::from(e));
+                }
+                let _ = t.commit("synth.insert_ties block");
+            }
+            report.add(r);
+        }
+        report.add(self.ties_on(db, env, Some(&index), false)?);
+        Ok(report)
+    }
+
+    /// The plain pass on `db`. With `copy` the database is a block copy: only the modules its
+    /// top reaches are read, through `index`. The cells are weighted by `index`.
+    fn ties_on(
+        &self,
+        db: &mut Db,
+        env: &mut Env,
+        index: Option<&Index>,
+        copy: bool,
+    ) -> Result<TiesReport, Diagnostic> {
         let knobs = TieKnobs::from_values(&env.knobs)?;
         let dont_use = match DontUse::from_knobs(&env.knobs) {
             Ok(d) => d,
@@ -171,15 +414,19 @@ impl Pass<NetlistSubject> for InsertTies {
                 ));
             }
         };
-        let design = subject.design();
+        let design = db.snapshot().design;
+        let scope = index.filter(|_| copy);
         let phase = env.live.phase("plan");
-        let mut plan = match plan(&design, &knobs.cell, &dont_use, max_fanout) {
+        let mut plan = match plan(&design, (&knobs.cell, &dont_use, max_fanout), scope) {
             Ok(plan) => plan,
             Err(diags) => return Err(first_error(env, diags, "inserting tie cells")),
         };
         drop(phase);
+        // The notes of the choice are those of the plain pass, once.
         for note in plan.notes.drain(..) {
-            env.emit(note);
+            if !copy {
+                env.emit(note);
+            }
         }
         match self.fault {
             Some(TieFault::WrongValue) => {
@@ -200,7 +447,7 @@ impl Pass<NetlistSubject> for InsertTies {
             }
             None => {}
         }
-        self.report = TiesReport {
+        let mut report = TiesReport {
             ties_low: plan.count(false),
             ties_high: plan.count(true),
             ties_both: plan.shared(),
@@ -209,20 +456,24 @@ impl Pass<NetlistSubject> for InsertTies {
             }),
             cell_low: plan.cell_name(&design, false),
             cell_high: plan.cell_name(&design, true),
+            cells_in_design: 0,
         };
+        report.cells_in_design = plan.groups.iter().fold(0, |n, g| {
+            n.saturating_add(index.map_or(1, |x| x.weight(g.module)))
+        });
         // Groups exist only when the plan found a library.
         let libs = design.libs.as_deref().filter(|_| !plan.groups.is_empty());
         let Some(libs) = libs else {
-            return Ok(());
+            return Ok(report);
         };
         let _phase = env.live.phase("apply");
-        let mut t = subject.db_mut().begin();
-        if let Err(e) = apply(&mut t, &design, libs, &plan) {
+        let mut t = db.begin();
+        if let Err(e) = apply(&mut t, &design, libs, &plan, scope) {
             drop(t);
             return Err(Diagnostic::from(e));
         }
         let _ = t.commit("synth.insert_ties");
-        Ok(())
+        Ok(report)
     }
 }
 
@@ -325,7 +576,9 @@ fn pick(libs: &LibSet, value: bool, dont_use: &DontUse) -> Option<Choice> {
 /// The tie cell named by `tie.cell` for `value`.
 fn named(libs: &LibSet, name: &str, value: bool) -> Option<Choice> {
     let id = libs.cell(name)?;
-    tie_output(libs.master(id), value).map(|pin| Choice { cell: id, pin })
+    libs.master(id)
+        .tie_output(value)
+        .map(|pin| Choice { cell: id, pin })
 }
 
 fn value_text(value: bool) -> &'static str {
@@ -350,16 +603,56 @@ fn load_cap(d: &Design, libs: &LibSet, load: Load) -> f64 {
         .map_or(0.0, |p| p.cap_ff)
 }
 
-/// The loads of the constant nets: `(value, module, load)` in net-ID order, pins before ports.
-/// A driver on a constant net is an error in `diags`.
-fn constant_loads(d: &Design, diags: &mut Vec<Diagnostic>) -> Vec<(bool, ModuleId, Load)> {
-    let pins = d.net_pins();
-    let mut ports: BTreeMap<u32, Vec<PortId>> = BTreeMap::new();
-    for i in 0..d.ports.len() {
-        let id = PortId::new(i);
-        if !*d.ports.alive.get(i) {
-            continue;
+/// The constant nets of a design and what is on them: `(value, module, load)` in net-ID order
+/// (module by module when a scope is given), pins before ports.
+type Constants = Vec<(bool, ModuleId, Load)>;
+
+/// The pins of each constant net.
+enum NetPins {
+    /// The pin table of the whole design, by net row.
+    All(sc_db::Csr<PinId>),
+    /// The pins of the constant nets of some modules, ascending by pin.
+    Some(BTreeMap<u32, Vec<PinId>>),
+}
+
+impl NetPins {
+    fn row(&self, n: u32) -> &[PinId] {
+        match self {
+            NetPins::All(c) => c.row(n as usize),
+            NetPins::Some(m) => m.get(&n).map_or(&[], Vec::as_slice),
         }
+    }
+}
+
+/// The loads of the constant nets. A driver on a constant net is an error in `diags`. With a
+/// `scope` (an index and the modules to read) only the nets, ports and instances of those
+/// modules are read, through the index; otherwise the whole design is.
+fn constant_loads(
+    d: &Design,
+    scope: Option<(&Index, &BTreeSet<u32>)>,
+    diags: &mut Vec<Diagnostic>,
+) -> Constants {
+    let (nets, port_rows): (Vec<u32>, Vec<u32>) = match scope {
+        None => (
+            (0..d.nets.len()).collect(),
+            (0..d.ports.len())
+                .filter(|&p| *d.ports.alive.get(p))
+                .collect(),
+        ),
+        Some((index, modules)) => {
+            let rows = |f: fn(&ModuleRows) -> &Vec<u32>| {
+                modules
+                    .iter()
+                    .filter_map(|m| index.rows.get(m))
+                    .flat_map(|r| f(r).iter().copied())
+                    .collect::<Vec<u32>>()
+            };
+            (rows(|r| &r.nets), rows(|r| &r.ports))
+        }
+    };
+    let mut ports: BTreeMap<u32, Vec<PortId>> = BTreeMap::new();
+    for i in port_rows.iter().copied() {
+        let id = PortId::new(i);
         if let Some(n) = d.ports.net_of(id).filter(|n| d.nets.is_alive(*n))
             && d.nets.constant_of(n).is_some()
         {
@@ -367,16 +660,41 @@ fn constant_loads(d: &Design, diags: &mut Vec<Diagnostic>) -> Vec<(bool, ModuleI
         }
     }
     let libs = d.libs.as_deref();
-    let dirs = port_dirs(d);
-    let mut loads = Vec::new();
-    for n in 0..d.nets.len() {
-        let id = NetId::new(n);
+    let (pins, dirs): (NetPins, PortDirs) = match scope {
+        None => (NetPins::All(d.net_pins()), port_dirs(d)),
+        Some((index, modules)) => {
+            let mut map: BTreeMap<u32, Vec<PinId>> = BTreeMap::new();
+            for &i in modules
+                .iter()
+                .filter_map(|m| index.rows.get(m))
+                .flat_map(|r| &r.insts)
+            {
+                for pin in d.pins_of(InstId::new(i)) {
+                    if let Some(n) = *d.pins.net.get(pin.raw())
+                        && d.nets.constant_of(n).is_some()
+                    {
+                        map.entry(n.raw()).or_default().push(pin);
+                    }
+                }
+            }
+            for v in map.values_mut() {
+                v.sort_unstable();
+            }
+            (
+                NetPins::Some(map),
+                port_dirs_of(d, port_rows.iter().copied()),
+            )
+        }
+    };
+    let mut out = Constants::new();
+    for n in nets {
+        let id = sc_core::id::NetId::new(n);
         let Some(value) = d.nets.constant_of(id).filter(|_| d.nets.is_alive(id)) else {
             continue;
         };
         let module = *d.nets.parent.get(n);
         let net_name = d.net_name(n);
-        for &p in pins.row(n as usize) {
+        for &p in pins.row(n) {
             if libs.is_some_and(|l| drives(d, l, &dirs, p)) {
                 diags.push(Diagnostic::new(
                     TIE_CONSTANT_DRIVEN,
@@ -388,7 +706,7 @@ fn constant_loads(d: &Design, diags: &mut Vec<Diagnostic>) -> Vec<(bool, ModuleI
                     ),
                 ));
             } else {
-                loads.push((value, module, Load::Pin(p)));
+                out.push((value, module, Load::Pin(p)));
             }
         }
         for &port in ports.get(&n).map_or(&[][..], Vec::as_slice) {
@@ -402,11 +720,11 @@ fn constant_loads(d: &Design, diags: &mut Vec<Diagnostic>) -> Vec<(bool, ModuleI
                     ),
                 ));
             } else {
-                loads.push((value, module, Load::Port(port)));
+                out.push((value, module, Load::Port(port)));
             }
         }
     }
-    loads
+    out
 }
 
 /// The cell names that `tie.cell` gives to constant 0 and constant 1.
@@ -598,8 +916,8 @@ impl Plan {
                 continue;
             };
             let limit = libs.master(choice.cell).pins[choice.pin].max_cap_ff;
-            chunks[usize::from(value)] =
-                split(d, libs, &loads[usize::from(value)], limit, max_fanout);
+            let v = usize::from(value);
+            chunks[v] = split(d, libs, &loads[v], limit, max_fanout);
         }
         let [low, high] = chunks;
         let (mut low, mut high) = (low.into_iter(), high.into_iter());
@@ -657,15 +975,19 @@ impl Plan {
     }
 }
 
-/// Checks everything and lists the groups to make. Nothing changes the design.
+/// The loads of one module, by value.
+type ByValue = [Vec<Load>; 2];
+
+/// Checks everything and lists the groups to make. Nothing changes the design. With a `scope`
+/// only the modules the top reaches are read, through the index.
 fn plan(
     d: &Design,
-    cells: &BTreeMap<String, String>,
-    dont_use: &DontUse,
-    max_fanout: usize,
+    (cells, dont_use, max_fanout): (&BTreeMap<String, String>, &DontUse, usize),
+    scope: Option<&Index>,
 ) -> Result<Plan, Vec<Diagnostic>> {
     let mut diags = Vec::new();
-    let loads = constant_loads(d, &mut diags);
+    let reach = scope.map(|x| (x, d.top.map_or_else(BTreeSet::new, |t| x.below(t.raw()))));
+    let loads = constant_loads(d, reach.as_ref().map(|(x, m)| (*x, m)), &mut diags);
     let libs = d.libs.as_deref();
     let mut notes = Vec::new();
     check_cells(libs, cells, dont_use, &mut diags, &mut notes);
@@ -697,13 +1019,13 @@ fn plan(
     let Some(libs) = libs else {
         return Ok(plan);
     };
-    let mut by_module: BTreeMap<u32, [Vec<Load>; 2]> = BTreeMap::new();
+    let mut by_module: BTreeMap<u32, ByValue> = BTreeMap::new();
     for (value, module, load) in loads {
         by_module.entry(module.raw()).or_default()[usize::from(value)].push(load);
     }
     // One task per module; the groups are put together in module order, so the plan does not
     // depend on the thread count. Memory: the groups of the largest module for each thread.
-    let work: Vec<(u32, [Vec<Load>; 2])> = by_module.into_iter().collect();
+    let work: Vec<(u32, ByValue)> = by_module.into_iter().collect();
     let (low, high) = (plan.low, plan.high);
     let per_module = try_map_costed(
         &work,
@@ -724,12 +1046,26 @@ fn plan(
     Ok(plan)
 }
 
-/// The instance and net names of each module of `modules`, in one pass over each table, so
-/// the cost does not grow with the number of modules times the design (a uniquified design has
-/// a copy per instance).
-fn used_names(d: &Design, modules: &BTreeSet<u32>) -> BTreeMap<u32, BTreeSet<String>> {
+/// The instance and net names of each module of `modules`. With an index the rows of those
+/// modules are read; without one, one pass over each table, so the cost does not grow with the
+/// number of modules times the design.
+fn used_names(
+    d: &Design,
+    modules: &BTreeSet<u32>,
+    index: Option<&Index>,
+) -> BTreeMap<u32, BTreeSet<String>> {
     let mut out: BTreeMap<u32, BTreeSet<String>> =
         modules.iter().map(|&m| (m, BTreeSet::new())).collect();
+    if let Some(index) = index {
+        for (m, names) in &mut out {
+            let Some(rows) = index.rows.get(m) else {
+                continue;
+            };
+            names.extend(rows.insts.iter().map(|&i| d.inst_name(i).into_owned()));
+            names.extend(rows.nets.iter().map(|&n| d.net_name(n).into_owned()));
+        }
+        return out;
+    }
     for i in 0..d.insts.len() {
         if *d.insts.alive.get(i)
             && let Some(names) = out.get_mut(&d.insts.parent.get(i).raw())
@@ -757,9 +1093,10 @@ fn apply(
     d: &Design,
     libs: &LibSet,
     plan: &Plan,
+    scope: Option<&Index>,
 ) -> Result<(), sc_db::DbError> {
     let modules: BTreeSet<u32> = plan.groups.iter().map(|g| g.module.raw()).collect();
-    let mut used = used_names(d, &modules);
+    let mut used = used_names(d, &modules, scope);
     let mut counters: BTreeMap<(u32, &str), u32> = BTreeMap::new();
     let mut emptied: BTreeSet<NetId> = BTreeSet::new();
     for g in &plan.groups {

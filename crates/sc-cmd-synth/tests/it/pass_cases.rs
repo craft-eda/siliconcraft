@@ -143,6 +143,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "buffer_trees",
     },
     FaultEnum {
+        name: "RemapUnitFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "remap",
+        prefix: "unit_",
+        pass: "remap_timing",
+    },
+    FaultEnum {
         name: "DatapathFault",
         file: "crates/sc-opt/src/hooks.rs",
         group: "datapath",
