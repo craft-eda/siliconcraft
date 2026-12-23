@@ -7,6 +7,7 @@
     reason = "test code"
 )]
 
+use sc_core::id::InstId;
 use sc_db::Op;
 use sc_opt::{
     BufferPlan, Hier, Names, NetRef, NewBuffer, PinMove, ResizePlan, Verified, apply, verify,
@@ -715,5 +716,130 @@ fn an_escaped_scope_name_is_kept_in_the_buffer_name() {
     assert_eq!(
         buffer_name_for(&scopes, &sinks, &[0, 1]),
         r"gen_sram\[0\]/u/g0"
+    );
+}
+
+/// A top with one instance `u0` of the module `blk`, which `design.block` marks when `block`.
+fn block_instance_world(
+    block: bool,
+) -> (
+    crate::common::World,
+    sc_core::id::ModuleId,
+    InstId,
+    sc_core::id::NetId,
+) {
+    let mut w = crate::common::World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    let blk = t.add_module("blk");
+    t.set_top(Some(top)).unwrap();
+    let n = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
+    let u = crate::common::sub(&mut t, top, "u0", blk, &[]);
+    let _ = t.commit("design");
+    if block {
+        let mut t = w.db.begin();
+        sc_db::set_block(&mut t, "blk").unwrap();
+        let _ = t.commit("block");
+    }
+    (w, top, u, n)
+}
+
+/// The top repair never resizes or clones an instance of a block: `apply` refuses the plan with
+/// its own code, and the fault hook shows the guard is what refuses it. An instance of a module
+/// that is no block keeps the generic refusal.
+#[test]
+fn a_resize_of_a_block_instance_is_refused_by_its_own_code() {
+    let resize = |w: &crate::common::World, u: InstId| ResizePlan {
+        inst: u,
+        from: cell(&w.libs, "INV1"),
+        to: cell(&w.libs, "INV2"),
+    };
+    let run = |w: &mut crate::common::World, top, plan: &ResizePlan| {
+        let snap = w.db.snapshot();
+        let mut names = Names::scan(&snap.design, &[top]);
+        let mut t = w.db.begin();
+        apply(
+            &mut t,
+            &w.libs,
+            &mut names,
+            &[],
+            std::slice::from_ref(plan),
+            sc_db::InstOrigin::Repair,
+            &sc_db::dont_touch::DontTouch::none(),
+        )
+        .unwrap_err()
+    };
+    let (mut w, top, u, _) = block_instance_world(true);
+    let plan = resize(&w, u);
+    let e = run(&mut w, top, &plan);
+    assert_eq!(e.code().as_str(), "OPT0238", "{}", e.message);
+    assert!(
+        e.message.contains("u0") && e.message.contains("resizes"),
+        "{}",
+        e.message
+    );
+    // With the guard off the plan meets the generic check instead.
+    {
+        let _armed = sc_opt::hooks::arm(sc_opt::hooks::EditFault::BlockResize);
+        let e = run(&mut w, top, &plan);
+        assert_eq!(e.code().as_str(), "OPT0025", "{}", e.message);
+    }
+    // A module that is no block is no cell either, and the generic check names it.
+    let (mut w, top, u, _) = block_instance_world(false);
+    let plan = resize(&w, u);
+    let e = run(&mut w, top, &plan);
+    assert_eq!(e.code().as_str(), "OPT0025", "{}", e.message);
+}
+
+/// The clone of a block instance is refused by the guard alone: the plan of the clone has no
+/// other check that stops it, so with the guard off the clone is made.
+#[test]
+fn a_clone_of_a_block_instance_is_refused_by_its_own_code() {
+    use sc_opt::engine::family::CloneEdit;
+    use sc_opt::engine::{ApplyCx, Edit, apply as apply_edits};
+    let (mut w, top, u, net) = block_instance_world(true);
+    let run = |w: &mut crate::common::World| {
+        let snap = w.db.snapshot();
+        let marks = sc_db::dont_touch::DontTouch::none();
+        let hier = Hier::new(&snap.design, &w.libs).unwrap();
+        let remove_guard = sc_opt::remove::Guard::default();
+        let mut cx = ApplyCx {
+            libs: &w.libs,
+            names: Names::scan(&snap.design, &[top]),
+            guard: sc_opt::Guard::new(&snap.design, &marks),
+            marks: &marks,
+            hier: &hier,
+            origin: sc_db::InstOrigin::Repair,
+            place: false,
+            check: false,
+            remove_guard: &remove_guard,
+        };
+        let edit = Edit::Clone(CloneEdit {
+            inst: u,
+            module: top,
+            net,
+            cell: cell(&w.libs, "INV2"),
+            at: origin(),
+            moved: Vec::new(),
+            load_insts: Vec::new(),
+        });
+        let mut t = w.db.begin();
+        apply_edits(&mut t, &mut cx, &[edit])
+    };
+    let e = run(&mut w).unwrap_err();
+    assert_eq!(e.code().as_str(), "OPT0238", "{}", e.message);
+    assert!(
+        e.message.contains("u0") && e.message.contains("clones"),
+        "{}",
+        e.message
+    );
+    let _armed = sc_opt::hooks::arm(sc_opt::hooks::EditFault::BlockResize);
+    let r = run(&mut w);
+    assert!(
+        r.as_ref()
+            .err()
+            .is_none_or(|e| e.code().as_str() != "OPT0238"),
+        "{:?}",
+        r.err().map(|e| e.message)
     );
 }

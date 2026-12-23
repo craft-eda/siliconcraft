@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use super::synth_blocks::{call, ctx_of, input, nary, read_sdc, registry, steps};
 
 /// The constraints of the flow: a clock, equal input delays on `a` and `b`, output delays.
-fn sdc_equal(extra: &str) -> String {
+pub(crate) fn sdc_equal(extra: &str) -> String {
     format!(
         "create_clock -name clk -period 1 [get_ports clk]\n\
          set_input_delay 0.1 -clock clk [get_ports {{a[*] b[*]}}]\n\
@@ -28,7 +28,7 @@ fn sdc_equal(extra: &str) -> String {
 
 /// `adder(clk, a, b)`: a register on `a + b` as `y`; `top` has `uses` instances of it, `u0` to
 /// `u{uses-1}` (`u1` has `a` and `b` swapped), and `loads` gates of its own on each `y`.
-fn design(uses: usize, loads: usize) -> (WordIr, WModuleId) {
+pub(crate) fn design(uses: usize, loads: usize) -> (WordIr, WModuleId) {
     let mut ir = WordIr::new();
     let m = ir.add_module("adder").unwrap();
     let clk = input(&mut ir, m, "clk", 1);
@@ -115,7 +115,7 @@ fn design(uses: usize, loads: usize) -> (WordIr, WModuleId) {
 
 /// The flow up to the map with the block `adder` marked, with the constraints `sdc`, and with the
 /// stage `uniquify` after it when `uniquified` is set.
-fn flow(reg: &Registry, d: (WordIr, WModuleId), sdc: &str, uniquified: bool) -> Ctx {
+pub(crate) fn flow(reg: &Registry, d: (WordIr, WModuleId), sdc: &str, uniquified: bool) -> Ctx {
     let mut c = ctx_of(reg, &[], d);
     read_sdc(reg, &mut c, sdc);
     call(reg, &mut c, "design.block", json!({"module": "adder"})).unwrap();

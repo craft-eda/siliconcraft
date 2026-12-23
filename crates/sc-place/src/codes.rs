@@ -39,6 +39,8 @@ pub const NO_LIBRARY_SET: Code = Code::error("PLC0016");
 pub const NO_TOP: Code = Code::error("PLC0017");
 /// The database units per micron of the library set are not usable.
 pub const BAD_DBU: Code = Code::error("PLC0018");
+/// An instance of a block has no frame in a trial that keeps each block instance as one macro.
+pub const BLOCK_NO_FRAME: Code = Code::error("PLC0019");
 
 /// A fixed object moved.
 pub const FIXED_MOVED: Code = Code::error("PLC0101");
@@ -355,6 +357,11 @@ pub const CODES: &[CodeInfo] = &[
         code: BAD_DBU,
         summary: "database units of the library set not usable",
         explanation: "The library set gives no usable number of database units per micron, so a length in microns (`tap_distance_um` of `place.check`) cannot be turned into database units. The message gives the reason. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCK_NO_FRAME,
+        summary: "a block instance has no frame",
+        explanation: "A trial placement that keeps each instance of a block (`design.block`) as one macro takes its footprint and pin offsets from the frame of the block module. The instance named in the message is of a block with no frame. Give every block a frame (`sc_opt::trial::block_frame`) before the trial. Severity: error.",
     },
     CodeInfo {
         code: ROW_GAP,

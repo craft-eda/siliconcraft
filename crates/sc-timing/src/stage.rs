@@ -112,6 +112,20 @@ pub struct LeafPin {
     pub vertex: u32,
 }
 
+/// A pin of an instance of a cut block (`Timer::new_cut_blocks`), as the timer knows it: the
+/// pin has no library cell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CutPin {
+    /// The location, when the placement view has one for the pin
+    /// ([`PlacementView::block_pin`]).
+    pub at: Option<Point>,
+    /// The capacitance in fF, the larger edge: the load a seeded input pin folds in
+    /// (`Resolved::seed_cap`), 0 for an output pin and without seeds.
+    pub cap_ff: f64,
+    /// The vertex of the pin in the graph, an index into [`Timer::pin_slack_all`].
+    pub vertex: u32,
+}
+
 /// A net of the graph as its driver sees it: for the repair of a design-rule violation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NetStage {
@@ -371,6 +385,44 @@ impl Timer {
             at: self.src.location(s, &Placed::of(placement)),
             cap_ff: rec.cap_ff[0].max(rec.cap_ff[1]),
             fanout_load: rec.limits.fanout_load.map(|l| l.value),
+            vertex: v,
+        })
+    }
+
+    /// The number of pins of the netlist the timer reads: a source pin from this number on is a
+    /// port of the top, not a pin of an instance. `None` when the source is no netlist.
+    #[must_use]
+    pub fn pin_base(&self) -> Option<u32> {
+        self.src
+            .as_netlist()
+            .map(crate::source::netlist::NetlistSource::pin_base)
+    }
+
+    /// The location and capacitance of `pin`, a pin of an instance of a cut block (no library
+    /// cell). `None` when the pin is no vertex of the graph, belongs to a leaf cell or is a
+    /// port. The capacitance is the seeded load of a cut input pin (the larger edge), which
+    /// the wire model and the stage model read alike.
+    #[must_use]
+    pub fn cut_pin(
+        &self,
+        sc: Scenario,
+        pin: PinId,
+        placement: &dyn PlacementView,
+    ) -> Option<CutPin> {
+        let sci = usize::from(self.one_scenario(sc).ok()?);
+        let nl = self.src.as_netlist()?;
+        if pin.raw() >= nl.pin_base() {
+            return None;
+        }
+        let s = SrcPin(pin.raw());
+        let v = self.graph.vertex(s)?;
+        if self.info[v as usize].cell.is_some() {
+            return None;
+        }
+        let caps = crate::prop::wire::caps_of(&self.sv[sci].lib, &self.res, &self.info, v);
+        Some(CutPin {
+            at: self.src.location(s, &Placed::of(placement)),
+            cap_ff: caps[0].max(caps[1]),
             vertex: v,
         })
     }

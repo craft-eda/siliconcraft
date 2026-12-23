@@ -255,6 +255,7 @@ pub fn apply(
         }
     }
     for r in resizes {
+        crate::guard::refuse_block_instance(txn.design(), r.inst, "resizes")?;
         let now = txn.design().insts.master.get(r.inst.raw()).to_owned();
         if now != MasterRef::LibCell(r.from) {
             return Err(bad_plan(format!(

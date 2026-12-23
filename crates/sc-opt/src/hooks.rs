@@ -12,6 +12,9 @@ use std::cell::Cell;
 pub enum EditFault {
     /// `apply` leaves out the last pin move of each plan (`repair_design.skip_last_move`).
     SkipLastMove,
+    /// `apply` and the clone no longer refuse a resize or a clone of a block instance
+    /// (`repair_design.block_resize`).
+    BlockResize,
 }
 
 /// A fault of the setup search (pass `repair_setup`).
@@ -735,6 +738,13 @@ pub fn skip_last_move() -> bool {
     armed(EditFault::SkipLastMove)
 }
 
+/// Whether a resize or a clone of an instance of a block goes on as for any instance, so the
+/// guard of [`crate::guard::refuse_block_instance`] does not stop it.
+#[must_use]
+pub fn block_resize_allowed() -> bool {
+    armed(EditFault::BlockResize)
+}
+
 /// The faults of a thread as they were before a test armed one; dropping it puts them back.
 #[cfg(feature = "testing")]
 #[must_use = "the fault ends when the guard is dropped"]
@@ -784,6 +794,7 @@ pub fn arm_remap(f: RemapFault) -> sc_synth::rewrite::Armed {
 /// arms: the group of the enum and the variant in snake case.
 pub const MUTATION_NAMES: &[&str] = &[
     "repair_design.skip_last_move",
+    "repair_design.block_resize",
     "engine.wns_only",
     "engine.skip_restore",
     "engine.reverse_moves",
@@ -964,7 +975,7 @@ mod bit_tests {
         let edit = Fault::Edit(EditFault::SkipLastMove);
         let phase = Fault::Phase(PhaseFault::ReversePhases);
         let groups = [
-            (edit, edit),
+            (edit, Fault::Edit(EditFault::BlockResize)),
             (
                 Fault::Engine(EngineFault::WnsOnly),
                 Fault::Engine(EngineFault::UnbufferOneSink),
@@ -1041,9 +1052,9 @@ impl DatapathFault {
 
 #[cfg(feature = "testing")]
 impl EditFault {
-    /// The number of variants: the last one plus one. A variant added after `SkipLastMove` changes
+    /// The number of variants: the last one plus one. A variant added after `BlockResize` changes
     /// this line.
-    const COUNT: u8 = EditFault::SkipLastMove as u8 + 1;
+    const COUNT: u8 = EditFault::BlockResize as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

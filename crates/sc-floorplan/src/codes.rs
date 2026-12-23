@@ -327,6 +327,8 @@ pub const BLOCKAGE_OUTSIDE: Code = Code::error("FLP0163");
 pub const BLOCKAGE_DBU: Code = Code::error("FLP0164");
 /// `floorplan.blockage` needs a die.
 pub const BLOCKAGE_NO_DIE: Code = Code::error("FLP0165");
+/// The top module has an instance of a block with no frame in the trial.
+pub const BLOCK_NO_FRAME: Code = Code::error("FLP0166");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1108,5 +1110,10 @@ pub const CODES: &[CodeInfo] = &[
         code: BLOCKAGE_NO_DIE,
         summary: "the blockage step needs a die",
         explanation: "`floorplan.blockage` checks each rectangle against the die, so the design needs one: run `floorplan.init` or read a DEF with a `DIEAREA` first. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCK_NO_FRAME,
+        summary: "an instance of a block has no frame",
+        explanation: "A trial floorplan that keeps each instance of a block (`design.block`) as one movable macro takes its footprint from the frame of the block, and the frames given have none for the module of this instance. The message names the instance and the module. Give the trial a frame for the block. Severity: error.",
     },
 ];

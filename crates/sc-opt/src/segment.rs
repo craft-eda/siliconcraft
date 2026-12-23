@@ -91,7 +91,8 @@ pub struct Segment {
     pub entry: Entry,
     /// The ports of the module on the net, in port ID order, without the entry port. Fixed.
     pub ports: Vec<PortEdge>,
-    /// The input pins of leaf cells on the net, in pin ID order. Movable.
+    /// The input pins of leaf cells on the net (and of the block instances of a cut index), in
+    /// pin ID order. Movable.
     pub sinks: Vec<PinId>,
     /// The pins of child instances on the net, without the entry pin, in pin ID order.
     pub pins: Vec<PinEdge>,
@@ -462,6 +463,9 @@ pub struct NetSegments {
     pin_rows: HashMap<u32, Vec<PinId>>,
     /// The rows of ports that patches changed, whole.
     port_rows: HashMap<u32, Vec<PortId>>,
+    /// One flag per module: a block whose instances are leaves with fixed pins (`Hier::new_cut`);
+    /// `None` for an index that walks into every module.
+    cut: Option<Vec<bool>>,
     work: HierWork,
 }
 
@@ -526,11 +530,26 @@ impl NetSegments {
     /// `DB0225` when a module has more than one instance. It names the module with the lowest
     /// ID that has, and a later instance of it.
     pub fn build(design: &Design) -> Result<NetSegments, Diagnostic> {
+        Self::build_with(design, None)
+    }
+
+    /// Indexes `design` with each instance of a block (`design.block`) a leaf: the block is not
+    /// entered, so it may have several instances, and the pins of an instance are terminals
+    /// (a pin of an output port drives, a pin of an input port loads).
+    ///
+    /// # Errors
+    /// `DB0225` as [`NetSegments::build`], for a module that is no block.
+    pub fn build_cut(design: &Design) -> Result<NetSegments, Diagnostic> {
+        Self::build_with(design, sc_db::hier::block_flags(design))
+    }
+
+    fn build_with(design: &Design, cut: Option<Vec<bool>>) -> Result<NetSegments, Diagnostic> {
         let d = design;
+        let is_cut = |m: ModuleId| cut.as_ref().is_some_and(|c| c[m.index()]);
+        // One walk of the hierarchy from the top, with the blocks not entered: a module reached
+        // twice outside a block is `DB0225`, as for the floorplan and the placement model.
+        let prefix = sc_db::hier::module_prefixes_cut_or_diagnostic(d, cut.as_deref())?;
         let mut parent_inst: Vec<Option<InstId>> = vec![None; d.modules.len() as usize];
-        let mut second: Vec<Option<InstId>> = vec![None; d.modules.len() as usize];
-        // The instances beyond the first of each module.
-        let mut extra: Vec<u32> = vec![0; d.modules.len() as usize];
         for i in 0..d.insts.len() {
             let id = InstId::new(i);
             if !d.insts.is_alive(id) {
@@ -539,31 +558,12 @@ impl NetSegments {
             let MasterRef::Module(sub) = *d.insts.master.get(i) else {
                 continue;
             };
-            let s = sub.index();
-            if parent_inst[s].is_none() {
-                parent_inst[s] = Some(id);
-            } else {
-                extra[s] += 1;
-                if second[s].is_none() {
-                    second[s] = Some(id);
-                }
+            // A block is no module of the tree: neither its instances nor what is inside it
+            // are indexed as instances of a module.
+            if is_cut(sub) || prefix[d.insts.parent.get(i).index()].is_none() {
+                continue;
             }
-        }
-        if let Some(m) = second.iter().position(Option::is_some) {
-            let Some(b) = second[m] else {
-                unreachable!("the module has a second instance");
-            };
-            return Err(sc_db::hier::SharedModule {
-                inst: sc_core::hier_name::object(
-                    d.name(*d.modules.name.get(d.insts.parent.get(b.raw()).raw())),
-                    &d.inst_name(b),
-                ),
-                module: d
-                    .name(*d.modules.name.get(u32::try_from(m).unwrap_or(0)))
-                    .to_owned(),
-                count: extra[m],
-            }
-            .diagnostic());
+            parent_inst[sub.index()].get_or_insert(id);
         }
         let mut port_of = HashMap::new();
         for p in 0..d.ports.len() {
@@ -615,11 +615,20 @@ impl NetSegments {
             base_ports,
             pin_rows: HashMap::new(),
             port_rows: HashMap::new(),
+            cut,
             work: HierWork {
                 builds: 1,
                 ..HierWork::default()
             },
         })
+    }
+
+    /// Whether `module` is a block that this index keeps as a leaf.
+    #[must_use]
+    pub fn is_cut(&self, module: ModuleId) -> bool {
+        self.cut
+            .as_ref()
+            .is_some_and(|c| c.get(module.index()).copied().unwrap_or(false))
     }
 
     /// The live pins of `net`, in pin ID order.
@@ -737,6 +746,32 @@ impl<'a> Hier<'a> {
             libs,
             idx: NetSegments::build(design)?,
         })
+    }
+
+    /// Indexes `design` with each instance of a block (`design.block`) a leaf (see
+    /// [`NetSegments::build_cut`]): `segments` never enters a block, the pins of its instances
+    /// are fixed terminals (a pin of an output port is a driver root, a pin of an input port a
+    /// sink that may move to a new net of the parent), and a block may have several instances.
+    /// A design with no block gives the index of [`Hier::new`].
+    ///
+    /// # Errors
+    /// `DB0225` for a module that is no block and has more than one instance.
+    pub fn new_cut(design: &'a Design, libs: &'a LibSet) -> Result<Hier<'a>, Diagnostic> {
+        Ok(Hier {
+            design,
+            libs,
+            idx: NetSegments::build_cut(design)?,
+        })
+    }
+
+    /// Whether `inst` is an instance of a block that this index keeps as a leaf (an index made
+    /// by [`Hier::new_cut`]): its master is the module of a block.
+    #[must_use]
+    pub fn is_cut_inst(&self, inst: InstId) -> bool {
+        matches!(
+            *self.design.insts.master.get(inst.raw()),
+            MasterRef::Module(m) if self.idx.is_cut(m)
+        )
     }
 
     /// Binds `idx` to `design`, which it must describe (the caller patched it by every commit
@@ -919,8 +954,13 @@ impl<'a> Hier<'a> {
     #[allow(clippy::too_many_lines, reason = "one scan of a segment")]
     fn walk(&self, start: NetId, entry: Entry) -> Result<(Vec<Segment>, Vec<Entry>), SegError> {
         let d = self.design;
+        // A net of a module the top does not reach (inside a block) has no segment.
+        let home = *d.nets.parent.get(start.raw());
+        if self.idx.parent_inst[home.index()].is_none() && d.top != Some(home) {
+            return Err(SegError::Unreachable(start));
+        }
         let mut segs: Vec<Segment> = vec![Segment {
-            module: *d.nets.parent.get(start.raw()),
+            module: home,
             net: start,
             parent: None,
             depth: 0,
@@ -1015,6 +1055,32 @@ impl<'a> Hier<'a> {
                         }
                         _ => return Err(SegError::UnknownPin(pin)),
                     },
+                    MasterRef::Module(sub) if self.idx.is_cut(sub) => {
+                        // A block instance is a leaf: the direction of its port says what its
+                        // pin is.
+                        let key = (
+                            sub.raw(),
+                            d.pins.port.get(pin.raw()).raw(),
+                            bit_key(d.pins.bit_of(pin)),
+                        );
+                        match self
+                            .idx
+                            .port_of
+                            .get(&key)
+                            .map(|q| *d.ports.dir.get(q.raw()))
+                        {
+                            Some(PortDir::Output) => {
+                                if entry != Entry::Driver(pin) {
+                                    drivers.push(Entry::Driver(pin));
+                                }
+                            }
+                            Some(PortDir::Input) => sinks.push(pin),
+                            Some(PortDir::Inout) => {
+                                return Err(SegError::Inout(Entry::Driver(pin)));
+                            }
+                            None => return Err(SegError::UnknownPin(pin)),
+                        }
+                    }
                     MasterRef::Module(sub) => {
                         let key = (
                             sub.raw(),

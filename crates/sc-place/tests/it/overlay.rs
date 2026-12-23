@@ -342,3 +342,52 @@ fn the_blockages_of_an_overlay_cut_its_rows() {
     assert_eq!(s, [(0, 10), (12, 40)]);
     assert_eq!(m.blockages.len(), 1);
 }
+
+/// A block instance is a macro of the frame's footprint, and it spans more than one row only
+/// when the footprint is taller than a row, as for a leaf cell.
+#[test]
+fn a_block_instance_spans_rows_by_the_height_of_its_footprint() {
+    let mut db = design(&parts(true));
+    let site = site_name(&db);
+    let row_height = {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        let libs = d.libs.as_deref().unwrap();
+        let s = libs.site(&site).unwrap();
+        libs.sites()[s.index()].size.y
+    };
+    let blk = {
+        let mut t = db.begin();
+        let top = t.design().top.unwrap();
+        let blk = t.add_module("blk");
+        t.add_inst(sc_db::ROOT_SCOPE, "u0", top, sc_db::MasterRef::Module(blk))
+            .unwrap();
+        sc_db::set_block(&mut t, "blk").unwrap();
+        let _ = t.commit("block");
+        blk
+    };
+    let ov = overlay(
+        vec![OverlayRow {
+            site,
+            ..row("r0", 0)
+        }],
+        Vec::new(),
+    );
+    let job = Job::new(None);
+    let multi_row = |height: i32| {
+        let mut frames = sc_db::BlockFrames::new();
+        frames.insert(
+            blk,
+            sc_db::BlockFrame {
+                footprint: pt(6, height),
+                pins: Vec::new(),
+            },
+        );
+        let (m, _) = PlaceModel::build_overlay_blocks(&db.snapshot(), &ov, &job, &frames).unwrap();
+        let o = obj(&m, "u0");
+        assert_eq!((m.objs.w[o], m.objs.h[o]), (6, height));
+        m.objs.multi_row[o]
+    };
+    assert!(!multi_row(row_height), "a footprint of one row");
+    assert!(multi_row(2 * row_height), "a footprint of two rows");
+}

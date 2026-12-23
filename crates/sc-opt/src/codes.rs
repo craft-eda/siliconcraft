@@ -224,6 +224,8 @@ pub const UNIT_SHARED_NOT_BLOCK: Code = Code::note("OPT0235");
 /// The stage `datapath` could not time its trial by block units and timed it with copies.
 /// The stage `datapath` timed its trial with copies because a block lies in another block.
 pub const UNIT_NESTED_BLOCK: Code = Code::note("OPT0237");
+/// A plan resizes or clones an instance of a block (an instance whose master is a module).
+pub const BLOCK_INSTANCE_EDIT: Code = Code::error("OPT0238");
 /// The stage `datapath` could not time its trial by block units and timed it with copies.
 pub const UNIT_FALLBACK: Code = Code::note("OPT0236");
 /// A pass of the area recovery could not be taken back.
@@ -748,6 +750,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The stage `datapath` times its trial map of a design with blocks that several instances use (`design.block`) as units: the top with its blocks cut, and each block as a design of its own, with the times at the ports exchanged between them. That needs every shared module to be the definition of a block and no block to lie in another block. Here a module that several instances share is no block, so the trial is timed as before, with a copy of each shared module made for the timer. The message names the module. The result is correct; the times of a site in a shared module are the worst over its copies. Mark the module with `design.block` to time it as a unit. Severity: note.",
     },
     CodeInfo {
+        code: BLOCK_INSTANCE_EDIT,
+        summary: "a plan resizes or clones an instance of a block",
+        explanation: "A repair of the top never resizes or clones an instance of a block (an instance whose master is a module): the block is repaired on its own, once, and every instance of it is that one result. A buffer may drive or load the pins of the instance, and a pin of it may move to a new net of its parent. The message names the instance and the edit. This is a defect of the caller. Severity: error.",
+    },
+    CodeInfo {
         code: UNIT_NESTED_BLOCK,
         summary: "a block lies in another block, so the trial of the datapath is timed with copies",
         explanation: "The stage `datapath` times its trial map of a design with blocks that several instances use (`design.block`) as units: the top with its blocks cut, and each block as a design of its own. A block that holds another block has no timer of its own with that block cut, so the trial is timed as before, with a copy of each shared module made for the timer. The message names the two blocks. The result is correct; the times of a site in a shared module are the worst over its copies. Severity: note.",
@@ -1087,6 +1094,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 139);
+        assert_eq!(CODES.len(), 140);
     }
 }

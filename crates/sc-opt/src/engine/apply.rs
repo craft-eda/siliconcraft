@@ -206,6 +206,7 @@ fn make_clone(
     cx: &mut ApplyCx<'_>,
     c: &CloneEdit,
 ) -> Result<InstId, Diagnostic> {
+    crate::guard::refuse_block_instance(txn.design(), c.inst, "clones")?;
     let master = cx.libs.master(c.cell);
     let pins: Vec<(String, Option<sc_core::id::NetId>)> = txn
         .design()

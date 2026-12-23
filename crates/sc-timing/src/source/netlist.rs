@@ -182,16 +182,6 @@ fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(NONE)
 }
 
-/// One flag per module of `d`: true for a module the design marks as a block
-/// (`design.block`). `None` when no module is one.
-fn block_flags(d: &Design) -> Option<Vec<bool>> {
-    let rec = d.ext::<sc_db::HierRecord>(&sc_db::HIER)?;
-    let flags: Vec<bool> = (0..d.modules.len())
-        .map(|m| *d.modules.alive.get(m) && rec.is_block(d.names.get(d.modules.name.get(m).raw())))
-        .collect();
-    flags.contains(&true).then_some(flags)
-}
-
 impl NetlistSource {
     /// Flattens the design of `snap`.
     ///
@@ -221,7 +211,11 @@ impl NetlistSource {
         checkpoint(job, "source.entry")?;
         let d = snap.design.clone();
         checkpoint(job, "source.clone.after")?;
-        let flags = if cut { block_flags(&d) } else { None };
+        let flags = if cut {
+            sc_db::hier::block_flags(&d)
+        } else {
+            None
+        };
         let flat = FlatNetlist::parallel_build(&d, job, flags.as_deref()).map_err(|e| match e {
             BuildFailure::Diagnostic(d) => d,
             BuildFailure::Storage(_) => unreachable!("ordinary storage cannot refuse"),

@@ -1,0 +1,41 @@
+# RUN: repair_design block=ma resize_block=u0
+# EXPECT-DIAG: OPT0238
+# MUTATE: repair_design.block_resize
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.001 0.1
+die 0 0 100000 100000
+pin a 0 50000
+pin y 100000 50000
+place u0/d 1000 50000
+place c0 50000 50000
+module ma (a, w);
+  input a;
+  output w;
+  sky130_fd_sc_hd__inv_4 d (.A(a), .Y(w));
+endmodule
+module top (a, y);
+  input a;
+  output y;
+  wire w0;
+  ma u0 (.a(a), .w(w0));
+  sky130_fd_sc_hd__inv_1 c0 (.A(w0), .Y(y));
+endmodule

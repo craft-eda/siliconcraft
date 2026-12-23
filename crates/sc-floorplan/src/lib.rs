@@ -22,7 +22,7 @@ pub mod tracks;
 pub use codes::CODES;
 pub use init::{
     InitParams, IoPins, IoPlacement, MacroMode, MacroPlacement, PadPlacement, Plan, RowSpec, init,
-    init_flat,
+    init_flat, init_flat_blocks,
 };
 pub use pdn::PDN;
 pub use tap_record::{TAP, TapRecord};

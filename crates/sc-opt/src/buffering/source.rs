@@ -106,6 +106,14 @@ pub struct Source<'a> {
     pub dont_touch: &'a sc_db::dont_touch::DontTouch,
 }
 
+/// What the builder reads of a pin of a net.
+struct Terminal {
+    at: Option<Point>,
+    cap_ff: f64,
+    fanout: f64,
+    vertex: u32,
+}
+
 fn guarded(d: &Design, module: sc_core::id::ModuleId) -> bool {
     d.extensions
         .get(sc_db::HIER.name)
@@ -240,24 +248,23 @@ impl Source<'_> {
                 continue;
             }
             let pin_id = sc_core::id::PinId::new(s.src_pin);
-            let (at, cap_ff, fanout) =
-                if let Some(pin) = t.leaf_pin(sc_timing::Scenario(0), pin_id, self.at) {
-                    let at = if self.logical {
-                        Some(origin)
-                    } else {
-                        Some(pin.at.ok_or_else(|| {
-                            Diagnostic::new(
-                                PIN_UNPLACED,
-                                format!("sink pin {} of net {net} has no place", s.src_pin),
-                            )
-                        })?)
-                    };
-                    (at, pin.cap_ff, pin.fanout_load.unwrap_or(1.0))
-                } else if let Some((at, cap)) = t.top_port_of(s.src_pin, self.at) {
-                    (if self.logical { Some(origin) } else { at }, cap, 1.0)
+            let (at, cap_ff, fanout) = if let Some(pin) = self.terminal(pin_id) {
+                let at = if self.logical {
+                    Some(origin)
                 } else {
-                    continue;
+                    Some(pin.at.ok_or_else(|| {
+                        Diagnostic::new(
+                            PIN_UNPLACED,
+                            format!("sink pin {} of net {net} has no place", s.src_pin),
+                        )
+                    })?)
                 };
+                (at, pin.cap_ff, pin.fanout)
+            } else if let Some((at, cap)) = t.top_port_of(s.src_pin, self.at) {
+                (if self.logical { Some(origin) } else { at }, cap, 1.0)
+            } else {
+                continue;
+            };
             if at.is_none() {
                 unplaced.push(terms.len());
             }
@@ -362,6 +369,33 @@ impl Source<'_> {
             .is_some())
     }
 
+    /// The pin `p` as a terminal of a net: a pin of a leaf cell, or a pin of an instance of a
+    /// cut block (a load has the capacitance of the seeded block input and its place, a driver
+    /// is a fixed root).
+    fn terminal(&self, p: sc_core::id::PinId) -> Option<Terminal> {
+        let t = self.timer;
+        // A source pin from the pin base of the timer on is a port of the top, which is no pin of
+        // an instance.
+        if t.pin_base().is_some_and(|b| p.raw() < b)
+            && self.hier.is_cut_inst(*self.design.pins.inst.get(p.raw()))
+        {
+            let c = t.cut_pin(sc_timing::Scenario(0), p, self.at)?;
+            return Some(Terminal {
+                at: c.at,
+                cap_ff: c.cap_ff,
+                fanout: 1.0,
+                vertex: c.vertex,
+            });
+        }
+        let l = t.leaf_pin(sc_timing::Scenario(0), p, self.at)?;
+        Some(Terminal {
+            at: l.at,
+            cap_ff: l.cap_ff,
+            fanout: l.fanout_load.unwrap_or(1.0),
+            vertex: l.vertex,
+        })
+    }
+
     /// The input of the builder for `job`.
     #[allow(
         clippy::many_single_char_names,
@@ -399,22 +433,20 @@ impl Source<'_> {
         for seg in &job.segs.segs {
             let mut sinks = Vec::with_capacity(seg.sinks.len());
             for &p in &seg.sinks {
-                let pin = t
-                    .leaf_pin(sc_timing::Scenario(0), p, self.at)
-                    .ok_or_else(|| {
-                        Diagnostic::new(
-                            PIN_UNPLACED,
-                            format!(
-                                "sink pin {p} of net {} is not a pin of the timing graph",
-                                job.root
-                            ),
-                        )
-                    })?;
+                let pin = self.terminal(p).ok_or_else(|| {
+                    Diagnostic::new(
+                        PIN_UNPLACED,
+                        format!(
+                            "sink pin {p} of net {} is not a pin of the timing graph",
+                            job.root
+                        ),
+                    )
+                })?;
                 sinks.push(Term {
                     src: Src::Pin(p),
                     at: place("a sink pin", pin.at)?,
                     cap_ff: pin.cap_ff,
-                    fanout: pin.fanout_load.unwrap_or(1.0),
+                    fanout: pin.fanout,
                     max_trans: by_pin.get(&p.raw()).copied().unwrap_or(f64::INFINITY),
                     q_ps: if job.crit.is_some() {
                         self.crit_slacks.get(pin.vertex as usize)
@@ -444,11 +476,7 @@ impl Source<'_> {
                 }
             }
             let entry_at = match seg.entry {
-                Entry::Driver(p) => place(
-                    "the driver pin",
-                    t.leaf_pin(sc_timing::Scenario(0), p, self.at)
-                        .and_then(|l| l.at),
-                )?,
+                Entry::Driver(p) => place("the driver pin", self.terminal(p).and_then(|l| l.at))?,
                 Entry::TopPort(p) => {
                     place("the input port", t.top_port(p, self.at).and_then(|l| l.0))?
                 }
@@ -470,6 +498,8 @@ impl Source<'_> {
             });
         }
         let driver = match job.segs.driver() {
+            // The output pin of a block instance is a fixed root: it has no driver cell.
+            Entry::Driver(p) if self.hier.is_cut_inst(*d.pins.inst.get(p.raw())) => None,
             Entry::Driver(p) => {
                 let pin = t
                     .leaf_pin(sc_timing::Scenario(0), p, self.at)

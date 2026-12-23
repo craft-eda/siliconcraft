@@ -24,7 +24,9 @@ use sc_core::id::{InstId, LayerId, PortId};
 use sc_core::names::NameLookup;
 use sc_core::units::DbuPerMicron;
 use sc_db::library::{MasterClass, Site, SiteClass};
-use sc_db::{Design, MasterRef, OverlayPin, OverlayRow, PlaceStatus, PlacementOverlay, Snapshot};
+use sc_db::{
+    BlockFrames, Design, MasterRef, OverlayPin, OverlayRow, PlaceStatus, PlacementOverlay, Snapshot,
+};
 
 use crate::codes;
 use crate::tracks::{self, PlannedTracks, TrackRuleUm};
@@ -186,7 +188,7 @@ pub struct Plan {
 /// the minimum spacing are not used; nor are the slots of the excluded intervals of the port
 /// rules.
 pub fn init(snap: &Snapshot, p: &InitParams) -> Result<Plan, Diagnostic> {
-    plan_scope(snap, p, Scope::Committed)
+    plan_scope(snap, p, Scope::Committed, None)
 }
 
 /// Plans the floorplan of the whole hierarchy for a trial placement: the area is the sum over
@@ -201,7 +203,29 @@ pub fn init(snap: &Snapshot, p: &InitParams) -> Result<Plan, Diagnostic> {
 /// As [`init`], except `FLP0004`, `FLP0006` and `FLP0018`; `DB0225` for a module that is
 /// instantiated twice.
 pub fn init_flat(snap: &Snapshot, p: &InitParams) -> Result<Plan, Diagnostic> {
-    plan_scope(snap, p, Scope::Flat)
+    plan_scope(snap, p, Scope::Flat, None)
+}
+
+/// [`init_flat`] for a design with blocks (`design.block`) that several instances may share:
+/// the blocks are not walked, and each instance of a block is a movable macro of the footprint
+/// of its frame (`frames`, by module), so the area of the trial is the leaf instances of the
+/// top plus the footprints. `p.macros` must be `Some(Movable)`.
+///
+/// # Errors
+/// As [`init_flat`] (`DB0225` only for a module outside the blocks); `FLP0018` for an instance
+/// of a block that has no frame; `FLP0005` when `p.macros` is `None`.
+pub fn init_flat_blocks(
+    snap: &Snapshot,
+    p: &InitParams,
+    frames: &BlockFrames,
+) -> Result<Plan, Diagnostic> {
+    if p.macros.is_none() {
+        return Err(Diagnostic::new(
+            codes::MACRO,
+            "a trial with block instances places them as macros: set `macros`",
+        ));
+    }
+    plan_scope(snap, p, Scope::Flat, Some(frames))
 }
 
 /// Which instances a plan counts and which existing floorplan it tolerates.
@@ -217,7 +241,12 @@ enum Scope {
     clippy::too_many_lines,
     reason = "the checks in the order of their codes, then the plan"
 )]
-fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Diagnostic> {
+fn plan_scope(
+    snap: &Snapshot,
+    p: &InitParams,
+    scope: Scope,
+    frames: Option<&BlockFrames>,
+) -> Result<Plan, Diagnostic> {
     let sizing = check_params(p)?;
     let d = &snap.design;
     let libs = d
@@ -235,7 +264,7 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
         Scope::Committed => tracks::rules(libs, p.tracks.as_deref())?,
         Scope::Flat => tracks::pin_layer_defaults(libs, &p.pins),
     };
-    let areas = cell_area(d, libs, top, p.macros, scope)?;
+    let areas = cell_area(d, libs, top, p.macros, scope, frames)?;
     let area = areas.cells + areas.macros;
     let ports = top_ports(d, top);
     let (geometry, _) = p.pins.settled();
@@ -1410,10 +1439,16 @@ fn cell_area(
     top: sc_core::id::ModuleId,
     macros: Option<MacroMode>,
     scope: Scope,
+    frames: Option<&BlockFrames>,
 ) -> Result<Areas, Diagnostic> {
-    // The modules whose instances count: the top module, or every module it reaches.
+    // The modules whose instances count: the top module, or every module it reaches (the blocks
+    // of `frames` are not entered).
+    let cut = frames.and_then(|_| sc_db::hier::block_flags(d));
     let reached: Option<Vec<Option<String>>> = if scope == Scope::Flat {
-        Some(sc_db::hier::module_prefixes_or_diagnostic(d)?)
+        Some(sc_db::hier::module_prefixes_cut_or_diagnostic(
+            d,
+            cut.as_deref(),
+        )?)
     } else {
         None
     };
@@ -1424,6 +1459,7 @@ fn cell_area(
     let mut rejected: Vec<String> = Vec::new();
     let mut modules: Vec<String> = Vec::new();
     let mut kept: Vec<String> = Vec::new();
+    let mut unframed: Vec<String> = Vec::new();
     let record = d.ext::<sc_db::HierRecord>(&sc_db::HIER);
     let mut blocks: Vec<Block> = Vec::new();
     for i in 0..d.insts.len() {
@@ -1440,6 +1476,23 @@ fn cell_area(
         }
         let name = d.inst_name(i);
         match *d.insts.master.get(i) {
+            MasterRef::Module(m)
+                if scope == Scope::Flat && cut.as_deref().is_some_and(|c| c[m.index()]) =>
+            {
+                let module = d.name(*d.modules.name.get(m.raw()));
+                let Some(frame) = frames.and_then(|f| f.get(&m)) else {
+                    unframed.push(format!("{name} (module {module})"));
+                    continue;
+                };
+                block_area += i128::from(frame.footprint.x) * i128::from(frame.footprint.y);
+                blocks.push(Block {
+                    inst: InstId::new(i),
+                    name: name.to_string(),
+                    master: module.to_owned(),
+                    size: frame.footprint,
+                    estimated: false,
+                });
+            }
             MasterRef::Module(_) if scope == Scope::Flat => {}
             MasterRef::Module(m) => {
                 let module = d.name(*d.modules.name.get(m.raw()));
@@ -1489,6 +1542,15 @@ fn cell_area(
             format!(
                 "instance {first} is of a block definition and has no block master; {} such instances; give the module a library block master",
                 kept.len()
+            ),
+        ));
+    }
+    if let Some(first) = unframed.first() {
+        return Err(Diagnostic::new(
+            codes::BLOCK_NO_FRAME,
+            format!(
+                "instance {first} is of a block that has no frame; {} such instances; give the trial a frame for the block",
+                unframed.len()
             ),
         ));
     }

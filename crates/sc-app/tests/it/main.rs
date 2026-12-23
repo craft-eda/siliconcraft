@@ -121,6 +121,7 @@ mod timing_blocks;
 mod timing_driven;
 mod timing_scenarios;
 mod timing_sync;
+mod trial_blocks;
 mod trial_placement;
 mod upf;
 mod verilog_def;

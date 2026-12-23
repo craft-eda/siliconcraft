@@ -131,6 +131,18 @@ impl std::fmt::Display for SharedText<'_> {
     }
 }
 
+/// One flag per module of `d`: true for a module the design marks as a block (`design.block`).
+/// `None` when no module is one. The `cut` argument of [`module_levels_with_storage`] and of a
+/// reader that keeps each instance of a block as one cell.
+#[must_use]
+pub fn block_flags(d: &Design) -> Option<Vec<bool>> {
+    let rec = d.ext::<crate::HierRecord>(&crate::HIER)?;
+    let flags: Vec<bool> = (0..d.modules.len())
+        .map(|m| *d.modules.alive.get(m) && rec.is_block(d.names.get(d.modules.name.get(m).raw())))
+        .collect();
+    flags.contains(&true).then_some(flags)
+}
+
 /// [`module_prefixes`] for a step that needs a tree: a module reached twice is [`DB0225`].
 ///
 /// # Errors
@@ -138,6 +150,28 @@ impl std::fmt::Display for SharedText<'_> {
 /// module for the second time.
 pub fn module_prefixes_or_diagnostic(d: &Design) -> Result<Vec<Option<String>>, Diagnostic> {
     module_prefixes(d).map_err(|s| s.diagnostic())
+}
+
+/// [`module_prefixes_or_diagnostic`] with the modules `cut` names (see [`block_flags`]) not
+/// entered: such a module has no prefix, its contents are not walked and its instances are not
+/// shared. A trial placement of a top whose blocks stay one object each reads the hierarchy so.
+///
+/// # Errors
+/// [`DB0225`] for a module outside the cut ones that is reached twice.
+pub fn module_prefixes_cut_or_diagnostic(
+    d: &Design,
+    cut: Option<&[bool]>,
+) -> Result<Vec<Option<String>>, Diagnostic> {
+    match module_levels_with_storage(
+        d,
+        || Ok::<(), std::convert::Infallible>(()),
+        &UnboundedStorage,
+        cut,
+    ) {
+        Ok(l) => Ok(l.prefix),
+        Err(PrefixError::Shared(s)) => Err(s.diagnostic()),
+        Err(PrefixError::Check(never)) => match never {},
+    }
 }
 
 /// A shared module or a caller's interrupted hierarchy walk.

@@ -5,6 +5,7 @@
 //! A `RUN:` line that starts with `netlist(` is a pipeline (`netlist(repair_design{legalize=true})`)
 //! run by `sc_opt::host::run_netlist`, the code `pass.run` calls.
 //! The `RUN:` line is `repair_design [<knob>=<value> ...] [serial] [legalize] [twice] [threads=<n>] [block=<module>]`:
+//! `resize_block=<instance>` runs no pass but resizes that instance with the edit API;
 //! `serial` runs one net per wave, `legalize` places the new cells, `twice` runs the pass again on its own result and prints the notes of the second run, `threads` is the pool size
 //! (default 1). `run.self_check` is on.
 
@@ -204,6 +205,7 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
     }
     Ok(match name {
         "repair_design.skip_last_move" => EditFault::SkipLastMove.into(),
+        "repair_design.block_resize" => EditFault::BlockResize.into(),
         "drv.no_clamp" => DrvFault::NoClamp.into(),
         "drv.no_clamp_propagate" => DrvFault::NoClampPropagate.into(),
         "drv.clamp_no_update" => DrvFault::ClampNoUpdate.into(),
@@ -298,6 +300,49 @@ fn mark_blocks(text: &mut NetlistText, run: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+/// The `resize_block=<instance>` option of a `RUN:` line: instead of the pass, the edit API
+/// resizes that instance of the top (the plan no planner makes), so a case shows the guard of
+/// the block instances. The error of the edit is the failure of the case.
+fn resize_block(text: &mut NetlistText, inst: &str) -> Result<(), Failure> {
+    let snap = text.db().snapshot();
+    let d = &snap.design;
+    let libs = d
+        .libs
+        .clone()
+        .ok_or_else(|| bad_request("no library".to_owned()))?;
+    let id = (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i))
+        .map(sc_core::id::InstId::new)
+        .find(|&i| d.inst_name(i) == inst)
+        .ok_or_else(|| bad_request(format!("no instance `{inst}`")))?;
+    let cell = |n: &str| {
+        libs.cell(n)
+            .ok_or_else(|| bad_request(format!("no cell `{n}`")))
+    };
+    let plan = sc_opt::ResizePlan {
+        inst: id,
+        from: cell("sky130_fd_sc_hd__inv_1")?,
+        to: cell("sky130_fd_sc_hd__inv_2")?,
+    };
+    let top = d
+        .top
+        .ok_or_else(|| bad_request("no top module".to_owned()))?;
+    let mut names = sc_opt::Names::scan(d, &[top]);
+    let mut t = text.db_mut().begin();
+    sc_opt::apply(
+        &mut t,
+        &libs,
+        &mut names,
+        &[],
+        &[plan],
+        sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
+    )
+    .map_err(|e| failure(&e))?;
+    let _ = t.commit("resize");
+    Ok(())
+}
+
 /// Runs the pass on `text` with the options of the `RUN:` line; the printed netlist and the
 /// diagnostics, with the database after.
 fn execute(
@@ -307,6 +352,24 @@ fn execute(
     remap_fault: Option<RemapFault>,
 ) -> Result<Vec<Diagnostic>, Failure> {
     mark_blocks(text, run)?;
+    if let Some(inst) = run
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("resize_block="))
+    {
+        let _armed = fault.map(arm);
+        resize_block(text, inst)?;
+        return Ok(Vec::new());
+    }
+    execute_pass(run, text, fault, remap_fault)
+}
+
+/// [`execute`] for the pass or the pipeline of the `RUN:` line.
+fn execute_pass(
+    run: &str,
+    text: &mut NetlistText,
+    fault: Option<Fault>,
+    remap_fault: Option<RemapFault>,
+) -> Result<Vec<Diagnostic>, Failure> {
     if run.trim_start().starts_with("netlist(") {
         // `block=<module>` is the last option, and not part of the pipeline text.
         let run = run.split(" block=").next().unwrap_or(run);

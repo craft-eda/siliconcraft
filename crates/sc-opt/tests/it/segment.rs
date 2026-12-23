@@ -340,6 +340,130 @@ fn a_shared_module_is_db0225() {
     assert_eq!(e.severity(), sc_api::diag::Severity::Error);
     assert_eq!(
         e.message,
-        "module `m1` is instantiated more than once (1 more, such as `top/u2`); run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first"
+        "module `m1` is instantiated more than once (1 more, such as `u2`); run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first"
     );
+}
+
+/// A top with the block `blk` (`i` to `o` through one inverter) used twice: `a` is driven by a
+/// gate of the top and read by `u0/i` and `u1/i`; `y0` is driven by `u0/o` and read by a gate
+/// of the top.
+struct Blocks {
+    w: World,
+    a: sc_core::id::NetId,
+    y0: sc_core::id::NetId,
+    u: [sc_core::id::InstId; 2],
+    inner: sc_core::id::InstId,
+    /// A net inside `blk` that no port of it reaches: a gate drives a gate.
+    inside: sc_core::id::NetId,
+    d: sc_core::id::InstId,
+    load: sc_core::id::InstId,
+}
+
+fn blocks() -> Blocks {
+    let mut w = World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    let blk = t.add_module("blk");
+    t.set_top(Some(top)).unwrap();
+    let bi = t.add_net(sc_db::ROOT_SCOPE, "i", blk).unwrap();
+    let bo = t.add_net(sc_db::ROOT_SCOPE, "o", blk).unwrap();
+    port(&mut t, blk, "i", PortDir::Input, bi);
+    port(&mut t, blk, "o", PortDir::Output, bo);
+    let inner = inst(&w.libs, &mut t, blk, "g", "INV1", &[("A", bi), ("Y", bo)]);
+    let inside = t.add_net(sc_db::ROOT_SCOPE, "m", blk).unwrap();
+    inst(&w.libs, &mut t, blk, "g1", "INV1", &[("Y", inside)]);
+    inst(&w.libs, &mut t, blk, "g2", "INV1", &[("A", inside)]);
+    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+    let y0 = t.add_net(sc_db::ROOT_SCOPE, "y0", top).unwrap();
+    let y1 = t.add_net(sc_db::ROOT_SCOPE, "y1", top).unwrap();
+    let d = inst(&w.libs, &mut t, top, "d", "INV1", &[("Y", a)]);
+    let load = inst(&w.libs, &mut t, top, "load", "INV1", &[("A", y0)]);
+    let u0 = sub(&mut t, top, "u0", blk, &[("i", a), ("o", y0)]);
+    let u1 = sub(&mut t, top, "u1", blk, &[("i", a), ("o", y1)]);
+    sc_db::set_block(&mut t, "blk").unwrap();
+    let _ = t.commit("design");
+    Blocks {
+        w,
+        a,
+        y0,
+        u: [u0, u1],
+        inner,
+        inside,
+        d,
+        load,
+    }
+}
+
+/// A block used twice is refused as a module of the tree and read as a leaf by the cut index:
+/// no segment is inside the block, the pins of its instances are terminals.
+#[test]
+fn a_cut_index_has_no_segment_inside_a_block_and_its_pins_are_terminals() {
+    let b = blocks();
+    let snap = b.w.db.snapshot();
+    let d = &snap.design;
+    let e = Hier::new(d, &b.w.libs).unwrap_err();
+    assert_eq!(e.code().as_str(), "DB0225");
+    let hier = Hier::new_cut(d, &b.w.libs).unwrap();
+    assert!(hier.is_cut_inst(b.u[0]) && hier.is_cut_inst(b.u[1]) && !hier.is_cut_inst(b.d));
+    // `a`: the gate drives it, the two block input pins are sinks of the one segment.
+    let segs = hier.segments(b.a).unwrap();
+    assert_eq!(segs.segs.len(), 1);
+    assert_eq!(segs.driver(), Entry::Driver(pin_of(d, b.d, "Y")));
+    let root = &segs.segs[0];
+    assert_eq!(root.sinks, [pin_of(d, b.u[0], "i"), pin_of(d, b.u[1], "i")]);
+    assert!(root.pins.is_empty() && root.ports.is_empty());
+    assert_eq!(segs.sink_count(d), 2);
+    // `y0`: the block output pin is a fixed driver root, the gate of the top its sink.
+    let segs = hier.segments(b.y0).unwrap();
+    assert_eq!(segs.segs.len(), 1);
+    assert_eq!(segs.driver(), Entry::Driver(pin_of(d, b.u[0], "o")));
+    assert_eq!(segs.segs[0].sinks, [pin_of(d, b.load, "A")]);
+    // Nothing inside the block is reached: its own net is not a net of the tree.
+    let inner = d.pins_of(b.inner)[0];
+    let inside = (*d.pins.net.get(inner.raw())).unwrap();
+    assert!(hier.segments(inside).is_err());
+    // Nor is a net inside it that no port reaches: it has a driver and a sink, and no segment.
+    assert_eq!(
+        hier.segments(b.inside).unwrap_err(),
+        SegError::Unreachable(b.inside)
+    );
+    // A pin of a block instance is a pin that drives or loads, by its port.
+    assert_eq!(hier.pin_drives(d, pin_of(d, b.u[0], "o")), Some(true));
+    assert_eq!(hier.pin_drives(d, pin_of(d, b.u[0], "i")), Some(false));
+}
+
+/// A module inside a block that instantiates a module twice is no error of the cut index: the
+/// block is not entered, as in the floorplan and the placement model. The same module twice
+/// outside a block is `DB0225`.
+#[test]
+fn a_shared_module_inside_a_block_is_not_entered_by_the_cut_index() {
+    let build = |inside_block: bool| {
+        let mut w = World::new();
+        let mut t = w.db.begin();
+        let top = t.add_module("top");
+        let blk = t.add_module("blk");
+        let leaf = t.add_module("leaf");
+        t.set_top(Some(top)).unwrap();
+        let (home, other) = if inside_block { (blk, top) } else { (top, blk) };
+        let _ = sub(&mut t, home, "l0", leaf, &[]);
+        let _ = sub(&mut t, home, "l1", leaf, &[]);
+        let _ = sub(
+            &mut t,
+            other,
+            "u0",
+            if inside_block { blk } else { leaf },
+            &[],
+        );
+        sc_db::set_block(&mut t, "blk").unwrap();
+        let _ = t.commit("design");
+        w
+    };
+    let w = build(true);
+    let snap = w.db.snapshot();
+    assert!(Hier::new_cut(&snap.design, &w.libs).is_ok());
+    let w = build(false);
+    let snap = w.db.snapshot();
+    let e = Hier::new_cut(&snap.design, &w.libs).unwrap_err();
+    assert_eq!(e.code().as_str(), "DB0225", "{}", e.message);
+    assert!(e.message.contains("`leaf`"), "{}", e.message);
 }

@@ -19,14 +19,17 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{InstId, LibCellId, PinId, PortId};
-use sc_db::hier::{join_nets, module_prefixes_or_diagnostic};
+use sc_db::hier::{block_flags, join_nets, module_prefixes_cut_or_diagnostic};
 use sc_db::library::model::{MasterClass, PinUse};
-use sc_db::{BlockageKind, Csr, MasterRef, PlaceStatus, PlacementOverlay, RegionKind, Snapshot};
+use sc_db::{
+    BlockFrames, BlockageKind, Csr, MasterRef, PlaceStatus, PlacementOverlay, RegionKind, Snapshot,
+};
 use sc_kernel::Job;
 
 use crate::codes::{
-    BLOCKAGE_IGNORED, MIXED_ROWS, NO_MOVABLE, NO_ROWS, OVERLAY_BLOCKAGES, OVERLAY_STALE,
-    PIN_POSITION, PORT_NO_IO_PIN, REGION_MEMBERS, ROW_SHAPE, ROW_SITE, SITE_SIZE, UNPLACED_FIXED,
+    BLOCK_NO_FRAME, BLOCKAGE_IGNORED, MIXED_ROWS, NO_MOVABLE, NO_ROWS, OVERLAY_BLOCKAGES,
+    OVERLAY_STALE, PIN_POSITION, PORT_NO_IO_PIN, REGION_MEMBERS, ROW_SHAPE, ROW_SITE, SITE_SIZE,
+    UNPLACED_FIXED,
 };
 
 /// What an object stands for.
@@ -467,7 +470,7 @@ impl PlaceModel {
     /// pin without a position), each naming the first offender. `KRN0003` when `job` is
     /// cancelled.
     pub fn build(snap: &Snapshot, job: &Job) -> Result<(PlaceModel, Vec<Diagnostic>), Diagnostic> {
-        PlaceModel::build_in(snap, None, job)
+        PlaceModel::build_in(snap, None, job, None)
     }
 
     /// Builds the model of `snap` with the rows and I/O pins of `overlay` instead of the ones
@@ -483,7 +486,26 @@ impl PlaceModel {
         overlay: &PlacementOverlay,
         job: &Job,
     ) -> Result<(PlaceModel, Vec<Diagnostic>), Diagnostic> {
-        PlaceModel::build_in(snap, Some(overlay), job)
+        PlaceModel::build_in(snap, Some(overlay), job, None)
+    }
+
+    /// [`PlaceModel::build_overlay`] for a design with blocks (`design.block`) that several
+    /// instances may share: the contents of a block are not read, and each instance of a block
+    /// is one movable macro of the footprint of its frame (`frames`, by module), taller than a
+    /// row, with its pins at the offsets of the frame. A design with no block gives the model of
+    /// [`PlaceModel::build_overlay`].
+    ///
+    /// # Errors
+    /// As [`PlaceModel::build_overlay`] (`DB0225` only for a module outside the blocks);
+    /// `PLC0019` for an instance of a block with no frame; `PLC0012` for a pin of such an
+    /// instance that the frame has no offset for.
+    pub fn build_overlay_blocks(
+        snap: &Snapshot,
+        overlay: &PlacementOverlay,
+        job: &Job,
+        frames: &BlockFrames,
+    ) -> Result<(PlaceModel, Vec<Diagnostic>), Diagnostic> {
+        PlaceModel::build_in(snap, Some(overlay), job, Some(frames))
     }
 
     #[allow(
@@ -495,6 +517,7 @@ impl PlaceModel {
         snap: &Snapshot,
         overlay: Option<&PlacementOverlay>,
         job: &Job,
+        frames: Option<&BlockFrames>,
     ) -> Result<(PlaceModel, Vec<Diagnostic>), Diagnostic> {
         job.check()?;
         let d = &snap.design;
@@ -516,7 +539,9 @@ impl PlaceModel {
         let rows = read_rows(snap, overlay.map_or_else(|| design_rows(d), overlay_rows))?;
         let libs = d.libs.as_ref();
         let top = d.top;
-        let prefix = module_prefixes_or_diagnostic(d)?;
+        // The modules whose instances stay one object each: none without frames.
+        let cut = frames.and_then(|_| block_flags(d));
+        let prefix = module_prefixes_cut_or_diagnostic(d, cut.as_deref())?;
         let classes = join_nets(d, &prefix);
 
         // Regions with members.
@@ -565,6 +590,43 @@ impl PlaceModel {
                 continue;
             };
             if !d.insts.is_alive(id) {
+                continue;
+            }
+            if let MasterRef::Module(sub) = *d.insts.master.get(i)
+                && cut.as_deref().is_some_and(|c| c[sub.index()])
+            {
+                let base_name = d.inst_name(i);
+                let name: Arc<str> = if base.is_empty() {
+                    Arc::from(&*base_name)
+                } else {
+                    Arc::from(format!("{base}{base_name}"))
+                };
+                let Some(frame) = frames.and_then(|f| f.get(&sub)) else {
+                    return Err(Diagnostic::new(
+                        BLOCK_NO_FRAME,
+                        format!("block instance `{name}` has no frame"),
+                    ));
+                };
+                // A block instance is a movable macro on an overlay, where it starts.
+                let (at, o) = overlay
+                    .and_then(|ov| ov.inst_place(id))
+                    .map_or((Point { x: 0, y: 0 }, Orient::N), |p| (p.at, p.orient));
+                obj_of_inst[i as usize] = to_u32(objs.len());
+                objs.src.push(ObjSrc::Inst(id));
+                objs.name.push(name);
+                objs.w.push(frame.footprint.x);
+                objs.h.push(frame.footprint.y);
+                objs.movable.push(true);
+                // As a leaf cell: it takes more than one row only when it is taller than one.
+                let height = if sideways(o) {
+                    frame.footprint.x
+                } else {
+                    frame.footprint.y
+                };
+                objs.multi_row.push(height > rows.height);
+                objs.signal_pins.push(to_u32(frame.pins.len()));
+                objs.at.push(at);
+                objs.orient.push(o);
                 continue;
             }
             let MasterRef::LibCell(cell) = *d.insts.master.get(i) else {
@@ -723,6 +785,29 @@ impl PlaceModel {
                 continue;
             };
             if obj == NONE {
+                continue;
+            }
+            if let MasterRef::Module(sub) = *d.insts.master.get(inst.raw()) {
+                // A pin of a block instance sits at the offset the frame gives its port.
+                let port = d.names.get(d.pins.port.get(p).raw());
+                let at = frames
+                    .and_then(|f| f.get(&sub))
+                    .and_then(|f| f.pin(port, d.pins.bit_of(PinId::new(p))));
+                let Some(at) = at.and_then(|a| centre2(std::iter::once(Rect { lo: a, hi: a })))
+                else {
+                    return Err(Diagnostic::new(
+                        PIN_POSITION,
+                        format!(
+                            "pin `{port}` of block instance `{}`: the frame has no offset for it",
+                            objs.name[obj as usize]
+                        ),
+                    ));
+                };
+                let slot = to_u32(pin_c2.len());
+                pin_c2.push(at);
+                pin_origin.push(PinOrigin::Inst(PinId::new(p)));
+                net_pairs.push((classes.find(net.raw()), PinRef { obj, slot }));
+                obj_pairs.push((obj, slot));
                 continue;
             }
             let (Some(libs), MasterRef::LibCell(cell)) = (libs, *d.insts.master.get(inst.raw()))

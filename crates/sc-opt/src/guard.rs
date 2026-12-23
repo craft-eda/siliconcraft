@@ -27,6 +27,36 @@ use sc_synth::rewrite::EngineState;
 use crate::codes::{DONT_TOUCH_BLOCKED, DONT_TOUCH_REBUILD};
 use crate::plan::{BufferPlan, ResizePlan};
 
+/// The invariant of the top repair with blocks: an instance of a block (its master is a module
+/// that `design.block` marks) is never resized or cloned. Pins of it may move and buffers may
+/// drive and load it; the instance itself is the one result of the repair of its block. An
+/// instance of any other module is no cell either, and the generic check of the plan refuses it
+/// (`OPT0025`).
+///
+/// # Errors
+/// `OPT0238` for an instance of a block, `what` being the edit.
+pub fn refuse_block_instance(d: &Design, inst: InstId, what: &str) -> Result<(), Diagnostic> {
+    if is_block_instance(d, inst) && !crate::hooks::block_resize_allowed() {
+        return Err(Diagnostic::new(
+            crate::codes::BLOCK_INSTANCE_EDIT,
+            format!(
+                "the edit plan {what} the block instance `{}`; a block is repaired on its own",
+                d.inst_name(inst)
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the master of `inst` is a module that the design marks as a block.
+fn is_block_instance(d: &Design, inst: InstId) -> bool {
+    let sc_db::MasterRef::Module(m) = *d.insts.master.get(inst.raw()) else {
+        return false;
+    };
+    d.ext::<sc_db::HierRecord>(&sc_db::HIER)
+        .is_some_and(|rec| rec.is_block(d.names.get(d.modules.name.get(m.raw()).raw())))
+}
+
 /// A marked object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Object {
