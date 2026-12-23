@@ -54,6 +54,8 @@ Evidence for the default is a flow measurement. Seven designs (`ibex.minimal`, `
 - Cost: the CPU of the stages after the freeze is 1.29 times that of `ceff` over all arms (1.17 on the small designs, 1.34 on the large ones). The extra CPU is cost per round of the search, 1.4 times, and not more rounds, 1.03 times. The measurement was taken on a shared host (the load went above 250 during parts of it), so the ratios carry about 20 percent, and it predates the solve of one arc once for its delay and its shape.
 - The tool end worst slack is more pessimistic than the judge for both arms (about 440 ps on the 13 targets that both arms miss); the waveform arm does not close that gap.
 
+On a net with resistance the waveform driver gives a smaller driver delay than a driver modelled as a voltage ramp behind a resistance, the form of the effective capacitance model: its current falls less as the output rises, so more of the far capacitance is still uncharged when the driving point crosses the threshold. The difference grows with the resistance of the net, and it is what a comparison with a timer of the resistive form on the same parasitics shows first. Circuit simulation on both kits sides with the waveform driver; the numbers are in "Driver delay on a resistive net".
+
 Known limit: with libraries whose waveforms are not those of the cell (the library replaced by one simulated from the device model on the self-characterised ASAP7 tables), the fitted driver is less accurate than the table driver on the shielded class; the libraries of the kits in use are not affected, as ASAP7 has waveforms and sky130 is fitted.
 
 What would change the decision: a flow measurement where the judged worst slack summed over the targets is worse with `waveform`, a design-rule violation that only the waveform arm leaves, a CPU of the arm above 1.3 times that of `ceff` on a quiet host, a kit whose fitted driver is worse than the tables on its own library, or a measurement against SPICE where `waveform` loses to `ceff` on a class that the stages of the optimisation decide on.
@@ -91,6 +93,65 @@ Trials and rounds. A piece makes 5 trials (`WAVE_STEPS`); one that has not reach
 Cost of the rule. The capacitances of the thresholds up to the output threshold (three) are iterated together: a plain step from the total capacitance, half steps when the residual `|G(C) - C| / C` does not fall to 0.7 of the one before, until it is at most `WAVE_TOLERANCE`, the tolerance of the pieces, 1e-3; a solve that has not settled after 100 rounds is `NoConverge` with the residual (the `TIM0432` note, timed with the effective capacitance model). Over the 2842 solves of the sets above (the shielded pis of the stages; a capacitor takes no round) the rounds are 1 to 30, median 2, 95th percentile 8; the 4 stages of each of the leaf and waves sets, whose loads lie above the axis, need 9 and 8.5 at the median and up to 30. No stage fell back because of it (the `TIM0432` counts are those of the chained solve). A round is three lookups of the record and one exponential per threshold; the cumulative part is 21 percent of the time of the chained solve in total (median 0.5 us against 3.1 us per solve, measured by timing both parts inside the solve in the optimised development build, load average 15 to 40, so the numbers move).
 
 The slew of a fitted driver has a bound that is a limit of the model, not of the solve. The record of a fitted edge is an effective current source fitted to three thresholds per grid point (delay, lower and upper slew threshold); the output of a real driver is S-shaped between them, and the fit puts the fractions of the swing between the thresholds where a source with one exponential does. On ASAP7 `self` tables (Shield1, 38 stages) the driver slew is 1.6 percent low at the median, 1.96 percent mean absolute error and 3.8 percent at the 95th percentile against SPICE, `ceff` 1.08 percent; with the exact SPICE record in place of the fit it is 1.00 percent. Data with the shape between the thresholds (CCS, or levels recorded by the characterisation) is the way below that bound.
+
+### Driver delay on a resistive net
+
+Decision: the driver delay on a net with resistance is the one the waveform model gives, for a waveform record of the library and for the fitted driver alike. It is not moved toward the smaller shielding of a driver modelled as a ramp behind a resistance.
+
+The effect is the shielding of the driver delay: the delay of the arc on one capacitor of the total load of the net minus its delay on the net. The resistance of the wire hides part of the far capacitance from the driver until after its output has crossed the threshold, so the driver delay on the net is the smaller one. How much is hidden depends on the driver. A source of constant current `I` into the pi `C2 - R - C1` charges the far node with the lag `R C1 I / (C1 + C2)` once the lag has settled, so the driving point is at the threshold `R C1^2 / (C1 + C2)` earlier than on the capacitor `C1 + C2`, whatever the current. A voltage ramp behind a resistance `Rd`, the driver of the effective capacitance model [@dmp96], gives less current as the output rises, charges the far node sooner in proportion and is shielded less. A real driver lies between the two: the waveform record of a library carries its current as the output moves, and the fitted driver of a library without records is an effective current source fitted to the three thresholds of the tables. The waveform model takes the shielding from the record through the charge of each piece ("Waveform model"); the anchor to the tables makes a net without resistance read the table bit for bit, so the shielding is the only thing the model adds to the driver delay.
+
+Measured with `cargo xtask bench timing-spice --ratio --opensta` on the stages of `ibex.minimal` after placement (`--prepare-def` on the placed DEF and the constraints of `bench corpus pnr`), a seeded and stratified sample ("Measurement: the driver model against SPICE"). Three sides time the same network at the same input slew: ngspice on the cell netlist, the timer (`wire::wave::solve`, and as a second arm the effective capacitance of the tables) and OpenSTA (its effective capacitance model on the tables of the kit). Each side is compared with its own value on one capacitor of the total load, so a difference between the netlist of a cell and its tables does not enter: the shielding of a side is one minus its driver delay on the net over its driver delay on the capacitor, times the capacitor delay of SPICE. OpenSTA is run on the capacitor too (the same design with every resistor at a millionth), so its arc is the same in both runs. A class is the class of the load, `R_pi / Rd` below 0.1 (`Shield01`), 0.1 to 1 (`Shield1`) and above 1 (`ShieldMore`); the capacitive class has no shielding to compare (0.03 ps at most in SPICE) and is left out of the tables. To get stages with strong shielding on the same drivers, a second run per kit multiplies every resistor of the nets (`--scale-r`) before the stages are classed and drawn. The columns: the stages, the mean shielding in SPICE in ps and as a share of the capacitor delay, the sum of the shielding of each side over the sum of SPICE (stages weighted by their stratum), and the bias of the driver delay on the net against SPICE (the median of the signed error in percent, in the ratio form). The OpenSTA columns are over the stages it gave a value for (their number in brackets; a stage with a sink at a port has none).
+
+The runs, in `nix develop .#ref` with the case folder of the kit and the release binary (`DIR`, `BIN`); the OpenSTA columns of a stored run can be added later with `--rescore`, which simulates nothing:
+
+```sh
+cargo xtask bench timing-spice --pdk asap7 --case DIR --sc BIN --mode lib --n 500 --ratio --opensta
+cargo xtask bench timing-spice --pdk asap7 --case DIR --sc BIN --mode lib --n 500 --ratio --opensta --scale-r 5
+cargo xtask bench timing-spice --pdk sky130 --case DIR --sc BIN --mode self --n 2000 --ratio --opensta
+cargo xtask bench timing-spice --pdk sky130 --case DIR --sc BIN --mode self --n 600 --ratio --opensta --scale-r 10
+```
+
+ASAP7 with the waveform records of the kit (`--mode lib`, the timer on the library of the kit), nets as extracted. Of 616 stages drawn 466 are in the table: 87 have no SPICE value (the time limit of the simulator), the others have no capacitor run or are worst-path stages outside the weighted sample:
+
+| Class | Stages | SPICE ps | Share % | Waveform | `ceff` | OpenSTA | Bias waveform % | Bias OpenSTA % |
+|---|---|---|---|---|---|---|---|---|
+| Shield01 | 367 | 0.12 | 0.4 | 1.06 | 0.99 | 0.73 (358) | 0.00 | +0.02 |
+| Shield1 | 64 | 2.43 | 5.7 | 1.08 | 1.01 | 0.78 (55) | -0.29 | +0.77 |
+| ShieldMore | 4 | 11.07 | 35.3 | 1.01 | 0.92 | 0.83 (4) | -0.55 | +8.88 |
+
+ASAP7, the same with every resistor times 5 (617 stages drawn, 93 without a SPICE value, 464 in the table):
+
+| Class | Stages | SPICE ps | Share % | Waveform | `ceff` | OpenSTA | Bias waveform % | Bias OpenSTA % |
+|---|---|---|---|---|---|---|---|---|
+| Shield01 | 312 | 0.10 | 0.4 | 0.99 | 0.95 | 0.66 (312) | 0.00 | +0.05 |
+| Shield1 | 115 | 3.41 | 9.4 | 1.05 | 0.95 | 0.77 (102) | -0.20 | +1.20 |
+| ShieldMore | 37 | 11.64 | 34.0 | 0.97 | 0.92 | 0.87 (35) | +0.70 | +5.48 |
+
+sky130 with the fitted driver (`--mode self`: the tables of each arc are simulated from the same netlist and the record is their fit, so the timer and SPICE are one cell), nets as extracted, 2048 stages, none failed, 2027 in the weighted sample; no net of the design is in the class above 1:
+
+| Class | Stages | SPICE ps | Share % | Waveform | `ceff` | OpenSTA | Bias waveform % | Bias OpenSTA % |
+|---|---|---|---|---|---|---|---|---|
+| Shield01 | 875 | 1.98 | 0.7 | 1.04 | 1.31 | 0.81 (773) | 0.00 | +0.05 |
+| Shield1 | 21 | 27.25 | 8.5 | 1.09 | 1.36 | 0.83 (21) | -0.76 | +1.41 |
+
+sky130, the same with every resistor times 10 (798 stages, none failed, 719 in the weighted sample; the OpenSTA columns are from a rescore of the stored rows, which leaves out 6 stages):
+
+| Class | Stages | SPICE ps | Share % | Waveform | `ceff` | OpenSTA | Bias waveform % | Bias OpenSTA % |
+|---|---|---|---|---|---|---|---|---|
+| Shield01 | 499 | 1.44 | 0.8 | 1.01 | 1.27 | 0.74 (462) | 0.00 | +0.07 |
+| Shield1 | 170 | 47.65 | 13.9 | 1.04 | 1.20 | 0.86 (160) | -0.17 | +1.59 |
+| ShieldMore | 21 | 143.31 | 44.9 | 0.99 | 0.98 | 0.92 (21) | +1.15 | +6.32 |
+
+What the tables say:
+
+- The waveform model has the shielding of SPICE within 9 percent in every class of both kits (0.97 to 1.09), and its driver delay on the net has a bias of at most 0.8 percent in every class but the 21 strongest sky130 stages (+1.15 percent). Where it differs it shields slightly more than SPICE: 0.2 ps of a mean shielding of 2.4 to 3.4 ps on ASAP7 `Shield1`, 2 ps of 27 to 48 ps on sky130 `Shield1`.
+- OpenSTA shields less than SPICE in every class: 0.66 to 0.87 of it on ASAP7 and 0.74 to 0.92 on sky130. Its driver delay on the net is slower than SPICE by 0.8 to 1.2 percent on ASAP7 `Shield1` and 1.4 to 1.6 percent on sky130 `Shield1`, and by 5.5 and 6.3 percent on the strongest stages of the two scaled runs. This is the side a resistive driver errs on, and it is the safe side for setup.
+- The timer against OpenSTA is therefore 1.4 to 1.5 times its shielding on ASAP7 `Shield01` and `Shield1`, and 1.05 to 1.18 times on sky130. A comparison of the two on identical parasitics shows this as a driver delay of the timer that is lower on every net with resistance, and on a path the stages add up. It is not an error of the timer: SPICE is between the two and much closer to the timer.
+- The `ceff` arm of the timer is within 8 percent of SPICE on ASAP7 (0.92 to 1.01) and shields 1.2 to 1.36 times SPICE on the weaker sky130 classes, where the waveform model is at 1.01 to 1.09. The waveform model is the better arm on the fitted kit and no worse on the kit with records.
+
+The limits of the evidence. One design per kit, placed, with estimated wires; the strong classes come from scaled resistors, not from longer routes. On ASAP7 the timer reads the library of the kit and SPICE the extracted netlists, which differ in driver delay by 4 percent at the median and by much more on some arcs; the ratio form removes the speed of the cell to first order, not a difference in the shape of its output. The ASAP7 stages without a SPICE value (14 and 15 percent of the draw; 80 of the 87 are in `Shield01` on the nets as extracted, 44 and 43 of the 93 in `Shield01` and `Shield1` on the scaled nets) are not in the tables. The natural ASAP7 class above 1 has 4 stages and says nothing alone; the scaled run has 37. Only the combinational arcs of the setup paths are stages: no clock-to-output arc and no clock net. The kits are a 130 nm bulk process and a predictive 7 nm kit [@asap7-16]; a library of another process with a fitted driver is covered only as far as its drivers behave like those of sky130.
+
+What would change the decision: a run of the same command on another kit, or on routed and extracted nets, where the waveform arm is outside 0.9 to 1.1 of the shielding of SPICE in a class of 20 stages or more, or where its driver delay bias is beyond 2 percent in such a class. The fix would then be in the waveform solve for that kind of record, with these four runs as the check; a factor toward the resistive driver is not a fix, as it would move the model away from SPICE on both kits here.
 
 ### Admitted packed construction
 
@@ -440,6 +501,7 @@ The model under test is `ceff` and `sink_ceff` of `sc_timing::wire` as the timer
 
 ## Revisit when
 
+- a run of `bench timing-spice --ratio` on another kit or on routed nets puts the shielding of the waveform model outside 0.9 to 1.1 of SPICE in a class of 20 stages or more ("Driver delay on a resistive net");
 - a placed design shows slow solves at 8 steps that matter, or the correlation shows Elmore or the pi model is too coarse (on the pinned designs the wire model differs from OpenROAD's much less than the delay calculation from OpenSTA's) (D2M, or a distributed model, would then be added behind the switch);
 - the `Rd` fixed during the solve (eq. 22 at the total load) loses to an update with `Ceff` on the sink slews;
 - a driver behind a large wire resistance (a strong driver, `buf_4` behind 1 kOhm in "Measurement: the driver slew against SPICE") matters at the driving point: there SPICE is faster than the model;
