@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::codes::{
     EQV0001, EQV0002, EQV0003, EQV0004, EQV0005, EQV0011, EQV0012, EQV0028, EQV0029, EQV0030,
+    EQV0032,
 };
 use crate::runner::ToolIdentity;
 use sc_equiv_model::miter::{Held, HeldOn};
@@ -20,7 +21,8 @@ use sc_equiv_model::miter::{Held, HeldOn};
 /// What a run established for one output bit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BitStatus {
-    /// Equal to gold, by an accepted certificate of the full model.
+    /// Equal to gold, by an accepted certificate of the full model, or by the engine `cones`
+    /// ([`Verdict::without_certificate`]).
     Proved,
     /// Differs from gold, with a checked trace.
     Different,
@@ -172,8 +174,9 @@ pub fn effective_status(b: &OutputBit) -> BitStatus {
 }
 
 /// The reason an undecided bit is undecided, for the message of `EQV0004`.
-fn reason(b: &OutputBit) -> &'static str {
+fn reason(b: &OutputBit, certified: bool) -> &'static str {
     match b.cover {
+        CoverStatus::Covered if !certified => "not proved",
         CoverStatus::Covered => "no accepted certificate",
         CoverStatus::Open => "cover open",
         CoverStatus::Unreachable => "cover unreachable",
@@ -243,6 +246,8 @@ pub struct Verdict {
     model_hashes: Vec<(String, String)>,
     tools: Vec<ToolIdentity>,
     held: Held,
+    /// Whether a proved bit rests on an accepted certificate.
+    certified: bool,
 }
 
 impl Verdict {
@@ -298,7 +303,22 @@ impl Verdict {
             model_hashes,
             tools,
             held: Held::default(),
+            certified: true,
         }
+    }
+
+    /// The same verdict of a run that checked no certificate (the engine `cones`): the summary
+    /// and `verdict.json` say so.
+    #[must_use]
+    pub fn without_certificate(mut self) -> Self {
+        self.certified = false;
+        self
+    }
+
+    /// Whether a proved bit rests on an accepted certificate.
+    #[must_use]
+    pub fn certified(&self) -> bool {
+        self.certified
     }
 
     /// The same verdict with the held inputs and the ports left out of the run: the equivalence
@@ -368,6 +388,10 @@ impl Verdict {
         // Only a run with held inputs has the key, so the bytes of every other run stay.
         if !self.held.is_empty() {
             value["held"] = held_json(&self.held);
+        }
+        // Likewise only a run without a certificate.
+        if !self.certified {
+            value["certificate"] = json!("none");
         }
         String::from_utf8_lossy(&canonical_bytes(&value)).into_owned()
     }
@@ -459,13 +483,13 @@ fn noun(n: u64, one: &str, many: &str) -> String {
 }
 
 /// The bits of a status for the summary, joined with `, `. An undecided bit gives its reason.
-fn bit_list(bits: &[OutputBit], status: RunStatus) -> String {
+fn bit_list(bits: &[OutputBit], status: RunStatus, certified: bool) -> String {
     bits.iter()
         .filter_map(|b| match (status, effective_status(b)) {
             (RunStatus::Different, BitStatus::Different)
             | (RunStatus::Vacuous, BitStatus::Vacuous) => Some(b.name()),
             (RunStatus::Undecided, BitStatus::Undecided) => {
-                Some(format!("{} ({})", b.name(), reason(b)))
+                Some(format!("{} ({})", b.name(), reason(b, certified)))
             }
             _ => None,
         })
@@ -487,11 +511,16 @@ fn summary_message(v: &Verdict) -> String {
         noun(c.internal_errors, "internal error", "internal errors"),
         noun(c.refusals, "refusal", "refusals"),
     );
-    let list = bit_list(&v.bits, v.status);
+    let list = bit_list(&v.bits, v.status, v.certified);
     let head = if list.is_empty() {
         head
     } else {
         format!("{head}: {list}")
+    };
+    let head = if v.certified {
+        head
+    } else {
+        format!("{head}; no certificate was checked")
     };
     // The claim holds under the held inputs: the summary says so.
     if v.held.constants.is_empty() {
@@ -515,7 +544,11 @@ fn counted(n: usize, one: &str, many: &str) -> String {
 #[must_use]
 pub fn diagnostics(verdict: &Verdict, x_rate_limit: (u64, u64)) -> Vec<Diagnostic> {
     let mut out = Vec::new();
-    if let Some(code) = verdict.status.summary_code() {
+    let code = match verdict.status {
+        RunStatus::Equivalent if !verdict.certified => Some(EQV0032),
+        s => s.summary_code(),
+    };
+    if let Some(code) = code {
         out.push(Diagnostic::new(code, summary_message(verdict)));
     }
     if verdict.bits.is_empty() {

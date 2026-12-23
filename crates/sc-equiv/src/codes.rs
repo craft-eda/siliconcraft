@@ -65,6 +65,19 @@ pub const EQV0030: Code = Code::note("EQV0030");
 /// A file of the log of the sweep calls (`equiv.sweep_log`) cannot be written.
 pub const EQV0031: Code = Code::warning("EQV0031");
 
+/// Every output bit is proved by the check of one cone at a time, without a certificate.
+pub const EQV0032: Code = Code::note("EQV0032");
+/// Points of the check of one cone at a time are not proved.
+pub const EQV0033: Code = Code::note("EQV0033");
+/// The set of points of the check of one cone at a time is not complete.
+pub const EQV0034: Code = Code::error("EQV0034");
+/// Gold register bits without an entry in the register map are read.
+pub const EQV0035: Code = Code::note("EQV0035");
+/// A defined bit of gold changes with the value of an undefined bit.
+pub const EQV0036: Code = Code::error("EQV0036");
+/// An input file changed during the run.
+pub const EQV0037: Code = Code::error("EQV0037");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -312,6 +325,65 @@ pub const CODES: &[CodeInfo] = &[
                       The log is a diagnostic: the run goes on with the same result and the \
                       log is incomplete. Check the folder and the space. Severity: warning.",
     },
+    CodeInfo {
+        code: EQV0032,
+        summary: "equivalent, no certificate checked",
+        explanation: "The engine `cones` proved every output bit: each cone for one step \
+                      from every state that the register map allows, and the map after the \
+                      reset phase. The proof is the answer of our proof engine and its solver. \
+                      No certificate was made and no independent checker looked at it. For a \
+                      certified result use another value of `equiv.engine`. Severity: note.",
+    },
+    CodeInfo {
+        code: EQV0033,
+        summary: "cones that are not proved",
+        explanation: "The engine `cones` did not prove some claims of one step. The message \
+                      gives the number for each cause and names first the claims that read no \
+                      other register bit whose claim is not proved: look there. `fails` has a \
+                      state in which the two sides differ, which may be out of reach; `open` \
+                      used its budget; `base` holds for a step but not after the reset phase. \
+                      An output bit is undecided when its cone rests on such a claim. \
+                      `equiv/points.tsv` lists every claim with its register map entry and, for \
+                      a failure, the values that show it. The usual causes are a register that \
+                      no name pairs and a fact that holds in reachable states only. Severity: \
+                      note.",
+    },
+    CodeInfo {
+        code: EQV0034,
+        summary: "the claims do not cover the design",
+        explanation: "The second look at the list of claims of the engine `cones` found a bit \
+                      of the design without its claim, or a claim about something else. Nothing \
+                      is proved. This is an internal error, never a difference in the design. \
+                      The message names the bit. Report it with the run directory. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: EQV0035,
+        summary: "register bits without an entry in the register map",
+        explanation: "The engine `cones` found nothing in the netlist that stands for some \
+                      register bits of gold which a cone reads: no name, no record and no \
+                      sample gives an entry. The claims that read them were asked for every \
+                      value of these bits, so a claim that is proved needs no entry. A claim \
+                      that is not proved may miss one. The message gives the count and the \
+                      first names. Severity: note.",
+    },
+    CodeInfo {
+        code: EQV0036,
+        summary: "an undefined bit reaches a defined one",
+        explanation: "The engine `cones` gives each undefined bit of gold a value. It tried \
+                      random values, and a bit of gold that is defined changed with them, so \
+                      the encoding of gold is wrong and no claim about it counts. This is an \
+                      internal error, never a difference in the design. The message names the \
+                      bits. Report it with the run directory. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0037,
+        summary: "an input changed during the run",
+        explanation: "The engine `cones` reads its inputs a second time to look for a \
+                      difference or for bits that gold never defines. An input file was gone \
+                      or had other content then, so the results would speak about two designs. \
+                      Run the check again and leave the files alone. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -340,7 +412,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 30);
+        assert_eq!(seen.len(), 36);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -372,6 +444,12 @@ mod tests {
             (EQV0029, Severity::Note),
             (EQV0030, Severity::Note),
             (EQV0031, Severity::Warning),
+            (EQV0032, Severity::Note),
+            (EQV0033, Severity::Note),
+            (EQV0034, Severity::Error),
+            (EQV0035, Severity::Note),
+            (EQV0036, Severity::Error),
+            (EQV0037, Severity::Error),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {

@@ -1,0 +1,797 @@
+//! The engine `cones` end to end: recorded gold, hand-written Sky130 netlists (needs
+//! `SC_SKY130_HD`) and Word IR, seeded errors, and the reports of an x.
+//!
+//! That it agrees with the other engine on the cases of the other files is checked there
+//! (`common::cones_agree`), and on random modules in `cones_random.rs`.
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    reason = "test code"
+)]
+
+use crate::common::{self, cones_run, netlist_job, no_runner, runner};
+use crate::cones_random::{B, MUX, model};
+
+use sc_equiv::cones::Fault;
+use sc_equiv::cones::testing::{Found, check_models};
+use sc_equiv::model::ir::{Bit4, Bits4, Edge, Level, Op, SigId};
+use sc_equiv::model::miter::MiterSpec;
+use sc_equiv::model::rules::{Mutation, Rules};
+use sc_equiv::model::seq::ClockSpec;
+use sc_equiv::run::{
+    Engine, NetlistJob, Report, run_frontend, run_netlist, run_netlist_with_faults,
+};
+use sc_equiv::testing::CountingMeter;
+use sc_equiv::verdict::{BitStatus, RunStatus};
+
+fn meter() -> CountingMeter {
+    CountingMeter::new(u64::MAX)
+}
+
+/// The job of the clocked gold `gold` in the folder `d`, with one reset step.
+fn job(d: &tempfile::TempDir, gold: &str, text: &str) -> NetlistJob {
+    let mut j = netlist_job(d.path(), gold, text);
+    j.clock = ClockSpec::One {
+        port: "clk_i".to_owned(),
+        edge: Edge::Pos,
+    };
+    j.resets = vec![("rst_ni".to_owned(), Level::Low)];
+    j.engine = Engine::Cones;
+    j
+}
+
+fn run(j: &NetlistJob, faults: &[Fault]) -> Report {
+    run_netlist_with_faults(j, &no_runner(), &meter(), &Rules::exact(), faults)
+}
+
+fn message(r: &Report, code: &str) -> String {
+    let d = r.diagnostics.iter().find(|d| d.code().as_str() == code);
+    d.unwrap_or_else(|| panic!("no {code}: {:?}", r.diagnostics))
+        .message
+        .clone()
+}
+
+fn count(r: &Report, name: &str) -> u64 {
+    let c = r.stats.counts.iter().find(|c| c.0 == name);
+    c.unwrap_or_else(|| panic!("no count `{name}`")).1
+}
+
+/// The status of each output bit by port.
+fn status(r: &Report) -> Vec<(&str, BitStatus)> {
+    let bits = r.verdict.bits().iter();
+    bits.map(|b| (b.port.as_str(), b.status)).collect()
+}
+
+/// The netlist of `net_map`. `c_q` is gone: it is the constant 0, so `u_q` loads `e_i`.
+const MAP: &str = "module net_map (clk_i, rst_ni, d_i, e_i, i_i, v_i, a_o, b_o, u_o, s_o);
+  input clk_i, rst_ni, d_i, e_i;
+  input [1:0] i_i;
+  input [2:0] v_i;
+  output a_o, b_o, u_o, s_o;
+  wire lo;
+  sky130_fd_sc_hd__dfstp_1 a_q_reg (.CLK(clk_i), .D(d_i), .SET_B(rst_ni), .Q(a_o));
+  sky130_fd_sc_hd__dfrtp_1 b_q_reg (.CLK(clk_i), .D(e_i), .RESET_B(rst_ni), .Q(b_o));
+  sky130_fd_sc_hd__dfxtp_1 u_q_reg (.CLK(clk_i), .D(e_i), .Q(u_o));
+  sky130_fd_sc_hd__conb_1 t0 (.LO(lo));
+  sky130_fd_sc_hd__mux4_1 m0 (.A0(v_i[0]), .A1(v_i[1]), .A2(v_i[2]), .A3(lo), .S0(i_i[0]), .S1(i_i[1]), .X(s_o));
+endmodule
+";
+
+/// Two reset steps: `u_q` has no reset and reads `c_q`, which holds from the second step on.
+fn map_job(d: &tempfile::TempDir, text: &str) -> NetlistJob {
+    let mut j = job(d, "net_map", text);
+    j.reset_steps = 2;
+    j
+}
+
+/// The run of `net_map` against `text` with `faults`.
+fn map_run(text: &str, faults: &[Fault]) -> Report {
+    let d = tempfile::tempdir().unwrap();
+    let r = run(&map_job(&d, text), faults);
+    assert!(d.path().join("equiv/verdict.json").exists());
+    r
+}
+
+#[test]
+fn a_proof_says_that_no_certificate_was_checked() {
+    let d = tempfile::tempdir().unwrap();
+    let r = run(&map_job(&d, MAP), &[]);
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    assert!(!r.verdict.certified());
+    let m = message(&r, "EQV0032");
+    assert!(m.ends_with("no certificate was checked"), "{m}");
+    assert!(
+        r.diagnostics.iter().all(|d| d.code().as_str() != "EQV0001"),
+        "the summary of a certified proof"
+    );
+    let eq = d.path().join("equiv");
+    let v = std::fs::read_to_string(eq.join("verdict.json")).unwrap();
+    assert!(v.contains("\"certificate\":\"none\""), "{v}");
+    let t = std::fs::read_to_string(eq.join("points.tsv")).unwrap();
+    for row in [
+        "register\tgold.a_q\tholds\t\timpl.a_q_reg (name)\t",
+        "register\tgold.c_q\tholds\t\t0 (samples)\t",
+        "output\ts_o\tholds\t\t\t",
+    ] {
+        assert!(t.lines().any(|l| l == row), "no `{row}` in\n{t}");
+    }
+    // The other engine gives the verdict without the key.
+    let rn = runner(d.path(), "accept");
+    let mut j = map_job(&d, MAP);
+    j.engine = Engine::Induct;
+    let r = run_netlist(&j, &rn, &meter());
+    assert_eq!(r.verdict.status(), RunStatus::Equivalent);
+    let v = std::fs::read_to_string(eq.join("verdict.json")).unwrap();
+    assert!(!v.contains("certificate"), "{v}");
+}
+
+/// A gate, a reset value and a loaded value that differ: `different` with a trace, on the output
+/// that shows it, and the others stay proved.
+#[test]
+fn a_wrong_netlist_is_different_on_the_output_that_shows_it() {
+    let cases = [
+        // The read of the value takes the wrong bit for index 1.
+        ("s_o", MAP.replace(".A1(v_i[1])", ".A1(v_i[0])")),
+        // `a_q` resets to 0. The base folds this with the constants of the reset.
+        (
+            "a_o",
+            MAP.replace("dfstp_1 a_q_reg", "dfrtp_1 a_q_reg")
+                .replace(".D(d_i), .SET_B", ".D(d_i), .RESET_B"),
+        ),
+        // `b_q` has no reset: any start is left after the phase.
+        (
+            "b_o",
+            MAP.replace("dfrtp_1 b_q_reg", "dfxtp_1 b_q_reg")
+                .replace(".D(e_i), .RESET_B(rst_ni)", ".D(e_i)"),
+        ),
+        (
+            "u_o",
+            MAP.replace(
+                "dfxtp_1 u_q_reg (.CLK(clk_i), .D(e_i)",
+                "dfxtp_1 u_q_reg (.CLK(clk_i), .D(d_i)",
+            ),
+        ),
+    ];
+    for (port, text) in cases {
+        assert_ne!(text, MAP);
+        let r = map_run(&text, &[]);
+        assert_eq!(
+            r.verdict.status(),
+            RunStatus::Different,
+            "{port}: {:?}",
+            r.diagnostics
+        );
+        for (p, s) in status(&r) {
+            let want = if p == port {
+                BitStatus::Different
+            } else {
+                BitStatus::Proved
+            };
+            assert_eq!(s, want, "{port}: {p}");
+        }
+    }
+}
+
+const RST: SigId = SigId(1);
+
+/// A top module `clk`, `rst`, `a` for the cases of the reset phase, and its clock and `a`.
+fn top() -> (B, SigId, SigId) {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    assert_eq!(b.input("rst", 1), RST);
+    let a = b.input("a", 1);
+    (b, clk, a)
+}
+
+/// The check of two modules with one reset step.
+fn models(gold: B, imp: B) -> Found {
+    models_with(gold, imp, ("rst", Level::High), &[])
+}
+
+fn models_with(gold: B, imp: B, reset: (&str, Level), faults: &[Fault]) -> Found {
+    let spec = MiterSpec {
+        clock: ClockSpec::One {
+            port: "clk".to_owned(),
+            edge: Edge::Pos,
+        },
+        resets: vec![(reset.0.to_owned(), reset.1)],
+        reset_steps: 1,
+        start_pairs: vec![],
+        constants: vec![],
+        ignored_outputs: vec![],
+    };
+    let (g, i) = (model(vec![gold.0]), model(vec![imp.0]));
+    check_models(&g, &i, &spec, &Rules::exact(), 1, faults).unwrap()
+}
+
+/// `c <= 0` without a reset or an initial value, so its entry is the constant 0 and it holds after
+/// one step. `r` is 1 then when `c` started at 1: every entry has to hold after the phase, not
+/// only those that no start satisfies.
+#[test]
+fn a_register_that_read_a_wrong_start_is_open() {
+    let zero = |b: &mut B| b.bit(Bit4::Zero);
+    let gold = || {
+        let (mut b, clk, _) = top();
+        let (c, r, z) = (b.sig(1), b.sig(1), zero(&mut b));
+        b.reg("c", clk, z, c);
+        b.reg("r", clk, c, r);
+        b.output("y", r);
+        b
+    };
+    let (mut imp, clk, _) = top();
+    let (r, z) = (imp.sig(1), zero(&mut imp));
+    imp.reg("r", clk, z, r);
+    imp.output("y", r);
+    let f = models(gold(), imp);
+    assert_eq!(f.proved, [false], "{}", f.table);
+    assert!(
+        f.table.contains("register\tgold.r\tbase\tfirst\t"),
+        "{}",
+        f.table
+    );
+    // With the reset on `r` the constants of the phase decide it, without a question.
+    let reset = |b: &mut B, k: usize| b.0.regs[k].sync_rst = Some((RST, Bits4::from_u64(1, 0)));
+    let mut g = gold();
+    reset(&mut g, 1);
+    let (mut imp, clk, _) = top();
+    let (r, z) = (imp.sig(1), zero(&mut imp));
+    imp.reg("r", clk, z, r);
+    reset(&mut imp, 0);
+    imp.output("y", r);
+    let f = models(g, imp);
+    assert_eq!(f.proved, [true], "{}", f.table);
+    assert_eq!(f.base.0, 0, "no question");
+    assert!(f.base.1 > 0, "decided by folding");
+}
+
+/// Names of inputs are not unique: a free value of the netlist can have the name of a reset port,
+/// and only the port is active in the reset phase. `c` starts at any value, so `r` can hold the x of
+/// the netlist after the phase where gold has 0.
+#[test]
+fn a_free_value_with_the_name_of_a_reset_port_stays_free() {
+    for port in [
+        "rst",
+        "free0",
+        "free1",
+        "free2",
+        "free3",
+        "free4",
+        "free5",
+        "undefined0",
+    ] {
+        for level in [Level::Low, Level::High] {
+            let side = |gold: bool| {
+                let mut b = B::new("top");
+                let clk = b.input("clk", 1);
+                b.input(port, 1);
+                b.input("a", 1);
+                let (r, c) = (b.sig(1), b.sig(1));
+                let (zero, x) = (b.bit(Bit4::Zero), b.bit(Bit4::X));
+                let next = if gold {
+                    b.reg("c", clk, zero, c);
+                    let v = b.bit(if level == Level::Low {
+                        Bit4::Zero
+                    } else {
+                        Bit4::One
+                    });
+                    b.node(MUX, &[c, v, x], 1)
+                } else {
+                    x
+                };
+                b.reg("r", clk, next, r);
+                b.output("y", r);
+                b
+            };
+            let f = models_with(side(true), side(false), (port, level), &[]);
+            assert_eq!(f.proved, [false], "`{port}` {level:?}\n{}", f.table);
+        }
+    }
+}
+
+/// `c` is never 1, so gold defines `y` in a state only that no run reaches. The claim holds, and
+/// the output does not count as compared.
+#[test]
+fn a_bit_that_no_sample_defines_is_not_equivalent() {
+    let side = |gold: bool| {
+        let (mut b, clk, a) = top();
+        let c = b.sig(1);
+        let next = b.node(Op::And, &[c, a], 1);
+        b.reg("c", clk, next, c).sync_rst = Some((RST, Bits4::from_u64(1, 0)));
+        let y = if gold {
+            let x = b.bit(Bit4::X);
+            b.node(MUX, &[c, a, x], 1)
+        } else {
+            a
+        };
+        b.output("y", y);
+        b.output("z", c);
+        b
+    };
+    let f = models(side(true), side(false));
+    assert_eq!((f.proved, f.defined), (vec![true, true], vec![false, true]));
+}
+
+/// The same register drives a cell that is not modelled: the cell is fed another value in the reset
+/// step, so its later outputs are not one value for both sides.
+#[test]
+fn a_cell_that_was_fed_another_value_in_the_reset_phase_proves_nothing() {
+    let side = |held: bool, resets: bool| {
+        let (mut b, clk, a) = top();
+        let (o, z) = (b.sig(1), b.bit(Bit4::Zero));
+        let i = if held {
+            let c = b.sig(1);
+            let reg = b.reg("c", clk, z, c);
+            // With an asynchronous reset the input is 0 in the reset step already.
+            reg.async_rst = resets.then_some((RST, Level::High, z));
+            c
+        } else {
+            z
+        };
+        b.cell(i, o, false);
+        b.output("y", o);
+        b.output("z", a);
+        b
+    };
+    let f = models(side(true, false), side(false, false));
+    assert_eq!(f.proved, [false, false, false], "{}", f.table);
+    assert!(f.table.contains("pin\tinst:u0.i\tbase\t"), "{}", f.table);
+    let f = models(side(true, true), side(false, true));
+    assert_eq!(f.proved, [true, true, true], "{}", f.table);
+}
+
+/// The outputs of a cell are one value for both sides only while its inputs agree: an open claim of
+/// an input takes what reads an output with it, through a register too, and nothing else.
+#[test]
+fn an_open_input_of_a_cell_takes_what_reads_its_outputs() {
+    let side = |wrong: bool| {
+        let (mut b, clk, a) = top();
+        let (o, r) = (b.sig(1), b.sig(1));
+        // 0 while the reset is active, so the base finds nothing.
+        let (run, v) = (b.node(Op::Not, &[RST], 1), b.node(Op::Not, &[a], 1));
+        let i = b.node(Op::And, &[run, if wrong { v } else { a }], 1);
+        b.cell(i, o, false);
+        b.reg("r", clk, o, r);
+        b.output("y", r);
+        b.output("z", a);
+        b
+    };
+    let row = |f: &Found, start: &str| f.table.lines().any(|l| l.starts_with(start));
+    let f = models(side(false), side(false));
+    assert_eq!(f.proved, [true, true, true], "{}", f.table);
+    let f = models(side(false), side(true));
+    // `y`, `z`, the input: `z` does not read the cell.
+    assert!(row(&f, "output\tz\tholds\t"), "{}", f.table);
+    assert!(row(&f, "pin\tinst:u0.i\tfails\tfirst\t"), "{}", f.table);
+    assert!(!row(&f, "output\ty\tholds\t"), "{}", f.table);
+    assert_eq!(f.proved.iter().filter(|p| **p).count(), 1, "{}", f.table);
+}
+
+/// The claims to look at first read no other register bit with an open claim. A register that reads
+/// itself is one of them, a register behind it is not.
+#[test]
+fn the_first_open_claim_is_named() {
+    let side = |wrong: bool| {
+        let (mut b, clk, a) = top();
+        let (q, p) = (b.sig(1), b.sig(1));
+        let next = b.node(Op::Xor, &[q, a], 1);
+        let next = if wrong {
+            b.node(Op::Not, &[next], 1)
+        } else {
+            next
+        };
+        let zero = Some((RST, Bits4::from_u64(1, 0)));
+        b.reg("q", clk, next, q).sync_rst = zero.clone();
+        let d = b.node(if wrong { Op::And } else { Op::Or }, &[q, p], 1);
+        b.reg("p", clk, d, p).sync_rst = zero;
+        b.output("y", p);
+        b
+    };
+    let f = models(side(false), side(true));
+    let rows = [
+        "register\tgold.q\tfails\tfirst\t",
+        "register\tgold.p\tfails\t\t",
+    ];
+    for row in rows {
+        assert!(f.table.contains(row), "no `{row}` in\n{}", f.table);
+    }
+    assert_eq!(f.proved, [false], "{}", f.table);
+}
+
+/// The map goes from gold to the netlist, so it cannot say that two flops of the netlist are equal:
+/// a register that synthesis copied is not proved. It is never called different.
+#[test]
+fn a_copied_flop_is_open() {
+    let (mut g, clk, a) = top();
+    let r = g.sig(1);
+    g.reg("r", clk, a, r);
+    let y = g.node(Op::Not, &[r], 1);
+    g.output("y", y);
+    let (mut imp, clk, a) = top();
+    let (r, copy) = (imp.sig(1), imp.sig(1));
+    imp.reg("r", clk, a, r);
+    imp.reg("copy", clk, a, copy);
+    let both = imp.node(Op::And, &[r, copy], 1);
+    let y = imp.node(Op::Not, &[both], 1);
+    imp.output("y", y);
+    let f = models(g, imp);
+    assert_eq!(f.proved, [false], "{}", f.table);
+    assert!(f.table.contains("output\ty\tfails\tfirst\t"), "{}", f.table);
+}
+
+/// Wrong entries of the register map. None may give `equivalent`, and an output that reads no
+/// wrong entry stays proved.
+#[test]
+fn a_wrong_entry_of_the_map_proves_nothing_that_reads_it() {
+    let entry = |gold: &str, flop: &str, inverted| Fault::Entry {
+        gold: gold.to_owned(),
+        flop: flop.to_owned(),
+        inverted,
+    };
+    let swapped = [
+        entry("a_q", "b_q_reg", false),
+        entry("b_q", "a_q_reg", false),
+    ];
+    let constant = |gold: &str, value| Fault::Constant {
+        gold: gold.to_owned(),
+        value,
+    };
+    let cases: [(&[Fault], &[&str]); 5] = [
+        (&swapped, &["a_o", "b_o"]),
+        (&[entry("a_q", "a_q_reg", true)], &["a_o"]),
+        (&[constant("b_q", false)], &["b_o"]),
+        (&[constant("c_q", true)], &["u_o"]),
+        (&[entry("u_q", "b_q_reg", false)], &["u_o"]),
+    ];
+    for (faults, lost) in cases {
+        let r = map_run(MAP, faults);
+        assert_eq!(
+            r.verdict.status(),
+            RunStatus::Undecided,
+            "{faults:?}: {:?}",
+            r.diagnostics
+        );
+        for (p, s) in status(&r) {
+            let want = if lost.contains(&p) {
+                BitStatus::Undecided
+            } else {
+                BitStatus::Proved
+            };
+            assert_eq!(s, want, "{faults:?}: {p}");
+        }
+        assert!(message(&r, "EQV0033").starts_with("claims that are not proved: "));
+    }
+}
+
+/// A gold bit without an entry is any value: what reads it is open, and the run names it.
+#[test]
+fn a_register_bit_without_an_entry_is_named() {
+    let gold = "a_q".to_owned();
+    let r = map_run(MAP, &[Fault::NoEntry { gold }]);
+    assert_eq!(r.verdict.status(), RunStatus::Undecided);
+    assert_eq!(count(&r, "points-free-register-bits"), 1);
+    let m = message(&r, "EQV0035");
+    assert!(
+        m.starts_with("1 register bit of gold") && m.ends_with(": gold.a_q"),
+        "{m}"
+    );
+    let m = message(&r, "EQV0033");
+    assert!(
+        m.contains("look first at the 1 ") && m.ends_with(": a_o"),
+        "{m}"
+    );
+}
+
+/// A point that is missing from the list is an internal error, whatever the others say.
+#[test]
+fn a_missing_point_is_an_internal_error() {
+    let cases = [
+        (
+            Fault::NoRegisterPoint {
+                gold: "u_q".to_owned(),
+            },
+            "is read and has no point of its own",
+        ),
+        (
+            Fault::NoComparePoint {
+                bit: "s_o".to_owned(),
+            },
+            "`s_o` has 0 points",
+        ),
+    ];
+    for (fault, text) in cases {
+        let r = map_run(MAP, &[fault]);
+        assert_eq!(r.verdict.status(), RunStatus::InternalError);
+        assert_eq!(r.verdict.counts().proved, 0);
+        let m = message(&r, "EQV0034");
+        assert!(m.contains(text), "{m}");
+    }
+}
+
+/// The undefined bit of a read outside the value may be anything, inside the value nothing is
+/// free. A netlist that is wrong inside is `different`, one that reads 1 outside is equivalent.
+#[test]
+fn the_choice_of_an_undefined_bit_hides_no_error() {
+    let hi = MAP.replace(".LO(lo)", ".HI(lo)");
+    assert_eq!(map_run(&hi, &[]).verdict.status(), RunStatus::Equivalent);
+    for wrong in [".A0(lo)", ".A0(v_i[2])"] {
+        let text = hi.replace(".A0(v_i[0])", wrong);
+        let r = map_run(&text, &[]);
+        assert_eq!(r.verdict.status(), RunStatus::Different, "{wrong}");
+    }
+}
+
+/// An encoder that lets the chosen value reach a defined bit (a seeded fault) is found before a
+/// claim counts: with it, a netlist that reads 1 everywhere has the value of gold.
+#[test]
+fn a_choice_that_reaches_a_defined_bit_is_an_internal_error() {
+    let rules = Rules::mutated(Mutation::FillInsideTheValue);
+    let one = MAP.replace(".LO(lo)", ".HI(lo)").replace(
+        ".A0(v_i[0]), .A1(v_i[1]), .A2(v_i[2])",
+        ".A0(lo), .A1(lo), .A2(lo)",
+    );
+    for text in [one.as_str(), MAP] {
+        let d = tempfile::tempdir().unwrap();
+        let j = map_job(&d, text);
+        let r = run_netlist_with_faults(&j, &no_runner(), &meter(), &rules, &[]);
+        assert_eq!(
+            r.verdict.status(),
+            RunStatus::InternalError,
+            "{:?}",
+            status(&r)
+        );
+        let m = message(&r, "EQV0036");
+        assert!(m.ends_with(": s_o"), "{m}");
+    }
+    assert_eq!(map_run(&one, &[]).verdict.status(), RunStatus::Different);
+}
+
+/// `p_q <= q_q` after `q_q <= x`: the netlist stores 0 in `q_q` and 1 in `p_q`. The documented
+/// semantics accept that. The engine reads a stored x as one value, so it does not prove it, and
+/// it must not call it different either: a trace counts with the x rail in the registers only.
+#[test]
+fn two_readings_of_a_stored_x_are_no_difference() {
+    let text = "module net_stored_x (clk_i, rst_ni, x_i, d_i, p_o);
+  input clk_i, rst_ni, x_i, d_i;
+  output p_o;
+  wire q, x, qn, pn, xb;
+  sky130_fd_sc_hd__and2b_1 g0 (.A_N(x_i), .B(d_i), .X(qn));
+  sky130_fd_sc_hd__dfrtp_1 q_q_reg (.CLK(clk_i), .D(qn), .RESET_B(rst_ni), .Q(q));
+  sky130_fd_sc_hd__dfrtp_1 was_x_reg (.CLK(clk_i), .D(x_i), .RESET_B(rst_ni), .Q(x));
+  sky130_fd_sc_hd__or2_1 g1 (.A(q), .B(x), .X(pn));
+  sky130_fd_sc_hd__dfrtp_1 p_q_reg (.CLK(clk_i), .D(pn), .RESET_B(rst_ni), .Q(p_o));
+endmodule
+";
+    let text = text.replace(", pn, xb;", ", pn;");
+    let d = tempfile::tempdir().unwrap();
+    let r = run(&job(&d, "net_stored_x", &text), &[]);
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Undecided,
+        "{:?}",
+        r.diagnostics
+    );
+    let m = message(&r, "EQV0033");
+    assert!(m.contains("1 fails") && m.ends_with(": gold.p_q"), "{m}");
+    // The other engine proves it.
+    let rn = runner(d.path(), "accept");
+    let mut j = job(&d, "net_stored_x", &text);
+    j.engine = Engine::Induct;
+    let r = run_netlist(&j, &rn, &meter());
+    assert_eq!(r.verdict.status(), RunStatus::Equivalent);
+    // The plain netlist is proved by both.
+    let plain = "module net_stored_x (clk_i, rst_ni, x_i, d_i, p_o);
+  input clk_i, rst_ni, x_i, d_i;
+  output p_o;
+  wire q;
+  sky130_fd_sc_hd__dfrtp_1 q_q_reg (.CLK(clk_i), .D(d_i), .RESET_B(rst_ni), .Q(q));
+  sky130_fd_sc_hd__dfrtp_1 p_q_reg (.CLK(clk_i), .D(q), .RESET_B(rst_ni), .Q(p_o));
+endmodule
+";
+    let d = tempfile::tempdir().unwrap();
+    let r = run(&job(&d, "net_stored_x", plain), &[]);
+    assert_eq!(r.verdict.status(), RunStatus::Equivalent);
+    let wrong = plain.replace(".D(q)", ".D(d_i)");
+    let r = run(&job(&d, "net_stored_x", &wrong), &[]);
+    assert_eq!(r.verdict.status(), RunStatus::Different);
+}
+
+/// An output behind a register that stores an x in every clock is never compared. Its own cone
+/// has no source of x, so the report goes through the register.
+#[test]
+fn an_output_that_is_always_x_is_vacuous() {
+    let text = "module net_always_x (clk_i, rst_ni, d_i, y_o, z_o);
+  input clk_i, rst_ni, d_i;
+  output y_o, z_o;
+  sky130_fd_sc_hd__buf_1 b0 (.A(d_i), .X(y_o));
+  sky130_fd_sc_hd__inv_1 i0 (.A(d_i), .Y(z_o));
+endmodule
+";
+    let d = tempfile::tempdir().unwrap();
+    let j = job(&d, "net_always_x", text);
+    let mut induct = j.clone();
+    induct.engine = Engine::Induct;
+    for (what, r) in [
+        ("cones", run(&j, &[])),
+        (
+            "induct",
+            run_netlist(&induct, &runner(d.path(), "accept"), &meter()),
+        ),
+    ] {
+        assert_eq!(
+            r.verdict.status(),
+            RunStatus::Vacuous,
+            "{what}: {:?}",
+            r.diagnostics
+        );
+        assert_eq!(
+            status(&r),
+            [("y_o", BitStatus::Vacuous), ("z_o", BitStatus::Proved)],
+            "{what}"
+        );
+    }
+}
+
+/// `?:` over an unpacked array with an x condition: the engine merges the arms bit by bit, which
+/// is defined where the rule of the arrays is. `y_o[3:2]` is `01` in both arms.
+#[test]
+fn an_aggregate_conditional_is_merged_bit_by_bit() {
+    let text = "module net_aggregate (c_i, d_i, a_i, b_i, y_o);
+  input c_i, d_i;
+  input [1:0] a_i, b_i;
+  output [3:0] y_o;
+  sky130_fd_sc_hd__conb_1 t0 (.HI(y_o[2]), .LO(y_o[3]));
+  sky130_fd_sc_hd__mux2_1 m0 (.A0(b_i[0]), .A1(a_i[0]), .S(c_i), .X(y_o[0]));
+  sky130_fd_sc_hd__mux2_1 m1 (.A0(b_i[1]), .A1(a_i[1]), .S(c_i), .X(y_o[1]));
+endmodule
+";
+    let d = tempfile::tempdir().unwrap();
+    let mut j = netlist_job(d.path(), "net_aggregate", text);
+    common::cones_agree(&j, RunStatus::Equivalent);
+    let r = run_netlist(&j, &runner(d.path(), "accept"), &meter());
+    assert_eq!(r.verdict.status(), RunStatus::Equivalent);
+    // A wrong constant element is wrong for every condition.
+    let wrong = text.replace(".HI(y_o[2]), .LO(y_o[3])", ".HI(y_o[3]), .LO(y_o[2])");
+    std::fs::write(&j.netlist, &wrong).unwrap();
+    j.engine = Engine::Cones;
+    assert_eq!(cones_run(&j).verdict.status(), RunStatus::Different);
+}
+
+#[test]
+fn the_verdict_and_the_table_do_not_depend_on_the_threads() {
+    let at = |threads: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = map_job(&d, &MAP.replace(".A1(v_i[1])", ".A1(v_i[0])"));
+        j.budget.jobs = std::num::NonZeroUsize::new(threads).unwrap();
+        let r = sc_kernel::run_at(threads, || run(&j, &[])).unwrap();
+        let read = |f: &str| std::fs::read(d.path().join("equiv").join(f)).unwrap();
+        (r.stats.counts, read("verdict.json"), read("points.tsv"))
+    };
+    let one = at(1);
+    let host = |c: &[(String, u64)]| {
+        let mut c = c.to_vec();
+        c.retain(|(n, _)| !n.contains("ms"));
+        c
+    };
+    for threads in [2, 8] {
+        let n = at(threads);
+        assert_eq!((&n.1, &n.2), (&one.1, &one.2), "{threads} threads");
+        assert_eq!(host(&n.0), host(&one.0), "{threads} threads");
+    }
+}
+
+/// The report of what gold never defines rests on entries with a proved claim only. `x_q` stores an
+/// x after its first value, and then `y` is defined where `q` is 1. No claim reads `q`, because
+/// `y` is 1 for a two-valued `x_q`. A wrong entry of `q` must not make `y` look undefined.
+#[test]
+fn an_entry_without_a_claim_says_nothing_about_x() {
+    let side = |gold: bool| {
+        let (mut b, clk, a) = top();
+        let (q, x_q) = (b.sig(1), b.sig(1));
+        b.reg("q", clk, a, q);
+        let y = if gold {
+            let x = b.bit(Bit4::X);
+            b.reg("x_q", clk, x, x_q);
+            let not = b.node(Op::Not, &[x_q], 1);
+            let one = b.node(Op::Or, &[x_q, not], 1);
+            b.node(Op::Or, &[one, q], 1)
+        } else {
+            b.bit(Bit4::One)
+        };
+        b.output("y", y);
+        b
+    };
+    let zero = Fault::Constant {
+        gold: "q".to_owned(),
+        value: false,
+    };
+    for faults in [&[][..], &[zero]] {
+        let f = models_with(side(true), side(false), ("rst", Level::High), faults);
+        assert_eq!(f.proved, [true], "{}", f.table);
+        assert_eq!(f.never_defined, [false], "{faults:?}\n{}", f.table);
+    }
+}
+
+/// The netlist is read again to look for a difference and for what gold never defines. Another
+/// file then is refused: the result would speak about two designs.
+#[test]
+fn an_input_that_changes_during_the_run_is_refused() {
+    let wrong = MAP.replace(".A1(v_i[1])", ".A1(v_i[0])");
+    let r = map_run(&wrong, &[Fault::OtherInput]);
+    assert_eq!(r.verdict.status(), RunStatus::Refused);
+    message(&r, "EQV0037");
+    let d = tempfile::tempdir().unwrap();
+    let text = "module net_always_x (clk_i, rst_ni, d_i, y_o, z_o);
+  input clk_i, rst_ni, d_i;
+  output y_o, z_o;
+  sky130_fd_sc_hd__buf_1 b0 (.A(d_i), .X(y_o));
+  sky130_fd_sc_hd__inv_1 i0 (.A(d_i), .Y(z_o));
+endmodule
+";
+    let r = run(&job(&d, "net_always_x", text), &[Fault::OtherInput]);
+    assert_eq!(r.verdict.status(), RunStatus::Refused);
+    message(&r, "EQV0037");
+}
+
+/// The cases of the frontend run: the verdicts that `run.rs` asserts for the induction.
+#[test]
+fn frontend_cases_agree() {
+    use RunStatus::{Different, Equivalent, Undecided, Vacuous};
+    let cases = [
+        ("run_mux", common::MUX, false, Equivalent),
+        ("run_mux", common::MUX_SWAPPED, false, Different),
+        ("run_vac", common::VAC, false, Vacuous),
+        ("ff_async", common::FF, true, Equivalent),
+        ("ff_async", common::FF_FLIPPED, true, Different),
+        ("run_unreset_read", common::UNRESET_READ, true, Equivalent),
+        (
+            "run_unreset_read",
+            common::UNRESET_READ_UNPAIRED,
+            true,
+            Undecided,
+        ),
+        (
+            "run_unreset_read",
+            common::UNRESET_READ_COMPLEMENT,
+            true,
+            Undecided,
+        ),
+        (
+            "run_unreset_read",
+            common::UNRESET_READ_WRONG,
+            true,
+            Different,
+        ),
+        ("run_two_state", common::TWO_STATE, true, Different),
+        ("run_two_reads", common::TWO_READS, true, Undecided),
+        ("run_two_reads", common::TWO_READS_HALF, true, Undecided),
+        ("run_valid_data", common::VALID_DATA, true, Equivalent),
+        ("run_x_load", common::X_LOAD_5, true, Equivalent),
+    ];
+    let mut wrong = Vec::new();
+    for (gold, text, clocked, want) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = common::job(d.path(), gold, text);
+        if clocked {
+            j.clock = ClockSpec::One {
+                port: "clk_i".to_owned(),
+                edge: Edge::Pos,
+            };
+            j.resets = vec![("rst_ni".to_owned(), Level::Low)];
+        }
+        j.engine = Engine::Cones;
+        let r = run_frontend(&j, &no_runner(), &meter());
+        let s = r.verdict.status();
+        if s != want {
+            wrong.push(format!(
+                "{gold}: {s:?}, not {want:?}\n{text}\n{:?}",
+                r.diagnostics
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

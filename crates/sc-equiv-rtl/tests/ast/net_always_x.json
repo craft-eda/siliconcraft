@@ -1,0 +1,467 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "net_always_x",
+"kind": "Instance",
+"source_file": "net_always_x.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "net_always_x",
+"kind": "InstanceBody",
+"source_file": "net_always_x.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "clk_i",
+"kind": "Port",
+"source_file": "net_always_x.sv",
+"source_line": 3,
+"source_column": 34,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 clk_i"
+},
+{
+"name": "clk_i",
+"kind": "Net",
+"source_file": "net_always_x.sv",
+"source_line": 3,
+"source_column": 34,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "rst_ni",
+"kind": "Port",
+"source_file": "net_always_x.sv",
+"source_line": 3,
+"source_column": 53,
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "10 rst_ni"
+},
+{
+"name": "rst_ni",
+"kind": "Net",
+"source_file": "net_always_x.sv",
+"source_line": 3,
+"source_column": 53,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "d_i",
+"kind": "Port",
+"source_file": "net_always_x.sv",
+"source_line": 3,
+"source_column": 73,
+"addr": 11,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "12 d_i"
+},
+{
+"name": "d_i",
+"kind": "Net",
+"source_file": "net_always_x.sv",
+"source_line": 3,
+"source_column": 73,
+"addr": 12,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "y_o",
+"kind": "Port",
+"source_file": "net_always_x.sv",
+"source_line": 4,
+"source_column": 35,
+"addr": 13,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "14 y_o"
+},
+{
+"name": "y_o",
+"kind": "Variable",
+"source_file": "net_always_x.sv",
+"source_line": 4,
+"source_column": 35,
+"addr": 14,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "z_o",
+"kind": "Port",
+"source_file": "net_always_x.sv",
+"source_line": 4,
+"source_column": 53,
+"addr": 15,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "16 z_o"
+},
+{
+"name": "z_o",
+"kind": "Variable",
+"source_file": "net_always_x.sv",
+"source_line": 4,
+"source_column": 53,
+"addr": 16,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "q_q",
+"kind": "Variable",
+"source_file": "net_always_x.sv",
+"source_line": 5,
+"source_column": 9,
+"addr": 17,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ProceduralBlock",
+"source_file": "net_always_x.sv",
+"source_line": 6,
+"source_column": 3,
+"addr": 18,
+"procedureKind": "AlwaysFF",
+"body": {
+"source_file_start": "net_always_x.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 13,
+"source_column_end": 42,
+"kind": "Timed",
+"timing": {
+"source_file_start": "net_always_x.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 15,
+"source_column_end": 28,
+"kind": "SignalEvent",
+"expr": {
+"source_file_start": "net_always_x.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 23,
+"source_column_end": 28,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 clk_i"
+},
+"edge": "PosEdge"
+},
+"stmt": {
+"source_file_start": "net_always_x.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 30,
+"source_column_end": 42,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "net_always_x.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 30,
+"source_column_end": 41,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "net_always_x.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 30,
+"source_column_end": 33,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "17 q_q"
+},
+"right": {
+"source_file_start": "net_always_x.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 37,
+"source_column_end": 41,
+"kind": "IntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 19,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[0:0]"
+},
+"value": "1'bx"
+},
+"isNonBlocking": true
+}
+}
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "net_always_x.sv",
+"source_line": 7,
+"source_column": 10,
+"addr": 20,
+"assignment": {
+"source_file_start": "net_always_x.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 10,
+"source_column_end": 25,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "net_always_x.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 10,
+"source_column_end": 13,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "14 y_o"
+},
+"right": {
+"source_file_start": "net_always_x.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 16,
+"source_column_end": 25,
+"kind": "BinaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "BinaryXor",
+"left": {
+"source_file_start": "net_always_x.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 16,
+"source_column_end": 19,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "17 q_q"
+},
+"right": {
+"source_file_start": "net_always_x.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 22,
+"source_column_end": 25,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "12 d_i"
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "net_always_x.sv",
+"source_line": 8,
+"source_column": 10,
+"addr": 21,
+"assignment": {
+"source_file_start": "net_always_x.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 10,
+"source_column_end": 20,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "net_always_x.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 10,
+"source_column_end": 13,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "16 z_o"
+},
+"right": {
+"source_file_start": "net_always_x.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 16,
+"source_column_end": 20,
+"kind": "UnaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "BitwiseNot",
+"operand": {
+"source_file_start": "net_always_x.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 17,
+"source_column_end": 20,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "12 d_i"
+}
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "22 net_always_x"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "net_always_x",
+"kind": "Definition",
+"source_file": "net_always_x.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 22,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+}
+]
+}

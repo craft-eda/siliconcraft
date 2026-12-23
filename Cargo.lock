@@ -5376,6 +5376,7 @@ dependencies = [
  "sc-equiv-word",
  "sc-kernel",
  "sc-liberty",
+ "sc-prove",
  "sc-verilog",
  "serde_json",
  "tempfile",

@@ -1,0 +1,545 @@
+//! The check of one cone at a time (`equiv.engine = cones`): a fixed register map, one claim of
+//! one step for each cone, and the base after the reset phase.
+//!
+//! 1. The map gives what stands for each gold register bit in a state of the netlist (`map`,
+//!    `guess`).
+//! 2. The value of the undefined bits of gold is chosen by simulation (`fill`).
+//! 3. The points are the compared bits and the gold register bits that a cone reads
+//!    (`points`); a second look checks that none is missing (`complete`).
+//! 4. One run of the proof engine `sc-prove` decides all points together.
+//! 5. The base checks that the map holds after the reset phase (`base`).
+//! 6. A walk over the graph takes out what rests on a point that is not proved (`exact`).
+//! 7. The compared bits that gold never defines are named, because a proof says nothing about them
+//!    (`vacuous`).
+//!
+//! Why this proves the netlist: with the base and all points, gold can follow each run of the
+//! netlist. It starts where the map says, and where a register bit or an output is undefined it
+//! takes the value of the netlist. So gold has a run with the same outputs.
+//!
+//! What is trusted: the graph of the step and its lists (`sc_equiv_model::step`), the reading of it
+//! (`view`), the building of the questions, the base, the walk, and the proof engine with its
+//! solver. No certificate is checked, and the verdict says so. The map, the samples and the choice
+//! of the undefined values are guesses.
+//!
+//! A guess of the samples whose point fails is taken back and the points that read it are asked
+//! again, a bounded number of times.
+//!
+//! Parallel: the samples, the guesses, the choice of the undefined values and the proof. Serial:
+//! the encoding, the building of the two sides of the question (one task each), the walks. They
+//! grow with the design with a small constant for each gate; the design page has the measured
+//! share.
+
+mod base;
+mod complete;
+mod exact;
+mod fill;
+mod graph;
+mod guess;
+mod map;
+mod points;
+pub(crate) mod report;
+mod samples;
+mod vacuous;
+mod view;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sc_api::diag::Diagnostic;
+use sc_api::live::Live;
+use sc_equiv_model::miter::RegBitRef;
+use sc_equiv_model::step::Step;
+use sc_equiv_search::record::Record;
+use sc_kernel::Job;
+
+use crate::codes::{EQV0034, EQV0036};
+use base::Base;
+use fill::Forms;
+use map::{Entry, RegisterMap, Source};
+use points::{Answer, Effort, Point, Points, What, Work};
+use report::{Defined, Outcome, first_names, name_of};
+
+/// The times that all points are asked at most: again only when a guess of the samples failed.
+const TRIES: u32 = 4;
+
+/// The settings of the check.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Config<'a> {
+    /// The rounds of 64 patterns of the samples from reset.
+    pub(crate) rounds: u32,
+    pub(crate) reset_steps: u32,
+    pub(crate) seed: u64,
+    /// The conflicts of a first call of the solver.
+    pub(crate) conflicts: u64,
+    pub(crate) record: Option<&'a Record>,
+    /// Seeded errors of a test.
+    pub(crate) faults: &'a [Fault],
+}
+
+/// A seeded error of a test: something that the check must notice.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Fault {
+    /// The entry of the gold register bit `gold` is the flop bit `flop` of the netlist, or its
+    /// complement.
+    Entry {
+        /// The name of the gold bit.
+        gold: String,
+        /// The name of the netlist bit.
+        flop: String,
+        /// Whether the entry is the complement.
+        inverted: bool,
+    },
+    /// The entry of the gold register bit is a constant.
+    Constant {
+        /// The name of the gold bit.
+        gold: String,
+        /// The constant.
+        value: bool,
+    },
+    /// The gold register bit has no entry.
+    NoEntry {
+        /// The name of the gold bit.
+        gold: String,
+    },
+    /// The point of the gold register bit is dropped after the points are collected.
+    NoRegisterPoint {
+        /// The name of the gold bit.
+        gold: String,
+    },
+    /// The point of the compared bit is dropped after the points are collected.
+    NoComparePoint {
+        /// The bit as the report names it.
+        bit: String,
+    },
+    /// The netlist has other content when the run reads it again.
+    OtherInput,
+}
+
+/// The position of the register bit with the declared name `name`, for the seeded errors.
+///
+/// # Panics
+/// When there is none: a test that seeds nothing says nothing.
+fn gold_named(step: &Step, name: &str) -> usize {
+    let want = format!("gold.{name}");
+    let found = step
+        .gold
+        .iter()
+        .position(|g| name_of(step, g.latch.var()) == want);
+    found.unwrap_or_else(|| panic!("no register bit `{want}` to seed"))
+}
+
+/// Puts the seeded errors of the map in.
+fn spoil_map(step: &Step, map: &mut RegisterMap, faults: &[Fault]) {
+    for f in faults {
+        let (gold, to) = match f {
+            Fault::Entry {
+                gold,
+                flop,
+                inverted,
+            } => {
+                let want = format!("impl.{flop}");
+                let to = step.imp.iter().find(|l| name_of(step, l.var()) == want);
+                let to = to.unwrap_or_else(|| panic!("no register bit `{want}` to seed"));
+                (gold, if *inverted { !*to } else { *to })
+            }
+            Fault::Constant { gold, value } => (gold, map::constant(*value)),
+            Fault::NoEntry { gold } => {
+                map.remove(gold_named(step, gold));
+                continue;
+            }
+            Fault::NoRegisterPoint { .. } | Fault::NoComparePoint { .. } | Fault::OtherInput => {
+                continue;
+            }
+        };
+        let source = Source::Seeded;
+        map.set(gold_named(step, gold), Entry { to, source });
+    }
+}
+
+/// Drops the points that the seeded errors name.
+fn spoil_points(step: &Step, points: &mut Points, faults: &[Fault]) {
+    for f in faults {
+        let n = points.list.len();
+        match f {
+            Fault::NoRegisterPoint { gold } => {
+                let k = gold_named(step, gold);
+                points.list.retain(|p| p.what != What::Register(k));
+            }
+            Fault::NoComparePoint { bit } => {
+                points.list.retain(
+                    |p| !matches!(p.what, What::Compare(k) if step.compares[k].bit == *bit),
+                );
+            }
+            Fault::Entry { .. }
+            | Fault::Constant { .. }
+            | Fault::NoEntry { .. }
+            | Fault::OtherInput => continue,
+        }
+        assert!(points.list.len() < n, "no point to drop for {f:?}");
+    }
+}
+
+/// The answers so far, by what a point is about.
+type Answers = BTreeMap<(bool, usize), Answer>;
+
+fn slot(w: What) -> (bool, usize) {
+    match w {
+        What::Compare(k) => (false, k),
+        What::Register(k) => (true, k),
+    }
+}
+
+/// The points of a run with their answers.
+struct Asked {
+    points: Points,
+    answers: Vec<Answer>,
+    base: Base,
+}
+
+/// The state of a run.
+struct Run<'a> {
+    step: &'a Step,
+    cfg: &'a Config<'a>,
+    effort: Effort,
+    job: &'a Job,
+    map: RegisterMap,
+    forms: Forms,
+    known: Answers,
+    work: Work,
+}
+
+/// What [`Run::ask`] gives: the points with their answers, or the faults of the set of points.
+type Answered = Result<(Points, Vec<Answer>), Vec<String>>;
+
+impl Run<'_> {
+    /// Collects the points and asks those that have no answer.
+    fn ask(&mut self) -> Result<Answered, Diagnostic> {
+        let (step, forms) = (self.step, &self.forms);
+        let mut points = points::collect(step, &self.map, forms);
+        spoil_points(step, &mut points, self.cfg.faults);
+        let faults = complete::faults(step, &self.map, forms, &points);
+        if !faults.is_empty() {
+            return Ok(Err(faults));
+        }
+        let ask: Vec<Point> = points
+            .list
+            .iter()
+            .filter(|p| !self.known.contains_key(&slot(p.what)))
+            .copied()
+            .collect();
+        let r = points::prove(step, &self.map, forms, &ask, &self.effort, self.job)?;
+        self.work = self.work.plus(r.work);
+        for (p, a) in ask.iter().zip(r.answers) {
+            self.known.insert(slot(p.what), a);
+        }
+        let answer = |p: &Point| self.known.get(&slot(p.what)).cloned();
+        let answers = points
+            .list
+            .iter()
+            .map(|p| answer(p).unwrap_or(Answer::Open))
+            .collect();
+        Ok(Ok((points, answers)))
+    }
+
+    /// Takes back the guesses of the samples that failed, with the answers that read them.
+    /// `false` when there is none.
+    fn take_back(&mut self, asked: &Asked) -> bool {
+        let after_reset: BTreeSet<usize> = asked.base.registers.iter().copied().collect();
+        let mut wrong = BTreeSet::new();
+        for (p, a) in asked.points.list.iter().zip(&asked.answers) {
+            if let What::Register(k) = p.what
+                && let Some(e) = self.map.entry(k)
+                && e.source == Source::Samples
+                && (matches!(a, Answer::Fails(_)) || after_reset.contains(&k))
+            {
+                wrong.insert(k);
+            }
+        }
+        if wrong.is_empty() {
+            return false;
+        }
+        let walk = exact::Walk::new(self.step, &self.forms, &asked.points.list);
+        let reads = walk.reading(wrong.iter().map(|k| self.step.gold[*k].latch));
+        for (p, r) in asked.points.list.iter().zip(reads) {
+            let gone = matches!(p.what, What::Register(k) if wrong.contains(&k));
+            if r || gone {
+                self.known.remove(&slot(p.what));
+            }
+        }
+        for k in wrong {
+            self.map.remove(k);
+        }
+        true
+    }
+
+    /// Asks the points and the base until no guess has to be taken back, with the number of rounds.
+    /// The inner error is the faults of the set of points.
+    fn rounds(&mut self, live: &Live) -> Result<Result<(Asked, u32), Vec<String>>, Diagnostic> {
+        let mut rounds = 0;
+        loop {
+            rounds += 1;
+            let phase = live.phase("points");
+            let (points, answers) = match self.ask()? {
+                Ok(r) => r,
+                Err(faults) => return Ok(Err(faults)),
+            };
+            drop(phase);
+            let phase = live.phase("base");
+            let proved: Vec<bool> = answers.iter().map(|a| *a == Answer::Holds).collect();
+            let base = base::check(self, &points.list, &proved)?;
+            drop(phase);
+            let asked = Asked {
+                points,
+                answers,
+                base,
+            };
+            if rounds == TRIES || !self.take_back(&asked) {
+                return Ok(Ok((asked, rounds)));
+            }
+        }
+    }
+}
+
+/// Encodes the step again with some gold register bits that read as x.
+pub(crate) type Encode<'a> = &'a mut dyn FnMut(&BTreeSet<RegBitRef>) -> Result<Step, Diagnostic>;
+
+/// For each compared bit whether gold defines it, for the result `out`.
+fn defined(
+    run: &Run<'_>,
+    out: &Outcome,
+    samples: &samples::Samples,
+    encode: Encode<'_>,
+) -> Result<Vec<Defined>, Diagnostic> {
+    let step = run.step;
+    // Bits that read as x can show a register bit that no claim reads. So only the entries with a
+    // claim that is proved count here, and every other bit has any value.
+    let mut proved = run.map.clone();
+    for k in (0..step.gold.len()).filter(|k| !out.held[*k]) {
+        proved.remove(k);
+    }
+    let first = vacuous::find(step, &proved, &run.effort, run.job)?;
+    let mut again = |stuck: &BTreeSet<RegBitRef>| {
+        let new = encode(stuck)?;
+        let map = proved.carry(step, &new);
+        Ok((new, map))
+    };
+    let before = run.cfg.reset_steps.max(1);
+    let found = vacuous::through_registers(first, before, &run.effort, run.job, &mut again)?;
+    // "Never" is a claim about the states that the map gives, so it needs a map that holds.
+    Ok(found
+        .into_iter()
+        .zip(&out.proved)
+        .zip(step.compares.iter().zip(&samples.undefined))
+        .map(|((d, proved), (c, undefined))| match d {
+            Defined::Never if !proved => Defined::Unknown,
+            // The state that defines it may be out of reach, and no sample from reset does.
+            Defined::Somewhere if !c.undefined.is_const() && *undefined == samples.total => {
+                Defined::Unknown
+            }
+            d => d,
+        })
+        .collect())
+}
+
+/// Runs the check. `live` opens the phases `map`, `fill`, `points`, `base` and `defined`.
+///
+/// # Errors
+/// A diagnostic of the job (a cancel), or of a question that is too large.
+pub(crate) fn check(
+    step: &Step,
+    cfg: &Config<'_>,
+    job: &Job,
+    live: &Live,
+    encode: Encode<'_>,
+) -> Result<Outcome, Diagnostic> {
+    let effort = Effort {
+        conflicts: cfg.conflicts,
+        escalation: cfg.conflicts.saturating_mul(4096),
+        seed: cfg.seed,
+    };
+    let phase = live.phase("map");
+    let samples = samples::take(step, cfg.rounds, cfg.reset_steps, cfg.seed);
+    let mut map = RegisterMap::empty(step);
+    map.add_named(step, cfg.record);
+    let named = step.gold.len() - map.without_entry();
+    let guessed = guess::complete(step, &mut map, &samples.trail, &effort, job)?;
+    spoil_map(step, &mut map, cfg.faults);
+    drop(phase);
+
+    let phase = live.phase("fill");
+    let forms = fill::choose(step, &|v| map.stands_for(v), cfg.seed)?;
+    drop(phase);
+
+    let reached = fill::reaches_defined(step, &forms, cfg.seed)?;
+    if !reached.is_empty() {
+        let d = Diagnostic::new(
+            EQV0036,
+            format!(
+                "defined bits change with the value of an undefined bit: {}",
+                first_names(reached.iter().map(String::as_str))
+            ),
+        );
+        return Ok(Outcome::refused(step, &samples, d));
+    }
+
+    let mut run = Run {
+        step,
+        cfg,
+        effort,
+        job,
+        map,
+        forms,
+        known: Answers::new(),
+        work: Work::default(),
+    };
+    let (end, rounds) = match run.rounds(live)? {
+        Ok(r) => r,
+        Err(faults) => {
+            let d = Diagnostic::new(
+                EQV0034,
+                format!("the claims do not cover the design: {}", faults.join("; ")),
+            );
+            return Ok(Outcome::refused(step, &samples, d));
+        }
+    };
+
+    let mut out = report::make(&run, &end, &samples);
+    let phase = live.phase("defined");
+    out.defined = defined(&run, &out, &samples, encode)?;
+    drop(phase);
+    let base = &end.base;
+    for (name, n) in [
+        ("map-names-and-record", named as u64),
+        ("map-open", guessed.open),
+        ("map-guessed", guessed.made),
+        ("map-rounds", guessed.rounds),
+        ("map-without-entry", run.map.without_entry() as u64),
+        ("points", end.points.list.len() as u64),
+        ("points-free-register-bits", end.points.free.len() as u64),
+        ("points-rounds", u64::from(rounds)),
+        ("prove-leaves", run.work.leaves),
+        ("prove-gates", run.work.gates),
+        ("prove-merged", run.work.merged),
+        ("prove-hashed", run.work.hashed),
+        ("prove-work", run.work.units),
+        ("base-asked", base.asked),
+        ("base-folded", base.folded),
+        ("base-gates", base.work.gates),
+        ("base-work", base.work.units),
+        ("undefined-places", step.fills.places.len() as u64),
+        ("undefined-bits", step.fills.bits.len() as u64),
+    ] {
+        out.counts.push((name.to_owned(), n));
+    }
+    for (form, n) in run.forms.census() {
+        let name = format!("undefined-{}", format!("{form:?}").to_lowercase());
+        out.counts.push((name, n));
+    }
+    out.count_rows();
+    Ok(out)
+}
+
+/// The check on two models, for tests that build their designs by hand.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing {
+    use std::collections::BTreeSet;
+
+    use sc_api::diag::Diagnostic;
+    use sc_api::live::Live;
+    use sc_equiv_aig::Init;
+    use sc_equiv_model::ir::Model;
+    use sc_equiv_model::miter::{MiterSpec, RegBitRef, StartPair};
+    use sc_equiv_model::rules::Rules;
+    use sc_equiv_model::step::one_step;
+    use sc_kernel::Job;
+
+    use super::report::Defined;
+    use super::{Config, Fault, check};
+
+    /// What the check found.
+    #[derive(Clone, Debug)]
+    pub struct Found {
+        /// For each compared bit, in the order of the bads of the miter, whether it is proved and
+        /// rests on nothing open.
+        pub proved: Vec<bool>,
+        /// For each compared bit whether it is never defined.
+        pub never_defined: Vec<bool>,
+        /// For each compared bit whether it counts as compared: some sample from reset defines it.
+        pub defined: Vec<bool>,
+        /// The pairs of the register map whose starts the check chose.
+        pub pairs: Vec<StartPair>,
+        /// The claims of the reset phase that were asked and those that folding decided.
+        pub base: (u64, u64),
+        /// The rows of the report.
+        pub table: String,
+    }
+
+    /// Runs the check on `gold` and `imp`.
+    ///
+    /// # Errors
+    /// The diagnostics of the encoder or of the job.
+    ///
+    /// # Panics
+    /// When the set of points is not complete, which no design may reach.
+    pub fn check_models(
+        gold: &Model,
+        imp: &Model,
+        spec: &MiterSpec,
+        rules: &Rules,
+        seed: u64,
+        faults: &[Fault],
+    ) -> Result<Found, Vec<Diagnostic>> {
+        let none = BTreeSet::new();
+        let step = one_step(gold, imp, spec, rules, &none)?;
+        let cfg = Config {
+            rounds: 1,
+            reset_steps: spec.reset_steps,
+            seed,
+            conflicts: 1000,
+            record: None,
+            faults,
+        };
+        let mut again = |stuck: &BTreeSet<RegBitRef>| {
+            one_step(gold, imp, spec, rules, stuck).map_err(|mut d| d.remove(0))
+        };
+        let live = Live::none();
+        let out = check(&step, &cfg, &Job::new(None), &live, &mut again).map_err(|d| vec![d])?;
+        assert!(out.refused.is_none(), "{:?}", out.refused);
+        assert!(out.unconfirmed.is_empty(), "{:?}", out.unconfirmed);
+        let count = |name: &str| {
+            let found = out.counts.iter().find(|c| c.0 == name);
+            found.map_or(0, |c| c.1)
+        };
+        let table = out.table();
+        let start = |var: u32| {
+            let found = step.aig.latches().iter().find(|l| l.var == var);
+            found.map(|l| l.init)
+        };
+        let pairs = step
+            .gold
+            .iter()
+            .zip(&out.entries)
+            .filter(|(g, _)| !g.has_init)
+            .filter_map(|(g, e)| {
+                let to = (*e)?;
+                let at = step.imp.iter().position(|l| l.var() == to.var())?;
+                (start(to.var()) == Some(Init::Free)).then_some(StartPair {
+                    gold: g.bit,
+                    imp: step.imp_bits[at],
+                    inverted: to.is_negated(),
+                })
+            })
+            .collect();
+        Ok(Found {
+            defined: out
+                .defined
+                .iter()
+                .map(|d| *d == Defined::Somewhere)
+                .collect(),
+            never_defined: out.defined.iter().map(|d| *d == Defined::Never).collect(),
+            pairs,
+            base: (count("base-asked"), count("base-folded")),
+            table,
+            proved: out.proved,
+        })
+    }
+}

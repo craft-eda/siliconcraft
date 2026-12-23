@@ -23,6 +23,7 @@ sc-equiv-model = { path = "../sc-equiv-model", features = ["mutation-controls"] 
 blake3 = "1.8.7"
 sc-api = { path = "../sc-api" }
 sc-kernel = { path = "../sc-kernel" }
+sc-prove = { path = "../sc-prove" }
 sc-verilog = { path = "../sc-verilog" }
 sc-liberty = { path = "../sc-liberty" }
 serde_json = { workspace = true }

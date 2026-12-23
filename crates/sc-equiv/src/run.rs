@@ -40,6 +40,7 @@
 //! (peak memory, the load average) goes to `stats.json`.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -57,10 +58,11 @@ use sc_equiv_model::cells::{CellLib, from_liberty};
 use sc_equiv_model::facts::{FactKind, Facts};
 use sc_equiv_model::ir::{Level, Model};
 use sc_equiv_model::miter::{
-    BadKind, Miter, MiterSpec, OutputBitRef, SideConditionBad, StartPair, build,
+    BadKind, Miter, MiterSpec, OutputBitRef, RegBitRef, SideConditionBad, StartPair, build,
 };
-use sc_equiv_model::rules::Rules;
+use sc_equiv_model::rules::{Rules, ValueRail};
 use sc_equiv_model::seq::ClockSpec;
+use sc_equiv_model::step::one_step;
 use sc_equiv_model::verify::verify;
 use sc_equiv_search::bmc::{BmcProgress, BmcResult, bmc_counted, covers_observed};
 use sc_equiv_search::candidate::Candidate;
@@ -81,9 +83,12 @@ use crate::budget::{Budget, Meter};
 use crate::cert::check;
 use crate::codes::{
     EQV0005, EQV0006, EQV0007, EQV0008, EQV0010, EQV0013, EQV0014, EQV0015, EQV0016, EQV0017,
-    EQV0018, EQV0020, EQV0021, EQV0022, EQV0023, EQV0025, EQV0026, EQV0027,
+    EQV0018, EQV0020, EQV0021, EQV0022, EQV0023, EQV0025, EQV0026, EQV0027, EQV0033, EQV0034,
+    EQV0035, EQV0037,
 };
 use crate::cone;
+use crate::cones;
+use crate::cones::report::{Defined, Outcome, first_names};
 use crate::outputs::{Layout, write_file};
 use crate::ric3::Answer;
 use crate::runner::{Limits, Runner, Tool, ToolIdentity};
@@ -186,12 +191,16 @@ pub struct FrontendJob {
 /// it gets, the others in this order: `miter` after both designs are mapped, `induct` for the
 /// lemmas, `cert` when they prove every bad, `ric3` for the run of rIC3 (engines `ric3` and
 /// `both`), `cert` again when rIC3 answers that every bad holds, `bmc` for the counterexample
-/// search, `cover` for the cover traces.
-pub const PHASES: &[&str] = &["read", "miter", "induct", "cert", "ric3", "bmc", "cover"];
+/// search, `cover` for the cover traces. The engine `cones` opens `cones` after `read`, then
+/// `miter` and `bmc` when a claim fails.
+pub const PHASES: &[&str] = &[
+    "read", "cones", "miter", "induct", "cert", "ric3", "bmc", "cover",
+];
 
 /// The phases a run opens only as far as it gets: every phase after `read`, then the steps
 /// inside them ([`SUB_PHASES`]).
 pub const OPTIONAL_PHASES: &[&str] = &[
+    "cones",
     "miter",
     "induct",
     "cert",
@@ -209,14 +218,21 @@ pub const OPTIONAL_PHASES: &[&str] = &[
     "bmc-claims",
     "cover-bmc-search",
     "cover-induct",
+    "step",
+    "map",
+    "fill",
+    "points",
+    "base",
+    "defined",
 ];
 
 /// The steps inside a phase, which a run opens nested in it when it reaches them: `gold` and
 /// `impl` (the two reads of a netlist run), `write` and `x-rate` (the models and the
 /// simulation before the proof), `sim-model` (the kernel model of an AIG, inside `x-rate` and
 /// `candidates`), `prune` and `candidates` (of the induction), `bmc-search` and
-/// `bmc-claims` (of the counterexample search) and `cover-bmc-search` and `cover-induct` (of
-/// the cover traces).
+/// `bmc-claims` (of the counterexample search), `cover-bmc-search` and `cover-induct` (of
+/// the cover traces) and `step`, `map`, `fill`, `points`, `base` and `defined`
+/// (of the engine `cones`).
 pub const SUB_PHASES: &[&str] = &[
     "gold",
     "impl",
@@ -229,6 +245,12 @@ pub const SUB_PHASES: &[&str] = &[
     "bmc-claims",
     "cover-bmc-search",
     "cover-induct",
+    "step",
+    "map",
+    "fill",
+    "points",
+    "base",
+    "defined",
 ];
 
 /// The engine of the proof. The certificate check decides in every case.
@@ -241,6 +263,9 @@ pub enum Engine {
     /// Our induction on the name and register pairs alone, then rIC3 when that does not
     /// prove every bad.
     Both,
+    /// One claim of one step for each cone, with a fixed register map, on the shared proof engine
+    /// (`cones`). It makes no certificate.
+    Cones,
 }
 
 impl Engine {
@@ -251,6 +276,7 @@ impl Engine {
             Self::Induct => "induct",
             Self::Ric3 => "ric3",
             Self::Both => "both",
+            Self::Cones => "cones",
         }
     }
 
@@ -261,6 +287,7 @@ impl Engine {
             "induct" => Some(Self::Induct),
             "ric3" => Some(Self::Ric3),
             "both" => Some(Self::Both),
+            "cones" => Some(Self::Cones),
             _ => None,
         }
     }
@@ -487,9 +514,8 @@ pub fn run_frontend_with_rules(
         runner,
         meter,
         *rules,
-        None,
         &Live::none(),
-        None,
+        Seams::default(),
     )
 }
 
@@ -513,9 +539,8 @@ pub fn run_netlist_with_rules(
         runner,
         meter,
         *rules,
-        None,
         &Live::none(),
-        None,
+        Seams::default(),
     )
 }
 
@@ -534,9 +559,8 @@ pub fn run_frontend_observed(
         runner,
         meter,
         Rules::exact(),
-        None,
         live,
-        None,
+        Seams::default(),
     )
 }
 
@@ -554,9 +578,8 @@ pub fn run_netlist_observed(
         runner,
         meter,
         Rules::exact(),
-        None,
         live,
-        None,
+        Seams::default(),
     )
 }
 
@@ -576,9 +599,11 @@ pub fn run_frontend_corrupting_traces(
         runner,
         meter,
         *rules,
-        Some(corrupt),
         &Live::none(),
-        None,
+        Seams {
+            corrupt: Some(corrupt),
+            ..Seams::default()
+        },
     )
 }
 
@@ -598,14 +623,26 @@ pub fn run_netlist_corrupting_traces(
         runner,
         meter,
         *rules,
-        Some(corrupt),
         &Live::none(),
-        None,
+        Seams {
+            corrupt: Some(corrupt),
+            ..Seams::default()
+        },
     )
 }
 
 /// Latches a test takes as 0 in the search besides the ones the fixed point finds.
 type ForceZero = fn(&Aig) -> Vec<LatchId>;
+
+/// Where a test reaches into a run. A run of a user has none of them.
+#[derive(Clone, Copy, Default)]
+struct Seams<'a> {
+    /// Changes the text of every trace before the trace check reads it.
+    corrupt: Option<fn(String) -> String>,
+    force_zero: Option<ForceZero>,
+    /// The seeded errors of the engine `cones`.
+    faults: &'a [cones::Fault],
+}
 
 /// [`run_frontend_with_rules`] where the search also takes the latches `force` names as 0: a
 /// test of the checks behind the pruned search, which must catch a wrong prune (the trace check
@@ -624,9 +661,36 @@ pub fn run_frontend_forcing_zeros(
         runner,
         meter,
         *rules,
-        None,
         &Live::none(),
-        Some(force),
+        Seams {
+            force_zero: Some(force),
+            ..Seams::default()
+        },
+    )
+}
+
+/// [`run_netlist_with_rules`] of the engine `cones` with seeded errors of its register map or of
+/// its list of claims: a test of the check, which must never say `equivalent` with one that
+/// matters.
+#[cfg(any(test, feature = "testing"))]
+#[must_use]
+pub fn run_netlist_with_faults(
+    job: &NetlistJob,
+    runner: &dyn Runner,
+    meter: &dyn Meter,
+    rules: &Rules,
+    faults: &[cones::Fault],
+) -> Report {
+    run(
+        &Params::netlist(job),
+        runner,
+        meter,
+        *rules,
+        &Live::none(),
+        Seams {
+            faults,
+            ..Seams::default()
+        },
     )
 }
 
@@ -760,6 +824,8 @@ struct Ctx<'a> {
     /// The open phase of the run: it ends when the next begins or the run returns.
     slot: RefCell<Option<PhaseGuard>>,
     force_zero: Option<ForceZero>,
+    /// Seeded errors of the engine `cones`, for its tests.
+    faults: &'a [cones::Fault],
 }
 
 impl Ctx<'_> {
@@ -839,22 +905,26 @@ fn run(
     runner: &dyn Runner,
     meter: &dyn Meter,
     rules: Rules,
-    corrupt: Option<fn(String) -> String>,
     live: &Live,
-    force_zero: Option<ForceZero>,
+    seams: Seams<'_>,
 ) -> Report {
     let load_average = load_average();
     let cx = Ctx {
         p: job,
         runner,
         meter,
-        rules: rules.with_mul(job.gold_mul),
+        // The induction keeps fewer lemmas on the two-valued rail, see `ValueRail::KnownBits`; the
+        // engine `cones` sets its own rail.
+        rules: rules
+            .with_mul(job.gold_mul)
+            .with_value_rail(ValueRail::KnownBits),
         layout: Layout::new(job.run_dir),
         clock: Clock::start(),
-        corrupt,
+        corrupt: seams.corrupt,
         live,
         slot: RefCell::new(None),
-        force_zero,
+        force_zero: seams.force_zero,
+        faults: seams.faults,
     };
     let mut st = State::default();
     // The files of an earlier run in this directory must not sit next to the new verdict. Only
@@ -899,6 +969,11 @@ fn run(
         std::mem::take(&mut st.tools),
     )
     .with_held(std::mem::take(&mut st.held));
+    let verdict = if job.engine == Engine::Cones {
+        verdict.without_certificate()
+    } else {
+        verdict
+    };
     // A refusal says so itself (`EQV0005` with its reasons); the summary of a verdict adds the
     // hint for an empty set of bits only when nothing was refused.
     let mut diagnostics = std::mem::take(&mut st.diags);
@@ -1238,7 +1313,7 @@ fn liberty(
 }
 
 /// Reads the gold design from the AST and maps it. `None` after a refusal (recorded).
-fn load_gold(cx: &Ctx<'_>, st: &mut State, cells: Option<&CellLib>) -> Option<Model> {
+fn load_gold(cx: &Ctx<'_>, st: &mut State, cells: Option<&CellLib>, rules: Rules) -> Option<Model> {
     let job = cx.p;
     let gold = match sc_equiv_rtl::json::read(job.ast_json) {
         Ok((ast, notes)) => {
@@ -1247,7 +1322,7 @@ fn load_gold(cx: &Ctx<'_>, st: &mut State, cells: Option<&CellLib>) -> Option<Mo
                 unroll_cap: job.unroll_cap,
                 threads: job.budget.jobs.get(),
             };
-            sc_equiv_rtl::map::map_proposing(&ast, job.top, cells, &cx.rules, &opts).and_then(
+            sc_equiv_rtl::map::map_proposing(&ast, job.top, cells, &rules, &opts).and_then(
                 |(m, notes, facts)| {
                     verify(&m)?;
                     // The notes and warnings of the mapping (ignored constructs, `EQV0193`).
@@ -1311,7 +1386,9 @@ fn read_record(st: &mut State, rp: &Path) -> Option<()> {
 }
 
 /// Reads and maps both designs. `None` after a refusal (already recorded).
-fn load(cx: &Ctx<'_>, st: &mut State) -> Option<(Model, Model)> {
+///
+/// `rules` are the rules of the RTL mapping.
+fn load(cx: &Ctx<'_>, st: &mut State, rules: Rules) -> Option<(Model, Model)> {
     let job = cx.p;
     st.input_hashes.push(("ast".to_owned(), hash(job.ast_json)));
     st.input_hashes
@@ -1332,7 +1409,7 @@ fn load(cx: &Ctx<'_>, st: &mut State) -> Option<(Model, Model)> {
         ImplSrc::Word(path) => {
             let word = read_input(st, path)?;
             st.input_hashes.push(("word".to_owned(), hash(&word)));
-            let gold = load_gold(cx, st, libs.as_ref().map(|l| &l.0))?;
+            let gold = load_gold(cx, st, libs.as_ref().map(|l| &l.0), rules)?;
             let text = String::from_utf8_lossy(&word);
             let lib = libs.map(|l| l.0).unwrap_or_default();
             let imp = match sc_equiv_word::read_text(&text, &file_name(path)) {
@@ -1371,7 +1448,7 @@ fn load(cx: &Ctx<'_>, st: &mut State) -> Option<(Model, Model)> {
                 read_record(st, rp)?;
             }
             let p = cx.live.phase("gold");
-            let gold = load_gold(cx, st, Some(&cells))?;
+            let gold = load_gold(cx, st, Some(&cells), rules)?;
             drop(p);
             flush_stats(cx, st);
             let p = cx.live.phase("impl");
@@ -1750,11 +1827,15 @@ fn cover_rates(cx: &Ctx<'_>, m: &Miter) -> Vec<(u64, u64)> {
 fn execute(cx: &Ctx<'_>, st: &mut State) {
     let job = cx.p;
     cx.begin("read");
-    let Some((gold, imp)) = load(cx, st) else {
+    let Some((gold, imp)) = load(cx, st, mapping_rules(cx)) else {
         return;
     };
     check_wires(st, &gold, &imp);
     flush_stats(cx, st);
+    if job.engine == Engine::Cones {
+        run_cones(cx, st, gold, imp);
+        return;
+    }
 
     let Some((m, unpaired)) = build_miters(cx, st, &gold, &imp) else {
         return;
@@ -1791,7 +1872,7 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
         let proof = match job.engine {
             Engine::Induct => prove(cx, st, &m, false),
             Engine::Both => prove(cx, st, &m, true),
-            Engine::Ric3 => Proof {
+            Engine::Ric3 | Engine::Cones => Proof {
                 full: false,
                 certified: Vec::new(),
                 proves: Vec::new(),
@@ -1847,6 +1928,334 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
         proved_bits = vec![true; n];
     }
     st.bits = bits(&m, &rates, &different, &cover, &proved_bits);
+}
+
+/// The conflicts of a first solver call of the engine `cones` when the budget of the run sets
+/// none. The value of the measurements of `sc-prove` on the same cones (design page "Cones").
+const CONE_CONFLICTS: u64 = 1000;
+
+/// The rules of the RTL mapping: the check of one cone at a time needs the plain merge of unpacked
+/// aggregates (`Rules::with_plain_aggregates`).
+fn mapping_rules(cx: &Ctx<'_>) -> Rules {
+    cx.rules.with_plain_aggregates(cx.p.engine == Engine::Cones)
+}
+
+fn changed() -> Diagnostic {
+    Diagnostic::new(
+        EQV0037,
+        "an input of the run was changed or removed while the run read it",
+    )
+}
+
+/// Reads and maps the inputs again, with other rules. They have to be the files of `hashes`.
+fn load_again(
+    cx: &Ctx<'_>,
+    hashes: &[(String, String)],
+    rules: Rules,
+) -> Result<(Model, Model), Diagnostic> {
+    let mut st = State::default();
+    let models = load(cx, &mut st, rules).ok_or_else(changed)?;
+    if cx.faults.contains(&cones::Fault::OtherInput) {
+        st.input_hashes.push(("netlist".to_owned(), hash(b"other")));
+    }
+    if st.input_hashes.iter().all(|h| hashes.contains(h)) {
+        Ok(models)
+    } else {
+        Err(changed())
+    }
+}
+
+/// The engine `cones`: the claims of one step, the base, and the search for a difference when a
+/// claim fails.
+fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
+    let job = cx.p;
+    cx.begin("cones");
+    let spec = MiterSpec {
+        clock: job.clock.clone(),
+        resets: job.resets.to_vec(),
+        reset_steps: job.reset_steps,
+        start_pairs: vec![],
+        constants: job.constants.to_vec(),
+        ignored_outputs: job.ignored_outputs.to_vec(),
+    };
+    let phase = cx.live.phase("step");
+    let step = match one_step(&gold, &imp, &spec, &cx.rules, &BTreeSet::new()) {
+        Ok(s) => s,
+        Err(ds) => {
+            refuse(st, ds);
+            return;
+        }
+    };
+    drop(phase);
+    // The models are read again in the rare cases that need them: they are as large as the step.
+    drop((gold, imp));
+    st.held = step.held.clone();
+    for (name, n) in [
+        ("inputs", step.aig.num_inputs()),
+        ("gold-register-bits", step.gold.len()),
+        ("impl-register-bits", step.imp.len()),
+        ("ands", step.aig.num_ands()),
+        ("compared-bits", step.compares.len()),
+    ] {
+        st.counts.push((name.to_owned(), n as u64));
+    }
+    flush_stats(cx, st);
+    // No output bit: nothing to prove. The verdict is `Refused` with `EQV0012`.
+    if step.compares.is_empty() {
+        return;
+    }
+    let record = st.record.take();
+    let cfg = cones::Config {
+        rounds: job.sim_rounds,
+        reset_steps: if job.clock == &ClockSpec::None {
+            0
+        } else {
+            job.reset_steps
+        },
+        seed: job.seed,
+        conflicts: job.budget.conflicts.unwrap_or(CONE_CONFLICTS),
+        record: record.as_ref(),
+        faults: cx.faults,
+    };
+    let guard = Guard::start(cx.remaining());
+    let hashes = st.input_hashes.clone();
+    let mut again: Option<(Model, Model)> = None;
+    let mut encode = |stuck: &BTreeSet<RegBitRef>| {
+        if again.is_none() {
+            again = Some(load_again(cx, &hashes, mapping_rules(cx))?);
+        }
+        let (gold, imp) = again.as_ref().ok_or_else(changed)?;
+        one_step(gold, imp, &spec, &cx.rules, stuck)
+            .map_err(|ds| ds.into_iter().next().unwrap_or_else(changed))
+    };
+    let result = guard.watch(cx.meter, |job| {
+        cones::check(&step, &cfg, job, cx.live, &mut encode)
+    });
+    drop(again);
+    let found = match result {
+        Ok(o) => o,
+        Err(d) => {
+            if guard.timed_out() {
+                report_stop(st, "cones", "equiv.time_s", Some(SearchStop::Time));
+            } else if d.code() == EQV0037 {
+                refuse(st, vec![d]);
+            } else {
+                st.diags.push(d);
+            }
+            st.bits = cone_bits(&step, None);
+            return;
+        }
+    };
+    st.sat_calls += 1;
+    st.counts.extend(found.counts.iter().cloned());
+    st.bits = cone_bits(&step, Some(&found));
+    if let Err(d) = write_file(&cx.layout.points(), found.table().as_bytes()) {
+        st.diags.push(d);
+    }
+    flush_stats(cx, st);
+    cone_diagnostics(st, &found);
+    let proved: Vec<bool> = st
+        .bits
+        .iter()
+        .map(|b| b.status == BitStatus::Proved)
+        .collect();
+    drop((step, record));
+    if found.may_differ() && !proved.iter().all(|p| *p) {
+        cone_difference(cx, st, &proved);
+    }
+}
+
+/// The compared bits with what the engine `cones` found; none is proved without a result.
+fn cone_bits(step: &sc_equiv_model::step::Step, found: Option<&Outcome>) -> Vec<OutputBit> {
+    let refs: Vec<OutputBitRef> = step
+        .compares
+        .iter()
+        .map(|c| OutputBitRef {
+            kind: c.kind,
+            port: c.port.clone(),
+            bit: c.bit.clone(),
+        })
+        .collect();
+    let mut proved = found.map_or_else(|| vec![false; refs.len()], |f| f.proved.clone());
+    owned_together(&refs, &mut proved);
+    refs.into_iter()
+        .enumerate()
+        .map(|(k, r)| {
+            let (x_steps, sim_steps) = found.map_or((0, 0), |f| f.undefined[k]);
+            OutputBit {
+                port: r.port,
+                bit: r.bit,
+                status: if proved[k] {
+                    BitStatus::Proved
+                } else {
+                    BitStatus::Undecided
+                },
+                cover: match found.map_or(Defined::Unknown, |f| f.defined[k]) {
+                    Defined::Somewhere => CoverStatus::Covered,
+                    Defined::Never => CoverStatus::Unreachable,
+                    Defined::Unknown => CoverStatus::Open,
+                },
+                x_steps,
+                sim_steps,
+            }
+        })
+        .collect()
+}
+
+/// The diagnostics of the engine `cones` beside the verdict.
+fn cone_diagnostics(st: &mut State, found: &Outcome) {
+    if let Some(d) = &found.refused {
+        st.internal_errors += 1;
+        st.diags.push(d.clone());
+        return;
+    }
+    if !found.unconfirmed.is_empty() {
+        st.internal_errors += 1;
+        st.diags.push(Diagnostic::new(
+            EQV0007,
+            format!(
+                "the values that show a failure do not show it on the step: {}",
+                first_names(found.unconfirmed.iter().map(String::as_str))
+            ),
+        ));
+    }
+    let mut by: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for r in found.causes() {
+        *by.entry(r.status.as_str()).or_default() += 1;
+    }
+    if !by.is_empty() {
+        let counts: Vec<String> = by.iter().map(|(s, n)| format!("{n} {s}")).collect();
+        let first = found.causes().filter(|r| r.first).count();
+        let look = if first == 0 {
+            format!(
+                "each reads another register bit whose claim is not proved: {}",
+                first_names(found.causes().map(|r| r.name.as_str()))
+            )
+        } else {
+            format!(
+                "look first at the {first} that read no other register bit whose claim is not \
+                 proved: {}",
+                first_names(found.causes().filter(|r| r.first).map(|r| r.name.as_str()))
+            )
+        };
+        st.diags.push(Diagnostic::new(
+            EQV0033,
+            format!("claims that are not proved: {}; {look}", counts.join(", ")),
+        ));
+    }
+    if !found.free.is_empty() {
+        st.diags.push(Diagnostic::new(
+            EQV0035,
+            format!(
+                "{} of gold that a cone reads {} no entry in the register map and {} taken as any \
+                 value: {}",
+                if found.free.len() == 1 {
+                    "1 register bit".to_owned()
+                } else {
+                    format!("{} register bits", found.free.len())
+                },
+                if found.free.len() == 1 { "has" } else { "have" },
+                if found.free.len() == 1 { "is" } else { "are" },
+                first_names(found.free.iter().map(String::as_str))
+            ),
+        ));
+    }
+}
+
+/// Looks for a difference in the bits that are not proved: the bounded search on the miter from
+/// reset, with the replay of every trace and the check of its gold start.
+///
+/// The miter has the x rail in the registers of gold and the rule of the unpacked aggregates, as
+/// the page of the semantics says. A failed point is stricter: it reads a stored x as one value and
+/// merges aggregates bit by bit.
+fn cone_difference(cx: &Ctx<'_>, st: &mut State, proved: &[bool]) {
+    cx.begin("miter");
+    let (gold, imp) = match load_again(cx, &st.input_hashes, cx.rules) {
+        Ok(models) => models,
+        Err(d) => return refuse(st, vec![d]),
+    };
+    let Some((m, unpaired)) = build_miters(cx, st, &gold, &imp) else {
+        return;
+    };
+    drop((gold, imp));
+    // Both list the compared bits in the same order.
+    if m.outputs.len() != proved.len() || !m.side_conditions.is_empty() {
+        st.internal_errors += 1;
+        st.diags.push(Diagnostic::new(
+            EQV0034,
+            "the miter compares other bits than the claims",
+        ));
+        return;
+    }
+    if !put_model(st, "model.aig", &cx.layout.model(), &m.model) {
+        return;
+    }
+    let skip: Vec<u32> = (0u32..)
+        .zip(proved)
+        .filter(|(_, p)| **p)
+        .map(|(k, _)| k)
+        .collect();
+    let different = counterexamples(cx, st, &m, &skip, unpaired.as_ref().unwrap_or(&m));
+    for (b, d) in st.bits.iter_mut().zip(different) {
+        if d {
+            b.status = BitStatus::Different;
+        }
+    }
+}
+
+/// The hang guard of the engine `cones`: it cancels the job when the time of the run is over or
+/// the caller cancels. It decides where a run stops, never a result.
+struct Guard {
+    job: sc_kernel::Job,
+    deadline: std::time::Instant,
+    late: std::sync::atomic::AtomicBool,
+}
+
+impl Guard {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the time limit only decides where a run is stopped, never a result"
+    )]
+    fn start(time: Duration) -> Guard {
+        let now = std::time::Instant::now();
+        Guard {
+            job: sc_kernel::Job::new(None),
+            deadline: now
+                .checked_add(time)
+                .unwrap_or_else(|| now + Duration::from_hours(24 * 365)),
+            late: false.into(),
+        }
+    }
+
+    /// Runs `f` with a watcher beside it.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the watcher only cancels, never gives a result, and the scope joins it"
+    )]
+    fn watch<R>(&self, meter: &dyn Meter, f: impl FnOnce(&sc_kernel::Job) -> R) -> R {
+        std::thread::scope(|scope| {
+            let (done, wait) = std::sync::mpsc::channel::<()>();
+            scope.spawn(move || {
+                while wait.recv_timeout(Duration::from_millis(20))
+                    == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                {
+                    let late = std::time::Instant::now() >= self.deadline;
+                    if late || meter.check().is_err() {
+                        self.late.store(late, std::sync::atomic::Ordering::Relaxed);
+                        self.job.cancel();
+                        return;
+                    }
+                }
+            });
+            let r = f(&self.job);
+            drop(done);
+            r
+        })
+    }
+
+    fn timed_out(&self) -> bool {
+        self.late.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 /// Records the loops of a staged induction in the counts and returns the last one,

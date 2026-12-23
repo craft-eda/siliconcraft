@@ -1,0 +1,406 @@
+//! What the check found, for the verdict and for a reader.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+use sc_api::diag::Diagnostic;
+use sc_equiv_aig::Lit;
+use sc_equiv_aig::aig::Node;
+use sc_equiv_model::miter::BadKind;
+use sc_equiv_model::step::Step;
+
+use super::points::{self, Answer, Point, What};
+use super::samples::Samples;
+use super::{Asked, Run, exact, view};
+
+/// The failures that are replayed on the graph of the step.
+const REPLAYS: usize = 64;
+
+/// The names at 1 that a failure lists.
+const SHOWN: usize = 64;
+
+/// How a point ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Status {
+    /// Proved, and nothing it rests on is open.
+    Holds,
+    /// Proved, but a point it rests on is open.
+    Lost,
+    /// Fails in a state that may be out of reach.
+    Fails,
+    /// The budget was used.
+    Open,
+    /// Proved for a step, but the map does not hold in or after the reset phase.
+    Base,
+}
+
+impl Status {
+    pub(crate) const ALL: [Status; 5] =
+        [Self::Holds, Self::Lost, Self::Fails, Self::Open, Self::Base];
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Holds => "holds",
+            Self::Lost => "lost",
+            Self::Fails => "fails",
+            Self::Open => "open",
+            Self::Base => "base",
+        }
+    }
+}
+
+/// One row of the report.
+#[derive(Clone, Debug)]
+pub(crate) struct Row {
+    /// `register`, or the kind of the compared bit.
+    pub(crate) kind: &'static str,
+    pub(crate) name: String,
+    pub(crate) status: Status,
+    /// Whether the claim is not proved and reads no other register bit whose claim is not proved:
+    /// the place to look first.
+    pub(crate) first: bool,
+    /// What stands for the register bit, and where that comes from.
+    pub(crate) entry: String,
+    /// The variables at 1 in a state that shows a failure.
+    pub(crate) note: String,
+}
+
+/// Whether some state of the netlist defines a compared bit of gold.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Defined {
+    /// Some state does.
+    Somewhere,
+    /// None does: the bit is undefined in every state and for every input.
+    Never,
+    /// Not decided.
+    Unknown,
+}
+
+/// The result of the check.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Outcome {
+    /// For each compared bit of the step whether it is proved and rests on nothing open.
+    pub(crate) proved: Vec<bool>,
+    /// For each compared bit whether some state defines it.
+    pub(crate) defined: Vec<Defined>,
+    /// For each compared bit the samples from reset in which it is undefined, and all samples.
+    pub(crate) undefined: Vec<(u64, u64)>,
+    /// For each gold register bit whether its entry holds: its claim is proved and rests on nothing
+    /// open.
+    pub(super) held: Vec<bool>,
+    /// One row for each point.
+    pub(crate) rows: Vec<Row>,
+    /// A defect of this check that was found before a claim counted. Nothing is proved with one.
+    pub(crate) refused: Option<Diagnostic>,
+    /// The failures that the graph of the step does not show: a defect of this check.
+    pub(crate) unconfirmed: Vec<String>,
+    /// What stands for each gold register bit, for the tests.
+    pub(crate) entries: Vec<Option<Lit>>,
+    /// The gold register bits without an entry that a cone reads.
+    pub(crate) free: Vec<String>,
+    pub(crate) counts: Vec<(String, u64)>,
+}
+
+impl Outcome {
+    /// The result of a run that found a defect of its own.
+    pub(super) fn refused(step: &Step, samples: &Samples, why: Diagnostic) -> Outcome {
+        Outcome {
+            proved: vec![false; step.compares.len()],
+            defined: vec![Defined::Unknown; step.compares.len()],
+            undefined: undefined(samples),
+            refused: Some(why),
+            ..Outcome::default()
+        }
+    }
+
+    /// Whether some point fails or the base is open: a difference may be there.
+    pub(crate) fn may_differ(&self) -> bool {
+        self.rows
+            .iter()
+            .any(|r| matches!(r.status, Status::Fails | Status::Base))
+    }
+
+    /// The rows that explain what is not proved: the points that failed or are open themselves.
+    pub(crate) fn causes(&self) -> impl Iterator<Item = &Row> {
+        self.rows
+            .iter()
+            .filter(|r| !matches!(r.status, Status::Holds | Status::Lost))
+    }
+
+    /// Adds the number of the points of each status to the counts.
+    pub(super) fn count_rows(&mut self) {
+        for s in Status::ALL {
+            let n = self.rows.iter().filter(|r| r.status == s).count() as u64;
+            self.counts.push((format!("points-{}", s.as_str()), n));
+        }
+        let n = self.causes().filter(|r| r.first).count() as u64;
+        self.counts.push(("points-look-first".to_owned(), n));
+    }
+
+    /// The table of the points.
+    pub(crate) fn table(&self) -> String {
+        let mut out = String::from("kind\tname\tstatus\tfirst\tentry\tnote\n");
+        for r in &self.rows {
+            let _ = writeln!(
+                out,
+                "{}\t{}\t{}\t{}\t{}\t{}",
+                r.kind,
+                r.name,
+                r.status.as_str(),
+                if r.first { "first" } else { "" },
+                r.entry,
+                r.note
+            );
+        }
+        out
+    }
+}
+
+fn undefined(samples: &Samples) -> Vec<(u64, u64)> {
+    let total = samples.total;
+    samples.undefined.iter().map(|n| (*n, total)).collect()
+}
+
+/// The name of variable `v` of the step.
+pub(super) fn name_of(step: &Step, v: u32) -> String {
+    match step.aig.node(v) {
+        Some(Node::Latch(id)) => {
+            if let Some((side, n)) = step.names.get(id) {
+                return format!("{}.{n}", side.as_str());
+            }
+            let side = if v <= step.gold_end { "gold" } else { "impl" };
+            let n = step.aig.latch(id).map_or("", |l| l.name.as_str());
+            format!("{side}.{n}")
+        }
+        Some(Node::Input(k)) => {
+            let n = step.aig.inputs().nth(k).map_or("", |(n, _)| n);
+            format!("in.{n}")
+        }
+        _ => format!("v{v}"),
+    }
+}
+
+fn literal_name(step: &Step, l: Lit) -> String {
+    if l.is_const() {
+        return u8::from(l == Lit::TRUE).to_string();
+    }
+    let n = name_of(step, l.var());
+    if l.is_negated() { format!("!{n}") } else { n }
+}
+
+/// What each point is by itself: the answer, and the base for one that holds.
+fn own_status(end: &Asked) -> Vec<Status> {
+    let registers: BTreeSet<usize> = end.base.registers.iter().copied().collect();
+    let pins: BTreeSet<usize> = end.base.pins.iter().copied().collect();
+    end.points
+        .list
+        .iter()
+        .zip(&end.answers)
+        .map(|(p, a)| {
+            let in_base = match p.what {
+                What::Register(k) => registers.contains(&k),
+                What::Compare(k) => pins.contains(&k),
+            };
+            match a {
+                Answer::Holds if in_base => Status::Base,
+                Answer::Holds => Status::Holds,
+                Answer::Fails(_) => Status::Fails,
+                Answer::Open => Status::Open,
+            }
+        })
+        .collect()
+}
+
+/// The kind, the name and the entry of a point.
+fn describe(run: &Run<'_>, what: What) -> (&'static str, String, String) {
+    let step = run.step;
+    match what {
+        What::Compare(k) => {
+            let c = &step.compares[k];
+            let kind = match c.kind {
+                BadKind::Output => "output",
+                BadKind::TristateEnable => "enable",
+                BadKind::CellInput => "pin",
+                BadKind::SideCondition => "side",
+            };
+            (kind, c.bit.clone(), String::new())
+        }
+        What::Register(k) => {
+            let entry = run.map.entry(k).map_or_else(String::new, |e| {
+                format!("{} ({})", literal_name(step, e.to), e.source.as_str())
+            });
+            ("register", name_of(step, step.gold[k].latch.var()), entry)
+        }
+    }
+}
+
+/// The register bits of a set that a signal reads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Reads {
+    None,
+    One(usize),
+    Several,
+}
+
+/// Joins the [`Reads`] of the operands of each gate.
+struct Join;
+
+impl view::Logic for Join {
+    type V = Reads;
+    fn constant(&mut self, _: bool) -> Reads {
+        Reads::None
+    }
+    fn not(&self, v: &Reads) -> Reads {
+        *v
+    }
+    fn and(&mut self, a: &Reads, b: &Reads) -> Reads {
+        match (*a, *b) {
+            (Reads::None, x) | (x, Reads::None) => x,
+            (Reads::One(x), Reads::One(y)) if x == y => Reads::One(x),
+            _ => Reads::Several,
+        }
+    }
+}
+
+/// The points that are not proved and read no other register bit whose own point is not proved.
+/// One pass over the graph.
+fn look_first(run: &Run<'_>, list: &[Point], own: &[Status]) -> Vec<bool> {
+    let step = run.step;
+    let open = |i: &usize| own[*i] != Status::Holds;
+    let mut bad = vec![false; step.aig.num_vars() as usize + 1];
+    for i in (0..list.len()).filter(open) {
+        if let What::Register(k) = list[i].what {
+            bad[step.gold[k].latch.var() as usize] = true;
+        }
+    }
+    let roots = (0..list.len()).filter(open).flat_map(|i| list[i].lits());
+    let live = view::reached(step, &run.forms, roots);
+    let reads = view::run(
+        step,
+        &run.forms,
+        &live,
+        &mut Join,
+        &mut |_, v| match run.map.bit(v) {
+            Some(k) if bad[v as usize] => Reads::One(k),
+            _ => Reads::None,
+        },
+    );
+    let of = |p: &Point| {
+        let [g, u, i] = p.lits().map(|l| view::get(&Join, &reads, l));
+        view::Logic::and(&mut Join, &view::Logic::and(&mut Join, &g, &u), &i)
+    };
+    (0..list.len())
+        .map(|i| {
+            open(&i)
+                && match (of(&list[i]), list[i].what) {
+                    (Reads::None, _) => true,
+                    (Reads::One(k), What::Register(own)) => k == own,
+                    _ => false,
+                }
+        })
+        .collect()
+}
+
+/// The result of a run that ended with `end`.
+pub(super) fn make(run: &Run<'_>, end: &Asked, samples: &Samples) -> Outcome {
+    let step = run.step;
+    let list = &end.points.list;
+    let own = own_status(end);
+    let open: Vec<usize> = (0..own.len())
+        .filter(|k| own[*k] != Status::Holds)
+        .collect();
+    let walk = exact::Walk::new(step, &run.forms, list);
+    let first = look_first(run, list, &own);
+    let mut gone = walk.lost(&open);
+    if !end.base.pins.is_empty() {
+        // The outputs of a cell are not one value for both sides: no point says anything.
+        gone.fill(true);
+    }
+
+    let mut out = Outcome {
+        proved: vec![false; step.compares.len()],
+        held: vec![false; step.gold.len()],
+        defined: vec![Defined::Unknown; step.compares.len()],
+        undefined: undefined(samples),
+        free: end
+            .points
+            .free
+            .iter()
+            .map(|k| name_of(step, step.gold[*k].latch.var()))
+            .collect(),
+        ..Outcome::default()
+    };
+    out.entries = (0..step.gold.len())
+        .map(|k| run.map.entry(k).map(|e| e.to))
+        .collect();
+    let mut replays = 0;
+    for (i, (p, a)) in list.iter().zip(&end.answers).enumerate() {
+        let status = match own[i] {
+            Status::Holds if gone[i] => Status::Lost,
+            s => s,
+        };
+        match p.what {
+            What::Compare(k) => out.proved[k] = status == Status::Holds,
+            What::Register(k) => out.held[k] = status == Status::Holds,
+        }
+        let (kind, name, entry) = describe(run, p.what);
+        let mut note = String::new();
+        if let Answer::Fails(Some(values)) = a
+            && replays < REPLAYS
+        {
+            replays += 1;
+            if points::replay(step, &run.map, &run.forms, p, values) {
+                note = failure(run, p, values);
+            } else {
+                out.unconfirmed.push(name.clone());
+            }
+        }
+        out.rows.push(Row {
+            kind,
+            name,
+            status,
+            first: first[i],
+            entry,
+            note,
+        });
+    }
+    out
+}
+
+/// The variables at 1 among those that the point reads, as evidence of a failure.
+fn failure(run: &Run<'_>, p: &Point, values: &[(u32, bool)]) -> String {
+    let live = view::reached(run.step, &run.forms, p.lits().into_iter());
+    let mut read = vec![false; live.len()];
+    for v in (1..live.len()).filter(|v| live[*v]) {
+        let var = u32::try_from(v).unwrap_or(u32::MAX);
+        let at = run.map.stands_for(var).map_or(v, |l| l.var() as usize);
+        read[at] = true;
+    }
+    let on: Vec<u32> = values
+        .iter()
+        .filter(|(v, x)| *x && read[*v as usize])
+        .map(|(v, _)| *v)
+        .collect();
+    let n = on.len();
+    let names: Vec<String> = on
+        .iter()
+        .take(SHOWN)
+        .map(|v| name_of(run.step, *v))
+        .collect();
+    let mut out = format!("at 1: {}", names.join(" "));
+    if n > SHOWN {
+        let _ = write!(out, " and {} more", n - SHOWN);
+    }
+    out
+}
+
+/// The names of the first of `list`, and how many more there are.
+pub(crate) fn first_names<'a>(list: impl Iterator<Item = &'a str>) -> String {
+    const MAX: usize = 8;
+    let all: Vec<&str> = list.collect();
+    let mut out = all[..all.len().min(MAX)].join(", ");
+    if all.len() > MAX {
+        let _ = write!(out, " and {} more", all.len() - MAX);
+    }
+    out
+}

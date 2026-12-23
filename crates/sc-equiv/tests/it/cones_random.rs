@@ -1,0 +1,1124 @@
+//! The engine `cones` on random small modules against the exact answer of the miter.
+//!
+//! A module of gold has a few register bits, any op but `TwoState` and `Free`, resets of both
+//! kinds, nested clock gates, a net with one or two drivers, a sub-module and a library cell
+//! whose output does or does not depend on its input. The implementation is made of truth tables:
+//! gold on two-valued registers with a value of its own at each x, then sometimes a wrong bit, a
+//! merged, dropped or complemented register, or a wrong name. The miter with the x rail in the
+//! registers is then decided by enumeration of its reachable states, with the starts that the
+//! check chose, and
+//!
+//! - no bad is reachable for a bit that the check calls proved, also when others are open;
+//! - no cover target is reachable for a bit that the check calls never defined;
+//! - no proved bit reads an output of a cell with an input that is not proved. The miter cannot
+//!   show that, because both sides read one free output.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::cast_possible_truncation,
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    reason = "small test designs"
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sc_equiv::aig::aig::Node as ANode;
+use sc_equiv::aig::{Aig, Init, Lit};
+use sc_equiv::cones::Fault;
+use sc_equiv::cones::testing::{Found, check_models};
+use sc_equiv::model::ir::{
+    Base, Bit4, Bits4, CellTarget, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Level,
+    Model, Module, ModuleId, Node, Op, Port, Reg, RegName, SelectForm, Sig, SigId, net_inst_name,
+};
+use sc_equiv::model::miter::{BadKind, MiterSpec, build};
+use sc_equiv::model::rules::Rules;
+use sc_equiv::model::seq::ClockSpec;
+use sc_equiv::model::step::{Step, one_step};
+use sc_equiv::model::verify::verify;
+
+struct R(u64);
+
+impl R {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    fn pct(&mut self, p: usize) -> bool {
+        self.below(100) < p
+    }
+}
+
+pub struct B(pub Module);
+
+pub const MUX: Op = Op::Mux {
+    form: SelectForm::Cond,
+};
+
+impl B {
+    pub fn new(name: &str) -> B {
+        B(Module {
+            name: name.to_owned(),
+            ports: vec![],
+            sigs: vec![],
+            nodes: vec![],
+            regs: vec![],
+            latches: vec![],
+            clock_gates: vec![],
+            insts: vec![],
+        })
+    }
+    pub fn sig(&mut self, width: u32) -> SigId {
+        self.0.sigs.push(Sig { width, name: None });
+        SigId(self.0.sigs.len() as u32 - 1)
+    }
+    pub fn port(&mut self, name: &str, dir: Dir, sig: SigId) {
+        self.0.ports.push(Port {
+            name: DeclName::parse(name).unwrap(),
+            dir,
+            sig,
+        });
+    }
+    pub fn input(&mut self, name: &str, width: u32) -> SigId {
+        let s = self.sig(width);
+        self.port(name, Dir::In, s);
+        s
+    }
+    pub fn output(&mut self, name: &str, sig: SigId) {
+        self.port(name, Dir::Out, sig);
+    }
+    pub fn node(&mut self, op: Op, args: &[SigId], width: u32) -> SigId {
+        let out = self.sig(width);
+        self.0.nodes.push(Node {
+            op,
+            args: args.to_vec(),
+            out,
+        });
+        out
+    }
+    pub fn konst(&mut self, c: Bits4) -> SigId {
+        let w = c.width();
+        self.node(Op::Const(c), &[], w)
+    }
+    pub fn bit(&mut self, b: Bit4) -> SigId {
+        self.konst(Bits4::new(vec![b]))
+    }
+    /// A register `name`, which gives its width by its range.
+    pub fn reg(&mut self, name: &str, clk: SigId, d: SigId, q: SigId) -> &mut Reg {
+        self.0.regs.push(Reg {
+            name: RegName::parse(name).unwrap(),
+            clk,
+            edge: Edge::Pos,
+            d,
+            en: None,
+            sync_rst: None,
+            async_rst: None,
+            init: None,
+            q,
+        });
+        self.0.regs.last_mut().unwrap()
+    }
+    fn width(&self, s: SigId) -> u32 {
+        self.0.sigs[s.index()].width
+    }
+    fn fit(&mut self, r: &mut R, s: SigId, w: u32) -> SigId {
+        let have = self.width(s);
+        match have.cmp(&w) {
+            std::cmp::Ordering::Equal => s,
+            std::cmp::Ordering::Greater => {
+                let lo = r.below((have - w + 1) as usize) as u32;
+                self.node(Op::Slice { lo, width: w }, &[s], w)
+            }
+            std::cmp::Ordering::Less => {
+                let signed = r.pct(50);
+                self.node(Op::Ext { signed, width: w }, &[s], w)
+            }
+        }
+    }
+    fn pick(&mut self, r: &mut R, pool: &[SigId], w: u32) -> SigId {
+        let near = pool.len().min(5);
+        let i = if r.pct(60) {
+            pool.len() - 1 - r.below(near)
+        } else {
+            r.below(pool.len())
+        };
+        self.fit(r, pool[i], w)
+    }
+    /// The cell `BOX` as instance `u0`; its output depends on its input when `through` is set.
+    pub fn cell(&mut self, i: SigId, o: SigId, through: bool) {
+        self.cell_named("u0", i, o, through);
+    }
+    pub fn cell_named(&mut self, name: &str, i: SigId, o: SigId, through: bool) {
+        let conn = |p: &str, dir, sig| Conn {
+            port: p.to_owned(),
+            dir,
+            sig,
+        };
+        let deps: &[&str] = if through { &["i"] } else { &[] };
+        self.0.insts.push(Inst {
+            name: net_inst_name(name).unwrap(),
+            target: InstTarget::Cell(CellTarget::new("BOX").with_dep("o", deps)),
+            conns: vec![conn("i", Dir::In, i), conn("o", Dir::Out, o)],
+        });
+    }
+}
+
+pub fn model(modules: Vec<Module>) -> Model {
+    Model {
+        modules,
+        top: ModuleId(0),
+        side_conditions: Vec::new(),
+        wires: BTreeMap::new(),
+    }
+}
+
+fn constant(r: &mut R, w: u32, x: usize) -> Bits4 {
+    let bit = |r: &mut R| match (r.pct(x), r.pct(50)) {
+        (true, _) => Bit4::X,
+        (_, true) => Bit4::One,
+        _ => Bit4::Zero,
+    };
+    Bits4::new((0..w).map(|_| bit(r)).collect())
+}
+
+/// One random node over the signals of `pool`.
+fn node(b: &mut B, r: &mut R, pool: &[SigId]) -> SigId {
+    let w = 1 + r.below(2) as u32;
+    let signed = r.pct(40);
+    let red = [
+        Op::RedAnd,
+        Op::RedOr,
+        Op::RedXor,
+        Op::RedNand,
+        Op::RedNor,
+        Op::RedXnor,
+        Op::LogNot,
+    ];
+    let cmp = [
+        Op::Lt { signed },
+        Op::Le { signed },
+        Op::Gt { signed },
+        Op::Ge { signed },
+    ];
+    if r.pct(8) {
+        let (a, c, d) = (b.pick(r, pool, 2), b.pick(r, pool, 2), b.pick(r, pool, 2));
+        let m = b.node([Op::Mul, Op::Add, Op::Sub][r.below(3)].clone(), &[a, c], 2);
+        let args = if r.pct(50) { [m, d] } else { [d, m] };
+        return b.node([Op::Add, Op::Sub][r.below(2)].clone(), &args, 2);
+    }
+    if r.pct(4) {
+        let a = b.pick(r, pool, 1);
+        return b.node(Op::Repl(2), &[a], 2);
+    }
+    if r.pct(3) {
+        let a = b.pick(r, pool, 2);
+        return b.node(Op::Neg, &[a], 2);
+    }
+    let (op, ws, out): (Op, Vec<u32>, u32) = match r.below(20) {
+        0 => (Op::Not, vec![w], w),
+        1..=4 => (
+            [Op::And, Op::Or, Op::Xor, Op::Xnor][r.below(4)].clone(),
+            vec![w, w],
+            w,
+        ),
+        5 => (red[r.below(7)].clone(), vec![2], 1),
+        6 => ([Op::LogAnd, Op::LogOr][r.below(2)].clone(), vec![2, w], 1),
+        7 => (
+            [Op::Add, Op::Sub, Op::Mul][r.below(3)].clone(),
+            vec![w, w],
+            w,
+        ),
+        8 => (
+            [Op::Div { signed }, Op::Mod { signed }][r.below(2)].clone(),
+            vec![w, w],
+            w,
+        ),
+        9 => (cmp[r.below(4)].clone(), vec![w, w], 1),
+        10 | 11 => (
+            [Op::Eq, Op::Ne, Op::CaseEq, Op::CaseNe][r.below(4)].clone(),
+            vec![2, 2],
+            1,
+        ),
+        12 => {
+            let pattern = constant(r, 2, 30);
+            let op = if signed {
+                Op::WildEq { pattern }
+            } else {
+                Op::WildNe { pattern }
+            };
+            (op, vec![2], 1)
+        }
+        13 => (
+            [Op::Shl, Op::Shr, Op::AShr][r.below(3)].clone(),
+            vec![2, w],
+            2,
+        ),
+        14 => (Op::Concat, vec![1, 1], 2),
+        15 => {
+            let base = if signed { Base::Up } else { Base::Down };
+            (Op::DynSlice { width: w, base }, vec![2, 2], w)
+        }
+        16..=18 => {
+            let form = [SelectForm::Cond, SelectForm::If][r.below(2)];
+            (Op::Mux { form }, vec![1, w, w], w)
+        }
+        _ => {
+            let mut args = vec![b.pick(r, pool, 2)];
+            let mut wild = Vec::new();
+            for _ in 0..=r.below(3) {
+                if r.pct(40) {
+                    args.push(b.pick(r, pool, 2));
+                } else {
+                    let l = constant(r, 2, 0);
+                    args.push(b.konst(l));
+                }
+                args.push(b.pick(r, pool, w));
+                wild.push(vec![r.pct(25), r.pct(25)]);
+            }
+            args.push(b.pick(r, pool, w));
+            if r.pct(50) {
+                wild.clear();
+            }
+            let form = SelectForm::Case;
+            return b.node(Op::Select { form, wild }, &args, w);
+        }
+    };
+    let args: Vec<SigId> = ws.iter().map(|w| b.pick(r, pool, *w)).collect();
+    b.node(op, &args, out)
+}
+
+/// A sub-module with a register `s_q` between random logic: ports `clk`, `i`, `o`.
+fn child(r: &mut R) -> Module {
+    let mut b = B::new("sub");
+    let clk = b.input("clk", 1);
+    let i = b.input("i", 1);
+    let q = b.sig(1);
+    let x = b.bit(Bit4::X);
+    let mut pool = vec![i, x, q];
+    for _ in 0..=r.below(2) {
+        let n = node(&mut b, r, &pool);
+        pool.push(n);
+    }
+    let d = b.pick(r, &pool, 1);
+    b.reg("s_q", clk, d, q);
+    let o = b.pick(r, &pool, 1);
+    b.output("o", o);
+    b.0
+}
+
+/// A random gold model and the number of its cells.
+fn gold(r: &mut R) -> Model {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let rst = b.input("rst", 1);
+    let a = b.input("a", 1 + u32::from(r.pct(40)));
+    let c = constant(r, 2, 80);
+    let xc = b.konst(c);
+    // An x that an input turns on.
+    let (on, xb, zero) = (b.fit(r, a, 1), b.fit(r, xc, 1), b.bit(Bit4::Zero));
+    let sx = b.node(MUX, &[on, xb, zero], 1);
+    let early = vec![rst, a, xc, sx, a];
+    let boxed = r.pct(35).then(|| b.sig(1));
+    let boxed2 = boxed.filter(|_| r.pct(50)).map(|_| b.sig(1));
+    let held = r.pct(20).then(|| b.input("tst", 1));
+    let widths = [vec![1], vec![2], vec![1, 1], vec![2, 1], vec![1, 1, 1]][r.below(5)].clone();
+    let qs: Vec<SigId> = widths.iter().map(|w| b.sig(*w)).collect();
+    let mut pool = early.clone();
+    pool.extend(boxed);
+    pool.extend(boxed2);
+    pool.extend(held);
+    pool.extend(qs.iter().chain(&qs));
+    let sub = r.pct(25).then(|| child(r));
+    let (sub_i, sub_o) = (b.sig(1), b.sig(1));
+    if sub.is_some() {
+        pool.push(sub_o);
+    }
+    for _ in 0..2 + r.below(6) {
+        let n = node(&mut b, r, &pool);
+        pool.push(n);
+    }
+    for (i, w) in widths.iter().enumerate() {
+        let name = if *w == 1 {
+            format!("q{i}")
+        } else {
+            format!("q{i}[{}:0]", w - 1)
+        };
+        // Sometimes a copy of the register before or a constant.
+        if i > 0 && widths[i - 1] == *w && r.pct(25) {
+            let mut p = b.0.regs[i - 1].clone();
+            (p.q, p.name) = (qs[i], RegName::parse(&name).unwrap());
+            b.0.regs.push(p);
+            continue;
+        }
+        if r.pct(15) {
+            let v = constant(r, *w, 0);
+            let d = if r.pct(60) { qs[i] } else { b.konst(v.clone()) };
+            let reset = r.pct(80);
+            let reg = b.reg(&name, clk, d, qs[i]);
+            reg.sync_rst = reset.then_some((rst, v));
+            continue;
+        }
+        let s = pool[pool.len() - 1 - r.below(pool.len().min(6))];
+        let d = b.fit(r, s, *w);
+        let en = r.pct(35).then(|| b.pick(r, &pool, 1));
+        let own = r.pct(35);
+        let sync = r.pct(40).then(|| {
+            let s = if own { b.pick(r, &pool, 1) } else { rst };
+            (s, constant(r, *w, 15))
+        });
+        let of_early = if own { b.pick(r, &early, 1) } else { rst };
+        let later = (sync.is_none() && r.pct(40)).then(|| {
+            let v = constant(r, *w, 15);
+            let l = if r.pct(70) { Level::High } else { Level::Low };
+            (of_early, l, b.konst(v))
+        });
+        let init = r.pct(12).then(|| constant(r, *w, 30));
+        // A clock gate, sometimes behind another one.
+        let mut gated = clk;
+        for _ in 0..[0, 0, 0, 1, 2][r.below(5)] {
+            let (en, te) = (b.pick(r, &pool, 1), b.pick(r, &pool, 1));
+            let gclk = b.sig(1);
+            b.0.clock_gates.push(ClockGate {
+                clk: gated,
+                en,
+                te,
+                gclk,
+            });
+            gated = gclk;
+        }
+        let reg = b.reg(&name, gated, d, qs[i]);
+        (reg.en, reg.sync_rst, reg.async_rst, reg.init) = (en, sync, later, init);
+    }
+    for name in ["y", "z"].iter().take(1 + r.below(2)) {
+        let s = pool[pool.len() - 1 - r.below(pool.len().min(4))];
+        if r.pct(20) {
+            let mut drivers = Vec::new();
+            for _ in 0..=r.below(2) {
+                let (en, d) = (b.pick(r, &pool, 1), b.pick(r, &pool, 1));
+                drivers.push(b.node(Op::Tristate { en, d }, &[], 1));
+            }
+            if r.pct(15) {
+                drivers.push(b.node(Op::Undriven, &[], 1));
+            }
+            let net = match drivers[..] {
+                [one] => one,
+                _ => b.node(Op::Resolve, &drivers, 1),
+            };
+            b.output(name, net);
+        } else {
+            b.output(name, s);
+        }
+    }
+    if let Some(o) = boxed {
+        let i = b.pick(r, &pool, 1);
+        b.cell(i, o, r.pct(50));
+    }
+    if let Some(o) = boxed2 {
+        let i = b.pick(r, &pool, 1);
+        b.cell_named("u1", i, o, r.pct(50));
+    }
+    let mut modules = Vec::new();
+    if let Some(sub) = sub {
+        let i = b.pick(r, &pool, 1);
+        let bind = b.node(Op::Slice { lo: 0, width: 1 }, &[i], 1);
+        let conn = |port: &str, dir, sig| Conn {
+            port: port.to_owned(),
+            dir,
+            sig,
+        };
+        b.0.insts.push(Inst {
+            name: net_inst_name("u_sub").unwrap(),
+            target: InstTarget::Module(ModuleId(1)),
+            conns: vec![
+                conn("clk", Dir::In, clk),
+                conn("i", Dir::In, bind),
+                conn("o", Dir::Out, sub_o),
+            ],
+        });
+        modules.push(sub);
+    }
+    let _ = sub_i;
+    modules.insert(0, b.0);
+    model(modules)
+}
+
+fn spec(steps: u32) -> MiterSpec {
+    MiterSpec {
+        clock: ClockSpec::One {
+            port: "clk".to_owned(),
+            edge: Edge::Pos,
+        },
+        resets: vec![("rst".to_owned(), Level::High)],
+        reset_steps: steps,
+        start_pairs: vec![],
+        constants: vec![],
+        ignored_outputs: vec![],
+    }
+}
+
+/// The values of the variables of `aig`, 64 assignments at once.
+fn sweep(aig: &Aig, of: &mut dyn FnMut(u32) -> u64) -> Vec<u64> {
+    let mut v = vec![0u64; aig.num_vars() as usize + 1];
+    for k in 1..=aig.num_vars() {
+        v[k as usize] = match aig.node(k) {
+            Some(ANode::And(a, b)) => word(&v, a) & word(&v, b),
+            _ => of(k),
+        };
+    }
+    v
+}
+
+fn word(v: &[u64], l: Lit) -> u64 {
+    v[l.var() as usize] ^ if l.is_negated() { u64::MAX } else { 0 }
+}
+
+/// Bit `k` of the assignments `block * 64 ..`.
+fn pattern(k: usize, block: usize) -> u64 {
+    const LOW: [u64; 6] = [
+        0xAAAA_AAAA_AAAA_AAAA,
+        0xCCCC_CCCC_CCCC_CCCC,
+        0xF0F0_F0F0_F0F0_F0F0,
+        0xFF00_FF00_FF00_FF00,
+        0xFFFF_0000_FFFF_0000,
+        0xFFFF_FFFF_0000_0000,
+    ];
+    if k < 6 {
+        LOW[k]
+    } else if block >> (k - 6) & 1 == 1 {
+        u64::MAX
+    } else {
+        0
+    }
+}
+
+/// What the implementation does with one gold register bit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    /// A flop of its own, complemented or not.
+    Flop(bool),
+    /// No flop: the bit is read as this value of another bit, or as a constant.
+    Is(usize, bool),
+    Constant(bool),
+}
+
+/// The register of the top behind gold bit `k`, when its name says so.
+fn gold_reg(m: &Model, s: &Step, k: usize) -> Option<Reg> {
+    if m.modules.len() > 1 {
+        return None;
+    }
+    m.modules[0].regs.get(s.gold[k].bit.reg as usize).cloned()
+}
+
+/// The implementation of gold by truth tables over the inputs, the cell output and the flops.
+fn implement(r: &mut R, m: &Model, s: &Step) -> Option<Model> {
+    let bits = s.gold.len();
+    let inputs: Vec<(String, u32)> = s
+        .aig
+        .inputs()
+        .filter(|(n, v)| *v <= s.gold_end && !n.starts_with("undefined"))
+        .map(|(n, v)| (n.to_owned(), v))
+        .collect();
+    if bits + inputs.len() > 10 {
+        return None;
+    }
+    let mut kept: Vec<Kept> = Vec::new();
+    for k in 0..bits {
+        let before = (0..k).rev().find(|j| matches!(kept[*j], Kept::Flop(_)));
+        kept.push(match (r.below(100), before) {
+            (0..10, Some(j)) => Kept::Is(j, r.pct(20)),
+            (10..18, _) => Kept::Constant(r.pct(50)),
+            (18..30, _) => Kept::Flop(true),
+            _ => Kept::Flop(false),
+        });
+    }
+    let flops: Vec<usize> = (0..bits)
+        .filter(|k| matches!(kept[*k], Kept::Flop(_)))
+        .collect();
+    let n = inputs.len() + flops.len();
+    // Every function of gold for every state that the kept flops give.
+    let roots: Vec<(Lit, Lit)> = s
+        .compares
+        .iter()
+        .map(|c| (c.gold, c.undefined))
+        .chain(s.gold.iter().map(|g| (g.next, g.undefined)))
+        .collect();
+    let size = 1usize << n;
+    let style = r.below(4);
+    let mut tables = vec![vec![false; size]; roots.len()];
+    let mut undef = tables.clone();
+    let xsrc = r.pct(15);
+    for block in 0..size.div_ceil(64) {
+        let flop = |k: usize| {
+            let at = flops.iter().position(|f| *f == k).unwrap();
+            pattern(inputs.len() + at, block)
+        };
+        let not = |x: u64, c: bool| if c { !x } else { x };
+        let v = sweep(&s.aig, &mut |v| {
+            if let Some(k) = s.gold.iter().position(|g| g.latch.var() == v) {
+                return match kept[k] {
+                    Kept::Flop(c) => not(flop(k), c),
+                    Kept::Is(j, c) => match kept[j] {
+                        Kept::Flop(d) => not(flop(j), c != d),
+                        _ => 0,
+                    },
+                    Kept::Constant(c) => not(0, c),
+                };
+            }
+            let at = inputs.iter().position(|i| i.1 == v);
+            at.map_or(0, |k| pattern(k, block))
+        });
+        for ((t, un), (value, undefined)) in tables.iter_mut().zip(&mut undef).zip(&roots) {
+            let (x, u) = (word(&v, *value), word(&v, *undefined));
+            for lane in 0..64.min(size - block * 64) {
+                un[block * 64 + lane] = u >> lane & 1 == 1;
+                t[block * 64 + lane] = match (u >> lane & 1 == 1, style) {
+                    (true, 0) => false,
+                    (true, 1) => true,
+                    (true, _) => r.pct(50),
+                    _ => x >> lane & 1 == 1,
+                };
+            }
+        }
+    }
+    for _ in 0..[0, 0, 0, 1, 1, 2][r.below(6)] {
+        let t = r.below(tables.len());
+        let at = r.below(size);
+        tables[t][at] ^= true;
+    }
+
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let top = &m.modules[0];
+    let mut index = Vec::new();
+    let mut of_name: BTreeMap<String, SigId> = BTreeMap::new();
+    for p in top.ports.iter().filter(|p| p.dir == Dir::In).skip(1) {
+        let w = top.sigs[p.sig.index()].width;
+        let name = p.name.to_string();
+        let whole = b.input(&name, w);
+        for lo in 0..w {
+            let bit = b.node(Op::Slice { lo, width: 1 }, &[whole], 1);
+            let n = if w == 1 {
+                name.clone()
+            } else {
+                format!("{name}[{lo}]")
+            };
+            of_name.insert(n, bit);
+        }
+    }
+    let cell_os: Vec<SigId> = s.boxes.iter().map(|_| b.sig(1)).collect();
+    for (x, o) in s.boxes.iter().zip(&cell_os) {
+        of_name.insert(format!("{}.o", x.inst), *o);
+    }
+    let blind = r.pct(50);
+    for (name, _) in &inputs {
+        index.push(*of_name.get(name)?);
+    }
+    let qs: Vec<SigId> = flops.iter().map(|_| b.sig(1)).collect();
+    index.extend(&qs);
+    // The input of a cell reads its output as 0: the cell may be combinational.
+    let table = |b: &mut B, t: &[bool], flip: bool, pin: Option<usize>| {
+        let one = |x: &bool| if *x == flip { Bit4::Zero } else { Bit4::One };
+        let c = b.konst(Bits4::new(t.iter().map(one).collect()));
+        let zero = b.bit(Bit4::Zero);
+        let of = |s: &SigId| match pin {
+            Some(p) if cell_os[p] == *s || (blind && cell_os.contains(s)) => zero,
+            _ => *s,
+        };
+        let msb: Vec<SigId> = index.iter().rev().map(of).collect();
+        let i = b.node(Op::Concat, &msb, n as u32);
+        let base = Base::Up;
+        b.node(Op::DynSlice { width: 1, base }, &[c, i], 1)
+    };
+    // The names of the flops, sometimes with two of them swapped or one unknown.
+    let name_of = |k: usize| {
+        let l = s.gold[k].latch.var();
+        let id = s.aig.latches().iter().position(|x| x.var == l).unwrap();
+        s.names
+            .iter()
+            .find(|x| x.0.index() == id)
+            .unwrap()
+            .2
+            .to_owned()
+    };
+    let mut names: Vec<String> = flops.iter().map(|k| name_of(*k)).collect();
+    if names.len() > 1 && r.pct(5) {
+        names.swap(0, 1);
+    }
+    for name in &mut names {
+        if r.pct(8) {
+            name.insert_str(0, "other_");
+        }
+    }
+    for ((k, q), name) in flops.iter().zip(&qs).zip(&names) {
+        let flip = matches!(kept[*k], Kept::Flop(true));
+        let t = s.compares.len() + k;
+        let mut d = table(&mut b, &tables[t], flip, None);
+        if xsrc && r.pct(40) {
+            let u = table(&mut b, &undef[t], false, None);
+            let x = b.bit(Bit4::X);
+            d = b.node(MUX, &[u, x, d], 1);
+        }
+        let g = gold_reg(m, s, *k);
+        let bitno = s.gold[*k].bit.bit as usize;
+        let inv = |x: Bit4| match x {
+            Bit4::Zero if flip => Bit4::One,
+            Bit4::One if flip => Bit4::Zero,
+            x => x,
+        };
+        let mut asy = None;
+        if let Some((_, l, _)) = g.as_ref().and_then(|g| g.async_rst.as_ref())
+            && r.pct(50)
+        {
+            let v = b.bit([Bit4::Zero, Bit4::One][r.below(2)]);
+            asy = Some((*of_name.get("rst").unwrap(), *l, v));
+        }
+        let init = g
+            .as_ref()
+            .and_then(|g| g.init.as_ref())
+            .filter(|_| r.pct(60))
+            .map(|i| Bits4::new(vec![inv(i.bits()[bitno])]));
+        let init = if r.pct(4) {
+            Some(constant(r, 1, 0))
+        } else {
+            init.filter(Bits4::is_two_valued)
+        };
+        let reg = b.reg(name, clk, d, *q);
+        (reg.async_rst, reg.init) = (asy, init);
+    }
+    let mut at = 0;
+    for p in top.ports.iter().filter(|p| p.dir == Dir::Out) {
+        let w = top.sigs[p.sig.index()].width as usize;
+        let name = p.name.to_string();
+        if s.compares[at].bit.strip_suffix(".en").is_some() {
+            let en = table(&mut b, &tables[at], false, None);
+            let d = table(&mut b, &tables[at + 1], false, None);
+            let net = b.node(Op::Tristate { en, d }, &[], 1);
+            b.output(&name, net);
+            at += 2;
+        } else {
+            let mut bits: Vec<SigId> = (0..w)
+                .map(|k| {
+                    let d = table(&mut b, &tables[at + k], false, None);
+                    if !(xsrc && r.pct(40)) {
+                        return d;
+                    }
+                    let u = table(&mut b, &undef[at + k], false, None);
+                    let x = b.bit(Bit4::X);
+                    b.node(MUX, &[u, x, d], 1)
+                })
+                .collect();
+            bits.reverse();
+            let y = b.node(Op::Concat, &bits, w as u32);
+            b.output(&name, y);
+            at += w;
+        }
+    }
+    for (p, o) in cell_os.iter().enumerate() {
+        let i = table(&mut b, &tables[at + p], false, Some(p));
+        b.cell_named(&s.boxes[p].inst, i, *o, false);
+        let gold = top.insts.iter().find_map(|i| match &i.target {
+            InstTarget::Cell(c) if i.name == net_inst_name(&s.boxes[p].inst).unwrap() => {
+                Some(c.clone())
+            }
+            _ => None,
+        });
+        b.0.insts.last_mut().unwrap().target = InstTarget::Cell(gold?);
+    }
+    if r.pct(30) {
+        // An output of impl only.
+        let k = r.below(tables.len());
+        let y = table(&mut b, &tables[k], false, None);
+        b.output("so", y);
+    }
+    Some(model(vec![b.0]))
+}
+
+/// Which bads of `aig` some run from a start reaches.
+fn reachable(aig: &Aig) -> Vec<bool> {
+    let latches = aig.latches();
+    let at: BTreeMap<u32, usize> = latches.iter().map(|l| l.var).zip(0..).collect();
+    let inputs: BTreeMap<u32, usize> = aig.inputs().map(|(_, v)| v).zip(0..).collect();
+    let free: Vec<usize> = (0..latches.len())
+        .filter(|k| latches[*k].init == Init::Free)
+        .collect();
+    let base: u64 = latches
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.init == Init::One)
+        .map(|(k, _)| 1u64 << k)
+        .sum();
+    let mut seen: BTreeSet<u64> = BTreeSet::new();
+    let mut stack = Vec::new();
+    for s in 0..1u64 << free.len() {
+        let state = free
+            .iter()
+            .enumerate()
+            .fold(base, |a, (i, k)| a | (s >> i & 1) << k);
+        if seen.insert(state) {
+            stack.push(state);
+        }
+    }
+    let lanes = 1usize << inputs.len();
+    let mask = if lanes >= 64 {
+        u64::MAX
+    } else {
+        (1 << lanes) - 1
+    };
+    let mut bad = vec![false; aig.bads().len()];
+    while let Some(state) = stack.pop() {
+        for block in 0..lanes.div_ceil(64) {
+            let v = sweep(aig, &mut |k| match at.get(&k) {
+                Some(l) if state >> l & 1 == 1 => u64::MAX,
+                Some(_) => 0,
+                None => pattern(inputs[&k], block),
+            });
+            for (b, (_, l)) in bad.iter_mut().zip(aig.bads()) {
+                *b |= word(&v, *l) & mask != 0;
+            }
+            let next: Vec<u64> = latches.iter().map(|l| word(&v, l.next)).collect();
+            for lane in 0..lanes.min(64) {
+                let to = next
+                    .iter()
+                    .enumerate()
+                    .fold(0, |a, (k, w)| a | (w >> lane & 1) << k);
+                if seen.insert(to) {
+                    stack.push(to);
+                }
+            }
+        }
+    }
+    bad
+}
+
+/// What the runs were.
+#[derive(Default, Debug)]
+struct Count {
+    decided: u32,
+    all_proved: u32,
+    some_proved: u32,
+    /// Bits that are not proved and that the miter shows a difference for.
+    differ: u32,
+    never: u32,
+    with_cell: u32,
+    with_cell_proved: u32,
+    asked_base: u32,
+    sub_module: u32,
+    impl_loop: u32,
+    faulty: u32,
+    faulty_proved: u32,
+    two_cells: u32,
+    missed_vacuous: u32,
+    missed_vacuous_all: u32,
+    free_inputs: u32,
+    no_reset: u32,
+}
+
+/// For each compared bit whether it reads, through the register bits that have a claim, an output
+/// of a library cell with an input that is not proved.
+fn reads_open_cell(s: &Step, found: &Found) -> Vec<bool> {
+    let open: BTreeSet<u32> = s
+        .boxes
+        .iter()
+        .filter(|b| b.inputs.iter().any(|k| !found.proved[*k]))
+        .flat_map(|b| b.outputs.iter().map(|l| l.var()))
+        .collect();
+    let through: BTreeMap<u32, [Lit; 2]> = s
+        .gold
+        .iter()
+        .filter(|g| {
+            let id = s.aig.latches().iter().position(|l| l.var == g.latch.var());
+            let name = s.names.iter().find(|n| Some(n.0.index()) == id).unwrap().2;
+            found.table.contains(&format!("register\tgold.{name}\t"))
+        })
+        .map(|g| (g.latch.var(), [g.next, g.undefined]))
+        .collect();
+    let reads = |c: &sc_equiv::model::step::Compare| {
+        let mut stack: Vec<u32> = [c.gold, c.undefined, c.imp].map(Lit::var).to_vec();
+        let mut seen = BTreeSet::new();
+        while let Some(v) = stack.pop() {
+            if open.contains(&v) {
+                return true;
+            }
+            if !seen.insert(v) {
+                continue;
+            }
+            if let Some(sc_equiv::aig::aig::Node::And(a, b)) = s.aig.node(v) {
+                stack.extend([a.var(), b.var()]);
+            }
+            stack.extend(through.get(&v).into_iter().flatten().map(|l| l.var()));
+        }
+        false
+    };
+    s.compares.iter().map(reads).collect()
+}
+
+/// Sometimes wrong entries of the register map.
+fn faults(r: &mut R, g: &Model, i: &Model, sp: &MiterSpec, rules: Rules) -> Vec<Fault> {
+    if r.pct(60) {
+        return vec![];
+    }
+    let s = one_step(g, i, sp, &rules, &BTreeSet::new()).unwrap();
+    let name = |l: Lit| {
+        let id = s
+            .aig
+            .latches()
+            .iter()
+            .position(|x| x.var == l.var())
+            .unwrap();
+        s.names
+            .iter()
+            .find(|x| x.0.index() == id)
+            .unwrap()
+            .2
+            .to_owned()
+    };
+    (0..=r.below(3))
+        .filter_map(|_| {
+            if s.gold.is_empty() {
+                return None;
+            }
+            let gold = name(s.gold[r.below(s.gold.len())].latch);
+            Some(match r.below(10) {
+                0 => Fault::NoEntry { gold },
+                1..=3 => Fault::Constant {
+                    gold,
+                    value: r.pct(50),
+                },
+                _ => {
+                    if s.imp.is_empty() {
+                        return None;
+                    }
+                    Fault::Entry {
+                        gold,
+                        flop: name(s.imp[r.below(s.imp.len())]),
+                        inverted: r.pct(40),
+                    }
+                }
+            })
+        })
+        .collect()
+}
+
+fn one(seed: u64, n: &mut Count) {
+    let mut rng = R(seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
+    let r = &mut rng;
+    let g = gold(r);
+    // A loop through the cell, or a net that a node reads, is refused by the model.
+    if verify(&g).is_err() {
+        return;
+    }
+    let mut sp = spec([0, 1, 1, 1, 1, 2, 3, 4][r.below(8)]);
+    match r.below(10) {
+        0 => sp.resets.clear(),
+        1 | 2 => sp.resets[0].1 = Level::Low,
+        _ => {}
+    }
+    if g.modules[0]
+        .ports
+        .iter()
+        .any(|p| p.name.to_string() == "tst")
+        && r.pct(70)
+    {
+        sp.constants = vec![("tst".to_owned(), r.pct(50))];
+    }
+    let rules = Rules::exact();
+    let Ok(s) = one_step(&g, &g, &sp, &rules, &BTreeSet::new()) else {
+        return;
+    };
+    let Some(imp) = implement(r, &g, &s) else {
+        return;
+    };
+    if verify(&imp).is_err() {
+        n.impl_loop += 1;
+        return;
+    }
+    if imp.modules[0]
+        .ports
+        .iter()
+        .any(|p| p.name.to_string() == "so")
+    {
+        sp.ignored_outputs = vec!["so".to_owned()];
+    }
+    let faults = faults(r, &g, &imp, &sp, rules);
+    n.faulty += u32::from(!faults.is_empty());
+    let found: Found = check_models(&g, &imp, &sp, &rules, seed, &faults)
+        .unwrap_or_else(|d| panic!("seed {seed}: {d:?}"));
+    sp.start_pairs.clone_from(&found.pairs);
+    let m = build(&g, &imp, &sp, &rules).unwrap_or_else(|d| panic!("seed {seed}: {d:?}"));
+    if m.model.latches().len() > 20 || m.model.num_inputs() > 12 {
+        return;
+    }
+    let both = one_step(&g, &imp, &sp, &rules, &BTreeSet::new()).unwrap();
+    for (k, reads) in reads_open_cell(&both, &found).into_iter().enumerate() {
+        assert!(
+            !(reads && found.proved[k]),
+            "seed {seed}: compared bit {k} is proved and reads a cell with an open input\n{}",
+            found.table
+        );
+    }
+    let bad = reachable(&m.model);
+    let cover = reachable(&m.cover);
+    assert_eq!(found.proved.len(), bad.len(), "seed {seed}");
+    for (k, o) in m.outputs.iter().enumerate() {
+        assert!(
+            !(found.proved[k] && bad[k]),
+            "seed {seed}: `{}` is proved, and a run from reset shows a difference\n{}",
+            o.bit,
+            found.table
+        );
+        // The cover of a cell input counts the reset phase too, the report the steps after it.
+        let after_phase = o.kind != BadKind::CellInput || sp.reset_steps <= 1;
+        assert!(
+            !(found.never_defined[k] && cover[k] && after_phase),
+            "seed {seed}: `{}` is called never defined, and a run defines it",
+            o.bit
+        );
+    }
+    let proved = found.proved.iter().filter(|p| **p).count();
+    let missed = (0..bad.len()).any(|k| found.proved[k] && found.defined[k] && !cover[k]);
+    n.missed_vacuous += u32::from(missed);
+    n.missed_vacuous_all += u32::from(missed && proved == bad.len());
+    n.faulty_proved += u32::from(!faults.is_empty() && proved > 0);
+    n.two_cells += u32::from(s.boxes.len() > 1);
+    n.free_inputs += u32::from(m.model.inputs().any(|i| i.0.starts_with("free")));
+    n.no_reset += u32::from(sp.resets.is_empty());
+    n.decided += 1;
+    n.all_proved += u32::from(proved == bad.len());
+    n.some_proved += u32::from(proved > 0 && proved < bad.len());
+    n.differ += u32::from(bad.iter().any(|b| *b));
+    n.never += u32::from(found.never_defined.contains(&true));
+    n.with_cell += u32::from(!s.boxes.is_empty());
+    n.with_cell_proved += u32::from(!s.boxes.is_empty() && proved == bad.len());
+    n.asked_base += u32::from(found.base.0 > 0);
+    n.sub_module += u32::from(g.modules.len() > 1);
+}
+
+/// `SC_CONES_RUNS` and `SC_CONES_SEED` set another range of seeds, for a longer run by hand.
+#[test]
+fn a_proved_bit_has_no_reachable_difference() {
+    let env = |name: &str, d: u64| std::env::var(name).map_or(d, |v| v.parse().unwrap());
+    let (from, runs) = (env("SC_CONES_SEED", 1), env("SC_CONES_RUNS", 1500));
+    let mut n = Count::default();
+    for seed in from..from + runs {
+        one(seed, &mut n);
+    }
+    println!("{n:?}");
+    // The runs reach every part of the check.
+    let least = u32::try_from(runs / 100).unwrap();
+    for (what, k) in [
+        ("decided", n.decided / 20),
+        ("all proved", n.all_proved / 5),
+        ("some proved", n.some_proved),
+        ("different", n.differ / 5),
+        ("never defined", n.never),
+        ("with a cell", n.with_cell / 5),
+        ("with a cell and proved", n.with_cell_proved),
+        ("with a question in the reset phase", n.asked_base),
+        ("with a sub-module", n.sub_module / 5),
+    ] {
+        assert!(k >= least / 2, "too few runs {what}: {n:?}");
+    }
+}
+
+/// Every op is monotone: a defined result bit stays when an x of an operand becomes 0 or 1. The
+/// graph with structurally defined operands gives the same function.
+#[test]
+fn cones_random_ops_are_monotone() {
+    use sc_equiv::model::blast::{Encoding, XLit, comb_fused};
+    let runs: u64 = std::env::var("SC_MONO").map_or(3000, |v| v.parse().unwrap());
+    let (mut refused, mut done, mut checks) = (0u32, 0u32, 0u64);
+    for seed in 0..runs {
+        let r = &mut R(seed.wrapping_mul(0x9E37_79B9));
+        let mut b = B::new("top");
+        let ins: Vec<SigId> = (0..3).map(|k| b.input(&format!("i{k}"), 2)).collect();
+        let mut pool = ins.clone();
+        if r.pct(40) {
+            let c = constant(r, 2, 40);
+            pool.push(b.konst(c));
+        }
+        for _ in 0..=r.below(3) {
+            let n = node(&mut b, r, &pool);
+            pool.push(n);
+        }
+        let o = *pool.last().unwrap();
+        b.output("y", o);
+        let m = b.0;
+        let mut aig = sc_equiv::aig::AigBuilder::new();
+        let mut inputs = BTreeMap::new();
+        let mut plain = BTreeMap::new();
+        for s in &ins {
+            let bits: Vec<XLit> = (0..2)
+                .map(|_| XLit {
+                    v: aig.input("v"),
+                    x: aig.input("x"),
+                })
+                .collect();
+            plain.insert(
+                *s,
+                bits.iter().map(|b| XLit::defined(b.v)).collect::<Vec<_>>(),
+            );
+            inputs.insert(*s, bits);
+        }
+        let rules = Rules::exact();
+        let a = comb_fused(&m, Encoding::Dual, &rules, &mut aig, &inputs, &[o]);
+        let p = comb_fused(&m, Encoding::Dual, &rules, &mut aig, &plain, &[o]);
+        let (Ok(a), Ok(p)) = (a, p) else {
+            refused += 1;
+            continue;
+        };
+        done += 1;
+        let (a, p) = (a.sigs[&o].clone(), p.sigs[&o].clone());
+        let n = aig.num_inputs();
+        let aig = aig.finish().unwrap();
+        let vars: Vec<u32> = aig.inputs().map(|i| i.1).collect();
+        assert_eq!(n, 12);
+        // All 4096 assignments: (value, x) of each output bit.
+        let mut out = vec![vec![(false, false, false, false); 4096]; a.len()];
+        for block in 0..64 {
+            let v = sweep(&aig, &mut |k| {
+                pattern(vars.iter().position(|x| *x == k).unwrap(), block)
+            });
+            for (o, (a, p)) in out.iter_mut().zip(a.iter().zip(&p)) {
+                let w = [a.v, a.x, p.v, p.x].map(|l| word(&v, l));
+                for lane in 0..64 {
+                    let g = |k: usize| w[k] >> lane & 1 == 1;
+                    o[block * 64 + lane] = (g(0), g(1), g(2), g(3));
+                }
+            }
+        }
+        for (bit, o) in out.iter().enumerate() {
+            for at in 0..4096usize {
+                let (v, x, pv, px) = o[at];
+                if at & 0xAAA == 0 {
+                    assert!(
+                        x == px && (x || v == pv),
+                        "seed {seed} bit {bit} at {at:03x}: structure {m:?}"
+                    );
+                }
+                if x {
+                    continue;
+                }
+                for k in 0..6 {
+                    if at >> (2 * k + 1) & 1 == 0 {
+                        continue;
+                    }
+                    for val in 0..2usize {
+                        let to = at & !(3 << (2 * k)) | val << (2 * k);
+                        checks += 1;
+                        assert!(
+                            !o[to].1 && o[to].0 == v,
+                            "seed {seed} bit {bit} at {at:03x} to {to:03x}: not monotone {m:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    println!("done {done} refused {refused} checks {checks}");
+}

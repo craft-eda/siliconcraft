@@ -1,0 +1,229 @@
+//! The register map: what stands for each gold register bit in a state of the netlist.
+//!
+//! An entry is a flop of the netlist, its complement, or a constant. Several bits may name one
+//! flop, so a register that synthesis merged or found constant is an entry and needs no lemma.
+//! The entries come from the names, then from the record of synthesis, then from simulation
+//! ([`super::guess`]). Nothing here is trusted: a wrong entry gives a point that does not hold. A bit
+//! without an entry is a free variable of the points, and the run says how many there are.
+//!
+//! Cost: linear in the names and the entries of the record.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use sc_equiv_aig::Lit;
+use sc_equiv_model::step::Step;
+use sc_equiv_search::candidate::Candidate;
+use sc_equiv_search::names::name_pairs;
+use sc_equiv_search::record::{Record, seeds_of};
+use sc_equiv_search::regpair::register_pairs;
+
+/// Where an entry comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Source {
+    /// The names of the register bits.
+    Name,
+    /// The record of synthesis.
+    Record,
+    /// Simulation, see [`super::guess`].
+    Samples,
+    /// A seeded error of a test.
+    Seeded,
+}
+
+impl Source {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Record => "record",
+            Self::Samples => "samples",
+            Self::Seeded => "seeded",
+        }
+    }
+}
+
+/// One entry.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Entry {
+    /// A register bit of the netlist, its complement, or a constant.
+    pub(super) to: Lit,
+    pub(super) source: Source,
+}
+
+/// The map, by position in [`Step::gold`].
+#[derive(Clone, Debug)]
+pub(super) struct RegisterMap {
+    entries: Vec<Option<Entry>>,
+    /// By variable: the position of a gold register bit plus one, 0 for any other variable.
+    at: Vec<u32>,
+}
+
+impl RegisterMap {
+    /// The map without an entry.
+    pub(super) fn empty(step: &Step) -> RegisterMap {
+        let mut at = vec![0; step.aig.num_vars() as usize + 1];
+        for (g, k) in step.gold.iter().zip(1..) {
+            at[g.latch.var() as usize] = k;
+        }
+        RegisterMap {
+            entries: vec![None; step.gold.len()],
+            at,
+        }
+    }
+
+    /// The same map on `to`, another encoding of the designs of `from`.
+    pub(super) fn carry(&self, from: &Step, to: &Step) -> RegisterMap {
+        let at: BTreeMap<u32, usize> = from.imp.iter().map(|l| l.var()).zip(0..).collect();
+        let mut out = RegisterMap::empty(to);
+        for (new, e) in out.entries.iter_mut().zip(&self.entries) {
+            *new = e.map(|e| match at.get(&e.to.var()) {
+                Some(k) => Entry {
+                    to: Lit::new(to.imp[*k].var(), e.to.is_negated()),
+                    ..e
+                },
+                None => e,
+            });
+        }
+        out
+    }
+
+    /// The gold register bit of variable `v`, by position in [`Step::gold`].
+    pub(super) fn bit(&self, v: u32) -> Option<usize> {
+        (self.at[v as usize] as usize).checked_sub(1)
+    }
+
+    pub(super) fn entry(&self, bit: usize) -> Option<Entry> {
+        self.entries[bit]
+    }
+
+    /// What stands for variable `v` when it is a gold register bit with an entry.
+    pub(super) fn stands_for(&self, v: u32) -> Option<Lit> {
+        Some(self.entries[self.bit(v)?]?.to)
+    }
+
+    pub(super) fn without_entry(&self) -> usize {
+        self.entries.iter().filter(|e| e.is_none()).count()
+    }
+
+    pub(super) fn remove(&mut self, bit: usize) {
+        self.entries[bit] = None;
+    }
+
+    /// Puts an entry in place of any other one.
+    pub(super) fn set(&mut self, bit: usize, entry: Entry) {
+        self.entries[bit] = Some(entry);
+    }
+
+    /// Adds an entry for the gold register bit `gold` when it has none. `to` must be a register
+    /// bit of the netlist or a constant; anything else is left out.
+    fn add(&mut self, step: &Step, gold: Lit, to: Lit, source: Source) -> bool {
+        let Some(bit) = self.bit(gold.var()) else {
+            return false;
+        };
+        let flop = to.var() > step.gold_end && super::view::next_of(&step.aig, to.var()).is_some();
+        if self.entries[bit].is_some() || !(to.is_const() || flop) {
+            return false;
+        }
+        let to = if gold.is_negated() { !to } else { to };
+        self.entries[bit] = Some(Entry { to, source });
+        true
+    }
+
+    /// Adds the entries of the names and of the record.
+    pub(super) fn add_named(&mut self, step: &Step, record: Option<&Record>) {
+        let names = &step.names;
+        let inverted = |id| Some(names.is_inverted(id));
+        let pairs = name_pairs(&step.aig, names)
+            .into_iter()
+            .filter(|c| match c {
+                // The name of a flop that is read through its inverted output is the name of the
+                // complement: the register pairs have the polarity.
+                Candidate::Equal(_, i) => !is_inverted(step, *i),
+                _ => false,
+            })
+            .collect::<Vec<_>>();
+        let regs = register_pairs(&step.aig, names, &inverted);
+        for c in regs.candidates.iter().chain(&pairs) {
+            match *c {
+                Candidate::Equal(g, i) => self.add(step, g, i, Source::Name),
+                Candidate::Inverse(g, i) => self.add(step, g, !i, Source::Name),
+                _ => false,
+            };
+        }
+        let Some(record) = record else { return };
+        let seeds = seeds_of(record, &step.aig, names);
+        for c in &seeds.consts {
+            if let Candidate::Const(l, v) = *c {
+                self.add(step, l, constant(v), Source::Record);
+            }
+        }
+        self.spread(step, &seeds.merges);
+    }
+
+    /// Spreads the entries along relations between gold register bits: a bit that is equal to a
+    /// bit with an entry, or its complement, gets the same one. Breadth first from the bits with
+    /// an entry, so each relation is read at most twice.
+    fn spread(&mut self, step: &Step, merges: &[Candidate]) {
+        let mut next: BTreeMap<u32, Vec<(Lit, bool)>> = BTreeMap::new();
+        for c in merges {
+            let (a, b, same) = match *c {
+                Candidate::Equal(a, b) => (a, b, true),
+                Candidate::Inverse(a, b) => (a, b, false),
+                _ => continue,
+            };
+            let same = same != (a.is_negated() != b.is_negated());
+            next.entry(a.var())
+                .or_default()
+                .push((Lit::new(b.var(), false), same));
+            next.entry(b.var())
+                .or_default()
+                .push((Lit::new(a.var(), false), same));
+        }
+        let mut queue: VecDeque<u32> = step
+            .gold
+            .iter()
+            .map(|g| g.latch.var())
+            .filter(|v| self.stands_for(*v).is_some() && next.contains_key(v))
+            .collect();
+        while let Some(v) = queue.pop_front() {
+            let Some(to) = self.stands_for(v) else {
+                continue;
+            };
+            for &(u, same) in next.get(&v).map(Vec::as_slice).unwrap_or_default() {
+                if self.add(step, u, if same { to } else { !to }, Source::Record) {
+                    queue.push_back(u.var());
+                }
+            }
+        }
+    }
+
+    /// The flops that stand for other bits of the register of gold bit `bit`, by variable, the
+    /// nearest bit first.
+    pub(super) fn near(&self, step: &Step, bit: usize) -> Vec<u32> {
+        let g = &step.gold[bit];
+        let first = bit - g.bit.bit as usize;
+        let mut near: Vec<(u32, u32)> = step.gold[first..]
+            .iter()
+            .zip(first..)
+            .take_while(|(o, _)| o.bit.reg == g.bit.reg)
+            .filter_map(|(o, k)| {
+                let e = self.entries[k]?;
+                (!e.to.is_const()).then_some((o.bit.bit.abs_diff(g.bit.bit), e.to.var()))
+            })
+            .collect();
+        near.sort_unstable();
+        near.into_iter().map(|n| n.1).collect()
+    }
+}
+
+/// Whether the name of a register bit is the name of the complement of its value.
+fn is_inverted(step: &Step, l: Lit) -> bool {
+    match step.aig.node(l.var()) {
+        Some(sc_equiv_aig::aig::Node::Latch(id)) => step.names.is_inverted(id),
+        _ => false,
+    }
+}
+
+/// The literal of a constant.
+pub(super) fn constant(one: bool) -> Lit {
+    if one { Lit::TRUE } else { Lit::FALSE }
+}

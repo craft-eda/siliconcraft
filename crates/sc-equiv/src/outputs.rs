@@ -8,6 +8,7 @@
 //! equiv/register-unmatched.txt the names of the registers the pairing by name left unmatched, netlist runs
 //! equiv/drops.tsv              the dropped items of the loops with their provenance, and the kept lemmas
 //! equiv/roots.tsv              the roots of the drops with the registers that carry an x in their witness
+//! equiv/points.tsv             the claims of the engine `cones` with their register map entries
 //! equiv/report.txt              the diagnostics and the counts, for a reader
 //! equiv/cert/model.aig          the miter, every bad
 //! equiv/cert/witness.aig        the witness of the lemmas
@@ -71,6 +72,12 @@ impl Layout {
     #[must_use]
     pub fn rounds(&self) -> PathBuf {
         self.root.join("rounds.jsonl")
+    }
+
+    /// `equiv/points.tsv`: one row for each claim of the engine `cones`.
+    #[must_use]
+    pub fn points(&self) -> PathBuf {
+        self.root.join("points.tsv")
     }
 
     /// `equiv/report.txt`.

@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use crate::common::{netlist_job, no_runner, runner};
+use crate::common::{cones_agree, netlist_job, no_runner, runner};
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::{NetlistJob, Report, run_netlist};
@@ -55,6 +55,7 @@ fn assert_equivalent(gold: &str, text: &str, outputs: u64) {
         );
     }
     assert_eq!(rn.calls().len(), 1, "the certificate was asked for once");
+    cones_agree(&clocked(d.path(), gold, text), RunStatus::Equivalent);
     let eq = d.path().join("equiv");
     for f in [
         "verdict.json",
@@ -93,6 +94,7 @@ fn run_different(gold: &str, text: &str) -> Report {
         r.diagnostics
     );
     assert_eq!(r.verdict.counts().internal_errors, 0);
+    cones_agree(&clocked(d.path(), gold, text), RunStatus::Different);
     r
 }
 

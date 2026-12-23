@@ -118,6 +118,7 @@ fn assert_equivalent(gold: &str, text: &str, clocked_run: bool) {
         );
     }
     assert_eq!(rn.calls().len(), 1, "the certificate was asked for once");
+    common::cones_agree(&j, RunStatus::Equivalent);
     let eq = d.path().join("equiv");
     for f in [
         "verdict.json",

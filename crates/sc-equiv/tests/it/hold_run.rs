@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::common::{netlist_job, no_runner, runner};
+use crate::common::{cones_agree, netlist_job, no_runner, runner};
 use sc_equiv::aig::read_trace;
 use sc_equiv::codes::{EQV0004, EQV0007, EQV0016};
 use sc_equiv::model::ir::{Edge, Level};
@@ -78,6 +78,7 @@ fn proved(gold: &str) -> (tempfile::TempDir, Report) {
         1,
         "{gold}: the certificate was asked for once"
     );
+    cones_agree(&job(d.path(), gold, 1), RunStatus::Equivalent);
     (d, r)
 }
 
@@ -107,6 +108,7 @@ fn not_proved(gold: &str, steps: u32) {
     assert!(rn.calls().is_empty(), "{gold}: no certificate");
     let t = std::fs::read_to_string(d.path().join("equiv/cex/b0.witness")).unwrap();
     assert!(read_trace(&t).is_ok(), "{gold}");
+    cones_agree(&job(d.path(), gold, steps), RunStatus::Undecided);
 }
 
 #[test]

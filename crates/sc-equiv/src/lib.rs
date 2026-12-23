@@ -12,6 +12,7 @@ pub mod cert;
 pub mod clock;
 pub mod codes;
 mod cone;
+pub mod cones;
 mod drops;
 pub mod facts;
 pub mod outputs;

@@ -1,0 +1,320 @@
+//! The base: does the map hold at the end of the reset phase?
+//!
+//! The points say that a step keeps the map. The base says that it holds after the
+//! `equiv.reset_steps` steps with the listed resets active, from every start of the netlist and
+//! every start of gold that the check does not choose. From then on the points carry it.
+//!
+//! The check chooses the start of a gold register bit only by the rule "paired start": a bit without
+//! an initial value whose entry is a flop without one starts at the start of that flop. Every other
+//! bit has its initial value, or any value (a bit that the map says is constant, for example).
+//!
+//! The steps of the reset phase are taken one by one. `H` is the set of the register bits for
+//! which the map holds. In a step a bit whose proved point reads bits of `H` only is in `H` after
+//! the step; no question is asked. For every other bit the claim of its point is asked on the
+//! unrolled logic, from the starts on, with the resets at their active level. A bit for which it is
+//! not proved carries its own logic to the next step, where an undefined value is the value of the
+//! netlist (a start of gold is free to take it).
+//!
+//! The input pins of the library cells that are not modelled are claims of every step, the reset
+//! phase included: their outputs are shared only while both sides fed them the same values so far.
+//!
+//! Cost: a step without a question costs one walk over the graph. A step with questions adds the
+//! logic they read, which the constants of the resets fold.
+
+use std::collections::BTreeMap;
+
+use sc_api::diag::Diagnostic;
+use sc_equiv_aig::aig::Node;
+use sc_equiv_aig::{Init, Lit};
+use sc_equiv_model::miter::BadKind;
+use sc_equiv_model::step::Step;
+use sc_kernel::Job;
+use sc_prove::{Cone, Goal, Verdict};
+
+use super::Run;
+use super::exact::Walk;
+use super::fill::Forms;
+use super::graph::{Edge, Graph, literal};
+use super::map::RegisterMap;
+use super::points::{Effort, Point, What, Work, ask};
+use super::view::{Logic, get, next_of, reached, run};
+
+/// What the base found.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Base {
+    /// The gold register bits for which the map is not proved after the reset phase.
+    pub(super) registers: Vec<usize>,
+    /// The compared bits of cell input pins that are not proved in some step of the phase.
+    pub(super) pins: Vec<usize>,
+    /// The claims asked on unrolled logic.
+    pub(super) asked: u64,
+    /// The claims that folding decided.
+    pub(super) folded: u64,
+    pub(super) work: Work,
+}
+
+/// Whether the start of gold bit `k` agrees with its entry in step 0.
+fn starts_right(step: &Step, map: &RegisterMap, k: usize) -> bool {
+    let Some(e) = map.entry(k) else {
+        return false;
+    };
+    let g = &step.gold[k];
+    let value = |i: Init| match i {
+        Init::Zero => Some(false),
+        Init::One => Some(true),
+        Init::Free => None,
+    };
+    if e.to.is_const() {
+        return value(g.start) == Some(e.to == Lit::TRUE);
+    }
+    let imp = match step.aig.node(e.to.var()) {
+        Some(Node::Latch(id)) => step.aig.latch(id).map(|l| l.init),
+        _ => None,
+    };
+    match imp.map(value) {
+        // The rule "paired start".
+        Some(None) => !g.has_init,
+        Some(Some(v)) => value(g.start) == Some(v != e.to.is_negated()),
+        None => false,
+    }
+}
+
+/// The question of claims over one graph.
+pub(super) fn cone_of(
+    graph: &Graph,
+    claims: &[(usize, Edge, Edge)],
+) -> Result<(Cone, Vec<Goal>), Diagnostic> {
+    let too_large = |e: sc_prove::ConeError| {
+        Diagnostic::new(
+            crate::codes::EQV0004,
+            format!("the logic of a question: {e}"),
+        )
+    };
+    let live = graph.reached(claims.iter().flat_map(|c| [c.1, c.2]));
+    let leaves: Vec<usize> = (0..live.len())
+        .filter(|n| live[*n] && graph.is_leaf(*n))
+        .collect();
+    let mut cone = Cone::new(u32::try_from(leaves.len()).unwrap_or(u32::MAX), graph.len());
+    let mut at = vec![sc_prove::Lit::FALSE; graph.len()];
+    for (n, k) in leaves.iter().zip(0..) {
+        at[*n] = cone.leaf(k).map_err(too_large)?;
+    }
+    graph.copy(&live, &mut cone, &mut at).map_err(too_large)?;
+    let goals = claims
+        .iter()
+        .map(|(_, a, b)| Goal::Equal(literal(&at, *a), literal(&at, *b)))
+        .collect();
+    Ok((cone, goals))
+}
+
+/// The state of the unrolling before a step.
+#[derive(Default)]
+struct State {
+    /// The register bits of the netlist, by variable.
+    netlist: BTreeMap<u32, Edge>,
+    /// The gold register bits for which the map is not known to hold, by position.
+    gold: BTreeMap<u32, Edge>,
+}
+
+/// What stays the same over the steps of the reset phase.
+struct Phase<'a> {
+    step: &'a Step,
+    map: &'a RegisterMap,
+    forms: &'a Forms,
+    points: &'a [Point],
+    effort: &'a Effort,
+    job: &'a Job,
+    /// The active level of each reset input, by variable.
+    levels: BTreeMap<u32, bool>,
+}
+
+fn start_of(graph: &mut Graph, i: Init) -> Edge {
+    match i {
+        Init::Zero => Edge::FALSE,
+        Init::One => Edge::TRUE,
+        Init::Free => graph.leaf(),
+    }
+}
+
+impl Phase<'_> {
+    /// The state before step 0. `holds` says which gold bits start where the map says.
+    fn start(&self, graph: &mut Graph, bits: &[usize], holds: &[bool]) -> State {
+        let mut state = State::default();
+        for l in &self.step.imp {
+            let init = match self.step.aig.node(l.var()) {
+                Some(Node::Latch(id)) => self.step.aig.latch(id).map_or(Init::Free, |l| l.init),
+                _ => Init::Free,
+            };
+            state.netlist.insert(l.var(), start_of(graph, init));
+        }
+        for k in bits.iter().filter(|k| !holds[**k]) {
+            let e = start_of(graph, self.step.gold[*k].start);
+            state.gold.insert(index(*k), e);
+        }
+        state
+    }
+
+    /// The value of register bit or input `v` in a step from `state`.
+    fn leaf(&self, graph: &mut Graph, state: &State, holds: &[bool], v: u32) -> Edge {
+        let Some(k) = self.map.bit(v) else {
+            if let Some(e) = state.netlist.get(&v) {
+                return *e;
+            }
+            return match self.levels.get(&v) {
+                Some(true) => Edge::TRUE,
+                Some(false) => Edge::FALSE,
+                None => graph.leaf(),
+            };
+        };
+        match self.map.entry(k) {
+            // A bit without an entry is any value in every step.
+            None => graph.leaf(),
+            Some(_) if !holds[k] => state.gold[&index(k)],
+            Some(e) if e.to.is_const() => Edge::FALSE.flip(e.to == Lit::TRUE),
+            Some(e) => state.netlist[&e.to.var()].flip(e.to.is_negated()),
+        }
+    }
+
+    /// Takes one step from `state` and asks the points `open` on it. Returns the position in
+    /// `open` of each claim that is not proved, and the next state, which is empty in the last step.
+    fn take(
+        &self,
+        graph: &mut Graph,
+        state: &State,
+        holds: &[bool],
+        open: &[usize],
+        last: bool,
+        out: &mut Base,
+    ) -> Result<(Vec<usize>, State), Diagnostic> {
+        let netlist_next = || {
+            self.step
+                .imp
+                .iter()
+                .filter(|_| !last)
+                .filter_map(|l| Some((l.var(), next_of(&self.step.aig, l.var())?)))
+        };
+        let roots = open
+            .iter()
+            .flat_map(|p| self.points[*p].lits())
+            .chain(netlist_next().map(|n| n.1));
+        let live = reached(self.step, self.forms, roots);
+        let vals = run(self.step, self.forms, &live, graph, &mut |g, v| {
+            self.leaf(g, state, holds, v)
+        });
+        let rows: Vec<[Edge; 3]> = open
+            .iter()
+            .map(|p| self.points[*p].lits().map(|l| get(graph, &vals, l)))
+            .collect();
+        let mut claims = Vec::new();
+        for (k, [gold, undefined, imp]) in rows.iter().enumerate() {
+            let sides = (graph.or(*gold, *undefined), graph.or(*imp, *undefined));
+            if sides.0 == sides.1 {
+                out.folded += 1;
+            } else {
+                claims.push((k, sides.0, sides.1));
+            }
+        }
+        let mut wrong = Vec::new();
+        if !claims.is_empty() {
+            let (cone, goals) = cone_of(graph, &claims)?;
+            let (verdicts, work) = ask(&cone, &goals, self.effort, self.job)?;
+            out.asked += goals.len() as u64;
+            out.work = out.work.plus(work);
+            wrong.extend(
+                claims
+                    .iter()
+                    .zip(&verdicts)
+                    .filter(|(_, v)| !matches!(v, Verdict::Proved { .. }))
+                    .map(|(c, _)| c.0),
+            );
+        }
+        let mut next = State::default();
+        if !last {
+            for (v, n) in netlist_next() {
+                next.netlist.insert(v, get(graph, &vals, n));
+            }
+            for k in &wrong {
+                if let What::Register(bit) = self.points[open[*k]].what {
+                    // An undefined value is the one of the netlist.
+                    let [gold, undefined, imp] = rows[*k];
+                    let e = graph.mux(&undefined, &imp, &gold);
+                    next.gold.insert(index(bit), e);
+                }
+            }
+        }
+        Ok((wrong, next))
+    }
+}
+
+/// Checks the base for the register bits that `points` read. `proved` says which points hold.
+///
+/// # Errors
+/// A diagnostic of the job, or of logic that is too large.
+pub(super) fn check(this: &Run<'_>, points: &[Point], proved: &[bool]) -> Result<Base, Diagnostic> {
+    let (step, map) = (this.step, &this.map);
+    let reset_steps = this.cfg.reset_steps;
+    let walk = Walk::new(step, &this.forms, points);
+    let phase = Phase {
+        step,
+        map,
+        forms: &this.forms,
+        points,
+        effort: &this.effort,
+        job: this.job,
+        levels: step.resets.iter().map(|r| (r.2.var(), r.1)).collect(),
+    };
+    let mut out = Base::default();
+    // The register bits with a point, which are those with an entry that a cone reads.
+    let bits: Vec<usize> = points
+        .iter()
+        .filter_map(|p| match p.what {
+            What::Register(k) => Some(k),
+            What::Compare(_) => None,
+        })
+        .collect();
+    let mut holds = vec![true; step.gold.len()];
+    for k in &bits {
+        holds[*k] = starts_right(step, map, *k);
+    }
+    let mut graph = Graph::new();
+    let mut state = phase.start(&mut graph, &bits, &holds);
+    for t in 0..reset_steps {
+        let wrong = bits.iter().filter(|k| !holds[**k]);
+        let reads_wrong = walk.reading(wrong.map(|k| step.gold[*k].latch));
+        let open: Vec<usize> = (0..points.len())
+            .filter(|p| {
+                let asked = match points[*p].what {
+                    What::Register(_) => true,
+                    What::Compare(k) => step.compares[k].kind == BadKind::CellInput,
+                };
+                asked && (reads_wrong[*p] || !proved[*p])
+            })
+            .collect();
+        if open.is_empty() {
+            // Every bit and every pin holds after this step, and so in every later one.
+            holds.fill(true);
+            break;
+        }
+        let last = t + 1 == reset_steps;
+        let (wrong, next) = phase.take(&mut graph, &state, &holds, &open, last, &mut out)?;
+        state = next;
+        holds.fill(true);
+        for k in wrong {
+            match points[open[k]].what {
+                What::Compare(pin) => out.pins.push(pin),
+                What::Register(bit) => holds[bit] = false,
+            }
+        }
+        if !out.pins.is_empty() {
+            // The two sides fed a cell different values: its outputs are not one value any more.
+            break;
+        }
+    }
+    out.registers = bits.into_iter().filter(|k| !holds[*k]).collect();
+    Ok(out)
+}
+
+/// A position as a key.
+fn index(k: usize) -> u32 {
+    u32::try_from(k).unwrap_or(u32::MAX)
+}

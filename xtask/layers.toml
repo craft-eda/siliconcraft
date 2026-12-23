@@ -246,7 +246,10 @@ build-allow = []
 "sc-equiv-word" = ["sc-api", "sc-core", "sc-aiger", "sc-word"]
 "sc-equiv-rtl" = ["sc-api", "sc-core", "sc-aiger", "sc-slang", "sc-worker"]
 "sc-equiv-search" = ["sc-api", "sc-core", "sc-aiger", "sc-sat", "sc-check", "sc-kernel", "sc-sim"]
-"sc-equiv" = ["sc-api", "sc-liberty", "sc-verilog", "sc-worker", "sc-kernel"]
+# `sc-prove` is the proof engine that synthesis uses too. The application asks it for the engine
+# `cones`, whose result says that no certificate was checked; the crates that give the designs their
+# meaning (`-model`, `-rtl`, `-word`, `-net`) may not depend on it.
+"sc-equiv" = ["sc-api", "sc-liberty", "sc-verilog", "sc-worker", "sc-kernel", "sc-prove"]
 
 # Per group crate: the external (non-workspace) crates it may depend on, as normal, build or dev
 # dependencies. Default deny: a dependency that is not listed fails, and so does a listed one
@@ -385,6 +388,24 @@ why = "no equivalence crate reads the database: it gets the Liberty parse model 
 [isolated.equiv.paths.sc-check]
 allow = ["Patterns", "patterns"]
 why = "sc-check may suggest patterns, never decide or rewrite: its comparison is two-valued"
+
+[isolated.equiv.paths.sc-prove]
+allow = [
+  "Budget",
+  "Cause",
+  "Cone",
+  "ConeError",
+  "Goal",
+  "Lit",
+  "MEMBER_TRIES",
+  "ProveError",
+  "ProveOpts",
+  "SharedOpts",
+  "Task",
+  "Verdict",
+  "prove_shared",
+]
+why = "the check of one cone at a time asks the shared engine about graphs it built itself; the parts of the engine that synthesis uses (linear forms, patterns, the proof list) are not part of the question"
 
 [isolated.equiv.paths.sc-sat]
 allow = [

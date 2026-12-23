@@ -56,7 +56,7 @@ The checker owns the meaning of its verdict and shares only plumbing, with one e
 | `sc-equiv-word` | `sc-api`, `sc-core`, `sc-aiger`, `sc-word` |
 | `sc-equiv-rtl` | `sc-api`, `sc-core`, `sc-aiger`, `sc-slang`, `sc-worker` |
 | `sc-equiv-search` | `sc-api`, `sc-core`, `sc-aiger`, `sc-sat`, `sc-check`, `sc-kernel`, `sc-sim` |
-| `sc-equiv` | `sc-api`, `sc-liberty`, `sc-verilog`, `sc-worker`, `sc-kernel` |
+| `sc-equiv` | `sc-api`, `sc-liberty`, `sc-verilog`, `sc-worker`, `sc-kernel`, `sc-prove` |
 | `sc-equiv-cert` | nothing |
 
 External crates: `sc-equiv` may use `blake3`, `serde_json`, `tempfile`; `sc-equiv-aig` may use `flussab`, `flussab-aiger`, `vcd`, `serde_json`; `sc-equiv-cert` may use `rustc-hash`, `rustix`, `serde_json`, `tempfile`; `sc-equiv-rtl` may use `serde`, `serde_json`.
@@ -75,6 +75,7 @@ Some crates are used in part. For these `xtask/layers.toml` (`[isolated.equiv.pa
 - `sc-sim`: `Counter`, `Edge`, `Flow`, `Id`, `Init`, `Input`, `Role`, `Schedule`, `Seq`, `Spec`, `Stimulus`, `Tick`, `Values`, `mix`, `run`, `words_for`.
 - `sc-db`: no path at all.
 - `sc-check`: `Patterns`, `patterns`.
+- `sc-prove`: `Budget`, `Cause`, `Cone`, `ConeError`, `Goal`, `Lit`, `MEMBER_TRIES`, `ProveError`, `ProveOpts`, `SharedOpts`, `Task`, `Verdict`, `prove_shared`. Only `sc-equiv` may use it: the crates that give the designs their meaning do not depend on a proof engine.
 - `sc-sat`: `BatSolver`, `Budget`, `Lit`, `Model`, `SatKnobs`, `SatResult`, `SatSolver`, `SatStats`, `Var`, `batsat_backend`, `knobs`, `solver`, `types`.
 - `sc-kernel`: `Job`, `Progress`, `Rng`, `TaskKey`, `for_chunks_mut`, `guard`, `job`, `rng`, `run_at`, `try_map`, `try_map_costed`.
 - `sc-format`: `Span`, `Spanned`, `span`.
@@ -194,11 +195,12 @@ The derivation covers the induction. The bounded searches cost more per unit (81
 
 ## Engines
 
-The engine is the knob `equiv.engine` (field `engine` of the job). Every engine is untrusted: the certificate checker decides a proof, the trace check and the gold start check decide a difference. The knob `equiv.checker` (field `checker`) picks the certificate checker: `own` (the default), the split checker of `sc-equiv-cert`, or `certifaiger`, the unmodified pinned checker that serves as the independent oracle of the agreement tests (see [Certificates and traces](/design/equivalence-check/certificates/#the-own-split-checker)).
+The engine is the knob `equiv.engine` (field `engine` of the job). The engines `induct`, `ric3` and `both` are untrusted: the certificate checker decides a proof. The engine `cones` makes no certificate, so a proof of it rests on our proof engine. With every engine the trace check and the gold start check decide a difference. The knob `equiv.checker` (field `checker`) picks the certificate checker: `own` (the default), the split checker of `sc-equiv-cert`, or `certifaiger`, the unmodified pinned checker that serves as the independent oracle of the agreement tests (see [Certificates and traces](/design/equivalence-check/certificates/#the-own-split-checker)).
 
 - `induct`: the induction of step 3 on all candidate lemmas.
 - `ric3`: no induction; the pinned rIC3 [@ric3-cav25] runs on `model.aig`.
 - `both`: the induction on the name and register pairs alone (in netlist mode the first loop of `induct_staged`; in frontend mode every candidate is a pair); when its certificate is not accepted, rIC3 runs on `model.aig`.
+- `cones`: a fixed register map and one claim about one step for each cone, without an induction and without a certificate ([One check for each cone](/design/equivalence-check/cones/)).
 
 rIC3 runs as a separate process through the `Runner` (`ric3 check model.aig --cert witness-ric3.aig --ui false ic3`; its log goes to standard output next to the answer, so it runs with `RUST_LOG=off`; standard error is kept in `equiv/cert/ric3.log`) with three fifths of the time left at its start. Its IC3 engine checks every bad of the model at once: without `--prop` it joins the bads into one before the search and builds its certificate from the full model, so one certificate claims every bad [@ric3-repo]. certifaiger requires a certificate to exclude every bad of the model it is checked against: a certificate of one bad (`--prop 0`) of a model with a second reachable bad fails `Base` and `Inductive`. One run on all bads is therefore the only form whose certificate certifaiger can accept for `model.aig`; the run never uses `--prop`. rIC3 takes no lemmas as hints, so the lemmas of the induction are not passed to it. Its own `--certify` (certifaiger in a container) is not used.
 
@@ -247,3 +249,4 @@ Black-box and sub-module instances on both Gold and Impl are keyed by `sc_core::
 3. [Semantics](/design/equivalence-check/semantics/): the reading of SystemVerilog the verdict uses, rule by rule, where it departs from IEEE 1800 simulation, and the mutation controls.
 4. [Tristates](/design/equivalence-check/tristates/): the drive of a three-state net, the resolution of several drivers, and the two bads of a port that can be undriven.
 5. [Wires](/design/equivalence-check/wires/): the pad wires, the structural check and the cut of the logic check.
+6. [One check for each cone](/design/equivalence-check/cones/): the engine that proves a netlist by a fixed register map and one claim for each cone, without a certificate.

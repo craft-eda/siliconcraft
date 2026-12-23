@@ -16,7 +16,8 @@ use sc_equiv::budget::Budget;
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::FrontendJob;
 use sc_equiv::runner::{ProcessResult, Tool, ToolIdentity};
-use sc_equiv::testing::FakeRunner;
+use sc_equiv::testing::{CountingMeter, FakeRunner};
+use sc_equiv::verdict::RunStatus;
 
 pub fn ast(name: &str) -> Vec<u8> {
     let p = Path::new(crate::manifest_dir())
@@ -363,4 +364,23 @@ pub fn with_phase_log<T>(f: impl FnOnce(&Live) -> T) -> (T, Vec<String>) {
         f(&live)
     });
     (r, log.paths())
+}
+
+/// The run of `job` with the engine `cones`, in a folder of its own.
+pub fn cones_run(job: &sc_equiv::run::NetlistJob) -> sc_equiv::run::Report {
+    let d = tempfile::tempdir().unwrap();
+    let mut j = job.clone();
+    d.path().clone_into(&mut j.run_dir);
+    j.engine = sc_equiv::run::Engine::Cones;
+    let r = sc_equiv::run::run_netlist(&j, &no_runner(), &CountingMeter::new(u64::MAX));
+    let c = r.verdict.counts();
+    assert_eq!(c.internal_errors, 0, "{:?}", r.diagnostics);
+    assert!(!r.verdict.certified());
+    r
+}
+
+/// The engine `cones` gives the verdict `want` of the present engine on `job`.
+pub fn cones_agree(job: &sc_equiv::run::NetlistJob, want: RunStatus) {
+    let r = cones_run(job);
+    assert_eq!(r.verdict.status(), want, "cones: {:?}", r.diagnostics);
 }
