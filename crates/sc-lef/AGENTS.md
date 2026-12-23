@@ -2,10 +2,10 @@
 
 ## Purpose
 
-Layer 1, see `xtask/layers.toml`. The LEF reader: scanner (`scan.rs`), parse model (`model.rs`, `route_model.rs`, `rules_model.rs`), routing rules (`rules.rs`), `LEF58_*` property rules (`lef58.rs`), antenna rules (`antenna.rs`), reader (`read.rs`), construct table (`constructs.rs`), inventory of the LEF/DEF 5.8 and 6.0 references (`data/lef-inventory.tsv`), and reader codes `LEF0001` to `LEF0015` (`codes.rs`). It has no database: `sc-libbuild` maps this parse model into the compiled library.
+Layer 1, see `xtask/layers.toml`. The LEF reader: scanner (`scan.rs`), parse model (`model.rs`, `route_model.rs`, `rules_model.rs`), routing rules (`rules.rs`), `LEF58_*` property rules (`lef58.rs`), antenna rules (`antenna.rs`), reader (`read.rs`), construct table (`constructs.rs`), inventory of the LEF/DEF 5.8 and 6.0 references (`data/lef-inventory.tsv`), and reader codes `LEF0001` to `LEF0016` (`codes.rs`). It has no database: `sc-libbuild` maps this parse model into the compiled library.
 
 - Depends on `sc-api`, `sc-format` (spans, `ReadResult`, `check_len`, `Folds`, `lefdef`, construct table helpers), `sc-text` (`num`) and `serde_json`. No `sc-db` or `sc-io` dependency.
-- Codes use the prefix `LEF`, in `CODES` (`LEF0001` to `LEF0015`).
+- Codes use the prefix `LEF`, in `CODES` (`LEF0001` to `LEF0016`).
 - The `testing` feature exposes `fuzz` (the entry point and the seeds, for the `fuzz/` crate).
 - Listed under `[readers] crates` in `xtask/layers.toml`. Design pages: `design/platform/crate-layering.md`, `design/routing/rule-data.md`.
 - Test: `nix develop -c cargo nextest run -p sc-lef`.

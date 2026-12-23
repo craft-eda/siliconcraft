@@ -1,4 +1,4 @@
-//! Diagnostic codes of the LEF reader (`LEF0001` to `LEF0015`).
+//! Diagnostic codes of the LEF reader (`LEF0001` to `LEF0016`).
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -29,10 +29,13 @@ pub const LEF0011: Code = Code::note("LEF0011");
 pub const LEF0012: Code = Code::note("LEF0012");
 /// A `PWL` antenna table whose diffusion areas do not strictly ascend.
 pub const LEF0013: Code = Code::error("LEF0013");
-/// A LEF `UNITS` factor other than 1 that the reader does not apply (note, folded per unit).
+/// A LEF `UNITS` `TIME` or `RESISTANCE` factor other than 1, which the reference ignores (note,
+/// folded per unit).
 pub const LEF0014: Code = Code::note("LEF0014");
 /// A LEF rule clause that takes the default value of the reference (note, folded per construct).
 pub const LEF0015: Code = Code::note("LEF0015");
+/// A LEF `UNITS` `CAPACITANCE` factor other than 1, which the reader does not apply (warning).
+pub const LEF0016: Code = Code::warning("LEF0016");
 
 /// Every code of this crate, in code order.
 pub const CODES: &[CodeInfo] = &[
@@ -138,14 +141,12 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: LEF0014,
-        summary: "LEF UNITS factor other than 1 not applied",
-        explanation: "A `UNITS` statement gives a `TIME`, `CAPACITANCE` or `RESISTANCE` factor \
-                      other than 1. The LEF/DEF references (6.0 and 5.8, November 2024, Units) fix the units of \
-                      every unit but the database unit and the capacitance, and say \
-                      that other factor values are ignored; their Convert Factors section covers only the \
-                      database unit and gives no scale for a capacitance factor. The reader keeps the values of the file as they \
-                      are, read as nanoseconds, picofarads and ohms. One note per unit, with \
-                      a count. Severity: note.",
+        summary: "LEF UNITS time or resistance factor other than 1 ignored",
+        explanation: "A `UNITS` statement gives a `TIME` or `RESISTANCE` factor other than 1. \
+                      The LEF/DEF references (6.0 and 5.8, November 2024, Units) fix these \
+                      units and say that other factor values are ignored. The reader does the \
+                      same: the values of the file are read as nanoseconds and ohms. One note \
+                      per unit, with a count. Severity: note.",
     },
     CodeInfo {
         code: LEF0015,
@@ -154,6 +155,20 @@ pub const CODES: &[CodeInfo] = &[
                       a value, such as `PRL USEDEFAULT` in a cut spacing table. The reader \
                       stores the value that the reference gives for the default and the note \
                       names it. One note per construct, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: LEF0016,
+        summary: "LEF UNITS capacitance factor other than 1 not applied",
+        explanation: "A `UNITS` statement gives a `CAPACITANCE PICOFARADS` factor other than 1. \
+                      The LEF/DEF references (6.0 and 5.8, November 2024, Units) except the \
+                      capacitance from the units that are fixed, say that one LEF capacitance \
+                      unit is 1 picofarad, and give no rule that scales a value by the factor: \
+                      their Convert Factors section covers only the database unit. The reader \
+                      does not apply the factor and reads the capacitances of the file as \
+                      picofarads. If the file means another unit, the layer capacitances of \
+                      the library are off by the factor: check them against the source of the \
+                      file, or give the wire capacitance with the `layer_rc` parameter of \
+                      `lib.build`. Severity: warning.",
     },
 ];
 
@@ -172,6 +187,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 15);
+        assert_eq!(CODES.len(), 16);
     }
 }

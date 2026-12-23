@@ -10,7 +10,7 @@ use sc_api::diag::{Code, Diagnostic};
 
 use crate::codes::{
     LEF0001, LEF0002, LEF0003, LEF0004, LEF0005, LEF0006, LEF0007, LEF0008, LEF0009, LEF0010,
-    LEF0014,
+    LEF0014, LEF0016,
 };
 use crate::constructs;
 use crate::coverage::{Support, Tally};
@@ -1031,9 +1031,10 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// `<UNIT> <convertFactor>`. The 5.8 reference fixes every unit but the database unit and
-    /// the capacitance and says other factors are ignored; it gives no scale for a capacitance
-    /// factor. A factor other than 1 is accepted with a note and not applied.
+    /// `<UNIT> <convertFactor>`. The references fix every unit but the database unit and the
+    /// capacitance and say that other factors are ignored (`LEF0014` for `TIME` and
+    /// `RESISTANCE`). They give no scale for a capacitance factor: it is not applied and is a
+    /// warning of its own (`LEF0016`).
     fn unit_factor(&mut self, args: &[Tok], unit: &str, span: Span) -> Result<(), Bad> {
         let v = self.keyed(args, unit, span)?;
         if !(v.is_finite() && v > 0.0) {
@@ -1044,9 +1045,21 @@ impl<'a> Reader<'a> {
             });
         }
         if v.to_bits() != 1.0f64.to_bits() {
-            self.folds.add(LEF0014, "UNITS", unit, span, || {
-                format!("{unit} factor {v} is not applied: values are read as {unit} (one unit per value)")
-            });
+            if unit == "PICOFARADS" {
+                self.folds.add(LEF0016, "UNITS", unit, span, || {
+                    format!(
+                        "{unit} factor {v} is not applied: the capacitances of the file are \
+                         read as picofarads"
+                    )
+                });
+            } else {
+                self.folds.add(LEF0014, "UNITS", unit, span, || {
+                    format!(
+                        "{unit} factor {v} is ignored, as the reference says: values are read \
+                         as {unit} (one unit per value)"
+                    )
+                });
+            }
         }
         Ok(())
     }
@@ -1798,23 +1811,31 @@ END LIBRARY
     }
 
     #[test]
-    fn units_factor_other_than_one_is_a_note() {
-        let src = "UNITS\n TIME NANOSECONDS 1 ;\n CAPACITANCE PICOFARADS 4 ;\n RESISTANCE OHMS 1000 ;\nEND UNITS\n";
+    fn units_factor_other_than_one_is_noted_and_a_capacitance_factor_is_a_warning() {
+        let src = "UNITS\n TIME NANOSECONDS 2 ;\n CAPACITANCE PICOFARADS 4 ;\n RESISTANCE OHMS 1000 ;\nEND UNITS\n";
         let (_, d) = read(src.as_bytes(), "t.lef").unwrap();
         let notes: Vec<_> = d.iter().filter(|d| d.code() == LEF0014).collect();
         assert_eq!(notes.len(), 2, "{d:?}");
         assert_eq!(notes[0].severity(), Severity::Note);
         assert!(
-            notes[0]
-                .message
-                .contains("PICOFARADS factor 4 is not applied"),
+            notes[0].message.contains("NANOSECONDS factor 2 is ignored"),
             "{}",
             notes[0].message
         );
         assert!(
-            notes[1].message.contains("OHMS factor 1000 is not applied"),
+            notes[1].message.contains("OHMS factor 1000 is ignored"),
             "{}",
             notes[1].message
+        );
+        let warnings: Vec<_> = d.iter().filter(|d| d.code() == LEF0016).collect();
+        assert_eq!(warnings.len(), 1, "{d:?}");
+        assert_eq!(warnings[0].severity(), Severity::Warning);
+        assert!(
+            warnings[0]
+                .message
+                .contains("PICOFARADS factor 4 is not applied"),
+            "{}",
+            warnings[0].message
         );
         assert!(!d.iter().any(|d| d.severity() == Severity::Error), "{d:?}");
     }
@@ -1823,7 +1844,10 @@ END LIBRARY
     fn units_factor_one_gives_no_note() {
         let src = "UNITS\n CAPACITANCE PICOFARADS 1 ;\nEND UNITS\n";
         let (_, d) = read(src.as_bytes(), "t.lef").unwrap();
-        assert!(d.iter().all(|d| d.code() != LEF0014), "{d:?}");
+        assert!(
+            d.iter().all(|d| d.code() != LEF0014 && d.code() != LEF0016),
+            "{d:?}"
+        );
     }
 
     #[test]
