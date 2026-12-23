@@ -439,12 +439,13 @@ fn every_net_is_connected_on_its_pin_layer_and_the_demand_is_that_of_its_runs() 
 #[test]
 fn the_engine_is_the_same_at_one_two_and_eight_threads() {
     let (g, view, _) = random_case(5, 400);
-    let states: Vec<_> = [1, 2, 8]
+    let states: Vec<_> = [1, 2, 8, 28]
         .into_iter()
         .map(|t| run_at(t, || run_nthu(&g, &view, 12).state()).unwrap())
         .collect();
     assert_eq!(states[0], states[1]);
     assert_eq!(states[0], states[2]);
+    assert_eq!(states[0], states[3]);
 }
 
 #[test]

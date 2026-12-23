@@ -10,9 +10,15 @@
 //! the rebuild of each changed net's two-pin set from the edges it occupies. The global routing
 //! design page lists them and the departures.
 //!
-//! The plane is serial: the segments of one iteration are rerouted one after the other, each on
-//! the demand the earlier ones left. The rebuild of the two-pin sets is computed per net in
-//! parallel and applied in net order.
+//! The reroute is serial: the segments of one iteration are rerouted one after the other, each on
+//! the demand the earlier ones left. The parts of an iteration that depend on no commit order
+//! run in parallel on the blocks of `par.rs`; [`mod@super`] lists them and what stays serial.
+//! Memory of the parallel parts, over the plane's own: the list of the segments held twice while
+//! its chunks are joined (8 bytes a segment, twice), 16 bytes for each segment of a group or
+//! of the refinement list, 4 bytes for each edge of a group, the four region tables (8 bytes a
+//! tile each, built one per task, so at most 4 at a time whatever the thread count), and
+//! the rebuild of a batch of at most `BATCH_TILES` route tiles (the sets, the changes and the
+//! edge lists, each of the size of those routes).
 //!
 //! An edge is `2 t` for the edge into tile `t` from the left and `2 t + 1` for the edge into
 //! `t` from below, as the demand map of the router holds it.
@@ -33,7 +39,9 @@ use std::cmp::Reverse;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sc_api::diag::Diagnostic;
-use sc_kernel::try_map;
+use sc_kernel::{map_range, try_map_costed};
+
+use super::par::{self, Path};
 
 /// A tile of the grid, row by row.
 pub type Tile = u32;
@@ -148,6 +156,19 @@ pub struct Plane {
     own: Vec<u32>,
     own_ep: u32,
     trace: Option<Vec<(u32, u32)>>,
+}
+
+/// The cost of an edge of capacity `cap`, demand `dem` and history `hist` at the constants `base`
+/// and `ik` of the iteration: `b + h p` with `p = ((d + 1) f / c)^5`, capped.
+#[inline]
+fn cost_of(cap: f64, dem: i32, hist: u32, base: f64, ik: f64) -> f64 {
+    let c = cap.max(MIN_CAP);
+    let d = f64::from(dem);
+    let h = f64::from(hist);
+    let r = (d + 1.0) / c;
+    let f = ik / (ik - (h - 1.0)).max(1.0e-9);
+    let p = (r * f).powi(5);
+    (base + h * p).min(COST_CAP)
 }
 
 /// The base cost `b` of iteration `i` of the main stage: `1 - exp(-5 exp(-0.1 i))`.
@@ -443,19 +464,46 @@ struct Prefix {
     n: Vec<f64>,
 }
 
-impl Prefix {
-    fn new(w: usize, h: usize, v: impl Fn(usize, usize) -> Option<f64>) -> Prefix {
-        let mut s = vec![0.0; (w + 1) * (h + 1)];
-        let mut n = vec![0.0; (w + 1) * (h + 1)];
-        for y in 0..h {
-            for x in 0..w {
-                let (a, b) = v(x, y).map_or((0.0, 0.0), |c| (c, 1.0));
-                let i = (y + 1) * (w + 1) + x + 1;
-                s[i] = a + s[i - 1] + s[i - (w + 1)] - s[i - (w + 1) - 1];
-                n[i] = b + n[i - 1] + n[i - (w + 1)] - n[i - (w + 1) - 1];
-            }
+/// The inclusive prefix sums of the values `v(x, y)` of a `w` by `h` grid, one more row and
+/// column of zeros first. Each entry is `v + left + below - corner` in this order, the form the
+/// router has always summed in: the floats are not associative, so the table is built by this
+/// one recurrence and never split.
+fn prefix_table(w: usize, h: usize, v: impl Fn(usize, usize) -> f64) -> Vec<f64> {
+    let mut s = vec![0.0; (w + 1) * (h + 1)];
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y + 1) * (w + 1) + x + 1;
+            s[i] = v(x, y) + s[i - 1] + s[i - (w + 1)] - s[i - (w + 1) - 1];
         }
-        Prefix { w, s, n }
+    }
+    s
+}
+
+impl Prefix {
+    /// The sums of `val` and the count of the tiles that have one (`has`). The four tables of the
+    /// two planes (sums and counts, horizontal and vertical edges) do not depend on each other
+    /// and are built at once; each is serial (see [`prefix_table`]).
+    fn pair(
+        w: usize,
+        h: usize,
+        vh: impl Fn(usize, usize) -> Option<f64> + Sync,
+        vv: impl Fn(usize, usize) -> Option<f64> + Sync,
+    ) -> [Prefix; 2] {
+        let one = |k: usize| match k {
+            0 => prefix_table(w, h, |x, y| vh(x, y).unwrap_or(0.0)),
+            1 => prefix_table(w, h, |x, y| vh(x, y).map_or(0.0, |_| 1.0)),
+            2 => prefix_table(w, h, |x, y| vv(x, y).unwrap_or(0.0)),
+            _ => prefix_table(w, h, |x, y| vv(x, y).map_or(0.0, |_| 1.0)),
+        };
+        let mut t = if par::big(w * h, Path::Tables) {
+            map_range(4, one)
+        } else {
+            (0..4).map(one).collect::<Vec<_>>()
+        }
+        .into_iter();
+        let mut next = || t.next().unwrap_or_default();
+        let (s0, n0, s1, n1) = (next(), next(), next(), next());
+        [Prefix { w, s: s0, n: n0 }, Prefix { w, s: s1, n: n1 }]
     }
 
     /// The sum and count over columns `x0..=x1` and rows `y0..=y1`; empty when `x0 > x1`.
@@ -475,6 +523,90 @@ impl Prefix {
 struct Rebuilt {
     nodes: Vec<Tile>,
     chains: Vec<(usize, usize, Vec<Tile>)>,
+}
+
+/// The nets with a flag, ascending. A scan of flags is under a millisecond for millions of nets,
+/// so it stays serial.
+fn ascending(flags: &[bool]) -> Vec<u32> {
+    (0..flags.len())
+        .filter(|&n| flags[n])
+        .map(|n| n as u32)
+        .collect()
+}
+
+/// The route tiles of the nets of one batch of a rebuild.
+const BATCH_TILES: usize = 1 << 21;
+
+/// What a rebuild changes in the plane for one net: the edges its old routes hold, with the
+/// count of segments that hold each, against the edges of the new routes.
+struct Delta {
+    /// The edges only the old routes hold: the net's demand on them goes.
+    lose: Vec<u32>,
+    /// The edges only the new routes hold, with their count of segments: the demand comes.
+    gain: Vec<(u32, u8)>,
+    /// The edges both hold with another count: only the count changes.
+    recount: Vec<(u32, u8)>,
+    /// Every edge of either: the cost of each is computed again.
+    touched: Vec<u32>,
+}
+
+/// The edges of `routes` with how often each is crossed, ascending: the held count of the net.
+fn held_of<'a>(nx: usize, routes: impl Iterator<Item = &'a [Tile]>) -> Vec<(u32, u8)> {
+    let mut es: Vec<u32> = routes
+        .flat_map(|r| r.windows(2).map(|w| edge_between(nx, w[0], w[1]) as u32))
+        .collect();
+    es.sort_unstable();
+    let mut out: Vec<(u32, u8)> = Vec::new();
+    for e in es {
+        match out.last_mut() {
+            Some((last, c)) if *last == e => *c += 1,
+            _ => out.push((e, 1)),
+        }
+    }
+    out
+}
+
+impl Delta {
+    fn of(nx: usize, net: &Net, new: &Rebuilt) -> Delta {
+        let old = held_of(nx, net.tps.iter().map(|t| t.route.as_slice()));
+        let now = held_of(nx, new.chains.iter().map(|c| c.2.as_slice()));
+        let mut d = Delta {
+            lose: Vec::new(),
+            gain: Vec::new(),
+            recount: Vec::new(),
+            touched: Vec::with_capacity(old.len() + now.len()),
+        };
+        let (mut i, mut j) = (0, 0);
+        while i < old.len() || j < now.len() {
+            match (old.get(i), now.get(j)) {
+                (Some(&(eo, co)), Some(&(en, cn))) if eo == en => {
+                    if co != cn {
+                        d.recount.push((eo, cn));
+                    }
+                    d.touched.push(eo);
+                    i += 1;
+                    j += 1;
+                }
+                (Some(&(eo, _)), Some(&(en, _))) if eo < en => {
+                    d.lose.push(eo);
+                    d.touched.push(eo);
+                    i += 1;
+                }
+                (Some(&(eo, _)), None) => {
+                    d.lose.push(eo);
+                    d.touched.push(eo);
+                    i += 1;
+                }
+                (_, Some(&(en, cn))) => {
+                    d.gain.push((en, cn));
+                    d.touched.push(en);
+                    j += 1;
+                }
+                (None, None) => break,
+            }
+        }
+        d
+    }
 }
 
 /// The spanning tree of `adj` from `root` by breadth-first search: its adjacency and which tiles
@@ -718,13 +850,7 @@ impl Plane {
     /// The cost of edge `e` at the iteration set: `b + h p` with the amplifier inside the fifth
     /// power (`p = ((d + 1) f / c)^5`), capped.
     fn edge_cost(&self, e: usize) -> f64 {
-        let c = self.cap[e].max(MIN_CAP);
-        let d = f64::from(self.dem[e]);
-        let h = f64::from(self.hist[e]);
-        let r = (d + 1.0) / c;
-        let f = self.ik / (self.ik - (h - 1.0)).max(1.0e-9);
-        let p = (r * f).powi(5);
-        (self.base + h * p).min(COST_CAP)
+        cost_of(self.cap[e], self.dem[e], self.hist[e], self.base, self.ik)
     }
 
     /// The constants of iteration `i` and every edge's cost.
@@ -733,17 +859,20 @@ impl Plane {
         let b = base_cost(i);
         self.base = b;
         self.ik = ii * (1.5 + 3.0 * b);
-        for e in 0..self.cost.len() {
-            self.cost[e] = self.edge_cost(e);
-        }
+        // One writer per edge, a function of that edge only: parallel chunks.
+        let (cap, dem, hist, base, ik) = (&self.cap, &self.dem, &self.hist, self.base, self.ik);
+        par::update(&mut self.cost, Path::Cost, |e, c| {
+            *c = cost_of(cap[e], dem[e], hist[e], base, ik);
+        });
     }
 
     fn grow_history(&mut self) {
-        for e in 0..self.dem.len() {
-            if f64::from(self.dem[e]) > self.cap[e] {
-                self.hist[e] += 1;
+        let (cap, dem) = (&self.cap, &self.dem);
+        par::update(&mut self.hist, Path::History, |e, h| {
+            if f64::from(dem[e]) > cap[e] {
+                *h += 1;
             }
-        }
+        });
     }
 
     /// Starts iteration `i`: the cost of every edge is refreshed first and the history of the
@@ -1131,16 +1260,19 @@ impl Plane {
         (ax as i64 - bx as i64).abs() + (ay as i64 - by as i64).abs()
     }
 
+    /// The segments as `(box, net, segment)`, the smaller box first: the key ends in the segment,
+    /// so the order is total and the sort is parallel.
+    fn initial_order(&self) -> Vec<(i64, u32, u32)> {
+        let mut order =
+            self.segments(|ni, ti, _| Some((self.half_perimeter(ni, ti), ni as u32, ti as u32)));
+        par::sort_total(&mut order, Path::Sort);
+        order
+    }
+
     /// The initial stage: every segment on the cheaper of its two L shapes, the smaller boxes
     /// first.
     pub fn initial(&mut self) {
-        let mut order: Vec<(i64, u32, u32)> = Vec::new();
-        for ni in 0..self.nets.len() {
-            for ti in 0..self.nets[ni].tps.len() {
-                order.push((self.half_perimeter(ni, ti), ni as u32, ti as u32));
-            }
-        }
-        order.sort_unstable();
+        let order = self.initial_order();
         let mut last = usize::MAX;
         for (_, ni, ti) in order {
             let (ni, ti) = (ni as usize, ti as usize);
@@ -1320,47 +1452,33 @@ impl Plane {
     /// two-pin sets of the nets in the result ([`Plane::rebuild`]).
     pub fn iterate(&mut self, it: u32, dexp: usize) -> Round {
         self.begin_iteration(it);
-        let mut list: Vec<(u32, u32)> = Vec::new();
-        for (ni, net) in self.nets.iter().enumerate() {
-            for (ti, tp) in net.tps.iter().enumerate() {
-                if !self.faults.frozen_list || self.overflowed_route(&tp.route) {
-                    list.push((ni as u32, ti as u32));
-                }
-            }
-        }
+        let frozen = self.faults.frozen_list;
+        let list: Vec<(u32, u32)> = self.segments(|ni, ti, tp| {
+            (!frozen || self.overflowed_route(&tp.route)).then_some((ni as u32, ti as u32))
+        });
         let mut done = vec![false; list.len()];
         let mut rerouted = 0_u64;
         let mut dirty = vec![false; self.nets.len()];
-        let mut mx = 1.0_f64;
-        for e in 0..self.dem.len() {
-            if let Some(c) = self.congestion(e) {
-                mx = mx.max(c);
-            }
-        }
+        let mx = self.largest_congestion();
         let step = (mx - 1.0) / f64::from(INTERVALS);
         for j in (1..=INTERVALS).rev() {
             let hi = mx - f64::from(j - 1) * step;
             let lo = mx - f64::from(j) * step;
+            // The regions of a group are found on the plane the groups before it left, and the
+            // segments of the group are listed and ordered only then: that dependency stays.
+            // Inside the group the list and its order are computed in parallel.
             let inreg = self.regions(lo, hi, j == 1);
             let Some(inreg) = inreg else { continue };
-            let mut marked: Vec<usize> = Vec::new();
-            for (k, &(ni, ti)) in list.iter().enumerate() {
+            let marked = par::keep(list.len(), Path::Marked, |k| {
                 if done[k] {
-                    continue;
+                    return false;
                 }
-                let net = &self.nets[ni as usize];
-                let tp = &net.tps[ti as usize];
-                if inreg[net.nodes[tp.a] as usize] || inreg[net.nodes[tp.b] as usize] {
-                    marked.push(k);
-                }
-            }
-            marked.sort_by_cached_key(|&k| {
-                (
-                    Reverse(self.half_perimeter(list[k].0 as usize, list[k].1 as usize)),
-                    k,
-                )
+                let net = &self.nets[list[k].0 as usize];
+                let tp = &net.tps[list[k].1 as usize];
+                inreg[net.nodes[tp.a] as usize] || inreg[net.nodes[tp.b] as usize]
             });
-            for k in marked {
+            for k in self.by_box(&list, &marked) {
+                let k = k as usize;
                 done[k] = true;
                 let (ni, ti) = (list[k].0 as usize, list[k].1 as usize);
                 if self.reroute(ni, ti, dexp) {
@@ -1369,15 +1487,9 @@ impl Plane {
                 }
             }
         }
-        let mut rest: Vec<usize> = (0..list.len()).filter(|&k| !done[k]).collect();
-        rest.sort_by_cached_key(|&k| {
-            (
-                Reverse(self.half_perimeter(list[k].0 as usize, list[k].1 as usize)),
-                k,
-            )
-        });
-        for k in rest {
-            let (ni, ti) = (list[k].0 as usize, list[k].1 as usize);
+        let rest = par::keep(list.len(), Path::Marked, |k| !done[k]);
+        for k in self.by_box(&list, &rest) {
+            let (ni, ti) = (list[k as usize].0 as usize, list[k as usize].1 as usize);
             if self.reroute(ni, ti, dexp) {
                 rerouted += 1;
                 dirty[ni] = true;
@@ -1385,11 +1497,59 @@ impl Plane {
         }
         Round {
             rerouted,
-            dirty: (0..dirty.len())
-                .filter(|&n| dirty[n])
-                .map(|n| n as u32)
-                .collect(),
+            dirty: ascending(&dirty),
         }
+    }
+
+    /// The items `f(net, segment, tp)` gives for the segments of every net, in net and segment
+    /// order. Many small tasks of nets, so work stealing evens out nets of any size.
+    fn segments<T: Send>(&self, f: impl Fn(usize, usize, &Tp) -> Option<T> + Sync) -> Vec<T> {
+        par::gather(self.nets.len(), Path::Segments, |range, out| {
+            for ni in range {
+                for (ti, tp) in self.nets[ni].tps.iter().enumerate() {
+                    out.extend(f(ni, ti, tp));
+                }
+            }
+        })
+    }
+
+    /// The largest congestion of an edge, at least 1. A maximum does not depend on the order it
+    /// is taken in.
+    fn largest_congestion(&self) -> f64 {
+        let n = self.dem.len();
+        let chunk = |c: usize| {
+            let (lo, hi) = (c * sc_kernel::GRAIN, ((c + 1) * sc_kernel::GRAIN).min(n));
+            (lo..hi)
+                .filter_map(|e| self.congestion(e))
+                .fold(1.0_f64, f64::max)
+        };
+        if par::big(n, Path::Congestion) {
+            map_range(n.div_ceil(sc_kernel::GRAIN), chunk)
+                .into_iter()
+                .fold(1.0_f64, f64::max)
+        } else {
+            (0..n.div_ceil(sc_kernel::GRAIN))
+                .map(chunk)
+                .fold(1.0_f64, f64::max)
+        }
+    }
+
+    /// The segments `ids` of `list`, the larger box first and among equal boxes the lower index:
+    /// a total order (the index is the last key), so it is the order of a stable sort and the
+    /// same at any thread count.
+    fn by_box(&self, list: &[(u32, u32)], ids: &[u32]) -> Vec<u32> {
+        let mut keyed: Vec<(Reverse<i64>, u32)> = if par::big(ids.len(), Path::Sort) {
+            map_range(ids.len(), |i| self.keyed(list, ids[i]))
+        } else {
+            ids.iter().map(|&k| self.keyed(list, k)).collect()
+        };
+        par::sort_total(&mut keyed, Path::Sort);
+        keyed.into_iter().map(|(_, k)| k).collect()
+    }
+
+    fn keyed(&self, list: &[(u32, u32)], k: u32) -> (Reverse<i64>, u32) {
+        let (ni, ti) = list[k as usize];
+        (Reverse(self.half_perimeter(ni as usize, ti as usize)), k)
     }
 
     /// The tiles of the congested regions of the subinterval `[lo, hi)` (the last one holds its
@@ -1397,30 +1557,40 @@ impl Plane {
     /// mean congestion in it is below `lo`. `None` when no edge is in the subinterval.
     fn regions(&self, lo: f64, hi: f64, last: bool) -> Option<Vec<bool>> {
         let (nx, ny) = (self.nx, self.ny);
-        let ph = Prefix::new(nx, ny, |x, y| {
-            if x == 0 {
-                None
-            } else {
-                self.congestion((y * nx + x) * 2)
-            }
-        });
-        let pv = Prefix::new(nx, ny, |x, y| {
-            if y == 0 {
-                None
-            } else {
-                self.congestion((y * nx + x) * 2 + 1)
-            }
-        });
-        let mut inreg = vec![false; nx * ny];
-        let mut any = false;
-        for e in 0..self.dem.len() {
+        // The edges of the subinterval, ascending: the scan is parallel, the growth below is in
+        // this order (a rectangle that covers the tile of a later edge skips it).
+        let cands = par::keep(self.dem.len(), Path::Candidates, |e| {
             if !self.overflowed(e) || self.cap[e] <= 0.0 {
-                continue;
+                return false;
             }
             let c = f64::from(self.dem[e]) / self.cap[e];
-            if !(c >= lo && (c < hi || last)) {
-                continue;
-            }
+            c >= lo && (c < hi || last)
+        });
+        if cands.is_empty() {
+            return None;
+        }
+        let [ph, pv] = Prefix::pair(
+            nx,
+            ny,
+            |x, y| {
+                if x == 0 {
+                    None
+                } else {
+                    self.congestion((y * nx + x) * 2)
+                }
+            },
+            |x, y| {
+                if y == 0 {
+                    None
+                } else {
+                    self.congestion((y * nx + x) * 2 + 1)
+                }
+            },
+        );
+        let mut inreg = vec![false; nx * ny];
+        let mut any = false;
+        for &e in &cands {
+            let e = e as usize;
             let t = e / 2;
             if inreg[t] {
                 continue;
@@ -1454,8 +1624,20 @@ impl Plane {
     }
 
     /// Rebuilds the two-pin set of each net of `nets` (ascending) from the edges it occupies,
-    /// so every edge belongs to one segment. The sets are computed per net in parallel and put
-    /// in in net order.
+    /// so every edge belongs to one segment.
+    ///
+    /// The work of a net depends on that net alone (its routes, its own held counts), so the
+    /// sets and what the net changes in the plane are computed per net in parallel, the largest
+    /// routes first, in batches of at most `BATCH_TILES` route tiles. That bounds the memory:
+    /// the sets, the changes and the edge lists of one batch, each of the size of its routes,
+    /// whatever the thread count. What stays serial is the apply of the changes: per net the
+    /// edges it gains or loses and the counts that differ (one hash operation and one demand step
+    /// each, a part of the size of the edit; the edges a net keeps cost none) and the moves of the
+    /// sets; the cost of every touched edge is computed in parallel and stored. The plane after it
+    /// is the plane of taking every old route out and putting every new route in, net by net: the
+    /// demand of an edge is its demand with the net's old hold taken and its new hold given, the
+    /// held counts are the new ones, the cost of a touched edge is that of its final demand
+    /// (`rebuild_plain` is the reference of the tests).
     ///
     /// # Errors
     /// None today; the parallel map is fallible.
@@ -1463,10 +1645,82 @@ impl Plane {
         if self.faults.no_rebuild {
             return Ok(());
         }
-        let all = &self.nets;
-        let built = try_map(nets, |_, &ni| Ok(rebuilt(&all[ni as usize])))?;
-        for (&ni, b) in nets.iter().zip(built) {
-            let Some(b) = b else { continue };
+        let nx = self.nx;
+        let mut at = 0;
+        while at < nets.len() {
+            // The next batch: nets while the routes held stay within the bound, at least one.
+            let (mut end, mut tiles) = (at, 0_usize);
+            while end < nets.len() && (end == at || tiles < BATCH_TILES) {
+                tiles += self.net_tiles(nets[end] as usize);
+                end += 1;
+            }
+            let batch = &nets[at..end];
+            at = end;
+            let all = &self.nets;
+            let work = |_: usize, &ni: &u32| {
+                let net = &all[ni as usize];
+                Ok(rebuilt(net).map(|b| {
+                    let d = Delta::of(nx, net, &b);
+                    (b, d)
+                }))
+            };
+            let built = if par::big(tiles, Path::Rebuild) {
+                try_map_costed(batch, |&ni| self.net_tiles(ni as usize) as u64, work)?
+            } else {
+                batch
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ni)| work(i, ni))
+                    .collect::<Result<Vec<_>, Diagnostic>>()?
+            };
+            let mut touched: Vec<u32> = Vec::new();
+            for (&ni, built) in batch.iter().zip(built) {
+                let Some((b, d)) = built else { continue };
+                let ni = ni as usize;
+                for &e in &d.lose {
+                    self.held.remove(&key(ni, e as usize));
+                    self.dem[e as usize] -= 1;
+                }
+                for &(e, c) in &d.gain {
+                    self.held.insert(key(ni, e as usize), c);
+                    self.dem[e as usize] += 1;
+                }
+                for &(e, c) in &d.recount {
+                    self.held.insert(key(ni, e as usize), c);
+                }
+                touched.extend_from_slice(&d.touched);
+                let net = &mut self.nets[ni];
+                net.nodes = b.nodes;
+                net.tps = b
+                    .chains
+                    .into_iter()
+                    .map(|(a, bb, route)| Tp { a, b: bb, route })
+                    .collect();
+            }
+            // The cost of an edge is a function of its final demand; an edge touched twice gets
+            // the same value twice.
+            let vals = par::map(touched.len(), Path::Rebuild, |i| {
+                self.edge_cost(touched[i] as usize)
+            });
+            for (&e, v) in touched.iter().zip(vals) {
+                self.cost[e as usize] = v;
+            }
+        }
+        Ok(())
+    }
+
+    /// The tiles of the routes of net `ni`: the cost of its rebuild.
+    fn net_tiles(&self, ni: usize) -> usize {
+        self.nets[ni].tps.iter().map(|t| t.route.len()).sum()
+    }
+
+    /// [`Plane::rebuild`] as plain loops, net by net: the reference of the tests.
+    #[cfg(test)]
+    fn rebuild_plain(&mut self, nets: &[u32]) {
+        for &ni in nets {
+            let Some(b) = rebuilt(&self.nets[ni as usize]) else {
+                continue;
+            };
             let ni = ni as usize;
             let old: Vec<Vec<Tile>> = self.nets[ni]
                 .tps
@@ -1491,7 +1745,6 @@ impl Plane {
                 self.add_route(ni, r);
             }
         }
-        Ok(())
     }
 
     /// The overflow now.
@@ -1510,6 +1763,35 @@ impl Plane {
         o
     }
 
+    /// The segments that cross overflow as `(overflow, box, net, segment)` (the first two reversed), the most overflow
+    /// first, then the larger box, then the net and segment (the order is total, so the sort is
+    /// parallel). Each segment's overflow is read on the demand as the iteration starts (nothing
+    /// is rerouted yet), so the list is built in parallel.
+    fn refine_list(&self) -> Vec<(Reverse<i64>, Reverse<i64>, usize, usize)> {
+        let nx = self.nx;
+        let mut list = self.segments(|ni, ti, tp| {
+            let (mut count, mut over) = (0_i64, 0.0_f64);
+            for w in tp.route.windows(2) {
+                let e = edge_between(nx, w[0], w[1]);
+                if self.overflowed(e) {
+                    count += 1;
+                    over += f64::from(self.dem[e]) - self.cap[e];
+                }
+            }
+            (count > 0).then(|| {
+                // The overflow in 1/1024 of a track, so the order is on integers.
+                let (hi, lo) = if self.faults.refine_count_order {
+                    (count, 0)
+                } else {
+                    ((over * 1024.0).round() as i64, self.half_perimeter(ni, ti))
+                };
+                (Reverse(hi), Reverse(lo), ni, ti)
+            })
+        });
+        par::sort_total(&mut list, Path::Sort);
+        list
+    }
+
     /// One iteration of the refinement stage (paper p. 1934) with the box margin `dexp`: the
     /// segments that cross an overflowed edge, the one that crosses the most overflow first and
     /// among equals the larger box, are checked in that order, each at its turn, and rerouted
@@ -1523,30 +1805,7 @@ impl Plane {
     /// None today; the rebuild is fallible.
     pub fn refine(&mut self, dexp: usize) -> Result<Round, Diagnostic> {
         self.refine = true;
-        let nx = self.nx;
-        let mut list: Vec<(i64, i64, usize, usize)> = Vec::new();
-        for (ni, net) in self.nets.iter().enumerate() {
-            for (ti, tp) in net.tps.iter().enumerate() {
-                let (mut count, mut over) = (0_i64, 0.0_f64);
-                for w in tp.route.windows(2) {
-                    let e = edge_between(nx, w[0], w[1]);
-                    if self.overflowed(e) {
-                        count += 1;
-                        over += f64::from(self.dem[e]) - self.cap[e];
-                    }
-                }
-                if count > 0 {
-                    // The overflow in 1/1024 of a track, so the order is on integers.
-                    let (hi, lo) = if self.faults.refine_count_order {
-                        (count, 0)
-                    } else {
-                        ((over * 1024.0).round() as i64, self.half_perimeter(ni, ti))
-                    };
-                    list.push((hi, lo, ni, ti));
-                }
-            }
-        }
-        list.sort_by_key(|&(hi, lo, ni, ti)| (Reverse(hi), Reverse(lo), ni, ti));
+        let list = self.refine_list();
         let mut round = Round::default();
         let mut dirty = vec![false; self.nets.len()];
         for (_, _, ni, ti) in list {
@@ -1557,10 +1816,7 @@ impl Plane {
         }
         self.refine = false;
         self.len = 0.0;
-        round.dirty = (0..dirty.len())
-            .filter(|&n| dirty[n])
-            .map(|n| n as u32)
-            .collect();
+        round.dirty = ascending(&dirty);
         if !self.faults.refine_no_rebuild && self.overflow().edges > 0 {
             self.rebuild(&round.dirty)?;
         }
@@ -1586,6 +1842,270 @@ impl Plane {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sc_kernel::run_at;
+    use std::sync::atomic::Ordering;
+
+    fn rng(s: &mut u64) -> u64 {
+        *s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = *s;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// A plane of 520 by 520 tiles with 20000 nets of 2 to 4 pins within 8 tiles of each other,
+    /// all in the corner of 100 by 100 tiles, on a capacity of 1 to 3 tracks: every parallel path
+    /// of the plane has more items than its threshold, the corner is congested, and the box of a
+    /// segment is small so the searches are short.
+    fn big_plane(seed: u64) -> Plane {
+        let (nx, ny) = (520_usize, 520_usize);
+        let mut s = seed;
+        let cap = |s: &mut u64| {
+            (0..nx * ny)
+                .map(|_| 1.0 + (rng(s) % 3) as f64)
+                .collect::<Vec<_>>()
+        };
+        let (hcap, vcap) = (cap(&mut s), cap(&mut s));
+        let nets = (0..20_000)
+            .map(|_| {
+                let (x, y) = ((rng(&mut s) % 92) as usize, (rng(&mut s) % 92) as usize);
+                let k = 2 + (rng(&mut s) % 3) as usize;
+                let mut nodes: Vec<Tile> = Vec::new();
+                while nodes.len() < k {
+                    let (px, py) = (
+                        x + (rng(&mut s) % 8) as usize,
+                        y + (rng(&mut s) % 8) as usize,
+                    );
+                    let t = (py * nx + px) as Tile;
+                    if !nodes.contains(&t) {
+                        nodes.push(t);
+                    }
+                }
+                let tps = (1..k)
+                    .map(|i| Tp {
+                        a: i - 1,
+                        b: i,
+                        route: Vec::new(),
+                    })
+                    .collect();
+                Net {
+                    npins: k,
+                    nodes,
+                    tps,
+                }
+            })
+            .collect();
+        Plane::new(nx, ny, &hcap, &vcap, nets, Faults::default())
+    }
+
+    /// Everything a run leaves: the segments, the demand, the cost and the history of every
+    /// edge as bits, the held counts, and what each round did.
+    type Left = (
+        Vec<Net>,
+        Vec<i32>,
+        Vec<u64>,
+        Vec<u32>,
+        Vec<(u64, u64)>,
+        Vec<(u32, u64)>,
+    );
+
+    fn left(p: &Plane, rounds: Vec<(u64, u64)>) -> Left {
+        let mut held: Vec<(u64, u8)> = p.held.iter().map(|(&k, &c)| (k, c)).collect();
+        held.sort_unstable();
+        (
+            p.nets.clone(),
+            p.dem.clone(),
+            p.cost.iter().map(|c| c.to_bits()).collect(),
+            p.hist.clone(),
+            rounds,
+            held.into_iter()
+                .map(|(k, c)| (c.into(), k))
+                .map(|(c, k): (u32, u64)| (c, k))
+                .collect(),
+        )
+    }
+
+    /// Three iterations of the main stage with a rebuild after each, then two of the
+    /// refinement stage.
+    fn run(seed: u64, plain_rebuild: bool) -> Left {
+        let mut p = big_plane(seed);
+        p.initial();
+        let mut rounds = Vec::new();
+        for it in 1..=3_u32 {
+            let r = p.iterate(it, it as usize + 1);
+            rounds.push((r.rerouted, r.dirty.len() as u64));
+            // The history of the overflowed edges grows, as it does at the start of the next
+            // iteration, and leaves their cost behind: the rebuild must refresh every edge it
+            // touches, those its nets keep too.
+            p.grow_history();
+            if plain_rebuild {
+                p.rebuild_plain(&r.dirty);
+            } else {
+                p.rebuild(&r.dirty).unwrap();
+            }
+        }
+        for d in 2..4 {
+            let r = p.refine(d).unwrap();
+            rounds.push((r.rerouted, r.dirty.len() as u64));
+        }
+        left(&p, rounds)
+    }
+
+    #[test]
+    fn the_plane_is_the_same_at_every_thread_count_and_every_parallel_path_is_taken() {
+        let seen = |p: Path| par::TAKEN[p as usize].load(Ordering::Relaxed);
+        let paths = [
+            Path::Cost,
+            Path::History,
+            Path::Congestion,
+            Path::Segments,
+            Path::Candidates,
+            Path::Marked,
+            Path::Sort,
+            Path::Tables,
+            Path::Rebuild,
+        ];
+        // One thread runs the plain loops; the other counts run the parallel paths and give what
+        // the plain loops give.
+        let want = run_at(1, || run(11, false)).unwrap();
+        let before: Vec<u64> = paths.iter().map(|&p| seen(p)).collect();
+        assert!(run_at(2, || run(11, false)).unwrap() == want, "2 threads");
+        for (i, &p) in paths.iter().enumerate() {
+            assert!(seen(p) > before[i], "path {i} was not taken");
+        }
+        for t in [8, 28] {
+            assert!(run_at(t, || run(11, false)).unwrap() == want, "{t} threads");
+        }
+        // The case reroutes, and the rebuild changes the sets.
+        assert!(
+            want.4.iter().all(|&(rerouted, _)| rerouted > 0),
+            "{:?}",
+            want.4
+        );
+    }
+
+    /// The three sorted lists of the plane against the plain loops and sorts they replaced.
+    /// The box of a segment is a small count, so almost every pair of segments ties on it.
+    #[test]
+    fn the_orders_are_those_of_the_plain_sorts() {
+        let check = || {
+            let mut p = big_plane(13);
+            let plain: Vec<(i64, u32, u32)> = {
+                let mut v = Vec::new();
+                for ni in 0..p.nets.len() {
+                    for ti in 0..p.nets[ni].tps.len() {
+                        v.push((p.half_perimeter(ni, ti), ni as u32, ti as u32));
+                    }
+                }
+                v.sort_unstable();
+                v
+            };
+            assert!(p.initial_order() == plain, "initial");
+            p.initial();
+            p.trace_reroutes();
+            let r = p.iterate(1, 2);
+            assert!(r.rerouted > 0);
+            // The nets with a segment rerouted, ascending, once each.
+            let mut nets: Vec<u32> = p.take_trace().into_iter().map(|(n, _)| n).collect();
+            nets.sort_unstable();
+            nets.dedup();
+            assert!(r.dirty == nets, "dirty");
+            // The segments of the plane as the iteration left it, by the box.
+            let list: Vec<(u32, u32)> = plain.iter().map(|&(_, n, t)| (n, t)).collect();
+            let ids: Vec<u32> = (0..list.len() as u32).step_by(2).collect();
+            let mut want = ids.clone();
+            want.sort_by_cached_key(|&k| {
+                (
+                    Reverse(
+                        p.half_perimeter(list[k as usize].0 as usize, list[k as usize].1 as usize),
+                    ),
+                    k,
+                )
+            });
+            assert!(p.by_box(&list, &ids) == want, "by box");
+            // The refinement list: the original loop and its stable sort.
+            let nx = p.nx;
+            let mut want = Vec::new();
+            for (ni, net) in p.nets.iter().enumerate() {
+                for (ti, tp) in net.tps.iter().enumerate() {
+                    let (mut count, mut over) = (0_i64, 0.0_f64);
+                    for w in tp.route.windows(2) {
+                        let e = edge_between(nx, w[0], w[1]);
+                        if p.overflowed(e) {
+                            count += 1;
+                            over += f64::from(p.dem[e]) - p.cap[e];
+                        }
+                    }
+                    if count > 0 {
+                        want.push((
+                            (over * 1024.0).round() as i64,
+                            p.half_perimeter(ni, ti),
+                            ni,
+                            ti,
+                        ));
+                    }
+                }
+            }
+            want.sort_by_key(|&(hi, lo, ni, ti)| (Reverse(hi), Reverse(lo), ni, ti));
+            let got: Vec<_> = p
+                .refine_list()
+                .into_iter()
+                .map(|(hi, lo, ni, ti)| (hi.0, lo.0, ni, ti))
+                .collect();
+            assert!(!got.is_empty() && got == want, "refine");
+        };
+        for t in [1, 2, 8, 28] {
+            run_at(t, check).unwrap();
+        }
+    }
+
+    /// An edge the rebuild keeps still gets its cost computed again: the history grew after the
+    /// cost was set, and the plain rebuild takes the route out and puts it in, which refreshes it.
+    #[test]
+    fn an_edge_the_rebuild_keeps_gets_its_cost_again() {
+        let net = || Net {
+            npins: 2,
+            nodes: vec![0, 3, 1],
+            tps: vec![
+                Tp {
+                    a: 0,
+                    b: 2,
+                    route: vec![0, 1],
+                },
+                Tp {
+                    a: 2,
+                    b: 1,
+                    route: vec![1, 2, 3],
+                },
+            ],
+        };
+        let build = || {
+            let mut p = Plane::new(4, 1, &[0.5; 4], &[0.5; 4], vec![net()], Faults::default());
+            p.grow_history();
+            p
+        };
+        let (mut a, mut b) = (build(), build());
+        assert!(a.hist.contains(&2));
+        a.rebuild(&[0]).unwrap();
+        b.rebuild_plain(&[0]);
+        assert_eq!(left(&a, Vec::new()), left(&b, Vec::new()));
+        // The kept edges now cost what their grown history says.
+        let fresh: Vec<u64> = (0..a.cost.len())
+            .map(|e| a.edge_cost(e).to_bits())
+            .collect();
+        assert_eq!(
+            a.cost.iter().map(|c| c.to_bits()).collect::<Vec<_>>(),
+            fresh
+        );
+    }
+
+    #[test]
+    fn the_rebuild_is_the_plain_rebuild() {
+        let want = run_at(1, || run(12, true)).unwrap();
+        for t in [1, 8] {
+            assert!(run_at(t, || run(12, false)).unwrap() == want, "{t} threads");
+        }
+    }
 
     /// The 6 states of tile 0 with the three of the end at `base` reached at `dists`.
     fn tile(base: usize, dists: [f64; 3], ep: u32) -> Vec<State> {

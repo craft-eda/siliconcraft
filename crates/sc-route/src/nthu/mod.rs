@@ -23,11 +23,18 @@
 //!    `route.global.nthu_refine_patience` iterations without a lower overflow.
 //! 5. The layer assignment (`assign.rs`), which gives the routes and the demand of the 3D grid.
 //!
-//! **Parallelism.** The trees (the estimate), the plane's inputs and the rebuild of the
-//! two-pin sets run in parallel; the reroute of the segments of an iteration is serial (each
-//! reads the demand the earlier ones left), as is the layer assignment. The result does not
-//! depend on the thread count. The serial part grows with the design: a known departure, named
-//! on the design page.
+//! **Parallelism.** The trees (the estimate), the plane's inputs and the parts of an iteration
+//! that depend on no commit order run in parallel (`par.rs`): the cost and history of every edge,
+//! the list of the segments and its order, the scan for the edges of a congested region, the
+//! tables of the regions, the segments of a region and their order, the list of the refinement
+//! stage, and the rebuild of the two-pin sets (the sets and their changes per net, then the
+//! cost of the touched edges). The reroute of the segments of an iteration is serial (each
+//! reads the demand the earlier ones left), as are the growth of the regions (a rectangle that
+//! covers the tile of a later edge skips it), the sums of the region tables (floats, built by
+//! one recurrence), the overflow scan (a float sum in edge order), the apply of the rebuild
+//! (the edges a net gains or loses) and the layer assignment. The regions of a group are found
+//! on the plane the groups before it left. The result does not depend on the thread count. The
+//! serial part grows with the design: a known departure, named on the design page.
 //!
 //! **Memory.** The plane holds 2 edges per tile (capacity 8 bytes, demand 4, history 4, cost
 //! 8), 6 search states per tile (16 bytes each: 3 for the search from the sources, 3 for the
@@ -35,6 +42,7 @@
 //! bytes each); it is sized by the design, as the demand map is.
 
 pub mod assign;
+mod par;
 pub mod plane;
 
 use sc_api::diag::Diagnostic;
