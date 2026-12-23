@@ -256,6 +256,33 @@ fn element_names_by_declared_index() {
     assert_eq!(col(&got, "r"), [x, x, a, "00000000"]);
 }
 
+/// A process that writes a part of an element holds a register of its own, which has the name of
+/// those bits of the element: the halves of `mem[k]`, and the bits of a two-dimensional array.
+#[test]
+fn a_register_of_part_of_an_element_is_named_by_its_bits() {
+    let m = ok("array_part_names");
+    assert_eq!(
+        reg_names(&m),
+        [
+            "m[1][2][5:3]",
+            "mem[0][3:0]",
+            "mem[0][7:4]",
+            "mem[1][3:0]",
+            "mem[1][7:4]"
+        ]
+    );
+    let t = top(&m);
+    for r in &t.regs {
+        assert_eq!(r.name.width(), Some(u64::from(t.sigs[r.q.index()].width)));
+    }
+    // The halves are the bits that the names say.
+    let got = run_seq(&m, "clk", &[&[("d", "10100011")], &[("d", "00000000")]]);
+    assert_eq!(col(&got, "q")[1], "10100011");
+    assert_eq!(array_bit_of(&m, "mem[0][3:0]"), 8);
+    assert_eq!(array_bit_of(&m, "mem[0][7:4]"), 12);
+    assert_eq!(array_bit_of(&m, "mem[1][7:4]"), 4);
+}
+
 /// The lowest bit that the register `name` holds in the signal of its array: the register output
 /// is one argument of the concatenation that joins the array, and the bits after it are below.
 fn array_bit_of(m: &Model, name: &str) -> u32 {

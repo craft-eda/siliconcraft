@@ -739,11 +739,20 @@ fn build(
             let q = bm.ctx.new_sig(w)?;
             let name = match (&sig_name, &elems) {
                 (_, Some(el)) => {
-                    // A run of one whole element is named by its indices.
-                    let at = as_u32(lo);
-                    el.iter()
-                        .find(|e| e.lo == at && e.width == w)
-                        .map_or_else(|| RegName(Vec::new()), |e| RegName(vec![e.name.clone()]))
+                    // A run lies in one element and is named by its indices, a part of the element
+                    // by its bits too. The first element holds the highest bits.
+                    let of = el.iter().rev().nth(lo / leaf.max(1));
+                    of.map_or_else(
+                        || RegName(Vec::new()),
+                        |e| {
+                            let whole = RegName(vec![e.name.clone()]);
+                            if e.width == w {
+                                return whole;
+                            }
+                            let lo = lo as u64 - u64::from(e.lo);
+                            whole.part(lo, lo + u64::from(w))
+                        },
+                    )
                 }
                 (Some(dn), None) if lo == 0 && hi == width => bm.ctx.reg_name(node, &dn.pieces)?,
                 // A run of part of the variable: its bits by name. A variable whose bits have
