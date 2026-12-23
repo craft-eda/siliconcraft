@@ -250,7 +250,7 @@ fn legalize_step(ctx: &mut Ctx, subject: &mut BitSubject) -> Result<bool, Diagno
         &LegalizeRefinement::new(carriers),
     )
     .map(|_| ())?;
-    Ok(pass.report.enables + pass.report.resets > 0)
+    Ok(pass.report.enables + pass.report.resets + pass.report.holds > 0)
 }
 
 /// The hold step: the facts, the proof and the rewrite of `subject`, through the pass runner.

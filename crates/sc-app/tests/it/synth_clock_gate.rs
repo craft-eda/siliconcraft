@@ -333,6 +333,58 @@ fn the_legalization_keeps_the_enable_with_gating_on() {
     assert!(off.iter().all(|&e| !e), "{off:?}");
 }
 
+/// Eight flops `q[0..8]` on clock `clk` with enable `e`: the low four hold while `s`, the high
+/// four hold while `!s`. All are read, none has a reset, and each data input is an output too,
+/// so no gate goes when the holds are taken.
+fn written_by_halves() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let e = ir.add_input(m, "e", 0).unwrap();
+    let s = ir.add_input(m, "s", 0).unwrap();
+    for i in 0..8u32 {
+        let x = ir.add_input(m, "x", i).unwrap();
+        let spec = DffSpec {
+            clk,
+            d: x,
+            en: Some(e),
+            async_ctrl: None,
+            sync_ctrl: None,
+        };
+        let (seq, q) = ir.dff(m, spec, &format!("q[{i}]"), None).unwrap();
+        let hold = if i < 4 { s } else { s.not() };
+        let t = ir.and(m, hold, q, None).unwrap();
+        let f = ir.and(m, hold.not(), x, None).unwrap();
+        let d = ir.and(m, t.not(), f.not(), None).unwrap().not();
+        ir.set_seq_data(seq, d).unwrap();
+        ir.add_output(m, "q", i, q).unwrap();
+        ir.add_output(m, "d", i, d).unwrap();
+    }
+    ir
+}
+
+/// The stage `dce` stores a Bit IR in which the holds of the data are the only change: each
+/// half then has its own enable.
+#[test]
+fn a_run_of_dce_that_only_takes_holds_is_stored() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(written_by_halves()), true);
+    c.env
+        .knobs
+        .insert("synth.scorr".into(), KnobValue::Bool(false));
+    step(&reg, &mut c, "dce").unwrap();
+    let ir = bit_of(&c);
+    let ens: Vec<Option<Lit>> = (0..ir.seq_count())
+        .map(SeqId::new)
+        .filter(|&s| ir.seq_live(s).is_some())
+        .map(|s| ir.seq_info(s).en)
+        .collect();
+    assert_eq!(ens.len(), 8);
+    assert!(ens[..4].iter().all(|e| *e == ens[0]), "{ens:?}");
+    assert!(ens[4..].iter().all(|e| *e == ens[4]), "{ens:?}");
+    assert_ne!(ens[0], ens[4], "each half has its own enable: {ens:?}");
+}
+
 /// An ungated register that keeps its enable runs through the flow and proves.
 #[test]
 fn an_ungated_register_keeps_its_enable_as_a_mux_in_front_of_d() {
