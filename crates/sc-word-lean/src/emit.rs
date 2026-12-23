@@ -898,11 +898,13 @@ impl<'a> Module<'a> {
         };
         for (name, ty, items) in [("outputs", "Outputs", outs), ("next", "State", next)] {
             let (lets, count) = self.cone(items);
-            // The elaborator recurses once or twice for each `let` of the chain.
+            // The elaborator recurses once or twice for each `let` of the chain. Its work has no
+            // limit (`maxHeartbeats 0`): a chain of `let`s has no search to stop, and the default
+            // limit is reached by a module of a few thousand ops.
             let depth = 2 * count + 512;
             let _ = writeln!(
                 t,
-                "set_option linter.unusedVariables false in\nset_option maxRecDepth {depth} in\n@[irreducible] def {name} (i : Inputs) (s : State) (f : Free) : {ty} :="
+                "set_option linter.unusedVariables false in\nset_option maxRecDepth {depth} in\nset_option maxHeartbeats 0 in\n@[irreducible] def {name} (i : Inputs) (s : State) (f : Free) : {ty} :="
             );
             t.push_str(&lets);
             let _ = writeln!(t, "  {}\n", record(items));
