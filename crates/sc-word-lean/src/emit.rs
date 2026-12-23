@@ -14,7 +14,7 @@ use sc_word::{
 };
 
 use crate::clock;
-use crate::codes::{WLN0001, WLN0002, WLN0003, WLN0004, WLN0005, WLN0007, WLN0009, WLN0010};
+use crate::codes::{WLN0001, WLN0002, WLN0003, WLN0004, WLN0005, WLN0007, WLN0010};
 use crate::names::{Pool, quote};
 
 /// The Lean names of the ports of a module.
@@ -50,9 +50,8 @@ pub(crate) struct ModNames {
 /// `WLN0001` when `top` is no module with a body, `WLN0002` for a `clock_gate`, `WLN0003` for a
 /// combinational cycle, `WLN0004` for `inout` ports, `WLN0005` for an instance of a library
 /// module, `WLN0006` when the registers below the top use more than one clock, `WLN0007` for a
-/// `latch`, `WLN0008` for a clock that is not a top input port, `WLN0009` for an `undef` that is
-/// not read once and `WLN0010` for an `ir` that is not a verified one. All errors found are
-/// returned.
+/// `latch`, `WLN0008` for a clock that is not a top input port and `WLN0010` for an `ir` that is not a
+/// verified one. All errors found are returned.
 pub fn export(ir: &WordIr, top: &str) -> Result<String, Vec<Diagnostic>> {
     export_with_interface(ir, top).map(|(text, _)| text)
 }
@@ -140,11 +139,6 @@ fn plan(ir: &WordIr, top: &str) -> Result<Plan, Vec<Diagnostic>> {
     if !errs.is_empty() {
         return Err(errs);
     }
-    errs.extend(
-        sc_word::check_undef_single_use(ir)
-            .into_iter()
-            .map(|d| Diagnostic::new(WLN0009, d.message)),
-    );
     errs.extend(clock::check(ir, top_id, &order));
     if !errs.is_empty() {
         return Err(errs);
@@ -463,6 +457,11 @@ struct Module<'a> {
     free: Vec<(String, String)>,
     /// The fields of `State` by op: name, type.
     state: BTreeMap<u32, (String, String)>,
+    /// The `undef` values that more than one operand slot reads, with the number of slots.
+    shared_undef: BTreeMap<u32, usize>,
+    /// The number of an operand slot (op, position) among the slots that read its shared
+    /// `undef`, in op order.
+    undef_use: BTreeMap<(u32, usize), usize>,
 }
 
 impl<'a> Module<'a> {
@@ -486,11 +485,14 @@ impl<'a> Module<'a> {
             .enumerate()
             .map(|(k, o)| (o.raw(), k))
             .collect();
+        let (shared_undef, undef_use) = undef_uses(ir, &ops);
         Module {
             ir,
             m,
             names,
             sums,
+            shared_undef,
+            undef_use,
             split: BTreeMap::new(),
             stuck: Cell::new(None),
             ops,
@@ -521,6 +523,22 @@ impl<'a> Module<'a> {
             format!("{v} is read but is no value of a live op of the module"),
         );
         "v'missing".to_owned()
+    }
+
+    /// The names of the operands of `op`. Every read of an `undef` is a choice of its own (the
+    /// format page: only `freeze` makes one value for all readers), so a slot that reads an
+    /// `undef` with more than one reader has the name of its own free value.
+    fn args(&mut self, op: OpId) -> Vec<String> {
+        let args = self.ir.op_args(op);
+        let mut names = Vec::with_capacity(args.len());
+        for (slot, v) in args.into_iter().enumerate() {
+            let name = self.nm(v);
+            names.push(match self.undef_use.get(&(op.raw(), slot)) {
+                Some(k) => format!("{name}_u{k}"),
+                None => name,
+            });
+        }
+        names
     }
 
     fn width(&self, v: ValueId) -> u32 {
@@ -922,8 +940,7 @@ impl<'a> Module<'a> {
         let mut k = 0;
         for op in self.ops.clone() {
             if self.ir.op_kind(op) == OpKind::Output {
-                let v = self.ir.op_args(op)[0];
-                let e = self.nm(v);
+                let e = self.args(op).swap_remove(0);
                 let field = self.names[&self.m].outputs[k].0.clone();
                 res.push((field, e));
                 k += 1;
@@ -951,10 +968,9 @@ impl<'a> Module<'a> {
             } else {
                 self.width(self.res(op))
             };
-            let args = ir.op_args(op);
             let cur = format!("s.{}", quote(&field));
             let expr = match ir.op_kind(op) {
-                OpKind::Reg => self.reg_next(op, &cur, w, &args),
+                OpKind::Reg => self.reg_next(op, &cur, w),
                 OpKind::Inst => format!("m'{at}"),
                 OpKind::Memory => {
                     let Ty::Array { len, elem } = ir.value_ty(self.res(op)) else {
@@ -964,8 +980,7 @@ impl<'a> Module<'a> {
                     let mut acc = cur;
                     let k = self.vidx.get(&self.res(op).raw()).copied().unwrap_or(0);
                     for (j, p) in ports.get(&op.raw()).into_iter().flatten().enumerate() {
-                        let a: Vec<String> =
-                            ir.op_args(*p).into_iter().map(|v| self.nm(v)).collect();
+                        let a = self.args(*p);
                         let m_addr = a[2].clone();
                         let name = format!("n'{k}_{j}");
                         let rhs = format!(
@@ -984,16 +999,17 @@ impl<'a> Module<'a> {
         res
     }
 
-    fn reg_next(&mut self, op: OpId, cur: &str, w: u32, args: &[ValueId]) -> String {
+    fn reg_next(&mut self, op: OpId, cur: &str, w: u32) -> String {
         let Some(shape) = self.ir.reg_shape(op) else {
             self.fail(WLN0010, "a reg with flags that no register has".to_owned());
             return String::new();
         };
-        let d = self.nm(args[1]);
-        let en = shape.enable.then(|| self.nm(args[2]));
+        let names = self.args(op);
+        let d = names[1].clone();
+        let en = shape.enable.then(|| names[2].clone());
         let rst = shape.reset.map(|k| {
-            let at = args.len() - 2;
-            (k, self.nm(args[at]), self.nm(args[at + 1]))
+            let at = names.len() - 2;
+            (k, names[at].clone(), names[at + 1].clone())
         });
         let rhs = match (en, rst) {
             (None, None) => format!("ScWord.regNext {w} {cur} {d}"),
@@ -1018,7 +1034,7 @@ impl<'a> Module<'a> {
         let op = self.ops[at];
         let kind = ir.op_kind(op);
         let args = ir.op_args(op);
-        let names: Vec<String> = args.iter().map(|v| self.nm(*v)).collect();
+        let names = self.args(op);
         let widths: Vec<u32> = args.iter().map(|v| self.width(*v)).collect();
         if ir.op_results(op).is_empty() {
             if kind != OpKind::Inst {
@@ -1047,7 +1063,17 @@ impl<'a> Module<'a> {
                 "ScWord.const {w} {}",
                 hex(ir.const_bits(op).words())
             )),
-            OpKind::Undef => Some(self.free_field(&name, w)),
+            OpKind::Undef => match self.shared_undef.get(&res.raw()).copied() {
+                Some(n) => {
+                    for k in 0..n {
+                        let each = format!("{name}_u{k}");
+                        let f = self.free_field(&each, w);
+                        self.line(&each, w, &f);
+                    }
+                    None
+                }
+                None => Some(self.free_field(&name, w)),
+            },
             OpKind::Add | OpKind::And | OpKind::Or | OpKind::Xor => {
                 let f = match kind {
                     OpKind::Add => "add",
@@ -1403,11 +1429,12 @@ impl<'a> Module<'a> {
         let qns = format!("_root_.{}", quote(&ns));
         let (field, free) = (quote(&field), quote(&free_name));
         if self.split.contains_key(&at) {
+            let operands = self.args(op);
             let fields: Vec<String> = cn
                 .inputs
                 .iter()
-                .zip(ir.op_args(op))
-                .map(|((f, _), v)| format!("{} := {}", quote(f), self.nm(v)))
+                .zip(&operands)
+                .map(|((f, _), v)| format!("{} := {v}", quote(f)))
                 .collect();
             self.bind(
                 &format!("a'{at}"),
@@ -1448,4 +1475,34 @@ fn icmp_fn(p: Pred) -> &'static str {
         Pred::Sgt => "icmpSgt",
         Pred::Sge => "icmpSge",
     }
+}
+
+/// The `undef` values of a module that more than one operand slot reads, with the number of
+/// slots, and the number of each such slot (op, position) among the readers of its `undef`, in
+/// op order. One pass over the operands of the module.
+type UndefUses = (BTreeMap<u32, usize>, BTreeMap<(u32, usize), usize>);
+
+fn undef_uses(ir: &WordIr, ops: &[OpId]) -> UndefUses {
+    let mut count: BTreeMap<u32, usize> = ops
+        .iter()
+        .filter(|o| ir.op_kind(**o) == OpKind::Undef)
+        .flat_map(|o| ir.op_results(*o))
+        .map(|r| (r, 0))
+        .collect();
+    let mut slots = Vec::new();
+    for op in ops {
+        for (slot, v) in ir.op_args(*op).into_iter().enumerate() {
+            if let Some(n) = count.get_mut(&v.raw()) {
+                slots.push(((op.raw(), slot), v.raw(), *n));
+                *n += 1;
+            }
+        }
+    }
+    count.retain(|_, n| *n > 1);
+    let uses = slots
+        .into_iter()
+        .filter(|(_, v, _)| count.contains_key(v))
+        .map(|(key, _, k)| (key, k))
+        .collect();
+    (count, uses)
 }

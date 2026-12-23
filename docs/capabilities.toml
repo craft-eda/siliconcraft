@@ -5453,7 +5453,7 @@ need = "Start a proof of an RTL design from the Word IR, in a proof assistant wi
 reference = "none"
 status = "done"
 issues = []
-note = "`io.write_lean` writes the top module and the modules below it as one Lean 4 file, a namespace per module with `Inputs`, `State`, `Free`, `Outputs` and the functions `outputs`, `next` and `step`; one step is one clock period, every free value is a field of `Free`, and the Lake package `ScWord` holds one definition per op. A latch, a clock gate, an inout port, a library instance, a design with more than one clock, a clock that is not an input port of the top or its inverse and an `undef` with more than one reader are refused with their own codes."
+note = "`io.write_lean` writes the top module and the modules below it as one Lean 4 file, a namespace per module with `Inputs`, `State`, `Free`, `Outputs` and the functions `outputs`, `next` and `step`; one step is one clock period, every free value is a field of `Free`, and the Lake package `ScWord` holds one definition per op. A latch, a clock gate, an inout port, a library instance, a design with more than one clock and a clock that is not an input port of the top or its inverse are refused with their own codes."
 
 [[capability]]
 docs = "design/frontend-and-synthesis/lean-export"

@@ -127,6 +127,7 @@ pub(crate) fn generated() -> Vec<Case> {
     cases.extend(wide_constants());
     cases.push(callee_without_outputs());
     cases.push(callee_free());
+    cases.push(shared_undef());
     cases.push(async_in_callee());
     cases.push(async_in_split());
     cases.push(weird_names());
@@ -434,6 +435,22 @@ fn callee_free() -> Case {
         top: "fr_top".to_owned(),
         text: text.to_owned(),
         vectors: 80,
+        fixed: Vec::new(),
+    }
+}
+
+/// An `undef` with four readers: both operands of one `xor`, an `and` and a register. Each
+/// read is a free value of its own, so the `xor` is free and not 0.
+fn shared_undef() -> Case {
+    let text = "sc.word 1\n\
+        module \"us_mod\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"a\" : i8\n  \
+        %2 = undef : i8\n  %3 = xor %2, %2 : i8\n  %4 = and %2, %1 : i8\n  \
+        %5 = reg \"q[7:0]\" %0, %2 : i8\n  \
+        output \"y\" %3\n  output \"z\" %4\n  output \"q\" %5\n}\n";
+    Case {
+        top: "us_mod".to_owned(),
+        text: text.to_owned(),
+        vectors: 40,
         fixed: Vec::new(),
     }
 }

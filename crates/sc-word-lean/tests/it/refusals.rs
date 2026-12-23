@@ -189,16 +189,6 @@ fn a_clock_made_inside_a_callee_or_tied_off_by_the_parent_is_wln0008() {
 }
 
 #[test]
-fn an_undef_read_twice_is_wln0009() {
-    let text = "sc.word 1\nmodule \"ud\" {\n  %0 = input \"a\" : i8\n  %1 = undef : i8\n  %2 = add %1, %0 : i8\n  \
-        %3 = xor %1, %0 : i8\n  output \"y\" %2\n  output \"z\" %3\n}\n";
-    must_have(
-        &one(text, "ud", "WLN0009"),
-        &["word.undef", "2 uses, not 1"],
-    );
-}
-
-#[test]
 #[allow(
     clippy::many_single_char_names,
     reason = "module m, ops a and u, values y and z"

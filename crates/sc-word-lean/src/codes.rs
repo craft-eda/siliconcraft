@@ -19,8 +19,6 @@ pub const WLN0006: Code = Code::error("WLN0006");
 pub const WLN0007: Code = Code::error("WLN0007");
 /// The clock of a register or write port is not a top input port or its inverse.
 pub const WLN0008: Code = Code::error("WLN0008");
-/// An `undef` that is not read by exactly one operand slot.
-pub const WLN0009: Code = Code::error("WLN0009");
 /// The Word IR is not one that the verifier accepts.
 pub const WLN0010: Code = Code::error("WLN0010");
 
@@ -97,14 +95,6 @@ pub const CODES: &[CodeInfo] = &[
                       module is a clock whose edges the one-step model does not know. The \
                       message names the module, the register or instance, and the value. \
                       Severity: error.",
-    },
-    CodeInfo {
-        code: WLN0009,
-        summary: "an undef that is not read exactly once",
-        explanation: "Each `undef` is one field of `Free`, which is right only when one \
-                      operand slot reads it (`sc_word::check_undef_single_use`): with two \
-                      readers the format gives each its own free choice. The message gives \
-                      the diagnostic of the check. Severity: error.",
     },
     CodeInfo {
         code: WLN0010,

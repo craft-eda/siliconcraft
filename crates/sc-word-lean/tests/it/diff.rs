@@ -970,6 +970,21 @@ fn zero_free(lean: &str, marker: &str) -> String {
         .join("\n")
 }
 
+/// The second reader of an `undef` with several readers takes the free value of the first, so
+/// the two operands of the `xor` are one value and its result is 0.
+fn share_undef(lean: &str) -> String {
+    lean.lines()
+        .map(|line| {
+            if line.starts_with("  let") {
+                line.replace("_u1\u{bb}", "_u0\u{bb}")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The two write ports of a memory swap their operands: the lower priority comes last, so the
 /// port that should lose wins.
 fn swap_write_ports(lean: &str) -> String {
@@ -1025,6 +1040,12 @@ fn a_broken_definition_makes_the_test_fail() {
     failures.extend(check_mutation(
         "memory_",
         "the write ports swap their priority",
+        &diffs,
+    ));
+    let diffs = run("us_", &pkg, &share_undef);
+    failures.extend(check_mutation(
+        "us_",
+        "two readers of an undef take one free value",
         &diffs,
     ));
     assert!(failures.is_empty(), "{}", failures.join("\n"));

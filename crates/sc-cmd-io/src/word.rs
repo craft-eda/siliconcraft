@@ -120,8 +120,8 @@ impl Command<Ctx> for WriteLeanCmd {
             &["word"],
         )
         .with_description(
-            "Exports the top module and the modules it instantiates as one Lean 4 file. Each module is a namespace with the structures `Inputs`, `State`, `Free` and `Outputs` and a function `step` of one clock period that calls one function of the Lean library `ScWord` (`crates/sc-word-lean/lean`) for each op. Every free value of the format reference (an `undef`, an index past the end, a division by zero, a `onehot_mux` that is not one-hot, a `tristate` that is off) is a field of `Free`, so a proof holds for all of them; the initial state is the argument of `step`.\n\n\
-            Without `word` the command exports the frozen Word IR that `elaborate` made; with `word` it reads that Word IR text file instead (no design needed). A `clock_gate`, a `latch`, an `inout` port and an instance of a library cell are refused (`WLN0002`, `WLN0007`, `WLN0004`, `WLN0005`), and so is a design with more than one clock (`WLN0006`), a clock that is not an input port of the top or its inverse (`WLN0008`), an `undef` that is not read once (`WLN0009`) and a Word IR that the verifier would not accept (`WLN0010`). A step is one clock period: an asynchronous reset is sampled once per step. It changes no design state.",
+            "Exports the top module and the modules it instantiates as one Lean 4 file. Each module is a namespace with the structures `Inputs`, `State`, `Free` and `Outputs` and a function `step` of one clock period that calls one function of the Lean library `ScWord` (`crates/sc-word-lean/lean`) for each op. Every free value of the format reference (each read of an `undef`, an index past the end, a division by zero, a `onehot_mux` that is not one-hot, a `tristate` that is off) is a field of `Free`, so a proof holds for all of them; the initial state is the argument of `step`.\n\n\
+            Without `word` the command exports the frozen Word IR that `elaborate` made; with `word` it reads that Word IR text file instead (no design needed). A `clock_gate`, a `latch`, an `inout` port and an instance of a library cell are refused (`WLN0002`, `WLN0007`, `WLN0004`, `WLN0005`), and so is a design with more than one clock (`WLN0006`), a clock that is not an input port of the top or its inverse (`WLN0008`) and a Word IR that the verifier would not accept (`WLN0010`). A step is one clock period: an asynchronous reset is sampled once per step. It changes no design state.",
         )
         .with_examples(const { &[
             Example::script(
@@ -135,7 +135,7 @@ io.write_lean -top unread_reg -out out/help/unread_reg.lean -label lean
         .with_see_also(&["io.write_word", "elaborate"])
         .with_diagnostics(&[
             "APP1470", "IO0002", "WLN0001", "WLN0002", "WLN0003", "WLN0004", "WLN0005", "WLN0006",
-            "WLN0007", "WLN0008", "WLN0009", "WLN0010",
+            "WLN0007", "WLN0008", "WLN0010",
         ])
         .with_plain_strings(&["top"])
         .with_outputs(&["out"])
