@@ -301,6 +301,37 @@ impl Boundary {
         }
         n
     }
+
+    /// For each block, the input port bits whose pin load is larger here than in `before` (the
+    /// larger edge): the nets of the top at the cut input pins that carry more after the block
+    /// changed. A port `before` lacks counts when it has a load here.
+    #[must_use]
+    pub fn loads_raised(&self, before: &Boundary) -> BTreeMap<String, usize> {
+        let load = |t: &PortTimes| match t {
+            PortTimes::End { load, .. } => Some(load.pin[0].max(load.pin[1])),
+            PortTimes::Start { .. } => None,
+        };
+        let mut out = BTreeMap::new();
+        for (m, ports) in &self.blocks {
+            let n = ports
+                .iter()
+                .filter(|(p, t)| {
+                    let now = load(t).unwrap_or(0.0);
+                    let was = before
+                        .blocks
+                        .get(m)
+                        .and_then(|b| b.get(*p))
+                        .and_then(load)
+                        .unwrap_or(0.0);
+                    now > was
+                })
+                .count();
+            if n > 0 {
+                out.insert(m.clone(), n);
+            }
+        }
+        out
+    }
 }
 
 /// What a timer is seeded with.

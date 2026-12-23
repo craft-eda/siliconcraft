@@ -671,6 +671,65 @@ impl Timer {
         )?))
     }
 
+    /// The detail of the stage of the output pin `pin` of an instance of a cut block (no
+    /// library cell), driven at the slew the seeding of the boundary gives it: an ideal ramp of
+    /// that late slew behind no resistance, as the forward pass times the pin. `None` when the
+    /// pin is no cut pin ([`Timer::cut_pin`] has the rule) or has no late slew.
+    ///
+    /// # Errors
+    /// As [`StageCalc::stage_detail`].
+    pub fn cut_stage_detail(
+        &self,
+        sc: Scenario,
+        pin: PinId,
+        at: Point,
+        sinks: &[StageSink],
+        lumped: bool,
+    ) -> Result<Option<StageDetail>, Diagnostic> {
+        let s = usize::from(self.one_scenario(sc)?);
+        let Some(nl) = self.src.as_netlist() else {
+            return Ok(None);
+        };
+        if pin.raw() >= nl.pin_base() {
+            return Ok(None);
+        }
+        let Some(v) = self.graph.vertex(SrcPin(pin.raw())) else {
+            return Ok(None);
+        };
+        if self.info[v as usize].cell.is_some() {
+            return Ok(None);
+        }
+        let slew = self.slew_ready(VertexId(v), sc)?[El::Late.idx()];
+        if !slew.iter().any(|s| s.is_finite()) {
+            return Ok(None);
+        }
+        let env = self.env_of(s);
+        let drive = |rf: Rf, _load: f64, _pi: Option<Pi>| -> Vec<(f64, f64)> {
+            let s = slew[rf.idx()];
+            if s.is_finite() {
+                vec![(0.0, s)]
+            } else {
+                Vec::new()
+            }
+        };
+        let rd = |rf: Rf, slew: f64, ctot: f64| {
+            drive_resistance(&env, v as usize, El::Late, rf, slew, ctot)
+        };
+        let shape = |rf: Rf, pi: Pi| {
+            drive_shape(&env, v as usize, El::Late, rf, pi, &|_, _, _, _| f64::NAN)
+        };
+        let calc = self
+            .stage_calc_in(s, StageWire::of(lumped))?
+            .on_side(El::Late);
+        Ok(Some(calc.detail_with(
+            None,
+            at,
+            sinks,
+            drive,
+            (rd, shape),
+        )?))
+    }
+
     /// The driving cell of top-level input port `port` (`set_driving_cell`): the library cell
     /// and its output pin, `None` when the port has none (`set_driving_cell`) or is no vertex.
     #[must_use]

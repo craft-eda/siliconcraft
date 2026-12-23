@@ -7,6 +7,7 @@
 mod adder_truth;
 mod analysis_flow;
 mod analysis_steps;
+mod buffer_blocks;
 mod buffered_reference;
 mod cmd_io_bookshelf;
 mod cmd_io_cell_models;

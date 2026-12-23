@@ -198,6 +198,7 @@ fn the_reference_equals_a_committed_repair_of_the_same_checkpoint() {
             trees_only: false,
             select: sc_cmd_timing::Select::Threshold,
             logical: false,
+            unit: None,
         },
     )
     .unwrap();

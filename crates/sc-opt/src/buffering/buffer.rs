@@ -53,7 +53,7 @@ pub type TrialDefWriter<'a> =
 /// The trial placement file: its path and the writer.
 pub type DefOut<'a> = Option<(&'a str, TrialDefWriter<'a>)>;
 use crate::buffers::buffer_list;
-use crate::trial::trial_placement;
+use crate::trial::{trial_placement, trial_placement_blocks};
 use sc_kernel::fail_in;
 use sc_synth::stats::{NetlistStats, netlist_stats};
 use sc_timing::drc::DrcNets;
@@ -254,6 +254,43 @@ pub struct BufferOut {
     /// The statistics of the netlist after the command: `netlist.*` counts every module instance, a module instantiated `n` times counts `n` times; `netlist.ports` are the ports of the top module and `netlist.instance_pins` leave out power and ground pins. Absent for `opt.repair_design`. Absent when no library is loaded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub netlist: Option<NetlistStats>,
+    /// The units of a design with blocks that several instances use, blocks ascending then the
+    /// top; empty for any other design. The figures above are then over the units: the counts
+    /// of the top plus those of each block times its instances (`netlist.*` counts the same
+    /// way), `max_levels` and `max_root_load_ff` the largest of the units, `vg_work` and `vg_candidates` the sum over the units (the work ran once for each unit, not for each instance), and the violations
+    /// are an upper bound (`upper_bound`), because a block is repaired once, in the worst
+    /// context of its instances. The setup repair (`opt.buffer.setup`) is refused with blocks.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub units: Vec<UnitBuffer>,
+    /// The violation counts are the sums over the units with each block counted once for each
+    /// instance.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub upper_bound: bool,
+    /// The builds of timers with seeds in the stage on units: the first build of each and the
+    /// build again of each sync (a seeded timer builds again on every sync). Zero for any other
+    /// run.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub seeded_rebuilds: u64,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature `skip_serializing_if` calls"
+)]
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// The buffering of one unit of a design with blocks that several instances use: a block, run
+/// alone on a copy of its own, or the top with its blocks cut.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UnitBuffer {
+    /// The module of the unit: the definition of the block or the top.
+    pub module: String,
+    /// The instances of the module in the design (1 for the top).
+    pub instances: u32,
+    /// What the stage did in the unit, with the figures of the unit alone.
+    pub out: Box<BufferOut>,
 }
 
 /// The rule that chooses the nets that get a tree.
@@ -340,15 +377,32 @@ fn overlay(
     ctx: &mut Cx<'_>,
     snap: &Snapshot,
     placed: bool,
+    frames: Option<&sc_db::BlockFrames>,
+    role: Option<&UnitRole>,
 ) -> Result<Option<sc_db::PlacementOverlay>, Diagnostic> {
     if !placed {
         return Ok(None);
     }
-    let k = WireTrialKnobs::from_values(&ctx.env.knobs)?;
-    let t = trial_placement(snap, &k, ctx.env)?;
+    let mut k = WireTrialKnobs::from_values(&ctx.env.knobs)?;
+    // A block is placed at aspect ratio 1, the footprint its frame gave the top
+    // ([`crate::trial::block_frame`]), so its pins are where the top put them.
+    if matches!(role, Some(UnitRole::Block { .. })) {
+        k.aspect_ratio = 1.0;
+    }
+    let t = match frames {
+        Some(f) => trial_placement_blocks(snap, &k, ctx.env, f)?,
+        None => trial_placement(snap, &k, ctx.env)?,
+    };
+    // One set of names for the run, one for each unit of the stage on units: a unit does not
+    // overwrite the figures of another.
+    let prefix = match role {
+        None => "opt.buffer.trial".to_owned(),
+        Some(UnitRole::Top { .. }) => "opt.buffer.trial.top".to_owned(),
+        Some(UnitRole::Block { module }) => format!("opt.buffer.trial.block.{module}"),
+    };
     #[allow(clippy::cast_precision_loss, reason = "a count for a metric")]
-    metric(ctx, "opt.buffer.trial.iters", t.iters as f64);
-    metric(ctx, "opt.buffer.trial.hpwl.dbu", t.hpwl_dbu);
+    metric(ctx, &format!("{prefix}.iters"), t.iters as f64);
+    metric(ctx, &format!("{prefix}.hpwl.dbu"), t.hpwl_dbu);
     Ok(Some(t.overlay))
 }
 
@@ -384,6 +438,28 @@ pub struct Extra<'a> {
     /// The entry is the pass `logical_trees`: every sink at its driver, no placement, whatever
     /// `opt.buffer.topology` says. Only with `trees_only` and not `committed`.
     pub logical: bool,
+    /// The run is a unit of the stage on a design with blocks that several instances use
+    /// (`units.rs`); `None` for every other run.
+    pub unit: Option<UnitRole>,
+}
+
+/// The part of a run of the body in the stage `buffer` on the units of a design with blocks
+/// that several instances use (`units.rs`).
+pub enum UnitRole {
+    /// The top: each block instance is a footprint in the trial placement and a leaf of the
+    /// hierarchy index, and the timer is seeded with the times of the blocks at their pins.
+    Top {
+        /// What starts and ends at the cut pins.
+        seed: sc_timing::Seeding,
+        /// The footprints and pin places of the blocks.
+        frames: sc_db::BlockFrames,
+    },
+    /// A block, run on a copy of its own as a design, with the module it is the definition of.
+    /// The metrics of the stage are recorded once by the caller.
+    Block {
+        /// The name of the module.
+        module: String,
+    },
 }
 
 /// The command with the options of [`Extra`].
@@ -415,7 +491,7 @@ pub fn undo_commits(ctx: &mut Cx<'_>, commits: u32, mut e: Diagnostic) -> Diagno
 }
 
 /// Takes back the commits of the command since the journal had `start_len` entries.
-fn undo_since(ctx: &mut Cx<'_>, start_len: usize, e: Diagnostic) -> Diagnostic {
+pub(super) fn undo_since(ctx: &mut Cx<'_>, start_len: usize, e: Diagnostic) -> Diagnostic {
     let n = ctx.db.history().len().saturating_sub(start_len);
     undo_commits(ctx, u32::try_from(n).unwrap_or(u32::MAX), e)
 }
@@ -429,6 +505,12 @@ pub fn run(
     committed: bool,
     def_out: DefOut<'_>,
 ) -> Result<BufferOut, Diagnostic> {
+    if !per_round
+        && !committed
+        && let Some(defs) = super::units::unit_defs(ctx, def_out.is_some())?
+    {
+        return super::units::run_units(ctx, &defs);
+    }
     run_inner(
         ctx,
         per_round,
@@ -441,6 +523,7 @@ pub fn run(
             trees_only: false,
             select: Select::Threshold,
             logical: false,
+            unit: None,
         },
     )
 }
@@ -448,14 +531,19 @@ pub fn run(
 /// The pass `repair_design` on the trial placement `overlay` (`None`: the committed one), with its
 /// own timer from the analyses of `ctx.env`: no strip bound, since every net of the design gets its
 /// Steiner tree there, so the timer of the trees is not reused.
-fn repair_pass(
+pub(super) fn repair_pass(
     ctx: &mut Cx<'_>,
     overlay: Option<sc_db::PlacementOverlay>,
+    unit: Option<(bool, sc_timing::Seeding)>,
 ) -> Result<(DrvOutcome, Option<sc_db::PlacementOverlay>), Diagnostic> {
     use sc_pass::Pass as _;
     let mut pass = RepairDesign::from_knobs(ctx.db, &ctx.env.knobs, false)?;
     pass.label = "opt.buffer";
     pass.overlay = overlay;
+    // A top with cut blocks: the hierarchy index keeps each block instance a leaf and the
+    // timer has the times of the blocks at their pins.
+    pass.cut = unit.is_some() && !armed(TrialFault::UnitTopWalks);
+    pass.unit = unit;
     let env = &mut *ctx.env;
     sc_synth::with_subject(ctx.db, |s| pass.run(s, env))?;
     Ok((std::mem::take(&mut pass.out), pass.overlay.take()))
@@ -499,6 +587,13 @@ fn run_body(
     ex: &mut Extra<'_>,
 ) -> Result<BufferOut, Diagnostic> {
     let start_len = ctx.db.history().len();
+    // The role in the stage on the units of a design with blocks: only the top is cut.
+    let role = ex.unit.take();
+    let quiet = role.is_some();
+    let (unit_key, frames) = match &role {
+        Some(UnitRole::Top { seed, frames }) => (Some((true, seed.clone())), Some(frames)),
+        _ => (None, None),
+    };
     let ok = OptKnobs::from_values(&ctx.env.knobs)?;
     let bk = OptBufferKnobs::from_values(&ctx.env.knobs)?;
     let tk = TimingKnobs::from_values(&ctx.env.knobs)?;
@@ -526,6 +621,9 @@ fn run_body(
         setup: None,
         removal: None,
         netlist: None,
+        units: Vec::new(),
+        upper_bound: false,
+        seeded_rebuilds: 0,
     };
     // The pass `logical_trees` reads neither the mode nor the topology.
     let drc_mode = bk.mode == "drc" && !ex.logical && !armed(TrialFault::ModeDrcBuilds);
@@ -613,7 +711,13 @@ fn run_body(
         Err(diags) => return Err(fail_in(ctx.env, diags, "choosing the buffers")),
     };
     // The hierarchy index first: a shared module is `DB0225` before any placement.
-    let hier0 = Hier::new(design, libs)?;
+    // The fault `trial.unit_top_walks`: the top walks into the blocks like a design with copies.
+    let cut = frames.is_some() && !armed(TrialFault::UnitTopWalks);
+    let hier0 = if cut {
+        Hier::new_cut(design, libs)?
+    } else {
+        Hier::new(design, libs)?
+    };
     // The trial placement.
     let ov = match ex.overlay_in.take() {
         Some(o) => Some(o),
@@ -621,6 +725,8 @@ fn run_body(
             ctx,
             &snap,
             !logical && !committed && !armed(LogicalFault::SinksPlaced),
+            frames,
+            role.as_ref(),
         )?,
     };
     let tk2 = tk.for_drc(!logical);
@@ -662,10 +768,11 @@ fn run_body(
             bound: u32::try_from(hk.threshold).unwrap_or(u32::MAX),
             per_call: per_round,
             self_check: sc_kernel::self_check_requested(&ctx.env.knobs)?,
-            unit: None,
+            unit: unit_key.clone(),
         },
     )?;
-    let hier_state = an.lease::<HierState>(ctx.db, ctx.env, (), per_round)?;
+    let mut hier_state = an.lease::<HierState>(ctx.db, ctx.env, (), per_round)?;
+    hier_state.cut = cut;
     let mut st = TreeState {
         overlay: ov,
         timers,
@@ -687,6 +794,7 @@ fn run_body(
         ids: &ids,
         trees_only: ex.trees_only,
         select: ex.select,
+        unit: unit_key.clone(),
         label: match (ex.trees_only, ex.logical) {
             (true, true) => "opt.logical_trees",
             (true, false) => "buffer_trees",
@@ -694,7 +802,11 @@ fn run_body(
         },
     };
     // The inserted trees that violate a design rule go before any tree is built again.
-    let marked = inserted(&snap)?;
+    let mut marked = inserted(&snap)?;
+    if frames.is_some() {
+        // The trees inside a block belong to the block: its own unit takes them out.
+        super::units::keep_top(design, &mut marked);
+    }
     if !marked.is_empty() {
         let (rm, did, first) = stale(ctx, &snap, &hier0, &marked, &cfg, &tin, &mut st)?;
         st.rows
@@ -734,7 +846,9 @@ fn run_body(
         }
         let end = ctx.db.snapshot();
         st.hier.emit_blocked(ctx.env, tin.label, &end.design);
-        record(ctx, &out);
+        if !quiet {
+            record(ctx, &out);
+        }
         an.give_back(ctx.db, st.timers);
         an.give_back(ctx.db, st.hier);
         return Ok(out);
@@ -750,7 +864,7 @@ fn run_body(
     an.give_back(ctx.db, st.timers);
     an.give_back(ctx.db, st.hier);
     ctx.env.analyses = std::mem::take(an);
-    let ran = area_before.and_then(|a| repair_pass(ctx, overlay).map(|r| (a, r)));
+    let ran = area_before.and_then(|a| repair_pass(ctx, overlay, unit_key).map(|r| (a, r)));
     *an = std::mem::take(&mut ctx.env.analyses);
     // A failed run leaves the design as it was: the commits of this command are taken back.
     let (area0, (o, ov)) = match ran {
@@ -849,7 +963,9 @@ fn run_body(
     if !committed {
         out.netlist = netlist_stats(ctx.db);
     }
-    record(ctx, &out);
+    if !quiet {
+        record(ctx, &out);
+    }
     Ok(out)
 }
 
@@ -1012,6 +1128,8 @@ struct TreeIn<'a> {
     select: Select,
     /// The label of the commit.
     label: &'static str,
+    /// The seeding of a top with cut blocks (`TimingKey::unit`); `None` for a whole design.
+    unit: Option<(bool, sc_timing::Seeding)>,
 }
 
 impl TreeIn<'_> {
@@ -1159,8 +1277,15 @@ fn takes_tree(misses: bool, worst: f64, critical: f64) -> bool {
 /// Whether the step model of the remap (gain mode, the timer knobs of the step) misses the
 /// setup target of the design: its worst slack is below zero, the rule the remap starts on
 /// (`OPT0081`). No worst slack, no timed endpoint, is no miss.
-fn step_model_misses(ctx: &mut Cx<'_>) -> Result<bool, Diagnostic> {
-    let mut model = Timing::new(ctx.db, ctx.env)?;
+fn step_model_misses(
+    ctx: &mut Cx<'_>,
+    unit: Option<(bool, sc_timing::Seeding)>,
+) -> Result<bool, Diagnostic> {
+    use sc_kernel::Analysis as _;
+    // A top with cut blocks reads the model with the times of the blocks at their pins.
+    let mut key = TimingKey::of(ctx.env)?;
+    key.unit = unit;
+    let mut model = Timing::build(ctx.db, ctx.env, &(), &key)?;
     let figures = model.gain(ctx.db, ctx.env)?.figures()?;
     Ok(figures.wns_fixed.is_some_and(|w| w < 0))
 }
@@ -1300,7 +1425,7 @@ fn trees(
     // The trees are for a target that the step model misses. A target that it meets needs no
     // tree for its timing: the slacks of the trial placement, read before the design-rule
     // repair, are negative on the unbuffered nets whatever the target, so they cannot say it.
-    let crit_sel = crit_on && step_model_misses(ctx)?;
+    let crit_sel = crit_on && step_model_misses(ctx, t.unit.clone())?;
     let (late, early) = if any_net || crit_sel {
         (
             tm.pin_slack_all(sc_timing::Scenario::WORST, sc_timing::El::Late)?,
@@ -1637,6 +1762,10 @@ fn skip_notes(ctx: &mut Cx<'_>, s: &Skipped) {
             ));
         }
     }
+}
+
+pub(super) fn record_out(ctx: &mut Cx<'_>, o: &BufferOut) {
+    record(ctx, o);
 }
 
 fn record(ctx: &mut Cx<'_>, o: &BufferOut) {

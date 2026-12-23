@@ -1263,3 +1263,38 @@ fn mlg_constructive_fallback_exercises_pass_a_pass_b_and_pass_c() {
     let (lg, orient, _) = legalize(&mc, &pos, Scope::All, &Job::new(None)).unwrap();
     assert!(check(&mc, &lg, &orient).is_legal());
 }
+
+/// A design of two movable macros and two fixed terminals, no standard cell (the top of the
+/// stage `buffer` on block units has this shape): the cell phases have nothing to move and the
+/// run ends with a result, with no steplength that is no number (`PLC0403`).
+#[test]
+fn a_design_with_only_macros_and_terminals_places() {
+    let rows: Vec<common::Row> = (0..8).map(|r| (r * 4, 4, 1, 0, 32)).collect();
+    let net_a: &[(&str, f64, f64)] = &[("m0", -2.0, 0.0), ("t0", 0.0, 0.0)];
+    let net_b: &[(&str, f64, f64)] = &[("m1", 2.0, 0.0), ("t1", 0.0, 0.0)];
+    let net_c: &[(&str, f64, f64)] = &[("m0", 2.0, 0.0), ("m1", -2.0, 0.0)];
+    let parts = Parts {
+        nodes: nodes(&[
+            ("m0", 8, 8, false),
+            ("m1", 8, 8, false),
+            ("t0", 2, 2, true),
+            ("t1", 2, 2, true),
+        ]),
+        nets: nets(&[net_a, net_b, net_c]),
+        pl: pl(&[
+            ("m0", 0, 0, false),
+            ("m1", 0, 0, false),
+            ("t0", 0, 0, true),
+            ("t1", 28, 28, true),
+        ]),
+        scl: scl(&rows),
+    };
+    let m = model(&design(&parts)).0;
+    let (r, diags, _) = run(&m, &GlobalKnobs::default());
+    let r = r.unwrap_or_else(|e| panic!("{} {}", e.code().as_str(), e.message));
+    assert!(
+        diags.iter().all(|d| d.code().as_str() == "PLC0402"),
+        "{diags:?}"
+    );
+    assert_eq!(r.x.len(), 4);
+}

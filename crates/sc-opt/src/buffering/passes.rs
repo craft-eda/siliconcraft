@@ -114,6 +114,7 @@ impl Pass<NetlistSubject> for LogicalTrees {
                 trees_only: true,
                 select: self.select,
                 logical: true,
+                unit: None,
             },
         )?;
         self.out = Some(out);
@@ -185,10 +186,12 @@ impl BufferTrial {
         "IO0002", "TIM0419", "KRN0002", "KRN0003", "OPT0025", "OPT0026", "OPT0027",
         "OPT0044", "OPT0117", "OPT0119", "OPT0128", "OPT0129", "OPT0130", "OPT0134", "OPT0135",
         "OPT0123", "OPT0125", "OPT0126", "OPT0142", "OPT0143", "OPT0144", "OPT0148", "OPT0231", "OPT0152", "OPT0153", "OPT0094", "OPT0116", "OPT0151",
+        "OPT0238", "OPT0239", "OPT0240", "DB0229", "DB0230", "DB0231", "DB0232",
     ])
     .with_phases(&[
         "build", "verify", "commit", "repair", "rules", "read", "edit", "sync", "update", "clamp",
-        "paths", "undo",
+        "paths", "undo", "unit_boundary", "unit_frames", "unit_top", "unit_rules", "unit_blocks",
+        "unit_write_back", "unit_reread",
     ])
     .with_facts(
         &[Fact::Library, Fact::Netlist, Fact::Constraints],
@@ -291,6 +294,7 @@ impl Pass<NetlistSubject> for BufferTrees {
                 trees_only: true,
                 select: self.select,
                 logical: false,
+                unit: None,
             },
         )?;
         self.out = Some(out);

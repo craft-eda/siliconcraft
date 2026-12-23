@@ -27,9 +27,11 @@ pub mod rebuffer;
 pub mod remove;
 pub mod source;
 pub mod trial_def;
+pub mod units;
 
 pub use buffer::{
-    BufferOut, Extra, RepairOut, Select, Skipped, run_timer_per_round, run_with, undo_commits,
+    BufferOut, Extra, RepairOut, Select, Skipped, UnitBuffer, UnitRole, run_timer_per_round,
+    run_with, undo_commits,
 };
 pub use drc_view::DrcCounts;
 pub use passes::{BufferTrees, BufferTrial, LogicalTrees, Rebuffer, RemoveBuffers};

@@ -411,10 +411,11 @@ pub struct TimingKey {
     pub self_check: bool,
     /// A timer of a top with cut blocks (`true`) or rooted at a block (`false`), with the
     /// times of the other side of the boundary ([`crate::boundary`]); `None` for a whole
-    /// design; the gain view only. A key with a unit is equal to another when the boundary is the same value
-    /// (the same `Arc`, never a deep comparison), so a lease is reused only for the unit that
-    /// made it. The timer builds again on every sync ([`Timer::new_seeded`]); the seeding has
-    /// the limits of the exchange (ideal clocks, no wire model).
+    /// design. A key with a unit is equal to another when the boundary is the same value (the
+    /// same `Arc`, never a deep comparison), so a lease is reused only for the unit that made
+    /// it. The timer builds again on every sync ([`Timer::new_seeded`]); the seeding has the
+    /// limits of the exchange (ideal clocks; a wire model only when every cut pin has a place in
+    /// the placement of the view, the placed view of a trial overlay).
     pub unit: Option<(bool, Seeding)>,
 }
 
@@ -775,11 +776,18 @@ impl PlacedView {
         rules: Rules,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
-        let mut t = if key.per_call {
-            let like = &mut para.fresh();
-            Timer::new_placed(&db.snapshot(), at, like, &key.tk, &key.wk, None, job)?.0
-        } else {
-            Timer::from_db(db, at, para, &key.tk, &key.wk, job)?.0
+        let mut t = match (&key.unit, key.per_call) {
+            // A top with cut blocks (or a block) with the times of the other side at the
+            // boundary, under the wire model of the placement: every cut pin has its place in
+            // `at`. Its sync is a rebuild.
+            (Some(unit), _) => {
+                Timer::from_db_seeded(db, at, para, &key.tk, &key.wk, unit.clone(), job)?.0
+            }
+            (None, true) => {
+                let like = &mut para.fresh();
+                Timer::new_placed(&db.snapshot(), at, like, &key.tk, &key.wk, None, job)?.0
+            }
+            (None, false) => Timer::from_db(db, at, para, &key.tk, &key.wk, job)?.0,
         };
         t.set_fanout_fallback(rules.fanout_fallback);
         t.set_limit_margin(rules.margin);

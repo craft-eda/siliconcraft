@@ -118,6 +118,24 @@ pub(crate) struct Pending {
     pub(crate) latches: bool,
 }
 
+/// The builds of timers with seeds (a top with cut blocks or a block with the times of the
+/// other side), first builds and builds again on a sync, since the process began. A seeded
+/// timer builds again on every sync, so the count is the cost of that rule; a reader takes its
+/// own delta ([`seeded_rebuilds`]).
+static SEEDED_REBUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The builds of seeded timers since the process began. Take it before and after a run and
+/// subtract.
+#[must_use]
+pub fn seeded_rebuilds() -> u64 {
+    SEEDED_REBUILDS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Counts one build of a seeded timer.
+pub(crate) fn note_seeded_build() {
+    SEEDED_REBUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// What the syncs and the incremental updates of a timer did. The counts of computed
 /// vertices and endpoints are the work units they charged.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1719,6 +1737,9 @@ impl Timer {
         job: &Job,
     ) -> Result<(), Diagnostic> {
         let _phase = job.live().phase("rebuild");
+        if self.seeding.is_some() {
+            note_seeded_build();
+        }
         let t = self.fresh(snap, placement, para, job)?;
         let mut stats = self.stats;
         // No read since the last rebuild: its full run is paid for nothing. The cause is one

@@ -116,12 +116,15 @@ impl Command<Ctx> for BufferCmd {
             "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028", "OPT0029", "OPT0030", "OPT0031", "OPT0032", "OPT0036", "OPT0037", "OPT0038", "OPT0039", "OPT0040", "OPT0045", "DEF0201", "DEF0202", "DEF0203", "DEF0205", "DEF0206", "DEF0207", "DEF0208", "DEF0210", "DEF0211", "DEF0212", "FLP0010", "FLP0040", "FLP0045", "FLP0047", "FLP0048", "IO0002", "TIM0419", "KRN0002",
             "KRN0003", "OPT0025", "OPT0026", "OPT0027", "OPT0044", "OPT0117", "OPT0119", "OPT0128", "OPT0129", "OPT0130", "OPT0134", "OPT0135",
             "OPT0123", "OPT0125", "OPT0126", "OPT0142", "OPT0143", "OPT0144", "OPT0148", "OPT0231", "OPT0152", "OPT0153", "OPT0094", "OPT0116", "OPT0151",
+            "OPT0238", "OPT0239", "OPT0240", "DB0229", "DB0230", "DB0231", "DB0232",
         ])
         .with_outputs(&["def_out"])
         .with_phases(&["build", "verify", "commit", "repair"])
         .with_optional_phases(&[
             "trial", "density", "global", "mlg", "filler", "cgp", "timing", "classify", "trees",
             "rules", "propose", "resolve", "edit", "read", "sync", "update", "clamp", "paths", "undo",
+            "unit_boundary", "unit_frames", "unit_top", "unit_rules", "unit_blocks",
+            "unit_write_back", "unit_reread",
         ])
         .with_progress(&[
             ("trees", "nets"),

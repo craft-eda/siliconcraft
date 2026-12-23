@@ -183,6 +183,13 @@ pub struct RepairDesign {
     /// placement (the stage `buffer` of `synthesize`: the design has no place). The pass takes it
     /// out for its run and puts it back with the new buffers placed. Not with `legalize`.
     pub overlay: Option<PlacementOverlay>,
+    /// The design is a top with blocks that several instances use: the hierarchy index keeps
+    /// each block instance a leaf ([`crate::Hier::new_cut`]) and the timer is that of
+    /// `unit`. Never a resize or clone of a block instance (`OPT0238`).
+    pub cut: bool,
+    /// The seeding of the timer of a top with cut blocks (`TimingKey::unit`): the times of the
+    /// blocks at their pins.
+    pub unit: Option<(bool, sc_timing::Seeding)>,
     /// Test only: one net per wave, strictly in the order of the published repair.
     pub serial: bool,
     /// The label of the commits.
@@ -232,6 +239,8 @@ impl RepairDesign {
             max_wire_length_um: rk.max_wire_length_um,
             legalize,
             overlay: None,
+            cut: false,
+            unit: None,
             serial: false,
             label: "repair_design",
             out: DrvOutcome::default(),
@@ -520,8 +529,10 @@ impl<'a> Drv<'a> {
         let mut key = TimingKey::of(env)?;
         key.tk = key.tk.for_drc(true);
         key.bound = u32::MAX;
+        key.unit.clone_from(&pass.unit);
         let timing = an.lease::<Timing>(db, env, (), key)?;
-        let hier = an.lease::<HierState>(db, env, (), false)?;
+        let mut hier = an.lease::<HierState>(db, env, (), false)?;
+        hier.cut = pass.cut;
         let placer = if pass.legalize {
             Some(an.lease::<PassPlacer>(db, env, pass.label, ())?)
         } else {

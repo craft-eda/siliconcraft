@@ -350,6 +350,21 @@ pub enum TrialFault {
     /// The setup repair of `opt.buffer.setup` reads the committed placement, which has no
     /// position, in place of the trial placement (`trial.setup_no_wire`).
     SetupNoWire,
+    /// The blocks of the stage on units get the constraints of the block without the slew and
+    /// the load of the top at their ports (`trial.unit_no_rule`).
+    UnitNoRule,
+    /// The blocks of the stage on units get no design-rule limit of the top
+    /// (`trial.unit_limits_dropped`).
+    UnitLimitsDropped,
+    /// The top is not repaired again after the blocks, whose input loads may have risen
+    /// (`trial.unit_no_reread`).
+    UnitNoReread,
+    /// The top of the stage on units walks into the blocks, as a design with a copy of each
+    /// instance does (`trial.unit_top_walks`).
+    UnitTopWalks,
+    /// The design-rule repair of the top skips a net that a block output pin drives, as it did
+    /// before (`trial.unit_cut_driver_skipped`).
+    UnitCutDriverSkipped,
 }
 
 /// A fault of the order of the phases of the command `optimize`, which is no pass.
@@ -951,6 +966,11 @@ pub const MUTATION_NAMES: &[&str] = &[
     "trial.no_repair",
     "trial.no_setup",
     "trial.setup_no_wire",
+    "trial.unit_no_rule",
+    "trial.unit_limits_dropped",
+    "trial.unit_no_reread",
+    "trial.unit_top_walks",
+    "trial.unit_cut_driver_skipped",
     "datapath.no_corners",
     "datapath.profile_for_met",
     "datapath.profile_ignores_arrivals",
@@ -1007,7 +1027,7 @@ mod bit_tests {
             ),
             (
                 Fault::Trial(TrialFault::ModeDrcBuilds),
-                Fault::Trial(TrialFault::SetupNoWire),
+                Fault::Trial(TrialFault::UnitCutDriverSkipped),
             ),
             (
                 Fault::Restructure(RestructureFault::CorruptSplices),
@@ -1115,9 +1135,9 @@ impl LogicalFault {
 
 #[cfg(feature = "testing")]
 impl TrialFault {
-    /// The number of variants: the last one plus one. A variant added after `SetupNoWire`
+    /// The number of variants: the last one plus one. A variant added after `UnitCutDriverSkipped`
     /// changes this line.
-    const COUNT: u8 = TrialFault::SetupNoWire as u8 + 1;
+    const COUNT: u8 = TrialFault::UnitCutDriverSkipped as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

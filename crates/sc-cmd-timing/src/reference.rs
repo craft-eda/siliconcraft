@@ -444,6 +444,7 @@ fn real_side(
             trees_only: false,
             select: sc_opt::buffering::Select::Threshold,
             logical: false,
+            unit: None,
         },
     )?;
     let secs = now() - started;

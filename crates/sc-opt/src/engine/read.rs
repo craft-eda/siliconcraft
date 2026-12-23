@@ -202,7 +202,52 @@ pub(in crate::engine) fn driver_of(
     ))
 }
 
+/// The driver of net `f` when it is an output pin of an instance of a cut block (the top of the
+/// stage `buffer` on block units): the pin and the limits of the net's driver pin. The block
+/// keeps its own cell, so the pin has no library cell and no resize (`OPT0238`); `None` for any
+/// other net.
+pub(in crate::engine) fn cut_driver_of(
+    drc: &DrcReady<'_>,
+    f: u32,
+    ns: &sc_timing::stage::NetStage,
+    nl: &NetLimits,
+) -> Option<(sc_core::id::PinId, Limits)> {
+    if ns.driver.is_some() || drc.net_driver_port(f).is_some() {
+        return None;
+    }
+    let v = drc.net_driver(f)?;
+    // A pin of the netlist with no library cell is a pin of a block instance.
+    let pin = drc
+        .vertex_pin(v)
+        .filter(|_| drc.vertex_cell_pin(v).is_none())?;
+    let cap = nl.cap.map_or(f64::INFINITY, |l| l.0);
+    let trans = nl
+        .driver_transition
+        .iter()
+        .flatten()
+        .map(|l| l.0)
+        .fold(f64::INFINITY, f64::min);
+    Some((
+        pin,
+        Limits {
+            max_cap_ff: cap,
+            max_trans_ps: trans,
+            max_fanout: nl.fanout.map_or(f64::INFINITY, |l| l.0),
+        },
+    ))
+}
+
 impl DrcReader<'_> {
+    /// The cut block output pin that drives net `f`: see [`cut_driver_of`].
+    pub(in crate::engine) fn cut_driver_of(
+        &self,
+        f: u32,
+        ns: &sc_timing::stage::NetStage,
+        nl: &NetLimits,
+    ) -> Option<(sc_core::id::PinId, Limits)> {
+        cut_driver_of(&self.drc, f, ns, nl)
+    }
+
     /// The driver of net `f` as a stage: see [`driver_of`].
     pub(in crate::engine) fn driver_of(
         &self,

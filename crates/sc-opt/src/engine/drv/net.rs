@@ -225,6 +225,10 @@ pub struct Net {
     pub at: Point,
     /// The input port that drives the net.
     pub port: Option<PortId>,
+    /// The output pin of an instance of a cut block that drives the net (the top of the stage
+    /// `buffer` on block units): the place and the slew are those the seeding gives it, the
+    /// driver is fixed (`OPT0238`) and it has no cell, as a port has none.
+    pub cut: Option<PinId>,
     /// The cell of the driver pin (a placeholder for a port) and its output pin.
     pub cell: LibCellId,
     /// The output pin.
@@ -383,13 +387,22 @@ pub fn open(cx: &Cx<'_>, id: NetId) -> Result<Option<Net>, Diagnostic> {
     let Some(at) = ns.at else {
         return Ok(None);
     };
-    let Some((port, cell, out_pin, mut limits)) = rd.driver_of(flat, &ns, &nl) else {
-        return Ok(None);
+    let (cut, (port, cell, out_pin, mut limits)) = match rd.driver_of(flat, &ns, &nl) {
+        Some(x) => (None, x),
+        // The fault `trial.unit_cut_driver_skipped`: the net of a block output is no net the
+        // repair works on, as it was before.
+        None => match rd
+            .cut_driver_of(flat, &ns, &nl)
+            .filter(|_| !crate::hooks::armed(crate::hooks::TrialFault::UnitCutDriverSkipped))
+        {
+            Some((pin, l)) => (Some(pin), (None, LibCellId::new(0), 0, l)),
+            None => return Ok(None),
+        },
     };
     // An input port is a driver of the fanout check as a cell is (`checkFanout` of the published
     // resizer takes the pin of a port): the limit of the net, which is `set_max_fanout`, else the
     // fallback of the run, and none without both.
-    if port.is_some() && !cx.p.faults.port_no_fanout {
+    if (port.is_some() && !cx.p.faults.port_no_fanout) || cut.is_some() {
         limits.max_fanout = nl.fanout.map_or(f64::INFINITY, |l| l.0);
     }
     let d = cx.design;
@@ -398,7 +411,7 @@ pub fn open(cx: &Cx<'_>, id: NetId) -> Result<Option<Net>, Diagnostic> {
             Some(*d.pins.inst.get(pin.raw())),
             *d.pins.net.get(pin.raw()),
         ),
-        None => (None, None),
+        None => (None, cut.and_then(|p| *d.pins.net.get(p.raw()))),
     };
     let (mut fixed, mut tristate) = (true, false);
     let mut inputs = Vec::new();
@@ -424,6 +437,7 @@ pub fn open(cx: &Cx<'_>, id: NetId) -> Result<Option<Net>, Diagnostic> {
         nl,
         at,
         port,
+        cut,
         cell,
         out_pin,
         limits,
@@ -482,6 +496,12 @@ pub fn facts(cx: &Cx<'_>, n: &Net) -> Result<Facts, Diagnostic> {
         && let Some(d) =
             rd.drc
                 .port_stage_detail(Scenario(0), p, n.at, &n.ns.sinks, !rd.drc.has_wire_model())?
+    {
+        take(&d, &mut Vec::new());
+    } else if let Some(p) = n.cut
+        && let Some(d) =
+            rd.drc
+                .cut_stage_detail(Scenario(0), p, n.at, &n.ns.sinks, !rd.drc.has_wire_model())?
     {
         take(&d, &mut Vec::new());
     }
@@ -1245,13 +1265,15 @@ fn walk_env(
         .filter(|i| !idx.contains(i))
         .map(|i| n.ns.sinks[i].cap_ff)
         .sum();
-    let r_drvr = match n.port {
-        Some(port) => cx
+    let r_drvr = match (n.port, n.cut) {
+        (Some(port), _) => cx
             .rd
             .drc
             .port_driving_cell(port)
             .map_or(0.0, |(c, pin)| cx.calc.drive_resistance_pin(c, pin, None)),
-        None => cx.calc.drive_resistance_pin(d.cell, d.out_pin, None),
+        // The seeded pin is an ideal ramp, as the timer times it.
+        (None, Some(_)) => 0.0,
+        (None, None) => cx.calc.drive_resistance_pin(d.cell, d.out_pin, None),
     };
     wire::Env {
         r_drvr,

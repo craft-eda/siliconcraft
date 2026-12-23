@@ -1,0 +1,395 @@
+# RUN: netlist(buffer_trial{site=["unithd"],io_layers_horizontal=["met3"],io_layers_vertical=["met2"],threshold=1000}) block=blk
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.02 2
+sdc create_clock -name clk -period 2
+sdc set_input_delay 0 -clock clk [get_ports {a0 a1}]
+sdc set_output_delay 0 -clock clk [get_ports {y0 y1}]
+module blk (a, y);
+  input a;
+  output y;
+  wire c1;
+  wire c2;
+  wire c3;
+  wire c4;
+  wire c5;
+  wire c6;
+  wire c7;
+  wire c8;
+  wire c9;
+  wire c10;
+  wire c11;
+  wire c12;
+  wire c13;
+  wire c14;
+  wire c15;
+  wire c16;
+  wire c17;
+  wire c18;
+  wire c19;
+  wire c20;
+  wire c21;
+  wire c22;
+  wire c23;
+  wire c24;
+  wire c25;
+  wire c26;
+  wire c27;
+  wire c28;
+  wire c29;
+  wire c30;
+  wire c31;
+  wire c32;
+  wire c33;
+  wire c34;
+  wire c35;
+  wire c36;
+  wire c37;
+  wire c38;
+  wire c39;
+  sky130_fd_sc_hd__inv_1 g0 (.A(a), .Y(c1));
+  sky130_fd_sc_hd__inv_1 g1 (.A(c1), .Y(c2));
+  sky130_fd_sc_hd__inv_1 g2 (.A(c2), .Y(c3));
+  sky130_fd_sc_hd__inv_1 g3 (.A(c3), .Y(c4));
+  sky130_fd_sc_hd__inv_1 g4 (.A(c4), .Y(c5));
+  sky130_fd_sc_hd__inv_1 g5 (.A(c5), .Y(c6));
+  sky130_fd_sc_hd__inv_1 g6 (.A(c6), .Y(c7));
+  sky130_fd_sc_hd__inv_1 g7 (.A(c7), .Y(c8));
+  sky130_fd_sc_hd__inv_1 g8 (.A(c8), .Y(c9));
+  sky130_fd_sc_hd__inv_1 g9 (.A(c9), .Y(c10));
+  sky130_fd_sc_hd__inv_1 g10 (.A(c10), .Y(c11));
+  sky130_fd_sc_hd__inv_1 g11 (.A(c11), .Y(c12));
+  sky130_fd_sc_hd__inv_1 g12 (.A(c12), .Y(c13));
+  sky130_fd_sc_hd__inv_1 g13 (.A(c13), .Y(c14));
+  sky130_fd_sc_hd__inv_1 g14 (.A(c14), .Y(c15));
+  sky130_fd_sc_hd__inv_1 g15 (.A(c15), .Y(c16));
+  sky130_fd_sc_hd__inv_1 g16 (.A(c16), .Y(c17));
+  sky130_fd_sc_hd__inv_1 g17 (.A(c17), .Y(c18));
+  sky130_fd_sc_hd__inv_1 g18 (.A(c18), .Y(c19));
+  sky130_fd_sc_hd__inv_1 g19 (.A(c19), .Y(c20));
+  sky130_fd_sc_hd__inv_1 g20 (.A(c20), .Y(c21));
+  sky130_fd_sc_hd__inv_1 g21 (.A(c21), .Y(c22));
+  sky130_fd_sc_hd__inv_1 g22 (.A(c22), .Y(c23));
+  sky130_fd_sc_hd__inv_1 g23 (.A(c23), .Y(c24));
+  sky130_fd_sc_hd__inv_1 g24 (.A(c24), .Y(c25));
+  sky130_fd_sc_hd__inv_1 g25 (.A(c25), .Y(c26));
+  sky130_fd_sc_hd__inv_1 g26 (.A(c26), .Y(c27));
+  sky130_fd_sc_hd__inv_1 g27 (.A(c27), .Y(c28));
+  sky130_fd_sc_hd__inv_1 g28 (.A(c28), .Y(c29));
+  sky130_fd_sc_hd__inv_1 g29 (.A(c29), .Y(c30));
+  sky130_fd_sc_hd__inv_1 g30 (.A(c30), .Y(c31));
+  sky130_fd_sc_hd__inv_1 g31 (.A(c31), .Y(c32));
+  sky130_fd_sc_hd__inv_1 g32 (.A(c32), .Y(c33));
+  sky130_fd_sc_hd__inv_1 g33 (.A(c33), .Y(c34));
+  sky130_fd_sc_hd__inv_1 g34 (.A(c34), .Y(c35));
+  sky130_fd_sc_hd__inv_1 g35 (.A(c35), .Y(c36));
+  sky130_fd_sc_hd__inv_1 g36 (.A(c36), .Y(c37));
+  sky130_fd_sc_hd__inv_1 g37 (.A(c37), .Y(c38));
+  sky130_fd_sc_hd__inv_1 g38 (.A(c38), .Y(c39));
+  sky130_fd_sc_hd__inv_1 g39 (.A(c39), .Y(y));
+endmodule
+module top (a0, a1, y0, y1);
+  input a0;
+  input a1;
+  output y0;
+  output y1;
+  blk u0 (.a(a0), .y(y0));
+  blk u1 (.a(a1), .y(y1));
+endmodule
+# CHECK: sc.netlist 1
+# CHECK-NEXT: liberty ../../libs/sky130.lib
+# CHECK-NEXT: tech_lef ../../libs/sky130.tlef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+# CHECK-NEXT: wire_rc 0.02 2
+# CHECK-NEXT: sdc create_clock -name clk -period 2
+# CHECK-NEXT: sdc set_input_delay 0 -clock clk [get_ports {a0 a1}]
+# CHECK-NEXT: sdc set_output_delay 0 -clock clk [get_ports {y0 y1}]
+# CHECK-NEXT: module blk (a, y);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   wire c1;
+# CHECK-NEXT:   wire c2;
+# CHECK-NEXT:   wire c3;
+# CHECK-NEXT:   wire c4;
+# CHECK-NEXT:   wire c5;
+# CHECK-NEXT:   wire c6;
+# CHECK-NEXT:   wire c7;
+# CHECK-NEXT:   wire c8;
+# CHECK-NEXT:   wire c9;
+# CHECK-NEXT:   wire c10;
+# CHECK-NEXT:   wire c11;
+# CHECK-NEXT:   wire c12;
+# CHECK-NEXT:   wire c13;
+# CHECK-NEXT:   wire c14;
+# CHECK-NEXT:   wire c15;
+# CHECK-NEXT:   wire c16;
+# CHECK-NEXT:   wire c17;
+# CHECK-NEXT:   wire c18;
+# CHECK-NEXT:   wire c19;
+# CHECK-NEXT:   wire c20;
+# CHECK-NEXT:   wire c21;
+# CHECK-NEXT:   wire c22;
+# CHECK-NEXT:   wire c23;
+# CHECK-NEXT:   wire c24;
+# CHECK-NEXT:   wire c25;
+# CHECK-NEXT:   wire c26;
+# CHECK-NEXT:   wire c27;
+# CHECK-NEXT:   wire c28;
+# CHECK-NEXT:   wire c29;
+# CHECK-NEXT:   wire c30;
+# CHECK-NEXT:   wire c31;
+# CHECK-NEXT:   wire c32;
+# CHECK-NEXT:   wire c33;
+# CHECK-NEXT:   wire c34;
+# CHECK-NEXT:   wire c35;
+# CHECK-NEXT:   wire c36;
+# CHECK-NEXT:   wire c37;
+# CHECK-NEXT:   wire c38;
+# CHECK-NEXT:   wire c39;
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g0 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .Y(c1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g1 (
+# CHECK-NEXT:     .A(c1),
+# CHECK-NEXT:     .Y(c2)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g2 (
+# CHECK-NEXT:     .A(c2),
+# CHECK-NEXT:     .Y(c3)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g3 (
+# CHECK-NEXT:     .A(c3),
+# CHECK-NEXT:     .Y(c4)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g4 (
+# CHECK-NEXT:     .A(c4),
+# CHECK-NEXT:     .Y(c5)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g5 (
+# CHECK-NEXT:     .A(c5),
+# CHECK-NEXT:     .Y(c6)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g6 (
+# CHECK-NEXT:     .A(c6),
+# CHECK-NEXT:     .Y(c7)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g7 (
+# CHECK-NEXT:     .A(c7),
+# CHECK-NEXT:     .Y(c8)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g8 (
+# CHECK-NEXT:     .A(c8),
+# CHECK-NEXT:     .Y(c9)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g9 (
+# CHECK-NEXT:     .A(c9),
+# CHECK-NEXT:     .Y(c10)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g10 (
+# CHECK-NEXT:     .A(c10),
+# CHECK-NEXT:     .Y(c11)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g11 (
+# CHECK-NEXT:     .A(c11),
+# CHECK-NEXT:     .Y(c12)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g12 (
+# CHECK-NEXT:     .A(c12),
+# CHECK-NEXT:     .Y(c13)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g13 (
+# CHECK-NEXT:     .A(c13),
+# CHECK-NEXT:     .Y(c14)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g14 (
+# CHECK-NEXT:     .A(c14),
+# CHECK-NEXT:     .Y(c15)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g15 (
+# CHECK-NEXT:     .A(c15),
+# CHECK-NEXT:     .Y(c16)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g16 (
+# CHECK-NEXT:     .A(c16),
+# CHECK-NEXT:     .Y(c17)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g17 (
+# CHECK-NEXT:     .A(c17),
+# CHECK-NEXT:     .Y(c18)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g18 (
+# CHECK-NEXT:     .A(c18),
+# CHECK-NEXT:     .Y(c19)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g19 (
+# CHECK-NEXT:     .A(c19),
+# CHECK-NEXT:     .Y(c20)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g20 (
+# CHECK-NEXT:     .A(c20),
+# CHECK-NEXT:     .Y(c21)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g21 (
+# CHECK-NEXT:     .A(c21),
+# CHECK-NEXT:     .Y(c22)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g22 (
+# CHECK-NEXT:     .A(c22),
+# CHECK-NEXT:     .Y(c23)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g23 (
+# CHECK-NEXT:     .A(c23),
+# CHECK-NEXT:     .Y(c24)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g24 (
+# CHECK-NEXT:     .A(c24),
+# CHECK-NEXT:     .Y(c25)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g25 (
+# CHECK-NEXT:     .A(c25),
+# CHECK-NEXT:     .Y(c26)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g26 (
+# CHECK-NEXT:     .A(c26),
+# CHECK-NEXT:     .Y(c27)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g27 (
+# CHECK-NEXT:     .A(c27),
+# CHECK-NEXT:     .Y(c28)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g28 (
+# CHECK-NEXT:     .A(c28),
+# CHECK-NEXT:     .Y(c29)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g29 (
+# CHECK-NEXT:     .A(c29),
+# CHECK-NEXT:     .Y(c30)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g30 (
+# CHECK-NEXT:     .A(c30),
+# CHECK-NEXT:     .Y(c31)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g31 (
+# CHECK-NEXT:     .A(c31),
+# CHECK-NEXT:     .Y(c32)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g32 (
+# CHECK-NEXT:     .A(c32),
+# CHECK-NEXT:     .Y(c33)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g33 (
+# CHECK-NEXT:     .A(c33),
+# CHECK-NEXT:     .Y(c34)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g34 (
+# CHECK-NEXT:     .A(c34),
+# CHECK-NEXT:     .Y(c35)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g35 (
+# CHECK-NEXT:     .A(c35),
+# CHECK-NEXT:     .Y(c36)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g36 (
+# CHECK-NEXT:     .A(c36),
+# CHECK-NEXT:     .Y(c37)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g37 (
+# CHECK-NEXT:     .A(c37),
+# CHECK-NEXT:     .Y(c38)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g38 (
+# CHECK-NEXT:     .A(c38),
+# CHECK-NEXT:     .Y(c39)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g39 (
+# CHECK-NEXT:     .A(c39),
+# CHECK-NEXT:     .Y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: 
+# CHECK-NEXT: module top (a0, a1, y0, y1);
+# CHECK-NEXT:   input a0;
+# CHECK-NEXT:   input a1;
+# CHECK-NEXT:   output y0;
+# CHECK-NEXT:   output y1;
+# CHECK-NEXT:   blk u0 (
+# CHECK-NEXT:     .a(a0),
+# CHECK-NEXT:     .y(y0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   blk u1 (
+# CHECK-NEXT:     .a(a1),
+# CHECK-NEXT:     .y(y1)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: // diag PIN0001: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
+# CHECK-NEXT: // diag PIN0001: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
+# CHECK-NEXT: // diag PIN0001: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
+# CHECK-NEXT: // diag PLC0418: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.4750 plus 0.01 when the cells would not fit)
+# CHECK-NEXT: // diag PLC0402: steplength backtracking reached its limit of 10 in 1 of 20 iterations, first at iteration 15
+# CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0425: 78 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__buf_1: A -> X rise, sky130_fd_sc_hd__buf_1: A -> X fall, sky130_fd_sc_hd__buf_2: A -> X rise)
+# CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
+# CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
+# CHECK-NEXT: // diag TIM0209: 2 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a0, a1)
+# CHECK-NEXT: // diag TIM0210: 2 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y0, y1)
+# CHECK-NEXT: // diag TIM0407: 4 nets have a sink waveform that is not usable and were timed at their Elmore delay; first: a0, a1, y0
+# CHECK-NEXT: // diag OPT0150: 0 nets are in the tree regime of the step model (gain 4), 0 of them take a tree for the required times of their sinks; the others cannot take a tree
+# CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0425: 78 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__buf_1: A -> X rise, sky130_fd_sc_hd__buf_1: A -> X fall, sky130_fd_sc_hd__buf_2: A -> X rise)
+# CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
+# CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
+# CHECK-NEXT: // diag TIM0209: 2 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a0, a1)
+# CHECK-NEXT: // diag TIM0210: 2 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y0, y1)
+# CHECK-NEXT: // diag TIM0407: 4 nets have a sink waveform that is not usable and were timed at their Elmore delay; first: a0, a1, y0
+# CHECK-NEXT: // diag OPT0130: repaired 0 nets over 0 levels: 0 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 0 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 1 and the capacitance limits by 1)
+# CHECK-NEXT: // diag PIN0001: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
+# CHECK-NEXT: // diag PIN0001: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
+# CHECK-NEXT: // diag PIN0001: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
+# CHECK-NEXT: // diag PLC0418: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.4511 plus 0.01 when the cells would not fit)
+# CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0425: 78 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__buf_1: A -> X rise, sky130_fd_sc_hd__buf_1: A -> X fall, sky130_fd_sc_hd__buf_2: A -> X rise)
+# CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a)
+# CHECK-NEXT: // diag TIM0210: 1 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y)
+# CHECK-NEXT: // diag TIM0501: 1 endpoints have no capture clock and are not timed; first: `y`
+# CHECK-NEXT: // diag OPT0150: 0 nets are in the tree regime of the step model (gain 4), 0 of them take a tree for the required times of their sinks; the others cannot take a tree
+# CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0425: 78 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__buf_1: A -> X rise, sky130_fd_sc_hd__buf_1: A -> X fall, sky130_fd_sc_hd__buf_2: A -> X rise)
+# CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a)
+# CHECK-NEXT: // diag TIM0210: 1 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y)
+# CHECK-NEXT: // diag TIM0501: 1 endpoints have no capture clock and are not timed; first: `y`
+# CHECK-NEXT: // diag OPT0130: repaired 0 nets over 0 levels: 0 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 0 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 1 and the capacitance limits by 1)

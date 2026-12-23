@@ -280,6 +280,11 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "trial.no_repair" => TrialFault::NoRepair.into(),
         "trial.no_setup" => TrialFault::NoSetup.into(),
         "trial.setup_no_wire" => TrialFault::SetupNoWire.into(),
+        "trial.unit_no_rule" => TrialFault::UnitNoRule.into(),
+        "trial.unit_limits_dropped" => TrialFault::UnitLimitsDropped.into(),
+        "trial.unit_no_reread" => TrialFault::UnitNoReread.into(),
+        "trial.unit_top_walks" => TrialFault::UnitTopWalks.into(),
+        "trial.unit_cut_driver_skipped" => TrialFault::UnitCutDriverSkipped.into(),
         "remap.unit_unseeded" => RemapUnitFault::Unseeded.into(),
         "remap.unit_top_keeps_blocks" => RemapUnitFault::TopKeepsBlocks.into(),
         "remap.unit_stale_top_seeds" => RemapUnitFault::StaleTopSeeds.into(),
@@ -496,13 +501,32 @@ pub(crate) fn run_netlist(
     for d in &diags {
         let _ = writeln!(printed, "// diag {}: {}", d.code().as_str(), d.message);
     }
-    let function =
-        function::same_function(&before.db().snapshot().design, &text.db().snapshot().design);
+    // The check reads one instance of each module: a block that several instances use is given
+    // a copy for each of them in a scratch database first.
+    let (b, a) = (uniquified(before.db())?, uniquified(text.db())?);
+    let function = function::same_function(&b.design, &a.design);
     Ok(Outcome {
         printed,
         function,
         reference: Ok(()),
     })
+}
+
+/// The latest snapshot of `db`, with a module of several instances given a copy for each (in a
+/// fork: `db` is not changed). A uniquify that fails fails the case: the check would read a design
+/// that still shares a module.
+fn uniquified(db: &Db) -> Result<sc_db::Snapshot, Failure> {
+    let mut f = db.fork();
+    if sc_synth::needs_copies(&f.snapshot().design) {
+        let mut t = f.begin();
+        sc_db::uniquify(&mut t).map_err(|e| {
+            bad_request(format!(
+                "the function check could not give each instance of a shared module a copy: {e}"
+            ))
+        })?;
+        let _ = t.commit("uniquify");
+    }
+    Ok(f.snapshot())
 }
 
 /// The printed text of a run on `text` at `threads` threads, for the identity test.

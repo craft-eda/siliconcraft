@@ -1594,6 +1594,22 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "buffer.seeded_rebuilds"
+stage = "synth"
+label = "buffer: seeded timers built again on a sync (block units only)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.units"
+stage = "synth"
+label = "buffer: block units buffered once each (absent without a shared block)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "buffer.nets_selected"
 stage = "synth"
 label = "buffer: nets selected"
@@ -14241,6 +14257,22 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "trees_logical.seeded_rebuilds"
+stage = "synth"
+label = "trees_logical: seeded timers built again on a sync (block units only)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.units"
+stage = "synth"
+label = "trees_logical: block units buffered once each (absent without a shared block)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "trees_logical.nets_selected"
 stage = "synth"
 label = "trees_logical: nets selected"
@@ -15823,6 +15855,30 @@ better = "none"
 key = "trees.nets_buffered"
 stage = "placement"
 label = "trees: nets buffered"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.seeded_rebuilds"
+stage = "placement"
+label = "trees: seeded timers built again on a sync (block units only)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.units"
+stage = "placement"
+label = "trees: block units buffered once each (absent without a shared block)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.units._.out.units"
+stage = "placement"
+label = "trees: units inside a unit (always none)"
 unit = ""
 digits = 0
 better = "none"

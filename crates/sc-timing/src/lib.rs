@@ -70,6 +70,7 @@ pub use boundary::{
 pub use codes::CODES;
 pub use graph::Graph;
 pub use incr::cone::{ConeStats, Delta, Move, StopAt};
+pub use incr::seeded_rebuilds;
 pub use knobs::{HfnKnobs, SdfKnobs, TimingKnobs, WireKnobs};
 pub use para::{BufWireKind, Estimator, ParaStats};
 pub use path::{Path, PathFilter};

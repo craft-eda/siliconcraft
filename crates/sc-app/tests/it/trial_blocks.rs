@@ -34,7 +34,7 @@ fn blocks_ctx(uses: usize) -> Ctx {
     c
 }
 
-fn trial_knobs(c: &mut Ctx) {
+pub(crate) fn trial_knobs(c: &mut Ctx) {
     for d in WireTrialKnobs::defs() {
         c.env.knobs.insert(d.name, d.default);
     }

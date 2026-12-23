@@ -697,6 +697,26 @@ impl Timer {
         snap: &Snapshot,
         placement: &dyn PlacementView,
         para: &mut Estimator,
+        knobs: (&TimingKnobs, &WireKnobs, Option<&Buffered>),
+        scope: (bool, ModeSel<'_>),
+        parts: (
+            Option<&std::sync::Arc<SharedPack>>,
+            bool,
+            Option<crate::boundary::Seeding>,
+        ),
+        job: &Job,
+    ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
+        // The builds of seeded timers are counted ([`crate::incr::seeded_rebuilds`]).
+        if parts.2.is_some() {
+            crate::incr::note_seeded_build();
+        }
+        Timer::new_scoped_packed_inner(snap, placement, para, knobs, scope, parts, job)
+    }
+
+    fn new_scoped_packed_inner(
+        snap: &Snapshot,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
         (knobs, wire, buffered): (&TimingKnobs, &WireKnobs, Option<&Buffered>),
         (clock_only, mode): (bool, ModeSel<'_>),
         (packed, cut_blocks, seeding): (

@@ -24,6 +24,9 @@ pub type Commit = (Epoch, Epoch, HierDelta);
 pub struct HierState {
     /// Build a new index at every use, the reference of the tests.
     pub fresh: bool,
+    /// Build the index with each instance of a block a leaf ([`Hier::new_cut`]): the top of a
+    /// design with blocks that several instances use. Set by the command right after the lease.
+    pub cut: bool,
     /// The index with the epoch of the design it describes.
     slot: Option<(Epoch, NetSegments)>,
     /// The work of the index at the last record, for the metrics of a round.
@@ -67,6 +70,7 @@ impl HierState {
     pub fn new(fresh: bool, epoch: Epoch) -> Self {
         Self {
             fresh,
+            cut: false,
             slot: None,
             seen: HierWork::default(),
             commit: None,
@@ -130,7 +134,11 @@ impl HierState {
             }
             _ => {
                 self.built += 1;
-                Hier::new(design, libs)
+                if self.cut {
+                    Hier::new_cut(design, libs)
+                } else {
+                    Hier::new(design, libs)
+                }
             }
         }
     }

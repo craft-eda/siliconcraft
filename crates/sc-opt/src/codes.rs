@@ -226,6 +226,10 @@ pub const UNIT_SHARED_NOT_BLOCK: Code = Code::note("OPT0235");
 pub const UNIT_NESTED_BLOCK: Code = Code::note("OPT0237");
 /// A plan resizes or clones an instance of a block (an instance whose master is a module).
 pub const BLOCK_INSTANCE_EDIT: Code = Code::error("OPT0238");
+/// The stage `buffer` cannot run on the units of a design with blocks that several instances use.
+pub const BUFFER_UNITS_REFUSED: Code = Code::error("OPT0239");
+/// The buffering of a block raised the load at its input pins that the top sees.
+pub const BUFFER_UNITS_INPUT_LOAD: Code = Code::note("OPT0240");
 /// The stage `datapath` could not time its trial by block units and timed it with copies.
 pub const UNIT_FALLBACK: Code = Code::note("OPT0236");
 /// A pass of the area recovery could not be taken back.
@@ -755,6 +759,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A repair of the top never resizes or clones an instance of a block (an instance whose master is a module): the block is repaired on its own, once, and every instance of it is that one result. A buffer may drive or load the pins of the instance, and a pin of it may move to a new net of its parent. The message names the instance and the edit. This is a defect of the caller. Severity: error.",
     },
     CodeInfo {
+        code: BUFFER_UNITS_REFUSED,
+        summary: "the stage buffer cannot run on the units of a design with blocks that several instances use",
+        explanation: "The stage `buffer` of a design with blocks that several instances use (`design.block`) buffers each block once on a trial placement of its own and the top with each block instance as a footprint, so the instances need no copy. It does that when the trial placement is the topology (`opt.buffer.topology = placed`), no trial placement file is asked for (`def_out`), `opt.buffer.setup` is off and no block lies in another block. The message names the one that is not so. Run `synthesize -from uniquify -to uniquify` first to give each instance of a block a copy of its own. Severity: error.",
+    },
+    CodeInfo {
+        code: BUFFER_UNITS_INPUT_LOAD,
+        summary: "the buffering of a block raised the load that the top sees at its input pins",
+        explanation: "In the stage `buffer` on the units of a design with blocks that several instances use, the top is buffered first with the loads the blocks had, then each block is buffered once. A buffer or a larger cell at an input of a block can raise the load that the net of the top sees at the pin. The message gives the number of such nets of the top (one for each instance of the block and input bit whose load rose). The design rules of the top are repaired once more with the new loads before the stage ends; a tree built on the first loads is not built again. Severity: note.",
+    },
+    CodeInfo {
         code: UNIT_NESTED_BLOCK,
         summary: "a block lies in another block, so the trial of the datapath is timed with copies",
         explanation: "The stage `datapath` times its trial map of a design with blocks that several instances use (`design.block`) as units: the top with its blocks cut, and each block as a design of its own. A block that holds another block has no timer of its own with that block cut, so the trial is timed as before, with a copy of each shared module made for the timer. The message names the two blocks. The result is correct; the times of a site in a shared module are the worst over its copies. Severity: note.",
@@ -1094,6 +1108,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 140);
+        assert_eq!(CODES.len(), 142);
     }
 }
